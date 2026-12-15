@@ -6,7 +6,6 @@ src/kernel/sandbox/manifest.rs AGENT depends on sandbox/mod.rs + crypto_backend
 src/kernel/ai_memory.rs AI depends on python.rs + security_config
 src/kernel/weather.rs NETSTK depends on cli.rs + virtio_input + metrics
 src/kernel/disk_crypto.rs EFS2 keystore is mountable since Task 9; mount with the EFS2 at-rest work
-src/kernel/attestation.rs ROT depends on crypto_backend (-> ota.rs)
 src/kernel/webhook.rs EGRESS depends on https_client + dns
 src/kernel/medimg.rs MED depends on dicom_geom + security_config
 src/kernel/server_pin.rs EGRESS depends on security_config; fs_mem shim available

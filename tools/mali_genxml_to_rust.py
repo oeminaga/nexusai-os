@@ -32,7 +32,7 @@ Usage:
 
 import sys
 import re
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml -- host developer tool parsing local, trusted files
 
 # Structs to generate, in dependency order (nested sub-structs first).
 TARGET_STRUCTS = [
@@ -300,7 +300,7 @@ def main():
     if len(sys.argv) != 3:
         print("usage: mali_genxml_to_rust.py <v10.xml> <out.rs>", file=sys.stderr)
         return 1
-    root = ET.parse(sys.argv[1]).getroot()
+    root = ET.parse(sys.argv[1]).getroot()  # nosemgrep: python.lang.security.use-defused-xml-parse.use-defused-xml-parse -- host developer tool parsing a local, trusted file
     enums = parse_enums(root)
     structs = {s.attrib["name"]: s for s in root.findall("struct")}
 

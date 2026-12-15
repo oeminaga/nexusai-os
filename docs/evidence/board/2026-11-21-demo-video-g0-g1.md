@@ -9,7 +9,7 @@ Spec: `docs/superpowers/specs/2026-11-21-demo-video-stream-design.md`
 ("Gates on the board"). Plan: `docs/superpowers/plans/2026-11-21-demo-video-stream.md`
 (Task 4, step 6).
 
-Image: the SMP demo image (`make image-orangepi-5b-moe-smp`) built from
+Image: the SMP demo image (`make image-orangepi-5b-full`) built from
 branch `feat/demo-video-stream`. Run the commands at the console with no GUI
 window open. Record the build id from the boot banner here: `________`
 

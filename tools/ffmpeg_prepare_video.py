@@ -128,7 +128,7 @@ def main() -> int:
     if not args.dry_run:
         if shutil.which(args.ffmpeg_bin) is None:
             parser.error(f"ffmpeg binary not found: {args.ffmpeg_bin}")
-        subprocess.run(ffmpeg_cmd, check=True)
+        subprocess.run(ffmpeg_cmd, check=True)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host developer tool; binary path comes from the developer's own environment
 
     print("Host output:", output_path)
     print("ffmpeg command:")

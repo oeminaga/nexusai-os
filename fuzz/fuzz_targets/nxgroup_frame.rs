@@ -79,7 +79,15 @@ fuzz_target!(|data: &[u8]| {
                 continue;
             };
             let mut back = [0u8; FRAME_MAX];
-            let n = encode(&Real, &KEY, &DECL, from, me, seq, &msg, &mut back);
+            // The two session nonces are header fields (bytes 23..39) that
+            // `decode` checks but does not return: take them from the frame.
+            let nonce = |at: usize| {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&frame[at..at + 8]);
+                u64::from_le_bytes(b)
+            };
+            let nonces = [nonce(23), nonce(31)];
+            let n = encode(&Real, &KEY, &DECL, from, me, seq, nonces, &msg, &mut back);
             assert_eq!(&back[..n], frame);
             for g in groups.iter_mut() {
                 let mut out = OutBuf::new();

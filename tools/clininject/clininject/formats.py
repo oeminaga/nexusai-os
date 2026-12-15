@@ -4,7 +4,7 @@ import base64
 import html
 import struct
 import uuid
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as ET  # nosemgrep: python.lang.security.use-defused-xml.use-defused-xml -- host developer tool parsing local, trusted files
 from typing import Any
 
 from .common import CARRIER_BY_ID

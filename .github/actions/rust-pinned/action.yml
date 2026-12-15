@@ -23,6 +23,7 @@ runs:
       shell: bash
       env:
         OVERRIDE: ${{ inputs.toolchain-override }}
+      # nosemgrep: yaml.github-actions.security.gha-curl-pipe-shell.gha-curl-pipe-shell -- the official rustup installer over TLS 1.2+; the toolchain it installs is pinned and checked below
       run: |
         set -euo pipefail
         if ! command -v rustup >/dev/null 2>&1; then

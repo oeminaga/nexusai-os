@@ -77,7 +77,7 @@ rec exported                            # note the sha256: every PC copy must ma
 ## Card 3: LLM image (allocator fix + bad boot-load check)
 
 ```sh
-make image-orangepi-5b-moe        # dense primary + planner, OLMoE in slot 2
+make image-orangepi-5b-full        # dense primary + planner, OLMoE in slot 2
 ```
 
 Right after boot, before anything else:

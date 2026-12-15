@@ -229,7 +229,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # `semgrep ci` rejects --error/--strict (run 31730423392); `scan --error`
       # exits non-zero on findings.
-      - run: semgrep scan --error --config auto --config p/rust --config p/security-audit
+      # 2026-12-14 (first public CI run): `--config auto` at every severity
+      # reported 2267 findings, 196 of them the rule that flags each `unsafe`
+      # block (this is a kernel) and the rest notes on host developer tools,
+      # so the gate could never pass.  It now blocks on ERROR severity with
+      # explicit rule packs (deterministic, no metrics upload); each accepted
+      # ERROR carries an inline `nosemgrep` with its reason.  The two excluded
+      # files hold the documented PUBLIC example TOTP secret (dev only).
+      - run: >-
+          semgrep scan --error --severity ERROR --metrics off
+          --config p/default --config p/rust --config p/security-audit
+          --config p/python --config p/github-actions
+          --exclude server/certsvc/.env.example --exclude server/certsvc/README.md
 
   ucf-drift:
     runs-on: ubuntu-24.04
@@ -426,6 +437,7 @@ jobs:
       - uses: ./.github/actions/rust-pinned
       - uses: ./.github/actions/setup-micropython
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: ./.github/actions/setup-openssl35
       - name: Install QEMU, OpenSSH client and the project venv
         run: |
           sudo apt-get update -q

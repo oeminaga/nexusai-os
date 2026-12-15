@@ -5,6 +5,14 @@
 extern crate alloc;
 use libfuzzer_sys::fuzz_target;
 
+// tls_hello_ext reads `crate::kernel::crypto_policy::ALLOW_CLASSICAL`: mount
+// the real policy module and re-export it at the path it expects.
+#[path = "../../src/kernel/crypto_policy.rs"]
+mod crypto_policy_real;
+mod kernel {
+    pub(crate) use super::crypto_policy_real as crypto_policy;
+}
+
 #[path = "../../src/kernel/tls_hello_ext.rs"]
 mod tls_hello_ext;
 

@@ -114,7 +114,7 @@ def main() -> int:
     for name, over, flags in plans:
         spec = base / f"{name}.json"
         spec.write_text(json.dumps({**common, **over}))
-        subprocess.run(mk + ["bundle", "--signer", str(base / "signer.bin"),
+        subprocess.run(mk + ["bundle", "--signer", str(base / "signer.bin"),  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host developer tool; binary path comes from the developer's own environment
                              "--key", str(base / "signer"), "--spec", str(spec),
                              "-o", str(pathlib.Path(a.stage) / f"{name}.nxcb"), *flags],
                        check=True)

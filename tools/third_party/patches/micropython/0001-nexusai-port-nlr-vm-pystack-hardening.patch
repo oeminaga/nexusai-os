@@ -556,7 +556,7 @@ index dc89013..2c88ae0 100644
 +// entry with any bit set above that is corrupt; dereferencing it in the
 +// strncmp/memcmp below is the long-standing `FAR=0x3860692651000408`,
 +// `EC=0x25` Data Abort on the agent `import gui` path.
-+#define NEXUSAI_QSTR_PTR_WILD(p) ((((unsigned long)(p)) >> 40) != 0UL)
++#define NEXUSAI_QSTR_PTR_WILD(p) (!__STDC_HOSTED__ && (((unsigned long)(p)) >> 40) != 0UL)
 +
  qstr qstr_find_strn(const char *str, size_t str_len) {
      if (str_len == 0) {

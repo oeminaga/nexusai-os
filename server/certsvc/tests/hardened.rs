@@ -653,11 +653,16 @@ fn workstation_csr(name: &str) -> Vec<u8> {
 
 async fn sign_and_verify(signer: Arc<OpenBaoBundleSigner>) -> TestResult {
     let (signatures, public) = tokio::task::spawn_blocking(move || {
-        let message = nxcert_bundle::bundle_message(nxcert_bundle::Version::V1, 1, b"hardened test-only body");
+        let message = nxcert_bundle::bundle_message(
+            nxcert_bundle::Version::V1,
+            1,
+            b"hardened test-only body",
+        );
         Ok::<_, certsvc::signer::SignerError>((signer.sign(&message)?, signer.public_keys()?))
     })
     .await??;
-    let message = nxcert_bundle::bundle_message(nxcert_bundle::Version::V1, 1, b"hardened test-only body");
+    let message =
+        nxcert_bundle::bundle_message(nxcert_bundle::Version::V1, 1, b"hardened test-only body");
     assert!(HybridVerifier.ed25519(&public.ed25519, &message, &signatures.ed25519));
     assert!(HybridVerifier.mldsa65(&public.mldsa65, &message, &signatures.mldsa65));
     Ok(())

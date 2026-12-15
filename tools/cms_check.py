@@ -334,7 +334,7 @@ def full_sweep(openssl: str, version: str) -> int:
             "--nocapture",
         ]
         print("+ " + " ".join(command), flush=True)
-        return subprocess.run(command, cwd=ROOT, env=env, check=False).returncode
+        return subprocess.run(command, cwd=ROOT, env=env, check=False).returncode  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host developer tool; binary path comes from the developer's own environment
 
 
 def main() -> int:

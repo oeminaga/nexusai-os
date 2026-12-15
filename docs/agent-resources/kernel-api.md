@@ -77,7 +77,7 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | Module | Exported names |
 |---|---|
 | `_agent` | `ask`, `can_manage`, `run` |
-| `_audio` | `answer`, `headphone_detected`, `init`, `listen`, `play_start`, `play_stop`, `probe`, `read_samples`, `record_start`, `record_stop`, `rms`, `say`, `say_live`, `set_volume`, `state`, `wait`, `write_samples` |
+| `_audio` | `answer`, `headphone_detected`, `init`, `listen`, `play_start`, `play_stop`, `probe`, `read_samples`, `record_start`, `record_stop`, `rms`, `say`, `say_live`, `set_volume`, `speaking`, `state`, `wait`, `write_samples` |
 | `_audit` | `count`, `export`, `log` |
 | `_camera` | `close`, `demo_frame`, `demo_stream_blit`, `demo_stream_close`, `demo_stream_frame_index`, `demo_stream_info`, `demo_stream_open`, `demo_stream_read`, `display_frame`, `gl_clear`, `gl_clear_color`, `gl_draw_arrays`, `gl_get_size`, `gl_init`, `gl_is_active`, `gl_shutdown`, `gl_swap_buffers`, `gl_viewport`, `gpu_3d_probe`, `gpu_3d_resource_probe`, `gpu_3d_status`, `hdmi_connected`, `info`, `mjpeg_demo_stream_open`, `mjpeg_stream_blit`, `mjpeg_stream_close`, `mjpeg_stream_commit`, `mjpeg_stream_open`, `mjpeg_stream_switch_to_demo`, `mjpeg_stream_upload`, `open`, `open_hdmi`, `open_usb`, `raw_stream_blit`, `raw_stream_close`, `raw_stream_commit`, `raw_stream_open`, `raw_stream_upload`, `read`, `read_usb`, `stream_mjpeg`, `stream_worker_has_frames`, `sw_render_cube`, `usb_present`, `use_usb` |
 | `_crypto` | `sha256` |

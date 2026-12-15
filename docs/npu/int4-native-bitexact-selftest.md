@@ -219,7 +219,7 @@ relocated: the DPU produces exactly one 8-element output atom.
 ### ROOT CAUSE — captured regcmd is truncated at DPU_DST_BASE
 
 Decoding `1536x8960x5600_m10` task1 (63 ops) against the vendor generator
-[`tools/rknpu_int8_gen/vendor/npu_matmul.c`](../../tools/rknpu_int8_gen/vendor/npu_matmul.c)
+`tools/rknpu_int8_gen/vendor/npu_matmul.c` (not in this repository; fetched locally)
 `gen_matmul_task` (108 ops): **our capture ends at `DPU_DST_BASE_ADD` (0x4020,
 generator ops[57]). ops[58]–[104] — the entire DPU output write-DMA config — are
 MISSING.** The load-bearing one is **`DPU_WDMA_SIZE_0` (0x4058) = channel_wdma =

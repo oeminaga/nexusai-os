@@ -465,7 +465,7 @@ FONT_TEST_DISK := $(FONT_TEST_DIR)/disk.img
 test-fonts: font-packs ## QEMU: font library — list, install/refuse, UI font on an NXUI window, medical window unchanged, Python font=, sample, remove, audit rows; boot 2 restores
 	@test -f $(FONT_PACK_DIR)/inter-regular.nxf -a -f $(FONT_PACK_DIR)/jetbrains-mono-regular.nxf -a -f $(FONT_PACK_DIR)/noto-serif-regular.nxf \
 		|| { echo "test-fonts: font packs missing (make font-packs needs network once)"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(FONT_TEST_DIR)
 	@mkdir -p $(FONT_TEST_ROOT)/system/fonts $(FONT_TEST_ROOT)/var/fonttest
 	@cp $(FONT_PACK_DIR)/inter-regular.nxf $(FONT_PACK_DIR)/inter-bold.nxf $(FONT_PACK_DIR)/noto-serif-regular.nxf $(FONT_TEST_ROOT)/system/fonts/
@@ -680,7 +680,7 @@ test-nxdev: ## Host: nxdev CLI argument, transfer, verification and result-handl
 test-nxdev-e2e: test-nxdev ## QEMU: nxdev over authenticated SSH/SFTP — Python/Wasm deploy+run, file round-trip and config
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519
 	@[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519
 	@NEXUSAI_ALLOW_CLASSICAL=1 \
@@ -696,7 +696,7 @@ test-nxdev-e2e: test-nxdev ## QEMU: nxdev over authenticated SSH/SFTP — Python
 test-app-new: ## QEMU: an app project from the editor's New App command is pushed and run in its sandbox (template window, sandbox file round-trip); not in test-qemu-ci
 	@cd tools/vscode-nexusai && node --test test/app.test.js >/dev/null
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519
 	@[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519
 	@NEXUSAI_ALLOW_CLASSICAL=1 \
@@ -711,7 +711,7 @@ test-app-new: ## QEMU: an app project from the editor's New App command is pushe
 .PHONY: test-sftp
 test-sftp: ## QEMU: SFTP server vs a real OpenSSH sftp client (sizes to 5 MiB, overwrite, resume, rename, refusals, paths, 2 sessions, transfer held behind a GUI app); not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519
 	@[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519
 	@NEXUSAI_ALLOW_CLASSICAL=1 \
@@ -740,7 +740,7 @@ test-driver-library: test-nxdrv ## Host: publisher certificates, package/catalog
 .PHONY: test-driver-e2e
 test-driver-e2e: test-nxdrv ## QEMU: signed EL0/EL1 deploy, PnP reconnects, scoped I/O, native IRQ/deinit, bad signature, boot restore
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519
 	@[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519
 	@NEXUSAI_ALLOW_CLASSICAL=1 \
@@ -1637,7 +1637,7 @@ run-hvf-gui:
 		echo "run-hvf-gui: HVF not entitled on this qemu — the same image + flags run under TCG (slower)"; \
 	fi
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 		cargo build --target $(CARGO_BUILD_TARGET) --features qemu-hvf,display-virtio-gpu
@@ -2326,7 +2326,7 @@ prepare-llm-real-image:
 	@# rendered as .notdef boxes on the real-model HVF path.
 	$(call stage_unifont,$(LLM_REAL_BOOT_ROOT),prepare-llm-real-image)
 	$(call stage_fonts,$(LLM_REAL_BOOT_ROOT),prepare-llm-real-image)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@# NEXUSAI_CONSOLE_NOTICES=1 (2026-10-27 console-notices gate, see test-cli):
 	@# the LLM-image scenarios grep boot/status lines from the serial
 	@# transcript, so this image keeps the build-time notices default ON.
@@ -2614,7 +2614,7 @@ prepare-run-llm-image:
 	@# non-ASCII text (CJK / Cyrillic / Greek / accented Latin) for LLM output.
 	$(call stage_unifont,$(RUN_LLM_BOOT_ROOT),prepare-run-llm-image)
 	$(call stage_fonts,$(RUN_LLM_BOOT_ROOT),prepare-run-llm-image)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	CARGO_TARGET_DIR=$(RUN_LLM_TARGET_DIR) \
@@ -4126,7 +4126,7 @@ smoke-llm:
 
 .PHONY: test-rtos
 test-rtos: ## QEMU: RTOS policy, idle sleep, ELF argv/exit status, and two-worker pre-emption/IPC/SIMD
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=rtos-el0-test DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4141,7 +4141,7 @@ test-cli: ## QEMU: CLI + storage lifecycle, demo clip, MicroPython, RAM report (
 	# greps boot/status lines (e.g. `nexusai: serror: left masked`) from the
 	# serial transcript; those print before any runtime `console notices on`
 	# could take effect, so the default-on must be baked in at build time.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4158,7 +4158,7 @@ test-cli: ## QEMU: CLI + storage lifecycle, demo clip, MicroPython, RAM report (
 # Same boot prerequisites as test-cli (provisioned FS seed, virtio-gpu build).
 .PHONY: test-log-storage
 test-log-storage: ## QEMU: persisted console/event/chain logging + audit verify (prompt-driven)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4178,7 +4178,7 @@ EFS2_MIG_DISK := $(STATE_DIR)/efs2-migration.img
 EFS2_PROBATION_DISK := $(STATE_DIR)/efs2-probation.img
 .PHONY: test-efs2-migration
 test-efs2-migration: ## QEMU: an OTA probation boot keeps a v5 EFS2 volume v5, the confirmed boot migrates it in place to v6; a failed mount degrades (never formats); local format resolves it
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4243,7 +4243,7 @@ CERT_TEST_MKBUNDLE = cargo run --locked --quiet -p nxcert-bundle --features allo
 .PHONY: test-cert-bundle
 test-cert-bundle: ## QEMU: certificate trust bundle accept/refusal matrix + audit rows, bundle zero-trust client policy over mTLS FHIR (grant, fp/serial revoke, live-session close, local rev-add, v1 downgrade); boot 2 restores seq 5 + restrictions
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(CERT_TEST_DIR)
 	@mkdir -p $(CERT_TEST_STAGE)
 	@$(PYTHON) -c "import json,time; from pathlib import Path; p=Path('$(CERT_TEST_DIR)'); now=int(time.time()); (p/'ca.der').write_bytes(b'\x30\x03\x02\x01\x01'); (p/'workstation.der').write_bytes(b'\x30\x03\x02\x01\x02'); (p/'recovery.der').write_bytes(b'\x30\x03\x02\x01\x03'); common={'tenant':'$(CERT_TEST_TENANT)','group':'$(CERT_TEST_GROUP)','issued_at':now,'not_after':now+31536000,'ca':['ca.der'],'recipients':[{'kind':'workstation','name':'workstation-1','cert':'workstation.der'},{'kind':'recovery','name':'recovery-1','cert':'recovery.der'}],'revoked':['aabbcc'],'identities':[]}; specs=[('good1',1,'$(CERT_TEST_GROUP)'),('good2',2,'$(CERT_TEST_GROUP)'),('othergroup',3,'$(CERT_TEST_OTHER_GROUP)'),('badsig',3,'$(CERT_TEST_GROUP)')]; [(p/(name+'.json')).write_text(json.dumps({**common,'seq':seq,'group':group})) for name,seq,group in specs]"
@@ -4286,7 +4286,7 @@ test-cert-bundle: ## QEMU: certificate trust bundle accept/refusal matrix + audi
 # UTF-8 payload, never a gated `nexusai:` status line.
 .PHONY: test-i18n
 test-i18n: ## QEMU: UTF-8 console round-trip + unmangled console.log tee (prompt-driven)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4300,7 +4300,7 @@ test-i18n: ## QEMU: UTF-8 console round-trip + unmangled console.log tee (prompt
 # beyond the HIPAA boot gate).  Same boot prerequisites as test-cli.
 .PHONY: test-repl
 test-repl: ## QEMU: MicroPython REPL — banner, multiline blocks, per-mode history + persistence (prompt-driven)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4318,7 +4318,7 @@ test-repl: ## QEMU: MicroPython REPL — banner, multiline blocks, per-mode hist
 # serial transcript.
 .PHONY: test-fault-response
 test-fault-response:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4336,7 +4336,7 @@ test-fault-response:
 # that in QEMU; the guest must outlive the i6300esb timeout.
 .PHONY: test-fault-no-irq
 test-fault-no-irq: ## QEMU: watchdog petted with the timer IRQ undelivered (5B no-BL31 chain)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4401,7 +4401,7 @@ test-time:
 	# rejection, SNTP sync against tools/time_test/sntp_server.py via the
 	# SLiRP host alias 10.0.2.2, spoofed-origin rejection.  Same boot
 	# prerequisites as test-cli (provisioned FS seed, virtio-gpu build).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4428,7 +4428,7 @@ test-edit-cli:
 	# Keystrokes go through a single long-lived pipe writer with sleeps between
 	# chunks — the editor owns the RX FIFO once open, and dropping several
 	# printf writers onto the fifo risks losing bytes mid-sequence.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4485,7 +4485,7 @@ test-ota-delivery: ## QEMU: OTA doorbell fetch/stage + BCB check (single boot)
 	# IS virtio-backed on QEMU (the old "RAM-backed" note was wrong): since
 	# 2026-10-10 (gap review N1) EFS2 mounts past the 72 MiB OTA window when
 	# the disk fits both, hence 128 MiB; on 64 MiB the doorbell refuses.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_OTA_TRUSTED_PUBKEY=$(shell $(PYTHON) -c "print(open('tests/fixtures/ota/fixture_ed.pub','rb').read().hex())") \
@@ -4538,7 +4538,7 @@ test-ota-delivery: ## QEMU: OTA doorbell fetch/stage + BCB check (single boot)
 # Not yet wired into any CI workflow — `make`-only today, a follow-up.
 .PHONY: test-ota-ab
 test-ota-ab: ## QEMU: multi-boot A/B harness — Probation/auto-confirm/Reject/Adopted/RolledBack/StagedNotArmed/NotChosen (OTA-8b)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_OTA_TRUSTED_PUBKEY=$(shell $(PYTHON) -c "print(open('tests/fixtures/ota/ota2_fixture.pub','rb').read().hex())") \
@@ -4561,7 +4561,7 @@ test-net-routing: ## QEMU: DHCP-driven routing, ARP pin, static config (NET)
 	# switch back to DHCP.  Same boot prerequisites as test-ota-delivery.
 	# NEXUSAI_OTA_ALLOW_CLASSICAL is intentional N-1 migration coverage;
 	# production builds leave it unset and accept only NXOTAMF2.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_OTA_TRUSTED_PUBKEY=$(shell $(PYTHON) -c "print(open('tests/fixtures/ota/fixture_ed.pub','rb').read().hex())") \
@@ -4579,7 +4579,7 @@ test-net-autoaddr: ## QEMU: baked static address (NET_STATIC) is up at boot, DHC
 	# kernel::netcfg applies when no /etc/net.conf exists.  Blank disk, so
 	# the boot must use the build default.  The RFC 3927 link-local
 	# fallback is RK3588-only (QEMU keeps the SLiRP plan) — host-tested.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_NET_STATIC="192.168.76.60/24 gw 192.168.76.2 dns 192.168.76.3" \
@@ -4593,7 +4593,7 @@ test-http3: ## QEMU: HTTP/3 client vs quic-go via SLiRP (pinning, probe, mode)
 	# (quic-go, an independent QUIC + HTTP/3 stack) on a host UDP port.  Proves
 	# the leaf pin is enforced over QUIC (strict + no pin = refused, pin added =
 	# HTTP 200) and that `net http3 on` persists.  Skips without Go.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4614,7 +4614,7 @@ test-quic-interop: ## Host: QUIC/HTTP3 client vs quic-go (handshake, 256 KiB, lo
 	QUIC_INTEROP=$$A1 QUIC_INTEROP_RETRY=$$A2 cargo test --target $(HOST_TARGET) --test quic_interop
 
 test-pip-cli:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4664,7 +4664,7 @@ test-pip-cli:
 
 .PHONY: test-voice-python
 test-voice-python: ## QEMU: the `voice` Python module imports, cuts text into pieces and refuses cleanly with no codec, voice or model
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4677,7 +4677,7 @@ test-voice-python: ## QEMU: the `voice` Python module imports, cuts text into pi
 ## AttributeError (python-runtime-gui-08/v01, APPX python-runtime-gui-v02).
 .PHONY: test-python-shim-truth
 test-python-shim-truth: ## QEMU: stdlib/shim/cloud truth of the device Python surface
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4711,7 +4711,7 @@ test-sklearn-pipeline: test-sklearn-export ## MicroPython + two-boot QEMU: pipel
 	@$(PYTHON) tools/sign_config.py sign --key $(SKLEARN_TEST_DIR)/key.pem --mldsa-key $(SKLEARN_TEST_DIR)/pq.pem --file $(SKLEARN_TEST_DIR)/host.nxsk.json --device-path /opt/nxmodels/host.nxsk.json --role config --counter 1
 	@OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 $(SKLEARN_HOST_PYTHON) tools/sklearn_export.py --model $(SKLEARN_TEST_DIR)/kernel.joblib --out $(SKLEARN_TEST_DIR)/kernel.nxsk.json --check-input $(SKLEARN_TEST_DIR)/rows.json
 	@$(PYTHON) tools/sign_config.py sign --key $(SKLEARN_TEST_DIR)/key.pem --mldsa-key $(SKLEARN_TEST_DIR)/pq.pem --file $(SKLEARN_TEST_DIR)/kernel.nxsk.json --device-path /opt/nxmodels/kernel.nxsk.json --role config --counter 1
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONF_VERIFY_PUBKEY="$$($(PYTHON) tools/sign_config.py pubkey-hex --key $(SKLEARN_TEST_DIR)/key.pem)" \
@@ -4721,7 +4721,7 @@ test-sklearn-pipeline: test-sklearn-export ## MicroPython + two-boot QEMU: pipel
 
 .PHONY: test-hw-bus
 test-hw-bus: ## QEMU: I2C/SPI app access on the empty (non-5B) bus table — bus list, i2c scan refusal, machine.I2C ENODEV, struct, memoryview
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4730,7 +4730,7 @@ test-hw-bus: ## QEMU: I2C/SPI app access on the empty (non-5B) bus table — bus
 
 .PHONY: test-group-dual
 test-group-dual: ## QEMU: two boards with vendor lines (tools/group_witness_emu.py as arbiter): a killed leader is fenced and the select line moves; Ethernet cut with both alive keeps the arbiter's choice; then no witness = manual takeover only, agent refused; lab bench builds; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@mkdir -p $(STATE_DIR)
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4744,7 +4744,7 @@ test-group-dual: ## QEMU: two boards with vendor lines (tools/group_witness_emu.
 
 .PHONY: test-group
 test-group: ## QEMU: three-member redundancy group on a hub - one leader, a hung leader (SIGSTOP) replaced and owning nothing when it resumes, an isolated leader lets go, same group log after healing; lab-no-mfa build; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@mkdir -p $(STATE_DIR)
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4753,7 +4753,7 @@ test-group: ## QEMU: three-member redundancy group on a hub - one leader, a hung
 
 .PHONY: test-group-single
 test-group-single: ## QEMU: redundancy group on one instance - not a member on the default address, standby once given a member address, never owns outputs alone, sign-in refusals; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@mkdir -p $(STATE_DIR)
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4762,7 +4762,7 @@ test-group-single: ## QEMU: redundancy group on one instance - not a member on t
 
 .PHONY: test-camera-two
 test-camera-two: ## QEMU: two-USB-camera verbs with no camera — camera list / use / both refuse cleanly; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4788,7 +4788,7 @@ test-llm-dense-pool: ## QEMU (TCG smp=8): dense Qwen2.5-1.5B with live worker co
 .PHONY: test-membench-par
 test-membench-par: ## QEMU (TCG smp=8): membench par on live worker cores + npu pool primary on|off; pool state restored
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4796,7 +4796,7 @@ test-membench-par: ## QEMU (TCG smp=8): membench par on live worker cores + npu 
 
 .PHONY: test-open-builtin test-img-ops test-source-integrity
 test-nxgraph-python: ## QEMU: NXGraph from device Python — nn.NxModel runs the seg_tiny decoder vs its onnxruntime golden
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4806,7 +4806,7 @@ test-nxgraph-python: ## QEMU: NXGraph from device Python — nn.NxModel runs the
 .PHONY: test-interaction-log
 test-interaction-log: ## QEMU: interaction log (LOG-007) - ssh/dhcp flows, failed local inference row, console verb rows, request numbers, dag run step rows, config mirror, filters, chain verify, second boot continues the chain with boot=2; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519
 	@[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519
 	@NEXUSAI_ALLOW_CLASSICAL=1 \
@@ -4821,7 +4821,7 @@ test-interaction-log: ## QEMU: interaction log (LOG-007) - ssh/dhcp flows, faile
 .PHONY: test-interaction-backup
 test-interaction-backup: ## QEMU: interaction log raw regions (io-log-backup) - unmarked regions never written, backup + collector rings, sealed level-3 text opened by tools/iolog_tool.py, settings, no-store flag, refill at boot; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR) $(STATE_DIR)/interaction-backup-empty
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -f $(STATE_DIR)/interaction-backup-test.img
 	@rm -rf $(STATE_DIR)/iolog-test-key && $(PYTHON) tools/iolog_tool.py keygen $(STATE_DIR)/iolog-test-key >/dev/null
 	@NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4845,7 +4845,7 @@ test-interaction-backup: ## QEMU: interaction log raw regions (io-log-backup) - 
 
 test-interaction-collector: ## QEMU: interaction-log collector on an emulated NVMe SSD and eMMC (sdhci-pci) - unmarked never written, foreign-key refused, NVMe preferred, failover to eMMC with a collector-switch row, no-NVMe boot; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR) $(STATE_DIR)/interaction-backup-empty
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -f $(STATE_DIR)/interaction-collector-boot.img
 	@rm -rf $(STATE_DIR)/iolog-test-key && $(PYTHON) tools/iolog_tool.py keygen $(STATE_DIR)/iolog-test-key >/dev/null
 	@NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4865,7 +4865,7 @@ test-interaction-collector: ## QEMU: interaction-log collector on an emulated NV
 
 .PHONY: test-screen-capture
 test-screen-capture: ## QEMU: shot screen|console + rec screen|console as background jobs, gui.screenshot; files checked on device
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4873,7 +4873,7 @@ test-screen-capture: ## QEMU: shot screen|console + rec screen|console as backgr
 	@$(PYTHON) tools/qemu_harness/run_scenario.py screen_capture --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/screen-capture-serial.log
 
 test-open-builtin: ## QEMU: whole-file open() builtin — write/read/append/binary/os.open + error contract
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4881,7 +4881,7 @@ test-open-builtin: ## QEMU: whole-file open() builtin — write/read/append/bina
 	@$(PYTHON) tools/qemu_harness/run_scenario.py open_builtin --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/open-builtin-serial.log
 
 test-img-ops: ## QEMU: cv2 frame operations in the kernel (resize/crop/blur/threshold/absdiff/histogram), numbered USB cameras absent; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4889,7 +4889,7 @@ test-img-ops: ## QEMU: cv2 frame operations in the kernel (resize/crop/blur/thre
 	@$(PYTHON) tools/qemu_harness/run_scenario.py img_ops --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/img-ops-serial.log
 
 test-source-integrity: ## QEMU: source images only overlaid - medimage filters return derived images, screen captures say they are composites; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4906,7 +4906,7 @@ test-detect: ## QEMU: real-time detection pipeline mechanics - synthetic 1080p/4
 	@$(PYTHON) tools/qemu_harness/run_scenario.py detect --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/detect-serial.log
 
 test-nxui: ## QEMU: NXUI window end to end — typed form appends a JSON record, Python handler fires (QMP keyboard)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4916,7 +4916,7 @@ test-nxui: ## QEMU: NXUI window end to end — typed form appends a JSON record,
 test-gui-chat-badge: ## QEMU: "one field full name ... barcode ... save in a text file" typed at the console -> badge, Code 128, entries appended, evaluation printed once
 	# 2026-11-04 board transcript: First/Last name defaults, QR, no file,
 	# evaluation + plan printed twice.  No model on this image: keyword route.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4926,7 +4926,7 @@ test-gui-chat-badge: ## QEMU: "one field full name ... barcode ... save in a tex
 	@$(PYTHON) tools/qemu_harness/run_scenario.py gui_chat_badge --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-chat-badge-serial.log
 
 test-gui-templates: ## QEMU: generic GUI templates on the NXUI engine - confirm, counter, clock, alert typed at the console
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -4937,7 +4937,7 @@ test-gui-templates: ## QEMU: generic GUI templates on the NXUI engine - confirm,
 
 test-gui-resolutions: ## QEMU: resolution matrix — every tier mode-sets on virtio-gpu, WM demo renders at the scale-ladder tiers, frames increase, invalid modes rejected
 	@# Provisioned FS seed at build time: the default ephemeral-key build halts on the HIPAA seed gate before the CLI (same prerequisite as test-cli).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4946,7 +4946,7 @@ test-gui-resolutions: ## QEMU: resolution matrix — every tier mode-sets on vir
 
 test-gl-software: ## QEMU: GLES stack on the software backend — no host 3D, gl-demo full pipeline gl_error=0x0 accel=cpu, fixed-point 3d-demo
 	@# Same provisioned-seed prerequisite as test-gui-resolutions.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4954,7 +4954,7 @@ test-gl-software: ## QEMU: GLES stack on the software backend — no host 3D, gl
 	@$(PYTHON) tools/qemu_harness/run_scenario.py gl_software --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gl-software-serial.log
 
 test-barcode: ## QEMU: barcodes on the display — console verb, python module, NXUI widget (both renderers); decodes screenshots when zxing-cpp is installed
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4964,7 +4964,7 @@ test-barcode: ## QEMU: barcodes on the display — console verb, python module, 
 .PHONY: test-screensaver
 test-screensaver: ## QEMU: screensaver on the idle logo screen — comes up after the timeout, animates, key and pointer restore the logo, a GUI is never covered
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4994,7 +4994,7 @@ app-sign: ## Sign an app manifest: APP=<name> KEY=<priv.pem> PQ_KEY=<pq.pem> SCR
 test-wasm-app: ## QEMU: Wasm app sandbox — exit codes, traps, limits, Ctrl-C, OOM, bad modules; boot 2: signed grants, bad signature, tampered module
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=wasm-apps DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5005,7 +5005,7 @@ test-wasm-app: ## QEMU: Wasm app sandbox — exit codes, traps, limits, Ctrl-C, 
 test-example-apps: ## QEMU: example apps (example-apps) are in place after boot with nothing pushed — six Python apps + Wasm hello run; boot 2 keeps an operator's replaced copy; agent origin (fault as-agent) cannot write an app's main.py or move a folder into /sandbox; fault-injection build; not in test-qemu-ci
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=wasm-apps,example-apps,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5024,7 +5024,7 @@ test-mdm: ## QEMU: signed management profile (nxmdm 1) - picked up by itself, st
 	# Never a shipped image.
 	$(PYTHON) -m pytest -q tests/python/test_nxmdm.py
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(MDM_TEST_DIR)
 	@mkdir -p $(MDM_TEST_ROOT)
 	@$(PYTHON) tools/sign_config.py keygen --out $(MDM_TEST_DIR)/key.pem >/dev/null
@@ -5046,7 +5046,7 @@ test-mdm: ## QEMU: signed management profile (nxmdm 1) - picked up by itself, st
 .PHONY: test-startup-app
 test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (unknown app, agent origin, console write to the kernel-only file), boot 2 runs the chosen app by itself, boot 3 a key cancels it; changes need an Admin sign-in; lab-no-mfa + fault-injection build; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=example-apps,fault-injection,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5055,7 +5055,7 @@ test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (
 .PHONY: test-user-admin
 test-user-admin: ## QEMU: device users — bootstrap admin, TOTP confirm, --by add, refusals (bad creds, last admin, replay), no secret in console.log; boot 2: users persisted
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build >/dev/null
@@ -5064,7 +5064,7 @@ test-user-admin: ## QEMU: device users — bootstrap admin, TOTP confirm, --by a
 .PHONY: test-lab-no-mfa
 test-lab-no-mfa: ## QEMU: lab-only lab-no-mfa build — boot warning, admin confirms with 000000, usb share enable, wrong password still refused, skip audited; not in CI
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=usb-mtp,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5074,7 +5074,7 @@ test-lab-no-mfa: ## QEMU: lab-only lab-no-mfa build — boot warning, admin conf
 test-usb-mtp: ## QEMU: USB recording export (usb-mtp) — sharing off by default, Admin-only enable, role gate, rec export sha256, sign-in refusals, loopback MTP (no storage before sign-in, AE-2 zip decrypts with pyzipper, partial = whole, writes refused), revoke on user remove, plain mode attested, audit events
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "import pyzipper" 2>/dev/null || { echo "test-usb-mtp: needs pyzipper ($(PYTHON) -m pip install pyzipper)"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=usb-mtp DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5084,7 +5084,7 @@ test-usb-mtp: ## QEMU: USB recording export (usb-mtp) — sharing off by default
 test-usb-msc: ## QEMU: USB read-only drive (usb-mtp) — in-kernel Bulk-Only loopback through usb_msc_transport: no medium before sign-in, becoming-ready -> medium-changed -> ready, INQUIRY / READ CAPACITY / MODE SENSE write-protect, WRITE(10) refused, exFAT boot checksum + root listing, zip read through its clusters decrypts with pyzipper, one object_read per file, re-presentation with a new serial, stop mid-READ, empty volume, home scope allowlist
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "import pyzipper" 2>/dev/null || { echo "test-usb-msc: needs pyzipper ($(PYTHON) -m pip install pyzipper)"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=usb-mtp DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5101,7 +5101,7 @@ USB_CERT_OPENSSL ?= /opt/homebrew/opt/openssl@3/bin/openssl
 .PHONY: test-usb-cert
 test-usb-cert: ## QEMU: USB cert mode — auth/failure matrix, neutral MSC/MTP objects, 3 files × 3 OpenSSL 3 keys + wrong-key/tag refusal, INDEX CSV/key independence, unplug/eject + audit; not in CI
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(USB_CERT_TEST_DIR)
 	@CMS_CHECK_OPENSSL=$(USB_CERT_OPENSSL) $(PYTHON) tools/qemu_harness/scenarios/usb_cert.py --prepare $(USB_CERT_TEST_DIR)
 	@$(CERT_TEST_MKBUNDLE) keygen $(USB_CERT_TEST_DIR)/root
@@ -5181,7 +5181,7 @@ test-cert-sync: ## LOCAL (Docker): board check-in vs the real certsvc dev stack 
 	cleanup; \
 	rm -f $(STATE_DIR)/cert-sync-serial.log*; \
 	mkdir -p $(STATE_DIR) $(CERT_SYNC_STAGE); \
-	$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"; \
+	$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"; \
 	[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519; \
 	$(PYTHON) tools/cert_e2e/stack.py up; \
 	$(PYTHON) tools/cert_e2e/bootstrap.py; \
@@ -5221,7 +5221,7 @@ test-exfat-view: ## host: generated exFAT volume checked by the OS's own tools (
 .PHONY: test-usb-signin
 test-usb-signin: ## QEMU: USB sign-in window (usb-mtp) — QMP-typed username/password/code into `usb share window`, wrong code audited session_denied, right code starts the session, closing the window ends it (stopped), no password or passphrase on the serial line
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@# NEXUSAI_CONSOLE_NOTICES=1: the scenario waits on the window's
 	@# `usb: share started ... from the sign-in window` status note.
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
@@ -5234,7 +5234,7 @@ test-usb-signin: ## QEMU: USB sign-in window (usb-mtp) — QMP-typed username/pa
 test-safety-host-link: ## QEMU: safety link host side — kernel vs the safety MCU emulator (real alarm core) over virt's second UART: link up, device numerics, ASYSTOLE on the alarm bar, MCU display-failure verdicts, MCU restart
 	@mkdir -p $(STATE_DIR)
 	@cargo build --locked --manifest-path tools/safety_mcu_emu/Cargo.toml --target $(HOST_TARGET) >/dev/null 2>&1 || { echo "test-safety-host-link: emulator build failed"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DEV_FEATURE=safety-link-qemu DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5242,7 +5242,7 @@ test-safety-host-link: ## QEMU: safety link host side — kernel vs the safety M
 	$(PYTHON) tools/qemu_harness/run_scenario.py safety_link --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/safety-link-serial.log
 
 test-medical-gui: ## QEMU: medical monitor end to end — vitals sim, `monitor anesthesia_or` sweep moves / numerics stable (QMP screendump), lead_off, unknown + limit-widened presets refused
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5307,7 +5307,7 @@ test-sensor-agent: ## QEMU: an agent origin (test verb `fault as-agent`) cannot 
 	@$(PYTHON) tools/qemu_harness/run_scenario.py sensor_agent --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/sensor-agent-serial.log
 
 test-fw: ## QEMU: firewall CLI surface
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5336,7 +5336,7 @@ test-signed-config:
 test-sshd: ## QEMU: sshd lifecycle + UTF-8 shell round-trip + SSH brute-force lockout with a real OpenSSH client
 	# HIPAA-mode kernels halt without a provisioned FS root seed; generate a
 	# reusable bench seed and bake it in (same pattern as test-gui-python).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	# KEYS (2026-09-29): the listener stays closed unless the ssh-admin role key
 	# (0xD606) is provisioned, so bake in a bench admin key.  The scenario's
 	# brute-force client uses a separate throwaway key that must be refused.
@@ -5360,7 +5360,7 @@ test-sshd-pqc: ## Host + QEMU: authenticated ML-KEM/ML-DSA KEX, default algorith
 	# Stock OpenSSH has no ssh-mldsa-65 client, so the network scenario proves
 	# negotiation/refusal only and never claims an ML-DSA login.
 	cargo test --manifest-path third_party/sunset/Cargo.toml --locked --target $(HOST_TARGET) --features mldsa,mlkem
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@$(PYTHON) tools/provision_ssh_pq.py --out-dir $(STATE_DIR)
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -5374,7 +5374,7 @@ test-tls-client-pqc: ## QEMU: outbound TLS client negotiates X25519MLKEM768 agai
 	# a completed handshake through the CONNECT shim is proof the kernel's
 	# client offered and finished X25519MLKEM768 (RFC 10024).  Same bench
 	# seed as test-sshd-pqc; HIPAA mode stays on (the leaf cert is pinned).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@mkdir -p $(STATE_DIR)
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -5409,7 +5409,7 @@ test-svc-cli:
 	# over the serial console.  Same boot prerequisites as test-cli
 	# (provisioned FS seed + virtio-gpu build); virtio-net for DHCP.
 	# Run a subset with SVC_PHASES=status,ctrl-c.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -5421,7 +5421,7 @@ test-rng:
 	# ENT (gap review 2026-09-29 security-crypto-trust-05/06/v05): crypto POST,
 	# explicit entropy init (pre-init-draws=0), rng CLI, and the HIPAA halt on
 	# a CPU without FEAT_RNG.  Same boot prerequisites as test-cli.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5462,7 +5462,7 @@ test-rng:
 	@echo "test-rng: PASS"
 
 test-cloud:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5514,7 +5514,7 @@ test-vga-cli-rpi:
 	@# MMIO read → sync external abort on QEMU virt): src/drivers/display_rpi.rs.
 	@# Also fixed the qemu/cat pid capture — the (cmd &) ; pid=$$! pattern lost
 	@# the pid and leaked a spinning QEMU on every failed run.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -f /tmp/edgevga.in /tmp/edgevga.out $(STATE_DIR)/vga-serial-rpi.log
 	@mkdir -p $(STATE_DIR)
 	@mkfifo /tmp/edgevga.in /tmp/edgevga.out
@@ -5544,7 +5544,7 @@ test-vga-cli-rpi:
 
 test-vga-cli-rk3588:
 	@# 2026-10-28: seed + -m 512M prerequisites as in test-vga-cli-rpi.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -f /tmp/edgevga.in /tmp/edgevga.out $(STATE_DIR)/vga-serial.log
 	@mkdir -p $(STATE_DIR)
 	@mkfifo /tmp/edgevga.in /tmp/edgevga.out
@@ -5577,7 +5577,7 @@ test-vga-cli-all:
 	@$(MAKE) test-vga-cli-rk3588
 
 test-vga-headless:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5626,7 +5626,7 @@ test-python: test-sshd-hardening-cli test-nxdev test-nxdrv test-gui-python ## Mi
 	@bash tests/python/run_python_tests.sh
 
 test-gui-python:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5643,7 +5643,7 @@ test-gui-python-ci: ## Headless GUI Python suite
 	@bash tests/gui_python/run_gui_ci_tests.sh
 
 test-rag:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -5652,7 +5652,7 @@ test-rag:
 test-llm-selftest: ## QEMU: NPU stub offload self-test
 	# HIPAA-mode kernels halt without a provisioned FS root seed; generate a
 	# reusable bench seed and bake it in (same pattern as test-gui-python).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -5705,7 +5705,7 @@ test-stt: ## QEMU: `listen <file.wav>` transcribes the JFK clip; refusals, 30 s 
 	# never land on the pack.  Not in test-qemu-ci: needs the 73 MiB pack
 	# (make download-whisper-tiny pack-whisper-tiny).
 	@test -f $(WHISPER_TINY_PACK) || { echo "test-stt: run 'make download-whisper-tiny pack-whisper-tiny' first"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features stt >/dev/null
@@ -5741,7 +5741,7 @@ test-llm-moe: ## QEMU: MoE (OLMoE arch, pack v4) load + greedy decode determinis
 	# (--region-end-lba): an unconfined volume spans the whole device and the
 	# boot-time log/audit writes land ON the pack (found 2026-11-06 via the
 	# streamed-MoE window corruption).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -5768,7 +5768,7 @@ test-edit-ai: ## QEMU: editor Ask-AI panel (^T) request/review/accept/undo/inter
 	# (instruction + file context + request) does not fit test-llm-moe's 64.
 	# The pack's output is noise; the scenario checks the panel's loop around
 	# a real decode, not the text.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -5794,7 +5794,7 @@ test-llm-moe-q2s: ## QEMU/HVF: real OLMoE Q2S (2-bit experts) pack load + greedy
 	# of the format.  Scenario asserts the family label and greedy determinism;
 	# the status grep below pins residency (no "low heap" streaming notice).
 	@test -f $(OLMOE_Q2S_PACK) || { echo "test-llm-moe-q2s: missing $(OLMOE_Q2S_PACK) — run 'make pack-olmoe-q2s' first"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_RAM_GB=12 \
@@ -5822,7 +5822,7 @@ QWEN25_05B_Q8_DISK := $(STATE_DIR)/qwen25-05b-q8-disk.img
 .PHONY: test-llm-q8
 test-llm-q8: ## QEMU/HVF: real dense Q8 pack (Qwen2.5-0.5B) load + selftest + deterministic answers on the CPU path
 	@test -f $(QWEN25_05B_Q8_PACK) || { echo "test-llm-q8: missing $(QWEN25_05B_Q8_PACK) — run 'make download-qwen25-05b-q8 pack-qwen25-05b-q8' first"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,qemu-hvf,display-virtio-gpu >/dev/null
@@ -5846,7 +5846,7 @@ test-llm-moe-real: ## QEMU/HVF: real OLMoE-1B-7B-Instruct (pack v4 MoE) load + g
 	# model) and needs the converted pack (make download-olmoe &&
 	# make pack-olmoe — the packer streams, so a workstation with ~4 GB free
 	# RAM suffices; the 2026-11-06 eager path froze the host).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_RAM_GB=12 \
@@ -5872,7 +5872,7 @@ test-llm-moe-stream: ## QEMU/HVF: real OLMoE pack through the BOARD path (llm-st
 	# high-DRAM window), so the board image streams expert/attention weights
 	# through bounded SD windows.  This rehearsal runs the real pack in QEMU
 	# with the board's streamed-weight code path BEFORE a flash cycle.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,qemu-hvf,llm-streamed-weights >/dev/null
@@ -5891,7 +5891,7 @@ moe-route-analysis: ## QEMU/HVF: MoE routing-frequency corpus run + pruning conc
 	# off, 24-prompt mixed corpus, then dumps the MOEROUTE table and runs
 	# tools/moe_route_analysis.py over the serial log.
 	@test -f $(OLMOE_REAL_DISK) || { echo "moe-route-analysis: missing $(OLMOE_REAL_DISK) — run 'make test-llm-moe-real' once first"; exit 1; }
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_RAM_GB=12 \
@@ -5931,7 +5931,7 @@ test-planner-autoselect: ## QEMU: zero-step planner slot auto-select + script-ru
 	# auto-selects the smallest active non-chat slot and persists it.
 	# Scenario: tools/qemu_harness/scenarios/planner_autoselect.py — same
 	# boot prerequisites as test-llm-selftest (provisioned FS seed).
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -5948,7 +5948,7 @@ test-agent-route: ## QEMU: agentic seed + registry at boot, agent route, live to
 	# on this image, so `agent plan bench` is not run here (its router gate
 	# is the host golden test over PLAN_BENCH_CORPUS).  Same boot
 	# prerequisites and feature set as test-planner-autoselect.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -5961,7 +5961,7 @@ test-agent-world: ## QEMU: agent world model: vocabulary from the seed, live sna
 	# 2026-12-02 (plan docs/superpowers/plans/2026-12-01-agent-world-model.md
 	# Task 4).  Scenario: tools/qemu_harness/scenarios/agent_world.py.  Same
 	# build as test-agent-route; no model blob, so llm facts are known-false.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -5972,7 +5972,7 @@ test-agent-world: ## QEMU: agent world model: vocabulary from the seed, live sna
 .PHONY: test-agent-world-run
 test-agent-world-run: ## QEMU: world model on a real plan turn: pre-run FAIL (advisory), enforce refusal, post-run drift
 	# 2026-12-02 (plan Task 5).  Scenario: tools/qemu_harness/scenarios/agent_world_run.py.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -5984,7 +5984,7 @@ test-agent-world-run: ## QEMU: world model on a real plan turn: pre-run FAIL (ad
 test-tool-failure-flags: ## QEMU: every tool run once in a failing way must set the CLI failure flag (W1 out=fail), not print an error and report ok
 	# 2026-12-02 (training track T1 prerequisite).  tools/world_corpus/failure_audit.py;
 	# allow-list tools/world_corpus/failure_audit_allow.txt.  Same build as test-agent-world.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -6004,7 +6004,7 @@ world-corpus: ## Host+QEMU: agent world-model training corpus (W1 rows) from N p
 	# 2026-12-02 (training track T1, docs/superpowers/plans/2026-12-02-world-model-training-track.md).
 	# Generator: tools/world_corpus/run.py; rows land in $(STATE_DIR)/world_corpus/*.w1
 	# plus summary.json.  Same kernel build as test-agent-world.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -6026,7 +6026,7 @@ test-workflow-deploy: ## QEMU: deployed workflow file (nxworkflow/1) - install, 
 	# test-only `fault as-agent` verb (agent origin must be refused); never
 	# in a shipped image.  Not in test-qemu-ci.
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(WORKFLOW_TEST_DIR)
 	@mkdir -p $(WORKFLOW_TEST_ROOT)
 	@$(PYTHON) tools/qemu_harness/workflow_deploy_stage.py $(WORKFLOW_TEST_ROOT)
@@ -6055,7 +6055,7 @@ test-package-deploy: ## QEMU: agent package (nxpackage/1) - signed install with 
 	# `fault-injection` (test-only `fault as-agent`) and `lab-no-mfa`
 	# (sign-in code 000000) are never in a shipped image.  Not in test-qemu-ci.
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(PACKAGE_TEST_DIR)
 	@mkdir -p $(PACKAGE_TEST_ROOT)
 	@$(PYTHON) tools/sign_config.py keygen --out $(PACKAGE_TEST_DIR)/key.pem >/dev/null
@@ -6081,7 +6081,7 @@ test-agent-plan-run: ## QEMU: a plan turn end to end without a model (agent plan
 	# Scenario: tools/qemu_harness/scenarios/agent_plan_run.py.  No model blob
 	# on this image, so only router-planned requests are used.  Same build as
 	# test-agent-route.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -6094,7 +6094,7 @@ test-dag-view: ## QEMU: plan-run checklist via dag run --brief, dag output, plai
 	# Board 2026-11-02: plan turns printed raw JSON and full dumps; the view is
 	# the console_view pure leaf (host-tested), this scenario covers the wiring.
 	# Same build as test-agent-route.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -6106,7 +6106,7 @@ test-agent-journal: ## QEMU: agent journal console view — aligned entries, fil
 	# Board 2026-10-25: the raw journal tail dump mid-plan made plan output
 	# unreadable; the view is the console_view pure leaf (host-tested), this
 	# scenario covers the CLI wiring. Same build as test-agent-route.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -6118,7 +6118,7 @@ test-nxgraph: ## QEMU: NXGraph NPU-backend selftest
 	# test-llm-selftest — provisioned FS seed (HIPAA boot gate), QEMU boot,
 	# serial expect script asserting `ai nxgraph selftest` reports
 	# backend=stub mode=emulated with npu_matvecs>0 and PASS.
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
@@ -6681,7 +6681,7 @@ clean-images: ## Delete built images to free disk space: board images and QEMU t
 	@echo "clean-images: $(if $(filter 1,$(DRY_RUN)),listed only (DRY_RUN=1),done)"
 
 test-camera-cli:
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -6816,7 +6816,7 @@ NEXUSAI_5B_SKEL := $(STATE_DIR)/rk3588-boot/nexusai-5b-skel.img
 NEXUSAI_5B_MTP_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5b-mtp$(if $(filter 1,$(NEXUSAI_USB_GADGET)),-gadget,).img
 .PHONY: image-orangepi-5b-mtp
 image-orangepi-5b-mtp: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5B SD image with the USB-C role switch + USB recording export (usb-mtp)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	  $(MAKE) kernel-bin BOARD_FEATURE=board-orangepi-5b,usb-mtp
@@ -6880,7 +6880,7 @@ stage-mali-csffw:
 # rk3588_make_sdimage.py so it lands at the BL31 region (LBA 8192/8193).
 .PHONY: image-orangepi-5b
 image-orangepi-5b: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-auto
-	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	  $(MAKE) kernel-bin BOARD_FEATURE=board-orangepi-5b
@@ -7276,7 +7276,7 @@ image-orangepi-5b-full: check-skeleton-vb-inputs build-rk3588-bl31 ## THE Orange
 	    echo "image-orangepi-5b-full: missing Whisper pack $(STT_IMAGE_PACK) — make download-whisper-tiny pack-whisper-tiny, or STT_IMAGE_PACK=<pack> (or STT_IMAGE=0)"; \
 	    exit 1; }; \
 	fi
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_STT_DISK_BLOB_LBA=$(if $(filter 1,$(STT_IMAGE)),$(ORANGEPI5B_STT_LBA),) \
@@ -7493,7 +7493,7 @@ image-orangepi-5b-llm: check-skeleton-vb-inputs build-rk3588-bl31
 	    echo "image-orangepi-5b-llm: missing Whisper pack $(STT_IMAGE_PACK) — make download-whisper-tiny pack-whisper-tiny, or STT_IMAGE_PACK=<pack> (or STT_IMAGE=0)"; \
 	    exit 1; }; \
 	fi
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_STT_DISK_BLOB_LBA=$(if $(filter 1,$(STT_IMAGE)),$(ORANGEPI5B_STT_LBA),) \
@@ -7608,7 +7608,7 @@ KERNEL_BOARD_FEATURE ?= $(LLM_BOARD_FEATURE)
 flash-orangepi-5b-llm-kernel:
 	@uname | grep -q Darwin || { echo "flash-orangepi-5b-llm-kernel: requires macOS (diskutil)"; exit 1; }
 	@echo "flash-orangepi-5b-llm-kernel: kernel BOARD_FEATURE=$(KERNEL_BOARD_FEATURE)"
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \

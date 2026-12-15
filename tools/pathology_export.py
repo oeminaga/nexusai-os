@@ -131,7 +131,7 @@ def build_model(entry: dict, random_init: bool):
             model = timm.create_model(loader["arch"], pretrained=False,
                                       **kwargs)
             path = hf_hub_download(loader["id"], loader["weights_file"])
-            state = torch.load(path, map_location="cpu", weights_only=True)
+            state = torch.load(path, map_location="cpu", weights_only=True)  # nosemgrep: trailofbits.python.pickles-in-pytorch.pickles-in-pytorch -- weights_only=True refuses pickled code
             if isinstance(state, dict) and "model" in state \
                     and isinstance(state["model"], dict):
                 state = state["model"]
@@ -209,7 +209,7 @@ def _gigatime_state(loader: dict):
     import torch
     from huggingface_hub import hf_hub_download
     path = hf_hub_download(loader["id"], loader["weights_file"])
-    return torch.load(path, map_location="cpu", weights_only=True)
+    return torch.load(path, map_location="cpu", weights_only=True)  # nosemgrep: trailofbits.python.pickles-in-pytorch.pickles-in-pytorch -- weights_only=True refuses pickled code
 
 
 def _build_gigatime_flash(entry: dict, loader: dict, random_init: bool,

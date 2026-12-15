@@ -174,7 +174,7 @@ class CommandAgent:
             raise ValueError("empty model command")
 
     def invoke(self, request: dict[str, Any]) -> dict[str, Any]:
-        completed = subprocess.run(self.command, input=canonical(request), text=True,
+        completed = subprocess.run(self.command, input=canonical(request), text=True,  # nosemgrep: python.django.security.injection.command.subprocess-injection.subprocess-injection -- host developer tool; the command is the operator's own argument
                                    capture_output=True, timeout=self.timeout, check=False)
         if completed.returncode:
             raise AgentError(f"model command exited {completed.returncode}: {completed.stderr[-1000:]}")

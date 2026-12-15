@@ -66,8 +66,8 @@ per-task weights, per-task partial dump, sum-vs-reference (out=n%7), nonzero
 footprint + nz_idx (stride/atom detection), 4-packing sweep. Add a verb that
 runs the GENERATED regcmd (not the captured blob) through the same checks.
 Success = `pos=0` bit-exact AND `lasttask_nonzero ≈ rows*6/7` (all N rows
-written, not just 8). Board loop: `make image-orangepi-5b-llm-bl31 &&
-make flash-orangepi-5b-llm-bl31` (re-stage the gitignored
+written, not just 8). Board loop: `make image-orangepi-5b-llm &&
+make flash-orangepi-5b-llm` (re-stage the gitignored
 `1536x8960x5600_m10.rknnblob`+`.tasklens` into `assets/rknpu_matvec/` if the
 harness still needs a bundled geometry to size against).
 

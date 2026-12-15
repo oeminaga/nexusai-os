@@ -410,7 +410,7 @@ def main() -> int:
     if args.test:
         print("[live-camera] Starting ffmpeg test source...")
         ffmpeg_proc = subprocess.Popen(
-            build_ffmpeg_cmd(args, use_mjpeg, w, h, None),
+            build_ffmpeg_cmd(args, use_mjpeg, w, h, None),  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host developer tool; binary path comes from the developer's own environment
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -425,7 +425,7 @@ def main() -> int:
                 f"at {selected_cap_fps}fps..."
             )
             ffmpeg_proc = subprocess.Popen(
-                build_ffmpeg_cmd(
+                build_ffmpeg_cmd(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host developer tool; binary path comes from the developer's own environment
                     args,
                     use_mjpeg,
                     w,

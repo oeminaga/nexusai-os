@@ -19,5 +19,9 @@ pub const SCOPES: &[(&str, u64, &str)] = &[
     ("FHIR_WRITE", 0x0000000000020000, "FHIR write"),
     ("FHIR_GRAPHQL", 0x0000000000040000, "FHIR GraphQL"),
     ("DICOM_QUERY", 0x0000000000080000, "DICOM query (C-FIND)"),
-    ("FHIR_PATIENT_READ", 0x0000000000100000, "FHIR patient data read"),
+    (
+        "FHIR_PATIENT_READ",
+        0x0000000000100000,
+        "FHIR patient data read",
+    ),
 ];

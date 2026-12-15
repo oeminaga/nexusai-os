@@ -11,5 +11,5 @@ MP_URL=https://github.com/micropython/micropython.git
 MP_BASE_TAG=v1.22.2
 MP_BASE_COMMIT=8cd15829e293f01dae91b6a2d4a995bfaeca887b
 MP_PATCH=tools/third_party/patches/micropython/0001-nexusai-port-nlr-vm-pystack-hardening.patch
-MP_PATCH_SHA256=4442d57d83f14bd01c817af7a1c2ef88bbd386a8ff4538cd2f880e38f0bc78f0
-MP_EXPECTED_TREE=bb3577ea079e0f2770364922bdafd4ec82c42fd2
+MP_PATCH_SHA256=56ef3b6efe726332f8494de23d94352e3a24d03324dc8f75ed5697cd7b86c78c
+MP_EXPECTED_TREE=af71a1908b56c9dce21fe325c5a1c394573fc540

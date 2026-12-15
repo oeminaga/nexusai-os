@@ -13,6 +13,7 @@ IGNORES=(
   RUSTSEC-2023-0071  # rsa 0.9 Marvin; fix needs rsa 0.10 migration
   RUSTSEC-2025-0134  # rustls-pemfile unmaintained, no safe upgrade
   RUSTSEC-2026-0459  # libsqlite3-sys: lockfile-only (sqlx macros), never built
+  RUSTSEC-2026-0620  # curve25519-dalek 4.1.3 AVX-512 backend: nightly-only, never built on stable
   RUSTSEC-2024-0436  # paste unmaintained: proc-macro of rustls-rustcrypto, optional tls-rustcrypto only
 )
 

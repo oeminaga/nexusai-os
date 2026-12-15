@@ -195,7 +195,7 @@ def main():
             cmd += ["--batch", str(batch)]
         cmd += [str(rows), str(cols), str(out_path)]
         print(f"  gen:    {filename}  ({model})")
-        result = subprocess.run(cmd)
+        result = subprocess.run(cmd)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host developer tool; binary path comes from the developer's own environment
         if result.returncode != 0:
             print(f"ERROR: generator failed (rc={result.returncode}) for: "
                   f"{' '.join(cmd)}", file=sys.stderr)

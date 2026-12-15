@@ -340,7 +340,7 @@ Current release state: **not production-ready**. See
     rehearses the BOARD path (llm-streamed-weights windowed reads, and since
     the residency carve-out it also proves MoE packs stream under the
     require-resident DEFAULT — `header_is_moe` exempts MoE from the refusal,
-    dense packs keep it).  Board image: `make image-orangepi-5b-moe` builds a
+    dense packs keep it).  Board image: `make image-orangepi-5b-full` (formerly `image-orangepi-5b-moe`) builds a
     UNIFIED card — dense primary + planner resident, OLMoE registered as
     slot 2 (`llm model select 2`; `MOE_PRIMARY_SLOT=2` boots MoE-first);
     when the Q3S/Q4 packs exist (`make pack-olmoe-q3s` / `pack-olmoe`) the

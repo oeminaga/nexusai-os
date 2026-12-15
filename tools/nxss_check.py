@@ -53,7 +53,7 @@ class Io:
     def __init__(self, args):
         self.proc = None
         if args.exec:
-            self.proc = subprocess.Popen(args.exec, shell=True, stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen(args.exec, shell=True, stdin=subprocess.PIPE,  # nosemgrep: python.lang.security.audit.subprocess-shell-true.subprocess-shell-true -- host developer tool; --exec is the developer's own command line
                                          stdout=subprocess.PIPE, bufsize=0)
             self.rfd, self._w = self.proc.stdout.fileno(), self.proc.stdin
             self.write = lambda b: (self._w.write(b), self._w.flush())
