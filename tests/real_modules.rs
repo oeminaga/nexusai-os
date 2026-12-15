@@ -1527,26 +1527,37 @@ mod allocator_real_tests {
         // thread's traffic).
         let owner = 3u8; // OtaManager bucket
         let freer = 5u8; // AgentControl bucket — must NOT be charged
-        unsafe {
-            set_current_owner(owner);
-            let p = ga_alloc(&a, 4096);
-            let owner_after_alloc = owner_in_use_bytes(owner as usize);
-            // From here parallel allocs stamp `freer`/unattributed, never 3.
-            set_current_owner(freer);
-            ga_free(&a, p, 4096);
-            let owner_after_free = owner_in_use_bytes(owner as usize);
-            set_current_owner(OWNER_UNATTRIBUTED);
-
-            assert!(
-                owner_after_alloc >= 4096,
-                "alloc must credit the owner bucket: {owner_after_alloc}"
-            );
-            assert!(
-                owner_after_free + 4096 <= owner_after_alloc,
-                "free by a different owner must still debit the ORIGINAL \
-                 owner: alloc={owner_after_alloc} after_free={owner_after_free}"
-            );
+                         // The current owner is process-wide, so an allocation made by another
+                         // test thread inside the tagged window is charged to `owner` too and
+                         // can hide the debit (CI coverage job, 2026-12-15).  The property is
+                         // shown by one undisturbed attempt, so the measurement is repeated.
+        let mut last = (0usize, 0usize);
+        let mut shown = false;
+        for _ in 0..200 {
+            let (owner_after_alloc, owner_after_free) = unsafe {
+                set_current_owner(owner);
+                let p = ga_alloc(&a, 4096);
+                let after_alloc = owner_in_use_bytes(owner as usize);
+                // From here parallel allocs stamp `freer`/unattributed, never 3.
+                set_current_owner(freer);
+                ga_free(&a, p, 4096);
+                let after_free = owner_in_use_bytes(owner as usize);
+                set_current_owner(OWNER_UNATTRIBUTED);
+                (after_alloc, after_free)
+            };
+            last = (owner_after_alloc, owner_after_free);
+            if owner_after_alloc >= 4096 && owner_after_free + 4096 <= owner_after_alloc {
+                shown = true;
+                break;
+            }
+            std::thread::yield_now();
         }
+        assert!(
+            shown,
+            "alloc must credit the owner bucket and a free by a different owner \
+             must still debit the ORIGINAL owner: alloc={} after_free={}",
+            last.0, last.1
+        );
     }
 
     #[test]

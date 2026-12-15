@@ -247,7 +247,7 @@ liveness() {
     guest "ssh auth add $ok_hex\n"; sleep 2
     m=$(mark); guest 'sshd status\n'; wait_serial 'listening=yes' 20 "$m" || return 1
     guest 'write /var/spin.py while True:\\n    pass\\n\n'; sleep 2
-    guest 'write /spin20.py import time\\nt = time.ticks_ms()\\nwhile time.ticks_diff(time.ticks_ms(), t) < 20000:\\n    pass\\n\n'; sleep 2
+    guest 'write /var/spin20.py import time\\nt = time.ticks_ms()\\nwhile time.ticks_diff(time.ticks_ms(), t) < 20000:\\n    pass\\n\n'; sleep 2
     echo "run_e2e: liveness [a] baseline + SSH pre-auth deadline"
     run_clients dicom,fhir "--ssh-banner-port $SSH_PORT --ssh-preauth-port $SSH_PORT" || return 1
     echo "run_e2e: liveness [f] SSH idle deadline is not reset by keepalives"
@@ -278,7 +278,7 @@ liveness() {
     guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 60 "$m" || return 1
     echo "run_e2e: liveness [e] SSH-launched script (sshd re-entrancy guard)"
     ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o ConnectTimeout=10 -i "$STATE_DIR/liveness_ok_key" -p "$SSH_PORT" root@127.0.0.1 'python run /spin20.py' \
+        -o ConnectTimeout=10 -i "$STATE_DIR/liveness_ok_key" -p "$SSH_PORT" root@127.0.0.1 'python run /var/spin20.py' \
         > "$LOG_DIR/ssh-exec.log" 2>&1 &
     local ssh_pid=$!
     sleep 6
