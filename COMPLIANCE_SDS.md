@@ -10,7 +10,7 @@
 
 ## 1. EXECUTIVE SUMMARY
 
-NexusAI OS MedicalDevice Security Stack is a medical software application framework, built to support HIPAA safeguards (not production-ready and not a compliance claim; see `docs/PRODUCTION_READINESS.md`), built in Rust and MicroPython. The stack provides:
+NexusAI OS MedicalDevice Security Stack is a medical software application framework, built to support HIPAA safeguards (not a compliance claim; see `docs/PRODUCTION_READINESS.md`), built in Rust and MicroPython. The stack provides:
 
 - **Phase 1:** Security Foundation (audit logging, cryptography, RBAC, secure configuration)
 - **Phase 2:** Medical Image Processing (grayscale, blur, edge detection, DICOM I/O, encryption)

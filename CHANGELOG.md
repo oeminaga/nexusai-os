@@ -14,7 +14,7 @@ skeleton → TF-A BL31 → kernel, DWMMC microSD at SDR104, GMAC Ethernet,
 HDMI-TX via VOP2, UVC capture, RKNPU INT8 LLM decode); EFS2 filesystem;
 medical listeners (FHIR / MLLP / DICOM / 11073 over mTLS); OTA doorbell
 (virtio); the 2026-09-29 compliance and documentation truth pass.
-Not production-ready — see docs/PRODUCTION_READINESS.md.
+Release gate open — see docs/PRODUCTION_READINESS.md.
 
 ### Upgrade note — EFS2 on-disk format v6 (2026-11-26)
 - A v6 kernel migrates a format-v5 volume in place on its first CONFIRMED

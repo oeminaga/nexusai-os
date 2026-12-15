@@ -1,7 +1,7 @@
 # NexusAI OS Production Readiness
 
 **Date:** 2026-04-24 (first issued; sections carry their own dates, last reviewed against the tree 2026-12-13)
-**Status:** Blocked - not production-ready
+**Status:** Blocked
 **Scope:** Current repository state for QEMU virt and adjacent device targets
 
 This document is the release-gate source of truth for NexusAI OS. It supersedes optimistic wording elsewhere in the repo when those documents conflict.
@@ -12,7 +12,7 @@ NexusAI OS is not ready for a production release yet.
 
 The current blockers are explicit in the repository:
 
-- [README.md](../README.md) states the release state as not production-ready and tags most features as QEMU-only, unverified or scaffold; one board (Orange Pi 5B) boots on silicon.
+- [README.md](../README.md) points to this gate for the release state and tags most features as QEMU-only, unverified or scaffold; one board (Orange Pi 5B) boots on silicon.
 - [docs/security/THREAT_MODEL_REFRESH.md](security/THREAT_MODEL_REFRESH.md) marks the custom TLS implementation as `HIGH RISK` and `BLOCKS PRODUCTION` pending an external audit.
 - [SECURITY.md](../SECURITY.md) still lists material deployment limitations including custom TLS without external audit, outbound TLS server authentication that is per-host and opt-in (leaf pin or chain validation to an operator trust anchor; no CA bundle, no CRL/OCSP - only an operator deny list of certificate fingerprints since 2026-12-12; host- and QEMU-tested, no board run), an IOMMU that covers the NPU only (not board-verified), monolithic-kernel trust assumptions (a deliberate, accepted decision — see [RFC 0001](rfcs/0001-el0-process-dispatch.md)), and trusted physical UART access.
 - [branding.yaml](../branding.yaml) is not production-provisioned yet: TLS certificate/key paths and the SSH host key path are empty, and filesystem encryption still defaults to ephemeral per-boot keys instead of a provisioned persistent root secret.

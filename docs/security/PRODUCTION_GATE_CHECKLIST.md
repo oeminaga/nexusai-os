@@ -11,7 +11,7 @@ Scope note (reviewed against the tree 2026-12-13): the paragraph above is the
 2026-05-09 state. This checklist covers only the audit and provisioning
 gates (blockers 1 and 2 of [`docs/PRODUCTION_READINESS.md`](../PRODUCTION_READINESS.md))
 and the EFS2 rule. That file is the release-gate source of truth; its status
-is "Blocked - not production-ready" and it lists further blockers (3 to 15)
+is "Blocked" and it lists further blockers (3 to 15)
 that this checklist does not cover. The gate script
 (`scripts/production-readiness-checks.sh`) also raises blockers that are not
 listed here: a self-signed device certificate, no generated SBOM, no passing

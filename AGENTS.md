@@ -25,7 +25,7 @@ ISO 27701, ISO 13485, IEC 62304, ISO 14971, IEC 81001-5-1, HIPAA, FDA
 premarket). See `docs/compliance/UCF.md` for the Unified Control Framework —
 it is the single source of truth.
 
-Current release state: **not production-ready**. See
+Current release state: **release gate open**. See
 `docs/PRODUCTION_READINESS.md` for the release gate and blockers.
 
 ## Repository layout

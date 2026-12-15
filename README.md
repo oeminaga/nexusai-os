@@ -10,11 +10,11 @@
 > [!WARNING]
 > **Research and development software. Not a medical device. Not for clinical use.**
 >
-> - **Not production-ready.** See [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) for the release gate and open blockers; [docs/PRODUCTION_DEPLOY.md](docs/PRODUCTION_DEPLOY.md) is a runbook draft, not proof of readiness.
+> - **The release gate is open.** See [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) for the gate and its open blockers; [docs/PRODUCTION_DEPLOY.md](docs/PRODUCTION_DEPLOY.md) is a runbook draft, not proof of readiness.
 > - **Not certified, cleared, audited or approved by anyone.** No SOC 2 report, ISO certificate, HIPAA attestation, FDA clearance or CE mark exists for this software. The compliance documents in this repository are the project's own working material: design targets and self-assessment, written by the project, reviewed by no outside body.
 > - **Clinical values are unsigned design values.** Alarm limits, delays and every other number in the `clinical` block of [`crates/nxsafe-link/safety_signals.json`](crates/nxsafe-link/safety_signals.json) have no clinical sign-off (`CLINICAL_SIGNOFF` is `false`). The monitor screens, waveforms, vital signs and patient records in the tree are simulated or synthetic. Nothing here may be used to monitor, diagnose or treat a person.
 > - **Mostly untested on hardware.** Much of the code is verified only on a host or under QEMU; items marked board-unverified have never run on a board.
-> - **Provided without warranty** under GPL-2.0-only; see [LICENSE](LICENSE).
+> - **No warranty; the responsibility is yours.** The software is provided as is under GPL-2.0-only, without warranty of any kind (see [LICENSE](LICENSE)). Whoever builds, deploys or uses it is responsible for its validation, safety and regulatory status in their product.
 
 From-scratch `no_std` Rust kernel for AArch64 edge devices. One board (Orange Pi 5B) boots on silicon; everything else runs under QEMU `virt` or is scaffolding — see the maturity tags below.
 
