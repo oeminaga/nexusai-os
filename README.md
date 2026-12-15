@@ -8,14 +8,16 @@ straight on the board with no Linux underneath, runs language models on the
 device, and brings its own console, GUI, Python, networking and security in
 one binary.
 
-![Apps opened from one sentence typed at the console](docs/site/media/readme-gui.gif)
+![A language model answering, an agent running a plan and the editor's Ask AI, all on the board](docs/site/media/readme-ai-board.gif)
 
-*Type what you want at the console and a working app opens. Recorded in QEMU.*
+*Recorded on an Orange Pi 5B with no cloud call: the model answers a
+question at 19 tokens per second, the agent turns a sentence into a plan and
+runs it, and the editor's Ask AI writes a function you accept and run.*
 
 | | | |
 | :---: | :---: | :---: |
-| ![Language model answering on the board](docs/site/media/readme-ai.gif) | ![A monitoring screen with simulated data](docs/site/media/readme-monitor.gif) | ![A 3D view turning in a window](docs/site/media/readme-3d.gif) |
-| A model answering on the Orange Pi 5B, no cloud call | A monitoring screen, simulated data | A 3D view (a generated illustration) |
+| ![Apps opened from one sentence](docs/site/media/readme-gui.gif) | ![A monitoring screen with simulated data](docs/site/media/readme-monitor.gif) | ![A 3D view turning in a window](docs/site/media/readme-3d.gif) |
+| An app from one typed sentence | A monitoring screen, simulated data | A 3D view (a generated illustration) |
 
 More recordings are [further down](#watch-it-run).
 
