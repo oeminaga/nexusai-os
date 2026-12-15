@@ -64,7 +64,7 @@ jobs:
       - name: Check threat-model age
         run: |
           # THM-001: refresh per release; warn if >180 days since last edit
-          AGE=$(( ( $(date +%s) - $(git log -1 --format=%at -- docs/compliance/THREAT_MODEL.md COMPLIANCE_THREAT_MODEL.md docs/security/THREAT_MODEL_REFRESH.md 2>/dev/null | sort -n | tail -1) ) / 86400 ))
+          AGE=$(( ( $(date +%s) - $(git log -1 --format=%at -- docs/compliance/THREAT_MODEL.md docs/compliance/COMPLIANCE_THREAT_MODEL.md docs/security/THREAT_MODEL_REFRESH.md 2>/dev/null | sort -n | tail -1) ) / 86400 ))
           echo "Threat model age: ${AGE} days"
           if [ "${AGE}" -gt 180 ]; then
             echo "::warning::Threat model >180d old; refresh per THM-001"

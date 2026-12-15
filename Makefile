@@ -5631,9 +5631,9 @@ test-gui-python:
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
-	@expect ./test_gui_python.expect
-	@expect ./test_gui_python_playback.expect
-	@expect ./test_gui_python_frame_progress.expect
+	@expect tests/qemu/test_gui_python.expect
+	@expect tests/qemu/test_gui_python_playback.expect
+	@expect tests/qemu/test_gui_python_frame_progress.expect
 
 test-gui-python-hardware:
 	@echo "test-gui-python-hardware: Running GUI tests with hardware rendering"
@@ -5648,7 +5648,7 @@ test-rag:
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
-	@expect ./test_rag.expect
+	@expect tests/qemu/test_rag.expect
 
 test-llm-selftest: ## QEMU: NPU stub offload self-test
 	# HIPAA-mode kernels halt without a provisioned FS root seed; generate a
@@ -5657,7 +5657,7 @@ test-llm-selftest: ## QEMU: NPU stub offload self-test
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
-	@expect ./test_llm_selftest.expect
+	@expect tests/qemu/test_llm_selftest.expect
 
 # --- Speech-to-text (2026-12-01, feature `stt`) ------------------------------
 # whisper-tiny.en (English only, ~39M params) from Hugging Face, packed f16
@@ -6123,7 +6123,7 @@ test-nxgraph: ## QEMU: NXGraph NPU-backend selftest
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
-	@expect ./test_nxgraph.expect
+	@expect tests/qemu/test_nxgraph.expect
 
 PATHOLOGY_PYTHON ?= python3.13
 pathology-env: ## Host: create .venv-ml (torch/timm/transformers) for tools/pathology_export.py
@@ -6153,7 +6153,7 @@ test-nxgraph-fidelity: ## Host: NXGraph compiler fidelity gate
 test-llm-real-hvf:
 	@$(MAKE) prepare-llm-real-image >/dev/null
 	@rm -f $(STATE_DIR)/tests/llm-real-hvf.expect.log $(STATE_DIR)/tests/llm-real-hvf.summary.txt
-	@expect ./test_llm_real_hvf.expect
+	@expect tests/qemu/test_llm_real_hvf.expect
 
 test-agent-workflows:
 	@mkdir -p $(STATE_DIR)/tests
@@ -6161,12 +6161,12 @@ test-agent-workflows:
 	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
 		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
 	fi; \
-	env $$HVFX expect ./test_agent_workflows.expect
+	env $$HVFX expect tests/qemu/test_agent_workflows.expect
 
 test-agent-workflow-generation:
 	@mkdir -p $(STATE_DIR)/tests
 	@$(MAKE) prepare-llm-real-image >/dev/null
-	@$(PYTHON) ./test_agent_workflow_generation.py
+	@$(PYTHON) tests/qemu/test_agent_workflow_generation.py
 
 test-agent-llm-remediation:
 	@mkdir -p $(STATE_DIR)/tests
@@ -6174,7 +6174,7 @@ test-agent-llm-remediation:
 	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
 		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
 	fi; \
-	env $$HVFX expect ./test_agent_llm_remediation.expect
+	env $$HVFX expect tests/qemu/test_agent_llm_remediation.expect
 
 test-console-chat:
 	@mkdir -p $(STATE_DIR)/tests
@@ -6182,7 +6182,7 @@ test-console-chat:
 	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
 		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
 	fi; \
-	env $$HVFX expect ./test_console_chat.expect
+	env $$HVFX expect tests/qemu/test_console_chat.expect
 
 test-agent-command-surface:
 	@mkdir -p $(STATE_DIR)/tests
@@ -6190,7 +6190,7 @@ test-agent-command-surface:
 	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
 		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
 	fi; \
-	env $$HVFX expect ./test_agent_command_surface.expect
+	env $$HVFX expect tests/qemu/test_agent_command_surface.expect
 
 # Verifies every capability advertised by the OS agent greeting
 # (CONSOLE_AGENT_HELP_HINT) end-to-end through free-text console input.
@@ -6200,7 +6200,7 @@ test-console-capabilities:
 	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
 		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
 	fi; \
-	env $$HVFX expect ./test_console_capabilities.expect
+	env $$HVFX expect tests/qemu/test_console_capabilities.expect
 
 test-agent-name-form:
 	@mkdir -p $(STATE_DIR)/tests
@@ -6208,7 +6208,7 @@ test-agent-name-form:
 	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
 		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
 	fi; \
-	env $$HVFX expect ./test_agent_name_form.expect
+	env $$HVFX expect tests/qemu/test_agent_name_form.expect
 
 test-llm-azure-request:
 	@bash scripts/check-azure-gpt5-request.sh

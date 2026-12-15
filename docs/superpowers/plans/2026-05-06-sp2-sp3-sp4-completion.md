@@ -31,7 +31,7 @@ Write the documentation work products required by IEC 62304, ISO 14971, IEC 8100
 | A7 | Cryptographic module statement (FIPS 140-3 designation/rationale) | CR-007 | `docs/compliance/CRYPTO_MODULE_STATEMENT.md` |
 | A8 | DPIA process + template | PRIV-001 | `docs/compliance/DPIA_TEMPLATE.md` + PR template addition (already in PR template from SP-0) |
 | A9 | Privacy notice + data subject rights handling | PRIV-002 | `docs/compliance/PRIVACY_NOTICE.md` + `docs/compliance/DSR_HANDLING.md` |
-| A10 | Threat model refresh per release (consolidate 2 existing docs) | THM-001 | merge `COMPLIANCE_THREAT_MODEL.md` + `docs/security/THREAT_MODEL_REFRESH.md` → `docs/compliance/THREAT_MODEL.md`; add MITRE ATT&CK + ATLAS coverage |
+| A10 | Threat model refresh per release (consolidate 2 existing docs) | THM-001 | merge `docs/compliance/COMPLIANCE_THREAT_MODEL.md` + `docs/security/THREAT_MODEL_REFRESH.md` → `docs/compliance/THREAT_MODEL.md`; add MITRE ATT&CK + ATLAS coverage |
 | A11 | IEC 27001 Statement of Applicability (auto-generated) | (extends RM-001) | `docs/compliance/ISO27001_SOA.md` (extend `tools/compliance/ucf_export.py`) |
 | A12 | Update UCF + risks YAML to flip SP-4 controls implemented | (UCF maintenance) | `docs/compliance/UCF_CONTROLS.yaml`, `risks.yaml` updates |
 

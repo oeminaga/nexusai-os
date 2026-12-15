@@ -94,7 +94,7 @@
 
 # Compliance documentation: requires regulatory + security
 /docs/compliance/                       @regulatory @security-engineering
-/COMPLIANCE_*.md                        @regulatory @security-engineering
+/docs/compliance/COMPLIANCE_*.md                        @regulatory @security-engineering
 /SECURITY.md                            @security-engineering
 
 # CI / release infrastructure: platform + security

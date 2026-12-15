@@ -1987,7 +1987,7 @@ with `pip install pre-commit && pre-commit install`.
   everything in `/opt/nxapps`; `fs_acl::agent_dir_move_refused` for a folder
   renamed into `/sandbox` - a new rename site must call it); app data files
   stay writable.
-- Compliance cross-walk files (`COMPLIANCE_*_CONTROLS.md`) are **generated**
+- Compliance cross-walk files (`docs/compliance/COMPLIANCE_*_CONTROLS.md`) are **generated**
   from the UCF — do not edit by hand; regenerate with
   `python3 tools/compliance/ucf_export.py --emit`.
 

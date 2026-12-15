@@ -309,7 +309,7 @@ EOF
    - [src/kernel/crypto.rs](../src/kernel/crypto.rs) — Crypto primitives
 
 2. **Threat Model & Risk Assessment**
-   - [COMPLIANCE_THREAT_MODEL.md](../COMPLIANCE_THREAT_MODEL.md) — Current version
+   - [docs/compliance/COMPLIANCE_THREAT_MODEL.md](compliance/COMPLIANCE_THREAT_MODEL.md) — Current version
 
 3. **Test Coverage & Logs**
    - Boot logs with hardening flags enabled

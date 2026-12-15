@@ -32,7 +32,7 @@ FILES = {
     "src/kernel/medimg.rs": "#[cfg(test)] mod tests { #[test] fn test_pixel_access() {} }\n",
     "src/kernel/crypto.rs": "#[test]\nfn test_crc32_consistency() {}\n",
     ".github/workflows/ci.yml": "run: cargo test --test kernel_unit_tests\n",
-    "COMPLIANCE_TEST_PLAN.md": PLAN,
+    "docs/compliance/COMPLIANCE_TEST_PLAN.md": PLAN,
 }
 
 
@@ -59,7 +59,7 @@ class Inventory(unittest.TestCase):
     def test_case_statuses(self):
         with Repo(FILES) as r:
             test_inventory.emit(r.root)
-            text = (r.root / "COMPLIANCE_TEST_PLAN.md").read_text()
+            text = (r.root / "docs/compliance/COMPLIANCE_TEST_PLAN.md").read_text()
             self.assertIn("| UT-001 | Alpha | `test_alpha` | `tests/kernel_unit_tests.rs::test_alpha` | EXISTS, RUN IN CI — not yet linked as evidence |", text)
             self.assertIn("| UT-002 | Pixel | `test_pixel_access` | `src/kernel/medimg.rs::test_pixel_access` | EXISTS, COMPILED BY A HOST TEST CRATE — not yet linked as evidence |", text)
             self.assertIn("| UT-003 | Crc | `test_crc32_consistency` | `src/kernel/crypto.rs::test_crc32_consistency` | EXISTS, NEVER COMPILED (module not mounted by any host test crate) |", text)
@@ -80,7 +80,7 @@ class Inventory(unittest.TestCase):
 
     def test_pass_claims_forbidden(self):
         with Repo(FILES) as r:
-            r.write("COMPLIANCE_TEST_PLAN.md", PLAN + "| **TOTAL** | | **125** | **125/125 ✅** |\ncargo test --lib\n")
+            r.write("docs/compliance/COMPLIANCE_TEST_PLAN.md", PLAN + "| **TOTAL** | | **125** | **125/125 ✅** |\ncargo test --lib\n")
             test_inventory.emit(r.root)
             errs = test_inventory.check(r.root)
             self.assertEqual(len([e for e in errs if "claims an execution" in e]), 2, errs)
@@ -89,13 +89,13 @@ class Inventory(unittest.TestCase):
         with Repo(FILES) as r:
             test_inventory.emit(r.root)
             r.write("tests/extra.rs", "#[test]\nfn test_missing() {}\n")
-            self.assertIn("COMPLIANCE_TEST_PLAN.md: generated test-status block is stale — run: python3 tools/compliance/test_inventory.py --emit",
+            self.assertIn("docs/compliance/COMPLIANCE_TEST_PLAN.md: generated test-status block is stale — run: python3 tools/compliance/test_inventory.py --emit",
                           test_inventory.check(r.root))
 
     def test_markers_missing(self):
-        with Repo(dict(FILES, **{"COMPLIANCE_TEST_PLAN.md": "#### UT-001: A\n"})) as r:
+        with Repo(dict(FILES, **{"docs/compliance/COMPLIANCE_TEST_PLAN.md": "#### UT-001: A\n"})) as r:
             self.assertEqual(test_inventory.check(r.root),
-                             ["COMPLIANCE_TEST_PLAN.md: missing '<!-- BEGIN GENERATED: test-status -->' markers"])
+                             ["docs/compliance/COMPLIANCE_TEST_PLAN.md: missing '<!-- BEGIN GENERATED: test-status -->' markers"])
 
 
 if __name__ == "__main__":

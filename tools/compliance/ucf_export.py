@@ -7,13 +7,13 @@ Reads:
     docs/compliance/risks.yaml
 
 Writes (when --emit):
-    COMPLIANCE_SOC2_CONTROLS.md
-    COMPLIANCE_ISO27001_CONTROLS.md
-    COMPLIANCE_ISO27701_CONTROLS.md
-    COMPLIANCE_ISO13485_CONTROLS.md
-    COMPLIANCE_IEC62304_CONTROLS.md
-    COMPLIANCE_IEC81001-5-1_CONTROLS.md
-    COMPLIANCE_HIPAA_CONTROLS.md
+    docs/compliance/COMPLIANCE_SOC2_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md
+    docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md
+    docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md
+    docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md
     docs/compliance/ISO27001_SOA.md
     docs/compliance/IEC62304_TRACEABILITY.csv
     docs/compliance/RISK_TREATMENT_PLAN.md
@@ -146,13 +146,13 @@ RISK_XREF_ROW_RE = re.compile(
     r"^\|\s*(R-\d{3})\s+—\s+(.+?)\s*\|\s*(\*\*true\*\*|true|false)\s*\|", re.M)
 
 FRAMEWORK_VIEWS = (
-    ("soc2", "SOC2", "COMPLIANCE_SOC2_CONTROLS.md"),
-    ("iso_27001", "ISO/IEC 27001:2022", "COMPLIANCE_ISO27001_CONTROLS.md"),
-    ("iso_27701", "ISO/IEC 27701:2019", "COMPLIANCE_ISO27701_CONTROLS.md"),
-    ("iso_13485", "ISO 13485:2016", "COMPLIANCE_ISO13485_CONTROLS.md"),
-    ("iec_62304", "IEC 62304:2006+A1:2015", "COMPLIANCE_IEC62304_CONTROLS.md"),
-    ("iec_81001_5_1", "IEC 81001-5-1:2021", "COMPLIANCE_IEC81001-5-1_CONTROLS.md"),
-    ("hipaa", "HIPAA", "COMPLIANCE_HIPAA_CONTROLS.md"),
+    ("soc2", "SOC2", "docs/compliance/COMPLIANCE_SOC2_CONTROLS.md"),
+    ("iso_27001", "ISO/IEC 27001:2022", "docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md"),
+    ("iso_27701", "ISO/IEC 27701:2019", "docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md"),
+    ("iso_13485", "ISO 13485:2016", "docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md"),
+    ("iec_62304", "IEC 62304:2006+A1:2015", "docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md"),
+    ("iec_81001_5_1", "IEC 81001-5-1:2021", "docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md"),
+    ("hipaa", "HIPAA", "docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md"),
 )
 # (relpath, block name, renderer(ucf) -> body). Registered by later tasks.
 

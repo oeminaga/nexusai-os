@@ -56,7 +56,7 @@
 | medical-protocols-compliance-17 | medium | confirmed — `READINESS_ASSESSMENT.md:15,22` git/CI/"27/44"; §4.3 `LOG-004`, `NET-002`, `BACKUP-001`, `THREAT-002`, `ACCESS-REVIEW-001`, `CR-009`, `DLP-001`; THREAT_MODEL AS-2 omits 8443/11112/11073; CONFIG_MGMT_PLAN missing → COMPLY | 4, 5 |
 | medical-protocols-compliance-v01 | medium | confirmed — `THREAT_MODEL.md:207-208` AEAD tag; `fs.rs:85-95` unauthenticated XOR; also `RISK_FILE_14971.md` H-02 measure 1 | 3, 4, 9 |
 | medical-protocols-compliance-v05 | low | confirmed — `HANDBOOK.md:461` "11112 (IANA dicom-tls)" | 13 |
-| testing-ci-release-05 | high | confirmed — `COMPLIANCE_TEST_PLAN.md:760-797` 125/125, `cargo test --lib`, tarpaulin; 42 named tests, 3 exist (`test_crc32_consistency` in unmounted `crypto.rs`; `test_image_creation`, `test_pixel_access` in unmounted `medimg.rs`) | 18 |
+| testing-ci-release-05 | high | confirmed — `docs/compliance/COMPLIANCE_TEST_PLAN.md:760-797` 125/125, `cargo test --lib`, tarpaulin; 42 named tests, 3 exist (`test_crc32_consistency` in unmounted `crypto.rs`; `test_image_creation`, `test_pixel_access` in unmounted `medimg.rs`) | 18 |
 | testing-ci-release-11 | medium | confirmed — UCF AC-002 evidence `tests/integration/mfa_required.rs` (no such dir); checker validates only `current_state.references` (`ucf_export.py:78-79`) | 1, 2, 6 |
 | testing-ci-release-19 | medium | confirmed — `Cargo.toml:3` 0.1.0; tags to `v0.6.1-api-docs`; `branding.yaml:16,101`; no CHANGELOG | 19 |
 | testing-ci-release-21 | low | confirmed — `SECURITY.md:88` mTLS tests row; `AGENTS.md:82,141` submodule (no `.gitmodules`, 0 tracked files); UCF FUZZ-001 note; `docs/CODE_REVIEW_REPORT.md:34` "110 tests" | 2, 9, 18 |
@@ -153,7 +153,7 @@ A workstream that fixes a capability updates the matching `STALE_CLAIMS`/`REQUIR
 | `src/drivers/{hdptx_rk3588,vop2_rk3588,usb_uvc,hdmi_rx_rk3588}.rs` | Modify (comments only) | Dated verification status banners |
 | `docs/compliance/SIEM_ALERT_RULES.md` | Modify | Rules against the real AuditAction / logging schema |
 | `tools/compliance/test_inventory.py`, `tests/python/test_test_inventory.py` | Create | Test-plan execution status from the real inventory |
-| `COMPLIANCE_TEST_PLAN.md`, `docs/CODE_REVIEW_REPORT.md` | Modify | Unexecuted status, real commands |
+| `docs/compliance/COMPLIANCE_TEST_PLAN.md`, `docs/CODE_REVIEW_REPORT.md` | Modify | Unexecuted status, real commands |
 | `Cargo.toml`, `branding.yaml`, `build.rs`, `CHANGELOG.md` (create), `docs/development/releases.md` | Modify/Create | One firmware version identity |
 | `docs/README.md` (create), `docs/aarch64-kvm.md`, `docs/GUI_PYTHON_TESTING.md`, `docs/gui_widget_screenshot_comparison.md`, tracked root stray files | Modify/Create/Delete | Docs index, broken links, hygiene |
 | `Makefile` | Modify | `test-doc-truth`, `test-python-shim-truth` targets |
@@ -374,10 +374,10 @@ class ViewsRule(unittest.TestCase):
         repo = Repo([control(status="partial", automation="planned")])
         try:
             ucf_export.emit_views(repo.ucf, repo.risks, repo.root)
-            view = repo.root / "COMPLIANCE_SOC2_CONTROLS.md"
+            view = repo.root / "docs/compliance/COMPLIANCE_SOC2_CONTROLS.md"
             view.write_text(view.read_text().replace("| partial |", "| implemented |"))
             errs = ucf_export.check_generated_views(repo.ucf, repo.risks, repo.root)
-            self.assertTrue(any(e.startswith("COMPLIANCE_SOC2_CONTROLS.md: differs") for e in errs), errs)
+            self.assertTrue(any(e.startswith("docs/compliance/COMPLIANCE_SOC2_CONTROLS.md: differs") for e in errs), errs)
         finally:
             repo.close()
 
@@ -482,13 +482,13 @@ Reads:
     docs/compliance/risks.yaml
 
 Writes (when --emit):
-    COMPLIANCE_SOC2_CONTROLS.md
-    COMPLIANCE_ISO27001_CONTROLS.md
-    COMPLIANCE_ISO27701_CONTROLS.md
-    COMPLIANCE_ISO13485_CONTROLS.md
-    COMPLIANCE_IEC62304_CONTROLS.md
-    COMPLIANCE_IEC81001-5-1_CONTROLS.md
-    COMPLIANCE_HIPAA_CONTROLS.md
+    docs/compliance/COMPLIANCE_SOC2_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md
+    docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md
+    docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md
+    docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md
     docs/compliance/ISO27001_SOA.md
     docs/compliance/IEC62304_TRACEABILITY.csv
     docs/compliance/RISK_TREATMENT_PLAN.md
@@ -620,13 +620,13 @@ RISK_XREF_ROW_RE = re.compile(
     r"^\|\s*(R-\d{3})\s+—\s+(.+?)\s*\|\s*(\*\*true\*\*|true|false)\s*\|", re.M)
 
 FRAMEWORK_VIEWS = (
-    ("soc2", "SOC2", "COMPLIANCE_SOC2_CONTROLS.md"),
-    ("iso_27001", "ISO/IEC 27001:2022", "COMPLIANCE_ISO27001_CONTROLS.md"),
-    ("iso_27701", "ISO/IEC 27701:2019", "COMPLIANCE_ISO27701_CONTROLS.md"),
-    ("iso_13485", "ISO 13485:2016", "COMPLIANCE_ISO13485_CONTROLS.md"),
-    ("iec_62304", "IEC 62304:2006+A1:2015", "COMPLIANCE_IEC62304_CONTROLS.md"),
-    ("iec_81001_5_1", "IEC 81001-5-1:2021", "COMPLIANCE_IEC81001-5-1_CONTROLS.md"),
-    ("hipaa", "HIPAA", "COMPLIANCE_HIPAA_CONTROLS.md"),
+    ("soc2", "SOC2", "docs/compliance/COMPLIANCE_SOC2_CONTROLS.md"),
+    ("iso_27001", "ISO/IEC 27001:2022", "docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md"),
+    ("iso_27701", "ISO/IEC 27701:2019", "docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md"),
+    ("iso_13485", "ISO 13485:2016", "docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md"),
+    ("iec_62304", "IEC 62304:2006+A1:2015", "docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md"),
+    ("iec_81001_5_1", "IEC 81001-5-1:2021", "docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md"),
+    ("hipaa", "HIPAA", "docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md"),
 )
 # (relpath, block name, renderer(ucf) -> body). Registered by later tasks.
 GENERATED_BLOCKS: tuple[tuple[str, str, Callable[[dict], str]], ...] = ()
@@ -1094,7 +1094,7 @@ Run: `python3 tools/compliance/ucf_export.py --check`
 Expected: `OK: 44 controls, 34 risks validated (baseline).`
 
 Run: `python3 tools/compliance/ucf_export.py --check --strict 2>&1 | head -40`
-Expected: exit 1; lines including `SDLC-003: status implemented but automation_status is 'planned'`, `AC-002: evidence_artifact cites missing path tests/integration/mfa_required.rs`, `SDLC-004: implementation cites missing path .github/workflows/security.yml`, `COMPLIANCE_SOC2_CONTROLS.md: differs from a fresh render`, `docs/compliance/RISK_FILE_14971.md:120: cites 'TEST-001'`, `docs/compliance/RISK_FILE_14971.md: §10 R-007 title 'RBAC weakness' != risks.yaml …`.
+Expected: exit 1; lines including `SDLC-003: status implemented but automation_status is 'planned'`, `AC-002: evidence_artifact cites missing path tests/integration/mfa_required.rs`, `SDLC-004: implementation cites missing path .github/workflows/security.yml`, `docs/compliance/COMPLIANCE_SOC2_CONTROLS.md: differs from a fresh render`, `docs/compliance/RISK_FILE_14971.md:120: cites 'TEST-001'`, `docs/compliance/RISK_FILE_14971.md: §10 R-007 title 'RBAC weakness' != risks.yaml …`.
 
 - [ ] **Step 6: Commit**
 
@@ -1168,7 +1168,7 @@ meta:
 | PRIV-001 | implemented | manual | DPIA template `docs/compliance/DPIA_TEMPLATE.md` with worked example DPIA-2026-001; `.github/pull_request_template.md` prompts for a DPIA on PHI-touching changes. | `["docs/compliance/DPIA_TEMPLATE.md", "Worked example DPIA-2026-001 inside docs/compliance/DPIA_TEMPLATE.md"]` | unchanged |
 | PRIV-002 | implemented | manual | Customer-facing privacy notice `docs/compliance/PRIVACY_NOTICE.md`; data-subject-request procedure `docs/compliance/DSR_HANDLING.md`. | unchanged | unchanged |
 | SOUP-001 | partial | semi-automated | unchanged | unchanged | "Generated from both Cargo.lock files by tools/compliance/generate_soup.py with annotations in docs/compliance/SOUP_ANNOTATIONS.yaml. Partial: non-Rust SOUP (MicroPython, TF-A/DDR blobs, Mali CSF firmware, RKNPU blobs, TTS models) is absent (medical-protocols-compliance-14; SUPPLY workstream)." |
-| SLM-001 | gap | semi-automated | Planned tool: tools/compliance/traceability.py (planned) reads the UCF, COMPLIANCE_SDS.md and test labels to emit requirement → design → code → test CSV. | unchanged | "No requirement → test traceability. COMPLIANCE_TEST_PLAN.md is a specification, not an execution record; most of its named tests do not exist (testing-ci-release-05; COMPLY workstream owns SRS + traceability)." |
+| SLM-001 | gap | semi-automated | Planned tool: tools/compliance/traceability.py (planned) reads the UCF, docs/compliance/COMPLIANCE_SDS.md and test labels to emit requirement → design → code → test CSV. | unchanged | "No requirement → test traceability. docs/compliance/COMPLIANCE_TEST_PLAN.md is a specification, not an execution record; most of its named tests do not exist (testing-ci-release-05; COMPLY workstream owns SRS + traceability)." |
 | SLM-002 | partial | manual | unchanged | unchanged | "Risk file at docs/compliance/RISK_FILE_14971.md: hazards H-01..H-08 evaluated; H-09..H-15 identified 2026-09-29 and not yet risk-evaluated; residual-risk acceptance (§7) unsigned. COMPLY workstream re-runs hazard analysis for the listener/agent release." |
 | THM-001 | partial | manual | unchanged | unchanged | "docs/compliance/THREAT_MODEL.md v2.1 refreshed 2026-09-29 for the medical listeners, DNS, agent-generated code and the EFS2 at-rest cipher. Partial: no refresh accompanied tags v0.2.0 … v0.6.1, so the per-release cadence is not yet evidenced." |
 
@@ -1184,7 +1184,7 @@ Expected: `OK: … (views).` Status counts: `python3 -c "import yaml,collections
 - [ ] **Step 7: Commit**
 
 ```bash
-git add docs/compliance/UCF_CONTROLS.yaml COMPLIANCE_SOC2_CONTROLS.md COMPLIANCE_ISO27001_CONTROLS.md COMPLIANCE_ISO27701_CONTROLS.md COMPLIANCE_ISO13485_CONTROLS.md COMPLIANCE_IEC62304_CONTROLS.md COMPLIANCE_IEC81001-5-1_CONTROLS.md COMPLIANCE_HIPAA_CONTROLS.md docs/compliance/ISO27001_SOA.md docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md
+git add docs/compliance/UCF_CONTROLS.yaml docs/compliance/COMPLIANCE_SOC2_CONTROLS.md docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md docs/compliance/ISO27001_SOA.md docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md
 git commit -m "docs(compliance): UCF truth pass — 17 controls to partial, evidence paths real
 
 Implemented controls no longer carry planned automation, planned prose or
@@ -1359,7 +1359,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - [ ] **Step 1: Failing state** — `python3 tools/compliance/ucf_export.py --check --rule ids 2>&1 | grep THREAT_MODEL`
 Expected: 10 lines (`TEST-001` ×3, `TEST-002`, `AUTH-001` ×2, `CHG-001` ×2, lines 368, 370, 397-400, 419).
 
-- [ ] **Step 2: Header** — line 4 → `**Version:** 2.1 (2.0 consolidated \`COMPLIANCE_THREAT_MODEL.md\` v1.0 + \`docs/security/THREAT_MODEL_REFRESH.md\` v2.0; 2.1 = 2026-09-29 truth pass)`; line 5 → `**Date:** 2026-09-29`.
+- [ ] **Step 2: Header** — line 4 → `**Version:** 2.1 (2.0 consolidated \`docs/compliance/COMPLIANCE_THREAT_MODEL.md\` v1.0 + \`docs/security/THREAT_MODEL_REFRESH.md\` v2.0; 2.1 = 2026-09-29 truth pass)`; line 5 → `**Date:** 2026-09-29`.
 
 - [ ] **Step 3: §2 inventory rows** — replace the AS-2, AS-3 and AS-4 rows (lines 72-74) with:
 
@@ -2405,7 +2405,7 @@ Expected: exit 1 and about 32 error lines (14 HANDBOOK stale matches, 3 required
 | 1184-1199 | `### 9.2 The five blockers` through `explains why internal audit alone doesn't satisfy this gate).` | see block C below |
 | 1342 | `make build                              # default release build` | `make build                              # KERNEL_PROFILE=debug by default; board images use release` |
 | 1350 | `— 7700+ lines of pure-logic mirrors that compile on the host.` | `— the host suite; it #[path]-mounts pure kernel/driver modules and also` / `carries hand-written mirrors of modules that cannot be mounted.` |
-| 1390-1391 | `Generated cross-walks (\`COMPLIANCE_SOC2_CONTROLS.md\`, etc.) live under` / `\`docs/compliance/\` — never edit them by hand.` | `Generated cross-walks (\`COMPLIANCE_*_CONTROLS.md\` at the repo root, plus` / `\`docs/compliance/ISO27001_SOA.md\`, \`IEC62304_TRACEABILITY.csv\`,` / `\`RISK_TREATMENT_PLAN.md\`) are never edited by hand; \`ucf_export.py --check\`` / `fails in CI when they drift.` |
+| 1390-1391 | `Generated cross-walks (\`docs/compliance/COMPLIANCE_SOC2_CONTROLS.md\`, etc.) live under` / `\`docs/compliance/\` — never edit them by hand.` | `Generated cross-walks (\`COMPLIANCE_*_CONTROLS.md\` at the repo root, plus` / `\`docs/compliance/ISO27001_SOA.md\`, \`IEC62304_TRACEABILITY.csv\`,` / `\`RISK_TREATMENT_PLAN.md\`) are never edited by hand; \`ucf_export.py --check\`` / `fails in CI when they drift.` |
 | 1480 | the `/var/log/audit.log` row of the paths table | see block D below |
 | 1498 | the `make test-host` row of the make-target table | see block D below |
 
@@ -3674,7 +3674,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 **Files:**
 - Create: `tools/compliance/test_inventory.py`, `tests/python/test_test_inventory.py`
-- Modify: `COMPLIANCE_TEST_PLAN.md` (header lines 3-7; §3.1 lines 758-772; §3.2 lines 774-791; §3.3 lines 793-812)
+- Modify: `docs/compliance/COMPLIANCE_TEST_PLAN.md` (header lines 3-7; §3.1 lines 758-772; §3.2 lines 774-791; §3.3 lines 793-812)
 - Modify: `AGENTS.md` (lines 82, 141), `docs/CODE_REVIEW_REPORT.md:34-35`
 - Modify: `.github/workflows/ci.yml` (`doc-truth` job), `Makefile` (`test-doc-truth` target), `tools/docs/doc_truth.py` (row)
 
@@ -3717,7 +3717,7 @@ FILES = {
     "src/kernel/medimg.rs": "#[cfg(test)] mod tests { #[test] fn test_pixel_access() {} }\n",
     "src/kernel/crypto.rs": "#[test]\nfn test_crc32_consistency() {}\n",
     ".github/workflows/ci.yml": "run: cargo test --test kernel_unit_tests\n",
-    "COMPLIANCE_TEST_PLAN.md": PLAN,
+    "docs/compliance/COMPLIANCE_TEST_PLAN.md": PLAN,
 }
 
 
@@ -3744,7 +3744,7 @@ class Inventory(unittest.TestCase):
     def test_case_statuses(self):
         with Repo(FILES) as r:
             test_inventory.emit(r.root)
-            text = (r.root / "COMPLIANCE_TEST_PLAN.md").read_text()
+            text = (r.root / "docs/compliance/COMPLIANCE_TEST_PLAN.md").read_text()
             self.assertIn("| UT-001 | Alpha | `test_alpha` | `tests/kernel_unit_tests.rs::test_alpha` | EXISTS, RUN IN CI — not yet linked as evidence |", text)
             self.assertIn("| UT-002 | Pixel | `test_pixel_access` | `src/kernel/medimg.rs::test_pixel_access` | EXISTS, COMPILED BY A HOST TEST CRATE — not yet linked as evidence |", text)
             self.assertIn("| UT-003 | Crc | `test_crc32_consistency` | `src/kernel/crypto.rs::test_crc32_consistency` | EXISTS, NEVER COMPILED (module not mounted by any host test crate) |", text)
@@ -3755,7 +3755,7 @@ class Inventory(unittest.TestCase):
 
     def test_pass_claims_forbidden(self):
         with Repo(FILES) as r:
-            r.write("COMPLIANCE_TEST_PLAN.md", PLAN + "| **TOTAL** | | **125** | **125/125 ✅** |\ncargo test --lib\n")
+            r.write("docs/compliance/COMPLIANCE_TEST_PLAN.md", PLAN + "| **TOTAL** | | **125** | **125/125 ✅** |\ncargo test --lib\n")
             test_inventory.emit(r.root)
             errs = test_inventory.check(r.root)
             self.assertEqual(len([e for e in errs if "claims an execution" in e]), 2, errs)
@@ -3764,13 +3764,13 @@ class Inventory(unittest.TestCase):
         with Repo(FILES) as r:
             test_inventory.emit(r.root)
             r.write("tests/extra.rs", "#[test]\nfn test_missing() {}\n")
-            self.assertIn("COMPLIANCE_TEST_PLAN.md: generated test-status block is stale — run: python3 tools/compliance/test_inventory.py --emit",
+            self.assertIn("docs/compliance/COMPLIANCE_TEST_PLAN.md: generated test-status block is stale — run: python3 tools/compliance/test_inventory.py --emit",
                           test_inventory.check(r.root))
 
     def test_markers_missing(self):
-        with Repo(dict(FILES, **{"COMPLIANCE_TEST_PLAN.md": "#### UT-001: A\n"})) as r:
+        with Repo(dict(FILES, **{"docs/compliance/COMPLIANCE_TEST_PLAN.md": "#### UT-001: A\n"})) as r:
             self.assertEqual(test_inventory.check(r.root),
-                             ["COMPLIANCE_TEST_PLAN.md: missing '<!-- BEGIN GENERATED: test-status -->' markers"])
+                             ["docs/compliance/COMPLIANCE_TEST_PLAN.md: missing '<!-- BEGIN GENERATED: test-status -->' markers"])
 
 
 if __name__ == "__main__":
@@ -3783,7 +3783,7 @@ Run: `python3 tests/python/test_test_inventory.py` → `ModuleNotFoundError: No 
 
 ```python
 #!/usr/bin/env python3
-"""test_inventory.py — execution status of COMPLIANCE_TEST_PLAN.md derived
+"""test_inventory.py — execution status of docs/compliance/COMPLIANCE_TEST_PLAN.md derived
 from the real test inventory (TRUTH workstream, 2026-09-29).
 
 The plan reported "125/125 PASS" for tests run with `cargo test --lib`
@@ -3808,7 +3808,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN_REL = "COMPLIANCE_TEST_PLAN.md"
+PLAN_REL = "docs/compliance/COMPLIANCE_TEST_PLAN.md"
 BLOCK = "test-status"
 CASE_RE = re.compile(r"^#### ((?:UT|ST)-\d{3}): (.+)$", re.M)
 EVIDENCE_RE = re.compile(r"^\*\*Evidence:\*\*\s*(.+)$", re.M)
@@ -3983,7 +3983,7 @@ def main(argv: list[str] | None = None) -> int:
         for e in errors:
             print(f"  {e}", file=sys.stderr)
         return 1
-    print("OK: COMPLIANCE_TEST_PLAN.md execution status matches the test inventory.")
+    print("OK: docs/compliance/COMPLIANCE_TEST_PLAN.md execution status matches the test inventory.")
     return 0
 
 
@@ -4018,7 +4018,7 @@ make test-doc-truth
 
 - [ ] **Step 4: Testing-doc truth** — `AGENTS.md:82` `\`libmicropython.a\` from the \`third_party/micropython\` submodule; the` → `\`libmicropython.a\` from a local MicroPython checkout at \`third_party/micropython\` (untracked and not a git submodule — there is no \`.gitmodules\`; the CI workstream pins it); the`; `AGENTS.md:141` → `- The MicroPython build requires a MicroPython checkout at \`third_party/micropython\` (untracked, not a submodule).`; `docs/CODE_REVIEW_REPORT.md:34-35` `— passed` / `  (110 tests)` → `— passed` / `  (110 tests at the time of this report; the suite has grown since — rerun for the current count)`. Append to `STALE_CLAIMS` in `tools/docs/doc_truth.py`: `("AGENTS.md", r"`third_party/micropython` submodule", "testing-ci-release-21")`.
 
-- [ ] **Step 4b: Point SLM-001 at the generator** — in `docs/compliance/UCF_CONTROLS.yaml` SLM-001 `current_state.notes`, append ` Execution status per case is generated by tools/compliance/test_inventory.py into COMPLIANCE_TEST_PLAN.md §3.1.`; run `python3 tools/compliance/ucf_export.py --check` → `OK …` (notes are not rendered into views, so no re-emit is needed) and add `docs/compliance/UCF_CONTROLS.yaml` to this task's commit.
+- [ ] **Step 4b: Point SLM-001 at the generator** — in `docs/compliance/UCF_CONTROLS.yaml` SLM-001 `current_state.notes`, append ` Execution status per case is generated by tools/compliance/test_inventory.py into docs/compliance/COMPLIANCE_TEST_PLAN.md §3.1.`; run `python3 tools/compliance/ucf_export.py --check` → `OK …` (notes are not rendered into views, so no re-emit is needed) and add `docs/compliance/UCF_CONTROLS.yaml` to this task's commit.
 
 - [ ] **Step 5: Wire** — `.github/workflows/ci.yml` `doc-truth` job: add `      - run: python3 tests/python/test_test_inventory.py` and `      - run: python3 tools/compliance/test_inventory.py --check`. `Makefile` `test-doc-truth` recipe: append
 
@@ -4029,15 +4029,15 @@ make test-doc-truth
 	@$(PYTHON) tools/compliance/test_inventory.py --check
 ```
 
-- [ ] **Step 6: Verify** — `make test-doc-truth` → every test file `OK`, `OK: 44 controls …`, `OK: doc truth (…)`, `OK: COMPLIANCE_TEST_PLAN.md execution status matches the test inventory.`
+- [ ] **Step 6: Verify** — `make test-doc-truth` → every test file `OK`, `OK: 44 controls …`, `OK: doc truth (…)`, `OK: docs/compliance/COMPLIANCE_TEST_PLAN.md execution status matches the test inventory.`
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add tools/compliance/test_inventory.py tests/python/test_test_inventory.py COMPLIANCE_TEST_PLAN.md docs/compliance/UCF_CONTROLS.yaml AGENTS.md docs/CODE_REVIEW_REPORT.md tools/docs/doc_truth.py .github/workflows/ci.yml Makefile
+git add tools/compliance/test_inventory.py tests/python/test_test_inventory.py docs/compliance/COMPLIANCE_TEST_PLAN.md docs/compliance/UCF_CONTROLS.yaml AGENTS.md docs/CODE_REVIEW_REPORT.md tools/docs/doc_truth.py .github/workflows/ci.yml Makefile
 git commit -m "docs(test-plan): execution status generated from the real inventory
 
-COMPLIANCE_TEST_PLAN.md reported 125/125 passes via cargo test --lib (no
+docs/compliance/COMPLIANCE_TEST_PLAN.md reported 125/125 passes via cargo test --lib (no
 lib target) for tests that mostly do not exist. The plan is now marked
 NOT EXECUTED and a generated table states, per case, whether the named
 test exists, is compiled and runs in CI; pass claims fail the gate.

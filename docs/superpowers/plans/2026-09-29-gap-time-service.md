@@ -4240,7 +4240,7 @@ For clinical deployments point the device at a site NTP server
 - [ ] **Step 8: Commit.**
 
 ```bash
-git add docs/compliance/UCF_CONTROLS.yaml COMPLIANCE_SOC2_CONTROLS.md COMPLIANCE_ISO27001_CONTROLS.md COMPLIANCE_ISO27701_CONTROLS.md COMPLIANCE_ISO13485_CONTROLS.md COMPLIANCE_IEC62304_CONTROLS.md COMPLIANCE_IEC81001-5-1_CONTROLS.md COMPLIANCE_HIPAA_CONTROLS.md docs/compliance/ISO27001_SOA.md docs/compliance/RISK_TREATMENT_PLAN.md docs/architecture/time-service.md HANDBOOK.md README.md docs/python_api/time.md docs/python_api/utime.md docs/python_api/hl7.md docs/python_api/mllp.md
+git add docs/compliance/UCF_CONTROLS.yaml docs/compliance/COMPLIANCE_SOC2_CONTROLS.md docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md docs/compliance/ISO27001_SOA.md docs/compliance/RISK_TREATMENT_PLAN.md docs/architecture/time-service.md HANDBOOK.md README.md docs/python_api/time.md docs/python_api/utime.md docs/python_api/hl7.md docs/python_api/mllp.md
 git commit -m "docs(compliance): add TIME-001 (A.8.17) and document the time service
 
 UCF control + regenerated views, architecture/trust record, HANDBOOK 7.6

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_inventory.py — execution status of COMPLIANCE_TEST_PLAN.md derived
+"""test_inventory.py — execution status of docs/compliance/COMPLIANCE_TEST_PLAN.md derived
 from the real test inventory (TRUTH workstream, 2026-09-29).
 
 The plan reported "125/125 PASS" for tests run with `cargo test --lib`
@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN_REL = "COMPLIANCE_TEST_PLAN.md"
+PLAN_REL = "docs/compliance/COMPLIANCE_TEST_PLAN.md"
 BLOCK = "test-status"
 CASE_RE = re.compile(r"^#### ((?:UT|ST)-\d{3}): (.+)$", re.M)
 EVIDENCE_RE = re.compile(r"^\*\*Evidence:\*\*\s*(.+)$", re.M)
@@ -209,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
         for e in errors:
             print(f"  {e}", file=sys.stderr)
         return 1
-    print("OK: COMPLIANCE_TEST_PLAN.md execution status matches the test inventory.")
+    print("OK: docs/compliance/COMPLIANCE_TEST_PLAN.md execution status matches the test inventory.")
     return 0
 
 

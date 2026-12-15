@@ -4811,7 +4811,7 @@ Then add a new subsection at the end of the console-operations chapter that cont
 - [ ] **Step 8: Commit.**
 
 ```bash
-git -C /path/to/nexusai-os add HANDBOOK.md README.md SECURITY.md AGENTS.md docs/architecture/system-overview.md docs/compliance/UCF_CONTROLS.yaml COMPLIANCE_SOC2_CONTROLS.md COMPLIANCE_ISO27001_CONTROLS.md COMPLIANCE_ISO27701_CONTROLS.md COMPLIANCE_ISO13485_CONTROLS.md COMPLIANCE_IEC62304_CONTROLS.md COMPLIANCE_IEC81001-5-1_CONTROLS.md COMPLIANCE_HIPAA_CONTROLS.md docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/ISO27001_SOA.md docs/compliance/RISK_TREATMENT_PLAN.md
+git -C /path/to/nexusai-os add HANDBOOK.md README.md SECURITY.md AGENTS.md docs/architecture/system-overview.md docs/compliance/UCF_CONTROLS.yaml docs/compliance/COMPLIANCE_SOC2_CONTROLS.md docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/ISO27001_SOA.md docs/compliance/RISK_TREATMENT_PLAN.md
 git -C /path/to/nexusai-os commit -m "docs(fault): document the fault response; add UCF AVL-001 (partial)
 
 HANDBOOK reboot/shutdown caveats, fault status and safe-hold procedure;

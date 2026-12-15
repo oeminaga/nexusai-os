@@ -1344,7 +1344,7 @@ The single source of truth is the **Unified Control Framework**:
 - [`docs/compliance/RISK_REGISTER.md`](compliance/RISK_REGISTER.md) — cyber risk register (ISO 27005 + NIST 800-30)
 - [`docs/compliance/READINESS_ASSESSMENT.md`](compliance/READINESS_ASSESSMENT.md) — historical (2026-05-06) readiness snapshot with a generated current control-status table
 
-Per-framework cross-walks (`COMPLIANCE_SOC2_CONTROLS.md`, `COMPLIANCE_ISO27001_CONTROLS.md`, etc.) are
+Per-framework cross-walks (`docs/compliance/COMPLIANCE_SOC2_CONTROLS.md`, `docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md`, etc.) are
 generated from the UCF — do not edit by hand. Regenerate with:
 
 ```bash

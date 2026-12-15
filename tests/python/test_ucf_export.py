@@ -211,10 +211,10 @@ class ViewsRule(unittest.TestCase):
         repo = Repo([control(status="partial", automation="planned")])
         try:
             ucf_export.emit_views(repo.ucf, repo.risks, repo.root)
-            view = repo.root / "COMPLIANCE_SOC2_CONTROLS.md"
+            view = repo.root / "docs/compliance/COMPLIANCE_SOC2_CONTROLS.md"
             view.write_text(view.read_text().replace("| partial |", "| implemented |"))
             errs = ucf_export.check_generated_views(repo.ucf, repo.risks, repo.root)
-            self.assertTrue(any(e.startswith("COMPLIANCE_SOC2_CONTROLS.md: differs") for e in errs), errs)
+            self.assertTrue(any(e.startswith("docs/compliance/COMPLIANCE_SOC2_CONTROLS.md: differs") for e in errs), errs)
         finally:
             repo.close()
 

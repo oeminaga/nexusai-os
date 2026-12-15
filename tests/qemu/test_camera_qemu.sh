@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 
 echo "=== Building EdgeOS with default (TestPattern) camera ==="
 # No hardware camera feature -> falls back to TestPattern backend

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 LOG_PATH = ROOT / ".state" / "tests" / "agent-workflow-generation.pipe.log"
 TEST_DISK_PATH = ROOT / ".state" / "tests" / "agent-workflow-generation.img"
 SOURCE_DISK_PATH = ROOT / ".state" / "llm-preloaded-encrypted.img"

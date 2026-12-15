@@ -57,7 +57,7 @@ source and build recipe.
 - New files carry `// SPDX-License-Identifier: GPL-2.0-only`.
 - Never commit secrets, keys or PHI. Prompts, tools and skills are data under `.agents/nexusai/`, not Rust literals.
 - Security-relevant config cites its control (see `docs/compliance/UCF.md`).
-- Do not hand-edit `COMPLIANCE_*_CONTROLS.md` (generated).
+- Do not hand-edit `docs/compliance/COMPLIANCE_*_CONTROLS.md` (generated).
 
 ## Reporting bugs, hardware results, vulnerabilities
 

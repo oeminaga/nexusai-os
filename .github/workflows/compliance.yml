@@ -5,12 +5,12 @@ on:
     paths:
       - "docs/compliance/**"
       - "tools/compliance/**"
-      - "COMPLIANCE_*.md"
+      - "docs/compliance/COMPLIANCE_*.md"
   pull_request:
     paths:
       - "docs/compliance/**"
       - "tools/compliance/**"
-      - "COMPLIANCE_*.md"
+      - "docs/compliance/COMPLIANCE_*.md"
 
 jobs:
   ucf-validate-and-drift:
@@ -29,9 +29,9 @@ jobs:
 
       - name: Fail if hand edits drifted from generated views
         run: |
-          if ! git diff --quiet -- 'COMPLIANCE_*.md' docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md; then
-            echo "::error::COMPLIANCE_*.md drifted from UCF source. Regenerate with: python3 tools/compliance/ucf_export.py --emit"
-            git diff -- 'COMPLIANCE_*.md' docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md | head -200
+          if ! git diff --quiet -- 'docs/compliance/COMPLIANCE_*.md' docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md; then
+            echo "::error::docs/compliance/COMPLIANCE_*.md drifted from UCF source. Regenerate with: python3 tools/compliance/ucf_export.py --emit"
+            git diff -- 'docs/compliance/COMPLIANCE_*.md' docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md | head -200
             exit 1
           fi
 

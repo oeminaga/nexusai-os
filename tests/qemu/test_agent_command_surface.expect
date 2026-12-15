@@ -21,7 +21,7 @@ if {[info exists env(TEST_QEMU_MEM_MB)]} {
     set qemu_mem_mb $env(TEST_QEMU_MEM_MB)
 }
 
-set repo_root [file dirname [file normalize [info script]]]
+set repo_root [file dirname [file dirname [file dirname [file normalize [info script]]]]]
 set guest_image [file join $repo_root .state llm-preloaded-encrypted.img]
 set kernel_image [file join $repo_root .state llm-target-enc aarch64-unknown-none debug nexusai]
 set socket_driver [file join $repo_root tools test_agent_command_surface_socket_driver.py]

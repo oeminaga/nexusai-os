@@ -903,7 +903,7 @@ jobs:
       - name: Check threat-model age
         run: |
           # THM-001: refresh per release; warn if >180 days since last edit
-          AGE=$(( ( $(date +%s) - $(git log -1 --format=%at -- docs/compliance/THREAT_MODEL.md COMPLIANCE_THREAT_MODEL.md docs/security/THREAT_MODEL_REFRESH.md 2>/dev/null | sort -n | tail -1) ) / 86400 ))
+          AGE=$(( ( $(date +%s) - $(git log -1 --format=%at -- docs/compliance/THREAT_MODEL.md docs/compliance/COMPLIANCE_THREAT_MODEL.md docs/security/THREAT_MODEL_REFRESH.md 2>/dev/null | sort -n | tail -1) ) / 86400 ))
           echo "Threat model age: ${AGE} days"
           if [ "${AGE}" -gt 180 ]; then
             echo "::warning::Threat model >180d old; refresh per THM-001"
@@ -1091,13 +1091,13 @@ Reads:
     docs/compliance/risks.yaml
 
 Writes (when --emit):
-    COMPLIANCE_SOC2_CONTROLS.md
-    COMPLIANCE_ISO27001_CONTROLS.md
-    COMPLIANCE_ISO27701_CONTROLS.md
-    COMPLIANCE_ISO13485_CONTROLS.md
-    COMPLIANCE_IEC62304_CONTROLS.md
-    COMPLIANCE_IEC81001-5-1_CONTROLS.md
-    COMPLIANCE_HIPAA_CONTROLS.md
+    docs/compliance/COMPLIANCE_SOC2_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md
+    docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md
+    docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md
+    docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md
+    docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md
     docs/compliance/ISO27001_SOA.md
     docs/compliance/IEC62304_TRACEABILITY.csv
     docs/compliance/RISK_TREATMENT_PLAN.md
@@ -1277,13 +1277,13 @@ def main() -> int:
         return 1
 
     if args.emit:
-        emit_per_framework(ucf, "soc2", "SOC2", REPO_ROOT / "COMPLIANCE_SOC2_CONTROLS.md")
-        emit_per_framework(ucf, "iso_27001", "ISO/IEC 27001:2022", REPO_ROOT / "COMPLIANCE_ISO27001_CONTROLS.md")
-        emit_per_framework(ucf, "iso_27701", "ISO/IEC 27701:2019", REPO_ROOT / "COMPLIANCE_ISO27701_CONTROLS.md")
-        emit_per_framework(ucf, "iso_13485", "ISO 13485:2016", REPO_ROOT / "COMPLIANCE_ISO13485_CONTROLS.md")
-        emit_per_framework(ucf, "iec_62304", "IEC 62304:2006+A1:2015", REPO_ROOT / "COMPLIANCE_IEC62304_CONTROLS.md")
-        emit_per_framework(ucf, "iec_81001_5_1", "IEC 81001-5-1:2021", REPO_ROOT / "COMPLIANCE_IEC81001-5-1_CONTROLS.md")
-        emit_per_framework(ucf, "hipaa", "HIPAA", REPO_ROOT / "COMPLIANCE_HIPAA_CONTROLS.md")
+        emit_per_framework(ucf, "soc2", "SOC2", REPO_ROOT / "docs/compliance/COMPLIANCE_SOC2_CONTROLS.md")
+        emit_per_framework(ucf, "iso_27001", "ISO/IEC 27001:2022", REPO_ROOT / "docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md")
+        emit_per_framework(ucf, "iso_27701", "ISO/IEC 27701:2019", REPO_ROOT / "docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md")
+        emit_per_framework(ucf, "iso_13485", "ISO 13485:2016", REPO_ROOT / "docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md")
+        emit_per_framework(ucf, "iec_62304", "IEC 62304:2006+A1:2015", REPO_ROOT / "docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md")
+        emit_per_framework(ucf, "iec_81001_5_1", "IEC 81001-5-1:2021", REPO_ROOT / "docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md")
+        emit_per_framework(ucf, "hipaa", "HIPAA", REPO_ROOT / "docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md")
         emit_traceability_csv(ucf, REPO_ROOT / "docs/compliance/IEC62304_TRACEABILITY.csv")
         emit_treatment_plan(risks, REPO_ROOT / "docs/compliance/RISK_TREATMENT_PLAN.md")
         print("Emitted cross-walk views.")
@@ -1326,14 +1326,14 @@ The existing `COMPLIANCE_*.md` files at root will be overwritten; this is intent
 ```bash
 cd /path/to/nexusai-os
 git add tools/compliance/__init__.py tools/compliance/ucf_export.py \
-        COMPLIANCE_SOC2_CONTROLS.md COMPLIANCE_ISO27001_CONTROLS.md \
-        COMPLIANCE_ISO27701_CONTROLS.md COMPLIANCE_ISO13485_CONTROLS.md \
-        COMPLIANCE_IEC62304_CONTROLS.md COMPLIANCE_IEC81001-5-1_CONTROLS.md \
-        COMPLIANCE_HIPAA_CONTROLS.md \
+        docs/compliance/COMPLIANCE_SOC2_CONTROLS.md docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md \
+        docs/compliance/COMPLIANCE_ISO27701_CONTROLS.md docs/compliance/COMPLIANCE_ISO13485_CONTROLS.md \
+        docs/compliance/COMPLIANCE_IEC62304_CONTROLS.md docs/compliance/COMPLIANCE_IEC81001-5-1_CONTROLS.md \
+        docs/compliance/COMPLIANCE_HIPAA_CONTROLS.md \
         docs/compliance/IEC62304_TRACEABILITY.csv \
         docs/compliance/RISK_TREATMENT_PLAN.md
 # Remove the old non-conformant filename if present
-git rm -f COMPLIANCE_ISO13485_IEC62443.md 2>/dev/null || true
+git rm -f docs/compliance/COMPLIANCE_ISO13485_IEC62443.md 2>/dev/null || true
 
 git commit -m "feat(compliance): UCF export tool — single source of truth for cross-walks (SDLC-001 + RM-001)
 
@@ -1345,7 +1345,7 @@ tools/compliance/ucf_export.py:
 - Emits ISO 27001/ISO 27005 risk treatment plan (RM-001)
 
 The 7 hand-maintained COMPLIANCE_*.md files at root are now generated.
-Removed COMPLIANCE_ISO13485_IEC62443.md (62443 is industrial-control-system
+Removed docs/compliance/COMPLIANCE_ISO13485_IEC62443.md (62443 is industrial-control-system
 security, not medical — replaced by IEC 81001-5-1 view per readiness assessment §3).
 
 Frameworks: SOC2 CC4.1+CC4.2, ISO 27001 §9.1+§9.2, IEC 81001-5-1 §9.5."
@@ -1842,7 +1842,7 @@ The single source of truth is the **Unified Control Framework**:
 - [`docs/compliance/RISK_REGISTER.md`](docs/compliance/RISK_REGISTER.md) — cyber risk register (ISO 27005 + NIST 800-30)
 - [`docs/compliance/READINESS_ASSESSMENT.md`](docs/compliance/READINESS_ASSESSMENT.md) — current state per framework
 
-Per-framework cross-walks (`COMPLIANCE_SOC2_CONTROLS.md`, `COMPLIANCE_ISO27001_CONTROLS.md`, etc.) are
+Per-framework cross-walks (`docs/compliance/COMPLIANCE_SOC2_CONTROLS.md`, `docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md`, etc.) are
 generated from the UCF — do not edit by hand. Regenerate with:
 
 ```bash

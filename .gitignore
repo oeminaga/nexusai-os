@@ -69,7 +69,7 @@ test.txt
 .state/
 
 # Vendored external sources (will convert to git submodules in SP-0)
-qemu/
+/qemu/
 # Ignore third_party/* contents BUT keep one exception below for the
 # RKNPU2 GPL reference (it's tracked so contributors can diff our port
 # at src/drivers/rknpu/ against the canonical C driver without cloning
