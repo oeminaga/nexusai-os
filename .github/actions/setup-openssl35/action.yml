@@ -14,7 +14,7 @@ runs:
       id: cache
       with:
         path: ~/openssl35
-        key: openssl-3.5.4-${{ runner.os }}-${{ runner.arch }}-static
+        key: openssl-3.5.4-${{ runner.os }}-${{ runner.arch }}-static-v2
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
@@ -28,7 +28,8 @@ runs:
         cd "openssl-$v"
         ./Configure --prefix="$HOME/openssl35" --openssldir="$HOME/openssl35/ssl" no-shared no-tests
         make -j"$(nproc)" >/dev/null
-        make install_sw >/dev/null
+        # install_ssldirs writes openssl.cnf, which `openssl req` opens.
+        make install_sw install_ssldirs >/dev/null
     - shell: bash
       run: |
         echo "$HOME/openssl35/bin" >> "$GITHUB_PATH"

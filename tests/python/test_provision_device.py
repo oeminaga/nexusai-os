@@ -146,7 +146,8 @@ class ProvisionDeviceTests(unittest.TestCase):
             capture_output=True, text=True, check=True,
         ).stdout
         self.assertIn("DNS:device.example.org", out)
-        self.assertIn("CN=device.example.org", out)
+        # OpenSSL 3.0 prints "CN = name", later releases "CN=name".
+        self.assertIn("CN=device.example.org", out.replace(" = ", "="))
 
     def test_idempotency_refuses_overwrite(self) -> None:
         _run_tool(
