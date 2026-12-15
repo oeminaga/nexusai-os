@@ -246,28 +246,27 @@ status = f"""
 <p class="lead">This page lists what is verified and what remains before production deployments. It summarizes the public release gate. The gate itself is the source of truth and changes: <a href="{R}docs/PRODUCTION_READINESS.md">docs/PRODUCTION_READINESS.md</a>.</p>
 
 <section>
-<h2>What remains before production deployments</h2>
+<h2>What works today</h2>
 <ul>
-<li><strong>No external audit</strong> of the custom TLS and crypto implementation. The threat model treats this as blocking.</li>
-<li><strong>Development provisioning:</strong> the checked-in configuration is a development one. A per-device tool generates the certificate, SSH host key and storage seed, and the host key is stable once either is provisioned; production still needs a manufacturing CA and a root secret kept off the boot medium.</li>
-<li><strong>Hardware trust story</strong> per target: secure boot, key storage, rollback protection. IOMMU isolation for the NPU runs on the Orange Pi 5B (the deliberate-fault test is still to come), and the monotonic counter can be simulated.</li>
-<li><strong>Board evidence missing:</strong> watchdog reset, fault response, trusted time, soak and recovery are largely QEMU-verified only.</li>
-<li><strong>OTA is not yet rehearsed on a board:</strong> delivery, boot control and the boot-confirmation health gate work on the SD boot medium in code and pass in QEMU, but no update has been staged, confirmed or rolled back on real hardware. The download is plain HTTP (the signed artifact is verified, the transport is not authenticated), and the first stage does not yet fall back when a slot fails to load.</li>
-<li><strong>Outbound TLS</strong> validates server certificate chains for hosts the operator gave a trust anchor and refuses unconfigured hosts by default; there is no built-in CA list and no CRL or OCSP lookup (only an operator-kept list of revoked certificate fingerprints), and this path is tested on the host and in QEMU, not on a board.</li>
-<li><strong>Filesystem encryption is confidentiality-only:</strong> data extents carry no integrity tag, and the default key is ephemeral per boot.</li>
-<li><strong>Release process:</strong> signed artifacts, dependency review and SBOM are documented as requirements for a production release.</li>
-<li><strong>Narrow medical protocols,</strong> not validated against external interoperability suites.</li>
-<li><strong>Networking:</strong> IPv4 only; Wi-Fi, cellular and Bluetooth have no data path yet.</li>
+<li><strong>One board boots on real hardware:</strong> the Orange Pi 5B. On it, a language model answers at about 19 tokens per second using the board's own chip.</li>
+<li><strong>Everything else is verified on a host or in QEMU:</strong> the network stack, TLS 1.3 and SSH with post-quantum key exchange, the encrypted filesystem, signed updates with rollback guard and replay protection, the four medical listeners over mutual TLS, the GUI and the Python environment.</li>
+<li><strong>Tests run in public:</strong> host tests, QEMU scenarios, a feature-build matrix, dependency and secret scanning on every commit, fuzzing nightly, and SBOM generation.</li>
 </ul>
 </section>
 
 <section>
-<h2>What works today</h2>
+<h2>What remains before production deployments</h2>
 <ul>
-<li>Signed OTA flow with rollback guard and replay protection, in QEMU.</li>
-<li>Key-only SSH with throttling and a hash-chained audit log.</li>
-<li>A large host and QEMU test suite, fuzzing in CI, SBOM and provenance generation.</li>
-<li>One board (Orange Pi 5B) boots on silicon.</li>
+<li><strong>No external audit</strong> of the project's own TLS and cryptography. The threat model treats this as blocking.</li>
+<li><strong>Board evidence:</strong> watchdog reset, fault response, trusted time, soak and recovery are verified in QEMU only. Most features added recently have not yet run on a board.</li>
+<li><strong>Updates not rehearsed on a board:</strong> no update has been staged, confirmed or rolled back on real hardware. The download itself is plain HTTP (the signed artifact is verified, the transport is not), and the first stage does not yet fall back when a slot fails to load.</li>
+<li><strong>Provisioning:</strong> the checked-in configuration is for development. A per-device tool generates the certificate, SSH host key and storage seed; production still needs a manufacturing CA and a root secret kept off the boot medium.</li>
+<li><strong>Hardware trust per board:</strong> secure boot, key storage and rollback protection. NPU memory isolation runs on the Orange Pi 5B; its deliberate-fault test is still to come.</li>
+<li><strong>Storage:</strong> file encryption protects confidentiality only (file data carries no integrity tag), and the default key is new at every boot.</li>
+<li><strong>Outbound TLS:</strong> server certificates are validated only for hosts the operator configured; there is no built-in CA list and no CRL or OCSP lookup. Not yet tested on a board.</li>
+<li><strong>Medical protocols:</strong> a deliberately narrow surface, not validated against external interoperability suites or real peer devices.</li>
+<li><strong>Networking:</strong> IPv4 only; Wi-Fi, cellular and Bluetooth have no data path yet.</li>
+<li><strong>Release process:</strong> no signed release or ready-made image has been published yet.</li>
 </ul>
 </section>
 
@@ -405,16 +404,16 @@ python3 tools/install_dev_tools.py</code></pre>
 <h2>1. Pick your board</h2>
 <p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-made images are in preparation and will be listed on the <a href="images.html">Images page</a> with a SHA-256 checksum for every file.</p>
 <table>
-<thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th></tr></thead>
+<thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th><th>Ready-made image</th></tr></thead>
 <tbody>
-<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td><code>make flash BOARD=orangepi-5b DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td></tr>
-<tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code></td></tr>
-<tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-ultra DEV=1</code></td></tr>
-<tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-ai-station DEV=1</code></td></tr>
-<tr><td>Raspberry Pi</td><td>Scaffold</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td></tr>
-<tr><td>Arduino Ventuno Q</td><td>Scaffold</td><td><code>make flash BOARD=arduino-ventuno-q DEV=1</code></td></tr>
-<tr><td>TI AM62x</td><td>Scaffold</td><td><code>make flash BOARD=ti-am62x DEV=1</code></td></tr>
-<tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>No card needed: <code>make run-8s</code></td></tr>
+<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td><code>make flash BOARD=orangepi-5b DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td>Coming soon</td></tr>
+<tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-ultra DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-ai-station DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>Raspberry Pi</td><td>Scaffold</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td><td>Coming soon</td></tr>
+<tr><td>Arduino Ventuno Q</td><td>Scaffold</td><td><code>make flash BOARD=arduino-ventuno-q DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>TI AM62x</td><td>Scaffold</td><td><code>make flash BOARD=ti-am62x DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>No card needed: <code>make run-8s</code></td><td>Not needed</td></tr>
 </tbody>
 </table>
 <p>To build an image without writing it, use <code>make image-&lt;board&gt;</code> (for the Orange Pi 5B: <code>make image-orangepi-5b-full</code> or <code>make image-orangepi-5b-nomodels</code>).</p>
@@ -466,10 +465,10 @@ import json as _json
 BOARD_NAMES = {"orangepi-5b": "Orange Pi 5B", "orangepi-5-plus": "Orange Pi 5 Plus",
                "orangepi-ai-station": "Orange Pi AI Station", "orangepi-5-ultra": "Orange Pi 5 Ultra",
                "raspberry-pi": "Raspberry Pi", "arduino-ventuno-q": "Arduino Ventuno Q", "ti-am62x": "TI AM62x"}
-BOARD_MARKERS = {"orangepi-5b": "image-orangepi-5b-full", "orangepi-5-plus": "image-orangepi-5-plus",
-                 "orangepi-ai-station": "image-orangepi-ai-station", "orangepi-5-ultra": "image-orangepi-5-ultra",
-                 "raspberry-pi": "image-raspberry-pi", "arduino-ventuno-q": "image-arduino-ventuno-q",
-                 "ti-am62x": "image-ti-am62x"}
+# The text that identifies a board's row in the Get started table.
+BOARD_MARKERS = {b: f"make flash BOARD={b} DEV=1" for b in (
+    "orangepi-5b", "orangepi-5-plus", "orangepi-ai-station", "orangepi-5-ultra",
+    "raspberry-pi", "arduino-ventuno-q", "ti-am62x")}
 BOARD_STATUS = {"orangepi-5b": "Boots on silicon", "orangepi-5-plus": "Board profile; not verified on silicon",
                 "orangepi-ai-station": "Board profile; not verified on silicon",
                 "orangepi-5-ultra": "Board profile; not verified on silicon", "raspberry-pi": "Scaffold",
