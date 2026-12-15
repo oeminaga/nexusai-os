@@ -247,6 +247,11 @@ def main():
             for step in PHASES[name]:
                 kind = step[0]
                 if kind == "send":
+                    # The console can drop keys typed in the instant a command
+                    # or session returns (slow CI runners, 2026-12-14), so
+                    # every line waits a moment.  Ctrl-C is sent at once.
+                    if step[1] != b"\x03":
+                        g.drain(1.5)
                     g.send(step[1])
                 elif kind == "sleep":
                     g.drain(step[1])

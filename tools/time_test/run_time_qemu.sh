@@ -36,7 +36,12 @@ run_case() {
   if [ -n "$spid" ]; then kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; fi
   grep -q "uart cli ready" "$log" || fail "$name: CLI never came up (see $log)"
 }
-expect() { grep -Eq "$2" "$OUT/$1.log" || fail "$1: missing /$2/ (see $OUT/$1.log)"; }
+expect() {
+  grep -Eq "$2" "$OUT/$1.log" && return 0
+  # CI does not keep the log, so show its time lines here.
+  grep -an 'time\|rtc\|ntp' "$OUT/$1.log" | tail -n 25
+  fail "$1: missing /$2/ (see $OUT/$1.log)"
+}
 
 # 1. RTC seed, then SNTP sync against the local responder (single operator
 #    server => quorum 1; +~270 s step is inside the 1-day unquorate limit).
