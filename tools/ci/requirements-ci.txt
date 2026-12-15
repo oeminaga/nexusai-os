@@ -11,3 +11,9 @@ sentencepiece==0.2.1
 # USB MTP export (2026-11-16): independent WinZip AE-2 decoder for the
 # zip_aes fixture test and test-usb-mtp (pulls pycryptodomex).
 pyzipper==0.4.0
+# Transitive packages pinned at the versions that close known advisories
+# (nightly OSV scan, 2026-12-14); pip would otherwise be free to pick older ones.
+pycryptodomex==3.19.1
+pygments==2.20.0
+idna==3.15
+certifi==2026.10.18
