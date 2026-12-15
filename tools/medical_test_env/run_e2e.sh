@@ -85,6 +85,12 @@ if [ "${E2E_RECORD:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa"; fi
 # same way tools/keys_test_env/ssh_identity_e2e.sh does.
 if [ "${E2E_LIVENESS:-0}" = "1" ]; then
     [ -f "$STATE_DIR/liveness_ok_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_ok_key"
+    # A stock OpenSSH client has no ssh-mldsa-65, and the host key derived
+    # from the seed is ML-DSA-65, so the key exchange cannot complete with it.
+    # This migration build gets a provisioned Ed25519 host key, as the other
+    # SSH tests do.
+    [ -f "$STATE_DIR/liveness_host_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_host_key"
+    export NEXUSAI_SSH_HOST_KEY_PATH="$STATE_DIR/liveness_host_key"
     export NEXUSAI_SSH_ADMIN_PUBKEY="$("$PYTHON" -c "import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split()[1])[-32:].hex())" "$STATE_DIR/liveness_ok_key.pub")"
 fi
 # ML-DSA identities and hybrid policy files need no migration override.
@@ -283,7 +289,7 @@ liveness() {
     local ssh_pid=$!
     sleep 6
     run_clients dicom,fhir "" || return 1
-    wait "$ssh_pid" || { echo "run_e2e: liveness: SSH exec failed (see $LOG_DIR/ssh-exec.log)" >&2; return 1; }
+    wait "$ssh_pid" || { echo "run_e2e: liveness: SSH exec failed (see $LOG_DIR/ssh-exec.log)" >&2; guest 'sshd status\n'; sleep 2; tail -n 40 "$LOG_DIR/ssh-exec.log" >&2; tail -n 25 "$SERIAL_LOG" 2>/dev/null >&2; return 1; }
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: sshd reentry_skips=[1-9]' 20 "$m" || return 1
     echo "run_e2e: liveness [d] agent SSH lockdown during a script"
     guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 2
