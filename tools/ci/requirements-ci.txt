@@ -1,7 +1,7 @@
 # Pinned Python deps for CI jobs and the local .venv (CI gap plan Tasks 5/16/17).
 # Versions = the owner's working .venv on 2026-09-29.
 PyYAML==6.0.3
-cryptography==46.0.5
+cryptography==50.0.0
 numpy==2.4.4
 onnx==1.22.0
 pytest==9.0.3
