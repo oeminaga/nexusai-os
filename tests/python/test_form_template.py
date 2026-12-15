@@ -236,4 +236,4 @@ assert gui.values['mode'] == 'Editing entry 6 of 9', gui.values
 assert gui.values['entries'].split('\n') == [
     '  4. n4', '  5. n5', '> 6. n6', '  7. n7', '  8. n8'], gui.values
 
-print('test_form_template: ok')
+print('PASS: test_form_template')

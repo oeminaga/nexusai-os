@@ -213,7 +213,7 @@ resp_err = server.parse_response(raw_err)
 assert resp_err.status == 501, 'expected 501, got {}'.format(resp_err.status)
 
 # ─── 6. socket helpers ────────────────────────────────────────────────────────
-assert socket.gethostname() == 'nexusai'
+assert socket.gethostname() == 'root'  # micropython_port/socket.py
 assert socket.gethostbyname('localhost') == '127.0.0.1'
 info = socket.getaddrinfo('localhost', 80)
 assert len(info) == 1

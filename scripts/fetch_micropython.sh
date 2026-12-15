@@ -68,6 +68,10 @@ if [ "$WITH_UNIX" = 1 ]; then
     jobs="$(getconf _NPROCESSORS_ONLN)"
     make -C "$DEST/mpy-cross" -j"$jobs"
     make -C "$DEST/ports/unix" submodules
-    make -C "$DEST/ports/unix" -j"$jobs" MICROPY_PY_FFI=0 MICROPY_PY_BTREE=0
+    # The port patch's VM hooks have no definition outside the kernel build:
+    # link host defaults (tools/third_party/micropython_host_stubs.c).
+    stubs_o="$DEST/ports/unix/nexusai_host_stubs.o"
+    "${CC:-cc}" -c -O2 -o "$stubs_o" "$REPO_ROOT/tools/third_party/micropython_host_stubs.c"
+    make -C "$DEST/ports/unix" -j"$jobs" MICROPY_PY_FFI=0 MICROPY_PY_BTREE=0 LDFLAGS_EXTRA="$stubs_o"
     echo "fetch_micropython: unix port at $DEST/ports/unix/build-standard/micropython"
 fi

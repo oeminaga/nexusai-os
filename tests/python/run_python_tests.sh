@@ -49,6 +49,9 @@ HOST_ONLY_TESTS=(
     "test_sklearn_export_families.py"
     "test_sklearn_export_ensembles.py"
     "test_sklearn_export_gaussian.py"
+    # Needs the kernel `_time` native through micropython_port/time.py: runs
+    # under CPython and on the device (make test-voice-python), not here.
+    "test_asyncio.py"
 )
 
 while [[ $# -gt 0 ]]; do
@@ -86,6 +89,15 @@ run_test() {
             return
         fi
     done
+
+    # A test that imports a CPython-only module is a host test by
+    # construction (first public CI run, 2026-12-14: 34 such files had never
+    # been added to HOST_ONLY_TESTS and failed here with ImportError or a
+    # SyntaxError).  This suite is the MicroPython one; host tests run under
+    # python3 / pytest from their own Make targets and CI steps.
+    if grep -qE '^[[:space:]]*(from|import) (__future__|pathlib|importlib|unittest|subprocess|shutil|tempfile|argparse|pytest)([[:space:].]|$)' "$f"; then
+        return
+    fi
 
     if [[ -n "$FILTER" && "$name" != "$FILTER" && "$(basename "$f")" != "$FILTER" ]]; then
         return
