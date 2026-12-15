@@ -7,12 +7,12 @@
 [![SBOM](https://img.shields.io/badge/SBOM-SPDX%202.3%20%2B%20CycloneDX%201.5-blue.svg)](tools/compliance/generate_sbom.sh)
 
 
-> [!WARNING]
-> **Research and development software. Not a medical device. Not for clinical use.**
+> [!IMPORTANT]
+> **The decision to use this software, and for what, is yours. Read this first.**
 >
 > - **The release gate is open.** See [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) for the gate and its open blockers; [docs/PRODUCTION_DEPLOY.md](docs/PRODUCTION_DEPLOY.md) is a runbook draft, not proof of readiness.
 > - **Not certified, cleared, audited or approved by anyone.** No SOC 2 report, ISO certificate, HIPAA attestation, FDA clearance or CE mark exists for this software. The compliance documents in this repository are the project's own working material: design targets and self-assessment, written by the project, reviewed by no outside body.
-> - **Clinical values are unsigned design values.** Alarm limits, delays and every other number in the `clinical` block of [`crates/nxsafe-link/safety_signals.json`](crates/nxsafe-link/safety_signals.json) have no clinical sign-off (`CLINICAL_SIGNOFF` is `false`). The monitor screens, waveforms, vital signs and patient records in the tree are simulated or synthetic. Nothing here may be used to monitor, diagnose or treat a person.
+> - **Clinical values are unsigned design values.** Alarm limits, delays and every other number in the `clinical` block of [`crates/nxsafe-link/safety_signals.json`](crates/nxsafe-link/safety_signals.json) have no clinical sign-off (`CLINICAL_SIGNOFF` is `false`). The monitor screens, waveforms, vital signs and patient records in the tree are simulated or synthetic. Clinical review and sign-off of any value you use are yours to do.
 > - **Mostly untested on hardware.** Much of the code is verified only on a host or under QEMU; items marked board-unverified have never run on a board.
 > - **No warranty; the responsibility is yours.** The software is provided as is under GPL-2.0-only, without warranty of any kind (see [LICENSE](LICENSE)). Whoever builds, deploys or uses it is responsible for its validation, safety and regulatory status in their product.
 
