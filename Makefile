@@ -4404,6 +4404,7 @@ test-time:
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@KERNEL_ELF=$(KERNEL_ELF) STATE_DIR=$(STATE_DIR) PYTHON=$(PYTHON) QEMU_CPU="$(QEMU_CPU)" \
 	  bash tools/time_test/run_time_qemu.sh

@@ -364,8 +364,18 @@ pub fn reset_for_tests() {
 mod tests {
     use super::*;
 
+    /// The PCRs and the backend are process-wide; `cargo test` runs tests on
+    /// several threads, so one test's `reset_for_tests` could land between
+    /// another's register and quote (CI coverage job, 2026-12-14).
+    static STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        STATE.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     #[test]
     fn extend_updates_pcr_value() {
+        let _serial = serial();
         reset_for_tests();
         let pre = read(3).unwrap();
         extend(3, &[0xAB; PCR_BYTES]).unwrap();
@@ -375,6 +385,7 @@ mod tests {
 
     #[test]
     fn extend_rejects_out_of_range_slot() {
+        let _serial = serial();
         reset_for_tests();
         assert_eq!(
             extend(NUM_PCRS, &[0u8; PCR_BYTES]),
@@ -384,6 +395,7 @@ mod tests {
 
     #[test]
     fn quote_signs_and_verifies_self() {
+        let _serial = serial();
         reset_for_tests();
         register_default_software_backend();
         extend(0, &[0x11; PCR_BYTES]).unwrap();
@@ -394,12 +406,14 @@ mod tests {
 
     #[test]
     fn quote_fails_when_no_backend() {
+        let _serial = serial();
         reset_for_tests();
         assert_eq!(quote([0u8; 8]), Err(AttestationError::BackendMissing));
     }
 
     #[test]
     fn quote_signature_changes_with_nonce() {
+        let _serial = serial();
         reset_for_tests();
         register_default_software_backend();
         let q1 = quote([1, 0, 0, 0, 0, 0, 0, 0]).unwrap();
