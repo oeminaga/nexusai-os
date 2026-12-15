@@ -373,9 +373,11 @@ fi
 # s_client only recognises its "K" command in interactive mode (no -quiet /
 # -ign_eof), so stdin is held open with sleeps.
 if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && openssl version 2>/dev/null | grep -q '^OpenSSL 3'; then
-    { sleep 2; printf 'K\n'; sleep 2
+    # A key typed before the handshake ends is sent as data, and the ML-DSA-65
+    # handshake takes seconds under emulation.
+    { sleep 8; printf 'K\n'; sleep 4
       printf 'GET /fhir/metadata HTTP/1.1\r\nHost: nexusai-device\r\nConnection: close\r\n\r\n'
-      sleep 5; } | openssl s_client -connect "127.0.0.1:$FHIR_PORT" -tls1_3 -msg \
+      sleep 8; } | openssl s_client -connect "127.0.0.1:$FHIR_PORT" -tls1_3 -msg \
         -cert "$STATE_DIR/client.crt" -key "$STATE_DIR/client.key" \
         -CAfile "$SERVER_CERT" >"$LOG_DIR/keyupdate-probe.log" 2>&1 || true
     if [ "$(grep -c "KeyUpdate" "$LOG_DIR/keyupdate-probe.log")" -lt 2 ] \

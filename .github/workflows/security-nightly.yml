@@ -45,6 +45,10 @@ jobs:
   osv-scan:
     uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
     with:
+      # Findings are reported to the repository's code-scanning view, not used
+      # as a gate: most are lower-bound pins in optional host tooling, and CI
+      # gates the shipped lockfiles with cargo-deny and cargo-audit.
+      fail-on-vuln: false
       scan-args: |-
         --recursive
         ./
