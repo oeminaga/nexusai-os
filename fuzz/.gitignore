@@ -6,3 +6,8 @@ corpus/hl7_parser/*
 # One synthetic seed is committed: src/kernel/hl7_msg.rs include_bytes!s it in
 # a host test, so a fresh clone must have it (tools/fuzz_seed_hl7.rs writes it).
 !corpus/hl7_parser/seed_oru_r01.bin
+# Synthetic A-ASSOCIATE-RQ built by tools/fuzz_seed_dicom.rs; the medical mTLS
+# clients send it, so a fresh clone must have it.
+!corpus/dicom_parser/
+corpus/dicom_parser/*
+!corpus/dicom_parser/seed_associate_rq.bin

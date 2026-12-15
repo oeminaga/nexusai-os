@@ -111,6 +111,8 @@ PHASES = {
         ("sleep", 5),
         ("send", b"\x03"),
         ("expect", rb"python: interrupted \(Ctrl-C\)", 60),
+        # The console drops keys typed while the GUI session is closing.
+        ("sleep", 3),
         ("mark",),
         ("send", b"svc status\n"),
         ("expect", rb"svc: origin=py-hook runs=[1-9]", 60),

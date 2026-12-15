@@ -381,6 +381,7 @@ if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && openssl version 2>/dev/null | grep -q '
     if [ "$(grep -c "KeyUpdate" "$LOG_DIR/keyupdate-probe.log")" -lt 2 ] \
         || ! grep -q "HTTP/1.1 200" "$LOG_DIR/keyupdate-probe.log"; then
         echo "run_e2e: FAIL - KeyUpdate probe (see $LOG_DIR/keyupdate-probe.log)" >&2
+        tail -n 25 "$LOG_DIR/keyupdate-probe.log" >&2 || true
         CLIENT_RC=1
     fi
 fi
