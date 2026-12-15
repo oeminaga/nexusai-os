@@ -146,7 +146,7 @@ def footer() -> str:
 <li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
 </ul></nav>
 </div>
-<p class="fine">Copyright (C) Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+<p class="fine">Copyright (C) Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
 </div></footer>"""
 
 

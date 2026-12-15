@@ -1,6 +1,6 @@
 # Getting help
 
-NexusAI OS is pre-production, community-supported software. There is no SLA
+NexusAI OS is community-supported software. There is no SLA
 and no commercial support offering at this time.
 
 - **Questions and ideas:** GitHub Discussions (Q&A and Ideas categories).

@@ -1,7 +1,7 @@
 # Roadmap
 
-NexusAI OS is pre-production. The authoritative list of what stands between the
-project and a production release is
+The authoritative list of what stands between the
+project and a release for deployment is
 [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md); this file is the
 readable summary of direction and does not repeat its details, which change.
 The same plan is shown on the site's Roadmap page.

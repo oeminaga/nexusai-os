@@ -262,7 +262,7 @@ Release should stay blocked until all of the following are true:
 
 ## Practical Next Steps
 
-1. Treat the TLS audit as the first release blocker and schedule it before more “production-ready” claims are added.
+1. Treat the TLS audit as the first release blocker and schedule it before any readiness claim is made.
 2. Replace the development provisioning values in `branding.yaml` with production provisioning inputs for the intended target.
 3. Add release evidence: SBOM/SPDX, dependency/CVE review, soak logs, OTA rollback logs, and signed artifact records.
 4. Choose a concrete release target, such as QEMU virt only or a specific hardware board, and write target-specific hardening and recovery evidence for that surface.

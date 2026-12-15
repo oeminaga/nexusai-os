@@ -3,8 +3,8 @@
 NexusAI OS is stewarded by **AI VOBIS LLC** and **Okyaz Eminaga** and licensed `GPL-2.0-only`.
 Contributions from the medical-device and edge/embedded-AI communities are
 welcome. Read `AGENTS.md` for the full engineering conventions; this page is
-the short version. The project is **pre-production** — please do not describe
-it as production-ready, certified or clinically validated in code, docs or issues.
+the short version. Please do not describe the project as certified, clinically
+validated or ready for clinical use in code, docs or issues.
 
 ## Quick start
 

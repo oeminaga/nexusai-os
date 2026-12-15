@@ -35,7 +35,7 @@
       },
       "id": "virtual-probe",
       "package": "drivers/virtual-probe.nxdrv",
-      "package_sha256": "6ca1f8fb5cc2b930c87b9d74ca066e23583896344fe84999be80332a9cea1fb2",
+      "package_sha256": "e2e1382a0e8308d165666c7a661ef16e55b85b646532a08d928298c082ceb375",
       "source": "https://github.com/oeminaga/nexusai-os/tree/main/examples/nxdrivers/virtual_probe",
       "status": "sample",
       "summary": "An isolated EL0 process that probes the QEMU virtual I2C device through syscall 417. The signed descriptor restricts transfers to virtual0 address 0x48.",

@@ -45,5 +45,5 @@ connection (`monitor ...`, `vitals ...`) are in the `monitor` topic:
 ## Compliance note
 
 Compliance (SOC 2, ISO 27001/13485, IEC 62304, HIPAA, …) is tracked in
-`docs/compliance/UCF.md`; cross-walks are generated. Release state is NOT
-production-ready; see `docs/PRODUCTION_READINESS.md`.
+`docs/compliance/UCF.md`; cross-walks are generated. The release gate is
+`docs/PRODUCTION_READINESS.md`.

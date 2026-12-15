@@ -11,8 +11,8 @@ FOR A PARTICULAR PURPOSE.
 
 STATUS AND RESPONSIBILITY
 -------------------------
-NexusAI OS is a general-purpose operating system. It is pre-production
-software and has not been certified against any medical-device or privacy
+NexusAI OS is a general-purpose operating system. It has not
+been certified against any medical-device or privacy
 standard (see docs/PRODUCTION_READINESS.md for the release blockers). It is
 provided without warranty (GPL-2.0, sections 11 and 12). Integrators are
 responsible for the safety and regulatory status of products built on it.

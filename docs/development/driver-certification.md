@@ -1,8 +1,7 @@
 # Driver publisher review and certification
 
 NexusAI driver certification is a **technical publisher-review record**, not a
-regulatory, safety, medical-device, or production certification. NexusAI OS is
-pre-production. Native EL1 modules remain fully privileged code even when their
+regulatory, safety, medical-device, or production certification. Native EL1 modules remain fully privileged code even when their
 signatures and review records verify.
 
 ## Trust layers

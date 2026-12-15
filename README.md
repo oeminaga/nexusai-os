@@ -1381,7 +1381,7 @@ or its about screen, and cite it in published work
 ([CITATION.cff](CITATION.cff)). This is a request, not a license condition;
 see [NOTICE](NOTICE).
 
-NexusAI OS is pre-production software provided without warranty (GPL-2.0,
+NexusAI OS is provided without warranty (GPL-2.0,
 sections 11 and 12). Integrators are responsible for the safety and regulatory
 status of products built on it; see
 [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) for the release gate.

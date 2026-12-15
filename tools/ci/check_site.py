@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claims / links / hygiene gate for the GitHub Pages site (docs/site).
 
-NexusAI OS is pre-production and not certified or cleared (docs/
+NexusAI OS is not certified or cleared (docs/
 PRODUCTION_READINESS.md), so the public site must never overclaim.  Rules
 (spec 2026-10-31-github-pages-open-source-design.md, anti-goals + WP4):
 

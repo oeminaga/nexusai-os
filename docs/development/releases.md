@@ -81,7 +81,7 @@ Documented in `docs/PRODUCTION_DEPLOY.md`.
 
 ## Versioning and stability (open-source policy, 2026-10-31)
 
-- **Scheme:** `v0.MINOR.PATCH` while the project is pre-production. `Cargo.toml`
+- **Scheme:** `v0.MINOR.PATCH` while the project is at version 0. `Cargo.toml`
   `version` stays the single source; tags are signed (`git tag -s`).
 - **No stability promise (0.x):** the console CLI, Python shim APIs, on-disk
   formats and network behavior may change between minor releases. Breaking

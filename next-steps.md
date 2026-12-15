@@ -22,4 +22,3 @@ The file is kept only because the host-side RAG helper lists it in its
 - Operating the OS: [HANDBOOK.md](HANDBOOK.md).
 - Direction: [ROADMAP.md](ROADMAP.md).
 - Release gate and blockers: [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md).
-  The project is pre-production.

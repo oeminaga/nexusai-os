@@ -12,7 +12,7 @@ single, reproducible, per-device bundle:
 
 Three CA-handling flows are supported:
 
-  * `self-signed`        — fastest; for benches / staging / pre-production.
+  * `self-signed`        — fastest; for benches / staging.
                             NOT acceptable for the production-readiness gate.
   * `csr`                — generate key + CSR; operator submits to an
                             external CA, returns with the signed cert,
@@ -539,7 +539,7 @@ def cmd_self_signed(args: argparse.Namespace) -> int:
             print(f"  branding.yaml: {k} = {v}")
     print()
     print("┌─────────────────────────────────────────────────────────────────")
-    print("│  WARNING: SELF-SIGNED CERT — NOT PRODUCTION READY")
+    print("│  WARNING: SELF-SIGNED CERT — DEVELOPMENT ONLY")
     print(f"│  This bundle is for dev / CI / staging only.")
     print(f"│  The production-readiness gate refuses self-signed identities.")
     print(f"│  Cert SHA-256 (pin to add via `server-pin add`):")
