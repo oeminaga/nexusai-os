@@ -15,7 +15,7 @@ MAIN_RS = ROOT / "src" / "main.rs"
 SSH_RS = ROOT / "src" / "kernel" / "ssh.rs"
 SECURITY_RS = ROOT / "src" / "kernel" / "security.rs"
 NET_RS = ROOT / "src" / "kernel" / "net.rs"
-README = ROOT / "README.md"
+README = ROOT / "docs" / "REFERENCE.md"
 
 
 def _read(path: Path) -> str:

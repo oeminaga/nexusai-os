@@ -417,7 +417,7 @@ python3 tools/install_dev_tools.py</code></pre>
 </tbody>
 </table>
 <p>To build an image without writing it, use <code>make image-&lt;board&gt;</code> (for the Orange Pi 5B: <code>make image-orangepi-5b-full</code> or <code>make image-orangepi-5b-nomodels</code>).</p>
-<p>The Orange Pi 5B boots through the skeleton bootloader and TF-A BL31; its image needs no U-Boot. Per-board details and flashing options are in <a href="{R}docs/deployment/FLASHING.md">the flashing runbook</a>. Maturity tags come from the <a href="{R}README.md">README</a>.</p>
+<p>The Orange Pi 5B boots through the skeleton bootloader and TF-A BL31; its image needs no U-Boot. Per-board details and flashing options are in <a href="{R}docs/deployment/FLASHING.md">the flashing runbook</a>. Maturity tags come from the <a href="{R}docs/REFERENCE.md">reference</a>.</p>
 </section>
 
 <section>

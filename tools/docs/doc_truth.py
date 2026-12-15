@@ -82,13 +82,21 @@ STALE_CLAIMS: list[tuple[str, str, str]] = [
     ("docs/PRODUCTION_DEPLOY.md", r"ota show-error|ota show-log|ota verify --dry-run|OTA_ROLLBACK|audit log ", "APPX documentation-dx-v04"),
     ("docs/PRODUCTION_DEPLOY.md", r"^\*\*Version:\*\*", "documentation-dx-06"),
     ("README.md", r"MVP Bootstrap", "documentation-dx-01"),
+    ("docs/REFERENCE.md", r"MVP Bootstrap", "documentation-dx-01"),
     ("README.md", r"fixed inode/dir-entry tables|fixed-capacity kernel filesystem", "documentation-dx-01"),
+    ("docs/REFERENCE.md", r"fixed inode/dir-entry tables|fixed-capacity kernel filesystem", "documentation-dx-01"),
     ("README.md", r"current state per framework", "documentation-dx-16"),
+    ("docs/REFERENCE.md", r"current state per framework", "documentation-dx-16"),
     ("README.md", r"Multi-target NPU backends", "documentation-dx-15"),
+    ("docs/REFERENCE.md", r"Multi-target NPU backends", "documentation-dx-15"),
     ("README.md", r"^- SMS send/receive support", "documentation-dx-15"),
+    ("docs/REFERENCE.md", r"^- SMS send/receive support", "documentation-dx-15"),
     ("README.md", r"DNS resolution is not implemented yet", "documentation-dx-04"),
+    ("docs/REFERENCE.md", r"DNS resolution is not implemented yet", "documentation-dx-04"),
     ("README.md", r"\bthe RK3588 Synopsys DW-HDMI-RX is brought up with", "drivers-hardware-04"),
+    ("docs/REFERENCE.md", r"\bthe RK3588 Synopsys DW-HDMI-RX is brought up with", "drivers-hardware-04"),
     ("README.md", r"`gmac` diagnostics, `ping`, SSH", "networking-01"),
+    ("docs/REFERENCE.md", r"`gmac` diagnostics, `ping`, SSH", "networking-01"),
     ("AGENTS.md", r"`net status`, `ping`, SSH", "networking-01"),
     ("docs/architecture/system-overview.md", r"System Overview \(MVP\)|Allocation-free kernel filesystem", "documentation-dx-01"),
     ("docs/wifi-implementation.md", r"comprehensive WiFi support", "documentation-dx-15"),
@@ -134,8 +142,8 @@ REQUIRED_CLAIMS: list[tuple[str, str, str]] = [
     ("docs/deployment/VERIFIED_BOOT_PER_BOARD.md", r"^## Orange Pi 5B", "storage-fs-ota-20 / board-support-19"),
     # The README maturity legend makes untagged bullets 5B claims (TRUTH final
     # review I4, 2026-10-01): board-pending features must say so.
-    ("README.md", r"^- \*\*\[QEMU\]\*\* Defined fault response.*5B verification pending", "platform-boot-time-power-v05"),
-    ("README.md", r"HYM8563 on the Orange Pi 5B[^\n]*5B verification pending", "platform-boot-time-power-01"),
+    ("docs/REFERENCE.md", r"^- \*\*\[QEMU\]\*\* Defined fault response.*5B verification pending", "platform-boot-time-power-v05"),
+    ("docs/REFERENCE.md", r"HYM8563 on the Orange Pi 5B[^\n]*5B verification pending", "platform-boot-time-power-01"),
 ]
 
 ROOT_OPERATOR_DOCS = ("README.md", "HANDBOOK.md", "AGENTS.md", "SECURITY.md", "CHANGELOG.md")

@@ -10,6 +10,7 @@ posture and known limitations: [../SECURITY.md](../SECURITY.md).
 | Deployment (A/B layout, verified boot, flashing) | [deployment/](deployment/) |
 | Development (app development, branching, releases) | [development/](development/) |
 | Management API (OpenAPI, GraphQL, gRPC protos) | [api/](api/) and [MGMT_CHANNELS.md](MGMT_CHANNELS.md) |
+| Feature inventory, build and run recipes, console reference | [REFERENCE.md](REFERENCE.md) |
 | Device-side Python API | [python_api/README.md](python_api/README.md) |
 | On-device handbook topics (compiled into the image) | [ondevice_handbook/](ondevice_handbook/) |
 | Agent system-prompt resources (staged onto the device) | [agent-resources/](agent-resources/) |

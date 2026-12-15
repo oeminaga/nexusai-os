@@ -13,7 +13,7 @@ MP_C = ROOT / "micropython_port" / "nexusai_mp.c"
 GEN_HEADERS = ROOT / "micropython_port" / "gen_headers.py"
 MP_MAKEFILE = ROOT / "micropython_port" / "Makefile"
 PIP_PY = ROOT / "micropython_port" / "pip.py"
-README = ROOT / "README.md"
+README = ROOT / "docs" / "REFERENCE.md"
 
 
 def _read(path: Path) -> str:

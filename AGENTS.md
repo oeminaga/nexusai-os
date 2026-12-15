@@ -1996,7 +1996,10 @@ with `pip install pre-commit && pre-commit install`.
 - `HANDBOOK.md` — operator handbook: quick start, console ops, security
   model, networking, LLM integration, provisioning, audit tooling,
   troubleshooting. **Start here for behavior questions.**
-- `README.md` — feature inventory, build/run/flash recipes, CLI reference.
+- `README.md` — short introduction: what it is, how to try it, where to go
+  next. Keep it short and lead with what the system does (owner, 2026-12-15).
+- `docs/REFERENCE.md` — feature inventory with maturity tags, build/run/flash
+  recipes, CLI reference (the README body until 2026-12-15).
 - `docs/development/medical-listeners.md` — how to try the four medical
   listeners, who may do what, and the Python functions over them.
 - `docs/development/feature-usage.md` — command-by-command guide for signed
