@@ -1531,7 +1531,7 @@ mod allocator_real_tests {
                          // test thread inside the tagged window is charged to `owner` too and
                          // can hide the debit (CI coverage job, 2026-12-15).  The property is
                          // shown by one undisturbed attempt, so the measurement is repeated.
-        let mut last = (0usize, 0usize);
+        let mut last = (0u64, 0u64);
         let mut shown = false;
         for _ in 0..200 {
             let (owner_after_alloc, owner_after_free) = unsafe {
