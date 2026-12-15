@@ -28,7 +28,7 @@ run_case() {
     -device virtio-gpu-pci -device virtio-net-pci,netdev=net0 -netdev user,id=net0 \
     -rtc base="$rtc" -serial pipe:"$fifo" -kernel "$KERNEL_ELF" & qpid=$!
   exec 3>"$fifo.in"
-  for _ in $(seq 1 120); do grep -q "uart cli ready" "$log" 2>/dev/null && break; sleep 1; done
+  for _ in $(seq 1 300); do grep -q "uart cli ready" "$log" 2>/dev/null && break; sleep 1; done
   for batch in "$@"; do printf '%b' "$batch" >&3; sleep 8; done
   exec 3>&-
   kill "$qpid" 2>/dev/null; wait "$qpid" 2>/dev/null

@@ -133,7 +133,18 @@ class QemuConsole:
         # Anchor on the CLI's echo of this line first: the kernel can print an
         # extra prompt after async log output (boot, DHCP), and matching that
         # stale prompt left every later command one behind (2026-09-30).
-        self.expect(re.escape(line) + r"\n", timeout)
+        echo = re.escape(line) + r"\n"
+        try:
+            self.expect(echo, min(timeout, 15.0))
+        except HarnessTimeout:
+            # The console can drop a line typed while boot-time work or a
+            # closing session still owns the input (seen on slow CI runners,
+            # 2026-12-14).  A line that was never echoed was never run, so it
+            # is typed once more; a second miss is the failure.
+            if self._proc.poll() is not None:
+                raise
+            self.send_line(line)
+            self.expect(echo, timeout)
         start = self._cursor
         if expect is not None:
             self.expect(expect, timeout)
