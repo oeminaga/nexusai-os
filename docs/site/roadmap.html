@@ -28,40 +28,36 @@
 <section class="lane now">
 <h2>Now: closing the release blockers</h2>
 <ul>
-<li>External audit of the custom TLS and cryptography.</li>
-<li>Board evidence for the watchdog, fault reset, trusted time, soak and recovery runs on the Orange Pi 5B.</li>
-<li>An OTA rehearsal on a board (stage, confirm, roll back), an authenticated download, and a first-stage fallback when a slot fails to load.</li>
-<li>Production provisioning (device certificates, persistent SSH host key, provisioned filesystem key).</li>
-<li>A hardware trust story per board: secure boot, key storage, rollback protection, and IOMMU isolation (NPU implemented, other devices next).</li>
-<li>A scan for code copied from other projects, and removal or replacement of anything that conflicts with the license.</li>
-<li>A documented, signed release process, and published ready-to-write images with checksums for each board.</li>
-<li>Board evidence for DHCP routing, trusted time and the service pump in the release record.</li>
+<li>External audit of the project's own TLS and cryptography.</li>
+<li>A green public CI run on every commit, and a documented, signed release process.</li>
+<li>Ready-to-write images with checksums for each board.</li>
+<li>Board evidence on the Orange Pi 5B for the watchdog, fault reset, trusted time, soak and recovery.</li>
+<li>An OTA rehearsal on a board: stage, confirm, roll back, authenticated download, and a fallback when a slot fails to load.</li>
+<li>Production provisioning: device certificates, a persistent SSH host key and a provisioned filesystem key.</li>
+<li>Hardware trust per board: secure boot, key storage, rollback protection, and IOMMU isolation beyond the NPU.</li>
+<li>A scan for code copied from other projects, with anything that conflicts with the license removed or replaced.</li>
 </ul>
 </section>
 
 <section class="lane">
 <h2>Next: breadth and depth</h2>
 <ul>
-<li><strong>Networking:</strong> IPv6; Wi-Fi, cellular and Bluetooth data paths; a board run of outbound TLS certificate-chain verification; egress controls.</li>
-<li><strong>Storage integrity:</strong> an integrity tag on file data, a filesystem checker, stronger audit-log durability.</li>
-<li><strong>Medical protocols:</strong> broader coverage validated against external interoperability suites, such as HL7 forwarding to other systems, DICOM retrieval (C-MOVE, C-GET), and 11073 over USB and Bluetooth; the medical bundle in board images.</li>
-<li><strong>Zero trust:</strong> board verification of the client access policy that now comes from the signed certificate bundle (who may connect, with which rights, and which certificates are revoked); the same policy for SSH keys; agent commands checked as their own, untrusted origin; and tests for the remaining medical listeners.</li>
-<li><strong>Agent governance:</strong> board verification of signed agent packages, policies and one-use approvals, and a deny command for staged actions.</li>
-<li><strong>Speech:</strong> board verification of speech-to-text, text-to-speech and microphone capture on the Orange Pi 5B.</li>
-<li><strong>Loadable drivers:</strong> board verification of signed driver packages and plug and play, and more bus types beyond I²C.</li>
-<li><strong>Recording export:</strong> board verification of the USB-C device transport (the read-only USB drive and MTP) so a PC can read exported recordings from the board.</li>
-<li><strong>Hardware:</strong> more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery and power management for the NPU; a thermal governor.</li>
-<li><strong>NXGraph:</strong> load custom models at runtime without rebuilding the kernel, batched (more than one sample) inference, chunked NPU dispatch for very large layers, grouped and dilated convolution, and wider ONNX operator coverage.</li>
-<li><strong>AI:</strong> faster reading of very long prompts (prefill): batched reading on the NPU reaches about 288 tokens per second for a 92-token prompt on the Orange Pi 5B and falls to about 218 at 694 tokens, where attention on the CPU becomes the limit; faster first token for the console LLM and quality work on the small on-device models.</li>
+<li><strong>Board verification:</strong> much of the newest work has run only on a host or in QEMU. Each of these needs its board run: speech-to-text, text-to-speech and the microphone; signed loadable drivers and plug and play; the read-only USB drive and MTP export; signed agent packages and approvals; the client access policy from the signed certificate bundle; real-time detection and the live video pane; the redundancy group; signed management profiles; Python <code>asyncio</code> during a model answer.</li>
+<li><strong>Networking:</strong> IPv6; Wi-Fi, cellular and Bluetooth data paths; egress controls.</li>
+<li><strong>Storage:</strong> an integrity tag on file data, a filesystem checker, stronger audit-log durability.</li>
+<li><strong>Medical protocols:</strong> runs against external interoperability suites and real peer devices; HL7 forwarding to other systems; DICOM retrieval (C-MOVE, C-GET) and worklist procedure-step updates; 11073 over USB and Bluetooth.</li>
+<li><strong>Device management:</strong> a server and network check-in for management profiles, which today arrive as signed files.</li>
+<li><strong>Hardware:</strong> more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery; NPU power management; a thermal governor.</li>
+<li><strong>AI:</strong> faster reading of long prompts, a faster first token at the console, and better answers from the small on-device models. NXGraph: models loaded at runtime, batched inference and wider ONNX operator coverage.</li>
 </ul>
 </section>
 
 <section class="lane">
 <h2>Later</h2>
 <ul>
-<li>Board verification of EL0 timer pre-emption; interrupt-driven built-in drivers and broader isolation between kernel components.</li>
-<li>Memory hardening (write-xor-execute, PAN, BTI, pointer authentication) and stack guards.</li>
-<li>Break-glass access, kiosk mode, USB device allowlist, certificate-expiry monitoring, enterprise identity (LDAP, OIDC, SAML), time zones, an alarm bus, support bundles and crash dumps, a remote attestation verifier, on-screen keyboard, SNMP and PTP.</li>
+<li>Board verification of timer pre-emption for user-level tasks; interrupt-driven built-in drivers; stronger isolation between kernel components.</li>
+<li>Memory hardening: write-xor-execute, PAN, BTI, pointer authentication and stack guards.</li>
+<li>Operations: break-glass access, kiosk mode, a USB device allowlist, certificate-expiry monitoring, enterprise identity (LDAP, OIDC, SAML), time zones, support bundles and crash dumps, a remote attestation verifier, an on-screen keyboard.</li>
 </ul>
 </section>
 </div>

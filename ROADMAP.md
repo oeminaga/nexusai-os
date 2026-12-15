@@ -8,34 +8,30 @@ The same plan is shown on the site's Roadmap page.
 
 ## Now: close the release blockers
 
-- External audit of the custom TLS and crypto implementation.
-- Board evidence (Orange Pi 5B) for the watchdog, fault response, trusted time, soak and recovery.
-- An OTA rehearsal on a board (stage, confirm, roll back), an authenticated download, and a first-stage fallback when a slot fails to load.
-- Production provisioning inputs (device certificates, persistent SSH host key, provisioned filesystem key).
-- Hardware-rooted trust story per target: secure boot, key storage, rollback protection, and IOMMU isolation (NPU implemented, other devices next).
-- A scan for code copied from other projects, and removal or replacement of anything that conflicts with the license.
-- A documented, signed release process, and published ready-to-write images with checksums for each board.
-- Board verification of features that are QEMU-verified today (DHCP routing, trusted time, hardware randomness, the service pump).
+- External audit of the project's own TLS and cryptography.
+- A green public CI run on every commit, and a documented, signed release process.
+- Ready-to-write images with checksums for each board.
+- Board evidence on the Orange Pi 5B for the watchdog, fault reset, trusted time, soak and recovery.
+- An OTA rehearsal on a board: stage, confirm, roll back, authenticated download, and a fallback when a slot fails to load.
+- Production provisioning: device certificates, a persistent SSH host key and a provisioned filesystem key.
+- Hardware trust per board: secure boot, key storage, rollback protection, and IOMMU isolation beyond the NPU.
+- A scan for code copied from other projects, with anything that conflicts with the license removed or replaced.
 
 ## Next: breadth and depth
 
-- **Networking:** IPv6; Wi-Fi, cellular and Bluetooth data paths; a board run of outbound TLS certificate-chain verification; egress controls.
-- **Storage integrity:** an integrity tag on file data, a filesystem checker, stronger audit-log durability.
-- **Medical protocols:** broader coverage validated against external interoperability suites (such as HL7 forwarding to other systems, DICOM retrieval with C-MOVE and C-GET, worklist procedure-step updates, and 11073 over USB and Bluetooth); the medical bundle in board images.
-- **Agent governance:** board verification of signed agent packages, policies and one-use approvals; a deny command for staged actions.
-- **Zero trust:** board verification of the client access policy that comes from the signed certificate bundle; the same policy for SSH keys.
-- **Speech:** board verification of speech-to-text, text-to-speech and microphone capture on the Orange Pi 5B.
-- **Loadable drivers:** board verification of signed driver packages and plug and play, and more bus types beyond I²C.
-- **Recording export:** board verification of the USB-C device transport (the read-only USB drive and MTP).
-- **Hardware:** more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery and power management for the NPU; a thermal governor.
-- **NXGraph:** load custom models at runtime without rebuilding the kernel, batched (more than one sample) inference, chunked NPU dispatch for very large layers, grouped and dilated convolution, and wider ONNX operator coverage.
-- **AI:** faster first token for the console LLM; quality work on the small on-device models.
+- **Board verification:** much of the newest work has run only on a host or in QEMU. Each of these needs its board run: speech-to-text, text-to-speech and the microphone; signed loadable drivers and plug and play; the read-only USB drive and MTP export; signed agent packages and approvals; the client access policy from the signed certificate bundle; real-time detection and the live video pane; the redundancy group; signed management profiles; Python `asyncio` during a model answer.
+- **Networking:** IPv6; Wi-Fi, cellular and Bluetooth data paths; egress controls.
+- **Storage:** an integrity tag on file data, a filesystem checker, stronger audit-log durability.
+- **Medical protocols:** runs against external interoperability suites and real peer devices; HL7 forwarding to other systems; DICOM retrieval (C-MOVE, C-GET) and worklist procedure-step updates; 11073 over USB and Bluetooth.
+- **Device management:** a server and network check-in for management profiles, which today arrive as signed files.
+- **Hardware:** more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery; NPU power management; a thermal governor.
+- **AI:** faster reading of long prompts, a faster first token at the console, and better answers from the small on-device models. NXGraph: models loaded at runtime, batched inference and wider ONNX operator coverage.
 
 ## Later
 
-- Board verification of EL0 timer pre-emption; interrupt-driven built-in drivers and broader isolation between kernel components.
-- Memory hardening (write-xor-execute, PAN, BTI, pointer authentication) and stack guards.
-- Break-glass access, kiosk mode, USB device allowlist, certificate-expiry monitoring, enterprise identity (LDAP, OIDC, SAML), time zones, an alarm bus, support bundles and crash dumps, a remote attestation verifier, on-screen keyboard, SNMP and PTP.
+- Board verification of timer pre-emption for user-level tasks; interrupt-driven built-in drivers; stronger isolation between kernel components.
+- Memory hardening: write-xor-execute, PAN, BTI, pointer authentication and stack guards.
+- Operations: break-glass access, kiosk mode, a USB device allowlist, certificate-expiry monitoring, enterprise identity (LDAP, OIDC, SAML), time zones, support bundles and crash dumps, a remote attestation verifier, an on-screen keyboard.
 
 ## Request a feature
 

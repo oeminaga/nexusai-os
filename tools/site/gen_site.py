@@ -402,22 +402,22 @@ python3 tools/install_dev_tools.py</code></pre>
 {NEW_APP}
 
 <section id="images">
-<h2>1. Pick your board and download an image</h2>
-<p>We are preparing a ready-to-write image for each board. They will be listed on the <a href="images.html">Images page</a> with a SHA-256 checksum for every file, and you can verify before writing. Until then, each board builds from source. <code>make flash</code> in step 2 builds the image and writes the card in one go; the build targets below are for building an image without writing it. Built images land in <code>.state/board-images/&lt;board&gt;/disk.img</code>, and the Orange Pi 5B's in <code>.state/rk3588-boot/</code>.</p>
+<h2>1. Pick your board</h2>
+<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-made images are in preparation and will be listed on the <a href="images.html">Images page</a> with a SHA-256 checksum for every file.</p>
 <table>
-<thead><tr><th>Board</th><th>Status</th><th>Download</th><th>Build from source</th></tr></thead>
+<thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th></tr></thead>
 <tbody>
-<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td>Coming soon</td><td><code>make image-orangepi-5b-nomodels</code><br>LLM appliance: <code>make image-orangepi-5b-full</code></td></tr>
-<tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td>Coming soon</td><td><code>make image-orangepi-5-plus</code></td></tr>
-<tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td>Coming soon</td><td><code>make image-orangepi-5-ultra</code></td></tr>
-<tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td>Coming soon</td><td><code>make image-orangepi-ai-station</code></td></tr>
-<tr><td>Raspberry Pi</td><td>Scaffold</td><td>Coming soon</td><td><code>make image-raspberry-pi</code> (needs Raspberry Pi boot files)</td></tr>
-<tr><td>Arduino Ventuno Q</td><td>Scaffold</td><td>Coming soon</td><td><code>make image-arduino-ventuno-q</code></td></tr>
-<tr><td>TI AM62x</td><td>Scaffold</td><td>Coming soon</td><td><code>make image-ti-am62x</code></td></tr>
-<tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>Not needed</td><td><code>make run-8s</code></td></tr>
+<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td><code>make flash BOARD=orangepi-5b DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td></tr>
+<tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code></td></tr>
+<tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-ultra DEV=1</code></td></tr>
+<tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-ai-station DEV=1</code></td></tr>
+<tr><td>Raspberry Pi</td><td>Scaffold</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td></tr>
+<tr><td>Arduino Ventuno Q</td><td>Scaffold</td><td><code>make flash BOARD=arduino-ventuno-q DEV=1</code></td></tr>
+<tr><td>TI AM62x</td><td>Scaffold</td><td><code>make flash BOARD=ti-am62x DEV=1</code></td></tr>
+<tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>No card needed: <code>make run-8s</code></td></tr>
 </tbody>
 </table>
-<p>Once an image is downloaded, the graphical imager in step 2 can write it directly. Check it first with <code>shasum -a 256 &lt;file&gt;</code> against the published checksum.</p>
+<p>To build an image without writing it, use <code>make image-&lt;board&gt;</code> (for the Orange Pi 5B: <code>make image-orangepi-5b-full</code> or <code>make image-orangepi-5b-nomodels</code>).</p>
 <p>The Orange Pi 5B boots through the skeleton bootloader and TF-A BL31; its image needs no U-Boot. Per-board details and flashing options are in <a href="{R}docs/deployment/FLASHING.md">the flashing runbook</a>. Maturity tags come from the <a href="{R}README.md">README</a>.</p>
 </section>
 
