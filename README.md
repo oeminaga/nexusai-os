@@ -11,18 +11,14 @@ straight on the board with no Linux underneath, runs language models on the
 device, and brings its own console, GUI, Python, networking and security in
 one binary.
 
-![A language model answering, an agent running a plan and the editor's Ask AI, all on the board](docs/site/media/readme-ai-board.gif)
+![The model answering, the agent running a plan, the editor's Ask AI, apps, monitoring screens, 3D views and Python](docs/site/media/readme-ai-board.gif)
 
-*Recorded on an Orange Pi 5B with no cloud call: the model answers a
-question at 19 tokens per second, the agent turns a sentence into a plan and
-runs it, and the editor's Ask AI writes a function you accept and run.*
-
-| | | |
-| :---: | :---: | :---: |
-| ![Apps opened from one sentence](docs/site/media/readme-gui.gif) | ![Four monitoring screens with simulated data](docs/site/media/readme-monitor.gif) | ![A 3D view turning in a window](docs/site/media/readme-3d.gif) |
-| An app from one typed sentence | Four monitoring screens, simulated data | A 3D view (a generated illustration) |
-
-More recordings are [further down](#watch-it-run).
+*One minute of NexusAI OS. On an Orange Pi 5B with no cloud call: the model
+answers at 19 tokens per second, the agent turns a sentence into a plan and
+runs it, and the editor's Ask AI writes a function you accept and run. Then,
+in QEMU: apps from one typed sentence, monitoring screens with simulated
+data, 3D views and Python. The full recordings are
+[further down](#watch-it-run).*
 
 ## Try it in five minutes, without a board
 
