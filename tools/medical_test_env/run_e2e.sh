@@ -373,11 +373,14 @@ fi
 # s_client only recognises its "K" command in interactive mode (no -quiet /
 # -ign_eof), so stdin is held open with sleeps.
 if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && openssl version 2>/dev/null | grep -q '^OpenSSL 3'; then
+    # No request line may start with Q, C, R or K: s_client can hand its input
+    # over line by line and treats those letters as commands, so a
+    # "Connection: close" header made it reconnect (CI, 2026-12-15).
     # The request must follow soon after the connection opens (the server
     # closes an idle HTTPS connection), and the reply can take many seconds
     # under emulation, so the wait is after the request.
     { sleep 3; printf 'K\n'; sleep 3
-      printf 'GET /fhir/metadata HTTP/1.1\r\nHost: nexusai-device\r\nConnection: close\r\n\r\n'
+      printf 'GET /fhir/metadata HTTP/1.1\r\nHost: nexusai-device\r\n\r\n'
       sleep 30; } | openssl s_client -connect "127.0.0.1:$FHIR_PORT" -tls1_3 -msg \
         -cert "$STATE_DIR/client.crt" -key "$STATE_DIR/client.key" \
         -CAfile "$SERVER_CERT" >"$LOG_DIR/keyupdate-probe.log" 2>&1 || true
