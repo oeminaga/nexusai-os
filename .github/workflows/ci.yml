@@ -106,6 +106,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-pinned
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      # x509_cert_info_tests drive `openssl req -not_before` (OpenSSL >= 3.4).
+      - uses: ./.github/actions/setup-openssl35
       - name: Host test crates (every [[test]] target)
         shell: bash
         run: |
@@ -159,6 +161,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-pinned
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      # x509_cert_info_tests drive `openssl req -not_before` (OpenSSL >= 3.4).
+      - uses: ./.github/actions/setup-openssl35
       - run: cargo install --locked cargo-llvm-cov
       - name: Run coverage (all host test crates)
         run: |
