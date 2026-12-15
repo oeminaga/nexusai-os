@@ -34,7 +34,8 @@ echo "signed_config_e2e: building (pin verify key baked in, no dev features)"
 NEXUSAI_FS_KEY_SEED_PATH="$FS_KEY_SEED" \
 NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 NEXUSAI_PIN_VERIFY_PUBKEY="$PIN_PUB" \
-NEXUSAI_PIN_MLDSA65_PUBKEY_PATH="$MLDSA_KEY.pub" \
+NEXUSAI_CONSOLE_NOTICES=1 \
+NEXUSAI_PIN_MLDSA65_PUBKEY_PATH="${MLDSA_KEY%.pem}.pub" \
     make build DISPLAY_FEATURES=display-virtio-gpu >"$LOG_DIR/build.log" 2>&1
 
 stage() { # $1 source dir, $2 image

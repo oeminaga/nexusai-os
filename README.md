@@ -1,9 +1,12 @@
 # NexusAI OS
 
 [![CI](https://github.com/oeminaga/nexusai-os/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/oeminaga/nexusai-os/actions/workflows/ci.yml)
+[![Security Nightly](https://github.com/oeminaga/nexusai-os/actions/workflows/security-nightly.yml/badge.svg)](https://github.com/oeminaga/nexusai-os/actions/workflows/security-nightly.yml)
+[![Compliance](https://github.com/oeminaga/nexusai-os/actions/workflows/compliance.yml/badge.svg)](https://github.com/oeminaga/nexusai-os/actions/workflows/compliance.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/license-GPL--2.0--only-blue.svg)](LICENSE)
+[![SBOM](https://img.shields.io/badge/SBOM-SPDX%202.3%20%2B%20CycloneDX%201.5-blue.svg)](tools/compliance/generate_sbom.sh)
 
-**An operating system for AI devices, written from scratch in Rust.** It boots
+**An operating system for AI devices.** It boots
 straight on the board with no Linux underneath, runs language models on the
 device, and brings its own console, GUI, Python, networking and security in
 one binary.
@@ -16,8 +19,8 @@ runs it, and the editor's Ask AI writes a function you accept and run.*
 
 | | | |
 | :---: | :---: | :---: |
-| ![Apps opened from one sentence](docs/site/media/readme-gui.gif) | ![A monitoring screen with simulated data](docs/site/media/readme-monitor.gif) | ![A 3D view turning in a window](docs/site/media/readme-3d.gif) |
-| An app from one typed sentence | A monitoring screen, simulated data | A 3D view (a generated illustration) |
+| ![Apps opened from one sentence](docs/site/media/readme-gui.gif) | ![Four monitoring screens with simulated data](docs/site/media/readme-monitor.gif) | ![A 3D view turning in a window](docs/site/media/readme-3d.gif) |
+| An app from one typed sentence | Four monitoring screens, simulated data | A 3D view (a generated illustration) |
 
 More recordings are [further down](#watch-it-run).
 
@@ -69,15 +72,12 @@ Each item, with how far it has been tested, is in the
 
 ## Watch it run
 
-Click a picture to play the recording. The first four were recorded on an
-Orange Pi 5B, the rest in QEMU. Patient data shown is simulated or synthetic.
+The full recordings, each a short video:
 
-| | | |
-| :---: | :---: | :---: |
-| [![A model answers on the board](docs/site/media/ai-poster.jpg)](docs/site/media/nexusai-ai-5b.mp4)<br>A model answers on the board | [![The agent plans and runs a task](docs/site/media/agents-poster.jpg)](docs/site/media/nexusai-agents-5b.mp4)<br>The agent plans and runs a task | [![Ask the model inside the editor](docs/site/media/editor-ai-poster.jpg)](docs/site/media/nexusai-editor-ai-5b.mp4)<br>Ask the model inside the editor |
-| [![The GUI on a 4K display](docs/site/media/gui-poster.jpg)](docs/site/media/nexusai-gui-4k.mp4)<br>The GUI on a 4K display | [![Apps from one sentence](docs/site/media/nexusai-templates-poster.jpg)](docs/site/media/nexusai-templates-qemu.mp4)<br>Apps from one sentence | [![3D views](docs/site/media/nexusai-organ3d-poster.jpg)](docs/site/media/nexusai-organ3d-qemu.mp4)<br>3D views |
-| [![Monitoring screen, simulated data](docs/site/media/nexusai-icu-poster.jpg)](docs/site/media/nexusai-icu-qemu.mp4)<br>Monitoring screen, simulated data | [![Python on the device](docs/site/media/python-poster.jpg)](docs/site/media/nexusai-python-qemu.mp4)<br>Python on the device | [![Agent workflows](docs/site/media/workflows-poster.jpg)](docs/site/media/nexusai-workflows-qemu.mp4)<br>Agent workflows |
-| [![The console](docs/site/media/console-poster.jpg)](docs/site/media/nexusai-console-qemu.mp4)<br>The console | [![FHIR over mutual TLS](docs/site/media/nexusai-fhir-qemu-poster.jpg)](docs/site/media/nexusai-fhir-qemu.mp4)<br>FHIR over mutual TLS | [![DICOM store and query](docs/site/media/nexusai-dicom-qemu-poster.jpg)](docs/site/media/nexusai-dicom-qemu.mp4)<br>DICOM store and query |
+- **On an Orange Pi 5B:** [A model answers on the board](docs/site/media/nexusai-ai-5b.mp4), [the agent plans and runs a task](docs/site/media/nexusai-agents-5b.mp4), [ask the model inside the editor](docs/site/media/nexusai-editor-ai-5b.mp4), [the GUI on a 4K display](docs/site/media/nexusai-gui-4k.mp4).
+- **In QEMU:** [Apps from one sentence](docs/site/media/nexusai-templates-qemu.mp4), [3D views](docs/site/media/nexusai-organ3d-qemu.mp4), [monitoring screen, simulated data](docs/site/media/nexusai-icu-qemu.mp4), [Python on the device](docs/site/media/nexusai-python-qemu.mp4), [agent workflows](docs/site/media/nexusai-workflows-qemu.mp4), [the console](docs/site/media/nexusai-console-qemu.mp4), [FHIR over mutual TLS](docs/site/media/nexusai-fhir-qemu.mp4), [DICOM store and query](docs/site/media/nexusai-dicom-qemu.mp4).
+
+Patient data shown is simulated or synthetic.
 
 ## Put it on a board
 
@@ -112,20 +112,19 @@ the write. Add `MODELS=0` for a small kernel-only image. Details are in the
 | Operate a device | [Handbook](HANDBOOK.md) |
 | Work on the kernel | [AGENTS.md](AGENTS.md), [Architecture](docs/architecture/system-overview.md) |
 
-## Where it stands
+## Open source and evolving
 
-NexusAI OS runs today on the Orange Pi 5B: it boots, drives the display and
-the GUI, runs the language models on the NPU, plans with the agent, and
-serves SSH over Ethernet. New features are built and tested in QEMU first;
-the [reference](docs/REFERENCE.md#current-scope) says for each one whether it
-has also run on the board.
+NexusAI OS is open source and moves quickly. It runs today on the Orange Pi
+5B: it boots, drives the display and the GUI, runs the language models on the
+NPU, plans with the agent, and serves SSH over Ethernet. New features land in
+QEMU first and move to the board from there; the
+[reference](docs/REFERENCE.md#current-scope) tracks each one.
 
-It is under active development and not ready for production or clinical use,
-and it holds no certification. The medical screens and listeners are for
-development and integration work; their data is simulated and their alarm
-limits are design values without clinical sign-off. What a release still
-needs is in [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md), and
-the direction is in [ROADMAP.md](ROADMAP.md).
+Today it is a platform to build and experiment on, not yet a finished product
+for production or clinical use. Where it is heading is in
+[ROADMAP.md](ROADMAP.md), and what a release still needs is in
+[docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md). Both are good
+places to find something to work on.
 
 ## Join in
 
