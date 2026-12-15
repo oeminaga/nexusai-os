@@ -131,6 +131,9 @@ PHASES = {
         ("expect", rb"\b42\b", 30),
     ],
     "recursion": [
+        # Let the console settle: a long line typed straight after the previous
+        # command can lose its first bytes.
+        ("sleep", 3),
         ("send", b"write /var/deep.py a = []\\nfor i in range(200000):\\n    a = [a]\\nprint(len(repr(a)))\\n\n"),
         ("sleep", 2),
         ("mark",),
@@ -142,6 +145,9 @@ PHASES = {
     ],
     "sched": [("send", b"svc status\n"), ("expect", rb"svc: sched overruns=\d+ worst_ms=\d+ worst_fn=0x[0-9a-f]+", 15)],
     "net-ctrl-c": [
+        # Let the console settle: a long line typed straight after the previous
+        # command can lose its first bytes.
+        ("sleep", 3),
         # SVC final review I2: Ctrl-C while a script sits in a network client
         # wait used to be drained by the busy-gated cli::poll and lost.
         ("sleep", 2),
