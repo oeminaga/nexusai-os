@@ -10,7 +10,7 @@ TAGS = {
     "qemu": ("QEMU-verified", "tq"),
     "impl": ("Implemented", "ti"),
     "unv": ("Unverified", "tu"),
-    "scaf": ("Scaffold", "ts"),
+    "scaf": ("Pending", "ts"),
 }
 
 def L(path, text):
@@ -458,9 +458,9 @@ INSIDE = "".join([
 BOARDS = "".join([
  news("Rockchip RK3588 and RK3588S", "The chips the project is developed and measured on, with NPU, display, camera, USB and Ethernet drivers.", "5b", "get-started.html", "Build and write an image"),
  news("Orange Pi 5 Plus, 5 Ultra, AI Station", "Board profiles exist. Run one and report what works.", "unv", HW, "Send a bring-up report"),
- news("Raspberry Pi", "A scaffolded profile, waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
- news("Arduino Ventuno Q", "A scaffolded profile, waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
- news("TI AM62x", "A scaffolded profile, waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
+ news("Raspberry Pi", "Pending: the profile builds and is waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
+ news("Arduino Ventuno Q", "Pending: the profile builds and is waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
+ news("TI AM62x", "Pending: the profile builds and is waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
  news("QEMU <code>virt</code>", "The reference platform. Everything starts here, so no hardware is needed to contribute.", "qemu", "get-started.html", "Get started"),
 ])
 
@@ -612,7 +612,7 @@ index2 = f"""
 {FIG_ARCH}
 <p>The kernel, drivers, network stack and filesystem are one binary. The language and vision runtimes, the Python VM and the agent control plane sit on top, and the medical listeners and SSH are services over that stack. Details: <a href="{R}docs/architecture/system-overview.md">system overview</a>.</p>
 <p class="chips" aria-label="Hardware"><strong>Hardware</strong> <span>Rockchip RK3588 and RK3588S</span> <span>Orange Pi 5B</span> <span>Orange Pi 5 Plus</span> <span>Orange Pi 5 Ultra</span> <span>Orange Pi AI Station</span> <span>Raspberry Pi</span> <span>Arduino Ventuno Q</span> <span>TI AM62x</span> <span>QEMU <code>virt</code></span> <span>&hellip; more</span></p>
-<p class="fine">Boards are at different stages, from verified to scaffold, and more are welcome. <a href="#boards">See where each board stands</a>.</p>
+<p class="fine">Boards are at different stages, from verified to pending, and more are welcome. <a href="#boards">See where each board stands</a>.</p>
 </section>
 
 <section id="speed">

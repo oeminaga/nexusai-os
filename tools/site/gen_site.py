@@ -410,9 +410,9 @@ python3 tools/install_dev_tools.py</code></pre>
 <tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-ultra DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-ai-station DEV=1</code></td><td>Coming soon</td></tr>
-<tr><td>Raspberry Pi</td><td>Scaffold</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td><td>Coming soon</td></tr>
-<tr><td>Arduino Ventuno Q</td><td>Scaffold</td><td><code>make flash BOARD=arduino-ventuno-q DEV=1</code></td><td>Coming soon</td></tr>
-<tr><td>TI AM62x</td><td>Scaffold</td><td><code>make flash BOARD=ti-am62x DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>Raspberry Pi</td><td>Pending</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td><td>Coming soon</td></tr>
+<tr><td>Arduino Ventuno Q</td><td>Pending</td><td><code>make flash BOARD=arduino-ventuno-q DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>TI AM62x</td><td>Pending</td><td><code>make flash BOARD=ti-am62x DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>No card needed: <code>make run-8s</code></td><td>Not needed</td></tr>
 </tbody>
 </table>
@@ -471,8 +471,8 @@ BOARD_MARKERS = {b: f"make flash BOARD={b} DEV=1" for b in (
     "raspberry-pi", "arduino-ventuno-q", "ti-am62x")}
 BOARD_STATUS = {"orangepi-5b": "Boots on silicon", "orangepi-5-plus": "Board profile; not verified on silicon",
                 "orangepi-ai-station": "Board profile; not verified on silicon",
-                "orangepi-5-ultra": "Board profile; not verified on silicon", "raspberry-pi": "Scaffold",
-                "arduino-ventuno-q": "Scaffold", "ti-am62x": "Scaffold"}
+                "orangepi-5-ultra": "Board profile; not verified on silicon", "raspberry-pi": "Pending",
+                "arduino-ventuno-q": "Pending", "ti-am62x": "Pending"}
 TIER_LABELS = {"official": "Official", "verified": "Verified community", "unverified": "Unverified community"}
 
 

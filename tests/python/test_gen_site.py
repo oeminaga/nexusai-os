@@ -112,7 +112,7 @@ class ImagesPageTests(unittest.TestCase):
     def test_each_board_shows_its_maturity(self) -> None:
         page = (self.build([_manifest("a-img"), _manifest("p-img", board="raspberry-pi")]) / "images.html").read_text()
         self.assertIn("Boots on silicon", page)
-        self.assertIn("Scaffold", page)
+        self.assertIn("Pending", page)
 
     def test_no_claim_that_tags_are_signed(self) -> None:
         page = (self.build([]) / "images.html").read_text()
