@@ -2121,7 +2121,13 @@ fn poll_inner(mode: SshdMode) {
         if sess.active {
             // Detect channel EOF from client (e.g. SFTP exit/bye).
             // read_channel_ready() does not flag EOF, so we check explicitly.
-            if !sess.close_after_flush {
+            // Not while an exec is parked: a client with no input (`ssh host
+            // cmd </dev/null`, a background job) sends its EOF right behind
+            // the exec request.  Closing on that EOF dropped the channel
+            // before the parked command ran, and the client got no output
+            // and no exit status (CI `test-svc-liveness` step e, 2026-12-15).
+            // dispatch_exec sets close_after_flush itself once it has run.
+            if !sess.close_after_flush && sess.pending_exec.is_none() {
                 if let Some(ref chan) = sess.chan {
                     if sess.runner.is_channel_eof(chan) {
                         sess.close_after_flush = true;
