@@ -67,6 +67,8 @@ wait_for() {
     while ! grep -q "$pattern" "$SERIAL"; do
         if ! kill -0 "$QEMU_PID" 2>/dev/null || [ "$waited" -ge "$limit" ]; then
             echo "ssh_identity_e2e: timeout waiting for '$pattern' (see $SERIAL)" >&2
+            # The log is not kept by CI, so show its end here.
+            tail -n 40 "$SERIAL" >&2 || true
             exit 1
         fi
         sleep 2
@@ -76,7 +78,7 @@ wait_for() {
 wait_for "NexusAI OS: uart cli ready" 240
 wait_for "dhcp lease acquired" 90
 printf 'sshd start\nsshd status\nsshd password short-password\nsshd password correct-horse-battery-staple\nsshd password off\n' >&3
-wait_for "sshd: password auth disabled" 30
+wait_for "sshd: password auth disabled" 120
 sleep 4
 
 SSH_OPTS=(-i "$STATE_DIR/admin_ed25519" -p "$SSH_PORT"

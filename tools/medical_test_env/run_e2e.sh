@@ -246,7 +246,7 @@ liveness() {
     # authorized — add it first, then the listener comes up.
     guest "ssh auth add $ok_hex\n"; sleep 2
     m=$(mark); guest 'sshd status\n'; wait_serial 'listening=yes' 20 "$m" || return 1
-    guest 'write /spin.py while True:\\n    pass\\n\n'; sleep 2
+    guest 'write /var/spin.py while True:\\n    pass\\n\n'; sleep 2
     guest 'write /spin20.py import time\\nt = time.ticks_ms()\\nwhile time.ticks_diff(time.ticks_ms(), t) < 20000:\\n    pass\\n\n'; sleep 2
     echo "run_e2e: liveness [a] baseline + SSH pre-auth deadline"
     run_clients dicom,fhir "--ssh-banner-port $SSH_PORT --ssh-preauth-port $SSH_PORT" || return 1
@@ -269,7 +269,7 @@ liveness() {
         return 1
     fi
     echo "run_e2e: liveness [b] python busy loop"
-    m=$(mark); guest 'python run /spin.py\n'; sleep 3
+    m=$(mark); guest 'python run /var/spin.py\n'; sleep 3
     run_clients dicom,fhir "--ssh-banner-port $SSH_PORT" || return 1
     guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
     echo "run_e2e: liveness [c] GUI session"
@@ -287,7 +287,7 @@ liveness() {
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: sshd reentry_skips=[1-9]' 20 "$m" || return 1
     echo "run_e2e: liveness [d] agent SSH lockdown during a script"
     guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 2
-    m=$(mark); guest 'python run /spin.py\n'; sleep 3
+    m=$(mark); guest 'python run /var/spin.py\n'; sleep 3
     # In parallel: agent auth pressure decays by 1 per quiet 1 Hz tick, and a
     # TCG SSH handshake takes 1-2 s, so sequential failures never accumulate
     # to the threshold (3).  A real brute-force burst is concurrent.

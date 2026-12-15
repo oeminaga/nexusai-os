@@ -71,10 +71,10 @@ PHASES = {
         ("expect", rb"svc: origin=gui runs=[1-9]", 15),
     ],
     "ctrl-c": [
-        ("send", b"write /spin.py while True:\\n    pass\\n\n"),
+        ("send", b"write /var/spin.py while True:\\n    pass\\n\n"),
         ("sleep", 2),
         ("mark",),
-        ("send", b"python run /spin.py\n"),
+        ("send", b"python run /var/spin.py\n"),
         ("sleep", 4),
         ("send", b"\x03"),
         ("expect", rb"python: interrupted \(Ctrl-C\)", 30),
@@ -90,7 +90,7 @@ PHASES = {
         ("send", b"svc budget next 2000\n"),
         ("expect", rb"svc: next exec budget 2000 ms", 10),
         ("mark",),
-        ("send", b"python run /spin.py\n"),
+        ("send", b"python run /var/spin.py\n"),
         ("expect", rb"python: interrupted \(budget 2000 ms exceeded\)", 40),
     ],
     "input-budget": [
@@ -143,10 +143,10 @@ PHASES = {
         # SVC final review I2: Ctrl-C while a script sits in a network client
         # wait used to be drained by the busy-gated cli::poll and lost.
         ("sleep", 2),
-        ("send", b"write /netspin.py import requests\\nwhile True:\\n    try:\\n        requests.get('https://10.255.255.1/', timeout=30)\\n    except Exception:\\n        pass\\n\n"),
+        ("send", b"write /var/netspin.py import requests\\nwhile True:\\n    try:\\n        requests.get('https://10.255.255.1/', timeout=30)\\n    except Exception:\\n        pass\\n\n"),
         ("sleep", 2),
         ("mark",),
-        ("send", b"python run /netspin.py\n"),
+        ("send", b"python run /var/netspin.py\n"),
         # past the slow `import requests` (lexing ~6 s under TCG) so the
         # Ctrl-C lands while the script sits in an https_client wait.
         ("sleep", 25),
