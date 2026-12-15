@@ -1,0 +1,808 @@
+//! Edge Neo 8×16 bitmap font for bare-metal framebuffer text rendering.
+//!
+//! Native 8×16 glyphs — every scanline is independently designed for maximum
+//! clarity.  Clean sans-serif letterforms optimised for LCD/framebuffer
+//! rendering at scale factors 1× through 4×.
+//!
+//! Rendering uses horizontal-span coalescing and vertical-run merging to
+//! minimise `vga::fill_rect` calls (typically ~8–12 per glyph vs ~40 naive).
+
+use crate::drivers::vga;
+
+pub const CHAR_W: usize = 8;
+pub const CHAR_H: usize = 16;
+pub const FONT_NAME: &str = "Edge Neo 8x16";
+
+// Global weight bias for bitmap text rendering.
+// -1 = thinner/crisper, 0 = balanced, 1 = heavier.
+const FONT_WEIGHT_BIAS: i32 = -1;
+
+// ---------------------------------------------------------------------------
+// Native 8×16 glyphs — clean sans-serif (public domain VGA ROM heritage,
+// hand-tuned for modern framebuffer rendering)
+// ---------------------------------------------------------------------------
+#[rustfmt::skip]
+static FONT_DATA: [[u8; 16]; 95] = [
+    // 0x20 ' '
+    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x21 '!'
+    [0x00,0x00,0x18,0x3C,0x3C,0x3C,0x18,0x18,0x18,0x00,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x22 '"'
+    [0x00,0x66,0x66,0x66,0x24,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x23 '#'
+    [0x00,0x00,0x00,0x6C,0x6C,0xFE,0x6C,0x6C,0x6C,0xFE,0x6C,0x6C,0x00,0x00,0x00,0x00],
+    // 0x24 '$'
+    [0x00,0x10,0x10,0x7C,0xD6,0x16,0x16,0x7C,0xD0,0xD0,0xD6,0x7C,0x10,0x10,0x00,0x00],
+    // 0x25 '%'
+    [0x00,0x00,0x00,0x00,0xC6,0xC6,0x60,0x30,0x18,0x0C,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x26 '&'
+    [0x00,0x00,0x38,0x6C,0x6C,0x38,0x76,0xDC,0xCC,0xCC,0xCC,0x76,0x00,0x00,0x00,0x00],
+    // 0x27 '\''
+    [0x00,0x0C,0x0C,0x0C,0x06,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x28 '('
+    [0x00,0x00,0x30,0x18,0x0C,0x0C,0x0C,0x0C,0x0C,0x0C,0x18,0x30,0x00,0x00,0x00,0x00],
+    // 0x29 ')'
+    [0x00,0x00,0x0C,0x18,0x30,0x30,0x30,0x30,0x30,0x30,0x18,0x0C,0x00,0x00,0x00,0x00],
+    // 0x2A '*'
+    [0x00,0x00,0x00,0x00,0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x2B '+'
+    [0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x2C ','
+    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x18,0x0C,0x00,0x00,0x00],
+    // 0x2D '-'
+    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFE,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x2E '.'
+    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x2F '/'
+    [0x00,0x00,0x00,0x00,0x80,0xC0,0x60,0x30,0x18,0x0C,0x06,0x02,0x00,0x00,0x00,0x00],
+    // 0x30 '0'
+    [0x00,0x00,0x7C,0xC6,0xC6,0xE6,0xF6,0xDE,0xCE,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00],
+    // 0x31 '1'
+    [0x00,0x00,0x18,0x1C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x7E,0x00,0x00,0x00,0x00],
+    // 0x32 '2'
+    [0x00,0x00,0x3C,0x66,0x60,0x60,0x30,0x18,0x0C,0x06,0x66,0x7E,0x00,0x00,0x00,0x00],
+    // 0x33 '3'
+    [0x00,0x00,0x3C,0x66,0x60,0x60,0x38,0x60,0x60,0x60,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x34 '4'
+    [0x00,0x00,0x30,0x38,0x3C,0x36,0x33,0x33,0x7F,0x30,0x30,0x30,0x00,0x00,0x00,0x00],
+    // 0x35 '5'
+    [0x00,0x00,0x7E,0x06,0x06,0x06,0x3E,0x60,0x60,0x60,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x36 '6'
+    [0x00,0x00,0x38,0x0C,0x06,0x06,0x3E,0x66,0x66,0x66,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x37 '7'
+    [0x00,0x00,0x7E,0x66,0x60,0x60,0x30,0x18,0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x38 '8'
+    [0x00,0x00,0x3C,0x66,0x66,0x66,0x3C,0x66,0x66,0x66,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x39 '9'
+    [0x00,0x00,0x3C,0x66,0x66,0x66,0x66,0x7C,0x60,0x60,0x30,0x1C,0x00,0x00,0x00,0x00],
+    // 0x3A ':'
+    [0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x00,0x00],
+    // 0x3B ';'
+    [0x00,0x00,0x00,0x00,0x18,0x18,0x00,0x00,0x00,0x18,0x18,0x0C,0x00,0x00,0x00,0x00],
+    // 0x3C '<'
+    [0x00,0x00,0x00,0x60,0x30,0x18,0x0C,0x06,0x0C,0x18,0x30,0x60,0x00,0x00,0x00,0x00],
+    // 0x3D '='
+    [0x00,0x00,0x00,0x00,0x00,0x7E,0x00,0x00,0x7E,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x3E '>'
+    [0x00,0x00,0x00,0x06,0x0C,0x18,0x30,0x60,0x30,0x18,0x0C,0x06,0x00,0x00,0x00,0x00],
+    // 0x3F '?'
+    [0x00,0x00,0x3C,0x66,0x66,0x60,0x30,0x18,0x18,0x00,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x40 '@'
+    [0x00,0x00,0x00,0x7C,0xC6,0xC6,0xF6,0xD6,0xF6,0x06,0x06,0x7C,0x00,0x00,0x00,0x00],
+    // 0x41 'A'
+    [0x00,0x00,0x18,0x3C,0x66,0x66,0xC6,0xC6,0xFE,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x42 'B'
+    [0x00,0x00,0x3E,0x66,0x66,0x66,0x3E,0x66,0x66,0x66,0x66,0x3E,0x00,0x00,0x00,0x00],
+    // 0x43 'C'
+    [0x00,0x00,0x78,0xCC,0xC6,0x06,0x06,0x06,0x06,0xC6,0xCC,0x78,0x00,0x00,0x00,0x00],
+    // 0x44 'D'
+    [0x00,0x00,0x1E,0x36,0x66,0x66,0x66,0x66,0x66,0x66,0x36,0x1E,0x00,0x00,0x00,0x00],
+    // 0x45 'E'
+    [0x00,0x00,0x7E,0x06,0x06,0x06,0x3E,0x06,0x06,0x06,0x06,0x7E,0x00,0x00,0x00,0x00],
+    // 0x46 'F'
+    [0x00,0x00,0x7E,0x06,0x06,0x06,0x3E,0x06,0x06,0x06,0x06,0x06,0x00,0x00,0x00,0x00],
+    // 0x47 'G'
+    [0x00,0x00,0x78,0xCC,0xC6,0x06,0x06,0xE6,0xC6,0xC6,0xCC,0x78,0x00,0x00,0x00,0x00],
+    // 0x48 'H'
+    [0x00,0x00,0xC6,0xC6,0xC6,0xC6,0xFE,0xC6,0xC6,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x49 'I'
+    [0x00,0x00,0x3C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x3C,0x00,0x00,0x00,0x00],
+    // 0x4A 'J'
+    [0x00,0x00,0x78,0x30,0x30,0x30,0x30,0x30,0x30,0x36,0x36,0x1C,0x00,0x00,0x00,0x00],
+    // 0x4B 'K'
+    [0x00,0x00,0xC6,0x66,0x36,0x1E,0x0E,0x1E,0x36,0x66,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x4C 'L'
+    [0x00,0x00,0x06,0x06,0x06,0x06,0x06,0x06,0x06,0x06,0x06,0x7E,0x00,0x00,0x00,0x00],
+    // 0x4D 'M'
+    [0x00,0x00,0xC6,0xEE,0xFE,0xD6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x4E 'N'
+    [0x00,0x00,0xC6,0xCE,0xDE,0xF6,0xE6,0xC6,0xC6,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x4F 'O'
+    [0x00,0x00,0x7C,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00],
+    // 0x50 'P'
+    [0x00,0x00,0x3E,0x66,0x66,0x66,0x3E,0x06,0x06,0x06,0x06,0x06,0x00,0x00,0x00,0x00],
+    // 0x51 'Q'
+    [0x00,0x00,0x7C,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xD6,0xF6,0x7C,0x60,0x00,0x00,0x00],
+    // 0x52 'R'
+    [0x00,0x00,0x3E,0x66,0x66,0x66,0x3E,0x36,0x66,0x66,0x66,0xC6,0x00,0x00,0x00,0x00],
+    // 0x53 'S'
+    [0x00,0x00,0x3C,0x66,0x06,0x06,0x1C,0x30,0x60,0x60,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x54 'T'
+    [0x00,0x00,0x7E,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x55 'U'
+    [0x00,0x00,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00,0x00,0x00,0x00],
+    // 0x56 'V'
+    [0x00,0x00,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x6C,0x38,0x10,0x00,0x00,0x00,0x00],
+    // 0x57 'W'
+    [0x00,0x00,0xC6,0xC6,0xC6,0xC6,0xC6,0xD6,0xD6,0xFE,0xEE,0xC6,0x00,0x00,0x00,0x00],
+    // 0x58 'X'
+    [0x00,0x00,0xC6,0xC6,0x6C,0x38,0x38,0x38,0x6C,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x59 'Y'
+    [0x00,0x00,0x66,0x66,0x66,0x66,0x3C,0x18,0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x5A 'Z'
+    [0x00,0x00,0xFE,0xC0,0x60,0x30,0x18,0x0C,0x06,0x06,0x06,0xFE,0x00,0x00,0x00,0x00],
+    // 0x5B '['
+    [0x00,0x00,0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00,0x00,0x00,0x00],
+    // 0x5C '\'
+    [0x00,0x00,0x00,0x02,0x06,0x0C,0x18,0x30,0x60,0xC0,0x80,0x00,0x00,0x00,0x00,0x00],
+    // 0x5D ']'
+    [0x00,0x00,0x3C,0x30,0x30,0x30,0x30,0x30,0x30,0x30,0x30,0x3C,0x00,0x00,0x00,0x00],
+    // 0x5E '^'
+    [0x00,0x10,0x38,0x6C,0xC6,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x5F '_'
+    [0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFE,0x00,0x00,0x00],
+    // 0x60 '`'
+    [0x00,0x0C,0x18,0x30,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+    // 0x61 'a'
+    [0x00,0x00,0x00,0x00,0x00,0x3C,0x60,0x7C,0x66,0x66,0x66,0xDC,0x00,0x00,0x00,0x00],
+    // 0x62 'b'
+    [0x00,0x00,0x06,0x06,0x06,0x3E,0x66,0x66,0x66,0x66,0x66,0x3E,0x00,0x00,0x00,0x00],
+    // 0x63 'c'
+    [0x00,0x00,0x00,0x00,0x00,0x3C,0x66,0x06,0x06,0x06,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x64 'd'
+    [0x00,0x00,0x60,0x60,0x60,0x7C,0x66,0x66,0x66,0x66,0x66,0x7C,0x00,0x00,0x00,0x00],
+    // 0x65 'e'
+    [0x00,0x00,0x00,0x00,0x00,0x3C,0x66,0x66,0x7E,0x06,0x06,0x3C,0x00,0x00,0x00,0x00],
+    // 0x66 'f'
+    [0x00,0x00,0x38,0x0C,0x0C,0x3E,0x0C,0x0C,0x0C,0x0C,0x0C,0x0C,0x00,0x00,0x00,0x00],
+    // 0x67 'g'
+    [0x00,0x00,0x00,0x00,0x00,0xDC,0x66,0x66,0x66,0x66,0x7C,0x60,0x66,0x3C,0x00,0x00],
+    // 0x68 'h'
+    [0x00,0x00,0x06,0x06,0x06,0x36,0x6E,0x66,0x66,0x66,0x66,0x66,0x00,0x00,0x00,0x00],
+    // 0x69 'i'
+    [0x00,0x00,0x18,0x18,0x00,0x1C,0x18,0x18,0x18,0x18,0x18,0x3C,0x00,0x00,0x00,0x00],
+    // 0x6A 'j'
+    [0x00,0x00,0x30,0x30,0x00,0x38,0x30,0x30,0x30,0x30,0x30,0x30,0x36,0x1C,0x00,0x00],
+    // 0x6B 'k'
+    [0x00,0x00,0x06,0x06,0x06,0x66,0x36,0x1E,0x1E,0x36,0x66,0xC6,0x00,0x00,0x00,0x00],
+    // 0x6C 'l'
+    [0x00,0x00,0x1C,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x18,0x3C,0x00,0x00,0x00,0x00],
+    // 0x6D 'm'
+    [0x00,0x00,0x00,0x00,0x00,0x6E,0xFE,0xD6,0xD6,0xC6,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x6E 'n'
+    [0x00,0x00,0x00,0x00,0x00,0x3E,0x66,0x66,0x66,0x66,0x66,0x66,0x00,0x00,0x00,0x00],
+    // 0x6F 'o'
+    [0x00,0x00,0x00,0x00,0x00,0x3C,0x66,0x66,0x66,0x66,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x70 'p'
+    [0x00,0x00,0x00,0x00,0x00,0x3E,0x66,0x66,0x66,0x66,0x3E,0x06,0x06,0x06,0x00,0x00],
+    // 0x71 'q'
+    [0x00,0x00,0x00,0x00,0x00,0x7C,0x66,0x66,0x66,0x66,0x7C,0x60,0x60,0x60,0x00,0x00],
+    // 0x72 'r'
+    [0x00,0x00,0x00,0x00,0x00,0x36,0x6E,0x06,0x06,0x06,0x06,0x06,0x00,0x00,0x00,0x00],
+    // 0x73 's'
+    [0x00,0x00,0x00,0x00,0x00,0x3C,0x66,0x06,0x3C,0x60,0x66,0x3C,0x00,0x00,0x00,0x00],
+    // 0x74 't'
+    [0x00,0x00,0x00,0x0C,0x0C,0x3E,0x0C,0x0C,0x0C,0x0C,0x0C,0x38,0x00,0x00,0x00,0x00],
+    // 0x75 'u'
+    [0x00,0x00,0x00,0x00,0x00,0x66,0x66,0x66,0x66,0x66,0x66,0xDC,0x00,0x00,0x00,0x00],
+    // 0x76 'v'
+    [0x00,0x00,0x00,0x00,0x00,0x66,0x66,0x66,0x66,0x66,0x3C,0x18,0x00,0x00,0x00,0x00],
+    // 0x77 'w'
+    [0x00,0x00,0x00,0x00,0x00,0xC6,0xC6,0xD6,0xD6,0xFE,0xEE,0xC6,0x00,0x00,0x00,0x00],
+    // 0x78 'x'
+    [0x00,0x00,0x00,0x00,0x00,0xC6,0x6C,0x38,0x38,0x6C,0xC6,0xC6,0x00,0x00,0x00,0x00],
+    // 0x79 'y'
+    [0x00,0x00,0x00,0x00,0x00,0x66,0x66,0x66,0x66,0x66,0x7C,0x60,0x60,0x3C,0x00,0x00],
+    // 0x7A 'z'
+    [0x00,0x00,0x00,0x00,0x00,0x7E,0x60,0x30,0x18,0x0C,0x06,0x7E,0x00,0x00,0x00,0x00],
+    // 0x7B '{'
+    [0x00,0x00,0x70,0x18,0x18,0x18,0x0E,0x18,0x18,0x18,0x18,0x70,0x00,0x00,0x00,0x00],
+    // 0x7C '|'
+    [0x00,0x00,0x18,0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x18,0x18,0x00,0x00,0x00,0x00],
+    // 0x7D '}'
+    [0x00,0x00,0x0E,0x18,0x18,0x18,0x70,0x18,0x18,0x18,0x18,0x0E,0x00,0x00,0x00,0x00],
+    // 0x7E '~'
+    [0x00,0x00,0xDC,0x76,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00],
+];
+
+/// A resolved glyph: `width` columns (8 = half-width Latin/etc., 16 = full-width
+/// CJK) and 16 rows where bit `c` of `rows[r]` is the pixel at column `c`
+/// (LSB = leftmost), matching the hand-authored ASCII `FONT_DATA` convention.
+pub struct GlyphRef {
+    pub width: usize,
+    pub rows: [u16; 16],
+}
+
+/// True for codepoints that are East-Asian Wide / Fullwidth (rendered 16 cols).
+/// Used only as the width for a missing-glyph box; loaded glyphs carry their own
+/// width from the font blob.
+fn is_wide_codepoint(c: u32) -> bool {
+    matches!(c,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF |
+        0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF |
+        0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6)
+}
+
+/// Hollow box drawn for a codepoint with no glyph in the font.
+fn notdef_glyph(code: u32) -> GlyphRef {
+    let width = if is_wide_codepoint(code) { 16 } else { CHAR_W };
+    let (edge, side) = if width == 16 {
+        (0x7FFEu16, 0x4002u16)
+    } else {
+        (0x7Eu16, 0x42u16)
+    };
+    let mut rows = [0u16; 16];
+    let mut r = 2usize;
+    while r < 14 {
+        rows[r] = if r == 2 || r == 13 { edge } else { side };
+        r += 1;
+    }
+    GlyphRef { width, rows }
+}
+
+fn glyph_for_char(ch: char) -> GlyphRef {
+    let code = ch as u32;
+    if (0x20..=0x7E).contains(&code) {
+        let src = &FONT_DATA[code as usize - 0x20];
+        let mut rows = [0u16; 16];
+        let mut i = 0;
+        while i < 16 {
+            rows[i] = u16::from(src[i]);
+            i += 1;
+        }
+        GlyphRef {
+            width: CHAR_W,
+            rows,
+        }
+    } else if code < 0x20 {
+        // Control characters render as blank (callers handle newlines etc.).
+        GlyphRef {
+            width: CHAR_W,
+            rows: [0u16; 16],
+        }
+    } else {
+        crate::kernel::unifont::lookup(code).unwrap_or_else(|| notdef_glyph(code))
+    }
+}
+
+/// Number of 8-px cells a character advances (1 = half-width, 2 = full-width).
+pub fn char_cells(ch: char) -> usize {
+    glyph_for_char(ch).width / CHAR_W
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+/// Draw a single character at pixel (x, y) with scale 1.
+pub fn draw_char(x: usize, y: usize, ch: char, fg: u32, bg: Option<u32>) {
+    draw_char_scaled(x, y, ch, fg, bg, 1);
+}
+
+// Draw a character with integer zoom (1×, 2×, …).
+//
+// Uses horizontal-span coalescing and vertical-run merging to minimise
+// the number of `fill_rect` calls, followed by an 8-direction antialiasing
+// post-pass that blends fringe pixels on all stroke edges.
+// ── Glyph alpha-map atlas ────────────────────────────────────────────────────
+// The AA (scale 1) / bilinear+sharpen (scale > 1) coverage math is a pure
+// function of (char, scale), yet draw_char_scaled recomputed it per drawn
+// pixel per frame — the dominant GUI compose cost once fills went SMP/RGA.
+// Cache the coverage as a per-glyph u8 alpha map (ASCII only; other scripts
+// keep the exact original path) and reduce drawing to skip/solid/blend.
+
+struct GlyphAlphaMap {
+    ow: usize,
+    oh: usize,
+    pad: usize,
+    data: alloc::vec::Vec<u8>,
+}
+
+struct GlyphAtlas {
+    scale: usize,
+    maps: alloc::vec::Vec<Option<GlyphAlphaMap>>, // 95 entries: 0x20..=0x7E
+}
+
+const ATLAS_FIRST: u32 = 0x20;
+const ATLAS_COUNT: usize = 95;
+// One atlas per scale in use.  The monitor screens pick a value scale from
+// 1..=8 (`vitals_bus::value_scales_for`); with 4 the fifth scale on a screen
+// fell to the uncached bilinear path and would not get the sharp outline
+// fill.  Maps are built per glyph on first use, so unused scales cost nothing.
+const ATLAS_MAX_SCALES: usize = 8;
+
+/// Sharp outline fill for enlarged builtin text (`font_smooth`).  RAM-only
+/// A/B switch, default on; `font smooth on|off`.
+static SMOOTH_SCALED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+pub fn smooth_enabled() -> bool {
+    SMOOTH_SCALED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Switch the enlargement method and drop the cached glyph maps so the next
+/// draw rebuilds them.  GUI thread only, like every other font routine.
+pub fn set_smooth(on: bool) {
+    SMOOTH_SCALED.store(on, core::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        (*core::ptr::addr_of_mut!(GLYPH_ATLASES)).clear();
+    }
+}
+
+// Single-threaded kernel invariant: all GUI text is drawn from the primary
+// core (worker cores never call font routines), matching the other module
+// statics in this file / vga.rs.
+static mut GLYPH_ATLASES: alloc::vec::Vec<GlyphAtlas> = alloc::vec::Vec::new();
+
+fn atlas_map(ch: char, scale: usize) -> Option<&'static GlyphAlphaMap> {
+    let code = ch as u32;
+    if !(ATLAS_FIRST..ATLAS_FIRST + ATLAS_COUNT as u32).contains(&code) {
+        return None;
+    }
+    let idx = (code - ATLAS_FIRST) as usize;
+    unsafe {
+        let atlases = &mut *core::ptr::addr_of_mut!(GLYPH_ATLASES);
+        if !atlases.iter().any(|a| a.scale == scale) {
+            if atlases.len() >= ATLAS_MAX_SCALES {
+                return None;
+            }
+            let mut maps = alloc::vec::Vec::with_capacity(ATLAS_COUNT);
+            for _ in 0..ATLAS_COUNT {
+                maps.push(None);
+            }
+            atlases.push(GlyphAtlas { scale, maps });
+        }
+        let atlas = atlases.iter_mut().find(|a| a.scale == scale)?;
+        if atlas.maps[idx].is_none() {
+            let glyph = glyph_for_char(ch);
+            let gw = glyph.width;
+            let pad = if scale == 1 { 1 } else { scale };
+            let ow = gw * scale + 2 * pad;
+            let oh = CHAR_H * scale + 2 * pad;
+            // Enlarged text is filled from the glyph's straightened outline
+            // (`font_smooth`, 2026-11-29): same cell, sharp diagonals.  Scale
+            // 1 keeps the 8-direction AA; `font smooth off` keeps bilinear +
+            // sharpen at every scale for an A/B on the display.
+            let data = if scale > 1 && smooth_enabled() {
+                crate::kernel::font_smooth::coverage(&glyph.rows, gw, CHAR_H, scale, pad)
+            } else {
+                let mut data = alloc::vec![0u8; ow * oh];
+                for oy in 0..oh {
+                    for ox in 0..ow {
+                        data[oy * ow + ox] = crate::kernel::font_raster::glyph_pixel_alpha(
+                            &glyph.rows,
+                            gw,
+                            CHAR_H,
+                            scale,
+                            ox as isize - pad as isize,
+                            oy as isize - pad as isize,
+                        );
+                    }
+                }
+                data
+            };
+            atlas.maps[idx] = Some(GlyphAlphaMap { ow, oh, pad, data });
+        }
+        atlas.maps[idx].as_ref().map(|m| &*core::ptr::from_ref(m))
+    }
+}
+
+/// Cached-atlas fast path: alpha-map blit (skip / solid write / table blend).
+/// Returns false when no atlas entry is available (caller uses the exact
+/// original per-pixel path).
+fn draw_char_cached(x: usize, y: usize, ch: char, fg: u32, bg: Option<u32>, scale: usize) -> bool {
+    let Some(map) = atlas_map(ch, scale) else {
+        return false;
+    };
+    let solid = 0xFF00_0000 | (fg & 0x00FF_FFFF);
+    let dirty = vga::with_pixels_mut(|pixels, stride, mode_w, mode_h| {
+        let mut ymin = usize::MAX;
+        let mut ymax = 0usize;
+        for oy in 0..map.oh {
+            let py_i = y as isize + oy as isize - map.pad as isize;
+            if py_i < 0 {
+                continue;
+            }
+            let py = py_i as usize;
+            if py >= mode_h {
+                break;
+            }
+            let row = &map.data[oy * map.ow..(oy + 1) * map.ow];
+            let mut row_touched = false;
+            for (ox, &a) in row.iter().enumerate() {
+                if a == 0 {
+                    continue;
+                }
+                let px_i = x as isize + ox as isize - map.pad as isize;
+                if px_i < 0 {
+                    continue;
+                }
+                let px = px_i as usize;
+                if px >= mode_w {
+                    break;
+                }
+                let idx = py * stride + px;
+                pixels[idx] = if a == 255 {
+                    solid
+                } else {
+                    crate::kernel::font_raster::blend_color(
+                        fg,
+                        bg.unwrap_or(pixels[idx]),
+                        u32::from(a),
+                    )
+                };
+                row_touched = true;
+            }
+            if row_touched {
+                if py < ymin {
+                    ymin = py;
+                }
+                if py > ymax {
+                    ymax = py;
+                }
+            }
+        }
+        if ymin <= ymax {
+            Some((ymin, ymax - ymin + 1))
+        } else {
+            None
+        }
+    });
+    if let Some((y0d, hd)) = dirty {
+        vga::mark_dirty_rect(y0d, hd);
+    }
+    true
+}
+
+pub fn draw_char_scaled(x: usize, y: usize, ch: char, fg: u32, bg: Option<u32>, scale: usize) {
+    let scale = if scale == 0 { 1 } else { scale };
+    if draw_char_cached(x, y, ch, fg, bg, scale) {
+        return;
+    }
+    let glyph = glyph_for_char(ch);
+    let gw = glyph.width as isize;
+
+    // Compute the (oy, ox) iteration ranges — identical to the original loops.
+    // scale==1: oy in -1..=CHAR_H as isize  (inclusive),  ox in -1..=gw (inclusive)
+    //           half-open: oy in -1..CHAR_H+1,  ox in -1..gw+1
+    // scale>1:  oy in -(scale)..ih+scale    (half-open),  ox in -(scale)..iw+scale (half-open)
+    let (oy0, oy_end_excl, ox0, ox_end_excl) = if scale == 1 {
+        (-1isize, CHAR_H as isize + 1, -1isize, gw + 1)
+    } else {
+        let iw = (glyph.width * scale) as isize;
+        let ih = (CHAR_H * scale) as isize;
+        (
+            -(scale as isize),
+            ih + scale as isize,
+            -(scale as isize),
+            iw + scale as isize,
+        )
+    };
+
+    let dirty = vga::with_pixels_mut(|pixels, stride, mode_w, mode_h| {
+        let mut ymin = usize::MAX;
+        let mut ymax = 0usize;
+        let mut oy = oy0;
+        while oy < oy_end_excl {
+            let py_i = y as isize + oy;
+            let mut ox = ox0;
+            while ox < ox_end_excl {
+                let px_i = x as isize + ox;
+                if px_i >= 0 && py_i >= 0 {
+                    let px = px_i as usize;
+                    let py = py_i as usize;
+                    if px < mode_w && py < mode_h {
+                        let idx = py * stride + px;
+                        let bg_sample = bg.unwrap_or(pixels[idx]);
+                        if let Some(c) = crate::kernel::font_raster::glyph_pixel_argb(
+                            &glyph.rows,
+                            glyph.width,
+                            CHAR_H,
+                            scale,
+                            ox,
+                            oy,
+                            fg,
+                            bg_sample,
+                        ) {
+                            pixels[idx] = c;
+                            if py < ymin {
+                                ymin = py;
+                            }
+                            if py > ymax {
+                                ymax = py;
+                            }
+                        }
+                    }
+                }
+                ox += 1;
+            }
+            oy += 1;
+        }
+        if ymin <= ymax {
+            Some((ymin, ymax - ymin + 1))
+        } else {
+            None
+        }
+    });
+    if let Some((y0d, hd)) = dirty {
+        vga::mark_dirty_rect(y0d, hd);
+    }
+}
+
+pub fn for_each_text_pixel(
+    x: usize,
+    y: usize,
+    s: &str,
+    scale: usize,
+    mut put_pixel: impl FnMut(usize, usize),
+) {
+    let scale = if scale == 0 { 1 } else { scale };
+
+    let visual: alloc::vec::Vec<char> = if crate::kernel::arabic::contains_arabic(s) {
+        crate::kernel::arabic::shape(s)
+    } else {
+        s.chars().collect()
+    };
+
+    let mut base_x = x;
+    for ch in visual {
+        let glyph = glyph_for_char(ch);
+
+        for (row, bits) in glyph.rows.iter().copied().enumerate() {
+            if bits == 0 {
+                continue;
+            }
+            let py = y + row * scale;
+            for col in 0..glyph.width {
+                if bits & (1u16 << col) == 0 {
+                    continue;
+                }
+                let px = base_x + col * scale;
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        put_pixel(px + sx, py + sy);
+                    }
+                }
+            }
+        }
+        base_x += glyph.width * scale;
+    }
+}
+
+/// Draw a UTF-8 string left-to-right; returns the x position after the last glyph.
+pub fn draw_str(x: usize, y: usize, s: &str, fg: u32, bg: Option<u32>) -> usize {
+    draw_str_scaled(x, y, s, fg, bg, 1)
+}
+
+/// Draw a string with a uniform scale factor; returns x after the last glyph.
+pub fn draw_str_scaled(
+    x: usize,
+    y: usize,
+    s: &str,
+    fg: u32,
+    bg: Option<u32>,
+    scale: usize,
+) -> usize {
+    let scale = if scale == 0 { 1 } else { scale };
+    // Arabic (and other RTL) text is shaped to positional Presentation Forms and
+    // reordered to visual order first, then drawn left-to-right.
+    if crate::kernel::arabic::contains_arabic(s) {
+        let mut cx = x;
+        for ch in crate::kernel::arabic::shape(s) {
+            draw_char_scaled(cx, y, ch, fg, bg, scale);
+            cx += char_cells(ch) * CHAR_W * scale;
+        }
+        return cx;
+    }
+    let mut cx = x;
+    for ch in s.chars() {
+        draw_char_scaled(cx, y, ch, fg, bg, scale);
+        cx += char_cells(ch) * CHAR_W * scale;
+    }
+    cx
+}
+
+/// Pixel width of a string at the given scale (no rendering).  Accounts for
+/// full-width (CJK) characters advancing two cells and for Arabic shaping
+/// (ligatures change the glyph count), so it matches what `draw_str_scaled`
+/// actually renders.
+pub fn str_width(s: &str, scale: usize) -> usize {
+    let scale = if scale == 0 { 1 } else { scale };
+    let cells: usize = if crate::kernel::arabic::contains_arabic(s) {
+        crate::kernel::arabic::shape(s)
+            .iter()
+            .map(|c| char_cells(*c))
+            .sum()
+    } else {
+        s.chars().map(char_cells).sum()
+    };
+    cells * CHAR_W * scale
+}
+
+/// Draw a string with a 1-pixel drop shadow for readability on busy backgrounds.
+pub fn draw_str_shadowed(x: usize, y: usize, s: &str, fg: u32, shadow: u32) -> usize {
+    draw_str(x + 1, y + 1, s, shadow, None);
+    draw_str(x, y, s, fg, None)
+}
+
+// ---------------------------------------------------------------------------
+// Font library entry points (2026-11-28)
+// ---------------------------------------------------------------------------
+//
+// `draw_text` / `text_width` are the face-aware twins of `draw_str_scaled` /
+// `str_width`.  `FaceId::BUILTIN` routes straight to those functions, so
+// every existing screen stays byte-identical; a pack face draws anti-aliased
+// proportional glyphs from a host-converted font pack (`font_pack.rs`,
+// registry `font_lib.rs`).  Both run the SAME layout walk
+// (`font_text::layout`), so a measured width is the drawn extent.
+//
+// What stays on the builtin path even for a pack face:
+//   * a string containing Arabic — packs carry no shaping, the builtin path
+//     has it (`arabic::shape`);
+//   * any codepoint the pack lacks (CJK, symbols) — drawn from Edge Neo /
+//     Unifont at the same scale, in line with the pack glyphs;
+//   * everything, when no strike is small enough or the pack failed to load.
+//
+// `scale` keeps its meaning (1 = a 16-px text row).  The strike used is the
+// one whose line box is `16 * scale`, else the largest smaller one, centred
+// in the row — a strike is never scaled.
+
+use crate::kernel::font_lib::{self, FaceId};
+use crate::kernel::font_pack::{Glyph, Strike};
+use crate::kernel::font_text::{self, Run};
+
+fn builtin_advance(scale: usize) -> impl Fn(char) -> usize {
+    move |ch| char_cells(ch) * CHAR_W * scale
+}
+
+/// Pixel width of `s` in `face` at `scale` — what `draw_text` will advance.
+pub fn text_width(face: FaceId, bold: bool, s: &str, scale: usize) -> usize {
+    let scale = if scale == 0 { 1 } else { scale };
+    if face.is_builtin() || crate::kernel::arabic::contains_arabic(s) {
+        return str_width(s, scale);
+    }
+    font_lib::with_strike(face, bold, CHAR_H * scale, |st| match st {
+        Some((strike, _)) => font_text::layout(Some(strike), s, builtin_advance(scale), |_| {}),
+        None => str_width(s, scale),
+    })
+}
+
+/// Blend one pack glyph into the framebuffer at (`gx`, `gy`), clipped to the
+/// mode.  Returns the rows touched, for the dirty tracker.
+#[allow(clippy::too_many_arguments)]
+fn blit_pack_glyph(
+    pixels: &mut [u32],
+    stride: usize,
+    mode_w: usize,
+    mode_h: usize,
+    glyph: &Glyph<'_>,
+    gx: i32,
+    gy: i32,
+    fg: u32,
+) -> Option<(usize, usize)> {
+    let (dx0, sx0, w) = font_text::clip_span(gx, usize::from(glyph.w), mode_w)?;
+    let (dy0, sy0, h) = font_text::clip_span(gy, usize::from(glyph.h), mode_h)?;
+    let solid = 0xFF00_0000 | (fg & 0x00FF_FFFF);
+    for row in 0..h {
+        let base = (dy0 + row) * stride + dx0;
+        let Some(line) = pixels.get_mut(base..base + w) else {
+            continue;
+        };
+        for (col, px) in line.iter_mut().enumerate() {
+            match glyph.alpha(sx0 + col, sy0 + row) {
+                0 => {}
+                255 => *px = solid,
+                a => *px = crate::kernel::font_raster::blend_color(solid, *px, u32::from(a)),
+            }
+        }
+    }
+    Some((dy0, dy0 + h))
+}
+
+/// Draw `s` in `face` at pixel (`x`, `y`) — the top-left of the text row,
+/// as for `draw_str_scaled` — and return the x position after the last
+/// glyph.  `bold` uses the family's bold pack when it has one, else the
+/// regular pack drawn twice one text pixel apart (the builtin font's smear).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text(
+    face: FaceId,
+    bold: bool,
+    x: usize,
+    y: usize,
+    s: &str,
+    fg: u32,
+    bg: Option<u32>,
+    scale: usize,
+) -> usize {
+    let scale = if scale == 0 { 1 } else { scale };
+    if face.is_builtin() || crate::kernel::arabic::contains_arabic(s) {
+        return draw_str_scaled(x, y, s, fg, bg, scale);
+    }
+    let row_h = CHAR_H * scale;
+    font_lib::with_strike(face, bold, row_h, |st| {
+        let Some((strike, real_bold)) = st else {
+            return draw_str_scaled(x, y, s, fg, bg, scale);
+        };
+        let (Ok(x0), Ok(y0)) = (i32::try_from(x), i32::try_from(y)) else {
+            return x;
+        };
+        let width = font_text::layout(Some(strike), s, builtin_advance(scale), |_| {});
+        if let Some(bg) = bg {
+            vga::fill_rect(x, y, width, row_h, bg);
+        }
+        // Pass 1: the builtin fallbacks.  They take the display lock
+        // themselves, so they cannot run inside `with_pixels_mut` below.
+        font_text::layout(Some(strike), s, builtin_advance(scale), |run| {
+            if let Run::Builtin { ch, x: rx } = run {
+                draw_char_scaled(x + usize::try_from(rx).unwrap_or(0), y, ch, fg, None, scale);
+            }
+        });
+        // Pass 2: every pack glyph under one display lock.
+        let top =
+            y0 + i32::try_from(row_h.saturating_sub(usize::from(strike.box_h())) / 2).unwrap_or(0);
+        let smear = if bold && !real_bold {
+            i32::try_from(scale).unwrap_or(1)
+        } else {
+            0
+        };
+        let dirty = vga::with_pixels_mut(|pixels, stride, mode_w, mode_h| {
+            let mut span: Option<(usize, usize)> = None;
+            font_text::layout(Some(strike), s, builtin_advance(scale), |run| {
+                let Run::Pack { cp, x: rx } = run else {
+                    return;
+                };
+                let Some(glyph) = strike.glyph(cp) else {
+                    return;
+                };
+                let gx = x0.saturating_add(rx).saturating_add(i32::from(glyph.bx));
+                let gy = top.saturating_add(i32::from(glyph.by));
+                let offsets: &[i32] = if smear == 0 { &[0] } else { &[0, smear] };
+                for &dx in offsets {
+                    let rows = blit_pack_glyph(
+                        pixels,
+                        stride,
+                        mode_w,
+                        mode_h,
+                        &glyph,
+                        gx.saturating_add(dx),
+                        gy,
+                        fg,
+                    );
+                    if let Some((a, b)) = rows {
+                        span = Some(match span {
+                            Some((lo, hi)) => (lo.min(a), hi.max(b)),
+                            None => (a, b),
+                        });
+                    }
+                }
+            });
+            span
+        });
+        if let Some((lo, hi)) = dirty {
+            vga::mark_dirty_rect(lo, hi - lo);
+        }
+        x + width
+    })
+}
+
+/// `draw_text` in the ambient face (`font_lib::ambient_scope`): builtin
+/// unless the NXUI engine or the window-manager compositor is drawing.
+pub fn draw_ambient(x: usize, y: usize, s: &str, fg: u32, bg: Option<u32>, scale: usize) -> usize {
+    let (face, bold) = font_lib::ambient();
+    draw_text(face, bold, x, y, s, fg, bg, scale)
+}
+
+/// `text_width` in the ambient face.
+pub fn ambient_width(s: &str, scale: usize) -> usize {
+    let (face, bold) = font_lib::ambient();
+    text_width(face, bold, s, scale)
+}

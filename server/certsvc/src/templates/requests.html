@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Requests queue</h1>
+<p class="muted">CSR issuance, approval, renewal and revocation run against the tenant's configured issuing CA.</p>
+{% if show_admin %}
+<section class="card">
+  <h2>Submit a certificate signing request</h2>
+  <form method="post" action="{{ tenant_root }}/requests/issue">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="certificate_kind">Certificate kind</label>
+    <select id="certificate_kind" name="certificate_kind" required>
+      <option value="workstation">Workstation</option>
+      <option value="recovery">Recovery</option>
+      <option value="board">Board identity</option>
+    </select>
+    <label for="group_id">Board group UUID</label>
+    <input id="group_id" name="group_id" required maxlength="36" autocomplete="off">
+    <label for="board_id">Board UUID (board identity only)</label>
+    <input id="board_id" name="board_id" maxlength="36" autocomplete="off">
+    <label for="csr">PKCS#10 CSR (PEM)</label>
+    <textarea id="csr" name="csr" required rows="12" spellcheck="false"></textarea>
+    <button type="submit">Submit CSR</button>
+  </form>
+</section>
+{% endif %}
+<p class="muted">A pending request expires {{ ttl_days }} days after it was filed and can then never execute; file it again if it is still needed. Recovery requests always need an approver, whatever the approval mode.</p>
+<div class="table-wrap">
+<table>
+  <caption>{{ requests.len() }} requests</caption>
+  <thead><tr><th>Request</th><th>What it does</th><th>Status</th><th>Requested</th><th>Details</th>{% if show_approve || show_admin %}<th>Decision</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for request in requests %}
+    <tr>
+      <td data-label="Request">{{ request.request_kind }} / {{ request.certificate_kind }}{% match request.revocation_scope %}{% when Some with (scope) %} (scope: {{ scope }}){% when None %}{% endmatch %}
+        <p class="muted">by {% match request.requester_email %}{% when Some with (email) %}{{ email }}{% when None %}{{ request.requested_by }}{% endmatch %}</p>
+      </td>
+      <td data-label="What it does">
+        {% if !request.warning.is_empty() %}<p class="error" role="alert"><strong>{{ request.warning }}</strong></p>{% endif %}
+        <dl>
+          {% match request.group_id %}{% when Some with (group) %}<dt>Group</dt><dd><code>{{ group }}</code></dd>{% when None %}{% endmatch %}
+          {% match request.board_serial %}{% when Some with (serial) %}<dt>Board</dt><dd><code>{{ serial }}</code></dd>{% when None %}{% endmatch %}
+          {% match request.subject %}{% when Some with (subject) %}<dt>Subject</dt><dd><code>{{ subject }}</code></dd>{% when None %}{% endmatch %}
+          {% match request.public_key_sha256 %}{% when Some with (fingerprint) %}<dt>Key SHA-256</dt><dd><code>{{ fingerprint }}</code></dd>{% when None %}{% endmatch %}
+          {% match request.key_algorithm %}{% when Some with (algorithm) %}<dt>Key</dt><dd>{{ algorithm }}</dd>{% when None %}{% endmatch %}
+          {% match request.target_serial %}{% when Some with (serial) %}<dt>Target serial</dt><dd><code>{{ serial }}</code></dd>{% when None %}{% endmatch %}
+          {% match request.replaces %}{% when Some with (replaced) %}<dt>Replaces</dt><dd><code>{{ replaced }}</code></dd>{% when None %}{% endmatch %}
+        </dl>
+        {% if !request.affected_now.is_empty() %}
+        <p>Revokes {{ request.affected_now.len() }} certificate(s) if executed now{% if request.revocation_scope.as_deref() == Some("key") %}, and bans their public key in this tenant{% endif %}:</p>
+        <ul>
+          {% for affected in request.affected_now %}<li><code>{{ affected }}</code></li>{% endfor %}
+        </ul>
+        <p class="muted">The set is recomputed when the request executes.</p>
+        {% endif %}
+        {% if request.is_pending() && request.retry_needed %}<p class="error" role="alert">RETRY NEEDED: a failed attempt{% match request.last_failure_at %}{% when Some with (failed) %} at {{ failed }}{% when None %}{% endmatch %} left OpenBao with revoked serials ({{ request.openbao_revoked_serials.join(", ") }}) that certsvc still shows live. Approve again to retry; if the retry cannot succeed, an approver closes it unreconciled and the operator reconciles by hand (README).</p>{% endif %}
+      </td>
+      <td data-label="Status">{{ request.status }}{% match request.refusal_reason %}{% when Some with (reason) %}<p class="muted">{{ reason }}</p>{% when None %}{% endmatch %}</td>
+      <td data-label="Requested">{{ request.requested_at }}<p class="muted">age {{ request.age }}{% if request.is_pending() %}; expires {{ request.expires_at }}{% endif %}</p></td>
+      <td data-label="Details"><a href="{{ tenant_root }}/requests/{{ request.id }}">View request</a></td>
+      {% if show_approve || show_admin %}<td data-label="Decision">
+        {% if request.is_pending() %}
+        {% if show_approve %}
+        {% if blocked.contains(&request.requested_by) %}
+        <p class="not-approvable">Not yours to approve: your account and the requester's were enrolled by each other or by the same person. Another independent approver can approve it.</p>
+        {% else %}
+        <form method="post" action="{{ tenant_root }}/requests/{{ request.id }}/approve">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">Approve and execute</button>
+        </form>
+        {% endif %}
+        <form method="post" action="{{ tenant_root }}/requests/{{ request.id }}/refuse">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="reason-{{ request.id }}">Refusal reason</label>
+          <input id="reason-{{ request.id }}" name="reason" required maxlength="256">
+          <button type="submit">Refuse</button>
+        </form>
+        {% if request.retry_needed %}
+        <form method="post" action="{{ tenant_root }}/requests/{{ request.id }}/abandon">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label for="abandon-{{ request.id }}">Close unreconciled (retry impossible): reason</label>
+          <input id="abandon-{{ request.id }}" name="reason" required maxlength="256">
+          <p class="muted">Closes the request without executing it. OpenBao may already have revoked some serials while certsvc still shows them live: compare them with OpenBao's revoked list and revoke or re-enrol by hand.</p>
+          <button type="submit">Close unreconciled</button>
+        </form>
+        {% endif %}
+        {% endif %}
+        {% if show_admin && request.requested_by == user_id %}
+        <form method="post" action="{{ tenant_root }}/requests/{{ request.id }}/withdraw">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">Withdraw</button>
+        </form>
+        {% endif %}
+        {% else %}Decided{% endif %}
+      </td>{% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

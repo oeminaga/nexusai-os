@@ -1,0 +1,14 @@
+// ECMO trends (2026-11-27).  Four trends on top; current values and the pump state under them.  Limits are the catalog limits (no lo/hi).
+window "ECMO trends" accent=green
+  alarm_bar
+  grid cols=2 gap=8
+    trend src=ecmo_flow window=4h color=gray label="Flow 4h" h=130
+    trend src=svo2 window=4h color=cvp label="SvO2 4h" h=130
+    trend src=p_pre window=4h color=cvp label="P pre 4h" h=130
+    trend src=p_post window=4h color=art label="P post 4h" h=130
+  grid cols=4 gap=8
+    vital src=ecmo_flow digits=1 color=gray label="ECMO flow"
+    vital src=ecmo_rpm color=gray label="RPM"
+    vital src=svo2 color=cvp label="SvO2"
+    vital src=hr color=ecg label="HR ECG"
+  state src=pump_state label="Pump"

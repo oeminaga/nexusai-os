@@ -1,0 +1,9 @@
+// EEG montage (2026-11-27).  Six raw channels on top; processed values under them.  Limits are the catalog limits (no lo/hi).
+window "EEG montage" accent=green
+  alarm_bar
+  wave_stack src="eeg_f3,eeg_f4,eeg_c3,eeg_c4,eeg_o1,eeg_o2" channels="F3,F4,C3,C4,O1,O2" speed=25 sensitivity=7 color=eeg label="EEG" h=330
+  grid cols=4 gap=8
+    vital src=sef color=eeg label="SEF"
+    vital src=sr color=eeg label="SR"
+    vital src=sqi color=gray label="SQI"
+    vital src=bis color=eeg label="BIS"

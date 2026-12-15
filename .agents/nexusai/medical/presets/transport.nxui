@@ -1,0 +1,12 @@
+// Transport monitor (2026-11-05, spec §5).  Three waves and extra-large numerics for glance reading on the move.  Limits are the catalog limits (no lo/hi).
+window "Transport" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=150
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=150
+      wave src=abp_wave speed=25 scale=auto color=art label="ABP" h=150
+    col gap=8
+      vital src=hr size=l color=ecg label="HR ECG"
+      vital src=spo2 size=l color=spo2 label="SpO2"
+      vital_group src=nibp layout=bp color=temp label="NIBP"

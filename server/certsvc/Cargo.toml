@@ -1,0 +1,95 @@
+[package]
+name = "certsvc"
+version = "0.1.0"
+publish = false
+edition = "2021"
+rust-version = "1.95"
+description = "NexusAI multi-tenant certificate management service"
+
+[lib]
+name = "certsvc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "certsvc"
+path = "src/main.rs"
+
+# TLS crypto provider (2026-11-28; review I1 of the licence removal).
+# Exactly ONE of the two features below is enabled; both or neither is a
+# compile_error! in src/tls.rs, the single place that selects the provider.
+# - `tls-ring` (DEFAULT): the audited ring provider for every TLS user
+#   (rustls, tokio-rustls, reqwest, sqlx).  ring is Apache-2.0-only; fine
+#   under the owner's hosted-only decision of 2026-11-28 (deny.toml).
+# - `tls-rustcrypto` (opt-in, ring-free, for when certsvc must be SHIPPED):
+#   `--no-default-features --features tls-rustcrypto`.  rustls-rustcrypto
+#   0.1.0-pre.0 (self-described "DO NOT USE THIS IN PRODUCTION", README
+#   "Known limitations") + the vendored provider-less sqlx-core.  CI asserts
+#   `cargo tree -i ring -e normal` is empty for it (scripts/ring-free-check.sh).
+[features]
+# Exactly ONE of tls-ring / tls-rustcrypto: `--all-features` is a deliberate
+# compile_error! (src/tls.rs).  Ring-free: --no-default-features --features tls-rustcrypto.
+default = ["tls-ring"]
+tls-ring = [
+  "rustls/ring",
+  "tokio-rustls/ring",
+  "reqwest/rustls-tls",
+  "sqlx/tls-rustls-ring-webpki",
+]
+tls-rustcrypto = ["dep:rustls-rustcrypto", "dep:sqlx-core"]
+
+[dependencies]
+argon2 = "0.5"
+askama = "0.14"
+axum = "0.8"
+base64 = "0.22"
+ed25519-dalek = "2"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+nxcert-bundle = { path = "../../crates/nxcert-bundle", features = ["alloc"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider"] }
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+# `tls-rustcrypto` only.  Pinned exactly: a pre-release; review every bump
+# (maturity statement in README).
+rustls-rustcrypto = { version = "=0.1.0-pre.0", optional = true }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "time", "uuid"] }
+# `tls-rustcrypto` only, not used directly: enables the provider-less rustls
+# TLS of our patched sqlx-core (third_party/sqlx-core, `NexusAI patch:`),
+# which uses the process-default provider src/tls.rs installs.  Exact pin =
+# the vendored copy (patched in for both builds, see [patch.crates-io]).
+sqlx-core = { version = "=0.8.6", default-features = false, features = ["_tls-rustls-process-default"], optional = true }
+time = { version = "0.3", features = ["formatting", "serde"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false }
+# TaskTracker for the graceful-shutdown drain (src/shutdown.rs, CR-008).
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
+totp-rs = "5.2"
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+# No `verify` feature (it pulls ring): issuer signatures are checked with the
+# active rustls provider's algorithms (src/tls.rs `verify_issued_by`).
+x509-parser = "0.16"
+zeroize = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rcgen = "0.13"
+serde_urlencoded = "0.7"
+yasna = "0.5"
+
+# 2026-11-28 licence removal (owner decision, see deny.toml): our own
+# clean-room `sync_wrapper` replaces the Apache-2.0-only crates.io crate that
+# axum, axum-core, tower and reqwest depend on.  Version and feature names
+# match, so the dependants resolve to it unchanged.
+[patch.crates-io]
+sync_wrapper = { path = "third_party/sync_wrapper" }
+# Vendored sqlx-core 0.8.6 + a provider-less rustls feature (2026-11-28):
+# upstream sqlx offers rustls only with ring or aws-lc-rs.
+sqlx-core = { path = "third_party/sqlx-core" }

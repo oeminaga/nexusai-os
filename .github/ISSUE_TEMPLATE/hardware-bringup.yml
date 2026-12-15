@@ -1,0 +1,36 @@
+name: Hardware bring-up report
+description: Report what happened when you ran NexusAI OS on a board.
+labels: ["hardware"]
+body:
+  - type: input
+    id: board
+    attributes:
+      label: Board and revision
+      placeholder: Orange Pi 5B v1.2, 16 GB
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or release
+    validations:
+      required: true
+  - type: textarea
+    id: build
+    attributes:
+      label: Build command and Cargo features
+      placeholder: make image-orangepi-5b ... / --features board-orangepi-5b
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What worked, what did not
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Boot log (UART)
+      description: Redact keys, tokens and network identifiers.
+      render: text

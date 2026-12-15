@@ -1,0 +1,16 @@
+{
+ "summary": "GI endoscopy: scope video with a scripted polyp and erosion, AI-style overlay (demo), sedation vitals, case log.",
+ "keywords": [
+  "endoscopy",
+  "colonoscopy",
+  "gastroscopy",
+  "egd",
+  "gi",
+  "polyp",
+  "scope",
+  "bowel"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "endoscopy_gi"
+}

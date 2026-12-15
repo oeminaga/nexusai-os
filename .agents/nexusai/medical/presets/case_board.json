@@ -1,0 +1,1 @@
+{"summary": "Case board: an operating room overview with the case phase, elapsed time and worst alarm per room.", "keywords": ["case board","operating rooms","OR board","theatre","case phase","elapsed time"], "family": "monitoring", "required": [], "demo_scenario": "ward", "demo_beds": ["ward","demo","icu","ward"]}

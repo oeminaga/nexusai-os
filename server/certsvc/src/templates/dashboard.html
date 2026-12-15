@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ tenant_name }}</h1>
+{% include "break_glass.html" %}
+<p class="muted">Certificate operations at a glance. Expiring means within 30 days, including already expired certificates.</p>
+<div class="metrics">
+  <a class="metric" href="{{ page.tenant_root }}/certificates"><strong>{{ certificates }}</strong>Certificates</a>
+  <a class="metric" href="{{ page.tenant_root }}/certificates"><strong>{{ expiring }}</strong>Expiring within 30 days</a>
+  <a class="metric" href="{{ page.tenant_root }}/requests"><strong>{{ pending_requests }}</strong>Pending requests</a>
+  <a class="metric" href="{{ page.tenant_root }}/boards"><strong>{{ boards }}</strong>Boards</a>
+</div>
+{% endblock %}

@@ -1,0 +1,16 @@
+// Weaning trial (2026-11-27).  Waves, the trial timer and event buttons left; numerics right.  Limits are the catalog limits (no lo/hi).
+window "Weaning trial" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=flow_wave speed=12.5 scale=auto color=resp label="Flow" h=110
+      wave src=co2_wave speed=6.25 scale=auto color=co2 label="CO2" h=110
+      case_timer kind=case label="Trial"
+      events options="Start,Pause,Suction,Stop"
+    grid cols=2 gap=8
+      vital src=rr color=resp label="RR"
+      vital src=vte color=gray label="VTe"
+      vital src=mv digits=1 color=gray label="MV"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital src=etco2 color=co2 label="EtCO2"
+      vital src=hr color=ecg label="HR ECG"

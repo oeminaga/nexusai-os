@@ -1,0 +1,202 @@
+#!/usr/bin/expect -f
+set timeout 600
+set log_path ".state/tests/agent-llm-remediation.expect.log"
+
+set qemu_cpu "max"
+if {[info exists env(TEST_QEMU_CPU)]} {
+    set qemu_cpu $env(TEST_QEMU_CPU)
+}
+
+set qemu_accel "tcg"
+if {[info exists env(TEST_QEMU_ACCEL)]} {
+    set qemu_accel $env(TEST_QEMU_ACCEL)
+}
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+proc run_cli_command {command response_pattern timeout_message eof_message} {
+    send "$command\r"
+    expect {
+        -re $response_pattern {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+proc run_cli_command_background {command queued_pattern completed_pattern timeout_message eof_message} {
+    # The predictive CPU-admission gate (resource.rs) may legitimately defer
+    # background jobs right after model load — "workflow could not be queued"
+    # is the gate working as designed, so wait for the window to cool and
+    # retry before failing the test.
+    set queued 0
+    for {set attempt 0} {$attempt < 24} {incr attempt} {
+        send "$command\r"
+        expect {
+            -re $queued_pattern {
+                set queued 1
+            }
+            -re {agent: workflow could not be queued} {
+                after 5000
+            }
+            timeout {
+                puts $timeout_message
+                send "\001x"
+                exit 1
+            }
+            eof {
+                puts $eof_message
+                exit 1
+            }
+        }
+        if {$queued} { break }
+        # consume the deferred reply's trailing prompt before retrying
+        expect {
+            -re {root.* % } {}
+            timeout {
+                puts $timeout_message
+                send "\001x"
+                exit 1
+            }
+            eof {
+                puts $eof_message
+                exit 1
+            }
+        }
+    }
+    if {!$queued} {
+        puts "$timeout_message (admission gate never opened)"
+        send "\001x"
+        exit 1
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re $completed_pattern {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu $qemu_cpu \
+    -accel $qemu_accel \
+    -smp 1 \
+    -m 2048 \
+    -display none \
+    -monitor none \
+    -drive if=none,file=.state/llm-preloaded-encrypted.img,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-gpu-pci,xres=1280,yres=800 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev user,id=net0 \
+    -serial stdio \
+    -kernel .state/llm-target-enc/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-agent-llm-remediation: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-agent-llm-remediation: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+run_cli_command "llm unload" {llm: model runtime unloaded} "test-agent-llm-remediation: unload timeout" "test-agent-llm-remediation: QEMU exited during unload"
+run_cli_command "agent disable" {agent: control plane disabled} "test-agent-llm-remediation: agent disable timeout" "test-agent-llm-remediation: QEMU exited during agent disable"
+run_cli_command "llm open /models/tinystories20m/missing-manifest.nxllm" {llm: open failed \(manifest-read-failed\)} "test-agent-llm-remediation: open failure timeout" "test-agent-llm-remediation: QEMU exited during open failure"
+run_cli_command "llm status" {LLM engine loaded=0 pack_kb=0 .*generated=[0-9]+ error=manifest-read-failed} "test-agent-llm-remediation: pre-triage llm status timeout" "test-agent-llm-remediation: QEMU exited during pre-triage llm status"
+run_cli_command "agent enable" {agent: control plane enabled in staged mode} "test-agent-llm-remediation: agent enable timeout" "test-agent-llm-remediation: QEMU exited during agent enable"
+run_cli_command_background "agent workflow run triage" {agent: queued background workflow triage} {agent: background workflow triage completed} "test-agent-llm-remediation: triage timeout" "test-agent-llm-remediation: QEMU exited during triage"
+# 2026-10-25: `agent journal all` — the console view (console_view.rs)
+# renders `Ns ago  <action>  <outcome>  <reason>` columns without the raw
+# `action=`/`outcome=` key prefixes and collapses routine workflow
+# successes by default; the triage heartbeat below is one of those, so
+# this read must use `all`. The on-disk journal format is unchanged.
+run_cli_command "agent journal all" {agent-llm-reload\s+success} "test-agent-llm-remediation: remediation journal timeout" "test-agent-llm-remediation: QEMU exited during remediation journal"
+run_cli_command "agent status" {llm_reloads=[1-9][0-9]* remediation_tick=[1-9][0-9]*} "test-agent-llm-remediation: agent status timeout" "test-agent-llm-remediation: QEMU exited during agent status"
+run_cli_command "llm status" {LLM engine loaded=1 pack_kb=[1-9][0-9]* .*generated=[0-9]+ error=none} "test-agent-llm-remediation: post-triage llm status timeout" "test-agent-llm-remediation: QEMU exited during post-triage llm status"
+
+send "shutdown\r"
+expect eof
+log_file
+
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+if {[string first "llm: open failed (manifest-read-failed)" $transcript] < 0} {
+    puts "test-agent-llm-remediation: missing deterministic llm fault"
+    exit 1
+}
+if {![regexp {agent-workflow-error-triage\s+success\s+solution=reload-selected-llm-model} $transcript]} {
+    puts "test-agent-llm-remediation: missing reload triage journal entry"
+    exit 1
+}
+if {![regexp {agent-llm-reload\s+success} $transcript]} {
+    puts "test-agent-llm-remediation: missing successful llm reload journal entry"
+    exit 1
+}
+if {![regexp {LLM engine loaded=1 pack_kb=[1-9][0-9]* .*generated=[0-9]+ error=none} $transcript]} {
+    puts "test-agent-llm-remediation: missing recovered llm status"
+    exit 1
+}
+if {![regexp {llm_reloads=[1-9][0-9]* remediation_tick=[1-9][0-9]*} $transcript]} {
+    puts "test-agent-llm-remediation: missing remediation counters"
+    exit 1
+}
+
+puts "test-agent-llm-remediation: PASS"

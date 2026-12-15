@@ -1,0 +1,14 @@
+// Home monitor (spec §5, phase 3).
+window "Home" accent=green
+  alarm_bar
+  row
+    grid cols=2
+      vital src=rhr color=ecg label="Resting HR"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital src=weight color=temp label="Weight"
+      vital src=steps color=gray label="Steps"
+      vital src=cgm color=temp label="Glucose"
+    col
+      histogram src=steps bins=8 window=24h h=120 label="Activity"
+      state_timeline src=sleep_stage window=8h h=64 label="Sleep"
+      trend src=weight window=24h h=120 label="Weight"

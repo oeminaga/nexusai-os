@@ -1,0 +1,13 @@
+#!/usr/bin/expect -f
+set timeout 10
+spawn ssh root@127.0.0.1 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+expect "password:"
+send "edgeos\r"
+expect "edgeos>"
+send "version\r"
+expect "edgeos>"
+send "sftp\r"
+expect "sftp subsystem initialized"
+expect "sftp>"
+send "exit\r"
+expect eof

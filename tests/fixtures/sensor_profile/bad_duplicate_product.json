@@ -1,0 +1,27 @@
+[
+ {
+  "id": "acme_ox1",
+  "label": "Acme Ox1 pulse oximeter",
+  "vendor": "Acme",
+  "model": "Ox1",
+  "steps": [
+   "Power the board off before wiring.",
+   "Connect the Ox1 TX pad to the board RX pin and the Ox1 RX pad to the board TX pin; join the grounds.",
+   "Power the Ox1 from its own 3.3 V supply."
+  ],
+  "review": {
+   "signer": "Reviewer Name",
+   "date": "2026-12-01"
+  }
+ },
+ {
+  "id": "draft_probe",
+  "label": "Draft temperature probe",
+  "vendor": "Acme",
+  "model": "Ox1",
+  "steps": [
+   "Wiring to be written by the vendor."
+  ],
+  "review": {}
+ }
+]

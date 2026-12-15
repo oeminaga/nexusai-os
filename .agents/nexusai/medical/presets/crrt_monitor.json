@@ -1,0 +1,16 @@
+{
+ "summary": "CRRT/dialysis: flows, pressures, UF rate and total, fluid balance.",
+ "keywords": [
+  "crrt",
+  "dialysis",
+  "crrt",
+  "uf",
+  "renal",
+  "kidney"
+ ],
+ "family": "monitoring",
+ "required": [
+  "uo"
+ ],
+ "demo_scenario": "crrt"
+}

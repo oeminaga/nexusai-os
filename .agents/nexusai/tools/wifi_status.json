@@ -1,0 +1,20 @@
+{
+  "name": "wifi_status",
+  "description": "Wi-Fi link status.",
+  "parameters": {},
+  "cli_template": "wifi status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "check wifi status",
+    "wifi connectivity",
+    "is wifi connected"
+  ],
+  "tags": [
+    "wifi",
+    "network"
+  ],
+  "aliases": [
+    "wifi"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "vga_status",
+  "description": "Display mode, backend, flush counters.",
+  "parameters": {},
+  "cli_template": "vga status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "what is the screen resolution",
+    "which framebuffer backend is active",
+    "is the display output being flushed"
+  ],
+  "tags": [
+    "display",
+    "framebuffer",
+    "screen"
+  ],
+  "aliases": [
+    "display_status"
+  ]
+}

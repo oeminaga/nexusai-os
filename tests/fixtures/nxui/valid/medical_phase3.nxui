@@ -1,0 +1,20 @@
+// Phase 3 widgets (2026-11-05): every new kind parses.
+window "Phase 3"
+  alarm_bar
+  row
+    col
+      wave_stack src="eeg_fp1,eeg_f3,eeg_c3" channels="Fp1,F3,C3" speed=25 sensitivity=7 h=200
+      twelve_lead src="ecg_i,ecg_ii,ecg_iii,ecg_avr,ecg_avl,ecg_avf,ecg_v1,ecg_v2,ecg_v3,ecg_v4,ecg_v5,ecg_v6" speed=25 h=260
+      spectrogram src=eeg_fp1 fmax=30 palette=heat h=160
+      strip src=ecg_ii seconds=10 h=96
+    col
+      loop src="paw_wave,vol_wave" xlabel=Paw ylabel=Vol h=200
+      scatter x=hr y=cgm window=1h h=160
+      histogram src=cgm bins=8 window=4h h=120
+      bar_range src=cgm lo=40 hi=400 target_lo=70 target_hi=180 color=gray
+      delta src=cgm baseline=start window=1h
+      state src=vent_mode label="Mode"
+      results src=labs rows=6
+      state_timeline src=sleep_stage window=8h h=64
+      timeline window=1h h=64
+      event_counter options="Induction,Incision" window=1h

@@ -1,0 +1,1 @@
+{"summary": "CRRT trends: 4 h trends of blood flow, fluid removal rate and access and return pressure with the current values.", "keywords": ["crrt trends", "dialysis", "hemofiltration", "fluid removal", "monitor"], "family": "monitoring", "required": ["blood_flow"], "demo_scenario": "crrt"}

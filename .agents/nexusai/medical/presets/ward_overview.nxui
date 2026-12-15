@@ -1,0 +1,4 @@
+// Ward overview (2026-11-27).  Eight beds, four per row.  Limits are the catalog limits (no lo/hi).
+window "Ward overview" accent=green
+  alarm_bar
+  bed_grid beds=8 cols=4

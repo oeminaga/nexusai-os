@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window "X"
+  cine src=us_frame fps=60

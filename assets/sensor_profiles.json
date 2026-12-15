@@ -1,0 +1,12 @@
+[
+  {
+    "id": "nxss_ref_oximeter",
+    "label": "NexusAI NXSS reference oximeter (tools/nxss_ref_sensor.py)",
+    "vendor": "NexusAI",
+    "model": "Ref oximeter",
+    "steps": [
+      "Run tools/nxss_ref_sensor.py on a PC and connect the PC's 3.3 V USB-to-serial adapter: adapter TX to the board RX pin, adapter RX to the board TX pin, grounds together."
+    ],
+    "review": {}
+  }
+]

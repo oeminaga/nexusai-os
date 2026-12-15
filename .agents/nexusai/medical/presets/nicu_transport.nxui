@@ -1,0 +1,13 @@
+// Neonatal transport (2026-11-27).  Three waves and the incubator temperature left; extra-large numerics right.  Limits are the catalog limits (no lo/hi).
+window "Neonatal transport" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=110
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=110
+      wave src=resp_wave speed=6.25 scale=auto color=resp label="Resp" h=110
+      vital src=incub_temp digits=1 color=temp label="Incubator"
+    col gap=8
+      vital src=hr size=l color=ecg label="HR ECG"
+      vital src=spo2 size=l color=spo2 label="SpO2"
+      vital src=temp_core digits=1 color=temp label="Temp core"

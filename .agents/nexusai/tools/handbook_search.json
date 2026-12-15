@@ -1,0 +1,24 @@
+{
+  "name": "handbook_search",
+  "description": "Search the OS handbook (commands, troubleshooting).",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "handbook search {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "search the handbook for how to flash a board",
+    "look up usage docs",
+    "what does the handbook say about this"
+  ],
+  "tags": [
+    "handbook",
+    "docs"
+  ],
+  "aliases": []
+}

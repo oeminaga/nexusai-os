@@ -1,0 +1,23 @@
+# clippy config
+# Frameworks: SOC2 CC7.1, IEC 62304 §5.5.2 (software design verification),
+#             IEC 81001-5-1 §5.5.4
+
+avoid-breaking-exported-api = false
+msrv = "1.95"  # tracks the pinned toolchain (rust-toolchain.toml channel 1.95.0); keep in sync with Cargo.toml rust-version. 2026-10-29: the 1.78 declaration was stale since 39516249 (2026-09-30) — clippy already ran at this value; the bump formally unblocks manual_is_multiple_of (is_multiple_of is 1.87+).
+cognitive-complexity-threshold = 25  # matches clippy default; pinned for stability
+
+# Note: openssl/native-tls are banned at the dependency layer in deny.toml [bans],
+# which is the actual enforcement point. clippy disallowed-types does not support
+# wildcards (only concrete paths), so we don't list openssl::* here.
+disallowed-types = []
+
+# Disallow unsafe API used in Group G regressions (memory: medical_device_security_phase1).
+# Keep std and core variants for std + no_std builds.
+disallowed-methods = [
+  { path = "std::str::from_utf8_unchecked",      reason = "use from_utf8 (Group G)" },
+  { path = "core::str::from_utf8_unchecked",     reason = "use from_utf8 (Group G)" },
+  { path = "std::str::from_utf8_unchecked_mut",  reason = "use from_utf8_mut (Group G)" },
+  { path = "core::str::from_utf8_unchecked_mut", reason = "use from_utf8_mut (Group G)" },
+  { path = "std::ffi::CStr::from_ptr",           reason = "use bounded scan (Group G)" },
+  { path = "core::ffi::CStr::from_ptr",          reason = "use bounded scan (Group G)" },
+]

@@ -1,0 +1,6 @@
+// Camera pixels (2026-11-30): caption, every attribute, a bare widget.
+window "Camera" accent=blue
+  camera #front "Front" h=300 fit=cover mirror=on
+  camera #side fit=contain mirror=off
+  camera
+  button "Close" on=quit

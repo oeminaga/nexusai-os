@@ -1,0 +1,1 @@
+{"summary": "Induction monitor: ECG, pleth and capnogram with large HR, SpO2, NIBP and EtCO2, an NIBP cycle timer and event buttons.", "keywords": ["induction","anesthesia induction","intubation","airway","capnogram","monitor"], "family": "monitoring", "required": ["hr","spo2","nibp","etco2"], "demo_scenario": "induction_case"}

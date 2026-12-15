@@ -1,0 +1,11 @@
+// Manual vitals entry (spec §5 Tier A).
+window "Vitals entry" accent=blue
+  input #hr "HR bpm" kind=number max=3
+  input #spo2 "SpO2 %" kind=number max=3
+  input #rr "RR /min" kind=number max=2
+  input #bp "NIBP sys/dia" max=12
+  input #temp "Temp C" kind=number max=5
+  row
+    button "Save" on=append:/var/medical/vitals.txt
+    button "Clear" on=clear
+    button "Quit"

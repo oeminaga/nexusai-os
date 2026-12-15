@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a new capability. Larger features are agreed here before code is written.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can't you do today, and who needs it (edge AI, medical device, other)?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options: [Kernel core, Driver, Networking, Security/crypto, AI/NPU/LLM, Medical protocols, Agent control plane, Tooling/build, Docs/site]
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target
+      options: [QEMU virt, Orange Pi 5B, Other RK3588, Other board, Not hardware-specific]
+    validations:
+      required: true
+  - type: dropdown
+    id: implement
+    attributes:
+      label: Can you implement it?
+      options: ["Yes, I will open a pull request", "I can help", "No, requesting only"]
+    validations:
+      required: true

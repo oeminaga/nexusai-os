@@ -1,0 +1,11 @@
+{
+  "name": "shift-notes",
+  "task": "handover notes for a shift: each line typed is appended to a file, and the window shows how many notes were saved in this session",
+  "template": "text_logger",
+  "libraries": [
+    "ui"
+  ],
+  "skills": [
+    "recordings-check"
+  ]
+}

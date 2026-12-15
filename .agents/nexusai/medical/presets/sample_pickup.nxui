@@ -1,0 +1,9 @@
+// Sample pickup (2026-11-27).  Operational form; appends one line per entry.
+window "Sample pickup" accent=blue
+  input #sample "Sample ID" max=24
+  select #type "Type" options="Blood,Urine,Swab,Tissue,Other" value=Blood
+  select #dest "Destination" options="Lab,Pathology,Microbiology" value=Lab
+  row
+    button "Save" on=append:/var/medical/samples.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

@@ -1,0 +1,19 @@
+{
+  "name": "date",
+  "description": "Print current device date.",
+  "parameters": {},
+  "cli_template": "date",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "what is today's date",
+    "show the date"
+  ],
+  "tags": [
+    "date"
+  ],
+  "aliases": [
+    "get_date",
+    "today"
+  ]
+}

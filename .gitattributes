@@ -1,0 +1,39 @@
+# Default text policy: normalize line endings to LF on commit
+* text=auto eol=lf
+
+# Force binary for known binary types
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.bmp binary
+*.ico binary
+*.mjpeg binary
+*.mp4 binary
+*.onnx binary
+*.bin binary
+*.elf binary
+*.img binary
+*.iso binary
+*.pdf binary
+*.hex binary
+ssh_policy.hex text eol=lf
+
+# Source files: explicit text
+*.rs text eol=lf
+*.toml text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.S text eol=lf
+*.sh text eol=lf
+*.expect text eol=lf
+
+# Linguist: don't count vendored content as project code
+qemu/** linguist-vendored
+third_party/** linguist-vendored
+.state/** linguist-generated
+target/** linguist-generated

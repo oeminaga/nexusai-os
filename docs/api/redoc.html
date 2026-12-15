@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>NexusAI OS Management API — ReDoc</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!--
+    ReDoc 2.1.5 (pinned).  ReDoc is read-only, optimised for printable
+    + audit-friendly rendering.  Use index.html (Swagger UI) when you
+    want to fire authenticated requests interactively.
+  -->
+  <style>
+    body, html { margin: 0; padding: 0; height: 100%; background: #fafafa; }
+    #header {
+      background: #1b1f23; color: #fff;
+      padding: 14px 20px; display: flex; align-items: center;
+      justify-content: space-between; border-bottom: 1px solid #444;
+      font-family: -apple-system, system-ui, sans-serif;
+    }
+    #header h1 { margin: 0; font-size: 17px; font-weight: 600; }
+    #header span.version {
+      background: #0fae73; color: #000; padding: 2px 8px;
+      border-radius: 3px; font-size: 12px; font-weight: 600;
+      margin-left: 12px;
+    }
+    #header a { color: #84d3ff; text-decoration: none; font-size: 13px; }
+    #header a:hover { text-decoration: underline; }
+    #header nav a { margin-left: 16px; }
+  </style>
+</head>
+<body>
+  <div id="header">
+    <h1>
+      NexusAI OS Management API
+      <span class="version">v1</span>
+    </h1>
+    <nav>
+      <a href="index.html">Swagger UI (try-it-out)</a>
+      <a href="README.md">README</a>
+      <a href="QUICKSTART.md">Quickstart</a>
+      <a href="schema.graphql">GraphQL SDL</a>
+    </nav>
+  </div>
+
+  <redoc id="redoc"></redoc>
+
+  <script src="https://cdn.jsdelivr.net/npm/redoc@2.1.5/bundles/redoc.standalone.js"
+          integrity="sha384-fWfWp5snvmexS/g1KO1isGxAYnjJqgQ60OQy15vZDuD9SXIeyA1PBxqvlOR6m+Wk"
+          crossorigin="anonymous"></script>
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const specUrl = params.get('url') || 'openapi.yaml';
+
+    window.onload = function() {
+      Redoc.init(
+        specUrl,
+        {
+          theme: {
+            colors: { primary: { main: '#0fae73' } },
+            sidebar: { backgroundColor: '#1b1f23', textColor: '#fff' },
+            rightPanel: { backgroundColor: '#283139' },
+          },
+          hideDownloadButton: false,
+          expandResponses: '200',
+          requiredPropsFirst: true,
+          sortPropsAlphabetically: false,
+        },
+        document.getElementById('redoc')
+      );
+    };
+  </script>
+</body>
+</html>

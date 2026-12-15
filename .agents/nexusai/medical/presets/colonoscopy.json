@@ -1,0 +1,16 @@
+{
+ "summary": "Colonoscopy: synthetic scope video from rectum to caecum with a scripted diverticulum and polyp, AI-style overlay (demo), sedation vitals, case log.",
+ "keywords": [
+  "colonoscopy",
+  "colon",
+  "bowel",
+  "polyp",
+  "polypectomy",
+  "caecum",
+  "cecum",
+  "sigmoid"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "colonoscopy"
+}

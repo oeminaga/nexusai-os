@@ -1,0 +1,19 @@
+name: log-retention-check
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"   # Mondays 08:00 UTC
+  workflow_dispatch:
+
+jobs:
+  retention-policy-spec-current:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify retention policy doc is not stale
+        run: |
+          AGE=$(( ( $(date +%s) - $(git log -1 --format=%at -- docs/compliance/LOG_RETENTION_POLICY.md) ) / 86400 ))
+          echo "LOG_RETENTION_POLICY.md age: ${AGE} days"
+          if [ "${AGE}" -gt 365 ]; then
+            echo "::warning::Log retention policy >365d old; review at next ISMS management review"
+          fi

@@ -1,0 +1,6 @@
+{
+ "summary": "Medical GUI settings: display units, display options, simulator defaults and tighten-only alarm limits.",
+ "keywords": ["settings", "units", "configure", "options"],
+ "family": "settings",
+ "required": []
+}

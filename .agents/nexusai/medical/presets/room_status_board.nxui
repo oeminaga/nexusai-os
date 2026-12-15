@@ -1,0 +1,8 @@
+// Room status board (spec §5 Tier A).
+window "Room status" accent=blue
+  input #room "Room" max=12
+  select #status "Status" options="Ready,Occupied,Turnover,Cleaning,Closed" value=Ready
+  textarea #notes "Notes" rows=2
+  row
+    button "Set" on=append:/var/medical/rooms.txt
+    button "Quit"

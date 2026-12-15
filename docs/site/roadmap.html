@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roadmap - NexusAI OS</title>
+<meta name="description" content="What is still open, and how to request a feature.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Roadmap - NexusAI OS">
+<meta property="og:description" content="What is still open, and how to request a feature.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=245a85b9eb">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="medical.html">Medical protocols</a><a href="roadmap.html" aria-current=page>Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<h1>Roadmap and open features</h1>
+<p class="lead">What is still open, grouped as Now, Next and Later. The release gate, <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/PRODUCTION_READINESS.md">PRODUCTION_READINESS.md</a>, is the authority; this page is the readable summary.</p>
+<p><a class="btn" href="https://github.com/oeminaga/nexusai-os/issues/new?template=feature.yml">Request a feature</a> <a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/issues?q=is%3Aissue+label%3Aenhancement">Browse requested features</a> <a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/discussions/categories/ideas">Discuss an idea</a></p>
+
+<div class="lanes">
+<section class="lane now">
+<h2>Now: closing the release blockers</h2>
+<ul>
+<li>External audit of the custom TLS and cryptography.</li>
+<li>Board evidence for the watchdog, fault reset, trusted time, soak and recovery runs on the Orange Pi 5B.</li>
+<li>An OTA rehearsal on a board (stage, confirm, roll back), an authenticated download, and a first-stage fallback when a slot fails to load.</li>
+<li>Production provisioning (device certificates, persistent SSH host key, provisioned filesystem key).</li>
+<li>A hardware trust story per board: secure boot, key storage, rollback protection, and IOMMU isolation (NPU implemented, other devices next).</li>
+<li>A scan for code copied from other projects, and removal or replacement of anything that conflicts with the license.</li>
+<li>A documented, signed release process, and published ready-to-write images with checksums for each board.</li>
+<li>Board evidence for DHCP routing, trusted time and the service pump in the release record.</li>
+</ul>
+</section>
+
+<section class="lane">
+<h2>Next: breadth and depth</h2>
+<ul>
+<li><strong>Networking:</strong> IPv6; Wi-Fi, cellular and Bluetooth data paths; a board run of outbound TLS certificate-chain verification; egress controls.</li>
+<li><strong>Storage integrity:</strong> an integrity tag on file data, a filesystem checker, stronger audit-log durability.</li>
+<li><strong>Medical protocols:</strong> broader coverage validated against external interoperability suites, such as HL7 forwarding to other systems, DICOM retrieval (C-MOVE, C-GET), and 11073 over USB and Bluetooth; the medical bundle in board images.</li>
+<li><strong>Zero trust:</strong> board verification of the client access policy that now comes from the signed certificate bundle (who may connect, with which rights, and which certificates are revoked); the same policy for SSH keys; agent commands checked as their own, untrusted origin; and tests for the remaining medical listeners.</li>
+<li><strong>Agent governance:</strong> board verification of signed agent packages, policies and one-use approvals, and a deny command for staged actions.</li>
+<li><strong>Speech:</strong> board verification of speech-to-text, text-to-speech and microphone capture on the Orange Pi 5B.</li>
+<li><strong>Loadable drivers:</strong> board verification of signed driver packages and plug and play, and more bus types beyond I²C.</li>
+<li><strong>Recording export:</strong> board verification of the USB-C device transport (the read-only USB drive and MTP) so a PC can read exported recordings from the board.</li>
+<li><strong>Hardware:</strong> more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery and power management for the NPU; a thermal governor.</li>
+<li><strong>NXGraph:</strong> load custom models at runtime without rebuilding the kernel, batched (more than one sample) inference, chunked NPU dispatch for very large layers, grouped and dilated convolution, and wider ONNX operator coverage.</li>
+<li><strong>AI:</strong> faster reading of very long prompts (prefill): batched reading on the NPU reaches about 288 tokens per second for a 92-token prompt on the Orange Pi 5B and falls to about 218 at 694 tokens, where attention on the CPU becomes the limit; faster first token for the console LLM and quality work on the small on-device models.</li>
+</ul>
+</section>
+
+<section class="lane">
+<h2>Later</h2>
+<ul>
+<li>Board verification of EL0 timer pre-emption; interrupt-driven built-in drivers and broader isolation between kernel components.</li>
+<li>Memory hardening (write-xor-execute, PAN, BTI, pointer authentication) and stack guards.</li>
+<li>Break-glass access, kiosk mode, USB device allowlist, certificate-expiry monitoring, enterprise identity (LDAP, OIDC, SAML), time zones, an alarm bus, support bundles and crash dumps, a remote attestation verifier, on-screen keyboard, SNMP and PTP.</li>
+</ul>
+</section>
+</div>
+
+<section>
+<h2>Request a feature</h2>
+<p>Anyone can propose a feature: users, integrators and developers.</p>
+<ol class="steps">
+<li>Search <a href="https://github.com/oeminaga/nexusai-os/issues?q=is%3Aissue+label%3Aenhancement">requested features</a> first. If it is there, add your use case to that issue.</li>
+<li>If it is new, <a href="https://github.com/oeminaga/nexusai-os/issues/new?template=feature.yml">open a feature request</a>. Tell us the problem, your target (QEMU or a board) and whether you can build it.</li>
+<li>Not sure yet? Start a thread in <a href="https://github.com/oeminaga/nexusai-os/discussions/categories/ideas">Discussions, Ideas</a>.</li>
+<li>Larger features are agreed in the issue before code is written. Pull requests are welcome after that: see <a href="https://github.com/oeminaga/nexusai-os/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</li>
+</ol>
+<p>Security problems are not feature requests: use the <a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">private advisory process</a>.</p>
+</section>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

@@ -1,0 +1,12 @@
+{
+ "summary": "B-mode with the spectral-trace view (spectrogram of the flow channel).",
+ "keywords": [
+  "ultrasound",
+  "doppler",
+  "spectral",
+  "velocity"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

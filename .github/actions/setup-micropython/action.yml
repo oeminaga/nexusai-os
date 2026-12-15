@@ -1,0 +1,31 @@
+# Pinned + patched MicroPython tree and a GNU AArch64 cross compiler so the
+# default (`micropython`) feature set builds from a clean clone
+# (testing-ci-release-03, documentation-dx-19; CI gap plan Task 3).
+# Controls: IEC 62304 §8.1.2, SOUP §7.1.2; SOC2 CC8.1.
+name: setup-micropython
+description: Fetch the pinned MicroPython tree and a cross GCC; export CROSS_COMPILE.
+inputs:
+  with-unix:
+    description: Also build ports/unix (for tests/python)
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: third_party/micropython
+        key: micropython-${{ runner.arch }}-unix-${{ inputs.with-unix }}-${{ hashFiles('tools/third_party/micropython.pin', 'tools/third_party/patches/micropython/*.patch') }}
+    - shell: bash
+      env:
+        WITH_UNIX: ${{ inputs.with-unix }}
+      run: |
+        set -euo pipefail
+        if ! command -v aarch64-linux-gnu-gcc >/dev/null 2>&1; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+        fi
+        echo "CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+        args=()
+        if [ "$WITH_UNIX" = "true" ]; then args+=(--with-unix); fi
+        bash scripts/fetch_micropython.sh "${args[@]}"

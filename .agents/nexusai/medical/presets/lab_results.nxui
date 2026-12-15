@@ -1,0 +1,8 @@
+// Lab results (spec §5, phase 3).
+window "Lab results" accent=green
+  alarm_bar
+  row
+    results src=labs rows=10 label="Point of care"
+    col
+      vital src=spo2 color=spo2 label="SpO2"
+      vital src=hr color=ecg label="HR"

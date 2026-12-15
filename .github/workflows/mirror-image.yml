@@ -1,0 +1,65 @@
+# Maintainer-run: host an approved community image (image library, spec
+# docs/superpowers/specs/2026-11-01-image-library-design.md, section 7).  Downloads
+# the image and its source archive ONCE, verifies that exact file, attaches both
+# to the `community-images` Release, and opens a pull request that points the
+# manifest at the hosted copies and regenerates the site.  Pull requests opened
+# with GITHUB_TOKEN do not start other workflows: a maintainer closes and reopens
+# the PR to run CI.  All `uses:` are SHA-pinned.
+name: mirror-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: "Manifest path (e.g., images/orangepi-5b/my-image.json)"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: image-mirror
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MANIFEST: ${{ inputs.manifest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check the manifest and its links
+        run: |
+          python3 tools/ci/check_images.py
+          python3 tools/ci/check_images.py --urls "$MANIFEST"
+      - name: Download the image and the source archive once, and verify the exact files
+        run: |
+          read -r BOARD NAME SIZE IMG_URL SRC_URL < <(python3 - "$MANIFEST" <<'PY'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          print(m["board"], m["name"], m["size"], m["download_url"], m["source_url"])
+          PY
+          )
+          ASSET="${BOARD}-${NAME}"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize "$SIZE" "$IMG_URL" -o "${ASSET}.img"
+          python3 tools/ci/check_images.py --verify-local "$MANIFEST" "${ASSET}.img"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 536870912 "$SRC_URL" -o "${ASSET}-source.tar.gz"
+          tar -tzf "${ASSET}-source.tar.gz" > /dev/null
+          echo "ASSET=$ASSET" >> "$GITHUB_ENV"
+      - name: Attach both to the community-images release (never overwrite)
+        run: |
+          gh release view community-images >/dev/null 2>&1 || gh release create community-images --title "Community images" --notes "Community images hosted by the project. See the Images page."
+          if gh release view community-images --json assets -q '.assets[].name' | grep -Fxq "${ASSET}.img"; then
+            echo "${ASSET}.img is already hosted; refusing to overwrite" >&2; exit 1
+          fi
+          gh release upload community-images "${ASSET}.img" "${ASSET}-source.tar.gz"
+      - name: Open a pull request that points the manifest at the hosted copies
+        run: |
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/community-images"
+          python3 tools/images/rewrite_manifest.py "$MANIFEST" "${BASE}/${ASSET}.img" "${BASE}/${ASSET}-source.tar.gz"
+          python3 tools/site/gen_site.py
+          BR="mirror-${ASSET}"
+          git config user.name "github-actions"; git config user.email "github-actions@users.noreply.github.com"
+          git checkout -b "$BR"; git add "$MANIFEST" docs/site; git commit -m "images: host ${ASSET} on community-images"
+          git push origin "$BR"
+          gh pr create --title "Host community image ${ASSET}" --body "Mirrored by the maintainer-run workflow. The manifest now points at the hosted image and source archive, and the Images page is regenerated." --base main --head "$BR"

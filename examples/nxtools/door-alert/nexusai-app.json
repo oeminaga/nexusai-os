@@ -1,0 +1,11 @@
+{
+  "name": "door-alert",
+  "task": "warn the operator that the door is open; the warning closes by itself after 3 seconds",
+  "template": "alert_box",
+  "libraries": [
+    "ui"
+  ],
+  "skills": [
+    "display-check"
+  ]
+}

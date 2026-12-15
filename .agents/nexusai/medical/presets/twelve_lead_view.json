@@ -1,0 +1,16 @@
+{
+ "summary": "Diagnostic 12-lead ECG grid with rhythm strip and capture-style strip.",
+ "keywords": [
+  "12 lead",
+  "ecg",
+  "ekg",
+  "diagnostic",
+  "twelve lead",
+  "cardiac"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr"
+ ],
+ "demo_scenario": "normal"
+}

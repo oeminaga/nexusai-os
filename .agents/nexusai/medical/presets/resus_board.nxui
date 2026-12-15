@@ -1,0 +1,12 @@
+// Resuscitation (2026-11-27).  Extra-large numerics; the timer, event buttons and timeline; one ECG lead.  Limits are the catalog limits (no lo/hi).
+window "Resuscitation" accent=green
+  alarm_bar
+  grid cols=4 gap=8
+    vital src=hr size=l color=ecg label="HR ECG"
+    vital src=spo2 size=l color=spo2 label="SpO2"
+    vital src=etco2 size=l color=co2 label="EtCO2"
+    vital_group src=nibp layout=bp color=temp label="NIBP"
+  case_timer kind=case label="Elapsed"
+  events options="Compressions,Shock,Drug,Pulse check"
+  timeline window=15m h=64
+  wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=96

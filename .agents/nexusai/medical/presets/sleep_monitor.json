@@ -1,0 +1,17 @@
+{
+ "summary": "Polysomnography-style: EEG, EOG, effort, SpO2, posture and the hypnogram.",
+ "keywords": [
+  "sleep",
+  "psg",
+  "polysomnography",
+  "hypnogram",
+  "apnea"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr",
+  "spo2",
+  "rr"
+ ],
+ "demo_scenario": "sleep"
+}

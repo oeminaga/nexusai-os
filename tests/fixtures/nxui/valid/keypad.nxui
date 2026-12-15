@@ -1,0 +1,16 @@
+// PIN keypad: a 3-column grid of buttons wired to one Python handler.
+window "Enter PIN"
+  input #pin kind=password max=6
+  grid cols=3 gap=4
+    button #k1 "1" on=digit
+    button #k2 "2" on=digit
+    button #k3 "3" on=digit
+    button #k4 "4" on=digit
+    button #k5 "5" on=digit
+    button #k6 "6" on=digit
+    button #k7 "7" on=digit
+    button #k8 "8" on=digit
+    button #k9 "9" on=digit
+    button #back "<" on=backspace
+    button #k0 "0" on=digit
+    button #ok "OK" on=submit

@@ -1,0 +1,30 @@
+{
+  "name": "net_reach",
+  "description": "Outbound reachability probe to a host, or host and port.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "net-reach {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "egress": true,
+  "examples": [
+    "check reachability to a host",
+    "can i reach example.com",
+    "test connectivity to a host and port"
+  ],
+  "tags": [
+    "network",
+    "reachability"
+  ],
+  "aliases": [
+    "test_reachability",
+    "can_reach"
+  ],
+  "preconditions": [
+    "net.link = up"
+  ]
+}

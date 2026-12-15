@@ -1,0 +1,22 @@
+{
+  "name": "llm_open",
+  "description": "Load the currently selected LLM model into memory.",
+  "parameters": {},
+  "cli_template": "llm open selected",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "load the selected llm model",
+    "open the llm model"
+  ],
+  "tags": [
+    "llm"
+  ],
+  "aliases": [],
+  "effects": [
+    {
+      "do": "set llm.slot(primary).loaded = true",
+      "when": "eventually"
+    }
+  ]
+}

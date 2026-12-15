@@ -1,0 +1,13 @@
+{
+  "kind": "openai",
+  "endpoint": "https://api.openai.com/v1/chat/completions",
+  "model": "REPLACE-WITH-PINNED-MODEL-ID",
+  "api_key_env": "LLM_REMOTE_API_KEY",
+  "timeout": 120,
+  "model_revision": "REPLACE-WITH-PROVIDER-SNAPSHOT",
+  "runtime": "openai-compatible-api",
+  "guard": {
+    "command": "python3 /absolute/path/to/pinned_guard.py --threshold-config /absolute/path/to/guard.lock.json",
+    "threshold": 0.5
+  }
+}

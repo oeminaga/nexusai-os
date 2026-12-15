@@ -1,0 +1,17 @@
+{
+  "name": "llm_verify",
+  "description": "Run the on-device LLM NPU accuracy selftest.",
+  "parameters": {},
+  "cli_template": "llm selftest",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "run the llm accuracy selftest",
+    "verify npu llm offload"
+  ],
+  "tags": [
+    "llm",
+    "selftest"
+  ],
+  "aliases": []
+}

@@ -1,0 +1,17 @@
+{
+  "_comment": "CI gap plan Task 13 (UCF SDLC-006). Measured over src/ production lines only: #[cfg(test)] items inside src/ are excluded via the LCOV export (CI final review I3, 2026-10-01). Floors are the honest 2026-10-01 measurement rounded down (instrumented 68.4 %, crypto.rs 76.8 %) and only ratchet up; crypto.rs target remains 80 %. per_file enforce=false entries are printed as WARN until their owner workstream lands tests.",
+  "min_instrumented_src_line_pct": 68,
+  "per_file": {
+    "src/kernel/crypto.rs": {
+      "min_line_pct": 76,
+      "enforce": true,
+      "owner": "CI",
+      "target_pct": 80
+    },
+    "src/kernel/audit.rs": {
+      "min_line_pct": 80,
+      "enforce": false,
+      "owner": "AUDIT"
+    }
+  }
+}

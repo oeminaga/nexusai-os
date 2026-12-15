@@ -1,0 +1,118 @@
+{
+ "table_version": 1,
+ "signals": [
+  "ecg_i",
+  "ecg_ii",
+  "ecg_iii",
+  "ecg_avr",
+  "ecg_avl",
+  "ecg_avf",
+  "ecg_v1",
+  "hr",
+  "pleth",
+  "spo2",
+  "pr",
+  "pi",
+  "resp_wave",
+  "rr",
+  "nibp",
+  "temp_core"
+ ],
+ "clinical": {
+  "_note": "DESIGN VALUES, not clinical decisions (spec 2026-11-17-safety-mcu-alarm-core-design.md section 6). They are unverified against IEC 60601-1-8 / -2-27 and unsigned; a release firmware build refuses to compile until signoff is set by the catalog's signer.",
+  "signoff": null,
+  "asystole_ms": 4000,
+  "apnea_ms": 20000,
+  "limit_delay_ms": 0,
+  "pause_duration_s": 120,
+  "confirm_timeout_s": 30,
+  "ap_reset_after_ms": 10000,
+  "host_boot_grace_ms": 30000,
+  "max_ap_resets": 3,
+  "min_alarm_slots": 3,
+  "latch_high": true,
+  "beat_source": "ecg_ii",
+  "breath_source": "resp_wave",
+  "required_numerics": [
+   "hr",
+   "spo2",
+   "nibp",
+   "rr"
+  ],
+  "asystole": {
+   "prio": "high",
+   "text": "ASYSTOLE"
+  },
+  "apnea": {
+   "prio": "high",
+   "text": "APNEA"
+  },
+  "tech": [
+   {
+    "code": 1,
+    "prio": "med",
+    "text": "LEADS OFF"
+   },
+   {
+    "code": 2,
+    "prio": "low",
+    "text": "SENSOR OFF"
+   },
+   {
+    "code": 3,
+    "prio": "low",
+    "text": "LOW PERFUSION"
+   },
+   {
+    "code": 4,
+    "prio": "low",
+    "text": "MODULE FAULT"
+   },
+   {
+    "code": 5,
+    "prio": "low",
+    "text": "BATTERY LOW"
+   },
+   {
+    "code": 6,
+    "prio": "low",
+    "text": "ON BATTERY"
+   },
+   {
+    "code": 7,
+    "prio": "high",
+    "text": "EQUIPMENT FAILURE"
+   },
+   {
+    "code": 8,
+    "prio": "low",
+    "text": "SPEAKER FAILURE"
+   },
+   {
+    "code": 9,
+    "prio": "low",
+    "text": "TABLE MISMATCH"
+   },
+   {
+    "code": 10,
+    "prio": "low",
+    "text": "LINK ERRORS"
+   },
+   {
+    "code": 11,
+    "prio": "med",
+    "text": "DISPLAY FAILURE"
+   },
+   {
+    "code": 12,
+    "prio": "low",
+    "text": "NO DATA"
+   },
+   {
+    "code": 13,
+    "prio": "low",
+    "text": "SETTINGS RESET"
+   }
+  ]
+ }
+}

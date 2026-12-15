@@ -1,0 +1,14 @@
+// Anesthesia record (2026-11-05, spec §5).  5-minute trend table left; live HR / SpO2 / NIBP / EtCO2 (the `required` readings - a table of history is not a live reading to the policy), events and the case timer right.  The export button (Task 8) writes the audited record under /var/medical/records.
+window "Anesthesia record" accent=green
+  alarm_bar
+  row
+    trend_table src="hr,spo2,nibp,etco2,mac" interval=5m rows=12
+    col gap=8
+      grid cols=2 gap=8
+        vital src=hr color=ecg label="HR ECG"
+        vital src=spo2 color=spo2 label="SpO2"
+        vital_group src=nibp layout=bp color=temp label="NIBP"
+        vital src=etco2 color=co2 label="EtCO2"
+      events options="Induction,Intubation,Incision,Antibiotic,Extubation"
+      case_timer kind=case
+      button "Export" on=export

@@ -1,0 +1,4 @@
+group cart-7: 2 members, 2 failure domains, witness none
+  member hang or crash: manual takeover only (two members, no witness)
+  board, card or power fault: NOT survived (losing 'board-a' removes 1 of 2 voters)
+  repeatable software bug: NOT survived (identical software on every member)

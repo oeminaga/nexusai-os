@@ -1,0 +1,84 @@
+#!/usr/bin/expect -f
+set timeout 30
+set log_path "/tmp/llm-selftest.expect.log"
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 1 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-llm-selftest: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-llm-selftest: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+send "llm selftest\r"
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-llm-selftest: selftest output timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-llm-selftest: QEMU exited during selftest"
+        exit 1
+    }
+}
+
+send "llm status\r"
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-llm-selftest: status output timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-llm-selftest: QEMU exited during status"
+        exit 1
+    }
+}
+
+send "\001x"
+expect eof
+log_file
+
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+if {[string first "llm: selftest failed" $transcript] >= 0} {
+    puts "test-llm-selftest: selftest command reported failure"
+    exit 1
+}
+if {[string first "llm selftest backend=stub" $transcript] < 0 || [string first "mode=emulated" $transcript] < 0 || [string first "passed=1" $transcript] < 0} {
+    puts "test-llm-selftest: missing successful selftest output"
+    exit 1
+}
+if {[string first "LLM npu backend=stub" $transcript] < 0 || [string first "mode=emulated" $transcript] < 0 || ![regexp {offloads=[1-9][0-9]* int4_probe_miss=[0-9]+} $transcript]} {
+    puts "test-llm-selftest: missing expected llm status offload line"
+    exit 1
+}
+
+puts "test-llm-selftest: PASS"

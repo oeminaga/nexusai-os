@@ -1,0 +1,61 @@
+#!/usr/bin/expect -f
+# Diagnostic test: run gui python and capture [diag] output for rendering pipeline analysis
+set timeout 30
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 4 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "FAIL: no prompt"
+        send "\001x"
+        exit 1
+    }
+}
+
+send "gui python\r"
+
+# Collect diagnostic output for 25 seconds
+set diag_lines {}
+set timeout 25
+expect {
+    -re {\[diag\] ([^\r\n]+)} {
+        lappend diag_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {Traceback} {
+        puts "FAIL: traceback"
+        send "\001x"
+        exit 1
+    }
+    timeout {}
+}
+
+send "\001x"
+expect eof
+
+puts "\n=== Diagnostic Output ==="
+set count 0
+foreach line $diag_lines {
+    puts "  $line"
+    incr count
+}
+puts "=== Total: $count diagnostic lines ==="
+
+if {$count == 0} {
+    puts "RESULT: No diag lines seen - timer may not be firing"
+} else {
+    puts "RESULT: Timer and rendering path are active"
+}

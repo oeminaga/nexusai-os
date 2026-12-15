@@ -1,0 +1,96 @@
+title = "NexusAI gitleaks ruleset"
+
+[allowlist]
+  description = "Documented placeholders only — never real secrets"
+  paths = [
+    '''^docs/compliance/.*\.yaml$''',
+    '''^docs/compliance/.*\.md$''',
+    '''^COMPLIANCE_.*\.md$''',
+    '''^branding\.yaml$''',  # template fields with empty strings
+    '''^docs/superpowers/.*\.md$''',
+    '''^tests/''',  # test fixtures may contain example tokens
+  ]
+
+# AWS access key id — fixed format
+[[rules]]
+  id = "aws-access-key"
+  regex = '''AKIA[0-9A-Z]{16}'''
+  tags = ["key", "AWS"]
+
+# AWS secret access key — context-anchored to reduce false positives
+[[rules]]
+  id = "aws-secret-key"
+  regex = '''(?i)aws(.{0,20})?(?-i)['\"][0-9a-zA-Z\/+]{40}['\"]'''
+  tags = ["key", "AWS"]
+
+# Any private key (RSA / OpenSSH / EC / DSA / PGP)
+[[rules]]
+  id = "private-key"
+  regex = '''-----BEGIN (RSA |OPENSSH |EC |DSA |PGP )?PRIVATE KEY( BLOCK)?-----'''
+  tags = ["key", "private"]
+
+# Azure storage key — context-anchored (was: 86-char base64 anywhere → noisy)
+[[rules]]
+  id = "azure-storage-key"
+  regex = '''(?i)(account[_-]?key|sharedkey|primarykey)["'\s:=]+[a-zA-Z0-9+/]{86}=='''
+  tags = ["key", "Azure"]
+
+# GitHub Personal Access Token (classic + fine-grained)
+[[rules]]
+  id = "github-pat"
+  regex = '''gh[pousr]_[A-Za-z0-9_]{36,}'''
+  tags = ["key", "GitHub"]
+
+# GitLab Personal Access Token
+[[rules]]
+  id = "gitlab-pat"
+  regex = '''glpat-[0-9A-Za-z\-_]{20,}'''
+  tags = ["key", "GitLab"]
+
+# Anthropic API key — real keys are ~95 chars; floor at 80 to cut false positives
+[[rules]]
+  id = "anthropic-api-key"
+  regex = '''sk-ant-[a-zA-Z0-9\-_]{80,}'''
+  tags = ["key", "Anthropic"]
+
+# OpenAI API key — modern format with optional org/project prefix; floor at 40
+[[rules]]
+  id = "openai-api-key"
+  regex = '''sk-(proj-|None-|svcacct-)?[A-Za-z0-9\-_]{40,}'''
+  tags = ["key", "OpenAI"]
+
+# Stripe live secret key
+[[rules]]
+  id = "stripe-secret-live"
+  regex = '''sk_live_[0-9a-zA-Z]{24,}'''
+  tags = ["key", "Stripe"]
+
+# Stripe live publishable key (less sensitive but still indicator)
+[[rules]]
+  id = "stripe-publishable-live"
+  regex = '''pk_live_[0-9a-zA-Z]{24,}'''
+  tags = ["key", "Stripe"]
+
+# Slack incoming-webhook URL
+[[rules]]
+  id = "slack-webhook"
+  regex = '''https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]{24}'''
+  tags = ["webhook", "Slack"]
+
+# Slack token (xoxb / xoxp / xoxa / xoxr)
+[[rules]]
+  id = "slack-token"
+  regex = '''xox[baprs]-[A-Za-z0-9\-]{10,}'''
+  tags = ["key", "Slack"]
+
+# Google service-account JSON marker — anchor on the file structure not just the key
+[[rules]]
+  id = "gcp-service-account"
+  regex = '''"type"\s*:\s*"service_account"'''
+  tags = ["key", "GCP"]
+
+# JWT — scoped to non-test paths via allowlist; legitimate JWTs in tests/ are allowed
+[[rules]]
+  id = "jwt"
+  regex = '''eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}'''
+  tags = ["token", "JWT"]

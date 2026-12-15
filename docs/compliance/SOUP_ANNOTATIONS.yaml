@@ -1,0 +1,153 @@
+# SOUP annotations consumed by tools/compliance/generate_soup.py
+# IEC 62304 §5.3.3 + §7.1.2 + §7.1.3
+
+default:
+  intended_use: "transitive dependency, no direct call from kernel code"
+  requirements: "no functional requirement satisfied directly; supports upstream crate"
+  anomalies: "tracked via cargo-audit; see RUSTSEC-* if any"
+  evaluation: "trusted at upstream review level; license verified via cargo-deny"
+
+packages:
+  aes-gcm:
+    intended_use: "AES-256-GCM authenticated encryption for data-at-rest (medimg, cloud_storage) and webhook payloads"
+    requirements: "REQ-CRYPTO-001 (AES-256-GCM at rest); REQ-CRYPTO-002 (authenticated encryption)"
+    anomalies: "none known; tracked via cargo-audit"
+    evaluation: "RustCrypto, widely reviewed, no FIPS validation (see CRYPTO_MODULE_STATEMENT.md). Pure Rust; no FFI attack surface."
+
+  aes:
+    intended_use: "AES-256 block cipher for the USB export package (WinZip AE-2, src/kernel/zip_aes.rs; feature usb-mtp, 2026-11-16); also the block cipher under aes-gcm"
+    requirements: "REQ-CRYPTO-001 (AES-256); spec docs/superpowers/specs/2026-11-15-usb-mtp-recording-export-design.md §6"
+    anomalies: "none known; tracked via cargo-audit"
+    evaluation: "RustCrypto; constant-time software implementation; no FIPS validation (see CRYPTO_MODULE_STATEMENT.md)"
+
+  ctr:
+    intended_use: "AES-CTR mode with the little-endian counter WinZip AE-2 requires (src/kernel/zip_aes.rs)"
+    requirements: "WinZip AES specification (AE-2); seekable keystream for MTP GetPartialObject"
+    anomalies: "none known"
+    evaluation: "RustCrypto; byte-exact against the aes crate in tests/zip_aes_tests.rs and decoded by pyzipper"
+
+  sha1:
+    intended_use: "HMAC-SHA1 authentication code and PBKDF2-HMAC-SHA1 key derivation fixed by the WinZip AE-2 format (src/kernel/zip_aes.rs). Never used for signatures or integrity hashes elsewhere."
+    requirements: "WinZip AES specification (AE-2); RFC 6070 vector pinned in tests/zip_aes_tests.rs"
+    anomalies: "SHA-1 collisions are not relevant to HMAC/PBKDF2 use; the passphrase is 150-bit random. Open compliance item in the spec (PBKDF2-SHA1 acceptability)."
+    evaluation: "RustCrypto; pure Rust"
+
+  hmac:
+    intended_use: "HMAC-SHA256 for webhook signing, audit-log integrity, key derivation"
+    requirements: "REQ-CRYPTO-003 (RFC 2104 HMAC); REQ-AUDIT-INTEG"
+    anomalies: "none known"
+    evaluation: "RustCrypto; constant-time verify via `subtle` crate"
+
+  sha2:
+    intended_use: "SHA-256 / SHA-512 for HMAC, PBKDF2, audit hash chain, integrity"
+    requirements: "REQ-CRYPTO-004 (FIPS 180-4 SHA-2)"
+    anomalies: "none known"
+    evaluation: "RustCrypto; pure Rust; widely reviewed"
+
+  pbkdf2:
+    intended_use: "Password-based key derivation per RFC 8018; ≥600,000 iterations per OWASP 2023"
+    requirements: "REQ-AUTH-001 (password storage)"
+    anomalies: "none known"
+    evaluation: "RustCrypto; minimum-iteration count enforced at module level (see crypto.rs)"
+
+  chacha20poly1305:
+    intended_use: "AEAD for TLS-adjacent code paths and cloud-storage transport"
+    requirements: "REQ-CRYPTO-005 (alternative AEAD)"
+    anomalies: "none known"
+    evaluation: "RustCrypto; AEAD; constant-time"
+
+  ed25519-dalek:
+    intended_use: "EdDSA signatures for security tokens (planned, see security.rs)"
+    requirements: "REQ-SIG-001 (Ed25519 per FIPS 186-5)"
+    anomalies: "none known; verify against current advisory db at SOUP review"
+    evaluation: "RustCrypto / dalek-cryptography; widely reviewed; constant-time"
+
+  ml-dsa:
+    intended_use: "ML-DSA-65 (FIPS 204) signature VERIFICATION of the post-quantum half of hybrid NXOTAMF2 OTA artifacts (PQC-4a, 2026-10-11; Cargo feature ota-pqc, default-on; src/kernel/pqc_sig.rs). Devices never sign."
+    requirements: "CRYPTO_MODULE_STATEMENT.md §8 phase 4 (hybrid post-quantum signatures, CNSA 2.0 / NIST IR 8547)"
+    anomalies: "none known (RustSec: no advisories at 2026-10-11 SOUP review); pre-1.0 crate pinned by Cargo.lock — re-evaluate at every SOUP review"
+    evaluation: "RustCrypto; pure Rust, no_std, no FFI; not CMVP-validated (CR-007 §3). Cross-implementation evidence: OpenSSL 3.6-signed vectors in tests/fixtures/pqc verified by the crate."
+
+  module-lattice:
+    intended_use: "Module-lattice arithmetic (NTT, sampling) used by ml-dsa; no direct kernel call"
+    requirements: "supports ml-dsa (CRYPTO_MODULE_STATEMENT.md §8 phase 4)"
+    anomalies: "tracked via cargo-audit; see RUSTSEC-* if any"
+    evaluation: "RustCrypto; pure Rust"
+
+  shake:
+    intended_use: "SHAKE-128/256 XOF (FIPS 202) used by ml-dsa; no direct kernel call"
+    requirements: "supports ml-dsa (CRYPTO_MODULE_STATEMENT.md §8 phase 4); FIPS 202 approved XOF"
+    anomalies: "none known; tracked via cargo-audit"
+    evaluation: "RustCrypto; pure Rust"
+
+  ctutils:
+    intended_use: "constant-time helpers used by ml-dsa / module-lattice; no direct kernel call"
+    requirements: "supports ml-dsa (CRYPTO_MODULE_STATEMENT.md §8 phase 4)"
+    anomalies: "tracked via cargo-audit; see RUSTSEC-* if any"
+    evaluation: "RustCrypto; pure Rust"
+
+  cmov:
+    intended_use: "constant-time conditional-move primitives used by ctutils; no direct kernel call"
+    requirements: "supports ml-dsa (CRYPTO_MODULE_STATEMENT.md §8 phase 4)"
+    anomalies: "tracked via cargo-audit; see RUSTSEC-* if any"
+    evaluation: "pure Rust; constant-time by construction"
+
+  sponge-cursor:
+    intended_use: "sponge-state cursor used by the shake XOF; no direct kernel call"
+    requirements: "supports ml-dsa (CRYPTO_MODULE_STATEMENT.md §8 phase 4)"
+    anomalies: "tracked via cargo-audit; see RUSTSEC-* if any"
+    evaluation: "RustCrypto; pure Rust"
+
+  ml-kem:
+    intended_use: "ML-KEM-768 (FIPS 203) encapsulation inside the sunset SSH server's mlkem768x25519-sha256 hybrid key exchange (PQC-1, 2026-10-10; Cargo feature ssh-pqc, default-on). Server side only encapsulates; no long-term ML-KEM keys exist on the device."
+    requirements: "CRYPTO_MODULE_STATEMENT.md §8 step 2 (hybrid post-quantum key agreement, CNSA 2.0 / NIST IR 8547 transition); draft-ietf-sshm-mlkem-hybrid-kex"
+    anomalies: "none known (RustSec: no advisories at 2026-10-10 SOUP review); pre-1.0 crate pinned by Cargo.lock — re-evaluate API/security status at every SOUP review"
+    evaluation: "RustCrypto; pure Rust, no_std, no FFI; not CMVP-validated (same posture as every other RustCrypto module, CR-007 §3). Negotiation evidence: make test-sshd-pqc against a host OpenSSH >= 9.9 client."
+
+  kem:
+    intended_use: "KEM trait surface (Encapsulate / Decapsulate) consumed by ml-kem; no direct kernel call"
+    requirements: "supports ml-kem (hybrid post-quantum SSH key exchange, CRYPTO_MODULE_STATEMENT.md §8)"
+    anomalies: "pre-release version (0.3.0-pre.0) required by ml-kem 0.2.x; tracked via cargo-audit"
+    evaluation: "RustCrypto trait definitions only; no cryptographic computation"
+
+  hybrid-array:
+    intended_use: "Fixed-size array abstraction used by ml-kem for key and ciphertext encodings; no direct kernel call"
+    requirements: "supports ml-kem (hybrid post-quantum SSH key exchange, CRYPTO_MODULE_STATEMENT.md §8)"
+    anomalies: "tracked via cargo-audit; see RUSTSEC-* if any"
+    evaluation: "RustCrypto utility crate; pure Rust"
+
+  sha3:
+    intended_use: "SHA3-256/512 and SHAKE-128/256 (FIPS 202) as used inside ML-KEM-768; no direct kernel call"
+    requirements: "supports ml-kem (hybrid post-quantum SSH key exchange, CRYPTO_MODULE_STATEMENT.md §8); FIPS 202 approved hash / XOF"
+    anomalies: "none known; tracked via cargo-audit"
+    evaluation: "RustCrypto; pure Rust; widely reviewed"
+
+  keccak:
+    intended_use: "Keccak-f[1600] permutation backing sha3; no direct kernel call"
+    requirements: "supports sha3 / ml-kem (hybrid post-quantum SSH key exchange, CRYPTO_MODULE_STATEMENT.md §8)"
+    anomalies: "none known; tracked via cargo-audit"
+    evaluation: "RustCrypto; pure Rust; constant-time permutation"
+
+  p256:
+    intended_use: "ECDSA P-256 signatures for SMART-on-FHIR client-assertion JWTs"
+    requirements: "REQ-AUTH-002 (SMART-on-FHIR ES256)"
+    anomalies: "none known"
+    evaluation: "RustCrypto; FIPS 186-4/-5 approved curve; library not CMVP-certified"
+
+  zeroize:
+    intended_use: "Secure-erase key material on drop (Group H requirement)"
+    requirements: "REQ-CRYPTO-006 (key zeroization)"
+    anomalies: "none known"
+    evaluation: "RustCrypto trait; relied upon by SecureVault and key-handling code"
+
+  subtle:
+    intended_use: "Constant-time comparison primitives used by HMAC verify and password compare"
+    requirements: "REQ-AUTH-003 (timing-side-channel resistance)"
+    anomalies: "none known"
+    evaluation: "RustCrypto; explicitly designed for side-channel resistance"
+
+  getrandom:
+    intended_use: "getrandom-crate entropy for RustCrypto/sunset (x25519/ed25519 keygen, SSH kex); routed to kernel::rng via the custom backend __getrandom_custom in src/main.rs"
+    requirements: "REQ-RNG-001 (NIST SP 800-90A DRBG)"
+    anomalies: "custom backend registered (src/main.rs __getrandom_custom) and fail-closed via rng::try_getrandom since 2026-09-29"
+    evaluation: "Direct dependency with features=['custom']; all draws go through kernel::rng"

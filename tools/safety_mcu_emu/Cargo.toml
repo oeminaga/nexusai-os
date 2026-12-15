@@ -1,0 +1,25 @@
+[package]
+name = "safety_mcu_emu"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+publish = false
+description = "Host emulator of the ICU monitor's safety MCU: the real alarm core driven by the kernel's vitals simulator"
+
+# Standalone host program with its own lockfile (like tools/miot-provision):
+# it is std, mounts kernel leaves by #[path], and must not be pulled into the
+# bare-metal workspace build.
+[workspace]
+
+[dependencies]
+nxsafe-core = { path = "../../crates/nxsafe-core" }
+nxsafe-link = { path = "../../crates/nxsafe-link" }
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "safety_mcu_emu"
+path = "src/main.rs"

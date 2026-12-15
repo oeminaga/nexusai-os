@@ -1,0 +1,13 @@
+{
+ "summary": "Blood gas and electrolyte results with flags and SpO2 trend.",
+ "keywords": [
+  "blood gas",
+  "abg",
+  "electrolytes",
+  "lactate",
+  "ph"
+ ],
+ "family": "monitoring",
+ "required": [],
+ "demo_scenario": "icu"
+}

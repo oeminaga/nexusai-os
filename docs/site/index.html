@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexusAI OS</title>
+<meta name="description" content="AI Operating System for Medical Devices and Edge AI. Open source.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="NexusAI OS">
+<meta property="og:description" content="AI Operating System for Medical Devices and Edge AI. Open source.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=245a85b9eb">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="medical.html">Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<section class="hero">
+<div>
+<p class="badge">Open source, GPL-2.0-only</p>
+<h1>AI Operating System for Medical Devices and Edge AI</h1>
+<p class="lead">NexusAI OS runs language models, vision models, an agent and medical monitoring screens directly on the device. It is a single kernel for AArch64 boards, with signed updates, an audit trail the device verifies itself, and medical-protocol listeners over mutual TLS.</p>
+<p class="cta"><a class="btn" href="get-started.html">Get started</a> <a class="btn ghost" href="#join">Join the effort</a> <a class="btn ghost" href="contribute.html">Contribute</a></p>
+<p class="fine">Free software for everyone, built in the open. See the <a href="status.html">release status</a>.</p>
+</div>
+<figure class="display">
+<svg viewBox="0 0 540 380" role="img" aria-label="Illustration of a device display showing three waveform traces above the NexusAI OS console">
+<rect class="scr" width="540" height="380"/>
+<g class="grid"><path d="M0 34h540M0 118h540M0 202h540M0 262h540"/></g>
+<text class="lab" x="20" y="26">ECG</text><text class="lab" x="20" y="124">SpO2</text><text class="lab" x="20" y="210">Resp</text>
+<path class="trace ecg" pathLength="1" d="M20 74 L50 74 L56 69 L62 74 L74 74 L78 79 L83 36 L89 88 L94 74 L108 74 L116 65 L126 65 L134 74 L140 74 L140 74 L170 74 L176 69 L182 74 L194 74 L198 79 L203 36 L209 88 L214 74 L228 74 L236 65 L246 65 L254 74 L260 74 L260 74 L290 74 L296 69 L302 74 L314 74 L318 79 L323 36 L329 88 L334 74 L348 74 L356 65 L366 65 L374 74 L380 74 L380 74 L410 74 L416 69 L422 74 L434 74 L438 79 L443 36 L449 88 L454 74 L468 74 L476 65 L486 65 L494 74 L500 74 L500 74"/>
+<path class="trace spo2" pathLength="1" d="M20 170.0 L24 166.7 L28 161.5 L32 155.1 L36 147.6 L40 140.8 L44 136.6 L48 135.9 L52 138.0 L56 141.6 L60 145.5 L64 150.2 L68 155.7 L72 161.5 L76 166.7 L80 170.0 L84 170.0 L88 170.0 L92 169.3 L96 167.4 L100 165.3 L104 164.6 L108 165.7 L112 167.8 L116 169.6 L120 170.0 L124 170.0 L128 170.0 L132 170.0 L136 170.0 L140 170.0 L144 166.7 L148 161.5 L152 155.1 L156 147.6 L160 140.8 L164 136.6 L168 135.9 L172 138.0 L176 141.6 L180 145.5 L184 150.2 L188 155.7 L192 161.5 L196 166.7 L200 170.0 L204 170.0 L208 170.0 L212 169.3 L216 167.4 L220 165.3 L224 164.6 L228 165.7 L232 167.8 L236 169.6 L240 170.0 L244 170.0 L248 170.0 L252 170.0 L256 170.0 L260 170.0 L264 166.7 L268 161.5 L272 155.1 L276 147.6 L280 140.8 L284 136.6 L288 135.9 L292 138.0 L296 141.6 L300 145.5 L304 150.2 L308 155.7 L312 161.5 L316 166.7 L320 170.0 L324 170.0 L328 170.0 L332 169.3 L336 167.4 L340 165.3 L344 164.6 L348 165.7 L352 167.8 L356 169.6 L360 170.0 L364 170.0 L368 170.0 L372 170.0 L376 170.0 L380 170.0 L384 166.7 L388 161.5 L392 155.1 L396 147.6 L400 140.8 L404 136.6 L408 135.9 L412 138.0 L416 141.6 L420 145.5 L424 150.2 L428 155.7 L432 161.5 L436 166.7 L440 170.0 L444 170.0 L448 170.0 L452 169.3 L456 167.4 L460 165.3 L464 164.6 L468 165.7 L472 167.8 L476 169.6 L480 170.0 L484 170.0 L488 170.0 L492 170.0 L496 170.0 L500 170.0 L504 166.7 L508 161.5 L512 155.1 L516 147.6 L520 140.8"/>
+<path class="trace resp" pathLength="1" d="M20 228.0 L24 226.6 L28 225.2 L32 223.8 L36 222.5 L40 221.2 L44 219.8 L48 218.3 L52 216.8 L56 215.4 L60 214.2 L64 213.1 L68 212.4 L72 212.0 L76 212.0 L80 212.2 L84 212.7 L88 213.3 L92 214.0 L96 214.7 L100 215.3 L104 216.0 L108 216.8 L112 217.7 L116 218.7 L120 219.8 L124 220.9 L128 222.2 L132 223.5 L136 224.9 L140 226.2 L144 227.6 L148 228.0 L152 228.0 L156 228.0 L160 228.0 L164 228.0 L168 227.8 L172 227.5 L176 227.1 L180 226.6 L184 226.1 L188 225.7 L192 225.5 L196 225.5 L200 225.7 L204 226.0 L208 226.5 L212 227.0 L216 227.5 L220 227.8 L224 228.0 L228 228.0 L232 228.0 L236 228.0 L240 228.0 L244 228.0 L248 228.0 L252 228.0 L256 228.0 L260 228.0 L264 228.0 L268 228.0 L272 227.3 L276 225.9 L280 224.5 L284 223.2 L288 221.9 L292 220.5 L296 219.1 L300 217.6 L304 216.1 L308 214.8 L312 213.6 L316 212.7 L320 212.2 L324 211.9 L328 212.0 L332 212.4 L336 212.9 L340 213.6 L344 214.3 L348 215.0 L352 215.6 L356 216.4 L360 217.2 L364 218.2 L368 219.2 L372 220.4 L376 221.6 L380 222.8 L384 224.2 L388 225.5 L392 226.9 L396 228.0 L400 228.0 L404 228.0 L408 228.0 L412 228.0 L416 227.9 L420 227.7 L424 227.3 L428 226.8 L432 226.3 L436 225.9 L440 225.6 L444 225.5 L448 225.6 L452 225.9 L456 226.3 L460 226.8 L464 227.3 L468 227.7 L472 227.9 L476 228.0 L480 228.0 L484 228.0 L488 228.0 L492 228.0 L496 228.0 L500 228.0 L504 228.0 L508 228.0 L512 228.0 L516 228.0 L520 228.0"/>
+<text class="lab" x="20" y="286">NexusAI OS console</text>
+<text class="con" x="20" y="312"><tspan class="prompt">&gt; </tspan>llm status</text>
+<text class="con" x="20" y="334"><tspan class="prompt">&gt; </tspan>monitor pacu demo</text>
+<text class="con" x="20" y="356"><tspan class="prompt">&gt; </tspan>audit verify</text>
+<rect class="cursor" x="135" y="345" width="8" height="14"/>
+</svg>
+<figcaption>Illustration of a device display and the NexusAI OS console. The traces are decorative, not patient data.</figcaption>
+</figure>
+</section>
+
+<nav class="toc" aria-label="On this page"><a href="#inside">What is inside</a> <a href="#architecture">Architecture</a> <a href="#speed">Speed</a> <a href="#watch">Videos</a> <a href="#makers">Device makers</a> <a href="#patient-data">Patient data</a> <a href="#new">What&rsquo;s new</a> <a href="#boards">Boards</a> <a href="#open-source">Community</a> <a href="#join">Join</a></nav>
+
+<ul class="stats" aria-label="NexusAI OS in numbers">
+<li><strong>1</strong> kernel binary: network stack, TLS, SSH and filesystem included</li>
+<li><strong>100</strong> ready-made medical screens</li>
+<li><strong>4</strong> medical protocol listeners over mutual TLS</li>
+<li><strong>768</strong> ML-KEM-768 post-quantum encryption on by default in TLS 1.3 and SSH, with ML-DSA-65 signatures</li>
+<li><strong>19.2</strong> tokens (about 14 words) per second from an AI model running on a Rockchip RK3588-series chip itself, about 15% faster than the chip maker&rsquo;s own AI software</li>
+<li><strong>290</strong> tokens per second when it reads your prompt on the same board (288 to 293 measured), so an answer starts almost at once</li>
+<li><strong>546k</strong> lines of Rust and assembly in the kernel and its crates, written from scratch</li>
+<li><strong>901k</strong> lines of source in all, with host tools and tests (Rust, Python, C)</li>
+<li><strong>147k</strong> lines of tests, and <strong>197k</strong> lines of documentation</li>
+</ul>
+
+<section id="inside">
+<h2>What is inside</h2>
+<p>Six parts of one product, each built into the same kernel. The full list is on the <a href="features.html">Features</a> page.</p>
+<div class="tabs" data-tabs="What is inside">
+<div class="panel" data-panel="AI that runs on the device"><h3>AI that runs on the device</h3><p>Language, vision and speech models run on the board&rsquo;s NPU and CPU, with no cloud call.</p><ul><li>Qwen2.5 1.5B writes 19.2 tokens per second on the RK3588</li><li>OLMoE-1B-7B, a 7-billion-parameter model, runs on an 8 GB board</li><li>A general model, a planner and a code model stay loaded together</li><li>Whisper speech-to-text and spoken answers</li><li>Vision Transformers and CNNs through NXGraph</li></ul><p><a class="more" href="features.html#llm">How the console LLM works</a></p></div><div class="panel" data-panel="An agent with limits you set"><h3>An agent with limits you set</h3><p>It turns a request into a checked plan and acts only as far as the autonomy mode you choose allows.</p><ul><li>Four autonomy modes: <code>off</code>, <code>advisory</code>, <code>staged</code> and <code>full</code></li><li>Plans of at most six steps, checked by a strict parser before anything runs</li><li>Tools and skills are files you can edit on a running device</li><li>Deploy a workflow as one JSON or YAML file</li><li>Every tool, skill or prompt change is a row in the audit log</li></ul><p><a class="more" href="features.html#agent">The agent</a></p></div><div class="panel" data-panel="Medical screens, ready made"><h3>Medical screens, ready made</h3><p>Monitoring screens, forms and tools that the operator or the on-device AI can open or change from a sentence.</p><ul><li>100 screens: 48 patient-monitoring layouts, 22 ultrasound and video views and 30 forms</li><li>A built-in simulator drives them</li><li>Alarm-limit settings can only be tightened, with every change audited</li><li>NXUI takes 52% fewer tokens than the same window in JSON</li><li>3D views, live camera panes and a barcode reader</li></ul><p><a class="more" href="features.html#gui">Graphics and GUI</a></p></div><div class="panel" data-panel="Medical protocols built in"><h3>Medical protocols built in</h3><p>Four listeners in the kernel, each requiring mutual TLS.</p><ul><li>FHIR with a device profile and a check of posted resources</li><li>HL7 over MLLP: admissions, orders and results</li><li>DICOM: stores Part 10 files and answers Study Root queries</li><li>An IEEE 11073 manager that keeps the measurements it decodes</li><li>Python scripts can read whole messages from the listeners</li></ul><p><a class="more" href="medical.html">Medical protocols</a></p></div><div class="panel" data-panel="Security on by default"><h3>Security on by default</h3><p>The default posture is a device that handles protected health information.</p><ul><li>TLS 1.3 only, with X25519 + ML-KEM-768 key exchange and ML-DSA-65 signatures</li><li>File contents and metadata encrypted at rest</li><li>A hash-chained audit log the device checks with <code>audit verify</code></li><li>Named roles, password plus a one-time code, and key-only SSH</li><li>Signed A/B updates with rollback and replay protection</li></ul><p><a class="more" href="#patient-data">Protecting patient data</a></p></div><div class="panel" data-panel="A platform to build on"><h3>A platform to build on</h3><p>Write apps, drivers and screens on your PC and push them to a running device.</p><ul><li>Python on the device, with numpy, pandas and scikit-learn modules</li><li>Rust apps in a metered sandbox with signed grants</li><li>Signed C or Rust drivers loaded without rebuilding the OS</li><li>A VS Code extension and a development skill for coding assistants</li><li>Boots in QEMU, so no board is needed to start</li></ul><p><a class="more" href="get-started.html">Get started</a></p></div>
+</div>
+</section>
+
+<section id="architecture">
+<h2>How it fits together</h2>
+<figure class="fig">
+<svg viewBox="0 0 640 330" role="img" aria-labelledby="fa-t fa-d">
+<title id="fa-t">NexusAI OS architecture</title>
+<desc id="fa-d">Four layers: hardware at the bottom, the kernel above it, runtimes above the kernel, and services and the agent control plane on top.</desc>
+<rect class="layer l4" x="20" y="14" width="600" height="68" rx="8"/>
+<text class="lt" x="34" y="36">Services</text>
+<rect class="box" x="34" y="44" width="170" height="28" rx="5"/><text class="bt" x="119" y="63">Agent control plane</text>
+<rect class="box" x="214" y="44" width="200" height="28" rx="5"/><text class="bt" x="314" y="63">Medical listeners (mTLS)</text>
+<rect class="box" x="424" y="44" width="182" height="28" rx="5"/><text class="bt" x="515" y="63">SSH / SFTP / gRPC</text>
+<rect class="layer l3" x="20" y="92" width="600" height="68" rx="8"/>
+<text class="lt" x="34" y="114">Runtimes</text>
+<rect class="box" x="34" y="122" width="170" height="28" rx="5"/><text class="bt" x="119" y="141">MicroPython VM</text>
+<rect class="box" x="214" y="122" width="200" height="28" rx="5"/><text class="bt" x="314" y="141">On-device LLM runtime</text>
+<rect class="box" x="424" y="122" width="182" height="28" rx="5"/><text class="bt" x="515" y="141">NXGraph (vision)</text>
+<rect class="layer l2" x="20" y="170" width="600" height="68" rx="8"/>
+<text class="lt" x="34" y="192">Kernel (one binary)</text>
+<rect class="box" x="34" y="200" width="130" height="28" rx="5"/><text class="bt" x="99" y="219">Scheduler + MMU</text>
+<rect class="box" x="172" y="200" width="130" height="28" rx="5"/><text class="bt" x="237" y="219">Net + TLS 1.3</text>
+<rect class="box" x="310" y="200" width="130" height="28" rx="5"/><text class="bt" x="375" y="219">EFS2 filesystem</text>
+<rect class="box" x="448" y="200" width="158" height="28" rx="5"/><text class="bt" x="527" y="219">A/B OTA + audit chain</text>
+<rect class="layer l1" x="20" y="248" width="600" height="68" rx="8"/>
+<text class="lt" x="34" y="270">Hardware</text>
+<rect class="box" x="34" y="278" width="170" height="28" rx="5"/><text class="bt" x="119" y="297">AArch64 CPU</text>
+<rect class="box" x="214" y="278" width="130" height="28" rx="5"/><text class="bt" x="279" y="297">NPU + GPU</text>
+<rect class="box" x="354" y="278" width="130" height="28" rx="5"/><text class="bt" x="419" y="297">SD / eMMC / NVMe</text>
+<rect class="box" x="494" y="278" width="112" height="28" rx="5"/><text class="bt" x="550" y="297">Ethernet / USB</text>
+</svg>
+<figcaption>Figure 1. NexusAI OS layers. Source: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/system-overview.md">system overview</a>.</figcaption>
+</figure>
+<p>The kernel, drivers, network stack and filesystem are one binary. The language and vision runtimes, the Python VM and the agent control plane sit on top, and the medical listeners and SSH are services over that stack. Details: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/system-overview.md">system overview</a>.</p>
+<p class="chips" aria-label="Hardware"><strong>Hardware</strong> <span>Rockchip RK3588 and RK3588S</span> <span>Orange Pi 5B</span> <span>Orange Pi 5 Plus</span> <span>Orange Pi 5 Ultra</span> <span>Orange Pi AI Station</span> <span>Raspberry Pi</span> <span>Arduino Ventuno Q</span> <span>TI AM62x</span> <span>QEMU <code>virt</code></span> <span>&hellip; more</span></p>
+<p class="fine">Boards are at different stages, from verified to scaffold, and more are welcome. <a href="#boards">See where each board stands</a>.</p>
+</section>
+
+<section id="speed">
+<h2>How fast is the AI on the device?</h2>
+<p>Same AI model (Qwen2.5 1.5B), same chip family (Rockchip RK3588 and RK3588S: the same processor cores and AI accelerator). A longer bar means faster answers.</p>
+<figure class="speedfig">
+<svg class="spsvg" viewBox="0 0 560 202" role="img" aria-label="Tokens per second for Qwen2.5 1.5B on the RK3588: NexusAI OS 19.2, Rockchip RKLLM 16.7, llama.cpp 22.6 with a 4-bit model" style="width:100%;height:auto;display:block;font-family:var(--sans,system-ui,sans-serif)"><g><title>NexusAI OS: 19.2 tokens per second, measured on an RK3588 board, 2026-12-01</title><text x="0" y="28" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">NexusAI OS</text><text x="0" y="48" font-size="14" style="fill:var(--muted,#51646c)">8-bit model</text><rect x="215" y="14" width="229.4" height="30" rx="4" style="fill:var(--teal,#0e7c86);fill-opacity:1"/><text x="454.4" y="35" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">19.2</text></g><g><title>Rockchip RKLLM 1.3.0: 16.69 tokens per second, Rockchip&#8217;s published figure</title><text x="0" y="84" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">Rockchip&#8217;s own software</text><text x="0" y="104" font-size="14" style="fill:var(--muted,#51646c)">8-bit model (RKLLM)</text><rect x="215" y="70" width="199.5" height="30" rx="4" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="424.5" y="91" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">16.7</text></g><g><title>llama.cpp: 22.57 tokens per second with a 4-bit (Q4_K_M) model, published by Turing Pi</title><text x="0" y="140" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">llama.cpp / Ollama</text><text x="0" y="160" font-size="14" style="fill:var(--muted,#51646c)">smaller 4-bit model</text><rect x="215" y="126" width="270.0" height="30" rx="4" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="495.0" y="147" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">22.6</text></g><line x1="215" y1="4" x2="215" y2="172" style="stroke:var(--line,#d3ddda);stroke-width:1"/><text x="215" y="194" font-size="14" style="fill:var(--muted,#51646c)">tokens per second  (1 token &#8776; &#190; of a word)</text></svg>
+<figcaption><strong>With the same 8-bit model, NexusAI OS writes about 15% faster than Rockchip&rsquo;s own software.</strong> llama.cpp (the engine inside Ollama) is faster because it uses a smaller 4-bit model.<br><small>NexusAI OS measured on an RK3588 board; the other two are published figures. The bars show writing speed. Reading the prompt is much faster, as the next chart shows.</small></figcaption>
+</figure>
+<figure class="speedfig">
+<svg class="spsvg" viewBox="0 0 560 258" role="img" aria-label="Words per second on the RK3588: NexusAI OS reads a prompt at about 215 and writes the answer at about 14; a person reads about 4 and types about 0.7" style="width:100%;height:auto;display:block;font-family:var(--sans,system-ui,sans-serif)"><g><title>About 215 words per second: 287.5 tokens per second at 92 tokens and 292.8 at 178, measured on an RK3588 board, 2026-12-05</title><text x="0" y="28" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">NexusAI OS reads</text><text x="0" y="48" font-size="14" style="fill:var(--muted,#51646c)">your prompt</text><rect x="215" y="14" width="270.0" height="30" rx="4" style="fill:var(--teal,#0e7c86);fill-opacity:1"/><text x="495.0" y="35" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">&#8776; 215</text></g><g><title>About 14 words per second (19.2 tokens), measured on an RK3588 board, 2026-12-01</title><text x="0" y="84" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">NexusAI OS writes</text><text x="0" y="104" font-size="14" style="fill:var(--muted,#51646c)">the answer</text><rect x="215" y="70" width="17.4" height="30" rx="4" style="fill:var(--teal,#0e7c86);fill-opacity:1"/><text x="242.4" y="91" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">&#8776; 14</text></g><g><title>About 4 words per second (about 240 words per minute)</title><text x="0" y="140" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">A person reads</text><text x="0" y="160" font-size="14" style="fill:var(--muted,#51646c)">typical silent reading</text><rect x="215" y="126" width="5.0" height="30" rx="4" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="230.0" y="147" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">&#8776; 4</text></g><g><title>About 0.7 words per second (about 40 words per minute, a typical typing speed)</title><text x="0" y="196" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">A person writes</text><text x="0" y="216" font-size="14" style="fill:var(--muted,#51646c)">typical typing</text><rect x="215" y="182" width="3.0" height="30" rx="1.5" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="228.0" y="203" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">&#8776; 0.7</text></g><line x1="215" y1="4" x2="215" y2="228" style="stroke:var(--line,#d3ddda);stroke-width:1"/><text x="215" y="250" font-size="14" style="fill:var(--muted,#51646c)">words per second</text></svg>
+<figcaption><strong>The device reads your prompt at about 290 tokens per second</strong> (roughly 215 words), so a 100-word question is taken in within about half a second. It then writes the answer about three times faster than most people read and about twenty times faster than most people type, with no internet connection.<br><small>Qwen2.5 1.5B on an RK3588 board. Reading: 288 tokens per second at 92 tokens and 293 at 178, with the AI accelerator taking the prompt in batches; very long prompts are slower (218 at 694 tokens). Writing: 19.2 tokens per second. People: about 240 words per minute reading and about 40 typing.</small></figcaption>
+</figure>
+</section>
+
+<section id="watch">
+<h2>See it running</h2>
+<p>Sixteen real sessions, recorded under QEMU and on the RK3588. Pick one from the list, or step through them. The device interface you see is DigiCyst, an example medical device in development that is built on NexusAI OS.</p>
+<div class="videos" data-videos>
+<figure id="v-anesthesia" data-title="Anesthesia monitoring screen" data-group="Medical screens" data-where="QEMU"><video controls preload="none" poster="media/nexusai-anesthesia-poster.jpg" width="1280" height="720"><source src="media/nexusai-anesthesia-qemu.mp4" type="video/mp4"></video><figcaption>Anesthesia monitoring screen (<code>monitor anesthesia_or demo</code>): live waveforms and vitals, with SpO2 dipping to 86 and the low-SpO2 alarm. All data comes from the built-in simulator.</figcaption></figure><figure id="v-ctg" data-title="CTG screen" data-group="Medical screens" data-where="QEMU"><video controls preload="none" poster="media/nexusai-ctg-poster.jpg" width="1280" height="720"><source src="media/nexusai-ctg-qemu.mp4" type="video/mp4"></video><figcaption>CTG screen (<code>monitor ctg_monitor demo</code>): fetal heart rate over uterine activity, with event markers. All data comes from the built-in simulator.</figcaption></figure><figure id="v-endoscopy" data-title="GI endoscopy screen" data-group="Medical screens" data-where="QEMU"><video controls preload="none" poster="media/nexusai-endoscopy-poster.jpg" width="1280" height="720"><source src="media/nexusai-endoscopy-qemu.mp4" type="video/mp4"></video><figcaption>GI endoscopy screen (<code>monitor endoscopy_gi demo</code>): a generated scope video beside sedation vitals and a procedure log. The AI-style boxes are a scripted demonstration, not a detector.</figcaption></figure><figure id="v-icu" data-title="Intensive care bedside screen" data-group="Medical screens" data-where="QEMU"><video controls preload="none" poster="media/nexusai-icu-poster.jpg" width="1280" height="720"><source src="media/nexusai-icu-qemu.mp4" type="video/mp4"></video><figcaption>Intensive care bedside screen (<code>monitor icu_bedside demo</code>): arterial and central pressures, urine output and two running infusions. All data comes from the built-in simulator.</figcaption></figure><figure id="v-templates" data-title="GUI templates from a sentence" data-group="Graphics" data-where="QEMU"><video controls preload="none" poster="media/nexusai-templates-poster.jpg" width="1280" height="720"><source src="media/nexusai-templates-qemu.mp4" type="video/mp4"></video><figcaption>GUI templates typed as sentences at the console, with no model loaded: a 3D viewer, a form beside a spinning 3D preview, a registration form, a calculator, a checklist, a stopwatch and a status board, all NXUI windows in the Inter UI font.</figcaption></figure><figure id="v-colon3d" data-title="Inside a colon, in 3D" data-group="Graphics" data-where="QEMU"><video controls preload="none" poster="media/nexusai-colon3d-poster.jpg" width="1280" height="720"><source src="media/nexusai-colon3d-qemu.mp4" type="video/mp4"></video><figcaption>Inside a colon, in a window on the device (typed at the console as <code>write a gui 3d viewer app that shows a colon</code>): the view looks along the folded lining, lit like an endoscope, and is rolled, tilted and zoomed from the keyboard. The shape and the lining are generated in code as an illustration; this is not an endoscopy image, an anatomical reference or patient data.</figcaption></figure><figure id="v-organ3d" data-title="A textured 3D organ" data-group="Graphics" data-where="QEMU"><video controls preload="none" poster="media/nexusai-organ3d-poster.jpg" width="1280" height="720"><source src="media/nexusai-organ3d-qemu.mp4" type="video/mp4"></video><figcaption>A textured 3D organ in a window (typed at the console as <code>write a gui 3d viewer app that shows a bladder</code>): a bladder with a generated tissue surface spins, stops, is turned and tilted with the arrow keys and zoomed. The shape and surface are generated in code as an illustration; it is not an anatomical reference or patient data.</figcaption></figure><figure id="v-gui" data-title="The graphical interface at 4K" data-group="Graphics" data-where=""><video controls preload="none" poster="media/gui-poster.jpg" width="1280" height="720"><source src="media/nexusai-gui-4k.mp4" type="video/mp4"></video><figcaption>The graphical interface at 4K (3840 x 2160). The RK3588 supports up to 60 Hz.</figcaption></figure><figure id="v-console" data-title="Console, security and agent" data-group="Console and AI" data-where="QEMU"><video controls preload="none" poster="media/console-poster.jpg" width="1280" height="720"><source src="media/nexusai-console-qemu.mp4" type="video/mp4"></video><figcaption>The console, security and agent features</figcaption></figure><figure id="v-ai" data-title="AI on the RK3588" data-group="Console and AI" data-where="the RK3588"><video controls preload="none" poster="media/ai-poster.jpg" width="1280" height="720"><source src="media/nexusai-ai-5b.mp4" type="video/mp4"></video><figcaption>AI on the RK3588, recorded from the serial console: Qwen2.5 1.5B answers at 19.2 tokens per second with no cloud call, then the on-device planner writes a plan and runs both steps. Long waits are shortened in the video; the times shown are real.</figcaption></figure><figure id="v-moe" data-title="A mixture-of-experts model" data-group="Console and AI" data-where="the RK3588"><video controls preload="none" poster="media/moe-poster.jpg" width="1280" height="720"><source src="media/nexusai-moe-5b.mp4" type="video/mp4"></video><figcaption>A mixture-of-experts model on the RK3588, recorded from the serial console: OLMoE-1B-7B (2-bit expert pack, 2.1 GB resident) loads in about 35 seconds, passes a pooled-vs-serial check, and answers at 18.3 tokens per second. Long waits are shortened in the video; the times shown are real.</figcaption></figure><figure id="v-editor-ai" data-title="Ask AI in the editor" data-group="Console and AI" data-where="the RK3588"><video controls preload="none" poster="media/editor-ai-poster.jpg" width="1280" height="720"><source src="media/nexusai-editor-ai-5b.mp4" type="video/mp4"></video><figcaption>Ask AI in the editor on the RK3588, recorded from the serial console: ^T asks the on-device model for a function, the change is shown line by line before anything is written, accepted with y, saved, and the script runs. Long waits are shortened in the video; the times shown are real.</figcaption></figure><figure id="v-agents" data-title="The agent plans and runs" data-group="Console and AI" data-where="the RK3588"><video controls preload="none" poster="media/agents-poster.jpg" width="1280" height="720"><source src="media/nexusai-agents-5b.mp4" type="video/mp4"></video><figcaption>The agent on the RK3588, recorded from the serial console: <code>agent route</code> ranks the tools and skills for a request, then a plain-English request is planned into two steps (firewall status, agent status), both run, and the model summarizes the result. Long waits are shortened in the video; the times shown are real.</figcaption></figure><figure id="v-monitor" data-title="Watching the system" data-group="Console and AI" data-where="the RK3588"><video controls preload="none" poster="media/monitor-poster.jpg" width="1280" height="720"><source src="media/nexusai-monitor-5b.mp4" type="video/mp4"></video><figcaption>Watching the system on the RK3588, recorded from the serial console: <code>mem</code> and <code>free</code> show RAM, the model memory pool and every service, a short local inference runs, and <code>htop</code> shows CPU load, memory and each kernel service&rsquo;s CPU, memory and restart count. Long waits are shortened in the video; the times shown are real.</figcaption></figure><figure id="v-workflows" data-title="Agent workflows" data-group="Console and AI" data-where="QEMU"><video controls preload="none" poster="media/workflows-poster.jpg" width="1280" height="720"><source src="media/nexusai-workflows-qemu.mp4" type="video/mp4"></video><figcaption>Agent workflows under QEMU: <code>agent workflow list</code> shows the built-in workflows, three are queued (log review, firewall audit, error triage) and start when the console is idle, and <code>agent status</code> and <code>agent journal</code> show the result. Recorded under QEMU, not on the board; waits are shortened.</figcaption></figure><figure id="v-python" data-title="Python on the device" data-group="Console and AI" data-where="QEMU"><video controls preload="none" poster="media/python-poster.jpg" width="1280" height="720"><source src="media/nexusai-python-qemu.mp4" type="video/mp4"></video><figcaption>Python on the device: numpy, pandas and scripts</figcaption></figure>
+</div>
+</section>
+
+<section id="makers">
+<h2>Built for device makers</h2>
+<div class="spec">
+<div class="row"><div>Intelligence stays on the device</div><div><p>Language and vision models run on the board's NPU and CPU. Remote models are optional, and their keys are entered at runtime and never stored in an image.</p><a class="more" href="features.html#llm">How the console LLM works</a></div></div>
+<div class="row"><div>Evidence you can show an auditor</div><div><p>Every console command is recorded in a hash-chained log that the device verifies itself. The repository maps its controls to IEC 62304, ISO 13485, ISO 14971, HIPAA and more. The documentation is built to support a manufacturer's certification work.</p><a class="more" href="medical.html">Security and compliance documentation</a></div></div>
+<div class="row"><div>A kernel you can read end to end</div><div><p>One binary holds the kernel, network stack, TLS, SSH and filesystem, running directly on the hardware with no general-purpose operating system underneath.</p><a class="more" href="kernel.html">How the kernel works</a></div></div>
+<div class="row"><div>Updates you can roll back</div><div><p>Signed A/B updates with rollback protection and replay protection. A new version is confirmed only after a health check. This is verified in QEMU; a rehearsal on a board and a first-stage fallback are still open.</p><a class="more" href="roadmap.html">What is still open</a></div></div>
+<div class="row"><div>Your brand, your device ID</div><div><p>A vendor puts its own name, logo and prompt on the console and boot screen, and gives every unit a unique device identifier, serial number and model, all from one configuration file at build time. A provisioning tool then issues each unit its own certificate, SSH host key and storage-encryption key.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/branding.yaml">The branding file</a></div></div>
+<div class="row"><div>A console that understands you</div><div><p>Type a sentence and a local or remote model answers. Typed commands still run as commands, and an agent can run built-in workflows within the autonomy limits you choose.</p><a class="more" href="features.html#agent">The agent</a></div></div>
+<div class="row"><div>Screens a model can build</div><div><p>Monitoring screens, forms and tools are NXUI documents, so the operator or the on-device AI can open, change or create a screen from a sentence without writing code.</p><a class="more" href="features.html#gui">Graphics and GUI</a></div></div>
+</div>
+</section>
+
+<section id="patient-data">
+<h2>Protecting patient data</h2>
+<p>The default posture is a device that handles protected health information. Each layer below is on by default, not an add-on.</p>
+<div class="spec">
+<div class="row"><div>Encrypted at rest</div><div><p>The filesystem encrypts file contents and metadata and tags every metadata record with an HMAC. Names and small files are encrypted too. On images built with a provisioned key the seed sits on the same card, so read SECURITY.md before relying on this against a stolen card.</p><a class="more" href="medical.html">Security and compliance documentation</a></div></div>
+<div class="row"><div>Encrypted in transit, quantum-ready</div><div><p>TLS 1.3 only, with hybrid post-quantum key exchange (X25519 + ML-KEM-768) for TLS and SSH. The FHIR, HL7 MLLP, DICOM and IEEE 11073 listeners require mutual TLS. No OpenSSL is linked.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Security policy</a></div></div>
+<div class="row"><div>Post-quantum readiness</div><div><p>Recorded traffic today should stay private when large quantum computers arrive. SSH uses <code>mlkem768x25519-sha256</code> with ML-DSA-65 authentication, TLS 1.3 uses <code>X25519MLKEM768</code> with ML-DSA-65 CertificateVerify, and update packages require hybrid Ed25519 + ML-DSA-65 signatures by default. Config, pins, policy manifests and attestation also require their ML-DSA component.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/compliance/CRYPTO_MODULE_STATEMENT.md">Cryptography statement and plan</a></div></div>
+<div class="row"><div>Named users and sign-in</div><div><p>Admin, Clinician and other roles, password plus a one-time code, and SSH that only accepts keys. Every action is tied to a person.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/HANDBOOK.md">Handbook</a></div></div>
+<div class="row"><div>An audit trail the device checks itself</div><div><p>Every console command, configuration change, sign-in and file export is written to a hash-chained log. <code>audit verify</code> recomputes the chain on the device and reports any record that was changed or removed.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/tree/main/docs/security/">Audit tooling</a></div></div>
+<div class="row"><div>Least privilege everywhere</div><div><p>A write-access list decides which folders the operator, Python scripts and SFTP may change. Apps run in a metered sandbox with signed grants. The NPU reaches memory only through its IOMMU, so a faulty job cannot read another buffer.</p><a class="more" href="kernel.html">How the kernel works</a></div></div>
+<div class="row"><div>Signed, roll-back-safe updates</div><div><p>Updates require hybrid Ed25519 + ML-DSA-65 signatures by default, install to the inactive A/B slot, and are protected against rollback and replay.</p><a class="more" href="roadmap.html">What is still open</a></div></div>
+</div>
+</section>
+
+<section id="deeper">
+<h2>Go deeper</h2>
+<p>Open a topic to read how it works.</p>
+<details class="deep" id="agent-workflows"><summary>An agent framework with workflow automation</summary>
+<p>The device carries its own agent: it turns a request into a plan, runs built-in workflows, and acts only as far as the autonomy mode you choose allows.</p>
+<div class="spec">
+<div class="row"><div>You set how far it may act</div><div><p>Four autonomy modes: <code>off</code>, <code>advisory</code> (it only writes to its journal), <code>staged</code> (targeted lockdown, the first-boot default) and <code>full</code>. A plan never gains more authority than the current mode.</p><a class="more" href="features.html#agent">The agent</a></div></div>
+<div class="row"><div>Requests become checked plans</div><div><p>The on-device model writes a plan of at most six steps under constrained decoding, and a strict parser checks it before anything runs. If the model fails, a keyword planner takes over. <code>agent plan bench</code> runs whole plan turns and scores the steps and the summary.</p></div></div>
+<div class="row"><div>Built-in workflows</div><div><p><code>agent workflow run log|firewall|scan|triage|all</code> reviews the logs, firewall state and file integrity baseline, and runs a heuristic threat scan. A plan step can start a workflow, and its result is reported in the same turn.</p></div></div>
+<div class="row"><div>Tools and skills are files you can edit</div><div><p>Tool manifests, <code>SKILL.md</code> skills and planner prompts are data under <code>.agents/nexusai/</code>, chosen for each request by BM25 search. Add or change them live with <code>agent tool</code> and <code>agent skill</code>; no rebuild needed.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/agent-skills-and-routing.md">Agent skills and routing</a></div></div>
+<div class="row"><div>Every action leaves a record</div><div><p>Each tool, skill or prompt change is a configuration-change row in the hash-chained audit log, and <code>agent journal</code> shows what the agent saw and did.</p></div></div>
+<div class="row"><div>Scriptable from Python</div><div><p>The <code>agent_os</code> module gives scripts the same answers, tool lists and generation, so a workflow can grow into an app.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/tree/main/docs/python_api/">Python API reference</a></div></div>
+</div>
+</details>
+<details class="deep" id="memory"><summary>Memory management built for AI</summary>
+<p>Running several language models, the NPU and the screens on an 8 GB board without a general-purpose OS underneath means the kernel decides where every byte lives.</p>
+<div class="spec">
+<div class="row"><div>Virtual memory and protection</div><div><p>The kernel runs with the MMU on from early boot: its own page tables, a physical frame allocator, and separate mappings for code, data and device registers.</p><a class="more" href="kernel.html">How the kernel works</a></div></div>
+<div class="row"><div>Two heaps with two jobs</div><div><p>Memory above 4 GiB holds the resident models and expert caches and is genuinely freed and reused. Memory below 4 GiB is kept for the small DMA buffers the NPU needs, because its DMA only reaches those addresses.</p></div></div>
+<div class="row"><div>Several models resident at once</div><div><p>A general model, a planner and a code model can stay loaded together. A budget check refuses a load that would not fit instead of failing halfway.</p></div></div>
+<div class="row"><div>Caches with a byte budget</div><div><p>Mixture-of-experts weights stream from storage through least-recently-used caches with a fixed byte budget, so a 7-billion-parameter model runs on an 8 GB board.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/llm-runtime.md">LLM runtime notes</a></div></div>
+<div class="row"><div>Reused attention memory</div><div><p>Prompt prefixes are cached as key/value blocks and reused across turns, and system-prompt caches survive a reboot, so the first answer does not wait for a long warm-up.</p></div></div>
+<div class="row"><div>Checked before it is trusted</div><div><p>At boot the kernel writes and reads back the high-memory window and switches it off if any word is wrong, instead of corrupting a model later.</p></div></div>
+</div>
+</details>
+<details class="deep" id="usb-drive"><summary>A USB drive the PC can only read</summary>
+<p>Plug the device into a PC or Mac and it appears as an ordinary USB stick. No driver or app is needed. The device's own storage is never exposed: the PC sees only a generated, read-only view of the recordings an Admin or Clinician released, each one encrypted before it leaves. Patient data travels only on purpose, and only to the people it was meant for.</p>
+<div class="spec">
+<div class="row"><div>Read-only by design</div><div><p>The device presents a generated exFAT volume. Every write from the PC is refused at the SCSI level, so nothing on the PC can change or plant files on the device.</p></div></div>
+<div class="row"><div>Nothing leaves unencrypted</div><div><p>Each released recording is an AES-256 zip whose passphrase the device shows once, or, in certificate mode, a file encrypted to the recipients named in a signed trust bundle, so only their keys open it. In certificate mode the file names on the drive are neutral and reveal no patient.</p></div></div>
+<div class="row"><div>Share with named recipients, no password to pass on</div><div><p>In certificate mode no passphrase exists, so none has to be sent by email, phone or server. A certificate service issues each recipient's certificate and delivers the public keys to the device in a signed trust bundle; the device checks the bundle against an offline root before using it. Files are encrypted to those public keys, and only the recipients' own private keys open them. The service never holds a key that opens patient data.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/cert-sync.md">Certificate sync</a></div></div>
+<div class="row"><div>Signed in, timed out, audited</div><div><p>Sharing starts only after an Admin or Clinician signs in on the device. Sessions time out, unplugging ends them, and every file sent is a row in the audit chain.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/HANDBOOK.md">Handbook</a></div></div>
+</div>
+</details>
+<details class="deep" id="direct-ethernet"><summary>One cable to a PC, no network needed</summary>
+<p>Connect the device's Ethernet port straight to a laptop or PC. No router, switch or hospital network is involved. <span class="tag t5b">Verified on RK3588</span></p>
+<div class="spec">
+<div class="row"><div>It finds its own address</div><div><p>On a network the device takes an address by DHCP. On a bare cable with no DHCP server it gives itself a link-local address (169.254.x.x) the way a PC does, so both ends meet on their own. A fixed address can also be set when the card is written, for example <code>make flash NET_STATIC=192.168.50.2/24</code>, and changed later at the console.</p></div></div>
+<div class="row"><div>Then work as on any network</div><div><p>Open the console over SSH with a key, copy files with SFTP, reach the FHIR, HL7, DICOM and IEEE 11073 listeners over mutual TLS, or make outbound HTTP/3 requests over QUIC (tested on the RK3588). The same encryption, sign-in and audit rules apply as on a hospital network.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/HANDBOOK.md">Networking in the handbook</a></div></div>
+</div>
+</details>
+</section>
+
+<section id="new">
+<h2>What&rsquo;s new</h2>
+<p>Recent work, each with how far it has been tested. The full list is on the <a href="features.html">Features</a> page.</p>
+<div class="news">
+<article><h3>Start an app at power-on, manage devices with a signed file</h3><p><code>startup set &lt;app&gt;</code> picks one app that runs by itself after boot, with a five-second window to cancel. A signed management profile can set that app, list the apps a device must have and carry a one-time command; the device applies it on the signature alone and writes a report. There is no management server.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/mdm.md">Management profile guide</a></p></article><article><h3>Outbound connections check the whole certificate chain</h3><p>When the device calls a server, it can now validate the server&rsquo;s certificate chain up to a trust anchor the operator sets for that host, and an operator can revoke any certificate by its fingerprint with <code>server-pin revoke-cert</code>. A revoked certificate is refused even when it is pinned.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/security/OUTBOUND_TLS_SERVER_AUTH.md">How servers are authenticated</a></p></article><article><h3>Medical listeners that do more, shown running</h3><p>The FHIR listener now publishes a profile for the device&rsquo;s own description and checks a posted resource against it. The HL7 listener keeps a bed census, orders and results from the messages it reads. The DICOM listener stores Part 10 files and answers Study Root queries, and the 11073 manager keeps the measurements it decodes. Four short recordings show each exchange against the kernel in QEMU, with made-up test data.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="medical.html#listener-examples">Watch the recordings</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/medical-protocols.md">Protocol guide</a></p></article><article><h3>AI boxes on the live picture</h3><p>Turn on <code>detect</code> and a video pane shows the camera picture with the boxes, masks and captions found in that very frame, never in a later one. When the results fall behind, the pane says so, and after half a second it withdraws them. Python apps read the same results with <code>cv2.detections()</code>, and a new vision overlay template and VS Code skill help you build such a screen.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/gui/nxui.md">NXUI reference</a></p></article><article><h3>The camera picture stays as captured</h3><p>Overlays, boxes and display orientation are drawn on a copy, never on the camera pixels. <code>rec source</code> keeps the frames unmodified with a SHA-256 per frame, chains them together and signs the recording with a per-device key, so a reviewer can check that nothing was altered.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="features.html">All features</a></p></article><article><h3>Two or more devices, one leader</h3><p>Several NexusAI OS devices on one Ethernet network can now form a redundancy group. They elect one leader that owns the service address, the medical listeners and the screen; the others stand by and say so on screen. When the leader stops answering, a standby takes over. A leader that loses the group lets go of its outputs and closes the sessions it served.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/redundancy-group.md">Redundancy guide</a></p></article>
+</div>
+<details class="deep"><summary>Earlier work</summary>
+<div class="news">
+<article><h3>A log of every outside exchange</h3><p>Each conversation with a language model and each network, USB or agent exchange is now one metadata row in a log the device verifies itself (<code>log io</code>). The rows record who, what and how much, never the prompt, the answer or a file name.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/security/INTERACTION_LOG.md">Interaction log notes</a></p></article><article><h3>Deploy an agent workflow as a file</h3><p>Write an agent workflow as one JSON or YAML file on your PC, check it, and push it to a running device with <code>nxdev workflow push</code>. Packages bundle tools, skills, workflows and policies, and policies can only narrow what the agent may do.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/workflows.md">Workflow guide</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/packages.md">Package guide</a></p></article><article><h3>Build an app with your AI coder</h3><p>A new command in the VS Code extension assembles an app from the parts the OS already has: a GUI template, Python libraries and agent skills. It writes a brief for Claude Code or another coding agent, the agent writes the app in your workspace, and you review it and push it to QEMU or a board.</p><p class="nfoot"><span class="tag ti">Implemented</span> <a href="get-started.html#new-app">How to use it</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/tools/vscode-nexusai/README.md">Extension guide</a></p></article><article><h3>Reads a prompt about nine times faster</h3><p>The AI accelerator now reads a prompt in batches of tokens instead of one token at a time. On the RK3588, Qwen2.5 1.5B reads a prompt at about 290 tokens per second (288 measured at 92 tokens, 293 at 178), up from about 32, so the first word of an answer arrives sooner. Each time a model loads, the device compares the batched path with its reference bit for bit and switches it off if they differ. Very long prompts are slower: about 218 tokens per second at 694 tokens.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/npu/BATCHED_PREFILL_GEMM.md">Batched prefill notes</a></p></article><article><h3>Add a driver without rebuilding the OS</h3><p>Write a driver in C or Rust, package and sign it on your PC, and push it to a running device. Plug and play probes only the bus addresses the signature names, and follows a part being unplugged and plugged back in. Small I²C drivers run in their own address space; native kernel modules are also supported and are fully privileged. A driver library page lists packages to download.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="drivers.html">Driver library</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/loadable-drivers.md">Driver guide</a></p></article><article><h3>Post-quantum signatures by default</h3><p>SSH and TLS 1.3 now prove identity with ML-DSA-65 next to the hybrid post-quantum key exchange they already used. Updates, signed configuration, policy manifests and attestation require their ML-DSA-65 part by default. Running with classical algorithms only is an explicit migration build, never an automatic fallback.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/compliance/CRYPTO_MODULE_STATEMENT.md">Cryptography statement</a></p></article><article><h3>Speech in and out, on the device</h3><p><code>listen</code> turns English speech into text with Whisper-tiny running on the device, <code>say</code> speaks an answer, and <code>audio.talk()</code> joins the two with the language model for a spoken turn. Scripts can use WAV files or audio held in memory, and nothing is sent to a remote model unless you allow it.</p><p class="nfoot"><span class="tag ti">Implemented</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/python_api/audio.md">Audio API</a></p></article><article><h3>Real-time tasks and message passing</h3><p>Native tasks now have priorities and round-robin time slicing, with optional pre-emption for user processes. They can exchange bounded messages, wait for notifications, use recursive mutexes with priority inheritance and semaphores, and schedule one-shot or periodic software timers.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/interfaces.md">Kernel and RTOS interfaces</a></p></article><article><h3>Run native ELF programs</h3><p><code>rtos exec &lt;path&gt;</code> loads a static AArch64 ELF from the encrypted filesystem, gives it an isolated address space and a 64 KiB user stack, and returns to the console when it exits. The QEMU gate runs a real ELF and checks pre-emption, ordered message delivery and SIMD register preservation.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/interfaces.md">ELF launch and process contract</a></p></article><article><h3>Zero-trust access for medical clients</h3><p>Instead of trusting anything on the network, the device now accepts only the client certificates that the certificate service has signed into its trust bundle, each with its own permissions. Revoking a client closes its open sessions, a damaged policy locks everyone out rather than letting anyone in, and two people must approve every new grant or scope change in the service. Local operators can only tighten the policy.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/security/ZERO_TRUST_USAGE.md">Zero Trust usage guide</a></p></article><article><h3>Ask AI in the editor</h3><p>Press ^T in <code>edit</code> or <code>nano</code> and ask the on-device model to write or fix code. The change is shown line by line, nothing touches the file until you accept it, and ^Z takes it back out in one step.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/HANDBOOK.md">Handbook</a></p></article><article><h3>Faster than the vendor runtime</h3><p>The Qwen2.5 1.5B AI model now writes about 19 tokens (roughly 14 words) per second on the RK3588. With the same full model, that is about 15% faster than Rockchip&rsquo;s own software for this chip. Ollama is faster (22.6) because it runs a smaller, 4-bit version of the model. The larger OLMoE model writes about 18 tokens per second.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/llm-runtime.md">LLM runtime notes</a></p></article><article><h3>Plug-and-play sensors</h3><p>An operator can connect a sensor over a serial port and the device recognises it from a self-describing stream (NXSS 1) after the operator confirms. Its readings are shown on the monitoring screens, marked unverified, and never raise alarms. An open-source kit (MIT) gives sensor makers a C header and a conformance checker.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/nxss-sensor-protocol.md">NXSS sensor protocol</a></p></article><article><h3>Classical ML pipelines, on PC or device</h3><p>Train a pipeline directly on the device with imputation, one-hot encoding, cross-validation and grid search, then save it to the encrypted filesystem. Or fit scikit-learn on a PC or Mac and convert the fitted model to NXSK JSON. The converter covers linear, kernel, tree and ensemble models, KNN, Naive Bayes, IsolationForest and Gaussian processes, with numerical-parity checks. Signed host models are prediction-only.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/tools/sklearn_export.py">PC/Mac converter</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/python_api/sklearn.md">Scikit-learn API and support matrix</a></p></article><article><h3>Fonts and sharper monitor numbers</h3><p>Font packs can be added to the device, and Inter is now the default UI font for windows and templates. Large values on the monitoring screens are drawn from a smoothed outline of the built-in font, so big numbers stay crisp.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/gui/fonts.md">Font guide</a></p></article><article><h3>3D views and a barcode reader in NXUI</h3><p>A <code>view3d</code> widget shows a rotating model inside any window, including textured organ examples (a bladder from outside and the lining of a colon from inside), and a <code>camera</code> widget feeds live pixels to scripts. The scanner template reads QR, Code 128, EAN-13 and UPC-A codes.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/gui/nxui.md">NXUI reference</a></p></article><article><h3>Certificate trust bundles</h3><p>The device accepts a signed bundle of recipient certificates only after checking it against an offline root, refuses a rollback or a bad signature, and keeps the active bundle across reboots. A separate certificate service issues and signs the bundles.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/cert-sync.md">Certificate sync</a></p></article><article><h3>Safety link for bedside monitors</h3><p>For an intensive-care monitor, a separate safety microcontroller decides the alarms. NexusAI OS now speaks the link protocol to it and draws its values and alarm bar from the microcontroller's own text.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/safety-host-link.md">Safety host link</a></p></article><article><h3>HTTP/3 client</h3><p>Outbound requests can use HTTP/3 over QUIC, next to HTTP/2 and HTTPS with certificate pinning.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/http3-client.md">HTTP/3 client notes</a></p></article><article><h3>Medical monitoring screens</h3><p>100 ready-made screens: 48 patient-monitoring layouts, 22 ultrasound and video views and 30 forms. A built-in simulator drives them, <code>monitor &lt;words&gt;</code> lets the on-device AI customise a screen from a sentence, and alarm-limit settings can only be tightened, with every change audited.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/medical-gui.md">Medical GUI guide</a></p></article><article><h3>NXUI, a GUI language for models</h3><p>One window is a short indented widget tree that the kernel parses, validates and lays out. It takes 52% fewer tokens than the same window in JSON, so a small on-device model can write a screen quickly. All 26 built-in GUI templates are NXUI data.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/gui/nxui.md">NXUI reference</a></p></article><article><h3>Mixture-of-experts on the board</h3><p>OLMoE-1B-7B, a 7-billion-parameter mixture-of-experts model, runs on the RK3588 from compact 2- and 3-bit expert packs, with experts batched across the CPU cores for decoding and prefill.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/llm-runtime.md">LLM runtime notes</a></p></article><article><h3>Rust apps in a sandbox</h3><p>Build an ordinary Rust crate for <code>wasm32-wasip1</code> and run it with <code>app run</code>. Apps get a metered interpreter with memory and time limits, and every capability beyond compute and console output is a signed grant.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rust-apps.md">Rust apps guide</a></p></article><article><h3>Real Vision Transformers in NXGraph</h3><p>NXGraph now runs multi-token Vision Transformers and ResNet-style CNNs, with attention, exact GELU, bilinear resize and transposed convolution. Pathology foundation models such as Prov-GigaPath export and run through the int8 kernel executor on the host with cosine similarity above 0.995 against float.</p><p class="nfoot"><span class="tag ti">Implemented</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/npu/nxgraph.md">NXGraph specification</a></p></article><article><h3>Copy recordings to a PC</h3><p>An Admin or Clinician releases a recording and signs in, and a PC sees a read-only USB drive holding an AES-256 zip whose passphrase the device shows once. The PC can only read, sessions time out, and every file sent is audited.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="https://github.com/oeminaga/nexusai-os/blob/main/HANDBOOK.md">Handbook</a></p></article>
+</div>
+</details>
+</section>
+
+<section id="boards">
+<h2>More devices, more boards</h2>
+<p>Our goal is to cover as many devices and boards as we can. This is where each one stands today, and where you can help.</p>
+<div class="news">
+<article><h3>Rockchip RK3588 and RK3588S</h3><p>The chips the project is developed and measured on, with NPU, display, camera, USB and Ethernet drivers.</p><p class="nfoot"><span class="tag t5b">Verified on RK3588</span> <a href="get-started.html">Build and write an image</a></p></article><article><h3>Orange Pi 5 Plus, 5 Ultra, AI Station</h3><p>Board profiles exist. Run one and report what works.</p><p class="nfoot"><span class="tag tu">Unverified</span> <a href="https://github.com/oeminaga/nexusai-os/issues/new?template=hardware-bringup.yml">Send a bring-up report</a></p></article><article><h3>Raspberry Pi</h3><p>A scaffolded profile, waiting for someone with the board.</p><p class="nfoot"><span class="tag ts">Scaffold</span> <a href="https://github.com/oeminaga/nexusai-os/issues/new?template=hardware-bringup.yml">Send a bring-up report</a></p></article><article><h3>Arduino Ventuno Q</h3><p>A scaffolded profile, waiting for someone with the board.</p><p class="nfoot"><span class="tag ts">Scaffold</span> <a href="https://github.com/oeminaga/nexusai-os/issues/new?template=hardware-bringup.yml">Send a bring-up report</a></p></article><article><h3>TI AM62x</h3><p>A scaffolded profile, waiting for someone with the board.</p><p class="nfoot"><span class="tag ts">Scaffold</span> <a href="https://github.com/oeminaga/nexusai-os/issues/new?template=hardware-bringup.yml">Send a bring-up report</a></p></article><article><h3>QEMU <code>virt</code></h3><p>The reference platform. Everything starts here, so no hardware is needed to contribute.</p><p class="nfoot"><span class="tag tq">QEMU-verified</span> <a href="get-started.html">Get started</a></p></article>
+</div>
+<div class="callout">
+<div><h3>Your board is not on the list?</h3><p>Bring it up with us. Tell the community which AArch64 board or device you have, and share what boots and what does not.</p></div>
+<p class="cta"><a class="btn" href="https://github.com/oeminaga/nexusai-os/issues/new?template=hardware-bringup.yml">Send a bring-up report</a> <a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/discussions">Ask in Discussions</a></p>
+</div>
+</section>
+
+<section id="open-source">
+<h2>Open source, open community</h2>
+<p>NexusAI OS is free software under GPL-2.0-only. Anyone can use, study, change and share it. The roadmap is public.</p>
+<p class="chips"><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a> <a href="roadmap.html">Roadmap</a> <a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a> <a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a> <a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a> <a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a> <a href="https://github.com/oeminaga/nexusai-os">Source code</a></p>
+<h3>Where you can help</h3>
+<div class="spec">
+<div class="row"><div>Bring up a board</div><div><p>Run it on an Orange Pi 5 Plus, 5 Ultra or another RK3588 board and report what works.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/issues/new?template=hardware-bringup.yml">Send a bring-up report</a></div></div>
+<div class="row"><div>Write a driver</div><div><p>Package a C or Rust driver, sign it and load it on a running device without rebuilding the OS.</p><a class="more" href="drivers.html">Open the driver library</a></div></div>
+<div class="row"><div>Medical protocols</div><div><p>Broader coverage validated against external interoperability suites.</p><a class="more" href="roadmap.html">See the roadmap</a></div></div>
+<div class="row"><div>AI runtime</div><div><p>More NXGraph operators, batched inference and faster reading of very long prompts.</p><a class="more" href="roadmap.html">See the roadmap</a></div></div>
+<div class="row"><div>Vision models</div><div><p>Compile your own ViT or CNN with NXGraph and share how it runs.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/npu/nxgraph.md">Read the NXGraph specification</a></div></div>
+<div class="row"><div>Kernel and networking</div><div><p>Drivers, memory protections, IPv6, and Wi-Fi, cellular and Bluetooth data paths.</p><a class="more" href="kernel.html">Read about the kernel</a></div></div>
+</div>
+<h3 id="dev-tools">Start in five minutes</h3>
+<pre><code>git clone https://github.com/oeminaga/nexusai-os.git
+cd OS
+make run-8s     # boot the kernel in QEMU
+python3 tools/install_dev_tools.py     # editor extension and assistant skill</code></pre>
+<p>One installer sets up the VS Code extension and the NexusAI development skill for your coding assistant on Windows, macOS and Linux. <a href="get-started.html">Get started</a> has the steps for each platform, and <a href="get-started.html#new-app">how to build an app with your AI coder</a>.</p>
+</section>
+
+<section id="join" class="joinband">
+<h2>Join the effort</h2>
+<p>NexusAI OS is built in the open. Bring a board, a driver, a model, a medical screen or a question.</p>
+<p class="cta"><a class="btn" href="contribute.html">Read the contributor guide</a> <a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">Good first issues</a> <a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/discussions">Join the discussion</a></p>
+<div class="join">
+<a href="https://github.com/oeminaga/nexusai-os/issues/new?template=feature.yml"><strong>Request a feature</strong><span>Tell us what you need.</span></a>
+<a href="https://github.com/oeminaga/nexusai-os/discussions"><strong>Ask or share</strong><span>Questions, board bring-ups and ideas.</span></a>
+<a href="contribute.html"><strong>Contribute code</strong><span>Build it, test it, send a pull request.</span></a>
+<a href="https://github.com/oeminaga/nexusai-os/discussions"><strong>Want to collaborate?</strong><span>Industry, OEM or startup: start a conversation with us.</span></a>
+<a href="contribute.html#cite"><strong>Cite NexusAI OS</strong><span>For academic work and industry products.</span></a>
+</div>
+</section>
+<script>
+(function () {
+  function each(list, fn) { Array.prototype.forEach.call(list, fn); }
+  each(document.querySelectorAll('[data-tabs]'), function (box, n) {
+    var panels = box.querySelectorAll('[data-panel]'), btns = [];
+    var bar = document.createElement('div');
+    bar.className = 'tabbar'; bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', box.getAttribute('data-tabs'));
+    function show(i, focus) {
+      each(panels, function (p, j) { p.hidden = j !== i; btns[j].setAttribute('aria-selected', j === i ? 'true' : 'false'); btns[j].tabIndex = j === i ? 0 : -1; });
+      if (focus) btns[i].focus();
+    }
+    each(panels, function (p, i) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.id = 'tab-' + n + '-' + i; b.setAttribute('role', 'tab'); b.textContent = p.getAttribute('data-panel');
+      p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', b.id);
+      b.addEventListener('click', function () { show(i); });
+      b.addEventListener('keydown', function (e) {
+        var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (d) { e.preventDefault(); show((i + d + panels.length) % panels.length, true); }
+      });
+      btns.push(b); bar.appendChild(b);
+    });
+    box.insertBefore(bar, box.firstChild); show(0);
+  });
+  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if ('IntersectionObserver' in window && !calm) {
+    document.documentElement.className += ' js';
+    var seen = new IntersectionObserver(function (es) {
+      each(es, function (e) { if (e.isIntersecting) { e.target.className += ' in'; seen.unobserve(e.target); if (e.target.count) e.target.count(); } });
+    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.05 });
+    each(document.querySelectorAll('main > section:not(.hero), main > .stats'), function (el) { el.className += ' reveal'; seen.observe(el); });
+    var stats = document.querySelector('.stats');
+    if (stats) stats.count = function () {
+      each(stats.querySelectorAll('strong'), function (n) {
+        var m = /^([0-9]+(?:\.[0-9]+)?)(.*)$/.exec(n.textContent); if (!m) return;
+        var end = parseFloat(m[1]), dec = (m[1].split('.')[1] || '').length, t0 = null;
+        n.setAttribute('aria-label', n.textContent);
+        function tick(t) {
+          if (t0 === null) t0 = t;
+          var k = Math.min(1, (t - t0) / 900), v = end * (1 - Math.pow(1 - k, 3));
+          n.textContent = (k < 1 ? v.toFixed(dec) : m[1]) + m[2];
+          if (k < 1) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+      });
+    };
+    var links = document.querySelectorAll('.toc a'), marks = [];
+    each(links, function (a) { var s = document.getElementById(a.getAttribute('href').slice(1)); if (s) marks.push([s, a]); });
+    var here = new IntersectionObserver(function (es) {
+      each(es, function (e) { if (e.isIntersecting) each(marks, function (m) { m[1].className = m[0] === e.target ? 'here' : ''; }); });
+    }, { rootMargin: '-30% 0px -60% 0px' });
+    each(marks, function (m) { here.observe(m[0]); });
+  }
+  var vb = document.querySelector('[data-videos]');
+  if (vb) {
+    var figs = vb.querySelectorAll('figure'), rows = [], cur = 0, filter = '';
+    function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+    var bar = el('div', 'vfilter'), wrap = el('div', 'vwrap'), stage = el('div', 'vstage'), list = el('div', 'vlist');
+    var head = el('div', 'vhead'), title = el('h3'), meta = el('span', 'vmeta'), ctl = el('p', 'vctl'), count = el('span');
+    bar.setAttribute('role', 'group'); bar.setAttribute('aria-label', 'Show recordings of');
+    list.setAttribute('role', 'group'); list.setAttribute('aria-label', 'Recordings');
+    head.appendChild(title); head.appendChild(meta);
+    function shown() { var s = []; each(figs, function (f, i) { if (!filter || f.getAttribute('data-group') === filter) s.push(i); }); return s; }
+    function pick(i, quiet) {
+      var s = shown(), f0 = figs[i];
+      each(figs, function (f, j) { f.hidden = j !== i; if (j !== i) { var v = f.querySelector('video'); if (v && !v.paused) v.pause(); } rows[j].setAttribute('aria-pressed', j === i ? 'true' : 'false'); });
+      cur = i; title.textContent = f0.getAttribute('data-title');
+      meta.textContent = f0.getAttribute('data-group') + (f0.getAttribute('data-where') ? ' · recorded on ' + f0.getAttribute('data-where') : '');
+      count.textContent = (s.indexOf(i) + 1) + ' of ' + s.length;
+      if (!quiet && list.scrollHeight > list.clientHeight) list.scrollTop = rows[i].offsetTop - list.offsetTop - list.clientHeight / 2 + rows[i].offsetHeight / 2;
+    }
+    function move(d) { var s = shown(), k = s.indexOf(cur); pick(s[(k + d + s.length) % s.length]); }
+    function step(label, d) { var b = el('button', 'btn ghost', label); b.type = 'button'; b.addEventListener('click', function () { move(d); }); return b; }
+    ctl.appendChild(step('Previous', -1)); ctl.appendChild(count); ctl.appendChild(step('Next', 1));
+    var groups = [], chips = [];
+    each(figs, function (f) { var g = f.getAttribute('data-group'); if (groups.indexOf(g) < 0) groups.push(g); });
+    function chip(label, g) {
+      var n = 0; each(figs, function (f) { if (!g || f.getAttribute('data-group') === g) n++; });
+      var b = el('button', '', label + ' (' + n + ')'); b.type = 'button'; b.setAttribute('aria-pressed', g === filter ? 'true' : 'false');
+      b.addEventListener('click', function () {
+        filter = g; each(chips, function (c) { c.setAttribute('aria-pressed', c === b ? 'true' : 'false'); });
+        each(figs, function (f, i) { rows[i].hidden = !!g && f.getAttribute('data-group') !== g; });
+        var s = shown(); pick(s.indexOf(cur) < 0 ? s[0] : cur);
+      });
+      chips.push(b); bar.appendChild(b);
+    }
+    chip('All', ''); each(groups, function (g) { chip(g, g); });
+    stage.appendChild(head);
+    each(figs, function (f, i) {
+      var b = el('button', 'vitem'), v = f.querySelector('video'), im = el('img'), tx = el('span');
+      b.type = 'button'; im.alt = ''; im.loading = 'lazy'; im.width = 160; im.height = 90; im.src = v.getAttribute('poster');
+      tx.appendChild(el('strong', '', f.getAttribute('data-title')));
+      tx.appendChild(el('small', '', f.getAttribute('data-group')));
+      b.appendChild(im); b.appendChild(tx);
+      b.addEventListener('click', function () { pick(i, true); });
+      b.addEventListener('keydown', function (e) {
+        var d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+        if (d) { e.preventDefault(); move(d); rows[cur].focus(); }
+      });
+      rows.push(b); list.appendChild(b); stage.appendChild(f);
+    });
+    stage.appendChild(ctl); wrap.appendChild(stage); wrap.appendChild(list);
+    vb.appendChild(bar); vb.appendChild(wrap); vb.className += ' on'; pick(0, true);
+  }
+})();
+</script>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

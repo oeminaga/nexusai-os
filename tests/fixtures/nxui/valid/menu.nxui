@@ -1,0 +1,7 @@
+window "Control"
+  row gap=12
+    button "Start"
+    button "Stop"
+    button "Reset" on=clear
+    button "Exit" on=quit
+  label #status size=s

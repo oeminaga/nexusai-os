@@ -1,0 +1,11 @@
+// Blood pressure (2026-11-27).  The 24 h pressure trend left; the reading and its cycle right.  Limits are the catalog limits (no lo/hi).
+window "Blood pressure" accent=green
+  alarm_bar
+  row
+    col gap=8
+      trend src=nibp window=24h color=temp label="MAP 24h" h=200
+      trend_table src="hr" interval=15m rows=4
+    col gap=8
+      vital_group src=nibp layout=bp color=temp label="NIBP"
+      nibp_cycle
+      vital src=hr color=ecg label="HR ECG"

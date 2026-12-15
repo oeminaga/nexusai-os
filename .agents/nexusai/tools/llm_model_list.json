@@ -1,0 +1,17 @@
+{
+  "name": "llm_model_list",
+  "description": "List registered local model packs (slots, paths, ctx).",
+  "parameters": {},
+  "cli_template": "llm model list",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "list registered model packs",
+    "show available model slots"
+  ],
+  "tags": [
+    "llm",
+    "model"
+  ],
+  "aliases": []
+}

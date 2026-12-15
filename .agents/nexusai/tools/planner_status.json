@@ -1,0 +1,17 @@
+{
+  "name": "planner_status",
+  "description": "Planner model slot state.",
+  "parameters": {},
+  "cli_template": "llm planner status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is the planner model loaded",
+    "planner slot state"
+  ],
+  "tags": [
+    "llm",
+    "planner"
+  ],
+  "aliases": []
+}

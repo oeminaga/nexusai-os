@@ -1,0 +1,18 @@
+{
+ "name": "home",
+ "seed": 28,
+ "signals": {
+  "hr": 66,
+  "spo2": 98,
+  "pr": 66,
+  "steps": 5400,
+  "weight": 76.2,
+  "rhr": 61,
+  "sleep_stage": 0,
+  "cgm": 104,
+  "posture": 0
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

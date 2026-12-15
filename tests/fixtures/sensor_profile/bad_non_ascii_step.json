@@ -1,0 +1,25 @@
+[
+ {
+  "id": "acme_ox1",
+  "label": "Acme Ox1 pulse oximeter",
+  "vendor": "Acme",
+  "model": "Ox1",
+  "steps": [
+   "3.3 V \u2013 only"
+  ],
+  "review": {
+   "signer": "Reviewer Name",
+   "date": "2026-12-01"
+  }
+ },
+ {
+  "id": "draft_probe",
+  "label": "Draft temperature probe",
+  "vendor": "Draft Co",
+  "model": "T-1",
+  "steps": [
+   "Wiring to be written by the vendor."
+  ],
+  "review": {}
+ }
+]

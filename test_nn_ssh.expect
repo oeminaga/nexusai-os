@@ -1,0 +1,34 @@
+#!/usr/bin/expect -f
+set timeout 15
+
+spawn ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 2222 root@localhost
+
+expect {
+    "password:" {
+        send "edgeos\r"
+        exp_continue
+    }
+    "edgeos> " {
+        send "python\r"
+    }
+}
+
+expect ">>> "
+send "import nn\r"
+
+expect ">>> "
+send "m = nn.Model('/models/test_abs.onnx')\r"
+
+expect ">>> "
+send "res = m.run(b'\\x00'*16)\r"
+
+expect ">>> "
+send "print('RUN_RES:', res)\r"
+
+expect "RUN_RES:"
+expect ">>> "
+send "\x04"
+
+expect "edgeos> "
+send "exit\r"
+expect eof

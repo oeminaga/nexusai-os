@@ -1,0 +1,12 @@
+{
+ "summary": "Endoscope/laparoscope video with snapshot thumbs and a case timer.",
+ "keywords": [
+  "endoscopy",
+  "laparoscopy",
+  "scope",
+  "video"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

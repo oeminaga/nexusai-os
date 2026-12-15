@@ -1,0 +1,1 @@
+{"name":"t_eventual","description":"d","cli_template":"w","tier":"advisory","effects":[{"do":"set net.time_synced = true","when":"eventually"}]}

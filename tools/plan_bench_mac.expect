@@ -1,0 +1,72 @@
+#!/usr/bin/expect -f
+# Run `agent plan bench` on this Mac: the real kernel under QEMU+HVF with the
+# real primary model (2026-11-19).  Float CPU path, single core: slow next to
+# the board and not bit-identical to its int8 NPU decode, but the planner
+# logic, prompts, grammar and completion are the shipped ones, so a plan
+# change can be judged before a flash.  Args: <disk.img> <kernel> <log>
+# [setup command]...  Each setup command is sent before the bench.
+set disk   [lindex $argv 0]
+set kernel [lindex $argv 1]
+set logf   [lindex $argv 2]
+set setup  [lrange $argv 3 end]
+set timeout 5400
+match_max 400000
+log_user 0
+# -a: record everything, not only what log_user would show.
+log_file -noappend -a $logf
+
+spawn qemu-system-aarch64 -M virt -cpu host -accel hvf -smp 1 -m 6144 \
+    -display none -monitor none \
+    -drive if=none,file=$disk,format=raw,id=vdisk0,snapshot=on \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -serial stdio -kernel $kernel
+
+proc fail {msg} {
+    puts "plan-bench-mac: $msg"
+    catch {send "\001x"}
+    exit 1
+}
+proc prompt {} {
+    expect {
+        -re {DigiCyst.*% } {}
+        timeout { fail "timeout waiting for the console prompt" }
+        eof { fail "QEMU exited" }
+    }
+}
+
+prompt
+after 3000
+set loaded 0
+for {set i 0} {$i < 300 && !$loaded} {incr i} {
+    send "llm status\r"
+    expect {
+        -re {LLM engine loaded=1} { set loaded 1 }
+        -re {LLM engine loaded=0} {}
+        timeout { fail "llm status timeout" }
+    }
+    prompt
+    if {!$loaded} { after 3000 }
+}
+if {!$loaded} { fail "primary model did not load" }
+puts "plan-bench-mac: primary loaded"
+foreach cmd $setup {
+    send "$cmd\r"
+    prompt
+}
+send "agent plan warm\r"
+prompt
+puts "plan-bench-mac: prefix warm, running the bench"
+# BENCH_LEVEL = the words after `agent plan bench`: essential (default, 10
+# requests), normal (30), comprehensive (100), plus an optional severity or
+# use-case word.
+set level [expr {[info exists ::env(BENCH_LEVEL)] ? $::env(BENCH_LEVEL) : "essential"}]
+send "agent plan bench $level\r"
+expect {
+    -re {agent: plan bench pass[^\r\n]*[\r\n]} { puts "plan-bench-mac: [string trim $expect_out(0,string)]" }
+    -re {agent: plan bench cancelled|plan bench needs} { fail "bench did not run" }
+    timeout { fail "bench timeout" }
+    eof { fail "QEMU exited during the bench" }
+}
+prompt
+send "\001x"
+exit 0

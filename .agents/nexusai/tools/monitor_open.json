@@ -1,0 +1,24 @@
+{
+  "name": "monitor_open",
+  "description": "Open a monitor screen by preset name plus changes; blocks until closed.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "monitor {arg}",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "open the anesthesia monitor screen",
+    "show the icu bedside monitor",
+    "open the recovery room monitor"
+  ],
+  "tags": [
+    "medical",
+    "monitor",
+    "gui"
+  ],
+  "aliases": []
+}

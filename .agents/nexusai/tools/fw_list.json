@@ -1,0 +1,17 @@
+{
+  "name": "fw_list",
+  "description": "Firewall rules in order.",
+  "parameters": {},
+  "cli_template": "fw list",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "list firewall rules",
+    "which ports does the firewall allow"
+  ],
+  "tags": [
+    "firewall",
+    "security"
+  ],
+  "aliases": []
+}

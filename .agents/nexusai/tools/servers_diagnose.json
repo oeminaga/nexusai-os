@@ -1,0 +1,22 @@
+{
+  "name": "servers_diagnose",
+  "description": "Per-protocol connectivity diagnostic with next steps.",
+  "parameters": {},
+  "cli_template": "servers diagnose",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "diagnose server connectivity",
+    "why can't i connect to the server",
+    "troubleshoot servers"
+  ],
+  "tags": [
+    "servers",
+    "diagnostics"
+  ],
+  "aliases": [
+    "diagnose_servers",
+    "server_troubleshoot",
+    "why_cant_i_connect"
+  ]
+}

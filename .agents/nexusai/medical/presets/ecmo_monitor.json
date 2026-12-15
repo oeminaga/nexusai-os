@@ -1,0 +1,15 @@
+{
+ "summary": "ECMO: flow, RPM, pre/post pressures, SvO2 and the pump state.",
+ "keywords": [
+  "ecmo",
+  "ecls",
+  "pump",
+  "oxygenator"
+ ],
+ "family": "monitoring",
+ "required": [
+  "svo2",
+  "hr"
+ ],
+ "demo_scenario": "ecmo"
+}

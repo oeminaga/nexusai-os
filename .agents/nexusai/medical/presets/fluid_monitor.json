@@ -1,0 +1,1 @@
+{"summary": "Fluid balance view: output balance, urine output and CVP with 8 h trends and two infusions.", "keywords": ["fluid balance", "urine output", "intake output", "fluids", "monitor"], "family": "monitoring", "required": ["uo"], "demo_scenario": "icu"}

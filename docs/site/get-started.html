@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Get started - NexusAI OS</title>
+<meta name="description" content="Build, image and boot NexusAI OS on a board or in QEMU.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Get started - NexusAI OS">
+<meta property="og:description" content="Build, image and boot NexusAI OS on a board or in QEMU.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=245a85b9eb">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html" aria-current=page>Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="medical.html">Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<h1>Get started</h1>
+<p class="lead">Build an image, write it to an SD card with a graphical imager or the command line, and boot a board. The Orange Pi 5B is the one board verified on silicon.</p>
+<figure class="fig">
+<svg viewBox="0 0 640 120" role="img" aria-labelledby="ff-t ff-d">
+<title id="ff-t">From source to a running board</title>
+<desc id="ff-d">Four steps: build the kernel, compose a disk image, write the SD card, boot the board and open the serial console.</desc>
+<rect class="box big" x="10" y="30" width="135" height="60" rx="8"/><text class="bt" x="77" y="55">1. Build</text><text class="st" x="77" y="74">make image-...</text>
+<rect class="box big" x="175" y="30" width="135" height="60" rx="8"/><text class="bt" x="242" y="55">2. Image</text><text class="st" x="242" y="74">disk.img</text>
+<rect class="box big" x="340" y="30" width="135" height="60" rx="8"/><text class="bt" x="407" y="55">3. Write</text><text class="st" x="407" y="74">GUI or CLI</text>
+<rect class="box big" x="505" y="30" width="125" height="60" rx="8"/><text class="bt" x="567" y="55">4. Boot</text><text class="st" x="567" y="74">UART 1500000</text>
+<path class="arrow" d="M147 60h26M312 60h26M477 60h26"/>
+</svg>
+<figcaption>Figure 2. The path from source to a booted board.</figcaption>
+</figure>
+
+<section id="dev-tools">
+<h2>Optional: set up your editor and AI assistants</h2>
+<p>The development installer sets up the VS Code extension and shared NexusAI skills for Claude Code, Codex and Kimi Code. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
+<pre><code># Windows CMD
+tools\install_dev_tools.cmd
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File .\tools\install_dev_tools.ps1
+
+# macOS
+./tools/install_dev_tools.command
+
+# Linux
+./tools/install_dev_tools.sh
+
+# Any platform with Python 3
+python3 tools/install_dev_tools.py</code></pre>
+<p>Use <code>--check</code> for the installation preflight, <code>--dry-run</code> to preview changes, and <code>--uninstall</code> to remove only tools owned by the installer. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md">development-environment guide</a> covers kernel builds, C and Rust drivers, assistant invocation and deployment safety.</p>
+<h3>Open the tools after installation</h3>
+<ul>
+<li><strong>VS Code:</strong> Open the OS repository and select <strong>NexusAI OS</strong> in the Activity Bar, or find its commands in the Command Palette.</li>
+<li><strong>Claude Code:</strong> <code>/nexusai-os-dev &lt;request&gt;</code></li>
+<li><strong>Codex:</strong> <code>$nexusai-os-dev &lt;request&gt;</code> or select the skill through <code>/skills</code>.</li>
+<li><strong>Kimi Code:</strong> <code>/skill:nexusai-os-dev &lt;request&gt;</code>; optional plugin commands begin with <code>/nexusai-os:</code>.</li>
+</ul>
+</section>
+
+<section id="new-app">
+<h2>Build an app with your AI coder</h2>
+<p>The VS Code extension can assemble an app from a GUI template, Python libraries and agent skills, and hand it to the coding agent in your editor. The agent writes the code; you review it and deploy it.</p>
+<ol>
+<li>Open the NexusAI OS repository root in VS Code and select the <strong>NexusAI OS</strong> icon in the Activity Bar. Under <strong>Device and Apps</strong>, choose <strong>New App (template + libraries + skills)</strong>. The same command is in the Command Palette as <code>NexusAI OS: New App from Template, Libraries and Skills</code>.</li>
+<li>Answer five questions: a name, what the app should do, the GUI template to start from (or none), the Python libraries the app may import, and the agent skills to check the device with.</li>
+<li>The extension creates <code>examples/nxtools/&lt;name&gt;/</code> with <code>main.py</code> (the template with its default values, so it already opens a window), <code>APP_BRIEF.md</code> (the task and the chosen parts), <code>AGENTS.md</code> and <code>CLAUDE.md</code> (rules for the coding agent), then opens the brief and copies a one-line prompt.</li>
+<li>Paste the prompt into Claude Code or another coding agent. It reads the brief and changes <code>main.py</code> to do the task.</li>
+<li>Choose <strong>Check App Project</strong>. It refuses a leftover placeholder, a syntax error and an import the brief does not list.</li>
+<li>Review the change. Then choose <strong>Deploy and Run MicroPython Tool</strong> on the folder, or run the command from the brief:</li>
+</ol>
+<pre><code>python3 tools/nxdev.py tool push &lt;name&gt; examples/nxtools/&lt;name&gt;/ --run</code></pre>
+<p>Without the editor, the same steps are <code>list-app-parts</code>, <code>new-app</code> and <code>check-app</code> of <code>node tools/vscode-nexusai/src/cli.js</code>.</p>
+<p>The device address comes from the extension settings; the defaults point at QEMU on <code>127.0.0.1</code>, port 2222. Templates live in <code>assets/gui_templates/</code>, library reference pages in <code>docs/python_api/</code> and skills in <code>.agents/nexusai/skills/</code>. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/tools/vscode-nexusai/README.md">Read the extension guide</a>.</p>
+</section>
+
+<section id="images">
+<h2>1. Pick your board and download an image</h2>
+<p>We are preparing a ready-to-write image for each board. They will be listed on the <a href="images.html">Images page</a> with a SHA-256 checksum for every file, and you can verify before writing. Until then, each board builds from source. <code>make flash</code> in step 2 builds the image and writes the card in one go; the build targets below are for building an image without writing it. Built images land in <code>.state/board-images/&lt;board&gt;/disk.img</code>, and the Orange Pi 5B's in <code>.state/rk3588-boot/</code>.</p>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Board</th><th>Status</th><th>Download</th><th>Build from source</th></tr></thead>
+<tbody>
+<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td>Coming soon</td><td><code>make image-orangepi-5b-nomodels</code><br>LLM appliance: <code>make image-orangepi-5b-full</code></td></tr>
+<tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td>Coming soon</td><td><code>make image-orangepi-5-plus</code></td></tr>
+<tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td>Coming soon</td><td><code>make image-orangepi-5-ultra</code></td></tr>
+<tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td>Coming soon</td><td><code>make image-orangepi-ai-station</code></td></tr>
+<tr><td>Raspberry Pi</td><td>Scaffold</td><td>Coming soon</td><td><code>make image-raspberry-pi</code> (needs Raspberry Pi boot files)</td></tr>
+<tr><td>Arduino Ventuno Q</td><td>Scaffold</td><td>Coming soon</td><td><code>make image-arduino-ventuno-q</code></td></tr>
+<tr><td>TI AM62x</td><td>Scaffold</td><td>Coming soon</td><td><code>make image-ti-am62x</code></td></tr>
+<tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>Not needed</td><td><code>make run-8s</code></td></tr>
+</tbody>
+</table></div>
+<p>Once an image is downloaded, the graphical imager in step 2 can write it directly. Check it first with <code>shasum -a 256 &lt;file&gt;</code> against the published checksum.</p>
+<p>The Orange Pi 5B boots through the skeleton bootloader and TF-A BL31; its image needs no U-Boot. Per-board details and flashing options are in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">the flashing runbook</a>. Maturity tags come from the <a href="https://github.com/oeminaga/nexusai-os/blob/main/README.md">README</a>.</p>
+</section>
+
+<section>
+<h2>2. Write the card</h2>
+<h3>Graphical: NexusAI Imager</h3>
+<p>A guided flow: choose a board from the library, choose the image and the target device, then write with live output and verification. It refuses system disks.</p>
+<pre><code>make imager        # desktop window (Electron: macOS, Windows, Ubuntu)
+make imager-web    # same UI in your browser</code></pre>
+<h3>Graphical: media wizard</h3>
+<pre><code>make board-media-gui</code></pre>
+<h3>Command line: <code>make flash</code></h3>
+<p>This is the command we use ourselves. It builds the image for the board, finds the card, asks before it writes, verifies the write and ejects the card.</p>
+<pre><code>make flash BOARD=orangepi-5b DEV=1            # full image: kernel, models, prompt seed
+make flash BOARD=orangepi-5b DEV=1 MODELS=0   # kernel only, for driver and board work
+make flash                                    # asks for the board and the card</code></pre>
+<ul>
+<li><strong>The card.</strong> With one SD card inserted it is selected for you and shown in the final prompt. With none or several, the disks are listed and you choose. <code>DEVICE=/dev/disk4</code> names it yourself.</li>
+<li><strong>Bench or production.</strong> <code>DEV=1</code> writes a bench image with no per-device identity. Without it, the other boards expect <code>SERIAL=</code>, <code>HOSTNAME_ARG=</code>, <code>CA_CERT=</code> and <code>CA_KEY=</code> and inject a device identity after the write. The Orange Pi 5B image has no boot partition to inject into, so it is always flashed with <code>DEV=1</code>.</li>
+<li><strong>Save your choices.</strong> <code>make flash-config BOARD=orangepi-5b DEV=1</code> stores them, and afterwards plain <code>make flash</code> is enough.</li>
+<li><strong>The built image is deleted</strong> after a successful write, because the card has it and a full 5B image is about 13 GiB. <code>KEEP_IMAGE=1</code> keeps it.</li>
+<li><strong>First full 5B build.</strong> It needs the model packs on your machine, and it prepares the prompt seed when that is missing or out of date, which takes about 25 minutes.</li>
+<li><strong>Data on the card.</strong> Recordings, users and the audit log on a card that already ran NexusAI OS are kept. <code>WIPE_FS_VOLUME=1</code> erases them and asks for a typed confirmation.</li>
+</ul>
+<h3>Command line: write an image you already have</h3>
+<pre><code>make flash-list    # find your card; never pick a SYSTEM disk
+make flash-image IMAGE=&lt;path to the image&gt; DEVICE=/dev/disk4 FLASH_CONFIRM=1</code></pre>
+<div class="note"><strong>Writing a disk erases it.</strong> The flasher refuses internal and system disks, devices over 1 TiB and devices under 64 MiB, then verifies the write with a SHA-256 readback and records an audit entry. Always check <code>make flash-list</code> before you confirm.</div>
+<p>Full runbook, per-device identity injection and checksum options: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">FLASHING.md</a>.</p>
+</section>
+
+<section>
+<h2>3. Boot and connect</h2>
+<ul>
+<li>Insert the card, power the board, and attach a USB serial adapter. Console: <code>screen /dev/cu.usbserial-0001 1500000</code> (baud rate <strong>1500000</strong>; use the <code>cu.*</code> node on macOS).</li>
+<li>Details, wiring and troubleshooting: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/ORANGEPI_5B_BOARD.md">Orange Pi 5B board guide</a> and the <a href="https://github.com/oeminaga/nexusai-os/blob/main/HANDBOOK.md">handbook</a>.</li>
+<li>No board? <code>make run</code> boots the same kernel in QEMU.</li>
+</ul>
+<p>Before you deploy, read <a href="status.html">Status</a> for what is verified on which board.</p>
+</section>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

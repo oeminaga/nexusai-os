@@ -1,0 +1,19 @@
+{
+  "name": "time",
+  "description": "Print current device time.",
+  "parameters": {},
+  "cli_template": "time",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "what time is it",
+    "show the current time"
+  ],
+  "tags": [
+    "time"
+  ],
+  "aliases": [
+    "get_time",
+    "current_time"
+  ]
+}

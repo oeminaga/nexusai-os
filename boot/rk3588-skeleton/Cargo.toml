@@ -1,0 +1,58 @@
+[package]
+name = "rk3588-skeleton"
+version = "0.1.0"
+edition = "2021"
+# PQC-4b: build.rs embeds the optional ML-DSA-65 boot anchor.
+build = "build.rs"
+
+[[bin]]
+name = "rk3588-skeleton"
+path = "src/main.rs"
+
+[features]
+# When enabled, rust_main ends by ERETing EL3->EL2 into the NexusAI kernel at
+# 0x00480000 instead of looping. Used by `make image-orangepi-5b`.
+boot-kernel = []
+# Chainload real TF-A BL31 (resident EL3 PSCI) before the kernel, for SMP.
+# Requires boot/rk3588-skeleton/bl31.elf (make build-rk3588-bl31).
+bl31-boot = ["boot-kernel"]
+# RFC 0002 Phase 2: require v2 signed image headers for BL31 and the kernel
+# and verify Ed25519 signatures before handing off (fail-closed HALT).
+# Requires NEXUSAI_BOOT_PUBKEY=<64 hex chars> at build time (compile-checked).
+verified-boot = ["boot-kernel"]
+# PQC-4b (2026-10-11): post-quantum required.  Refuse classical v2 headers;
+# accept only v3 hybrid Ed25519 + ML-DSA-65 headers, both halves verified.
+# Requires NEXUSAI_BOOT_PUBKEY AND NEXUSAI_BOOT_MLDSA65_PUBKEY_PATH=<raw
+# 1952-byte key> at build time (compile-checked).  LAB-ONLY until the first
+# board boot confirms no alignment abort / stack overrun at EL3 MMU-off.
+verified-boot-pq = ["verified-boot"]
+# FAULT (2026-09-29): arm the RK3588 DW-WDT (TOP 15, ~89 s) and program
+# TF-A's global-reset routing before loading anything, so a hang anywhere
+# in first stage / BL31 / early kmain resets the board and the A/B tries
+# counter advances without an operator.  OPT-IN since the 2026-10-02 Orange
+# Pi 5B reboot loop: the Makefile enables it only with SKELETON_WDT=1, and
+# then also builds the kernel with its `hw-watchdog` feature — the kernel
+# pets the timer only when it armed it, so a skeleton-armed watchdog under
+# a kernel without the feature resets ~89 s into every boot (gap review
+# 2026-10-10, N6).
+hw-watchdog = ["boot-kernel"]
+
+[dependencies]
+# Software SHA-256 (board 2026-12-05). The `asm` vsha256* backend, enabled
+# with `-C target-feature=+sha2`, produced an all-zero digest at EL3 on the
+# 5B: every verified boot failed "image hash mismatch" with
+# `measured 0000..`. The hashes now run inside the MMU+D-cache window, so
+# the software path is fast enough (it took minutes cacheless,
+# board-diagnosed 2026-08-19, which is why `asm` was chosen then).
+sha2 = { version = "0.10", default-features = false }
+ed25519-compact = { version = "2", default-features = false }
+# PQC-4b: FIPS 204 ML-DSA-65 verification for v3 headers.  No `alloc` —
+# the verify path is alloc-free (only signing / pkcs8 / Debug need it);
+# same 0.1.x the kernel pins (SOUP row exists).
+ml-dsa = { version = "0.1", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+debug = true

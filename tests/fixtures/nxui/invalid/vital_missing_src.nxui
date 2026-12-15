@@ -1,0 +1,3 @@
+// expect: 3 missing-attr
+window
+  vital lo=50 hi=120

@@ -1,0 +1,13 @@
+// Sleep monitor (spec §5, phase 3).
+window "Sleep" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave_stack src="eeg_fp1,eeg_fp2,eog_wave" channels="Fp1,Fp2,EOG" speed=25 h=170 label="EEG/EOG"
+      wave_stack src="resp_effort_chest,resp_effort_abd" channels="Chest,Abd" speed=6.25 h=110 label="Effort"
+      state_timeline src=sleep_stage window=8h h=64 label="Sleep stages"
+    col
+      vital src=hr color=ecg label="HR"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital src=rr color=resp label="RR"
+      state src=posture label="Posture"

@@ -1,0 +1,64 @@
+#!/usr/bin/expect -f
+# Test video player - capture kernel debug output
+
+set timeout 60
+log_file -noappend /tmp/vp_debug.txt
+
+spawn make run
+
+# Wait for shell prompt
+expect {
+    "root@DigiCyst" { }
+    timeout { puts "##TIMEOUT_BOOT"; exit 1 }
+}
+sleep 1
+
+# Enter Python REPL
+send "python\r"
+expect {
+    "py>>>" { }
+    timeout { puts "##TIMEOUT_PYTHON"; exit 1 }
+}
+sleep 1
+
+# Import cv2 and create VideoCapture with demo:mjpeg
+send "import cv2\r"
+expect "py>>>"
+sleep 1
+
+send "c=cv2.VideoCapture('demo:mjpeg',width=320,height=240,fps=8)\r"
+expect "py>>>"
+sleep 2
+
+# Check if opened
+send "print(c.isOpened())\r"
+expect "py>>>"
+sleep 1
+
+# Try blit
+send "print(c.blit(100,100))\r"
+expect "py>>>"
+sleep 2
+
+# Try blit again (worker might have decoded by now)
+send "print(c.blit(100,100))\r"
+expect "py>>>"
+sleep 2
+
+# And again
+send "print(c.blit(100,100))\r"
+expect "py>>>"
+sleep 2
+
+# Close and exit
+send "c.release()\r"
+expect "py>>>"
+sleep 1
+
+send "\x04"
+sleep 1
+send "\x01x"
+sleep 2
+
+puts "\n##DONE"
+exit 0

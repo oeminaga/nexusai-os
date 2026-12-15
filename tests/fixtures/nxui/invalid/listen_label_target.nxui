@@ -1,0 +1,4 @@
+// expect: 4 listen-target
+window
+  label #l "x"
+  button #a "A" on=listen:l

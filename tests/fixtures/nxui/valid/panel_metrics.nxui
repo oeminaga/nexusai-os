@@ -1,0 +1,8 @@
+window "Bed 4" accent=blue
+  panel "Vitals" gap=4
+    row
+      metric "Pulse" unit=bpm value=72
+      metric "SpO2" unit="%" min=0 max=100 value=98
+      gauge "Temp" unit="°C" min=34 max=42 warn=38 value=37
+  panel "Notes"
+    textarea #notes rows=3 max=256

@@ -1,0 +1,32 @@
+[package]
+name = "nxcert-bundle"
+version = "0.1.0"
+edition = "2021"
+# Same floor as the kernel that links it (pinned toolchain 1.95.0).
+rust-version = "1.95"
+license = "GPL-2.0-only"
+publish = false
+description = "NexusAI certificate trust bundle (NXCB0001): wire format, encoder and zero-copy parser"
+
+# No dependencies in the library (plan Global Constraints: `core` only; the
+# encoder alone needs `alloc`).  Task 2 adds dev-only signature crates.
+[features]
+default = []
+# Vec-returning encoder side (server bundle builder, mkbundle CLI).  The
+# parser is always alloc-free so the board can verify in place.
+alloc = []
+
+[dependencies]
+
+[dev-dependencies]
+ed25519-dalek = { version = "3.0", features = ["rand_core"] }
+ml-dsa = "0.1"
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+
+[[example]]
+name = "mkbundle"
+path = "examples/mkbundle.rs"
+required-features = ["alloc"]

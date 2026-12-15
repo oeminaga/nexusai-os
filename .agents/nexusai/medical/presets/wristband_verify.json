@@ -1,0 +1,12 @@
+{
+ "summary": "Wristband verify: MRN in, barcode of it, verify against the record.",
+ "keywords": [
+  "wristband",
+  "verify",
+  "barcode",
+  "identity",
+  "mrn"
+ ],
+ "family": "form",
+ "required": []
+}

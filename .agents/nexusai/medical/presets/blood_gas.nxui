@@ -1,0 +1,8 @@
+// Blood gas (spec §5, phase 3).
+window "Blood gas" accent=green
+  alarm_bar
+  row
+    results src=labs rows=8 label="Blood gas"
+    col
+      vital src=spo2 color=spo2 label="SpO2"
+      trend src=spo2 window=1h h=140 label="SpO2"

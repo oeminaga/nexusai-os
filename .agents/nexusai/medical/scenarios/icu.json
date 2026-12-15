@@ -1,0 +1,120 @@
+{
+ "name": "icu",
+ "seed": 11,
+ "signals": {
+  "hr": 78,
+  "spo2": 98,
+  "pr": 78,
+  "pi": 3.2,
+  "nibp": [
+   118,
+   74,
+   89
+  ],
+  "abp": [
+   116,
+   70,
+   85
+  ],
+  "etco2": 36,
+  "rr": 14,
+  "temp_core": 36.8,
+  "temp_skin": 34.5,
+  "uo": 60,
+  "infusion_1": [
+   5.0,
+   0
+  ],
+  "infusion_2": [
+   12.0,
+   0
+  ],
+  "cvp": 8,
+  "icp": 14,
+  "cpp": 74,
+  "sef": 12,
+  "sr": 8,
+  "sqi": 88,
+  "svo2": 70,
+  "pip": 18,
+  "pplat": 16,
+  "peep": 6,
+  "vte": 430,
+  "mv": 6.0,
+  "cdyn": 36,
+  "vent_mode": 0,
+  "pump_state": 0,
+  "us_depth_cm": 12,
+  "us_gain_db": 42
+ },
+ "ramps": [
+  {
+   "id": "infusion_1",
+   "to": [
+    5.0,
+    120.0
+   ],
+   "start_s": 0,
+   "dur_s": 86400
+  },
+  {
+   "id": "infusion_2",
+   "to": [
+    12.0,
+    288.0
+   ],
+   "start_s": 0,
+   "dur_s": 86400
+  }
+ ],
+ "faults": [],
+ "events": [],
+ "tables": {
+  "labs": [
+   [
+    "Na",
+    "138",
+    "ok"
+   ],
+   [
+    "K",
+    "4.1",
+    "ok"
+   ],
+   [
+    "pH",
+    "7.38",
+    "ok"
+   ],
+   [
+    "PaO2",
+    "92",
+    "ok"
+   ],
+   [
+    "PaCO2",
+    "41",
+    "ok"
+   ],
+   [
+    "Lactate",
+    "2.6",
+    "H"
+   ],
+   [
+    "Glucose",
+    "182",
+    "H"
+   ],
+   [
+    "Hb",
+    "10.2",
+    "L"
+   ]
+  ]
+ },
+ "frames": {
+  "us_frame": "us",
+  "photo": "photo"
+ }
+}

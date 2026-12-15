@@ -1,0 +1,6 @@
+// US M-mode (2026-11-27).  B-mode left, M-mode of the centre line right.
+window "US M-mode" accent=green
+  alarm_bar
+  row
+    image src=us_frame label="B-mode" h=320
+    mmode src=us_frame line=50 speed=25 label="M-mode" h=320

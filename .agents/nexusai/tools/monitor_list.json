@@ -1,0 +1,19 @@
+{
+  "name": "monitor_list",
+  "description": "Names of openable monitor/ultrasound/form screens.",
+  "parameters": {},
+  "cli_template": "monitor list",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "list the monitor templates",
+    "which monitoring screens exist",
+    "what medical screens can i open"
+  ],
+  "tags": [
+    "medical",
+    "monitor",
+    "template"
+  ],
+  "aliases": []
+}

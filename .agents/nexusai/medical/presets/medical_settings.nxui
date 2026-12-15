@@ -1,0 +1,26 @@
+// Medical GUI settings window (settings design 2026-11-06).  Opened by
+// `monitor settings`; the same validated store as `medical config`.
+// Widget ids are the setting keys with "." -> "_" (a test pins them to
+// settings_schema.json).  Changes apply the next time a screen is opened.
+window "Medical settings" accent=blue
+  grid cols=3 gap=8
+    select #units_pressure "Pressure unit" options="mmhg,kpa"
+    select #units_co2 "CO2 unit" options="mmhg,kpa"
+    select #units_temperature "Temperature" options="c,f"
+    select #units_glucose "Glucose" options="mgdl,mmol"
+    select #display_ecg_speed "ECG mm/s" options="25,50"
+    select #display_trend_window "Trend window" options="15m,1h,4h,8h,24h"
+    select #display_text "Text size" options="normal,large"
+    select #display_contrast "Contrast" options="normal,high"
+    input #sim_scenario "Sim scenario" max=24
+    input #demo_scenario "Demo scenario" max=24
+  panel "Tighten an alarm limit (never widen)"
+    grid cols=3 gap=8
+      input #limit_signal "Signal e.g. spo2" max=32
+      select #limit_bound "Bound" options="lo,hi"
+      input #limit_value "Value" max=8
+  label #status "Changes apply the next time a screen is opened."
+  row
+    button "Save" on=medconfig
+    button "Reset limit" on=medreset
+    button "Quit"

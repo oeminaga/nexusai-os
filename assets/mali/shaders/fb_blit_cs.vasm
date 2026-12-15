@@ -1,0 +1,55 @@
+# Mali-G610 (Valhall, PAN_ARCH=10) compute BLIT+SCALE kernel — real-time video workhorse.
+#
+# Copies a source surface to a dest (scanout) rect with NEAREST-NEIGHBOUR scaling, one dest pixel
+# per thread. Dispatch = the proven WG=(8,1,1) one-row workgroups (no G610 8x2-warp y=1 drop),
+# JOB=(ceil(dst_w/8), dst_h, 1). dx = GLOBAL_ID_0 (r60), dy = WORKGROUP_ID_1 (r58). NEVER r61.
+#
+#   sx = (dx * x_ratio) >> 16   (x_ratio = (src_w<<16)/dst_w; 0x10000 = 1:1)
+#   sy = (dy * y_ratio) >> 16
+#   src_addr = src_base + (sy*src_row_pixels + sx)*4   -> LOAD pixel
+#   dst_addr = dst_base' + (dy*dst_row_pixels + dx)*4  -> STORE pixel, when dx<dst_w AND dy<dst_h
+#
+# Nine params are sentinel IADD_IMM.i32 immediates, patched per-call (patch_blit_params):
+#   0xB1770000 = src_base lo   0xB1710000 = src_row_pixels  0xB1720000 = dst_base' lo
+#   0xB1730000 = dst_row_pixels 0xB1740000 = dst_w          0xB1750000 = dst_h
+#   0xB1760000 = scratch lo     0xB1780000 = x_ratio        0xB1790000 = y_ratio
+MOV.i32 r10, 0x00000000
+# shift amount 16 (for the >>16 fixed-point divide)
+IADD_IMM.i32 r14, r10, #0x00000010
+# sx = (dx(r60) * x_ratio) >> 16
+IADD_IMM.i32 r8, r10, #0xB1780000
+IMUL.i32 r8, r60, r8
+RSHIFT_OR.i32 r8, r8, r14.b00, r10
+# sy = (dy(r58) * y_ratio) >> 16
+IADD_IMM.i32 r9, r10, #0xB1790000
+IMUL.i32 r9, r58, r9
+RSHIFT_OR.i32 r9, r9, r14.b00, r10
+# src word index = sy*src_row_pixels + sx
+IADD_IMM.i32 r4, r10, #0xB1710000
+IMUL.i32 r5, r9, r4
+IADD.u32 r5, r5, r8
+# src addr (r2:r3) = src_base + (idx<<2)
+IADD_IMM.i32 r2, r10, #0xB1770000
+MOV.i32 r3, 0x00000000
+SHADDX.u64 r2, r2, r5.w0, shift:2
+# load source pixel into r6 (slot1)
+LOAD.i32.unsigned.slot1 @r6, r2, offset:0
+# dst word index = dy(r58)*dst_row_pixels + dx(r60). .wait1 stalls until the LOAD completes.
+IADD_IMM.i32.wait1 r4, r10, #0xB1730000
+IMUL.i32 r5, r58, r4
+IADD.u32 r5, r5, r60
+# dst addr (r0:r1) = dst_base' + (idx<<2)
+IADD_IMM.i32 r0, r10, #0xB1720000
+MOV.i32 r1, 0x00000000
+SHADDX.u64 r0, r0, r5.w0, shift:2
+# bounds: dx(r60)<dst_w(r7) AND dy(r58)<dst_h(r11) ? dst : scratch(r12:r13)
+IADD_IMM.i32 r7, r10, #0xB1740000
+IADD_IMM.i32 r11, r10, #0xB1750000
+IADD_IMM.i32 r12, r10, #0xB1760000
+MOV.i32 r13, 0x00000000
+CSEL.u32.lt r0, r60, r7, r0, r12
+CSEL.u32.lt r1, r60, r7, r1, r13
+CSEL.u32.lt r0, r58, r11, r0, r12
+CSEL.u32.lt r1, r58, r11, r1, r13
+# store the loaded source pixel to the dest. .end flushes + terminates.
+STORE.i32.slot0.end @r6, r0, offset:0

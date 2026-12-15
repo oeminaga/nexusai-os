@@ -1,0 +1,69 @@
+#!/usr/bin/expect -f
+set timeout 20
+
+set saw_launch 0
+set saw_traceback 0
+set saw_attr 0
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 4 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-gui-python: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-gui-python: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+send "gui python\r"
+expect {
+    -re {gui: launching fullscreen Python video player\.\.\.} {
+        set saw_launch 1
+        exp_continue
+    }
+    -re {Traceback \(most recent call last\):} {
+        set saw_traceback 1
+        exp_continue
+    }
+    -re {AttributeError: no such attribute} {
+        set saw_attr 1
+        exp_continue
+    }
+    timeout {}
+    eof {}
+}
+
+send "\001x"
+expect eof
+
+if {$saw_launch != 1} {
+    puts "test-gui-python: launcher output missing"
+    exit 1
+}
+if {$saw_traceback == 1} {
+    puts "test-gui-python: traceback detected"
+    exit 1
+}
+if {$saw_attr == 1} {
+    puts "test-gui-python: AttributeError detected"
+    exit 1
+}
+
+puts "test-gui-python: PASS"

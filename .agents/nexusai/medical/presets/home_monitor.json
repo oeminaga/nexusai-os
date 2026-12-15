@@ -1,0 +1,16 @@
+{
+ "summary": "Home/wearable: activity, sleep hypnogram, resting HR, SpO2 and weight.",
+ "keywords": [
+  "home",
+  "wearable",
+  "activity",
+  "steps",
+  "sleep",
+  "weight"
+ ],
+ "family": "monitoring",
+ "required": [
+  "rhr"
+ ],
+ "demo_scenario": "home"
+}

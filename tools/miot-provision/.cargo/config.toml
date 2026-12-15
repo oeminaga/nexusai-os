@@ -1,0 +1,4 @@
+# Override the repository-wide bare-metal target for this host CLI tool.
+# miot-provision runs on the provisioning workstation (macOS/Linux), not on the device.
+[build]
+target = "host-tuple"  # 2026-09-29: was aarch64-apple-darwin, unbuildable on Linux (CI gap plan Task 7)

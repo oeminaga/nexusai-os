@@ -1,0 +1,10 @@
+{% if break_glass > 0 %}
+<section class="card" id="break-glass-banner" role="alert" aria-labelledby="break-glass-heading">
+  <h2 id="break-glass-heading">Break-glass reset recorded</h2>
+  <p class="error">{{ break_glass }} account reset(s) of this tenant were made on the server console without a second person (audit row <code>user_break_glass_reset</code>). Check with the person concerned that it was expected, then acknowledge it. The person whose account was reset cannot acknowledge it.</p>
+  <form method="post" action="{{ acknowledge_url }}">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <button type="submit">Acknowledge</button>
+  </form>
+</section>
+{% endif %}

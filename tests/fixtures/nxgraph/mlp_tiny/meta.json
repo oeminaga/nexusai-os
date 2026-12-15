@@ -1,0 +1,9 @@
+{
+ "model": "mlp_tiny",
+ "input_dims": [
+  16
+ ],
+ "output_dims": [
+  8
+ ]
+}

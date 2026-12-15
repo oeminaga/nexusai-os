@@ -1,0 +1,7 @@
+// Scope review (2026-11-27).  Captured frames left, the loop right, the timeline under them.
+window "Scope review" accent=green
+  alarm_bar
+  row
+    thumbs src=scope cols=3 label="Captured" h=280
+    cine src=scope fps=6 label="Loop" h=280
+  timeline window=1h h=64

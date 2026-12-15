@@ -1,0 +1,13 @@
+# Tools whose normal output contains failure-like words (status readouts:
+# "unavailable", "disabled", "not loaded" describe state, not a failed
+# command), or whose "nothing found" is an empty result, not a failure.
+# tools/world_corpus/failure_audit.py skips these.  Keep it short: every
+# entry is a tool whose real failures the audit cannot see.
+history          # echoes earlier commands, which may contain any word
+llm_status       # "npu backend=... mode=unavailable"
+npu_status       # "mode=unavailable"
+sshd_status      # "password=disabled"
+status           # NPU line "mode=unavailable"
+vga_status       # "3d feature=unavailable"
+planner_status   # "planner model not loaded" is the state it reports
+rag_graph_show   # "no entity matching" = empty search result

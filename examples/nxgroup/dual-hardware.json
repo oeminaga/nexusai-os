@@ -1,0 +1,54 @@
+{
+  "format": "nxgroup/1",
+  "group": "theatre-2",
+  "members": [
+    {
+      "id": 1,
+      "kind": "board",
+      "domain": "board-a",
+      "address": "10.0.0.11",
+      "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "address2": "192.168.77.1"
+    },
+    {
+      "id": 2,
+      "kind": "board",
+      "domain": "board-b",
+      "address": "10.0.0.12",
+      "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "address2": "192.168.77.2"
+    }
+  ],
+  "witness": "vendor-arbiter",
+  "outputs": {
+    "service_address": "10.0.0.10",
+    "listeners": [
+      "fhir",
+      "dicom"
+    ],
+    "display": true
+  },
+  "peer_hw": {
+    "fence": {
+      "bus": 3,
+      "pin": 12,
+      "active": "low"
+    },
+    "select": {
+      "bus": 3,
+      "pin": 14,
+      "active": "high"
+    },
+    "storage": "separate"
+  },
+  "timing": {
+    "heartbeat_ms": 100,
+    "lease_ms": 1000,
+    "elect_min_ms": 1500,
+    "elect_max_ms": 3000
+  },
+  "required_tolerance": [
+    "member-crash",
+    "board-fault"
+  ]
+}

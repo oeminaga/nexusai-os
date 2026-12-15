@@ -1,0 +1,9 @@
+// Fluid intake (2026-11-27).  Operational form; appends one line per entry.
+window "Fluid intake" accent=blue
+  input #mrn "MRN" max=24
+  select #route "Route" options="Oral,IV,Enteral" value=Oral
+  input #volume "Volume mL" kind=number max=5
+  row
+    button "Save" on=append:/var/medical/intake.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

@@ -1,0 +1,3 @@
+// expect: 3 ai-label
+window
+  video src=us_frame ai=det label="class,size"

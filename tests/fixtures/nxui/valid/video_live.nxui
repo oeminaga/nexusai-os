@@ -1,0 +1,4 @@
+// Live picture pane (2026-12-10): `src=live` carries the AI layers like any video.
+window "Live"
+  col
+    video #pane src=live ai="det,seg" fit=cover label="class,score" h=240

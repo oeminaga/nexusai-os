@@ -1,0 +1,13 @@
+// Neuro monitor (spec §5, phase 3).
+window "Neuro" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave_stack src="eeg_f3,eeg_f4" channels="F3,F4" speed=25 h=170 label="EEG"
+      wave src=icp_wave speed=25 color=gray label="ICP" h=100
+    grid cols=2
+      vital src=icp color=gray label="ICP"
+      vital src=cpp color=gray label="CPP"
+      vital src=bis color=eeg label="BIS"
+      vital src=sef color=eeg label="SEF"
+      vital src=sr color=eeg label="SR"

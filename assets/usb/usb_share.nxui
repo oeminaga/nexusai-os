@@ -1,0 +1,21 @@
+// USB recording export sign-in window (2026-11-16, plan 3 Task 6).  Opened by
+// `usb share window` and, on a screen board, when a PC is plugged in while
+// sharing is enabled.  `usbsignin` / `usbstop` are native kernel actions: the
+// kernel reads the password and code, clears both fields before the action
+// returns, and they never reach Python, the console or the log.  The
+// passphrase is shown here and nowhere else.  While a drive session prepares
+// its encrypted files, #status reads "Preparing files NN%" (2026-11-21).  Closing the window ends the
+// session (plan ruling: a screen board never has an invisible live session).
+window "Share recordings with a PC" accent=blue
+  label #status "Sign in to share the export folder with the PC."
+  input #user "Username" max=32
+  input #password "Password" kind=password max=512
+  input #code "6-digit code" kind=number max=6 on=usbsignin
+  row
+    button "Sign in" on=usbsignin accent=blue
+    button "Close" on=quit
+    button "Stop" on=usbstop accent=red
+  label #badge "" accent=red
+  label #notice "" accent=red
+  label #passphrase "" accent=amber
+  label #counter ""

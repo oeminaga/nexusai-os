@@ -1,0 +1,684 @@
+{
+  "_doc": [
+    "Digital-pathology foundation models NexusAI OS targets through NXGraph.",
+    "Data file for tools/pathology_export.py and tools/nxgraph_quant_report.py",
+    "(plan: docs/superpowers/plans/2026-11-15-nxgraph-real-vit-pathology.md).",
+    "",
+    "status: 'candidate' = listed, NOT yet exported, compiled or measured.",
+    "        'smoke'     = real weights exported, compiled to NXGraph and run",
+    "                      through the kernel executor on a NOISE input only;",
+    "                      proves the pipeline, not embedding quality ('smoke').",
+    "        'measured'  = real weights run through the kernel executor",
+    "                      (Int8CpuBackend) on REAL tiles and compared",
+    "                      with float; see 'measured' for the dataset,",
+    "                      tile count and figures.  This is int8-vs-",
+    "                      float agreement only, NOT task accuracy.",
+    "'shape_check' = a random-weight architecture twin compiled and ran; it",
+    "                proves size/memory/time for that shape and nothing else.",
+    "No weights are bundled with NexusAI OS. Each model is fetched by the",
+    "operator under that model's own licence and access terms.",
+    "",
+    "Every field below was read from the model card at 'source' on 'checked'.",
+    "null = the card does not state it. Do not fill a null from memory.",
+    "'licence' is the card's tag; 'use_terms' quotes or paraphrases the card's",
+    "own restrictions and must be re-read before any deployment decision.",
+    "",
+    "'loader' is the machine form of 'load' for tools/pathology_export.py",
+    "(null = needs a custom export, not supported by the tool).  Layer classes",
+    "are named as strings.  'random_init_twin' builds the same architecture",
+    "with random weights (--random-init): no download, no licence, no quality",
+    "claim — and its 'source' says where the configuration came from.",
+    "'resize' = shorter-side resize applied before the centre crop to",
+    "input_size (machine form of 'preprocess'); absent = resize to input_size.",
+    "'loader.arch' + 'weights_file': build the timm architecture from 'kwargs' and",
+    "strictly load the named checkpoint file, for repositories whose config.json",
+    "names an architecture only the authors' own package registers.",
+    "'task'/'output': set for models that are not tile-embedding encoders."
+  ],
+  "checked": "2026-11-15",
+  "models": [
+    {
+      "name": "prov-gigapath",
+      "hf_id": "prov-gigapath/prov-gigapath",
+      "source": "https://huggingface.co/prov-gigapath/prov-gigapath",
+      "backbone": "ViT-g/14-style DINOv2 giant at patch 16: 40 blocks, width 1536, 24 heads (config.json)",
+      "params": "1135.0M",
+      "input_size": 224,
+      "preprocess": "Resize 256, CenterCrop 224",
+      "resize": 256,
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ],
+      "embedding": "cls",
+      "embed_dim": 1536,
+      "embed_dim_note": "1536 = num_features in config.json",
+      "layers": null,
+      "load": "timm.create_model('hf_hub:prov-gigapath/prov-gigapath', pretrained=True)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf_hub:prov-gigapath/prov-gigapath",
+        "kwargs": {},
+        "random_init_twin": {
+          "arch": "vit_giant_patch14_dinov2",
+          "kwargs": {
+            "img_size": 224,
+            "patch_size": 16,
+            "init_values": 1e-05,
+            "mlp_ratio": 5.33334,
+            "num_classes": 0
+          },
+          "source": "matches the gated repository's config.json (read 2026-11-15): vit_giant_patch14_dinov2, patch 16, embed 1536, depth 40, heads 24, mlp_ratio 5.33334, init_values 1e-5"
+        }
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": "Card: research use only; 'not intended to be used in clinical care or for any clinical decision-making purposes'; 'Any deployed use case of the model --- commercial or otherwise --- is out of scope.' This wording conflicts with the Apache-2.0 tag.",
+      "notes": "Slide-level encoder (gigapath_slide_enc12l768d) is a separate model and out of scope here.",
+      "status": "measured",
+      "shape_check": {
+        "date": "2026-11-15",
+        "backend": "Int8CpuBackend (kernel executor on the host: int8 weights + int8 activations)",
+        "tiles": 0,
+        "inputs": "1 seeded noise tensor — pipeline smoke check, NOT a quality figure",
+        "cosine_vs_float": 0.99922,
+        "ops": 1490,
+        "int8_weight_mib": 1081,
+        "peak_arena_f32": 4285952,
+        "host_s_per_tile": 66.5,
+        "weights": "RANDOM — architecture twin only (see loader.random_init_twin); LayerScale gammas set to 1.0. Says nothing about the trained model.",
+        "params_m": 1135.0
+      },
+      "embedding_note": "config.json global_pool = 'token'",
+      "measured": {
+        "date": "2026-11-15",
+        "dataset": "Kather CRC-VAL-HE-7K (Zenodo 10.5281/zenodo.1214456, CC BY 4.0), 2 tiles per tissue class",
+        "tiles": 18,
+        "backend": "Int8CpuBackend (host kernel executor: int8 weights + int8 activations)",
+        "cosine_vs_float_mean": 0.99765,
+        "cosine_vs_float_min": 0.99566,
+        "peak_arena_f32": 4285952,
+        "int8_weight_mib": 1081,
+        "host_s_per_tile": 91.6,
+        "host_s_note": "single-threaded scalar on a Mac that was running other jobs at the same time (67-209 s per tile); not a board estimate"
+      }
+    },
+    {
+      "name": "prov-gigapath-flash",
+      "hf_id": "prov-gigapath/prov-gigapath-flash",
+      "source": "https://huggingface.co/prov-gigapath/prov-gigapath-flash",
+      "backbone": "ViT-S/16 (DINOv2-small), 12 blocks, 6 heads, SwiGLU MLP, LayerScale",
+      "params": "~22M",
+      "input_size": 224,
+      "preprocess": "Resize 256 (bicubic), CenterCrop 224",
+      "resize": 256,
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ],
+      "embedding": "cls",
+      "embed_dim": 384,
+      "layers": "SwiGLUPacked MLP (mlp_ratio 2048/384), SiLU, LayerScale (init_values 1e-5), no register tokens",
+      "load": "gigapath.tile_encoder.create_model('hf_hub:prov-gigapath/prov-gigapath-flash')  # authors' package registers gigapath_tile_enc_dinov2s",
+      "loader": {
+        "kind": "timm",
+        "id": "prov-gigapath/prov-gigapath-flash",
+        "arch": "vit_small_patch16_224",
+        "weights_file": "pytorch_model.bin",
+        "kwargs": {
+          "img_size": 224,
+          "patch_size": 16,
+          "embed_dim": 384,
+          "depth": 12,
+          "num_heads": 6,
+          "mlp_ratio": 5.333333333333333,
+          "mlp_layer": "timm.layers.SwiGLUPacked",
+          "act_layer": "torch.nn.SiLU",
+          "init_values": 1e-05,
+          "num_classes": 0,
+          "global_pool": "token",
+          "class_token": true,
+          "reg_tokens": 0
+        },
+        "source": "_TILE_ENC_ARGS in github.com/prov-gigapath/prov-gigapath gigapath/tile_encoder.py, read 2026-11-15",
+        "random_init_twin": {
+          "arch": "vit_small_patch16_224",
+          "kwargs": {
+            "img_size": 224,
+            "patch_size": 16,
+            "embed_dim": 384,
+            "depth": 12,
+            "num_heads": 6,
+            "mlp_ratio": 5.333333333333333,
+            "mlp_layer": "timm.layers.SwiGLUPacked",
+            "act_layer": "torch.nn.SiLU",
+            "init_values": 1e-05,
+            "num_classes": 0,
+            "global_pool": "token",
+            "class_token": true,
+            "reg_tokens": 0
+          },
+          "source": "same as loader.source"
+        }
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": "Card: research and reproducibility only; 'not intended to be used in clinical care or for any clinical decision-making purposes'; 'Any deployed use case of the model --- commercial or otherwise --- is out of scope.' This wording conflicts with the Apache-2.0 tag.",
+      "notes": "Lightweight variant of Prov-GigaPath (arXiv 2607.18218). The card gives no accuracy figures and does not say how it was trained. Has its own slide encoder (LongNet, 12 layers, 384-d), out of scope here.",
+      "status": "measured",
+      "measured": {
+        "date": "2026-11-15",
+        "dataset": "Kather CRC-VAL-HE-7K (Zenodo 10.5281/zenodo.1214456, CC BY 4.0), 2 tiles per tissue class",
+        "tiles": 18,
+        "backend": "Int8CpuBackend (host kernel executor: int8 weights + int8 activations)",
+        "cosine_vs_float_mean": 0.99843,
+        "cosine_vs_float_min": 0.99112,
+        "peak_arena_f32": 1184384,
+        "int8_weight_mib": 21,
+        "host_s_per_tile": 1.5
+      }
+    },
+    {
+      "name": "gigatime-flash",
+      "hf_id": "prov-gigatime/gigatime-flash",
+      "source": "https://huggingface.co/prov-gigatime/gigatime-flash",
+      "task": "image-to-image: H&E tile -> virtual multiplex immunofluorescence (mIF) maps",
+      "backbone": "GigaPath-Flash-style ViT-S/16 encoder (LoRA r=8 on qkv/proj) at 256x256 + convolutional decoder (Conv 3x3, ReLU, bilinear 2x upsample, ConvTranspose 2x2/2 skip paths, 1x1 head)",
+      "params": "23.8M (checkpoint, incl. LoRA adapters)",
+      "input_size": 256,
+      "preprocess": "bilinear resize to 256x256 (authors' notebook preprocess_tile)",
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ],
+      "embedding": null,
+      "output": "23 x 256 x 256 logits, sigmoid applied after; 21 protein channels + 2 background (DAPI, TRITC, Cy5, PD-1, CD14, CD4, T-bet, CD34, CD68, CD16, CD11c, CD138, CD20, CD3, CD8, PD-L1, CK, Ki67, Tryptase, Actin-D, Caspase3-D, PHH3-B, Transgelin — order as in config.json)",
+      "layers": "Conv 3x3, ReLU, bilinear 2x Resize (align_corners), ConvTranspose 2x2/2 — NXGraph opcodes 26/27 (2026-11-15)",
+      "load": "model class GigaTIMEFlash defined only in scripts/gigatime_flash_testing.ipynb of github.com/prov-gigatime/GigaTIME; model.pth is a state_dict. Adapted in tools/pathology_archs.py.",
+      "loader": {
+        "kind": "gigatime_flash",
+        "id": "prov-gigatime/gigatime-flash",
+        "weights_file": "model.pth",
+        "apply_sigmoid": true,
+        "channels": [
+          "DAPI",
+          "TRITC",
+          "Cy5",
+          "PD-1_1:200",
+          "CD14",
+          "CD4",
+          "T-bet",
+          "CD34",
+          "CD68_1:100",
+          "CD16",
+          "CD11c",
+          "CD138",
+          "CD20",
+          "CD3_1:1000",
+          "CD8",
+          "PD-L1",
+          "CK_1:150",
+          "Ki67_1:150",
+          "Tryptase",
+          "Actin-D",
+          "Caspase3-D",
+          "PHH3-B",
+          "Transgelin"
+        ],
+        "source": "config.json + scripts/gigatime_flash_testing.ipynb, read 2026-11-15"
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": "Card: research and reproducibility only; 'not intended to be used in clinical care or for any clinical decision-making purposes'; 'Any deployed use case of the model --- commercial or otherwise --- is out of scope.'; not a medical device, diagnostic or clinical-support tool.",
+      "notes": "Different model type from the rest of this list: its output is a dense 23-channel map per tile, not an embedding, so quality must be compared per channel (e.g. correlation / error of the maps), not by embedding cosine. Original GigaTIME (prov-gigatime/GigaTIME) is a UNet++ CNN, also not yet supported. The checkpoint carries a trained LoRA adapter on the patch-embedding conv that the authors' notebook does not load; the export follows the notebook and reports the output difference.",
+      "status": "measured",
+      "resize": 256,
+      "resample": "bilinear",
+      "measured": {
+        "date": "2026-11-15",
+        "dataset": "Kather CRC-VAL-HE-7K (Zenodo 10.5281/zenodo.1214456, CC BY 4.0), 2 tiles per tissue class; tiles resized 224->256 bilinear",
+        "tiles": 18,
+        "backend": "Int8CpuBackend (host kernel executor: int8 weights + int8 activations)",
+        "metric": "per-channel Pearson r of the int8 vs float probability maps (23 x 256 x 256)",
+        "channel_r_mean": 0.99678,
+        "channel_r_min": 0.97404,
+        "worst_channel": "CK_1:150",
+        "max_abs_prob_diff": 0.2198,
+        "peak_arena_f32": 4063232,
+        "int8_weight_mib": 22,
+        "host_s_per_tile": 2.4,
+        "patch_embed_lora_gap": "merging the patch-embed LoRA adapter the authors' notebook ignores moves the FLOAT output by up to 0.7717 (mean 0.00325) on the first tile — larger than the int8 error; which variant is right is for the authors to say"
+      }
+    },
+    {
+      "name": "h-optimus-0",
+      "hf_id": "bioptimus/H-optimus-0",
+      "source": "https://huggingface.co/bioptimus/H-optimus-0",
+      "backbone": "vision transformer (variant not named on card)",
+      "params": "1.1B",
+      "input_size": 224,
+      "preprocess": "tiles at 0.5 microns per pixel",
+      "mean": [
+        0.707223,
+        0.578729,
+        0.703617
+      ],
+      "std": [
+        0.211883,
+        0.230117,
+        0.177517
+      ],
+      "embedding": null,
+      "embed_dim": 1536,
+      "layers": "init_values=1e-5 (LayerScale), dynamic_img_size=False",
+      "load": "timm.create_model('hf-hub:bioptimus/H-optimus-0', pretrained=True, init_values=1e-5, dynamic_img_size=False)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:bioptimus/H-optimus-0",
+        "kwargs": {
+          "init_values": 1e-05
+        }
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": "No commercial or clinical restriction stated. Provided 'as-is'; 'not been reviewed, certified, or approved by any regulatory body'; healthcare use must undergo independent validation.",
+      "status": "candidate"
+    },
+    {
+      "name": "h0-mini",
+      "hf_id": "bioptimus/H0-mini",
+      "source": "https://huggingface.co/bioptimus/H0-mini",
+      "backbone": "ViT-B/14, distilled from H-optimus-0",
+      "params": "85.7M",
+      "input_size": 224,
+      "mean": null,
+      "std": null,
+      "embedding": "cls (recommended); cls+mean_patch optional",
+      "embed_dim": 768,
+      "layers": "SwiGLUPacked MLP, SiLU; 5 prefix tokens (output is 261 tokens for 256 patches)",
+      "load": "timm.create_model('hf-hub:bioptimus/H0-mini', pretrained=True, mlp_layer=timm.layers.SwiGLUPacked, act_layer=torch.nn.SiLU)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:bioptimus/H0-mini",
+        "kwargs": {
+          "mlp_layer": "timm.layers.SwiGLUPacked",
+          "act_layer": "torch.nn.SiLU"
+        }
+      },
+      "licence": "cc-by-nc-nd-4.0",
+      "gated": true,
+      "use_terms": "No commercial use without a separate licence. No derivatives; the card says distillation-based derivatives may not be shared.",
+      "status": "candidate"
+    },
+    {
+      "name": "uni",
+      "hf_id": "MahmoodLab/UNI",
+      "source": "https://huggingface.co/MahmoodLab/UNI",
+      "backbone": "ViT-L/16 (DINOv2)",
+      "params": "0.3B",
+      "input_size": 224,
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ],
+      "embedding": "cls",
+      "embed_dim": 1024,
+      "layers": "LayerScale (init_values=1e-5), MLP FFN, dynamic_img_size=True",
+      "load": "timm.create_model('hf-hub:MahmoodLab/uni', pretrained=True, init_values=1e-5, dynamic_img_size=True)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:MahmoodLab/uni",
+        "kwargs": {
+          "init_values": 1e-05
+        },
+        "random_init_twin": {
+          "arch": "vit_large_patch16_224",
+          "kwargs": {
+            "img_size": 224,
+            "patch_size": 16,
+            "init_values": 1e-05,
+            "num_classes": 0
+          },
+          "source": "model card, manual-load alternative"
+        }
+      },
+      "licence": "cc-by-nc-nd-4.0",
+      "gated": true,
+      "use_terms": "Non-commercial academic research only; commercial use prohibited without prior approval.",
+      "status": "candidate"
+    },
+    {
+      "name": "uni2-h",
+      "hf_id": "MahmoodLab/UNI2-h",
+      "source": "https://huggingface.co/MahmoodLab/UNI2-h",
+      "backbone": "custom ViT-H/14 (DINOv2), depth 24, 24 heads",
+      "params": "681M",
+      "input_size": 224,
+      "mean": [
+        0.485,
+        0.456,
+        0.406
+      ],
+      "std": [
+        0.229,
+        0.224,
+        0.225
+      ],
+      "embedding": "cls",
+      "embed_dim": 1536,
+      "layers": "SwiGLUPacked MLP (mlp_ratio 2.66667*2), SiLU, LayerScale (init_values=1e-5), reg_tokens=8, no_embed_class=True, dynamic_img_size=True",
+      "load": "timm.create_model('hf-hub:MahmoodLab/UNI2-h', pretrained=True, img_size=224, patch_size=14, depth=24, num_heads=24, init_values=1e-5, embed_dim=1536, mlp_ratio=2.66667*2, num_classes=0, no_embed_class=True, mlp_layer=SwiGLUPacked, act_layer=SiLU, reg_tokens=8, dynamic_img_size=True)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:MahmoodLab/UNI2-h",
+        "kwargs": {
+          "mlp_layer": "timm.layers.SwiGLUPacked",
+          "act_layer": "torch.nn.SiLU",
+          "img_size": 224,
+          "patch_size": 14,
+          "depth": 24,
+          "num_heads": 24,
+          "init_values": 1e-05,
+          "embed_dim": 1536,
+          "mlp_ratio": 5.33334,
+          "num_classes": 0,
+          "no_embed_class": true,
+          "reg_tokens": 8
+        }
+      },
+      "licence": "cc-by-nc-nd-4.0",
+      "gated": true,
+      "use_terms": "Non-commercial academic research only; commercial use prohibited without prior approval.",
+      "status": "candidate"
+    },
+    {
+      "name": "virchow",
+      "hf_id": "paige-ai/Virchow",
+      "source": "https://huggingface.co/paige-ai/Virchow",
+      "backbone": "ViT-H/14, 32 layers, 16 heads",
+      "params": "632M",
+      "input_size": 224,
+      "mean": null,
+      "std": null,
+      "embedding": "cls+mean_patch",
+      "embed_dim": 2560,
+      "embed_dim_note": "1280 per token; class token concatenated with mean patch token",
+      "layers": "SwiGLUPacked MLP, SiLU, LayerScale",
+      "load": "timm.create_model('hf-hub:paige-ai/Virchow', pretrained=True, mlp_layer=SwiGLUPacked, act_layer=torch.nn.SiLU)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:paige-ai/Virchow",
+        "kwargs": {
+          "mlp_layer": "timm.layers.SwiGLUPacked",
+          "act_layer": "torch.nn.SiLU"
+        }
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": "Apache-2.0 with additional terms. 'not intended for use in medical diagnosis, treatment, or prevention of disease of real patients.'",
+      "status": "candidate"
+    },
+    {
+      "name": "virchow2",
+      "hf_id": "paige-ai/Virchow2",
+      "source": "https://huggingface.co/paige-ai/Virchow2",
+      "backbone": "ViT-H/14, 32 layers, 16 heads, 4 register tokens",
+      "params": "632M",
+      "input_size": 224,
+      "mean": null,
+      "std": null,
+      "embedding": "cls+mean_patch",
+      "embed_dim": 2560,
+      "embed_dim_note": "1280 per token; patch mean skips the 4 register tokens (tokens 1-4)",
+      "layers": "SwiGLUPacked MLP, SiLU, LayerScale, 4 register tokens",
+      "load": "timm.create_model('hf-hub:paige-ai/Virchow2', pretrained=True, mlp_layer=SwiGLUPacked, act_layer=torch.nn.SiLU)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:paige-ai/Virchow2",
+        "kwargs": {
+          "mlp_layer": "timm.layers.SwiGLUPacked",
+          "act_layer": "torch.nn.SiLU"
+        }
+      },
+      "licence": "cc-by-nc-nd-4.0",
+      "gated": true,
+      "use_terms": "Academic non-commercial research only; commercial use prohibited without prior approval; diagnosis or treatment use prohibited; 'not intended for diagnosis of real patients'.",
+      "status": "candidate"
+    },
+    {
+      "name": "hibou-b",
+      "hf_id": "histai/hibou-b",
+      "source": "https://huggingface.co/histai/hibou-b",
+      "backbone": "ViT-B, custom DINOv2 with register tokens (count not stated)",
+      "params": "85.7M",
+      "input_size": null,
+      "mean": null,
+      "std": null,
+      "embedding": null,
+      "embed_dim": null,
+      "layers": "register tokens; custom model code",
+      "load": "transformers AutoModel.from_pretrained('histai/hibou-b', trust_remote_code=True)",
+      "loader": {
+        "kind": "transformers",
+        "id": "histai/hibou-b",
+        "trust_remote_code": true,
+        "remote_code_reviewed": false
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": null,
+      "notes": "Loads through repository-supplied code (trust_remote_code), not plain timm; read that code before running it.",
+      "status": "candidate"
+    },
+    {
+      "name": "hibou-l",
+      "hf_id": "histai/hibou-L",
+      "source": "https://huggingface.co/histai/hibou-L",
+      "backbone": "ViT-L, custom DINOv2 with register tokens (count not stated)",
+      "params": "0.3B",
+      "input_size": null,
+      "mean": null,
+      "std": null,
+      "embedding": null,
+      "embed_dim": null,
+      "layers": "register tokens; custom model code",
+      "load": "transformers AutoModel.from_pretrained('histai/hibou-L', trust_remote_code=True)",
+      "loader": {
+        "kind": "transformers",
+        "id": "histai/hibou-L",
+        "trust_remote_code": true,
+        "remote_code_reviewed": false
+      },
+      "licence": "apache-2.0",
+      "gated": true,
+      "use_terms": null,
+      "notes": "Loads through repository-supplied code (trust_remote_code), not plain timm; read that code before running it.",
+      "status": "candidate"
+    },
+    {
+      "name": "phikon",
+      "hf_id": "owkin/phikon",
+      "source": "https://huggingface.co/owkin/phikon",
+      "backbone": "ViT-B (iBOT)",
+      "params": "85.8M",
+      "input_size": 224,
+      "mean": null,
+      "std": null,
+      "embedding": null,
+      "embed_dim": null,
+      "layers": null,
+      "load": "transformers AutoModel.from_pretrained('owkin/phikon')",
+      "loader": {
+        "kind": "transformers",
+        "id": "owkin/phikon"
+      },
+      "licence": "other (Owkin non-commercial license)",
+      "gated": false,
+      "use_terms": "Non-commercial per the licence name; the licence text itself was not read.",
+      "status": "measured",
+      "smoke": {
+        "date": "2026-11-15",
+        "backend": "Int8CpuBackend (kernel executor on the host: int8 weights + int8 activations)",
+        "tiles": 0,
+        "inputs": "1 seeded noise tensor — pipeline smoke check, NOT a quality figure",
+        "cosine_vs_float": 0.99966,
+        "ops": 430,
+        "int8_weight_mib": 82,
+        "peak_arena_f32": 1989720,
+        "host_s_per_tile": 5.3,
+        "weights": "real (downloaded, ungated)"
+      },
+      "measured": {
+        "date": "2026-11-15",
+        "dataset": "Kather CRC-VAL-HE-7K (Zenodo 10.5281/zenodo.1214456, CC BY 4.0), 2 tiles per tissue class",
+        "tiles": 18,
+        "backend": "Int8CpuBackend (host kernel executor: int8 weights + int8 activations)",
+        "cosine_vs_float_mean": 0.99941,
+        "cosine_vs_float_min": 0.99856,
+        "peak_arena_f32": 1989720,
+        "int8_weight_mib": 82,
+        "host_s_per_tile": 5.2
+      }
+    },
+    {
+      "name": "phikon-v2",
+      "hf_id": "owkin/phikon-v2",
+      "source": "https://huggingface.co/owkin/phikon-v2",
+      "backbone": "ViT-L/16 (DINOv2), 16 heads",
+      "params": "0.3B",
+      "input_size": null,
+      "mean": null,
+      "std": null,
+      "embedding": "cls",
+      "embed_dim": 1024,
+      "layers": "MLP FFN",
+      "load": "transformers AutoModel.from_pretrained('owkin/phikon-v2')",
+      "loader": {
+        "kind": "transformers",
+        "id": "owkin/phikon-v2"
+      },
+      "licence": "other (Owkin non-commercial licence)",
+      "gated": false,
+      "use_terms": "Non-commercial per the licence name; the licence text itself was not read.",
+      "status": "candidate"
+    },
+    {
+      "name": "conch",
+      "hf_id": "MahmoodLab/CONCH",
+      "source": "https://huggingface.co/MahmoodLab/CONCH",
+      "backbone": "vision-language; vision encoder ViT-B/16",
+      "params": "90M vision, 110M text",
+      "input_size": null,
+      "mean": null,
+      "std": null,
+      "embedding": "encode_image(proj_contrast=False, normalize=False) for probing/MIL",
+      "embed_dim": null,
+      "layers": null,
+      "load": "conch.open_clip_custom.create_model_from_pretrained('conch_ViT-B-16', 'hf_hub:MahmoodLab/conch')",
+      "loader": null,
+      "licence": "cc-by-nc-nd-4.0",
+      "gated": true,
+      "use_terms": "Non-commercial academic research only; commercial use prohibited without prior approval.",
+      "notes": "Only the vision tower is a target here.",
+      "status": "candidate"
+    },
+    {
+      "name": "lunit-dino-vit-s",
+      "hf_id": "1aurent/vit_small_patch16_224.lunit_dino",
+      "source": "https://huggingface.co/1aurent/vit_small_patch16_224.lunit_dino",
+      "backbone": "ViT-S/16 (DINO)",
+      "params": "21.1M",
+      "input_size": 224,
+      "mean": null,
+      "std": null,
+      "embedding": null,
+      "embed_dim": null,
+      "layers": null,
+      "load": "timm.create_model('hf-hub:1aurent/vit_small_patch16_224.lunit_dino', pretrained=True)",
+      "loader": {
+        "kind": "timm",
+        "id": "hf-hub:1aurent/vit_small_patch16_224.lunit_dino",
+        "kwargs": {},
+        "random_init_twin": {
+          "arch": "vit_small_patch16_224",
+          "kwargs": {
+            "num_classes": 0
+          },
+          "source": "model id"
+        }
+      },
+      "licence": "lunit-non-commercial",
+      "gated": false,
+      "use_terms": "Non-commercial per the licence name; the licence text itself was not read.",
+      "notes": "Third-party re-upload of lunit-io/benchmark-ssl-pathology.",
+      "status": "measured",
+      "smoke": {
+        "date": "2026-11-15",
+        "backend": "Int8CpuBackend (kernel executor on the host: int8 weights + int8 activations)",
+        "tiles": 0,
+        "inputs": "1 seeded noise tensor — pipeline smoke check, NOT a quality figure",
+        "cosine_vs_float": 0.99978,
+        "ops": 370,
+        "int8_weight_mib": 21,
+        "peak_arena_f32": 1070124,
+        "host_s_per_tile": 1.4,
+        "weights": "real (downloaded, ungated)"
+      },
+      "measured": {
+        "date": "2026-11-15",
+        "dataset": "Kather CRC-VAL-HE-7K (Zenodo 10.5281/zenodo.1214456, CC BY 4.0), 2 tiles per tissue class",
+        "tiles": 18,
+        "backend": "Int8CpuBackend (host kernel executor: int8 weights + int8 activations)",
+        "cosine_vs_float_mean": 0.99949,
+        "cosine_vs_float_min": 0.99906,
+        "peak_arena_f32": 1070124,
+        "int8_weight_mib": 21,
+        "host_s_per_tile": 1.5
+      }
+    },
+    {
+      "name": "ctranspath",
+      "hf_id": "jamesdolezal/CTransPath",
+      "source": "https://huggingface.co/jamesdolezal/CTransPath",
+      "backbone": null,
+      "params": null,
+      "input_size": null,
+      "mean": null,
+      "std": null,
+      "embedding": null,
+      "embed_dim": null,
+      "layers": null,
+      "load": null,
+      "loader": null,
+      "licence": "gpl-3.0",
+      "gated": false,
+      "use_terms": null,
+      "notes": "UNOFFICIAL upload, not verified by the original authors (github.com/Xiyue-Wang/TransPath). Swin-family backbone: windowed attention is outside the first project's compiler scope.",
+      "status": "candidate"
+    }
+  ]
+}

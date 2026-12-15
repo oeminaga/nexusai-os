@@ -1,0 +1,320 @@
+{
+  "info": {
+    "_postman_id": "nexusai-os-mgmt-api-v1",
+    "name": "NexusAI OS Management API",
+    "description": "Drop-in Postman collection for an MDM platform integrating with a NexusAI OS device.\n\n**Auth:** mTLS — configure your Postman certificate under *Settings → Certificates* with the client cert + key + CA bundle issued from `tools/miot-provision`.\n\n**Variables to set:**\n- `host` — device hostname or IP (default: `sensor-01.local`)\n- `port` — device HTTPS port (default: `8443`)\n- `nonce_hex` — 16-char hex nonce for attestation quotes (set per-request via Tests script if you want it auto-generated)\n\nSee [`docs/api/README.md`](https://github.com/oeminaga/nexusai-os/blob/main/docs/api/README.md) for the full integration guide.\n\n**Status (2026-09-29): specified but not yet served** — mgmt_api::init() has no caller.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "host",
+      "value": "sensor-01.local",
+      "type": "string"
+    },
+    {
+      "key": "port",
+      "value": "8443",
+      "type": "string"
+    },
+    {
+      "key": "nonce_hex",
+      "value": "0102030405060708",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Discovery",
+      "item": [
+        {
+          "name": "Get OpenAPI spec",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "https://{{host}}:{{port}}/api/v1/openapi.yaml",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "api",
+                "v1",
+                "openapi.yaml"
+              ]
+            },
+            "description": "Pull the spec the device is actually serving.  Required scope: SCOPE_DEVICE_STATUS.\n\nArchive a SHA-256 of the response alongside your kernel image release; future audits compare against this hash to detect unauthorised in-place modification of the API surface."
+          }
+        },
+        {
+          "name": "Get GraphQL SDL",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "https://{{host}}:{{port}}/api/v1/schema.graphql",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "api",
+                "v1",
+                "schema.graphql"
+              ]
+            },
+            "description": "Pull the GraphQL schema the device is actually serving.  Required scope: SCOPE_DEVICE_STATUS."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Device status",
+      "item": [
+        {
+          "name": "GET /api/v1/status",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "https://{{host}}:{{port}}/api/v1/status",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "api",
+                "v1",
+                "status"
+              ]
+            },
+            "description": "Device status snapshot — uptime, kernel version, ops-bundle status.\n\nRequired scope: SCOPE_DEVICE_STATUS."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "code": 200,
+              "status": "OK",
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"device_id\": \"DigiCyst/1.0\",\n  \"kernel_version\": \"0.6.0\",\n  \"uptime_secs\": 12847,\n  \"ssh_host_key_fp\": \"\",\n  \"ops_bundle_status\": \"installed\",\n  \"attestation_pubkey_present\": true\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Audit log",
+      "item": [
+        {
+          "name": "GET /api/v1/audit?count=100",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "https://{{host}}:{{port}}/api/v1/audit?count=100",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "api",
+                "v1",
+                "audit"
+              ],
+              "query": [
+                {
+                  "key": "count",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "Recent audit-log entries (HIPAA §164.312(b)).\n\nRequired scope: SCOPE_AUDIT_READ.\n\n`data_hash` is a CRC32 — never the underlying payload."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Attestation",
+      "item": [
+        {
+          "name": "GET /api/v1/attest/pubkey",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "https://{{host}}:{{port}}/api/v1/attest/pubkey",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "api",
+                "v1",
+                "attest",
+                "pubkey"
+              ]
+            },
+            "description": "Platform attestation pubkey (32-byte raw Ed25519, hex-encoded).\n\nRequired scope: SCOPE_DEVICE_STATUS.\n\nUse for offline verification of attestation quotes; archive in your compliance evidence store at provisioning time."
+          }
+        }
+      ]
+    },
+    {
+      "name": "GraphQL",
+      "item": [
+        {
+          "name": "POST /graphql — DeviceStatus",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"operationName\": \"DeviceStatus\"\n}"
+            },
+            "url": {
+              "raw": "https://{{host}}:{{port}}/graphql",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "graphql"
+              ]
+            },
+            "description": "Persisted-query GraphQL request.  The kernel ignores any `query`/`mutation` string; only `operationName` matters.\n\nSee [`docs/api/schema.graphql`](https://github.com/oeminaga/nexusai-os/blob/main/docs/api/schema.graphql) for the full operation catalogue."
+          }
+        },
+        {
+          "name": "POST /graphql — AuditEntries",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"operationName\": \"AuditEntries\",\n  \"variables\": { \"count\": 50 }\n}"
+            },
+            "url": {
+              "raw": "https://{{host}}:{{port}}/graphql",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "graphql"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /graphql — AttestationPubkey",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"operationName\": \"AttestationPubkey\"\n}"
+            },
+            "url": {
+              "raw": "https://{{host}}:{{port}}/graphql",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "graphql"
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /graphql — AttestationQuote",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"operationName\": \"AttestationQuote\",\n  \"variables\": { \"nonceHex\": \"{{nonce_hex}}\" }\n}"
+            },
+            "url": {
+              "raw": "https://{{host}}:{{port}}/graphql",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "graphql"
+              ]
+            },
+            "description": "Sign an attestation quote with the supplied nonce.\n\nThe response shape is documented in `docs/api/schema.graphql`'s `AttestationQuote` type — 8 PCR hex strings, the nonce that was signed, and a 64-byte Ed25519 signature.  Verify off-device against the previously-captured `AttestationPubkey`."
+          }
+        }
+      ]
+    },
+    {
+      "name": "Mutations (TODO — see README)",
+      "item": [
+        {
+          "name": "POST /api/v1/manifests/net-policy (NOT YET WIRED)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/octet-stream"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "<binary NPMF manifest blob>"
+            },
+            "url": {
+              "raw": "https://{{host}}:{{port}}/api/v1/manifests/net-policy",
+              "protocol": "https",
+              "host": [
+                "{{host}}"
+              ],
+              "port": "{{port}}",
+              "path": [
+                "api",
+                "v1",
+                "manifests",
+                "net-policy"
+              ]
+            },
+            "description": "**Not yet wired** — see [`docs/api/README.md` § Mutations: TODO](https://github.com/oeminaga/nexusai-os/blob/main/docs/api/README.md#mutations-todo).\n\nUntil the HTTPS server gains multipart/octet-stream body parsing, push manifests via the gRPC channel using `miot-provision fleet net-policy-push`."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+// US Doppler (spec §5, phase 4): the spectrogram reuses the DSA widget on
+// the flow channel (pleth stands in for the Doppler audio/flow signal in
+// simulation).
+window "US Doppler" accent=green
+  alarm_bar
+  row
+    image src=us_frame label="B-mode" h=300
+    col
+      spectrogram src=pleth fmax=50 palette=heat h=200 label="Spectral"
+      vital src=hr color=ecg label="HR"

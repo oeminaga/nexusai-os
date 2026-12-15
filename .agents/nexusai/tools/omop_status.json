@@ -1,0 +1,20 @@
+{
+  "name": "omop_status",
+  "description": "OMOP CDM warehouse setup / supported-tables info.",
+  "parameters": {},
+  "cli_template": "omop status",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "show omop warehouse status",
+    "omop cdm setup info"
+  ],
+  "tags": [
+    "omop",
+    "medical"
+  ],
+  "aliases": [
+    "omop_info",
+    "omop_help"
+  ]
+}

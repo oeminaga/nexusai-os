@@ -1,0 +1,20 @@
+{
+  "name": "uname",
+  "description": "Kernel/build identification string.",
+  "parameters": {},
+  "cli_template": "uname",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show kernel build identification",
+    "get the device identification",
+    "device identity",
+    "what board is this",
+    "what device is this",
+    "uname"
+  ],
+  "tags": [
+    "system"
+  ],
+  "aliases": []
+}

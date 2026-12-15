@@ -1,0 +1,33 @@
+{
+  "name": "web_search",
+  "description": "Search the web via the configured endpoint.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "web-search {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "egress": true,
+  "examples": [
+    "search the web for rk3588 docs",
+    "look this up online",
+    "web search for aarch64 boot issues"
+  ],
+  "tags": [
+    "search",
+    "web"
+  ],
+  "aliases": [
+    "search",
+    "websearch",
+    "internet_search",
+    "search_web",
+    "google"
+  ],
+  "preconditions": [
+    "net.link = up"
+  ]
+}

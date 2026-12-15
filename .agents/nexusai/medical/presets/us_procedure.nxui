@@ -1,0 +1,9 @@
+// US-guided procedure (spec §5, phase 4).
+window "US procedure" accent=green
+  alarm_bar
+  row
+    image src=us_frame label="B-mode" h=360
+    col
+      vital src=hr color=ecg label="HR"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital_group src=nibp layout=bp color=temp label="NIBP"

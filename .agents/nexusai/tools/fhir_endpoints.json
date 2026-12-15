@@ -1,0 +1,20 @@
+{
+  "name": "fhir_endpoints",
+  "description": "List exposed FHIR R4 endpoint URLs.",
+  "parameters": {},
+  "cli_template": "fhir-endpoints",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "list fhir endpoints",
+    "show exposed fhir routes"
+  ],
+  "tags": [
+    "fhir",
+    "medical"
+  ],
+  "aliases": [
+    "list_fhir_endpoints",
+    "fhir_routes"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+ "summary": "NICU: ECG, pleth and resp with incubator values and A/B/D event counts.",
+ "keywords": [
+  "nicu",
+  "neonatal",
+  "baby",
+  "incubator",
+  "apnea"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr",
+  "spo2",
+  "rr"
+ ],
+ "demo_scenario": "nicu"
+}

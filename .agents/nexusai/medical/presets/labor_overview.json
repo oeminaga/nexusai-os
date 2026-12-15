@@ -1,0 +1,1 @@
+{"summary": "Labor overview: fetal heart rate over uterine activity with maternal HR, SpO2 and pulse, event buttons, event counts and a timeline.", "keywords": ["labor", "labour", "delivery", "maternal", "obstetric", "monitor"], "family": "monitoring", "required": ["hr"], "demo_scenario": "ctg"}

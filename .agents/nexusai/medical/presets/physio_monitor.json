@@ -1,0 +1,1 @@
+{"summary": "General physiological monitor: ECG, respiration, EEG and EMG waves with HR, HRV, RR, SpO2, EDA, core and skin temperature and glucose.", "keywords": ["physiological","physio","eeg","emg","hrv","eda","glucose","monitor"], "family": "monitoring", "required": ["hr","spo2","rr","temp_core"], "demo_scenario": "demo"}

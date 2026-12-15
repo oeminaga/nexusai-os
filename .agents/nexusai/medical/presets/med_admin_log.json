@@ -1,0 +1,12 @@
+{
+ "summary": "Medication administration log with the MAR grid.",
+ "keywords": [
+  "medication",
+  "mar",
+  "drug",
+  "administration",
+  "dose"
+ ],
+ "family": "form",
+ "required": []
+}

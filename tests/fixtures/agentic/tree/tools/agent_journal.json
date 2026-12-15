@@ -1,0 +1,17 @@
+{
+  "name": "agent_journal",
+  "description": "Recent agent action journal entries.",
+  "parameters": {},
+  "cli_template": "agent journal",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "journal anything suspicious",
+    "write a journal note"
+  ],
+  "tags": [
+    "agent",
+    "journal"
+  ],
+  "aliases": []
+}

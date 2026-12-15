@@ -1,0 +1,526 @@
+#!/usr/bin/expect -f
+set timeout 600
+set log_path ".state/tests/console-chat.expect.log"
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+set qemu_cpu "max"
+if {[info exists env(TEST_QEMU_CPU)]} {
+    set qemu_cpu $env(TEST_QEMU_CPU)
+}
+
+set qemu_accel "tcg"
+if {[info exists env(TEST_QEMU_ACCEL)]} {
+    set qemu_accel $env(TEST_QEMU_ACCEL)
+}
+
+set qemu_smp "1"
+if {[info exists env(TEST_QEMU_SMP)]} {
+    set qemu_smp $env(TEST_QEMU_SMP)
+}
+
+set qemu_mem_mb "2048"
+if {[info exists env(TEST_QEMU_MEM_MB)]} {
+    set qemu_mem_mb $env(TEST_QEMU_MEM_MB)
+}
+
+proc run_cli_command {command response_pattern timeout_message eof_message} {
+    send "$command\r"
+    expect {
+        -re $response_pattern {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+proc run_cli_command_no_output {command timeout_message eof_message} {
+    send "$command\r"
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu $qemu_cpu \
+    -accel $qemu_accel \
+    -smp $qemu_smp \
+    -m $qemu_mem_mb \
+    -display none \
+    -monitor none \
+    -drive if=none,file=.state/llm-preloaded-encrypted.img,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-gpu-pci,xres=1280,yres=800 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev user,id=net0 \
+    -serial stdio \
+    -kernel .state/llm-target-enc/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-chat: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+run_cli_command "what can you do here" {(?i)console: (plain english routing is enabled|i can inspect status)} "test-console-chat: capabilities timeout" "test-console-chat: QEMU exited during capabilities"
+run_cli_command "show me the agent status" {AGENT available=1} "test-console-chat: agent status chat timeout" "test-console-chat: QEMU exited during agent status chat"
+run_cli_command "enable the agent" {agent: control plane enabled in staged mode} "test-console-chat: agent enable chat timeout" "test-console-chat: QEMU exited during agent enable chat"
+run_cli_command "help me with configuration of firewall" {agent: question -> Firewall: choose action} "test-console-chat: guided firewall help phrasing timeout" "test-console-chat: QEMU exited during guided firewall help phrasing"
+run_cli_command "cancel this" {agent: guided workflow cancelled} "test-console-chat: guided firewall help phrasing cancel timeout" "test-console-chat: QEMU exited during guided firewall help phrasing cancel"
+run_cli_command "confgure firewall?" {agent: question -> Firewall: choose action} "test-console-chat: guided firewall question timeout" "test-console-chat: QEMU exited during guided firewall"
+run_cli_command "synchronize time" {agent: question -> Run NTP time sync now\? yes/no} "test-console-chat: guided workflow switch to time timeout" "test-console-chat: QEMU exited during guided workflow switch to time"
+run_cli_command "no thanks" {agent: time/date workflow cancelled} "test-console-chat: guided time cancel timeout" "test-console-chat: QEMU exited during guided time cancel"
+run_cli_command "confgure firewall?" {agent: question -> Firewall: choose action} "test-console-chat: guided firewall restart timeout" "test-console-chat: QEMU exited during guided firewall restart"
+run_cli_command "a;;pw frozen" {agent: question -> Firewall: which protocol should this rule use} "test-console-chat: guided firewall typo action timeout" "test-console-chat: QEMU exited during guided firewall typo action"
+run_cli_command "go back please" {agent: question -> Firewall: choose action} "test-console-chat: guided firewall back timeout" "test-console-chat: QEMU exited during guided firewall back"
+run_cli_command "cancel this" {agent: guided workflow cancelled} "test-console-chat: guided firewall cancel timeout" "test-console-chat: QEMU exited during guided firewall cancel"
+run_cli_command "monitor the system" {domain=monitoring} "test-console-chat: monitoring dashboard timeout" "test-console-chat: QEMU exited during monitoring dashboard"
+run_cli_command "schedule firewall audit every 5 minutes" {agent: question -> Schedule: run this job once now too\? yes/no} "test-console-chat: schedule run-now question timeout" "test-console-chat: QEMU exited during schedule workflow"
+run_cli_command "no thanks" {agent: question -> Schedule is ready\. Create this recurring job\? yes/no} "test-console-chat: schedule confirm timeout" "test-console-chat: QEMU exited during schedule confirm"
+run_cli_command "yes please" {agent: scheduled job [0-9]+ kind=firewall-audit every_minutes=5} "test-console-chat: schedule create timeout" "test-console-chat: QEMU exited during schedule create"
+run_cli_command "agent jobs" {agent job [0-9]+: kind=firewall-audit every_minutes=5} "test-console-chat: agent jobs timeout" "test-console-chat: QEMU exited during agent jobs"
+run_cli_command "agent dashboard" {agent: dashboard -> /var/log/agent-dashboard\.latest} "test-console-chat: agent dashboard timeout" "test-console-chat: QEMU exited during agent dashboard"
+run_cli_command "agnt staus" {AGENT available=1} "test-console-chat: corrected command timeout" "test-console-chat: QEMU exited during corrected command"
+run_cli_command "the location" {console: please specify what location you mean; for weather use 'weather <location>' or 'weather in <city>'\.} "test-console-chat: article phrase correction timeout" "test-console-chat: QEMU exited during article phrase correction"
+run_cli_command "the location?" {console: please specify what location you mean; for weather use 'weather <location>' or 'weather in <city>'\.} "test-console-chat: vague location clarification timeout" "test-console-chat: QEMU exited during vague location clarification"
+run_cli_command "hello" {Hello\. The OS agent is ready\.} "test-console-chat: llm greeting timeout" "test-console-chat: QEMU exited during llm greeting"
+run_cli_command "ello" {Hello\. The OS agent is ready\.} "test-console-chat: fuzzy llm greeting timeout" "test-console-chat: QEMU exited during fuzzy llm greeting"
+send "whoa re you?\r"
+expect {
+    -re {console: plan 1/1 -> answer with OS agent} {}
+    timeout {
+        puts "test-console-chat: identity plan timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during identity plan"
+        exit 1
+    }
+}
+expect {
+    -re {console: (I am the OS agent for NexusAI\.|I am operating normally and ready to help\.)} {}
+    timeout {
+        puts "test-console-chat: identity timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during identity reply"
+        exit 1
+    }
+}
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-chat: identity prompt return timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited after identity reply"
+        exit 1
+    }
+}
+send "how are you?\r"
+expect {
+    -re {console: plan 1/1 -> answer with OS agent} {}
+    timeout {
+        puts "test-console-chat: wellbeing plan timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during wellbeing plan"
+        exit 1
+    }
+}
+expect {
+    -re {console: I am operating normally and ready to help\.} {}
+    timeout {
+        puts "test-console-chat: wellbeing timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during wellbeing reply"
+        exit 1
+    }
+}
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-chat: wellbeing prompt return timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited after wellbeing reply"
+        exit 1
+    }
+}
+# Threat scan chat: the predictive CPU-admission gate (resource.rs) can
+# legitimately DEFER the background workflow while the model-load window is
+# still hot ("workflow could not be queued").  That is the gate working as
+# designed, so retry until the machine cools and the queue accepts.
+set scan_queued 0
+for {set scan_attempt 0} {$scan_attempt < 24} {incr scan_attempt} {
+    send "scan for viruses in models\r"
+    expect {
+        -re {agent: queued background workflow scan} {
+            set scan_queued 1
+            break
+        }
+        -re {agent: workflow could not be queued} {
+            after 5000
+            continue
+        }
+        timeout {
+            puts "test-console-chat: threat scan chat timeout"
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts "test-console-chat: QEMU exited during threat scan chat"
+            exit 1
+        }
+    }
+}
+if {!$scan_queued} {
+    puts "test-console-chat: threat scan never queued (admission gate stayed closed)"
+    send "\001x"
+    exit 1
+}
+# consume the trailing prompt after the accepted queue
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-chat: threat scan chat timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during threat scan chat"
+        exit 1
+    }
+}
+run_cli_command "show me the llm status" {LLM engine loaded=1 pack_kb=[1-9][0-9]* .*generated=[0-9]+ error=none} "test-console-chat: llm status chat timeout" "test-console-chat: QEMU exited during llm status chat"
+# 2026-10-24 (operator ruling "never deterministic"): "get mem" matched no
+# intent and no imperative verb and fell through to generic LLM chat;
+# memory phrasings must now ALWAYS engage the plan-DAG path and let the
+# planner pick the tool.  The model-independent witness is the plan-prompt
+# banner printed before authoring; the authoring infer is then cancelled
+# so the test does not depend on what the local model would author.  The
+# cancel must wait for the PREFILL spinner: bytes sent during the earlier
+# plan-prefix warm are discarded at the warm/authoring phase transition,
+# while the streaming scaffold polls cancel every 4th prefill callback
+# (cli.rs console_streaming_infer).  Cancel with Ctrl-X (\030), NOT
+# Ctrl-C: with -serial stdio the pty line discipline turns \003 into
+# SIGINT for the QEMU process itself (test_cancel_busy uses \x18 for the
+# same reason).
+send "get mem\r"
+expect {
+    -re {console: plan prompt [0-9]+ B} {}
+    timeout {
+        puts "test-console-chat: get mem did not reach the planner"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during get mem plan"
+        exit 1
+    }
+}
+expect {
+    -re {prefill [0-9]+/[0-9]+ tok} {}
+    timeout {
+        puts "test-console-chat: get mem authoring prefill never started"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during get mem prefill"
+        exit 1
+    }
+}
+send "\030"
+expect {
+    -re {console: cancelled} {}
+    timeout {
+        puts "test-console-chat: get mem plan cancel timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during get mem cancel"
+        exit 1
+    }
+}
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-chat: get mem prompt return timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited after get mem cancel"
+        exit 1
+    }
+}
+run_cli_command "run echo routed-shell" {routed-shell} "test-console-chat: explicit command route timeout" "test-console-chat: QEMU exited during explicit command route"
+run_cli_command "agent command echo agent-shell" {agent-shell} "test-console-chat: agent command delegation timeout" "test-console-chat: QEMU exited during agent command delegation"
+run_cli_command "agent python -c print(\"AGENT_PY_OK\")" {AGENT_PY_OK} "test-console-chat: agent python timeout" "test-console-chat: QEMU exited during agent python"
+run_cli_command_no_output "agent write /var/agent-demo.nxsh \"echo AGENT_SCRIPT_1\"" "test-console-chat: agent write timeout" "test-console-chat: QEMU exited during agent write"
+run_cli_command_no_output "agent append /var/agent-demo.nxsh \"\\necho AGENT_SCRIPT_2\"" "test-console-chat: agent append timeout" "test-console-chat: QEMU exited during agent append"
+run_cli_command "agent script run /var/agent-demo.nxsh" {AGENT_SCRIPT_2} "test-console-chat: agent script timeout" "test-console-chat: QEMU exited during agent script"
+run_cli_command "echo direct-shell" {direct-shell} "test-console-chat: direct command timeout" "test-console-chat: QEMU exited during direct command"
+
+# 2026-10-28 (gui_templates Phase 2): parameterized template dispatch — a GUI
+# request whose title/path ride the registry slots routes to the text_logger
+# render, is trusted by recomputation (the review line names the template),
+# and launches.  The deterministic script-source is pinned so no model
+# attempt runs.  2026-10-28 follow-up: the `import _fs` removal means the app
+# now genuinely RUNS (it used to die on ImportError right after the launch
+# marker) — so this case also proves the full run→exit cycle: the
+# `gui autostop` budget synthesizes ESC after 4 s (headless: serial cannot
+# deliver GUI keys), an ImportError pattern fails the test, and the refine
+# chooser is dismissed over serial (`q` — agent_ui::select reads the UART).
+run_cli_command "agent script-source deterministic" {script-source: deterministic} "test-console-chat: script-source deterministic timeout" "test-console-chat: QEMU exited during script-source deterministic"
+run_cli_command "gui autostop 4000" {gui: autostop 4000 ms} "test-console-chat: gui autostop timeout" "test-console-chat: QEMU exited during gui autostop"
+
+set saw_gui_template_review 0
+set saw_gui_template_launch 0
+set saw_gui_template_close 0
+send -- "create a gui app titled \"Station 3\" that saves text to /var/station3.txt\r"
+expect {
+    -re {console: review -> builtin gui template text_logger: ok} {
+        set saw_gui_template_review 1
+        exp_continue
+    }
+    -re {console: launching GUI app on display output} {
+        set saw_gui_template_launch 1
+        exp_continue
+    }
+    -re {console: phase -> close \[success\]} {
+        # The app ran and exited via the autostop ESC (execute returned
+        # success) — this is the marker the ImportError years never printed.
+        set saw_gui_template_close 1
+        # Dismiss the refine chooser the agent GUI session shows next
+        # (it reads the serial console; q cancels).
+        send -- "q"
+        exp_continue
+    }
+    -re {ImportError} {
+        puts "test-console-chat: rendered template died on ImportError (module regression)"
+        send "\001x"
+        exit 1
+    }
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-chat: parameterized gui template timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-chat: QEMU exited during parameterized gui template"
+        exit 1
+    }
+}
+if {$saw_gui_template_review != 1} {
+    puts "test-console-chat: template review line missing (trust-by-recomputation)"
+    send "\001x"
+    exit 1
+}
+if {$saw_gui_template_launch != 1} {
+    puts "test-console-chat: parameterized template launch marker missing"
+    send "\001x"
+    exit 1
+}
+if {$saw_gui_template_close != 1} {
+    puts "test-console-chat: template app did not run to a clean exit (autostop/close missing)"
+    send "\001x"
+    exit 1
+}
+
+send "shutdown\r"
+expect eof
+log_file
+
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+if {[string first "console: plain English routing is enabled" $transcript] < 0} {
+    puts "test-console-chat: missing capabilities output"
+    exit 1
+}
+if {[string first "console: plan 1/1 -> agent status" $transcript] < 0} {
+    puts "test-console-chat: missing agent status plan"
+    exit 1
+}
+if {[string first "console: plan 1/1 -> agent enable" $transcript] < 0} {
+    puts "test-console-chat: missing agent enable plan"
+    exit 1
+}
+if {[string first "console: corrected to agent status" $transcript] < 0} {
+    puts "test-console-chat: missing corrected command note"
+    exit 1
+}
+if {[string first "console: corrected to time location" $transcript] >= 0} {
+    puts "test-console-chat: article phrase incorrectly corrected to time command"
+    exit 1
+}
+if {[string first "console: plan 1/1 -> answer with OS agent" $transcript] < 0} {
+    puts "test-console-chat: missing llm greeting plan"
+    exit 1
+}
+if {[string first "Hello. The OS agent is ready." $transcript] < 0} {
+    puts "test-console-chat: missing llm greeting fallback"
+    exit 1
+}
+if {[string first "Ask for status, logs, scans, firewall, time/date automation, job scheduling, monitoring, weather, writing help" $transcript] < 0} {
+    puts "test-console-chat: missing llm greeting help text"
+    exit 1
+}
+if {[string first "agent: question -> Firewall: choose action" $transcript] < 0} {
+    puts "test-console-chat: missing guided firewall question"
+    exit 1
+}
+if {[string first "console: local workflow -> remote llm not required for deterministic tool orchestration" $transcript] < 0} {
+    puts "test-console-chat: missing local workflow explanation"
+    exit 1
+}
+if {[string first "agent: switching workflow -> time-date" $transcript] < 0} {
+    puts "test-console-chat: missing guided workflow switch"
+    exit 1
+}
+if {[string first "agent: time/date workflow cancelled" $transcript] < 0} {
+    puts "test-console-chat: missing guided time cancellation"
+    exit 1
+}
+if {[string first "\033\[1;33magent: question ->" $transcript] < 0} {
+    puts "test-console-chat: missing guided question color"
+    exit 1
+}
+if {[string first "\033\[1;36magent: dashboard ->" $transcript] < 0} {
+    puts "test-console-chat: missing dashboard color"
+    exit 1
+}
+if {[string first "\033\[1;34magent: preview" $transcript] < 0} {
+    puts "test-console-chat: missing preview color"
+    exit 1
+}
+if {[string first "agent: question -> Firewall: which protocol should this rule use" $transcript] < 0} {
+    puts "test-console-chat: missing guided firewall typo recovery"
+    exit 1
+}
+if {[string first "domain=monitoring" $transcript] < 0} {
+    puts "test-console-chat: missing monitoring dashboard"
+    exit 1
+}
+if {[string first "agent: scheduled job" $transcript] < 0 || [string first "kind=firewall-audit every_minutes=5" $transcript] < 0} {
+    puts "test-console-chat: missing guided schedule output"
+    exit 1
+}
+if {[string first "agent: dashboard -> /var/log/agent-dashboard.latest" $transcript] < 0} {
+    puts "test-console-chat: missing agent dashboard output"
+    exit 1
+}
+if {[string first "console: I am the OS agent for NexusAI." $transcript] < 0 && [string first "console: I am operating normally and ready to help." $transcript] < 0} {
+    puts "test-console-chat: missing identity reply"
+    exit 1
+}
+if {[string first "console: I am operating normally and ready to help." $transcript] < 0} {
+    puts "test-console-chat: missing wellbeing reply"
+    exit 1
+}
+if {[string first "console: plan 1/2 -> agent workflow run scan" $transcript] < 0} {
+    puts "test-console-chat: missing threat scan plan"
+    exit 1
+}
+if {[string first "console: action -> agent workflow run scan" $transcript] < 0} {
+    puts "test-console-chat: missing threat scan action"
+    exit 1
+}
+if {[string first "console: plan 1/1 -> llm status" $transcript] < 0} {
+    puts "test-console-chat: missing llm status plan"
+    exit 1
+}
+# The get-mem turn: planner engaged (prompt banner before authoring) and
+# the cancelled authoring infer ended the turn — no chat fallback.
+if {[string first "console: plan prompt" $transcript] < 0} {
+    puts "test-console-chat: missing get mem planner engagement"
+    exit 1
+}
+if {[string first "console: cancelled" $transcript] < 0} {
+    puts "test-console-chat: missing get mem cancel"
+    exit 1
+}
+if {[string first "console: plan 1/1 -> execute explicit command" $transcript] < 0} {
+    puts "test-console-chat: missing explicit command plan"
+    exit 1
+}
+if {[string first "console: action -> echo routed-shell" $transcript] < 0} {
+    puts "test-console-chat: missing explicit command action"
+    exit 1
+}
+if {[string first "agent-shell" $transcript] < 0} {
+    puts "test-console-chat: missing agent command delegation output"
+    exit 1
+}
+if {[string first "AGENT_PY_OK" $transcript] < 0} {
+    puts "test-console-chat: missing agent python output"
+    exit 1
+}
+if {[string first "AGENT_SCRIPT_1" $transcript] < 0 || [string first "AGENT_SCRIPT_2" $transcript] < 0} {
+    puts "test-console-chat: missing agent script output"
+    exit 1
+}
+set unknown_command_count [regexp -all {unknown command \(type: help\)} $transcript]
+if {$unknown_command_count > 1} {
+    puts "test-console-chat: unexpected unknown command fallback"
+    exit 1
+}
+if {[string first "console: OS agent is not ready" $transcript] >= 0} {
+    puts "test-console-chat: unexpected llm-not-ready fallback"
+    exit 1
+}
+
+puts "test-console-chat: PASS"

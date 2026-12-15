@@ -1,0 +1,32 @@
+---
+# clangd configuration for the vendored MicroPython C port.
+# Paths are relative to the repo root (where .clangd lives).
+
+If:
+  PathMatch: .*(micropython_port|third_party/micropython)/.*\.(c|h)$
+
+CompileFlags:
+  Add:
+    # Force C parsing for the port headers so clangd doesn't infer Objective-C++
+    # for standalone .h files and reject the C language flags below.
+    - "-xc"
+    # MicroPython source root  -> py/builtin.h, py/obj.h, ...
+    - "-I./third_party/micropython"
+    # Build-generated MicroPython core headers  -> genhdr/moduledefs.h, qstrdefs.generated.h, ...
+    - "-I./third_party/micropython/mpy-cross/build/genhdr"
+    # Repo-local editor build output  -> genhdr/qstrdefs.generated.h, moduledefs.h,
+    # numpy_src.h, gui_src.h, ...
+    - "-I./.state/micropython-intellisense-build"
+    # Port-local headers
+    - "-I./micropython_port"
+    # Minimal bare-metal libc stubs (alloca.h, string.h, ...)
+    - "-I./micropython_port/libc_include"
+    - "-include"
+    - "./micropython_port/libc_include/alloca.h"
+    # Match the port Makefile as closely as practical for editor parsing.
+    - "-ffreestanding"
+    - "-std=gnu99"
+    - "-Wno-unused-parameter"
+    - "-Wno-missing-field-initializers"
+    - "-Wno-unused-variable"
+    - "-Wno-builtin-declaration-mismatch"

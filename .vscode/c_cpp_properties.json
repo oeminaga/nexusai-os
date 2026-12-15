@@ -1,0 +1,39 @@
+{
+    "configurations": [
+        {
+            "name": "NexusAI MicroPython Port",
+            "compileCommands": "${workspaceFolder}/compile_commands.json",
+            "compilerPath": "/usr/bin/clang",
+            "cStandard": "gnu99",
+            "intelliSenseMode": "macos-clang-arm64",
+            "includePath": [
+                "${workspaceFolder}/third_party/micropython",
+                "${workspaceFolder}/third_party/micropython/mpy-cross/build/genhdr",
+                "${workspaceFolder}/.state/micropython-intellisense-build",
+                "${workspaceFolder}/micropython_port",
+                "${workspaceFolder}/micropython_port/libc_include"
+            ],
+            "forcedInclude": [
+                "${workspaceFolder}/micropython_port/libc_include/alloca.h"
+            ],
+            "compilerArgs": [
+                "-ffreestanding",
+                "-Wno-unused-parameter",
+                "-Wno-missing-field-initializers",
+                "-Wno-unused-variable",
+                "-Wno-builtin-declaration-mismatch"
+            ],
+            "browse": {
+                "path": [
+                    "${workspaceFolder}/third_party/micropython",
+                    "${workspaceFolder}/third_party/micropython/mpy-cross/build/genhdr",
+                    "${workspaceFolder}/.state/micropython-intellisense-build",
+                    "${workspaceFolder}/micropython_port",
+                    "${workspaceFolder}/micropython_port/libc_include"
+                ],
+                "limitSymbolsToIncludedHeaders": true
+            }
+        }
+    ],
+    "version": 4
+}

@@ -1,0 +1,19 @@
+[build]
+target = "aarch64-unknown-none"
+
+[target.aarch64-unknown-none]
+rustflags = [
+  "-C", "link-arg=-Tlink.ld",
+  "-C", "link-arg=--gc-sections",
+  "-C", "relocation-model=static",
+  # No `+sha2` (board 2026-12-05): the vsha256* backend it enabled returned
+  # an all-zero SHA-256 at EL3 here, so every verified boot failed "image
+  # hash mismatch" on a correct image. The software backend is used instead.
+  # Cargo merges parent configs, so the root config's `-strict-align` reached
+  # this crate too (since 68fa4581, 2026-07-11). This crate runs MMU-off, where
+  # all data memory is Device and an unaligned access is not safe. It must
+  # stay last-wins here. Board 2026-11-01: `MeasurementHandoff`'s flag bytes
+  # were zeroed by unaligned `sturh`/`stur` and the kernel read FLAG_BCB_INVALID
+  # set on every boot, with a valid CRC.
+  "-C", "target-feature=+strict-align",
+]

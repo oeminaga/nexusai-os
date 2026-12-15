@@ -1,0 +1,16 @@
+{
+ "version": 1,
+ "keys": [
+  {"key": "units.pressure", "kind": "enum", "values": ["mmhg", "kpa"], "default": "mmhg", "base": "mmhg"},
+  {"key": "units.co2", "kind": "enum", "values": ["mmhg", "kpa"], "default": "mmhg", "base": "mmhg"},
+  {"key": "units.temperature", "kind": "enum", "values": ["c", "f"], "default": "c", "base": "c"},
+  {"key": "units.glucose", "kind": "enum", "values": ["mgdl", "mmol"], "default": "mgdl", "base": "mgdl"},
+  {"key": "display.ecg_speed", "kind": "enum", "values": ["25", "50"], "default": "25"},
+  {"key": "display.trend_window", "kind": "enum", "values": ["15m", "1h", "4h", "8h", "24h"], "default": "1h"},
+  {"key": "display.text", "kind": "enum", "values": ["normal", "large"], "default": "normal"},
+  {"key": "display.contrast", "kind": "enum", "values": ["normal", "high"], "default": "normal"},
+  {"key": "sim.scenario", "kind": "scenario", "default": "normal"},
+  {"key": "demo.scenario", "kind": "scenario_or_empty", "default": ""},
+  {"key": "limit", "kind": "limit"}
+ ]
+}

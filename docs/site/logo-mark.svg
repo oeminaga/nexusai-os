@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="NexusAI OS logo (placeholder)">
+  <title>NexusAI OS</title>
+  <style>
+    .bg { fill: #0b5cad; }
+    .fg { fill: none; stroke: #ffffff; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+    .dot { fill: #ffffff; }
+    @media (prefers-color-scheme: dark) { .bg { fill: #6db3ff; } .fg { stroke: #0b1220; } .dot { fill: #0b1220; } }
+  </style>
+  <rect class="bg" x="4" y="4" width="56" height="56" rx="12"/>
+  <path class="fg" d="M20 46V18l24 28V18"/>
+  <circle class="dot" cx="20" cy="18" r="3.5"/>
+  <circle class="dot" cx="44" cy="46" r="3.5"/>
+</svg>

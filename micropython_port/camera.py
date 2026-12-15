@@ -1,0 +1,379 @@
+# camera.py — NexusAI OS camera and video-streaming module
+#
+# Provides an OpenCV-compatible API wrapping the _camera native kernel module.
+# When running on the Unix test host (where _camera is not available), the
+# module loads successfully but any attempt to open a camera raises ImportError.
+#
+# Typical use:
+#
+#   import camera
+#
+#   cap = camera.VideoCapture(0, width=640, height=480, fps=30)
+#   cap.open()
+#   ok, frame = cap.read()          # frame is raw RGB888 bytes
+#   camera.imshow("view", frame, 640, 480)
+#   cap.release()
+#
+# OpenCV VideoCapture constants (subset):
+CAP_PROP_FRAME_WIDTH  = 3
+CAP_PROP_FRAME_HEIGHT = 4
+CAP_PROP_FPS          = 5
+CAP_PROP_POS_FRAMES   = 1
+CAP_PROP_FRAME_COUNT  = 7
+
+try:
+    import _camera as _cam
+    _HAS_NATIVE = True
+except ImportError:
+    _cam = None
+    _HAS_NATIVE = False
+
+
+try:
+    from time import sleep_ms as _sleep_ms
+except ImportError:
+    def _sleep_ms(ms):
+        import time
+        time.sleep(ms / 1000)
+
+
+def _require_native():
+    if not _HAS_NATIVE:
+        raise ImportError("_camera native module not available on this host")
+
+
+# asyncio support without importing it: under MicroPython a generator IS
+# awaitable, CPython wants it marked.
+try:
+    from types import coroutine as _coro
+except Exception:
+    def _coro(fn):
+        return fn
+
+
+class VideoCapture:
+    """OpenCV-compatible camera capture.
+
+    Parameters
+    ----------
+    index  : int/str
+             - 0 or "auto": automatic backend selection
+             - 1 or "hdmi": force RK3588 HDMI RX backend
+             - 2 or "usb"/"uvc": force USB UVC capture-dongle backend
+               (the selected USB camera, see console `camera use`)
+             - "usb0" / "usb1": that USB camera (see usb_cameras()).  Each
+               reads its own camera and leaves the selected one alone, so
+               two captures run side by side in one loop.  width/height/fps
+               are not applied: the camera keeps its current mode.
+    width  : int  — requested capture width in pixels
+    height : int  — requested capture height in pixels
+    fps    : int  — requested capture rate
+    """
+
+    def __init__(self, index=0, width=640, height=480, fps=30):
+        self._source = index
+        self._w      = width
+        self._h      = height
+        self._fps    = fps
+        self._opened = False
+
+    def _use_hdmi(self):
+        src = self._source
+        if isinstance(src, str):
+            s = src.strip().lower()
+            return s in ('hdmi', 'hdmi-in', 'hdmi_rx', 'hdmirx', '1')
+        return int(src) == 1
+
+    def _use_usb(self):
+        src = self._source
+        if isinstance(src, str):
+            s = src.strip().lower()
+            return s in ('usb', 'uvc', 'usb-uvc', 'camera:usb', '2',
+                         'usb0', 'usb1')
+        return int(src) == 2
+
+    def _usb_index(self):
+        """0 or 1 for 'usb0' / 'usb1', else None (the selected camera)."""
+        src = self._source
+        if isinstance(src, str):
+            s = src.strip().lower()
+            if s in ('usb0', 'usb1'):
+                return int(s[3])
+        return None
+
+    # ── Lifecycle ────────────────────────────────────────────────────────────
+
+    def open(self):
+        """Open the camera.  Returns self to allow chaining."""
+        _require_native()
+        k = self._usb_index()
+        if k is not None:
+            if not (hasattr(_cam, 'read_usb') and _cam.usb_present(k)):
+                raise OSError(19)  # ENODEV: no USB camera with that number
+            self._opened = True
+            return self
+        if self._use_hdmi() and hasattr(_cam, 'open_hdmi'):
+            _cam.open_hdmi(self._w, self._h, self._fps)
+        elif self._use_usb() and hasattr(_cam, 'open_usb'):
+            _cam.open_usb(self._w, self._h, self._fps)
+        else:
+            _cam.open(self._w, self._h, self._fps)
+        self._opened = True
+        return self
+
+    def isOpened(self):
+        """Return True if the camera is currently open."""
+        return self._opened
+
+    def release(self):
+        """Close the camera and free hardware resources."""
+        if self._opened:
+            if self._usb_index() is None:
+                _cam.close()
+            self._opened = False
+
+    def __enter__(self):
+        return self.open()
+
+    def __exit__(self, *args):
+        self.release()
+
+    # ── Frame capture ────────────────────────────────────────────────────────
+
+    def read(self):
+        """Capture one frame.
+
+        Returns
+        -------
+        (True, bytes)  — on success; bytes is packed RGB888 (w*h*3 bytes)
+        (False, None)  — if the camera is not open or capture failed
+        """
+        if not self._opened:
+            return False, None
+        k = self._usb_index()
+        if k is not None:
+            # Wait up to ~1 s for this camera's next frame.
+            for _ in range(1000):
+                got = self.read_nowait()
+                if got[0]:
+                    return got
+                if not _cam.usb_present(k):
+                    break
+                _sleep_ms(1)
+            return False, None
+        try:
+            data = _cam.read()
+            return True, data
+        except Exception:
+            return False, None
+
+    @_coro
+    def read_async(self):
+        """read() for asyncio tasks: ``ok, frame = await cap.read_async()``.
+        Other tasks run while a USB camera's next frame is awaited, and get
+        one turn per frame on every other source (the copy of a frame
+        itself does not yield)."""
+        yield None
+        if not self._opened:
+            return False, None
+        k = self._usb_index()
+        if k is None:
+            return self.read()
+        for _ in range(500):
+            got = self.read_nowait()
+            if got[0]:
+                return got
+            if not _cam.usb_present(k):
+                break
+            yield 2
+        return False, None
+
+    def read_nowait(self):
+        """A new frame if one is ready, without waiting: (True, bytes) or
+        (False, None).  For 'usb0' / 'usb1' captures this is the call to
+        use when one loop serves two cameras; the frame size is then in
+        self.width / self.height."""
+        k = self._usb_index()
+        if k is None:
+            return self.read()
+        if not self._opened:
+            return False, None
+        try:
+            got = _cam.read_usb(k)
+        except Exception:
+            return False, None
+        if got is None:
+            return False, None
+        self.width, self.height = got[1], got[2]
+        return True, got[0]
+
+    # ── Property access (subset of cv2.VideoCapture.get) ────────────────────
+
+    def get(self, prop_id):
+        """Return a named camera property as float.
+
+        Supported prop_id values:
+            CAP_PROP_FRAME_WIDTH  (3) — capture width
+            CAP_PROP_FRAME_HEIGHT (4) — capture height
+            CAP_PROP_FPS          (5) — frame rate
+        """
+        if not self._opened:
+            return 0.0
+        try:
+            inf = _cam.info()
+            if prop_id == 3:  # CAP_PROP_FRAME_WIDTH
+                return float(inf['cam_width'])
+            if prop_id == 4:  # CAP_PROP_FRAME_HEIGHT
+                return float(inf['cam_height'])
+            if prop_id == 5:  # CAP_PROP_FPS
+                return float(inf['cam_fps'])
+        except Exception:
+            pass
+        return 0.0
+
+    # ── Convenience ──────────────────────────────────────────────────────────
+
+    def info(self):
+        """Return a dict with current camera metadata.
+
+        Keys: cam_width, cam_height, cam_fps, cam_frames, cam_backend
+        """
+        _require_native()
+        return _cam.info()
+
+
+# ─── Module-level helpers ─────────────────────────────────────────────────────
+
+def imshow(title, frame_data, width=640, height=480):
+    """Display a raw RGB888 frame on the active display.
+
+    Compatible with cv2.imshow() in signature.  The ``title`` parameter is
+    accepted but ignored (bare-metal has no window manager).
+
+    Parameters
+    ----------
+    title      : str   — window title (ignored)
+    frame_data : bytes — packed RGB888 data, at least width*height*3 bytes
+    width      : int   — frame width in pixels
+    height     : int   — frame height in pixels
+    """
+    _require_native()
+    if hasattr(frame_data, 'tobytes'):
+        frame_data = frame_data.tobytes()
+    _cam.display_frame(frame_data, width, height)
+
+
+def imwrite(path, frame_data):
+    """No-op stub (filesystem writes not available on bare metal)."""
+    pass
+
+
+def stream_mjpeg(data):
+    """Stream a raw MJPEG byte blob to the display.
+
+    Iterates through all JPEG frames embedded in ``data`` and blits each one
+    to the screen.  Returns the number of frames found and displayed.
+
+    Parameters
+    ----------
+    data : bytes — raw MJPEG stream (concatenated JPEG frames)
+    """
+    _require_native()
+    return _cam.stream_mjpeg(data)
+
+
+def open_hdmi(width=1920, height=1080, fps=30):
+    """Open camera explicitly via HDMI RX and return VideoCapture."""
+    cap = VideoCapture('hdmi', width=width, height=height, fps=fps)
+    return cap.open()
+
+
+def open_usb(width=640, height=480, fps=30):
+    """Open camera explicitly via the USB UVC capture dongle and return
+    VideoCapture.  Raises OSError(ENODEV) when no UVC device has claimed a
+    USB host controller (nothing plugged in / still enumerating)."""
+    cap = VideoCapture('usb', width=width, height=height, fps=fps)
+    return cap.open()
+
+
+def usb_cameras():
+    """Numbers of the connected USB cameras, e.g. [0, 1].  Open one with
+    VideoCapture('usb0') or VideoCapture('usb1')."""
+    _require_native()
+    if not hasattr(_cam, 'usb_present'):
+        return []
+    return [k for k in (0, 1) if _cam.usb_present(k)]
+
+
+def hdmi_connected():
+    """Return True when HDMI RX input is connected and link-locked."""
+    _require_native()
+    if hasattr(_cam, 'hdmi_connected'):
+        return bool(_cam.hdmi_connected())
+    return False
+
+
+def gpu_3d_probe():
+    """Actively probe guest-side virtio-gpu 3D submission support.
+
+    Returns
+    -------
+    bool
+        True when context create/destroy succeeds, False otherwise.
+    """
+    _require_native()
+    if not hasattr(_cam, 'gpu_3d_probe'):
+        return False
+    return bool(_cam.gpu_3d_probe())
+
+
+def gpu_3d_status():
+    """Return current GPU 3D/OpenGL readiness state.
+
+    Returns a dict with keys:
+    feature, capsets, guest_submit, virgl_capset, virgl_version, virgl_size.
+    """
+    _require_native()
+    if not hasattr(_cam, 'gpu_3d_status'):
+        return {
+            'feature': 'unavailable',
+            'capsets': 0,
+            'guest_submit': False,
+            'virgl_capset': 0,
+            'virgl_version': 0,
+            'virgl_size': 0,
+        }
+    feature, capsets, guest_submit, virgl_capset, virgl_version, virgl_size = _cam.gpu_3d_status()
+    return {
+        'feature': feature,
+        'capsets': int(capsets),
+        'guest_submit': bool(guest_submit),
+        'virgl_capset': int(virgl_capset),
+        'virgl_version': int(virgl_version),
+        'virgl_size': int(virgl_size),
+    }
+
+
+def gpu_3d_resource_probe():
+    """Actively probe guest-side context/resource attach support.
+
+    Returns
+    -------
+    bool
+        True when the guest can create a test resource and attach/detach it
+        to a 3D context, False otherwise.
+    """
+    _require_native()
+    if not hasattr(_cam, 'gpu_3d_resource_probe'):
+        return False
+    return bool(_cam.gpu_3d_resource_probe())
+
+
+def waitKey(delay_ms=0):
+    """No-op stub — matches cv2.waitKey() signature."""
+    return -1
+
+
+def destroyAllWindows():
+    """No-op stub — matches cv2.destroyAllWindows() signature."""
+    pass

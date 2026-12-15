@@ -1,0 +1,27 @@
+# cert e2e overlay for server/certsvc/docker-compose.yml (Compose project
+# `certsvc-e2e`, driven by tools/cert_e2e/stack.py; never used on its own).
+#
+# The base file publishes every port on 127.0.0.1 only and takes the port
+# numbers from the environment; stack.py sets its own (55452/58212/58092/58453)
+# so this project never collides with `certsvc-dev` (55432/58200/58080/58443)
+# or `certsvc-test` (55442/58202/58082 + base default 58443).
+#
+# The only addition here is ONE per-run directory, `to-service/`, mounted at
+# /e2e: exactly what the service host is allowed to hold — the signer
+# certificate (signer.bin), the root PUBLIC keys, the board-service TLS
+# certificate + key, and (written by the one-shot `signer-public-keys` run)
+# the signer public keys.  The root private seeds stay in ceremony/ on the
+# host and are never mounted.  Everything is disposable dev material under the
+# git-ignored .state/cert-e2e/.
+#
+# 2026-11-26 (harness review I1): the directory is 0700 and its files 0600,
+# owned by the host user, so the container runs AS the host user (`user:`)
+# instead of the image's 65532 — that works on Linux bind mounts and on
+# Docker Desktop for macOS alike, and to-service/ no longer has to be 0777.
+# The mount is read-only except for the one-shot `signer-public-keys` run
+# (common.certsvc_cli sets CERT_E2E_SERVICE_MOUNT_MODE=rw for it).
+services:
+  certsvc:
+    user: "${CERT_E2E_UID:?set by tools/cert_e2e/common.py}:${CERT_E2E_GID:?set by tools/cert_e2e/common.py}"
+    volumes:
+      - ${CERT_E2E_SERVICE_DIR:?CERT_E2E_SERVICE_DIR must be set by tools/cert_e2e/stack.py}:/e2e:${CERT_E2E_SERVICE_MOUNT_MODE:-ro}

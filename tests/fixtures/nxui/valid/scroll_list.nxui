@@ -1,0 +1,6 @@
+window "Event Log"
+  scroll
+    list #events src=/var/log/events.txt rows=20
+  row
+    button "Refresh"
+    button "Close" on=quit

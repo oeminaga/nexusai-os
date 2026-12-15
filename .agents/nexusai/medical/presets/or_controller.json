@@ -1,0 +1,24 @@
+{
+ "summary": "Operation controller: intraoperative blood loss, vitals, fluids, connected equipment status, tourniquet and case timers, case events and record export.",
+ "keywords": [
+  "operation",
+  "operating room",
+  "or",
+  "surgery",
+  "intraoperative",
+  "blood loss",
+  "ebl",
+  "equipment",
+  "controller",
+  "tourniquet"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr",
+  "spo2",
+  "nibp",
+  "etco2",
+  "blood_loss"
+ ],
+ "demo_scenario": "or_controller"
+}

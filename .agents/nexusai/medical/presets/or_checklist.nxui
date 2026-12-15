@@ -1,0 +1,35 @@
+// Surgical safety checklist (2026-11-07), adapted from the WHO Surgical Safety Checklist phases (short labels: a three-column form fits about 22 characters per item).  Check what applies, add counts and notes, Save appends the record to /var/medical/or_checklist.txt.
+window "Surgical checklist" accent=green
+  row gap=12
+    col gap=2
+      heading "Sign in"
+      check #c1 "Identity and consent"
+      check #c2 "Site marked"
+      check #c3 "Anesthesia check done"
+      check #c4 "Pulse oximeter on"
+      check #c5 "Allergies reviewed"
+      check #c6 "Airway risk assessed"
+      check #c7 "Blood risk over 500 mL"
+    col gap=2
+      heading "Time out"
+      check #c8 "Team introduced"
+      check #c9 "Procedure confirmed"
+      check #c10 "Antibiotic within 60m"
+      check #c11 "Critical events"
+      check #c12 "Sterility confirmed"
+      check #c13 "Imaging displayed"
+    col gap=2
+      heading "Sign out"
+      check #c14 "Procedure recorded"
+      check #c15 "Counts correct"
+      check #c16 "Specimen labelled"
+      check #c17 "Equipment problems"
+      check #c18 "Recovery concerns"
+      textarea #notes "Notes" rows=2
+  row gap=12
+    input #sponges "Sponges" max=8
+    input #needles "Needles" max=8
+    input #instr "Instruments" max=8
+  row
+    button "Save" on=append:/var/medical/or_checklist.txt
+    button "Quit"

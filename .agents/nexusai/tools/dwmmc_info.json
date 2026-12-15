@@ -1,0 +1,17 @@
+{
+  "name": "dwmmc_info",
+  "description": "SD/MMC controller mode/clock/tuning diagnostics.",
+  "parameters": {},
+  "cli_template": "dwmmc info",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "show sd card controller diagnostics",
+    "dwmmc info"
+  ],
+  "tags": [
+    "storage",
+    "sd"
+  ],
+  "aliases": []
+}

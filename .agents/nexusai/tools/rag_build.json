@@ -1,0 +1,24 @@
+{
+  "name": "rag_build",
+  "description": "Index a file into the RAG doc store.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "rag build {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "index a file into the rag store",
+    "build the rag index from a document"
+  ],
+  "tags": [
+    "rag"
+  ],
+  "aliases": [],
+  "preconditions": [
+    "fs.mounted = true"
+  ]
+}

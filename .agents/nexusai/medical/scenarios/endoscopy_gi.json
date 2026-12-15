@@ -1,0 +1,76 @@
+{
+ "name": "endoscopy_gi",
+ "seed": 41,
+ "loop_s": 120,
+ "signals": {
+  "hr": 74,
+  "spo2": 97,
+  "pr": 74,
+  "pi": 3.0,
+  "nibp": [
+   122,
+   76,
+   91
+  ],
+  "etco2": 37,
+  "rr": 14,
+  "temp_core": 36.7
+ },
+ "ramps": [
+  {
+   "id": "spo2",
+   "to": 94,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "spo2",
+   "to": 97,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "hr",
+   "to": 84,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "hr",
+   "to": 74,
+   "start_s": 60,
+   "dur_s": 20
+  }
+ ],
+ "faults": [],
+ "events": [
+  {
+   "label": "Scope in",
+   "at_s": 0
+  },
+  {
+   "label": "Polyp seen",
+   "at_s": 20
+  },
+  {
+   "label": "Survey",
+   "at_s": 46
+  },
+  {
+   "label": "Erosion seen",
+   "at_s": 68
+  },
+  {
+   "label": "Withdrawal",
+   "at_s": 88
+  }
+ ],
+ "frames": {
+  "scope": "endo_gi"
+ },
+ "stream": {
+  "id": "scope",
+  "res": "1080p",
+  "fps": 30
+ }
+}

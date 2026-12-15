@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Calibrate the agent world model's learned layer v1 (2026-12-02).
+
+Plan Task 8 (docs/superpowers/plans/2026-12-01-agent-world-model.md).  Input:
+W1 transition logs (tools/world_corpus/run.py, board exports).  Output:
+.agents/nexusai/world/thresholds.json, the shipped prior + threshold the
+kernel's world_stats.rs reads.  Nothing about it changes on the device.
+
+Model: per tool, Beta(1,1)-smoothed success rate p_ok = (ok+1)/(n+2), plus
+the median and p90 duration.  The "ask" threshold is chosen with risk
+control in the Learn-then-Test style (Angelopoulos et al. 2021; exact
+binomial bound): on the
+CALIBRATION split, the smallest threshold t such that the upper confidence
+bound of the failure rate among steps with p_ok >= t is <= --alpha.  Steps
+below t would ask the operator.  The report gives coverage (share acted
+without asking), realised risk and the expected calibration error on the
+held-out TEST split.  Splits are by episode (file), so no episode leaks.
+
+The plan named MAPIE; the threshold here is one scalar, so the standard
+procedure is written out instead of adding a dependency.
+
+    python3 tools/world_calibrate.py .state/world_corpus [--alpha 0.1] [--write]
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import math
+import os
+import random
+import sys
+from collections import defaultdict
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import world_features  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(HERE, ".."))
+OUT = os.path.join(ROOT, ".agents", "nexusai", "world", "thresholds.json")
+MIN_N = 10  # below this a tool reports "insufficient data" on the device
+
+
+def episodes(paths: list[str]) -> list[list[dict]]:
+    eps = []
+    for p in paths:
+        files = sorted(glob.glob(os.path.join(p, "*.w1"))) if os.path.isdir(p) else [p]
+        for f in files:
+            rows = [world_features.parse_row(l) for l in open(f) if l.startswith("W1 ")]
+            if rows:
+                eps.append(rows)
+    return eps
+
+
+def fit(rows: list[dict]) -> dict[str, dict]:
+    stats: dict[str, dict] = defaultdict(lambda: {"ok": 0, "n": 0, "durs": []})
+    for r in rows:
+        s = stats[r["tool"]]
+        s["n"] += 1
+        s["ok"] += r["out"] == "ok"
+        s["durs"].append(r["dur"])
+    out = {}
+    for tool, s in stats.items():
+        d = sorted(s["durs"])
+        out[tool] = {
+            "ok": s["ok"],
+            "n": s["n"],
+            "dur_p50_ms": d[len(d) // 2],
+            "dur_p90_ms": d[min(len(d) - 1, int(math.ceil(0.9 * len(d))) - 1)],
+        }
+    return out
+
+
+def p_ok(model: dict[str, dict], tool: str) -> "float | None":
+    s = model.get(tool)
+    if s is None or s["n"] < MIN_N:
+        return None
+    return (s["ok"] + 1) / (s["n"] + 2)
+
+
+def binom_cdf(k: int, n: int, p: float) -> float:
+    """P[X <= k] for X ~ Binomial(n, p), summed in log space (n is small)."""
+    if p <= 0.0:
+        return 1.0
+    if p >= 1.0:
+        return 1.0 if k >= n else 0.0
+    total = 0.0
+    for i in range(k + 1):
+        log_term = (math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1)
+                    + i * math.log(p) + (n - i) * math.log1p(-p))
+        total += math.exp(log_term)
+    return min(1.0, total)
+
+
+def risk_ucb(fails: int, n: int, delta: float) -> float:
+    """Exact (Clopper-Pearson) one-sided upper confidence bound on a failure
+    rate.  Hoeffding was tried first and is far too loose at these sizes: 0
+    failures in 30 bounds at ~0.20 (Hoeffding) vs ~0.074 (exact), which made
+    the fixed-sequence scan stop at the very first threshold (2026-12-02)."""
+    if n == 0:
+        return 1.0
+    lo, hi = fails / n, 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if binom_cdf(fails, n, mid) > delta:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def choose_threshold(model, cal_rows, alpha: float, delta: float) -> tuple[float, dict]:
+    scored = [(p_ok(model, r["tool"]), r["out"] == "ok") for r in cal_rows]
+    scored = [(p, ok) for p, ok in scored if p is not None]
+    best = (1.01, {"acted": 0, "fails": 0, "ucb": None})
+    # Candidate thresholds: every distinct score; smallest passing one wins
+    # (max coverage).  Scan from high to low, Learn-then-Test fixed sequence:
+    # stop at the first failure so the family-wise guarantee holds.
+    for t in sorted({p for p, _ in scored}, reverse=True):
+        acted = [(p, ok) for p, ok in scored if p >= t]
+        fails = sum(1 for _, ok in acted if not ok)
+        ucb = risk_ucb(fails, len(acted), delta)
+        if ucb > alpha:
+            break
+        best = (t, {"acted": len(acted), "fails": fails, "ucb": round(ucb, 4)})
+    return best
+
+
+def ece(model, rows, bins: int = 10) -> float:
+    buckets = defaultdict(list)
+    for r in rows:
+        p = p_ok(model, r["tool"])
+        if p is not None:
+            buckets[min(bins - 1, int(p * bins))].append((p, r["out"] == "ok"))
+    n = sum(len(b) for b in buckets.values())
+    if n == 0:
+        return 0.0
+    return sum(len(b) / n * abs(sum(p for p, _ in b) / len(b) - sum(ok for _, ok in b) / len(b))
+               for b in buckets.values())
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("logs", nargs="+")
+    ap.add_argument("--alpha", type=float, default=0.10, help="target failure rate among steps acted on")
+    ap.add_argument("--delta", type=float, default=0.10, help="1 - confidence of the risk bound")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--write", action="store_true", help=f"write {os.path.relpath(OUT, ROOT)}")
+    a = ap.parse_args()
+
+    eps = episodes(a.logs)
+    if len(eps) < 5:
+        print("world-calibrate: need at least 5 episodes", file=sys.stderr)
+        return 1
+    rng = random.Random(a.seed)
+    rng.shuffle(eps)
+    n = len(eps)
+    train = [r for e in eps[: int(0.6 * n)] for r in e]
+    cal = [r for e in eps[int(0.6 * n): int(0.8 * n)] for r in e]
+    test = [r for e in eps[int(0.8 * n):] for r in e]
+
+    model = fit(train)
+    t, cal_info = choose_threshold(model, cal, a.alpha, a.delta)
+    scored = [(p_ok(model, r["tool"]), r["out"] == "ok") for r in test]
+    known = [(p, ok) for p, ok in scored if p is not None]
+    acted = [(p, ok) for p, ok in known if p >= t]
+    test_risk = (sum(1 for _, ok in acted if not ok) / len(acted)) if acted else 0.0
+    coverage = len(acted) / len(known) if known else 0.0
+    test_ece = ece(model, test)
+    report = {
+        "episodes": n, "rows": {"train": len(train), "cal": len(cal), "test": len(test)},
+        "alpha": a.alpha, "delta": a.delta, "ask_below": round(t, 4), "cal": cal_info,
+        "test": {"coverage": round(coverage, 4), "risk": round(test_risk, 4), "ece": round(test_ece, 4),
+                 "insufficient_share": round(1 - len(known) / len(test), 4) if test else 0.0},
+    }
+    print(json.dumps(report, indent=2))
+
+    if a.write:
+        # Ship priors fitted on train+cal (test stays held out for the report).
+        prior = fit(train + cal)
+        doc = {
+            "version": 1,
+            "generated_by": "tools/world_calibrate.py",
+            "min_n": MIN_N,
+            "ask_below_milli": int(round(t * 1000)),
+            "calibration": report,
+            "tools": {k: prior[k] for k in sorted(prior)},
+        }
+        with open(OUT, "w") as fh:
+            json.dump(doc, fh, indent=1, sort_keys=False)
+            fh.write("\n")
+        print(f"world-calibrate: wrote {os.path.relpath(OUT, ROOT)} ({len(prior)} tools)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

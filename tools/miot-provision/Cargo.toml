@@ -1,0 +1,60 @@
+[package]
+name = "miot-provision"
+version = "0.1.0"
+publish = false
+edition = "2021"
+description = "Device provisioning CLI for the miot platform — generates unique certificates, device identities, and YAML manifests"
+authors = ["NexusAI OS team"]
+
+[[bin]]
+name = "miot-provision"
+path = "src/main.rs"
+
+# ── Dependencies ───────────────────────────────────────────────────────────────
+[dependencies]
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+
+# X.509 certificate generation
+# `x509-parser` feature is required for `CertificateParams::from_ca_cert_pem` —
+# we need that to reuse an existing CA cert byte-stably rather than re-issuing
+# a fresh self-signed CA on every device-provisioning invocation.
+rcgen        = { version = "0.12", features = ["pem", "x509-parser"] }
+base64       = "0.22"
+time         = { version = "0.3", features = ["formatting"] }
+
+# Serialization
+serde        = { version = "1", features = ["derive"] }
+serde_yaml   = "0.9"
+serde_json   = "1"
+
+# Device identity
+uuid         = { version = "1",  features = ["v4"] }
+
+# Cryptography (host-side, std)
+rand         = "0.8"
+sha2         = "0.10"
+hmac         = "0.12"
+hkdf         = "0.12"
+aes-gcm      = "0.10"
+chacha20poly1305 = "0.10"
+ed25519-dalek  = { version = "2", features = ["rand_core"] }
+x25519-dalek   = { version = "2", features = ["static_secrets"] }
+p256           = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
+zeroize        = { version = "1.7", features = ["alloc"] }
+hex            = "0.4"
+anyhow         = "1"
+
+# Optional: HTTP registration with miot server
+reqwest      = { version = "0.11", features = ["json", "blocking", "rustls-tls"], optional = true }
+
+[features]
+default      = []
+# Enable `miot-provision register` command
+register     = ["dep:reqwest"]
+
+[profile.release]
+lto           = true
+codegen-units = 1
+strip         = "symbols"

@@ -1,0 +1,223 @@
+{
+ "name": "turp",
+ "seed": 55,
+ "loop_s": 120,
+ "signals": {
+  "hr": 74,
+  "spo2": 97,
+  "pr": 74,
+  "pi": 3.0,
+  "nibp": [
+   122,
+   76,
+   91
+  ],
+  "etco2": 37,
+  "rr": 14,
+  "temp_core": 36.7,
+  "esu_mode": 1,
+  "esu_output": 0,
+  "esu_cut_w": 160,
+  "esu_coag_w": 80,
+  "irrigant": 1,
+  "return_pad": 0,
+  "irrig_flow": 300,
+  "irrig_pressure": 60,
+  "irrig_in": 0,
+  "irrig_out": 0,
+  "irrig_deficit": 0
+ },
+ "ramps": [
+  {
+   "id": "spo2",
+   "to": 94,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "spo2",
+   "to": 97,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "hr",
+   "to": 84,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "hr",
+   "to": 74,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "esu_output",
+   "to": 1,
+   "start_s": 62,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 2,
+   "start_s": 70,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 1,
+   "start_s": 74,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 2,
+   "start_s": 84,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 1,
+   "start_s": 88,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 2,
+   "start_s": 96,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 0,
+   "start_s": 108,
+   "dur_s": 0
+  },
+  {
+   "id": "irrig_flow",
+   "to": 300,
+   "start_s": 0,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 60,
+   "start_s": 0,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 300,
+   "start_s": 0,
+   "dur_s": 60
+  },
+  {
+   "id": "irrig_out",
+   "to": 290,
+   "start_s": 0,
+   "dur_s": 60
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 10,
+   "start_s": 0,
+   "dur_s": 60
+  },
+  {
+   "id": "irrig_flow",
+   "to": 600,
+   "start_s": 62,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 75,
+   "start_s": 62,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 760,
+   "start_s": 62,
+   "dur_s": 46
+  },
+  {
+   "id": "irrig_out",
+   "to": 690,
+   "start_s": 62,
+   "dur_s": 46
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 70,
+   "start_s": 62,
+   "dur_s": 46
+  },
+  {
+   "id": "irrig_flow",
+   "to": 300,
+   "start_s": 108,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 60,
+   "start_s": 108,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 820,
+   "start_s": 108,
+   "dur_s": 12
+  },
+  {
+   "id": "irrig_out",
+   "to": 745,
+   "start_s": 108,
+   "dur_s": 12
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 75,
+   "start_s": 108,
+   "dur_s": 12
+  }
+ ],
+ "faults": [],
+ "events": [
+  {
+   "label": "Urethra",
+   "at_s": 0
+  },
+  {
+   "label": "Prostatic lobes",
+   "at_s": 10
+  },
+  {
+   "label": "Verumontanum",
+   "at_s": 46
+  },
+  {
+   "label": "Resection started",
+   "at_s": 62
+  },
+  {
+   "label": "Haemostasis",
+   "at_s": 96
+  },
+  {
+   "label": "Chips evacuated",
+   "at_s": 110
+  }
+ ],
+ "frames": {
+  "scope": "endo_turp"
+ },
+ "stream": {
+  "id": "scope",
+  "res": "1080p",
+  "fps": 30
+ }
+}

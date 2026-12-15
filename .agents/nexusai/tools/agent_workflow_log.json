@@ -1,0 +1,19 @@
+{
+  "name": "agent_workflow_log",
+  "description": "Run the log review workflow over recent system logs.",
+  "parameters": {},
+  "cli_template": "agent workflow run log",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "review the recent logs",
+    "show recent log entries"
+  ],
+  "tags": [
+    "agent",
+    "logs"
+  ],
+  "aliases": [
+    "log_review"
+  ]
+}

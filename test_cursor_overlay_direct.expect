@@ -1,0 +1,100 @@
+#!/usr/bin/expect -f
+# Minimal test: call cursor_overlay_move via the python CLI
+set timeout 90
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 4 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout { puts "FAIL: no prompt"; send "\001x"; exit 1 }
+    eof { puts "FAIL: eof"; exit 1 }
+}
+
+# Use 'python' command which is likely the CLI command
+send "python\r"
+set timeout 10
+expect {
+    -re {>>>} {}
+    -re {root.* % } {
+        # python command not recognized, try inline
+        send "gui python\r"
+    }
+    timeout {}
+}
+
+# Wait for gui to launch or another prompt
+set timeout 30
+set output_lines {}
+expect {
+    -re {!!! EXCEPTION TRAP !!!} {
+        lappend output_lines "=EXCEPTION_TRAP="
+        exp_continue
+    }
+    -re {(ESR=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(ELR=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(FAR=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(INSN_AT_ELR=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(EC=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(DA: DFSC=[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(X0=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(SP=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(BT[0-9]+_FP=[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {(TS\+0x[^\r\n]+)} {
+        lappend output_lines $expect_out(0,string)
+        exp_continue
+    }
+    -re {gui: launching fullscreen} {
+        lappend output_lines "GUI_LAUNCHED"
+        exp_continue
+    }
+    timeout {}
+    eof {}
+}
+
+send "\001x"
+expect eof
+
+puts "\n=== Cursor overlay crash output ==="
+foreach line $output_lines {
+    puts "  $line"
+}
+puts "=== end ==="

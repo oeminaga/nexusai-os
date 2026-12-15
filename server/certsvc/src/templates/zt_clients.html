@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Zero-trust clients</h1>
+<p class="muted">A client is a workstation certificate allowed to reach the boards of its group with the scopes listed. Boards learn grants and revocations from the next trust bundle of the group. Granting, changing scopes and revoking each take effect only when an approver independent of you approves. A renewal keeps the grant and its scopes and revokes the old certificate's fingerprint.</p>
+{% if can_request %}
+<section class="card">
+  <h2>Request a grant</h2>
+  <form method="post" action="{{ page.tenant_root }}/zt-clients/requests">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="kind" value="grant">
+    <div class="field"><label for="grant-certificate">Workstation certificate id</label><input id="grant-certificate" name="certificate_id" required></div>
+    <fieldset><legend>Scopes</legend>{% for scope in scopes %}<label><input type="checkbox" name="scopes" value="{{ scope.0 }}"> {{ scope.2 }} (<code>{{ scope.0 }}</code>)</label> {% endfor %}</fieldset>
+    <button type="submit">Request grant</button>
+  </form>
+</section>
+{% endif %}
+<section class="card">
+  <h2>Clients</h2>
+  {% if clients.is_empty() %}<p>No clients.</p>{% endif %}
+  {% for client in clients %}
+  <article>
+    <h3>Client {{ client.id }}: {{ client.state }}</h3>
+    <p class="muted">Certificate {{ client.certificate_id }} (serial <code>{{ client.certificate_serial }}</code>, {{ client.certificate_status }}), group {{ client.group_id }}</p>
+    <p>Fingerprint <code>{{ client.fingerprint }}</code></p>
+    <p>Scopes: {{ client.scopes.join(", ") }}</p>
+    {% if can_request && client.is_active() %}
+    <form method="post" action="{{ page.tenant_root }}/zt-clients/requests">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <input type="hidden" name="kind" value="scope">
+      <input type="hidden" name="client_id" value="{{ client.id }}">
+      <fieldset><legend>New scopes</legend>{% for scope in scopes %}<label><input type="checkbox" name="scopes" value="{{ scope.0 }}"> {{ scope.2 }}</label> {% endfor %}</fieldset>
+      <button type="submit">Request scope change</button>
+    </form>
+    <form method="post" action="{{ page.tenant_root }}/zt-clients/requests">
+      <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+      <input type="hidden" name="kind" value="revoke">
+      <input type="hidden" name="client_id" value="{{ client.id }}">
+      <button type="submit">Request revocation</button>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+<section class="card">
+  <h2>Client requests</h2>
+  {% if requests.is_empty() %}<p>No client requests.</p>{% endif %}
+  {% for request in requests %}
+  <article>
+    <h3>{{ request.status }}: {{ request.request_kind }} for {{ request.target() }}</h3>
+    <p class="muted">Requested {{ request.requested_at }} by {% match request.requester_email %}{% when Some with (email) %}{{ email }}{% when None %}{{ request.requested_by }}{% endmatch %}{% match request.decided_at %}{% when Some with (decided) %}; decided {{ decided }}{% when None %}{% endmatch %}</p>
+    {% if !request.scopes.is_empty() %}<p>Scopes: {{ request.scopes.join(", ") }}</p>{% endif %}
+    {% match request.refusal_reason %}{% when Some with (reason) %}<p>Reason: {{ reason }}</p>{% when None %}{% endmatch %}
+    {% if request.is_pending() %}
+      {% if show_approve %}
+      {% if blocked.contains(&request.requested_by) %}
+      <p class="not-approvable">Not yours to approve: your account and the requester's were enrolled by each other or by the same person. Another independent approver can approve it.</p>
+      {% else %}
+      <form method="post" action="{{ page.tenant_root }}/zt-clients/requests/{{ request.id }}/approve">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button type="submit">Approve and apply</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ page.tenant_root }}/zt-clients/requests/{{ request.id }}/refuse">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <label for="reason-{{ request.id }}">Refusal reason</label>
+        <input id="reason-{{ request.id }}" name="reason" required maxlength="256">
+        <button type="submit">Refuse</button>
+      </form>
+      {% endif %}
+      {% if request.requested_by == user_id %}
+      <form method="post" action="{{ page.tenant_root }}/zt-clients/requests/{{ request.id }}/withdraw">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button type="submit">Withdraw</button>
+      </form>
+      {% endif %}
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endblock %}

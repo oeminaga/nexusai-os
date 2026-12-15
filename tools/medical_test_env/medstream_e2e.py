@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""QEMU gate for the Python message channels on the medical listeners.
+
+Driven by run_e2e.sh with E2E_MEDSTREAM=1 (`make test-medstream`): the
+kernel is already booted with a serial FIFO and host port forwards.  This
+script types console lines into the guest, runs small device Python scripts
+that use mllp.open() / ieee11073.open() / dicom.open(), and talks to the
+listeners from the host over mutual TLS with the e2e test certificates.
+
+What it proves (design: docs/superpowers/specs/
+2026-12-06-medical-stream-python-design.md):
+  1. switch off: open() refused; the MLLP ACK is AA (no reader: since
+     2026-12-12 the listener reads the ORU^R01 in full and keeps it in RAM,
+     so the test message carries an OBR)
+  2. `medstream enable` needs the Admin sign-in; status shows the switch
+  3. echo: script gets the HL7 message + peer fingerprint, the host gets AA
+     only then; script reply arrives MLLP-framed; a second send before the
+     host's ACK is EAGAIN; the host's ACK is delivered, not answered
+  4. a 60 KiB script message arrives intact (split across TLS records)
+  5. nobody takes the message: AE "Receiver busy" after the hold; a script
+     stopped with Ctrl-C mid-hold gives the same
+  6. a client without a certificate never reaches the script
+  7. IEEE 11073: one PRST APDU is delivered; the RORS is unchanged
+  8. DICOM: open() attaches, nothing to read, send is refused
+  9. an agent-origin script (test verb `fault as-agent`) is refused
+ 10. the PHI marker in the HL7 payload never appears on the console
+
+Not covered here: reboot persistence of the switch (host-tested parser) and
+a C-STORE delivering a DICOM notice (clients.py has had a C-STORE client
+since 2026-12-12; this scenario does not use it yet).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import pathlib
+import ssl
+import struct
+import sys
+import time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import clients  # noqa: E402  (the e2e TLS helpers and protocol builders)
+
+SB, EB, CR = 0x0B, 0x1C, 0x0D
+MARKER = "ZZMARKERPHI"
+PW = "Lab-Bench-Passw0rd!"
+HOST_HL7 = (
+    "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206120000||ORU^R01|C1|P|2.5\r"
+    f"PID|1||{MARKER}\r"
+    # 2026-12-12: with no reader attached the listener now reads ORU^R01 as a
+    # result message, and one without an OBR is AE "Required segment missing".
+    "OBR|1|||T^test\r"
+).encode()
+HOST_ACK = (
+    "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206120001||ACK|A1|P|2.5\rMSA|AA|R1\r"
+).encode()
+
+# ── device scripts ──────────────────────────────────────────────────────────
+
+MS_OPEN = """\
+import mllp
+try:
+    ch = mllp.open()
+    print('MS open ok')
+    ch.close()
+except Exception as e:
+    print('MS open refused')
+"""
+
+# Echo: one message in, a reply, a too-early second send, the host's ACK,
+# then a large message.  BIG is deterministic so the host can hash it.
+MS_ECHO = """\
+import mllp
+ch = mllp.open()
+print('MS ready')
+m = ch.recv(timeout=40)
+print('MS got len=%d peer=%s' % (len(m.data), m.peer))
+ch.send(m.conn, b'MSH|^~\\\\&|NEXUS|DEV|HOST|LAB|20261206||ORU^R01|R1|P|2.5\\rOBX|1|ST|X||hello\\r')
+try:
+    ch.send(m.conn, b'MSH|x')
+    print('MS second sent')
+except OSError as e:
+    print('MS second errno=%d' % e.args[0])
+a = ch.recv(timeout=40)
+print('MS ack len=%d isack=%d' % (len(a.data), 1 if b'|ACK|' in a.data else 0))
+big = b'MSH|^~\\\\&|NEXUS|DEV|HOST|LAB|20261206||ORU^R01|R2|P|2.5\\rOBX|1|ST|X||' + b'0123456789abcdef' * 3750 + b'\\r'
+ch.send(m.conn, big)
+print('MS big len=%d' % len(big))
+b = ch.recv(timeout=40)
+print('MS ack2 %d' % (1 if b is not None else 0))
+print('MS peers=%d' % len(ch.peers()))
+ch.close()
+print('MS done')
+"""
+
+MS_HOLD = """\
+import mllp, time
+ch = mllp.open()
+print('MS hold ready')
+time.sleep(14)
+ch.close()
+print('MS hold done')
+"""
+
+MS_NONE = """\
+import mllp
+ch = mllp.open()
+print('MS none ready')
+m = ch.recv(timeout=6)
+print('MS none got=%d' % (0 if m is None else 1))
+ch.close()
+"""
+
+MS_PHD = """\
+import ieee11073
+ch = ieee11073.open()
+print('MS phd ready')
+m = ch.recv(timeout=40)
+print('MS phd len=%d tag=%02x%02x peer=%d' % (len(m.data), m.data[0], m.data[1], len(m.peer)))
+try:
+    ch.send(m.conn, b'\\xe2\\x00\\x00\\x02\\x00\\x00')
+    print('MS phd aarq sent')
+except OSError as e:
+    print('MS phd aarq errno=%d' % e.args[0])
+ch.send(m.conn, b'\\xe7\\x00\\x00\\x04\\xaa\\xbb\\xcc\\xdd')
+print('MS phd sent')
+for _ in range(10):
+    ch.recv(timeout=0.1)
+ch.close()
+"""
+
+MS_STORE = """\
+import dicom, os
+try:
+    print('MS store kept %d' % len(dicom.stored()))
+except OSError:
+    print('MS store kept refused')
+try:
+    print('MS store list %d' % len(os.listdir('/rec/dicom')))
+except OSError:
+    print('MS store list refused')
+try:
+    open('/rec/dicom/t.dcm', 'rb').read(4)
+    print('MS store open ok')
+except OSError:
+    print('MS store open refused')
+"""
+
+MS_DICOM = """\
+import dicom
+ch = dicom.open()
+print('MS dicom ready')
+m = ch.recv(timeout=1)
+print('MS dicom got=%d' % (0 if m is None else 1))
+try:
+    ch.send(0, b'x')
+    print('MS dicom sent')
+except OSError as e:
+    print('MS dicom send errno=%d' % e.args[0])
+ch.close()
+"""
+
+
+class Guest:
+    def __init__(self, fifo_in: str, serial_log: str) -> None:
+        self.w = open(fifo_in, "wb", buffering=0)
+        self.log = pathlib.Path(serial_log)
+
+    def mark(self) -> int:
+        return self.log.stat().st_size
+
+    def since(self, mark: int) -> str:
+        with self.log.open("rb") as f:
+            f.seek(mark)
+            return f.read().decode("utf-8", "replace")
+
+    def send(self, line: str) -> None:
+        self.w.write(line.encode() + b"\n")
+
+    def ctrl_c(self) -> None:
+        self.w.write(b"\x03")
+
+    def wait(self, needle: str, timeout: float, mark: int) -> str:
+        end = time.time() + timeout
+        while time.time() < end:
+            text = self.since(mark)
+            if needle in text:
+                return text
+            time.sleep(0.2)
+        raise TimeoutError(f"guest: no '{needle}' within {timeout:.0f}s; saw: {self.since(mark)[-600:]!r}")
+
+    def run(self, line: str, needle: str, timeout: float = 30) -> str:
+        m = self.mark()
+        self.send(line)
+        return self.wait(needle, timeout, m)
+
+    def put_script(self, path: str, source: str) -> None:
+        """Type a script with write/append.  Chunks start at an escaped
+        newline so no chunk begins or ends with a space the console would
+        trim."""
+        escaped = source.replace("\\", "\\\\").replace("\n", "\\n")
+        chunks: list[str] = []
+        cur = ""
+        for piece in escaped.split("\\n"):
+            part = piece + "\\n"
+            if cur and len(cur) + len(part) > 180:
+                chunks.append(cur)
+                cur = ""
+            cur += part
+        if cur:
+            chunks.append(cur)
+        # A chunk that would start with indentation is glued to the escaped
+        # newline of the previous one instead.
+        fixed: list[str] = []
+        for c in chunks:
+            if fixed and c.startswith(" "):
+                prev = fixed.pop()
+                fixed.append(prev[:-2])
+                c = "\\n" + c
+            fixed.append(c)
+        for i, c in enumerate(fixed):
+            m = self.mark()
+            self.send(f"{'write' if i == 0 else 'append'} {path} {c}")
+            time.sleep(0.5)
+            text = self.since(m)
+            if "usage" in text or "invalid" in text or "denied" in text:
+                raise RuntimeError(f"guest: could not write {path}: {text!r}")
+
+
+def framed(payload: bytes) -> bytes:
+    return bytes([SB]) + payload + bytes([EB, CR])
+
+
+def read_frame(tls: ssl.SSLSocket, timeout: float) -> bytes:
+    tls.settimeout(timeout)
+    buf = b""
+    while not buf.endswith(bytes([EB, CR])):
+        chunk = tls.recv(16384)
+        if not chunk:
+            break
+        buf += chunk
+    if len(buf) < 3 or buf[0] != SB:
+        raise clients.CheckFailed(f"not an MLLP frame: {buf[:40]!r}")
+    return buf[1:-2]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fifo-in", required=True)
+    ap.add_argument("--serial-log", required=True)
+    ap.add_argument("--mllp-port", type=int, required=True)
+    ap.add_argument("--phd-port", type=int, required=True)
+    ap.add_argument("--fhir-port", type=int, default=0)
+    ap.add_argument("--state-dir", required=True)
+    ap.add_argument("--server-cert", required=True)
+    args = ap.parse_args()
+
+    state = pathlib.Path(args.state_dir)
+    clients.SERVER_CERT = pathlib.Path(args.server_cert)
+    cert, key = state / "client.crt", state / "client.key"
+    host = "127.0.0.1"
+    g = Guest(args.fifo_in, args.serial_log)
+    suite = clients.Suite("medstream")
+    start_mark = g.mark()
+
+    def mllp_conn() -> ssl.SSLSocket:
+        return clients.connect(host, args.mllp_port, clients.make_ctx(cert, key))
+
+    try:
+        print("== medstream: setup ==")
+        g.run(f"user add lab admin {PW}", "", 5)
+        time.sleep(3)
+        g.send(f"user confirm lab {PW} 000000")
+        time.sleep(3)
+        for path, src in (
+            ("/var/ms_open.py", MS_OPEN),
+            ("/var/ms_echo.py", MS_ECHO),
+            ("/var/ms_hold.py", MS_HOLD),
+            ("/var/ms_none.py", MS_NONE),
+            ("/var/ms_phd.py", MS_PHD),
+            ("/var/ms_dicom.py", MS_DICOM),
+        ):
+            g.put_script(path, src)
+
+        print("== medstream: 1 switch off ==")
+        out = g.run("python run /var/ms_open.py", "MS open", 60)
+        suite.check("open() refused while the switch is off", "MS open refused" in out, out[-200:])
+        with mllp_conn() as tls:
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 15)
+        suite.check("no reader: ACK is AA / Message accepted", b"MSA|AA" in ack and b"Message accepted" in ack, repr(ack[:120]))
+
+        print("== medstream: 2 operator switch ==")
+        out = g.run("medstream enable mllp", "medstream enable", 10)
+        suite.check("enable without sign-in is refused", "sign-in required" in out, out[-200:])
+        m = g.mark()
+        g.send("medstream enable mllp --by lab WrongPassw0rd! 000000")
+        time.sleep(4)
+        out = g.since(m)
+        suite.check("enable with a wrong password is refused", "medstream enable: ok" not in out, out[-200:])
+        out = g.run(f"medstream enable mllp --by lab {PW} 000000", "medstream enable: ", 30)
+        suite.check("enable with Admin sign-in", "medstream enable: ok (mllp)" in out, out[-200:])
+        out = g.run("medstream status", "dicom", 10)
+        suite.check("status shows mllp on, others off",
+                    any(l.startswith("mllp") and " on " in l for l in out.splitlines())
+                    and any(l.startswith("dicom") and " off" in l for l in out.splitlines()), out[-300:])
+
+        if args.fhir_port:
+            print("== medstream: 2b remote FHIR reads of kept patient data ==")
+            ctx = clients.make_ctx(cert, key)
+
+            def fhir_status() -> str:
+                return clients.fhir_get(host, args.fhir_port, "/fhir/Patient", ctx)[0]
+
+            # The test image is staged with this switch on (provision.py).
+            st = fhir_status()
+            suite.check("fhir switch on (staged): scoped client reads -> 200", " 200" in st, st)
+            out = g.run("medstream disable fhir", "medstream disable", 10)
+            suite.check("disable fhir without sign-in is refused", "sign-in required" in out, out[-200:])
+            out = g.run(f"medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30)
+            suite.check("disable fhir with Admin sign-in", "medstream disable: ok (fhir)" in out, out[-200:])
+            st = fhir_status()
+            suite.check("fhir switch off: the same scoped client gets 403", " 403" in st, st)
+            out = g.run("medstream status", "fhir", 10)
+            suite.check("status shows fhir off",
+                        any(l.startswith("fhir") and " off" in l for l in out.splitlines()), out[-300:])
+            out = g.run(f"medstream enable fhir --by lab {PW} 000000", "medstream enable: ", 30)
+            suite.check("enable fhir with Admin sign-in", "medstream enable: ok (fhir)" in out, out[-200:])
+            st = fhir_status()
+            suite.check("fhir switch on again -> 200", " 200" in st, st)
+
+        print("== medstream: 3+4 echo, lock-step, large send ==")
+        m = g.mark()
+        g.send("python run /var/ms_echo.py")
+        g.wait("MS ready", 60, m)
+        with mllp_conn() as tls:
+            t0 = time.time()
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 20)
+            suite.check("reader attached: AA once the script took it", b"MSA|AA" in ack, repr(ack[:120]))
+            out = g.wait("MS got len=", 20, m)
+            line = [l for l in out.splitlines() if "MS got len=" in l][-1]
+            suite.check("script got the whole message", f"len={len(HOST_HL7)} " in line, line)
+            peer = line.split("peer=")[-1].strip()
+            suite.check("peer is a 64-hex fingerprint", len(peer) == 64 and all(c in "0123456789abcdef" for c in peer), peer)
+            reply = read_frame(tls, 20)
+            suite.check("script reply arrives MLLP-framed", reply.startswith(b"MSH|") and b"|R1|" in reply and b"hello" in reply, repr(reply[:80]))
+            out = g.wait("MS second", 20, m)
+            suite.check("second send before the ACK is EAGAIN", "MS second errno=11" in out, out[-200:])
+            tls.sendall(framed(HOST_ACK))
+            out = g.wait("MS ack len=", 20, m)
+            suite.check("the host's ACK is delivered to the script", "isack=1" in out, out[-200:])
+            big = read_frame(tls, 60)
+            expect = (b"MSH|^~\\&|NEXUS|DEV|HOST|LAB|20261206||ORU^R01|R2|P|2.5\rOBX|1|ST|X||"
+                      + b"0123456789abcdef" * 3750 + b"\r")
+            suite.check("no ACK was sent for the host's ACK (next frame is the big message)", b"|R2|" in big[:80], repr(big[:80]))
+            suite.check("60 KiB script message intact",
+                        hashlib.sha256(big).digest() == hashlib.sha256(expect).digest(),
+                        f"got {len(big)} bytes, want {len(expect)}")
+            tls.sendall(framed(HOST_ACK.replace(b"|A1|", b"|A2|").replace(b"|R1", b"|R2")))
+            out = g.wait("MS done", 60, m)
+            suite.check("script saw the second ACK and one connected peer", "MS ack2 1" in out and "MS peers=1" in out, out[-200:])
+            _ = t0
+
+        print("== medstream: 5 nobody takes the message ==")
+        m = g.mark()
+        g.send("python run /var/ms_hold.py")
+        g.wait("MS hold ready", 60, m)
+        with mllp_conn() as tls:
+            t0 = time.time()
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 20)
+            dt = time.time() - t0
+        suite.check("held, not taken: AE / Receiver busy", b"MSA|AE" in ack and b"Receiver busy" in ack, repr(ack[:120]))
+        suite.check("…after the hold time (about 5 s)", 3.5 <= dt <= 10, f"{dt:.1f}s")
+        g.wait("MS hold done", 40, m)
+
+        m = g.mark()
+        g.send("python run /var/ms_hold.py")
+        g.wait("MS hold ready", 60, m)
+        with mllp_conn() as tls:
+            tls.sendall(framed(HOST_HL7))
+            time.sleep(1.5)
+            t0 = time.time()
+            g.ctrl_c()
+            ack = read_frame(tls, 20)
+            dt = time.time() - t0
+        suite.check("script stopped with Ctrl-C mid-hold: AE / Receiver busy", b"MSA|AE" in ack and b"Receiver busy" in ack, repr(ack[:120]))
+        suite.check("…at once, not after the hold time", dt < 3.0, f"{dt:.1f}s")
+        time.sleep(2)
+        with mllp_conn() as tls:
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 15)
+        suite.check("after the script ended the listener answers AA again", b"MSA|AA" in ack, repr(ack[:120]))
+
+        print("== medstream: 6 client without a certificate ==")
+        m = g.mark()
+        g.send("python run /var/ms_none.py")
+        g.wait("MS none ready", 60, m)
+        got_ack = False
+        try:
+            with clients.connect(host, args.mllp_port, clients.make_ctx(None, None)) as tls:
+                tls.sendall(framed(HOST_HL7))
+                try:
+                    got_ack = b"MSA|AA" in read_frame(tls, 4)
+                except (OSError, ssl.SSLError, clients.CheckFailed):
+                    got_ack = False
+        except (OSError, ssl.SSLError):
+            got_ack = False
+        out = g.wait("MS none got=", 30, m)
+        suite.check("no certificate: no AA", not got_ack)
+        suite.check("no certificate: the script saw nothing", "MS none got=0" in out, out[-200:])
+
+        print("== medstream: 7 IEEE 11073 ==")
+        out = g.run(f"medstream enable ieee11073 --by lab {PW} 000000", "medstream enable: ", 30)
+        suite.check("enable ieee11073", "ok (ieee11073)" in out, out[-200:])
+        m = g.mark()
+        g.send("python run /var/ms_phd.py")
+        g.wait("MS phd ready", 60, m)
+        with clients.connect(host, args.phd_port, clients.make_ctx(cert, key)) as tls:
+            tls.sendall(clients.build_aarq())
+            choice, _ = clients.read_apdu(tls)
+            suite.check("AARQ accepted", choice == clients.APDU_AARE, hex(choice))
+            prst = clients.build_confirmed_scan_prst(1)
+            tls.sendall(prst)
+            choice, payload = clients.read_apdu(tls)
+            suite.check("RORS unchanged with a reader attached",
+                        choice == clients.APDU_PRST and struct.unpack(">H", payload[2:4])[0] == 1, hex(choice))
+            out = g.wait("MS phd len=", 30, m)
+            line = [l for l in out.splitlines() if "MS phd len=" in l][-1]
+            suite.check("script got the whole PRST APDU", f"len={len(prst)} tag=e700 peer=64" in line, line)
+            out = g.wait("MS phd sent", 30, m)
+            suite.check("script may not send an association APDU", "MS phd aarq errno=" in out, out[-200:])
+            choice, payload = clients.read_apdu(tls)
+            suite.check("script-originated PRST arrives whole",
+                        choice == clients.APDU_PRST and payload == bytes.fromhex("aabbccdd"),
+                        f"{hex(choice)} {payload.hex()}")
+
+        print("== medstream: 8 DICOM ==")
+        out = g.run(f"medstream enable dicom --by lab {PW} 000000", "medstream enable: ", 30)
+        suite.check("enable dicom", "ok (dicom)" in out, out[-200:])
+        out = g.run("python run /var/ms_dicom.py", "MS dicom send", 60)
+        suite.check("dicom.open() attaches, nothing waiting, send refused",
+                    "MS dicom ready" in out and "MS dicom got=0" in out and "MS dicom send errno=1" in out, out[-300:])
+
+        print("== medstream: 9 agent origin ==")
+        out = g.run("fault as-agent python run /var/ms_open.py", "MS open", 60)
+        suite.check("agent-origin script is refused with the switch ON", "MS open refused" in out, out[-200:])
+
+        if args.fhir_port:
+            ctx9 = clients.make_ctx(cert, key)
+            fhir9 = lambda: clients.fhir_get(host, args.fhir_port, "/fhir/Patient", ctx9)[0]
+            def agent_asks(verb: str) -> str:
+                return g.run(f"fault as-agent medstream {verb} fhir", "any other line leaves the switch", 30)
+
+            if os.environ.get("E2E_MEDSTREAM_AGENT") == "1":
+                # Signed vendor permission staged.  It is one half: an Admin
+                # of the site must allow the agent on this device too.
+                out = g.run("fault as-agent medstream disable fhir", "medstream disable: ", 30)
+                suite.check("signed permission alone: agent still refused", "no Admin has allowed" in out, out[-200:])
+                out = g.run(f"fault as-agent medstream agent allow --by lab {PW} 000000", "medstream agent: ", 30)
+                suite.check("the agent cannot allow itself", "refused - local console only" in out, out[-200:])
+                out = g.run(f"medstream agent allow --by lab {PW} 000000", "medstream agent allow: ", 30)
+                suite.check("an Admin allows the agent on this device", "medstream agent allow: ok" in out, out[-200:])
+                # The agent never carries a sign-in, not even a valid one.
+                out = g.run(f"fault as-agent medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30)
+                suite.check("agent line with a sign-in is refused",
+                            "never carries a sign-in" in out and "ok (fhir)" not in out, out[-200:])
+                # It asks; the console asks the operator; nothing changes yet.
+                out = agent_asks("disable")
+                suite.check("agent asks, console asks the operator",
+                            "the agent asks to run: medstream disable fhir" in out and "ok (fhir)" not in out, out[-300:])
+                suite.check("nothing changed while the question is held", " 200" in fhir9())
+                m = g.mark()
+                g.send("lab UniqueMark9! 000000")
+                time.sleep(4)
+                suite.check("a wrong password in the answer changes nothing",
+                            "ok (fhir)" not in g.since(m) and " 200" in fhir9(), g.since(m)[-200:])
+                agent_asks("disable")
+                out = g.run("UniqueMark8 only", "left as it is", 30)
+                suite.check("an answer that is not a sign-in is consumed, not run as chat",
+                            "left as it is" in out and " 200" in fhir9(), out[-200:])
+                agent_asks("disable")
+                out = g.run(f"lab {PW} 000000", "medstream disable: ", 30)
+                suite.check("the operator's sign-in switches fhir off", "medstream disable: ok (fhir)" in out, out[-200:])
+                st = fhir9()
+                suite.check("reads are refused after the change -> 403", " 403" in st, st)
+                agent_asks("enable")
+                out = g.run(f"lab {PW} 000000", "medstream enable: ", 30)
+                suite.check("and on again the same way", "medstream enable: ok (fhir)" in out, out[-200:])
+                out = g.run("medstream status", "changed by", 10)
+                suite.check("status says the agent may ask", "asked for by the agent" in out, out[-200:])
+                # The answers are in neither the history nor the console log.
+                g.run("write /var/ms_hist HISTCONTROL1", "", 5)
+                g.run("write /var/ms_hend ENDOFHIST", "", 5)
+                time.sleep(1.0)
+                m = g.mark()
+                g.send("history")
+                g.send("log show console 400")
+                g.send("cat /var/ms_hend")
+                out = g.wait("ENDOFHIST\r", 90, m)
+                suite.check("history and console log are readable here (control line present)", "HISTCONTROL1" in out, out[-200:])
+                suite.check("no sign-in answer in the history or the console log",
+                            "UniqueMark9" not in out and "UniqueMark8" not in out and PW not in out, "")
+                out = g.run(f"medstream agent deny --by lab {PW} 000000", "medstream agent deny: ", 30)
+                suite.check("an Admin withdraws it", "medstream agent deny: ok" in out, out[-200:])
+                out = g.run("fault as-agent medstream disable fhir", "medstream disable: ", 30)
+                suite.check("agent refused again after deny", "no Admin has allowed" in out, out[-200:])
+            else:
+                # No valid permission: the image carries the permission file
+                # WITHOUT a signature (provision.py), which must count for
+                # nothing.  The agent holding a valid Admin sign-in cannot
+                # move the switch - refused BEFORE the credentials are read.
+                out = g.run(f"fault as-agent medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30)
+                suite.check("agent with a valid Admin sign-in cannot switch fhir off",
+                            "refused - local console only" in out and "ok (fhir)" not in out, out[-200:])
+                out = g.run(f"fault as-agent medstream enable mllp --by lab {PW} 000000", "medstream enable: ", 30)
+                suite.check("agent with a valid Admin sign-in cannot enable a listener",
+                            "refused - local console only" in out and "ok (" not in out, out[-200:])
+                # The site's yes without the vendor's signature opens nothing.
+                out = g.run(f"medstream agent allow --by lab {PW} 000000", "medstream agent allow: ", 30)
+                suite.check("site allow without the vendor file says so", "no vendor-signed permission" in out, out[-200:])
+                out = g.run("fault as-agent medstream disable fhir", "medstream disable: ", 30)
+                suite.check("agent still refused without the vendor signature",
+                            "no vendor-signed permission" in out and "ok (fhir)" not in out, out[-200:])
+                g.run(f"medstream agent deny --by lab {PW} 000000", "medstream agent deny: ", 30)
+            st = fhir9()
+            suite.check("fhir reads answer 200 after the agent section", " 200" in st, st)
+
+        print("== medstream: 9b agent origin and the DICOM store ==")
+        # A stand-in object in the store, written by the operator.  The
+        # agent (console lines and a script) must not read, list, copy or
+        # move it; the operator still can.  Switch is ON for dicom here.
+        g.run("mkdir /rec/dicom", "", 5)
+        g.run("write /rec/dicom/t.dcm STOREMARK77", "", 5)
+        g.run("write /var/ms_end ENDOFSTEP", "", 5)
+        g.put_script("/var/ms_store.py", MS_STORE)
+        time.sleep(1.0)
+
+        def agent_lines(*lines: str) -> str:
+            m = g.mark()
+            for line in lines:
+                g.send("fault as-agent " + line)
+                time.sleep(1.5)
+            g.send("cat /var/ms_end")
+            return g.wait("ENDOFSTEP", 60, m)
+
+        out = g.run("cat /rec/dicom/t.dcm", "STOREMARK77", 10)
+        suite.check("operator reads the stored object", "STOREMARK77" in out, out[-200:])
+        out = agent_lines("cat /rec/dicom/t.dcm", "head /rec/dicom/t.dcm", "ls /rec/dicom",
+                          "cp /rec/dicom/t.dcm /var/ms_copy", "mv /rec/dicom/t.dcm /var/ms_moved",
+                          "mv /rec/dicom /rec/d2")
+        shown = [l for l in out.splitlines() if "fault as-agent" not in l]
+        suite.check("agent console lines show nothing of the store",
+                    not any("STOREMARK77" in l or "t.dcm" in l for l in shown), out[-400:])
+        out = agent_lines("python run /var/ms_store.py")
+        suite.check("agent script: stored(), listdir and open are refused",
+                    "MS store kept refused" in out and "MS store list refused" in out
+                    and "MS store open refused" in out and "STOREMARK77" not in out, out[-300:])
+        out = g.run("python run /var/ms_store.py", "MS store open", 60)
+        suite.check("operator script with the switch on reads it",
+                    "MS store list 1" in out and "MS store open ok" in out, out[-300:])
+        out = agent_lines()
+        m = g.mark()
+        g.send("cat /var/ms_copy")
+        g.send("cat /var/ms_moved")
+        g.send("cat /rec/dicom/t.dcm")
+        out = g.wait("STOREMARK77", 20, m)
+        suite.check("nothing was copied or moved out, the object is where it was",
+                    out.count("STOREMARK77") == 1, out[-300:])
+
+        print("== medstream: 10 no payload on the console ==")
+        out = g.run("medstream status", "dicom", 10)
+        suite.check("status shows all three on", sum(1 for l in out.splitlines() if " on " in l) >= 3, out[-300:])
+        # The marker was only ever typed inside the HL7 payload on the host.
+        suite.check("PHI marker never reached the console", MARKER not in g.since(start_mark))
+    except (TimeoutError, RuntimeError, OSError, ssl.SSLError, clients.CheckFailed, IndexError) as exc:
+        suite.check("medstream scenario completed", False, f"{type(exc).__name__}: {exc}")
+
+    if suite.failures:
+        print(f"medstream: FAIL ({len(suite.failures)} check(s))")
+        return 1
+    print("medstream: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

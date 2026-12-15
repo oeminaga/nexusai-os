@@ -1,0 +1,19 @@
+{
+  "name": "omop_ddl",
+  "description": "Print OMOP CDM PostgreSQL CREATE TABLE statements.",
+  "parameters": {},
+  "cli_template": "omop ddl",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "print omop create table statements",
+    "generate omop ddl"
+  ],
+  "tags": [
+    "omop",
+    "medical"
+  ],
+  "aliases": [
+    "omop_create_tables"
+  ]
+}

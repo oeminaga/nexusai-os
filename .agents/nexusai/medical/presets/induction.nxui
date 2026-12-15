@@ -1,0 +1,16 @@
+// Induction monitor (2026-11-05, spec §5).  Three waves left; large HR / SpO2 / NIBP / EtCO2, the NIBP cycle and the event buttons right.  Limits are the catalog limits (no lo/hi).
+window "Induction" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=130
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=130
+      wave src=co2_wave speed=12.5 scale=auto color=co2 label="Capnogram" h=130
+    col gap=8
+      grid cols=2 gap=8
+        vital src=hr size=l color=ecg label="HR ECG"
+        vital src=spo2 size=l color=spo2 label="SpO2"
+        vital_group src=nibp layout=bp color=temp label="NIBP"
+        vital src=etco2 size=l color=co2 label="EtCO2"
+      nibp_cycle src=nibp
+      events options="Induction,Intubation,Incision,Antibiotic"

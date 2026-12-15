@@ -1,0 +1,354 @@
+{
+  "name": "nexusai-os-dev",
+  "displayName": "NexusAI OS Development Tools",
+  "description": "Build and test NexusAI OS, scaffold signed EL0/EL1 drivers, assemble app projects for AI coding agents, write and deploy agent workflow files and packages, and deploy apps and drivers with nxdev.",
+  "version": "0.2.0",
+  "publisher": "nexusai",
+  "license": "GPL-2.0-only",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "nexusai",
+    "operating-system",
+    "aarch64",
+    "driver",
+    "embedded"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./src/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Checking a workflow file on save runs the workspace's own Python tools, so it is off until the workspace is trusted. Build, sign, deploy and run commands also run workspace tools."
+    }
+  },
+  "bin": {
+    "nexusai-os": "./src/cli.js"
+  },
+  "scripts": {
+    "lint": "node --check src/extension.js && node --check src/app.js && node --check src/cli.js && node --check src/config.js && node --check src/projects.js && node --check src/runner.js && node --check src/scaffold.js && node --check src/workflow.js",
+    "test": "node --test test/*.test.js",
+    "package": "vsce package --out nexusai-os-dev-$npm_package_version.vsix",
+    "verify": "npm run lint && npm run test:toolchain && npm run package",
+    "test:toolchain": "NEXUSAI_TEST_TOOLCHAIN=1 node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "nexusai",
+          "title": "NexusAI OS",
+          "icon": "media/nexusai.svg"
+        }
+      ]
+    },
+    "views": {
+      "nexusai": [
+        {
+          "id": "nexusai.workflow",
+          "name": "Development"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "nexusai.build",
+        "title": "Build Kernel",
+        "category": "NexusAI OS",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "nexusai.run",
+        "title": "Run in QEMU",
+        "category": "NexusAI OS",
+        "icon": "$(play)"
+      },
+      {
+        "command": "nexusai.runHvf",
+        "title": "Run in QEMU (Apple HVF)",
+        "category": "NexusAI OS",
+        "icon": "$(play)"
+      },
+      {
+        "command": "nexusai.testHost",
+        "title": "Run All Host Tests",
+        "category": "NexusAI OS",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "nexusai.testCli",
+        "title": "Run QEMU CLI Tests",
+        "category": "NexusAI OS",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "nexusai.driver.new",
+        "title": "New Driver Project",
+        "category": "NexusAI OS",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.driver.build",
+        "title": "Build Driver Package",
+        "category": "NexusAI OS",
+        "icon": "$(package)"
+      },
+      {
+        "command": "nexusai.driver.deploy",
+        "title": "Build, Sign and Deploy Driver",
+        "category": "NexusAI OS",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.driver.test",
+        "title": "Test Driver Toolchain",
+        "category": "NexusAI OS",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "nexusai.driver.list",
+        "title": "List Device Drivers",
+        "category": "NexusAI OS",
+        "icon": "$(list-flat)"
+      },
+      {
+        "command": "nexusai.app.new",
+        "title": "New App from Template, Libraries and Skills",
+        "category": "NexusAI OS",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.app.check",
+        "title": "Check App Project",
+        "category": "NexusAI OS",
+        "icon": "$(check)"
+      },
+      {
+        "command": "nexusai.python.deploy",
+        "title": "Deploy and Run MicroPython Tool",
+        "category": "NexusAI OS",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.device.status",
+        "title": "Show Device Status",
+        "category": "NexusAI OS",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "nexusai.device.console",
+        "title": "Open Device Console",
+        "category": "NexusAI OS",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "nexusai.device.exec",
+        "title": "Run Device Command",
+        "category": "NexusAI OS",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "nexusai.workflow.new",
+        "title": "New Workflow File",
+        "category": "NexusAI OS",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.workflow.check",
+        "title": "Check Workflow File",
+        "category": "NexusAI OS",
+        "icon": "$(check)"
+      },
+      {
+        "command": "nexusai.workflow.deploy",
+        "title": "Check and Deploy Workflow File",
+        "category": "NexusAI OS",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.workflow.run",
+        "title": "Run Installed Workflow",
+        "category": "NexusAI OS",
+        "icon": "$(play)"
+      },
+      {
+        "command": "nexusai.package.new",
+        "title": "New Package Manifest",
+        "category": "NexusAI OS",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.package.check",
+        "title": "Check Package Manifest",
+        "category": "NexusAI OS",
+        "icon": "$(check)"
+      },
+      {
+        "command": "nexusai.package.sign",
+        "title": "Sign Package (no upload)",
+        "category": "NexusAI OS",
+        "icon": "$(key)"
+      },
+      {
+        "command": "nexusai.package.deploy",
+        "title": "Check and Upload Package",
+        "category": "NexusAI OS",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.docs.drivers",
+        "title": "Open Driver Development Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nexusai.docs.workflows",
+        "title": "Open Workflow Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nexusai.docs.packages",
+        "title": "Open Package Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "*.workflow.json",
+        "url": "./schemas/workflow.schema.json"
+      },
+      {
+        "fileMatch": "*.nxpackage.json",
+        "url": "./schemas/package.schema.json"
+      }
+    ],
+    "yamlValidation": [
+      {
+        "fileMatch": [
+          "*.workflow.yaml",
+          "*.workflow.yml"
+        ],
+        "url": "./schemas/workflow.schema.json"
+      },
+      {
+        "fileMatch": [
+          "*.nxpackage.yaml",
+          "*.nxpackage.yml"
+        ],
+        "url": "./schemas/package.schema.json"
+      }
+    ],
+    "configuration": {
+      "title": "NexusAI OS",
+      "properties": {
+        "nexusai.makePath": {
+          "type": "string",
+          "default": "make",
+          "description": "Path to GNU Make."
+        },
+        "nexusai.cargoPath": {
+          "type": "string",
+          "default": "cargo",
+          "description": "Path to Cargo."
+        },
+        "nexusai.rustcPath": {
+          "type": "string",
+          "default": "rustc",
+          "description": "Path to rustc, used to detect the host test target."
+        },
+        "nexusai.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Python 3 executable. Leave empty to prefer the repository .venv and then python3."
+        },
+        "nexusai.device.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Device address. Use 127.0.0.1 for QEMU or the board IP address for hardware."
+        },
+        "nexusai.device.port": {
+          "type": "number",
+          "default": 2222,
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "Device SSH port (2222 for the standard QEMU forwarding setup, 22 for a board)."
+        },
+        "nexusai.device.user": {
+          "type": "string",
+          "default": "admin",
+          "description": "SSH user provisioned on the device."
+        },
+        "nexusai.device.identity": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the SSH private key. The key itself is never stored by the extension."
+        },
+        "nexusai.device.knownHosts": {
+          "type": "string",
+          "default": "",
+          "description": "Path to a known_hosts file containing the pinned device host public key. Empty uses OpenSSH's default known_hosts files."
+        },
+        "nexusai.device.connectTimeout": {
+          "type": "number",
+          "default": 60,
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "SSH connection timeout in seconds."
+        },
+        "nexusai.device.insecure": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Disable SSH host-key verification. **Lab use only.** Never enable this on a clinical or shared network."
+        },
+        "nexusai.driver.signingKey": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the operator Ed25519 private key used to sign driver manifests. You can also choose it at deployment time."
+        },
+        "nexusai.driver.runAfterDeploy": {
+          "type": "boolean",
+          "default": false,
+          "description": "Request an additional manual EL0 probe after a verified driver installation."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "nexusai",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "NexusAI development workflow.",
+            "enum": [
+              "build",
+              "run",
+              "run-hvf",
+              "test-drivers",
+              "test-cli",
+              "test-nxdev"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oeminaga/nexusai-os.git",
+    "directory": "tools/vscode-nexusai"
+  }
+}

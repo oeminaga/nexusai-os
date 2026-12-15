@@ -1,0 +1,4 @@
+// expect: 4 speech-medical
+window
+  vital #hr src=hr
+  button #a "A" on=say:hello

@@ -1,0 +1,102 @@
+# `fhir` — FHIR R4 resource builders for device-side scripts
+
+- **Source:** `micropython_port/fhir.py`
+- **Import:** `import fhir`
+- **Native FFI:** `_fhir`
+- **Category:** Medical protocols
+
+## Overview
+
+`fhir` is a thin Python shim over the kernel's `_fhir` native FFI module. It
+provides builders that assemble FHIR R4 JSON resources — an `Observation` and
+a `Bundle` wrapping pre-serialized entry payloads — and hand them back as
+bytes ready for transmission. The actual FHIR R4 HTTPS server (read-only
+routes on port 8443) lives in the kernel (`src/kernel/fhir.rs`, feature
+`fhir-r4`); this module is only the client-side resource-construction helper
+for device scripts. There are no capability checks or platform gates in this
+file — every call goes straight to the native module.
+
+## Constants and module variables
+
+None.
+
+## Functions
+
+### `build_observation(obs_id, patient_ref, code, display, value, unit, code_system="http://loinc.org", unit_code=None, status="final")`
+
+- **Signature:** `build_observation(obs_id, patient_ref, code, display, value, unit, code_system="http://loinc.org", unit_code=None, status="final")`
+- **Parameters:**
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `obs_id` | `str` or `bytes`/`bytearray` | — (required) | Logical id of the Observation resource. |
+| `patient_ref` | `str` or `bytes`/`bytearray` | — (required) | Reference to the subject Patient, e.g. `"Patient/123"`. |
+| `code` | `str` or `bytes`/`bytearray` | — (required) | Observation code (e.g. a LOINC code). |
+| `display` | `str` or `bytes`/`bytearray` | — (required) | Human-readable display text for the code. |
+| `value` | `str` or `bytes`/`bytearray` | — (required) | Stringified valueQuantity value (e.g. `"98.6"`). |
+| `unit` | `str` or `bytes`/`bytearray` | — (required) | Human-readable unit text (e.g. `"degF"`). |
+| `code_system` | `str` or `bytes`/`bytearray` | `"http://loinc.org"` | Code system URI for the observation code. |
+| `unit_code` | `str` or `bytes`/`bytearray` or `None` | `None` → falls back to `unit` | UCUM-style unit code; defaults to the `unit` text when not given. |
+| `status` | `str` or `bytes`/`bytearray` | `"final"` | Observation status code (FHIR ObservationStatus, e.g. `"final"`, `"preliminary"`). |
+
+- **Returns:** `bytes` — the serialized FHIR R4 Observation JSON document, produced by the native `_fhir.build_observation`.
+- **Errors:** no explicit error handling in the shim; encoding failures or invalid arguments surface from the native `_fhir` module or the internal `_b` helper.
+- **Note:** FFI bridge. All nine arguments are converted to UTF-8 `bytes` by the internal `_b()` helper before crossing into native code; `unit_code=None` is resolved to the `unit` string before the call.
+
+### `build_bundle(bundle_id, entries)`
+
+- **Signature:** `build_bundle(bundle_id, entries)`
+- **Parameters:**
+
+| Name | Type | Default | Description |
+| --- | --- | --- |
+| `bundle_id` | `str` or `bytes`/`bytearray` | — (required) | Logical id of the Bundle resource. |
+| `entries` | iterable of `str`/`bytes`/`bytearray` | — (required) | Pre-serialized resource payloads (typically the output of `build_observation`); each is converted to `bytes` and wrapped as one `entry` with `fullUrl`/`resource` in the resulting bundle. |
+
+- **Returns:** `bytes` — the serialized FHIR R4 Bundle JSON document (type inferred by the native side), produced by `_fhir.build_bundle`.
+- **Errors:** no explicit error handling in the shim; failures surface from the native `_fhir` module.
+- **Note:** FFI bridge. Every element of `entries` is run through `_b()`; pass a list — the shim materializes it into a list of `bytes` before the native call.
+
+## Classes
+
+None.
+
+## Example
+
+```python
+import fhir
+
+obs = fhir.build_observation(
+    "obs-1", "Patient/123", "8867-4", "Heart rate",
+    "72", "beats/minute", status="final",
+)
+bundle = fhir.build_bundle("bundle-1", [obs])
+# `bundle` is bytes containing the FHIR R4 Bundle JSON; send it over the
+# kernel's FHIR HTTPS client path or store it in the filesystem.
+```
+
+## The device's profile and its checker (2026-12-12)
+
+These call the checker behind `POST /fhir/DeviceDefinition/$validate`
+(`kernel::fhir_profile` through `_medchan.proto`). They need no capability
+and store nothing. On an image without `fhir-r4` they raise `OSError`
+(ENODEV).
+
+### `profile()`
+
+Returns the StructureDefinition (dict) of the profile the device's own
+DeviceDefinition follows.
+
+### `validate(resource)`
+
+- **resource:** a DeviceDefinition as dict, str or bytes, or a Parameters
+  resource wrapping one.
+- **Returns:** the OperationOutcome (dict). A conforming resource has one
+  `information` issue; each problem is an `error` issue with a fixed text
+  and the element path in `expression`.
+
+### `conforms(resource)`
+
+`True` when `validate()` reports no `error` or `fatal` issue.
+
+Guide with runnable examples: `docs/development/medical-listeners.md`.

@@ -1,0 +1,12 @@
+// Ventilator loops (2026-11-27).  Two loops on top; mechanics and the mode under them.  Limits are the catalog limits (no lo/hi).
+window "Ventilator loops" accent=green
+  alarm_bar
+  row
+    loop src="paw_wave,vol_wave" xlabel=Paw ylabel=Vol label="P-V loop" h=240
+    loop src="vol_wave,flow_wave" xlabel=Vol ylabel=Flow label="F-V loop" h=240
+  grid cols=4 gap=8
+    vital src=pip color=co2 label="PIP"
+    vital src=peep color=co2 label="PEEP"
+    vital src=vte color=gray label="VTe"
+    vital src=cdyn color=gray label="Cdyn"
+  state src=vent_mode label="Mode"

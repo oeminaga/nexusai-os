@@ -1,0 +1,6 @@
+// Medical waveforms: bedside ECG at 25 mm/s, a pleth with a fixed scale, a bed-prefixed trace.
+window "Bedside" accent=green
+  wave src=ecg_ii speed=25 color=ecg label="ECG II"
+  wave #pleth src=spo2 speed=12.5 scale=auto color=spo2 h=64
+  wave src=bed2.art speed=50 scale=20 color=art
+  alarm_bar

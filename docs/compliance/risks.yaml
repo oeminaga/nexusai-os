@@ -1,0 +1,929 @@
+# NexusAI OS — Cyber Risk Register
+# Source of truth. Human-readable view at docs/compliance/RISK_REGISTER.md (generated).
+# Methodology: ISO/IEC 27005:2022 + NIST SP 800-30 Rev. 1 + ISO 14971:2019 (patient-safety risks)
+# Scoring: 5x5 matrix. inherent = likelihood * impact. residual after current controls.
+# Treatment thresholds: <=6 accept; 7-12 monitor; 13-19 treat in current sprint; >=20 treat immediately.
+
+meta:
+  version: "0.1.0"
+  reviewed: "2026-05-06"
+  reviewer: "auto-seed from threat libraries (MITRE ATT&CK, ATLAS, OWASP IoT, IEC 81001-5-1 Annex C, FDA 2023 premarket)"
+  next_review: "2026-08-06"
+  scoring:
+    likelihood:
+      "1": "Theoretical — known mechanism, no observed exploitation in industry"
+      "2": "Rare — observed in industry, no precedent in our context"
+      "3": "Possible — credible threat actors target similar systems"
+      "4": "Likely — observed in our segment in last 12 months"
+      "5": "Near-certain — actively occurring or trivially executable"
+    impact:
+      "1": "Negligible — no PHI, no service interruption, internal-only"
+      "2": "Minor — short outage, no PHI exposure, minor reputational"
+      "3": "Moderate — PHI of <10 patients exposed, regulatory notice required"
+      "4": "Major — PHI of >=10 patients, FDA/OCR involvement, contractual breach"
+      "5": "Catastrophic — patient safety event, mass PHI breach, license at risk"
+
+risks:
+
+# ============================================================
+# Tier 1 — inherent >= 20 (immediate treatment)
+# ============================================================
+- id: R-001
+  title: Source-code tampering — repo not under version control
+  asset: source code, build artifacts, compliance docs
+  threat: malicious or accidental code modification by insider/attacker
+  vulnerability: no version control, no commit attestation, no integrity baseline
+  threat_actor: insider, contractor, compromised workstation
+  attack_pattern: T1195.001 (supply chain compromise)
+  likelihood: 5
+  impact: 5
+  inherent: 25
+  current_controls: []
+  current_control_effectiveness: 0
+  residual: 25
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-0 (init git, signed commits, branch protection, CI gates)"
+  controls_planned: [SDLC-001, SDLC-002, SDLC-005, SDLC-007]
+  owner: platform-engineering
+  target_date: 2026-06-30
+  status: open
+  notes: "Local mitigation 2026-05-06 (commit 7333aac). Closes once remote push + branch protection live."
+
+- id: R-002
+  title: Unauthorized kernel-admin access via stolen credential
+  asset: kernel admin sessions, PHI, RBAC store
+  threat: credential compromise (phishing, keylogger, password reuse)
+  vulnerability: single-factor authentication, no step-up auth
+  threat_actor: external attacker, organized cybercrime
+  attack_pattern: T1078 (valid accounts), T1110 (brute force)
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: [AC-001]
+  current_control_effectiveness: 0.4
+  residual: 12
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-2 (AC-002 MFA + WebAuthn, AC-005 session timeout)"
+  controls_planned: [AC-002, AC-005]
+  owner: security-engineering
+  target_date: 2026-09-30
+  status: open
+  notes: "MFA TOTP foundation in src/kernel/auth/mfa.rs + session timeout in src/kernel/auth/session.rs (both AC-002 + AC-005 partial). Step-up auth + WebAuthn integration are remaining items."
+
+- id: R-003
+  title: Supply-chain compromise of Rust dependency
+  asset: kernel binary, runtime
+  threat: malicious crate published or existing crate compromised (typosquat, takeover)
+  vulnerability: no vulnerability scanning, no SBOM, no provenance verification, no version pinning policy beyond Cargo.lock
+  threat_actor: nation-state, opportunistic attacker
+  attack_pattern: T1195.001, T1195.002
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: ["Cargo.lock committed"]
+  current_control_effectiveness: 0.6
+  residual: 8
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-0 (cargo-audit, cargo-deny, SPDX/CycloneDX SBOM, in-toto provenance)"
+  controls_planned: [SDLC-003, SDLC-004, SDLC-005]
+  owner: platform-engineering
+  target_date: 2026-06-30
+  status: open
+  notes: "cargo-audit + cargo-deny + SBOM live in CI as of SP-0. Residual drops to ~6 once dependencies are pinned via reproducible-build follow-up."
+
+- id: R-004
+  title: DICOM parser memory corruption → arbitrary code execution
+  asset: medical-imaging pipeline, kernel
+  threat: malicious DICOM file processed
+  vulnerability: complex parser surface, no continuous fuzzing
+  threat_actor: external attacker via PACS network ingress
+  attack_pattern: T1190 (exploit public-facing app), T1059 (command and scripting)
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: ["safe Rust", "bounds checks in medimg.rs", "from_file_data parser"]
+  current_control_effectiveness: 0.7
+  residual: 6
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "SP-2 (FUZZ-001 cargo-fuzz on DICOM parser; SAST gate)"
+  controls_planned: [FUZZ-001]
+  owner: security-engineering
+  target_date: 2026-09-30
+  status: open
+  notes: "FUZZ-001 implemented — fuzz/fuzz_targets/dicom_parser.rs covers preamble + tag parsing; .github/workflows/fuzz-nightly.yml runs 30min/night. Residual drops further once SAST gate (semgrep) catches issues pre-merge."
+
+- id: R-005
+  title: MicroPython sandbox escape → kernel compromise
+  asset: kernel, PHI, all OS services
+  threat: malicious or buggy Python script escapes sandbox
+  vulnerability: module whitelist only; no capability sandbox; no syscall filter
+  threat_actor: third-party plugin author, supply-chain on MicroPython modules
+  attack_pattern: T1611 (escape to host), T1055 (process injection)
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: ["MicroPython module whitelist"]
+  current_control_effectiveness: 0.5
+  residual: 10
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "SP-2 (SBX-001 capability sandbox + syscall filter; SAST on nexusai_mp.c)"
+  controls_planned: [SBX-001, FUZZ-001]
+  owner: security-engineering
+  target_date: 2026-09-30
+  status: open
+  notes: "SBX-001 capability sandbox foundation landed (src/kernel/sandbox/) + FUZZ-001. Full FFI integration to call sandbox::check() before privileged ops is a follow-up."
+
+- id: R-007
+  title: AES key compromise via memory dump (no HSM, no FDE)
+  asset: AES-256-GCM master key, key wrapping keys
+  threat: key extraction from RAM or disk image (cold boot, lifted device)
+  vulnerability: no hardware-backed key seal; no full-disk encryption
+  threat_actor: insider with physical access, supply-chain attacker, lost-device scenario
+  attack_pattern: T1003 (credential dumping), T1552 (unsecured credentials)
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: ["Zeroize on drop (SecureVault)", "limited memory residency"]
+  current_control_effectiveness: 0.2
+  residual: 16
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-2 (CR-006 TPM/TBB-backed key wrap; DP-001 FDE)"
+  controls_planned: [CR-006, DP-001, KEY-002]
+  owner: security-engineering
+  target_date: 2026-12-31
+  status: open
+
+- id: R-010
+  title: Patient-safety harm from unpatched CVE in deployed fleet
+  asset: deployed device fleet, patient outcomes
+  threat: known critical vulnerability remains unpatched in deployed devices
+  vulnerability: no signed OTA update channel; no fleet-wide patch coverage reporting
+  threat_actor: external attacker exploiting public CVE
+  attack_pattern: T1190
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: []
+  current_control_effectiveness: 0
+  residual: 20
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "SP-2 (UPD-001 signed OTA + A/B partitions + rollback; SP-3 fleet attestation API)"
+  controls_planned: [UPD-001, EVD-001]
+  owner: security-engineering
+  target_date: 2026-12-31
+  status: open
+
+- id: R-012
+  title: Incident response missing — MTTR exceeds HIPAA breach 60-day clock
+  asset: HIPAA breach notification timeline, regulatory standing, customer trust
+  threat: any security incident
+  vulnerability: no IR runbook, no on-call, no playbook, no tabletop exercise
+  threat_actor: any
+  attack_pattern: any
+  likelihood: 4
+  impact: 5
+  inherent: 20
+  current_controls: ["PMS-001 post-market surveillance plan", "VDP-001 coordinated disclosure", "ANOM-001 anomaly resolution log"]
+  current_control_effectiveness: 0.2
+  residual: 16
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-1 (IR runbook, on-call, tabletops) — DEFERRED per current scope; readiness doc records gap"
+  controls_planned: []
+  owner: deferred-SP-1
+  target_date: deferred
+  status: open
+  notes: "PMS-001 + VDP-001 + ANOM-001 docs landed in SP-4 — provide the response process scaffolding. Actual IR runbook + on-call rotation + tabletop exercises are SP-1 (org bootstrap)."
+
+# ============================================================
+# Tier 2 — inherent 13–19 (treat in current sprint)
+# ============================================================
+- id: R-008
+  title: Audit log tampering by privileged insider
+  asset: audit log, regulatory evidence
+  threat: privileged insider edits/deletes audit entries to hide actions
+  vulnerability: append-only struct in memory; no hash chain; no offsite ship
+  threat_actor: rogue insider with admin rights
+  attack_pattern: T1070 (indicator removal)
+  likelihood: 3
+  impact: 5
+  inherent: 15
+  current_controls: ["LOG-001 audit log struct, append-only API"]
+  current_control_effectiveness: 0.6
+  residual: 6
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-2 (LOG-003 hash chain + offsite ship to immutable store)"
+  controls_planned: [LOG-003, LOG-005]
+  owner: security-engineering
+  target_date: 2026-09-30
+  status: open
+  notes: "LOG-003 implemented — SHA-256-truncated hash chain on AuditEntry + verify_chain() helper. Offsite shipping for full tamper-evidence is the remaining piece (SP-1 storage tier)."
+
+- id: R-009
+  title: RNG failure → predictable nonces
+  asset: AES-GCM nonces, signatures, session tokens
+  threat: ARM FEAT_RNG hardware fault or backdoor → low-entropy output
+  vulnerability: "no hardware entropy source on RK3588 (no FEAT_RNG, TRNG not driven); SP 800-90B monitor observation-only and miscalibrated; single timer-derived seed on the flagship board"
+  threat_actor: nation-state (supply chain), random hardware fault
+  attack_pattern: T1600 (weaken encryption)
+  likelihood: 3
+  impact: 5
+  inherent: 15
+  current_controls: ["RK3588 TRNG_NS", "ARM FEAT_RNG", "SP 800-90B health tests", "crypto POST"]
+  current_control_effectiveness: 0.6
+  residual: 6
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-2 (RNG-002 SP 800-90B health tests; CTR_DRBG fallback)"
+  controls_planned: [RNG-001, RNG-002, RNG-003]
+  owner: security-engineering
+  target_date: 2026-09-30
+  status: open
+  notes: "ENT plan code-complete; residual re-scored after the 5B board batch."
+
+- id: R-011
+  title: Insider exfiltrates PHI via unaudited Python script
+  asset: PHI
+  threat: rogue clinician or developer writes Python that copies PHI off-device
+  vulnerability: no DLP on Python FFI; no data classification; FFI access broad
+  threat_actor: insider
+  attack_pattern: T1041 (exfiltration over C2), T1567 (web service)
+  likelihood: 3
+  impact: 5
+  inherent: 15
+  current_controls: ["AC-001 RBAC", "LOG-001 audit on FFI calls"]
+  current_control_effectiveness: 0.4
+  residual: 9
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-2 (DP-002 classification + DLP on Python FFI; SBX-001 capability sandbox)"
+  controls_planned: [DP-002, SBX-001]
+  owner: security-engineering
+  target_date: 2026-12-31
+  status: open
+  notes: "DP-002 data classification foundation (src/kernel/data_class.rs) + SBX-001 capability sandbox both landed. python.rs FFI integration to tag PHI flows + check sandbox capability is the follow-up."
+
+- id: R-015
+  title: Loss of cryptographic root of trust — no documented key ceremony or recovery
+  asset: master key, signing keys, business continuity
+  threat: device loss, key loss, key compromise without recovery path
+  vulnerability: no key ceremony procedure; no recovery; no escrow
+  threat_actor: any
+  attack_pattern: any (operational risk)
+  likelihood: 3
+  impact: 5
+  inherent: 15
+  current_controls: []
+  current_control_effectiveness: 0
+  residual: 15
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-2 (KEY-002 key ceremony + recovery procedure; CR-006 hardware wrap)"
+  controls_planned: [CR-006]
+  owner: security-engineering
+  target_date: 2026-12-31
+  status: open
+
+- id: R-013
+  title: Social engineering succeeds — no employee security training
+  asset: workforce, credentials
+  threat: phishing, vishing, smishing, BEC
+  vulnerability: no training program; no simulated phishing
+  threat_actor: external attacker
+  attack_pattern: T1566 (phishing)
+  likelihood: 4
+  impact: 4
+  inherent: 16
+  current_controls: []
+  current_control_effectiveness: 0
+  residual: 16
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-1 (training program e.g., KnowBe4) — DEFERRED per current scope"
+  controls_planned: []
+  owner: deferred-SP-1
+  target_date: deferred
+  status: open
+
+- id: R-014
+  title: Vendor without security review introduces supply risk
+  asset: any third-party-touched data or service
+  threat: vendor breach cascades into NexusAI environment
+  vulnerability: no vendor inventory; no security review; no BAA tracking
+  threat_actor: external attacker via vendor
+  attack_pattern: T1199 (trusted relationship)
+  likelihood: 4
+  impact: 4
+  inherent: 16
+  current_controls: []
+  current_control_effectiveness: 0
+  residual: 16
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-1 (vendor risk program + BAA tracking) — DEFERRED per current scope"
+  controls_planned: []
+  owner: deferred-SP-1
+  target_date: deferred
+  status: open
+
+- id: R-016
+  title: Adversarial ML attack on medical imaging pipeline
+  asset: imaging analysis output, clinical decision integrity
+  threat: adversarial input crafted to mislead any ML/inference component
+  vulnerability: no input validation against adversarial perturbations; no model integrity check
+  threat_actor: motivated attacker (insurance fraud, harm)
+  attack_pattern: ATLAS AML.T0015 (evade ML model)
+  likelihood: 3
+  impact: 5
+  inherent: 15
+  current_controls: ["DICOM parser bounds + serialization", "image hash"]
+  current_control_effectiveness: 0.3
+  residual: 11
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "SP-2 (input validation, model signature verification, optional adversarial detection)"
+  controls_planned: []
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "FUZZ-001 covers parser surface; THM-001 added MITRE ATLAS coverage in docs/compliance/THREAT_MODEL.md §6. Model-signature verification + adversarial detection is forward-looking work tied to actual ML deployment."
+
+# ============================================================
+# Tier 3 — inherent 7–12 (monitor)
+# ============================================================
+- id: R-006
+  title: Webhook URL SSRF / cleartext fallback
+  asset: outbound network, internal services
+  threat: attacker-supplied webhook URL targeting internal services
+  vulnerability: handled — CR/LF/NUL rejected, hostname required, EncryptionMode::None blocked in HIPAA mode
+  threat_actor: external user (low priv)
+  attack_pattern: T1090 (proxy)
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: ["webhook URL validation", "TLS 1.3 enforcement", "EncryptionMode::None blocked"]
+  current_control_effectiveness: 0.7
+  residual: 4
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Residual within threshold; monitor at quarterly review"
+  controls_planned: [NET-001]
+  owner: security-engineering
+  target_date: n/a
+  status: monitored
+  notes: "Existing webhook URL validation + NET-001 default-deny policy foundation (src/kernel/net_policy.rs). Closes the SSRF path once net stack integration ships."
+
+- id: R-017
+  title: HL7/FHIR parser DoS via malformed payloads
+  asset: webhook ingestion path
+  threat: malformed HL7 or FHIR JSON crashes service or consumes excess CPU/memory
+  vulnerability: parser robustness untested at scale
+  threat_actor: attacker on inbound webhook path
+  attack_pattern: T1499 (endpoint DoS)
+  likelihood: 3
+  impact: 3
+  inherent: 9
+  current_controls: ["safe Rust", "bounded buffer in webhook"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Add to FUZZ-001 scope"
+  controls_planned: [FUZZ-001]
+  owner: security-engineering
+  target_date: 2026-Q3
+  status: monitored
+
+- id: R-018
+  title: Path-traversal in filesystem FFI
+  asset: filesystem, configuration files
+  threat: malicious script supplies path with .. segments
+  vulnerability: handled per Group I — FS FFI rejects .. segments
+  threat_actor: insider plugin
+  attack_pattern: T1083 (file discovery)
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["path traversal check (Group I)"]
+  current_control_effectiveness: 0.7
+  residual: 2
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Maintain regression tests for traversal cases"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: monitored
+
+- id: R-019
+  title: WiFi credential exposure via memory or logs
+  asset: WiFi credentials, network access
+  threat: credential leakage via debug log, dump, or stale memory
+  vulnerability: handled — CStr::from_ptr replaced with bounded scan (Group G)
+  threat_actor: insider with debug access
+  attack_pattern: T1552 (unsecured credentials)
+  likelihood: 2
+  impact: 3
+  inherent: 6
+  current_controls: ["bounded credential parsing", "Zeroize on drop"]
+  current_control_effectiveness: 0.6
+  residual: 2
+  patient_safety: false
+  treatment: accept
+  treatment_action: "n/a"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: closed
+  notes: "Closed by Group G fixes."
+
+- id: R-020
+  title: Unauthorized webhook config modification
+  asset: webhook destinations
+  threat: clinician or service role modifies webhook to attacker-controlled host
+  vulnerability: handled — ManageWebhooks removed from Clinician role (Group F)
+  threat_actor: insider with limited privileges
+  attack_pattern: T1648 (serverless execution)
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["ManageWebhooks restricted to Admin"]
+  current_control_effectiveness: 0.7
+  residual: 2
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Maintain RBAC test cases"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: closed
+  notes: "Closed by Group F fix; quarterly RBAC review keeps it closed."
+
+- id: R-021
+  title: Webhook payload encryption disabled in non-HIPAA mode
+  asset: PHI in transit to webhooks
+  threat: misconfiguration sets EncryptionMode::None when PHI flows
+  vulnerability: HIPAA-mode block is enforced; non-HIPAA mode could be misconfigured
+  threat_actor: misconfigured admin
+  attack_pattern: T1078 (valid accounts), T1565 (data manipulation)
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["HIPAA-mode block on EncryptionMode::None (Group I)", "TLS 1.3 transport"]
+  current_control_effectiveness: 0.6
+  residual: 3
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Document deployment guidance: never disable HIPAA mode in production"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: monitored
+
+- id: R-022
+  title: Audit log buffer overflow under burst load
+  asset: audit log integrity
+  threat: high-rate audit events overflow in-memory buffer
+  vulnerability: in-memory ring with no offsite spill until LOG-003 lands
+  threat_actor: any high-volume actor
+  attack_pattern: T1499 (endpoint DoS) with side effect on audit
+  likelihood: 3
+  impact: 3
+  inherent: 9
+  current_controls: ["bounded ring"]
+  current_control_effectiveness: 0.6
+  residual: 4
+  patient_safety: false
+  treatment: monitor
+  treatment_action: "LOG-003 offsite ship; rate-limit audit-event sources"
+  controls_planned: [LOG-003]
+  owner: security-engineering
+  target_date: 2026-Q3
+  status: monitored
+  notes: "LOG-003 hash chain doesn't help capacity, but log_shipper.py drains burst loads to SIEM in real deployments. Residual drops further with SP-1 storage tier."
+
+- id: R-023
+  title: Stale SOUP / outdated dependencies introduce known CVEs
+  asset: deployed binary surface
+  threat: known-vulnerable transitive dependency persists due to lack of upgrade cadence
+  vulnerability: no SLA on dependency updates; no SOUP register
+  threat_actor: external (CVE-driven)
+  attack_pattern: T1190
+  likelihood: 4
+  impact: 3
+  inherent: 12
+  current_controls: ["Cargo.lock"]
+  current_control_effectiveness: 0.2
+  residual: 10
+  patient_safety: false
+  treatment: monitor
+  treatment_action: "SP-0 SDLC-004 + SP-4 SOUP-001 + SLA in VDP-001"
+  controls_planned: [SDLC-004, SOUP-001, VDP-001]
+  owner: platform-engineering
+  target_date: 2026-Q3
+  status: monitored
+
+- id: R-024
+  title: Inadequate code coverage hides defects
+  asset: software quality, IEC 62304 conformance
+  threat: untested code paths contain latent defects
+  vulnerability: 83 unit tests; coverage not measured; no integration test suite of meaningful size
+  threat_actor: n/a (quality risk)
+  attack_pattern: n/a
+  likelihood: 4
+  impact: 3
+  inherent: 12
+  current_controls: ["83 unit tests passing"]
+  current_control_effectiveness: 0.5
+  residual: 6
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "SP-0 SDLC-006 coverage gate; SP-2/4 expand integration tests + traceability"
+  controls_planned: [SDLC-006, SLM-001]
+  owner: platform-engineering
+  target_date: 2026-Q3
+  status: open
+  notes: "70% coverage gate active in CI; expand integration tests in SP-2."
+
+- id: R-025
+  title: GDPR / 27701 data-subject-rights non-compliance
+  asset: PII, regulatory standing
+  threat: GDPR access/erasure request unmet within 30 days
+  vulnerability: no DSR workflow; no data inventory
+  threat_actor: data subject (regulatory escalation)
+  attack_pattern: regulatory
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: []
+  current_control_effectiveness: 0.6
+  residual: 5
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-4 PRIV-001 + PRIV-002"
+  controls_planned: [PRIV-001, PRIV-002]
+  owner: regulatory
+  target_date: 2026-Q4
+  status: open
+  notes: "DPIA process (PRIV-001) + privacy notice (PRIV-002) + DSR handling procedure landed in SP-4. Residual drops as procedures get exercised on first real DSRs."
+
+- id: R-026
+  title: Secrets accidentally committed to repo (when repo lands)
+  asset: API keys, signing keys, credentials
+  threat: developer pushes credential in source
+  vulnerability: pre-SP-0 — no scanning
+  threat_actor: developer
+  attack_pattern: T1552 (unsecured credentials)
+  likelihood: 4
+  impact: 4
+  inherent: 16
+  current_controls: []
+  current_control_effectiveness: 0.7
+  residual: 5
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-0 SDLC-007 (pre-commit gitleaks + push protection)"
+  controls_planned: [SDLC-007]
+  owner: platform-engineering
+  target_date: 2026-Q2
+  status: open
+  notes: "Pre-commit gitleaks + CI gitleaks-action active 2026-05-06. Residual drops once branch protection enforces CI green."
+
+- id: R-027
+  title: Cleartext PHI in logs or debug output
+  asset: PHI
+  threat: developer adds println/log line containing patient data
+  vulnerability: no policy enforcement on log content; manual code review only
+  threat_actor: developer (accidental)
+  attack_pattern: T1552
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: ["audit log uses data_hash not PHI"]
+  current_control_effectiveness: 0.3
+  residual: 8
+  patient_safety: false
+  treatment: monitor
+  treatment_action: "SP-2 DP-002 classification + clippy lint on PHI-tagged types"
+  controls_planned: [DP-002]
+  owner: security-engineering
+  target_date: 2026-Q4
+  status: open
+
+- id: R-035
+  title: Quantum-vulnerable asymmetric cryptography — harvest-now-decrypt-later and forge-later
+  asset: PHI in transit (TLS 1.3 listeners and client, SSH), OTA / verified-boot / signed-config / manifest / attestation signature trust
+  threat: adversary records TLS or SSH traffic today and decrypts it once a cryptographically relevant quantum computer exists; later, forges Ed25519 / ECDSA signatures on updates and policy for devices still fielded after 2035
+  vulnerability: "Default SSH/TLS key agreement and authentication, HPKE/ECH, OTA/boot, signed config, pin files, policy manifests, attestation and SMART-on-FHIR now require an ML-KEM or ML-DSA component; explicit whole-image classical migration modes remain and must not ship by accident. MIoT v1 and RSA/P-256 USB CMS recipients have no PQ peer format and are refused by default. NIST IR 8547 deprecates classical algorithms in 2030 and disallows them in 2035"
+  threat_actor: nation-state (bulk traffic capture), well-resourced supply-chain attacker (post-2030)
+  attack_pattern: T1557 (adversary-in-the-middle, passive capture), T1195.002 (compromise software supply chain) once signatures become forgeable
+  likelihood: 2
+  impact: 5
+  inherent: 10
+  current_controls: ["Default ML-KEM hybrid SSH/TLS key agreement and ML-KEM HPKE/ECH; default ML-DSA-65 SSH host/user and TLS CertificateVerify identities", "Default hybrid OTA and RK3588 skeleton verified boot (lab-only), signed config, pin/revocation, net-policy and sandbox manifests, attestation and SMART-on-FHIR assertions; role-scoped ML-DSA anchors 0xF706–0xF70C", "NEXUSAI_ALLOW_CLASSICAL=1 is an explicit whole-image migration override; MIoT v1 and RSA/P-256 USB CMS recipients are refused without it", "AES-256 / ChaCha20-Poly1305 symmetric margin (Grover-resistant)", "Authenticated Sunset ML-KEM + ML-DSA KEX and host/OpenSSL TLS tests; external crypto audit and board verification remain open"]
+  current_control_effectiveness: 0.5
+  residual: 5
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Board-verify the default hybrid RK3588 skeleton boot path; complete the independent crypto/TLS audit and hardware-rooted ML-DSA key ceremony; migrate MIoT to an atomic ML-KEM + ML-DSA v2 and define interoperable PQ CMS recipients before enabling those modes; keep migration overrides out of release images"
+  controls_planned: [CR-007]
+  owner: security-engineering
+  target_date: 2027-Q2
+  status: open
+  notes: "Opened 2026-10-10 with PQC-1; re-scored the same day when PQC-3 landed. Likelihood 2: no cryptographically relevant quantum computer exists, but long-term capture of hospital-network traffic by capable actors is credible today. Impact 5: a forged OTA signature is a fleet-wide integrity event (patient-safety consequence tracked under H-04 via the OTA hazard, so this entry stays patient_safety=false). On 2026-12-03 the default key-exchange and signature/authentication paths gained PQ components and MIoT/CMS classical-only modes were closed; residual stays 5 because migration overrides, peer-format gaps, independent audit, CMVP status, hardware-rooted provisioning and board verification remain open."
+
+# ============================================================
+# Tier 4 — inherent <= 6 (accept / closed)
+# ============================================================
+- id: R-028
+  title: Use of unsafe Rust without justification
+  asset: kernel memory safety
+  threat: latent memory-safety defect
+  vulnerability: handled in Group G — from_utf8_unchecked replaced with from_utf8
+  threat_actor: n/a
+  attack_pattern: T1611 indirectly
+  likelihood: 2
+  impact: 3
+  inherent: 6
+  current_controls: ["Group G safe-conversion fixes", "clippy"]
+  current_control_effectiveness: 0.6
+  residual: 2
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Maintain clippy lint; require unsafe block justification comment"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: monitored
+
+- id: R-029
+  title: Time-of-check-time-of-use on user_id in permission check
+  asset: RBAC enforcement
+  threat: race between user_id lookup and permission grant
+  vulnerability: handled in Group F — registry lookup binds permission to canonical user
+  threat_actor: insider
+  attack_pattern: TOCTOU
+  likelihood: 2
+  impact: 3
+  inherent: 6
+  current_controls: ["registry lookup in nexusai_check_permission", "duplicate user_id rejection"]
+  current_control_effectiveness: 0.7
+  residual: 2
+  patient_safety: false
+  treatment: accept
+  treatment_action: "n/a"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: closed
+
+- id: R-030
+  title: BAA missing for processor/sub-processor
+  asset: HIPAA contractual chain
+  threat: PHI flows to processor without BAA
+  vulnerability: BAA template exists; tracking process does not
+  threat_actor: regulatory
+  attack_pattern: regulatory
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: ["COMPLIANCE_BAA_TEMPLATE.md"]
+  current_control_effectiveness: 0.4
+  residual: 7
+  patient_safety: false
+  treatment: monitor
+  treatment_action: "SP-1 vendor risk program (deferred); short-term: maintain manual BAA tracker"
+  controls_planned: []
+  owner: deferred-SP-1
+  target_date: deferred
+  status: open
+
+# ============================================================
+# Forward-looking — to be elaborated as systems mature
+# ============================================================
+- id: R-031
+  title: Multi-tenant data leakage if multi-tenant deployment becomes a requirement
+  asset: PHI across customer tenants
+  threat: tenant boundary crossed
+  vulnerability: single-tenant assumption today; no isolation primitives for multi-tenant
+  threat_actor: malicious tenant
+  attack_pattern: T1199 (trusted relationship)
+  likelihood: 2
+  impact: 5
+  inherent: 10
+  current_controls: ["single-tenant only"]
+  current_control_effectiveness: 0.5
+  residual: 5
+  patient_safety: false
+  treatment: monitor
+  treatment_action: "Re-evaluate when multi-tenant becomes a product requirement"
+  controls_planned: []
+  owner: product
+  target_date: revisit-on-demand
+  status: monitored
+  notes: "Forward-looking; current scope is single-tenant."
+
+- id: R-032
+  title: Webhook reply-attack / replay
+  asset: webhook ingestion idempotency
+  threat: attacker captures + replays signed webhook
+  vulnerability: no nonce / timestamp verification on inbound
+  threat_actor: network attacker
+  attack_pattern: T1565 (data manipulation)
+  likelihood: 2
+  impact: 3
+  inherent: 6
+  current_controls: ["HMAC signature on payload"]
+  current_control_effectiveness: 0.5
+  residual: 3
+  patient_safety: false
+  treatment: accept
+  treatment_action: "Add nonce + timestamp window when adding inbound webhook handlers"
+  controls_planned: []
+  owner: security-engineering
+  target_date: n/a
+  status: monitored
+
+- id: R-033
+  title: FDA premarket cybersecurity submission gap
+  asset: regulatory submission readiness
+  threat: FDA submission rejected for cybersecurity insufficiency
+  vulnerability: not all premarket-required artifacts complete (SBOM, threat model refresh, vuln management plan)
+  threat_actor: regulatory
+  attack_pattern: regulatory
+  likelihood: 3
+  impact: 5
+  inherent: 15
+  current_controls: ["existing threat model", "existing test plan"]
+  current_control_effectiveness: 0.7
+  residual: 4
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "SP-4 produces missing artifacts (CRYPTO_MODULE_STATEMENT, SOUP, PMS, VDP, classification)"
+  controls_planned: [CR-007, SOUP-001, PMS-001, VDP-001, CLASS-001, ANOM-001, SLM-001, SLM-002]
+  owner: regulatory
+  target_date: 2026-Q4
+  status: open
+  notes: "FDA premarket required artifacts now in tree: SBOM (SDLC-003), threat model (THM-001), risk file (SLM-002), classification (CLASS-001), SOUP register (SOUP-001), VDP (VDP-001), PMS (PMS-001), crypto module statement (CR-007). Anomaly log (ANOM-001) backed by issue tracker."
+
+- id: R-034
+  title: ISO 27001 Statement of Applicability missing or inconsistent
+  asset: ISO 27001 audit readiness
+  threat: ISO 27001 Stage 1 audit fails for missing/incoherent SoA
+  vulnerability: SoA not yet generated; existing controls doc uses 2013 numbering
+  threat_actor: auditor
+  attack_pattern: regulatory
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: ["COMPLIANCE_ISO27001_CONTROLS.md (outdated numbering)"]
+  current_control_effectiveness: 0.6
+  residual: 4
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Generate SoA from UCF; migrate to 2022 Annex A numbering (93 controls, 4 themes)"
+  controls_planned: []
+  owner: regulatory
+  target_date: 2026-Q4
+  status: open
+  notes: "ISO 27001 SoA now auto-generated by tools/compliance/ucf_export.py at docs/compliance/ISO27001_SOA.md. 30 Annex A controls cited from UCF; remainder formally documented as not-applicable in the SoA itself."
+
+- id: R-036
+  title: External header device misbehaves, or an app writes the wrong device on a hardware bus
+  asset: Orange Pi 5B header I2C/SPI buses and the board rails behind the kernel-owned buses
+  threat: an app, agent or operator command drives an I2C/SPI bus so that a kernel-owned chip (PMIC, NPU rail) is written, or a wired-in external device is mis-programmed
+  vulnerability: header buses are reachable from Python and the console; MicroPython globals persist across executions, so agent-planted state can run later with operator origin
+  threat_actor: malicious or faulty app, over-permissive agent, operator error
+  attack_pattern: T1565 (data manipulation)
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: ["kernel buses closed to every new path", "header buses off until operator enable", "autonomy-tier gate", "HwBus capability", "audit rows"]
+  current_control_effectiveness: 0.7
+  residual: 4
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Board-verify header pin mapping and SPI4 CS0; consider per-execution Python global isolation"
+  controls_planned: [HWB-001]
+  owner: security-engineering
+  target_date: 2026-Q4
+  status: open
+  notes: "Known limit: MicroPython globals persist across executions, so agent code planted by monkeypatching shared module state can later run inside an operator script with operator origin (tier checks key on origin)."
+
+- id: R-037
+  title: Operator-supplied Wasm app escapes its sandbox or exhausts the device
+  asset: Kernel integrity, PHI on the device, console availability
+  threat: A host-compiled Rust app (wasm32-wasip1) reads or writes outside its grant, corrupts kernel memory, or stalls the cooperative console / trips the watchdog
+  vulnerability: Interpreting untrusted guest code in kernel context (feature wasm-apps)
+  threat_actor: malicious or buggy app author; attacker able to copy files to /opt/nxapps
+  attack_pattern: code execution
+  likelihood: 2
+  impact: 5
+  inherent: 10
+  current_controls: ["SBX-001"]
+  current_control_effectiveness: 0.8
+  residual: 2
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "wasmi memory-safe interpreter (no JIT, portable dispatch so stack use is independent of guest code), fuel slices with watchdog pet + Ctrl-C + wall-clock limit, 64 MiB linear-memory cap, foreign imports refuse load, every guest pointer bounds-checked (wasi_shim), no capability without an Ed25519 manifest bound to the module SHA-256, file access confined to /sandbox/<app>/ behind FsRead/FsWrite and the FS ACL, APP_RUN audit rows. Feature default-off until board smoke."
+  controls_planned: []
+  owner: security-engineering
+  target_date: 2026-Q4
+  status: open
+  notes: "2026-11-04: QEMU-verified (make test-wasm-app); board verification pending. Spec docs/superpowers/specs/2026-11-04-wasm-rust-apps-design.md. Numbered R-037: R-036 was taken by the header-bus risk the same day (merge 2026-11-05)."
+
+- id: R-038
+  title: PHI leaves the device over the USB export to the wrong person or unprotected
+  asset: PHI in recordings
+  threat: An unauthorised person copies recordings to a PC, an export is lost on an unencrypted workstation or stick, or a transfer is not accounted for
+  vulnerability: A new data flow off the device over USB (feature usb-mtp)
+  threat_actor: unauthorised staff, a lost or stolen workstation, a compromised workstation
+  attack_pattern: data exfiltration
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["USB-001"]
+  current_control_effectiveness: 0.7
+  residual: 3
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Deliberate per-file release (rec export), on-device sign-in with TOTP for Admin/Clinician only, sharing default off, read-only MTP with no storage before sign-in, AES-256 AE-2 package under a per-session passphrase by default (HITECH safe harbor), plain mode only by recorded Admin decision, automatic logoff, revocation on user removal, USB_EXPORT audit rows before the first byte of each object."
+  controls_planned: []
+  owner: security-engineering
+  target_date: 2026-Q4
+  status: open
+  notes: "2026-11-16: QEMU-verified via the loopback (make test-usb-mtp); USB transport is plan 3. Open compliance items in the spec."
+
+- id: R-039
+  title: The board drives 5 V VBUS into a PC's USB port
+  asset: The connected workstation, the board's power path
+  threat: The USB-C data port stays in host role with VBUS switched on while a PC (also a source) is attached
+  vulnerability: Boot switches OTG0 VBUS on unconditionally today; device mode needs a role switch
+  threat_actor: none (hardware fault by design error)
+  attack_pattern: equipment damage
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: []
+  current_control_effectiveness: 0.0
+  residual: 8
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Plan 3 (implemented 2026-11-16, board-pending): a pure usb_role state machine is the only code that may switch VBUS on (usb_role_svc under feature usb-mtp; the two legacy unconditional enables are cfg-gated off). VBUS on only in Host role, only after 2 consecutive identical decisions and never when the FUSB302 reports VBUS already present; VBUS off is immediate and precedes any role change. A PC (Rp) keeps VBUS off; Try.SNK while sharing is enabled steers DRP laptops to the sink side. Own VBUS keeps Host (the line VBUS is ours). Unreadable controller at boot = today's host behaviour (Fallback, MTP unavailable); 10 read errors after probe = Degraded (VBUS off). Host tests: vbus_present_blocks_host_from_unpowered, own_vbus_keeps_host, action_stream_replay_is_safe (tests/usb_role_tests.rs), try_snk_* (tests/fusb302_tests.rs). Board gate G1 meter record in docs/evidence/board/2026-11-xx-usb-mtp-g1.md must pass before the gadget build gate is used."
+  controls_planned: ["USB-001"]
+  owner: hardware-engineering
+  target_date: 2026-Q4
+  status: open
+  notes: "2026-11-16: recorded with the USB export work; nothing in plan 2 touches VBUS or USB hardware."
+
+- id: R-040
+  title: AI detection overlay misleads the operator (missed, false, stale or mismatched result)
+  asset: live video view with detection / segmentation / generated-text overlay (det_svc, det_pipeline), operator decisions
+  threat: a clinician or operator relies on an overlay that misses a finding, shows a false one, shows a result from an earlier or different frame, presents generated text as a clinical finding, hides the picture, or stops without the operator noticing
+  vulnerability: model error is inherent and unmeasured on target hardware; capture and NPU timing are board-unmeasured (G1 not run); the main loop pumps at 20 Hz so a stalled pump can age results; clinical acceptability of the overlay is NOT signed off
+  threat_actor: none (model limitation, timing fault, user over-reliance)
+  attack_pattern: automation bias; stale data presented as current
+  likelihood: 3
+  impact: 4
+  inherent: 12
+  current_controls: ["det_pipeline age policy: result dashed beyond 2 frame periods, removed beyond 500 ms", "banners AI PAUSED / AI OFF / AI STATE UNKNOWN / NO PICTURE", "same-frame pairing of boxes and mask on src=detect", "Generated text label, text never written to any log", "detect on|off|bench local-console and operator-only, audited", "txt layer latches off when over its time budget; video is never delayed", "live pane (2026-12-10, QEMU-tested): picture and boxes/mask from one frame (src=live, same-seq pairing); picture removed at 500 ms under NO SIGNAL / AI PAUSED; warning bar AI ON - PICTURE DELAYED <lag> ms (amber, red above 100 ms) whenever a picture is shown; path A overlay is opt-in and fail-closed (vga::gui_plane_writes, unlatched flip bound 3 pairs / 100 ms, dst validated)"]
+  current_control_effectiveness: 0.5
+  residual: 8
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "Implemented in milestone M1 (host-tested det_tests, QEMU make test-detect; NOT board-verified). Remaining before any clinical use: board gate G1 timing table (docs/evidence/board/2026-12-09-detect-m1-g1.md), detector sensitivity/specificity on a validated dataset, labeling that the overlay is an aid and the operator decides, clinical sign-off. Live video pane (2026-12-10) adds failure modes: frozen picture, delay unnoticed, picture and boxes from different frames, and the path A overlay hiding GUI elements (alarms, dialogs); controls and board gate Step 7 are in the live-pane spec and H-16. The likelihood, impact and residual numbers above are NOT re-scored for the live pane: re-scoring is owner-pending. The residual score is the author's estimate, not an accepted residual risk. A DRAFT per-mode scoring proposed by an AI assistant (not approved, recommends keeping the risk open) is in RISK_FILE_14971.md section 5.10 for a qualified reviewer."
+  controls_planned: []
+  owner: clinical-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-10: recorded with real-time detection M1 (hazard H-16 in RISK_FILE_14971.md). Clinical acceptability is not signed off; no claim of safety, effectiveness or certification is made."
+
+- id: R-041
+  title: Kept patient data read by a remote FHIR client that should not have it
+  asset: HL7 census / orders / results and IEEE 11073 measurements kept in RAM (hl7_store, ieee11073_obs), served by fhir_uscore_svc on HTTPS 8443
+  threat: a remote client reads patient records it has no need for - a certificate granted the scope too broadly, a stolen client key, or an operator who switches remote reads on without knowing which clients hold the scope
+  vulnerability: the scope FHIR_PATIENT_READ is all-or-nothing (every patient the stores hold, no per-patient, per-ward or consent restriction); before 2026-12-12 no remote path to these records existed, so sites have no habit of reviewing this grant
+  threat_actor: insider with a scoped client; attacker holding a stolen client certificate key
+  attack_pattern: unauthorized disclosure of PHI through an authorized interface
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["mTLS with a verified, pinned or bundle-granted client certificate (AC-007)", "scope FHIR_PATIENT_READ on its own bit: no earlier certificate has it", "operator switch medstream enable fhir: off by default, Admin sign-in at the local console, audited; agent origin refused unless the device holds the vendor's ConfigVerify-signed permission, and then only with an Admin sign-in (AC-015)", "one MED_STREAM audit row per request with resource type and count, mirrored to the interaction log; denials recorded", "read-only routes, Cache-Control no-store, fixed error texts", "stores are RAM-only and bounded (census 64, orders 64, results 256, 8 agents x 32 measurements)", "certificate revocation through the trust bundle or zt restrict"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Implemented 2026-12-12 (host-tested, QEMU make test-medical-e2e and make test-medstream; NOT board-verified). Remaining: per-client patient or location restriction in the trust bundle, a privacy review of the minimum-necessary position (HIPAA 164.502(b)), site guidance on granting the scope and reviewing the audit rows. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["AC-015"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003)."

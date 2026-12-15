@@ -1,0 +1,9 @@
+// AI layers on a video pane (2026-12-09, real-time detection M1).
+window "Scope"
+  col
+    video #v1 src=us_frame ai="det,seg,txt" mask=0.4 text=bottom-center classes="polyp:#f80:0.5,tool:#0cf" segclasses="tissue:#0f0" label="class,score,age" h=240
+    video #v2 src=us_frame ai=det label="class,score,age,tile" classes="lesion:#ff0000" h=120
+    // segclasses=: class 0 is background; entry i names seg class i+1 (tissue=1, vessel=2).
+    video #v3 src=us_frame ai=seg mask=0 segclasses="tissue:#0f0,vessel:#f0f"
+    video #v4 src=us_frame ai=txt text=top-left label="Scope"
+    video #v5 src=us_frame ai=on label="Legacy"

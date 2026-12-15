@@ -1,0 +1,14 @@
+// Phase 4 widgets (2026-11-05): frame-backed imaging views.
+window "US"
+  alarm_bar
+  row
+    image src=us_frame label="B-mode" h=240
+    col
+      cine src=us_frame fps=8 label="Cine" h=150
+      mmode src=us_frame line=50 speed=25 label="M-mode" h=120
+  row
+    caliper src=us_frame kind=distance x1=20 y1=30 x2=60 y2=70 unit=cm label="Lesion" h=240
+    col
+      thumbs src=us_frame cols=3 label="Saved" h=180
+      video src=us_frame fit=contain label="Video" h=150
+  annotate target=us_frame_img note="RUQ view"

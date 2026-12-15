@@ -1,0 +1,13 @@
+// Ward round (2026-11-27).  One row of numerics, 24 h trends and a 15 min table for a spot check at the bedside.  Limits are the catalog limits (no lo/hi).
+window "Ward round" accent=green
+  alarm_bar
+  grid cols=5 gap=8
+    vital src=hr color=ecg label="HR ECG"
+    vital src=spo2 color=spo2 label="SpO2"
+    vital_group src=nibp layout=bp color=temp label="NIBP"
+    vital src=rr color=resp label="RR"
+    vital src=temp_core digits=1 color=temp label="Temp core"
+  row
+    trend src=hr window=24h color=ecg label="HR 24h" h=110
+    trend src=spo2 window=24h color=spo2 label="SpO2 24h" h=110
+  trend_table src="hr,spo2,rr" interval=15m rows=5

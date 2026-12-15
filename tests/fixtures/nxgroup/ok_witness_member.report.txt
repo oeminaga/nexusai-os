@@ -1,0 +1,4 @@
+group ward-4: 3 members, 3 failure domains, witness member:3
+  member hang or crash: survived (automatic takeover)
+  board, card or power fault: survived
+  repeatable software bug: NOT survived (identical software on every member)

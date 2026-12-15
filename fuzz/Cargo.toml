@@ -1,0 +1,102 @@
+[package]
+name = "nexusai-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone crate — do not pull the parent kernel `[[bin]]` into the build
+# graph (the kernel is no_std/no_main and cannot link with libfuzzer-sys).
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+hkdf = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+# Safety link (2026-11-17): the protocol crate is fuzzed as a real dependency
+# (it is a standalone no_std library, not a #[path]-mounted kernel leaf).
+nxsafe-link = { path = "../crates/nxsafe-link" }
+nxgroup = { path = "../crates/nxgroup" }
+nxsafe-core = { path = "../crates/nxsafe-core" }
+nxcert-bundle = { path = "../crates/nxcert-bundle" }
+hmac = { version = "0.12", default-features = false }
+
+[[bin]]
+name = "dicom_parser"
+path = "fuzz_targets/dicom_parser.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "dicom_file"
+path = "fuzz_targets/dicom_file.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fhir_parser"
+path = "fuzz_targets/fhir_parser.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "hl7_parser"
+path = "fuzz_targets/hl7_parser.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "webhook_url"
+path = "fuzz_targets/webhook_url.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tls_hello_ext"
+path = "fuzz_targets/tls_hello_ext.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mtp_container"
+path = "fuzz_targets/mtp_container.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "safety_link_frame"
+path = "fuzz_targets/safety_link_frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "safety_core_events"
+path = "fuzz_targets/safety_core_events.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cert_bundle"
+path = "fuzz_targets/cert_bundle.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "x509_cert_info"
+path = "fuzz_targets/x509_cert_info.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "font_pack"
+path = "fuzz_targets/font_pack.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "nxgroup_frame"
+path = "fuzz_targets/nxgroup_frame.rs"
+test = false
+doc = false

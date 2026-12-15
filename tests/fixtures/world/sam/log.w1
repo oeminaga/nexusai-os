@@ -1,0 +1,8 @@
+W1 ms=1 tool=t_needs_up arg=none out=ok dur=1 | net.link=up fs.mounted=true |
+W1 ms=2 tool=t_needs_up arg=none out=ok dur=1 | net.link=down fs.mounted=true |
+W1 ms=3 tool=t_sets_down arg=none out=ok dur=1 | net.link=up fs.mounted=true | net.link=down
+W1 ms=4 tool=t_sets_down arg=none out=ok dur=1 | net.link=up fs.mounted=true |
+W1 ms=5 tool=t_quiet arg=none out=ok dur=1 | net.link=up fs.mounted=true | usb.share=serving
+W1 ms=6 tool=t_quiet arg=none out=ok dur=1 | net.link=up fs.mounted=true | usb.share=serving
+W1 ms=7 tool=t_quiet arg=none out=fail dur=1 | net.link=down fs.mounted=true |
+W1 ms=8 tool=t_eventual arg=none out=ok dur=1 | net.link=up |

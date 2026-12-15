@@ -1,0 +1,10 @@
+// Patient check-in form (spec §5 Tier A).
+window "Patient check-in" accent=blue
+  input #name "Full name" max=48
+  input #mrn "MRN" max=24
+  input #dob "Date of birth" max=16
+  input #allergies "Allergies" max=64
+  row
+    button "Save" on=append:/var/medical/checkin.txt
+    button "Clear" on=clear
+    button "Quit"

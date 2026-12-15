@@ -1,0 +1,319 @@
+#!/usr/bin/expect -f
+# test-console-capabilities: verify every capability advertised by the OS
+# agent greeting (CONSOLE_AGENT_HELP_HINT, src/kernel/cli.rs) actually works
+# through free-text console input:
+#   status, logs, scans, firewall, time/date automation, job scheduling,
+#   monitoring, weather, writing help, app/script actions, medical protocols
+#   (FHIR, HL7, MLLP, DICOM, IEEE 11073).
+#
+# Spawn setup mirrors test_console_chat.expect (same LLM disk image); the
+# kernel is built by the make target with agentic-os + medical-device so the
+# `medical` command surface is fully enabled.
+set timeout 600
+set log_path ".state/tests/console-capabilities.expect.log"
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+set qemu_cpu "max"
+if {[info exists env(TEST_QEMU_CPU)]} {
+    set qemu_cpu $env(TEST_QEMU_CPU)
+}
+
+set qemu_accel "tcg"
+if {[info exists env(TEST_QEMU_ACCEL)]} {
+    set qemu_accel $env(TEST_QEMU_ACCEL)
+}
+
+set qemu_smp "1"
+if {[info exists env(TEST_QEMU_SMP)]} {
+    set qemu_smp $env(TEST_QEMU_SMP)
+}
+
+set qemu_mem_mb "2048"
+if {[info exists env(TEST_QEMU_MEM_MB)]} {
+    set qemu_mem_mb $env(TEST_QEMU_MEM_MB)
+}
+
+proc run_cli_command {command response_pattern timeout_message eof_message} {
+    send "$command\r"
+    expect {
+        -re $response_pattern {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+proc run_cli_command_no_output {command timeout_message eof_message} {
+    send "$command\r"
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+# Background workflows pass a predictive CPU-admission gate that can
+# legitimately defer queueing ("workflow could not be queued") while the
+# machine is hot, and the single background worker runs one job at a time
+# ("background worker busy").  Observed queue->start latency under TCG
+# varies from ~90 s to > 5 min; completion notices flush on their own
+# when the console is left idle, so after queueing we wait SILENTLY for
+# the completion notice instead of polling (polling input appears to
+# keep the admission window closed).
+proc run_workflow_command {command queued_pattern job_name tag} {
+    set queued 0
+    for {set attempt 0} {$attempt < 30} {incr attempt} {
+        send "$command\r"
+        expect {
+            -re $queued_pattern {
+                set queued 1
+                break
+            }
+            -re {agent: workflow could not be queued} {
+                after 10000
+                continue
+            }
+            -re {agent: background worker busy} {
+                after 10000
+                continue
+            }
+            timeout {
+                puts "$tag: workflow queue timeout"
+                send "\001x"
+                exit 1
+            }
+            eof {
+                puts "$tag: QEMU exited during workflow queue"
+                exit 1
+            }
+        }
+    }
+    if {!$queued} {
+        puts "$tag: workflow never queued (admission gate stayed closed)"
+        send "\001x"
+        exit 1
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts "$tag: prompt return timeout"
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts "$tag: QEMU exited after workflow queue"
+            exit 1
+        }
+    }
+    # Wait for the worker to actually run the job before the next probe:
+    # the worker is single-slot, so a following workflow probe would only
+    # ever see "background worker busy" until this one completes.
+    set done_pattern "background workflow $job_name completed"
+    expect {
+        -re $done_pattern {}
+        timeout {
+            puts "$tag: workflow $job_name never completed"
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts "$tag: QEMU exited while waiting for $job_name completion"
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts "$tag: completion prompt timeout"
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts "$tag: QEMU exited after $job_name completion"
+            exit 1
+        }
+    }
+}
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu $qemu_cpu \
+    -accel $qemu_accel \
+    -smp $qemu_smp \
+    -m $qemu_mem_mb \
+    -display none \
+    -monitor none \
+    -drive if=none,file=.state/llm-preloaded-encrypted.img,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-gpu-pci,xres=1280,yres=800 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev user,id=net0 \
+    -serial stdio \
+    -kernel .state/llm-target-enc/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-console-capabilities: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-console-capabilities: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+# Setup: background workflows require the agent control plane enabled.
+run_cli_command "enable the agent" {agent: control plane enabled in staged mode} "test-console-capabilities: agent enable timeout" "test-console-capabilities: QEMU exited during agent enable"
+
+# 1. status
+run_cli_command "show me the agent status" {AGENT available=1} "test-console-capabilities: status timeout" "test-console-capabilities: QEMU exited during status"
+
+# 2. logs
+run_workflow_command "review the logs" {agent: queued background workflow log} "log" "test-console-capabilities: logs"
+
+# 3. scans
+run_workflow_command "scan for viruses in models" {agent: queued background workflow scan} "scan" "test-console-capabilities: scans"
+
+# 4. firewall (audit path)
+run_workflow_command "audit the firewall" {agent: queued background workflow firewall} "firewall" "test-console-capabilities: firewall-audit"
+
+# 5. firewall (guided configure path)
+run_cli_command "help me with configuration of firewall" {agent: question -> Firewall: choose action} "test-console-capabilities: guided firewall timeout" "test-console-capabilities: QEMU exited during guided firewall"
+run_cli_command "cancel this" {agent: guided workflow cancelled} "test-console-capabilities: guided firewall cancel timeout" "test-console-capabilities: QEMU exited during guided firewall cancel"
+
+# 6. time/date automation
+run_cli_command "what time is it" {agent: } "test-console-capabilities: time query timeout" "test-console-capabilities: QEMU exited during time query"
+run_cli_command "synchronize time" {agent: question -> Run NTP time sync now\? yes/no} "test-console-capabilities: guided time timeout" "test-console-capabilities: QEMU exited during guided time"
+run_cli_command "no thanks" {agent: time/date workflow cancelled} "test-console-capabilities: guided time cancel timeout" "test-console-capabilities: QEMU exited during guided time cancel"
+
+# 7. job scheduling
+run_cli_command "schedule firewall audit every 5 minutes" {agent: question -> Schedule: run this job once now too\? yes/no} "test-console-capabilities: schedule run-now timeout" "test-console-capabilities: QEMU exited during schedule run-now"
+run_cli_command "no thanks" {agent: question -> Schedule is ready\. Create this recurring job\? yes/no} "test-console-capabilities: schedule confirm timeout" "test-console-capabilities: QEMU exited during schedule confirm"
+run_cli_command "yes please" {agent: scheduled job [0-9]+ kind=firewall-audit every_minutes=5} "test-console-capabilities: schedule create timeout" "test-console-capabilities: QEMU exited during schedule create"
+run_cli_command "agent jobs" {agent job [0-9]+: kind=firewall-audit every_minutes=5} "test-console-capabilities: agent jobs timeout" "test-console-capabilities: QEMU exited during agent jobs"
+
+# 8. monitoring
+run_cli_command "monitor the system" {domain=monitoring} "test-console-capabilities: monitoring timeout" "test-console-capabilities: QEMU exited during monitoring"
+run_cli_command "agent dashboard" {agent: dashboard -> /var/log/agent-dashboard\.latest} "test-console-capabilities: dashboard timeout" "test-console-capabilities: QEMU exited during dashboard"
+
+# 9. weather — chat-routed ("how is the weather in Berlin?" -> plan +
+#    `weather Berlin`) and direct command ("weather in Berlin" must strip
+#    the preposition).  The fetch itself needs outbound network + NTP from
+#    the QEMU guest and may be environment-blocked — routing plus the
+#    tool's own success/failure line are what we assert.
+run_cli_command "how is the weather in Berlin?" {weather: fetching data for Berlin} "test-console-capabilities: weather chat timeout" "test-console-capabilities: QEMU exited during weather chat"
+run_cli_command "weather in Berlin" {weather: fetching data for Berlin} "test-console-capabilities: weather direct timeout" "test-console-capabilities: QEMU exited during weather direct"
+
+# 10. writing help (deterministic research-paper guidance)
+run_cli_command "help me write a research paper" {Use this exact structure with target lengths:} "test-console-capabilities: writing help timeout" "test-console-capabilities: QEMU exited during writing help"
+
+# 11. app/script actions
+run_cli_command "run echo routed-shell" {routed-shell} "test-console-capabilities: explicit command timeout" "test-console-capabilities: QEMU exited during explicit command"
+run_cli_command_no_output "agent write /cap-demo.nxsh \"echo CAP_SCRIPT_1\"" "test-console-capabilities: agent write timeout" "test-console-capabilities: QEMU exited during agent write"
+run_cli_command_no_output "agent append /cap-demo.nxsh \"\\necho CAP_SCRIPT_2\"" "test-console-capabilities: agent append timeout" "test-console-capabilities: QEMU exited during agent append"
+run_cli_command "run script /cap-demo.nxsh" {CAP_SCRIPT_2} "test-console-capabilities: run script timeout" "test-console-capabilities: QEMU exited during run script"
+
+# 12. medical protocols — guided workflow first, then the real command surface.
+# Note: naming the protocol in the request ("connect to a fhir server") fills
+# that slot inline, so the dialogue starts at the endpoint question.
+run_cli_command "connect to a fhir server" {agent: question -> Medical device: endpoint address} "test-console-capabilities: guided medical endpoint timeout" "test-console-capabilities: QEMU exited during guided medical endpoint"
+run_cli_command "https://192.168.1.100:8443" {medical-device} "test-console-capabilities: guided medical action timeout" "test-console-capabilities: QEMU exited during guided medical action"
+run_cli_command "medical status" {medical: enabled protocols:} "test-console-capabilities: medical status timeout" "test-console-capabilities: QEMU exited during medical status"
+run_cli_command "medical fhir status" {medical fhir: FHIR R4 module active} "test-console-capabilities: fhir status timeout" "test-console-capabilities: QEMU exited during fhir status"
+run_cli_command "medical fhir observe" {Observation} "test-console-capabilities: fhir observe timeout" "test-console-capabilities: QEMU exited during fhir observe"
+run_cli_command "medical hl7 status" {medical hl7: HL7 v2.5.1 / MLLP module active} "test-console-capabilities: hl7 status timeout" "test-console-capabilities: QEMU exited during hl7 status"
+run_cli_command "medical hl7 sample" {MSH} "test-console-capabilities: hl7 sample timeout" "test-console-capabilities: QEMU exited during hl7 sample"
+run_cli_command "medical dicom status" {medical dicom: DICOM DIMSE module active} "test-console-capabilities: dicom status timeout" "test-console-capabilities: QEMU exited during dicom status"
+run_cli_command "medical dicom ping localhost" {C-ECHO-RQ PDU} "test-console-capabilities: dicom ping timeout" "test-console-capabilities: QEMU exited during dicom ping"
+run_cli_command "medical ieee11073 status" {medical ieee11073: ISO/IEEE 11073 PHD module active} "test-console-capabilities: ieee11073 status timeout" "test-console-capabilities: QEMU exited during ieee11073 status"
+run_cli_command "medical ieee11073 connect localhost" {AARQ PDU} "test-console-capabilities: ieee11073 connect timeout" "test-console-capabilities: QEMU exited during ieee11073 connect"
+
+send "shutdown\r"
+expect eof
+log_file
+
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+proc require_transcript {needle message} {
+    global transcript
+    if {[string first $needle $transcript] < 0} {
+        puts $message
+        exit 1
+    }
+}
+
+# Plan-routing evidence per advertised capability
+require_transcript "console: plan 1/1 -> agent status" "test-console-capabilities: missing agent status plan"
+require_transcript "agent workflow run log" "test-console-capabilities: missing log workflow plan"
+require_transcript "agent workflow run scan" "test-console-capabilities: missing scan workflow plan"
+require_transcript "agent workflow run firewall" "test-console-capabilities: missing firewall workflow plan"
+require_transcript "console: plan 1/1 -> start guided agent tool workflow" "test-console-capabilities: missing guided workflow plan"
+require_transcript "console: plan 1/1 -> retrieve weather with weather tool" "test-console-capabilities: missing weather plan"
+require_transcript "weather: fetching data for Berlin" "test-console-capabilities: weather kept the 'in ' preposition"
+require_transcript "console: plan 1/1 -> execute explicit command" "test-console-capabilities: missing explicit command plan"
+require_transcript "console: action -> script run /cap-demo.nxsh" "test-console-capabilities: missing script run action"
+
+# Capability output evidence
+require_transcript "agent: scheduled job" "test-console-capabilities: missing scheduled job output"
+require_transcript "kind=firewall-audit every_minutes=5" "test-console-capabilities: missing scheduled job detail"
+require_transcript "domain=monitoring" "test-console-capabilities: missing monitoring dashboard"
+require_transcript "agent: dashboard -> /var/log/agent-dashboard.latest" "test-console-capabilities: missing dashboard output"
+require_transcript "Use this exact structure with target lengths:" "test-console-capabilities: missing writing guidance"
+require_transcript "routed-shell" "test-console-capabilities: missing explicit command output"
+require_transcript "CAP_SCRIPT_1" "test-console-capabilities: missing script line 1"
+require_transcript "CAP_SCRIPT_2" "test-console-capabilities: missing script line 2"
+require_transcript "  fhir-r4" "test-console-capabilities: fhir-r4 not enabled in medical status"
+require_transcript "  hl7-v2" "test-console-capabilities: hl7-v2 not enabled in medical status"
+require_transcript "  mllp" "test-console-capabilities: mllp not enabled in medical status"
+require_transcript "  dicom" "test-console-capabilities: dicom not enabled in medical status"
+require_transcript "  ieee-11073" "test-console-capabilities: ieee-11073 not enabled in medical status"
+require_transcript "C-ECHO-RQ PDU" "test-console-capabilities: missing dicom C-ECHO build"
+require_transcript "AARQ PDU" "test-console-capabilities: missing ieee11073 AARQ build"
+
+if {[string first "console: OS agent is not ready" $transcript] >= 0} {
+    puts "test-console-capabilities: unexpected llm-not-ready fallback"
+    exit 1
+}
+set unknown_command_count [regexp -all {unknown command \(type: help\)} $transcript]
+if {$unknown_command_count > 1} {
+    puts "test-console-capabilities: unexpected unknown command fallback"
+    exit 1
+}
+
+# Weather fetch itself is network-dependent; report but do not fail on it.
+if {[string first "weather: failed to fetch" $transcript] >= 0} {
+    puts "test-console-capabilities: NOTE weather fetch failed (guest network environment)"
+}
+
+puts "test-console-capabilities: PASS"

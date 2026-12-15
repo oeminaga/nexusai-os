@@ -1,0 +1,50 @@
+// NexusAI OS — Full-disk encryption provisioning (UCF DP-001).
+//
+// Frameworks: SOC2 CC6.1, ISO 27001 A.8.24, HIPAA §164.312(a)(2)(iv),
+//             IEC 81001-5-1 §5.4.5, FIPS 140-3.
+//
+// Service paths:
+//   /nexusai.fde.v1/Provision  — handler TODO
+//   /nexusai.fde.v1/Unseal     — handler TODO
+//
+// Required scope: SCOPE_DEVICE_ADMIN.  Step-up MFA required.
+// mTLS: required.
+
+syntax = "proto3";
+
+package nexusai.fde.v1;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/fde/v1;fdev1";
+
+service Fde {
+  // First-boot: device generates a 256-bit FDE master from its CSPRNG,
+  // wraps it through the CR-006 keystore (TF-M Crypto Service / Apple
+  // SE / TPM 2.0 / software stand-in), and returns the wrapped blob.
+  // The operator persists the blob alongside the device record in the
+  // management database — losing it bricks the encrypted disk.
+  rpc Provision(ProvisionRequest) returns (ProvisionResponse);
+
+  // Subsequent boots: the operator-side initramfs / bootloader feeds
+  // the wrapped blob back; the kernel unwraps via the same keystore
+  // backend and unseals the FDE master in RAM.  seal_for_shutdown
+  // zeroizes on deliberate shutdown.
+  rpc Unseal(UnsealRequest) returns (UnsealResponse);
+}
+
+message ProvisionRequest {
+  // Volume identifier — opaque to the kernel; included as AAD so the
+  // wrapped blob cannot be replayed against a different volume.
+  uint64 volume_id = 1;
+}
+
+message ProvisionResponse {
+  // Wrapped FDE master (kept by the operator's secure store).
+  bytes wrapped_master = 1;
+}
+
+message UnsealRequest {
+  uint64 volume_id = 1;
+  bytes wrapped_master = 2;
+}
+
+message UnsealResponse {}

@@ -1,0 +1,7 @@
+// Fridge temperature log (spec §5 Tier A).
+window "Fridge temp" accent=blue
+  select #fridge "Unit" options="Pharmacy,Lab,Blood bank" value=Pharmacy
+  input #temp "Temp C" kind=number max=5
+  row
+    button "Log" on=append:/var/medical/fridge.txt
+    button "Quit"

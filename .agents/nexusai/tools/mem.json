@@ -1,0 +1,24 @@
+{
+  "name": "mem",
+  "description": "RAM use: heaps, processes, LLM workers, sandbox.",
+  "parameters": {},
+  "cli_template": "mem",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show memory usage",
+    "how much RAM is used",
+    "what processes are running",
+    "what is in memory",
+    "memory occupation",
+    "check memory",
+    "check ram usage",
+    "how much memory is free"
+  ],
+  "tags": [
+    "system",
+    "memory",
+    "process"
+  ],
+  "aliases": []
+}

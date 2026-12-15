@@ -1,0 +1,8 @@
+// align= (2026-11-27) is accepted on every kind; text kinds draw with it.
+window "Totals" accent=blue
+  label #disp "0" size=l align=right
+  heading "Summary" align=center
+  label "A sentence that a narrow window breaks into lines." align=left
+  row
+    button "OK" accent=blue align=center
+    button "Close" on=quit

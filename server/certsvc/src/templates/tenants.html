@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Tenants</h1>
+<p class="muted">Operators manage tenant plans and quotas. Tenant certificate resources remain inaccessible to this role.</p>
+<section class="card" aria-labelledby="create-heading">
+  <h2 id="create-heading">Create tenant</h2>
+  {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+  <form method="post" action="/portal/tenants">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field"><label for="slug">Tenant slug</label><input id="slug" name="slug" maxlength="63" pattern="[a-z0-9][a-z0-9-]*" required><p class="hint">Lowercase letters, digits, and hyphens.</p></div>
+    <div class="field"><label for="display_name">Hospital display name</label><input id="display_name" name="display_name" maxlength="200" required></div>
+    <div class="field"><label for="plan">Plan</label><select id="plan" name="plan"><option value="standard">Standard</option><option value="enterprise">Enterprise</option></select></div>
+    <div class="field"><label for="board_quota">Board quota</label><input id="board_quota" name="board_quota" type="number" min="0" max="100000" value="0" required></div>
+    <div class="field"><label for="workstation_quota">Workstation quota</label><input id="workstation_quota" name="workstation_quota" type="number" min="0" max="100000" value="0" required></div>
+    <button type="submit">Create tenant</button>
+  </form>
+</section>
+<div class="table-wrap">
+<table>
+  <caption>Provisioned hospital tenants</caption>
+  <thead><tr><th>Hospital</th><th>Slug</th><th>Plan</th><th>Plan and quota controls</th></tr></thead>
+  <tbody>
+  {% for tenant in tenants %}
+    <tr>
+      <td data-label="Hospital">{{ tenant.display_name }}<p class="muted"><a href="/portal/tenants/{{ tenant.id }}/users">Users</a> · <a href="/portal/tenants/{{ tenant.id }}/user-requests">Account requests</a></p></td>
+      <td data-label="Slug"><code>{{ tenant.slug }}</code></td>
+      <td data-label="Plan">{{ tenant.plan }}</td>
+      <td data-label="Plan and quota controls">
+        <details>
+          <summary>Update {{ tenant.slug }}</summary>
+          <form method="post" action="/portal/tenants/{{ tenant.id }}/quota">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="field"><label for="plan-{{ tenant.id }}">Plan</label><select id="plan-{{ tenant.id }}" name="plan"><option value="standard">Standard</option><option value="enterprise" {% if tenant.plan == "enterprise" %}selected{% endif %}>Enterprise</option></select></div>
+            <div class="field"><label for="board-{{ tenant.id }}">New board quota</label><input id="board-{{ tenant.id }}" name="board_quota" type="number" min="0" max="100000" required></div>
+            <div class="field"><label for="workstation-{{ tenant.id }}">New workstation quota</label><input id="workstation-{{ tenant.id }}" name="workstation_quota" type="number" min="0" max="100000" required></div>
+            <button type="submit">Save plan and quotas</button>
+          </form>
+        </details>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

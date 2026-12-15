@@ -1,0 +1,20 @@
+{
+  "name": "servers",
+  "description": "Inbound server protocol summary (SSH/SFTP/HTTPS/gRPC/WS).",
+  "parameters": {},
+  "cli_template": "servers",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "show server protocol summary",
+    "what servers are listening"
+  ],
+  "tags": [
+    "servers",
+    "network"
+  ],
+  "aliases": [
+    "servers_status",
+    "listening"
+  ]
+}

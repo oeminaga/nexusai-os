@@ -1,0 +1,18 @@
+// NICU monitor (spec §5, phase 3).
+window "NICU" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave src=ecg_ii speed=25 color=ecg label="ECG II" h=90
+      wave src=pleth speed=25 color=spo2 label="Pleth" h=90
+      wave src=resp_wave speed=6.25 color=resp label="Resp" h=90
+    grid cols=2
+      vital src=hr color=ecg label="HR"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital src=rr color=resp label="RR"
+      vital src=incub_temp color=temp label="Incubator"
+      vital src=incub_humidity color=temp label="Humidity"
+      vital src=incub_o2 color=spo2 label="Incub O2"
+  row
+    event_counter options="Apnea,Bradycardia,Desat" window=1h
+    timeline window=1h h=64

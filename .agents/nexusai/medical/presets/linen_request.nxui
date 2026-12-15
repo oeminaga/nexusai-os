@@ -1,0 +1,9 @@
+// Linen request (2026-11-27).  Operational form; appends one line per entry.
+window "Linen request" accent=blue
+  input #location "Location" max=32
+  select #item "Item" options="Sheets,Gowns,Towels,Blankets" value=Sheets
+  input #quantity "Quantity" kind=number max=4
+  row
+    button "Save" on=append:/var/medical/linen.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

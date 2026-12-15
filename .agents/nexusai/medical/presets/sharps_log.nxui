@@ -1,0 +1,9 @@
+// Sharps log (2026-11-27).  Operational form; appends one line per entry.
+window "Sharps log" accent=blue
+  input #location "Location" max=32
+  select #state "Container" options="In use,Three quarters,Full,Replaced" value="In use"
+  input #checked_by "Checked by" max=32
+  row
+    button "Save" on=append:/var/medical/sharps.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

@@ -1,0 +1,1 @@
+{"summary": "Hemodynamics monitor: ECG, arterial and central venous pressure waves with HR, ABP, CVP and SvO2, 4 h MAP and CVP trends and one infusion.", "keywords": ["hemodynamics","hemodynamic","arterial line","central venous","pressures","monitor"], "family": "monitoring", "required": ["hr","abp"], "demo_scenario": "icu"}

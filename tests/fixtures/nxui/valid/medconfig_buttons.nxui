@@ -1,0 +1,8 @@
+window "Settings"
+  select #units_pressure "Pressure unit" options="mmhg,kpa"
+  input #limit_value "Value" max=8
+  label #status "ready"
+  row
+    button "Save" on=medconfig
+    button "Reset limit" on=medreset
+    button "Quit"

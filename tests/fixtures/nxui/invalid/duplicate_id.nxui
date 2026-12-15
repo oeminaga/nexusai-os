@@ -1,0 +1,4 @@
+// expect: 4 duplicate-id
+window
+  button "Save"
+  button "Save"

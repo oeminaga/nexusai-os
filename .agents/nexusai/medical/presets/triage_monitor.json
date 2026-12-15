@@ -1,0 +1,1 @@
+{"summary": "Triage view: HR, SpO2, NIBP, RR and core temperature with the NIBP cycle, a waiting timer, event buttons and a timeline.", "keywords": ["triage", "emergency", "assessment bay", "waiting", "monitor"], "family": "monitoring", "required": ["hr", "spo2"], "demo_scenario": "ward"}

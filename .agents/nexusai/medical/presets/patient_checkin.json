@@ -1,0 +1,12 @@
+{
+ "summary": "Patient check-in: name, MRN, DOB, allergies; appends to the record.",
+ "keywords": [
+  "checkin",
+  "check-in",
+  "registration",
+  "admit",
+  "patient"
+ ],
+ "family": "form",
+ "required": []
+}

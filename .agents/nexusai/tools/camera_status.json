@@ -1,0 +1,21 @@
+{
+  "name": "camera_status",
+  "description": "Camera backend, resolution, fps, frames.",
+  "parameters": {},
+  "cli_template": "camera status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is the camera capturing",
+    "what resolution is the camera at",
+    "is the hdmi capture input connected"
+  ],
+  "tags": [
+    "camera",
+    "capture",
+    "video"
+  ],
+  "aliases": [
+    "cam_status"
+  ]
+}

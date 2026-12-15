@@ -1,0 +1,105 @@
+#!/usr/bin/expect -f
+# Simplified test: REPL before and after MJPEG stream open
+set timeout 30
+log_user 1
+
+spawn make run DISPLAY_FEATURES=display-virtio-gpu
+
+# Wait for shell prompt then let boot messages settle
+# First prompt appears before boot messages finish; wait for secondary cores + sshd
+expect {
+    "core 3 online" {}
+    timeout { puts "\nFAIL: no cores online"; exit 1 }
+}
+# Now wait for the final clean prompt
+expect {
+    "% " {}
+    timeout { puts "\nFAIL: no shell prompt"; exit 1 }
+}
+sleep 2
+
+# Enter Python REPL
+send "python\r"
+expect {
+    ">>> " {}
+    timeout { puts "\nFAIL: no python prompt"; exit 1 }
+}
+sleep 1
+
+# ── T1: REPL before stream ──
+send "print(42+58)\r"
+expect {
+    "100" { puts "\n=== T1 PASS: basic REPL ===" }
+    timeout { puts "\n=== T1 FAIL ===" }
+}
+expect ">>> "
+
+# ── T2: import modules ──
+send "import _gui; import _camera\r"
+expect ">>> "
+sleep 1
+
+# ── T3: screen info ──
+send "_gui.screen_info()\r"
+expect {
+    "1280" { puts "\n=== T3 PASS: screen ok ===" }
+    timeout { puts "\n=== T3 FAIL ===" }
+}
+expect ">>> "
+
+# ── T4: open MJPEG stream ──
+send "_camera.mjpeg_demo_stream_open(320,240,4)\r"
+expect {
+    "True" { puts "\n=== T4 PASS: stream opened ===" }
+    timeout { puts "\n=== T4 FAIL ===" }
+}
+expect ">>> "
+sleep 3
+
+# ── T5: REPL after stream (critical test) ──
+send "print(77+33)\r"
+expect {
+    "110" { puts "\n=== T5 PASS: REPL works after stream ===" }
+    -re {repl failed \(probe=(\d+) atb=(\d+) lock=(\d+)\)} {
+        puts "\n=== T5 FAIL: probe=$expect_out(1,string) atb=$expect_out(2,string) lock=$expect_out(3,string) ==="
+    }
+    -re {repl failed} { puts "\n=== T5 FAIL: repl failed ===" }
+    timeout { puts "\n=== T5 FAIL: timeout ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T6: another REPL command ──
+send "print(2**10)\r"
+expect {
+    "1024" { puts "\n=== T6 PASS: second cmd ok ===" }
+    -re {repl failed \(probe=(\d+) atb=(\d+) lock=(\d+)\)} {
+        puts "\n=== T6 FAIL: probe=$expect_out(1,string) atb=$expect_out(2,string) lock=$expect_out(3,string) ==="
+    }
+    -re {repl failed} { puts "\n=== T6 FAIL: repl failed ===" }
+    timeout { puts "\n=== T6 FAIL: timeout ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T7: close stream ──
+send "_camera.mjpeg_stream_close()\r"
+expect ">>> "
+sleep 1
+
+# ── T8: REPL after stream close ──
+send "print(123+456)\r"
+expect {
+    "579" { puts "\n=== T8 PASS: REPL works after close ===" }
+    -re {repl failed \(probe=(\d+) atb=(\d+) lock=(\d+)\)} {
+        puts "\n=== T8 FAIL: probe=$expect_out(1,string) atb=$expect_out(2,string) lock=$expect_out(3,string) ==="
+    }
+    -re {repl failed} { puts "\n=== T8 FAIL: repl failed ===" }
+    timeout { puts "\n=== T8 FAIL: timeout ===" }
+}
+
+puts "\n=== DONE ==="
+sleep 1
+send "\x01x"
+sleep 1
+exit 0

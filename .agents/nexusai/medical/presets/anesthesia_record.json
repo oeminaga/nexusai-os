@@ -1,0 +1,1 @@
+{"summary": "Anesthesia record: a 5-minute trend table of HR, SpO2, NIBP, EtCO2 and MAC with event buttons and the case timer.", "keywords": ["anesthesia record","anaesthetic chart","trend table","case record","intraoperative record","events"], "family": "monitoring", "required": ["hr","spo2","nibp","etco2"], "demo_scenario": "induction_case"}

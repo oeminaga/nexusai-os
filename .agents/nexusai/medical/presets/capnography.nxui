@@ -1,0 +1,12 @@
+// Capnography (2026-11-27).  A large capnogram and its trends left; EtCO2 first on the right.  Limits are the catalog limits (no lo/hi).
+window "Capnography" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=co2_wave speed=6.25 scale=auto color=co2 label="CO2" h=200
+      trend src=etco2 window=4h color=co2 label="EtCO2 4h" h=120
+      trend src=rr window=4h color=resp label="RR 4h" h=120
+    col gap=8
+      vital src=etco2 size=l color=co2 label="EtCO2"
+      vital src=rr color=resp label="RR"
+      vital src=spo2 color=spo2 label="SpO2"

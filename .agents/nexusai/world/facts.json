@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "limits": { "max_facts": 256, "key_bytes": 48, "value_bytes": 32 },
+  "eventual_window_ms": 10000,
+  "prompt_header": "World (device state now; do not plan a step these facts rule out):",
+  "facts": [
+    { "key": "net.link", "type": "enum", "values": ["up", "down", "none"], "desc": "Wired/virtio link state." },
+    { "key": "net.addr", "type": "enum", "values": ["dhcp", "static", "none"], "desc": "How the interface got its address." },
+    { "key": "net.time_synced", "type": "bool", "desc": "Wall clock set by NTP since boot." },
+    { "key": "fs.mounted", "type": "bool", "desc": "EFS2 volume mounted." },
+    { "key": "fs.free_mb", "type": "count", "desc": "Free space on the EFS2 volume, MiB." },
+    { "key": "llm.slot(*).loaded", "type": "bool", "params": ["primary", "planner", "coder", "moe"], "desc": "Model slot has weights loaded." },
+    { "key": "llm.remote.active", "type": "bool", "desc": "A remote LLM endpoint is the active route." },
+    { "key": "usb.share", "type": "enum", "values": ["off", "ready", "serving"], "desc": "USB recording export state." },
+    { "key": "bus(*).enabled", "type": "bool", "desc": "Header bus (i2c/spi/uart) operator-enabled." },
+    { "key": "sensor.source", "type": "enum", "values": ["none", "pending", "confirmed", "silent"], "desc": "Operator-connected sensor session state." },
+    { "key": "vitals.source(*)", "type": "enum", "values": ["none", "sim", "device", "sensor-unverified"], "desc": "What feeds one bed,signal input. Never a value." },
+    { "key": "safety.link", "type": "enum", "values": ["up", "down", "absent"], "desc": "Safety MCU link state." },
+    { "key": "camera.capturing", "type": "bool", "desc": "Camera/UVC capture running." },
+    { "key": "agent.autonomy", "type": "enum", "values": ["off", "advisory", "staged", "full"], "desc": "Agent autonomy mode." },
+    { "key": "firewall.lockdown", "type": "bool", "desc": "Agent-managed firewall lockdown active." }
+  ]
+}

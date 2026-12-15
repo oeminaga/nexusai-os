@@ -1,0 +1,179 @@
+#!/usr/bin/expect -f
+# Minimal video rendering diagnostics using Python REPL
+set timeout 60
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 4 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+# Wait for shell
+expect {
+    -re {root.* % } {}
+    timeout { puts "FAIL: no shell prompt"; exit 1 }
+}
+
+# Enter Python REPL
+send "python\r"
+expect {
+    -re {>>>} {}
+    timeout { puts "FAIL: no python prompt"; exit 1 }
+}
+
+# T1: screen info
+send "import _gui\r"
+expect -re {>>>}
+send "print('T1:'+str(_gui.screen_info()))\r"
+expect {
+    -re {T1:\((\d+), (\d+)\)} {
+        puts "\nT1 screen: $expect_out(1,string)x$expect_out(2,string)"
+    }
+    timeout { puts "\nT1 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T2: fill red + flush
+send "_gui.begin_frame()\r"
+expect -re {>>>}
+send "_gui.fill_rect(0,0,200,200,0xFFFF0000)\r"
+expect -re {>>>}
+send "_gui.end_frame()\r"
+expect -re {>>>}
+send "print('T2:ok')\r"
+expect {
+    -re {T2:ok} { puts "T2 fill+flush: OK" }
+    timeout { puts "T2 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T3: open MJPEG stream
+send "import _camera\r"
+expect -re {>>>}
+send "r=_camera.mjpeg_demo_stream_open(320,240,4)\r"
+expect -re {>>>}
+send "print('T3:'+str(r))\r"
+expect {
+    -re {T3:([^\r\n]+)} { puts "T3 open: $expect_out(1,string)" }
+    timeout { puts "T3 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T4: wait then check active
+send "import time\r"
+expect -re {>>>}
+send "time.sleep(3)\r"
+set timeout 30
+expect -re {>>>}
+set timeout 60
+send "print('T4:'+str(_camera.mjpeg_demo_stream_active()))\r"
+expect {
+    -re {T4:([^\r\n]+)} { puts "T4 active: $expect_out(1,string)" }
+    timeout { puts "T4 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T5: single blit
+send "_gui.begin_frame()\r"
+expect -re {>>>}
+send "r=_camera.demo_stream_blit(50,50)\r"
+expect -re {>>>}
+send "_gui.end_frame()\r"
+expect -re {>>>}
+send "print('T5:'+str(r))\r"
+expect {
+    -re {T5:([^\r\n]+)} { puts "T5 blit: $expect_out(1,string)" }
+    timeout { puts "T5 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T6: 3 blits with 1s gaps
+send "for i in range(3):\r"
+expect -re {\.\.\.\s}
+send " time.sleep(1)\r"
+expect -re {\.\.\.\s}
+send " _gui.begin_frame()\r"
+expect -re {\.\.\.\s}
+send " r=_camera.demo_stream_blit(50,50)\r"
+expect -re {\.\.\.\s}
+send " _gui.end_frame()\r"
+expect -re {\.\.\.\s}
+send " print('T6.'+str(i)+':'+str(r))\r"
+expect -re {\.\.\.\s}
+send "\r"
+set timeout 30
+expect {
+    -re {T6\.0:([^\r\n]+)} { puts "T6.0: $expect_out(1,string)"; exp_continue }
+    -re {T6\.1:([^\r\n]+)} { puts "T6.1: $expect_out(1,string)"; exp_continue }
+    -re {T6\.2:([^\r\n]+)} { puts "T6.2: $expect_out(1,string)" }
+    timeout { puts "T6 TIMEOUT" }
+}
+set timeout 60
+expect -re {>>>}
+
+# T7: close stream
+send "_camera.mjpeg_demo_stream_close()\r"
+expect -re {>>>}
+send "print('T7:ok')\r"
+expect {
+    -re {T7:ok} { puts "T7 closed: OK" }
+    timeout { puts "T7 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T8: cv2 open + check native blit
+send "import cv2\r"
+expect -re {>>>}
+send "c=cv2.VideoCapture('demo:mjpeg',width=320,height=240,fps=4)\r"
+expect -re {>>>}
+send "print('T8:'+str(c.isOpened())+','+str(c.uses_native_blit()))\r"
+expect {
+    -re {T8:([^\r\n]+)} { puts "T8 cv2: $expect_out(1,string)" }
+    timeout { puts "T8 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T9: cv2 blit after warm-up
+send "time.sleep(2)\r"
+set timeout 30
+expect -re {>>>}
+set timeout 60
+send "_gui.begin_frame()\r"
+expect -re {>>>}
+send "r=c.blit(50,50)\r"
+expect -re {>>>}
+send "_gui.end_frame()\r"
+expect -re {>>>}
+send "print('T9:'+str(r))\r"
+expect {
+    -re {T9:([^\r\n]+)} { puts "T9 cv2.blit: $expect_out(1,string)" }
+    timeout { puts "T9 TIMEOUT" }
+}
+expect -re {>>>}
+
+# T10: cv2 read (software fallback)
+send "ret,f=c.read()\r"
+expect -re {>>>}
+send "print('T10:'+str(ret)+','+str(len(f) if f else 0))\r"
+expect {
+    -re {T10:([^\r\n]+)} { puts "T10 read: $expect_out(1,string)" }
+    timeout { puts "T10 TIMEOUT" }
+}
+expect -re {>>>}
+
+# Exit REPL
+send "exit()\r"
+expect -re {root.* % }
+
+send "\001x"
+expect eof
+
+puts "\n=== ALL DIAGNOSTICS COMPLETE ==="

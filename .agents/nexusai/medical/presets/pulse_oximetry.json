@@ -1,0 +1,1 @@
+{"summary": "Pulse oximetry: a large pleth with SpO2, pulse rate and perfusion index, an 8 h SpO2 trend and a 1 h histogram.", "keywords": ["pulse oximetry", "oximeter", "saturation", "pleth", "spo2", "monitor"], "family": "monitoring", "required": ["spo2"], "demo_scenario": "normal"}

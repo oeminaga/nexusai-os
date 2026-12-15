@@ -1,0 +1,33 @@
+<div class="table-wrap">
+<table>
+  <caption>{{ users.len() }} accounts (removed ones stay as tombstones)</caption>
+  <thead><tr><th>Address</th><th>Role</th><th>State</th><th>Created</th>{% if can_manage %}<th>Changes</th>{% endif %}</tr></thead>
+  <tbody>
+  {% for account in users %}
+    <tr>
+      <td data-label="Address">{{ account.email }}{% if account.is_self %} <span class="muted">(you)</span>{% endif %}</td>
+      <td data-label="Role">{{ account.role }}</td>
+      <td data-label="State">{{ account.state }}</td>
+      <td data-label="Created">{{ account.created_at }}</td>
+      {% if can_manage %}<td data-label="Changes">
+        {% if account.is_self %}<p class="muted">Use <a href="/portal/account">Account</a> for your own password and authenticator.</p>
+        {% else if account.removed() %}<p class="muted">Removed</p>
+        {% else %}
+          {% if account.active_or_invited() %}
+          <form class="inline" method="post" action="{{ user_base }}/{{ account.id }}/disable"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button class="secondary" type="submit">Disable</button></form>
+          <form class="inline" method="post" action="{{ user_base }}/{{ account.id }}/reset"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button class="secondary" type="submit">Reset credentials</button></form>
+          {% endif %}
+          {% if account.disabled() %}
+          <form class="inline" method="post" action="{{ user_base }}/{{ account.id }}/enable"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button class="secondary" type="submit">Enable</button></form>
+          {% endif %}
+          {% if let Some(role) = account.other_role %}
+          <form class="inline" method="post" action="{{ user_base }}/{{ account.id }}/role"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><input type="hidden" name="role" value="{{ role }}"><button class="secondary" type="submit">Make {{ role }}</button></form>
+          {% endif %}
+          <form class="inline" method="post" action="{{ user_base }}/{{ account.id }}/remove"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button class="secondary" type="submit">Remove</button></form>
+        {% endif %}
+      </td>{% endif %}
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

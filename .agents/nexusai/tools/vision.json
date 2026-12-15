@@ -1,0 +1,26 @@
+{
+  "name": "vision",
+  "description": "Describe an image stored on this device, given its path.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "vision {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "egress": true,
+  "examples": [
+    "describe this image",
+    "what's in this picture"
+  ],
+  "tags": [
+    "vision",
+    "image"
+  ],
+  "aliases": [
+    "look_at_image",
+    "see"
+  ]
+}

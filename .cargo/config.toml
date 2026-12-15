@@ -1,0 +1,34 @@
+[build]
+target = "aarch64-unknown-none"
+
+[target.aarch64-unknown-none]
+rustflags = [
+  "-C", "link-arg=--nmagic",
+  "-C", "target-cpu=cortex-a72",
+  # aarch64-unknown-none bakes in +strict-align, which forbids LLVM from
+  # emitting any load/store it cannot prove aligned — every vld1q_f32 in
+  # the LLM hot loops compiled to 16x ldrb + orr reassembly + a stack
+  # round-trip (~35 instructions per 16-byte vector load, board-diagnosed
+  # 2026-07-11 via `npu cpu-bench`: l1_dot 964 ns vs ~35 ns expected; the
+  # cost was cycle-bound, locality- and instruction-mix-invariant).
+  # Unaligned accesses to Normal memory are architecturally fine here:
+  # SCTLR_EL1.A=0 and the MMU is enabled at the top of kmain (before the
+  # first uart.write_line).  The residual exposure is the small pre-MMU
+  # window (boot.S is asm; bootstrap_identity_map writes 4K-aligned
+  # statics) where a compiler-merged unaligned store to Device memory
+  # would abort — the TRAP_EC marker now prints ELR/FAR, so if that ever
+  # bites it names the exact site.  The rk3588-skeleton bootloader is a
+  # separate crate with its own config and KEEPS strict-align (it runs
+  # MMU-off throughout).
+  "-C", "target-feature=-strict-align",
+  # getrandom 0.4's stable custom backend (main.rs __getrandom_v03_custom).
+  "--cfg", "getrandom_backend=\"custom\"",
+]
+
+[alias]
+# Host-target tests on whatever machine runs them (2026-09-29, CI gap plan
+# Task 1, testing-ci-release-v06): `host-tuple` (stable since Rust 1.91; the
+# toolchain is pinned to 1.95.0) resolves to rustc's host triple, so the same
+# command works on macOS and on the arm64 Linux CI runners.
+#   cargo test-host
+test-host = "test --target host-tuple"

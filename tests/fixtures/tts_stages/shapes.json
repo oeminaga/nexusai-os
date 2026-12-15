@@ -1,0 +1,81 @@
+{
+  "enc_hidden": [
+    1,
+    192,
+    28
+  ],
+  "m_p": [
+    1,
+    192,
+    28
+  ],
+  "logs_p": [
+    1,
+    192,
+    28
+  ],
+  "durations": [
+    1,
+    1,
+    28
+  ],
+  "dp_noise": [
+    1,
+    2,
+    28
+  ],
+  "frame_noise": [
+    1,
+    192,
+    77
+  ],
+  "z_p": [
+    1,
+    192,
+    77
+  ],
+  "z": [
+    1,
+    192,
+    77
+  ],
+  "dp_logw": [
+    1,
+    1,
+    28
+  ],
+  "dp_g": [
+    1,
+    192,
+    28
+  ],
+  "wav": [
+    19712
+  ],
+  "phoneme_ids": [
+    28
+  ],
+  "_meta": {
+    "phrase": "hello world",
+    "scales": [
+      0.6669999957084656,
+      1.0,
+      0.800000011920929
+    ],
+    "noise_seed": 1234.0,
+    "onnx": "assets/tts/en_US-lessac-medium.onnx",
+    "phoneme_ids_dtype": "int64",
+    "stage_tensors": {
+      "enc_hidden": "/enc_p/encoder/Mul_2_output_0",
+      "m_p": "/enc_p/Split_output_0",
+      "logs_p": "/enc_p/Split_output_1",
+      "durations": "/Ceil_output_0",
+      "dp_noise": "/dp/RandomNormalLike_output_0",
+      "frame_noise": "/RandomNormalLike_output_0",
+      "z_p": "/Add_output_0",
+      "z": "/Mul_7_output_0",
+      "dp_logw": "/dp/Split_output_0",
+      "dp_g": "/dp/proj/Conv_output_0"
+    }
+  }
+}

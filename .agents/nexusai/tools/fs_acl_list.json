@@ -1,0 +1,19 @@
+{
+  "name": "fs_acl_list",
+  "description": "Operator file access rules.",
+  "parameters": {},
+  "cli_template": "fs acl list",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "list filesystem access rules",
+    "which folders are writable",
+    "file permission table"
+  ],
+  "tags": [
+    "storage",
+    "security",
+    "acl"
+  ],
+  "aliases": []
+}

@@ -1,0 +1,22 @@
+{
+  "name": "rag_graph_show",
+  "description": "Show knowledge graph entities and edges related to a term.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "rag graph show {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "search the knowledge graph for psa screening",
+    "show related terms"
+  ],
+  "tags": [
+    "rag",
+    "graph"
+  ],
+  "aliases": []
+}

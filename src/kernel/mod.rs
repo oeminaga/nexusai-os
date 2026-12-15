@@ -1,0 +1,591 @@
+pub mod agent_audit;
+pub mod agent_audit_format;
+pub mod agent_cmd_bridge;
+pub mod agent_control;
+pub mod agent_genesis;
+pub mod agent_manifest;
+pub mod agent_plan;
+pub mod agent_registry;
+pub mod agent_router;
+pub mod agent_runtime;
+pub mod agent_skills;
+pub mod agent_tag_scanner;
+pub mod agent_tools;
+pub mod agent_ui;
+pub mod agentic_seed;
+pub mod ai_memory;
+pub mod ai_memory_format;
+pub mod allocator;
+pub mod arabic;
+pub mod attestation;
+pub mod audio_out;
+pub mod audit;
+pub mod audit_record;
+pub mod auth;
+pub mod autonomous;
+pub mod autonomous_parser;
+pub mod barcode;
+pub mod barcode_draw;
+#[cfg(feature = "micropython")]
+pub mod barcode_ffi;
+pub mod barcode_scan;
+pub mod bmp;
+pub mod boot_stack_layout;
+pub mod bootinfo;
+pub mod branding;
+pub mod busy_cancel_latch;
+pub mod camstream;
+#[cfg(feature = "micropython")]
+pub mod capture_ffi;
+#[cfg(feature = "cert-bundle")]
+pub mod cert_bundle_svc;
+#[cfg(feature = "cert-bundle")]
+pub mod cert_sync_policy;
+pub mod cgraph;
+pub mod cgraph_npu;
+pub mod cli;
+pub mod cloud_storage;
+pub mod compliance;
+pub mod console_line;
+pub mod console_log;
+pub mod console_predicates;
+pub mod console_shell;
+pub mod console_view;
+pub mod conv_im2col;
+pub mod cpu_boost;
+pub mod crypto;
+pub mod crypto_backend;
+pub mod crypto_kat;
+pub mod crypto_policy;
+pub mod data_class;
+pub mod det_caption;
+pub mod det_decode;
+pub mod det_pipeline;
+pub mod det_seg;
+pub mod det_tiles;
+// Real-time detection glue + `detect` verb (2026-12-09).
+pub mod det_cli;
+pub mod det_svc;
+pub mod device_identity;
+pub mod dhcp;
+pub mod dhcp_wire;
+#[cfg(feature = "example-apps")]
+pub mod example_apps;
+pub mod png_enc;
+pub mod qr_read;
+pub mod screen_capture;
+pub mod screen_rec_fmt;
+pub mod user_cli;
+pub mod user_store;
+pub mod user_store_codec;
+// USB MTP recording export (2026-11-16, plan 2): pure leaves; the service
+// and its console verbs come with them under the same feature.
+#[cfg(feature = "usb-mtp")]
+pub mod cms_env;
+#[cfg(all(feature = "usb-mtp", feature = "cert-bundle"))]
+pub mod cms_recipients;
+pub mod mdm_doc;
+pub mod mdm_svc;
+#[cfg(feature = "usb-mtp")]
+pub mod mtp_bulk;
+#[cfg(feature = "usb-mtp")]
+pub mod mtp_proto;
+#[cfg(feature = "usb-mtp")]
+pub mod usb_export;
+#[cfg(all(feature = "usb-mtp", feature = "cert-bundle"))]
+pub mod usb_export_cert;
+#[cfg(feature = "usb-mtp")]
+pub mod usb_export_cli;
+#[cfg(feature = "usb-mtp")]
+pub mod usb_export_rules;
+/// Mass storage over bulk: CBW/CSW <-> msc_scsi <-> usb_export (2026-11-21).
+#[cfg(feature = "usb-mtp")]
+pub mod usb_msc_transport;
+/// MTP over bulk: packets <-> responder, resumable object reads (plan 3 Task 4).
+#[cfg(feature = "usb-mtp")]
+pub mod usb_mtp_transport;
+#[cfg(feature = "usb-mtp")]
+pub mod usb_role;
+/// Type-C role glue over the FUSB302 (2026-11-16, plan 3 Task 2): board-only.
+#[cfg(all(feature = "usb-mtp", feature = "board-orangepi-5b"))]
+pub mod usb_role_svc;
+/// Bounded X.509 metadata: USB certificate recipients (`usb-mtp`) and the
+/// renewed TLS identity's validity window (`device_identity`, Plan D Task 3).
+#[cfg(feature = "cert-bundle")]
+pub mod x509_cert_info;
+/// Kernel layer for the trust-bundle mTLS client policy (2026-12-01).
+#[cfg(feature = "cert-bundle")]
+pub mod zt_bundle;
+/// Pure zero-trust mTLS client policy decision from the trust bundle (2026-12-01).
+pub mod zt_policy;
+// Safety link, host side (2026-11-21, feature `safety-link`): pure leaves
+// `safety_stream` (UART framing, shared with tools/safety_mcu_emu) and
+// `safety_host` (link model + render report), glue `safety_link_svc`.
+// Redundancy group (2026-12-09, feature `redundancy-group`): pure leaf
+// `group_store` (stored vote/log formats, member by address), glue
+// `group_svc`, transport `group_net`; protocol in crates/nxgroup.
+#[cfg(feature = "redundancy-group")]
+pub mod group_net;
+#[cfg(feature = "redundancy-group")]
+pub mod group_peer_hw;
+#[cfg(feature = "redundancy-group")]
+pub mod group_store;
+#[cfg(feature = "redundancy-group")]
+pub mod group_svc;
+#[cfg(feature = "safety-link")]
+pub mod safety_host;
+#[cfg(feature = "safety-link")]
+pub mod safety_link_svc;
+#[cfg(feature = "safety-link")]
+pub mod safety_stream;
+/// Sign-in window texts + form rules (2026-11-16, plan 3 Task 6): pure.
+#[cfg(feature = "usb-mtp")]
+pub mod usb_share_ui;
+#[cfg(feature = "usb-mtp")]
+pub mod zip_aes;
+// USB read-only drive (2026-11-21): kept after `zip_aes`, apart from the
+// safety_* group (rustfmt would otherwise sort it back above `safety_host`).
+/// Emulated read-only exFAT volume for the USB drive (2026-11-21): pure.
+#[cfg(feature = "usb-mtp")]
+pub mod exfat_view;
+/// USB Mass Storage Bulk-Only Transport + read-only SCSI target (2026-11-21): pure.
+#[cfg(feature = "usb-mtp")]
+pub mod msc_scsi;
+// Medical protocol codecs are feature-gated (IEC 62304 §5.5.2 unit-verification
+// traceability: a non-medical image must not link the medical attack surface).
+// `dicom_geom` (pixel-geometry validation used by the generic image pipeline)
+// and `omop`/`medimg` stay unconditional — they carry no wire protocol.
+#[cfg(feature = "dicom")]
+pub mod dicom;
+// `dicom_file` (2026-12-12: Part 10 header, stored-object decode, C-FIND
+// matching) is a pure leaf with no wire protocol either; medimg's decode
+// path uses it in every build.
+pub mod dicom_file;
+pub mod dicom_geom;
+/// DICOM worklist items from the kept HL7 orders (2026-12-13): needs the
+/// DICOM listener and the store the MLLP listener keeps.
+#[cfg(all(feature = "dicom", feature = "mllp"))]
+pub mod dicom_mwl;
+#[cfg(feature = "dicom")]
+pub mod dicom_scp;
+pub mod disk_crypto;
+pub mod dns;
+pub mod dram_size;
+#[cfg(feature = "driver-modules")]
+pub mod driver_cli;
+pub mod driver_module;
+#[cfg(feature = "driver-modules")]
+pub mod driver_service;
+pub mod ech;
+pub mod editor;
+pub mod editor_ai;
+pub mod efs2_siv;
+pub mod el1_module;
+#[cfg(feature = "driver-modules")]
+pub mod el1_service;
+pub mod elf;
+pub mod error;
+pub mod fault;
+pub mod fault_policy;
+#[cfg(feature = "fhir-r4")]
+pub mod fhir;
+#[cfg(feature = "fhir-r4")]
+pub mod fhir_profile;
+/// Patient data over FHIR shaped to US Core (2026-12-12): pure leaf over
+/// the HL7 store + the routes.  Needs the MLLP listener, which owns the
+/// store; every medical bundle has both.
+#[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+pub mod fhir_uscore;
+#[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+pub mod fhir_uscore_svc;
+pub mod firewall;
+pub mod font;
+pub mod font_cli;
+pub mod font_lib;
+pub mod font_pack;
+pub mod font_raster;
+pub mod font_smooth;
+pub mod font_text;
+pub mod frame_allocator;
+pub mod frontmatter;
+pub mod fs;
+pub mod fs_acl;
+pub mod fs_write_policy;
+// What persistence-OFF allows and shows (pure leaf, 2026-11-27).
+pub mod fw_config;
+pub(crate) mod gl_mipmap;
+pub mod glaccel;
+pub mod gles2;
+pub mod glsl;
+pub mod glsw;
+pub mod graph;
+pub mod grpc;
+pub mod grpc_client;
+pub mod gui_templates;
+pub mod handbook;
+pub mod handbook_data;
+pub mod highdram;
+#[cfg(feature = "hl7-v2")]
+pub mod hl7;
+#[cfg(feature = "hl7-v2")]
+pub mod hl7_msg;
+#[cfg(feature = "hl7-v2")]
+pub mod hl7_store;
+pub mod hpack_huffman;
+pub mod hpack_int;
+pub mod hpke;
+pub mod http2;
+pub mod http3;
+pub mod http3_client;
+/// HTTP status-line parser (pure; Task 2 review M7, 2026-11-26).
+pub mod http_status_line;
+pub mod https;
+pub mod https_client;
+pub mod hw_bus;
+pub mod hw_bus_ffi;
+pub mod hw_bus_policy;
+pub mod hybrid_sig;
+pub mod identity_material;
+#[cfg(feature = "ieee-11073")]
+pub mod ieee11073;
+/// 20601 observation decode + bounded RAM store of recent measurements
+/// (2026-12-12).
+#[cfg(feature = "ieee-11073")]
+pub mod ieee11073_cli;
+#[cfg(feature = "ieee-11073")]
+pub mod ieee11073_obs;
+#[cfg(feature = "ieee-11073")]
+pub mod ieee11073d;
+#[cfg(feature = "micropython")]
+pub mod img_ffi;
+pub mod img_ops;
+pub mod interaction_backup;
+pub mod interaction_log;
+pub mod interaction_svc;
+pub mod interaction_text;
+pub mod interrupts;
+pub mod io_collector_pick;
+#[cfg(feature = "io-log-backup")]
+pub mod io_store_dev;
+pub mod ipc;
+pub mod jack_sink;
+pub mod jpeg;
+pub mod json_choice;
+pub mod json_lite;
+pub mod key_hierarchy;
+pub mod keystore;
+pub mod kv_prefix_store;
+pub mod kv_raw_region;
+pub mod kv_snapshot;
+pub mod kv_snapshot_persist;
+pub mod live_content;
+pub mod llm_attn;
+pub mod llm_budget;
+pub mod llm_classifier_fit;
+pub mod llm_codec;
+pub mod llm_crc32;
+pub mod llm_engine;
+pub mod llm_fuse_plan;
+#[cfg(feature = "llm-gguf-direct")]
+pub mod llm_gguf;
+#[cfg(feature = "llm-gguf-direct")]
+pub mod llm_gguf_pack;
+pub mod llm_model_arch;
+pub mod llm_moe;
+pub mod llm_moe_cache;
+pub mod llm_numerics;
+pub mod llm_pack_header;
+pub mod llm_planner_select;
+pub mod llm_prefetch;
+pub mod llm_q2s;
+pub mod llm_q3s;
+pub mod llm_q8;
+pub mod llm_remote;
+pub mod llm_runtime;
+pub mod llm_sample;
+pub mod llm_stage_pack;
+pub mod llm_tokenizer;
+pub mod llm_vision;
+pub mod llm_weight_source;
+pub mod llm_workers;
+pub mod logging;
+pub mod markdown;
+pub mod medical_catalog;
+pub mod medical_config;
+pub mod medical_edit;
+pub mod medical_intent;
+pub mod medical_pipeline;
+pub mod medical_policy;
+pub mod medical_route;
+pub mod medical_settings;
+pub mod medical_units;
+pub mod medimg;
+pub mod mem_report;
+pub mod memory;
+#[cfg(feature = "memory-agent")]
+pub mod memory_agent;
+pub mod nxui_script;
+pub mod persistence_policy;
+/// Pure leaf: Python / Rust syntax highlighting for the console editor.
+pub mod startup_cli;
+pub mod startup_conf;
+pub mod syntax;
+pub mod tcp_timers;
+pub mod udp_mailbox;
+#[cfg(feature = "micropython")]
+pub mod ui_engine;
+#[cfg(feature = "micropython")]
+pub mod ui_ffi;
+pub mod ui_frame;
+pub mod ui_layout;
+pub mod ui_markup;
+pub mod ui_runtime;
+pub mod ui_view3d;
+// Pixel record, atlas and THE colour definition of the textured view3d
+// models (2026-12-13); shared by the CPU path and the Mali shade shader.
+pub mod unifont;
+// Glue: per-model cache, row bands on the worker pool, whole-row writes.
+pub mod view3d_draw;
+pub mod view3d_shade;
+#[cfg(feature = "wasm-apps")]
+pub mod wasi_shim;
+#[cfg(feature = "wasm-apps")]
+pub mod wasm_app;
+pub mod world_diff;
+pub mod world_fact;
+pub mod world_features;
+pub mod world_sim;
+pub mod world_state;
+pub mod world_stats;
+
+// When micropython is built WITHOUT memory-agent, the C port still references
+// these FFI symbols; provide no-op stubs so the link succeeds and the agent
+// stays genuinely optional.
+#[cfg(all(feature = "micropython", not(feature = "memory-agent")))]
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_memagent_register_region(
+    _tag: *const u8,
+    _tag_len: u32,
+    _base: u64,
+    _end: u64,
+) -> i32 {
+    0
+}
+
+#[cfg(all(feature = "micropython", not(feature = "memory-agent")))]
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_memagent_set_activity(_code: u32) {}
+pub mod answer_policy;
+pub mod block_dev;
+pub mod int8_sym_quant;
+pub mod med_chan;
+pub mod med_chan_svc;
+pub mod med_py;
+pub mod metrics;
+pub mod mgmt_api;
+pub mod miot;
+#[cfg(feature = "mllp")]
+pub mod mllp;
+#[cfg(feature = "mllp")]
+pub mod mllpd;
+pub mod monitor_sources;
+pub mod net;
+pub mod net_conf;
+pub mod net_policy;
+pub mod net_route;
+pub mod netcfg;
+pub mod ntp;
+pub mod nxgraph;
+pub mod nxgraph_npu;
+pub mod nxss_emu;
+pub mod nxss_host;
+pub mod nxss_proto;
+pub mod nxss_text;
+pub mod omop;
+pub mod onnx;
+pub mod openvino;
+pub mod ops_bundle;
+pub mod ota;
+pub mod ota_artifact;
+pub mod ota_bcb_io;
+pub mod ota_boot_reconcile;
+pub mod ota_doorbell;
+pub mod ota_doorbell_gate;
+pub mod ota_doorbell_plan;
+pub mod ota_health;
+pub mod ota_probation;
+pub mod ota_required_mask;
+pub mod rec_fmt;
+pub mod sensor_bind;
+pub mod sensor_profile;
+pub mod sensor_svc;
+pub mod sensor_wizard;
+/// NXSS sensor stream protocol (2026-11-30): pure wire format of the
+/// universal sensor driver; no transport yet.
+/// Sensor source service (2026-11-30): NXSS session -> vitals bus.
+/// USB serial framework, part 1: CDC ACM recognition + control requests.
+pub mod usb_cdc_acm;
+/// USB PHDC (class 0x0F) recognition + 20601 bulk framing, pure leaf
+/// (2026-12-12); no xHCI data path yet.
+pub mod usb_phdc;
+
+// RFC 0002 Phase 4: measured-boot handoff format, shared with the RK3588
+// first-stage skeleton (single source of truth lives in the skeleton tree;
+// this include keeps kernel, skeleton, and host tests on the same bytes).
+#[path = "../../boot/rk3588-skeleton/src/measurement.rs"]
+pub mod boot_measurement;
+// RK3588 DW-WDT + global-reset register facts, shared with the first stage
+// and the host tests (FAULT 2026-09-29; same single-source pattern as
+// boot_measurement above).  Pure constants — compiled on every target.
+#[path = "../../boot/rk3588-skeleton/src/wdt_regs.rs"]
+pub mod wdt_regs;
+// RFC 0002 Phase 3: A/B boot-control block (BCB) — the 512-byte sector at
+// LBA 16383 the kernel doorbell (`ota_doorbell`) stages/confirms so the
+// skeleton can pick the boot slot BEFORE the kernel runs.  Same sharing
+// contract as boot_measurement above: bootctl.rs is the single source of
+// truth, included identically by the skeleton (`mod bootctl`) and the host
+// test suite.  This include finally makes the claim in bootctl.rs's header
+// comment true.
+#[path = "../../boot/rk3588-skeleton/src/bootctl.rs"]
+pub mod boot_control;
+pub mod demo_stream_fmt;
+pub mod demo_stream_hd;
+pub mod endo_demo;
+pub mod int8_gemm;
+pub mod iommu;
+pub mod iommu_caps;
+pub mod live_pane;
+pub mod live_pane_svc;
+pub mod par_membench;
+pub mod par_slot;
+pub mod pcm;
+pub mod pcm_ring;
+// Spoken turns for NXUI say:/listen: (2026-12-02).
+pub mod plan_bench_corpus;
+pub mod plan_grammar;
+pub mod plan_template;
+pub mod pointer_idle;
+pub mod power;
+/// PQC-4a (2026-10-11): FIPS 204 ML-DSA-65 verification for hybrid OTA signatures.
+pub mod pqc_sig;
+pub mod process;
+pub mod process_launch;
+pub mod prompt_cache;
+pub mod prompts;
+pub mod protobuf;
+pub mod py_names;
+pub mod py_signature;
+pub mod python;
+pub mod q4_gemm;
+pub mod quic_conn;
+pub mod quic_frame;
+pub mod quic_packet;
+pub mod quic_tls;
+pub mod rag;
+pub mod rag_chunker;
+pub mod rag_kg;
+pub mod rbac;
+pub mod recovery_engine;
+pub mod render3d;
+pub mod repl_block;
+pub mod resource;
+pub mod rng;
+pub mod rtos;
+#[cfg(feature = "rtos-el0-test")]
+pub mod rtos_el0_test;
+pub mod rtos_service;
+pub mod sandbox;
+pub mod scheduler;
+pub mod screensaver;
+/// Idle-screen screensaver policy (2026-12-06): pure leaf, glue is
+/// `screensaver::idle_tick`.
+pub mod screensaver_idle;
+pub mod security;
+pub mod security_config;
+pub mod server_pin;
+pub mod session;
+pub mod session_deadline;
+pub mod sftp;
+pub mod signed_conf;
+pub mod signed_conf_format;
+pub mod skaccel;
+#[cfg(feature = "smart-on-fhir")]
+pub mod smart_auth;
+pub mod smp;
+pub mod speech_endpoint;
+pub mod speech_gate;
+pub mod speech_policy;
+pub mod speech_turn;
+pub mod ssh;
+pub mod ssh_auth_format;
+pub mod ssh_crypto;
+pub mod sshd;
+pub mod sshd_throttle;
+pub mod storage;
+#[cfg(feature = "stt")]
+pub mod stt_engine;
+#[cfg(feature = "stt")]
+pub mod stt_infer;
+#[cfg(feature = "stt")]
+pub mod stt_mel;
+#[cfg(feature = "stt")]
+pub mod stt_pack_header;
+#[cfg(feature = "stt")]
+pub mod stt_tokenizer;
+pub mod supervisor;
+pub mod svc;
+pub mod svc_policy;
+pub mod synth_gate;
+pub mod syscall;
+pub mod taskgraph;
+pub mod tcp_window;
+pub mod time_civil;
+pub mod time_policy;
+pub mod time_service;
+pub mod tls;
+pub mod tls_client;
+pub mod tls_cv_verify;
+pub mod tls_hello_ext;
+pub mod tls_pinfile;
+/// PQC-3 (2026-10-10): hybrid X25519MLKEM768 key agreement (RFC 10024).
+pub mod tls_pqc;
+pub mod tool_registry;
+pub mod tts_engine;
+pub mod tts_infer;
+pub mod tts_ops;
+pub mod tts_pack_header;
+pub mod tts_text;
+pub mod uaccess;
+#[cfg(feature = "stt")]
+pub mod wav;
+// wcwidth-approximation display-width + UTF-8 boundary helpers for the
+// console cursor math and the output pager (2026-10-27, i18n W1).
+pub mod unicode_width;
+pub mod video;
+pub mod vision_preprocess;
+/// Vitals glue (2026-11-04, medical GUI Task 7): live catalog + bus + sim
+/// behind one core-0 lock; `vitals` / `monitor` console verbs.
+pub mod vitals;
+pub mod vitals_bus;
+pub mod vitals_events;
+pub mod vitals_sim;
+pub mod vitals_trend;
+pub mod vm;
+pub mod wallclock;
+pub mod weather;
+pub mod web_search;
+pub mod webhook;
+pub mod wm;
+pub mod workflow_file;
+// Agent packages (2026-12-06): `nxpackage/1` manifest (pure) and the policy
+// decision it carries (pure).  Glue: agent_registry, cli.rs `agent package`.
+pub mod agent_policy;
+pub mod package_file;
+pub mod ws;
+/// Server certificate chain validation for the outbound TLS client
+/// (2026-12-06): pure leaf, anchors come from `server_pin` (kind 3).
+pub mod x509_chain;
+pub mod x509_spki;
+
+pub mod cpufeatures;
+pub mod psci;

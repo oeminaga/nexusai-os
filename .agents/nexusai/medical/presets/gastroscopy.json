@@ -1,0 +1,16 @@
+{
+ "summary": "Gastroscopy (EGD): synthetic scope video through oesophagus, stomach and duodenum with a scripted gastric ulcer and antral polyp, AI-style overlay (demo), sedation vitals, case log.",
+ "keywords": [
+  "gastroscopy",
+  "egd",
+  "oesophagogastroduodenoscopy",
+  "upper endoscopy",
+  "stomach",
+  "gastric",
+  "ulcer",
+  "duodenum"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "gastroscopy"
+}

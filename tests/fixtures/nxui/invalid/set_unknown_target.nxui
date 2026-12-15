@@ -1,0 +1,3 @@
+// expect: 3 set-target
+window
+  button #a "A" on=set:nope:x

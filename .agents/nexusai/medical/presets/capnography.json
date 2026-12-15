@@ -1,0 +1,1 @@
+{"summary": "Capnography: a large capnogram with EtCO2 and RR and their 4 h trends, plus SpO2.", "keywords": ["capnography", "capnogram", "etco2", "end-tidal", "monitor"], "family": "monitoring", "required": ["etco2", "rr"], "demo_scenario": "demo"}

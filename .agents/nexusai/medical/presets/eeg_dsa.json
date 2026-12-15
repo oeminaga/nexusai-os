@@ -1,0 +1,17 @@
+{
+ "summary": "EEG with a 4-channel montage, DSA spectrogram and BIS/SEF/SR/SQI.",
+ "keywords": [
+  "eeg",
+  "dsa",
+  "spectrogram",
+  "bis",
+  "neuro",
+  "brain",
+  "depth of anesthesia"
+ ],
+ "family": "monitoring",
+ "required": [
+  "bis"
+ ],
+ "demo_scenario": "neuro"
+}

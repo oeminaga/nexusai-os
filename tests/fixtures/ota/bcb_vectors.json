@@ -1,0 +1,53 @@
+{
+  "_comment": [
+    "OTA-3 (2026-10-10) canonical BCB test vectors, shared by the Rust host",
+    "tests (tests/kernel_unit_tests.rs::bootctl_tests::bcb_vectors_match_json,",
+    "included via #[path] against boot/rk3588-skeleton/src/bootctl.rs) and,",
+    "later, OTA-8's Python boot-decision simulator -- so the two choose()",
+    "implementations cannot silently drift apart.",
+    "",
+    "Schema: a flat object of named sections, each a flat object of",
+    "number/string fields (no nesting beyond one level, no arrays) --",
+    "deliberately simple enough that neither reader needs a real JSON",
+    "parser; both sides do a plain substring scan for \"key\": <value>.",
+    "Field conventions: *_hex is a lowercase-hex-encoded 512-byte sector;",
+    "all other fields are plain decimal integers (slot numbers use the",
+    "BootControlBlock encoding: 0=A, 1=B, 255=SLOT_NONE).",
+    "",
+    "Sections:",
+    "  v1_migration        -- a hand-built legacy v1 sector (format_version",
+    "                         1, CRC over bytes 0..20) that must still",
+    "                         decode, with seq=0/flags=0 implied.",
+    "                         active=1 (slot B), slot_version=[3,4],",
+    "                         boot_counter=11.",
+    "  pair_newest_valid   -- two copies' seq values near the u32 wrap",
+    "                         boundary; the reader constructs two",
+    "                         BootControlBlock::initial() values with those",
+    "                         seq fields, calls read_pair(), and checks",
+    "                         which seq won and which copy (0 or 1) is",
+    "                         named stale.",
+    "  try_stage_refused   -- active_slot plus a (slot, version) pair that",
+    "                         must be refused by try_stage() because",
+    "                         slot == active_slot."
+  ],
+  "v1_migration": {
+    "sector_hex": "4e5842430101ff0003000000040000000b000000eb6675c90000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "expect_active": 1,
+    "expect_pending": 255,
+    "expect_tries": 0,
+    "expect_version_a": 3,
+    "expect_version_b": 4,
+    "expect_boot_counter": 11
+  },
+  "pair_newest_valid": {
+    "copy0_seq": 4294967295,
+    "copy1_seq": 0,
+    "expect_chosen_seq": 0,
+    "expect_stale_copy": 0
+  },
+  "try_stage_refused": {
+    "active_slot": 0,
+    "slot": 0,
+    "version": 3
+  }
+}

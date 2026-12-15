@@ -1,0 +1,6 @@
+// Photo review (2026-11-27).  The current photo left, earlier photos right.
+window "Photo review" accent=green
+  alarm_bar
+  row
+    image src=photo label="Photo" h=320
+    thumbs src=photo cols=3 label="Earlier" h=320

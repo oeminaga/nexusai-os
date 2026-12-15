@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Driver library - NexusAI OS</title>
+<meta name="description" content="Download scoped NexusAI OS drivers, verify publisher reviews, and deploy over Ethernet without rebuilding the kernel.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=13d5029a76">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html" aria-current="page">Drivers</a><a href="images.html">Images</a><a href="medical.html">Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+<h1>Driver library</h1>
+<p class="lead">Download static AArch64 driver packages, inspect their scope and evidence, sign them for your device, and deploy over Ethernet without rebuilding the OS.</p>
+<p class="cta"><a class="btn ghost" href="drivers/catalog.json" download>Download catalog JSON</a> <a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/loadable-drivers.md">Driver developer guide</a></p>
+<div class="note status"><strong>Read the trust label before installing.</strong> A QEMU sample is not publisher reviewed. A publisher-signed review binds the exact package and test evidence to a key; it is not regulatory or production approval. Native EL1 modules are fully privileged and can corrupt or stop the kernel. Physical-board verification is pending for both examples.</div>
+<article class="driver">
+<div class="driver-head"><div><h2>Resident IRQ example</h2><p class="fine"><code>native-irq</code> version 1</p></div><span class="tag tq">QEMU sample</span></div>
+<p>A native AArch64 EL1 module with init, resident polling, IRQ delivery and clean deinit. The example uses the virtual timer interrupt and logs each lifecycle event.</p>
+<p>Native EL1, fully privileged; bus gic, address 27; resident, IRQ.</p>
+<p><strong>Verification:</strong> <code>make test-driver-e2e</code><br><strong>Targets:</strong> QEMU virt</p>
+<p>Unsigned development sample. Sign it with the key provisioned on your destination device; no publisher approval is asserted.</p>
+<p class="cta"><a class="btn" href="drivers/native-irq.nxdrv" download>Download package</a><a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/tree/main/examples/nxdrivers/native_irq">Source</a></p>
+<details><summary>SHA-256 and installation</summary>
+<p><code>f903f5bfc10e35901c0dfb04d0e34922599148e65d7a9de5df01210ad6b9a2cb</code></p>
+<pre><code>python3 tools/nxdrv.py sign --priv &lt;your-key.pem&gt; \
+  --package native-irq.nxdrv --script-id 45 \
+  --version 1 --out native-irq.nsmf
+nxdev driver push native-irq native-irq.nxdrv \
+  --manifest native-irq.nsmf
+nxdev driver pnp status</code></pre>
+</details>
+</article><article class="driver">
+<div class="driver-head"><div><h2>Scoped I2C probe example</h2><p class="fine"><code>virtual-probe</code> version 1</p></div><span class="tag tq">QEMU sample</span></div>
+<p>An isolated EL0 process that probes the QEMU virtual I2C device through syscall 417. The signed descriptor restricts transfers to virtual0 address 0x48.</p>
+<p>Isolated EL0, scoped I2C; bus virtual0, address 72.</p>
+<p><strong>Verification:</strong> <code>make test-driver-e2e</code><br><strong>Targets:</strong> QEMU virt with driver-test-device</p>
+<p>Unsigned development sample. Sign it with the key provisioned on your destination device; no publisher approval is asserted.</p>
+<p class="cta"><a class="btn" href="drivers/virtual-probe.nxdrv" download>Download package</a><a class="btn ghost" href="https://github.com/oeminaga/nexusai-os/tree/main/examples/nxdrivers/virtual_probe">Source</a></p>
+<details><summary>SHA-256 and installation</summary>
+<p><code>6ca1f8fb5cc2b930c87b9d74ca066e23583896344fe84999be80332a9cea1fb2</code></p>
+<pre><code>python3 tools/nxdrv.py sign --priv &lt;your-key.pem&gt; \
+  --package virtual-probe.nxdrv --script-id 40 \
+  --version 1 --out virtual-probe.nsmf
+nxdev driver push virtual-probe virtual-probe.nxdrv \
+  --manifest virtual-probe.nsmf
+nxdev driver pnp status</code></pre>
+</details>
+</article>
+<h2>Plug and play by default</h2>
+<p>For signed EL0 I²C packages, installation and boot restoration automatically probe the descriptor's exact bus and address. The main loop checks signed candidate addresses every two seconds, launches once on a connection and rearms after a disconnect; continuous presence does not relaunch the probe. Use <code>nxdev driver pnp status</code> to inspect it, or <code>driver pnp off</code> on the device for a RAM-only opt-out. No unsigned package is run or downloaded automatically.</p>
+<p>PnP does not bypass bus enablement or prove device identity: the driver must check the device ID before use. Automatic hotplug currently covers signed EL0 I²C probes. Native EL1 modules start at installation; USB, PCI, storage, HDMI and NXSS sensors keep their own enumeration or confirmation flows. See the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/loadable-drivers.md">NXDRV/NSMF protocol and installation guide</a>.</p>
+<h2>Verify before deployment</h2>
+<p>Check the displayed SHA-256 with <code>shasum -a 256 &lt;package&gt;</code>. For a reviewed entry, use <code>python3 tools/nxdrv.py verify-cert</code> with its publisher public key, certificate, package and manifest. The device independently checks the NSMF signature when you run <code>driver push</code>.</p>
+<p>The review format and publication procedure are in the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/driver-certification.md">publisher review guide</a>. Catalog entries and generated downloads are checked together by <code>make test-driver-library</code>.</p>
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li><li><a href="drivers.html">Driver library</a></li>
+<li><a href="roadmap.html">Roadmap</a></li><li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

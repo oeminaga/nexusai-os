@@ -1,0 +1,77 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "run-edgeos-qemu",
+			"type": "shell",
+			"command": "make",
+			"args": [
+				"run"
+			],
+			"isBackground": true,
+			"group": "build"
+		},
+		{
+			"label": "test-agent-command-surface",
+			"type": "shell",
+			"command": "make",
+			"args": [
+				"test-agent-command-surface"
+			],
+			"isBackground": false,
+			"group": "build"
+		},
+		{
+			"label": "test-agent-command-surface-logged",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-lc",
+				"mkdir -p .state/tests && make test-agent-command-surface > .state/tests/test-agent-command-surface.log 2>&1; ret=$?; printf '%s\\n' \"$ret\" > .state/tests/test-agent-command-surface.exit; exit \"$ret\""
+			],
+			"isBackground": false,
+			"group": "build"
+		},
+		{
+			"label": "evaluate-gui-widgets-mouse",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				".state/tests/task_run_eval.sh"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "run-imager-electron",
+			"type": "shell",
+			"command": "make",
+			"args": [
+				"imager"
+			],
+			"isBackground": true,
+			"group": "build"
+		},
+		{
+			"label": "compare-armbian-5b",
+			"type": "shell",
+			"command": "python3",
+			"args": [
+				"/path/to/nexusai-os/tools/compare_armbian_5b.py",
+				"/path/to/nexusai-os/Armbian_community_26.2.0-trunk.904_Orangepi5b_resolute_edge_7.0.7_gnome_desktop.img.xz"
+			],
+			"isBackground": false
+		},
+		{
+			"label": "validate-armbian-image-path",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-lc",
+				"python3 -m py_compile tools/compose_rockchip_sd_image.py && bash -n scripts/package_boot_media.sh && make -n image-orangepi-5b-armbian-image ORANGEPI5B_ARMBIAN_IMAGE_XZ=/path/to/nexusai-os/Armbian_community_26.2.0-trunk.904_Orangepi5b_resolute_edge_7.0.7_gnome_desktop.img.xz | sed -n '1,90p'"
+			],
+			"isBackground": false
+		}
+	]
+}

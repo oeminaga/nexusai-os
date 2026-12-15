@@ -1,0 +1,9 @@
+// Consent acknowledgement (spec §5 Tier A).
+window "Consent" accent=blue
+  label "I acknowledge the consent discussion."
+  select #kind "Consent" options="Procedure,Anesthesia,Blood,Research" value=Procedure
+  input #signed_by "Name" max=32
+  check #agree "Agreed"
+  row
+    button "Record" on=append:/var/medical/consent.txt
+    button "Quit"

@@ -1,0 +1,128 @@
+{
+ "format": "nxpackage/1",
+ "name": "acme-ward-kit",
+ "version": "1.0.0",
+ "publisher": "acme medical",
+ "description": "Ward round checks for ACME monitors",
+ "policy": "acme-ward-rules",
+ "tools": [
+  {
+   "name": "acme_bed_status",
+   "description": "Show one bed's monitor status",
+   "cli_template": "monitor status bed={arg}",
+   "parameters": {
+    "bed": {
+     "type": "string",
+     "required": true
+    }
+   },
+   "tier": "advisory"
+  },
+  {
+   "name": "acme_time",
+   "description": "Show the device time",
+   "cli_template": "time status",
+   "tier": "advisory",
+   "aliases": [
+    "acme_clock"
+   ]
+  }
+ ],
+ "skills": [
+  {
+   "name": "acme-bed-review",
+   "description": "Review one bed and journal the result",
+   "inputs": {
+    "bed": {
+     "type": "string"
+    }
+   },
+   "steps": [
+    {
+     "id": "bed",
+     "cmd": "acme_bed_status ${bed}"
+    },
+    {
+     "id": "note",
+     "cmd": "agent_journal",
+     "needs": [
+      "bed"
+     ]
+    }
+   ]
+  }
+ ],
+ "workflows": [
+  {
+   "name": "ward-morning-check",
+   "description": "Morning device check before clinic hours",
+   "tier": "advisory",
+   "steps": [
+    {
+     "id": "os",
+     "cmd": "status"
+    },
+    {
+     "id": "clock",
+     "cmd": "acme_time",
+     "needs": [
+      "os"
+     ]
+    },
+    {
+     "id": "storage",
+     "cmd": "storage_status",
+     "needs": [
+      "clock"
+     ]
+    }
+   ]
+  }
+ ],
+ "prompts": [
+  {
+   "name": "acme-ward-style",
+   "text": "Report storage before network.\nNever include patient names."
+  }
+ ],
+ "policies": [
+  {
+   "name": "acme-ward-rules",
+   "allow_tools": [
+    "status",
+    "storage_status",
+    "acme_bed_status",
+    "acme_time",
+    "agent_journal"
+   ],
+   "max_tier": "advisory",
+   "egress": "deny",
+   "require_approval": [
+    "agent_journal"
+   ]
+  }
+ ],
+ "agents": [
+  {
+   "name": "acme-ward-agent",
+   "description": "Ward round assistant for ACME monitors",
+   "prompt": "acme-ward-style",
+   "policy": "acme-ward-rules",
+   "tools": [
+    "status",
+    "storage_status",
+    "acme_bed_status",
+    "acme_time"
+   ],
+   "skills": [
+    "acme-bed-review"
+   ],
+   "workflows": [
+    "ward-morning-check"
+   ],
+   "model": "primary",
+   "max_steps": 6,
+   "temperature": 0
+  }
+ ]
+}

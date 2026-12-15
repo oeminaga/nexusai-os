@@ -1,0 +1,17 @@
+// ECMO monitor (spec §5, phase 3).
+window "ECMO" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave src=ecg_ii speed=25 color=ecg label="ECG II" h=100
+      wave src=abp_wave speed=25 color=art label="ABP" h=100
+      trend src=svo2 window=1h h=110 label="SvO2"
+    col
+      grid cols=2
+        vital src=hr color=ecg label="HR"
+        vital src=ecmo_flow color=gray label="ECMO flow"
+        vital src=ecmo_rpm color=gray label="RPM"
+        vital src=p_pre color=cvp label="P pre"
+        vital src=p_post color=art label="P post"
+        vital src=svo2 color=cvp label="SvO2"
+      state src=pump_state label="Pump"

@@ -1,0 +1,11 @@
+// Transport request (2026-11-27).  Operational form; appends one line per entry.
+window "Transport request" accent=blue
+  input #name "Patient name" max=48
+  input #origin "From" max=32
+  input #dest "To" max=32
+  select #mode "Mode" options="Walking,Wheelchair,Bed,Stretcher" value=Wheelchair
+  select #needs "Needs" options="None,Oxygen,Monitor,Escort" value=None
+  row
+    button "Save" on=append:/var/medical/transport.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

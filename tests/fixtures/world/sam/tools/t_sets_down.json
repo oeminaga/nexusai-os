@@ -1,0 +1,1 @@
+{"name":"t_sets_down","description":"d","cli_template":"y","tier":"advisory","effects":[{"do":"set net.link = down"}]}

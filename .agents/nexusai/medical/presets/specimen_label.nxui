@@ -1,0 +1,8 @@
+// Specimen labelling (spec §5 Tier A).
+window "Specimen label" accent=blue
+  input #specimen "Specimen ID" max=24
+  select #tube "Tube" options="Serum,EDTA,Citrate,Heparin" value=Serum
+  barcode #spec_bc format=code128 value="SPEC-0" h=140
+  row
+    button "Log" on=append:/var/medical/specimens.txt
+    button "Quit"

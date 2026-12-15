@@ -1,0 +1,13 @@
+{
+ "summary": "Saved ultrasound frames and the cine loop.",
+ "keywords": [
+  "ultrasound",
+  "review",
+  "saved",
+  "clips",
+  "thumbnails"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

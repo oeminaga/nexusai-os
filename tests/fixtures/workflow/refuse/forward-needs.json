@@ -1,0 +1,40 @@
+{
+  "format": "nxworkflow/1",
+  "name": "ward-morning-check",
+  "version": "1.0.0",
+  "publisher": "acme-medical",
+  "description": "Morning device check before clinic hours",
+  "examples": [
+    "run the ward morning check",
+    "morning ward round: device check"
+  ],
+  "tags": [
+    "daily",
+    "ward"
+  ],
+  "tier": "advisory",
+  "guidance": "Read-only sweep; report storage before network.",
+  "steps": [
+    {
+      "id": "os",
+      "cmd": "status",
+      "needs": [
+        "note"
+      ]
+    },
+    {
+      "id": "storage",
+      "cmd": "storage_status",
+      "needs": [
+        "os"
+      ]
+    },
+    {
+      "id": "note",
+      "cmd": "agent_journal",
+      "needs": [
+        "storage"
+      ]
+    }
+  ]
+}

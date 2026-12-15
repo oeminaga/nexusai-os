@@ -1,0 +1,77 @@
+{
+  "resourceType": "StructureDefinition",
+  "id": "nexusai-device-definition",
+  "url": "urn:nexusai:fhir:StructureDefinition:nexusai-device-definition",
+  "version": "1.0.0",
+  "name": "NexusAIDeviceDefinition",
+  "title": "NexusAI device definition",
+  "status": "draft",
+  "date": "2026-12-12",
+  "publisher": "NexusAI OS project",
+  "description": "The DeviceDefinition a NexusAI OS device serves about itself. It is a constraint on the FHIR R4 DeviceDefinition: the device must state who made it, its model, at least one name, its type as a coded concept and at least one version. The profile is the project's own; it derives from no implementation guide and has not been checked by an external validator.",
+  "fhirVersion": "4.0.1",
+  "kind": "resource",
+  "abstract": false,
+  "type": "DeviceDefinition",
+  "baseDefinition": "http://hl7.org/fhir/StructureDefinition/DeviceDefinition",
+  "derivation": "constraint",
+  "differential": {
+    "element": [
+      {
+        "id": "DeviceDefinition",
+        "path": "DeviceDefinition"
+      },
+      {
+        "id": "DeviceDefinition.id",
+        "path": "DeviceDefinition.id",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.manufacturer[x]",
+        "path": "DeviceDefinition.manufacturer[x]",
+        "short": "The manufacturer as text; a reference is not allowed",
+        "min": 1,
+        "type": [
+          {
+            "code": "string"
+          }
+        ]
+      },
+      {
+        "id": "DeviceDefinition.deviceName",
+        "path": "DeviceDefinition.deviceName",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.modelNumber",
+        "path": "DeviceDefinition.modelNumber",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.type",
+        "path": "DeviceDefinition.type",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.type.coding",
+        "path": "DeviceDefinition.type.coding",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.type.coding.system",
+        "path": "DeviceDefinition.type.coding.system",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.type.coding.code",
+        "path": "DeviceDefinition.type.coding.code",
+        "min": 1
+      },
+      {
+        "id": "DeviceDefinition.version",
+        "path": "DeviceDefinition.version",
+        "min": 1
+      }
+    ]
+  }
+}

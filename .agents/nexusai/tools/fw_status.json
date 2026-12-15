@@ -1,0 +1,22 @@
+{
+  "name": "fw_status",
+  "description": "Firewall audit: enabled, default policy, rule count.",
+  "parameters": {},
+  "cli_template": "fw status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "check the firewall",
+    "audit the firewall rules",
+    "what is the default firewall policy"
+  ],
+  "tags": [
+    "firewall",
+    "security"
+  ],
+  "aliases": [
+    "firewall_status",
+    "firewall",
+    "fw"
+  ]
+}

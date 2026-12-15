@@ -1,0 +1,80 @@
+{
+ "name": "gastroscopy",
+ "seed": 51,
+ "loop_s": 120,
+ "signals": {
+  "hr": 74,
+  "spo2": 97,
+  "pr": 74,
+  "pi": 3.0,
+  "nibp": [
+   122,
+   76,
+   91
+  ],
+  "etco2": 37,
+  "rr": 14,
+  "temp_core": 36.7
+ },
+ "ramps": [
+  {
+   "id": "spo2",
+   "to": 94,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "spo2",
+   "to": 97,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "hr",
+   "to": 84,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "hr",
+   "to": 74,
+   "start_s": 60,
+   "dur_s": 20
+  }
+ ],
+ "faults": [],
+ "events": [
+  {
+   "label": "Scope in",
+   "at_s": 0
+  },
+  {
+   "label": "Gastric ulcer",
+   "at_s": 32
+  },
+  {
+   "label": "Antral polyp",
+   "at_s": 54
+  },
+  {
+   "label": "Pylorus",
+   "at_s": 76
+  },
+  {
+   "label": "Duodenum",
+   "at_s": 92
+  },
+  {
+   "label": "Withdrawal",
+   "at_s": 110
+  }
+ ],
+ "frames": {
+  "scope": "endo_gastro"
+ },
+ "stream": {
+  "id": "scope",
+  "res": "1080p",
+  "fps": 30
+ }
+}

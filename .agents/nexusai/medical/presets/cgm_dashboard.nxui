@@ -1,0 +1,11 @@
+// CGM dashboard (spec §5, phase 3).
+window "Glucose" accent=green
+  alarm_bar
+  row
+    col
+      trend src=cgm window=4h h=170 label="Glucose"
+      histogram src=cgm bins=8 window=24h h=120 label="Time in range"
+    col
+      vital src=cgm color=temp label="CGM"
+      bar_range src=cgm lo=40 hi=400 target_lo=70 target_hi=180 color=temp label="CGM target"
+      delta src=cgm baseline=start window=1h color=temp label="Change"

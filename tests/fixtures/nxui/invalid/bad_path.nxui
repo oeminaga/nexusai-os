@@ -1,0 +1,3 @@
+// expect: 3 bad-path
+window
+  button "a" on=save:/var/../etc/x.txt

@@ -1,0 +1,24 @@
+// Every widget type once, for renderer coverage.
+window "Showcase" size=m
+  heading "Widgets"
+  label "Plain label"
+  col gap=4
+    input "Name"
+    textarea #body rows=2 value="first line"
+  row
+    toggle "Wi-Fi" value=on
+    check "Agree" value=off
+    select #mode "Mode" options="Auto,Manual"
+  grid cols=2
+    progress "Load" value=40
+    gauge "Rate" min=0 max=200 value=80
+    metric "Count" value=3
+    table #grid cols="Time,Value" rows=3
+  panel "Clocks"
+    clock interval=1000
+    timer "Rest" seconds=60 on=rest_done
+  scroll
+    list #items rows=4
+  spacer size=s
+  canvas #plot h=120 on=draw_plot
+  button "Done" on=quit

@@ -1,0 +1,39 @@
+// NexusAI OS — Streaming logs / audit-tail service.
+//
+// Service path: /nexusai.Logs/StreamEntries
+// Required scope: SCOPE_LOGS_STREAM.
+// mTLS: required.
+//
+// Server-streaming RPC — receive structured log entries as they are
+// emitted.  Distinct from the bounded audit-log GET (per-call, paginated).
+
+syntax = "proto3";
+
+package nexusai.logs;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/logs;logsv1";
+
+service Logs {
+  rpc StreamEntries(StreamEntriesRequest) returns (stream LogEntry);
+}
+
+message StreamEntriesRequest {
+  // Filter by minimum severity (off-by-default — server returns all).
+  enum MinSeverity {
+    MIN_SEVERITY_UNSPECIFIED = 0;
+    DEBUG = 1;
+    INFO = 2;
+    WARN = 3;
+    ERROR = 4;
+  }
+  MinSeverity min_severity = 1;
+}
+
+message LogEntry {
+  uint32 timestamp = 1;
+  string module = 2;        // e.g. "audit", "ota", "net_policy"
+  string severity = 3;
+  string message = 4;
+  uint32 user_id = 5;       // 0 = system
+  uint32 data_hash = 6;     // CRC32 correlation key
+}

@@ -1,0 +1,180 @@
+#!/usr/bin/expect -f
+set timeout 20
+
+set saw_launch 0
+set saw_tabs_probe_ok 0
+set saw_tabs_probe_fail 0
+set saw_tabs_probe_result 0
+set saw_interactions_probe_ok 0
+set saw_interactions_probe_fail 0
+set saw_interactions_probe_result 0
+set saw_traceback 0
+set saw_attr 0
+set saw_gui_error 0
+
+set timeout 60
+
+spawn make run-hvf-4k-auto
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-gui-widgets: missing DigiCyst prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-gui-widgets: guest exited before prompt"
+        exit 1
+    }
+}
+
+# A second prompt helps avoid the known early-prompt race during late boot logs.
+expect {
+    -re {root.* % } {}
+    timeout {}
+    eof {
+        puts "test-gui-widgets: guest exited before stable prompt"
+        exit 1
+    }
+}
+
+send "\r"
+expect {
+    -re {root.* % } {}
+    timeout {}
+    eof {
+        puts "test-gui-widgets: guest exited before stabilized prompt"
+        exit 1
+    }
+}
+
+send "python -c \"import gui_demo as g; print(g.pwa())\"\r"
+expect {
+    -re {GUI_WIDGET_TABS ok=1 .*} {
+        set saw_tabs_probe_ok 1
+        set saw_tabs_probe_result 1
+        exp_continue
+    }
+    -re {GUI_WIDGET_TABS ok=0 .*} {
+        set saw_tabs_probe_fail 1
+        set saw_tabs_probe_result 1
+        exp_continue
+    }
+    -re {Traceback \(most recent call last\):} {
+        set saw_traceback 1
+        exp_continue
+    }
+    -re {AttributeError: no such attribute} {
+        set saw_attr 1
+        exp_continue
+    }
+    -re {root.* % } {
+        if {$saw_tabs_probe_result != 1} {
+            exp_continue
+        }
+    }
+    timeout {
+        puts "test-gui-widgets: tabs probe timed out"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-gui-widgets: guest exited during tabs probe"
+        exit 1
+    }
+}
+
+if {$saw_tabs_probe_ok != 1 || $saw_tabs_probe_fail == 1} {
+    puts "test-gui-widgets: tabs probe failed"
+    send "\001x"
+    expect eof
+    exit 1
+}
+
+send "python -c \"import gui_demo as g; print(g.pwi())\"\r"
+expect {
+    -re {GUI_WIDGET_INTERACTIONS ok=1 .*} {
+        set saw_interactions_probe_ok 1
+        set saw_interactions_probe_result 1
+        exp_continue
+    }
+    -re {GUI_WIDGET_INTERACTIONS ok=0 .*} {
+        set saw_interactions_probe_fail 1
+        set saw_interactions_probe_result 1
+        exp_continue
+    }
+    -re {Traceback \(most recent call last\):} {
+        set saw_traceback 1
+        exp_continue
+    }
+    -re {AttributeError: no such attribute} {
+        set saw_attr 1
+        exp_continue
+    }
+    -re {root.* % } {
+        if {$saw_interactions_probe_result != 1} {
+            exp_continue
+        }
+    }
+    timeout {
+        puts "test-gui-widgets: interaction probe timed out"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-gui-widgets: guest exited during interaction probe"
+        exit 1
+    }
+}
+
+if {$saw_interactions_probe_ok != 1 || $saw_interactions_probe_fail == 1} {
+    puts "test-gui-widgets: interaction probe failed"
+    send "\001x"
+    expect eof
+    exit 1
+}
+
+send "gui widgets\r"
+expect {
+    -re {gui: launching Python widget demo\.\.\.} {
+        set saw_launch 1
+        exp_continue
+    }
+    -re {Traceback \(most recent call last\):} {
+        set saw_traceback 1
+        exp_continue
+    }
+    -re {AttributeError: no such attribute} {
+        set saw_attr 1
+        exp_continue
+    }
+    -re {gui widgets error:} {
+        set saw_gui_error 1
+        exp_continue
+    }
+    -re {No resource or capset} { exp_continue }
+    timeout {}
+    eof {}
+}
+
+send "\001x"
+expect eof
+
+if {$saw_launch != 1} {
+    puts "test-gui-widgets: launcher output missing"
+    exit 1
+}
+if {$saw_traceback == 1} {
+    puts "test-gui-widgets: traceback detected"
+    exit 1
+}
+if {$saw_attr == 1} {
+    puts "test-gui-widgets: AttributeError detected"
+    exit 1
+}
+if {$saw_gui_error == 1} {
+    puts "test-gui-widgets: gui widgets error detected"
+    exit 1
+}
+
+puts "test-gui-widgets: PASS"

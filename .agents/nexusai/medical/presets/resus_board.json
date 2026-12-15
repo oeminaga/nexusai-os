@@ -1,0 +1,1 @@
+{"summary": "Resuscitation board: extra-large HR, SpO2 and EtCO2 with NIBP, an elapsed timer, event buttons, a timeline and one ECG lead.", "keywords": ["resuscitation", "code", "cardiac arrest", "crash", "emergency team", "monitor"], "family": "monitoring", "required": ["hr"], "demo_scenario": "demo"}

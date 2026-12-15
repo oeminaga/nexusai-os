@@ -1,0 +1,19 @@
+{
+  "name": "medical_status",
+  "description": "Medical protocols + listener states.",
+  "parameters": {},
+  "cli_template": "medical status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "which medical protocols are enabled",
+    "is the dicom listener running",
+    "are the hl7 mllp and 11073 listeners running"
+  ],
+  "tags": [
+    "medical",
+    "dicom",
+    "hl7"
+  ],
+  "aliases": []
+}

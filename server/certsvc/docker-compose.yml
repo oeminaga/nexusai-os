@@ -1,0 +1,132 @@
+name: certsvc-dev
+
+# Database logins (production gate "serving login"; SOC 2 CC6.1/CC6.3,
+# ISO 27001 A.8.2, HIPAA 164.312(b)).  `certsvc` (POSTGRES_USER) owns the
+# schema and is used ONLY by the one-shot `migrate` service; the certsvc
+# container serves as `certsvc_serve`, a member of certsvc_app that cannot
+# disable or rewrite the audit triggers.  The serving container's
+# CERTSVC_DATABASE_URL comes from CERTSVC_SERVE_DATABASE_URL, never from a
+# caller's CERTSVC_DATABASE_URL (the root Makefile exports the owner URL
+# under that name), and scripts/test.sh asserts the running container's
+# login is certsvc_serve, so a silent owner fallback fails a test.
+
+x-certsvc-build: &certsvc-build
+  context: .
+  dockerfile: Dockerfile
+  additional_contexts:
+    nxcert_bundle: ../../crates/nxcert-bundle
+
+# Every image is pinned as name:tag@sha256:<multi-arch INDEX digest> (index
+# lists linux/arm64 and linux/amd64; checked 2026-11-27 with `docker buildx
+# imagetools inspect`).  Change tag and digest together.  SOC 2 CC8.1,
+# ISO 27001 A.8.30, IEC 81001-5-1 §5.4.4 (supply chain).
+services:
+  postgres:
+    image: postgres:16.4-bookworm@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
+    environment:
+      POSTGRES_USER: certsvc
+      POSTGRES_PASSWORD: ${CERTSVC_POSTGRES_PASSWORD:-certsvc-dev-only}
+      POSTGRES_DB: certsvc
+      CERTSVC_SERVE_PASSWORD: ${CERTSVC_SERVE_PASSWORD:-certsvc-serve-dev-only}
+    ports:
+      - "127.0.0.1:${CERTSVC_POSTGRES_PORT:-55432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # Fresh volume: creates certsvc_app + certsvc_serve at initdb.
+      - ./deploy/postgres/10-serve-role.sh:/docker-entrypoint-initdb.d/10-serve-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U certsvc -d certsvc"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  openbao:
+    image: openbao/openbao:2.4.0@sha256:e32efa32d85567a7ff02ff91cd6e10da1bff809287db5cedfd9373c83437a80c
+    command: server -dev
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+      BAO_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+      BAO_DEV_ROOT_TOKEN_ID: ${CERTSVC_OPENBAO_TOKEN:-certsvc-dev-root-token}
+    ports:
+      - "127.0.0.1:${CERTSVC_OPENBAO_PORT:-58200}:8200"
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8200/v1/sys/health"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    restart: unless-stopped
+
+  # The init script above runs on a fresh volume only; this one-shot runs the
+  # same idempotent script on every `up`, so an existing dev volume gains the
+  # serving login too.
+  serve-role:
+    image: postgres:16.4-bookworm@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
+    entrypoint: ["bash", "/serve-role.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: certsvc
+      PGDATABASE: certsvc
+      PGPASSWORD: ${CERTSVC_POSTGRES_PASSWORD:-certsvc-dev-only}
+      CERTSVC_SERVE_PASSWORD: ${CERTSVC_SERVE_PASSWORD:-certsvc-serve-dev-only}
+    volumes:
+      - ./deploy/postgres/10-serve-role.sh:/serve-role.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # Schema migrations as the owner, then exit (`certsvc migrate`).
+  migrate:
+    build: *certsvc-build
+    command: ["migrate"]
+    environment:
+      CERTSVC_ENV: ${CERTSVC_ENV:-dev}
+      CERTSVC_MIGRATE_DATABASE_URL: ${CERTSVC_MIGRATE_DATABASE_URL:-postgres://certsvc:${CERTSVC_POSTGRES_PASSWORD:-certsvc-dev-only}@postgres:5432/certsvc}
+    depends_on:
+      serve-role:
+        condition: service_completed_successfully
+    restart: "no"
+
+  certsvc:
+    build: *certsvc-build
+    environment:
+      CERTSVC_DATABASE_URL: ${CERTSVC_SERVE_DATABASE_URL:-postgres://certsvc_serve:${CERTSVC_SERVE_PASSWORD:-certsvc-serve-dev-only}@postgres:5432/certsvc}
+      CERTSVC_OPENBAO_ADDR: ${CERTSVC_OPENBAO_ADDR:-http://openbao:8200}
+      CERTSVC_OPENBAO_TOKEN: ${CERTSVC_OPENBAO_TOKEN:-certsvc-dev-root-token}
+      CERTSVC_ENV: ${CERTSVC_ENV:-dev}
+      CERTSVC_BUNDLE_SIGNER: ${CERTSVC_BUNDLE_SIGNER:-openbao}
+      CERTSVC_LISTEN_ADDR: 0.0.0.0:8080
+      CERTSVC_BUNDLE_SIGNER_CERT: ${CERTSVC_BUNDLE_SIGNER_CERT:-}
+      CERTSVC_BUNDLE_ROOT_ED25519_PUBLIC: ${CERTSVC_BUNDLE_ROOT_ED25519_PUBLIC:-}
+      CERTSVC_BUNDLE_ROOT_MLDSA65_PUBLIC: ${CERTSVC_BUNDLE_ROOT_MLDSA65_PUBLIC:-}
+      CERTSVC_BUNDLE_FILE_ED25519_SEED: ${CERTSVC_BUNDLE_FILE_ED25519_SEED:-}
+      CERTSVC_BUNDLE_FILE_MLDSA65_SEED: ${CERTSVC_BUNDLE_FILE_MLDSA65_SEED:-}
+      CERTSVC_BUNDLE_TRANSIT_MOUNT: ${CERTSVC_BUNDLE_TRANSIT_MOUNT:-transit}
+      CERTSVC_BUNDLE_TRANSIT_ED25519_KEY: ${CERTSVC_BUNDLE_TRANSIT_ED25519_KEY:-certsvc-bundle-ed25519}
+      CERTSVC_BUNDLE_TRANSIT_WRAPPING_KEY: ${CERTSVC_BUNDLE_TRANSIT_WRAPPING_KEY:-certsvc-bundle-seed-wrap}
+      CERTSVC_BUNDLE_TRANSIT_KV_MOUNT: ${CERTSVC_BUNDLE_TRANSIT_KV_MOUNT:-certsvc-bundle}
+      CERTSVC_BUNDLE_TRANSIT_KV_PATH: ${CERTSVC_BUNDLE_TRANSIT_KV_PATH:-signer}
+      CERTSVC_BOARD_TLS_CERTIFICATE: ${CERTSVC_BOARD_TLS_CERTIFICATE:-}
+      CERTSVC_BOARD_TLS_PRIVATE_KEY: ${CERTSVC_BOARD_TLS_PRIVATE_KEY:-}
+      CERTSVC_BOARD_LISTEN_ADDR: 0.0.0.0:8443
+      CERTSVC_SCHEDULER_INTERVAL_SECONDS: ${CERTSVC_SCHEDULER_INTERVAL_SECONDS:-3600}
+      CERTSVC_SHUTDOWN_GRACE_SECONDS: ${CERTSVC_SHUTDOWN_GRACE_SECONDS:-45}
+    # Graceful shutdown (CR-008): SIGTERM drains running approvals and
+    # revocations for up to CERTSVC_SHUTDOWN_GRACE_SECONDS (45); Compose must
+    # not SIGKILL before that.
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:${CERTSVC_HTTP_PORT:-58080}:8080"
+      - "127.0.0.1:${CERTSVC_BOARD_HTTPS_PORT:-58443}:8443"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      openbao:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres-data:

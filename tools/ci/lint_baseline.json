@@ -1,0 +1,23 @@
+{
+  "counts": {
+    "<uncoded>": 2,
+    "E0133": 668,
+    "clippy::cast_abs_to_unsigned": 2,
+    "clippy::cast_possible_truncation": 1485,
+    "clippy::cast_possible_wrap": 291,
+    "clippy::cast_precision_loss": 165,
+    "clippy::cast_ptr_alignment": 25,
+    "clippy::cast_sign_loss": 303,
+    "clippy::large_stack_arrays": 24,
+    "clippy::manual_checked_ops": 28,
+    "clippy::many_single_char_names": 78,
+    "clippy::needless_borrow": 1,
+    "clippy::option_option": 5,
+    "clippy::similar_names": 77,
+    "clippy::struct_excessive_bools": 27,
+    "clippy::struct_field_names": 44,
+    "clippy::too_many_arguments": 45,
+    "clippy::too_many_lines": 209,
+    "clippy::undocumented_unsafe_blocks": 771
+  }
+}

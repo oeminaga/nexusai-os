@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Tenant policy</h1>
+<p class="muted">One policy per tenant. Changes are bounded for later CSR issuance and bundle construction.</p>
+<p class="muted">A change that weakens control (approval mode toward off, a different issuing CA, a new delivery channel, a longer validity or bundle lifetime, a new key type or RSA size) is filed for approval and takes effect only when an approver other than you approves it. Strengthening changes apply at once. Recovery certificates always need an approver, whatever the approval mode.</p>
+{% if form.approval_mode != "all" %}<p class="error" role="alert">Approval mode is "{{ form.approval_mode }}": one admin can issue a workstation certificate alone, and a workstation certificate is a recipient of every later USB export of its group. Recovery requests still always need an approver.</p>{% endif %}
+{% match notice %}{% when Some with (message) %}<p role="status">{{ message }}</p>{% when None %}{% endmatch %}
+{% if can_edit %}
+<section class="card">
+<form method="post" action="{{ page.tenant_root }}/policy">
+  <input type="hidden" name="csrf_token" value="{{ form.csrf_token }}">
+  <div class="field">
+    <label for="issuing_ca">Issuing CA</label>
+    <select id="issuing_ca" name="issuing_ca" aria-describedby="issuing_ca-error"><option value="shared" {% if form.issuing_ca == "shared" %}selected{% endif %}>Shared</option><option value="sub-ca" {% if form.issuing_ca == "sub-ca" %}selected{% endif %}>Hospital sub-CA</option></select>
+    {% if let Some(message) = self.error_for("issuing_ca") %}<p class="error" id="issuing_ca-error" role="alert">{{ message }}</p>{% endif %}
+  </div>
+  <div class="field">
+    <label for="delivery_mode">Delivery mode</label>
+    <select id="delivery_mode" name="delivery_mode" aria-describedby="delivery_mode-error"><option value="both" {% if form.delivery_mode == "both" %}selected{% endif %}>Online and offline</option><option value="online" {% if form.delivery_mode == "online" %}selected{% endif %}>Online</option><option value="offline" {% if form.delivery_mode == "offline" %}selected{% endif %}>Offline</option></select>
+    {% if let Some(message) = self.error_for("delivery_mode") %}<p class="error" id="delivery_mode-error" role="alert">{{ message }}</p>{% endif %}
+  </div>
+  <div class="field">
+    <label for="approval_mode">Approval mode</label>
+    <select id="approval_mode" name="approval_mode" aria-describedby="approval_mode-error"><option value="all" {% if form.approval_mode == "all" %}selected{% endif %}>All requests</option><option value="revoke+recovery" {% if form.approval_mode == "revoke+recovery" %}selected{% endif %}>Revocation and recovery</option><option value="off" {% if form.approval_mode == "off" %}selected{% endif %}>Off</option></select>
+    {% if let Some(message) = self.error_for("approval_mode") %}<p class="error" id="approval_mode-error" role="alert">{{ message }}</p>{% endif %}
+  </div>
+  <div class="field"><label for="board_validity_days">Board validity (days)</label><input id="board_validity_days" name="board_validity_days" type="number" min="1" max="3650" value="{{ form.board_validity_days }}" required aria-describedby="board_validity_days-error">{% if let Some(message) = self.error_for("board_validity_days") %}<p class="error" id="board_validity_days-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <div class="field"><label for="workstation_validity_days">Workstation validity (days)</label><input id="workstation_validity_days" name="workstation_validity_days" type="number" min="1" max="3650" value="{{ form.workstation_validity_days }}" required aria-describedby="workstation_validity_days-error">{% if let Some(message) = self.error_for("workstation_validity_days") %}<p class="error" id="workstation_validity_days-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <div class="field"><label for="recovery_validity_days">Recovery validity (days)</label><input id="recovery_validity_days" name="recovery_validity_days" type="number" min="1" max="3650" value="{{ form.recovery_validity_days }}" required aria-describedby="recovery_validity_days-error">{% if let Some(message) = self.error_for("recovery_validity_days") %}<p class="error" id="recovery_validity_days-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <div class="field"><label for="bundle_lifetime_days">Bundle lifetime (days)</label><input id="bundle_lifetime_days" name="bundle_lifetime_days" type="number" min="1" max="365" value="{{ form.bundle_lifetime_days }}" required aria-describedby="bundle_lifetime_days-hint bundle_lifetime_days-error"><p class="hint" id="bundle_lifetime_days-hint">Default 90 days; maximum 365.</p>{% if let Some(message) = self.error_for("bundle_lifetime_days") %}<p class="error" id="bundle_lifetime_days-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <div class="field"><label for="renewal_reminder_days">Renewal reminder lead (days)</label><input id="renewal_reminder_days" name="renewal_reminder_days" type="number" min="0" max="3650" value="{{ form.renewal_reminder_days }}" required aria-describedby="renewal_reminder_days-hint renewal_reminder_days-error"><p class="hint" id="renewal_reminder_days-hint">Must be shorter than every certificate validity.</p>{% if let Some(message) = self.error_for("renewal_reminder_days") %}<p class="error" id="renewal_reminder_days-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <div class="field"><label for="allowed_key_types">Allowed key types</label><input id="allowed_key_types" name="allowed_key_types" value="{{ form.allowed_key_types }}" required aria-describedby="allowed_key_types-hint allowed_key_types-error"><p class="hint" id="allowed_key_types-hint">Comma-separated: rsa, p256.</p>{% if let Some(message) = self.error_for("allowed_key_types") %}<p class="error" id="allowed_key_types-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <div class="field"><label for="rsa_key_sizes">Allowed RSA sizes</label><input id="rsa_key_sizes" name="rsa_key_sizes" value="{{ form.rsa_key_sizes }}" aria-describedby="rsa_key_sizes-hint rsa_key_sizes-error"><p class="hint" id="rsa_key_sizes-hint">Comma-separated: 2048, 3072, 4096. Clear when RSA is not allowed.</p>{% if let Some(message) = self.error_for("rsa_key_sizes") %}<p class="error" id="rsa_key_sizes-error" role="alert">{{ message }}</p>{% endif %}</div>
+  <button type="submit">Save policy</button>
+</form>
+</section>
+{% else %}
+<section class="card">
+  <h2>Current policy (read only)</h2>
+  <dl>
+    <dt>Issuing CA</dt><dd>{{ form.issuing_ca }}</dd>
+    <dt>Delivery mode</dt><dd>{{ form.delivery_mode }}</dd>
+    <dt>Approval mode</dt><dd>{{ form.approval_mode }}</dd>
+    <dt>Board validity (days)</dt><dd>{{ form.board_validity_days }}</dd>
+    <dt>Workstation validity (days)</dt><dd>{{ form.workstation_validity_days }}</dd>
+    <dt>Recovery validity (days)</dt><dd>{{ form.recovery_validity_days }}</dd>
+    <dt>Bundle lifetime (days)</dt><dd>{{ form.bundle_lifetime_days }}</dd>
+    <dt>Renewal reminder lead (days)</dt><dd>{{ form.renewal_reminder_days }}</dd>
+    <dt>Allowed key types</dt><dd>{{ form.allowed_key_types }}</dd>
+    <dt>Allowed RSA sizes</dt><dd>{{ form.rsa_key_sizes }}</dd>
+  </dl>
+</section>
+{% endif %}
+<section class="card">
+  <h2>Policy change requests</h2>
+  <p class="muted">A pending request expires {{ ttl_days }} days after it was filed. Approval applies exactly the change shown and is refused if the policy changed in the meantime.</p>
+  {% if requests.is_empty() %}<p>No policy change requests.</p>{% endif %}
+  {% for request in requests %}
+  <article>
+    <h3>{{ request.status }}: weakens {{ request.weakened_fields.join(", ") }}</h3>
+    <p class="muted">Requested {{ request.requested_at }} by {% match request.requester_email %}{% when Some with (email) %}{{ email }}{% when None %}{{ request.requested_by }}{% endmatch %}{% if request.is_pending() %}; expires {{ request.expires_at }}{% endif %}{% match request.decided_at %}{% when Some with (decided) %}; decided {{ decided }}{% when None %}{% endmatch %}</p>
+    <ul>{% for change in request.changes %}<li><code>{{ change }}</code></li>{% endfor %}</ul>
+    {% if request.weakens_approval_mode() %}<p class="error" role="alert">Lowering the approval mode lets one admin act alone on more requests: below "all", one admin can add a workstation export recipient (and renew non-recovery certificates) without a second person.</p>{% endif %}
+    {% match request.refusal_reason %}{% when Some with (reason) %}<p>Reason: {{ reason }}</p>{% when None %}{% endmatch %}
+    {% if request.is_pending() %}
+      {% if show_approve %}
+      {% if blocked.contains(&request.requested_by) %}
+      <p class="not-approvable">Not yours to approve: your account and the requester's were enrolled by each other or by the same person. Another independent approver can approve it.</p>
+      {% else %}
+      <form method="post" action="{{ page.tenant_root }}/policy/requests/{{ request.id }}/approve">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button type="submit">Approve and apply</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ page.tenant_root }}/policy/requests/{{ request.id }}/refuse">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <label for="reason-{{ request.id }}">Refusal reason</label>
+        <input id="reason-{{ request.id }}" name="reason" required maxlength="256">
+        <button type="submit">Refuse</button>
+      </form>
+      {% endif %}
+      {% if can_edit && request.requested_by == user_id %}
+      <form method="post" action="{{ page.tenant_root }}/policy/requests/{{ request.id }}/withdraw">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button type="submit">Withdraw</button>
+      </form>
+      {% endif %}
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+<section class="card">
+  <h2>Policy history</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
+    <tbody>
+    {% for entry in history %}
+      <tr><td data-label="Time">{{ entry.created_at }}</td><td data-label="Actor">{{ entry.actor }}</td><td data-label="Action">{{ entry.action }}</td><td data-label="Details"><code>{{ entry.details }}</code></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

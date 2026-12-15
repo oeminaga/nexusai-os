@@ -1,0 +1,19 @@
+{
+ "summary": "Ventilator screen: pressure/flow/volume waves, P-V loop, mechanics and mode.",
+ "keywords": [
+  "ventilator",
+  "vent",
+  "pip",
+  "peep",
+  "vte",
+  "p-v loop",
+  "respiratory"
+ ],
+ "family": "monitoring",
+ "required": [
+  "pip",
+  "peep",
+  "vte"
+ ],
+ "demo_scenario": "vent"
+}

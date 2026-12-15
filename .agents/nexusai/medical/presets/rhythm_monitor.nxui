@@ -1,0 +1,13 @@
+// Rhythm monitor (2026-11-27).  Three ECG leads and a frozen 10 s strip left; heart rate, pulse and a 1 h heart-rate histogram right.  Limits are the catalog limits (no lo/hi).
+window "Rhythm" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=ecg_i speed=25 scale=10 color=ecg label="ECG I" h=110
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=110
+      wave src=ecg_v1 speed=25 scale=10 color=ecg label="ECG V1" h=110
+      strip src=ecg_ii seconds=10 color=ecg label="Strip II 10 s" h=96
+    col gap=8
+      vital src=hr size=l color=ecg label="HR ECG"
+      vital src=pr color=spo2 label="Pulse"
+      histogram src=hr bins=8 window=1h label="HR 1h" h=120

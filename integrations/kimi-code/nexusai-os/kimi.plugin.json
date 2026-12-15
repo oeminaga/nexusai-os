@@ -1,0 +1,13 @@
+{
+  "name": "nexusai-os",
+  "version": "0.2.0",
+  "description": "NexusAI OS kernel, driver, QEMU, signing, and nxdev workflows.",
+  "homepage": "https://github.com/oeminaga/nexusai-os",
+  "license": "GPL-2.0-only",
+  "commands": "./commands/",
+  "interface": {
+    "displayName": "NexusAI OS Development",
+    "shortDescription": "Build and test NexusAI OS, create drivers, and deploy through nxdev.",
+    "developerName": "NexusAI OS"
+  }
+}

@@ -1,0 +1,4 @@
+window "Fonts" font=inter
+  heading "Title" font=noto-serif
+  label "code" font=jetbrains-mono size=s
+  button "OK" font=builtin

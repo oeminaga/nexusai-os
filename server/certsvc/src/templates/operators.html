@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Operators</h1>
+<p class="muted">Operators are the platform's trust root. The first operator comes from the server console (<code>certsvc user create-operator</code>), and so does a second one while only one is active. Once two or more are active, creating, disabling, removing or resetting an operator needs a second operator's approval here; the console path then counts as an audited override. An operator who creates a tenant's first admin holds that admin's invite: hand it over and keep two operators. Every operator and console action is recorded on the <a href="/portal/operators/audit">system audit chain</a>.</p>
+{% include "issued.html" %}
+{% if break_glass_total > 0 %}
+<section class="card" id="break-glass-banner" role="alert" aria-labelledby="break-glass-heading">
+  <h2 id="break-glass-heading">Console overrides and break-glass resets</h2>
+  <p class="error"><strong id="break-glass-total">{{ break_glass_total }}</strong> unacknowledged console action(s) without a second person (audit rows <code>user_break_glass_reset</code> / <code>user_console_override</code>). Confirm each with the people concerned, then acknowledge it.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Where</th><th>Count</th><th>Acknowledge</th></tr></thead>
+    <tbody>
+    {% for row in break_glass %}
+      <tr>
+        <td data-label="Where">{{ row.label }}</td>
+        <td data-label="Count">{{ row.count }}</td>
+        <td data-label="Acknowledge"><form method="post" action="{{ row.acknowledge_url }}"><input type="hidden" name="csrf_token" value="{{ page.csrf_token }}"><button type="submit">Acknowledge</button></form></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+<section class="card" aria-labelledby="create-heading">
+  <h2 id="create-heading">Request a further operator</h2>
+  <form method="post" action="{{ user_base }}">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="email">E-mail address</label><input id="email" name="email" type="email" maxlength="254" required autocomplete="off"></div>
+    <button type="submit">Request</button>
+  </form>
+</section>
+<h2>Operator accounts</h2>
+{% include "users_table.html" %}
+<h2>Operator account requests</h2>
+{% include "requests_table.html" %}
+{% endblock %}

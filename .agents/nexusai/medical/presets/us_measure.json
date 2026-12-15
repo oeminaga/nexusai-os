@@ -1,0 +1,13 @@
+{
+ "summary": "Frozen ultrasound frame with calipers and the measurement.",
+ "keywords": [
+  "ultrasound",
+  "measure",
+  "caliper",
+  "lesion",
+  "distance"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

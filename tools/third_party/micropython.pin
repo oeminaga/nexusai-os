@@ -1,0 +1,15 @@
+# MicroPython source pin for the kernel's `micropython` feature.
+# Sourced by scripts/fetch_micropython.sh; parsed by tools/ci/tests.
+# 2026-09-29, CI gap plan Task 3 (testing-ci-release-03, documentation-dx-19):
+# third_party/micropython was an untracked local clone whose HEAD (5a737a08,
+# "nexusai port: nlr/vm/pystack hardening + fix nlr_jump chain-pop
+# elimination") exists on no remote, so no clean clone or CI runner could
+# build the default image.  The port patch is versioned in-repo and applied
+# onto the exact upstream commit; the resulting git TREE hash must equal the
+# tree the shipped images were built from.  IEC 62304 §8.1.2 / SOUP §7.1.2.
+MP_URL=https://github.com/micropython/micropython.git
+MP_BASE_TAG=v1.22.2
+MP_BASE_COMMIT=8cd15829e293f01dae91b6a2d4a995bfaeca887b
+MP_PATCH=tools/third_party/patches/micropython/0001-nexusai-port-nlr-vm-pystack-hardening.patch
+MP_PATCH_SHA256=4442d57d83f14bd01c817af7a1c2ef88bbd386a8ff4538cd2f880e38f0bc78f0
+MP_EXPECTED_TREE=bb3577ea079e0f2770364922bdafd4ec82c42fd2

@@ -1,0 +1,18 @@
+// Ventilator monitor (spec §5, phase 3).
+window "Ventilator" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave src=paw_wave speed=12.5 color=co2 label="Paw" h=90
+      wave src=flow_wave speed=12.5 color=resp label="Flow" h=90
+      wave src=vol_wave speed=12.5 color=gray label="Vol" h=90
+    col
+      loop src="paw_wave,vol_wave" xlabel=Paw ylabel=Vol h=190 label="P-V loop"
+      grid cols=3
+        vital src=pip color=co2 label="PIP"
+        vital src=pplat color=co2 label="Pplat"
+        vital src=peep color=co2 label="PEEP"
+        vital src=vte color=gray label="VTe"
+        vital src=mv color=gray label="MV"
+        vital src=cdyn color=gray label="Cdyn"
+      state src=vent_mode label="Mode"

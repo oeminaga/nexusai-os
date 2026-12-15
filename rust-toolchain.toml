@@ -1,0 +1,10 @@
+[toolchain]
+channel = "1.95.0"
+components = ["rustfmt", "clippy", "rust-src", "llvm-tools-preview"]
+# aarch64-apple-darwin dropped 2026-09-29 (CI gap plan Task 1): a toolchain
+# always ships its host std, and listing a macOS std made Linux CI and the
+# arm64 container download it for nothing.  Host tests use --target host-tuple.
+# wasm32-wasip1 (2026-11-04): the Wasm app sandbox builds its example and
+# test apps (examples/nxapps/) with the same pinned rustc the kernel uses.
+targets = ["aarch64-unknown-none", "wasm32-wasip1"]
+profile = "minimal"

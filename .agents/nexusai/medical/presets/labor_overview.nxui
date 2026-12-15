@@ -1,0 +1,12 @@
+// Labor overview (2026-11-27).  The CTG on top; maternal numerics, events and the timeline under it.  Limits are the catalog limits (no lo/hi).
+window "Labor overview" accent=green
+  alarm_bar
+  wave_stack src="fhr,toco" channels="FHR,TOCO" speed=25 label="CTG" h=200
+  grid cols=3 gap=8
+    vital src=hr color=ecg label="Maternal HR"
+    vital src=spo2 color=spo2 label="Maternal SpO2"
+    vital src=pr color=spo2 label="Pulse"
+  row
+    events options="Contraction,Movement,Exam,Mark"
+    event_counter options="Contraction,Movement" window=1h
+  timeline window=1h h=64

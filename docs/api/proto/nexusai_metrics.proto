@@ -1,0 +1,47 @@
+// NexusAI OS — Streaming metrics service.
+//
+// Service path: /nexusai.Metrics/StreamUtilization
+// Required scope: SCOPE_METRICS_STREAM.
+// mTLS: required.
+//
+// Server-streaming RPC — open the stream, then receive periodic
+// utilization snapshots until the client cancels.
+
+syntax = "proto3";
+
+package nexusai.metrics;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/metrics;metricsv1";
+
+service Metrics {
+  rpc StreamUtilization(StreamUtilizationRequest)
+      returns (stream UtilizationSnapshot);
+}
+
+message StreamUtilizationRequest {
+  // Snapshot interval in milliseconds.  Defaults to 1000 if unset.
+  // Clamped to >= 100 server-side to bound the rate of stream messages.
+  uint32 interval_ms = 1;
+}
+
+message UtilizationSnapshot {
+  uint32 timestamp = 1;
+
+  // CPU utilisation across all cores (0..1.0).
+  float cpu = 2;
+
+  // Per-core utilisation; index = core ID.
+  repeated float per_core = 3;
+
+  // NPU utilisation if the device has a coprocessor; 0 otherwise.
+  float npu = 4;
+
+  // Free memory bytes.
+  uint64 free_bytes = 5;
+  uint64 total_bytes = 6;
+
+  // Disk-encryption throughput (DP-001) — bytes/sec encrypted +
+  // decrypted in the last interval.
+  uint64 fde_encrypt_bps = 7;
+  uint64 fde_decrypt_bps = 8;
+}

@@ -1,0 +1,4 @@
+// expect: 4 set-target
+window
+  row #r
+  button "B" on=set:r:x

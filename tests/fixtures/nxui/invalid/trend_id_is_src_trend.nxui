@@ -1,0 +1,4 @@
+// expect: 4 duplicate-id
+window "Trend ids"
+  trend src=hr
+  label #hr_trend "taken"

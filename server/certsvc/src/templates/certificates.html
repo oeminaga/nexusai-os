@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Certificates</h1>
+<p class="muted">Public metadata and validity windows. Certificate and key material are not rendered.</p>
+<div class="table-wrap">
+<table>
+  <caption>{{ certificates.len() }} certificates ordered by expiry</caption>
+  <thead><tr><th>Serial</th><th>Kind</th><th>Status</th><th>Not before</th><th>Expires</th><th>Details</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for certificate in certificates %}
+    <tr>
+      <td data-label="Serial"><code>{{ certificate.serial }}</code></td>
+      <td data-label="Kind">{{ certificate.kind }}</td>
+      <td data-label="Status">{{ certificate.status }}</td>
+      <td data-label="Not before">{{ certificate.not_before }}</td>
+      <td data-label="Expires">{{ certificate.not_after }}</td>
+      <td data-label="Details"><a href="{{ tenant_root }}/certificates/{{ certificate.id }}">View certificate</a></td>
+      <td data-label="Actions">
+        {% if certificate.status == "issued" %}
+        <form method="post" action="{{ tenant_root }}/certificates/{{ certificate.id }}/renew">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">Renew with the same public key</button>
+        </form>
+        {% endif %}
+        {% if certificate.status == "issued" || certificate.status == "retired" %}
+        {% match certificate.handoff_open_until %}{% when Some with (until) %}
+        <p>Hand-off open until {{ until }}. The board has not picked up its renewed certificate yet; revoking this one now strands it.</p>
+        {% when None %}{% endmatch %}
+        <form method="post" action="{{ tenant_root }}/certificates/{{ certificate.id }}/revoke">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <label for="reason-{{ certificate.id }}">Revocation reason</label>
+          <input id="reason-{{ certificate.id }}" name="reason" required maxlength="256">
+          {% let cleanup = certificate.status == "retired" && certificate.handoff_open_until.is_none() %}
+          {% if !certificate.key_siblings.is_empty() %}
+          <p>The same public key is also on:</p>
+          <ul>
+            {% for sibling in certificate.key_siblings %}<li><code>{{ sibling }}</code></li>{% endfor %}
+          </ul>
+          {% endif %}
+          <fieldset>
+            <legend>Revocation scope</legend>
+            <label><input type="radio" name="scope" value="certificate"{% if cleanup %} checked{% endif %}> This certificate only. The public key is not banned{% if !certificate.key_siblings.is_empty() %}: the other certificates listed above are left as they are, and an issued one keeps working and can still be renewed{% endif %}.</label>
+            <label><input type="radio" name="scope" value="key"{% if !cleanup %} checked{% endif %}> {% if certificate.key_siblings.is_empty() %}This certificate, and ban its public key{% else %}All {{ certificate.key_siblings.len() + 1 }} listed certificates, and ban their public key{% endif %}: the key can never be issued again in this tenant; the device must be re-enrolled with a new key.</label>
+          </fieldset>
+          <button type="submit">Request revocation</button>
+        </form>
+        {% else %}No active actions{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

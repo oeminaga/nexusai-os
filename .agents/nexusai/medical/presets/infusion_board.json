@@ -1,0 +1,1 @@
+{"summary": "Infusion board: two running infusions with HR, arterial pressure and its 4 h trend, event buttons and a timeline.", "keywords": ["infusion board", "pumps", "drips", "syringe pump", "monitor"], "family": "monitoring", "required": ["hr"], "demo_scenario": "icu"}

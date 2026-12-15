@@ -1,0 +1,27 @@
+{
+  "name": "rag_query",
+  "description": "Search the on-device RAG doc index.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "rag query {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "query the rag for guidelines",
+    "search the knowledge base",
+    "summarize what the knowledge base says"
+  ],
+  "tags": [
+    "rag",
+    "knowledge"
+  ],
+  "aliases": [
+    "search_docs",
+    "docs_search"
+  ]
+}

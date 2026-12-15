@@ -1,0 +1,1 @@
+{"summary": "Depth of anesthesia: frontal EEG and EMG with BIS, MAC, train-of-four ratio and heart rate and a 4 h BIS trend.", "keywords": ["depth of anesthesia", "bis", "awareness", "train of four", "mac", "monitor"], "family": "monitoring", "required": ["bis"], "demo_scenario": "demo"}

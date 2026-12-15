@@ -1,0 +1,46 @@
+name: compliance
+
+on:
+  push:
+    paths:
+      - "docs/compliance/**"
+      - "tools/compliance/**"
+      - "COMPLIANCE_*.md"
+  pull_request:
+    paths:
+      - "docs/compliance/**"
+      - "tools/compliance/**"
+      - "COMPLIANCE_*.md"
+
+jobs:
+  ucf-validate-and-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.11" }
+      - run: pip install pyyaml
+
+      - name: Validate UCF + risks YAML
+        run: python3 tools/compliance/ucf_export.py --check
+
+      - name: Regenerate cross-walk views
+        run: python3 tools/compliance/ucf_export.py --emit
+
+      - name: Fail if hand edits drifted from generated views
+        run: |
+          if ! git diff --quiet -- 'COMPLIANCE_*.md' docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md; then
+            echo "::error::COMPLIANCE_*.md drifted from UCF source. Regenerate with: python3 tools/compliance/ucf_export.py --emit"
+            git diff -- 'COMPLIANCE_*.md' docs/compliance/IEC62304_TRACEABILITY.csv docs/compliance/RISK_TREATMENT_PLAN.md | head -200
+            exit 1
+          fi
+
+  reference-paths-exist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.11" }
+      - run: pip install pyyaml
+      - name: Verify UCF evidence, ids and generated views
+        run: python3 tools/compliance/ucf_export.py --check

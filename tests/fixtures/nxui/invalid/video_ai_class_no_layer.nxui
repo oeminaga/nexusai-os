@@ -1,0 +1,3 @@
+// expect: 3 ai-class
+window
+  video src=us_frame ai=seg classes="polyp:#f80"

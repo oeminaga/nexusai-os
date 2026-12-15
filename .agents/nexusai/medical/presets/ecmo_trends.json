@@ -1,0 +1,1 @@
+{"summary": "ECMO trends: 4 h trends of flow, pre- and post-membrane pressure and SvO2 with the current values and the pump state.", "keywords": ["ecmo trends", "ecmo flow", "membrane pressure", "oxygenator", "monitor"], "family": "monitoring", "required": ["ecmo_flow"], "demo_scenario": "ecmo"}

@@ -1,0 +1,132 @@
+{
+  "text_logger": {
+    "title": {"kind": "text", "text": "Text Log"},
+    "hint": {"kind": "text", "text": "Type text. ENTER saves, ESC quits."},
+    "save_path": {"kind": "path", "text": "/var/text_log.txt"}
+  },
+  "menu_dashboard": {
+    "title": {"kind": "text", "text": "Menu"},
+    "labels": {"kind": "list", "text": "['One', 'Two', 'Three']"}
+  },
+  "confirm_dialog": {
+    "title": {"kind": "text", "text": "Confirm"},
+    "message": {"kind": "text", "text": "Are you sure?"},
+    "ok_label": {"kind": "text", "text": "OK"},
+    "cancel_label": {"kind": "text", "text": "Cancel"}
+  },
+  "list_viewer": {
+    "title": {"kind": "text", "text": "Log Viewer"},
+    "path": {"kind": "path", "text": "/var/input_log.txt"}
+  },
+  "form": {
+    "title": {"kind": "text", "text": "Registration"},
+    "field1": {"kind": "text", "text": "First name"},
+    "field2": {"kind": "text", "text": "Last name"},
+    "field3": {"kind": "text", "text": "Note"},
+    "save_path": {"kind": "path", "text": "/var/form.txt"}
+  },
+  "counter": {
+    "title": {"kind": "text", "text": "Counter"},
+    "label": {"kind": "text", "text": "Count"},
+    "start": {"kind": "number", "text": "1"},
+    "save_path": {"kind": "path", "text": "/var/counter.txt"}
+  },
+  "clock_panel": {
+    "title": {"kind": "text", "text": "Clock"},
+    "interval": {"kind": "number", "text": "1000"}
+  },
+  "status_board": {
+    "title": {"kind": "text", "text": "Status"},
+    "rows": {"kind": "list", "text": "['State: OK', 'Mode: P']"},
+    "interval": {"kind": "number", "text": "1000"}
+  },
+  "alert_box": {
+    "title": {"kind": "text", "text": "Alert"},
+    "message": {"kind": "text", "text": "Something happened."},
+    "interval": {"kind": "number", "text": "5"}
+  },
+  "progress_demo": {
+    "title": {"kind": "text", "text": "Progress"},
+    "label": {"kind": "text", "text": "Working"},
+    "duration": {"kind": "number", "text": "5"}
+  },
+  "text_editor": {
+    "title": {"kind": "text", "text": "Editor"},
+    "text": {"kind": "text", "text": ""},
+    "save_path": {"kind": "path", "text": "/var/notes.txt"}
+  },
+  "settings_toggles": {
+    "title": {"kind": "text", "text": "Settings"},
+    "labels": {"kind": "list", "text": "['Wi-Fi', 'Audio', 'Logging']"},
+    "save_path": {"kind": "path", "text": "/var/settings.txt"}
+  },
+  "stopwatch": {
+    "title": {"kind": "text", "text": "Stopwatch"}
+  },
+  "sysinfo_panel": {
+    "title": {"kind": "text", "text": "System Info"},
+    "interval": {"kind": "number", "text": "1000"}
+  },
+  "calculator": {
+    "title": {"kind": "text", "text": "Calculator"}
+  },
+  "echo_panel": {
+    "title": {"kind": "text", "text": "Echo"},
+    "hint": {"kind": "text", "text": "Type text. ENTER shows it, ESC quits."},
+    "label": {"kind": "text", "text": "Text"}
+  },
+  "badge": {
+    "title": {"kind": "text", "text": "Badge"},
+    "field1": {"kind": "text", "text": "First name"},
+    "field2": {"kind": "text", "text": "Last name"},
+    "field3": {"kind": "text", "text": ""},
+    "symbology": {"kind": "text", "text": "qr"},
+    "save_path": {"kind": "path", "text": ""}
+  },
+  "scanner": {
+    "title": {"kind": "text", "text": "Barcode scanner"},
+    "save_path": {"kind": "path", "text": "/var/scans.txt"}
+  },
+  "vision_overlay": {
+    "title": {"kind": "text", "text": "Vision overlay"},
+    "save_path": {"kind": "path", "text": "/var/vision_overlay.txt"}
+  },
+  "checklist": {
+    "title": {"kind": "text", "text": "Checklist"},
+    "labels": {"kind": "list", "text": "['First', 'Second', 'Third']"},
+    "save_path": {"kind": "path", "text": "/var/checklist.txt"}
+  },
+  "countdown": {
+    "title": {"kind": "text", "text": "Countdown"},
+    "label": {"kind": "text", "text": "Time left"},
+    "minutes": {"kind": "number", "text": "5"}
+  },
+  "poll": {
+    "title": {"kind": "text", "text": "Poll"},
+    "question": {"kind": "text", "text": "What do you choose?"},
+    "labels": {"kind": "list", "text": "['Yes', 'No']"},
+    "save_path": {"kind": "path", "text": "/var/poll.txt"}
+  },
+  "selector": {
+    "title": {"kind": "text", "text": "Choose"},
+    "label": {"kind": "text", "text": "Option"},
+    "labels": {"kind": "list", "text": "['Low', 'Medium', 'High']"},
+    "save_path": {"kind": "path", "text": "/var/choice.txt"}
+  },
+  "keypad": {
+    "title": {"kind": "text", "text": "Keypad"},
+    "label": {"kind": "text", "text": "Number"},
+    "save_path": {"kind": "path", "text": "/var/numbers.txt"}
+  },
+  "viewer3d": {
+    "title": {"kind": "text", "text": "3D Viewer"},
+    "model": {"kind": "text", "text": "cube"}
+  },
+  "form3d": {
+    "title": {"kind": "text", "text": "3D Form"},
+    "field1": {"kind": "text", "text": "Name"},
+    "field2": {"kind": "text", "text": "Note"},
+    "model": {"kind": "text", "text": "cube"},
+    "save_path": {"kind": "path", "text": "/var/form3d.txt"}
+  }
+}

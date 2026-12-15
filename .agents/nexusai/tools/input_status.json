@@ -1,0 +1,19 @@
+{
+  "name": "input_status",
+  "description": "Keyboard/mouse counters, input devices.",
+  "parameters": {},
+  "cli_template": "input status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is the keyboard registering keys",
+    "where is the mouse pointer",
+    "how many input devices are attached"
+  ],
+  "tags": [
+    "keyboard",
+    "mouse",
+    "input"
+  ],
+  "aliases": []
+}

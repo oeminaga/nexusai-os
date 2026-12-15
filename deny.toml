@@ -1,0 +1,86 @@
+# cargo-deny configuration (v2 schema)
+# Frameworks: SOC2 CC7.1, ISO 27001 A.8.8 + A.8.30, IEC 81001-5-1 §5.4.4
+#
+# Schema: cargo-deny v0.16+ uses `version = 2` under [licenses]. Disallowed
+# licenses are denied implicitly (anything not in `allow` fails). The previous
+# keys [licenses].{unlicensed, deny, copyleft, default, allow-osi-fsf-free}
+# were removed by EmbarkStudios/cargo-deny#611.
+#
+# Graph: all-features + default features (PQC-1, 2026-10-10).  The previous
+# `no-default-features = true` graph never contained crates pulled in only by
+# a Cargo feature, so `ml-kem`/`sha3`/`keccak`/`kem`/`hybrid-array` (feature
+# `ssh-pqc`) would have escaped the license and advisory gates entirely.  The
+# dependency graph is resolved, not built, so danger flags in `all-features`
+# cost nothing here.
+
+[graph]
+all-features = true
+no-default-features = false
+targets = [
+  { triple = "aarch64-unknown-none" },
+  { triple = "aarch64-apple-darwin" },
+  { triple = "x86_64-unknown-linux-gnu" },
+]
+
+[advisories]
+version = 2
+db-path = "~/.cargo/advisory-db"
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+# Allowed licenses (everything else is denied implicitly).
+# GPL-2.0/3.0 and AGPL-1.0/3.0 are excluded → automatically denied.
+# GPL-2.0-only compatibility (final review 2026-10-31): bare Apache-2.0 is NOT
+# GPL-2.0-compatible, so it is not allowed on its own; "MIT OR Apache-2.0" and
+# similar dual licences still pass through their MIT/BSD side.  A new
+# Apache-2.0-only dependency must be reviewed by the owner before it is added.
+allow = [
+  "MIT",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "0BSD",             # Zero-Clause BSD — OSI-approved, more permissive than MIT
+                      # (used by sunset / sunset-sshwire-derive SSH crates)
+  "ISC",
+  "Unicode-DFS-2016",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  "MPL-2.0",          # weak copyleft, file-level — common in Rust ecosystem
+  "BSL-1.0",          # Boost Software License, OSI-approved permissive; required by ryu
+]
+confidence-threshold = 0.93
+# The root crate is GPL-2.0-only (owner decision, AI VOBIS LLC, 2026-10-31;
+# spec docs/superpowers/specs/2026-10-31-github-pages-open-source-design.md).
+# The allow-list above governs DEPENDENCIES; GPL stays denied for them.
+exceptions = []
+
+# The workspace crate `nexusai` is private (publish = false) and declares
+# `license = "GPL-2.0-only"`; treating workspace members as private keeps that
+# GPL licence out of the dependency allow-list.
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+deny = [
+  # Crypto crates we never want pulled in (we use RustCrypto + chosen wrappers).
+  { name = "openssl" },
+  { name = "openssl-sys" },
+  { name = "native-tls" },
+  # Async runtimes incompatible with no_std.
+  { name = "tokio", wrappers = [] },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

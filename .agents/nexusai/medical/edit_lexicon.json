@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "signals": {
+    "ecg_ii": ["ecg", "ekg", "electrocardiogram"],
+    "hr": ["hr", "heart rate", "pulse"],
+    "pleth": ["pleth", "plethysmograph"],
+    "spo2": ["spo2", "sat", "sats", "saturation", "oxygen saturation", "oxygen"],
+    "pr": ["pr", "pulse rate"],
+    "pi": ["pi", "perfusion index", "perfusion"],
+    "nibp": ["nibp", "cuff", "blood pressure", "noninvasive pressure"],
+    "abp": ["arterial line", "art line", "abp", "invasive pressure", "arterial pressure"],
+    "abp_wave": ["arterial wave", "abp wave"],
+    "cvp": ["cvp", "central venous", "central venous pressure", "central line"],
+    "cvp_wave": ["cvp wave"],
+    "co2_wave": ["capnogram", "capnography wave", "co2 wave"],
+    "etco2": ["etco2", "co2", "capno", "capnography", "end tidal"],
+    "rr": ["rr", "respiratory rate", "resp rate", "breathing rate"],
+    "resp_wave": ["respiration", "resp wave", "breathing"],
+    "temp_core": ["temp", "temperature", "core temperature", "temp core"],
+    "temp_skin": ["skin temperature", "temp skin"],
+    "mac": ["mac"],
+    "bis": ["bis", "bispectral", "depth of anesthesia", "depth of anaesthesia"],
+    "tof_ratio": ["tof", "tof ratio", "train of four", "neuromuscular"],
+    "eeg_fp1": ["eeg", "eeg fp1"],
+    "eeg_fp2": ["eeg fp2"],
+    "emg_wave": ["emg", "electromyography"],
+    "eda": ["eda", "skin conductance", "galvanic"],
+    "hrv_rmssd": ["hrv", "rmssd", "heart rate variability"],
+    "cgm": ["cgm", "glucose", "sugar"],
+    "uo": ["uo", "urine", "urine output"],
+    "ebl": ["ebl", "blood loss"],
+    "infusion_1": ["infusion", "infusion 1", "propofol"],
+    "infusion_2": ["infusion 2", "norepinephrine", "norad"]
+  },
+  "ambiguous": {
+    "pressure": "nibp",
+    "bp": "nibp",
+    "saturation": "spo2"
+  },
+  "verbs": {
+    "add": ["add", "with", "include", "show", "plus", "want"],
+    "remove": ["remove", "drop", "without", "no", "hide", "delete"],
+    "bigger": ["bigger", "larger", "big"],
+    "smaller": ["smaller"],
+    "top": ["topmost", "first"]
+  },
+  "wave_for": {
+    "spo2": "pleth",
+    "abp": "abp_wave",
+    "cvp": "cvp_wave",
+    "etco2": "co2_wave",
+    "rr": "resp_wave"
+  },
+  "lead_words": ["lead"],
+  "generic": ["monitor", "screen", "gui", "display", "show", "view", "window", "patient", "the", "a", "an", "me", "my", "of", "to", "for", "and", "with", "please", "all", "this", "that", "on", "in"],
+  "route_words": ["monitor", "vitals", "ecg", "ekg", "anesthesia", "icu", "pacu", "spo2", "telemetry", "bedside", "ward", "transport", "recovery"]
+}

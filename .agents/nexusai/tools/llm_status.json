@@ -1,0 +1,20 @@
+{
+  "name": "llm_status",
+  "description": "On-device LLM engine status.",
+  "parameters": {},
+  "cli_template": "llm status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "check llm status",
+    "report decode speed",
+    "show llm engine status"
+  ],
+  "tags": [
+    "llm"
+  ],
+  "aliases": [
+    "llm",
+    "model_status"
+  ]
+}

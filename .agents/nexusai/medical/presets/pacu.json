@@ -1,0 +1,1 @@
+{"summary": "PACU recovery monitor: ECG, pleth and respiration waves with HR, SpO2, NIBP, RR and core temperature.", "keywords": ["pacu","recovery","post-anesthesia","post-op","monitor"], "family": "monitoring", "required": ["hr","spo2","nibp","rr"], "demo_scenario": "demo"}

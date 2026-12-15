@@ -1,0 +1,7 @@
+window "Labels"
+  barcode #patient "Patient wristband" format=qr value="https://example.org/p?id=7" h=240
+  row
+    barcode #lot "Lot" format=code128 value="LOT 2026-11-03" h=120
+    barcode #udi "UDI" format=datamatrix value="(01)00012345678905(17)271231"
+  barcode #ean format=ean13 value="400638133393"
+  barcode #upc format=upca value="03600029145" size=s accent=gray

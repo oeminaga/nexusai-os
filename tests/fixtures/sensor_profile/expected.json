@@ -1,0 +1,15 @@
+{
+  "bad_comma_vendor": "comma-in-name",
+  "bad_duplicate_id": "duplicate-id",
+  "bad_duplicate_product": "duplicate-product",
+  "bad_id_upper": "bad-id",
+  "bad_json": "bad-json",
+  "bad_long_step": "bad-step",
+  "bad_no_review": "bad-review",
+  "bad_no_steps": "bad-steps",
+  "bad_non_ascii_step": "bad-step",
+  "bad_not_array": "not-an-array",
+  "bad_review_date": "bad-review",
+  "bad_review_half": "bad-review",
+  "bad_too_many_steps": "bad-steps"
+}

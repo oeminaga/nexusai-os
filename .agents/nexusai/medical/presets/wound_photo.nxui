@@ -1,0 +1,5 @@
+// Wound photo (spec §5, phase 4).
+window "Wound photo" accent=green
+  alarm_bar
+  caliper src=photo kind=distance x1=30 y1=40 x2=70 y2=55 unit=cm label="Wound" h=360
+  annotate target=photo_cal note="Site photo, sim"

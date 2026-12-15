@@ -1,0 +1,9 @@
+// Bedside vitals entry: three inputs saved by a builtin action.
+window "Vitals" accent=green
+  input "Pulse" kind=number max=3
+  input #temp "Temperature" kind=number
+  select #unit "Unit" options="C,F" value=C
+  row
+    button "Save" on=append:/var/vitals.txt
+    button "Cancel" on=quit
+  label #status

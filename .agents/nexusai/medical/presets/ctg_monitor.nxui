@@ -1,0 +1,7 @@
+// CTG monitor (spec §5, phase 3).
+window "CTG" accent=green
+  alarm_bar
+  wave_stack src="fhr,toco" channels="FHR,TOCO" speed=25 h=220 label="CTG"
+  row
+    vital src=hr color=ecg label="Maternal HR"
+    events options="Contraction,Movement,Mark"

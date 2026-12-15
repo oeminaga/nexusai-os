@@ -1,0 +1,12 @@
+// Colonoscopy demo (2026-11-07): scripted synthetic scope video, colour
+// palette, AI-style overlay (a scripted demonstration, not inference).
+window "Colonoscopy" accent=green
+  alarm_bar
+  row
+    video src=scope palette=colon ai=on label="Scope" h=380
+    col
+      vital src=hr color=ecg label="HR"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital_group src=nibp layout=bp color=temp label="NIBP"
+      case_timer
+  events options="Polyp,Biopsy,Photo,Mark,Caecum"

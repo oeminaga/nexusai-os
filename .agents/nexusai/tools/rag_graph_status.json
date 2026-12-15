@@ -1,0 +1,17 @@
+{
+  "name": "rag_graph_status",
+  "description": "RAG knowledge-graph entity/edge counts.",
+  "parameters": {},
+  "cli_template": "rag graph status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show knowledge graph entity counts",
+    "rag graph status"
+  ],
+  "tags": [
+    "rag",
+    "graph"
+  ],
+  "aliases": []
+}

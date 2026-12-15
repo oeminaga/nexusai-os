@@ -1,0 +1,19 @@
+{
+  "name": "medical_config_show",
+  "description": "Medical display settings and tightened limits (read-only).",
+  "parameters": {},
+  "cli_template": "medical config show",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "what units are the medical displays set to",
+    "show the medical display settings",
+    "are any alarm limits tightened"
+  ],
+  "tags": [
+    "medical",
+    "settings",
+    "units"
+  ],
+  "aliases": []
+}

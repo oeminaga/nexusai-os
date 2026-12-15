@@ -1,0 +1,18 @@
+{
+  "name": "fs_status",
+  "description": "Volume summary.",
+  "parameters": {},
+  "cli_template": "fs",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "filesystem volume summary",
+    "is the volume mounted and encrypted",
+    "efs2 usage"
+  ],
+  "tags": [
+    "storage",
+    "filesystem"
+  ],
+  "aliases": []
+}

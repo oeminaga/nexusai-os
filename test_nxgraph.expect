@@ -1,0 +1,96 @@
+#!/usr/bin/expect -f
+# NXGraph NPU-backend selftest (Phase 3) — mirrors test_llm_selftest.expect:
+# boot the kernel in QEMU, run `ai nxgraph selftest` over the serial console,
+# assert the emulated mode-2 chain offloaded at least one matvec and the
+# CPU-vs-NPU comparison passed.
+set timeout 30
+set log_path "/tmp/nxgraph-selftest.expect.log"
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 1 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-nxgraph: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-nxgraph: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+send "ai nxgraph selftest\r"
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-nxgraph: selftest output timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-nxgraph: QEMU exited during selftest"
+        exit 1
+    }
+}
+
+send "\001x"
+expect eof
+log_file
+
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+if {[string first "NXGRAPH SELFTEST FAIL" $transcript] >= 0} {
+    puts "test-nxgraph: selftest command reported failure"
+    exit 1
+}
+if {[string first "NXGRAPH SELFTEST PASS" $transcript] < 0} {
+    puts "test-nxgraph: missing selftest PASS line"
+    exit 1
+}
+if {[string first "backend=stub mode=emulated" $transcript] < 0} {
+    puts "test-nxgraph: missing backend=stub mode=emulated report"
+    exit 1
+}
+if {![regexp {npu_matvecs=[1-9][0-9]*} $transcript]} {
+    puts "test-nxgraph: expected npu_matvecs>0 (emulated offload proof)"
+    exit 1
+}
+
+# 2026-11-15: the true-ViT selftest (vit_real_tiny baked into the image).
+# Token-batched matmuls run on the CPU int8 twin (gemm_rows>0), the patch
+# embedding's per-position matvecs go through the emulated NPU chain
+# (npu_matvecs>0), and the result must match the baked onnxruntime float
+# golden at cosine >= 0.999.
+if {[string first "NXGRAPH VIT SELFTEST FAIL" $transcript] >= 0} {
+    puts "test-nxgraph: ViT selftest reported failure"
+    exit 1
+}
+if {![regexp {nxgraph selftest vit: [^\r\n]*npu_matvecs=[1-9][0-9]*[^\r\n]*gemm_rows=[1-9][0-9]*} $transcript]} {
+    puts "test-nxgraph: missing ViT selftest line with npu_matvecs>0 and gemm_rows>0"
+    exit 1
+}
+if {[string first "NXGRAPH VIT SELFTEST PASS" $transcript] < 0} {
+    puts "test-nxgraph: missing ViT selftest PASS line"
+    exit 1
+}
+
+puts "test-nxgraph: PASS"

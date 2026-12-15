@@ -1,0 +1,29 @@
+{
+ "version": 1,
+ "quantities": {
+  "pressure": {
+   "base": "mmHg",
+   "alts": {
+    "kpa": {"label": "kPa", "num": 133322, "den": 1000000, "add_x10": 0, "digits": 1}
+   }
+  },
+  "co2": {
+   "base": "mmHg",
+   "alts": {
+    "kpa": {"label": "kPa", "num": 133322, "den": 1000000, "add_x10": 0, "digits": 1}
+   }
+  },
+  "temperature": {
+   "base": "°C",
+   "alts": {
+    "f": {"label": "°F", "num": 9, "den": 5, "add_x10": 320, "digits": 1}
+   }
+  },
+  "glucose": {
+   "base": "mg/dL",
+   "alts": {
+    "mmol": {"label": "mmol/L", "num": 55506, "den": 1000000, "add_x10": 0, "digits": 1}
+   }
+  }
+ }
+}

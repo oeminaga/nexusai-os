@@ -1,0 +1,17 @@
+{
+ "name": "sleep",
+ "seed": 23,
+ "signals": {
+  "hr": 58,
+  "spo2": 97,
+  "pr": 58,
+  "rr": 13,
+  "sleep_stage": 3,
+  "posture": 1,
+  "bis": 0,
+  "eda": 1.4
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

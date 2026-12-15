@@ -1,0 +1,6 @@
+{"note": "Beats stop at 20 s and resume at 40 s; AUDIO-PAUSE at 45 s clears the latched alarm.",
+ "events": [
+  {"at_ms": 20000, "beats": false},
+  {"at_ms": 40000, "beats": true},
+  {"at_ms": 45000, "key": "audio_pause"}
+ ]}

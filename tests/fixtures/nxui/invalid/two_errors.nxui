@@ -1,0 +1,5 @@
+// expect: 3 unknown-attr
+window
+  input "a" colour=red
+  button "A"
+  button "a"

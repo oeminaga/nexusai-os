@@ -1,0 +1,408 @@
+{
+ "version": 1,
+ "generated_by": "tools/world_calibrate.py",
+ "min_n": 10,
+ "ask_below_milli": 12,
+ "calibration": {
+  "episodes": 182,
+  "rows": {
+   "train": 5679,
+   "cal": 1872,
+   "test": 1931
+  },
+  "alpha": 0.1,
+  "delta": 0.1,
+  "ask_below": 0.0119,
+  "cal": {
+   "acted": 1783,
+   "fails": 157,
+   "ucb": 0.0973
+  },
+  "test": {
+   "coverage": 0.9575,
+   "risk": 0.0957,
+   "ece": 0.0106,
+   "insufficient_share": 0.0
+  }
+ },
+ "tools": {
+  "agent_jobs": {
+   "ok": 116,
+   "n": 116,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "agent_journal": {
+   "ok": 116,
+   "n": 116,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 3
+  },
+  "agent_status": {
+   "ok": 116,
+   "n": 116,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 4
+  },
+  "agent_workflow_firewall": {
+   "ok": 102,
+   "n": 102,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "agent_workflow_log": {
+   "ok": 126,
+   "n": 126,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "agent_workflow_scan": {
+   "ok": 101,
+   "n": 101,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 3
+  },
+  "agent_workflow_triage": {
+   "ok": 122,
+   "n": 122,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "audit_tail": {
+   "ok": 130,
+   "n": 130,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 5
+  },
+  "camera_status": {
+   "ok": 104,
+   "n": 104,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "cloud_status": {
+   "ok": 130,
+   "n": 130,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "console_tail": {
+   "ok": 112,
+   "n": 112,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 4
+  },
+  "date": {
+   "ok": 125,
+   "n": 125,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 3
+  },
+  "dwmmc_info": {
+   "ok": 0,
+   "n": 84,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "fhir_endpoints": {
+   "ok": 127,
+   "n": 127,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 3
+  },
+  "fs_acl_list": {
+   "ok": 93,
+   "n": 93,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 4
+  },
+  "fs_status": {
+   "ok": 141,
+   "n": 141,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "fw_list": {
+   "ok": 94,
+   "n": 94,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "fw_stats": {
+   "ok": 117,
+   "n": 117,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "fw_status": {
+   "ok": 120,
+   "n": 120,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "handbook_search": {
+   "ok": 112,
+   "n": 112,
+   "dur_p50_ms": 12,
+   "dur_p90_ms": 43
+  },
+  "history": {
+   "ok": 102,
+   "n": 102,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "htop_snapshot": {
+   "ok": 114,
+   "n": 114,
+   "dur_p50_ms": 8,
+   "dur_p90_ms": 15
+  },
+  "input_status": {
+   "ok": 120,
+   "n": 120,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 3
+  },
+  "llm_ask": {
+   "ok": 0,
+   "n": 99,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 3
+  },
+  "llm_budget": {
+   "ok": 25,
+   "n": 100,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "llm_model_list": {
+   "ok": 116,
+   "n": 116,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "llm_open": {
+   "ok": 0,
+   "n": 115,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "llm_status": {
+   "ok": 129,
+   "n": 129,
+   "dur_p50_ms": 3,
+   "dur_p90_ms": 7
+  },
+  "llm_unload": {
+   "ok": 489,
+   "n": 489,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "llm_verify": {
+   "ok": 0,
+   "n": 138,
+   "dur_p50_ms": 4,
+   "dur_p90_ms": 8
+  },
+  "medical_config_show": {
+   "ok": 101,
+   "n": 101,
+   "dur_p50_ms": 6,
+   "dur_p90_ms": 43
+  },
+  "medical_status": {
+   "ok": 125,
+   "n": 125,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "mem": {
+   "ok": 129,
+   "n": 129,
+   "dur_p50_ms": 3,
+   "dur_p90_ms": 5
+  },
+  "modem_status": {
+   "ok": 103,
+   "n": 103,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "monitor_list": {
+   "ok": 102,
+   "n": 102,
+   "dur_p50_ms": 30,
+   "dur_p90_ms": 102
+  },
+  "net_reach": {
+   "ok": 0,
+   "n": 56,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "net_status": {
+   "ok": 117,
+   "n": 117,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 3
+  },
+  "npu_status": {
+   "ok": 102,
+   "n": 102,
+   "dur_p50_ms": 3,
+   "dur_p90_ms": 6
+  },
+  "omop_ddl": {
+   "ok": 98,
+   "n": 98,
+   "dur_p50_ms": 20,
+   "dur_p90_ms": 45
+  },
+  "omop_status": {
+   "ok": 109,
+   "n": 109,
+   "dur_p50_ms": 3,
+   "dur_p90_ms": 5
+  },
+  "planner_status": {
+   "ok": 112,
+   "n": 112,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "posture": {
+   "ok": 126,
+   "n": 126,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "rag_build": {
+   "ok": 24,
+   "n": 124,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 746
+  },
+  "rag_graph_show": {
+   "ok": 117,
+   "n": 117,
+   "dur_p50_ms": 4,
+   "dur_p90_ms": 7
+  },
+  "rag_graph_status": {
+   "ok": 120,
+   "n": 120,
+   "dur_p50_ms": 9,
+   "dur_p90_ms": 20
+  },
+  "rag_query": {
+   "ok": 114,
+   "n": 114,
+   "dur_p50_ms": 7,
+   "dur_p90_ms": 15
+  },
+  "rec_list": {
+   "ok": 0,
+   "n": 134,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "sandbox_status": {
+   "ok": 115,
+   "n": 115,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "servers": {
+   "ok": 124,
+   "n": 124,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "servers_diagnose": {
+   "ok": 117,
+   "n": 117,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 3
+  },
+  "sshd_status": {
+   "ok": 125,
+   "n": 125,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 1
+  },
+  "status": {
+   "ok": 122,
+   "n": 122,
+   "dur_p50_ms": 10,
+   "dur_p90_ms": 37
+  },
+  "storage_events": {
+   "ok": 112,
+   "n": 112,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "storage_status": {
+   "ok": 117,
+   "n": 117,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "time": {
+   "ok": 96,
+   "n": 96,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 5
+  },
+  "uname": {
+   "ok": 116,
+   "n": 116,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "vga_status": {
+   "ok": 128,
+   "n": 128,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 3
+  },
+  "vitals_export": {
+   "ok": 114,
+   "n": 114,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 39
+  },
+  "vitals_show": {
+   "ok": 0,
+   "n": 118,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 74
+  },
+  "vitals_sim": {
+   "ok": 3,
+   "n": 123,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 29
+  },
+  "vitals_status": {
+   "ok": 95,
+   "n": 95,
+   "dur_p50_ms": 7,
+   "dur_p90_ms": 71
+  },
+  "wifi_status": {
+   "ok": 116,
+   "n": 116,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "zt_status": {
+   "ok": 114,
+   "n": 114,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  }
+ }
+}

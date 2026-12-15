@@ -1,0 +1,171 @@
+{
+ "name": "urethrocystoscopy",
+ "seed": 53,
+ "loop_s": 120,
+ "signals": {
+  "hr": 74,
+  "spo2": 97,
+  "pr": 74,
+  "pi": 3.0,
+  "nibp": [
+   122,
+   76,
+   91
+  ],
+  "etco2": 37,
+  "rr": 14,
+  "temp_core": 36.7,
+  "irrig_flow": 150,
+  "irrig_pressure": 40,
+  "irrig_in": 0,
+  "irrig_out": 0,
+  "irrig_deficit": 0
+ },
+ "ramps": [
+  {
+   "id": "spo2",
+   "to": 94,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "spo2",
+   "to": 97,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "hr",
+   "to": 84,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "hr",
+   "to": 74,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "irrig_flow",
+   "to": 150,
+   "start_s": 0,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 40,
+   "start_s": 0,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 100,
+   "start_s": 0,
+   "dur_s": 40
+  },
+  {
+   "id": "irrig_out",
+   "to": 96,
+   "start_s": 0,
+   "dur_s": 40
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 4,
+   "start_s": 0,
+   "dur_s": 40
+  },
+  {
+   "id": "irrig_flow",
+   "to": 180,
+   "start_s": 40,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 42,
+   "start_s": 40,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 220,
+   "start_s": 40,
+   "dur_s": 40
+  },
+  {
+   "id": "irrig_out",
+   "to": 212,
+   "start_s": 40,
+   "dur_s": 40
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 8,
+   "start_s": 40,
+   "dur_s": 40
+  },
+  {
+   "id": "irrig_flow",
+   "to": 100,
+   "start_s": 84,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 40,
+   "start_s": 84,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 280,
+   "start_s": 84,
+   "dur_s": 36
+  },
+  {
+   "id": "irrig_out",
+   "to": 270,
+   "start_s": 84,
+   "dur_s": 36
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 10,
+   "start_s": 84,
+   "dur_s": 36
+  }
+ ],
+ "faults": [],
+ "events": [
+  {
+   "label": "Urethra",
+   "at_s": 0
+  },
+  {
+   "label": "Bladder entered",
+   "at_s": 8
+  },
+  {
+   "label": "Ureteric orifice",
+   "at_s": 16
+  },
+  {
+   "label": "Papillary tumour",
+   "at_s": 44
+  },
+  {
+   "label": "Withdrawal",
+   "at_s": 100
+  }
+ ],
+ "frames": {
+  "scope": "endo_cysto"
+ },
+ "stream": {
+  "id": "scope",
+  "res": "1080p",
+  "fps": 30
+ }
+}

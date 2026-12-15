@@ -1,0 +1,17 @@
+// Procedural sedation (2026-11-27).  Pleth and capnogram with the event buttons and a procedure timer left; numerics and the NIBP cycle right.  Limits are the catalog limits (no lo/hi).
+window "Procedural sedation" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=140
+      wave src=co2_wave speed=6.25 scale=auto color=co2 label="CO2" h=140
+      events options="Sedation,Bolus,Oxygen,Reversal"
+      case_timer kind=case label="Procedure"
+    col gap=8
+      grid cols=2 gap=8
+        vital src=spo2 color=spo2 label="SpO2"
+        vital src=etco2 color=co2 label="EtCO2"
+        vital src=hr color=ecg label="HR ECG"
+        vital src=rr color=resp label="RR"
+      vital_group src=nibp layout=bp color=temp label="NIBP"
+      nibp_cycle

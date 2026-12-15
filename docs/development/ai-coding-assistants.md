@@ -1,0 +1,160 @@
+# NexusAI development in Claude Code, Codex, and Kimi Code
+
+The repository exposes the same OS and driver workflows to Visual Studio Code,
+Claude Code, Codex, and Kimi Code. All four use the existing Makefile,
+`tools/nxdrv.py`, `tools/nxdev.py`, and the shared dependency-free CLI at
+`tools/vscode-nexusai/src/cli.js`. The assistants do not need a separate MCP
+server, device agent, API key, or assistant-specific Python package.
+
+## Install everything with one command
+
+From the NexusAI OS repository root, using only Python 3:
+
+```bash
+python3 tools/install_dev_tools.py
+```
+
+Native launchers call the same installer and accept the same options:
+
+- **Windows CMD:** `tools\install_dev_tools.cmd`
+- **Windows PowerShell:**
+  `powershell -ExecutionPolicy Bypass -File .\tools\install_dev_tools.ps1`
+- **macOS:** `./tools/install_dev_tools.command` (also double-clickable)
+- **Linux:** `./tools/install_dev_tools.sh`
+
+On Windows, if directory symlinks are unavailable, the installer automatically
+falls back to standalone skill copies; `--copy` requests that behavior
+explicitly. Native Windows editor/assistant installation does not remove the
+Rust/Clang/QEMU/MicroPython prerequisites for building NexusAI itself.
+
+**Make is not needed to run the installer.** Its internal preflight checks the
+Rust toolchain, targets and components, Node.js 18+, Python `cryptography`,
+QEMU, Clang/`rust-lld`, OpenSSH, the pinned MicroPython tree, and VS Code. A
+missing required prerequisite stops installation **before changing anything**
+and prints the corresponding fix. Missing Make is reported as an OS-build
+requirement but does not block editor/assistant installation.
+
+Check from inside the installer without installing, or run the stricter full
+development check (which requires Make):
+
+```bash
+python3 tools/install_dev_tools.py --check
+python3 tools/check_dev_requirements.py
+```
+
+When Make is available, `make install-dev-tools` and `make check-dev-tools`
+are optional wrappers; the installer never delegates its preflight to Make.
+
+Installation registers the shared skill for Claude Code, Codex, and Kimi Code
+in your user skill directories and installs the packaged VS Code extension
+when a VS Code command-line launcher is available. It is safe to rerun after
+an update. Linked skills immediately follow this checkout; use `--copy` for
+standalone copies instead. Normal installation needs no npm build step because
+it uses the existing VSIX (Node.js remains required by the shared CLI). If the
+VSIX is absent, the installer requires npm and builds it automatically.
+`--skip-requirements` is an explicit editor-only escape hatch and is not
+recommended for OS/driver development.
+
+Preview or remove only tools owned by this installer:
+
+```bash
+python3 tools/install_dev_tools.py --dry-run
+python3 tools/install_dev_tools.py --uninstall
+```
+
+Existing unrelated skills are never overwritten. Use `--skip-vscode` to
+install only assistant skills, or `--home <temporary-directory>` for an
+isolated installation test. After installation, restart an assistant that was
+already running if it does not auto-discover new skills.
+
+## Invoke the project skill
+
+Open the NexusAI OS repository root in the assistant and use:
+
+- **Claude Code:** `/nexusai-os-dev <request>`
+- **Codex:** `$nexusai-os-dev <request>` (or select it through `/skills`)
+- **Kimi Code:** `/skill:nexusai-os-dev <request>`; the shorthand
+  `/nexusai-os-dev` also works when no system command has that name
+
+Codex and Kimi discover `.agents/skills/nexusai-os-dev/SKILL.md` directly.
+Claude Code's `.claude/skills/nexusai-os-dev/SKILL.md` delegates to that same
+canonical file, so workflow and safety updates have one source. Codex metadata
+is in the skill's `agents/openai.yaml`.
+
+The skill can guide kernel feature development, host and QEMU tests, EL0 I2C
+and native EL1 driver generation, signing, MicroPython deployment, and NXDRV
+installation. It preserves strict host-key checking, deployment confirmation,
+driver-scope enforcement, and the native EL1 full-privilege warning.
+
+## Shared command-line interface
+
+The CLI is usable directly by people and automation as well as by the skills:
+
+```bash
+node tools/vscode-nexusai/src/cli.js doctor
+
+node tools/vscode-nexusai/src/cli.js new-driver \
+  --name my-probe --kind el0-i2c --bus virtual0 --address 0x48 \
+  --script-id 40 --version 1
+
+node tools/vscode-nexusai/src/cli.js build-driver --name my-probe
+node tools/vscode-nexusai/src/cli.js sign-driver \
+  --name my-probe --key /path/to/operator-ed25519.pem
+```
+
+Native EL1 generation uses `--kind native-el1 --bus gic` with `--resident`,
+`--irq`, or both. `new-driver` never builds or deploys; `sign-driver` never
+uploads. Device changes use `nxdev` only after explicit target confirmation.
+Private keys are passed by path and are never read by the CLI itself.
+
+Other local commands are `build-kernel` and `test-drivers`, plus the app,
+workflow and package commands (`new-app`, `check-app`, `new-workflow`,
+`check-workflow`, `new-package`, `check-package`, `sign-package` and the
+`push-` / `run-` ones, which reach a device through `nxdev`). Run the CLI
+with `--help` for the complete synopsis.
+
+## Optional Kimi Code plugin commands
+
+Kimi's project skill needs no installation. For namespaced slash commands,
+install the repository's local plugin from within Kimi Code:
+
+```text
+/plugins install /absolute/path/to/OS/integrations/kimi-code/nexusai-os
+/reload
+```
+
+Kimi installs plugins per user, not per project. Installation copies the
+plugin into Kimi's managed plugin directory; reinstall it after changing the
+plugin source. The plugin adds:
+
+- `/nexusai-os:doctor` — check host prerequisites without changing them;
+- `/nexusai-os:new-driver` — generate a driver without deploying;
+- `/nexusai-os:build` — build the kernel or an existing driver;
+- `/nexusai-os:test` — run the tests covering a request;
+- `/nexusai-os:deploy` — sign and deploy an explicitly confirmed package;
+- `/nexusai-os:status` — read device SSH/network status through `nxdev`.
+
+The plugin prompts still read the canonical project skill. Use it only in the
+NexusAI OS repository root.
+
+## Validate or update the integrations
+
+From `tools/vscode-nexusai`, run:
+
+```bash
+npm ci
+npm run verify
+```
+
+The suite checks the shared CLI, Claude/Codex/Kimi files, Kimi placeholder
+safety, platform launchers and Windows path handling, driver generation, real
+EL0/EL1 cross-compilation, and VSIX packaging. The macOS launcher and real
+PowerShell argument forwarding are exercised when available. Native Windows
+CMD and native Linux execution require a Windows or Linux host/container; the
+current development Mac provides neither. No test deploys to a device.
+Assistant invocation syntax follows the
+[Claude Code skills](https://code.claude.com/docs/en/skills),
+[Codex skills](https://developers.openai.com/codex/build-skills), and
+[Kimi Code skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html)
+and [Kimi plugin](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins.html)
+documentation.

@@ -1,0 +1,21 @@
+{
+ "name": "vent",
+ "seed": 21,
+ "signals": {
+  "hr": 76,
+  "spo2": 97,
+  "pr": 76,
+  "etco2": 34,
+  "rr": 14,
+  "pip": 22,
+  "pplat": 18,
+  "peep": 8,
+  "vte": 420,
+  "mv": 5.9,
+  "cdyn": 35,
+  "vent_mode": 1
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

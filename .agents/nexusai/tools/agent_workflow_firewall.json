@@ -1,0 +1,19 @@
+{
+  "name": "agent_workflow_firewall",
+  "description": "Run the firewall rule audit workflow.",
+  "parameters": {},
+  "cli_template": "agent workflow run firewall",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "run the firewall rule audit workflow",
+    "audit firewall rules via workflow"
+  ],
+  "tags": [
+    "agent",
+    "firewall"
+  ],
+  "aliases": [
+    "firewall_audit"
+  ]
+}

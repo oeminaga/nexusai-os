@@ -1,0 +1,9 @@
+// Staff sign-in (2026-11-27).  Operational form; appends one line per entry.
+window "Staff sign-in" accent=blue
+  input #name "Name" max=48
+  select #role "Role" options="Nurse,Doctor,Technician,Student,Other" value=Nurse
+  select #shift "Shift" options="Day,Evening,Night" value=Day
+  row
+    button "Save" on=append:/var/medical/staff.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

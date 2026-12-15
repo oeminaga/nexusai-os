@@ -1,0 +1,6 @@
+// US dual (2026-11-27).  Live frame left, the replayed loop right.
+window "US dual" accent=green
+  alarm_bar
+  row
+    image src=us_frame label="Live" h=340
+    cine src=us_frame fps=10 label="Loop" h=340

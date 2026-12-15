@@ -1,0 +1,14 @@
+{
+ "summary": "Portable ultrasound: live image, depth and gain, cine review.",
+ "keywords": [
+  "ultrasound",
+  "us",
+  "probe",
+  "fast",
+  "scan",
+  "pocus"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

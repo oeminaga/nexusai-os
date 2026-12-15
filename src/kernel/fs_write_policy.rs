@@ -1,0 +1,356 @@
+//! Operator filesystem ACL (2026-10-20, operator directive: "set
+//! permission at file and folder levels").  The pure matching engine lives
+//! here (host-tested); the persisted store, audit rows and CLI verb live in
+//! `kernel::fs_acl` (`acl list|set|remove`, `/etc/agentic/fs_acl.conf`).
+//!
+//! Semantics:
+//!   * Each entry maps a path PREFIX (a file or a folder) to an
+//!     [`Access`] level: `deny` (no read, no write), `ro` (read only),
+//!     `rw` (read + write).
+//!   * The LONGEST matching prefix wins — a specific file entry overrides
+//!     the folder it sits in; on equal length the later entry wins
+//!     (that is how operator entries override the built-in defaults).
+//!   * No match at all ⇒ `ro` (reads are free by default, writes denied).
+//!
+//! The built-in defaults reproduce the 2026-10-20 fixed policy: the
+//! operator data roots are `rw`, everything else falls through to `ro`.
+//!
+//! This gates OPERATOR paths only (console verbs + SFTP).  Kernel-internal
+//! writers never pass through here: OTA writes its slots via `ota.rs`, the
+//! prompt store and agent registry write `/etc/agentic` through their own
+//! encrypted, audited channels, the audit chain appends its own log, and
+//! the pip module store writes its fixed directory.
+//!
+//! Compliance: SOC 2 CC6.1 (least privilege), CC8.1 / ISO 27001 A.8.32
+//! (change management travels the audited `acl` verb, not ad-hoc writes),
+//! IEC 62304 §5.5.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Per-prefix access level.  Order matters for the tie-break: see
+/// [`effective_access`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Deny,
+    Ro,
+    Rw,
+}
+
+impl Access {
+    pub fn label(self) -> &'static str {
+        match self {
+            Access::Deny => "deny",
+            Access::Ro => "ro",
+            Access::Rw => "rw",
+        }
+    }
+}
+
+/// Parse an access token (`ro`/`rw`/`deny`) — public for the `fs acl`
+/// verb; the ACL line parser uses it too.
+pub fn access_parse(tok: &str) -> Option<Access> {
+    match tok {
+        "deny" => Some(Access::Deny),
+        "ro" => Some(Access::Ro),
+        "rw" => Some(Access::Rw),
+        _ => None,
+    }
+}
+
+/// One ACL line: `<access> <path-prefix>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AclEntry {
+    pub access: Access,
+    pub prefix: String,
+}
+
+/// The built-in default entries.  Every folder prefix ends in '/', so
+/// `starts_with` cannot confuse `/var` with `/varx` — component-boundary
+/// safety is structural.  `/agent-chat.py` is the generated-script
+/// persistence target the synthesis flow re-runs; `/videos/` is the media
+/// upload staging root (`make video-push-play` over SFTP).
+pub const DEFAULT_ACL: &[(&str, &str)] = &[
+    ("rw", "/var/"),
+    ("rw", "/rec/"),
+    ("rw", "/sandbox/"),
+    ("rw", "/opt/nxskills/"),
+    // Wasm app store (2026-11-04): `<name>.wasm` + signed `<name>.nsmf`.
+    // Writable so apps can be copied on; capabilities still come only from
+    // the signature (SBX-001), never from being able to write the file.
+    ("rw", "/opt/nxapps/"),
+    // Signed EL0 driver packages (2026-12-02): upload is only staging; every
+    // install still requires an NSMF signature and descriptor-scoped grant.
+    ("rw", "/opt/nxdrivers/"),
+    // Device-trained JSON and signed host-exported sklearn pipelines. Upload
+    // is staging only: host-origin loads still require NXSC ConfigVerify.
+    ("rw", "/opt/nxmodels/"),
+    ("rw", "/videos/"),
+    ("rw", "/agent-chat.py"),
+    // degraded-review m-11 (2026-11-27): directories the mount re-attaches
+    // from a detached cycle land here (`fs::reattach_detached`); a `deny`
+    // the operator had set on their ORIGINAL path does not follow them, so
+    // they are not readable by default either.  The operator opens it
+    // deliberately to review / clean up: `fs acl set /lost+found/ ro|rw`.
+    ("deny", "/lost+found/"),
+];
+
+/// The effective access for `path` over `entries` (defaults included by
+/// the caller via [`default_entries`]): longest matching prefix wins; a
+/// later entry beats an earlier one of the same length; no match ⇒ Ro.
+///
+/// Match rule: a prefix ending in '/' is a FOLDER prefix (plain
+/// `starts_with`).  Any other prefix is a FILE entry — it matches the
+/// exact path, or the path as a folder at a component boundary
+/// (`/etc` covers `/etc/x` but never `/etcx`); this is what keeps the
+/// `/agent-chat.py` file entry from also matching `/agent-chat.py.bak`.
+pub fn effective_access(entries: &[AclEntry], path: &str) -> Access {
+    let mut best: Option<usize> = None;
+    for (i, e) in entries.iter().enumerate() {
+        let p = e.prefix.as_str();
+        let hit = if p.ends_with('/') {
+            path.starts_with(p)
+        } else {
+            path == p
+                || (path.len() > p.len() && path.starts_with(p) && path.as_bytes()[p.len()] == b'/')
+        };
+        if hit {
+            match best {
+                None => best = Some(i),
+                // `>=`: later equal-length entry overrides (operator rules
+                // are appended after the defaults).
+                Some(b) if e.prefix.len() >= entries[b].prefix.len() => best = Some(i),
+                _ => {}
+            }
+        }
+    }
+    best.map_or(Access::Ro, |i| entries[i].access)
+}
+
+/// Segment-level hygiene: dot segments and control bytes are rejected
+/// outright (the SFTP path normalizer does not resolve `..`; the console
+/// resolver does, but the check is cheap).  Same rule as the python
+/// sandbox's `path_is_safe`.
+fn path_segments_clean(path: &str) -> bool {
+    if path.bytes().any(|b| b < 0x20) {
+        return false;
+    }
+    !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+/// The renewed TLS identity certificate (`device_identity::RENEWED_CERT_PATH`
+/// is this constant — one spelling for the writer and the gate).
+pub const TLS_IDENTITY_CERT_PATH: &str = "/etc/agentic/tls_identity_cert.der";
+
+/// Files only the kernel may touch, whatever the operator ACL says (device
+/// users, 2026-11-16 review #7): the user store holds wrapped TOTP secrets
+/// and password hashes, and DELETING it re-opens the first-admin bootstrap.
+/// USB export (2026-11-16): the export manifest (the sha256 the audit rows
+/// cite, and what may leave) and the site settings (plain mode is a
+/// recorded, MFA-approved decision) are kernel-written too. Certificate
+/// bundle state is anti-rollback/revocation evidence: operator replacement,
+/// deletion or an ancestor-directory rename must never lower its floors.
+/// The renewed TLS identity certificate (Plan D Task 3, 2026-11-26) is
+/// adopted only from a verified bundle; an operator write could plant a
+/// certificate the board then serves, so it is kernel-only too (reads are
+/// refused like the bundle files', although it holds no secret).
+pub const KERNEL_ONLY_PATHS: &[&str] = &[
+    "/etc/agentic/users.db",
+    "/etc/agentic/export.db",
+    "/etc/agentic/usb_export.conf",
+    "/etc/agentic/cert_bundle.bin",
+    "/etc/agentic/cert_bundle.state",
+    TLS_IDENTITY_CERT_PATH,
+    // The redundancy group key (2026-12-09): one key opens every member's
+    // frames - never operator-readable (console, SFTP, Python).
+    "/etc/agentic/group/key.bin",
+];
+
+/// Files only the kernel writes (reads stay open).  `/etc/agentic/iolog.conf`
+/// (2026-12-09 security review): the interaction-log level and channels
+/// decide whether content is captured at all; only the Admin-signed-in
+/// `log io config` verb may change them, never a console `write`, SFTP or
+/// Python.
+pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
+    "/etc/agentic/iolog.conf",
+    "/etc/agentic/startup.conf",
+    // Device management (2026-12-13): the replay state and the report the
+    // server reads are the kernel's own words.
+    "/etc/agentic/mdm.state",
+    "/var/nxmdm/report.txt",
+];
+
+/// Folders only the kernel writes into (reads stay open: nothing in them
+/// is secret).  `/etc/agentic/packages` holds installed agent packages
+/// (2026-12-06): the `signed/` half is trusted at boot BECAUSE the install
+/// verb checked a signature and an Admin sign-in before writing it, so no
+/// operator write — console, SFTP or Python, under any ACL entry — may put
+/// a file there (security review 2026-12-06).
+/// `/etc/agentic/group` (2026-12-09): the redundancy group's stored vote and
+/// log; an operator edit could make a member vote twice in one term.
+pub const KERNEL_ONLY_WRITE_DIRS: &[&str] = &["/etc/agentic/packages", "/etc/agentic/group"];
+
+/// `//` collapsed, trailing `/` dropped (root stays `/`).
+fn canonical(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        out.push('/');
+        out.push_str(seg);
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    out
+}
+
+/// Parent folder of an absolute path (`/var/t/a.txt` -> `/var/t`, `/x` ->
+/// `/`); `None` for relative, root, empty or trailing-slash paths.  Used by
+/// the writable `open()` pre-flight (`python::nexusai_fs_write_precheck`).
+pub fn parent_dir(path: &str) -> Option<&str> {
+    if !path.starts_with('/') || path.len() < 2 || path.ends_with('/') {
+        return None;
+    }
+    let i = path.rfind('/')?;
+    Some(if i == 0 { "/" } else { &path[..i] })
+}
+
+/// True when `path` IS a kernel-only file (blocks reads and writes).
+pub fn kernel_only_path(path: &str) -> bool {
+    let c = canonical(path);
+    KERNEL_ONLY_PATHS.iter().any(|k| c == *k)
+}
+
+/// True when `path` is a kernel-only file or one of its ancestor folders —
+/// a write there (mv, rm -r, rmdir) would remove the protected file.
+fn kernel_only_write_target(path: &str) -> bool {
+    let c = canonical(path);
+    let within = |outer: &str, inner: &str| {
+        inner == outer
+            || (inner.starts_with(outer) && inner.as_bytes().get(outer.len()) == Some(&b'/'))
+    };
+    c == "/"
+        || KERNEL_ONLY_PATHS.iter().any(|k| within(&c, k))
+        || KERNEL_ONLY_WRITE_FILES.iter().any(|k| within(&c, k))
+        // The folder, anything inside it, and any ancestor (mv / rm -r of
+        // an ancestor would move or remove it).
+        || KERNEL_ONLY_WRITE_DIRS.iter().any(|d| within(d, &c) || within(&c, d))
+}
+
+/// Where the programs an operator launches by name live (security review
+/// 2026-12-13).  `app run <name>` and an example's bare name run
+/// `/sandbox/<name>/main.py` or `/opt/nxapps/<name>.wasm` at OPERATOR
+/// origin, and both folders are `rw`, so a script acting for the agent
+/// could write the file an operator then runs with rights the agent does
+/// not have.  True for a path whose mutation changes such a program:
+///
+/// - any Python source or bytecode file (`.py`, `.mpy`) under `/sandbox`, at
+///   any depth, and `/sandbox` itself.  Not `main.py` alone (push review
+///   2026-12-13): an app may `import` a module that lies next to it, so a
+///   planted `helper.py` is as much the app's code as `main.py` is;
+/// - `/opt/nxapps` and everything in it (modules and `.nsmf` manifests);
+/// - `/` and `/opt` (a rename of an ancestor carries the store away);
+/// - `/var/nxmdm` and everything in it, and `/var` itself (not a program,
+///   but a signed management profile is acted on like one).
+///
+/// An app's DATA files (`/sandbox/<name>/notes.txt`) are not matched: an
+/// agent-run script may still write those.  The suffix is compared without
+/// case, so `MAIN.PY` is not a way around.
+#[must_use]
+pub fn app_program_target(path: &str) -> bool {
+    let c = canonical(path);
+    let mut parts = c.split('/').filter(|p| !p.is_empty());
+    match parts.next() {
+        None => true,
+        Some("opt") => matches!(parts.next(), None | Some("nxapps")),
+        // The management profile's delivery folder (2026-12-13).  A profile
+        // is applied on its signature alone, so WHO puts a signed file there
+        // and WHEN is the one thing left to control: never the agent, which
+        // could otherwise hold back or re-deliver an operator's signed
+        // profile (a reboot command at a moment of its choosing).
+        Some("var") => matches!(parts.next(), None | Some("nxmdm")),
+        Some("sandbox") => parts.last().is_none_or(|last| {
+            let lower = last.to_ascii_lowercase();
+            lower.ends_with(".py") || lower.ends_with(".mpy")
+        }),
+        _ => false,
+    }
+}
+
+/// A destination inside `/sandbox`.  A whole FOLDER renamed to such a place
+/// brings its `main.py` with it without any write to a path
+/// [`app_program_target`] matches, so a folder rename by the agent is
+/// refused there (`fs_acl::agent_dir_move_refused`).
+#[must_use]
+pub fn inside_sandbox(path: &str) -> bool {
+    let c = canonical(path);
+    let mut parts = c.split('/').filter(|p| !p.is_empty());
+    parts.next() == Some("sandbox") && parts.next().is_some()
+}
+
+/// Gate for resolved/normalized paths (console verbs).
+pub fn console_write_allowed(entries: &[AclEntry], path: &str) -> bool {
+    operator_write_allowed(entries, path)
+}
+
+/// Write gate for client-supplied, possibly unnormalized paths (SFTP).
+pub fn operator_write_allowed(entries: &[AclEntry], path: &str) -> bool {
+    path_segments_clean(path)
+        && !kernel_only_write_target(path)
+        && effective_access(entries, path) == Access::Rw
+}
+
+/// Read gate for operator read paths (cat, editor open, md view, script
+/// run, SFTP open-read/opendir).  Only an explicit `deny` blocks a read.
+pub fn operator_read_allowed(entries: &[AclEntry], path: &str) -> bool {
+    path_segments_clean(path)
+        && !kernel_only_path(path)
+        && effective_access(entries, path) != Access::Deny
+}
+
+/// Parse one `<access> <prefix>` line.  Returns None for blank/comment/
+/// malformed lines — a corrupt line must never take the store down; the
+/// loader reports the count of skipped lines instead.  Prefixes are
+/// absolute paths; folder prefixes conventionally end in '/' but a bare
+/// `/var` works too — the match rule keeps it off `/varx`.
+pub fn parse_acl_line(line: &str) -> Option<AclEntry> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (access_tok, prefix) = line.split_once(' ')?;
+    let access = access_parse(access_tok)?;
+    let prefix = prefix.trim();
+    if !prefix.starts_with('/') || !path_segments_clean(prefix) {
+        return None;
+    }
+    Some(AclEntry {
+        access,
+        prefix: String::from(prefix),
+    })
+}
+
+/// Serialize the operator entries (defaults are NOT persisted).
+pub fn serialize_acl(entries: &[AclEntry]) -> String {
+    let mut out =
+        String::from("# NexusAI operator FS ACL — `acl set|remove`; longest prefix wins\n");
+    for e in entries {
+        out.push_str(e.access.label());
+        out.push(' ');
+        out.push_str(&e.prefix);
+        out.push('\n');
+    }
+    out
+}
+
+/// The default entries as owned structs, for store initialisation.
+pub fn default_entries() -> Vec<AclEntry> {
+    DEFAULT_ACL
+        .iter()
+        .filter_map(|(a, p)| {
+            Some(AclEntry {
+                access: access_parse(a)?,
+                prefix: String::from(*p),
+            })
+        })
+        .collect()
+}

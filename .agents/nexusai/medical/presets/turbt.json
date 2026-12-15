@@ -1,0 +1,22 @@
+{
+ "summary": "TURBT (transurethral resection of bladder tumour): synthetic resectoscope video, a papillary tumour resected with a loop, resection bed, AI-style overlay (demo), anaesthesia vitals, case log. Electrosurgery panel: monopolar / bipolar energy mode, output state, irrigant, return pad, cut and coag power (read-only). Irrigation fluid panel: flow, pressure, volume in and out, fluid deficit (read-only).",
+ "keywords": [
+  "turbt",
+  "transurethral resection of bladder tumour",
+  "transurethral resection of bladder tumor",
+  "bladder tumour",
+  "bladder tumor",
+  "resection",
+  "resectoscope",
+  "bladder cancer",
+  "electrosurgery",
+  "monopolar",
+  "bipolar",
+  "diathermy",
+  "irrigation",
+  "fluid deficit"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "turbt"
+}

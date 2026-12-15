@@ -1,0 +1,4 @@
+group bench-1: 3 members, 1 failure domain, witness none
+  member hang or crash: survived (automatic takeover)
+  board, card or power fault: NOT survived (losing 'board-a' removes 3 of 3 voters)
+  repeatable software bug: NOT survived (identical software on every member)

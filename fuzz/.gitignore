@@ -1,0 +1,8 @@
+target
+artifacts
+corpus/*
+!corpus/hl7_parser/
+corpus/hl7_parser/*
+# One synthetic seed is committed: src/kernel/hl7_msg.rs include_bytes!s it in
+# a host test, so a fresh clone must have it (tools/fuzz_seed_hl7.rs writes it).
+!corpus/hl7_parser/seed_oru_r01.bin

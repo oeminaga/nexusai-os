@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>NexusAI OS Management API — Swagger UI</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!--
+    Pinned Swagger UI 5.17.14 (released 2024-08-27).
+    Subresource Integrity (SRI) hashes verify the bundle has not been
+    tampered with by the CDN.  Update the version + hashes together when
+    upgrading.
+  -->
+  <link rel="stylesheet"
+        href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css"
+        integrity="sha384-vw1Eq1eW7wHE4p/h+IlZIZbb1nYpe9Z9b0i+HlFm2tH9aEVvaDKaltZPVvGNeKjy"
+        crossorigin="anonymous">
+  <style>
+    body { margin: 0; background: #fafafa; font-family: -apple-system, system-ui, sans-serif; }
+    #header {
+      background: #1b1f23; color: #fff;
+      padding: 14px 20px;
+      display: flex; align-items: center; justify-content: space-between;
+      border-bottom: 1px solid #444;
+    }
+    #header h1 { margin: 0; font-size: 17px; font-weight: 600; }
+    #header span.version {
+      background: #0fae73; color: #000; padding: 2px 8px;
+      border-radius: 3px; font-size: 12px; font-weight: 600;
+      margin-left: 12px;
+    }
+    #header a { color: #84d3ff; text-decoration: none; font-size: 13px; }
+    #header a:hover { text-decoration: underline; }
+    #header nav a { margin-left: 16px; }
+    #swagger-ui { max-width: 1280px; margin: 0 auto; }
+    .topbar { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="header">
+    <h1>
+      NexusAI OS Management API
+      <span class="version">v1</span>
+    </h1>
+    <nav>
+      <a href="redoc.html">ReDoc</a>
+      <a href="README.md">README</a>
+      <a href="QUICKSTART.md">Quickstart</a>
+      <a href="schema.graphql">GraphQL SDL</a>
+      <a href="postman_collection.json">Postman</a>
+    </nav>
+  </div>
+
+  <div id="swagger-ui"></div>
+
+  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"
+          integrity="sha384-VPKcTV2nNdTsQrXEkjs5Qhz0AElKCKVIOzxpFJVDqotZkyx1Eb2/ZmlabK+SVmZv"
+          crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-standalone-preset.js"
+          integrity="sha384-Cz1NofYM9kmVGFwlQyx8mFTsdaezAkQy+klG9jdLoHXcW1J1MYHtZqXfyXbRuAOg"
+          crossorigin="anonymous"></script>
+  <script>
+    // The default URL points at the local YAML file (works file://).  Override
+    // with ?url=https://sensor-01.local:8443/api/v1/openapi.yaml to point Swagger
+    // UI at a live device's served spec.
+    const params = new URLSearchParams(window.location.search);
+    const specUrl = params.get('url') || 'openapi.yaml';
+
+    window.onload = function() {
+      window.ui = SwaggerUIBundle({
+        url: specUrl,
+        dom_id: '#swagger-ui',
+        deepLinking: true,
+        defaultModelsExpandDepth: 1,
+        defaultModelExpandDepth: 1,
+        docExpansion: 'list',
+        filter: true,
+        showExtensions: true,
+        showCommonExtensions: true,
+        tryItOutEnabled: true,
+        // Persist the operator's selected auth across page reloads when the
+        // Swagger UI "Authorize" button is used to attach a bearer / API key
+        // (mTLS itself is handled by the browser cert store, not Swagger UI).
+        persistAuthorization: true,
+        presets: [
+          SwaggerUIBundle.presets.apis,
+          SwaggerUIStandalonePreset
+        ],
+        plugins: [
+          SwaggerUIBundle.plugins.DownloadUrl
+        ],
+      });
+    };
+  </script>
+</body>
+</html>

@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window
+  trend_table src="hr,,spo2"

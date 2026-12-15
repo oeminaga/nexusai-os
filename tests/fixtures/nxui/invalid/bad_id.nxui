@@ -1,0 +1,3 @@
+// expect: 3 bad-id
+window
+  input #Pulse

@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>System audit chain</h1>
+<p class="muted">The platform's own hash-chained audit chain: operator accounts, console overrides, break-glass resets and issuer registrations. No tenant admin can read it. Audit details and hash material other than the chain head are not rendered here. The console reads it too: <code>certsvc audit verify --system</code>, <code>certsvc audit export --system &lt;out.csv&gt;</code>.</p>
+<section class="card" aria-labelledby="verify-heading">
+  <h2 id="verify-heading">Verification</h2>
+  {% if verified %}
+  <p id="system-chain-verdict">Verified: <strong id="system-chain-rows">{{ rows }}</strong> rows, chain head <code id="system-chain-head">{{ head }}</code>.</p>
+  {% else %}
+  <p class="error" id="system-chain-verdict" role="alert">The chain is {{ verdict }}; {{ rows }} rows before it verify.</p>
+  {% endif %}
+  <p><a href="/portal/operators/audit.csv">Download the full system chain (CSV with chain head)</a></p>
+</section>
+<div class="table-wrap">
+<table>
+  <caption>Latest {{ entries.len() }} events</caption>
+  <thead><tr><th>Event</th><th>Actor</th><th>Action</th><th>Outcome</th><th>Certificate serial</th><th>Created</th></tr></thead>
+  <tbody>
+  {% for entry in entries %}
+    <tr>
+      <td data-label="Event">{{ entry.id }}</td>
+      <td data-label="Actor">{{ entry.actor }}</td>
+      <td data-label="Action">{{ entry.action }}</td>
+      <td data-label="Outcome">{{ entry.outcome }}</td>
+      <td data-label="Certificate serial">{% if let Some(serial) = entry.certificate_serial %}<code>{{ serial }}</code>{% else %}None{% endif %}</td>
+      <td data-label="Created">{{ entry.created_at }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

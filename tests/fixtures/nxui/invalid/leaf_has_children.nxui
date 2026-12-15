@@ -1,0 +1,4 @@
+// expect: 4 leaf-has-children
+window
+  button "a"
+    label "b"

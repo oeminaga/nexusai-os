@@ -1,0 +1,91 @@
+# Official NexusAI OS board images (image library, spec
+# docs/superpowers/specs/2026-11-01-image-library-design.md).  The build job has
+# read-only permissions; a separate job signs the image keyless (as release.yml
+# does), builds its manifest and attaches everything to the GitHub Release.
+# First board: orangepi-5b.  All `uses:` are SHA-pinned
+# (tools/ci/check_workflow_policy.py).
+name: images
+
+# Manual only (no automatic tag trigger) until the filesystem-seed policy for public
+# images is decided: `make image-orangepi-5b` generates a random seed and
+# bakes it into the kernel, so a published image would contain that seed.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g., v0.7.0)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-orangepi-5b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      BOARD: orangepi-5b
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-pinned
+      - uses: ./.github/actions/setup-micropython
+      - name: Assert the build has no provisioning inputs
+        run: |
+          for v in NEXUSAI_FS_KEY_SEED_PATH NEXUSAI_TLS_CERT_PEM_PATH NEXUSAI_TLS_KEY_PEM_PATH NEXUSAI_CA_CERT_PEM_PATH NEXUSAI_SSH_HOST_KEY_PATH; do
+            if [ -n "${!v:-}" ]; then echo "$v is set: official images carry no provisioning material" >&2; exit 1; fi
+          done
+      - name: Build the image
+        run: make image-orangepi-5b
+      - name: Name the image
+        run: |
+          IMG="nexusai-${BOARD}-${TAG}.img"
+          cp ".state/rk3588-boot/nexusai-5b.img" "$IMG"
+          echo "IMG=$IMG" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: image-${{ env.BOARD }}
+          path: ${{ env.IMG }}
+          if-no-files-found: error
+
+  release-orangepi-5b:
+    needs: build-orangepi-5b
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write       # cosign keyless OIDC
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      BOARD: orangepi-5b
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: image-${{ env.BOARD }}
+      - name: Checksum
+        run: |
+          IMG="nexusai-${BOARD}-${TAG}.img"
+          sha256sum "$IMG" > "SHA256SUMS-${BOARD}"
+          echo "IMG=$IMG" >> "$GITHUB_ENV"
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Sign the image (keyless)
+        run: cosign sign-blob --yes --output-signature "${IMG}.sig" --output-certificate "${IMG}.pem" "$IMG"
+      - name: Build the manifest
+        run: |
+          python3 tools/images/make_manifest.py --board "$BOARD" --tag "$TAG" --image "$IMG" \
+            --repo-url "https://github.com/${GITHUB_REPOSITORY}" --out "manifest-${BOARD}.json"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ env.TAG }}
+          files: |
+            ${{ env.IMG }}
+            ${{ env.IMG }}.sig
+            ${{ env.IMG }}.pem
+            SHA256SUMS-${{ env.BOARD }}
+            manifest-${{ env.BOARD }}.json

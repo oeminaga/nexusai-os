@@ -1,0 +1,1375 @@
+{
+ "version": 1,
+ "signoff": {
+  "signer": "Okyaz Eminaga, MD",
+  "date": "2026-11-06",
+  "scope": "alarm limits of every catalog signal and the required readings of every preset, as written at origin/main 4548d632"
+ },
+ "signals": [
+  {
+   "id": "ecg_ii",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "II",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_v5",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "V5",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "hr",
+   "kind": "numeric",
+   "unit": "bpm",
+   "label": "HR ECG",
+   "color": "ecg",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 50,
+     "hi": 120,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "pleth",
+   "kind": "wave",
+   "unit": "a.u.",
+   "label": "Pleth",
+   "color": "spo2",
+   "rate_hz": 100,
+   "range": [
+    0,
+    1
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "spo2",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "SpO2",
+   "color": "spo2",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 90,
+     "prio": "med"
+    },
+    {
+     "lo": 85,
+     "prio": "high"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "pr",
+   "kind": "numeric",
+   "unit": "bpm",
+   "label": "PR SpO2",
+   "color": "spo2",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 50,
+     "hi": 120,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "pi",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "PI",
+   "color": "spo2",
+   "digits": 1,
+   "placeholder": false
+  },
+  {
+   "id": "nibp",
+   "kind": "group",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "NIBP",
+   "color": "temp",
+   "parts": [
+    "sys",
+    "dia",
+    "map"
+   ],
+   "limits": [
+    {
+     "lo": 90,
+     "hi": 160,
+     "prio": "med",
+     "part": "sys"
+    },
+    {
+     "lo": 65,
+     "hi": 110,
+     "prio": "med",
+     "part": "map"
+    }
+   ],
+   "stale_ms": 600000,
+   "placeholder": false,
+   "cycle_s": 300
+  },
+  {
+   "id": "abp",
+   "kind": "group",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "ABP",
+   "color": "art",
+   "parts": [
+    "sys",
+    "dia",
+    "map"
+   ],
+   "limits": [
+    {
+     "lo": 65,
+     "hi": 110,
+     "prio": "med",
+     "part": "map"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "abp_wave",
+   "kind": "wave",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "ABP",
+   "color": "art",
+   "rate_hz": 125,
+   "range": [
+    0,
+    200
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "co2_wave",
+   "kind": "wave",
+   "unit": "mmHg",
+   "quantity": "co2",
+   "label": "CO2",
+   "color": "co2",
+   "rate_hz": 25,
+   "range": [
+    0,
+    50
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "etco2",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "co2",
+   "label": "EtCO2",
+   "color": "co2",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 30,
+     "hi": 45,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "rr",
+   "kind": "numeric",
+   "unit": "rpm",
+   "label": "RR",
+   "color": "resp",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 8,
+     "hi": 25,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "resp_wave",
+   "kind": "wave",
+   "unit": "a.u.",
+   "label": "Resp",
+   "color": "resp",
+   "rate_hz": 25,
+   "range": [
+    -1,
+    1
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "temp_core",
+   "kind": "numeric",
+   "unit": "°C",
+   "quantity": "temperature",
+   "label": "Temp core",
+   "color": "temp",
+   "digits": 1,
+   "limits": [
+    {
+     "lo": 36.0,
+     "hi": 38.0,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "temp_skin",
+   "kind": "numeric",
+   "unit": "°C",
+   "quantity": "temperature",
+   "label": "Temp skin",
+   "color": "temp",
+   "digits": 1,
+   "placeholder": false
+  },
+  {
+   "id": "mac",
+   "kind": "numeric",
+   "unit": "MAC",
+   "label": "MAC",
+   "color": "gray",
+   "digits": 1,
+   "limits": [
+    {
+     "lo": 0.7,
+     "hi": 1.3,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "bis",
+   "kind": "numeric",
+   "unit": "",
+   "label": "BIS",
+   "color": "eeg",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 40,
+     "hi": 60,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "tof_ratio",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "TOF ratio",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "eeg_fp1",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "Fp1",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_fp2",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "Fp2",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "emg_wave",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "EMG",
+   "color": "gray",
+   "rate_hz": 250,
+   "range": [
+    -500,
+    500
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eda",
+   "kind": "numeric",
+   "unit": "µS",
+   "label": "EDA",
+   "color": "gray",
+   "digits": 1,
+   "placeholder": false
+  },
+  {
+   "id": "hrv_rmssd",
+   "kind": "numeric",
+   "unit": "ms",
+   "label": "HRV RMSSD",
+   "color": "ecg",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "cgm",
+   "kind": "numeric",
+   "unit": "mg/dL",
+   "quantity": "glucose",
+   "label": "Glucose",
+   "color": "gray",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 70,
+     "hi": 180,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "uo",
+   "kind": "numeric",
+   "unit": "mL/h",
+   "label": "UO",
+   "color": "gray",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 30,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ebl",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "EBL",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "infusion_1",
+   "kind": "group",
+   "unit": "mL/h",
+   "label": "Infusion 1",
+   "color": "gray",
+   "parts": [
+    "rate",
+    "total"
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "infusion_2",
+   "kind": "group",
+   "unit": "mL/h",
+   "label": "Infusion 2",
+   "color": "gray",
+   "parts": [
+    "rate",
+    "total"
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "infusion_3",
+   "kind": "group",
+   "unit": "mL/h",
+   "label": "Infusion 3",
+   "color": "gray",
+   "parts": [
+    "rate",
+    "total"
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "infusion_4",
+   "kind": "group",
+   "unit": "mL/h",
+   "label": "Infusion 4",
+   "color": "gray",
+   "parts": [
+    "rate",
+    "total"
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "cvp",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "CVP",
+   "color": "cvp",
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 2,
+     "hi": 12,
+     "prio": "med"
+    }
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "cvp_wave",
+   "kind": "wave",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "CVP",
+   "color": "cvp",
+   "rate_hz": 100,
+   "range": [
+    0,
+    40
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_i",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "I",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_iii",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "III",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_avr",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "aVR",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_avl",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "aVL",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_avf",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "aVF",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_v1",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "V1",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_v2",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "V2",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_v3",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "V3",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_v4",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "V4",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecg_v6",
+   "kind": "wave",
+   "unit": "mV",
+   "label": "V6",
+   "color": "ecg",
+   "rate_hz": 250,
+   "range": [
+    -2.5,
+    2.5
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_f3",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "F3",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_f4",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "F4",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_c3",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "C3",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_c4",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "C4",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_o1",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "O1",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "eeg_o2",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "O2",
+   "color": "eeg",
+   "rate_hz": 128,
+   "range": [
+    -100,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "sef",
+   "kind": "numeric",
+   "unit": "Hz",
+   "label": "SEF",
+   "color": "eeg",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "sr",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "SR",
+   "color": "eeg",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "sqi",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "SQI",
+   "color": "eeg",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "paw_wave",
+   "kind": "wave",
+   "unit": "cmH2O",
+   "label": "Paw",
+   "color": "co2",
+   "rate_hz": 50,
+   "range": [
+    0,
+    40
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "flow_wave",
+   "kind": "wave",
+   "unit": "L/min",
+   "label": "Flow",
+   "color": "resp",
+   "rate_hz": 50,
+   "range": [
+    -60,
+    60
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "vol_wave",
+   "kind": "wave",
+   "unit": "mL",
+   "label": "Vol",
+   "color": "gray",
+   "rate_hz": 50,
+   "range": [
+    0,
+    800
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "pip",
+   "kind": "numeric",
+   "unit": "cmH2O",
+   "label": "PIP",
+   "color": "co2",
+   "placeholder": false,
+   "digits": 0,
+   "limits": [
+    {
+     "hi": 35,
+     "prio": "med"
+    }
+   ]
+  },
+  {
+   "id": "pplat",
+   "kind": "numeric",
+   "unit": "cmH2O",
+   "label": "Pplat",
+   "color": "co2",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "peep",
+   "kind": "numeric",
+   "unit": "cmH2O",
+   "label": "PEEP",
+   "color": "co2",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "vte",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "VTe",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "mv",
+   "kind": "numeric",
+   "unit": "L/min",
+   "label": "MV",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "cdyn",
+   "kind": "numeric",
+   "unit": "mL/cmH2O",
+   "label": "Cdyn",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "vent_mode",
+   "kind": "state",
+   "unit": "",
+   "label": "Vent",
+   "color": "co2",
+   "map": {
+    "0": "VC",
+    "1": "PC",
+    "2": "SIMV",
+    "3": "CPAP"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "icp",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "ICP",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0,
+   "limits": [
+    {
+     "hi": 20,
+     "prio": "med"
+    }
+   ]
+  },
+  {
+   "id": "icp_wave",
+   "kind": "wave",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "ICP",
+   "color": "gray",
+   "rate_hz": 100,
+   "range": [
+    0,
+    40
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "cpp",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "CPP",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 60,
+     "prio": "med"
+    }
+   ]
+  },
+  {
+   "id": "eog_wave",
+   "kind": "wave",
+   "unit": "µV",
+   "label": "EOG",
+   "color": "gray",
+   "rate_hz": 128,
+   "range": [
+    -200,
+    200
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "resp_effort_chest",
+   "kind": "wave",
+   "unit": "a.u.",
+   "label": "Chest",
+   "color": "resp",
+   "rate_hz": 25,
+   "range": [
+    -1,
+    1
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "resp_effort_abd",
+   "kind": "wave",
+   "unit": "a.u.",
+   "label": "Abd",
+   "color": "resp",
+   "rate_hz": 25,
+   "range": [
+    -1,
+    1
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "posture",
+   "kind": "state",
+   "unit": "",
+   "label": "Posture",
+   "color": "gray",
+   "map": {
+    "0": "Supine",
+    "1": "Left",
+    "2": "Right",
+    "3": "Prone"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "sleep_stage",
+   "kind": "state",
+   "unit": "",
+   "label": "Sleep",
+   "color": "eeg",
+   "map": {
+    "0": "W",
+    "1": "N1",
+    "2": "N2",
+    "3": "N3",
+    "4": "REM"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "fhr",
+   "kind": "wave",
+   "unit": "bpm",
+   "label": "FHR",
+   "color": "ecg",
+   "rate_hz": 4,
+   "range": [
+    50,
+    210
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "toco",
+   "kind": "wave",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "TOCO",
+   "color": "gray",
+   "rate_hz": 4,
+   "range": [
+    0,
+    100
+   ],
+   "placeholder": false
+  },
+  {
+   "id": "ecmo_flow",
+   "kind": "numeric",
+   "unit": "L/min",
+   "label": "ECMO flow",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "ecmo_rpm",
+   "kind": "numeric",
+   "unit": "RPM",
+   "label": "Pump RPM",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "p_pre",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "P pre",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "p_post",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "P post",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "svo2",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "SvO2",
+   "color": "cvp",
+   "placeholder": false,
+   "digits": 0,
+   "limits": [
+    {
+     "lo": 60,
+     "prio": "med"
+    }
+   ]
+  },
+  {
+   "id": "pump_state",
+   "kind": "state",
+   "unit": "",
+   "label": "Pump",
+   "color": "gray",
+   "map": {
+    "0": "Running",
+    "1": "Clamped",
+    "2": "Stopped"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "blood_flow",
+   "kind": "numeric",
+   "unit": "mL/min",
+   "label": "Blood flow",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "uf_rate",
+   "kind": "numeric",
+   "unit": "mL/h",
+   "label": "UF rate",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "p_access",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "P access",
+   "color": "art",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "p_return",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "P return",
+   "color": "cvp",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "uf_total",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "UF total",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "aug_dia",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "Aug dia",
+   "color": "art",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "iabp_ratio",
+   "kind": "numeric",
+   "unit": "ratio",
+   "label": "IABP",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "lvad_flow",
+   "kind": "numeric",
+   "unit": "L/min",
+   "label": "LVAD flow",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "lvad_speed",
+   "kind": "numeric",
+   "unit": "RPM",
+   "label": "LVAD speed",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "lvad_power",
+   "kind": "numeric",
+   "unit": "W",
+   "label": "LVAD power",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "pace_rate",
+   "kind": "numeric",
+   "unit": "ppm",
+   "label": "Pace rate",
+   "color": "ecg",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "incub_temp",
+   "kind": "numeric",
+   "unit": "°C",
+   "quantity": "temperature",
+   "label": "Incubator",
+   "color": "temp",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "incub_humidity",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "Humidity",
+   "color": "temp",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "incub_o2",
+   "kind": "numeric",
+   "unit": "%",
+   "label": "Incub O2",
+   "color": "spo2",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "steps",
+   "kind": "numeric",
+   "unit": "steps",
+   "label": "Steps",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "weight",
+   "kind": "numeric",
+   "unit": "kg",
+   "label": "Weight",
+   "color": "gray",
+   "placeholder": false,
+   "digits": 1
+  },
+  {
+   "id": "rhr",
+   "kind": "numeric",
+   "unit": "bpm",
+   "label": "Resting HR",
+   "color": "ecg",
+   "placeholder": false,
+   "digits": 0
+  },
+  {
+   "id": "labs",
+   "kind": "table",
+   "unit": "",
+   "label": "Labs",
+   "color": "gray",
+   "placeholder": false
+  },
+  {
+   "id": "us_frame",
+   "kind": "frame",
+   "unit": "",
+   "label": "US",
+   "color": "gray",
+   "placeholder": false
+  },
+  {
+   "id": "photo",
+   "kind": "frame",
+   "unit": "",
+   "label": "Photo",
+   "color": "gray",
+   "placeholder": false
+  },
+  {
+   "id": "blood_loss",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "Blood loss",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "devices",
+   "kind": "table",
+   "unit": "",
+   "label": "Devices",
+   "color": "gray",
+   "placeholder": false
+  },
+  {
+   "id": "scope",
+   "kind": "frame",
+   "unit": "",
+   "label": "Scope",
+   "color": "gray",
+   "placeholder": false
+  },
+  {
+   "id": "us_depth_cm",
+   "kind": "numeric",
+   "unit": "cm",
+   "label": "Depth",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "us_gain_db",
+   "kind": "numeric",
+   "unit": "dB",
+   "label": "Gain",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "esu_mode",
+   "kind": "state",
+   "unit": "",
+   "label": "Energy",
+   "color": "gray",
+   "map": {
+    "0": "Monopolar",
+    "1": "Bipolar"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "esu_output",
+   "kind": "state",
+   "unit": "",
+   "label": "Output",
+   "color": "co2",
+   "map": {
+    "0": "Standby",
+    "1": "Cut",
+    "2": "Coag"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "esu_cut_w",
+   "kind": "numeric",
+   "unit": "W",
+   "label": "Cut",
+   "color": "co2",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "esu_coag_w",
+   "kind": "numeric",
+   "unit": "W",
+   "label": "Coag",
+   "color": "cvp",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "irrigant",
+   "kind": "state",
+   "unit": "",
+   "label": "Irrigant",
+   "color": "gray",
+   "map": {
+    "0": "Glycine",
+    "1": "Saline",
+    "2": "Sorbit/mann",
+    "3": "Water"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "return_pad",
+   "kind": "state",
+   "unit": "",
+   "label": "Return pad",
+   "color": "gray",
+   "map": {
+    "0": "Not needed",
+    "1": "Contact OK",
+    "2": "CHECK PAD"
+   },
+   "placeholder": false
+  },
+  {
+   "id": "irrig_flow",
+   "kind": "numeric",
+   "unit": "mL/min",
+   "label": "Irrig flow",
+   "color": "cvp",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "irrig_pressure",
+   "kind": "numeric",
+   "unit": "mmHg",
+   "quantity": "pressure",
+   "label": "Irrig press",
+   "color": "cvp",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "irrig_in",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "Irrig in",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "irrig_out",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "Irrig out",
+   "color": "gray",
+   "digits": 0,
+   "placeholder": false
+  },
+  {
+   "id": "irrig_deficit",
+   "kind": "numeric",
+   "unit": "mL",
+   "label": "Deficit",
+   "color": "co2",
+   "digits": 0,
+   "placeholder": false
+  }
+ ]
+}

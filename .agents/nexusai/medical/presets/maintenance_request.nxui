@@ -1,0 +1,10 @@
+// Maintenance (2026-11-27).  Operational form; appends one line per entry.
+window "Maintenance" accent=blue
+  input #device "Device ID" max=24
+  input #location "Location" max=32
+  textarea #problem "Problem" rows=3 max=200
+  select #priority "Priority" options="Low,Normal,Urgent" value=Normal
+  row
+    button "Save" on=append:/var/medical/maintenance.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

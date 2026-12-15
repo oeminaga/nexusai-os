@@ -1,0 +1,31 @@
+#!/usr/bin/expect -f
+set timeout 10
+spawn ssh -p 2222 root@127.0.0.1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password
+expect "password:"
+send "edgeos\r"
+expect "edgeos>"
+send "python\r"
+expect ">>>"
+
+send "import os\r"
+expect ">>>"
+
+send "os.mkdir('test1')\r"
+expect ">>>"
+
+send "os.rename('test1', 'test2')\r"
+expect ">>>"
+
+send "os.stat('test2')\r"
+expect ">>>"
+
+send "os.rmdir('test2')\r"
+expect ">>>"
+
+send "os.listdir('.')\r"
+expect ">>>"
+
+send "\x04"
+expect "edgeos>"
+send "poweroff\r"
+expect eof

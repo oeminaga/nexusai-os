@@ -1,0 +1,1 @@
+{"summary": "Transport monitor: ECG, pleth and ABP waves with extra-large HR, SpO2 and NIBP for glance reading during patient transport.", "keywords": ["transport","transfer","ambulance","portable","patient transport","monitor"], "family": "monitoring", "required": ["hr","spo2","nibp"], "demo_scenario": "demo"}

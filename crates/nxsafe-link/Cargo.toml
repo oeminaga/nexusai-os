@@ -1,0 +1,21 @@
+[package]
+name = "nxsafe-link"
+version = "0.1.0"
+edition = "2021"
+# Conservative floor so a Ferrocene release can build the crate; it must also
+# build on the kernel's pinned toolchain.  Re-check when the Ferrocene release
+# is chosen (safety-link plan, Global Constraints).
+rust-version = "1.82"
+license = "GPL-2.0-only"
+publish = false
+description = "Safety link protocol shared by the NexusAI host and the safety MCU"
+
+# The library has NO dependencies (spec section 7: `core` only, no alloc).
+[dependencies]
+
+# Reference implementations the tests check against; never linked into the
+# library.  Same versions as the kernel's own SOUP entries.
+[dev-dependencies]
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+hkdf = { version = "0.12", default-features = false }

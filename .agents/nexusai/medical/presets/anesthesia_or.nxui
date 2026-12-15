@@ -1,0 +1,20 @@
+// Anesthesia OR monitor (2026-11-04, spec §5).  Waves left, vitals right; limits are the catalog limits (no lo/hi).
+window "Anesthesia OR" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=108
+      wave src=ecg_v5 speed=25 scale=10 color=ecg label="ECG V5" h=108
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=108
+      wave src=abp_wave speed=25 scale=auto color=art label="ABP" h=108
+      wave src=co2_wave speed=12.5 scale=auto color=co2 label="Capnogram" h=108
+    grid cols=3 gap=8
+      vital src=hr color=ecg label="HR ECG"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital_group src=nibp layout=bp color=temp label="NIBP"
+      vital_group src=abp layout=bp color=art label="ABP"
+      vital src=etco2 color=co2 label="EtCO2"
+      vital src=mac color=gray label="MAC"
+      vital src=bis color=eeg label="BIS"
+      vital src=tof_ratio color=gray label="TOF ratio"
+      vital src=temp_core digits=1 color=temp label="Temp core"

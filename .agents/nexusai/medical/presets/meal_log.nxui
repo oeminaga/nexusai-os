@@ -1,0 +1,9 @@
+// Meal log (2026-11-27).  Operational form; appends one line per entry.
+window "Meal log" accent=blue
+  input #mrn "MRN" max=24
+  select #meal "Meal" options="Breakfast,Lunch,Dinner,Snack" value=Breakfast
+  select #eaten "Eaten" options="All,Most,Half,Little,None" value=All
+  row
+    button "Save" on=append:/var/medical/meals.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

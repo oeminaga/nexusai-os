@@ -1,0 +1,6 @@
+// US review (spec §5, phase 4).
+window "US review" accent=green
+  alarm_bar
+  row
+    thumbs src=us_frame cols=3 label="Saved frames" h=260
+    cine src=us_frame fps=6 label="Cine" h=260

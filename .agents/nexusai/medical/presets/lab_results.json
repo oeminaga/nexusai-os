@@ -1,0 +1,13 @@
+{
+ "summary": "Point-of-care results table with H/L/critical flags.",
+ "keywords": [
+  "labs",
+  "lab results",
+  "blood gas",
+  "electrolytes",
+  "results"
+ ],
+ "family": "monitoring",
+ "required": [],
+ "demo_scenario": "icu"
+}

@@ -1,0 +1,125 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag (e.g., v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+  id-token: write       # for cosign keyless OIDC
+  attestations: write   # for SLSA / in-toto
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.hash.outputs.digest }}
+      base64-subjects: ${{ steps.hash.outputs.base64-subjects }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
+      - uses: ./.github/actions/rust-pinned
+      - uses: ./.github/actions/setup-micropython
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Build release
+        run: cargo build --locked --target aarch64-unknown-none --release
+
+      - name: Generate SBOM for release
+        env:
+          REF: ${{ inputs.version || github.ref_name }}
+        run: |
+          cargo install --locked cargo-cyclonedx cargo-sbom
+          bash tools/compliance/generate_sbom.sh "$REF"
+
+      - name: Compute artifact digest
+        id: hash
+        # NOTE: slsa-github-generator's `generator_generic_slsa3.yml` expects
+        # `base64-subjects` to be a base64-encoded SHA256SUMS-style document
+        # (one `<sha256>  <name>` line per artifact). The original plan passed
+        # the raw hex digest, which the generator rejects. We emit both:
+        #   - `digest`          (raw hex, retained for downstream consumers)
+        #   - `base64-subjects` (correctly formatted input for the generator)
+        run: |
+          set -euo pipefail
+          ARTIFACT="target/aarch64-unknown-none/release/nexusai"
+          if [ ! -f "${ARTIFACT}" ]; then
+            echo "::error::release artifact missing at ${ARTIFACT}"
+            ls -la target/aarch64-unknown-none/release/ || true
+            exit 1
+          fi
+          ARTIFACT_NAME="$(basename "${ARTIFACT}")"
+          DIGEST="$(sha256sum "${ARTIFACT}" | awk '{print $1}')"
+          echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          printf '%s  %s\n' "${DIGEST}" "${ARTIFACT_NAME}" > release.sha256
+          B64="$(printf '%s  %s\n' "${DIGEST}" "${ARTIFACT_NAME}" | base64 -w0)"
+          echo "base64-subjects=${B64}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-binary
+          path: |
+            target/aarch64-unknown-none/release/*
+            release.sha256
+            dist/sbom/${{ inputs.version || github.ref_name }}/
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: release-binary, path: release-binary }
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Sign release artifacts (keyless OIDC)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          set -euo pipefail
+          cd release-binary
+          for f in target/aarch64-unknown-none/release/*; do
+            if [ -f "$f" ]; then
+              cosign sign-blob --yes "$f" \
+                --output-signature "$(basename "$f").sig" \
+                --output-certificate "$(basename "$f").pem"
+            fi
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cosign-signatures
+          path: |
+            release-binary/**/*.sig
+            release-binary/**/*.pem
+
+  provenance:
+    needs: build
+    permissions:
+      actions: read
+      id-token: write
+      contents: write
+    # Pinned to v2.0.0 per the SDLC plan. The reusable workflow consumes
+    # `base64-subjects` as a base64 SHA256SUMS-style document (see build.hash).
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.0.0
+    with:
+      base64-subjects: ${{ needs.build.outputs.base64-subjects }}
+      upload-assets: true
+
+  publish:
+    needs: [sign, provenance]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            release-binary/**/*
+            cosign-signatures/**/*
+          generate_release_notes: true

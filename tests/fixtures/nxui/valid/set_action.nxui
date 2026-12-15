@@ -1,0 +1,14 @@
+window "3D Viewer" accent=blue
+  view3d #view h=400 spin=on
+  row
+    button #left "<" on=set:view:left
+    button #right ">" on=set:view:right
+    button "Reset" on=set:view:reset
+  row
+    select #model "Model" options="cube,pyramid,sphere" on=set:view:model={value}
+    toggle #spin "Spin" value=on on=set:view:spin={value}
+    toggle #wire "Wireframe" on=set:view:wire={value}
+  row
+    button #hello "Hello" on="set:out:Hello there"
+    button "Close" on=quit
+  label #out "-"

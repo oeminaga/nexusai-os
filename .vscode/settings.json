@@ -1,0 +1,16 @@
+{
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/compile_commands.json",
+    "files.associations": {
+        "**/micropython_port/*.h": "c",
+        "**/third_party/micropython/**/*.h": "c"
+    },
+    // Tell rust-analyzer to only check the kernel binary (bare-metal target).
+    // This prevents it from applying aarch64-unknown-none to [[test]] targets,
+    // which require the host std library to compile.
+    "rust-analyzer.check.overrideCommand": [
+        "cargo", "check",
+        "--message-format=json",
+        "--target", "aarch64-unknown-none",
+        "--lib", "--bins"
+    ]
+}

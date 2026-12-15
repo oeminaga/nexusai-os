@@ -1,0 +1,15 @@
+// Cardiac support (spec §5, phase 3).
+window "Cardiac support" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave src=ecg_ii speed=25 color=ecg label="ECG II" h=110
+      wave src=abp_wave speed=25 color=art label="ABP" h=110
+    grid cols=2
+      vital src=hr color=ecg label="HR"
+      vital src=aug_dia color=art label="Aug dia"
+      vital src=iabp_ratio color=gray label="IABP 1:x"
+      vital src=lvad_flow color=gray label="LVAD flow"
+      vital src=lvad_speed color=gray label="LVAD RPM"
+      vital src=lvad_power color=gray label="LVAD W"
+      vital src=pace_rate color=ecg label="Pace rate"

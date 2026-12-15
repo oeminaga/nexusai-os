@@ -1,0 +1,37 @@
+# Mali-G610 (Valhall, PAN_ARCH=10) 2D compute rectangle-fill kernel.
+#
+# 2D dispatch with ONE-ROW-TALL workgroups: WG=(8,1,1), JOB_SIZE=(ceil(w/8), h, 1).
+# WHY wg_y=1: the G610 compute warp tiles 8x2, and the y=1 lane of every warp DROPS its store
+# (HW boot 2026-06-29 thread map: with wg_y=8, even rows written, odd rows unwritten — and
+# computing py differently did NOT help, proving it's the WRITE that's dropped, not the id).
+# wg_y=1 means each workgroup is a single 8x1 row with no y=1 lane → no dropped store. wg_x=8 is
+# exactly one warp wide (wg_x>8 drops the extra X-warps).
+#
+# px = GLOBAL_ID_0 (r60, reliable). py = WORKGROUP_ID_1 (r58); with wg_y=1 each Y-workgroup is one
+# row so py = wgid_1 directly (no per-lane Y component). addr = base' + (py*row_pixels + px)*4;
+# write `color` when px<w AND py<h.
+#
+# Six params are sentinel IADD_IMM.i32 immediates, patched per-call (patch_rect_params):
+#   0xBBBB0000 = base' lo   0xCCCC0000 = row_pixels   0xDDDD0000 = width w
+#   0xEEEE0000 = scratch lo 0xAAAA0000 = color        0x99990000 = height h
+MOV.i32 r10, 0x00000000
+# base' (lo patched; hi=0)
+IADD_IMM.i32 r2, r10, #0xBBBB0000
+MOV.i32 r3, 0x00000000
+# word = py(r58)*row_pixels + px(r60)
+IADD_IMM.i32 r4, r10, #0xCCCC0000
+IMUL.i32 r5, r58, r4
+IADD.u32 r5, r5, r60
+SHADDX.u64 r2, r2, r5.w0, shift:2
+# bounds: px(r60) < w(r0)  AND  py(r58) < h(r7)  ? real : scratch(r12:r13)
+IADD_IMM.i32 r0, r10, #0xDDDD0000
+IADD_IMM.i32 r7, r10, #0x99990000
+IADD_IMM.i32 r12, r10, #0xEEEE0000
+MOV.i32 r13, 0x00000000
+CSEL.u32.lt r2, r60, r0, r2, r12
+CSEL.u32.lt r3, r60, r0, r3, r13
+CSEL.u32.lt r2, r58, r7, r2, r12
+CSEL.u32.lt r3, r58, r7, r3, r13
+# color + store
+IADD_IMM.i32 r1, r10, #0xAAAA0000
+STORE.i32.slot0.end @r1, r2, offset:0

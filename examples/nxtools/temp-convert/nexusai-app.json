@@ -1,0 +1,11 @@
+{
+  "name": "temp-convert",
+  "task": "type a temperature in Celsius and show it in Fahrenheit, keeping the last conversions on screen; nothing is saved",
+  "template": "echo_panel",
+  "libraries": [
+    "ui"
+  ],
+  "skills": [
+    "display-check"
+  ]
+}

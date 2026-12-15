@@ -1,0 +1,1 @@
+{"summary": "Ventilator loops: pressure-volume and flow-volume loops with PIP, PEEP, tidal volume, compliance and the mode.", "keywords": ["ventilator loops", "flow-volume", "pressure-volume", "lung mechanics", "monitor"], "family": "monitoring", "required": ["pip", "peep", "vte"], "demo_scenario": "vent"}

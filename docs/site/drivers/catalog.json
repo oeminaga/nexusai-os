@@ -1,0 +1,51 @@
+{
+  "drivers": [
+    {
+      "descriptor": {
+        "address": 27,
+        "bus": "gic",
+        "irq": true,
+        "name": "native-irq",
+        "native_el1": true,
+        "resident": true,
+        "script_id": 45
+      },
+      "id": "native-irq",
+      "package": "drivers/native-irq.nxdrv",
+      "package_sha256": "f903f5bfc10e35901c0dfb04d0e34922599148e65d7a9de5df01210ad6b9a2cb",
+      "source": "https://github.com/oeminaga/nexusai-os/tree/main/examples/nxdrivers/native_irq",
+      "status": "sample",
+      "summary": "A native AArch64 EL1 module with init, resident polling, IRQ delivery and clean deinit. The example uses the virtual timer interrupt and logs each lifecycle event.",
+      "targets": [
+        "QEMU virt"
+      ],
+      "title": "Resident IRQ example",
+      "verification": "make test-driver-e2e",
+      "version": 1
+    },
+    {
+      "descriptor": {
+        "address": 72,
+        "bus": "virtual0",
+        "irq": false,
+        "name": "virtual-probe",
+        "native_el1": false,
+        "resident": false,
+        "script_id": 40
+      },
+      "id": "virtual-probe",
+      "package": "drivers/virtual-probe.nxdrv",
+      "package_sha256": "6ca1f8fb5cc2b930c87b9d74ca066e23583896344fe84999be80332a9cea1fb2",
+      "source": "https://github.com/oeminaga/nexusai-os/tree/main/examples/nxdrivers/virtual_probe",
+      "status": "sample",
+      "summary": "An isolated EL0 process that probes the QEMU virtual I2C device through syscall 417. The signed descriptor restricts transfers to virtual0 address 0x48.",
+      "targets": [
+        "QEMU virt with driver-test-device"
+      ],
+      "title": "Scoped I2C probe example",
+      "verification": "make test-driver-e2e",
+      "version": 1
+    }
+  ],
+  "schema": "nexusai-driver-catalog/1"
+}

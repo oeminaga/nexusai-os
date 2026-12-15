@@ -1,0 +1,3 @@
+// expect: 3 duplicate-attr
+window
+  input "a" max=4 max=5

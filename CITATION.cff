@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use NexusAI OS in academic work or in an industry product, please cite it as below."
+title: "NexusAI OS"
+type: software
+authors:
+  - family-names: "Eminaga"
+    given-names: "Okyaz"
+  - name: "AI VOBIS LLC"
+repository-code: "https://github.com/oeminaga/nexusai-os"
+license: GPL-2.0-only

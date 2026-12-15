@@ -1,0 +1,8 @@
+// Cleaning log (spec §5 Tier A).
+window "Cleaning log" accent=blue
+  input #area "Area" max=24
+  input #cleaner "By" max=24
+  select #agent "Agent" options="Chlorine,Alcohol,Peroxide,Other" value=Chlorine
+  row
+    button "Log" on=append:/var/medical/cleaning.txt
+    button "Quit"

@@ -1,0 +1,7 @@
+// ECG limb leads (2026-11-27).  Six limb leads on top; rates under them.  Limits are the catalog limits (no lo/hi).
+window "ECG limb leads" accent=green
+  alarm_bar
+  wave_stack src="ecg_i,ecg_ii,ecg_iii,ecg_avr,ecg_avl,ecg_avf" channels="I,II,III,aVR,aVL,aVF" speed=25 color=ecg label="Limb leads" h=360
+  row
+    vital src=hr color=ecg label="HR ECG"
+    vital src=pr color=spo2 label="Pulse"

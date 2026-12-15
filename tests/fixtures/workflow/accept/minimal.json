@@ -1,0 +1,13 @@
+{
+  "format": "nxworkflow/1",
+  "name": "os-look",
+  "version": "0.1.0",
+  "publisher": "acme-medical",
+  "description": "Show the OS status",
+  "steps": [
+    {
+      "id": "os",
+      "cmd": "status"
+    }
+  ]
+}

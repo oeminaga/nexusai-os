@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window
+  fluid_balance src="a,b,c,d,e,f,g"

@@ -1,0 +1,5 @@
+{
+  "schema": "nexusai-board-evidence/1",
+  "_comment": "Board-in-the-loop evidence consumed by scripts/production-readiness-checks.sh (CI gap plan Task 18). One entry per executed check: {check, result: pass|fail, commit, image, log}. Populated by SOAK/FAULT/TIME; never hand-mark a check pass without its log file.",
+  "entries": []
+}

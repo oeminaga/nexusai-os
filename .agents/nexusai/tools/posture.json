@@ -1,0 +1,17 @@
+{
+  "name": "posture",
+  "description": "Encryption and lockdown summary.",
+  "parameters": {},
+  "cli_template": "security",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "encryption and lockdown posture",
+    "is encryption at rest active"
+  ],
+  "tags": [
+    "posture",
+    "encryption"
+  ],
+  "aliases": []
+}

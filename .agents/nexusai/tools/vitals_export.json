@@ -1,0 +1,24 @@
+{
+  "name": "vitals_export",
+  "description": "Write a bed's vitals record (audited); no patient ids in the name.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "vitals export {arg}",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "export the case record",
+    "save the vitals record",
+    "write the anesthesia record"
+  ],
+  "tags": [
+    "medical",
+    "vitals",
+    "record"
+  ],
+  "aliases": []
+}

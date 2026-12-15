@@ -1,0 +1,24 @@
+{
+  "name": "llm_ask",
+  "description": "Ask the loaded local LLM a question; bounded reply.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "llm infer 128 {arg}",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "ask the local llm a question",
+    "delegate this question to the model"
+  ],
+  "tags": [
+    "llm"
+  ],
+  "aliases": [],
+  "preconditions": [
+    "llm.slot(primary).loaded = true"
+  ]
+}

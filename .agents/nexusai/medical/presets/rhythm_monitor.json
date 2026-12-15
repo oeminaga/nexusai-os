@@ -1,0 +1,1 @@
+{"summary": "Rhythm monitor: ECG leads I, II and V1 with a frozen 10 s strip, heart rate, pulse rate and a 1 h heart-rate histogram.", "keywords": ["rhythm","arrhythmia","ecg strip","rhythm strip","monitor"], "family": "monitoring", "required": ["hr"], "demo_scenario": "normal"}

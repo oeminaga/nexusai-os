@@ -1,0 +1,19 @@
+{
+  "name": "agent_workflow_triage",
+  "description": "Run the error triage workflow.",
+  "parameters": {},
+  "cli_template": "agent workflow run triage",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "run the error triage workflow",
+    "triage errors and summarize"
+  ],
+  "tags": [
+    "agent",
+    "triage"
+  ],
+  "aliases": [
+    "error_triage"
+  ]
+}

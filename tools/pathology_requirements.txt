@@ -1,0 +1,17 @@
+# Optional host environment for tools/pathology_export.py (2026-11-15).
+# NOT used by the kernel build, CI, or the default host tests — those need
+# only numpy/onnx/onnxruntime from the main .venv.  Create with
+# `make pathology-env` (-> .venv-ml, git-ignored).
+#
+# Supply-chain note (SOC 2 CC7.1 / IEC 62304 §8.1.2 SOUP): these packages run
+# only on the development host to EXPORT third-party models; nothing here is
+# linked into or shipped with a NexusAI OS image.  Lower bounds only, on
+# purpose: the export must track the model authors' own loaders.
+torch>=2.4
+timm>=1.0
+transformers>=4.44
+onnx>=1.16
+onnxruntime>=1.18
+huggingface_hub>=0.24
+numpy>=1.26
+pillow>=10

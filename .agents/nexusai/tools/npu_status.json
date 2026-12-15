@@ -1,0 +1,16 @@
+{
+  "name": "npu_status",
+  "description": "NPU runtime status.",
+  "parameters": {},
+  "cli_template": "npu status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "check npu status",
+    "show npu runtime state"
+  ],
+  "tags": [
+    "npu"
+  ],
+  "aliases": []
+}

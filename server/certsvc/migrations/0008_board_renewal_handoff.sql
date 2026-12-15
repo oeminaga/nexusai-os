@@ -1,0 +1,13 @@
+-- SOC 2 CC6.1 / IEC 81001-5-1 (Plan D Task 4, 2026-11-26): renewal hand-off.
+-- Renewing a board identity retires the predecessor in the same transaction,
+-- and a retired certificate gets 403 at check-in.  But the board learns its
+-- renewed certificate ONLY from a bundle it fetches with the certificate it
+-- holds — the predecessor — so without a hand-off every renewal locked the
+-- board out for good (found by the first QEMU end-to-end run).  The
+-- predecessor may therefore still check in while its direct successor
+-- (renewed_from_id) is issued and has never checked in itself; the first
+-- check-in with the successor closes the hand-off for good.
+--
+-- first_checkin_at: when this board certificate first authenticated a
+-- check-in (NULL = never).  Written once per certificate by board_api.
+ALTER TABLE certificates ADD COLUMN first_checkin_at timestamptz;

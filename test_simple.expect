@@ -1,0 +1,22 @@
+#!/usr/bin/expect -f
+set timeout 120
+log_file -noappend /tmp/vp_test.log
+
+spawn make run
+
+# Wait for boot
+expect {
+    "type 'help'" { }
+    timeout { puts "\n##BOOT_TIMEOUT"; exit 1 }
+}
+sleep 3
+
+# Test video mjpeg CLI command
+send "video mjpeg\r"
+sleep 8
+
+# Exit QEMU
+send "\x01x"
+sleep 2
+puts "\n##DONE"
+exit 0

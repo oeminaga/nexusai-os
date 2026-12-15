@@ -1,0 +1,298 @@
+# Feature usage guide
+
+This guide shows how to use the feature-page additions: signed loadable
+drivers and PnP, EL0 RTOS processes, speech-to-text, NXUI 3D views, and
+scikit-learn models. Commands run from the repository root unless stated
+otherwise. QEMU examples use test devices; physical-board verification is
+pending for loadable drivers and several hardware-backed features.
+
+## Driver quick start
+
+The C and `no_std` Rust flows differ only in source language and build tools.
+Both produce a static AArch64 ELF, an `NXDRV001` descriptor, and an NSMF signed
+manifest. There is no separate Rust driver ABI.
+
+### 1. Prepare tools, device access, and keys
+
+Install the repository prerequisites: the pinned Rust target and `rust-lld`,
+Clang (also used for the Rust EL0 startup assembly), Python `cryptography`,
+and the authenticated `nxdev` SSH identity and known-hosts entry. Do not
+disable SSH host-key verification.
+
+Provision the device's sandbox **public** key as
+`/nexusai-ops/keys/sandbox.pub.raw` and keep the matching operator private key
+outside the device and repository. For a disposable QEMU lab key pair only:
+
+```bash
+python3 tools/sign_sandbox_manifest.py keygen \
+  --priv-out .state/operator-ed25519.pem \
+  --pub-out .state/sandbox.pub.raw
+```
+
+The current `nxdrv.py` signer emits legacy NSMF v1 manifests. A hybrid-only
+kernel refuses them unless it was deliberately built as an N-1 migration image
+with `NEXUSAI_ALLOW_CLASSICAL=1`. Set that option when building the **OS**, not
+the driver, and never use it to bypass production policy. `make
+test-driver-e2e` applies it only to its test fixture.
+
+Set up the deployment command with host verification enabled:
+
+```bash
+NXDEV=(python3 tools/nxdev.py --host 127.0.0.1 --port 2222 --user admin \
+  --identity "$HOME/.ssh/nexusai_admin" \
+  --known-hosts "$HOME/.ssh/nexusai_known_hosts")
+```
+
+For a board, replace the host with its IP address and normally use port `22`.
+Use `virtual0` only for the QEMU virtual I²C fixture. For a real header device,
+first run the operator command `bus enable i2c1` (or the correct enabled bus)
+and use the device's real 7-bit address. Header pin mappings remain
+board-verification-pending.
+
+### 2. Generate an EL0 I²C driver
+
+Choose Rust with `--lang rust`; omit it for C. Script IDs must be unique in
+`32..63` and must match the package and manifest.
+
+```bash
+nexusai-os new-driver --name my-probe --kind el0-i2c \
+  --bus virtual0 --address 0x48 --script-id 40 --lang rust
+```
+
+This creates `examples/nxdrivers/my_probe/` without signing or deploying
+anything. Edit `driver.rs` (or `driver.c`) and keep the bus/address in
+`nexusai-driver.json` synchronized. Set `WHO_AM_I_REGISTER` and `EXPECTED_ID`
+for the real device; the defaults identify only the QEMU fixture. An I²C ACK
+proves only that something answered, not that it is the expected device.
+
+The VS Code **NexusAI OS: New Driver Project** command provides the same
+choices interactively.
+
+### 3. Build and sign
+
+```bash
+make -C examples/nxdrivers/my_probe package
+make -C examples/nxdrivers/my_probe sign KEY=.state/operator-ed25519.pem
+```
+
+The artifacts are:
+
+```text
+target/nxdrivers/my_probe/my-probe.nxdrv
+target/nxdrivers/my_probe/my-probe.nsmf
+```
+
+Sign the exact package after every rebuild or descriptor change and increase
+`VERSION` for an upgrade. Never copy the private signing key to the device.
+
+### 4. Deploy and use PnP
+
+```bash
+"${NXDEV[@]}" driver push my-probe \
+  target/nxdrivers/my_probe/my-probe.nxdrv \
+  --manifest target/nxdrivers/my_probe/my-probe.nsmf
+"${NXDEV[@]}" driver list
+"${NXDEV[@]}" driver pnp status
+```
+
+`push` uploads and read-back-verifies both files before installation. PnP then
+probes the signed bus/address automatically; `--run` is not required. A present
+device launches once per connection, not continuously. Disconnecting and
+reconnecting rearms one launch. Installed drivers restore from
+`/opt/nxdrivers` after reboot.
+
+Useful device operations through `nxdev` are:
+
+```bash
+"${NXDEV[@]}" driver run my-probe       # explicit run with module output
+"${NXDEV[@]}" driver scan virtual0      # scan signed candidates on this bus
+"${NXDEV[@]}" driver pnp off            # RAM-only opt-out
+"${NXDEV[@]}" driver pnp on             # rediscover
+"${NXDEV[@]}" driver remove my-probe
+```
+
+For an upgrade, keep the name and script ID, increase `VERSION`, sign, and push
+again. Installation rearms discovery for the new package.
+
+### 5. Native EL1 resident/IRQ modules
+
+Generate a native module only when its code has been reviewed for full kernel
+privilege. Rust does not make native EL1 safer than C.
+
+```bash
+nexusai-os new-driver --name my-native --kind native-el1 \
+  --bus gic --address 27 --script-id 45 --resident --irq --lang rust
+make -C examples/nxdrivers/my_native package
+make -C examples/nxdrivers/my_native sign KEY=.state/operator-ed25519.pem
+"${NXDEV[@]}" driver push my-native \
+  target/nxdrivers/my_native/my-native.nxdrv \
+  --manifest target/nxdrivers/my_native/my-native.nsmf --run
+"${NXDEV[@]}" driver list
+"${NXDEV[@]}" driver remove my-native
+```
+
+IRQ 27 is the QEMU virtual-timer fixture, not a default for real hardware.
+Use the device's actual reviewed IRQ binding. Only one native module may be
+live: remove the current module before installing another version. The ISR
+queues the signed IRQ and the service pump calls the module with interrupts
+masked; repeated ticks can coalesce. Native init/poll/IRQ starts at install,
+not through EL0 I²C hotplug discovery.
+
+See [the complete NXDRV/NSMF protocol and troubleshooting guide](loadable-drivers.md)
+for descriptor layouts, ELF requirements, ABI limits, error meanings, and
+publisher review. PnP does not download code and does not provide universal
+USB/PCI/HDMI/storage matching; those retain their existing enumeration flows.
+
+## EL0 RTOS processes
+
+Check the target and run its self-test, then launch a static AArch64 ELF from
+an operator-writable path:
+
+```text
+rtos status
+rtos selftest
+rtos exec /opt/nxapps/hello.elf argument-one
+```
+
+`rtos exec` supplies `argc`/`argv`, a separate address space, and a 64 KiB NX
+user stack. It prints the exit status and returns to the console. The maximum
+ELF size is 4 MiB. Use the C declarations in `include/nexusai_rtos.h` and the
+[RTOS API guide](rtos-api.md) for tasks, queues, mutexes, semaphores, timers,
+and `nx_waitpid`. Board verification is pending.
+
+## Speech-to-text and voice turns
+
+Check model availability, then transcribe a 16-bit PCM WAV (the first 30
+seconds are processed):
+
+```text
+listen status
+listen /rec/question.wav
+```
+
+The 5B LLM images lazy-load their staged English Whisper pack on first use
+(tiny.en, or the base.en pack when one was built: `STT_IMAGE_PACK`). Other images require `listen load <lba>` with a valid `.nxstt` pack.
+`make download-whisper-tiny pack-whisper-tiny test-stt` covers the host/QEMU
+model workflow.
+
+From MicroPython:
+
+```python
+import audio
+question = audio.listen('/rec/question.wav')
+print(question)
+question, answer = audio.talk('/rec/question.wav')
+print(answer)
+```
+
+`audio.listen` also accepts in-memory WAV or raw little-endian PCM.
+`audio.talk` runs listen → local LLM → speech and needs a staged TTS voice
+pack. It refuses a remote LLM unless `allow_remote=True`; enabling that can
+send spoken patient information off-device. Microphone capture on the 5B
+(ES8388 onboard microphone, console check `listen mic`, behind `speech
+ambient on`) is in the tree but board-unverified: a board run on 2026-12-13
+captured 0 samples and the fixes made since are not yet checked. See the
+[audio API and hardware limits](../python_api/audio.md).
+
+## NXUI 3D views
+
+Run a model directly from MicroPython:
+
+```python
+import ui
+app = ui.load('''window "Part preview" accent=blue
+  view3d #part model=torus h=320 spin=on accent=green
+''')
+app.run()
+```
+
+Arrow keys rotate, `+`/`-` zoom, SPACE or ENTER toggles rotation, and a mouse
+or touch drag turns the model. Scripts can use `app.set('part', 'wire')`,
+`'solid'`, `'left'`, `'right'`, `'in'`, `'out'`, `'spin'`, `'stop'`, or
+`'reset'`. `app.get('part')` returns `yaw,pitch,zoom`.
+
+Use `app.mesh('part', vertices, faces)` for Python mesh lists or
+`app.set('part', 'obj:' + obj_text)` for an OBJ subset. Meshes are bounded to
+2048 vertices, 4096 triangles, and 32 KiB of OBJ text. The `viewer3d` and
+`form3d` GUI templates provide complete windows. See the
+[NXUI 3D reference](../gui/nxui.md#3d-view-2026-11-28).
+
+## scikit-learn models
+
+Train and persist a small pipeline with plain lists:
+
+```python
+import sklearn
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.linear_model import LogisticRegression
+
+model = make_pipeline(StandardScaler(), LogisticRegression())
+model.fit([[0.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]], [0, 1, 1, 0])
+print(model.predict([[0.2, 0.1]]))
+model.save('/opt/nxmodels/example.nxsk.json')
+restored = sklearn.load_model('/opt/nxmodels/example.nxsk.json')
+print(restored.predict([[0.2, 0.1]]))
+```
+
+Local unsigned NXSK persistence is experimental and is not a production trust
+boundary. For host-exported models, use the exporter's numerical parity check,
+sign with the offline ConfigVerify key, and load with `signed=True`:
+
+```bash
+.venv-wm/bin/python tools/sklearn_export.py \
+  --model .state/model.joblib \
+  --out .state/model.nxsk.json \
+  --check-input .state/check-rows.json
+.venv/bin/python tools/sign_config.py sign \
+  --key /secure/config-signing.pem \
+  --mldsa-key /secure/config-signing-mldsa65.pem \
+  --file .state/model.nxsk.json \
+  --device-path /opt/nxmodels/model.nxsk.json \
+  --role config
+```
+
+Signing is hybrid (Ed25519 + ML-DSA-65) by default; without `--mldsa-key`
+the tool refuses unless `--allow-classical` is given for an N-1 migration
+image. Deploy the JSON and its `.sig`, then:
+
+```python
+model = sklearn.load_model('/opt/nxmodels/model.nxsk.json', signed=True)
+prediction = model.predict(raw_rows)
+```
+
+Only open joblib/pickle files from your own trusted training process; they can
+execute code. Signed host models are prediction-only. See the full
+[scikit-learn and signed-model API](../python_api/sklearn.md#persistence-and-signed-host-models).
+
+## Operating guidelines
+
+- Keep private driver and model-signing keys off-device and out of the
+  repository, logs, command history, and images.
+- Use distinct script IDs and signed bus/address scopes. A signature grants
+  only the declared access; it does not open a disabled or kernel-owned bus.
+- Verify device identity in the probe before exchanging operational data.
+- Review every native EL1 module: it can read/write kernel memory and hang or
+  corrupt the system.
+- Keep SSH host verification enabled and use explicit operator confirmation
+  for deployment and sensor connection flows.
+- Treat audio, model inputs, and exported records as potentially sensitive.
+  Do not enable remote speech processing without an explicit privacy decision.
+- Use the QEMU fixtures to validate packages and lifecycle first. Do not infer
+  physical-board support or production readiness from a QEMU pass.
+
+## Workflow files
+
+Deploy a multi-step agent task as one JSON or YAML file, without rebuilding
+the OS. QEMU-tested; board verification is pending.
+
+```bash
+python3 tools/nxdev.py workflow new my-check --yaml
+python3 tools/nxdev.py workflow check my-check.workflow.yaml
+python3 tools/nxdev.py workflow push my-check.workflow.yaml
+python3 tools/nxdev.py workflow run my-check
+```
+
+On the device, set `agent autonomy full` before `agent workflow run`; a
+lower mode refuses the run. See [the workflow file guide](workflows.md) for
+every key, the refusal codes and the device commands.

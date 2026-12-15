@@ -1,0 +1,15 @@
+{
+  "name": "history",
+  "description": "Recent console command history.",
+  "parameters": {},
+  "cli_template": "history",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show recent command history"
+  ],
+  "tags": [
+    "console"
+  ],
+  "aliases": []
+}

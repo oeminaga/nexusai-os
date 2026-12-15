@@ -1,0 +1,3 @@
+// expect: 3 ai-mask
+window
+  video src=us_frame ai=seg mask=0.9

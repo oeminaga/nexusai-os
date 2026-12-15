@@ -1,0 +1,23 @@
+{
+  "name": "net_status",
+  "description": "Link/IP network status summary.",
+  "parameters": {},
+  "cli_template": "net status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "check net status",
+    "report connectivity",
+    "show network status",
+    "check link and ip status"
+  ],
+  "tags": [
+    "network",
+    "connectivity"
+  ],
+  "aliases": [
+    "network_status",
+    "net",
+    "ip"
+  ]
+}

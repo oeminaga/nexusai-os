@@ -1,0 +1,10 @@
+// Medication administration (spec §5 Tier A): log + the MAR grid reads the
+// bed event log (staff or the case log the event).
+window "Med admin" accent=blue
+  input #drug "Drug" max=24
+  input #dose "Dose" max=12
+  select #route "Route" options="IV,PO,IM,SC,INH" value=IV
+  row
+    button "Log" on=append:/var/medical/mar.txt
+    button "Quit"
+  mar_grid options="Propofol,Norepi,Insulin" hours=6

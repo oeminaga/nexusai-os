@@ -1,0 +1,65 @@
+// NexusAI OS — Signed OTA channel (UCF UPD-001).
+//
+// Frameworks: SOC2 CC6.1 + CC7.1, ISO 27001 A.8.8 + A.8.32,
+//             HIPAA §164.308(a)(5)(ii)(B), IEC 81001-5-1 §5.4.4,
+//             FDA premarket §VI.B.
+//
+// Service paths:
+//   /nexusai.ota.v1/Stage             — handler TODO
+//   /nexusai.ota.v1/MarkPendingBoot   — handler TODO
+//   /nexusai.ota.v1/Confirm           — handler TODO
+//
+// The kernel-side OTA module (src/kernel/ota.rs, 766 LOC) is feature-
+// complete.  These RPCs are the missing operator-facing interface;
+// `miot-provision fleet ota-stage` etc. exercise the equivalent flow
+// through a different transport while the gRPC handlers land.
+//
+// Required scope: SCOPE_OTA_WRITE.  Step-up MFA required.
+// mTLS: required.
+
+syntax = "proto3";
+
+package nexusai.ota.v1;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/ota/v1;otav1";
+
+service Ota {
+  // Stage a signed kernel artefact into the inactive UPD-001 slot.
+  rpc Stage(StageRequest) returns (StageResponse);
+
+  // Mark the staged image as pending-boot.  After reboot, the
+  // bootloader loads the pending slot.  The kernel runs a watchdog —
+  // if Confirm is not called within the watchdog window, it rolls back
+  // automatically.
+  rpc MarkPendingBoot(MarkPendingBootRequest) returns (MarkPendingBootResponse);
+
+  // Confirm post-reboot health (cancel rollback).  Call after the new
+  // kernel has passed your post-deploy smoke tests.
+  rpc Confirm(ConfirmRequest) returns (ConfirmResponse);
+}
+
+message StageRequest {
+  // Manifest version — must be > the device's last installed version.
+  uint32 version = 1;
+
+  // Signed kernel artefact.  Verified against the OTA Ed25519 (or
+  // ECDSA-P256) trust anchor installed at provisioning time.  See
+  // src/kernel/ota.rs SignedArtifact for the wire format.
+  bytes artefact = 2;
+}
+
+message StageResponse {
+  enum Slot {
+    SLOT_UNSPECIFIED = 0;
+    A = 1;
+    B = 2;
+  }
+  Slot staged_slot = 1;
+  uint32 staged_version = 2;
+}
+
+message MarkPendingBootRequest {}
+message MarkPendingBootResponse {}
+
+message ConfirmRequest {}
+message ConfirmResponse {}

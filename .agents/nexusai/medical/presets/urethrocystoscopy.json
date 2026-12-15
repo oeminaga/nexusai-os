@@ -1,0 +1,18 @@
+{
+ "summary": "Urethrocystoscopy (flexible/rigid cystoscopy): synthetic bladder survey with a scripted ureteric orifice and papillary tumour, AI-style overlay (demo), case log. Irrigation fluid panel: flow, pressure, volume in and out, fluid deficit (read-only).",
+ "keywords": [
+  "urethrocystoscopy",
+  "cystoscopy",
+  "urethroscopy",
+  "bladder",
+  "urethra",
+  "haematuria",
+  "hematuria",
+  "flexible cystoscopy",
+  "irrigation",
+  "fluid deficit"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "urethrocystoscopy"
+}

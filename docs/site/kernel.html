@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kernel - NexusAI OS</title>
+<meta name="description" content="How the NexusAI OS kernel works and why it runs directly on the hardware.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Kernel - NexusAI OS">
+<meta property="og:description" content="How the NexusAI OS kernel works and why it runs directly on the hardware.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=245a85b9eb">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html" aria-current=page>Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="medical.html">Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<h1>The kernel</h1>
+<p class="lead">NexusAI OS is its own kernel. It starts from the CPU's reset vector and drives the hardware directly: there is no Linux, hypervisor or other operating system underneath. People call this running on bare metal.</p>
+
+<section>
+<h2>Why run directly on the hardware</h2>
+<div class="spec">
+<div class="row"><div>Fewer layers to account for</div><div><p>A device maker has to justify every component it ships. One kernel you can read end to end, with no general-purpose distribution beneath it, is a smaller thing to review, test and explain.</p></div></div>
+<div class="row"><div>Direct control of the hardware</div><div><p>The kernel owns the NPU, display, watchdog, power controller and storage, so the device can go from reset to running a model without a generic operating system's boot and service stack.</p></div></div>
+<div class="row"><div>Predictable behavior</div><div><p>EL1 services are cooperative and run-to-completion, and a service pump bounds how long network listeners can be starved. EL0 applications have a bounded RTOS policy; timer pre-emption is optional and off by default.</p></div></div>
+<div class="row"><div>A focused scope</div><div><p>Built-in drivers start with the Orange Pi 5B. Signed loadable packages add scoped EL0 I²C probes and reviewed native EL1 modules; separate EL0 address spaces do not isolate the kernel's own services or native modules from one another.</p></div></div>
+</div>
+</section>
+
+<section>
+<h2>Why choose NexusAI OS</h2>
+<p>NexusAI OS is purpose-built for AI-enabled medical and edge devices. These come with the OS instead of being assembled from separate projects:</p>
+<ul>
+<li><strong>One system you can read end to end.</strong> The kernel, network stack, TLS, SSH and filesystem are a single <code>no_std</code> binary.</li>
+<li><strong>AI on the device.</strong> A MicroPython VM, on-device language and vision runtimes, and a built-in agent.</li>
+<li><strong>A verifiable audit trail and signed updates.</strong> The device verifies its own hash-chained audit log, and A/B updates are signed.</li>
+<li><strong>Medical protocol listeners.</strong> FHIR, HL7, DICOM and IEEE 11073, over mutual TLS.</li>
+<li><strong>Post-quantum cryptography by default.</strong> Hybrid key exchange and ML-DSA-65 signatures for TLS and SSH.</li>
+</ul>
+<p>It is built for this job and is not a general replacement for Linux; what is still to come is listed below.</p>
+</section>
+
+<section>
+<h2>At a glance</h2>
+<div class="spec">
+<div class="row"><div>Language</div><div><p>Rust with <code>no_std</code>, plus a small AArch64 assembly entry file (<a href="https://github.com/oeminaga/nexusai-os/blob/main/src/boot.S">src/boot.S</a>). Roughly 530,000 lines of Rust under <a href="https://github.com/oeminaga/nexusai-os/tree/main/src">src/</a>.</p></div></div>
+<div class="row"><div>Architecture</div><div><p>AArch64: the kernel runs at EL1; static applications and signed driver probes can run at EL0. Reference platform is QEMU <code>virt</code>; the Orange Pi 5B (RK3588S) is the board that boots on silicon.</p></div></div>
+<div class="row"><div>Kernel model</div><div><p>Monolithic EL1 services, with static EL0 processes in separate address spaces for RTOS applications and signed driver probes. The monolithic design decision is recorded in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/rfcs/0001-el0-process-dispatch.md">RFC 0001</a>; the implemented process ABI is in the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rtos-api.md">RTOS guide</a>.</p></div></div>
+<div class="row"><div>Scheduling</div><div><p>Cooperative run-to-completion EL1 services on core 0, with a nested service pump that keeps SSH and the medical listeners responsive while Python, the GUI or the LLM run (<a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/service-loop-bounded-latency.md">design record</a>). EL0 priority/round-robin scheduling is implemented; timer pre-emption is optional and default-off.</p></div></div>
+<div class="row"><div>Memory</div><div><p>EL1 MMU with section-aware permissions, a page-frame allocator and a free-list heap. When the optional high-memory model heap is enabled, a boot-time write and readback sweep guards it.</p></div></div>
+<div class="row"><div>Interrupts</div><div><p>GICv2 on QEMU <code>virt</code> and GICv3 on the RK3588, with generic-timer interrupt dispatch.</p></div></div>
+<div class="row"><div>Multiple cores</div><div><p>Secondary cores run only a lock-free worker mailbox (matrix-vector work for the LLM runtime, and row bands for image operations), or stay parked. Everything else runs on core 0.</p></div></div>
+<div class="row"><div>Storage</div><div><p>EFS2, a log-structured filesystem with integrity-tagged metadata, over virtio-blk, SD (DWMMC) or an in-RAM stub.</p></div></div>
+<div class="row"><div>Network and security</div><div><p>A native IPv4 stack, a custom TLS 1.3, SSH and SFTP servers, a firewall, and a hash-chained audit log, all inside the kernel binary.</p></div></div>
+<div class="row"><div>Updates</div><div><p>A/B over-the-air state machine with signed artifacts and rollback and replay protection.</p></div></div>
+<div class="row"><div>Language runtimes</div><div><p>A MicroPython VM and the on-device LLM and NXGraph runtimes run inside the kernel image.</p></div></div>
+</div>
+</section>
+
+<section>
+<h2>Boot sequence</h2>
+<ol class="steps">
+<li>Reset enters <code>_start</code> in <code>src/boot.S</code>, which installs the exception vectors, sets up the stack and clears BSS.</li>
+<li>Control passes to <code>kmain</code> in <code>src/main.rs</code>, which brings up the console UART, interrupts and the timer.</li>
+<li>The MMU, heap and frame allocator come online.</li>
+<li>Drivers initialize according to the board's Cargo features.</li>
+<li>Services start under a supervisor: filesystem, network, SSH and the listeners.</li>
+<li>The console opens.</li>
+</ol>
+<p>On the Orange Pi 5B a minimal skeleton bootloader (<code>boot/rk3588-skeleton</code>) can chain-load TF-A BL31 and enter the kernel at <code>0x00480000</code>. Under QEMU the kernel loads at <code>0x40080000</code>.</p>
+</section>
+
+<section>
+<h2>When something goes wrong</h2>
+<p>A panic, fatal trap or hang ends in a recorded reset, not a silent freeze. The kernel prints a dump, stores a reset record (core, exception registers, panic location), and resets through PSCI or the RK3588 reset unit. A hardware watchdog catches a stalled main loop. After five consecutive fault resets the device holds in a safe state instead of looping. The next boot reports why the last one ended with the <code>fault</code> command. This is QEMU-verified; board evidence is still being gathered. See the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/fault-response.md">fault-response notes</a>.</p>
+</section>
+
+<section>
+<h2>Where to look in the source</h2>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Path</th><th>What is there</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/blob/main/src/boot.S">src/boot.S</a></td><td>Reset entry, exception vectors</td></tr>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/blob/main/src/main.rs">src/main.rs</a></td><td><code>kmain</code>, panic path, feature wiring</td></tr>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/tree/main/src/kernel">src/kernel/</a></td><td>Core, security, storage, AI, agent, graphics, medical and service modules</td></tr>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/tree/main/src/drivers">src/drivers/</a></td><td>UART, GIC, timer, PCIe and virtio, USB, display, camera, storage, audio, NPU and GPU</td></tr>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/tree/main/boot/rk3588-skeleton">boot/rk3588-skeleton/</a></td><td>Minimal RK3588 bootloader (a separate crate)</td></tr>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/tree/main/micropython_port">micropython_port/</a></td><td>The MicroPython port and device-side Python shims</td></tr>
+<tr><td><a href="https://github.com/oeminaga/nexusai-os/tree/main/docs/architecture">docs/architecture/</a></td><td>Architecture notes, including the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/system-overview.md">system overview</a></td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section>
+<h2>Still to come</h2>
+<ul>
+<li>EL1 pre-emption is not available: long kernel jobs rely on the service pump. EL0 timer pre-emption exists behind a default-off build feature and is not board-verified.</li>
+<li>EL0 processes have separate address spaces, but EL1 services and native driver modules remain fully privileged and share the monolithic kernel trust boundary. See <a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">SECURITY.md</a>.</li>
+<li>IOMMU isolation for the NPU runs on the Orange Pi 5B. Other DMA-capable devices (display, video decoder, USB, Ethernet) can still reach all memory until they are covered.</li>
+<li>IPv4 only.</li>
+<li>Hardware support is the Orange Pi 5B on silicon, plus QEMU.</li>
+</ul>
+<p>Open work on these is on the <a href="roadmap.html">Roadmap</a>.</p>
+</section>
+
+<section>
+<h2>How NexusAI OS is built</h2>
+<p>NexusAI OS is written by AI.</p>
+<p><strong>What checks it.</strong> Changes run through the build, host unit tests, QEMU scenario suites, fuzzing of the protocol parsers, license and dependency gates, secret scanning and a documentation claims checker. The gates are in the <a href="https://github.com/oeminaga/nexusai-os/blob/main/.github/workflows/ci.yml">CI workflow</a>.</p>
+<p><strong>Next for assurance.</strong> An external security audit and a scan for code copied from other projects. Both are on the <a href="roadmap.html">Roadmap</a>, and <a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">THIRD_PARTY.md</a> records what we know about borrowed code.</p>
+<p>Contributions are welcome. See <a href="https://github.com/oeminaga/nexusai-os/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
+</section>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

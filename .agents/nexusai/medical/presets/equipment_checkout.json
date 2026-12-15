@@ -1,0 +1,11 @@
+{
+ "summary": "Equipment checkout: device id, condition, barcode.",
+ "keywords": [
+  "equipment",
+  "checkout",
+  "device",
+  "asset"
+ ],
+ "family": "form",
+ "required": []
+}

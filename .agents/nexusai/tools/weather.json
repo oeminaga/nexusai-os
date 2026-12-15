@@ -1,0 +1,30 @@
+{
+  "name": "weather",
+  "description": "Fetch current weather for a location (Open-Meteo).",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "weather {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "egress": true,
+  "examples": [
+    "what's the weather in Tokyo",
+    "check the weather forecast",
+    "weather for my location"
+  ],
+  "tags": [
+    "weather",
+    "forecast"
+  ],
+  "aliases": [
+    "get_weather",
+    "forecast"
+  ],
+  "preconditions": [
+    "net.link = up"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+ "summary": "Pain NRS 0-10 with a notes field; appended.",
+ "keywords": [
+  "pain",
+  "nrs",
+  "score",
+  "pain scale"
+ ],
+ "family": "form",
+ "required": []
+}

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Boards</h1>
+<p class="muted">Enrolled board metadata and last check-in time.</p>
+<section class="card">
+  <h2>Enrol a board</h2>
+  <form method="post" action="{{ tenant_root }}/boards">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <label for="board_serial">Stable board serial</label>
+    <input id="board_serial" name="board_serial" required maxlength="32" autocomplete="off">
+    <label for="display_name">Display name</label>
+    <input id="display_name" name="display_name" required maxlength="128">
+    <label for="group_id">Board group UUID</label>
+    <input id="group_id" name="group_id" required maxlength="36" autocomplete="off">
+    <button type="submit">Enrol board</button>
+  </form>
+</section>
+<div class="table-wrap">
+<table>
+  <caption>{{ boards.len() }} boards</caption>
+  <thead><tr><th>Name</th><th>Board serial</th><th>Status</th><th>Last seen</th><th>Details</th></tr></thead>
+  <tbody>
+  {% for board in boards %}
+    <tr>
+      <td data-label="Name">{{ board.display_name }}</td>
+      <td data-label="Board serial"><code>{{ board.board_serial }}</code></td>
+      <td data-label="Status">{% if board.is_active %}Active{% else %}Inactive{% endif %}
+        <form method="post" action="{{ tenant_root }}/boards/{{ board.id }}/{% if board.is_active %}deactivate{% else %}reactivate{% endif %}">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button type="submit">{% if board.is_active %}Deactivate{% else %}Reactivate{% endif %}</button>
+        </form>
+      </td>
+      <td data-label="Last seen">{% if let Some(last_seen) = board.last_seen_at %}{{ last_seen }}{% else %}Never{% endif %}</td>
+      <td data-label="Details"><a href="{{ tenant_root }}/boards/{{ board.id }}">View board</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

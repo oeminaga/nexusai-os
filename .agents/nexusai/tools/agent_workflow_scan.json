@@ -1,0 +1,20 @@
+{
+  "name": "agent_workflow_scan",
+  "description": "Run the threat scan workflow.",
+  "parameters": {},
+  "cli_template": "agent workflow run scan",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "run a threat scan",
+    "scan for threats"
+  ],
+  "tags": [
+    "agent",
+    "security"
+  ],
+  "aliases": [
+    "agent_workflow_threat_scan",
+    "threat_scan"
+  ]
+}

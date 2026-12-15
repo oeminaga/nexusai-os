@@ -1,0 +1,229 @@
+#!/usr/bin/expect -f
+set timeout 600
+set log_path ".state/tests/agent-workflows.expect.log"
+
+set qemu_cpu "max"
+if {[info exists env(TEST_QEMU_CPU)]} {
+    set qemu_cpu $env(TEST_QEMU_CPU)
+}
+
+set qemu_accel "tcg"
+if {[info exists env(TEST_QEMU_ACCEL)]} {
+    set qemu_accel $env(TEST_QEMU_ACCEL)
+}
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+proc run_cli_command {command response_pattern timeout_message eof_message} {
+    send "$command\r"
+    expect {
+        -re $response_pattern {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+proc run_cli_command_background {command queued_pattern completed_pattern timeout_message eof_message} {
+    # The predictive CPU-admission gate (resource.rs) may legitimately defer
+    # background jobs while the post-boot CPU window is still hot — "could
+    # not be queued" is the gate working as designed, so wait for the
+    # machine to cool and retry before failing the test.
+    set queued 0
+    for {set attempt 0} {$attempt < 24} {incr attempt} {
+        send "$command\r"
+        expect {
+            -re $queued_pattern {
+                set queued 1
+            }
+            -re {could not be queued} {
+                after 5000
+            }
+            timeout {
+                puts $timeout_message
+                send "\001x"
+                exit 1
+            }
+            eof {
+                puts $eof_message
+                exit 1
+            }
+        }
+        if {$queued} { break }
+        # consume the deferred reply's trailing prompt before retrying
+        expect {
+            -re {root.* % } {}
+            timeout {
+                puts $timeout_message
+                send "\001x"
+                exit 1
+            }
+            eof {
+                puts $eof_message
+                exit 1
+            }
+        }
+    }
+    if {!$queued} {
+        puts "$timeout_message (admission gate never opened)"
+        send "\001x"
+        exit 1
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re $completed_pattern {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts $timeout_message
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts $eof_message
+            exit 1
+        }
+    }
+}
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu $qemu_cpu \
+    -accel $qemu_accel \
+    -smp 1 \
+    -m 2048 \
+    -display none \
+    -monitor none \
+    -drive if=none,file=.state/llm-preloaded-encrypted.img,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-gpu-pci,xres=1280,yres=800 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev user,id=net0 \
+    -serial stdio \
+    -kernel .state/llm-target-enc/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-agent-workflows: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-agent-workflows: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+run_cli_command "fw on" {fw: enabled} "test-agent-workflows: fw on timeout" "test-agent-workflows: QEMU exited during fw on"
+run_cli_command "agent budget 41" {agent: planning budget updated} "test-agent-workflows: baseline seed config timeout" "test-agent-workflows: QEMU exited during baseline seed config"
+run_cli_command_background "agent baseline refresh" {agent: queued background baseline refresh} {agent: background baseline refresh completed} "test-agent-workflows: baseline refresh timeout" "test-agent-workflows: QEMU exited during baseline refresh"
+run_cli_command "agent budget 42" {agent: planning budget updated} "test-agent-workflows: tamper config timeout" "test-agent-workflows: QEMU exited during tamper config"
+run_cli_command "fw off" {fw: disabled \(pass-through\)} "test-agent-workflows: fw off timeout" "test-agent-workflows: QEMU exited during fw off"
+run_cli_command_background "agent workflow run firewall" {agent: queued background workflow firewall} {agent: background workflow firewall completed} "test-agent-workflows: firewall workflow timeout" "test-agent-workflows: QEMU exited during firewall workflow"
+# 2026-10-25: `agent journal` renders a console VIEW (console_view.rs) —
+# `Ns ago  <action>  <outcome>  <reason>` columns without the raw
+# `action=`/`outcome=` key prefixes; the on-disk journal format is unchanged.
+run_cli_command "agent journal" {agent-workflow-firewall-audit\s+denied} "test-agent-workflows: firewall journal timeout" "test-agent-workflows: QEMU exited during firewall journal"
+run_cli_command_background "agent workflow run scan" {agent: queued background workflow scan} {agent: background workflow scan completed} "test-agent-workflows: threat scan timeout" "test-agent-workflows: QEMU exited during threat scan"
+run_cli_command "agent journal" {agent-workflow-threat-scan\s+failure} "test-agent-workflows: threat scan journal timeout" "test-agent-workflows: QEMU exited during threat scan journal"
+run_cli_command_background "agent workflow run all" {agent: queued background workflow all} {agent: background workflow all completed} "test-agent-workflows: run all timeout" "test-agent-workflows: QEMU exited during run all"
+run_cli_command "agent status" {AGENT available=1} "test-agent-workflows: agent status timeout" "test-agent-workflows: QEMU exited during agent status"
+
+send "shutdown\r"
+expect eof
+log_file
+
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+if {[string first "agent: background baseline refresh completed" $transcript] < 0} {
+    puts "test-agent-workflows: missing baseline refresh confirmation"
+    exit 1
+}
+if {[string first "agent: background workflow firewall completed" $transcript] < 0 || [string first "agent: background workflow scan completed" $transcript] < 0 || [string first "agent: background workflow all completed" $transcript] < 0} {
+    puts "test-agent-workflows: missing workflow run confirmation"
+    exit 1
+}
+if {![regexp {AGENT workflows=[1-9][0-9]* threat_findings=[1-9][0-9]* integrity_ready=1 integrity_entries=[1-9][0-9]* integrity_mismatches=[1-9][0-9]*} $transcript]} {
+    puts "test-agent-workflows: missing integrity-aware workflow status"
+    exit 1
+}
+if {![regexp {agent-workflow-firewall-audit\s+denied} $transcript]} {
+    puts "test-agent-workflows: missing firewall audit denied journal entry"
+    exit 1
+}
+if {![regexp {agent-workflow-threat-scan\s+failure} $transcript]} {
+    puts "test-agent-workflows: missing threat scan failure journal entry"
+    exit 1
+}
+if {[string first "integrity_mismatches=" $transcript] < 0} {
+    puts "test-agent-workflows: missing integrity mismatch detail"
+    exit 1
+}
+# 2026-08-28: every background job completion must emit the structured
+# <task-notification> block (task id, journal correlation, output file,
+# status, summary) after the human-readable line.
+if {![regexp {<task-id>bg-[0-9]+</task-id>} $transcript]} {
+    puts "test-agent-workflows: missing task-notification task id"
+    exit 1
+}
+if {![regexp {<tool-use-id>journal-tick-[0-9]+</tool-use-id>} $transcript]} {
+    puts "test-agent-workflows: missing task-notification tool-use id"
+    exit 1
+}
+if {[string first "<output-file>/var/log/agent-actions.log</output-file>" $transcript] < 0} {
+    puts "test-agent-workflows: missing task-notification output file"
+    exit 1
+}
+if {![regexp {<status>(succeeded|failed)</status>} $transcript]} {
+    puts "test-agent-workflows: missing task-notification status"
+    exit 1
+}
+if {![regexp {<summary>.* in [0-9]+ ms.*</summary>} $transcript]} {
+    puts "test-agent-workflows: missing task-notification summary"
+    exit 1
+}
+
+puts "test-agent-workflows: PASS"

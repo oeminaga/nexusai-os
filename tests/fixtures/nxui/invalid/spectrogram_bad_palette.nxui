@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window "X"
+  spectrogram src=eeg_fp1 palette=rainbow

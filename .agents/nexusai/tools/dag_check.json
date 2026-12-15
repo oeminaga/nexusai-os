@@ -1,0 +1,20 @@
+{
+  "name": "dag_check",
+  "description": "Validate a task-DAG manifest without executing it.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "dag check {arg}",
+  "tier": "advisory",
+  "plan_step": false,
+  "examples": [
+    "validate a task dag manifest without running it"
+  ],
+  "tags": [
+    "dag"
+  ],
+  "aliases": []
+}

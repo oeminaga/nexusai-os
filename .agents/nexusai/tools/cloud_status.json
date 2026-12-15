@@ -1,0 +1,17 @@
+{
+  "name": "cloud_status",
+  "description": "Count of mounted cloud buckets.",
+  "parameters": {},
+  "cli_template": "cloud status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "how many cloud drives are mounted",
+    "are any s3 or gcs buckets attached"
+  ],
+  "tags": [
+    "cloud",
+    "mount"
+  ],
+  "aliases": []
+}

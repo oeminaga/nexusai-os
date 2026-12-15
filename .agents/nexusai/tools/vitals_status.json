@@ -1,0 +1,20 @@
+{
+  "name": "vitals_status",
+  "description": "Current simulated vitals: all signals.",
+  "parameters": {},
+  "cli_template": "vitals status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show the patient vitals",
+    "what are the current vitals",
+    "is the simulator running"
+  ],
+  "tags": [
+    "medical",
+    "vitals",
+    "monitor",
+    "patient"
+  ],
+  "aliases": []
+}

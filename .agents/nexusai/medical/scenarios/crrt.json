@@ -1,0 +1,23 @@
+{
+ "name": "crrt",
+ "seed": 26,
+ "signals": {
+  "hr": 80,
+  "spo2": 97,
+  "pr": 80,
+  "nibp": [
+   112,
+   68,
+   84
+  ],
+  "blood_flow": 180,
+  "uf_rate": 120,
+  "p_access": -60,
+  "p_return": 80,
+  "uf_total": 950,
+  "uo": 40
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

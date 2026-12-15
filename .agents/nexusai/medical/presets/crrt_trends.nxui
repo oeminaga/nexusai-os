@@ -1,0 +1,13 @@
+// CRRT trends (2026-11-27).  Four trends on top; current values under them.  Limits are the catalog limits (no lo/hi).
+window "CRRT trends" accent=green
+  alarm_bar
+  grid cols=2 gap=8
+    trend src=blood_flow window=4h color=art label="Blood flow 4h" h=130
+    trend src=uf_rate window=4h color=gray label="UF rate 4h" h=130
+    trend src=p_access window=4h color=cvp label="P access 4h" h=130
+    trend src=p_return window=4h color=art label="P return 4h" h=130
+  grid cols=4 gap=8
+    vital src=blood_flow color=art label="Blood flow"
+    vital src=uf_rate color=gray label="UF rate"
+    vital src=uf_total color=gray label="UF total"
+    vital src=hr color=ecg label="HR ECG"

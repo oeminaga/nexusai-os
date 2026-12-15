@@ -1,0 +1,15 @@
+{
+ "summary": "IABP / LVAD / pacing values with ECG and arterial pressure.",
+ "keywords": [
+  "iabp",
+  "lvad",
+  "pacemaker",
+  "balloon pump",
+  "cardiac support"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr"
+ ],
+ "demo_scenario": "normal"
+}

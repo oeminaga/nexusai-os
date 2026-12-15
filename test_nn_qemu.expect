@@ -1,0 +1,38 @@
+#!/usr/bin/expect -f
+set timeout 15
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -smp 1 \
+    -m 1024 \
+    -kernel target/aarch64-unknown-none/debug/edgeos \
+    -nographic \
+    -append "console=ttyAMA0"
+
+expect "edgeos> "
+send "python\r"
+expect ">>> "
+
+send "import nn\r"
+expect ">>> "
+
+send "import os\r"
+expect ">>> "
+
+send "print('MODELS: ' + str(os.listdir('/models')))\r"
+expect "MODELS:"
+expect ">>> "
+
+send "m = nn.Model('/models/test_abs.onnx')\r"
+expect ">>> "
+
+send "print('NN_BACKEND: ' + str(m.backend))\r"
+expect "NN_BACKEND:"
+expect ">>> "
+
+send "\x04"
+expect "edgeos> "
+
+send "poweroff\r"
+expect eof

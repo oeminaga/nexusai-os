@@ -1,0 +1,8 @@
+// Endoscopy view (spec §5, phase 4).
+window "Endoscopy" accent=green
+  alarm_bar
+  row
+    video src=photo fit=contain label="Scope" h=340
+    col
+      case_timer
+      thumbs src=photo cols=2 label="Snaps" h=180

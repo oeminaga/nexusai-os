@@ -1,0 +1,235 @@
+{
+ "name": "turbt",
+ "seed": 54,
+ "loop_s": 120,
+ "signals": {
+  "hr": 74,
+  "spo2": 97,
+  "pr": 74,
+  "pi": 3.0,
+  "nibp": [
+   122,
+   76,
+   91
+  ],
+  "etco2": 37,
+  "rr": 14,
+  "temp_core": 36.7,
+  "esu_mode": 0,
+  "esu_output": 0,
+  "esu_cut_w": 120,
+  "esu_coag_w": 60,
+  "irrigant": 0,
+  "return_pad": 1,
+  "irrig_flow": 250,
+  "irrig_pressure": 55,
+  "irrig_in": 0,
+  "irrig_out": 0,
+  "irrig_deficit": 0
+ },
+ "ramps": [
+  {
+   "id": "spo2",
+   "to": 94,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "spo2",
+   "to": 97,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "hr",
+   "to": 84,
+   "start_s": 36,
+   "dur_s": 16
+  },
+  {
+   "id": "hr",
+   "to": 74,
+   "start_s": 60,
+   "dur_s": 20
+  },
+  {
+   "id": "esu_output",
+   "to": 1,
+   "start_s": 28,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 2,
+   "start_s": 36,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 1,
+   "start_s": 40,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 0,
+   "start_s": 50,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 1,
+   "start_s": 56,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 2,
+   "start_s": 64,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 0,
+   "start_s": 68,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 2,
+   "start_s": 88,
+   "dur_s": 0
+  },
+  {
+   "id": "esu_output",
+   "to": 0,
+   "start_s": 102,
+   "dur_s": 0
+  },
+  {
+   "id": "irrig_flow",
+   "to": 250,
+   "start_s": 0,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 55,
+   "start_s": 0,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 115,
+   "start_s": 0,
+   "dur_s": 28
+  },
+  {
+   "id": "irrig_out",
+   "to": 112,
+   "start_s": 0,
+   "dur_s": 28
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 3,
+   "start_s": 0,
+   "dur_s": 28
+  },
+  {
+   "id": "irrig_flow",
+   "to": 450,
+   "start_s": 28,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 65,
+   "start_s": 28,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 565,
+   "start_s": 28,
+   "dur_s": 60
+  },
+  {
+   "id": "irrig_out",
+   "to": 535,
+   "start_s": 28,
+   "dur_s": 60
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 30,
+   "start_s": 28,
+   "dur_s": 60
+  },
+  {
+   "id": "irrig_flow",
+   "to": 250,
+   "start_s": 88,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_pressure",
+   "to": 55,
+   "start_s": 88,
+   "dur_s": 4
+  },
+  {
+   "id": "irrig_in",
+   "to": 700,
+   "start_s": 88,
+   "dur_s": 32
+  },
+  {
+   "id": "irrig_out",
+   "to": 662,
+   "start_s": 88,
+   "dur_s": 32
+  },
+  {
+   "id": "irrig_deficit",
+   "to": 38,
+   "start_s": 88,
+   "dur_s": 32
+  }
+ ],
+ "faults": [],
+ "events": [
+  {
+   "label": "Inspection",
+   "at_s": 0
+  },
+  {
+   "label": "Tumour seen",
+   "at_s": 10
+  },
+  {
+   "label": "Resection started",
+   "at_s": 28
+  },
+  {
+   "label": "Resection bed",
+   "at_s": 52
+  },
+  {
+   "label": "Haemostasis",
+   "at_s": 88
+  },
+  {
+   "label": "Specimen out",
+   "at_s": 104
+  }
+ ],
+ "frames": {
+  "scope": "endo_turbt"
+ },
+ "stream": {
+  "id": "scope",
+  "res": "1080p",
+  "fps": 30
+ }
+}

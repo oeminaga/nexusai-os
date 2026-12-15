@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>{{ page.title }} · NexusAI certsvc</title>
+  <style>
+    :root {
+      --color-background: #0f172a;
+      --color-surface: #1e293b;
+      --color-surface-raised: #273449;
+      --color-text: #f8fafc;
+      --color-muted: #cbd5e1;
+      --color-border: #64748b;
+      --color-accent: #4ade80;
+      --color-on-accent: #0f172a;
+      --color-error: #fecaca;
+      --color-focus: #fbbf24;
+      --space-1: 0.25rem;
+      --space-2: 0.5rem;
+      --space-3: 0.75rem;
+      --space-4: 1rem;
+      --space-6: 1.5rem;
+      --space-8: 2rem;
+      --radius: 0.65rem;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--color-background);
+      color: var(--color-text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 1rem;
+      line-height: 1.5;
+    }
+    a { color: var(--color-accent); text-underline-offset: 0.2em; }
+    a:hover { text-decoration-thickness: 0.15em; }
+    :focus-visible { outline: 3px solid var(--color-focus); outline-offset: 3px; }
+    .skip-link { position: absolute; left: var(--space-4); top: -5rem; padding: var(--space-3); background: var(--color-text); color: var(--color-background); z-index: 2; }
+    .skip-link:focus { top: var(--space-4); }
+    header { border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+    .header-inner, main, footer { width: min(100% - 2rem, 76rem); margin-inline: auto; }
+    .header-inner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding-block: var(--space-4); }
+    .brand { color: var(--color-text); font-weight: 700; text-decoration: none; }
+    nav { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+    nav a { display: inline-flex; align-items: center; min-height: 44px; padding: var(--space-2) var(--space-3); }
+    .account { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); color: var(--color-muted); }
+    main { padding-block: var(--space-8); }
+    footer { color: var(--color-muted); border-top: 1px solid var(--color-border); padding-block: var(--space-6); }
+    h1, h2, h3 { line-height: 1.2; }
+    h1 { margin-top: 0; font-size: clamp(1.65rem, 4vw, 2.25rem); }
+    .muted { color: var(--color-muted); }
+    .card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-6); margin-bottom: var(--space-6); }
+    .narrow { max-width: 34rem; margin-inline: auto; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: var(--space-4); }
+    .metric { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: var(--space-6); }
+    .metric strong { display: block; font-size: 2rem; font-variant-numeric: tabular-nums; }
+    .stack { display: grid; gap: var(--space-4); }
+    .field { display: grid; gap: var(--space-2); margin-bottom: var(--space-4); }
+    label, legend { font-weight: 650; }
+    input, select, button, summary { min-height: 44px; }
+    input, select {
+      width: 100%;
+      max-width: 42rem;
+      border: 1px solid var(--color-border);
+      border-radius: 0.4rem;
+      background: var(--color-background);
+      color: var(--color-text);
+      padding: 0.65rem 0.75rem;
+      font: inherit;
+    }
+    button {
+      border: 1px solid var(--color-accent);
+      border-radius: 0.4rem;
+      background: var(--color-accent);
+      color: var(--color-on-accent);
+      padding: 0.65rem 1rem;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary { background: transparent; color: var(--color-text); border-color: var(--color-border); }
+    button:hover { filter: brightness(1.08); }
+    button:active { filter: brightness(0.92); }
+    .inline { display: inline; }
+    .hint { color: var(--color-muted); margin: 0; }
+    .error { color: var(--color-error); border-left: 4px solid var(--color-error); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; }
+    .table-wrap { margin-top: var(--space-4); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    caption { text-align: left; color: var(--color-muted); margin-bottom: var(--space-3); }
+    th, td { text-align: left; vertical-align: top; padding: var(--space-3); border-bottom: 1px solid var(--color-border); overflow-wrap: anywhere; }
+    th { color: var(--color-muted); }
+    code { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+    dl { display: grid; grid-template-columns: minmax(8rem, 0.35fr) 1fr; gap: var(--space-3) var(--space-6); }
+    dt { color: var(--color-muted); font-weight: 650; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    details { border-top: 1px solid var(--color-border); padding-top: var(--space-3); }
+    summary { display: inline-flex; align-items: center; cursor: pointer; color: var(--color-accent); }
+    @media (max-width: 640px) {
+      .header-inner, main, footer { width: min(100% - 1.5rem, 76rem); }
+      .account { margin-left: 0; width: 100%; }
+      .card { padding: var(--space-4); }
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+      tr { padding-block: var(--space-3); border-bottom: 1px solid var(--color-border); }
+      td { border: 0; padding: var(--space-2); }
+      td::before { content: attr(data-label); display: block; color: var(--color-muted); font-weight: 650; margin-bottom: var(--space-1); }
+      dl { grid-template-columns: 1fr; gap: var(--space-1); }
+      dd { margin-bottom: var(--space-4); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header>
+    <div class="header-inner">
+      <a class="brand" href="/portal">NexusAI certificate service</a>
+      {% if page.signed_in %}
+      <nav aria-label="Primary navigation">
+        {% if page.show_operator_nav %}<a href="/portal/tenants">Tenants</a><a href="/portal/operators">Operators</a><a href="/portal/operators/audit">System audit</a>{% endif %}
+        {% if page.show_admin_nav %}
+        <a href="{{ page.tenant_root }}/dashboard">Dashboard</a>
+        <a href="{{ page.tenant_root }}/certificates">Certificates</a>
+        <a href="{{ page.tenant_root }}/requests">Requests</a>
+        <a href="{{ page.tenant_root }}/boards">Boards</a>
+        <a href="{{ page.tenant_root }}/policy">Policy</a>
+        <a href="{{ page.tenant_root }}/zt-clients">Clients</a>
+        <a href="{{ page.tenant_root }}/audit">Audit</a>
+        <a href="{{ page.tenant_root }}/users">Users</a>
+        <a href="{{ page.tenant_root }}/user-requests">Account requests</a>
+        {% endif %}
+        {% if page.show_approver_nav %}<a href="{{ page.tenant_root }}/requests">Request queue</a><a href="{{ page.tenant_root }}/policy">Policy</a><a href="{{ page.tenant_root }}/zt-clients">Clients</a><a href="{{ page.tenant_root }}/user-requests">Account requests</a>{% endif %}
+        <a href="/portal/account">Account</a>
+      </nav>
+      <div class="account">
+        <span>{{ page.user_email }} · {{ page.role }}</span>
+        <form class="inline" method="post" action="/portal/logout">
+          <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+          <button class="secondary" type="submit">Sign out</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    {% block content %}{% endblock %}
+  </main>
+  <footer>Account and public certificate metadata only. Private keys are never accepted or displayed.</footer>
+</body>
+</html>

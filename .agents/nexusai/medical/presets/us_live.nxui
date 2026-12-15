@@ -1,0 +1,11 @@
+// Portable ultrasound live view (spec §5, phase 4).
+window "Ultrasound" accent=green
+  alarm_bar
+  row
+    image src=us_frame label="B-mode" h=300
+    grid cols=2
+      vital src=us_depth_cm color=gray label="Depth"
+      vital src=us_gain_db color=gray label="Gain"
+      vital src=hr color=ecg label="HR"
+      vital src=spo2 color=spo2 label="SpO2"
+  cine src=us_frame fps=8 label="Cine" h=120

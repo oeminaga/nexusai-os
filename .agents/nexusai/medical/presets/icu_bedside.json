@@ -1,0 +1,1 @@
+{"summary": "ICU bedside monitor: ECG x2, pleth, ABP, CVP and resp waves with HR, SpO2, NIBP and RR, 8 h HR and MAP trends, two infusions and a fluid balance.", "keywords": ["icu","intensive care","bedside","critical care","trend","infusion","fluid balance","monitor"], "family": "monitoring", "required": ["hr","spo2","nibp","rr"], "demo_scenario": "icu"}

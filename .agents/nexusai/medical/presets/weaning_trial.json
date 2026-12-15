@@ -1,0 +1,1 @@
+{"summary": "Weaning trial view: flow and capnogram with RR, tidal volume, minute volume, SpO2, EtCO2 and HR, a trial timer and event buttons.", "keywords": ["weaning", "breathing trial", "extubation", "spontaneous breathing", "monitor"], "family": "monitoring", "required": ["rr", "vte", "spo2"], "demo_scenario": "vent"}

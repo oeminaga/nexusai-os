@@ -1,0 +1,1 @@
+{"summary": "Central station: a grid of four beds with numerics only and the worst alarm per tile.", "keywords": ["central station","ward","multi bed","bed overview","telemetry","monitor"], "family": "monitoring", "required": [], "demo_scenario": "ward", "demo_beds": ["ward","demo","icu","ward"]}

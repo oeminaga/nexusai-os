@@ -1,0 +1,22 @@
+{
+ "summary": "TURP / TURPT (transurethral resection of the prostate): synthetic resectoscope video of the prostatic urethra, lateral lobes, verumontanum and resection bed, AI-style overlay (demo), anaesthesia vitals, case log. Electrosurgery panel: monopolar / bipolar energy mode, output state, irrigant, return pad, cut and coag power (read-only). Irrigation fluid panel: flow, pressure, volume in and out, fluid deficit (read-only).",
+ "keywords": [
+  "turp",
+  "turpt",
+  "transurethral resection of the prostate",
+  "prostate",
+  "bph",
+  "resectoscope",
+  "prostatic urethra",
+  "verumontanum",
+  "electrosurgery",
+  "monopolar",
+  "bipolar",
+  "diathermy",
+  "irrigation",
+  "fluid deficit"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "turp"
+}

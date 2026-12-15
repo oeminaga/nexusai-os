@@ -1,0 +1,15 @@
+{
+ "summary": "Intraoperative neuromonitoring: EEG/EMG channels with anesthesia numerics.",
+ "keywords": [
+  "ionm",
+  "neuromonitoring",
+  "emg",
+  "evoked",
+  "nerve"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr"
+ ],
+ "demo_scenario": "neuro"
+}

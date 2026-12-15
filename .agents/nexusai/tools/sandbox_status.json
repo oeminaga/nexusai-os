@@ -1,0 +1,19 @@
+{
+  "name": "sandbox_status",
+  "description": "Python sandbox: on/off, memory limit/use, app.",
+  "parameters": {},
+  "cli_template": "sandbox status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is the python sandbox enabled",
+    "how much memory may python apps use",
+    "which sandbox app profile is active"
+  ],
+  "tags": [
+    "python",
+    "sandbox",
+    "micropython"
+  ],
+  "aliases": []
+}

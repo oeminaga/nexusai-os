@@ -1,0 +1,26 @@
+#!/usr/bin/expect -f
+set timeout 15
+spawn make run
+expect {
+    -re {root.* % } {}
+    timeout { exit 1 }
+}
+sleep 3
+send "\r"
+expect {
+    -re {root.* % } {}
+    timeout { exit 1 }
+}
+send "gui widgets\r"
+expect {
+    -re {gui demo runtime recovery: .*} {
+        puts "FAILED: $expect_out(0,string)"
+        exit 1
+    }
+    -re {WD: phase 1 - init} {
+        puts "SUCCESS!"
+        exit 0
+    }
+    timeout { exit 1 }
+}
+exit 0

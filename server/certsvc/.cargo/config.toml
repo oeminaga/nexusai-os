@@ -1,0 +1,3 @@
+# certsvc is host-native; do not inherit the kernel's bare-metal target.
+[build]
+target = "host-tuple"

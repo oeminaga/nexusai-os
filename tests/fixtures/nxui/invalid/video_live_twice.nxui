@@ -1,0 +1,5 @@
+// expect: 5 live-twice
+window "Live"
+  col
+    video #a src=live ai=det
+    video #b src=live ai=seg

@@ -1,0 +1,9 @@
+agent.autonomy=staged
+fs.free_mb=812
+fs.mounted=true
+llm.slot(planner).loaded=false
+llm.slot(primary).loaded=true
+net.addr=dhcp
+net.link=up
+safety.link=unknown
+usb.share=off

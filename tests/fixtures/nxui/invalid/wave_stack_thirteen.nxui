@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window "X"
+  wave_stack src="ecg_i,ecg_ii,ecg_iii,ecg_avr,ecg_avl,ecg_avf,ecg_v1,ecg_v2,ecg_v3,ecg_v4,ecg_v5,ecg_v6,pleth"

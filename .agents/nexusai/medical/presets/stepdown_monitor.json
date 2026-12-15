@@ -1,0 +1,1 @@
+{"summary": "Step-down bed monitor: ECG, pleth and respiration waves with HR, SpO2, NIBP and RR and 4 h HR and SpO2 trends.", "keywords": ["step-down","stepdown","intermediate care","telemetry bed","monitor"], "family": "monitoring", "required": ["hr","spo2","nibp","rr"], "demo_scenario": "normal"}

@@ -1,0 +1,17 @@
+{
+  "name": "audit_tail",
+  "description": "Last audit log rows.",
+  "parameters": {},
+  "cli_template": "tail /var/log/audit.log",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "last rows of the audit log",
+    "most recent audited events"
+  ],
+  "tags": [
+    "log",
+    "audit"
+  ],
+  "aliases": []
+}

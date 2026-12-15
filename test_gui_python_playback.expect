@@ -1,0 +1,89 @@
+#!/usr/bin/expect -f
+set timeout 25
+
+proc run_case {cmd launch_pat label} {
+    set saw_launch 0
+    set saw_traceback 0
+    set saw_error 0
+
+    spawn qemu-system-aarch64 \
+        -M virt \
+        -cpu max \
+        -accel tcg,thread=multi \
+        -smp 4 \
+        -m 2048 \
+        -nographic \
+        -monitor none \
+        -device virtio-gpu-pci \
+        -device virtio-keyboard-pci \
+        -device virtio-tablet-pci \
+        -device virtio-mouse-pci \
+        -kernel target/aarch64-unknown-none/debug/nexusai
+
+    expect {
+        -re {root.* % } {}
+        timeout {
+            puts "test-gui-python-playback: $label missing NexusAI prompt"
+            send "\001x"
+            exit 1
+        }
+        eof {
+            puts "test-gui-python-playback: $label QEMU exited before prompt"
+            exit 1
+        }
+    }
+
+    # The first prompt can appear before late boot logs finish. Try to re-sync
+    # on a second prompt, but do not fail the case if the prompt is not echoed
+    # again; continue with the command after a short best-effort wait.
+    set timeout 40
+    send "\r"
+    expect {
+        -re {root.* % } {}
+        timeout {}
+        eof {
+            puts "test-gui-python-playback: $label QEMU exited before stable prompt"
+            exit 1
+        }
+    }
+    set timeout 25
+
+    send "$cmd\r"
+    expect {
+        -re $launch_pat {
+            set saw_launch 1
+            exp_continue
+        }
+        -re {Traceback \(most recent call last\):} {
+            set saw_traceback 1
+            exp_continue
+        }
+        -re {(KeyError|AttributeError|TypeError|NameError|ImportError):.*} {
+            set saw_error 1
+            exp_continue
+        }
+        timeout {}
+        eof {}
+    }
+
+    send "\001x"
+    expect eof
+
+    if {$saw_launch != 1} {
+        puts "test-gui-python-playback: $label launch output missing"
+        exit 1
+    }
+    if {$saw_traceback == 1} {
+        puts "test-gui-python-playback: $label traceback detected"
+        exit 1
+    }
+    if {$saw_error == 1} {
+        puts "test-gui-python-playback: $label runtime error detected"
+        exit 1
+    }
+}
+
+run_case "gui python" {gui: launching fullscreen Python video player\.\.\.} "gui python"
+run_case "gui illustration" {gui: launching Python dashboard illustration\.\.\.} "gui illustration"
+
+puts "test-gui-python-playback: PASS"

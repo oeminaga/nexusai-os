@@ -1,0 +1,11 @@
+// Symptom checklist (spec §5 Tier A).
+window "Symptoms" accent=blue
+  check #fever "Fever"
+  check #cough "Cough"
+  check #dyspnea "Dyspnea"
+  check #pain "Pain"
+  check #nausea "Nausea"
+  textarea #notes "Other" rows=2
+  row
+    button "Save" on=append:/var/medical/symptoms.txt
+    button "Quit"

@@ -1,0 +1,91 @@
+# Changelog
+
+All notable changes to NexusAI OS. The version is `Cargo.toml`'s `version`;
+build.rs stamps it into the firmware version printed at boot, served over
+gRPC and used in OTA metadata. Format: Keep a Changelog 1.1.0
+(https://keepachangelog.com/en/1.1.0/). IEC 62304 §8.3 configuration-status
+accounting: every release tag has a section here.
+
+## [0.7.0] — Unreleased
+
+Everything after `v0.6.1-api-docs` (1,430 commits as of 2026-10-01, and several hundred more since; see
+`git log v0.6.1-api-docs..HEAD`). Highlights: Orange Pi 5B bring-up (EL3
+skeleton → TF-A BL31 → kernel, DWMMC microSD at SDR104, GMAC Ethernet,
+HDMI-TX via VOP2, UVC capture, RKNPU INT8 LLM decode); EFS2 filesystem;
+medical listeners (FHIR / MLLP / DICOM / 11073 over mTLS); OTA doorbell
+(virtio); the 2026-09-29 compliance and documentation truth pass.
+Not production-ready — see docs/PRODUCTION_READINESS.md.
+
+### Upgrade note — EFS2 on-disk format v6 (2026-11-26)
+- A v6 kernel migrates a format-v5 volume in place on its first CONFIRMED
+  boot; on an OTA probation boot the volume stays v5 (and writable) so a
+  rollback finds a volume the previous kernel can mount.
+- Kernels older than c5acdf3f FORMAT a volume they cannot read.  Before the
+  first v6 release reaches an A/B device, BOTH slots must run a release at
+  or after c5acdf3f (or the v6 release must be confirmed in both slots), or
+  a later fallback to the old slot destroys the migrated volume.  See
+  docs/deployment/AB_PARTITION_LAYOUT.md and docs/architecture/efs2-format-v6.md.
+
+### Added — `fs salvage` (2026-11-27)
+- A degraded boot whose EFS2 mount failed at `log-replay` (a lost record in
+  the middle of the log) or `migration` can read the committed prefix back
+  read-only at the local console: `fs salvage status`, `fs salvage mount
+  CONFIRM`, `fs salvage ls|cat|copy`, `fs salvage off`.  The view is a
+  separate instance no other reader or kernel config load sees; nothing is
+  written to the device, storage stays OFF, each verb is audited, a reboot
+  starts degraded again.  Records after the hole are not merged.  Only
+  inline files (<= 3993 bytes) are recoverable: recordings and other
+  extent-backed files read as errors (no integrity tag; per-extent AEAD is
+  open).  Fix round 1: salvaged names and bytes never reach the console log
+  or history, `/etc`, `/ota`, `/var/lib`, `/var/log` are never read out, an
+  unreadable slot ends the prefix, copies are `.SALVAGED` and never
+  overwrite.  No host dump tool.  Host and QEMU evidence only, not
+  board-verified.
+
+### Added — 2026-11-28 to 2026-12-13 (summary; see `git log` and AGENTS.md)
+This section is a summary written on 2026-12-13, not a per-change record.
+Unless a line says otherwise the evidence is host tests and QEMU, not a board.
+- Security: post-quantum signatures required by default (ML-DSA-65 for TLS,
+  SSH, OTA, signed configuration); outbound TLS chain validation with CA
+  anchors and an operator revocation list; zero-trust client policy from the
+  signed certificate bundle.
+- Agent: workflow files (`nxworkflow/1`), packages (`nxpackage/1`) with
+  tighten-only policies and one-use approvals, held questions, signed
+  management profiles (`nxmdm 1`), startup app.
+- Logging: interaction log with backup region and collector; redundancy
+  group (default-off).
+- Speech: speech-to-text (`listen`), spoken conversation (`listen talk`), the
+  `voice` Python module; microphone capture on the 5B is unverified.
+- Drivers and processes: signed loadable EL0 and native EL1 drivers with plug
+  and play; EL0 RTOS services and static-ELF launch.
+- GUI and vision: font library, NXUI `view3d`, screen and console capture,
+  screensaver on the idle screen, real-time detection with the live pane,
+  frame operations for device Python, sensor sources (NXSS).
+- Medical listeners: typed HL7 census/orders/results, DICOM Part 10 storage
+  with C-FIND, decoded 11073 measurements, FHIR device profile, `$validate`
+  and gated patient-data reads; Python channels (`medstream`). 2026-12-13,
+  host tests only: FHIR paging/sort/`_include`, further HL7 events, DICOM
+  lossless JPEG and RLE, 11073 extended configurations, a DICOM Modality
+  Worklist answered from kept HL7 orders (behind `medstream enable fhir`).
+- Apps: Wasm and Python example apps embedded in the 5B images.
+
+## [0.6.1] — 2026-05-07
+- Human-readable and machine-readable management API docs (tag `v0.6.1-api-docs`).
+
+## [0.6.0] — 2026-05-07
+- REST + GraphQL management surface (tag `v0.6.0-mgmt-api`).
+
+## [0.5.0] — 2026-05-07
+- Board deployment (tag `v0.5.0-board-deployment`).
+
+## [0.4.0] — 2026-05-07
+- Hardware-target scaffolding (tag `v0.4.0-hardware-targets`).
+
+## [0.3.0] — 2026-05-07
+- Integration and hardening (tag `v0.3.0-integration-hardening`).
+
+## [0.2.0] — 2026-05-07
+- SP-2/3/4 readiness milestone (tag `v0.2.0-sp234-readiness`).
+
+## [0.1.0] — 2026-05-06
+- SP-0 foundational SDLC controls (tag `v0.1.0-sp0-foundation`).

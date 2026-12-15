@@ -1,0 +1,13 @@
+# Pinned Python deps for CI jobs and the local .venv (CI gap plan Tasks 5/16/17).
+# Versions = the owner's working .venv on 2026-09-29.
+PyYAML==6.0.3
+cryptography==46.0.5
+numpy==2.4.4
+onnx==1.22.0
+pytest==9.0.3
+gguf==0.19.0
+safetensors==0.7.0
+sentencepiece==0.2.1
+# USB MTP export (2026-11-16): independent WinZip AE-2 decoder for the
+# zip_aes fixture test and test-usb-mtp (pulls pycryptodomex).
+pyzipper==0.4.0

@@ -1,0 +1,11 @@
+{
+  "name": "stock-count",
+  "task": "count stock of four supply items: choose the item, count with plus and minus, save all four counts to a file",
+  "template": "counter",
+  "libraries": [
+    "ui"
+  ],
+  "skills": [
+    "capacity-plan"
+  ]
+}

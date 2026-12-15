@@ -1,0 +1,165 @@
+#!/usr/bin/expect -f
+# Drive the kv-host-seed kernel under QEMU+HVF: load the 1.5B primary AND the
+# 0.5B planner, then for every cached-prefix arm warm it and dump it over the
+# console (`agent synth warm <arm>` / `agent synth export <arm>`).
+# Args: <disk.img> <kernel> <log-dir> <planner-lba> <coder-lba> [<arms>].  Used
+# by gen_kv_seed_mac.sh.  <coder-lba> = none: no coder slot, gui / plain are baked
+# on the primary.  <arms> (2026-12-04): space-separated subset to warm+export in
+# THIS boot - the script runs one boot per model in parallel, each loading only
+# the model its arms need (the primary always autoloads).
+set disk   [lindex $argv 0]
+set kernel [lindex $argv 1]
+set logdir [lindex $argv 2]
+set plba   [lindex $argv 3]
+set clba   [lindex $argv 4]
+if {$clba eq ""} { set clba none }
+set arms   [lindex $argv 5]
+set tag    [lindex $argv 6]
+if {$tag eq ""} { set tag "gen-kv-seed" }
+set timeout 3600
+match_max 200000
+# The guest console goes to stdout (2026-12-04): gen_kv_seed_mac.sh sends it to
+# .state/tests/kv-seed-boot-<model>.console, so a slow step can be watched with
+# tail -f; the progress lines below go to stderr.  A planner open that ran for
+# an hour with no visible output is what prompted this.
+log_user 1
+
+# Guest RAM: 6 GiB holds primary + planner.  With the coder slot the third
+# resident 1.07 GiB pack failed the kernel's own low-heap check
+# ("pack-not-resident", 2026-11-30: QEMU has no high-DRAM model heap, so all
+# three packs and their KV land in the one heap).  That bake runs a 12 GiB
+# guest on a kernel built with NEXUSAI_RAM_GB=12.  Since 2026-12-04 the coder
+# boot carries only primary + coder (no planner), which fits 8 GiB.
+set ram [expr {$clba eq "none" ? 6144 : 8192}]
+spawn qemu-system-aarch64 -M virt -cpu host -accel hvf -smp 1 -m $ram \
+    -display none -monitor none \
+    -drive if=none,file=$disk,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -serial stdio -kernel $kernel
+
+proc fail {msg} {
+    global tag
+    # expect_out is a global: without this the read below raised inside the
+    # catch and the "last output" was never shown (2026-11-30).
+    global expect_out
+    puts stderr "$tag: $msg"
+    # log_user is 0, so QEMU's own stderr (e.g. the image write-lock error)
+    # would otherwise be swallowed; show whatever it printed last.
+    catch {
+        if {[string length $expect_out(buffer)] > 0} {
+            puts stderr "$tag: last output:\n[string range $expect_out(buffer) end-1500 end]"
+        }
+    }
+    catch {send "\001x"}
+    exit 1
+}
+proc prompt {} {
+    expect {
+        -re {DigiCyst.*% } {}
+        timeout { fail "timeout waiting for the console prompt" }
+        eof { fail "QEMU exited" }
+    }
+}
+
+prompt
+after 3000
+# Primary model (autoboot loads it before/after the first prompt).
+set loaded 0
+for {set i 0} {$i < 300 && !$loaded} {incr i} {
+    send "llm status\r"
+    expect {
+        -re {LLM engine loaded=1} { set loaded 1 }
+        -re {LLM engine loaded=0} {}
+        timeout { fail "llm status timeout" }
+    }
+    prompt
+    if {!$loaded} { after 3000 }
+}
+if {!$loaded} { fail "primary model did not load" }
+puts stderr "$tag: primary loaded"
+
+# Planner (0.5B): register slot 1 at the board's planner LBA, then open it.
+# <planner-lba> = none (2026-11-29): single-model seed, the primary serves `plan`.
+if {$plba ne "none"} {
+send "llm model register 1 disk-blob:$plba small\r"
+prompt
+send "llm planner open\r"
+expect {
+    -re {llm: planner loaded} {}
+    -re {llm: planner open failed} { fail "planner open failed" }
+    timeout { fail "planner open timeout" }
+    eof { fail "QEMU exited during planner open" }
+}
+# `llm planner open` may warm the plan prefix itself (minutes); wait it out.
+prompt
+puts stderr "$tag: planner loaded"
+} else {
+    puts stderr "$tag: no planner (single-model seed)"
+}
+
+# Coder slot (2026-11-29): park the coder pack so `agent synth warm gui|plain`
+# warm - and `agent synth export` dumps - the snapshots of the model that will
+# author scripts on the board.  Three resident models exceed the QEMU image's
+# 2 GiB budget, hence the raise.
+if {$clba ne "none"} {
+    send "llm budget 6000\r"
+    prompt
+    # The model-load admission gate (resource::try_admit_cpu) can defer a
+    # coder open while the CPU forecast is still high from the primary load
+    # ("now 86% forecast 100%", 2026-11-30).  Retry every 5 s instead of the
+    # former fixed 30 s sleep (2026-12-04).
+    set ok 0
+    for {set i 0} {$i < 24 && !$ok} {incr i} {
+        send "llm coder open disk-blob:$clba\r"
+        expect {
+            -re {coder slot loaded family=} { set ok 1 }
+            -re {coder slot load failed[^\r\n]*[\r\n]} {}
+            timeout { fail "coder open timeout" }
+            eof { fail "QEMU exited during coder open" }
+        }
+        prompt
+        if {!$ok} { after 5000 }
+    }
+    if {!$ok} { fail "coder open failed (24 tries)" }
+    puts stderr "$tag: coder loaded"
+}
+
+# Quiet the generated-GUI apps; irrelevant here but harmless.
+send "gui autostop 4000\r"
+prompt
+
+proc do_arm {arm logdir} {
+    global tag
+    puts stderr "$tag: warming $arm"
+    send "agent synth warm $arm\r"
+    expect {
+        -re {agent: synth prefix warm} {}
+        -re {warmup skipped} { fail "$arm warm did not complete" }
+        -re {unknown arm} { fail "$arm: model/prompt unavailable" }
+        timeout { fail "$arm warm timeout" }
+        eof { fail "QEMU exited during $arm warm" }
+    }
+    prompt
+    puts stderr "$tag: exporting $arm"
+    log_file -a -noappend "$logdir/kv-seed-$arm.log"
+    send "agent synth export $arm\r"
+    expect {
+        -ex "KVSEED END" {}
+        -re {no warmed snapshot} { log_file; fail "$arm: nothing to export" }
+        timeout { log_file; fail "$arm export timeout" }
+        eof { log_file; fail "QEMU exited during $arm export" }
+    }
+    log_file
+    prompt
+}
+
+if {$arms eq ""} {
+    set arms {plan gate-planner gate-gui gui plain gate}
+    if {$plba eq "none"} { set arms {plan gui plain gate} }
+}
+foreach arm $arms {
+    do_arm $arm $logdir
+}
+puts stderr "$tag: done"
+send "\001x"
+exit 0

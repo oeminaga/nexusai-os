@@ -1,0 +1,22 @@
+{
+  "name": "llm_budget",
+  "description": "Set local LLM memory budget in MB.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "llm budget {arg}",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "set the llm memory budget to 512mb",
+    "change the llm memory budget"
+  ],
+  "tags": [
+    "llm",
+    "memory"
+  ],
+  "aliases": []
+}

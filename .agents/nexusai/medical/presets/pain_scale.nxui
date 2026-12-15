@@ -1,0 +1,8 @@
+// Pain scale (spec §5 Tier A).
+window "Pain scale" accent=blue
+  select #nrs "Pain (NRS)" options="0,1,2,3,4,5,6,7" value=0
+  input #where "Site" max=24
+  textarea #notes "Notes" rows=3
+  row
+    button "Save" on=append:/var/medical/pain.txt
+    button "Quit"

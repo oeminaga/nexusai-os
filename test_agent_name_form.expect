@@ -1,0 +1,179 @@
+#!/usr/bin/expect -f
+set timeout 240
+
+set saw_deterministic 0
+set saw_write 0
+set saw_run 0
+set saw_launch 0
+set saw_close 0
+
+set qemu_cpu "max"
+if {[info exists env(TEST_QEMU_CPU)]} {
+    set qemu_cpu $env(TEST_QEMU_CPU)
+}
+
+set qemu_accel "tcg"
+if {[info exists env(TEST_QEMU_ACCEL)]} {
+    set qemu_accel $env(TEST_QEMU_ACCEL)
+}
+
+set qemu_smp "1"
+if {[info exists env(TEST_QEMU_SMP)]} {
+    set qemu_smp $env(TEST_QEMU_SMP)
+}
+
+set qemu_mem_mb "2048"
+if {[info exists env(TEST_QEMU_MEM_MB)]} {
+    set qemu_mem_mb $env(TEST_QEMU_MEM_MB)
+}
+
+proc fail {message} {
+    puts $message
+    send "\001x"
+    exit 1
+}
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu $qemu_cpu \
+    -accel $qemu_accel \
+    -smp $qemu_smp \
+    -m $qemu_mem_mb \
+    -display none \
+    -monitor none \
+    -drive if=none,file=.state/llm-preloaded-encrypted.img,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-gpu-pci,xres=1280,yres=800 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev user,id=net0 \
+    -serial stdio \
+    -kernel .state/llm-target-enc/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-agent-name-form: missing NexusAI prompt"
+        exit 1
+    }
+    eof {
+        puts "test-agent-name-form: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+# 2026-10-19: with the local model auto-loaded, AUTO script-source now routes
+# script requests to the local LLM by default.  This test's purpose is the
+# deterministic name-form template, so select that path explicitly (the same
+# operator escape hatch available on the console).
+send -- "agent script-source deterministic\r"
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-agent-name-form: script-source command did not return to prompt"
+        exit 1
+    }
+    eof {
+        puts "test-agent-name-form: QEMU exited at script-source"
+        exit 1
+    }
+}
+
+# 2026-10-28: the `import _fs` removal means the name-form app genuinely RUNS
+# now instead of dying on ImportError after the launch marker — arm the
+# generated-GUI autostop so the app exits on a synthetic ESC (headless:
+# serial cannot deliver GUI keys) and the console comes back.
+send -- "gui autostop 4000\r"
+expect {
+    -re {gui: autostop 4000 ms} {}
+    timeout {
+        puts "test-agent-name-form: gui autostop command did not return"
+        exit 1
+    }
+    eof {
+        puts "test-agent-name-form: QEMU exited at gui autostop"
+        exit 1
+    }
+}
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-agent-name-form: gui autostop did not return to prompt"
+        exit 1
+    }
+    eof {
+        puts "test-agent-name-form: QEMU exited at gui autostop prompt"
+        exit 1
+    }
+}
+
+send -- "create window that accept my name and last name and store them in a text file\r"
+expect {
+    -re {console: phase -> adjust \[deterministic synthesis\]} {
+        set saw_deterministic 1
+        exp_continue
+    }
+    -re {console: action -> write /agent-chat\.py} {
+        set saw_write 1
+        exp_continue
+    }
+    -re {console: action -> python run /agent-chat\.py} {
+        set saw_run 1
+        exp_continue
+    }
+    -re {console: launching GUI app on display output} {
+        set saw_launch 1
+        exp_continue
+    }
+    -re {console: phase -> close \[success\]} {
+        # The app ran and exited via the autostop ESC — the marker the
+        # ImportError years never printed.  Dismiss the refine chooser the
+        # agent GUI session shows next (it reads the serial console; q
+        # cancels).
+        set saw_close 1
+        send -- "q"
+        exp_continue
+    }
+    -re {ImportError} {
+        fail "test-agent-name-form: template app died on ImportError (module regression)"
+    }
+    -re {console: remote llm is required for script synthesis} {
+        fail "test-agent-name-form: prompt incorrectly fell back to remote synthesis"
+    }
+    -re {I can provide a simple Python GUI script} {
+        fail "test-agent-name-form: prompt incorrectly fell back to advisory chat text"
+    }
+    -re {root.* % } {}
+    timeout {
+        fail "test-agent-name-form: timed out waiting for deterministic GUI launch"
+    }
+    eof {
+        puts "test-agent-name-form: QEMU exited during name-form request"
+        exit 1
+    }
+}
+
+send -- "shutdown\r"
+expect eof
+
+if {$saw_deterministic != 1} {
+    puts "test-agent-name-form: deterministic synthesis marker missing"
+    exit 1
+}
+if {$saw_write != 1} {
+    puts "test-agent-name-form: generated Python write step missing"
+    exit 1
+}
+if {$saw_run != 1} {
+    puts "test-agent-name-form: generated Python run step missing"
+    exit 1
+}
+if {$saw_launch != 1} {
+    puts "test-agent-name-form: GUI launch marker missing"
+    exit 1
+}
+if {$saw_close != 1} {
+    puts "test-agent-name-form: template app did not run to a clean exit (autostop/close missing)"
+    exit 1
+}
+
+puts "test-agent-name-form: PASS"

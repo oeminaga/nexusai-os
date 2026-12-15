@@ -1,0 +1,23 @@
+{
+  "name": "htop_snapshot",
+  "description": "One-shot CPU, memory and process snapshot.",
+  "parameters": {},
+  "cli_template": "htop",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "check cpu",
+    "cpu usage and load average",
+    "show a process and resource usage snapshot",
+    "htop"
+  ],
+  "tags": [
+    "system",
+    "process",
+    "cpu",
+    "load",
+    "memory",
+    "usage"
+  ],
+  "aliases": []
+}

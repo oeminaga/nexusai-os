@@ -1,0 +1,8 @@
+// Medical numerics: limits are stated in the document, never read from a catalog.
+window "Vitals"
+  row
+    vital src=hr lo=50 hi=120 digits=0 color=ecg label="HR"
+    vital src=spo2 lo=90 color=spo2 size=l
+    vital src=bed2.temp digits=1 color=temp
+  vital_group src=nibp layout=bp color=art label="NIBP"
+  alarm_bar

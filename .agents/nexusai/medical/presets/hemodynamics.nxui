@@ -1,0 +1,17 @@
+// Hemodynamics (2026-11-27).  ECG, arterial and central venous pressure waves and one infusion left; pressures, SvO2 and 4 h trends right.  Limits are the catalog limits (no lo/hi).
+window "Hemodynamics" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=110
+      wave src=abp_wave speed=25 scale=auto color=art label="ABP" h=150
+      wave src=cvp_wave speed=25 scale=auto color=cvp label="CVP" h=110
+      infusion src=infusion_1 label="Infusion 1"
+    col gap=8
+      grid cols=2 gap=8
+        vital src=hr color=ecg label="HR ECG"
+        vital_group src=abp layout=bp color=art label="ABP"
+        vital src=cvp color=cvp label="CVP"
+        vital src=svo2 color=gray label="SvO2"
+      trend src=abp window=4h color=art label="MAP 4h" h=90
+      trend src=cvp window=4h color=cvp label="CVP 4h" h=90

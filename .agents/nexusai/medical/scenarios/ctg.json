@@ -1,0 +1,12 @@
+{
+ "name": "ctg",
+ "seed": 24,
+ "signals": {
+  "hr": 70,
+  "spo2": 99,
+  "pr": 70
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

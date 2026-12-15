@@ -1,0 +1,96 @@
+#!/usr/bin/expect -f
+set timeout 60
+
+set saw_traceback 0
+set start_frame -1
+set max_frame -1
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 4 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-gui-python-frame-progress: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-gui-python-frame-progress: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+# Wait for the post-init prompt; on this target the first prompt can appear
+# before late boot logs/daemon init complete.
+set timeout 20
+expect {
+    -re {root.* % } {}
+    timeout {}
+    eof {
+        puts "test-gui-python-frame-progress: QEMU exited before stable prompt"
+        exit 1
+    }
+}
+set timeout 60
+
+send {python -c "import cv2;print(cv2.probe_demo_mjpeg_progress(1,0))"}
+send "\r"
+expect {
+    -re {\(True, True, ([0-9]+), ([0-9]+)\)} {
+        set start_frame $expect_out(1,string)
+        set max_frame $expect_out(2,string)
+    }
+    -re {Traceback \(most recent call last\):} {
+        set saw_traceback 1
+        exp_continue
+    }
+    timeout {
+        puts "test-gui-python-frame-progress: one-shot probe timed out"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-gui-python-frame-progress: QEMU exited during probe"
+        exit 1
+    }
+}
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-gui-python-frame-progress: missing prompt after probe"
+        send "\001x"
+        exit 1
+    }
+}
+
+send "\001x"
+expect eof
+
+if {$saw_traceback == 1} {
+    puts "test-gui-python-frame-progress: traceback detected"
+    exit 1
+}
+if {$start_frame < 0} {
+    puts "test-gui-python-frame-progress: failed to read start frame"
+    exit 1
+}
+if {$max_frame < $start_frame} {
+    puts "test-gui-python-frame-progress: invalid frame values"
+    puts "test-gui-python-frame-progress: start=$start_frame max=$max_frame"
+    exit 1
+}
+
+puts "test-gui-python-frame-progress: PASS"

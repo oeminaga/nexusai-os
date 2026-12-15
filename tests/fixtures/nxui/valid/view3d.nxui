@@ -1,0 +1,10 @@
+// 3D model views (2026-11-28): builtin meshes, a caption, every attribute.
+window "Shapes" accent=blue
+  row
+    view3d #part "Part" model=torus h=320 yaw=-45 pitch=30 zoom=120 spin=on accent=green
+    view3d #wire model=sphere style=wire spin=off
+  view3d
+  row
+    button #left "<"
+    button #right ">"
+    button "Close" on=quit

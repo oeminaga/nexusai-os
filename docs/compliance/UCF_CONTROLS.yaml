@@ -1,0 +1,2854 @@
+# NexusAI OS — Unified Control Framework
+# Source of truth. Per-framework Markdown views are generated, never hand-edited.
+# Version: 0.2.0 (2026-09-29 truth pass — see docs/superpowers/plans/2026-09-29-gap-compliance-doc-truth.md)
+# Last reviewed: 2026-09-29
+
+meta:
+  version: "0.2.0"
+  reviewed: "2026-09-29"
+  scoring_scale: "1=ad-hoc, 2=documented, 3=implemented, 4=measured, 5=continuously improved"
+  framework_versions:
+    soc2: "AICPA TSC 2017 (2022 points-of-focus)"
+    iso_27001: "2022 (Annex A: 93 controls, 4 themes)"
+    iso_27701: "2019"
+    iso_13485: "2016"
+    iec_62304: "2006 + A1:2015"
+    iso_14971: "2019"
+    iec_81001_5_1: "2021"
+    hipaa: "45 CFR 164 Subparts C and E"
+    nist_csf: "2.0 (2024)"
+    fda_premarket: "FDA 2023 Cybersecurity in Medical Devices premarket guidance"
+
+controls:
+
+# ============================================================
+# SDLC — Software Development Lifecycle (SP-0)
+# ============================================================
+- id: SDLC-001
+  title: Source code under version control with branch protection
+  family: Software Development Lifecycle
+  type: preventive
+  owner: platform-engineering
+  description: |
+    All source code, build configuration, infrastructure-as-code, compliance documentation,
+    and Cargo.lock files live in a private git repository. The default branch is protected:
+    no direct pushes, signed commits required, ≥1 approver, status checks must pass.
+  frameworks:
+    soc2: [CC8.1]
+    iso_27001: [A.8.32, A.5.37]
+    iso_27701: [A.8.32]
+    iec_62304: ["5.1.1", "8.1", "8.2"]
+    iec_81001_5_1: ["5.4.2"]
+    hipaa: ["164.312(c)(1)"]
+    nist_csf: [PR.IP-1, PR.IP-3]
+    fda_premarket: ["VI.A configuration management"]
+  implementation: |
+    Initialize git repo, push to private remote (GitHub Enterprise or self-hosted Gitea).
+    Configure branch protection: require PR, require signed commits, require status checks,
+    require ≥1 reviewer, restrict force push, restrict deletion.
+  test_procedure: |
+    1. Attempt direct push to main → must be rejected.
+    2. Attempt push of unsigned commit → must be rejected.
+    3. Attempt to bypass review → must be rejected.
+    4. Inspect repo audit log for evidence of all PR merges in last 90 days.
+  evidence_artifact:
+    - "Branch protection config (screenshot or API export)"
+    - "Repo audit log: PR merges with reviewer + signature"
+    - "Sample commit signature verification"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Local repo under git as of 7333aac (2026-05-06). Remote push + branch protection per docs/development/branching.md still required to reach 'implemented'."
+    references: [".gitignore", ".gitattributes", ".github/CODEOWNERS"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 3
+    notes: "Day-1 task. Without this, no audit can begin."
+
+- id: SDLC-002
+  title: Pull request review with mandatory status checks
+  family: Software Development Lifecycle
+  type: preventive
+  owner: platform-engineering
+  description: |
+    Every change merges via pull request. CI runs build, unit tests, integration tests,
+    SAST (clippy + semgrep), dependency vulnerability scan (cargo-audit), license scan
+    (cargo-deny), code coverage. All must pass before merge.
+  frameworks:
+    soc2: [CC8.1, CC7.1]
+    iso_27001: [A.8.32, A.8.28]
+    iec_62304: ["5.5.2", "5.6.2", "8.2.4"]
+    iec_81001_5_1: ["5.4.4"]
+    nist_csf: [PR.IP-3, DE.CM-8]
+  implementation: |
+    `.github/workflows/ci.yml` runs the full check suite. Branch protection requires all
+    status checks green before merge.
+  test_procedure: |
+    1. Open PR with deliberately broken test → CI must block merge.
+    2. Open PR with vulnerable dependency → cargo-audit must block.
+    3. Open PR with disallowed license → cargo-deny must block.
+  evidence_artifact:
+    - ".github/workflows/ci.yml"
+    - "Sample CI run output for last 10 merges"
+    - "Branch protection rule export"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "12 CI gates wired in .github/workflows/ci.yml + compliance.yml + security-nightly.yml; branch protection that *enforces* required status checks on the remote is the remaining step."
+    references: [".github/workflows/ci.yml", ".github/workflows/compliance.yml", ".github/workflows/security-nightly.yml", ".github/CODEOWNERS"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 5
+
+- id: SDLC-003
+  title: Software Bill of Materials (SBOM) generated per build
+  family: Supply Chain
+  type: detective
+  owner: platform-engineering
+  description: |
+    Each build emits an SPDX 2.3 + CycloneDX 1.5 SBOM listing every Rust crate, MicroPython
+    module, and third-party library with version + license + integrity hash. SBOMs are
+    archived per release and shipped with binaries.
+  frameworks:
+    soc2: [CC7.1]
+    iso_27001: [A.8.30, A.8.8]
+    iec_81001_5_1: ["5.4.3", "5.4.4"]
+    fda_premarket: ["IV.B SBOM"]
+    nist_csf: [ID.SC-2, ID.SC-3]
+  implementation: |
+    `tools/compliance/generate_sbom.sh` runs `cargo cyclonedx` + `cargo sbom` over Cargo.lock in `.github/workflows/ci.yml` (job `sbom`) and `.github/workflows/release.yml`; output under `dist/sbom/<version>/`.
+  test_procedure: |
+    1. Run release build → verify SBOM files produced.
+    2. Compare SBOM against `Cargo.lock` → must match exactly.
+    3. Verify SBOM includes MicroPython modules listed in `third_party/`.
+  evidence_artifact:
+    - "dist/sbom/*/spdx.json"
+    - "dist/sbom/*/cyclonedx.json"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "SPDX 2.3 + CycloneDX 1.5 generated per CI run and attached to releases. Partial: the SBOM is Cargo-only — it omits the MicroPython C tree, TF-A BL31 / DDR init blobs, Mali CSF firmware, RKNPU regcmd blobs and the tracked third_party/ trees (testing-ci-release-13, medical-protocols-compliance-14; SUPPLY workstream), and release.yml attaches it to the QEMU ELF rather than a board image (testing-ci-release-10)."
+    references: ["tools/compliance/generate_sbom.sh", ".github/workflows/ci.yml", ".github/workflows/release.yml"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 4
+
+- id: SDLC-004
+  title: Continuous dependency vulnerability scanning
+  family: Vulnerability & Patch
+  type: detective
+  owner: platform-engineering
+  description: |
+    `cargo-audit` runs on every PR and nightly. OSV scanner runs on the SBOM nightly.
+    Findings open issues automatically with SLA: critical = 7 days, high = 30 days,
+    medium = 90 days.
+  frameworks:
+    soc2: [CC7.1]
+    iso_27001: [A.8.8, A.8.30]
+    iec_81001_5_1: ["5.4.4", "9.6"]
+    fda_premarket: ["VI.B vulnerability management"]
+    nist_csf: [DE.CM-8, RS.MI-3]
+  implementation: |
+    `cargo audit` runs on every push/PR (`.github/workflows/ci.yml` job `cargo-audit`) and nightly in `.github/workflows/security-nightly.yml`, which opens one GitHub issue per advisory; `cargo deny check` (`deny.toml`: advisories, yanked = deny, banned openssl/native-tls) runs on every push.
+  test_procedure: |
+    1. Inject a known-vulnerable dependency (RUSTSEC-X) → scan must fail.
+    2. Verify issue auto-created with SLA tag.
+    3. Verify SLA-breach escalation by querying open issues > SLA.
+  evidence_artifact:
+    - "Last 30 days of scan results"
+    - "Open issues tagged compliance/cve with SLA timestamp"
+  frequency: daily
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "cargo-audit on every push/PR + nightly with auto-issue creation; cargo-deny advisories gate on every push. deny.toml ignore = [] (no accepted advisories)."
+    references: [".cargo/audit.toml", ".github/workflows/ci.yml", ".github/workflows/security-nightly.yml"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 3
+
+- id: SDLC-005
+  title: Build provenance and signed artifacts (SLSA Level 3)
+  family: Supply Chain
+  type: preventive
+  owner: platform-engineering
+  description: |
+    Every release artifact (kernel binary, OS image) is signed using Sigstore /
+    cosign-equivalent. Build runs produce in-toto attestations declaring source repo,
+    commit, build flags, and tool versions. Customers verify provenance before deployment.
+  frameworks:
+    soc2: [CC7.1, CC8.1]
+    iso_27001: [A.8.30]
+    iec_81001_5_1: ["5.4.2", "9.4"]
+    fda_premarket: ["VI.D software integrity"]
+    nist_csf: [PR.DS-6]
+  implementation: |
+    Reproducible builds with pinned toolchain. CI signs artifacts with org root key.
+    Provenance stored at `dist/provenance/<version>.intoto.json`.
+  test_procedure: |
+    1. Verify signature on a release artifact with cosign.
+    2. Inspect provenance — must declare exact source commit and build env.
+    3. Attempt to verify a tampered artifact → must fail.
+  evidence_artifact:
+    - "Signed artifacts in dist/"
+    - "in-toto provenance documents"
+    - "Public verification key"
+  frequency: per-release
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "release.yml cosign-signs and SLSA-attests ONE artifact: the QEMU default-feature ELF (board images are unsigned; testing-ci-release-10, SUPPLY). Toolchain: every workflow installs exactly the rust-toolchain.toml channel via .github/actions/rust-pinned and fails on mismatch (2026-09-29). NOT reproducible: .cargo/config.toml has no determinism flags and there is no --locked/SOURCE_DATE_EPOCH/remap-path-prefix/rebuild-and-compare (testing-ci-release-09, SUPPLY)."
+    references: [".github/workflows/release.yml", ".github/actions/rust-pinned/action.yml", "rust-toolchain.toml"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 6
+
+- id: SDLC-006
+  title: Code coverage threshold enforced in CI
+  family: Software Development Lifecycle
+  type: detective
+  owner: platform-engineering
+  description: |
+    `cargo-llvm-cov` measures coverage on every PR. Threshold ≥70% line coverage on
+    src/kernel/, ≥80% on src/kernel/crypto.rs and src/kernel/audit.rs (PHI-touching code).
+    PRs that drop coverage below threshold are blocked.
+  frameworks:
+    soc2: [CC7.1]
+    iec_62304: ["5.5.5", "5.6.2", "5.7.4"]
+    iec_81001_5_1: ["5.5.4"]
+  implementation: |
+    `tools/ci/coverage_gate.py` over `cargo llvm-cov` of every host test crate (`tools/ci/llvm_cov_tests_only.sh`) in `.github/workflows/ci.yml` job `coverage`; thresholds in `tools/ci/coverage_thresholds.json`, ratchet baseline in `tools/ci/coverage_baseline.json`.
+  test_procedure: |
+    1. Open PR with new uncovered code → CI must report coverage drop.
+    2. Open PR with coverage below threshold → CI must block.
+  evidence_artifact:
+    - "Coverage HTML report archived per PR"
+    - "Coverage trend chart"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Since 2026-09-29 (CI gap plan Task 13) tools/ci/coverage_gate.py measures cargo-llvm-cov over ALL host test crates, counts src/ production lines only (#[cfg(test)] items inside src/ excluded since 2026-10-01), enforces a measured 76 % floor on src/kernel/crypto.rs (target 80 %), prints audit.rs (80 % target, not yet enforced — AUDIT) and ratchets the set of src/ files any test instruments (tools/ci/coverage_baseline.json; 25.5 % of src code lines on 2026-10-01, 22.7 % before CI Task 13). The src-only instrumented line floor is min_instrumented_src_line_pct in tools/ci/coverage_thresholds.json. Most kernel modules are still not instrumented, so the >= 70 % src/kernel claim in the description is NOT met."
+    references: [".github/workflows/ci.yml", "tools/ci/coverage_gate.py", "tools/ci/coverage_thresholds.json", "tools/ci/coverage_baseline.json"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 3
+
+- id: SDLC-007
+  title: Secret scanning with push protection
+  family: Software Development Lifecycle
+  type: preventive
+  owner: platform-engineering
+  description: |
+    Pre-commit hook + server-side gitleaks block any commit containing secrets (AWS keys,
+    private keys, JWT tokens, API keys). Push protection enabled on remote.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24, A.5.10]
+    nist_csf: [PR.AC-1]
+  implementation: |
+    `.gitleaks.toml` ruleset enforced by the gitleaks pre-commit hook (`.pre-commit-config.yaml`) and by `gitleaks/gitleaks-action` in `.github/workflows/ci.yml`. GitHub push protection is an organisation setting outside the repository and is evidenced by a settings export.
+  test_procedure: |
+    1. Attempt to commit a fake AWS key → pre-commit hook must block.
+    2. Attempt to push commit containing key → push protection must block.
+  evidence_artifact:
+    - ".gitleaks.toml"
+    - "Push protection settings export"
+    - "Last 90 days of secret scan results"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "gitleaks pre-commit + CI server-side gitleaks-action; detect-private-key hook as defence in depth."
+    references: [".gitleaks.toml", ".pre-commit-config.yaml", ".github/workflows/ci.yml"]
+  remediation:
+    sub_project: SP-0
+    target_quarter: 2026-Q2
+    effort_pd: 2
+
+# ============================================================
+# Access Control (SP-2)
+# ============================================================
+- id: AC-001
+  title: Role-based access control (RBAC) for all privileged operations
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    All privileged operations gate through src/kernel/rbac.rs. Roles defined in
+    src/kernel/security_config.rs. Every operation logs user_id + action + result via
+    AUDIT_LOG.
+  frameworks:
+    soc2: [CC6.1, CC6.3]
+    iso_27001: [A.5.15, A.5.18, A.8.2, A.8.3]
+    iso_27701: [A.7.2.1]
+    hipaa: ["164.308(a)(3)", "164.308(a)(4)", "164.312(a)(1)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.AC-6]
+  implementation: |
+    `src/kernel/rbac.rs` roles (Admin, Clinician, Auditor, Patient, Service) and permission checks at the HTTPS/gRPC/SSH/Python dispatch sites; ManageWebhooks removed from Clinician (Group F).
+  test_procedure: |
+    1. Inspect role definitions; verify least-privilege per role.
+    2. Attempt restricted operation as Clinician → must be denied.
+    3. Verify AUDIT_LOG records denial with user_id + resource.
+  evidence_artifact:
+    - "src/kernel/rbac.rs"
+    - "src/kernel/security_config.rs"
+    - "AUDIT_LOG sample showing denied access events"
+    - "tests/kernel_unit_tests.rs RBAC test cases"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Partial: the local UART console grants every privileged verb without a login or RBAC check and most console verbs are unaudited (completeness critic, review line 219; CONSOLE workstream). MFA/step-up is AC-002."
+    references: ["src/kernel/rbac.rs", "src/kernel/security_config.rs"]
+  remediation: {}
+
+- id: AC-002
+  title: Multi-factor authentication for privileged accounts
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    All admin sessions require WebAuthn (preferred) or TOTP second factor. Service-to-service
+    auth uses mTLS, not MFA. Step-up auth for high-risk actions (key export, audit log purge,
+    user role change).
+  frameworks:
+    soc2: [CC6.1, CC6.6]
+    iso_27001: [A.5.17, A.8.5]
+    iso_27701: [A.7.2.2]
+    hipaa: ["164.312(d)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-7]
+  implementation: |
+    TOTP (RFC 6238) in `src/kernel/auth/mfa.rs`; step-up grants in `src/kernel/auth/step_up.rs` gate the `requires_mfa` RBAC actions (ManageRbac, ExportKey, AuditPurge, OtaInstall, DeviceShutdown, ManageWebhooks). Grant TTL and lockout use `kernel::wallclock::monotonic_secs()` (TIME-001). WebAuthn is not implemented.
+  test_procedure: |
+    1. Attempt admin login with password only → must be rejected.
+    2. Verify TOTP/WebAuthn challenge issued on second factor.
+    3. Inspect AUDIT_LOG for mfa_challenge + mfa_success events.
+  evidence_artifact:
+    - "src/kernel/auth/mfa.rs"
+    - "src/kernel/auth/step_up.rs"
+    - "AUDIT_LOG filter action=MfaEnroll, MfaVerify, StepUpGranted, MfaLockout"
+    - "tests/real_modules.rs (mounts src/kernel/auth; kernel_auth::mfa::tests)"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "TOTP with constant-time verify, per-user replay counter, Zeroize+Drop secrets, audit on enroll/verify/fail; step-up TTL and lockout on the monotonic clock (TIME-001); the real mfa.rs runs in tests/real_modules.rs. Partial: (1) enrolments and the replay counter are RAM-only (security-crypto-trust-14); (2) WebAuthn deferred."
+    references: ["src/kernel/auth/mfa.rs", "src/kernel/auth/mod.rs", "tests/kernel_unit_tests.rs"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 12
+
+- id: AC-003
+  title: Privileged access provisioning + quarterly review
+  family: Access Control
+  type: detective
+  owner: security-engineering
+  description: |
+    Account provisioning and deprovisioning follow a documented workflow with approval.
+    Quarterly access review: every privileged account reviewed by owner; orphaned accounts
+    disabled within 24h.
+  frameworks:
+    soc2: [CC6.2, CC6.3]
+    iso_27001: [A.5.16, A.5.18]
+    iso_27701: [A.7.2.1]
+    hipaa: ["164.308(a)(4)(ii)(B)", "164.308(a)(4)(ii)(C)"]
+  implementation: |
+    User registry in `src/kernel/security_config.rs` (add/remove/list). Quarterly review attestations are generated by `tools/compliance/access_review.py` into `docs/compliance/access_reviews/<quarter>.md`.
+  test_procedure: |
+    1. Inspect user list against HR-provided active employee list (when SP-1 lands).
+    2. Verify quarterly review attestation for last 4 quarters.
+    3. Attempt to register duplicate user_id → must fail per Group F fix.
+  evidence_artifact:
+    - "Quarterly access review attestation reports"
+    - "User add/remove audit log"
+  frequency: quarterly
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "tools/compliance/access_review.py generates per-quarter attestation skeleton; PR + CODEOWNERS enforces dual-reviewer (security-engineering + regulatory). Initial 2026-Q2 attestation seeded at docs/compliance/access_reviews/2026-Q2.md. Identity-provider integration for orphan-account check is SP-1 (HR linkage)."
+    references: ["tools/compliance/access_review.py", "docs/compliance/access_reviews/TEMPLATE.md", "docs/compliance/access_reviews/2026-Q2.md"]
+  remediation:
+    sub_project: SP-3
+    target_quarter: 2026-Q4
+    effort_pd: 5
+
+- id: AC-005
+  title: Session timeout for admin sessions
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Admin sessions expire after 15 minutes of inactivity, 12 hours absolute. Timeout
+    configurable per security_config.rs but not below regulatory floor.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.5]
+    hipaa: ["164.312(a)(2)(iii)"]
+    iec_81001_5_1: ["5.4.1"]
+  implementation: |
+    `src/kernel/auth/session.rs` SessionTable: 32 slots, 16-byte tokens from the kernel CSPRNG, idle 15 min / absolute 12 h policy measured on `kernel::wallclock::monotonic_secs()` (TIME-001), constant-time compare, audit on register/refresh/revoke/expire/rotate.
+  test_procedure: |
+    1. Open admin session, idle 16 min, attempt action → must be re-prompted.
+    2. After 12h, force re-auth.
+  evidence_artifact:
+    - "src/kernel/auth/session.rs"
+    - "tests/real_modules.rs (mounts src/kernel/auth; kernel_auth::session::tests)"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: implemented
+    notes: "src/kernel/auth/session.rs — fixed-size SessionTable (32 slots), 16-byte token from FEAT_RNG, idle 15min + absolute 12hr defaults. Constant-time token comparison, all-zero-token rejection, Session impl Zeroize+Drop, AUDIT_LOG emission on register/refresh/revoke/expire (HIPAA §164.312(b) evidence). SSH sessions (src/kernel/sshd.rs) enforce pre-auth 30 s / idle 15 min / absolute 12 h via src/kernel/session_deadline.rs (host-tested), audited as SessionExpired. Idle/absolute expiry is measured on kernel::wallclock::monotonic_secs() (TIME-001, 2026-09-29), and the real session.rs tests run in CI via tests/real_modules.rs."
+    references: ["src/kernel/auth/session.rs", "src/kernel/auth/mod.rs", "tests/kernel_unit_tests.rs", "src/kernel/sshd.rs", "src/kernel/session_deadline.rs"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 4
+
+# ============================================================
+# Cryptography (SP-2)
+# ============================================================
+- id: CR-001
+  title: Encryption at rest using AES-256-GCM
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    All PHI and sensitive configuration encrypted at rest with AES-256-GCM. Wire format:
+    [nonce:12] || [ciphertext+tag:N+16]. Implemented via aes-gcm 0.10 (RustCrypto).
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24]
+    iso_27701: [A.8.24]
+    iso_13485: ["7.5.6"]
+    hipaa: ["164.312(a)(2)(iv)", "164.312(e)(2)(ii)"]
+    iec_81001_5_1: ["5.4.5"]
+    fda_premarket: ["VI.E confidentiality"]
+    nist_csf: [PR.DS-1, PR.DS-2]
+    nist_sp_800_53: [SC-13, SC-28]
+  implementation: |
+    `src/kernel/crypto.rs` — AES-256-GCM via RustCrypto `aes-gcm` 0.10 with random 96-bit nonces from the kernel CSPRNG (`src/kernel/rng/mod.rs`), used for application-layer payload encryption (medimg, webhook payloads, cloud-storage objects).
+  test_procedure: |
+    1. Encrypt + decrypt round-trip with known plaintext → must match.
+    2. Verify tag rejects modified ciphertext.
+    3. Verify nonce uniqueness across N=1M operations (statistical test).
+    4. Inspect dependency: aes-gcm = "0.10".
+  evidence_artifact:
+    - "src/kernel/crypto.rs"
+    - "Cargo.toml aes-gcm version"
+    - "tests/real_modules.rs (crypto_real_tests: FIPS 180-4 / RFC 4231 known answers)"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Partial: the EFS2 volume that holds PHI, the audit chain and OTA state is not AES-GCM — data extents are a length-preserving ChaCha20 XOR keystream with no per-sector tag, re-encrypted in place with the same keystream (src/kernel/fs.rs:85-95; storage-fs-ota-v02/07; EFS2 workstream). The real crypto.rs is exercised by tests/real_modules.rs since 2026-09-29 (CI workstream)."
+    references: ["src/kernel/crypto.rs", "Cargo.toml"]
+  remediation: {}
+
+- id: CR-002
+  title: Encryption in transit using TLS 1.3
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    All external network traffic uses TLS 1.3. mTLS (planned) for service-to-service
+    inside the OS. Cleartext fallback rejected.
+  frameworks:
+    soc2: [CC6.1, CC6.7]
+    iso_27001: [A.8.24, A.8.20]
+    hipaa: ["164.312(e)(1)"]
+    iec_81001_5_1: ["5.4.5"]
+    fda_premarket: ["VI.E"]
+    nist_csf: [PR.DS-2]
+  implementation: |
+    `src/kernel/webhook.rs` — TLS 1.3 only; EncryptionMode::None blocked in HIPAA mode per
+    Group I gap fix.
+  test_procedure: |
+    1. Attempt webhook with cleartext URL → must be rejected.
+    2. Inspect TLS handshake logs for last 100 webhook calls → all 1.3.
+    3. Verify cipher suite list excludes weak ciphers.
+  evidence_artifact:
+    - "src/kernel/webhook.rs"
+    - "TLS handshake log samples"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: implemented
+    notes: "TLS 1.3 enforced for webhook transport. Inbound TLS listeners present only the provisioned device identity (branding tls_key_pem/tls_cert_pem, cert/key agreement checked at boot, no fallback certificate) and negotiate the CertificateVerify scheme, ALPN and KeyUpdate (KEYS-5/KEYS-12, 2026-09-29). Hardware sealing of the identity key is pending (CR-006). Outbound TLS client authentication (2026-11-26, Plan D): opt-in per connection, only the trust-bundle check-in opts in, and the device certificate is sent only to a server whose leaf matched a registered pin; every other CertificateRequest gets an empty certificate list (CR-009)."
+    references: ["src/kernel/webhook.rs", "src/kernel/device_identity.rs", "docs/security/KEY_ROLES.md"]
+  remediation: {}
+
+- id: CR-003
+  title: HMAC-SHA256 for message authentication
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    HMAC-SHA256 (RFC 2104 / FIPS 198) for webhook payload authentication, audit log entry
+    integrity, and any cross-component integrity check.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24]
+    hipaa: ["164.312(c)(1)"]
+    iec_81001_5_1: ["5.4.5"]
+  implementation: |
+    `src/kernel/crypto.rs` — hmac 0.12 + sha2 0.10 (RustCrypto). Production-grade.
+  test_procedure: |
+    1. RFC 2104 test vectors → must pass.
+    2. Verify constant-time comparison of MAC values (avoid timing oracle).
+  evidence_artifact:
+    - "src/kernel/crypto.rs"
+    - "src/kernel/crypto.rs #[cfg(test)] test_hmac_sha256_* (run via tests/real_modules.rs, CI job test)"
+    - "tests/real_modules.rs crypto_real_tests::hmac_sha256_rfc4231_case2"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: implemented
+    notes: "Production RustCrypto"
+    references: ["src/kernel/crypto.rs"]
+  remediation: {}
+
+- id: CR-004
+  title: PBKDF2-HMAC-SHA256 password derivation
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    PBKDF2 (RFC 8018) with ≥600,000 iterations (OWASP 2023 guidance). Used for password
+    storage and password-derived key escrow.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24, A.5.17]
+    hipaa: ["164.312(d)"]
+    iec_81001_5_1: ["5.4.5"]
+  implementation: |
+    `src/kernel/crypto.rs` — pbkdf2 0.12. Iteration count enforced at module level.
+    Dummy PBKDF2 for timing-oracle prevention on unknown user_id (Group F fix).
+  test_procedure: |
+    1. RFC 8018 test vectors → pass.
+    2. Verify iteration count ≥600k.
+    3. Verify timing for known vs unknown user_id is within 5% (no oracle).
+  evidence_artifact:
+    - "src/kernel/crypto.rs"
+    - "src/kernel/crypto.rs #[cfg(test)] test_derive_key_* (run via tests/real_modules.rs, CI job test)"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: implemented
+    notes: "Production RustCrypto"
+    references: ["src/kernel/crypto.rs"]
+  remediation: {}
+
+- id: CR-006
+  title: Key wrap with hardware root of trust
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    All long-term keys (AES master key, signing keys) sealed using TPM 2.0, ARM TrustZone
+    TBB, or platform-equivalent. Software-only key storage forbidden in HIPAA mode.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24]
+    iec_81001_5_1: ["5.4.5", "5.5.6"]
+    fda_premarket: ["VI.D"]
+    nist_csf: [PR.DS-1]
+    nist_sp_800_53: [SC-12, SC-28]
+  implementation: |
+    Planned: a hardware-rooted backend (TF-M crypto service, secure element or TPM 2.0) registered for `src/kernel/keystore.rs`, sealing kernel-resident keys to boot measurements.
+  test_procedure: |
+    1. Verify keys never appear in plaintext memory beyond use window.
+    2. Verify Zeroize impl on key types (already done per Group H).
+    3. Attempt to extract sealed key without correct PCR state → must fail.
+  evidence_artifact:
+    - "src/kernel/keystore.rs"
+    - "Key ceremony record (KEY-002)"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "src/kernel/keystore.rs — wrap/unwrap API with AES-256-GCM AAD-binding the wrap to a caller purpose. Backend trait so a TF-M Crypto Service / Apple SE / TPM 2.0 implementation replaces the SoftwareBackend at deployment. AUDIT_LOG emission on every wrap/unwrap. Software stand-in derives the KEK from key_hierarchy::derive_key_32('keystore-kek-v1') — production must register a hardware-rooted backend before any wrap call to satisfy IEC 81001-5-1 §5.4.5."
+    references: ["docs/compliance/specs/SP2-CR006-key-wrap.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 15
+
+- id: KEY-002
+  title: Key ceremony and recovery procedure
+  family: Cryptography
+  type: corrective
+  owner: security-engineering
+  description: |
+    Documented and rehearsed procedure for: master-key generation (multi-party ceremony with
+    M-of-N control), rotation, recovery (encrypted off-site escrow with split knowledge),
+    revocation, and destruction. Procedure rehearsed at least annually.
+  frameworks:
+    soc2: [CC6.1, CC9.1]
+    iso_27001: [A.8.24, A.5.30]
+    iso_27701: [A.8.24]
+    iec_81001_5_1: ["5.4.5", "5.5.6"]
+    fda_premarket: ["VI.D"]
+    nist_csf: [PR.DS-1, PR.IP-9]
+    nist_sp_800_53: [SC-12, SC-13, CP-9]
+    hipaa: ["164.308(a)(7)"]
+  implementation: |
+    Document at `docs/compliance/KEY_CEREMONY.md`. Practice run recorded on a schedule.
+    Tied to CR-006 (hardware key wrap) for execution mechanics.
+  test_procedure: |
+    1. Auditor reviews ceremony procedure document.
+    2. Auditor reviews most-recent ceremony attestation (signed by participants).
+    3. Auditor verifies recovery rehearsal occurred within last 12 months.
+  evidence_artifact:
+    - "docs/compliance/KEY_CEREMONY.md"
+    - "Most-recent ceremony attestation (signed)"
+    - "Recovery rehearsal report"
+  frequency: annual
+  automation_status: manual
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Real procedural doc at docs/compliance/KEY_CEREMONY.md (378 lines). Roles (CO + ≥3 custodians + witness + recorder), 8-step ceremony, annual rehearsal, rotation cadence (root 5yr/intermediate 1yr/leaf per-release), revocation procedure. First ceremony deferred until SP-1 (~Q3 2026); software-resident dev keys flagged in risks.yaml. Device key-role slot map and the 2026-09-29 slot-0xD604 rotation duty: docs/security/KEY_ROLES.md. Partial: no ceremony or recovery rehearsal has been performed; the production root is still the compile-time provisioning seed (storage-fs-ota-08; ROT workstream)."
+    references: ["docs/compliance/KEY_CEREMONY.md", "docs/security/KEY_ROLES.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 6
+
+- id: CR-007
+  title: Cryptographic module statement (FIPS 140-3 designation or rationale)
+  family: Cryptography
+  type: detective
+  owner: security-engineering
+  description: |
+    Document each cryptographic module: algorithm, library, version, FIPS validation
+    status, and rationale for each module that is not FIPS-validated. Required for
+    federal customers and US healthcare contracts.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24]
+    fda_premarket: ["VI.E"]
+    nist_csf: [PR.DS-1]
+  implementation: |
+    `docs/compliance/CRYPTO_MODULE_STATEMENT.md` — algorithm inventory, FIPS 140-3 status (RustCrypto crates are not FIPS-validated) with rationale, key sizes, side-channel posture and migration path.
+  test_procedure: |
+    Auditor reviews crypto module statement; cross-checks Cargo.toml versions; verifies
+    rationale for non-FIPS modules.
+  evidence_artifact:
+    - "docs/compliance/CRYPTO_MODULE_STATEMENT.md"
+    - "Cargo.toml crypto dependencies"
+  frequency: per-release
+  automation_status: manual
+  customer_inheritable: true
+  current_state:
+    status: implemented
+    notes: "Cryptographic module statement at docs/compliance/CRYPTO_MODULE_STATEMENT.md v1.1 — 12 algorithms inventoried (X25519, ML-KEM-768 and RSA-verify rows added 2026-10-10), FIPS 140-3 status + rationale + key sizes + side-channel posture + dated PQC roadmap. RSA is used only to verify outbound TLS server RSA-PSS-SHA256 CertificateVerify, modulus >= 2048 bits (KEYS-1, 2026-09-29). PQC-1 (2026-10-10): the SSH key exchange is post-quantum hybrid (mlkem768x25519-sha256 via Cargo feature ssh-pqc, default-on; evidence make test-sshd-pqc against a host OpenSSH >= 9.9); §8 now carries the NIST IR 8547 / RFC 10024 / OpenSSH 10 landscape and a phased plan (TLS X25519MLKEM768 next, then hybrid ML-DSA signatures for OTA / boot), tracked as risk R-035. The v1.0 claim of a swappable crypto_backend.rs trait was corrected — no such trait exists. PQC-3 (2026-10-10): TLS 1.3 hybrid X25519MLKEM768 (RFC 10024) negotiated on all five listeners and the outbound client (feature tls-pqc, default-on; evidence make test-medical-e2e with OpenSSL 3.6 forcing the group + host tests in tests/real_modules.rs, tests/tls_client_certverify.rs, tests/kernel_unit_tests.rs); FIPS 203 §7.2 key check and the X25519 all-zero check enforced; gRPC listener now reassembles records; server fails closed on transmit overflow; client no longer panics on a short key_share extension. PQC-4a (2026-10-11): OTA artifacts gain the hybrid Ed25519 + ML-DSA-65 envelope NXOTAMF2 (both signatures must verify; 1952-byte ML-DSA-65 anchor slot 0xF706 in the registry's post-quantum store; feature ota-pqc, default-on; MF1 still accepted per the N-1 rule); evidence make test-ota-delivery (tampered ML-DSA half refused), make test-net-routing (MF1), host tests incl. an OpenSSL-signed ML-DSA vector. PQC-4b (2026-10-11): the RK3588 first-stage skeleton verifies a v3 4096-byte boot header carrying Ed25519 + ML-DSA-65 over a domain-separated digest (envelope, algorithm and key ids signed — no v2/v3 re-wrap); v2 still accepted under verified-boot, refused under verified-boot-pq; ML-DSA anchor pinned at build time (NEXUSAI_BOOT_MLDSA65_PUBKEY_PATH); evidence skeleton_verify_tests, tests/python/test_sign_boot_image.py, cross-built skeleton variants; lab-only until board-verified."
+    references: ["docs/compliance/CRYPTO_MODULE_STATEMENT.md", "src/kernel/crypto.rs", "tools/qemu_harness/scenarios/sshd_pqc.py", "docs/compliance/SOUP_ANNOTATIONS.yaml", "src/kernel/tls_pqc.rs", "tools/medical_test_env/run_e2e.sh"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 3
+
+# ============================================================
+# RNG (SP-2)
+# ============================================================
+- id: RNG-001
+  title: Cryptographically secure RNG seeded from hardware entropy
+  family: Random Number Generation
+  type: preventive
+  owner: security-engineering
+  description: |
+    Long-term key material comes only from rng::try_getrandom / require_healthy: a ChaCha20
+    DRBG (SHA-256 reseed extractor, fast key erasure, hardware reseed every MiB) seeded from
+    the RK3588 TRNG_NS and/or ARM FEAT_RNG; CPU jitter is mixed but never credited.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24]
+    nist_sp_800_53: [SC-12]
+  implementation: |
+    `src/kernel/rng/{mod,drbg,policy,jitter}.rs`, `src/drivers/trng_rk3588.rs` and the
+    fail-closed `__getrandom_custom` in `src/main.rs`.
+  test_procedure: |
+    1. cargo test --test kernel_unit_tests --target aarch64-apple-darwin rng_ trng_rk3588_tests entropy_callsite_lint_tests.
+    2. make test-rng.
+    3. Board: rng status/selftest + rng raw 1048576 → tools/rng_capture.py (MCV ≥ 7.0 bits/byte) and NIST ea_non_iid on the .bin.
+  evidence_artifact: ["src/kernel/rng/mod.rs", "src/drivers/trng_rk3588.rs", "tests/kernel_unit_tests.rs", "Makefile test-rng"]
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Code-complete (ENT plan 2026-09-29); QEMU evidence: make test-rng. Pending: Orange Pi 5B board batch (TRNG probe, raw capture) — docs/superpowers/plans/2026-09-29-gap-entropy.md."
+    references: ["src/kernel/rng/mod.rs", "src/drivers/trng_rk3588.rs", "docs/superpowers/plans/2026-09-29-gap-entropy.md"]
+  remediation: {}
+
+- id: RNG-002
+  title: NIST SP 800-90B continuous health tests, fail-closed for long-term keys
+  family: Random Number Generation
+  type: detective
+  owner: security-engineering
+  description: |
+    RCT + non-overlapping APT (SP 800-90B §4.4) on every hardware entropy byte (H=8: RCT C=5,
+    APT W=512 C=16) and on jitter deltas (H=1: C=31 / 325). A trip is sticky, audited, stops
+    new entropy credit, makes rng::require_healthy refuse long-term keys and the getrandom-crate
+    hook return an error; HIPAA boots halt when no healthy hardware source exists. Session
+    material continues from the already-seeded DRBG (SP 800-90A).
+  frameworks:
+    soc2: [CC7.1]
+    iso_27001: [A.8.24]
+    iec_81001_5_1: ["5.4.5"]
+    fda_premarket: ["VI.E"]
+  implementation: |
+    `src/kernel/rng/health.rs` and `src/kernel/rng/policy.rs`.
+  test_procedure: |
+    cargo test ... rng_pure (cutoffs_match_sp800_90b, apt_windows_do_not_overlap), rng_policy_tests, make test-rng
+  evidence_artifact: ["src/kernel/rng/health.rs"]
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Code-complete and host/QEMU-verified; RK3588 TRNG feeding pending board batch."
+    references: ["src/kernel/rng/health.rs", "src/kernel/rng/policy.rs", "docs/superpowers/plans/2026-09-29-gap-entropy.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 6
+
+- id: RNG-003
+  title: Cryptographic power-on known-answer self-tests
+  family: Random Number Generation
+  type: detective
+  owner: security-engineering
+  description: |
+    Before entropy is gathered, the kernel runs known-answer tests for every primitive
+    used to generate or protect keys (SHA-256 crate + SHA2-instruction path, HMAC-SHA-256
+    both paths, AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, the DRBG ChaCha20 block).
+    A failure is sticky, refuses long-term keys and halts HIPAA boots.
+  frameworks:
+    soc2: [CC7.1]
+    iso_27001: [A.8.24]
+    iec_81001_5_1: ["5.4.5"]
+    fda_premarket: ["VI.E"]
+  implementation: |
+    `src/kernel/crypto_kat.rs` (vectors: FIPS 180-2, RFC 4231, GCM TC14, RFC 8439,
+    RFC 8032, RFC 7748, RFC 7539); invoked by `rng::run_post()` from `src/main.rs`
+    and by the `rng selftest` console command.
+  test_procedure: |
+    1. cargo test --test kernel_unit_tests --target aarch64-apple-darwin crypto_kat_tests
+       (includes broken-hook negative tests).
+    2. make test-rng asserts `crypto-post: pass (9/9)`.
+    3. Board: boot log shows `crypto-post: pass (9/9)`.
+  evidence_artifact:
+    - "src/kernel/crypto_kat.rs"
+    - "tests/kernel_unit_tests.rs crypto_kat_tests"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Code-complete and QEMU-verified (make test-rng); Orange Pi 5B boot evidence pending (gap review 2026-09-29 security-crypto-trust-v05)."
+    references: ["src/kernel/crypto_kat.rs", "docs/superpowers/plans/2026-09-29-gap-entropy.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 2
+
+# ============================================================
+# Boot & Update (SP-2)
+# ============================================================
+- id: BOOT-001
+  title: Verified / measured boot with attestation
+  family: Boot & Platform Integrity
+  type: preventive
+  owner: security-engineering
+  description: |
+    Boot chain (firmware → bootloader → kernel) cryptographically verified at each stage.
+    Measurements stored in TPM PCRs. Attestation export available to fleet management.
+  frameworks:
+    soc2: [CC6.1, CC7.1]
+    iso_27001: [A.8.5, A.8.30]
+    iec_81001_5_1: ["5.4.5", "5.5.6"]
+    fda_premarket: ["VI.D"]
+    nist_csf: [PR.DS-6]
+  implementation: |
+    Planned: UEFI Secure Boot or ARM TrustZone trusted boot base, with PCR measurements
+    extending into TPM 2.0. Attestation API (BOOT-002) exposes quote.
+  test_procedure: |
+    1. Boot with tampered kernel image → must refuse to boot.
+    2. Inspect PCR values after boot → match expected hash chain.
+    3. Request remote attestation → returns signed quote.
+  evidence_artifact:
+    - "Bootloader signature verification logs"
+    - "TPM quote samples"
+  frequency: per-boot
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "src/kernel/attestation.rs — 8 PCR slots (PSA Initial Attestation capacity), TPM 2.0-style extend() and quote() API. SoftwareBackend signs quotes with an Ed25519 keypair derived from key_hierarchy. Verified boot itself requires bootloader-side enforcement (PSA Trusted Boot / U-Boot Verified Boot / U-Boot FIT signatures); this module is the kernel-side attestation export. AUDIT_LOG on extend/quote."
+    references: ["docs/compliance/specs/SP2-BOOT001-verified-boot.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 20
+
+- id: UPD-001
+  title: Signed OS update channel with rollback
+  family: Software Update
+  type: preventive
+  owner: platform-engineering
+  description: |
+    OTA updates delivered as signed manifests. A/B partition layout enables atomic
+    updates with rollback on health-check failure. Update events logged to audit log.
+    Fleet patch coverage reportable via attestation API.
+  frameworks:
+    soc2: [CC6.1, CC7.1, CC8.1]
+    iso_27001: [A.8.8, A.8.32]
+    iec_81001_5_1: ["5.4.4", "9.4", "9.6"]
+    fda_premarket: ["IV.C update mechanism", "VI.B"]
+    hipaa: ["164.308(a)(5)(ii)(B)"]
+    nist_csf: [PR.IP-12]
+  implementation: |
+    Planned: signed manifest format (Sigstore / cosign), A/B partitioning, automatic
+    rollback on health-check failure, fleet inventory of installed versions.
+  test_procedure: |
+    1. Sign + ship test update → device installs.
+    2. Ship update with broken signature → device refuses.
+    3. Ship update that fails health check → device rolls back.
+    4. Query fleet attestation API → returns version + last-update timestamp per device.
+  evidence_artifact:
+    - "Update manifest format spec"
+    - "A/B partition layout doc"
+    - "Fleet update attestation API"
+  frequency: per-release
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "src/kernel/ota.rs (766 LOC) — Slot A/B layout, manifest version monotonicity, Ed25519 + ECDSA-P256 signature verification (via crypto_backend), staging / pending-boot / rollback / confirmed flow with persistence import/export. Operator deployment work remaining: A/B partition layout on the chosen storage device, update fetcher + signed-manifest distribution, persistent boot manager integration. None of these are kernel-side work."
+    references: ["docs/compliance/specs/SP2-UPD001-signed-ota.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 25
+
+# ============================================================
+# Logging & Audit (SP-2 + SP-3)
+# ============================================================
+- id: LOG-001
+  title: Comprehensive audit logging of security-relevant events
+  family: Logging & Audit
+  type: detective
+  owner: security-engineering
+  description: |
+    Every security-relevant operation (login, RBAC check, key use, PHI access, config
+    change) emits an audit entry with timestamp, user_id, resource, action, result,
+    data_hash. PHI never written to audit log (data_hash only).
+  frameworks:
+    soc2: [CC7.2, CC7.3]
+    iso_27001: [A.8.15, A.8.16]
+    iso_27701: [A.7.2.7]
+    hipaa: ["164.312(b)"]
+    iec_81001_5_1: ["5.4.6"]
+    fda_premarket: ["VI.F audit trail"]
+    nist_csf: [DE.CM-1, DE.CM-7]
+  implementation: |
+    `src/kernel/audit.rs` AUDIT_LOG ring of AuditEntry { timestamp, user_id, action, resource, result, data_hash, prev_entry_hash }, persisted to /var/log/audit.chain; resource names come from a static string set.
+  test_procedure: |
+    1. Perform privileged action → verify audit entry recorded.
+    2. Verify PHI not present in audit log (only crc32 hash).
+    3. Inspect last 1000 entries for completeness.
+  evidence_artifact:
+    - "src/kernel/audit.rs"
+    - "AUDIT_LOG sample (1000 entries)"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Append-only struct; tamper-evident chain not yet (LOG-003). Entries are stamped with wall-clock Unix seconds + TimeQuality in the v2 chain record (TIME-001); exported views (mgmt API, Python export, proto/OpenAPI, SIEM schema) do not yet carry the stamp (AUDIT workstream). Console coverage gap CLOSED 2026-10-23: every CLI verb (UART console + SSH) is audited at the Cli::execute dispatch choke point as AuditAction::ConsoleCommand (CRC32 of the command line only; secret-bearing verbs hash as 0 via the history exclusion list), and everything the local console prints is teed to /var/log/console.log (src/kernel/console_log.rs + console_line.rs, UART write_line/write hook — keystroke echo excluded). Remaining partial: exported views lack the wall stamp. Emission is asserted by executed tests since 2026-09-29: tests/real_modules.rs keystore_audit_tests and tls_pin_real_tests record entries through tests/support/audit_shim.rs (CI workstream, C-AUDITSHIM); dispatch-hook + tee coverage asserted by make test-log-storage."
+    references: ["src/kernel/audit.rs", "src/kernel/console_log.rs", "src/kernel/console_line.rs"]
+  remediation: {}
+
+- id: LOG-003
+  title: Tamper-evident audit log with hash chain + offsite ship
+  family: Logging & Audit
+  type: detective
+  owner: security-engineering
+  description: |
+    Each audit entry includes hash of previous entry (Merkle / hash-chain), making
+    insertion or deletion detectable. Log shipped to offsite append-only store
+    (S3 Object Lock, immutable storage, or hash-tree anchored externally).
+  frameworks:
+    soc2: [CC7.2, CC7.3]
+    iso_27001: [A.8.15]
+    hipaa: ["164.312(c)(1)"]
+    iec_81001_5_1: ["5.4.6"]
+    fda_premarket: ["VI.F"]
+  implementation: |
+    `src/kernel/audit.rs` — each AuditEntry carries the full SHA-256 of its predecessor, appends are serialised, `verify_chain()` walks the retained RAM chain, and entries are appended to /var/log/audit.chain.
+  test_procedure: |
+    1. Tamper with one entry in mid-stream → hash chain verification must detect.
+    2. Verify offsite store has continuous coverage.
+  evidence_artifact:
+    - "Hash chain verification report (last 30 days)"
+    - "Offsite ship logs"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Partial since 2026-10-23 only for offsite shipping (audit-logging-observability-06) and the RK3588 zero-seed first-link order (audit-logging-observability-v01). CLOSED 2026-10-23 (audit-logging-observability-12/v05): verify_chain() is wired into production — the `audit verify` CLI verb re-verifies both the in-RAM ring and the persisted /var/log/audit.chain segment against the seed sidecar (audit::verify_persisted), and every boot emits a persisted persisted-chain-verify security event with the verdict (audit::log_boot_chain_verdict, called after logging::finish_boot_phase). Evidence: make test-log-storage. 2026-11-26 (EFS2 N-2): a boot that formats an existing EFS2 volume after a failed mount (which loses the persisted chain) is no longer silent — unconditional UART line, `fs` shows FS mount= (superseded the same day: such a boot no longer formats at all, see below; the DataDelete row it wrote no longer exists); the log-wrap checkpoint is parents-first and a cut right after its opening superblock recovers the previous generation (host tests in tests/kernel_unit_tests.rs kernel_fs_backend_tests). The chain break itself is not prevented. 2026-11-26 (owner decision 2): a failed mount of an EXISTING volume no longer formats it at all — the boot degrades to the in-RAM store (PERSISTENCE OFF line, `FS mount=DEGRADED`, `svc status`, a prompt reminder, ConfigChange fs/persistence_off:existing_volume_not_mounted_not_formatted in the RAM-only chain, OTA delivery refused) and the persisted chain stays on the untouched volume until the operator runs `format fs CONFIRM` at the local console (host tests fs_failed_mount_of_an_existing_volume_never_formats, fs_sd_failed_mount_degrades). A volume whose superblock magic is destroyed still looks blank and is formatted (efs2-review M-1). 2026-11-27 (degraded-review I-1): when the operator resolves a degraded boot with `format fs CONFIRM`, the boot directories are re-created, the persisted chain restarts on the new volume (audit::restart_persist_after_volume_format) and its FIRST rows are DataDelete fs/existing_volume_formatted_by_operator_after_failed_mount:prior_audit_chain_not_readable (data_hash = report bits<<16 | stage<<8 | error) and ConfigChange fs/persistence_off_session_ended:ram_audit_rows_lost (counts), flushed at once with a console warning when they do not land; reboot REQUIRED afterwards (prompt + display). m-2: the mount report is acknowledged only when the audit queue drained with no drop. On provisioned-hmac builds a non-blank region under another key degrades (foreign-or-rekeyed) instead of formatting; a failed SD medium is persistence OFF (medium-unavailable). Evidence: QEMU make test-efs2-migration boots 3/3b/4 (degraded power-off hashed after QEMU exit, the rows read back from audit.chain at boot 4), host tests fs_degraded_format_keeps_a_confined_region_and_a_failed_medium_is_off, fs_failed_mount_of_an_existing_volume_never_formats, persistence_policy_tests. Not board-verified. 2026-11-27 (fs salvage, PRODUCTION_READINESS blocker 9): a degraded boot whose mount failed at log-replay (a lost record in the middle of the log) or migration can open the COMMITTED PREFIX as a separate read-only instance at the local console (`fs salvage status|mount CONFIRM|ls|cat|copy|off`) instead of formatting; the global FS stays the RAM store, so SFTP/Python/agents and every kernel config or security load never read the (possibly older) prefix; nothing is written to the device, this chain keeps going to the RAM store, records after the hole are counted and never merged, extent-backed files read as errors (no per-sector tag); each verb writes one row (DataRead fs/salvage_scan_of_unmounted_volume, fs/salvage_list_dir_of_unmounted_volume, fs/salvage_read_file_of_unmounted_volume; ConfigChange fs/salvage_mount_read_only_committed_prefix, fs/salvage_unmounted; DataWrite fs/salvage_copy_into_ram_store; data_hash = stage<<24 | counts, ids and counts only). Fix round 1 (2026-11-27): salvaged names and bytes are printed untee'd and `fs salvage` lines are kept out of the command history (the per-command row hashes as 0), so neither reaches /var/log; /etc, /ota, /var/lib, /var/log are never read out of a view. Evidence: host tests tests/efs2_salvage_tests.rs (zero device writes; live config still read while mounted; unreadable slot; secret-tree rule), QEMU tools/qemu_harness/scenarios/efs2_salvage.py (SSH refusal end to end; console.log, history and audit chain grepped for a distinctive name and body). Not board-verified."
+    references: ["src/kernel/audit.rs", "tests/kernel_unit_tests.rs", "tools/qemu_harness/scenarios/log_storage.py"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 8
+
+- id: LOG-005
+  title: Log retention meeting regulatory minima
+  family: Logging & Audit
+  type: detective
+  owner: security-engineering
+  description: |
+    Audit logs retained ≥6 years (HIPAA), ≥3 years (SOC2 minimum), ≥10 years for medical
+    device design history file. Retention schedule documented and enforced via storage
+    lifecycle policy.
+  frameworks:
+    soc2: [CC7.2, A1.1]
+    iso_27001: [A.5.33, A.8.15]
+    hipaa: ["164.530(j)(2)"]
+    iso_13485: ["4.2.5"]
+    iec_62304: ["8.2"]
+  implementation: |
+    Planned: storage-tier lifecycle (hot 90d → cold 6mo → archive 6yr+).
+  test_procedure: |
+    Inspect storage lifecycle policy; sample old log retrievals.
+  evidence_artifact:
+    - "Storage lifecycle policy"
+    - "Sample log retrieval from >6mo back"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Policy at docs/compliance/LOG_RETENTION_POLICY.md (HIPAA ≥6yr + SOC2 ≥3yr + IEC 62304 ≥10yr + ISO 13485 ≥2yr post-EOL). Hot/warm/cold/archive tiering documented; weekly staleness check at .github/workflows/log-retention-check.yml. Storage-tier provisioning is SP-1."
+    references: ["docs/compliance/LOG_RETENTION_POLICY.md", ".github/workflows/log-retention-check.yml"]
+  remediation:
+    sub_project: SP-3
+    target_quarter: 2026-Q4
+    effort_pd: 3
+
+# ============================================================
+# Time — trusted wall clock (gap review 2026-09-29, theme T1)
+# ============================================================
+- id: TIME-001
+  title: Trusted, monitored wall-clock time for audit records, protocol timestamps and auth timers
+  family: Logging & Audit
+  type: preventive
+  owner: platform-engineering
+  description: |
+    One kernel wall clock (src/kernel/wallclock.rs) with an explicit quality flag
+    (unset / rtc / ntp / manual). Seeded at boot from the board RTC (HYM8563 on the
+    Orange Pi 5B, PL031 on QEMU virt), disciplined by SNTP with origin-nonce, RTT,
+    era, build/persisted floor and >=2-source agreement checks, written back to the
+    RTC, and never fabricated: calendar-time consumers (audit chain v2, security log,
+    HL7 MSH-7/EVN-2/OBR-7/OBX-14/ACK, TOTP, cloud request signing, UI clocks) use it
+    with its quality or fail closed while unset. Elapsed-time controls (session idle
+    and absolute timeout, MFA lockout, step-up TTL, deny-audit bucket) use the
+    monotonic clock, which never steps. Every step and rejection is audited (TIME_SET).
+  frameworks:
+    soc2: [CC7.2]
+    iso_27001: [A.8.17, A.8.15]
+    hipaa: ["164.312(b)"]
+    iec_81001_5_1: ["5.4.6"]
+    fda_premarket: ["VI.F audit trail"]
+  implementation: |
+    src/kernel/{time_civil,time_policy,wallclock,time_service,ntp,audit_record}.rs;
+    src/drivers/{rtc_pl031,rtc_hym8563,rtc_hym8563_regs}.rs; CLI
+    `time status|now|sync|rtc|set|server|auto|diag`; design record
+    docs/architecture/time-service.md.
+  test_procedure: |
+    1. cargo test --test kernel_unit_tests --target aarch64-apple-darwin time_ (calendar,
+       SNTP validation/era/agreement/floor, wallclock seqlock) plus rtc_driver,
+       audit_record, gap_tests, time_consumer_guard.
+    2. make test-time (QEMU: RTC seed, below-floor rejection, SNTP sync against a local
+       responder, spoofed-origin rejection, Python time_quality). Security-log utc=/tq=
+       stamps are pinned by host guards; the QEMU audit.log check waits on SVC.
+    3. Board batch TIME-B1..B8 in docs/superpowers/plans/2026-09-29-gap-time-service.md.
+  evidence_artifact:
+    - "src/kernel/wallclock.rs"
+    - "src/kernel/time_service.rs"
+    - "src/kernel/time_policy.rs"
+    - "tools/time_test/run_time_qemu.sh"
+    - "docs/architecture/time-service.md"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Wall clock, RTC seeding, SNTP discipline, audit/log stamping and consumer fail-closed paths implemented and host/QEMU tested. Open: SNTP is unauthenticated (no NTS, RFC 8915) — mitigated by origin nonce, >=2-source agreement, 1-day unquorate step limit and a floor; the persisted floor file is CRC-checked only (EFS2 data integrity is the EFS2 workstream); HYM8563 path awaits board verification (TIME-B1..B5); NTP server list is RAM-only until signed config (C-SIGNEDCONF) exists; make test-time is not yet in CI (CI workstream); X.509 validity enforcement is EGRESS; EFS2 mtimes are still boot-relative (EFS2)."
+    references: ["src/kernel/wallclock.rs", "src/kernel/time_service.rs", "tools/time_test/run_time_qemu.sh", "docs/architecture/time-service.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 3
+
+# ============================================================
+# Monitoring (SP-3)
+# ============================================================
+- id: MON-001
+  title: Centralized log aggregation + SIEM-style alerting
+  family: Monitoring & Detection
+  type: detective
+  owner: security-engineering
+  description: |
+    Audit log + system logs shipped to central aggregator. Alert rules for: failed
+    auth bursts, privilege escalation attempts, key export, unusual data access patterns,
+    update failures.
+  frameworks:
+    soc2: [CC7.2, CC7.3, CC7.4]
+    iso_27001: [A.8.15, A.8.16]
+    hipaa: ["164.308(a)(1)(ii)(D)"]
+    iec_81001_5_1: ["9.5", "9.6"]
+    fda_premarket: ["VI.F", "VII post-market"]
+    nist_csf: [DE.AE-2, DE.AE-3]
+  implementation: |
+    Planned: log shipper to Elastic / Splunk / Loki / OpenSearch. Alert rule library
+    documented at docs/compliance/SIEM_ALERT_RULES.md.
+  test_procedure: |
+    1. Trigger failed auth burst → alert fires.
+    2. Verify alert routing to on-call (when SP-1 stands up on-call).
+  evidence_artifact:
+    - "SIEM alert rule export"
+    - "Last 30 days of fired alerts"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Alert rules library at docs/compliance/SIEM_ALERT_RULES.md (~38 rules across 10 categories, 4 SIEM dialects shown). Reference Loki shipper at tools/compliance/log_shipper.py. Storage-tier provisioning + actual SIEM deployment is SP-1 / org-bootstrap territory."
+    references: ["docs/compliance/SIEM_ALERT_RULES.md", "tools/compliance/log_shipper.py"]
+  remediation:
+    sub_project: SP-3
+    target_quarter: 2026-Q4
+    effort_pd: 12
+
+# ============================================================
+- id: AVL-001
+  title: Defined fault response — watchdog, persisted crash record, safe reset / safe hold
+  family: Availability & Fault Response
+  type: corrective
+  owner: platform-engineering
+  description: |
+    Every kernel fault (panic, fatal trap, SError, native interpreter fatal,
+    hang, quarantined critical service, boot loop, HIPAA seed gate) takes a
+    defined response: persist the reason where it survives a warm reset,
+    then reset through the path proven on the target or enter a documented
+    safe hold; the next boot prints and audits the cause.
+  frameworks:
+    iso_14971: ["7.1", "7.2"]
+    iec_62304: ["7.2.2", "9.1"]
+    soc2: [A1.2]
+  implementation: |
+    src/kernel/fault.rs + src/kernel/fault_policy.rs (reset record, safe_reset,
+    safe_hold, boot classification, IRQ-side watchdog petting);
+    src/drivers/wdt.rs (RK3588 DW-WDT, QEMU i6300esb);
+    boot/rk3588-skeleton/src/wdt_regs.rs (first-stage arming + TF-A reset
+    routing); src/kernel/supervisor.rs (critical-service escalation).
+  test_procedure: |
+    1. cargo test --test kernel_unit_tests --target aarch64-apple-darwin fault_policy
+    2. make test-fault-response && make test-fault-seed-gate
+    3. Board batch A/B in docs/superpowers/plans/2026-09-29-gap-fault-response.md
+  evidence_artifact:
+    - "tools/qemu_fault_test.py transcript (.state/fault-serial.log)"
+    - "Board batch transcripts (archived by SOAK)"
+  frequency: per-release
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU-verified (make test-fault-response, make test-fault-seed-gate). RK3588 board verification pending (FAULT plan board batch A/B). Flip to implemented only with archived board transcripts."
+    references: ["src/kernel/fault.rs", "src/kernel/fault_policy.rs", "src/drivers/wdt.rs", "tools/qemu_fault_test.py"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 3
+
+- id: AVL-002
+  title: Redundancy group — one owner of the outputs across several devices
+  family: Availability & Fault Response
+  type: corrective
+  owner: platform-engineering
+  description: |
+    Where a product declares a redundancy group, two or more devices agree on
+    one leader that alone owns the outputs (service address, medical
+    listeners, display state).  A hung, crashed or isolated leader lets go
+    within its lease and another member takes over; with two members and no
+    witness only the operator can move the outputs.  The tolerance of a
+    layout is reported per fault class before flashing and never claimed
+    beyond it: identical software fails together on a repeatable bug.
+  frameworks:
+    iso_14971: ["7.1", "7.2"]
+    iec_62304: ["5.3.3", "7.2.2"]
+    soc2: [A1.2]
+    iso_27001: ["A.8.14"]
+  implementation: |
+    crates/nxgroup (election with pre-vote and send-stamped leases, group
+    log, NXG1 authenticated frames, NXGR0001 declaration); tools/nxgroup.py
+    (check / tolerance report / pack, GR01-GR12); src/kernel/group_svc.rs
+    (service, Admin-only verbs, REDUNDANCY audit rows, fail-closed stored
+    vote); src/kernel/group_net.rs (UDP 7411, per-pair keys, replay window,
+    kernel-only key); src/kernel/group_peer_hw.rs (fence pulse, alive,
+    select read-back); src/kernel/net.rs (service address, SYN gate on the
+    declared listener ports).  Guide docs/development/redundancy-group.md.
+  test_procedure: |
+    1. cargo test -p nxgroup; cargo test --test group_store_tests; pytest tests/python/test_nxgroup.py
+    2. make test-group-single && make test-group && make test-group-dual
+    3. Board gate (two boards, cross cable, vendor lines): not yet written
+  evidence_artifact:
+    - ".state/group-serial-*.log and .state/group-dual-*.log (QEMU transcripts)"
+    - "tools/nxgroup.py report output for the shipped declaration"
+  frequency: per-release
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU-verified 2026-12-09 (three-member hang/partition/service address/listener gate; two-member vendor-arbiter emulator and no-witness manual takeover). No board has run a group; the RK3588 GPIO line backend is compile-checked only. Not in any board bundle. Second heartbeat path, member certificate identity and the full-screen notice on monitor windows are not implemented. Flip to implemented only with an archived two-board transcript."
+    references: ["crates/nxgroup", "src/kernel/group_svc.rs", "src/kernel/group_net.rs", "src/kernel/group_peer_hw.rs", "tools/nxgroup.py", "docs/development/redundancy-group.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2027-Q1
+    effort_pd: 10
+
+# Sandbox & isolation (SP-2)
+# ============================================================
+- id: SBX-001
+  title: MicroPython capability sandbox
+  family: Sandboxing & Isolation
+  type: preventive
+  owner: security-engineering
+  description: |
+    MicroPython scripts run in capability-restricted sandbox. Each script declares
+    capabilities (e.g., NETWORK, PHI_READ, AUDIT_WRITE). Kernel rejects unauthorized
+    syscalls. Module whitelist alone is insufficient.
+    Since 2026-11-04 the same model covers host-compiled Rust apps run as
+    WebAssembly (feature `wasm-apps`): an app gets no capability unless an
+    Ed25519-signed manifest bound to the SHA-256 of its exact module grants
+    one, and a manifest that fails verification refuses the run.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.22, A.8.31]
+    iec_81001_5_1: ["5.4.1", "5.4.5"]
+    fda_premarket: ["VI.D"]
+  implementation: |
+    `src/kernel/sandbox/{capability,manifest}.rs` capability bitset and Ed25519-signed, replay-protected manifest installer; FFI thunks in `src/kernel/python.rs` call check_or_audit() before privileged operations. Wasm apps: `src/kernel/wasm_app.rs` (wasmi interpreter, fuel/time/memory limits, WASI preview-1 subset; file imports pass the FsRead/FsWrite gate AND the operator FS ACL inside `/sandbox/<app>/`), pure guest-input rules in `src/kernel/wasi_shim.rs`, signer `tools/sign_sandbox_manifest.py`, per-run `APP_RUN` audit rows.
+  test_procedure: |
+    1. Attempt unauthorized syscall from sandbox → must be rejected.
+    2. Verify capability declaration enforced at script load time.
+  evidence_artifact:
+    - "src/kernel/sandbox/capability.rs"
+    - "src/kernel/sandbox/manifest.rs"
+    - "Sandbox escape test suite"
+    - "tests/wasi_shim_tests.rs"
+    - "tests/python/test_sign_sandbox_manifest.py"
+    - "make test-wasm-app (tools/qemu_harness/scenarios/wasm_app.py)"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "src/kernel/sandbox/{capability,manifest}.rs + nexusai_mp.c FFI gating in src/kernel/python.rs — Capability bitset enforced via per-CPU CURRENT_SCRIPT (set by loader, never by FFI). FFI thunks (fs_read/write/stat/listdir/rename/copy/mkdir/remove, agent_run/ask, webhook_*, uart_write_bytes) call check_or_audit() before privileged operation. register_script is pub(crate); production grants flow through Ed25519-signed manifests via sandbox::manifest::install (versioned, replay-protected, audit-logged). Scripts are bounded: Ctrl-C/KeyboardInterrupt, per-exec wall-clock budget (agent-generated default 30 s) with uncatchable abort escalation, native-recursion cap (src/kernel/svc.rs, src/kernel/svc_policy.rs, micropython_port/mpconfigport.h). Partial: every script runs as the single DEFAULT_SCRIPT_ID identity, the manifest installer has no caller, path scoping is off by default and the default identity lacks FsWrite (python-runtime-gui-01/05/v02; AGENT and PYGUI workstreams). 2026-11-04: Wasm apps are the first production caller of manifest::install + verify_source_hash (boot install of /opt/nxapps/*.nsmf, app ids 32..63, fail-closed refusal); QEMU-verified, board verification pending."
+    references: ["src/kernel/sandbox/mod.rs", "src/kernel/sandbox/capability.rs", "tests/kernel_unit_tests.rs", "src/kernel/svc.rs", "src/kernel/svc_policy.rs", "src/kernel/wasm_app.rs", "src/kernel/wasi_shim.rs", "docs/development/rust-apps.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 15
+
+- id: SBX-002
+  title: NPU DMA isolation behind the IOMMU (deny-by-default device address space)
+  family: Sandboxing & Isolation
+  type: preventive
+  owner: security-engineering
+  description: |
+    On RK3588/RK3588S the three RKNPU cores translate every DMA through one IOMMU
+    domain that holds only the buffers the kernel allocated for the NPU
+    (rknpu::mem::alloc_coherent); any other address faults. Isolation switches on
+    automatically wherever the SoC capability table lists NPU IOMMU banks and the boot
+    probe passes; probe/enable failure falls back to the previous bypass with a console
+    line and a CONFIG_CHANGE audit row (fail-open with alert). Faults are detected by
+    polling the live IOMMU banks after every NPU job (success, error, timeout) — the
+    fault SPI is shared with the NPU core's job-done line, so no fault ISR is wired. A
+    fault is audited once (IOMMU_FAULT), the job result is discarded (CPU fallback), the
+    domain is blocked, live banks are parked on an empty directory with INT_MASK 0, the
+    NPU cores are reset, and the quarantine is sticky: every later NPU job is refused
+    until reboot. A bank found off the NPU directory or out of paging at job-prepare is
+    re-armed silently, counted per core (`iommu status` rearms=) and reported once per
+    core (CONFIG_CHANGE code 0x07). `soc-rk3588` implies the `iommu` feature, so RK3588
+    images isolate even with --no-default-features. Kill switches for bring-up only:
+    build NEXUSAI_IOMMU=0 (reported at boot) and console `iommu off`, both audited.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.22]
+    iec_62304: ["5.5.2"]
+    iec_81001_5_1: ["5.4.1"]
+    hipaa: ["164.312(a)(1)"]
+    fda_premarket: ["VI.D"]
+  implementation: |
+    src/kernel/iommu.rs (pure Rockchip two-level page-table domain, host-tested),
+    src/kernel/iommu_caps.rs (capability table + activation policy),
+    src/drivers/rknpu/iommu.rs (register sequences behind a Bank trait),
+    src/drivers/rknpu/isolation.rs (shared NPU domain, identity IOVAs, probe/enable,
+    fault latch + quarantine), src/drivers/rknpu/{mem,job}.rs wiring, console verb
+    `iommu status|off|on` (src/kernel/cli.rs); Cargo feature `iommu` (default-on),
+    build.rs NEXUSAI_IOMMU.
+  test_procedure: |
+    1. cargo test --test kernel_unit_tests iommu (map/unmap/translate, deny-by-default,
+       rollback, destroy) and rknpu_iommu (enable/disable/fault/zap/switch_dte order on a
+       fake bank); cargo test --test real_modules audit_iommu_fault_value_and_name.
+    2. QEMU: make test-cli (no IOMMU hardware -> clean no-op; `iommu status` must print
+       `mode=bypass reason=NoHardware`).
+    3. Board (Orange Pi 5B, pending): isolation line at first NPU submit, npu
+       int8-selftest passes, deliberate out-of-domain access raises one IOMMU_FAULT row,
+       the job falls back to CPU, the NPU reset pulse runs, and every later NPU job is
+       refused (CPU fallback, no hang) until reboot; confirm on the TRM/DT that SPI
+       110-112 are shared with the core job-done line and record the post-reset IOMMU
+       bank state (STATUS/DTE_ADDR).
+    4. Board: after a normal job (per-matvec `pulse_npu_reset*`), read STATUS and
+       DTE_ADDR on EVERY bank (core0 two banks, cores 1/2 one) — confirms whether the
+       core reset leaves the IOMMU banks alone (job.rs assumes a separate reset line);
+       `iommu status` must show rearms=0 after an inference run.
+    5. Board: after unmapping large buffers (model unload) watch for faults — the
+       IOTLB may cache DTE lines and emptied PT pages are freed before zap_lines;
+       verify, or zap before freeing, if faults appear after unmap.
+  evidence_artifact:
+    - "src/kernel/iommu.rs"
+    - "src/drivers/rknpu/isolation.rs"
+    - "tests/kernel_unit_tests.rs"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Code-complete 2026-11-01; tested by host unit tests (page-table core, register sequences on a fake bank, audit value) and QEMU make test-cli (which only checks the NoHardware status line); not yet verified on silicon (register sequence and V2 table format are from mainline rockchip-iommu.c, board iteration expected). NPU only: VOP2, rkvdec, xHCI and GMAC DMA are still unrestricted. One shared domain for the three NPU cores (no per-job/per-process domains). Fail-open on probe failure is a deliberate availability trade-off; a fail-closed strict mode is a follow-up. Faults are polled after each job (no ISR: the SPI is shared with the core job-done line, to be confirmed on the board), so detection waits for job completion or the 3 s timeout. Whether an NPU core reset also resets the IOMMU banks is unverified (job.rs assumes a separate reset line; board step 4). After containment the reset may return the banks to bypass; this is accepted because the quarantine is sticky and no NPU job can run until reboot, so the NPU is idle (status then shows live=no, quarantined=yes)."
+    references: ["src/kernel/iommu.rs", "src/kernel/iommu_caps.rs", "src/drivers/rknpu/iommu.rs", "src/drivers/rknpu/isolation.rs", "docs/superpowers/specs/2026-11-01-iommu-isolation-design.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 5
+
+- id: HWB-001
+  title: Hardware bus (I2C/SPI) access gating for apps, operators and agents
+  family: Sandboxing & Isolation
+  type: preventive
+  owner: security-engineering
+  description: |
+    Apps (machine.I2C / machine.SPI), console verbs (bus/i2c/spi) and agents reach the
+    Orange Pi 5B header buses only through one policy table (hw_bus_policy). Kernel-owned
+    buses (I2C0 PMIC regulators, I2C2 NPU rail, I2C6 codec/RTC, SPI2 PMIC) are closed to
+    every new path for every verb including scan and read. Header buses are off on a fresh
+    install; an operator enables each one (bus enable, ModifyConfig-gated for remote
+    sessions, audited as CONFIG_CHANGE "hw_bus", persisted in /etc/agentic/hw_bus.conf and
+    re-applied at boot with a "hw_bus/boot" row). Apps need the HwBus sandbox capability;
+    agent-origin scripts and console delegation are tiered (list: Advisory; scan/read:
+    Staged; enable/disable, any write, any SPI transfer: Full; Off denies). Each controller
+    has one lock held for a whole transaction, shared with kernel users. Each object open
+    writes one HW_BUS_ACCESS audit row; writes add a "hw_bus/write" row. Non-5B builds get
+    an empty table. Residual: a device wired to an enabled header bus can still misbehave
+    or be written wrongly by an authorised caller, and MicroPython globals persist across
+    executions so agent-planted shared state can later run with operator origin.
+  frameworks:
+    soc2: [CC6.1, CC8.1]
+    iso_27001: [A.8.3, A.8.32]
+    iec_62304: ["5.5.2"]
+    iec_81001_5_1: ["5.4.1"]
+    hipaa: ["164.312(a)(1)"]
+    fda_premarket: ["VI.D software integrity"]
+  implementation: |
+    src/kernel/hw_bus_policy.rs (pure policy table and rules, host-tested),
+    src/kernel/hw_bus.rs, src/kernel/hw_bus_ffi.rs, src/drivers/i2c_rk3588.rs,
+    src/drivers/spi_rk3588.rs, console verbs in src/kernel/cli.rs, micropython_port/machine.py,
+    sandbox capability HwBus=9, AuditAction HW_BUS_ACCESS=34.
+  test_procedure: |
+    1. cargo test --test kernel_unit_tests hw_bus (policy, tiers, driver splitting).
+    2. QEMU: make test-hw-bus (empty table: bus list, i2c scan, machine.I2C(1) ENODEV,
+       struct, memoryview).
+    3. Board (Orange Pi 5B, pending): checklist in docs/python_api/machine.md.
+  evidence_artifact:
+    - "src/kernel/hw_bus_policy.rs"
+    - "tools/qemu_harness/scenarios/hw_bus.py"
+    - "tests/kernel_unit_tests.rs"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Code-complete 2026-11-05; host and QEMU (empty table) tested. Not verified on silicon: header pin mapping, SPI4 CS0 (GPIO1_C3) and the I2C clock fix are board-verify. Fail-closed for kernel buses; tier checks cover console and Python, not C-level callers."
+    references: ["src/kernel/hw_bus_policy.rs", "docs/superpowers/specs/2026-11-04-i2c-spi-app-access-design.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 2
+
+# ============================================================
+# Fuzzing & test adequacy (SP-2)
+# ============================================================
+- id: USB-001
+  title: USB recording export to a PC (MTP, sign-in gated, encrypted, per-file audit)
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    A clinician copies exported recordings to a workstation over the USB cable (MTP, read
+    only). Only files an Admin or Clinician released with `rec export` (copied once to
+    /export, sha256 recorded in the HMAC-sealed manifest /etc/agentic/export.db) are
+    visible, and only after an on-device sign-in (password + TOTP via
+    user_store::verify_credentials) by an Admin or Clinician while an Admin has enabled
+    sharing (default off). Before sign-in the PC sees no storage at all. Every write-class
+    MTP operation is refused. Files are served as WinZip AE-2 AES-256 packages under a
+    per-session random 150-bit passphrase shown only on the device (default); plain mode
+    is an Admin + MFA site setting that records the attestation "site workstations are
+    full-disk encrypted". Sessions end on stop, 10 min idle, 60 min total, sharing
+    disabled, or when the user is removed or their credentials are reset. USB_EXPORT=35
+    audit rows (plus audit.log events) for export, unexport, settings, session start /
+    denial / end, and one object_read per object per session written before its first
+    byte. Residual: the USB device-mode transport (Type-C role switch, DWC3 gadget, plan 3) is
+    code-complete but board-unverified (gates G1-G3 pending, gadget behind NEXUSAI_USB_GADGET=1); the crypto module is
+    not FIPS-validated; AE-2 key derivation is PBKDF2-HMAC-SHA1 (open compliance items in
+    the spec).
+  frameworks:
+    soc2: [CC6.1, CC6.7, CC7.2]
+    iso_27001: [A.8.12, A.8.24]
+    iec_62304: ["5.5.2"]
+    iec_81001_5_1: ["5.4.1"]
+    hipaa: ["164.312(a)(1)", "164.312(a)(2)(iii)", "164.312(a)(2)(iv)", "164.312(b)", "164.312(c)(1)", "164.312(d)", "164.312(e)(1)"]
+    fda_premarket: ["VI.D software integrity"]
+  implementation: |
+    src/kernel/zip_aes.rs, src/kernel/mtp_proto.rs, src/kernel/usb_export_rules.rs (pure,
+    host-tested), src/kernel/usb_export.rs, src/kernel/usb_export_cli.rs, feature usb-mtp
+    (default off), AuditAction USB_EXPORT=35, PEER_BINDING_LOCAL_USB session binding,
+    KERNEL_ONLY_PATHS for the manifest and /etc/agentic/usb_export.conf.
+  test_procedure: |
+    1. cargo test --test zip_aes_tests --test mtp_proto_tests --test usb_export_rules_tests.
+    2. pytest tests/python/test_zip_aes_fixture.py (pyzipper opens the committed package).
+    3. cargo +nightly fuzz run mtp_container (nightly CI matrix).
+    4. QEMU: make test-usb-mtp (loopback MTP: no storage before sign-in, package decrypts,
+       writes refused, revoke on user remove, plain mode, audit events).
+    5. cargo test --test usb_role_tests --test fusb302_tests --test usb_gadget_desc_tests
+       --test dwc3_gadget_proto_tests --test mtp_bulk_tests --test usb_share_ui_tests.
+    6. QEMU: make test-usb-signin (on-screen sign-in; no password or passphrase on serial).
+    7. Board (pending, human-run): gates G1 (VBUS meter, role), G2 (enumeration), G3
+       (Windows/Linux copy, 7-Zip opens) recorded in docs/evidence/board/2026-11-xx-usb-mtp-g1.md,
+       -g2.md, -g3.md.
+  evidence_artifact:
+    - "src/kernel/usb_export.rs"
+    - "tools/qemu_harness/scenarios/usb_mtp.py"
+    - "tests/fixtures/zip_aes/hello.zip"
+    - "tests/usb_role_tests.rs"
+    - "tests/fusb302_tests.rs"
+    - "tools/qemu_harness/scenarios/usb_signin.py"
+    - "docs/evidence/board/2026-11-xx-usb-mtp-g1.md"
+    - "docs/evidence/board/2026-11-xx-usb-mtp-g2.md"
+    - "docs/evidence/board/2026-11-xx-usb-mtp-g3.md"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "2026-11-16: everything above the USB driver is QEMU-verified through the in-kernel loopback; the board transport (plan 3) is host- and QEMU-tested only, board gates G1-G3 pending. Open compliance items (spec): AES-256 from a non-FIPS-validated module vs the HHS safe-harbor wording, PBKDF2-SHA1 in AE-2, the plain-mode attestation wording."
+    references: ["docs/superpowers/specs/2026-11-15-usb-mtp-recording-export-design.md", "docs/superpowers/plans/2026-11-16-mtp-export-service.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 10
+
+- id: FUZZ-001
+  title: Continuous fuzzing of network/file parsers
+  family: Fuzzing & Test Adequacy
+  type: detective
+  owner: security-engineering
+  description: |
+    DICOM, FHIR, HL7, webhook URL, audit log deserializer fuzzed via cargo-fuzz on a
+    nightly schedule. Corpus archived. Crashes triage into anomaly log (ANOM-001).
+  frameworks:
+    soc2: [CC7.1]
+    iec_62304: ["5.5.4", "5.6.5"]
+    iec_81001_5_1: ["5.5.4"]
+    fda_premarket: ["VI.B vulnerability mgmt"]
+    nist_csf: [DE.CM-8]
+  implementation: |
+    Planned: nightly cargo-fuzz for every network/file parser including MLLP framing, 11073 and the listener PDUs, with retained corpora.
+  test_procedure: |
+    1. Inspect fuzz corpus growth over time.
+    2. Verify nightly runs fired.
+    3. Trace any crash into anomaly log.
+  evidence_artifact:
+    - "fuzz/ directory"
+    - "Last 30 days fuzz logs"
+    - "Coverage of fuzzed code"
+  frequency: daily
+  automation_status: planned
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "fuzz/ has 13 cargo-fuzz targets; 11 run 30 min/night in .github/workflows/fuzz-nightly.yml (nxgroup_frame and tls_hello_ext are not in the matrix). fuzz/fuzz_targets/{dicom,fhir,hl7}_parser.rs #[path]-mount the real src/kernel/{dicom,fhir,hl7}.rs; since 2026-12-12 fhir_parser also drives the profile validator (fhir_profile.rs), hl7_parser the typed parser and record store (hl7_msg.rs, hl7_store.rs), and dicom_file the Part 10 / image decode / C-FIND query parsers (dicom_file.rs). webhook_url fuzzes a local copy of the URL validator (medical-protocols-compliance-10); MLLP framing, the 11073 APDU and observation decoders and the listener state machines are not fuzzed, and corpora are discarded between runs (testing-ci-release-08)."
+    references: ["fuzz/Cargo.toml", "fuzz/fuzz_targets/", ".github/workflows/fuzz-nightly.yml"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 10
+
+# ============================================================
+# Data protection (SP-2)
+# ============================================================
+- id: DP-001
+  title: Full-disk encryption at block layer
+  family: Data Protection
+  type: preventive
+  owner: security-engineering
+  description: |
+    OS install + persistent storage encrypted at block layer (LUKS-equivalent). Keys
+    sealed with TPM/TBB (CR-006). Boot-time unlock requires platform integrity check.
+  frameworks:
+    soc2: [CC6.1]
+    iso_27001: [A.8.24, A.5.10]
+    hipaa: ["164.312(a)(2)(iv)"]
+    iec_81001_5_1: ["5.4.5"]
+    fda_premarket: ["VI.E"]
+  implementation: |
+    Planned: authenticated per-extent encryption for EFS2 (fresh nonce per write, per-extent tag) with the master key sealed to a hardware root (CR-006).
+  test_procedure: |
+    1. Power off device, mount disk on attacker workstation → must be unreadable.
+    2. Verify boot unlock requires platform integrity (TPM PCRs).
+  evidence_artifact:
+    - "FDE configuration"
+    - "Cold-boot attack test report"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Not implemented as specified. The live at-rest control is EFS2 (src/kernel/fs.rs:85-95): data extents are a length-preserving ChaCha20 XOR keystream with no per-sector tag, re-encrypted in place with the same keystream (two-time pad on rewrite — storage-fs-ota-v02); only the metadata log and superblock are HMAC-SHA256 tagged. src/kernel/disk_crypto.rs (AES-256-GCM sector layer) is declared in src/kernel/mod.rs but has no caller; its header records that the deterministic (volume_id, lba) nonce design was abandoned. EFS2 workstream. 2026-11-26 (owner decision 1): EFS2 on-disk format v5 (2026-08-31 onward) also reused METADATA keystream — one constant nonce, positional counters overlapping between neighbouring log slots and the superblock padding — so an offline card holder recovered file/directory names, record headers and inline small files (<= 3993 B) without the key (P-1, efs2-review.md). Fixed in format v6 (src/kernel/efs2_siv.rs: per-write HMAC-SHA256 synthetic IV, metadata domains disjoint from data) by an in-place, power-cut-safe migration of v5 volumes on first mount (every live record re-encrypted, every other log sector and superblock sectors 1-7 zeroed; UART line + fs/on_disk_format_migrated audit row; R1: NOT on an OTA probation boot — the gate ota_boot_reconcile::fs_migration_gate, decided before the mount from the BCB + measured-boot handoff, keeps a v5 volume v5 and writable (v5 leak persists for probation-boot writes) until the first boot after the slot is confirmed; deferral needs positive evidence of a trial boot, an unknown boot state defers at most 3 boots (count in the v5 superblock) and the local-console `fs migrate CONFIRM` asks for the migration at the next boot (audited), a trial unconfirmed for 3 boots is loud + audited but never auto-migrated (host test every_row_of_the_gate_table, fs_unknown_boot_state_deferral_is_bounded_probation_is_not); fs/on_disk_format_migration_deferred + fs/on_disk_format_migration_at_next_boot audit rows, host tests fs_probation_boot_keeps_v5_writable_then_migrates_after_confirm, fs_v5_writer_matches_the_pre_v6_tool_byte_for_byte, QEMU make test-efs2-migration; residual: a later fallback to a pre-c5acdf3f kernel formats a migrated volume — rollout rule in docs/deployment/AB_PARTITION_LAYOUT.md; host tests fs_v5_volume_migrates_in_place_power_cut_safe, fs_v5_neighbour_xor_attack_recovers_names_and_v6_defeats_it, fs_v6_keystream_windows_are_unique_per_sector_and_generation). Still revealed: any image of a card taken before migration, and pre-migration sectors retained by flash wear levelling. The data-extent rewrite reuse above is unchanged and open. 2026-11-27 (crypto review): every format now zeroes the whole metadata log (I-1; a formatted v5 volume used to stay readable without the key; clear scrub marker in superblock sector 1 bounds later formats; data extents are not overwritten), v6 records are bound to their log slot and a random per-volume id and replay requires consecutive seqs with a 64-slot hole look-ahead (I-2; host tests fs_v6_records_are_bound_to_slot_and_volume, fs_format_zeroes_the_log_and_the_marker_bounds_the_next_one, fs_v5_superblock_over_v6_and_version_tamper_degrade, efs2_siv_known_answer_vectors with Python-generated vectors). The SIV bound is probabilistic (q^2/2^115) and equal plaintexts encrypt equally. NOT MET against a card holder on provisioned-hmac images (C-1, pre-existing): the root seed is compiled into the kernel image on the same card, so the card yields both EFS2 keys, and one build host's seed is shared by every board it flashes (same HKDF info from branding.yaml); v6 fixes only the keyless metadata leak. Release blocker: seed off the medium (secure element / eFuse / TPM, per device; docs/PRODUCTION_READINESS.md item 8). Not board-verified. R1 residual (migration-gate fix, 2026-11-27): The first-stage skeleton boots slot A on ANY failure to read the boot-control block, so on a device whose active slot is B a single storage glitch can run the other slot's kernel; no failed OTA is needed. The rollout rule (never-format release at or after c5acdf3f in BOTH slots, or confirmed in both) is a release gate (docs/development/releases.md). The kernel's migration gate defers on any boot whose running slot is not the BCB's active slot, and on any boot it knows to be a trial, but it cannot see the other slot's build. Gate evidence: host tests fs_migration_gate_tests::*, fs_unknown_count_resets_and_a_known_trial_never_reaches_the_bound, fs_probation_count_restarts_with_each_trial, fs_failed_count_write_is_reported, fs_format_on_a_deferred_boot_never_downgrades_v6, only_a_landed_confirm_lifts_the_migration_deferral, QEMU test-efs2-migration boot P0; audit rows fs/on_disk_format_migration_deferred:boot_count_not_written and fs/on_disk_format_migration_still_deferred:bcb_confirm_not_written (Failure)."
+    references: ["docs/compliance/specs/SP2-DP001-fde.md", "src/kernel/fs.rs"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 15
+
+- id: DP-002
+  title: Data classification + DLP on Python FFI
+  family: Data Protection
+  type: preventive
+  owner: security-engineering
+  description: |
+    Data tagged with classification (Public, Internal, PHI, Restricted). Python module
+    cannot egress PHI via webhook, file write, or print without explicit allow-list.
+    Detection at FFI boundary in src/kernel/python.rs.
+  frameworks:
+    soc2: [CC6.1, CC6.7]
+    iso_27001: [A.5.12, A.5.13, A.5.14, A.8.10]
+    iso_27701: [A.7.2.5]
+    hipaa: ["164.312(a)(1)", "164.312(c)(2)"]
+    iec_81001_5_1: ["5.4.5"]
+  implementation: |
+    `src/kernel/data_class.rs` classification lattice (Public<Internal<Phi<Restricted) and content scanner; egress_check wired into nexusai_uart_write_bytes and nexusai_webhook_send.
+  test_procedure: |
+    Attempt to write PHI to non-PHI-tagged sink → must be blocked.
+  evidence_artifact:
+    - "src/kernel/python.rs DLP checks"
+    - "DLP test suite"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Partial: prompts sent through _llm.chat / llm_remote and filesystem writes are not scanned (python-runtime-gui-18, ai-runtime-17; EGRESS workstream)."
+    references: ["src/kernel/data_class.rs", "tests/kernel_unit_tests.rs"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q4
+    effort_pd: 12
+
+# ============================================================
+# Network (SP-2)
+# ============================================================
+- id: NET-001
+  title: Default-deny network policy with explicit allow
+  family: Network Security
+  type: preventive
+  owner: security-engineering
+  description: |
+    Outbound and inbound network connections deny by default. Allow-list of FQDNs/IPs
+    enforced at kernel boundary. Webhook URL validation (CR/LF/NUL rejected per Group I)
+    is one layer; this is the kernel-level network filter.
+  frameworks:
+    soc2: [CC6.6, CC6.7]
+    iso_27001: [A.8.20, A.8.22, A.8.23]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-3, PR.AC-5]
+  implementation: |
+    `src/kernel/net_policy/{mod,manifest}.rs` — hostname allow-list, CIDR allow-list and a post-DNS is_ip_allowed re-check, enforced in webhook.rs, https_client.rs, net.rs::tcp_connect_blocking and dns::resolve; Ed25519-signed version-monotonic manifests.
+  test_procedure: |
+    1. Attempt outbound to non-allowed host → blocked.
+    2. Verify allow-list manifest signed.
+  evidence_artifact:
+    - "Network policy manifest"
+    - "Block log samples"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Partial: is_ip_allowed() admits every public IPv4 address that is not private/special-purpose (src/kernel/net_policy/mod.rs:270-282) and boot pre-allows the OpenAI/Anthropic/Azure/NTP hosts (networking-10; EGRESS workstream)."
+    references: ["src/kernel/net_policy/mod.rs", "src/kernel/net_policy/manifest.rs", "tests/kernel_unit_tests.rs"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2026-Q3
+    effort_pd: 8
+
+# ============================================================
+# Privacy (SP-4 docs, SP-2/3 enforcement)
+# ============================================================
+- id: PRIV-001
+  title: Data Protection Impact Assessment process
+  family: Privacy
+  type: preventive
+  owner: security-engineering
+  description: |
+    DPIA per ISO 27701 / GDPR Art. 35 for any new feature processing PII or special
+    categories. Template + workflow documented. DPIA required as PR gate for features
+    touching PHI.
+  frameworks:
+    iso_27701: [A.7.2.5, B.8.2.1]
+    iso_27001: [A.5.34]
+    nist_csf: [ID.GV-3]
+  implementation: |
+    DPIA template `docs/compliance/DPIA_TEMPLATE.md` with worked example DPIA-2026-001; `.github/pull_request_template.md` prompts for a DPIA on PHI-touching changes.
+  test_procedure: |
+    Review last 10 PHI-touching PRs for DPIA presence.
+  evidence_artifact:
+    - "docs/compliance/DPIA_TEMPLATE.md"
+    - "Worked example DPIA-2026-001 inside docs/compliance/DPIA_TEMPLATE.md"
+  frequency: per-feature
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "DPIA template at docs/compliance/DPIA_TEMPLATE.md (16-section ISO 27701 + GDPR Art. 35 + ICO compliant) with worked example (DPIA-2026-001 MicroPython sandbox PHI access). PR template (Task 2 / SP-0) prompts for DPIA on every PHI-touching PR."
+    references: ["docs/compliance/DPIA_TEMPLATE.md", ".github/pull_request_template.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 4
+
+- id: PRIV-002
+  title: Privacy notice + data subject rights handling
+  family: Privacy
+  type: detective
+  owner: security-engineering
+  description: |
+    Data subject rights (access, rectification, erasure, portability) supported via
+    documented workflow. Privacy notice (HIPAA Notice of Privacy Practices + GDPR
+    privacy notice) maintained per release.
+  frameworks:
+    iso_27701: [A.7.3.1, A.7.3.2, B.8.4.1]
+    hipaa: ["164.520", "164.524", "164.526"]
+  implementation: |
+    Customer-facing privacy notice `docs/compliance/PRIVACY_NOTICE.md`; data-subject-request procedure `docs/compliance/DSR_HANDLING.md`.
+  test_procedure: |
+    Run mock DSR through workflow within 30-day SLA (GDPR).
+  evidence_artifact:
+    - "Privacy notice"
+    - "DSR handling procedure"
+    - "DSR log (when DSRs occur)"
+  frequency: per-release
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "Customer-facing privacy notice at docs/compliance/PRIVACY_NOTICE.md (HIPAA NPP §164.520 + GDPR Art. 13/14 + ISO 27701 A.7.3.1 compliant) and operational DSR handling at docs/compliance/DSR_HANDLING.md (intake, identity verification, per-DSR workflow, HIPAA retention carve-outs)."
+    references: ["docs/compliance/PRIVACY_NOTICE.md", "docs/compliance/DSR_HANDLING.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q4
+    effort_pd: 5
+
+# ============================================================
+# Software Lifecycle (medical) (SP-4)
+# ============================================================
+- id: CLASS-001
+  title: IEC 62304 software safety classification declaration (Class B/C)
+  family: Software Classification
+  type: detective
+  owner: regulatory
+  description: |
+    Formal declaration of software safety class per IEC 62304 §4.3, with rationale
+    based on hazardous-situation analysis (ISO 14971). NexusAI OS handles PHI and runs
+    medical-imaging workflows → likely Class B (non-life-threatening injury possible)
+    or Class C (death or serious injury possible) depending on intended use.
+  frameworks:
+    iec_62304: ["4.3"]
+    iso_14971: ["4", "5", "7"]
+    iec_81001_5_1: ["4.6", "5.1"]
+    fda_premarket: ["II.B"]
+  implementation: |
+    Document at `docs/compliance/IEC62304_SOFTWARE_CLASSIFICATION.md`. Drives test
+    rigor and traceability requirements (Class C requires more).
+  test_procedure: |
+    Auditor reviews classification rationale; cross-checks risk file (SLM-002).
+  evidence_artifact:
+    - "docs/compliance/IEC62304_SOFTWARE_CLASSIFICATION.md"
+  frequency: per-release
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "Software safety classification declared in docs/compliance/IEC62304_SOFTWARE_CLASSIFICATION.md. Product overall = Class C (highest component drives system class per IEC 62304 §4.3 Note 2)."
+    references: ["docs/compliance/IEC62304_SOFTWARE_CLASSIFICATION.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q2
+    effort_pd: 4
+
+- id: SOUP-001
+  title: SOUP register (Software of Unknown Provenance)
+  family: SOUP
+  type: detective
+  owner: regulatory
+  description: |
+    Per IEC 62304 §5.3.3 + §7, every third-party component (Rust crate, MicroPython
+    library, DICOM lib) is registered with: name, version, manufacturer, intended use,
+    requirements satisfied, known anomalies, evaluation summary.
+  frameworks:
+    iec_62304: ["5.3.3", "7.1.2", "7.1.3"]
+    iec_81001_5_1: ["5.4.3"]
+    fda_premarket: ["IV.B"]
+  implementation: |
+    Auto-generate from SBOM (SDLC-003) into docs/compliance/SOUP_REGISTER.md.
+    Annotated by hand with intended use + evaluation per crate.
+  test_procedure: |
+    Diff SOUP register against Cargo.lock → must match.
+  evidence_artifact:
+    - "docs/compliance/SOUP_REGISTER.md"
+  frequency: per-release
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Generated from both Cargo.lock files by tools/compliance/generate_soup.py with annotations in docs/compliance/SOUP_ANNOTATIONS.yaml. Partial: non-Rust SOUP (MicroPython, TF-A/DDR blobs, Mali CSF firmware, RKNPU blobs, TTS models) is absent (medical-protocols-compliance-14; SUPPLY workstream)."
+    references: ["docs/compliance/SOUP_REGISTER.md", "docs/compliance/SOUP_ANNOTATIONS.yaml", "tools/compliance/generate_soup.py"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 8
+
+- id: ANOM-001
+  title: Anomaly resolution log (IEC 62304 §6.2)
+  family: Anomaly / Problem Resolution
+  type: detective
+  owner: regulatory
+  description: |
+    Every defect (bug, crash, security finding, fuzzing crash) entered into the anomaly
+    log with severity, root cause, resolution, regression test, traceability to
+    requirement.
+  frameworks:
+    iec_62304: ["6.2", "9"]
+    iec_81001_5_1: ["9.5"]
+    fda_premarket: ["VI.B"]
+    iso_13485: ["8.5.2", "8.5.3"]
+  implementation: |
+    Backed by issue tracker + docs/compliance/ANOMALY_LOG.md export per release.
+  test_procedure: |
+    Pick 10 closed issues, verify each has root cause + regression test linked.
+  evidence_artifact:
+    - "docs/compliance/ANOMALY_LOG.md"
+    - "Issue tracker export"
+  frequency: continuous
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "Anomaly resolution log structure documented at docs/compliance/ANOMALY_LOG.md with required fields, severity SLA (critical 7d, high 30d, medium 90d), per-release export process, and worked example using the Group G regression closure (commit c9b433c)."
+    references: ["docs/compliance/ANOMALY_LOG.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 5
+
+- id: SLM-001
+  title: Requirements ↔ design ↔ code ↔ test traceability matrix
+  family: Software Lifecycle (medical)
+  type: detective
+  owner: regulatory
+  description: |
+    IEC 62304 §5.6 traceability: every software requirement traces to design element
+    traces to source code traces to verification test traces to risk control measure.
+    Auto-generated CSV with manual annotations per release.
+  frameworks:
+    iec_62304: ["5.1", "5.2", "5.5", "5.6", "5.7"]
+    iec_81001_5_1: ["5.5.4"]
+    iso_13485: ["7.3.10"]
+    fda_premarket: ["II"]
+  implementation: |
+    Planned tool: tools/compliance/traceability.py (planned) reads the UCF, COMPLIANCE_SDS.md and test labels to emit requirement → design → code → test CSV.
+  test_procedure: |
+    Auditor picks 5 requirements, walks the trace to test for each.
+  evidence_artifact:
+    - "docs/compliance/IEC62304_TRACEABILITY.csv"
+  frequency: per-release
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: gap
+    notes: "No requirement → test traceability. COMPLIANCE_TEST_PLAN.md is a specification, not an execution record; most of its named tests do not exist (testing-ci-release-05; COMPLY workstream owns SRS + traceability). Execution status per case is generated by tools/compliance/test_inventory.py into COMPLIANCE_TEST_PLAN.md §3.1."
+    references: ["COMPLIANCE_TEST_PLAN.md", "tests/kernel_unit_tests.rs"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 8
+
+- id: SLM-002
+  title: ISO 14971 risk file (medical device patient-safety risk)
+  family: Risk Management
+  type: detective
+  owner: regulatory
+  description: |
+    Hazard identification, hazardous-situation analysis, risk control measures, residual
+    risk evaluation, benefit-risk analysis. Integrated with cyber risk register
+    (RM-001) per IEC 81001-5-1 §4.6.
+  frameworks:
+    iso_14971: ["4", "5", "6", "7", "8", "10"]
+    iec_62304: ["7"]
+    iec_81001_5_1: ["4.6"]
+    fda_premarket: ["II.A"]
+    iso_13485: ["7.1"]
+  implementation: |
+    docs/compliance/RISK_FILE_14971.md with ISO 14971 structure. Cross-references
+    risks.yaml entries flagged with patient_safety: true.
+  test_procedure: |
+    Pick 5 hazards, verify risk control + residual risk + benefit-risk for each.
+  evidence_artifact:
+    - "docs/compliance/RISK_FILE_14971.md"
+  frequency: per-release
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Risk file at docs/compliance/RISK_FILE_14971.md: hazards H-01..H-08 evaluated; H-09..H-15 identified 2026-09-29 and not yet risk-evaluated; residual-risk acceptance (§7) unsigned. COMPLY workstream re-runs hazard analysis for the listener/agent release."
+    references: ["docs/compliance/RISK_FILE_14971.md", "docs/compliance/risks.yaml"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 12
+
+- id: PMS-001
+  title: Post-market surveillance plan
+  family: Post-Market Surveillance
+  type: corrective
+  owner: regulatory
+  description: |
+    Plan for monitoring deployed devices: complaint handling, vulnerability intake,
+    patch cadence, security advisory issuance. Per ISO 14971 §10 + IEC 81001-5-1 §9
+    + FDA postmarket guidance.
+  frameworks:
+    iso_14971: ["10"]
+    iec_81001_5_1: ["9", "9.5", "9.6"]
+    iso_13485: ["8.2.1", "8.5.1"]
+    fda_premarket: ["VII"]
+    fda_postmarket: ["all"]
+  implementation: |
+    docs/compliance/POST_MARKET_SURVEILLANCE.md.
+  test_procedure: |
+    Auditor reviews plan + sample of complaint/vulnerability intake records.
+  evidence_artifact:
+    - "docs/compliance/POST_MARKET_SURVEILLANCE.md"
+    - "Complaint log (when fielded)"
+  frequency: continuous
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "Post-market surveillance plan at docs/compliance/POST_MARKET_SURVEILLANCE.md — intake, cadence, FDA reporting decision criteria (21 CFR 803/806), HIPAA breach flow, integration with anomaly log."
+    references: ["docs/compliance/POST_MARKET_SURVEILLANCE.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 5
+
+- id: VDP-001
+  title: Coordinated vulnerability disclosure policy
+  family: Vulnerability Disclosure
+  type: corrective
+  owner: security-engineering
+  description: |
+    Public VDP per ISO/IEC 29147 + IEC 81001-5-1 §9.6 + FDA premarket guidance.
+    Designated contact, response SLA, safe-harbor for researchers, advisory cadence.
+  frameworks:
+    iso_27001: [A.8.30, A.5.5]
+    iec_81001_5_1: ["9.6"]
+    fda_premarket: ["VI.G"]
+    nist_csf: [RS.AN-5]
+  implementation: |
+    Extend existing SECURITY.md (118 lines) into full VDP at SECURITY.md and
+    docs/compliance/VULN_DISCLOSURE.md.
+  test_procedure: |
+    Send test report to disclosure address; verify SLA acknowledgment.
+  evidence_artifact:
+    - "SECURITY.md"
+    - "docs/compliance/VULN_DISCLOSURE.md"
+    - "Disclosure intake log"
+  frequency: continuous
+  automation_status: manual
+  customer_inheritable: true
+  current_state:
+    status: implemented
+    notes: "Coordinated vulnerability disclosure policy at docs/compliance/VULN_DISCLOSURE.md (full ISO/IEC 29147 + IEC 81001-5-1 §9.6 + FDA premarket §VI.G compliant). SECURITY.md extended with pointer."
+    references: ["docs/compliance/VULN_DISCLOSURE.md", "SECURITY.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 3
+
+- id: THM-001
+  title: Threat model refreshed per release
+  family: Threat Modeling
+  type: detective
+  owner: security-engineering
+  description: |
+    STRIDE-style threat model + MITRE ATT&CK + ATLAS coverage refreshed per major
+    release or per material design change. Threat model gaps generate new UCF controls
+    or new risks in risks.yaml.
+  frameworks:
+    iso_27001: [A.5.7]
+    iec_81001_5_1: ["5.7.2", "9.5"]
+    fda_premarket: ["II.A"]
+    nist_csf: [ID.RA-3]
+  implementation: |
+    docs/compliance/THREAT_MODEL.md (replaces COMPLIANCE_THREAT_MODEL.md +
+    docs/security/THREAT_MODEL_REFRESH.md after merge).
+  test_procedure: |
+    Compare threat model dated against last release tag.
+  evidence_artifact:
+    - "docs/compliance/THREAT_MODEL.md"
+    - "Per-release threat-model deltas"
+  frequency: per-release
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "docs/compliance/THREAT_MODEL.md v2.1 refreshed 2026-09-29 for the medical listeners, DNS, agent-generated code and the EFS2 at-rest cipher. Partial: no refresh accompanied tags v0.2.0 … v0.6.1, so the per-release cadence is not yet evidenced."
+    references: ["docs/compliance/THREAT_MODEL.md", ".github/workflows/security-nightly.yml"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 6
+
+# ============================================================
+# Risk management (SP-4 + ongoing)
+# ============================================================
+- id: RM-001
+  title: ISO/IEC 27005 information security risk register with treatment
+  family: Risk Management
+  type: detective
+  owner: security-engineering
+  description: |
+    Risk register at risks.yaml maintained per ISO/IEC 27005:2022 + NIST SP 800-30 Rev. 1.
+    Each risk: asset, threat, vulnerability, likelihood, impact, inherent score, current
+    controls, residual score, treatment, owner, target date.
+  frameworks:
+    iso_27001: ["6.1.2", "6.1.3", "8.2", "8.3"]
+    iso_27701: ["6.1.2"]
+    soc2: [CC3.1, CC3.2, CC3.4]
+    iso_14971: ["4", "5"]
+    iec_81001_5_1: ["4.6"]
+    nist_csf: [ID.RA-1, ID.RA-3, ID.RA-5, ID.RA-6]
+  implementation: |
+    docs/compliance/risks.yaml (machine-readable). docs/compliance/RISK_REGISTER.md
+    (human-readable view, generated). Risk treatment plan at
+    docs/compliance/RISK_TREATMENT_PLAN.md (generated).
+  test_procedure: |
+    Pick 5 risks: verify each has owner, treatment, target date; verify treatment
+    actions are tracked to closure.
+  evidence_artifact:
+    - "docs/compliance/risks.yaml"
+    - "docs/compliance/RISK_REGISTER.md"
+    - "Risk treatment closure tracker"
+  frequency: continuous
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: implemented
+    notes: "First version produced this session"
+    references: ["docs/compliance/risks.yaml"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2026-Q3
+    effort_pd: 4
+    notes: "Quarterly review cadence to be established"
+
+# ============================================================
+# Evidence emission (SP-3) — feeds SP-7 customer-inheritance product
+# ============================================================
+- id: EVD-001
+  title: Continuous-control evidence emission API
+  family: Evidence Emission
+  type: detective
+  owner: platform-engineering
+  description: |
+    OS exposes /compliance/v1/* endpoints emitting signed evidence packs per control.
+    Evidence packs include: control id, timestamp, observation, signature. Merkle-tree
+    anchored for tamper-evidence.
+  frameworks:
+    soc2: [CC4.1, CC4.2]
+    iso_27001: ["9.1", "9.2"]
+    iec_81001_5_1: ["9.5"]
+  implementation: |
+    Planned: src/kernel/compliance/runtime.rs + collector.rs + api.rs.
+  test_procedure: |
+    Curl /compliance/v1/controls/AC-001/evidence → returns signed pack; verify signature
+    + Merkle inclusion proof.
+  evidence_artifact:
+    - "src/kernel/compliance/collector.rs"
+    - "src/kernel/compliance/runtime.rs"
+    - "Sample evidence packs"
+  frequency: continuous
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "src/kernel/compliance/{mod,runtime,collector}.rs — ControlCheck registry + per-tick scheduler + JSON evidence pack collector. no_std-friendly, bounded buffers. Format spec at docs/compliance/EVIDENCE_FORMAT.md. HTTP endpoint /compliance/v1/* is SP-7 territory. compliance::runtime is declared but has no caller (review theme T8; AUDIT workstream)."
+    references: ["src/kernel/compliance/mod.rs", "src/kernel/compliance/runtime.rs", "src/kernel/compliance/collector.rs", "docs/compliance/EVIDENCE_FORMAT.md"]
+  remediation:
+    sub_project: SP-3
+    target_quarter: 2026-Q4
+    effort_pd: 20
+
+- id: EVD-002
+  title: Customer-inheritance attestation generator
+  family: Customer Inheritance
+  type: detective
+  owner: platform-engineering
+  description: |
+    Auto-generate per-customer attestation pack listing customer-inheritable controls
+    with evidence pointers. Customer's auditor can verify cryptographically without
+    pinging back to NexusAI.
+  frameworks:
+    soc2: [CC4.1]
+    iso_27001: ["A.5.31"]
+  implementation: |
+    Planned in SP-7 (deferred). Stub here so the inheritance flag in UCF has a
+    referenced consumer.
+  test_procedure: |
+    Generate attestation pack for synthetic customer; verify external auditor flow.
+  evidence_artifact:
+    - "Attestation pack format spec"
+    - "Sample attestation pack"
+  frequency: per-customer / per-release
+  automation_status: planned
+  customer_inheritable: true
+  current_state:
+    status: gap
+    notes: "Forward-looking spec at docs/compliance/INHERITANCE_API_SPEC.md (5-endpoint /compliance/v1/* surface, attestation pack v2 with cosign + Merkle inclusion proof, customer Auditor RBAC role). Implementation is SP-7."
+    references: ["docs/compliance/INHERITANCE_API_SPEC.md"]
+  remediation:
+    sub_project: SP-7
+    target_quarter: 2027-Q3
+    effort_pd: 30
+    notes: "Deferred — separate brainstorm for SP-7"
+
+# ============================================================
+# Certificate service — server/certsvc (Plan C, 2026-11-24)
+# Spec docs/superpowers/specs/2026-11-24-certificate-service-design.md
+# ============================================================
+- id: AC-006
+  title: Certificate service tenant isolation, RBAC and two-person approval
+  family: Access Control
+  type: preventive
+  owner: platform-engineering
+  description: |
+    The multi-tenant certificate service (one tenant per hospital) scopes every data
+    access by tenant at the data-access layer, separates the NexusAI operator (tenants,
+    plans, quotas only) from hospital admins and approvers, signs portal users in with
+    argon2 password + TOTP (a code is accepted once per user), and enforces per-tenant
+    approval policy (off | revoke+recovery | all) with structural refusal of
+    self-approval and of operator approval of a tenant's certificates. Since 2026-11-26
+    (whole-service review C1/I1/I2) some decisions always need a second person whatever
+    the policy says: issuing, renewing and revoking a recovery certificate (a tenant with
+    no active approver other than the requester cannot get one), a key-scope revocation
+    that reaches a recovery certificate, and every policy change that weakens control
+    (approval mode toward off, any issuing-CA change, a newly allowed delivery channel,
+    longer validity or bundle lifetime, a newly allowed key type or RSA size), which is
+    filed as a policy request and applied only when another active approver approves the
+    exact change. Approvers see what they approve (requester, kind, group, board serial,
+    subject, validity, issuer, SHA-256 of the public key, key algorithm, the target serial
+    and the certificates a revocation would revoke now). Pending requests can be refused
+    by another approver, withdrawn by their requester, and expire after 7 days. Sign-in is
+    throttled per e-mail address in the database (5 attempts per 5-minute window, keyed by
+    HMAC-SHA-256 under CERTSVC_LOGIN_THROTTLE_KEY, required under prod), with best-effort
+    per-source flood damping in memory; under prod the service refuses to start without
+    CERTSVC_TRUSTED_PROXIES, and the portal binds 127.0.0.1:8080 by default. Since
+    2026-11-27 (production gates): the service serves as `certsvc_serve`, a member of
+    certsvc_app, and only `certsvc migrate` uses the schema owner; under prod the serving
+    process refuses an over-privileged login (owner, superuser, schema/database/function
+    owner, CREATE on public, audit write or trigger rights, not a certsvc_app member) and
+    a schema version it was not built for. Accounts exist only by audited invite (a
+    single-use token, the invitee chooses password and TOTP); disable, enable, remove,
+    role change and credential reset follow a two-person table; an approver is refused
+    when either party held the other's enrolment token, transitively (certificate, policy
+    and account approvals); a server-console break-glass reset is audited on two chains
+    and raises a banner until another user acknowledges it.
+  frameworks:
+    soc2: [CC6.1, CC6.2, CC6.3]
+    iso_27001: [A.5.15, A.5.18, A.8.2, A.8.3, A.8.5]
+    hipaa: ["164.308(a)(4)(ii)(B)", "164.312(a)(1)", "164.312(d)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-1, PR.AC-4]
+  implementation: |
+    `server/certsvc/src/rbac.rs` (TenantScope from the session, role checks),
+    `server/certsvc/src/auth.rs` (argon2 + TOTP with last-step replay refusal, hash-only
+    sessions, CSRF, durable per-address throttle `login_throttle` and in-memory source
+    limiter), `server/certsvc/src/issuance.rs` (quota under policy lock, approval matrix
+    `requires_approval`, recovery always pending, `ensure_eligible_approver`,
+    PENDING_REQUEST_TTL_DAYS = 7, refuse/withdraw), `server/certsvc/src/policy.rs`
+    (`weakened_fields`, policy requests), `server/certsvc/src/config.rs` and
+    `server/certsvc/src/main.rs` (prod start-up refusals, loopback default), composite
+    tenant foreign keys and the self-approval CHECK in
+    `server/certsvc/migrations/0001_init.sql`, `0006_totp_last_step.sql`,
+    `0012_approval_hardening.sql`, `0014_account_login_throttle.sql`; serving login:
+    `server/certsvc/src/privilege.rs`, `server/certsvc/src/db.rs` (EXPECTED_SCHEMA_VERSION),
+    `migrations/0015_serving_role.sql`, `server/certsvc/deploy/postgres/10-serve-role.sh`;
+    user lifecycle: `server/certsvc/src/users.rs` (invites, inviter_related),
+    `server/certsvc/src/user_requests.rs`, `server/certsvc/src/users_portal.rs` (one route
+    table for router and RBAC matrix), `server/certsvc/src/cli.rs` (`certsvc user`),
+    migrations `0016_user_lifecycle.sql`, `0017_system_chain.sql`, `0019_user_requests.sql`,
+    `0020_two_person_hardening.sql`.
+  test_procedure: |
+    `server/certsvc/scripts/test.sh` (disposable Compose stack, real PostgreSQL + OpenBao;
+    also asserts the container serves as certsvc_serve and prod refuses the owner login;
+    `make test-certsvc` runs the same crates): server/certsvc/tests/privilege.rs
+    (owner_login_is_refused, serve_login_is_clean, indirect_owner_is_refused,
+    schema_owner_is_refused, database_owner_is_refused, audit_function_owner_is_refused,
+    schema_create_is_refused, grants_match_expected_table, stale_schema_is_detected,
+    prod_serve_refuses_owner_and_stale_schema), server/certsvc/tests/users.rs
+    (needs_second_person_table, inviter_relationship_blocks_approval,
+    inviter_chains_are_transitive, last_admin_trigger_holds_under_concurrency,
+    break_glass_reset_audits_on_both_chains_and_raises_banner,
+    concurrent_accept_invite_is_single_use), server/certsvc/tests/users_portal.rs
+    (rbac_matrix, posts_without_csrf_are_refused, console_powers_stay_in_the_cli,
+    token_response_is_no_store_and_shown_once, invite_page_is_throttled),
+    server/certsvc/tests/auth_rbac.rs
+    (every HTML/JSON resource and nested id across two tenants, operator/admin/approver
+    matrix, CSRF, totp_code_cannot_be_replayed, account_limit_is_durable_and_cannot_be_flooded_away,
+    address_variants_share_a_counter_and_unknown_addresses_lock,
+    source_limit_applies_to_the_client_address), server/certsvc/tests/issuance.rs
+    (two_person_approval_matrix, quota_enforced_under_concurrency,
+    weakening_policy_and_recovery_always_need_a_second_person,
+    requests_can_be_refused_withdrawn_and_expire, approver_sees_what_they_approve,
+    key_scope_revocation_reaching_a_recovery_needs_approval), server/certsvc/tests/audit.rs
+    (cross_tenant_audit_refused).
+  evidence_artifact:
+    - "server/certsvc/tests/auth_rbac.rs"
+    - "server/certsvc/tests/issuance.rs"
+    - "server/certsvc/tests/audit.rs"
+    - "server/certsvc/tests/privilege.rs"
+    - "server/certsvc/tests/users.rs"
+    - "server/certsvc/tests/users_portal.rs"
+    - "server/certsvc/scripts/test.sh transcript (disposable Compose stack; the certsvc CI job in .github/workflows/ci.yml has not yet run on a hosted runner)"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Host and Docker tests; not deployed; CI runner run pending (updated 2026-11-27, server/certsvc/scripts/test.sh against real PostgreSQL + OpenBao containers). Enforced in code: tenant scoping, role separation, two-person approval per policy, the always-two-person rules for recovery certificates and policy weakening, request refusal/withdrawal/7-day expiry, the durable per-address sign-in throttle; since the production gates also the restricted serving login (certsvc_serve; prod refuses the owner) and the audited user lifecycle (invites, two-person account changes, inviter-relationship independence, break-glass). Partial: TOTP secrets are stored in plaintext; no e-mail delivery and no WebAuthn; refused attempts are throttled but not audited; operators are the platform trust root (an operator who bootstraps a tenant's first admin holds that admin's invite; keep two operators); a tenant needs two independent roots before approvals can complete (onboarding recipe in server/certsvc/README.md, Users); the TOTP enrolment holder is per process (sticky routing with several instances); the portal listener is plain HTTP and must sit behind a TLS-terminating reverse proxy that also does volumetric rate limiting and slow-client timeouts; the in-memory source limiter is per instance and reset on restart; a locked address refuses even correct credentials until its window ends (targeted lockout is inherent). No production deployment exists."
+    references: ["server/certsvc/src/rbac.rs", "server/certsvc/src/auth.rs", "server/certsvc/src/issuance.rs", "server/certsvc/src/policy.rs", "server/certsvc/README.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 8
+    notes: "First run of the certsvc CI job on a GitHub runner (owner: Actions billing); encrypt TOTP secrets (e.g. OpenBao transit); audit refused attempts; e-mail delivery and WebAuthn; production deployment runbook (reverse proxy with rate limits and timeouts, role creation per server/certsvc/README.md Database roles)."
+
+- id: CR-008
+  title: Certificate service key custody and hybrid bundle signing
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    The certificate service never holds a key that opens patient data: it signs CSRs
+    only (workstation/recovery/board private keys stay customer-side), the bundle root
+    key is offline (ceremony output: signer certificate + root public keys only), and
+    the service holds only the SIGNER key through a BundleSigner trait. Bundles are
+    signed hybrid Ed25519 + ML-DSA-65 and every emitted bundle is re-verified with the
+    real nxcert-bundle crate before it is stored. Key lifecycle (2026-11-26): renewal
+    re-signs the SAME public key and is not key rotation; the retired predecessor may
+    keep checking in only during a bounded hand-off (until the successor's first
+    check-in, at most 7 days, closed at once by revoking either certificate). A
+    revocation names its scope: `certificate` revokes that certificate only; `key`
+    revokes every non-revoked certificate of the tenant with that public key in one
+    approved action and bans the key in the tenant (`revoked_keys`), so it is refused
+    for issuance and renewal and the device must be re-enrolled with a new key. A
+    request without a scope is refused while the key is live on another certificate. A
+    revocation whose OpenBao calls partly succeeded before the database step rolled back
+    is marked retry-needed (it stays pending and cannot be refused, withdrawn or expire),
+    audited as `certificate_revocation_failed` with the serials OpenBao did revoke, and
+    can only be closed by an approver other than the requester as `abandoned`
+    (unreconciled), which leaves certsvc and OpenBao inconsistent until an operator
+    reconciles them. Since 2026-11-27 (production gates): under prod certsvc authenticates
+    to OpenBao with AppRole only (token renewal, one re-login on 403, a token carrying the
+    root policy refused at start-up), trusts only the configured OpenBao CA file over
+    https, never creates OpenBao objects while serving (`certsvc openbao-provision` with a
+    separate privileged token creates the signer objects; serving only verifies them;
+    issuers are created by an administrator and recorded with the audited
+    `certsvc issuer register`), and is bound to a published least-privilege policy
+    (`deploy/openbao/certsvc-policy.hcl`; tenant sub-CAs on nested `pki-tenant/<uuid>`
+    mounts). SIGTERM/SIGINT drain: listeners stop accepting, new work gets 503 with
+    Retry-After, running approvals and revocations get a bounded grace, a multi-target
+    revocation stops only between its OpenBao calls and an interrupted direct revocation is
+    stored pending + retry-needed with the serials OpenBao revoked.
+  frameworks:
+    soc2: [CC6.1, CC6.7]
+    iso_27001: [A.8.24, A.5.17]
+    hipaa: ["164.312(e)(2)(ii)"]
+    iec_81001_5_1: ["5.4.5"]
+    nist_csf: [PR.DS-1]
+    fda_premarket: ["VI.D"]
+  implementation: |
+    `server/certsvc/src/signer.rs` (openbao backend: Ed25519 in OpenBao transit,
+    ML-DSA-65 seed stored only transit-wrapped, unwrapped into zeroizing memory;
+    file backend refused outside dev/test by `server/certsvc/src/config.rs`),
+    `server/certsvc/src/bundles.rs` (seq allocation in a transaction, verify before
+    store), offline ceremony with Plan A's `mkbundle` (server/certsvc/README.md);
+    `server/certsvc/src/issuance.rs` (same-key renewal, RENEWAL_HANDOFF_DAYS = 7,
+    RevocationScope, key ban, retry-needed and abandon paths, detached execution so a
+    client disconnect cannot cancel a revocation after OpenBao revoked),
+    `server/certsvc/src/board_api.rs` (hand-off check at check-in), migrations
+    `0008_board_renewal_handoff.sql`, `0009_renewal_handoff_bound.sql`,
+    `0010_revocation_key_scope.sql`, `0011_revoked_keys.sql`,
+    `0013_abandoned_revocations.sql`; OpenBao hardening: `server/certsvc/src/openbao_auth.rs`
+    (AppRole TokenSource, refuse_root, pinned CA), `server/certsvc/src/openbao.rs`
+    (register_issuer, nested sub-CA mounts, `migrations/0018_nested_sub_ca_mount.sql`),
+    `server/certsvc/src/signer.rs` (InitMode::VerifyOnly), `server/certsvc/deploy/openbao/`
+    (policy, server configuration), `server/certsvc/docker-compose.hardened.yml`;
+    graceful shutdown: `server/certsvc/src/shutdown.rs`, drain checks in
+    `server/certsvc/src/issuance.rs` and `server/certsvc/src/scheduler.rs`.
+  test_procedure: |
+    `server/certsvc/scripts/test-hardened.sh` (non-dev OpenBao 2.4.0: raft, TLS 1.3, audit
+    device, root token revoked; AppRole bound to the published policy only): server/certsvc/tests/hardened.rs
+    hardened_issue_renew_revoke_and_sign_across_token_expiry (incl. the sub-CA leg and a
+    real renew-self), hardened_policy_denies_everything_else (exactly 13 counted 403s),
+    hardened_transport_refusals, issuer_register_reads_ca_and_audits,
+    verify_only_names_missing_key, signer_concurrent_403s_share_one_relogin, plus the
+    container start-up refusals (static token, http, the test-only enforcement switch).
+    `server/certsvc/scripts/test.sh`: server/certsvc/tests/shutdown.rs
+    (revocation_in_flight_completes_after_drain_begins, new_work_is_refused_while_draining,
+    multi_target_revocation_stops_between_targets,
+    interrupted_direct_revocation_is_stored_retry_needed,
+    admitted_revocation_blocked_before_openbao_is_refused_after_drain) and the container
+    SIGTERM check (exit 0, `event=shutdown_complete abandoned=0`).
+    `make test-certsvc` (local PostgreSQL + OpenBao containers): server/certsvc/tests/bundles.rs
+    (every bundle passes nxcert_bundle::verify with the ceremony root, gapless seq under
+    concurrent builders, openbao transit signing stores only wrapped seed material,
+    retired_predecessor_checks_in_only_during_a_bounded_open_handoff,
+    real_renewal_then_checkins_with_predecessor_and_successor,
+    revocation_filed_before_a_renewal_covers_the_successor_on_the_same_key);
+    server/certsvc/tests/issuance.rs (renewal_resigns_same_key,
+    renewal_bounds_handoff_and_retired_predecessor_is_revocable,
+    key_ban_follows_only_key_scope_and_scope_is_required_with_live_siblings,
+    key_scope_revokes_across_kinds_and_groups_in_openbao,
+    partial_openbao_failure_is_audited_and_retry_converges,
+    retry_needed_revocation_can_be_abandoned_unreconciled,
+    client_disconnect_does_not_cancel_a_revocation); server/certsvc/src/config.rs unit
+    tests (file backend refused in prod).
+  evidence_artifact:
+    - "server/certsvc/src/signer.rs"
+    - "server/certsvc/tests/bundles.rs"
+    - "server/certsvc/tests/issuance.rs"
+    - "server/certsvc/tests/hardened.rs"
+    - "server/certsvc/tests/shutdown.rs"
+    - "server/certsvc/deploy/openbao/certsvc-policy.hcl"
+    - "server/certsvc/scripts/test-hardened.sh and server/certsvc/scripts/test.sh transcripts (disposable Compose stacks; the certsvc CI job in .github/workflows/ci.yml has not yet run on a hosted runner)"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Host and Docker tests; not deployed; CI runner run pending (updated 2026-11-27). Built and tested against a non-dev OpenBao 2.4.0 (server/certsvc/scripts/test-hardened.sh): AppRole with renewal, pinned CA, root-policy refusal, provisioning split from a verify-only serving start, audited issuer registration, the published least-privilege policy; graceful shutdown (server/certsvc/scripts/test.sh, server/certsvc/tests/shutdown.rs); supply chain for server/certsvc/Cargo.lock (server/certsvc/scripts/supply-chain.sh: cargo-deny + cargo-audit, one ignore list). Still open: production seal/KMS auto-unseal, HA, backups and the HSM root ceremony (operations runbook, Plan C design call 9, KEY-002); the serving token can decrypt the ML-DSA wrapping key (bundle signing needs the seed in memory); the database URL is used as given, so sqlx's default sslmode=prefer can fall back to plaintext (verify-full not enforced under prod); six advisory ignores with a written reason (RUSTSEC-2023-0071 rsa 0.9: certsvc's own rsa 0.9 code holds no RSA private key, an RSA board-listener key signs through the TLS provider, ring by default or the patched rsa 0.10.0 in the ring-free build; RUSTSEC-2024-0436 paste, a build-time proc-macro of rustls-rustcrypto, optional tls-rustcrypto feature only) pending the rsa 0.10 / p256 0.14 migration; licences: owner decision 2026-11-28 that certsvc is hosted only (never shipped as a binary or image); the DEFAULT TLS provider is ring (Apache-2.0-only, acceptable under the hosted-only decision; one commented deny exception, also covering the dev-only rcgen); an opt-in ring-free build (--no-default-features --features tls-rustcrypto: rustls-rustcrypto 0.1.0-pre.0, vendored sqlx-core 0.8.6 with a provider-less rustls feature) exists for when certsvc must be shipped, and server/certsvc/scripts/ring-free-check.sh (CI job certsvc) asserts cargo tree -i ring -e normal is empty for it; rustls-rustcrypto self-describes as 'DO NOT USE THIS IN PRODUCTION' and lacks the RFC 8446 all-zero X25519 check and the AEAD confidentiality limit; the own clean-room sync_wrapper is used in both builds; make test-cert-sync (QEMU and Docker, no board) passed on the ring-free build on 2026-11-28; webpki-roots (CDLA-Permissive-2.0) is a permissive data licence with no GPL conflict. A process death (not a signal) during a revocation's OpenBao phase still leaves OpenBao revocations certsvc never recorded; the only trace is the `certificate_revocation_started` row."
+    references: ["server/certsvc/src/signer.rs", "server/certsvc/src/bundles.rs", "server/certsvc/src/config.rs", "server/certsvc/src/issuance.rs", "server/certsvc/README.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 12
+    notes: "First run of the certsvc CI job on a GitHub runner (owner: Actions billing); operations runbook: OpenBao seal/HA/backup; production signer ceremony under KEY-002; enforce sslmode=verify-full under prod; rsa 0.10 / p256 0.14 migration of the CSR checks to drop the advisory ignores; licence-counsel confirmation of the Apache-2.0 / CDLA exceptions."
+
+- id: LOG-006
+  title: Certificate service per-tenant hash-chained audit with CSV export
+  family: Logging & Audit
+  type: detective
+  owner: platform-engineering
+  description: |
+    Every certificate request, issuance, renewal, revocation, approval, refusal,
+    withdrawal and expiry of a request, policy request, board enrollment,
+    deactivation/reactivation, policy/tenant/quota change, bundle build and audit export
+    appends a row (who, what, certificate serial, outcome) to an append-only, per-tenant
+    SHA-256 hash chain in the same database transaction as the change. Authenticated
+    board check-ins append one `board_checkin` row per change of outcome, not per poll.
+    Every revocation attempt first writes a `certificate_revocation_started` row (its
+    targets, own transaction, best effort); a revocation that fails after OpenBao revoked
+    some serials writes `certificate_revocation_failed`, and closing such a request
+    unreconciled writes `revocation_abandoned_unreconciled`. UPDATE/DELETE/TRUNCATE are
+    refused by triggers, and by privilege for the certsvc_app role; verify_chain
+    detects modified, removed, reordered and tail-truncated rows. Hospital admins
+    export their own chain as spreadsheet-safe CSV ending in the chain head. Since
+    2026-11-27 (production gates): the service serves as `certsvc_serve` (a certsvc_app
+    member that cannot disable the triggers or replace the chain functions) and prod
+    refuses an over-privileged login; operator and console actions (account lifecycle,
+    break-glass, console overrides, issuer registration) are chained on a reserved system
+    chain (nil tenant), an operator acting on a hospital account writes to both chains, and
+    audit rows carry ids only.
+  frameworks:
+    soc2: [CC7.2, CC7.3, CC8.1]
+    iso_27001: [A.8.15, A.8.32]
+    iso_27701: [A.7.2.7]
+    hipaa: ["164.312(b)", "164.312(c)(1)"]
+    iec_81001_5_1: ["5.4.6"]
+    nist_csf: [DE.CM-1, PR.PT-1]
+  implementation: |
+    `server/certsvc/migrations/0005_audit_chain.sql` (audit_entry_hash, chain trigger,
+    audit_heads, certsvc_app grants), `server/certsvc/src/audit.rs` (record,
+    verify_chain, export_csv with formula-injection escaping), portal route
+    `/portal/tenants/{tenant}/audit/export.csv` in `server/certsvc/src/portal.rs`;
+    `server/certsvc/src/board_api.rs` record_checkin with
+    `migrations/0007_board_checkin_state.sql` (last audited outcome per board, fail-open
+    for this read-only endpoint); `server/certsvc/src/issuance.rs` (request_refused,
+    request_withdrawn, request_expired, certificate_revocation_started/failed,
+    revocation_abandoned_unreconciled); `server/certsvc/src/policy.rs` (policy_change_*);
+    serving login `server/certsvc/src/privilege.rs` with `migrations/0015_serving_role.sql`;
+    system chain `migrations/0017_system_chain.sql` and `server/certsvc/src/users.rs`
+    (record_account_audit), `server/certsvc/src/openbao.rs` (register_issuer on both chains).
+  test_procedure: |
+    `server/certsvc/scripts/test.sh` (disposable Compose stack; asserts the container's
+    sessions are certsvc_serve, no privilege warning, and prod refuses the owner login):
+    server/certsvc/tests/privilege.rs (serve_login_cannot_touch_audit: UPDATE, DELETE,
+    TRUNCATE, ALTER, DROP of audit/audit_heads and CREATE OR REPLACE of the chain function
+    refused with 42501; owner_login_is_refused, audit_function_owner_is_refused);
+    server/certsvc/tests/users.rs (operator_actions_chain_on_system_tenant,
+    break_glass_reset_audits_on_both_chains_and_raises_banner); server/certsvc/tests/schema.rs
+    (migration_0016_backfills_state_and_0017_adds_system_row); server/certsvc/tests/hardened.rs
+    (issuer_register_reads_ca_and_audits, both chains verified).
+    `make test-certsvc` (local PostgreSQL + OpenBao containers): server/certsvc/tests/audit.rs
+    (append_only_chain_verifies, modified_row_breaks_chain, update_delete_refused,
+    csv_escapes_formula_cells, cross_tenant_audit_refused,
+    migration_0005_chains_legacy_rows_and_records_quarantine);
+    server/certsvc/tests/issuance.rs (revocation_lands_in_later_bundles asserts the
+    lifecycle rows; partial_openbao_failure_is_audited_and_retry_converges,
+    requests_can_be_refused_withdrawn_and_expire, retry_mark_survives_a_failing_audit_append);
+    server/certsvc/tests/bundles.rs (board_checkin_audits_outcome_changes_not_polls,
+    board_checkin_audit_failure_is_fail_open).
+  evidence_artifact:
+    - "server/certsvc/src/audit.rs"
+    - "server/certsvc/tests/audit.rs"
+    - "server/certsvc/tests/bundles.rs"
+    - "Audit CSV export with chain head (per tenant)"
+    - "server/certsvc/tests/privilege.rs"
+    - "server/certsvc/scripts/test.sh transcript (disposable Compose stack; the certsvc CI job in .github/workflows/ci.yml has not yet run on a hosted runner)"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Host and Docker tests; not deployed; CI runner run pending (updated 2026-11-27). Chain, refusal, export, the restricted serving login (certsvc_serve; prod refuses the owner, `certsvc migrate` is the only owner use) and the system chain for operator and console actions are implemented and tested against real PostgreSQL containers. Partial: a database superuser, or whoever holds the schema owner's credential, can still disable the triggers and rewrite the whole chain consistently, so the exported chain head must be kept outside the database (offsite anchoring is not automated). NOT audited (server/certsvc/README.md, Production gates and Known limitations): successful and failed sign-in, lockout and logout (lockout only logs `event=login_account_locked`); portal certificate and bundle downloads; issuer registration or replacement through the library API register_external_issuer (`certsvc issuer register` audits on the tenant and system chains); scheduler build failures (stderr only); refused ATTEMPTS — a bad CSR, a forbidden approval, issuance or renewal refused because the key is banned by a key-scope revocation, a revocation without a required scope, a weakening change refused for lack of an approver; and board connections refused in the TLS handshake (revoked, untrusted, expired certificate) or with a 403 where no stored board certificate matches, because no verified tenant exists to attribute them to. `board_checkin` rows are fail-open (a failed write is logged and the next poll writes it). Refused attempts on the user pages (wrong invite token, refused approval) are throttled, not audited."
+    references: ["server/certsvc/src/audit.rs", "server/certsvc/migrations/0005_audit_chain.sql", "server/certsvc/src/board_api.rs", "server/certsvc/tests/audit.rs", "server/certsvc/README.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 8
+    notes: "First run of the certsvc CI job on a GitHub runner (owner: Actions billing); external chain-head anchoring; audit rows for sign-in/lockout/logout, downloads, library-API issuer changes (register_external_issuer) and scheduler failures; rows for refused attempts (portal/API refusals, banned-key issuance refusals); a decision on TLS-handshake refusals of boards (service log vs. tenant row)."
+
+- id: CR-009
+  title: Board trust-bundle online check-in (pinned mTLS) and renewed identity adoption
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    A board fetches its per-hospital trust bundle from the certificate service over
+    TLS 1.3 with client authentication: the destination host, port and service leaf pin
+    are build configuration (NEXUSAI_CERT_SYNC_HOST/PORT/PIN_SHA256, host and pin
+    required together), the host is allow-listed and pinned at boot, and the board
+    certificate is presented only to a server whose leaf matched that pin. The network
+    is untrusted transport: fetched bytes enter the same acceptance path as an offline
+    `cert load` (hybrid Ed25519 + ML-DSA-65 verify against the compiled-in root,
+    tenant/group pins, monotonic seq, clock rules, state-first persistence). Any failure
+    leaves the stored bundle, state and identity untouched. Schedule: at boot once the
+    network has an address, then every 6 h, failures back off 1 min doubling to 6 h. A
+    scheduled run never starts over a running command, typed input, a recently used
+    window, a safety-link display or live content (medical widgets, video, recording,
+    USB-share window, app do-not-interrupt); a deferral past 1 h is audited once. A
+    renewed identity certificate from the verified bundle (looked up by
+    NEXUSAI_CERT_BOARD_SERIAL) is adopted only for the provisioned key, with a strictly
+    later notAfter, inside its validity window by a set clock; the overlay stores a
+    certificate only and is replaced by the bundle's entry at boot. Every outcome is a
+    cert_bundle / tls_identity audit row (operator runs every time, scheduled runs on
+    change).
+  frameworks:
+    soc2: [CC6.1, CC6.6, CC6.7, CC7.2]
+    iso_27001: [A.5.17, A.8.15, A.8.20, A.8.24]
+    hipaa: ["164.312(b)", "164.312(d)", "164.312(e)(1)"]
+    iec_62304: ["5.5.2"]
+    iec_81001_5_1: ["5.4.5"]
+    nist_csf: [PR.DS-2]
+  implementation: |
+    `src/kernel/cert_sync_policy.rs` (pure: schedule, status classes, deferral and stack
+    gates, audit state-change rule), `src/kernel/cert_bundle_svc.rs` (sync_via,
+    https_fetch, accept_bytes shared with cert load, tick / gui_idle_tick / note_nested,
+    audit rows), `src/kernel/device_identity.rs` (renewal adoption, overlay restore),
+    `src/kernel/tls_client.rs` (opt-in client authentication, pinned servers only),
+    `src/kernel/https_client.rs` (mTLS options, response cap, truncation checks),
+    `src/kernel/live_content.rs`, build-time validation in `build.rs`. Reference
+    `docs/architecture/cert-sync.md`.
+  test_procedure: |
+    1. Host: `cargo test --target <host> --tests` (tests/real_modules.rs mounts the real
+       policy, service, identity and TLS modules; tests/tls_client_certverify.rs covers
+       client authentication and post-handshake alerts).
+    2. QEMU, local only (needs Docker, not in CI): `make test-cert-sync` against the real
+       certsvc dev stack (scenario tools/qemu_harness/scenarios/cert_sync.py: install,
+       204, renewal adoption, unpinned server, hostile bundles, oversize, Ctrl-C, 403,
+       revoked board, kiosk GUI-idle check-in, live-content deferral, back-off, offline
+       load, SSH refusal, USB certificate-mode decrypt, reboot restore).
+    3. Board (pending, human-run): gate G6 in docs/evidence/board/2026-11-26-cert-sync-g6.md.
+  evidence_artifact:
+    - "tools/qemu_harness/scenarios/cert_sync.py"
+    - "tests/real_modules.rs"
+    - "tests/tls_client_certverify.rs"
+    - "docs/architecture/cert-sync.md"
+    - "docs/evidence/board/2026-11-26-cert-sync-g6.md"
+    - "make test-cert-sync transcript (QEMU, local)"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-11-26); board gate G6 is board-pending. make test-cert-sync is local-only (Docker), not in CI. Known limitations (docs/architecture/cert-sync.md): an always-on live-content screen never checks in online, so its bundle expires (offline cert load is the remedy); a scheduled check-in blocks console and GUI for up to 15 s plus DNS and verify; renewal re-signs the same key and is not key rotation; a board with no clock neither adopts nor refuses a renewal; on a safety-link build DNS and verify+install are unbounded windows of the safety-display gate; inbound listeners do not yet use the bundle's CAs and revocations; stack figures are QEMU dev-build only."
+    references: ["src/kernel/cert_sync_policy.rs", "src/kernel/cert_bundle_svc.rs", "src/kernel/device_identity.rs", "src/kernel/tls_client.rs", "docs/architecture/cert-sync.md", "docs/evidence/board/2026-11-26-cert-sync-g6.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 8
+    notes: "Board gate G6; non-blocking check-in so live-content screens can check in; inbound listeners on the bundle's CAs and revocations; release/board stack measurement."
+
+- id: AC-007
+  title: Zero-trust client authorization from the signed trust bundle
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    The board's mTLS listeners (HTTPS, gRPC, FHIR, MLLP, DICOM, IEEE 11073) authorize a
+    client certificate (SHA-256 fingerprint) per request against a scope mask. When the
+    active NXCB v2 trust bundle carries client grants or revoked fingerprints, certsvc is
+    the only grantor: only bundle clients connect, legacy local pins and scopes are ignored,
+    and the effective scope is the bundle scope minus local drops. Local verbs can only
+    tighten (`zt rev-add`, `zt scope-drop`); lifting a restriction (`zt unrestrict`,
+    `zt restrict-reset`) needs an Admin sign-in (password + TOTP) at the local console and
+    is audited as `zt_restrict`. Grants, scope changes and revocations in certsvc are
+    two-person approvals (see AC-006). The cutover happens once: after a board has
+    enforced a bundle client policy (persisted latch) it never returns to the legacy pins,
+    and a later bundle with no clients refuses every client. Fail closed: an unreadable
+    restriction store, a missing or refused bundle after a client policy was enforced, an
+    expired client certificate (clock set) and a v1 bundle after v2 all deny. After the bundle's
+    `not_after` grants stay enforced for a 7-day grace with an hourly warning; an unset
+    clock never denies for grace. NIST SP 800-207: certsvc is the policy decision point,
+    the listeners are the policy enforcement points.
+  frameworks:
+    soc2: [CC6.1, CC6.3]
+    iso_27001: [A.5.15, A.8.3, A.8.5]
+    hipaa: ["164.312(a)(1)", "164.312(d)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4]
+    nist_sp_800_207: ["Tenet 3 (per-session access)", "Tenet 4 (dynamic policy)", "Tenet 6 (dynamic authentication and authorization)"]
+  implementation: |
+    `src/kernel/zt_policy.rs` (pure decision, grace, `verb_allowed`),
+    `src/kernel/zt_bundle.rs` (bundle layer, restriction store, deny-all),
+    `src/kernel/tls.rs` and `src/kernel/session.rs` (handshake identity and scope),
+    `src/kernel/cli.rs` (`zt` verbs), `crates/nxcert-bundle` (NXCB0002 clients section),
+    `crates/nxcert-bundle/zt_scopes.json` with `tools/gen_zt_scope_table.py`
+    (`make lint-zt-scopes`), `server/certsvc/src/zt_clients.rs`. Guide
+    `docs/security/ZERO_TRUST_USAGE.md`.
+  test_procedure: |
+    1. Host: `cargo test --locked --target host-tuple --tests` (tests/real_modules.rs and
+       tests/kernel_unit_tests.rs cover the decision table).
+    2. QEMU: `make test-cert-bundle` (real mTLS clients against FHIR 8443: grant, ungranted
+       client 401, `zt add` refused with the bundle line, `zt unrestrict` without sign-in
+       refused, v1 after v2 refused, reboot restore incl. a still-granted client, a later
+       empty v2 policy refusing every client). Not covered: other listeners,
+       `zt scope-drop`, grace expiry, a successful signed-in `zt unrestrict`.
+    3. certsvc: `make test-certsvc` (server/certsvc/tests/zt_clients.rs).
+  evidence_artifact:
+    - "tools/qemu_harness/scenarios/cert_bundle.py"
+    - "tests/real_modules.rs"
+    - "server/certsvc/tests/zt_clients.rs"
+    - "docs/security/ZERO_TRUST_USAGE.md"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-12-01); nothing board-verified. Enforcement is covered end to end on the FHIR listener only. certsvc is not deployed. SSH key scopes, agent principals and an egress allowlist are out of scope."
+    references: ["src/kernel/zt_policy.rs", "src/kernel/zt_bundle.rs", "src/kernel/cli.rs", "server/certsvc/src/zt_clients.rs", "docs/security/ZERO_TRUST_USAGE.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Board verification step on the cert-sync gate; QEMU coverage of the other listeners, scope-drop, grace expiry and signed-in unrestrict."
+
+- id: AC-014
+  title: Medical listener reply policy and script access to listener messages
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    The MLLP, DICOM and IEEE 11073 listeners answer with fixed, payload-free texts and
+    documented reply rules (ACK policy in `mllpd.rs`, association policies in
+    `dicom_scp.rs` and `ieee11073d.rs`). Since 2026-12-06 a device Python script can read
+    whole messages from these listeners and send whole messages on MLLP and 11073
+    (`mllp.open()`, `ieee11073.open()`, `dicom.open()`); the kernel keeps the listener,
+    TLS 1.3, the mandatory client certificate, the zero-trust client policy (AC-007),
+    framing and the protocol replies. Access is off by default and layered: the script
+    must not be agent-origin, must hold the `MedStream` capability, the operator must
+    have enabled that listener (`medstream enable <listener>`, Admin sign-in at the local
+    console, audited `medstream` ConfigChange), and only one reader attaches per listener;
+    every later call re-checks all of it and the opening script identity. With a reader
+    attached the MLLP ACK is held: AA is sent when the script takes the message, AE
+    "Receiver busy" after 5 s or when the reader closes, AR "Message too large" above
+    1 MiB; an ACK frame from the peer is delivered and never answered. With no reader the
+    listeners behave as before. Payload is never audited or logged; buffers are zeroed
+    when taken, dropped or expired. `MED_STREAM` audit rows record open, close, refusal,
+    first delivery and first send per connection, and drop bursts.
+    Since 2026-12-12 the same three conditions (no agent origin, `MedStream`, the operator
+    switch) guard a script reading the records the listeners kept (`hl7.census()`,
+    `hl7.orders()`, `hl7.results()`, `ieee11073.measurements()`); each read writes one
+    `medstream/<listener>/kept-read` row with the row count, never a value.
+    The DICOM objects the listener stored are covered too: `dicom.stored()` and
+    `dicom.find()` are one kernel call behind that gate, and every script file call under
+    `/rec/dicom` (open, list, stat, copy, rename) takes it in the file FFI.
+  frameworks:
+    soc2: [CC6.1, CC7.2, CC8.1]
+    iso_27001: [A.5.15, A.8.3, A.8.15]
+    hipaa: ["164.312(a)(1)", "164.312(b)", "164.312(e)(1)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-2]
+  implementation: |
+    `src/kernel/med_chan.rs` (pure: connection handle, bounded ring, held-ACK slot,
+    outbound cursor, send gate, MLLP frame plan, saved switch format),
+    `src/kernel/med_chan_svc.rs` (operator switch, access checks, audit rows),
+    `src/kernel/mllpd.rs`, `src/kernel/ieee11073d.rs`, `src/kernel/dicom_scp.rs`
+    (listener hooks), `src/kernel/sandbox/capability.rs` (`MedStream`),
+    `src/kernel/audit.rs` (`MedStream` = 37), `src/kernel/cli.rs` (`medstream` verb),
+    `micropython_port/medchan.py` and the `_medchan` native module.
+  test_procedure: |
+    1. Host: `cargo test --locked --target host-tuple --test medical_gui_tests med_chan`
+       (ring bounds, stale connection handle, held-ACK expiry / abandon, 64 KiB split,
+       lock-step gate, MLLP frame plan table, saved switch format).
+    2. QEMU: `make test-medstream` (switch off refusal and unchanged AA, Admin sign-in,
+       held AA, reply, EAGAIN, ACK delivery, 60 KiB message, "Receiver busy" on timeout
+       and on Ctrl-C, client without a certificate, 11073 PRST copy, DICOM attach,
+       agent-origin refusal, no payload on the console). Not covered: reboot restore of
+       the switch, a C-STORE delivering a DICOM notice, a script-originated 11073 APDU.
+  evidence_artifact:
+    - "tests/medical_gui_tests.rs"
+    - "tools/medical_test_env/medstream_e2e.py"
+    - "docs/superpowers/specs/2026-12-06-medical-stream-python-design.md"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-12-06); nothing board-verified. Python scripts share one script identity, so the grant is per device, not per script. No clinical review of script-held ACK semantics."
+    references: ["src/kernel/med_chan.rs", "src/kernel/med_chan_svc.rs", "src/kernel/mllpd.rs"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Board run; C-STORE and script-originated 11073 QEMU cases; per-script signed grants once Python scripts have identities."
+
+- id: AC-015
+  title: Remote read of kept patient data over FHIR
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Since 2026-12-12 the FHIR listener (HTTPS 8443, TLS 1.3, mandatory client
+    certificate) can hand out the records the HL7 and IEEE 11073 listeners keep in RAM,
+    as read-only Patient, Encounter, Observation and ServiceRequest resources. This is
+    the first path by which received patient data leaves the device to a remote client;
+    before it, those records were shown only to a signed-in clinician at the local
+    console or to a gated device script (AC-014). Two independent conditions must both
+    hold, and both are off on every device until someone acts:
+    (1) the client certificate carries the scope `FHIR_PATIENT_READ` (bit 20, a bit of
+    its own, so no certificate issued earlier has it; granted through the zero-trust
+    client policy, AC-007); the HTTPS server checks certificate, session binding and
+    scope before the handler runs;
+    (2) the operator switch `medstream enable fhir` is on (Admin sign-in at the local
+    console, never agent origin, audited `medstream` ConfigChange, saved in
+    `/etc/agentic/medical/medstream.conf`; a missing, cut-short or pre-2026-12-12 file
+    means off).
+    The agent cannot change this switch or the listener switches of AC-014: its origin
+    is refused. It may ASK for a change only when two parties agreed: the device holds
+    the vendor's signed permission (`/etc/agentic/medical/medstream_agent.conf` with a
+    detached signature that verifies against the device's ConfigVerify key and is bound
+    to that path; read at boot, an invalid signature is a Denied audit row) AND an Admin
+    of the site allowed it at the local console (`medstream agent allow`, never agent
+    origin, audited, saved with the switches, off by default). The agent never carries a
+    sign-in: an agent line containing `--by` is refused, and the console asks the
+    operator, whose next typed line is the Admin sign-in. That line is kept out of the
+    command history, the audit hash, the interaction text capture and every model route
+    (also when it is mistyped). The `medstream` ConfigChange row records the Admin and
+    `origin=agent`.
+    With the switch off a scoped client gets 403 with a fixed text and a Denied audit
+    row. Every answered request writes one `MED_STREAM` row `fhir/patient-data/<Type>`
+    with the number of resources that left the device, mirrored as a `fhir-read` row in
+    the interaction log; never an identifier, a search value or the query string.
+    Responses carry `Cache-Control: no-store`. There is no write, update or delete
+    route. `$validate` for the four types needs the scope but not the switch: it reads
+    no kept record, judges the posted body and drops it.
+    Since 2026-12-13 the DICOM listener's Modality Worklist C-FIND is a second remote
+    reader of the kept HL7 orders and takes the same switch: it needs the certificate
+    scopes `DICOM_QUERY` and `FHIR_PATIENT_READ` (the query scope alone, granted for
+    stored objects, does not widen to patient orders) and `medstream enable fhir`; with the switch off the query is
+    refused 0124H with a Denied audit row, and every answered query writes one
+    `MED_STREAM` row `dicom/worklist` with the number of entries sent. Host-tested only.
+  frameworks:
+    soc2: [CC6.1, CC6.6, CC7.2]
+    iso_27001: [A.5.15, A.8.3, A.8.15]
+    hipaa: ["164.312(a)(1)", "164.312(b)", "164.312(d)", "164.312(e)(1)", "164.502(b)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-2]
+  implementation: |
+    `src/kernel/fhir_uscore.rs` (pure: resources, search, fixed outcome texts),
+    `src/kernel/fhir_uscore_svc.rs` (routes, switch check, audit rows),
+    `src/kernel/med_chan.rs` (saved switch format), `src/kernel/med_chan_svc.rs`
+    (`fhir_read_enabled`, `set_fhir_read_enabled`), `src/kernel/cli.rs` (`medstream`
+    verb), `src/kernel/fhir.rs` (`SCOPE_FHIR_PATIENT_READ`),
+    `crates/nxcert-bundle/zt_scopes.json`, `src/kernel/interaction_log.rs`
+    (`audit_mirror`).
+  test_procedure: |
+    1. Host: `cargo test --locked --target host-tuple --test kernel_unit_tests fhir_uscore`
+       and `--test medical_gui_tests medstream_conf` (resources, search, saved switch
+       format incl. a three-line file from before the switch existed).
+    2. QEMU: `make test-medical-e2e`, suite FHIR/patient-data (the image is staged with
+       the switch on: HL7 in, the same data read back by the scoped client, 403 for a
+       certificate without the scope, no-store).
+    3. QEMU: `make test-medstream` (the switch off at the console -> the scoped client
+       gets 403; on again -> 200).
+       The image carries the agent permission body WITHOUT a signature: the agent with
+       a valid Admin sign-in is refused, also after `medstream agent allow`.
+    4. QEMU: `make test-medstream-agent` (the permission signed: the agent is refused
+       until an Admin allows it, cannot allow itself, is refused with a sign-in on its
+       line; it asks, the operator's typed sign-in makes the change; a wrong password
+       and a non-sign-in answer change nothing; the answers are in neither `history`
+       nor `log show console`; `medstream agent deny` closes it). The lab signs with
+       the pin signer's keys in the ConfigVerify role. Agent origin is driven by the
+       test-only `fault as-agent` verb, not by a model.
+    Not covered: reboot restore of a console-set switch, any board run, the HL7 FHIR
+    validator or Inferno (the resources are US Core shaped, not US Core tested).
+  evidence_artifact:
+    - "tests/kernel_unit_tests.rs"
+    - "tests/medical_gui_tests.rs"
+    - "tools/medical_test_env/clients.py"
+    - "tools/medical_test_env/medstream_e2e.py"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-12-12); nothing board-verified. The scope is all-or-nothing: a client that may read sees every patient the stores hold, there is no per-patient or per-ward restriction and no consent check. With the agent path open (vendor signature and site Admin), the agent only asks; the Admin sign-in is typed by the operator and does not pass through the agent or a model. The typed characters are echoed on the local screen like every sign-in line. The vendor permission and a tool package are signed by the same ConfigVerify key; the site Admin's `medstream agent allow` is what keeps that key from opening the path alone. Minimum-necessary (164.502(b)) therefore rests on the site granting the scope narrowly. Stores are RAM-only and small, so the exposure is bounded by what arrived since boot."
+    references: ["src/kernel/fhir_uscore_svc.rs", "src/kernel/med_chan_svc.rs", "docs/development/medical-listeners.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Board run; per-client patient/location restriction in the trust bundle; privacy review of the minimum-necessary position (R-041)."
+
+- id: CR-010
+  title: Client revocation propagation from certsvc to the board listeners
+  family: Cryptography
+  type: preventive
+  owner: security-engineering
+  description: |
+    A client revoked in certsvc (two-person approval) reaches the board in the next signed
+    trust bundle as a revoked fingerprint and, for leaves issued by a CA listed in the
+    bundle, as a revoked serial (the serial only counts for that issuer). On bundle accept
+    the listeners terminate live sessions of newly revoked identities and refuse new
+    handshakes; revocations keep applying during and after the 7-day expiry grace. Bundle
+    rollback and v1 downgrade are refused, so a revoked client cannot be restored by an
+    older bundle. A local `zt rev-add` revokes offline during a certsvc outage. certsvc
+    prunes a revoked fingerprint once its certificate has been expired for longer than the
+    bundle lifetime plus 7 days, and rebuilds the bundle within one scheduler interval
+    when a client expires. Renewal with unchanged scope carries the grant to the new
+    fingerprint (hard cutover).
+  frameworks:
+    soc2: [CC6.1, CC6.2, CC6.6]
+    iso_27001: [A.5.18, A.8.20]
+    hipaa: ["164.312(a)(1)", "164.308(a)(3)(ii)(C)"]
+    iec_81001_5_1: ["5.4.5"]
+    nist_csf: [PR.AC-1]
+    nist_sp_800_207: ["Tenet 6 (dynamic authentication and authorization)", "Tenet 7 (collect state to improve posture)"]
+  implementation: |
+    `src/kernel/zt_policy.rs` (decision order: bundle revoked fp, issuer-bound revoked
+    serial, local revoke), `src/kernel/zt_bundle.rs`, `src/kernel/cert_bundle_svc.rs`
+    (accept path, rollback and `version-downgrade`), listener sweeps in `src/kernel/tls.rs`,
+    `crates/nxcert-bundle` (revoked_fp section), `server/certsvc/src/zt_clients.rs`,
+    `server/certsvc/src/bundles.rs`, `server/certsvc/src/scheduler.rs`.
+  test_procedure: |
+    1. QEMU: `make test-cert-bundle` (seq 4 revokes A by fingerprint with an open
+       keep-alive session: session closed, new handshake 401; seq 5 revokes C by serial;
+       local `zt rev-add`; v1 seq 6 refused; reboot restore). Other listeners are not
+       exercised.
+    2. certsvc: `make test-certsvc` (revocation approvals, pruning, bundle contents).
+  evidence_artifact:
+    - "tools/qemu_harness/scenarios/cert_bundle.py"
+    - "server/certsvc/tests/zt_clients.rs"
+    - "server/certsvc/tests/bundles.rs"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-12-01); board-unverified. Propagation time is bounded by the check-in schedule (every 6 h, back-off up to 6 h) unless the operator runs a sync or revokes locally."
+    references: ["src/kernel/zt_policy.rs", "src/kernel/cert_bundle_svc.rs", "server/certsvc/src/zt_clients.rs", "docs/security/ZERO_TRUST_USAGE.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 3
+    notes: "Board verification; measure revoke-to-deny latency on hardware."
+
+- id: PRIV-003
+  title: HIPAA business-associate determination for the certificate service
+  family: Privacy
+  type: preventive
+  owner: security-engineering
+  description: |
+    OPEN ITEM — blocks selling the certificate service, not building it. NexusAI
+    operating certsvc holds public certificates, its own CA/signer keys (HSM/KMS) and
+    hospital account data, never keys that open PHI and never PHI. Whether that keeps
+    NexusAI outside a HIPAA business-associate role for the hospitals (covered
+    entities) — and therefore whether a Business Associate Agreement is required — is a
+    question for legal review. No hosted certsvc may be offered to a covered entity
+    until the determination (or a signed BAA template) is recorded here.
+  frameworks:
+    hipaa: ["160.103", "164.308(b)(1)", "164.502(e)", "164.504(e)"]
+    iso_27701: [A.7.2.6]
+    soc2: [CC9.2]
+  implementation: |
+    Design constraint already enforced in code: certsvc stores account data and public
+    certificate material only (Plan C setup ruling 1, server/certsvc/README.md). Account
+    data includes the users' TOTP secrets, stored in plaintext (a production gate under
+    AC-006); the sign-in throttle stores only an HMAC of each e-mail address, never the
+    address (migration 0014, 2026-11-27 note). The legal determination itself is
+    outstanding.
+  test_procedure: |
+    Auditor confirms a recorded legal determination (or executed BAA template) exists
+    before any hosted certsvc contract with a covered entity.
+  evidence_artifact:
+    - "Legal determination memo on business-associate status (pending)"
+    - "docs/superpowers/specs/2026-11-24-certificate-service-design.md"
+  frequency: annual
+  automation_status: manual
+  customer_inheritable: false
+  current_state:
+    status: gap
+    notes: "Open question recorded 2026-11-26 (Plan C Task 5): legal review not yet requested. Blocks selling, not building."
+    references: ["docs/superpowers/specs/2026-11-24-certificate-service-design.md", "server/certsvc/README.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 2
+    notes: "Obtain legal review; record the outcome (and BAA template if required) before the first hosted-service sale."
+
+- id: LOG-007
+  title: Interaction log for model and external exchanges (metadata only)
+  family: Logging & Audit
+  type: detective
+  owner: security-engineering
+  description: |
+    Every exchange between the device and a language model (local or remote) or the
+    outside world (network peers, operator console, USB devices, sign-ins, exports,
+    agent tool runs) leaves one uniform row: time, direction, channel, peer, actor,
+    model or event, byte and token counts, duration, outcome and a CRC32 of the payload.
+    Rows never hold content: no prompt, answer, payload or file name. The file is
+    self-chained (each line carries the hash of the line before) and the line hash of
+    every model row and of every rotation is written to the audit chain. Each row also
+    carries the boot number, the number of the operator request that caused it and
+    whether the operator, the agent or the kernel started it, so one request can be read
+    as a whole. A failed write to the file does not drop rows silently: they are held in
+    memory, printed on the console and the operator is warned; rows that could not be
+    queued are counted in a row of their own. An optional second copy goes to a raw
+    region of the boot medium and refills the file at boot.
+    Level 3 (owner decision 2026-12-09, vendor setting, default off): the content of
+    model prompts and answers, console lines and agent steps is captured as text
+    records SEALED on the device to the vendor's ML-KEM-768 public key and written
+    only to a raw collector region on vendor-designated storage; the device cannot
+    read them back. Retention is the vendor's setting. When no store takes rows the
+    device keeps serving requests, raises a flag and holds the rows in memory.
+  frameworks:
+    soc2: [CC7.2, CC7.3]
+    iso_27001: [A.8.15, A.8.16]
+    iso_27701: [A.7.2.7]
+    hipaa: ["164.312(b)", "164.308(a)(1)(ii)(D)"]
+    iec_81001_5_1: ["5.4.6"]
+    fda_premarket: ["VI.F audit trail"]
+    nist_csf: [DE.CM-1, DE.CM-3, DE.CM-7]
+  implementation: |
+    Pure leaf `src/kernel/interaction_log.rs` (row format, bounded ASCII-only fields,
+    line chain and verifier, `log io` filter, flow table, audit mirror table) and glue
+    `src/kernel/interaction_svc.rs` (allocation-free queue, /var/log/interaction.log with
+    one rotated generation of 256 KiB, batched append from the main-loop service task).
+    Hooks: every local inference at `llm_engine::infer_with_progress_control_inner`
+    (slot, model file name, prompt/answer bytes, tokens, duration, error label); every
+    remote model call in `llm_remote.rs` (host, deployment, bytes, duration, failure
+    stage, HIPAA-gate denial); TCP connections as open/close rows with byte totals
+    (`net.rs` accept, `tcp_connect`, `rx_push`/`tx_push`, 1 Hz liveness sweep); all
+    outbound UDP at `send_raw_ethernet_frame` and accepted inbound UDP; USB device
+    enumeration on xHCI/EHCI/OHCI; and a mirror of the audit rows that are interactions
+    (sign-ins and sessions, console commands, webhooks, exports, net-policy denials,
+    USB export, safety link, medical streams, hardware bus opens, agent tool runs),
+    taken in `AuditLog::log`. `AuditAction::Interaction` = 38 binds model rows and
+    rotations to the audit chain. Console: `log io [n] [key=value ...]`, `log io stats`,
+    `log io verify`.
+    Row format 2 adds `v=2 boot= req= org=`; format-1 rows still verify.
+    `interaction_svc::request_scope()` in the console dispatcher numbers each
+    operator-typed line (`log io req=<n>`). Console rows carry the command word only when
+    it is a known command name, otherwise `chat`. Agent rows: every journal label (never
+    its reason text), plan run start / per-step / end rows with the step's first word,
+    policy refusals and the skill name. Model rows: `llm-step` (prefix reuse, decode time,
+    accelerator state) and `llm-model` load/unload. The audit mirror also covers
+    configuration changes by resource class, role changes, time set, system reset, IOMMU
+    faults and app runs.
+    Outage path: `StoreHealth` (one warning per outage), rows held up to 64 KiB and
+    printed on the console, `LossLedger` -> a `rows-lost` row.
+    Backup region (feature `io-log-backup`, default-off, in no board image): pure leaf
+    `src/kernel/interaction_backup.rs` (8 MiB ring of CRC'd sectors) written before the
+    file in `flush`; `init` refills the file from the ring. On the Orange Pi 5B it is the
+    last 8 MiB of the KV raw region and is written only when that region's reservation
+    is accepted; elsewhere the build names the LBA and the marker sector must already be
+    on the medium.
+  test_procedure: |
+    1. `cargo test --target <host> --features host-unit-tests --test interaction_log_tests`
+       (format, field bounding, chain verify incl. edited/removed/reordered rows, flows,
+       mirror table).
+    2. `make test-interaction-log`: SSH connection from the host gives open and close rows
+       with byte totals; DHCP flow; a failed local inference row; a marker word placed in
+       the prompt appears in no row; `log io verify` and `audit verify` pass; a second boot
+       continues the chain; a hand-appended line is reported; command words, request
+       numbers, plan-run rows, mirrored configuration and system rows, boot number 2.
+    3. `make test-interaction-backup` (three boots, fault-injection build): an unmarked
+       region is never written; rows reach the ring; an injected file-write failure holds
+       and prints the rows and warns once; the next boot refills the file from the ring;
+       an independent host reader decodes the ring; a marked collector region gets
+       rows and sealed text, `tools/iolog_tool.py read` opens the text with the
+       private key and finds the typed line, which is in neither the log file nor in
+       the clear on the medium; an agent-origin settings change is refused; with the
+       file and both regions failing the flag rises, commands still answer, the flag
+       clears and no row is missing from any store.
+  evidence_artifact:
+    - "src/kernel/interaction_log.rs"
+    - "src/kernel/interaction_svc.rs"
+    - "src/kernel/interaction_backup.rs"
+    - "tests/interaction_log_tests.rs"
+    - "tools/qemu_harness/scenarios/interaction_log.py"
+    - "tools/qemu_harness/scenarios/interaction_backup.py"
+    - "docs/evidence/board/2026-12-09-io-log-backup-g1.md"
+    - "src/kernel/interaction_text.rs"
+    - "tools/iolog_tool.py"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Added 2026-12-09. QEMU and host tested only; not board-verified. Known limits: (1) the file lives in /var/log, which the operator ACL leaves writable, like the other logs - tampering is detected by `log io verify`, not prevented; a cut tail is only detectable for model rows and rotations (audit-chain anchors). (2) Under the default per-boot filesystem key the file does not survive a reboot (same as audit.log); provisioned-key builds keep it. (3) Retention is ~512 KiB (about 2 500 rows), no offsite shipping (see LOG-003/LOG-005). (4) A successful remote model call and a local inference with a model loaded are not exercised by the QEMU gate (no model, no endpoint); the failure paths are. (5) ICMP ping, the boot-time DHCP replies (raw-frame path) and Wi-Fi/cellular modem control traffic are not counted. (6) USB rows are host-side enumeration only; device-mode (gadget) attach is covered by the USB_EXPORT mirror rows. (7) Console rows carry the command word only when it is a known command name, otherwise `chat`, plus a CRC32 of the line. (8) The raw regions are default-off and in no board image; the SD-card path is not board-tested (gate docs/evidence/board/2026-12-09-io-log-backup-g1.md, not run). Rows in them are checksum-only, not encrypted (text records are sealed). A region outage longer than its 128 KiB backlog loses rows from that region (counted). (9) With every store failing the device keeps serving requests (owner decision 2026-12-09), flags it and holds the rows in memory (64 KiB) and prints them on the console. (11) The collector uses the boot medium's driver; an SSD or eMMC collector needs those drivers brought up (scaffolds today). (12) Retention erases raw-region sectors only when the clock is set; the log file keeps its own rotation; the purge is host-tested only. (13) Level 3 hands content, possibly PHI, to the vendor key holder: a HIPAA business-associate question for each deployment. (10) The `llm-step`, model load/unload, policy-refusal and skill-name rows are not asserted by a QEMU gate."
+    references: ["src/kernel/interaction_log.rs", "src/kernel/interaction_svc.rs", "tools/qemu_harness/scenarios/interaction_log.py"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Board verification; make /var/log kernel-write-only; ship rows offsite with the audit chain."
+
+- id: DP-003
+  title: Source-image integrity — overlays only, never changed pixels
+  family: Data Protection
+  type: preventive
+  owner: platform-engineering
+  description: |
+    The pixels of a source image (live camera / endoscope video, DICOM
+    objects) are never changed on the device.  Annotations, AI marks,
+    tags and palettes live in a separate layer.  A copy that carries
+    overlays says so inside the file; a processed image is a new, derived
+    image; a stored DICOM object is never overwritten; a source recording
+    keeps the frames exactly as captured with a digest per frame.
+  frameworks:
+    iso_14971: ["7.1"]
+    iec_62304: ["5.2.2", "5.5.3"]
+    soc2: [PI1.4]
+    iso_27001: ["A.8.24"]
+    hipaa: ["164.312(c)(1)"]
+  implementation: |
+    src/kernel/screen_capture.rs + screen_rec_fmt.rs (screen captures carry
+    a composite label: PNG tEXt and NXSR FLAG_COMPOSITE; `rec source`
+    records camera frames unmodified with SourceSHA256 / SourceSeq /
+    SourceBackend per frame, a SourceChain hash chain with a .chain
+    sidecar, a hybrid-signed .sig by the recording key (`rec source key`)
+    and a separate .overlay track);
+    src/drivers/camera.rs (main_frame_intact: a frame is only taken while
+    the shared buffer still holds it); src/kernel/medimg.rs + python.rs
+    (filters return a new derived image, no in-place replace);
+    src/kernel/dicom.rs + dicom_scp.rs (C-STORE never overwrites a stored
+    SOP instance: same bytes = success, different bytes = 0111H; since
+    2026-12-12 a data set whose own SOP class or instance UID differs from
+    the C-STORE command set is refused, A900H, and the object is stored as
+    a Part 10 file with the data set unchanged behind the header);
+    tools/nxsr_to_mp4.py --verify.  Spec
+    docs/superpowers/specs/2026-12-10-source-image-integrity-design.md.
+  test_procedure: |
+    1. cargo test --target <host> --test capture_tests; --test kernel_unit_tests dicom_store
+    2. make test-source-integrity (QEMU: screenshot label, 10 source frames re-hashed on the host)
+    3. Board gate (USB / HDMI-RX camera source recording, display layer separation): not yet written
+  evidence_artifact:
+    - ".state/source-integrity-serial.log (QEMU transcript)"
+  frequency: per-release
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU/host-verified 2026-12-10. Frames carry a sha256 and a hash chain (SourceChain + .chain sidecar) so an edited, dropped, reordered or cut-off frame shows; it is not signed (no recording-signing key role exists yet), so it does not prove who wrote the file. The demo stream draws its scripted boxes into the scaled display copy, not its source picture (board gate G3 not run); a separate hardware alpha plane for real video is not built. No DICOM presentation-state (GSPS) or SR writer exists yet. Board untested."
+    references: ["src/kernel/screen_capture.rs", "src/kernel/screen_rec_fmt.rs", "src/kernel/dicom_scp.rs", "src/kernel/medimg.rs", "src/drivers/camera.rs", "tools/nxsr_to_mp4.py"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2027-Q1
+    effort_pd: 10
+    notes: "Board gate; sign source recordings with a device key; separate hardware alpha plane for annotations over real video; demo gate G3; GSPS/SR writer for annotations."

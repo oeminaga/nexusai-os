@@ -1,0 +1,34 @@
+# NexusAI's own `sync_wrapper` (2026-11-28), wired into certsvc through
+# `[patch.crates-io]` in server/certsvc/Cargo.toml.
+#
+# Why it exists: the crates.io `sync_wrapper` 1.0.2 is Apache-2.0 only (no MIT
+# alternative).  GPL-2.0-only code cannot be combined with Apache-2.0 code for
+# distribution, and certsvc links it through axum, axum-core, tower and
+# reqwest.  Owner decision 2026-11-28: remove the Apache-only code from
+# certsvc, writing our own where that is sane.  This crate is a CLEAN-ROOM
+# reimplementation: written from the public API the dependants call and the
+# documented behaviour only; the upstream source was not read.
+#
+# Package name and version stay `sync_wrapper` 1.0.2 so the dependants'
+# `^1` / `^1.0.0` requirements resolve to this path through the patch.  The
+# two feature names (`futures`, `futures-core`) are the ones the dependants
+# can enable; reqwest enables `futures` (for `SyncStream`).
+[package]
+name = "sync_wrapper"
+version = "1.0.2"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-2.0-only"
+publish = false
+description = "NexusAI clean-room SyncWrapper: Sync for any T by exclusive access only"
+
+[features]
+futures = ["futures-core"]
+futures-core = ["dep:futures-core"]
+
+[dependencies]
+futures-core = { version = "0.3", optional = true, default-features = false }
+
+# Its own (empty) workspace so `cargo test --manifest-path` works standalone;
+# certsvc and the kernel workspace both exclude this directory.
+[workspace]

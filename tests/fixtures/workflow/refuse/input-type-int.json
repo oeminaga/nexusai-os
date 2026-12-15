@@ -1,0 +1,29 @@
+{
+  "format": "nxworkflow/1",
+  "name": "topic-lookup",
+  "version": "2.10.3",
+  "publisher": "acme_medical",
+  "description": "Look a topic up in the handbook, then in the RAG store",
+  "inject": "never",
+  "inputs": {
+    "topic": {
+      "type": "int"
+    },
+    "second": {
+      "type": "string"
+    }
+  },
+  "steps": [
+    {
+      "id": "hb",
+      "cmd": "handbook_search ${topic}"
+    },
+    {
+      "id": "rag",
+      "cmd": "rag_query ${second}",
+      "needs": [
+        "hb"
+      ]
+    }
+  ]
+}

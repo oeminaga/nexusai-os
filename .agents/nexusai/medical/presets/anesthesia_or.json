@@ -1,0 +1,1 @@
+{"summary": "Anesthesia OR monitor: ECG II and V5, pleth, ABP and capnogram waves with HR, SpO2, NIBP, ABP, EtCO2, MAC, BIS, TOF and core temperature.", "keywords": ["anesthesia","operating room","OR","intraoperative","capnogram","BIS","monitor"], "family": "monitoring", "required": ["hr","spo2","etco2","nibp","temp_core"], "demo_scenario": "demo"}

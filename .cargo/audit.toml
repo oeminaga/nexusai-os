@@ -1,0 +1,12 @@
+# cargo-audit config
+# Closes UCF SDLC-004 (continuous dependency vulnerability scanning)
+
+[advisories]
+ignore = []          # add RUSTSEC-IDs with comment + sunset date when justified
+informational_warnings = ["unmaintained", "unsound", "notice"]
+severity_threshold = "low"
+
+[output]
+deny = ["unmaintained", "unsound", "warnings"]
+format = "json"
+quiet = false

@@ -1,0 +1,456 @@
+CS 0 on subqueue 0 binaries
+
+main_cs@ffdd7000{
+  REQ_RESOURCE.tiler.idvs
+} // main_cs@ffdd7000
+
+
+CS 1 on subqueue 1 binaries
+
+main_cs@ffdd7100{
+  REQ_RESOURCE.fragment
+} // main_cs@ffdd7100
+
+
+CS 5 on subqueue 0 binaries
+
+main_cs@ffdb3000{
+  MOVE48 d24, #0xFFDC3300
+  MOVE48 d40, #0xFFDC3340
+  MOVE48 d66, #0x0
+  MOVE32 r68, #0x400FE
+  MOVE32 r69, #0xFF00FF
+  MOVE32 r71, #0x0
+  LOAD_MULTIPLE r72:r73:r74:r75, [d90 + 48]
+  MOVE48 d76, #0x0
+  MOVE48 d78, #0x0
+  MOVE48 d80, #0x0
+  MOVE32 r70, #0x0
+  WAIT #1
+  STORE_MULTIPLE [d40], r66:r67:r68:r69:r70:r71:r72:r73:r74:r75:r76:r77:r78:r79:r80:r81
+  STORE_MULTIPLE [d40 + 64], r66:r67:r76:r77:r78:r79:r80:r81
+  STORE_MULTIPLE [d40 + 96], r66:r67:r76:r77:r78:r79:r80:r81
+  WAIT #1
+  LOAD_MULTIPLE r66, [d90 + 8]
+  WAIT #1
+  ADD_IMMEDIATE32 r66, r66, #1
+  ADD_IMMEDIATE32 r67, r66, #-8
+  BRANCH.lt r67, #1 // label_ffdb30b0
+label_ffdb30a8:
+  MOVE32 r66, #0x3
+label_ffdb30b0:
+  STORE_MULTIPLE [d90 + 8], r66
+  WAIT #1
+  ADD_IMMEDIATE32 r67, r66, #-3
+  BRANCH.ne r67, #3 // label_ffdb30e8
+label_ffdb30d0:
+  WAIT #8
+  SET_SB_ENTRY #3, #0
+  BRANCH.always r0, #19 // label_ffdb3180
+label_ffdb30e8:
+  ADD_IMMEDIATE32 r67, r66, #-4
+  BRANCH.ne r67, #3 // label_ffdb3110
+label_ffdb30f8:
+  WAIT #10
+  SET_SB_ENTRY #4, #0
+  BRANCH.always r0, #14 // label_ffdb3180
+label_ffdb3110:
+  ADD_IMMEDIATE32 r67, r66, #-5
+  BRANCH.ne r67, #3 // label_ffdb3138
+label_ffdb3120:
+  WAIT #20
+  SET_SB_ENTRY #5, #0
+  BRANCH.always r0, #9 // label_ffdb3180
+label_ffdb3138:
+  ADD_IMMEDIATE32 r67, r66, #-6
+  BRANCH.ne r67, #3 // label_ffdb3160
+label_ffdb3148:
+  WAIT #40
+  SET_SB_ENTRY #6, #0
+  BRANCH.always r0, #4 // label_ffdb3180
+label_ffdb3160:
+  ADD_IMMEDIATE32 r67, r66, #-7
+  BRANCH.ne r67, #2 // label_ffdb3180
+label_ffdb3170:
+  WAIT #80
+  SET_SB_ENTRY #7, #0
+label_ffdb3180:
+  HEAP_OPERATION.vt_start #0, #0
+  MOVE48 d50, #0xFFDC3C41
+  MOVE32 r8, #0xFFDC3C50
+  MOVE32 r9, #0x5000000
+  MOVE32 r12, #0xFFDC3C78
+  MOVE32 r13, #0x3000000
+  MOVE48 d0, #0xFFDC3244
+  MOVE48 d16, #0xFFFDC440
+  MOVE48 d18, #0x0
+  MOVE48 d4, #0xFFDC32C4
+  MOVE48 d20, #0xFFFDC460
+  MOVE32 r56, #0x430008
+  MOVE32 r48, #0x0
+  MOVE32 r57, #0x81002B
+  MOVE32 r58, #0x1FFFF
+  MOVE32 r38, #0x1000
+  MOVE48 d52, #0xFFDC3CA0
+  MOVE32 r42, #0x0
+  MOVE32 r43, #0xFF00FF
+  MOVE32 r44, #0x0
+  MOVE32 r45, #0x3F800000
+  MOVE32 r32, #0x0
+  MOVE32 r33, #0x3
+  MOVE32 r34, #0x1
+  MOVE32 r35, #0x0
+  MOVE32 r36, #0x0
+  MOVE32 r37, #0x0
+  LOAD_MULTIPLE r66:r67, [d90 + 168]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #320
+  STORE_MULTIPLE [d90 + 168], r66:r67
+  WAIT #1
+  MOVE48 d68, #0xFFDB3288
+  RUN_IDVS.varying_srt0.varying_fau0.varying_tsd0.frag_srt1.frag_tsd0 r0, #0 // tracepoint_ffdb3288
+  STORE_MULTIPLE [d66 + -320], r68:r69
+  STORE_MULTIPLE [d66 + -304], r0:r1:r2:r3:r4:r5:r6:r7:r8:r9:r10:r11:r12:r13:r14:r15
+  STORE_MULTIPLE [d66 + -240], r16:r17:r18:r19:r20:r21:r22:r23:r24:r25:r26:r27:r28:r29:r30:r31
+  STORE_MULTIPLE [d66 + -176], r32:r33:r34:r35:r36:r37:r38:r39:r40:r41:r42:r43:r44:r45:r46:r47
+  STORE_MULTIPLE [d66 + -112], r48:r49:r50:r51:r52:r53:r54:r55:r56:r57:r58:r59:r60
+  WAIT #1
+  FINISH_TILING
+  LOAD_MULTIPLE r66:r67:r68, [d90]
+  MOVE48 d70, #0x1
+  WAIT #1
+  ADD_IMMEDIATE32 r69, r68, #-3
+  BRANCH.ne r69, #3 // label_ffdb3308
+label_ffdb32f0:
+  HEAP_OPERATION.vt_end #8, #1
+  SYNC_ADD64.error_propagate.csg [d66], d70, #8, #1
+  BRANCH.always r0, #19 // label_ffdb33a0
+label_ffdb3308:
+  ADD_IMMEDIATE32 r69, r68, #-4
+  BRANCH.ne r69, #3 // label_ffdb3330
+label_ffdb3318:
+  HEAP_OPERATION.vt_end #10, #1
+  SYNC_ADD64.error_propagate.csg [d66], d70, #10, #1
+  BRANCH.always r0, #14 // label_ffdb33a0
+label_ffdb3330:
+  ADD_IMMEDIATE32 r69, r68, #-5
+  BRANCH.ne r69, #3 // label_ffdb3358
+label_ffdb3340:
+  HEAP_OPERATION.vt_end #20, #1
+  SYNC_ADD64.error_propagate.csg [d66], d70, #20, #1
+  BRANCH.always r0, #9 // label_ffdb33a0
+label_ffdb3358:
+  ADD_IMMEDIATE32 r69, r68, #-6
+  BRANCH.ne r69, #3 // label_ffdb3380
+label_ffdb3368:
+  HEAP_OPERATION.vt_end #40, #1
+  SYNC_ADD64.error_propagate.csg [d66], d70, #40, #1
+  BRANCH.always r0, #4 // label_ffdb33a0
+label_ffdb3380:
+  ADD_IMMEDIATE32 r69, r68, #-7
+  BRANCH.ne r69, #2 // label_ffdb33a0
+label_ffdb3390:
+  HEAP_OPERATION.vt_end #80, #1
+  SYNC_ADD64.error_propagate.csg [d66], d70, #80, #1
+label_ffdb33a0:
+  LOAD_MULTIPLE r66:r67, [d90 + 80]
+  WAIT #1
+  BRANCH.ne r66, #1 // label_ffdb33c0
+label_ffdb33b8:
+  BRANCH.eq r67, #10 // label_ffdb3410
+label_ffdb33c0:
+  LOAD_MULTIPLE r68:r69, [d66 + 8]
+  WAIT #1
+  BRANCH.ne r68, #1 // label_ffdb33e0
+label_ffdb33d8:
+  BRANCH.eq r69, #1 // label_ffdb33e8
+label_ffdb33e0:
+  STORE_STATE.SYSTEM_TIMESTAMP d68, #0, #f8, #0
+label_ffdb33e8:
+  LOAD_MULTIPLE r70:r71, [d66]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d70, #0
+  BRANCH.ne r66, #-9 // label_ffdb33c0
+label_ffdb3408:
+  BRANCH.ne r67, #-10 // label_ffdb33c0
+label_ffdb3410:
+  MOVE48 d66, #0x0
+  STORE_MULTIPLE [d90 + 80], r66:r67
+  WAIT #1
+  WAIT #3
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #0
+  MOVE48 d68, #0x1
+  SYNC_ADD64.error_propagate.csg [d66], d68, #0, #0
+  ADD_IMMEDIATE64 d84, d84, #2
+  ADD_IMMEDIATE64 d86, d86, #2
+  WAIT #ff
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  LOAD_MULTIPLE r68, [d66 + 8]
+  WAIT #1
+  BRANCH.eq r68, #2 // label_ffdb34a8
+label_ffdb3498:
+  STORE_MULTIPLE [d90 + 12], r68
+  WAIT #1
+label_ffdb34a8:
+  MOVE32 r66, #0x0
+  FLUSH_CACHE2.clean_l2.clean_lsc.nop_other r66, #0, #0
+  WAIT #1
+} // main_cs@ffdb3000
+
+
+CS 6 on subqueue 1 binaries
+
+main_cs@ffda3000{
+  WAIT #1
+  MOVE48 d40, #0xFFDC33C1
+  MOVE48 d58, #0xFFDC3340
+  MOVE32 r42, #0x0
+  MOVE32 r43, #0xFF00FF
+  MOVE32 r67, #0x0
+  STORE_MULTIPLE [d90 + 112], r67
+  ADD_IMMEDIATE64 d72, d40, #-1
+  STORE_MULTIPLE [d90 + 120], r72:r73
+  MOVE48 d68, #0xFFDC3480
+  STORE_MULTIPLE [d90 + 136], r68:r69
+  MOVE48 d68, #0xFFDC3540
+  STORE_MULTIPLE [d90 + 144], r68:r69
+  MOVE48 d68, #0xFFDC38C0
+  STORE_MULTIPLE [d90 + 152], r68:r69
+  MOVE32 r70, #0x1
+  STORE_MULTIPLE [d90 + 160], r70
+  MOVE32 r71, #0x1
+  STORE_MULTIPLE [d90 + 164], r71
+  WAIT #1
+  MOVE48 d66, #0xFFFF7000
+  MOVE32 r68, #0x800
+  SET_EXCEPTION_HANDLER d66, r68
+  LOAD_MULTIPLE r66:r67, [d90]
+  ADD_IMMEDIATE64 d68, d84, #1
+  WAIT #1
+  SYNC_WAIT64gt.inherit d66, d68
+  MOVE48 d66, #0x0
+  MOVE32 r68, #0x0
+  SET_EXCEPTION_HANDLER d66, r68
+  LOAD_MULTIPLE r66:r67, [d90 + 168]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #64
+  STORE_MULTIPLE [d90 + 168], r66:r67
+  WAIT #1
+  MOVE48 d68, #0xFFDA3120
+  RUN_FRAGMENT.tile_order=zorder // tracepoint_ffda3120
+  STORE_MULTIPLE [d66 + -64], r68:r69
+  STORE_MULTIPLE [d66 + -56], r40:r41:r42:r43:r44:r45:r46
+  WAIT #1
+  MOVE48 d70, #0x1
+  MOVE32 r60, #0x1
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #16
+  LOAD_MULTIPLE r68, [d90 + 8]
+  WAIT #1
+  ADD_IMMEDIATE32 r68, r68, #1
+  ADD_IMMEDIATE32 r69, r68, #-8
+  BRANCH.lt r69, #1 // label_ffda3198
+label_ffda3190:
+  MOVE32 r68, #0x3
+label_ffda3198:
+  STORE_MULTIPLE [d90 + 8], r68
+  WAIT #1
+  ADD_IMMEDIATE32 r69, r68, #-3
+  BRANCH.ne r69, #7 // label_ffda31f0
+label_ffda31b8:
+  WAIT #8
+  SET_SB_ENTRY #3, #0
+  LOAD_MULTIPLE r76:r77:r78:r79, [d58 + 40]
+  WAIT #1
+  FINISH_FRAGMENT.frag_end d78, d76, #80, #3
+  SYNC_ADD64.error_propagate.csg [d66], d70, #80, #1
+  BRANCH.always r0, #35 // label_ffda3308
+label_ffda31f0:
+  ADD_IMMEDIATE32 r69, r68, #-4
+  BRANCH.ne r69, #7 // label_ffda3238
+label_ffda3200:
+  WAIT #10
+  SET_SB_ENTRY #4, #0
+  LOAD_MULTIPLE r76:r77:r78:r79, [d58 + 40]
+  WAIT #1
+  FINISH_FRAGMENT.frag_end d78, d76, #8, #4
+  SYNC_ADD64.error_propagate.csg [d66], d70, #8, #1
+  BRANCH.always r0, #26 // label_ffda3308
+label_ffda3238:
+  ADD_IMMEDIATE32 r69, r68, #-5
+  BRANCH.ne r69, #7 // label_ffda3280
+label_ffda3248:
+  WAIT #20
+  SET_SB_ENTRY #5, #0
+  LOAD_MULTIPLE r76:r77:r78:r79, [d58 + 40]
+  WAIT #1
+  FINISH_FRAGMENT.frag_end d78, d76, #10, #5
+  SYNC_ADD64.error_propagate.csg [d66], d70, #10, #1
+  BRANCH.always r0, #17 // label_ffda3308
+label_ffda3280:
+  ADD_IMMEDIATE32 r69, r68, #-6
+  BRANCH.ne r69, #7 // label_ffda32c8
+label_ffda3290:
+  WAIT #40
+  SET_SB_ENTRY #6, #0
+  LOAD_MULTIPLE r76:r77:r78:r79, [d58 + 40]
+  WAIT #1
+  FINISH_FRAGMENT.frag_end d78, d76, #20, #6
+  SYNC_ADD64.error_propagate.csg [d66], d70, #20, #1
+  BRANCH.always r0, #8 // label_ffda3308
+label_ffda32c8:
+  ADD_IMMEDIATE32 r69, r68, #-7
+  BRANCH.ne r69, #6 // label_ffda3308
+label_ffda32d8:
+  WAIT #80
+  SET_SB_ENTRY #7, #0
+  LOAD_MULTIPLE r76:r77:r78:r79, [d58 + 40]
+  WAIT #1
+  FINISH_FRAGMENT.frag_end d78, d76, #40, #7
+  SYNC_ADD64.error_propagate.csg [d66], d70, #40, #1
+label_ffda3308:
+  LOAD_MULTIPLE r66:r67, [d90 + 80]
+  WAIT #1
+  BRANCH.ne r66, #1 // label_ffda3328
+label_ffda3320:
+  BRANCH.eq r67, #10 // label_ffda3378
+label_ffda3328:
+  LOAD_MULTIPLE r68:r69, [d66 + 8]
+  WAIT #1
+  BRANCH.ne r68, #1 // label_ffda3348
+label_ffda3340:
+  BRANCH.eq r69, #1 // label_ffda3350
+label_ffda3348:
+  STORE_STATE.SYSTEM_TIMESTAMP d68, #8, #f8, #0
+label_ffda3350:
+  LOAD_MULTIPLE r70:r71, [d66]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d70, #0
+  BRANCH.ne r66, #-9 // label_ffda3328
+label_ffda3370:
+  BRANCH.ne r67, #-10 // label_ffda3328
+label_ffda3378:
+  MOVE48 d66, #0x0
+  STORE_MULTIPLE [d90 + 80], r66:r67
+  WAIT #1
+  WAIT #3
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #16
+  MOVE48 d68, #0x1
+  SYNC_ADD64.error_propagate.csg [d66], d68, #0, #0
+  ADD_IMMEDIATE64 d84, d84, #2
+  ADD_IMMEDIATE64 d86, d86, #2
+  WAIT #ff
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  LOAD_MULTIPLE r68, [d66 + 24]
+  WAIT #1
+  BRANCH.eq r68, #2 // label_ffda3410
+label_ffda3400:
+  STORE_MULTIPLE [d90 + 12], r68
+  WAIT #1
+label_ffda3410:
+  MOVE32 r66, #0x0
+  FLUSH_CACHE2.clean_l2.clean_lsc.nop_other r66, #0, #0
+  WAIT #1
+} // main_cs@ffda3000
+
+
+CS 7 on subqueue 2 binaries
+
+main_cs@ffd93000{
+  LOAD_MULTIPLE r66:r67, [d90 + 80]
+  WAIT #1
+  BRANCH.ne r66, #1 // label_ffd93020
+label_ffd93018:
+  BRANCH.eq r67, #22 // label_ffd930d0
+label_ffd93020:
+  LOAD_MULTIPLE r68:r69, [d66 + 8]
+  WAIT #1
+  BRANCH.ne r68, #1 // label_ffd93040
+label_ffd93038:
+  BRANCH.eq r69, #1 // label_ffd93048
+label_ffd93040:
+  STORE_STATE.SYSTEM_TIMESTAMP d68, #16, #f8, #0
+label_ffd93048:
+  LOAD_MULTIPLE r70:r71, [d66]
+  WAIT #1
+  MOVE48 d72, #0x0
+  STORE_MULTIPLE [d66], r72:r73
+  LOAD_MULTIPLE r76:r77:r78:r79, [d90 + 96]
+  WAIT #1
+  BRANCH.ne r76, #3 // label_ffd93098
+label_ffd93080:
+  BRANCH.ne r77, #2 // label_ffd93098
+label_ffd93088:
+  ADD_IMMEDIATE64 d76, d66, #0
+  BRANCH.always r0, #1 // label_ffd930a0
+label_ffd93098:
+  STORE_MULTIPLE [d78], r66:r67
+label_ffd930a0:
+  ADD_IMMEDIATE64 d78, d66, #0
+  STORE_MULTIPLE [d90 + 96], r76:r77:r78:r79
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d70, #0
+  BRANCH.ne r66, #-21 // label_ffd93020
+label_ffd930c8:
+  BRANCH.ne r67, #-22 // label_ffd93020
+label_ffd930d0:
+  MOVE48 d66, #0x0
+  STORE_MULTIPLE [d90 + 80], r66:r67
+  WAIT #1
+  LOAD_MULTIPLE r72:r73, [d90 + 96]
+  WAIT #1
+  BRANCH.ne r72, #1 // label_ffd93108
+label_ffd93100:
+  BRANCH.eq r73, #10 // label_ffd93158
+label_ffd93108:
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #0
+  ADD_IMMEDIATE64 d68, d84, #2
+  SYNC_WAIT64gt.inherit d66, d68
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  ADD_IMMEDIATE64 d66, d66, #16
+  ADD_IMMEDIATE64 d68, d86, #2
+  SYNC_WAIT64gt.inherit d66, d68
+label_ffd93158:
+  BRANCH.ne r72, #1 // label_ffd93168
+label_ffd93160:
+  BRANCH.eq r73, #8 // label_ffd931a8
+label_ffd93168:
+  LOAD_MULTIPLE r68:r69, [d72 + 16]
+  MOVE32 r70, #0x1
+  WAIT #1
+  SYNC_SET32.error_propagate.csg [d68], r70, #0, #0
+  LOAD_MULTIPLE r72:r73, [d72]
+  WAIT #1
+  BRANCH.ne r72, #-7 // label_ffd93168
+label_ffd931a0:
+  BRANCH.ne r73, #-8 // label_ffd93168
+label_ffd931a8:
+  MOVE48 d72, #0x0
+  STORE_MULTIPLE [d90 + 96], r72:r73
+  WAIT #1
+  ADD_IMMEDIATE64 d84, d84, #2
+  ADD_IMMEDIATE64 d86, d86, #2
+  WAIT #ff
+  LOAD_MULTIPLE r66:r67, [d90]
+  WAIT #1
+  LOAD_MULTIPLE r68, [d66 + 40]
+  WAIT #1
+  BRANCH.eq r68, #2 // label_ffd93210
+label_ffd93200:
+  STORE_MULTIPLE [d90 + 12], r68
+  WAIT #1
+label_ffd93210:
+  MOVE32 r66, #0x0
+  FLUSH_CACHE2.clean_l2.clean_lsc.nop_other r66, #0, #0
+  WAIT #1
+} // main_cs@ffd93000

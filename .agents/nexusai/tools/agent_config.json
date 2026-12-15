@@ -1,0 +1,16 @@
+{
+  "name": "agent_config",
+  "description": "Agent autonomy and budgets.",
+  "parameters": {},
+  "cli_template": "agent config",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "agent autonomy mode and budgets",
+    "how is the agent configured"
+  ],
+  "tags": [
+    "agent"
+  ],
+  "aliases": []
+}

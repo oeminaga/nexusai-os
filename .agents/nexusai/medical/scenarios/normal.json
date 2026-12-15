@@ -1,0 +1,55 @@
+{
+ "name": "normal",
+ "seed": 1,
+ "signals": {
+  "hr": 72,
+  "spo2": 98,
+  "pr": 72,
+  "pi": 3.2,
+  "nibp": [
+   120,
+   80,
+   93
+  ],
+  "abp": [
+   118,
+   72,
+   87
+  ],
+  "etco2": 36,
+  "rr": 12,
+  "temp_core": 36.8,
+  "temp_skin": 34.5,
+  "mac": 1.0,
+  "bis": 48,
+  "tof_ratio": 95,
+  "eda": 2.1,
+  "hrv_rmssd": 42,
+  "cgm": 110,
+  "pip": 16,
+  "pplat": 14,
+  "peep": 5,
+  "vte": 450,
+  "mv": 5.4,
+  "cdyn": 38,
+  "vent_mode": 0,
+  "icp": 12,
+  "cpp": 78,
+  "sef": 14,
+  "sr": 5,
+  "sqi": 92,
+  "svo2": 72,
+  "pump_state": 0,
+  "posture": 0,
+  "sleep_stage": 0,
+  "incub_temp": 36.5,
+  "incub_humidity": 60,
+  "incub_o2": 25,
+  "us_depth_cm": 12,
+  "us_gain_db": 42
+ },
+ "events": [],
+ "frames": {
+  "us_frame": "us"
+ }
+}

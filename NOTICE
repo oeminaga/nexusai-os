@@ -1,0 +1,42 @@
+NexusAI OS
+Copyright (C) AI VOBIS LLC and Okyaz Eminaga
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of the GNU General Public License version 2 only, as published by
+the Free Software Foundation (SPDX: GPL-2.0-only). See the LICENSE file.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE.
+
+STATUS AND RESPONSIBILITY
+-------------------------
+NexusAI OS is a general-purpose operating system. It is pre-production
+software and has not been certified against any medical-device or privacy
+standard (see docs/PRODUCTION_READINESS.md for the release blockers). It is
+provided without warranty (GPL-2.0, sections 11 and 12). Integrators are
+responsible for the safety and regulatory status of products built on it.
+
+USER PROGRAMS (pending legal review by AI VOBIS LLC)
+----------------------------------------------------
+In the spirit of the Linux kernel's syscall note: Python scripts, skills,
+agent manifests, model files and data that are loaded onto or run on a
+NexusAI OS device through its documented interfaces are not, merely by doing
+so, derivative works of the NexusAI OS kernel binary. This note is a statement
+of intent by the copyright holder and has not yet been reviewed by counsel.
+
+ATTRIBUTION REQUEST (pending legal review by AI VOBIS LLC)
+---------------------------------------------------------
+The license already requires that copyright notices and this license stay
+intact in every copy, that changed files say they were changed, and that an
+interactive program keeps showing its copyright notice (GPL-2.0, sections 1
+and 2).  Beyond that, as a request and not a license condition: if you build
+a product or a derived system on NexusAI OS, please say so ("Based on
+NexusAI OS, https://github.com/oeminaga/nexusai-os") in its documentation or its
+about screen, and cite it in published work (see CITATION.cff).  This request
+adds no restriction to the license.
+
+THIRD-PARTY COMPONENTS
+----------------------
+Third-party code, firmware, models and media keep their own licenses and are
+not relicensed under GPL-2.0-only. See THIRD_PARTY.md.

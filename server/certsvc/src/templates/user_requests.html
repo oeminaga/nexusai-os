@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Account requests of {{ tenant_name }}</h1>
+<p class="muted">A second person approves account changes that weaken two-person control. Nobody approves their own request or one about their own account, and nobody approves for the person who held their invite token (or whom that person also enrolled). An approved creation or reset shows its one-time token to the approver. See the <a href="{{ users_url }}">users</a> page for the accounts.</p>
+{% include "issued.html" %}
+{% include "break_glass.html" %}
+{% include "requests_table.html" %}
+{% endblock %}

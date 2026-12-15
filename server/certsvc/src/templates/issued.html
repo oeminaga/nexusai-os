@@ -1,0 +1,8 @@
+{% if let Some(issued) = issued %}
+<section class="card" aria-labelledby="issued-heading" role="status">
+  <h2 id="issued-heading">One-time token</h2>
+  <p>For <strong>{{ issued.subject }}</strong>. It is shown only on this page and cannot be shown again: copy it now and hand it to that person out of band (in person or by phone, never in the same message as the address). They open <code>/portal/invite</code>, enter it, choose a password and enrol an authenticator app. It expires in 72 hours.</p>
+  <p><code id="invite-token">{{ issued.token.as_str() }}</code></p>
+  <p class="hint">Whoever holds this token could choose that person's factors, so the account you hand it to is not your independent second person for approvals.</p>
+</section>
+{% endif %}

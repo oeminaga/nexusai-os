@@ -1,0 +1,12 @@
+// Phase 2a widgets: trends, event buttons, timers, infusion, fluids, bed grid.
+window "ICU"
+  trend src=hr window=4h lo=50 hi=120 color=ecg label="HR" h=150
+  trend_table src="hr,spo2,bed2.nibp_sys" interval=15m rows=10
+  events options="Induction,Incision,Extubation" on=mark_event
+  row
+    case_timer kind=tourniquet seconds=3600 bed=1
+    case_timer #redose kind=redose seconds=600
+    nibp_cycle src=nibp bed=2
+  infusion src=propofol label="Propofol 10 mg/ml"
+  fluid_balance src="uo,ebl" label="I/O"
+  bed_grid beds=6 cols=3 mode=case

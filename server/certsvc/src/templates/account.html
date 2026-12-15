@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Account</h1>
+{% if let Some(message) = notice %}<p role="status">{{ message }}</p>{% endif %}
+{% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+{% if confirm %}
+<section class="card narrow" aria-labelledby="confirm-heading">
+  <h2 id="confirm-heading">Confirm the new authenticator</h2>
+  <p>Add this secret to your authenticator app (TOTP, 6 digits, 30 seconds). It is shown only during this re-enrolment.</p>
+  <p>Secret: <code id="totp-secret">{{ secret.as_str() }}</code></p>
+  <p class="hint">Or paste this key URI into the app: <code>{{ otpauth.as_str() }}</code></p>
+  <form method="post" action="/portal/account" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="action" value="totp_confirm">
+    <input type="hidden" name="enrolment" value="{{ enrolment }}">
+    <div class="field"><label for="current_password">Current password</label><input id="current_password" name="current_password" type="password" required autocomplete="current-password"></div>
+    <div class="field"><label for="totp">Code from your CURRENT authenticator</label><input id="totp" name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"></div>
+    <div class="field"><label for="new_totp">Code from the NEW authenticator</label><input id="new_totp" name="new_totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off"></div>
+    <button type="submit">Replace authenticator</button>
+  </form>
+</section>
+{% else %}
+<section class="card narrow" aria-labelledby="password-heading">
+  <h2 id="password-heading">Change password</h2>
+  <p class="muted">Needs your current password and a current code. Your other sessions are signed out.</p>
+  <form method="post" action="/portal/account" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="action" value="password">
+    <div class="field"><label for="current_password">Current password</label><input id="current_password" name="current_password" type="password" required autocomplete="current-password"></div>
+    <div class="field"><label for="totp">Current code</label><input id="totp" name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"></div>
+    <div class="field"><label for="new_password">New password (12 or more characters)</label><input id="new_password" name="new_password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></div>
+    <button type="submit">Change password</button>
+  </form>
+</section>
+<section class="card narrow" aria-labelledby="totp-heading">
+  <h2 id="totp-heading">Replace authenticator</h2>
+  <p class="muted">The server makes a new secret; you confirm it with your password, a code from the current app and a code from the new one. If you lost the authenticator, an admin (or for operators, another operator) requests a credential reset.</p>
+  <form method="post" action="/portal/account">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <input type="hidden" name="action" value="totp_start">
+    <button type="submit">Start</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

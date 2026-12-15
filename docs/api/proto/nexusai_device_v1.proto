@@ -1,0 +1,51 @@
+// NexusAI OS — Device-info service (UCF DEVICE-001).
+//
+// Frameworks: SOC2 CC6.1, ISO 27001 A.5.16, IEC 81001-5-1 §5.4.1.
+//
+// Service path:  /nexusai.device.v1.DeviceInfo/GetStatus
+// Required scope: SCOPE_DEVICE_STATUS  (bit 1 in the cert's SAN binding).
+// mTLS: required.
+
+syntax = "proto3";
+
+package nexusai.device.v1;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/device/v1;devicev1";
+
+service DeviceInfo {
+  // Snapshot of device identity, kernel version, uptime, and
+  // ops-bundle status.  Equivalent to GET /api/v1/status.
+  rpc GetStatus(GetStatusRequest) returns (DeviceStatus);
+}
+
+message GetStatusRequest {}
+
+message DeviceStatus {
+  // CN of the device's server certificate (e.g. "DigiCyst/1.0").
+  string device_id = 1;
+
+  // Kernel build version (semver).
+  string kernel_version = 2;
+
+  // Seconds since the device booted.
+  int64 uptime_secs = 3;
+
+  // SHA-256 fingerprint of the SSH host key (e.g. "SHA256:...").  May
+  // be empty if the host key is provisioned but the fingerprint
+  // accessor is not yet exposed by sshd.rs (tracked as a follow-up).
+  string ssh_host_key_fp = 4;
+
+  // Status of the ops-bundle baked onto the boot media.  See
+  // src/kernel/ops_bundle.rs.
+  enum OpsBundleStatus {
+    OPS_BUNDLE_STATUS_UNSPECIFIED = 0;
+    INSTALLED = 1;
+    MISSING = 2;
+    MALFORMED = 3;
+  }
+  OpsBundleStatus ops_bundle_status = 5;
+
+  // True if a platform attestation public key has been provisioned and
+  // is available via the attest service.
+  bool attestation_pubkey_present = 6;
+}

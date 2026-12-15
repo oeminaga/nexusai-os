@@ -1,0 +1,204 @@
+# NexusAI OS Development Tools for VS Code
+
+This extension exposes the repository's existing build, test, packaging, signing, and deployment workflows inside Visual Studio Code. It does not replace the Makefile, `tools/nxdrv.py`, or `tools/nxdev.py`; every operation uses those tools so terminal and editor workflows have the same behavior.
+
+## Features
+
+- Build the bare-metal kernel and launch it in QEMU, with an Apple HVF option.
+- Run host tests and the QEMU CLI integration suite.
+- Generate a new EL0 I2C probe or native EL1 resident/IRQ driver under `examples/nxdrivers/`.
+- Build an `NXDRV001` package, sign its NSMF manifest with the operator key, verify the upload, and install it through `nxdev`.
+- Discover and build the existing `virtual_probe` and `native_irq` examples as well as generated projects.
+- Assemble a MicroPython app project from a GUI template, libraries and agent
+  skills, with a brief for the AI coding agent that writes the code.
+- Deploy and run a MicroPython file or tool directory in its device sandbox.
+- Show device status, list installed drivers, run one console command, or open an interactive SSH console.
+- Provide `nexusai` tasks for use from `tasks.json`, keybindings, or compound tasks.
+
+The extension is a workflow frontend, not a GDB stub, kernel debugger, regulatory certification tool, or way to bypass signatures, driver scopes, bus ownership, filesystem ACLs, RBAC, or audit logging.
+
+## Requirements
+
+Install the host prerequisites documented in the repository's `AGENTS.md`:
+
+- the pinned Rust toolchain and Cargo;
+- GNU Make, Python 3, and QEMU;
+- the Python `cryptography` package for `nxdrv` packaging/signing (already installed in the repository `.venv`);
+- Clang plus `rust-lld` for freestanding driver packages;
+- OpenSSH `ssh` and `sftp` for device deployment.
+
+For a device connection, start `sshd` on NexusAI OS and provision an SSH administrator key. Pin the device's **host public key** in a `known_hosts` file. No password or private key is included in this extension.
+
+## Install locally
+
+From the **NexusAI OS repository root**, install VS Code plus Claude Code,
+Codex, and Kimi Code support using only Python 3:
+
+```sh
+python3 tools/install_dev_tools.py
+```
+
+Native launchers with the same behavior and options:
+
+- Windows CMD: `tools\install_dev_tools.cmd`
+- Windows PowerShell: `powershell -ExecutionPolicy Bypass -File .\tools\install_dev_tools.ps1`
+- macOS: `./tools/install_dev_tools.command`
+- Linux: `./tools/install_dev_tools.sh`
+
+Windows installation falls back to copied skills when directory symlinks are
+unavailable. Use `--copy` to request copies explicitly.
+
+Make is not required to run the installer. Its internal preflight checks the
+Rust toolchain/targets/components, Node.js, Python `cryptography`, QEMU,
+Clang/`rust-lld`, OpenSSH, the pinned MicroPython tree, and VS Code. Missing
+Make is reported as an OS-build requirement but does not block installation;
+other missing required checks stop before any changes. Use
+`python3 tools/install_dev_tools.py --check` for the installation preflight or
+`python3 tools/check_dev_requirements.py` for the strict development check.
+`make install-dev-tools` and `make check-dev-tools` are optional wrappers when
+Make is available.
+
+The installer is idempotent and uses the existing VSIX without an npm build
+step (Node.js 18+ is still required by the shared CLI). It builds the VSIX
+automatically only when it is missing. Preview with `--dry-run`, install only
+assistant skills with `--skip-vscode`, bypass checks explicitly with
+`--skip-requirements`, and remove owned tools with `--uninstall`.
+
+For a manual VS Code-only installation from `tools/vscode-nexusai`:
+
+```sh
+npm ci
+npm run verify
+code --install-extension nexusai-os-dev-0.2.0.vsix
+```
+
+Open the **NexusAI OS repository root**, not this extension directory, as the VS Code workspace. The NexusAI icon then appears in the Activity Bar. All commands are also available through the Command Palette under `NexusAI OS`.
+
+To load the unpacked development version instead, use VS Code's extension-development host with this directory as the extension, while opening the OS repository in the development-host window.
+
+## Device configuration
+
+Set these in user or workspace settings:
+
+```json
+{
+  "nexusai.device.host": "127.0.0.1",
+  "nexusai.device.port": 2222,
+  "nexusai.device.user": "admin",
+  "nexusai.device.identity": "~/.ssh/nexusai_admin",
+  "nexusai.device.knownHosts": "~/.ssh/nexusai_known_hosts"
+}
+```
+
+For a board, use its IP address and normally port `22`. Host-key verification remains enabled by default. `nexusai.device.insecure` exists only for an isolated lab bench and must not be used on a clinical or shared network.
+
+Paths to the SSH identity and optional driver signing key are configuration only; the extension never reads their contents except by passing the filenames to OpenSSH or `nxdrv.py`. The tools print command arguments, including key **paths**, to the NexusAI OS output channel, but never key material.
+
+## Driver workflow
+
+1. Run **NexusAI OS: New Driver Project**.
+2. Choose **EL0 I2C probe** for a sandboxed one-shot driver or **Native EL1 resident/IRQ module** for reviewed privileged code.
+3. Choose **C** or **Rust**. Rust projects are `no_std`/`no_main`, use only `core`, and share the C-compatible ABI and NXDRV/NSMF package protocol. The CLI equivalent is `nexusai-os new-driver ... --lang rust` (`c` is the default).
+4. Enter the package name, bus/address or IRQ, signed script ID (32..63), and initial manifest version.
+5. Edit `driver.c` or `driver.rs`. For I2C hardware, set `WHO_AM_I_REGISTER` and `EXPECTED_ID`; the defaults match only the QEMU `virtual0` fixture.
+6. Run **Build Driver Package** to compile without deploying.
+7. Set `nexusai.driver.signingKey` or choose the operator Ed25519 private key when prompted.
+8. Run **Build, Sign and Deploy Driver**. The extension builds, signs, uploads, reads back and verifies both files, and installs the package through `nxdev`.
+
+Generated metadata lives in `nexusai-driver.json`. Build settings come from that file for generated projects, and from the existing Makefile defaults for the original examples. Keep the source, metadata, and actual hardware binding synchronized. Rebuilding changes the package hash, so sign again and increase `VERSION` before an upgrade. Native modules must be removed before replacement; only one native module can be live.
+
+Native EL1 code is **fully privileged**, not sandboxed. A bug can read or write kernel memory, hang the device, or corrupt the system. The extension displays an explicit warning before creating or deploying it. Use the operator-reviewed driver-key process, not an application signing key.
+
+See `docs/development/loadable-drivers.md` for the package protocol, security model, real-bus setup, and PnP behavior.
+
+## New app with an AI coder
+
+**NexusAI OS: New App from Template, Libraries and Skills** asks for a name,
+what the app should do, a GUI template to start from, the Python libraries it
+may import and the agent skills to check the device with. The choices come
+from the repository (`assets/gui_templates/`, `docs/python_api/`,
+`.agents/nexusai/skills/`), so new parts appear without an extension update.
+
+It creates `examples/nxtools/<name>/` with `main.py`, `APP_BRIEF.md`,
+`AGENTS.md`, `CLAUDE.md` and `nexusai-app.json`, opens the brief and puts a
+one-line prompt on the clipboard. `main.py` is the template with every value
+at the default the device itself uses (`assets/gui_templates/defaults.json`,
+pinned to the kernel by a host test), with files pointed into the app's
+sandbox, so it opens a window before anyone edits it. Paste the prompt into
+Claude Code or another coding agent; the agent changes `main.py` to do the
+task. The extension writes no app logic and deploys nothing.
+
+**Check App Project** refuses a leftover `{{slot}}` placeholder, a syntax
+error and an import the brief does not list. It does not run the app. After
+reviewing the result, use **Deploy and Run MicroPython Tool** on the folder.
+
+The same steps without the editor, for a terminal or a coding agent:
+
+```sh
+node tools/vscode-nexusai/src/cli.js list-app-parts
+node tools/vscode-nexusai/src/cli.js new-app --name car-count \
+  --task "count cars passing by" --template counter --lib ui --skill daily-check
+node tools/vscode-nexusai/src/cli.js check-app --name car-count
+```
+
+`make test-app-new` pushes scaffolded projects to QEMU and runs them.
+
+## Agent workflow files
+
+A workflow file (`<name>.workflow.json` or `<name>.workflow.yaml`) lists steps for the on-device agent; each step calls a tool already on the device. The reference is `docs/development/workflows.md`.
+
+A package (`<name>.nxpackage.json` or `.nxpackage.yaml`) adds tools, skills, workflows, prompts, policies and configured agents as one unit; the reference is `docs/development/packages.md`. **Sign Package** passes the device's config-signing key files on by path and uploads nothing. **Check and Upload Package** uploads; a package that adds more than skills and workflows is installed only after an Admin confirms on the device console. The extension never asks for a device sign-in.
+
+- **New Workflow File** writes a starter file under `examples/nxworkflows/<name>/`.
+- **Check Workflow File** runs `nxdev workflow check` on the open file. Saving a workflow file runs the same check and shows a refusal as one error with its `WFnn` code.
+- **Check and Deploy Workflow File** asks for confirmation of the target, then runs `nxdev workflow push`. The device lists the publisher as unverified.
+- **Run Installed Workflow** runs a workflow by name with optional `key=value` inputs. The device's autonomy mode decides whether it may run.
+
+The packaged JSON Schema gives completion and inline errors for `*.workflow.json`; for `*.workflow.yaml` the same schema is used when the Red Hat YAML extension is installed. The schema is generated (`python3 tools/nxworkflow.py --emit-schema`) and is a convenience: the check is the authority.
+
+The same operations are CLI commands: `new-workflow`, `check-workflow`, `push-workflow`, `run-workflow`.
+
+## Tasks
+
+The extension contributes a `nexusai` task type:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "type": "nexusai",
+      "task": "build",
+      "label": "NexusAI: build",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    },
+    {
+      "type": "nexusai",
+      "task": "test-drivers",
+      "label": "NexusAI: test drivers",
+      "group": "test"
+    }
+  ]
+}
+```
+
+Supported task names are `build`, `run`, `run-hvf`, `test-drivers`, `test-cli`, and `test-nxdev`.
+
+## Development and verification
+
+```sh
+npm run lint
+npm test
+npm run package
+```
+
+The unit tests cover argument construction, safety validation, project discovery, process exit handling, assistant integrations, and both driver generators. The full verification command also compiles generated fixtures with the repository's real Clang/`rust-lld`/`nxdrv` toolchain through the shared CLI. Device installation still requires a provisioned QEMU instance or board and is not simulated by the unit tests.
+
+## Claude Code, Codex, and Kimi Code
+
+The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-workflow` (same three hosts) covers writing, checking and deploying workflow files. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
+
+See `docs/development/ai-coding-assistants.md` in the OS repository for invocation, plugin installation, and safety rules.

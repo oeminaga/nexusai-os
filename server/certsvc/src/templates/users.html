@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Users of {{ tenant_name }}</h1>
+<p class="muted">Accounts are created by invite: the creator receives a one-time token to hand over; the invitee chooses the password and enrols an authenticator. Changes that weaken two-person control (a further admin, any change to an admin, credential resets of enrolled accounts) are filed as requests that a second, independent person approves on the <a href="{{ requests_url }}">account requests</a> page.</p>
+{% include "issued.html" %}
+{% include "break_glass.html" %}
+{% if onboarding %}
+<section class="card" id="onboarding-notice" aria-labelledby="onboarding-heading">
+  <h2 id="onboarding-heading">No two independent accounts yet</h2>
+  <p>This tenant has no active admin with another active admin or approver that is independent of them, so no certificate, policy or account request can be approved here. An account is not independent of the person who held its invite token, or of anyone that person also enrolled.</p>
+  <p>To fix it: the admin requests a second admin on this page, and an <strong>operator</strong> approves that request on the account requests page. The operator then holds the new admin's invite token and hands it over. The two admins (and the approvers each of them creates) can then approve each other's requests.</p>
+</section>
+{% endif %}
+{% if can_manage %}
+<section class="card" aria-labelledby="create-heading">
+  <h2 id="create-heading">Invite an account</h2>
+  <form method="post" action="{{ user_base }}">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="email">E-mail address</label><input id="email" name="email" type="email" maxlength="254" required autocomplete="off"></div>
+    <div class="field"><label for="role">Role</label><select id="role" name="role"><option value="hospital_approver">Approver</option><option value="hospital_admin">Admin</option></select><p class="hint">An admin creates approvers alone. A further admin needs a second person; an operator creates a tenant's first admin.</p></div>
+    <button type="submit">Invite</button>
+  </form>
+</section>
+{% endif %}
+{% include "users_table.html" %}
+{% endblock %}

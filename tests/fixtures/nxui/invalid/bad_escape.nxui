@@ -1,0 +1,2 @@
+// expect: 2 bad-escape
+window "a\nb"

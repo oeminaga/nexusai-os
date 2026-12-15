@@ -1,0 +1,12 @@
+{
+ "summary": "Manual vitals entry: HR, SpO2, RR, NIBP, temp; appended as one record.",
+ "keywords": [
+  "vitals",
+  "entry",
+  "manual",
+  "spot check",
+  "rounds"
+ ],
+ "family": "form",
+ "required": []
+}

@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# End-to-end driver for the NexusAI medical mTLS test environment.
+#
+#   provision (tools/medical_test_env/provision.py, idempotent)
+#   → build the kernel (medical-device + display-virtio-gpu, provisioned FS
+#     key, NEXUSAI_OTA_TRUSTED_PUBKEY = hex(device seed S))
+#   → boot QEMU virt with the staged EFS2 image + slirp hostfwd for the four
+#     medical ports
+#   → wait for the CLI banner, then run tools/medical_test_env/clients.py
+#   → tear QEMU down and report PASS/FAIL.
+#
+# macOS-safe (no GNU timeout); all artifacts under .state/medical_test_env/.
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+REPO_ROOT="$(pwd)"
+STATE_DIR="$REPO_ROOT/.state/medical_test_env"
+LOG_DIR="$STATE_DIR/logs"
+mkdir -p "$LOG_DIR"
+
+KERNEL_PROFILE="${KERNEL_PROFILE:-debug}"
+KERNEL_ELF="target/aarch64-unknown-none/$KERNEL_PROFILE/nexusai"
+QEMU_CPU="${QEMU_CPU:--cpu max}"
+BOOT_WAIT_S="${BOOT_WAIT_S:-240}"
+TLS_IDENTITY_ALG="${TLS_IDENTITY_ALG:-mldsa65}"   # default: ML-DSA-65; classical = migration only
+if [ "$TLS_IDENTITY_ALG" = "p256" ]; then
+    TLS_KEY="$STATE_DIR/device_tls_key_p256.pem"
+    SERVER_CERT="$STATE_DIR/device_p256.crt"
+elif [ "$TLS_IDENTITY_ALG" = "ed25519" ]; then
+    TLS_KEY="$STATE_DIR/device_tls_key.pem"
+    SERVER_CERT="$STATE_DIR/device.crt"
+else
+    TLS_KEY="$STATE_DIR/device_tls_key_mldsa65.pem"
+    SERVER_CERT="$STATE_DIR/device_mldsa65.crt"
+fi
+if [ "$TLS_IDENTITY_ALG" = "mldsa65" ] && [ "${E2E_LIVENESS:-0}" != "1" ]; then
+    unset NEXUSAI_ALLOW_CLASSICAL
+else
+    export NEXUSAI_ALLOW_CLASSICAL=1
+fi
+
+PYTHON="$REPO_ROOT/.venv/bin/python3"
+if [ ! -x "$PYTHON" ]; then
+    echo "run_e2e: error: $PYTHON not found (the project venv is required)" >&2
+    exit 2
+fi
+if ! "$PYTHON" -c "import cryptography" 2>/dev/null; then
+    echo "run_e2e: error: .venv lacks 'cryptography' — run: .venv/bin/pip install cryptography" >&2
+    exit 2
+fi
+if ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+    echo "run_e2e: error: qemu-system-aarch64 not on PATH (brew install qemu)" >&2
+    exit 2
+fi
+
+# ── 1. Provision ─────────────────────────────────────────────────────────────
+echo "run_e2e: [1/5] provisioning test material"
+PROVISION_ARGS=()
+if [ "${REGEN:-0}" = "1" ]; then
+    PROVISION_ARGS=(--regen)
+fi
+"$PYTHON" tools/medical_test_env/provision.py --tls-alg "$TLS_IDENTITY_ALG" "${PROVISION_ARGS[@]}"
+# --regen wipes $STATE_DIR (incl. logs/) — recreate it (found 2026-09-29).
+mkdir -p "$LOG_DIR"
+
+# ── 2. Build ─────────────────────────────────────────────────────────────────
+echo "run_e2e: [2/5] building kernel (medical-device, profile=$KERNEL_PROFILE)"
+# NEXUSAI_PIN_VERIFY_PUBKEY = public key of the pin-manifest signer (slot
+# 0xD605, KEYS-6). The device TLS identity is embedded via
+# NEXUSAI_TLS_*_PATH (KEYS-5). Never echoed.
+FEATURES="medical-device"
+if [ "${E2E_LIVENESS:-0}" = "1" ]; then FEATURES="medical-device,agent-control"; fi
+# E2E_MEDSTREAM=1 (`make test-medstream`, 2026-12-06): the Python message
+# channels.  lab-no-mfa = the Admin sign-in of `medstream enable` without a
+# TOTP secret; fault-injection = the `fault as-agent` test verb.  Neither is
+# ever in a shipped image.
+if [ "${E2E_MEDSTREAM:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa,fault-injection"; fi
+# E2E_RECORD=1 (`make record-medical-listeners`, 2026-12-12): the site
+# videos of the four listeners.  lab-no-mfa for the sign-in of the console
+# views of received records; never in a shipped image, and every frame of
+# the videos says it is a lab build.
+if [ "${E2E_RECORD:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa"; fi
+# KEYS: the SSH listener stays closed until the ssh-admin role key (slot
+# 0xD606) is provisioned at build time; liveness bakes in its test key the
+# same way tools/keys_test_env/ssh_identity_e2e.sh does.
+if [ "${E2E_LIVENESS:-0}" = "1" ]; then
+    [ -f "$STATE_DIR/liveness_ok_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_ok_key"
+    export NEXUSAI_SSH_ADMIN_PUBKEY="$("$PYTHON" -c "import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split()[1])[-32:].hex())" "$STATE_DIR/liveness_ok_key.pub")"
+fi
+# ML-DSA identities and hybrid policy files need no migration override.
+NEXUSAI_TLS_KEY_PEM_PATH="$TLS_KEY" \
+NEXUSAI_TLS_CERT_PEM_PATH="$SERVER_CERT" \
+NEXUSAI_FS_KEY_SEED_PATH=.state/fs_key_seed.bin \
+NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+NEXUSAI_CONSOLE_NOTICES=1 \
+NEXUSAI_PIN_VERIFY_PUBKEY="$(tr -d '[:space:]' < "$STATE_DIR/pin_verify_pub.hex")" \
+NEXUSAI_PIN_MLDSA65_PUBKEY_PATH="$STATE_DIR/pin_signing_mldsa65.pub" \
+NEXUSAI_CONF_VERIFY_PUBKEY="$(tr -d '[:space:]' < "$STATE_DIR/pin_verify_pub.hex")" \
+NEXUSAI_CONF_MLDSA65_PUBKEY_PATH="$STATE_DIR/pin_signing_mldsa65.pub" \
+    make build NPU_FEATURE="$FEATURES" DISPLAY_FEATURES=display-virtio-gpu \
+    > "$LOG_DIR/build.log" 2>&1 || {
+        echo "run_e2e: error: kernel build failed (see $LOG_DIR/build.log)" >&2
+        exit 1
+    }
+
+# ── 3. Pick host ports (pinned defaults with busy-fallback) ──────────────────
+pick_port() {
+    local base="$1"
+    "$PYTHON" - "$base" <<'EOF'
+import socket, sys
+base = int(sys.argv[1])
+for off in range(100):
+    port = base + off
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        s.close()
+        continue
+    s.close()
+    print(port)
+    break
+else:
+    sys.exit(f"no free port in [{base}, {base + 99}]")
+EOF
+}
+
+FHIR_PORT="$(pick_port 8443)"
+MLLP_PORT="$(pick_port 2575)"
+DICOM_PORT="$(pick_port 11112)"
+PHD_PORT="$(pick_port 11073)"
+# PQC-3 (2026-10-10): the gRPC listener joins the TLS group probes.
+GRPC_PORT="$(pick_port 50051)"
+SSH_PORT=""
+if [ "${E2E_LIVENESS:-0}" = "1" ]; then SSH_PORT="$(pick_port 2222)"; fi
+echo "run_e2e: ports fhir=$FHIR_PORT mllp=$MLLP_PORT dicom=$DICOM_PORT phd=$PHD_PORT grpc=$GRPC_PORT"
+
+# ── 4. Boot QEMU ─────────────────────────────────────────────────────────────
+SERIAL_LOG="$LOG_DIR/serial.log"
+QEMU_LOG="$LOG_DIR/qemu.log"
+: > "$SERIAL_LOG"
+SERIAL_ARG="file:$SERIAL_LOG"
+HOSTFWD="hostfwd=tcp::$FHIR_PORT-:8443,hostfwd=tcp::$MLLP_PORT-:2575,hostfwd=tcp::$DICOM_PORT-:11112,hostfwd=tcp::$PHD_PORT-:11073,hostfwd=tcp::$GRPC_PORT-:50051"
+CAT_PID=""
+if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ]; then
+    FIFO="$STATE_DIR/serial-fifo"
+    rm -f "$FIFO.in" "$FIFO.out"
+    mkfifo "$FIFO.in" "$FIFO.out"
+    cat "$FIFO.out" > "$SERIAL_LOG" &
+    CAT_PID=$!
+    SERIAL_ARG="pipe:$FIFO"
+    if [ -n "$SSH_PORT" ]; then HOSTFWD="$HOSTFWD,hostfwd=tcp::$SSH_PORT-:22"; fi
+fi
+QEMU_PID=""
+cleanup() {
+    if [ -n "$QEMU_PID" ]; then
+        kill "$QEMU_PID" >/dev/null 2>&1 || true
+        wait "$QEMU_PID" 2>/dev/null || true
+    fi
+    if [ -n "$CAT_PID" ]; then
+        exec 7>&- 2>/dev/null || true
+        kill "$CAT_PID" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
+echo "run_e2e: [3/5] booting QEMU (serial log: $SERIAL_LOG)"
+qemu-system-aarch64 \
+    -M virt \
+    $QEMU_CPU \
+    -smp 4 \
+    -m 512M \
+    -display none \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -drive if=none,file="$STATE_DIR/medical-test.img",format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev "user,id=net0,$HOSTFWD" \
+    -serial "$SERIAL_ARG" \
+    -kernel "$KERNEL_ELF" \
+    > "$QEMU_LOG" 2>&1 &
+QEMU_PID=$!
+if [ -n "$CAT_PID" ]; then exec 7>"$FIFO.in"; fi
+
+echo "run_e2e: [4/5] waiting for the CLI banner (up to ${BOOT_WAIT_S}s)"
+elapsed=0
+while ! grep -q "NexusAI OS: uart cli ready" "$SERIAL_LOG" 2>/dev/null; do
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        echo "run_e2e: error: QEMU exited before the banner (see $QEMU_LOG, $SERIAL_LOG)" >&2
+        exit 1
+    fi
+    if [ "$elapsed" -ge "$BOOT_WAIT_S" ]; then
+        echo "run_e2e: error: boot banner not seen within ${BOOT_WAIT_S}s (see $SERIAL_LOG)" >&2
+        exit 1
+    fi
+    sleep 2
+    elapsed=$((elapsed + 2))
+done
+grep -q "tls-identity: ready" "$SERIAL_LOG" || { echo "run_e2e: error: TLS identity not ready (see $SERIAL_LOG)" >&2; exit 1; }
+# The banner precedes network bring-up: clients that connect in the first
+# seconds hit a guest whose DHCP/service init is still in flight and stall
+# mid-handshake (the 2026-09-12 FHIR read-timeouts).  Wait for the lease and
+# let the listener init settle before connecting.
+elapsed=0
+while ! grep -q "dhcp lease acquired" "$SERIAL_LOG" 2>/dev/null; do
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        echo "run_e2e: error: QEMU exited before DHCP (see $QEMU_LOG, $SERIAL_LOG)" >&2
+        exit 1
+    fi
+    if [ "$elapsed" -ge 90 ]; then
+        echo "run_e2e: error: no DHCP lease within 90s (see $SERIAL_LOG)" >&2
+        exit 1
+    fi
+    sleep 2
+    elapsed=$((elapsed + 2))
+done
+sleep 3
+grep -q "miot-cert-init" "$SERIAL_LOG" && echo "run_e2e: device cert load logged" || true
+
+# ── 5. Run the client suites ─────────────────────────────────────────────────
+guest() { printf '%b' "$1" >&7; }
+mark() { wc -c < "$SERIAL_LOG" | tr -d ' '; }
+wait_serial() {  # $1 ERE, $2 timeout s, $3 byte offset
+    local waited=0
+    while [ "$waited" -lt "$2" ]; do
+        if tail -c +"$(($3 + 1))" "$SERIAL_LOG" | grep -Eq "$1"; then return 0; fi
+        sleep 1; waited=$((waited + 1))
+    done
+    echo "run_e2e: liveness: timed out waiting for /$1/" >&2
+    return 1
+}
+run_clients() {  # $1 suites csv, $2 extra args
+    "$PYTHON" tools/medical_test_env/clients.py --fhir-port "$FHIR_PORT" --mllp-port "$MLLP_PORT" \
+        --dicom-port "$DICOM_PORT" --phd-port "$PHD_PORT" --state-dir "$STATE_DIR" \
+        --server-cert "$SERVER_CERT" --suites "$1" $2 2>&1 | tee -a "$LOG_DIR/clients.log"
+    return "${PIPESTATUS[0]}"
+}
+liveness() {
+    local m
+    [ -f "$STATE_DIR/liveness_ok_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_ok_key"
+    [ -f "$STATE_DIR/liveness_bad_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_bad_key"
+    local ok_hex
+    ok_hex=$("$PYTHON" -c "import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split()[1])[-32:].hex())" "$STATE_DIR/liveness_ok_key.pub")
+    # KEYS: key-required policy keeps the listener closed until a key is
+    # authorized — add it first, then the listener comes up.
+    guest "ssh auth add $ok_hex\n"; sleep 2
+    m=$(mark); guest 'sshd status\n'; wait_serial 'listening=yes' 20 "$m" || return 1
+    guest 'write /spin.py while True:\\n    pass\\n\n'; sleep 2
+    guest 'write /spin20.py import time\\nt = time.ticks_ms()\\nwhile time.ticks_diff(time.ticks_ms(), t) < 20000:\\n    pass\\n\n'; sleep 2
+    echo "run_e2e: liveness [a] baseline + SSH pre-auth deadline"
+    run_clients dicom,fhir "--ssh-banner-port $SSH_PORT --ssh-preauth-port $SSH_PORT" || return 1
+    echo "run_e2e: liveness [f] SSH idle deadline is not reset by keepalives"
+    # SVC final review I4: transport bytes (keepalives, rekeys) used to count
+    # as activity, so a session with ServerAliveInterval never idled out.
+    m=$(mark); guest 'sshd timeouts 30 60 43200\n'; wait_serial 'idle=60s' 10 "$m" || return 1
+    local t0 dt
+    t0=$(date +%s)
+    # stdin via process substitution: a `sleep | ssh` pipeline would last as
+    # long as the sleep regardless of when the server closes the session.
+    timeout 120 ssh -tt -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=3 -o ServerAliveCountMax=100 \
+        -i "$STATE_DIR/liveness_ok_key" -p "$SSH_PORT" root@127.0.0.1 \
+        < <(sleep 100) >"$LOG_DIR/ssh-idle.log" 2>&1 || true
+    dt=$(( $(date +%s) - t0 ))
+    m=$(mark); guest 'sshd timeouts 30 900 43200\n'; wait_serial 'idle=900s' 10 "$m" || return 1
+    if [ "$dt" -ge 90 ]; then
+        echo "run_e2e: liveness: idle SSH session with keepalives survived ${dt}s (idle deadline 60 s)" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [b] python busy loop"
+    m=$(mark); guest 'python run /spin.py\n'; sleep 3
+    run_clients dicom,fhir "--ssh-banner-port $SSH_PORT" || return 1
+    guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
+    echo "run_e2e: liveness [c] GUI session"
+    m=$(mark); guest 'gui widgets\n'; wait_serial 'GUI_WIDGET_STAGE run-begin' 300 "$m" || return 1; sleep 3
+    run_clients dicom,fhir "--ssh-banner-port $SSH_PORT" || return 1
+    guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 60 "$m" || return 1
+    echo "run_e2e: liveness [e] SSH-launched script (sshd re-entrancy guard)"
+    ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ConnectTimeout=10 -i "$STATE_DIR/liveness_ok_key" -p "$SSH_PORT" root@127.0.0.1 'python run /spin20.py' \
+        > "$LOG_DIR/ssh-exec.log" 2>&1 &
+    local ssh_pid=$!
+    sleep 6
+    run_clients dicom,fhir "" || return 1
+    wait "$ssh_pid" || { echo "run_e2e: liveness: SSH exec failed (see $LOG_DIR/ssh-exec.log)" >&2; return 1; }
+    m=$(mark); guest 'svc status\n'; wait_serial 'svc: sshd reentry_skips=[1-9]' 20 "$m" || return 1
+    echo "run_e2e: liveness [d] agent SSH lockdown during a script"
+    guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 2
+    m=$(mark); guest 'python run /spin.py\n'; sleep 3
+    # In parallel: agent auth pressure decays by 1 per quiet 1 Hz tick, and a
+    # TCG SSH handshake takes 1-2 s, so sequential failures never accumulate
+    # to the threshold (3).  A real brute-force burst is concurrent.
+    local burst=""
+    for _ in 1 2 3 4; do
+        ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" -p "$SSH_PORT" probe@127.0.0.1 true >/dev/null 2>&1 &
+        burst="$burst $!"
+    done
+    # Only the probes: a bare `wait` would also wait for QEMU and the
+    # serial-FIFO reader.
+    for p in $burst; do wait "$p" || true; done
+    sleep 4
+    guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
+    # Task 15's property: pressure accounting keeps ticking while the script
+    # owns core 0.  The lockdown ACTION is not asserted: SSH auth failures do
+    # not reach the agent's auth pressure (auth_signals=0 across a full run
+    # with confirmed sshd rejections + throttle trip) — pre-existing, handed
+    # to AGENT (SVC-18 ruling).
+    m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1
+    m=$(mark); guest 'svc status\n'; wait_serial 'svc: sched overruns=' 20 "$m" || return 1
+    tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -E '^svc: ' > "$LOG_DIR/svc-status.txt" || true
+    return 0
+}
+
+echo "run_e2e: [5/5] running client suites"
+if [ "${E2E_ADVERSARIAL:-0}" = "1" ]; then
+    set +e
+    "$PYTHON" tools/clininject/lab/qemu_adversarial.py \
+        --fhir-port "$FHIR_PORT" --mllp-port "$MLLP_PORT" \
+        --dicom-port "$DICOM_PORT" --phd-port "$PHD_PORT" \
+        --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" \
+        --output "$LOG_DIR/adversarial-results.json" 2>&1 | tee "$LOG_DIR/adversarial.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
+elif [ "${E2E_LIVENESS:-0}" = "1" ]; then
+    set +e; liveness; CLIENT_RC=$?; set -e
+elif [ "${E2E_RECORD:-0}" = "1" ]; then
+    set +e
+    "$PYTHON" tools/site/record_medical_listeners.py capture \
+        --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" \
+        --fhir-port "$FHIR_PORT" --mllp-port "$MLLP_PORT" \
+        --dicom-port "$DICOM_PORT" --phd-port "$PHD_PORT" \
+        --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" \
+        --transcript "$STATE_DIR/listeners-transcript.json" 2>&1 | tee "$LOG_DIR/record.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
+elif [ "${E2E_MEDSTREAM:-0}" = "1" ]; then
+    set +e
+    "$PYTHON" tools/medical_test_env/medstream_e2e.py \
+        --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" \
+        --mllp-port "$MLLP_PORT" --phd-port "$PHD_PORT" --fhir-port "$FHIR_PORT" \
+        --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/medstream.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
+else
+    set +e
+    "$PYTHON" tools/medical_test_env/clients.py \
+        --fhir-port "$FHIR_PORT" \
+        --mllp-port "$MLLP_PORT" \
+        --dicom-port "$DICOM_PORT" \
+        --phd-port "$PHD_PORT" \
+        --state-dir "$STATE_DIR" \
+        --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/clients.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
+fi
+
+# KEYS-5 Review Focus 4: a client that cannot verify our scheme must get an
+# alert before ServerHello (P-256 identity vs an ed25519-only client).
+if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && [ "$TLS_IDENTITY_ALG" = "p256" ] && openssl version 2>/dev/null | grep -q '^OpenSSL 3'; then
+    if openssl s_client -connect "127.0.0.1:$FHIR_PORT" -tls1_3 -sigalgs ed25519 \
+        </dev/null >"$LOG_DIR/sigalgs-probe.log" 2>&1; then
+        echo "run_e2e: FAIL - ed25519-only client completed a handshake with a P-256 identity" >&2
+        CLIENT_RC=1
+    elif ! grep -qi "handshake failure" "$LOG_DIR/sigalgs-probe.log"; then
+        echo "run_e2e: FAIL - sigalgs probe did not end in handshake_failure ($LOG_DIR/sigalgs-probe.log)" >&2
+        CLIENT_RC=1
+    fi
+fi
+
+# KEYS-12: KeyUpdate in both directions mid-session, then application data.
+# s_client only recognises its "K" command in interactive mode (no -quiet /
+# -ign_eof), so stdin is held open with sleeps.
+if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && openssl version 2>/dev/null | grep -q '^OpenSSL 3'; then
+    { sleep 2; printf 'K\n'; sleep 2
+      printf 'GET /fhir/metadata HTTP/1.1\r\nHost: nexusai-device\r\nConnection: close\r\n\r\n'
+      sleep 5; } | openssl s_client -connect "127.0.0.1:$FHIR_PORT" -tls1_3 -msg \
+        -cert "$STATE_DIR/client.crt" -key "$STATE_DIR/client.key" \
+        -CAfile "$SERVER_CERT" >"$LOG_DIR/keyupdate-probe.log" 2>&1 || true
+    if [ "$(grep -c "KeyUpdate" "$LOG_DIR/keyupdate-probe.log")" -lt 2 ] \
+        || ! grep -q "HTTP/1.1 200" "$LOG_DIR/keyupdate-probe.log"; then
+        echo "run_e2e: FAIL - KeyUpdate probe (see $LOG_DIR/keyupdate-probe.log)" >&2
+        CLIENT_RC=1
+    fi
+fi
+
+# Require hybrid key agreement by default. Classical identities use migration
+# mode and additionally exercise X25519; the default image refuses X25519.
+if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && openssl version 2>/dev/null | grep -qE '^OpenSSL (3\.([5-9]|[1-9][0-9])|[4-9])'; then
+    for entry in "fhir:$FHIR_PORT" "mllp:$MLLP_PORT" "dicom:$DICOM_PORT" "phd:$PHD_PORT" "grpc:$GRPC_PORT"; do
+        name="${entry%%:*}"; port="${entry##*:}"
+        groups=(X25519MLKEM768)
+        if [ "$TLS_IDENTITY_ALG" != "mldsa65" ]; then groups+=(X25519); fi
+        for grp in "${groups[@]}"; do
+            probe="$LOG_DIR/pqc-probe-$name-$grp.log"
+            alpn=(); [ "$name" = "grpc" ] && alpn=(-alpn h2)
+            openssl s_client -connect "127.0.0.1:$port" -tls1_3 -groups "$grp" "${alpn[@]}" \
+                -cert "$STATE_DIR/client.crt" -key "$STATE_DIR/client.key" -CAfile "$SERVER_CERT" \
+                </dev/null >"$probe" 2>&1 || true
+            sleep 1
+            if ! grep -qE "Negotiated TLS1.3 group: $grp\$|(Peer|Server) Temp Key: $grp," "$probe"; then
+                echo "run_e2e: FAIL - $name:$port did not negotiate $grp (see $probe)" >&2
+                CLIENT_RC=1
+            fi
+        done
+        if [ "$TLS_IDENTITY_ALG" = "mldsa65" ]; then
+            probe="$LOG_DIR/pqc-probe-$name-X25519.log"
+            openssl s_client -connect "127.0.0.1:$port" -tls1_3 -groups X25519 \
+                -cert "$STATE_DIR/client.crt" -key "$STATE_DIR/client.key" -CAfile "$SERVER_CERT" \
+                </dev/null >"$probe" 2>&1 || true
+            if grep -qE "Negotiated TLS1.3 group: X25519$|(Peer|Server) Temp Key: X25519," "$probe"; then
+                echo "run_e2e: FAIL - $name:$port negotiated classical X25519 in the default image" >&2
+                CLIENT_RC=1
+            fi
+        fi
+    done
+elif [ "${E2E_ADVERSARIAL:-0}" != "1" ]; then
+    # Loud, not silent: a runner with OpenSSL < 3.5 (ubuntu-24.04 ships 3.0)
+    # produces no post-quantum evidence at all.
+    echo "run_e2e: SKIP - PQC-3 group probes need host OpenSSL >= 3.5 (have: $(openssl version 2>/dev/null))" >&2
+fi
+
+cleanup
+QEMU_PID=""
+
+if [ "$CLIENT_RC" -eq 0 ]; then
+    echo "run_e2e: PASS"
+else
+    echo "run_e2e: FAIL (clients rc=$CLIENT_RC; logs in $LOG_DIR)" >&2
+fi
+exit "$CLIENT_RC"

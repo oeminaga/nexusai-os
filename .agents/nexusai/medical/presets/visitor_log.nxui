@@ -1,0 +1,10 @@
+// Visitor log (2026-11-27).  Operational form; appends one line per entry.
+window "Visitor log" accent=blue
+  input #visitor "Visitor name" max=48
+  input #visiting "Visiting (patient or room)" max=48
+  select #relationship "Relationship" options="Family,Friend,Staff,Other" value=Family
+  input #time_in "Time in" max=16
+  row
+    button "Save" on=append:/var/medical/visitors.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

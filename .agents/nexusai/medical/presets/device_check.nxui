@@ -1,0 +1,10 @@
+// Device check (2026-11-27).  Operational form; appends one line per entry.
+window "Device check" accent=blue
+  input #device "Device ID" max=24
+  select #check "Check" options="Daily,Weekly,After use" value=Daily
+  select #result "Result" options="Pass,Fail" value=Pass
+  input #note "Note" max=64
+  row
+    button "Save" on=append:/var/medical/device_checks.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

@@ -1,0 +1,42 @@
+<div class="table-wrap">
+<table>
+  <caption>{{ requests.len() }} account-change requests (newest first). A pending request expires {{ ttl_days }} days after it was filed.</caption>
+  <thead><tr><th>Change</th><th>Account</th><th>Requested by</th><th>Status</th><th>Filed</th><th>Decision</th></tr></thead>
+  <tbody>
+  {% for request in requests %}
+    <tr>
+      <td data-label="Change">{{ request.action }}</td>
+      <td data-label="Account">{{ request.subject }}</td>
+      <td data-label="Requested by">{{ request.requested_by }}</td>
+      <td data-label="Status">{{ request.status }}{% if let Some(reason) = request.refusal_reason %}<p class="muted">{{ reason }}</p>{% endif %}</td>
+      <td data-label="Filed">{{ request.requested_at }}{% if request.pending %}<p class="muted">expires {{ request.expires_at }}</p>{% endif %}</td>
+      <td data-label="Decision">
+        {% if request.pending %}
+          {% if let Some(reason) = request.blocked_reason %}<p class="not-approvable">{{ reason }}</p>{% endif %}
+          {% if request.approvable %}
+          <form method="post" action="{{ request_base }}/{{ request.id }}/approve">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <button type="submit">Approve</button>
+          </form>
+          {% endif %}
+          {% if request.refusable %}
+          <form method="post" action="{{ request_base }}/{{ request.id }}/refuse">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <label for="reason-{{ request.id }}">Refusal reason</label>
+            <input id="reason-{{ request.id }}" name="reason" required maxlength="256">
+            <button class="secondary" type="submit">Refuse</button>
+          </form>
+          {% endif %}
+          {% if request.withdrawable %}
+          <form method="post" action="{{ request_base }}/{{ request.id }}/withdraw">
+            <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+            <button class="secondary" type="submit">Withdraw</button>
+          </form>
+          {% endif %}
+        {% else %}Decided{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

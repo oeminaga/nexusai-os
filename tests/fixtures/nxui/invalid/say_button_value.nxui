@@ -1,0 +1,3 @@
+// expect: 3 say-value
+window
+  button #a "A" on=say:{value}

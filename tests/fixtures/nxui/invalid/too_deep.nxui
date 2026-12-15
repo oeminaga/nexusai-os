@@ -1,0 +1,11 @@
+// expect: 11 too-deep
+window
+  col
+    col
+      col
+        col
+          col
+            col
+              col
+                col
+                  col

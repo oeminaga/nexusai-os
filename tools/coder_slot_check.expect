@@ -1,0 +1,110 @@
+#!/usr/bin/expect -f
+# Coder slot check (see tools/coder_slot_check.sh).
+# Args: <disk.img> <kernel> <log> <primary-lba> <coder-lba>
+set disk   [lindex $argv 0]
+set kernel [lindex $argv 1]
+set logf   [lindex $argv 2]
+set lba    [lindex $argv 3]
+set clba   [lindex $argv 4]
+set timeout 1800
+match_max 400000
+log_user 0
+log_file -noappend -a $logf
+
+spawn qemu-system-aarch64 -M virt -cpu host -accel hvf -smp 1 -m 6144 \
+    -display none -monitor none \
+    -drive if=none,file=$disk,format=raw,id=vdisk0,snapshot=on \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -serial stdio -kernel $kernel
+
+proc fail {msg} {
+    puts "coder-slot-check: FAIL $msg"
+    catch {send "\001x"}
+    exit 1
+}
+proc prompt {} {
+    expect {
+        -re {DigiCyst.*% } {}
+        timeout { fail "timeout waiting for the console prompt" }
+        eof { fail "QEMU exited" }
+    }
+}
+proc want {cmd pattern what} {
+    send "$cmd\r"
+    expect {
+        -re $pattern {}
+        timeout { fail "$what: no match for `$pattern` after `$cmd`" }
+        eof { fail "QEMU exited during `$cmd`" }
+    }
+    prompt
+    puts "coder-slot-check: ok   $what"
+}
+# The live model's family, as `llm route` prints the primary line.
+proc primary_line {} {
+    send "llm route\r"
+    expect {
+        -re {llm route: primary  = ([^\r\n]*)[\r\n]} { set line $expect_out(1,string) }
+        timeout { fail "llm route timeout" }
+    }
+    prompt
+    return $line
+}
+
+prompt
+after 3000
+set loaded 0
+for {set i 0} {$i < 300 && !$loaded} {incr i} {
+    send "llm status\r"
+    expect {
+        -re {LLM engine loaded=1} { set loaded 1 }
+        -re {LLM engine loaded=0} {}
+        timeout { fail "llm status timeout" }
+    }
+    prompt
+    if {!$loaded} { after 3000 }
+}
+if {!$loaded} { fail "primary model did not load" }
+set before [primary_line]
+puts "coder-slot-check: primary = $before"
+
+want "llm coder status" {coder slot empty} "empty slot reported"
+want "llm route" {synth    = local primary} "route: synthesis on the primary"
+# Three resident models are more than the QEMU image's 2 GiB budget.
+send "llm budget 6000\r"
+prompt
+want "llm coder open disk-blob:$lba" {coder slot load failed: pack-invalid} "the primary's own pack is refused"
+want "llm coder open disk-blob:$clba" {coder slot loaded family=} "coder pack loaded"
+want "llm coder status" {coder loaded family=} "status shows the coder"
+want "llm route" {synth    = coder slot} "route: synthesis on the coder slot"
+set mid [primary_line]
+if {$mid ne $before} { fail "primary changed after the coder load: `$mid`" }
+puts "coder-slot-check: ok   primary unchanged after the coder load"
+
+# Warm the plain synthesis prefix (lands in the CODER's snapshot store), then
+# ask for a script.
+want "agent synth warm plain" {agent: synth prefix warm} "plain prefix warmed on the coder"
+send "gui autostop 4000\r"
+prompt
+send "write a python script that prints the numbers 1 to 5\r"
+expect {
+    -re {console: synthesis model -> coder slot} {}
+    -re {console: phase -> close} { fail "the request closed without a coder section" }
+    timeout { fail "no coder section for the script request" }
+    eof { fail "QEMU exited during the script request" }
+}
+expect {
+    -re {console: phase -> close \[([^\]]*)\]} { set verdict $expect_out(1,string) }
+    timeout { fail "the script request did not close" }
+    eof { fail "QEMU exited during the script request" }
+}
+prompt
+puts "coder-slot-check: ok   script request authored in a coder section (close: $verdict)"
+set after_req [primary_line]
+if {$after_req ne $before} { fail "primary changed after synthesis: `$after_req`" }
+puts "coder-slot-check: ok   primary is the live model again"
+
+want "llm coder unload" {coder slot unloaded} "coder unloaded"
+want "llm route" {synth    = local primary} "route: back on the primary"
+puts "coder-slot-check: PASS"
+send "\001x"
+exit 0

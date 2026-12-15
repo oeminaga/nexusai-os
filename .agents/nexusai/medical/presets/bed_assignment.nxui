@@ -1,0 +1,10 @@
+// Bed assignment (2026-11-27).  Operational form; appends one line per entry.
+window "Bed assignment" accent=blue
+  input #bed "Bed" max=16
+  input #name "Patient name" max=48
+  input #mrn "MRN" max=24
+  select #status "Status" options="Assigned,Reserved,Cleaning,Free" value=Assigned
+  row
+    button "Save" on=append:/var/medical/beds.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

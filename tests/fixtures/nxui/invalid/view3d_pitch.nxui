@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window
+  view3d #v pitch=120

@@ -1,0 +1,31 @@
+#!/usr/bin/expect -f
+# Simpler test: use CLI video command to test MJPEG decoding
+set timeout 90
+log_file -noappend /tmp/vp_cli.txt
+
+spawn make run
+
+# Wait for secondary cores to be online
+expect {
+    "core 1 online" { }
+    timeout { puts "\n##TIMEOUT_BOOT"; exit 1 }
+}
+sleep 2
+
+# Wait for shell prompt
+expect {
+    -re {root.* % } { }
+    timeout { puts "\n##TIMEOUT_PROMPT"; exit 1 }
+}
+sleep 1
+
+# Try video mjpeg command (uses stream_mjpeg which calls jpeg decode directly)
+send "video mjpeg\r"
+sleep 5
+
+# Send ctrl-a x to kill QEMU
+send "\x01x"
+sleep 2
+
+puts "\n##DONE"
+exit 0

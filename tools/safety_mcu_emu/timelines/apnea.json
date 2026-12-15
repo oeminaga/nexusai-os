@@ -1,0 +1,5 @@
+{"note": "Breaths stop at 10 s and resume at 45 s.",
+ "events": [
+  {"at_ms": 10000, "breaths": false},
+  {"at_ms": 45000, "breaths": true}
+ ]}

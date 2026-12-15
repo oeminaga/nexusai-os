@@ -1,0 +1,1 @@
+{"summary": "Temperature view: core and skin temperature with 8 h trends and the change of core temperature over the last hour.", "keywords": ["temperature", "fever", "core temperature", "warming", "cooling", "monitor"], "family": "monitoring", "required": ["temp_core"], "demo_scenario": "normal"}

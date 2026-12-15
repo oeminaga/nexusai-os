@@ -1,0 +1,19 @@
+{
+  "comment": "Single source for zero-trust client scope bits. Bit values must equal the kernel SCOPE_* constants (src/kernel/session.rs, src/kernel/fhir.rs); tools/gen_zt_scope_table.py --check enforces it. Append-only: masks travel in signed NXCB bundles.",
+  "scopes": [
+    {"name": "HEALTH", "bit": 0, "label": "Health check", "const": "SCOPE_HEALTH", "source": "src/kernel/session.rs"},
+    {"name": "DEVICE_STATUS", "bit": 1, "label": "Device status", "const": "SCOPE_DEVICE_STATUS", "source": "src/kernel/session.rs"},
+    {"name": "AUDIT_READ", "bit": 2, "label": "Read audit log", "const": "SCOPE_AUDIT_READ", "source": "src/kernel/session.rs"},
+    {"name": "METRICS_STREAM", "bit": 3, "label": "Stream metrics", "const": "SCOPE_METRICS_STREAM", "source": "src/kernel/session.rs"},
+    {"name": "LOGS_STREAM", "bit": 4, "label": "Stream logs", "const": "SCOPE_LOGS_STREAM", "source": "src/kernel/session.rs"},
+    {"name": "INFERENCE_STREAM", "bit": 5, "label": "Stream inference", "const": "SCOPE_INFERENCE_STREAM", "source": "src/kernel/session.rs"},
+    {"name": "POLICY_WRITE", "bit": 6, "label": "Write policy", "const": "SCOPE_POLICY_WRITE", "source": "src/kernel/session.rs"},
+    {"name": "OTA_WRITE", "bit": 7, "label": "Write OTA updates", "const": "SCOPE_OTA_WRITE", "source": "src/kernel/session.rs"},
+    {"name": "DEVICE_ADMIN", "bit": 8, "label": "Device administration", "const": "SCOPE_DEVICE_ADMIN", "source": "src/kernel/session.rs"},
+    {"name": "FHIR_READ", "bit": 16, "label": "FHIR read", "const": "SCOPE_FHIR_READ", "source": "src/kernel/fhir.rs"},
+    {"name": "FHIR_WRITE", "bit": 17, "label": "FHIR write", "const": "SCOPE_FHIR_WRITE", "source": "src/kernel/fhir.rs"},
+    {"name": "FHIR_GRAPHQL", "bit": 18, "label": "FHIR GraphQL", "const": "SCOPE_FHIR_GRAPHQL", "source": "src/kernel/fhir.rs"},
+    {"name": "DICOM_QUERY", "bit": 19, "label": "DICOM query (C-FIND)", "const": "SCOPE_DICOM_QUERY", "source": "src/kernel/session.rs"},
+    {"name": "FHIR_PATIENT_READ", "bit": 20, "label": "FHIR patient data read", "const": "SCOPE_FHIR_PATIENT_READ", "source": "src/kernel/fhir.rs"}
+  ]
+}

@@ -1,0 +1,13 @@
+// Infusions (2026-11-27).  Infusions, event buttons and the timeline left; pressure and heart rate right.  Limits are the catalog limits (no lo/hi).
+window "Infusions" accent=green
+  alarm_bar
+  row
+    col gap=8
+      infusion src=infusion_1 label="Infusion 1"
+      infusion src=infusion_2 label="Infusion 2"
+      events options="Rate change,Bolus,Bag change,Stop"
+      timeline window=4h h=64
+    col gap=8
+      vital src=hr color=ecg label="HR ECG"
+      vital_group src=abp layout=bp color=art label="ABP"
+      trend src=abp window=4h color=art label="MAP 4h" h=120

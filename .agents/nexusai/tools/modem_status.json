@@ -1,0 +1,21 @@
+{
+  "name": "modem_status",
+  "description": "Cellular modem: SIM, registration, IP, signal.",
+  "parameters": {},
+  "cli_template": "modem status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is the cellular modem registered",
+    "show lte modem signal strength",
+    "which mobile carrier is the sim on"
+  ],
+  "tags": [
+    "cellular",
+    "modem",
+    "lte"
+  ],
+  "aliases": [
+    "cellular_status"
+  ]
+}

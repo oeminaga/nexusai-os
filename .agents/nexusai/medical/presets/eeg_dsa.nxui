@@ -1,0 +1,14 @@
+// EEG + DSA (spec §5, phase 3).  Montage left, spectrogram + indices right.
+window "EEG DSA" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave_stack src="eeg_fp1,eeg_f3,eeg_c3,eeg_o1" channels="Fp1,F3,C3,O1" speed=25 h=200 label="EEG"
+      strip src=eeg_fp1 seconds=10 h=80 label="Fp1 strip"
+    col
+      spectrogram src=eeg_fp1 fmax=30 palette=heat h=200 label="DSA Fp1"
+      grid cols=2
+        vital src=bis color=eeg label="BIS"
+        vital src=sef color=eeg label="SEF"
+        vital src=sr color=eeg label="SR"
+        vital src=sqi color=gray label="SQI"

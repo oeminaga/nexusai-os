@@ -1,0 +1,24 @@
+Init subqueue 0 binary
+
+main_cs@fffe1000{
+  MOVE48 d90, #0xFFDD7040
+  SET_SB_ENTRY #3, #0
+  MOVE48 d66, #0x0
+  HEAP_SET d66
+} // main_cs@fffe1000
+
+Init subqueue 1 binary
+
+main_cs@fffe1000{
+  MOVE48 d90, #0xFFDD7140
+  SET_SB_ENTRY #3, #0
+  MOVE48 d66, #0x0
+  HEAP_SET d66
+} // main_cs@fffe1000
+
+Init subqueue 2 binary
+
+main_cs@fffe1000{
+  MOVE48 d90, #0xFFDD7240
+  SET_SB_ENTRY #3, #0
+} // main_cs@fffe1000

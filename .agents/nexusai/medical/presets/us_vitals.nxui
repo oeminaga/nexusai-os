@@ -1,0 +1,9 @@
+// US with vitals (2026-11-27).  The frame left; three numerics right.
+window "US with vitals" accent=green
+  alarm_bar
+  row
+    image src=us_frame label="Ultrasound" h=376
+    col gap=8
+      vital src=hr color=ecg label="HR ECG"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital_group src=nibp layout=bp color=temp label="NIBP"

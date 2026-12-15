@@ -1,0 +1,130 @@
+name: certsvc-hardened-test
+
+# Hardened OpenBao test stack (production gate "OpenBao hardening", UCF
+# CR-008; SOC 2 CC6.1/CC6.6/CC6.7, ISO 27001 A.5.17/A.8.24).  Driven ONLY by
+# scripts/test-hardened.sh, which generates the throwaway TLS PKI, inits and
+# unseals OpenBao, writes deploy/openbao/certsvc-policy.hcl and the AppRole,
+# provisions the signer, revokes the root token and then runs the tests.
+#
+# Differences from docker-compose.yml (the dev stack):
+# - OpenBao is a normal server (no -dev): sealed at start, raft storage in a
+#   volume, TLS 1.3 only (deploy/openbao/openbao.hcl), audit device enabled
+#   by the script, no root token left at the end.
+# - certsvc authenticates with AppRole (role id from the environment, secret
+#   id from a FILE) and pins the OpenBao CA (CERTSVC_OPENBAO_CA_FILE); no
+#   CERTSVC_OPENBAO_TOKEN is passed.  CERTSVC_ENV=test with
+#   CERTSVC_ENFORCE_PROD_CHECKS=1 turns on every OpenBao production refusal
+#   (AppRole required, static token refused, root policy refused,
+#   verify-only signer, production issuer names) without the unrelated prod
+#   ceremony inputs (offline signer certificate, proxy and throttle keys).
+# - The database logins mirror docker-compose.yml: owner only for the
+#   one-shot `migrate`, the service serves as certsvc_serve.
+# Every credential here is test-only; the TLS and AppRole directories are
+# the script's mktemp directories, removed on exit.  Ports are loopback and
+# overridable: CERTSVC_HARDENED_{POSTGRES,OPENBAO,HTTP}_PORT.
+
+x-certsvc-build: &certsvc-build
+  context: .
+  dockerfile: Dockerfile
+  additional_contexts:
+    nxcert_bundle: ../../crates/nxcert-bundle
+
+# Every image is pinned as name:tag@sha256:<multi-arch INDEX digest> (index
+# lists linux/arm64 and linux/amd64; checked 2026-11-27 with `docker buildx
+# imagetools inspect`).  Change tag and digest together.  SOC 2 CC8.1,
+# ISO 27001 A.8.30, IEC 81001-5-1 §5.4.4 (supply chain).
+services:
+  postgres:
+    image: postgres:16.4-bookworm@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
+    environment:
+      POSTGRES_USER: certsvc
+      POSTGRES_PASSWORD: certsvc-hardened-test-only
+      POSTGRES_DB: certsvc
+      CERTSVC_SERVE_PASSWORD: certsvc-serve-hardened-test-only
+    ports:
+      - "127.0.0.1:${CERTSVC_HARDENED_POSTGRES_PORT:-55470}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/postgres/10-serve-role.sh:/docker-entrypoint-initdb.d/10-serve-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U certsvc -d certsvc"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  serve-role:
+    image: postgres:16.4-bookworm@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
+    entrypoint: ["bash", "/serve-role.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: certsvc
+      PGDATABASE: certsvc
+      PGPASSWORD: certsvc-hardened-test-only
+      CERTSVC_SERVE_PASSWORD: certsvc-serve-hardened-test-only
+    volumes:
+      - ./deploy/postgres/10-serve-role.sh:/serve-role.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  migrate:
+    build: *certsvc-build
+    command: ["migrate"]
+    environment:
+      CERTSVC_ENV: test
+      CERTSVC_MIGRATE_DATABASE_URL: postgres://certsvc:certsvc-hardened-test-only@postgres:5432/certsvc
+    depends_on:
+      serve-role:
+        condition: service_completed_successfully
+    restart: "no"
+
+  openbao:
+    image: openbao/openbao:2.4.0@sha256:e32efa32d85567a7ff02ff91cd6e10da1bff809287db5cedfd9373c83437a80c
+    # A normal server.  The image entrypoint's `server` shortcut injects the
+    # -dev-* flags and the whole /openbao/config directory, so the binary
+    # and the one config file are named explicitly.
+    command: ["bao", "server", "-config=/openbao/hardened/openbao.hcl"]
+    environment:
+      # For the in-container `bao` CLI (script and healthcheck) only.
+      BAO_ADDR: https://127.0.0.1:8200
+      BAO_CACERT: /openbao/tls/ca.pem
+    ports:
+      - "127.0.0.1:${CERTSVC_HARDENED_OPENBAO_PORT:-58230}:8200"
+    volumes:
+      - ./deploy/openbao/openbao.hcl:/openbao/hardened/openbao.hcl:ro
+      - ${CERTSVC_HARDENED_TLS_DIR:?run scripts/test-hardened.sh}:/openbao/tls:ro
+      - openbao-data:/openbao/file
+    # Healthy = initialised AND unsealed (`bao status` exits 2 while sealed).
+    healthcheck:
+      test: ["CMD", "bao", "status"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+
+  certsvc:
+    build: *certsvc-build
+    environment:
+      CERTSVC_DATABASE_URL: postgres://certsvc_serve:certsvc-serve-hardened-test-only@postgres:5432/certsvc
+      CERTSVC_ENV: test
+      CERTSVC_ENFORCE_PROD_CHECKS: "1"
+      CERTSVC_OPENBAO_ADDR: https://openbao:8200
+      CERTSVC_OPENBAO_CA_FILE: /run/certsvc/tls/ca.pem
+      CERTSVC_OPENBAO_ROLE_ID: ${CERTSVC_HARDENED_ROLE_ID:-}
+      CERTSVC_OPENBAO_SECRET_ID_FILE: /run/certsvc/approle/secret-id
+      CERTSVC_BUNDLE_SIGNER: openbao
+      CERTSVC_LISTEN_ADDR: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:${CERTSVC_HARDENED_HTTP_PORT:-58110}:8080"
+    volumes:
+      - ${CERTSVC_HARDENED_TLS_DIR:?run scripts/test-hardened.sh}/ca.pem:/run/certsvc/tls/ca.pem:ro
+      - ${CERTSVC_HARDENED_APPROLE_DIR:?run scripts/test-hardened.sh}:/run/certsvc/approle:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      openbao:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  openbao-data:

@@ -1,0 +1,61 @@
+// NexusAI OS — Attestation service (UCF BOOT-001).
+//
+// Frameworks: SOC2 CC6.6 + CC7.1, ISO 27001 A.5.30 + A.8.32,
+//             HIPAA §164.312(c)(1), IEC 81001-5-1 §5.4.4 + §5.4.5,
+//             FDA premarket §VI.B + §VI.C, NIST SP 800-193,
+//             ARM PSA Trusted Boot.
+//
+// Service paths:
+//   /nexusai.attest.v1/Pubkey   — handler TODO
+//   /nexusai.attest.v1/Quote    — handler TODO
+//
+// Today the same operations are reachable via REST
+// (GET /api/v1/attest/pubkey, partially) and the GraphQL endpoint
+// (operationName "AttestationPubkey" / "AttestationQuote").  Once the
+// gRPC handlers register via grpc::register_service_scoped this proto
+// becomes the canonical machine-readable contract.
+//
+// Required scope: SCOPE_DEVICE_STATUS.
+// mTLS: required.
+
+syntax = "proto3";
+
+package nexusai.attest.v1;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/attest/v1;attestv1";
+
+service Attestation {
+  // Return the platform attestation public key (32-byte raw Ed25519).
+  // Use for offline verification of attestation quotes.
+  rpc Pubkey(PubkeyRequest) returns (PubkeyResponse);
+
+  // Sign a quote covering all 8 PCRs and the caller's nonce.
+  rpc Quote(QuoteRequest) returns (Quote);
+}
+
+message PubkeyRequest {}
+
+message PubkeyResponse {
+  // 32-byte raw Ed25519 pubkey (RFC 8032 encoding).
+  bytes pubkey = 1;
+}
+
+message QuoteRequest {
+  // 8-byte nonce supplied by the caller.  The signature covers
+  // SHA-256(pcrs[0..8] || nonce) so a verifier with `pubkey` can
+  // confirm the device produced this quote in response to *their* nonce.
+  bytes nonce = 1;
+}
+
+message Quote {
+  // 8 PCR slots, each 32-byte SHA-256.  Slot semantics match PSA
+  // Initial Attestation Service / TPM 2.0.
+  repeated bytes pcrs = 1;
+
+  // Echo of the nonce that was signed — operators can self-check the
+  // quote was generated for the right challenge.
+  bytes nonce = 2;
+
+  // 64-byte Ed25519 signature over SHA-256(pcrs || nonce).
+  bytes signature = 3;
+}

@@ -1,0 +1,13 @@
+{
+ "summary": "Surgical safety checklist (sign in, time out, sign out) with counts and notes, saved to the device.",
+ "keywords": [
+  "checklist",
+  "surgical safety",
+  "time out",
+  "sign out",
+  "who",
+  "counts"
+ ],
+ "family": "form",
+ "required": []
+}

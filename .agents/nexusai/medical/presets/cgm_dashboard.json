@@ -1,0 +1,15 @@
+{
+ "summary": "Glucose: trend, time-in-range histogram, target bar and rate of change.",
+ "keywords": [
+  "cgm",
+  "glucose",
+  "diabetes",
+  "time in range",
+  "sugar"
+ ],
+ "family": "monitoring",
+ "required": [
+  "cgm"
+ ],
+ "demo_scenario": "home"
+}

@@ -1,0 +1,17 @@
+{
+ "summary": "Neuro: EEG channels, ICP wave and ICP/CPP, BIS/SEF/SR.",
+ "keywords": [
+  "neuro",
+  "icp",
+  "cpp",
+  "eeg",
+  "brain",
+  "intracranial"
+ ],
+ "family": "monitoring",
+ "required": [
+  "icp",
+  "cpp"
+ ],
+ "demo_scenario": "neuro"
+}

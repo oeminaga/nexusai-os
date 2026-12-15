@@ -1,0 +1,16 @@
+{
+  "name": "console_tail",
+  "description": "Last console log lines.",
+  "parameters": {},
+  "cli_template": "tail /var/log/console.log",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "last lines of the console log",
+    "tail the console output"
+  ],
+  "tags": [
+    "log"
+  ],
+  "aliases": []
+}

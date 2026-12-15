@@ -1,0 +1,6 @@
+// Ruling 6: a vital and a trend of the same signal need no #id.
+window "Trend ids"
+  vital src=hr
+  trend src=hr window=1h
+  trend_table src="hr,spo2"
+  vital src=spo2

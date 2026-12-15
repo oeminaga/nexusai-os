@@ -1,0 +1,183 @@
+# NexusAI OS Management — GraphQL schema.
+#
+# The kernel runs a **persisted-query** dispatcher rather than a full
+# GraphQL parser: clients send the standard GraphQL HTTP envelope
+# (`{"operationName": "...", "variables": {...}}`), the kernel matches
+# the operation by name, and only the operations catalogued below are
+# executed.  Free-form queries are ignored.
+#
+# Why persisted-query: hosting an arbitrary-query GraphQL parser in a
+# no_std bare-metal kernel is a 2k+ LOC undertaking with significant
+# attack surface.  Persisted operations give MDM clients the typed,
+# graph-shaped query model they want without that risk.
+#
+# Each operation declares the scope bitmask it requires; the request
+# fails with FORBIDDEN if the client's mTLS-bound scope does not match.
+#
+# Cross-references:
+#   docs/api/openapi.yaml         — REST equivalents + same auth model.
+#   docs/MGMT_CHANNELS.md         — full channel + RBAC overview.
+#   src/kernel/mgmt_api.rs        — kernel-side dispatcher.
+#   tools/compliance/mdm_sample_client.py — example MDM integration.
+
+# ───────────────────────── Types ─────────────────────────────────────────────
+
+type DeviceStatus {
+  deviceId: String!
+  kernelVersion: String!
+  uptimeSecs: Int!
+  sshHostKeyFp: String!
+  opsBundleStatus: OpsBundleStatus!
+  attestationPubkeyPresent: Boolean!
+}
+
+enum OpsBundleStatus {
+  INSTALLED
+  MISSING
+  MALFORMED
+}
+
+type AuditEntry {
+  timestamp: Int!
+  userId: Int!
+  action: AuditAction!
+  resource: String!
+  result: AuditResult!
+  dataHash: Int!
+}
+
+enum AuditAction {
+  AUTH_ATTEMPT
+  AUTH_SUCCESS
+  AUTH_FAILURE
+  DATA_READ
+  DATA_WRITE
+  DATA_DELETE
+  CONFIG_CHANGE
+  ROLE_CHANGE
+  WEBHOOK_SEND
+  IMAGE_PROCESS
+  SESSION_CREATED
+  SESSION_REFRESHED
+  SESSION_REVOKED
+  SESSION_EXPIRED
+  MFA_ENROLL
+  MFA_VERIFY
+  CAPABILITY_DENY
+  NET_DENY
+  DLP_BLOCK
+}
+
+enum AuditResult {
+  SUCCESS
+  FAILURE
+  DENIED
+}
+
+type AttestationQuote {
+  pcrs: [String!]!     # 8 entries; each is a 32-byte SHA-256 hex string.
+  nonceHex: String!
+  signatureHex: String!
+}
+
+type ManifestInstallResult {
+  installedVersion: Int!
+}
+
+type OtaStageResult {
+  stagedSlot: Slot!
+  stagedVersion: Int!
+}
+
+enum Slot {
+  A
+  B
+}
+
+# ───────────────────────── Queries ───────────────────────────────────────────
+
+type Query {
+  """
+  Device status — required scope: SCOPE_DEVICE_STATUS.
+  Operation name: `DeviceStatus`.
+  """
+  deviceStatus: DeviceStatus!
+
+  """
+  Recent audit entries — required scope: SCOPE_AUDIT_READ.
+  Operation name: `AuditEntries`.
+  """
+  auditEntries(count: Int = 100): [AuditEntry!]!
+
+  """
+  Platform attestation pubkey — required scope: SCOPE_DEVICE_STATUS.
+  Operation name: `AttestationPubkey`.  Returns the 32-byte raw
+  Ed25519 pubkey hex-encoded.
+  """
+  attestationPubkey: String!
+}
+
+# ───────────────────────── Mutations ─────────────────────────────────────────
+
+# NOT IMPLEMENTED (2026-09-29): every mutation returns NOT_IMPLEMENTED (src/kernel/mgmt_api.rs), and the /graphql route itself is not served until mgmt_api::init() gets a caller.
+type Mutation {
+  """
+  Sign an attestation quote with the caller-supplied 8-byte nonce.
+  Required scope: SCOPE_DEVICE_STATUS.
+  Operation name: `AttestationQuote`.
+  """
+  attestationQuote(nonceHex: String!): AttestationQuote!
+
+  """
+  Install a signed net-policy manifest (NET-001).  The manifest blob is
+  passed base64-encoded in `manifestB64`.
+  Required scope: SCOPE_POLICY_WRITE.  Step-up MFA required.
+  Operation name: `InstallNetPolicy`.
+  """
+  installNetPolicyManifest(manifestB64: String!): ManifestInstallResult!
+
+  """
+  Install a signed sandbox manifest (SBX-001).
+  Required scope: SCOPE_POLICY_WRITE.  Step-up MFA required.
+  Operation name: `InstallSandboxManifest`.
+  """
+  installSandboxManifest(manifestB64: String!): ManifestInstallResult!
+
+  """
+  Stage a signed kernel artefact into the inactive UPD-001 slot.
+  Required scope: SCOPE_OTA_WRITE.  Step-up MFA required.
+  Operation name: `OtaStage`.
+  """
+  otaStage(version: Int!, artefactB64: String!): OtaStageResult!
+
+  """
+  Mark the staged image as pending-boot.  After reboot the device runs
+  the staged kernel; rollback fires unless `otaConfirm` is called within
+  the watchdog window.
+  Required scope: SCOPE_OTA_WRITE.  Step-up MFA required.
+  Operation name: `OtaMarkPending`.
+  """
+  otaMarkPending: Boolean!
+
+  """
+  Confirm successful boot of the staged image — cancels the rollback
+  watchdog.
+  Required scope: SCOPE_OTA_WRITE.  Step-up MFA required.
+  Operation name: `OtaConfirm`.
+  """
+  otaConfirm: Boolean!
+}
+
+# ─── Operation catalogue (used by the kernel-side dispatcher) ────────────────
+#
+#   Operation name          Scope                    Step-up MFA
+#   ──────────────────────  ────────────────────────  ───────────
+#   DeviceStatus            SCOPE_DEVICE_STATUS       no
+#   AuditEntries            SCOPE_AUDIT_READ          no
+#   AttestationPubkey       SCOPE_DEVICE_STATUS       no
+#   AttestationQuote        SCOPE_DEVICE_STATUS       no
+#   InstallNetPolicy        SCOPE_POLICY_WRITE        yes
+#   InstallSandboxManifest  SCOPE_POLICY_WRITE        yes
+#   OtaStage                SCOPE_OTA_WRITE           yes
+#   OtaMarkPending          SCOPE_OTA_WRITE           yes
+#   OtaConfirm              SCOPE_OTA_WRITE           yes

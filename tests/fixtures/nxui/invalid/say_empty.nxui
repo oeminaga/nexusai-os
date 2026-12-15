@@ -1,0 +1,3 @@
+// expect: 3 bad-say
+window
+  button #a "A" on=say:

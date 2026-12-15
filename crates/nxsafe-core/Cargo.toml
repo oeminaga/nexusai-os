@@ -1,0 +1,18 @@
+[package]
+name = "nxsafe-core"
+version = "0.1.0"
+edition = "2021"
+# Same floor as nxsafe-link; re-check when the Ferrocene release is chosen.
+rust-version = "1.82"
+license = "GPL-2.0-only"
+publish = false
+description = "Alarm core of the ICU monitor's safety MCU: hardware-independent, shared by firmware and emulator"
+
+# The link crate is the ONLY dependency (spec: no_std, no alloc, no unsafe).
+[dependencies]
+nxsafe-link = { path = "../nxsafe-link", version = "0.1.0" }
+
+# Reference crypto for the tests' Platform; never linked into the library.
+[dev-dependencies]
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }

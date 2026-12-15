@@ -1,0 +1,4 @@
+// Case board (2026-11-05, spec §5).  OR overview: per room the case phase, elapsed time and worst alarm.
+window "Case board" accent=green
+  alarm_bar
+  bed_grid beds=4 mode=case

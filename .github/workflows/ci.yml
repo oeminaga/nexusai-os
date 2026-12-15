@@ -1,0 +1,565 @@
+name: ci
+
+# CI gap plan (docs/superpowers/plans/2026-09-29-gap-ci-truth.md), Task 5.
+# Controls: SOC2 CC7.1/CC8.1; IEC 62304 §5.5.5, §5.6.2, §5.7.4, §8.1.2;
+# IEC 81001-5-1 §5.5.4; ISO 27001 A.8.25, A.8.29.
+#
+# Runner choice (2026-09-29): every job that builds an integration test runs
+# on ubuntu-24.04-arm.  Cargo builds the package's bins for integration tests,
+# so src/main.rs is compiled for the HOST, and src/arch/aarch64.rs carries
+# unconditional aarch64 asm! — the old x86_64 test job could never pass.
+# aarch64 Linux also executes the cfg(target_arch = "aarch64") host tests.
+# All `uses:` are SHA-pinned (tools/ci/check_workflow_policy.py); refresh a pin
+# with `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci-tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - run: pip install -r tools/ci/requirements-ci.txt
+      - run: python3 -m unittest discover -s tools/ci/tests -v
+      - run: python3 tools/ci/check_workflow_policy.py
+      - run: python3 tools/ci/check_include_targets.py
+      - run: python3 tools/ci/check_dead_inline_tests.py
+      - run: python3 tools/ci/check_tree_hygiene.py
+      # Open-source launch gates (2026-10-31): site claims/links and THIRD_PARTY.md coverage.
+      - run: python3 tools/ci/check_site.py
+      - run: python3 tools/ci/check_third_party.py
+      - run: python3 tools/ci/check_license_integrity.py
+      - run: python3 tests/python/test_check_license_integrity.py
+      # Image library (2026-11-01): manifest validation, generator and tool tests.
+      - run: python3 tools/ci/check_images.py
+      - run: python3 tests/python/test_check_images.py
+      - run: python3 tests/python/test_gen_site.py
+      - run: python3 tests/python/test_images_tools.py
+      - run: python3 tests/python/test_check_site.py
+      - run: python3 tests/python/test_check_third_party.py
+
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: ./.github/actions/setup-micropython
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo build --locked --target aarch64-unknown-none
+      - run: cargo build --locked --target aarch64-unknown-none --no-default-features
+
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - run: cargo fmt --check
+
+  clippy-strict:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Clippy (correctness blocks; everything else ratcheted by tools/ci/lint_ratchet.py)
+        run: |
+          # Target selection: --bins, not --all-targets (the std-only host test
+          # crates cannot link for aarch64-unknown-none); the test crates are
+          # linted on the host target in the last command.
+          # JSON output feeds the ratchet; on a correctness error the rendered
+          # diagnostics are printed so the failure stays readable.
+          cargo clippy --locked --target aarch64-unknown-none --no-default-features --bins --message-format=json -- \
+            -D clippy::correctness -W clippy::suspicious -W clippy::perf -W clippy::pedantic \
+            -W unsafe_op_in_unsafe_fn -W clippy::undocumented_unsafe_blocks \
+            -A clippy::module_name_repetitions > clippy.json || {
+            python3 -c 'import json,sys; [print(m["message"]["rendered"]) for m in map(json.loads, (l for l in open("clippy.json") if l.startswith("{"))) if m.get("reason") == "compiler-message" and m["message"]["level"] == "error"]'
+            exit 1
+          }
+          python3 tools/ci/lint_ratchet.py --clippy-json clippy.json --baseline tools/ci/lint_baseline.json
+          cargo clippy --locked --target "$HOST_TARGET" --tests -- -D clippy::correctness
+
+  check:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo check --locked --target aarch64-unknown-none --no-default-features
+
+  test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Host test crates (every [[test]] target)
+        shell: bash
+        run: |
+          mkdir -p dist/evidence/parts
+          set +e
+          cargo test --locked --target "$HOST_TARGET" --tests 2>&1 | tee host-tests.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          python3 tools/ci/record_results.py libtest --suite host:cargo-test \
+            --log host-tests.log --exit-code "$rc" --out dist/evidence/parts/host-tests.json
+          exit "$rc"
+      # Safety link protocol crate (crates/nxsafe-link, IEC 62304 Class C):
+      # a workspace member the root `--tests` run does not cover.
+      - name: Safety link crate (host tests + bare-metal build + no-panic gate)
+        shell: bash
+        env:
+          # What the append-only rule is held against: the PR base, or the
+          # commit the branch pointed at before this push.
+          TABLE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          cargo test --locked --target "$HOST_TARGET" -p nxsafe-link -p nxsafe-core
+          cargo build --locked -p nxsafe-link -p nxsafe-core --target aarch64-unknown-none
+          cargo clippy --locked -p nxsafe-link -p nxsafe-core --target aarch64-unknown-none -- -D warnings
+          # Safety MCU emulator: the real alarm core driven by the kernel's
+          # vitals simulator, end to end (own lockfile, host only).
+          cargo test --locked --manifest-path tools/safety_mcu_emu/Cargo.toml --target "$HOST_TARGET"
+          # The signal table must match the medical catalog it is generated from.
+          python3 tools/gen_safety_signal_table.py --check
+          # ...and may only be appended to: its indices are wire protocol and
+          # MCU stored settings (IEC 62304 8.1.2).  The checkout is shallow,
+          # so fetch the one base commit to compare with.
+          if [ -n "$TABLE_BASE_SHA" ] && [ "$TABLE_BASE_SHA" != "0000000000000000000000000000000000000000" ] \
+             && git fetch --quiet --depth=1 origin "$TABLE_BASE_SHA"; then
+            python3 tools/gen_safety_signal_table.py --check --against "$TABLE_BASE_SHA"
+          else
+            echo "::warning::safety signal table: no base commit to compare with; append-only check skipped"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: evidence-host-tests, path: dist/evidence/parts/ }
+
+  coverage:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      # A job-level block REPLACES the workflow defaults: without contents:
+      # read the private-repo checkout fails ("repository not found",
+      # run 31730423392, 2026-08-13).
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - run: cargo install --locked cargo-llvm-cov
+      - name: Run coverage (all host test crates)
+        run: |
+          bash tools/ci/llvm_cov_tests_only.sh "$HOST_TARGET" coverage.json
+      - name: Coverage gate (src-only, reachable-src ratchet, per-file floors)
+        shell: bash
+        run: |
+          python3 tools/ci/coverage_gate.py --json coverage.json --lcov coverage.lcov | tee coverage-gate.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: coverage-gate, path: coverage-gate.txt }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: coverage-json, path: coverage.json }
+
+  cargo-deny:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      # Pinned: cargo-deny 0.22 (2026-11) no longer takes `check --config`;
+      # 0.19.4 is the version the certsvc gate was verified with.
+      - run: cargo install --locked cargo-deny@0.19.4
+      - run: cargo deny check
+      # certsvc is a separate host crate with its own lockfile (gate I7).
+      - run: cargo deny --manifest-path server/certsvc/Cargo.toml check --config server/certsvc/deny.toml
+
+  cargo-audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - run: cargo install --locked cargo-audit
+      - run: cargo audit --json > audit.json
+      # certsvc lockfile (gate I7); ignore list lives in server/certsvc/scripts/supply-chain.sh.
+      - run: bash server/certsvc/scripts/supply-chain.sh audit-json "$GITHUB_WORKSPACE/audit-certsvc.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: cargo-audit, path: "audit.json\naudit-certsvc.json" }
+
+  gitleaks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  sbom:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - name: Install SBOM tools
+        run: |
+          cargo install --locked cargo-cyclonedx
+          cargo install --locked cargo-sbom
+      - name: Generate SBOM
+        run: bash tools/compliance/generate_sbom.sh "${GITHUB_SHA::8}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: "sbom-${{ github.sha }}", path: dist/sbom/ }
+
+  semgrep:
+    runs-on: ubuntu-24.04
+    container: returntocorp/semgrep
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # `semgrep ci` rejects --error/--strict (run 31730423392); `scan --error`
+      # exits non-zero on findings.
+      - run: semgrep scan --error --config auto --config p/rust --config p/security-audit
+
+  ucf-drift:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - run: pip install -r tools/ci/requirements-ci.txt
+      # UCF truth gate (TRUTH workstream, 2026-09-29; SOC2 CC4.1, ISO 27001
+      # A.5.37, IEC 62304 §8.1.2). Unfiltered on purpose: a code-only PR that
+      # renames a cited source file must fail here, and hand-edited
+      # cross-walks must fail even when no compliance path changed.
+      - run: python3 tests/python/test_ucf_export.py
+      - run: python3 tools/compliance/ucf_export.py --check
+
+  # Documentation truth gate (TRUTH workstream, 2026-09-29; IEC 62304 §5.8.8,
+  # ISO 13485 §4.2.4, SOC2 CC2.2). Runs the checks enabled in
+  # tools/docs/doc_truth.py DEFAULT_CHECKS plus the host tests of the gate
+  # tools; unfiltered so a code change that orphans a doc claim fails.
+  doc-truth:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - run: pip install -r tools/ci/requirements-ci.txt
+      - run: python3 tests/python/test_doc_truth.py
+      - run: python3 tests/python/test_python_shim_truth.py
+      - run: python3 tests/python/test_medical_cli_truth.py
+      - run: python3 tests/python/test_test_inventory.py
+      - run: python3 tools/compliance/test_inventory.py --check
+      - run: python3 tools/docs/doc_truth.py --check
+
+  # Moved from security-nightly.yml, where `if: pull_request` inside a
+  # schedule-only workflow meant it never ran (testing-ci-release-20).
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
+        with:
+          fail-on-severity: moderate
+          deny-licenses: GPL-2.0, GPL-3.0, AGPL-1.0, AGPL-3.0
+
+  feature-matrix-ids:
+    runs-on: ubuntu-24.04
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: ids
+        run: echo "ids=$(python3 tools/ci/run_feature_matrix.py --list)" >> "$GITHUB_OUTPUT"
+
+  feature-matrix:
+    needs: feature-matrix-ids
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.feature-matrix-ids.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: ./.github/actions/setup-micropython
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with: { key: "${{ matrix.id }}" }
+      - name: cargo (${{ matrix.id }})
+        shell: bash
+        run: |
+          mkdir -p dist/evidence/parts
+          set +e
+          python3 tools/ci/run_feature_matrix.py --id "${{ matrix.id }}" 2>&1 | tee matrix.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          python3 tools/ci/record_results.py make --suite "build:${{ matrix.id }}" \
+            --exit-code "$rc" --log matrix.log --out "dist/evidence/parts/build-${{ matrix.id }}.json"
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: "evidence-build-${{ matrix.id }}", path: dist/evidence/parts/ }
+
+  subcrates:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+        with: { toolchain-override: nightly-2026-09-15 }
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            boot/rk3588-skeleton -> target
+            tools/miot-provision -> target
+            fuzz -> target
+      - name: RK3588 EL3 skeleton (strict-align, its own .cargo/config.toml)
+        working-directory: boot/rk3588-skeleton
+        env:
+          # Public half of the COMMITTED OTA test fixture key
+          # (tests/fixtures/ota/fixture_ed.pub) — CI compile input only,
+          # never a production root of trust.
+          NEXUSAI_BOOT_PUBKEY: 8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c
+        run: |
+          cargo build --locked --release
+          cargo build --locked --release --features bl31-boot,verified-boot
+          cargo clippy --locked --release --features bl31-boot,verified-boot -- -D clippy::correctness
+          # PQC-4b: post-quantum-required skeleton with the COMMITTED public
+          # boot fixture anchor (tests/fixtures/bootimage/README.md) — compile
+          # input only, exercises build.rs + the const-assert + the ml-dsa tree.
+          NEXUSAI_BOOT_MLDSA65_PUBKEY_PATH=$GITHUB_WORKSPACE/tests/fixtures/bootimage/fixture_boot_mldsa65.pub \
+            cargo build --locked --release --features bl31-boot,verified-boot,verified-boot-pq
+      - name: miot-provision (host CLI)
+        working-directory: tools/miot-provision
+        run: |
+          cargo build --locked
+          cargo test --locked
+      - name: cargo-fuzz targets compile
+        working-directory: fuzz
+        run: |
+          cargo install --locked cargo-fuzz
+          cargo +nightly-2026-09-15 fuzz build
+
+  # Certificate service (Plan C, docs/superpowers/plans/2026-11-24-certsvc.md,
+  # design call 10): the nxcert-bundle host tests (Plan A regression; a
+  # workspace member the root `--tests` run does not cover) and the whole
+  # certsvc integration matrix — tenant isolation, quota, two-person approval,
+  # CSR checks, renewal, revocation, bundle sequence, audit tamper detection —
+  # against real PostgreSQL + OpenBao dev-mode containers.  `make
+  # test-certsvc` creates and removes its own `certsvc-test` Compose project
+  # with disposable test-only credentials.  The QEMU board end to end against
+  # this stack is Plan D and stays local-only.
+  # Production gates (docs/superpowers/specs/2026-11-27-certsvc-production-gates-design.md):
+  # supply chain (deny + audit, one ignore list), the role split
+  # (scripts/test.sh asserts the container serves as certsvc_serve and prod
+  # refuses the owner login, then SIGTERM drains), and the hardened OpenBao
+  # stack (scripts/test-hardened.sh: AppRole, least-privilege policy, TLS 1.3,
+  # 13 counted 403s).  scripts/ci-local.sh replays these steps in an arm64
+  # Linux container; the first real runner run is still pending.  Compose
+  # projects certsvc-test and certsvc-hardened-test, images pinned by digest.
+  # Controls: SOC2 CC6.1/CC7.1/CC7.2/CC8.1; ISO 27001 A.8.8, A.8.15, A.8.24,
+  # A.8.29, A.8.30.
+  certsvc:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: |
+            . -> target
+            server/certsvc -> target
+      - name: nxcert-bundle host tests
+        run: cargo test --locked -p nxcert-bundle --features alloc --target "$HOST_TARGET"
+      - name: certsvc format + clippy correctness
+        working-directory: server/certsvc
+        run: |
+          cargo fmt --check
+          cargo clippy --locked -- -D clippy::correctness
+      # Both TLS provider variants build and compile their tests; the ring-free
+      # one (`--no-default-features --features tls-rustcrypto`) must have no
+      # ring in its normal graph (review I2/M2, 2026-11-28).
+      - name: certsvc TLS provider variants (ring default + ring-free check)
+        run: bash server/certsvc/scripts/ring-free-check.sh
+      # Our own clean-room sync_wrapper (2026-11-28, licence removal), patched
+      # in through [patch.crates-io]; its own lockfile, certsvc's target dir.
+      - name: certsvc third_party/sync_wrapper tests
+        working-directory: server/certsvc/third_party/sync_wrapper
+        run: |
+          cargo fmt --check
+          CARGO_TARGET_DIR=../../target cargo test --locked --all-features
+      # cargo-deny + cargo-audit with the ignore list of scripts/supply-chain.sh
+      # (drift-checked against deny.toml).  cargo-audit gets its own advisory
+      # database path: cargo-deny's layout under ~/.cargo clashes with it.
+      - name: certsvc supply chain (cargo-deny + cargo-audit)
+        env:
+          CARGO_AUDIT_DB: ${{ runner.temp }}/cargo-audit-db
+        # Tool versions pinned (the ones the gate was verified with): an
+        # unpinned cargo-deny 0.22 broke `check --config` (ci-local 2026-11-27).
+        run: |
+          cargo install --locked cargo-deny@0.19.4 cargo-audit@0.22.1
+          bash server/certsvc/scripts/supply-chain.sh
+      # scripts/test.sh = `make test-certsvc` plus the serving-login checks
+      # (container sessions are certsvc_serve; prod refuses the owner login).
+      - name: certsvc integration matrix (disposable Compose stack)
+        run: bash server/certsvc/scripts/test.sh
+      - name: certsvc hardened OpenBao stack (disposable Compose stack)
+        run: bash server/certsvc/scripts/test-hardened.sh
+
+  qemu:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: ./.github/actions/setup-micropython
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Install QEMU, OpenSSH client and the project venv
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-arm openssh-client python3-venv
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r tools/ci/requirements-ci.txt
+      - name: QEMU scenarios and medical mTLS e2e
+        shell: bash
+        run: |
+          mkdir -p dist/evidence/parts
+          status=0
+          for t in test-cli test-fw test-sshd test-ota-delivery test-agent-route test-medical-e2e; do
+            set +e
+            make "$t" 2>&1 | tee "$t.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            python3 tools/ci/record_results.py make --suite "qemu:$t" --exit-code "$rc" \
+              --log "$t.log" --out "dist/evidence/parts/qemu-$t.json"
+            [ "$rc" -eq 0 ] || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: evidence-qemu, path: dist/evidence/parts/ }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: qemu-serial-logs
+          path: |
+            test-*.log
+            .state/*serial*.log
+            .state/medical_test_env/logs/
+
+  qemu-platform:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: ./.github/actions/setup-micropython
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Install QEMU, OpenSSH client and the project venv
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-arm openssh-client python3-venv
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r tools/ci/requirements-ci.txt
+      # Sibling-plan QEMU regressions (NET/TIME/ENT/KEYS/FAULT/SVC), split from
+      # `qemu` so neither job exceeds its timeout (CI final review I1, 2026-10-01).
+      - name: Platform QEMU regressions
+        shell: bash
+        run: |
+          mkdir -p dist/evidence/parts
+          status=0
+          for t in test-net-routing test-time test-rng test-ssh-identity test-ssh-rekey test-signed-config test-fault-response test-fault-seed-gate test-svc-cli test-svc-liveness test-python-shim-truth; do
+            set +e
+            make "$t" 2>&1 | tee "$t.log"
+            rc=${PIPESTATUS[0]}
+            set -e
+            python3 tools/ci/record_results.py make --suite "qemu:$t" --exit-code "$rc" \
+              --log "$t.log" --out "dist/evidence/parts/qemu-$t.json"
+            [ "$rc" -eq 0 ] || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: evidence-qemu-platform, path: dist/evidence/parts/ }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: qemu-platform-serial-logs
+          path: |
+            test-*.log
+            .state/*serial*.log
+            .state/medical_test_env/logs/
+
+  python-suites:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - run: pip install -r tools/ci/requirements-ci.txt
+      - uses: ./.github/actions/setup-micropython
+        with: { with-unix: "true" }
+      - name: Python / GUI / tooling suites
+        shell: bash
+        run: |
+          mkdir -p dist/evidence/parts
+          status=0
+          suite() {
+            local name="$1"; shift
+            set +e
+            "$@" 2>&1 | tee "python-$name.log"
+            local rc=${PIPESTATUS[0]}
+            set -e
+            python3 tools/ci/record_results.py make --suite "python:$name" --exit-code "$rc" \
+              --log "python-$name.log" --out "dist/evidence/parts/python-$name.json"
+            [ "$rc" -eq 0 ] || status=1
+          }
+          suite micropython-shims bash tests/python/run_python_tests.sh
+          suite gui-ci bash tests/gui_python/run_gui_ci_tests.sh
+          suite flash-tools make test-flash-tools PYTHON=python3
+          suite flash-device python3 tests/python/test_flash_device.py
+          suite provision make test-provision PYTHON=python3
+          suite sshd-hardening make test-sshd-hardening-cli PYTHON=python3
+          suite nxgraph-fidelity make test-nxgraph-fidelity PYTHON=python3
+          suite host-tooling python3 -m pytest -q tests/python/test_gguf_to_nxllm.py \
+            tests/python/test_append_pack_to_image.py tests/python/test_family_fixtures.py \
+            tests/python/test_pack_llm_v2.py tests/python/test_pip_support.py \
+            tests/python/test_sign_boot_image.py tests/python/test_gen_safety_signal_table.py
+          suite qemu-harness-unit python3 -m unittest discover -s tools/qemu_harness/tests -v
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: evidence-python, path: dist/evidence/parts/ }
+
+  readiness:
+    if: always() && github.event_name == 'push'
+    needs: [test, feature-matrix, qemu, qemu-platform, python-suites]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/rust-pinned
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { pattern: "evidence-*", path: dist/evidence/parts, merge-multiple: true }
+      - name: Merge evidence and run the readiness gate (visibility mode)
+        shell: bash
+        run: |
+          python3 tools/ci/record_results.py merge dist/evidence/parts/*.json \
+            --commit "$GITHUB_SHA" --out dist/evidence/ci-results.json
+          bash scripts/production-readiness-checks.sh --allow-blockers \
+            --evidence=dist/evidence/ci-results.json \
+            --output=dist/evidence/production-readiness.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: production-readiness, path: dist/evidence/ }

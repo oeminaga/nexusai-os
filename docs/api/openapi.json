@@ -1,0 +1,670 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "NexusAI OS Management API",
+    "version": "1.0.0",
+    "summary": "Device-management surface for external MDM platforms.",
+    "description": "REST + GraphQL surface for an external medical-device-management\nplatform to query and configure a NexusAI OS device.\n\nEvery endpoint is served over **mTLS** by the kernel's\n[`https`](../src/kernel/https.rs) module on the device's HTTPS port\n(8443, `https::HTTPS_DEFAULT_PORT`).  The same X.509 client cert that authenticates a\n`miot-provision` connection works here — the scope bitmask attached\nto the cert governs which endpoints succeed.\n\nSee [`docs/MGMT_CHANNELS.md`](../MGMT_CHANNELS.md) for the full\nchannel + RBAC model and how to provision client certificates.\n\n**Frameworks:** SOC2 CC6.1 + CC6.6, ISO 27001 A.5.16 + A.8.5,\nHIPAA §164.308(a)(3) + §164.312(d), IEC 81001-5-1 §5.4.1,\nFDA premarket §VI.B.\n\n**Status (2026-09-29): specified but not yet served.** `mgmt_api::init()`\nhas no caller in the kernel, so none of these routes is registered on any\nimage (audit-logging-observability-03; AUDIT workstream). Paths marked\n`x-status: planned` are not in the `mgmt_api.rs` route table even once\ninit is wired; the GraphQL mutations return NOT_IMPLEMENTED.\n",
+    "contact": {
+      "name": "NexusAI OS Team"
+    },
+    "license": {
+      "name": "See repository LICENSE"
+    },
+    "x-nexusai-served": false
+  },
+  "servers": [
+    {
+      "url": "https://{device}:{port}",
+      "description": "A provisioned NexusAI OS device.",
+      "variables": {
+        "device": {
+          "default": "sensor-01.local",
+          "description": "Device hostname (the CN of its server certificate)."
+        },
+        "port": {
+          "default": "8443"
+        }
+      }
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "mTLS": {
+        "type": "mutualTLS",
+        "description": "Operator client certificate issued from the device's trust-anchor\nCA (see `tools/miot-provision`).  The certificate's CN is mapped\nto a `user_id`, and the SAN extensions encode the operator's\nscope bitmask (see `kernel::session::SCOPE_*`).\n"
+      }
+    },
+    "schemas": {
+      "DeviceStatus": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "kernel_version",
+          "uptime_secs",
+          "ssh_host_key_fp",
+          "ops_bundle_status"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "Device CN from its server cert."
+          },
+          "kernel_version": {
+            "type": "string",
+            "example": "0.5.0-board-deployment"
+          },
+          "uptime_secs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "ssh_host_key_fp": {
+            "type": "string",
+            "description": "SHA-256 fingerprint of the SSH host key.",
+            "example": "SHA256:abc123..."
+          },
+          "ops_bundle_status": {
+            "type": "string",
+            "enum": [
+              "installed",
+              "missing",
+              "malformed"
+            ]
+          },
+          "attestation_pubkey_present": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AuditEntry": {
+        "type": "object",
+        "required": [
+          "timestamp",
+          "user_id",
+          "action",
+          "resource",
+          "result",
+          "data_hash"
+        ],
+        "properties": {
+          "timestamp": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Monotonic tick at log time."
+          },
+          "user_id": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0=system, 1-127=users."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "AUTH_ATTEMPT",
+              "AUTH_SUCCESS",
+              "AUTH_FAILURE",
+              "DATA_READ",
+              "DATA_WRITE",
+              "DATA_DELETE",
+              "CONFIG_CHANGE",
+              "ROLE_CHANGE",
+              "WEBHOOK_SEND",
+              "IMAGE_PROCESS",
+              "SESSION_CREATED",
+              "SESSION_REFRESHED",
+              "SESSION_REVOKED",
+              "SESSION_EXPIRED",
+              "MFA_ENROLL",
+              "MFA_VERIFY",
+              "CAPABILITY_DENY",
+              "NET_DENY",
+              "DLP_BLOCK"
+            ]
+          },
+          "resource": {
+            "type": "string",
+            "description": "Entity the action targeted (compile-time-known string)."
+          },
+          "result": {
+            "type": "string",
+            "enum": [
+              "SUCCESS",
+              "FAILURE",
+              "DENIED"
+            ]
+          },
+          "data_hash": {
+            "type": "integer",
+            "format": "int32",
+            "description": "CRC32 of the underlying payload — never the payload itself."
+          }
+        }
+      },
+      "AttestationQuote": {
+        "type": "object",
+        "required": [
+          "pcrs",
+          "nonce_hex",
+          "signature_hex"
+        ],
+        "properties": {
+          "pcrs": {
+            "type": "array",
+            "description": "8 PCR values, each 32-byte SHA-256 hex-encoded.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "nonce_hex": {
+            "type": "string",
+            "description": "8-byte caller-supplied nonce (hex)."
+          },
+          "signature_hex": {
+            "type": "string",
+            "description": "64-byte Ed25519 signature (hex) over SHA-256(PCRs ‖ nonce)."
+          }
+        }
+      },
+      "ManifestInstallResult": {
+        "type": "object",
+        "required": [
+          "installed_version"
+        ],
+        "properties": {
+          "installed_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "OtaStageResult": {
+        "type": "object",
+        "required": [
+          "staged_slot",
+          "staged_version"
+        ],
+        "properties": {
+          "staged_slot": {
+            "type": "string",
+            "enum": [
+              "A",
+              "B"
+            ]
+          },
+          "staged_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "GraphQLRequest": {
+        "type": "object",
+        "required": [
+          "operationName"
+        ],
+        "properties": {
+          "operationName": {
+            "type": "string",
+            "description": "Persisted-query operation name; see `docs/api/schema.graphql`\nfor the catalogue.  Free-form `query`/`mutation` strings are\nignored — the device only dispatches by operation name to\navoid hosting an arbitrary-query GraphQL parser in the kernel.\n"
+          },
+          "variables": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "GraphQLResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "UNAUTHORIZED",
+              "FORBIDDEN",
+              "SCOPE_REQUIRED",
+              "STEP_UP_REQUIRED",
+              "INVALID_REQUEST",
+              "INTERNAL_ERROR",
+              "DEVICE_BUSY"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "mTLS": []
+    }
+  ],
+  "paths": {
+    "/api/v1/openapi.yaml": {
+      "get": {
+        "summary": "Serve this OpenAPI spec.",
+        "description": "Lets an MDM bootstrap its device-side schema discovery without\nbundling the spec.  Authenticated (mTLS) so the spec itself is\ntreated as configuration data — operators that ship custom\ndevice variants can carry a customised spec.\n",
+        "operationId": "getOpenApiSpec",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_DEVICE_STATUS"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OpenAPI YAML.",
+            "content": {
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/schema.graphql": {
+      "get": {
+        "summary": "Serve the GraphQL schema (SDL).",
+        "operationId": "getGraphqlSchema",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_DEVICE_STATUS"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "GraphQL SDL.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "summary": "Device status.",
+        "operationId": "getDeviceStatus",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_DEVICE_STATUS"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "summary": "Recent audit entries (HIPAA §164.312(b)).",
+        "operationId": "getAuditEntries",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_AUDIT_READ"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "count",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "maximum": 4096
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit-log slice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AuditEntry"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/attest/pubkey": {
+      "get": {
+        "summary": "Platform attestation pubkey.",
+        "operationId": "getAttestPubkey",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_DEVICE_STATUS"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "32-byte raw Ed25519 pubkey (hex).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "pubkey_hex": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/attest/quote": {
+      "x-status": "planned",
+      "post": {
+        "summary": "Sign an attestation quote with the caller-supplied nonce.",
+        "operationId": "postAttestQuote",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_DEVICE_STATUS"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "nonce_hex"
+                ],
+                "properties": {
+                  "nonce_hex": {
+                    "type": "string",
+                    "description": "8-byte hex-encoded nonce."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed attestation quote.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttestationQuote"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/manifests/net-policy": {
+      "x-status": "planned",
+      "post": {
+        "summary": "Install a signed net-policy manifest.",
+        "description": "Body is the raw NPMF manifest blob (bytes), as produced by\n`tools/compliance/sign_net_policy_manifest.py`.  The kernel\nre-verifies the Ed25519 signature against the trust anchor,\nrejects replay (`manifest_version <= last_installed`), and\natomically swaps the host + CIDR allow-lists on success.\n",
+        "operationId": "postNetPolicyManifest",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_POLICY_WRITE"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Installed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManifestInstallResult"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Replayed version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/manifests/sandbox": {
+      "x-status": "planned",
+      "post": {
+        "summary": "Install a signed sandbox manifest.",
+        "operationId": "postSandboxManifest",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_POLICY_WRITE"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Installed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManifestInstallResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ota/stage": {
+      "x-status": "planned",
+      "post": {
+        "summary": "Stage a signed kernel artefact into the inactive slot.",
+        "operationId": "postOtaStage",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_OTA_WRITE"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary",
+                "description": "Signed kernel image."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Staged.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OtaStageResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ota/mark-pending": {
+      "x-status": "planned",
+      "post": {
+        "summary": "Flip the boot-active pointer to the staged slot.",
+        "operationId": "postOtaMarkPending",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_OTA_WRITE"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending."
+          }
+        }
+      }
+    },
+    "/api/v1/ota/confirm": {
+      "x-status": "planned",
+      "post": {
+        "summary": "Confirm the post-reboot kernel is healthy (cancel rollback).",
+        "operationId": "postOtaConfirm",
+        "security": [
+          {
+            "mTLS": [
+              "SCOPE_OTA_WRITE"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Confirmed."
+          }
+        }
+      }
+    },
+    "/graphql": {
+      "post": {
+        "summary": "GraphQL persisted-query endpoint.",
+        "description": "Accepts a GraphQL HTTP envelope and dispatches by `operationName`.\nFree-form queries are ignored — only the named operations\ncatalogued in `docs/api/schema.graphql` execute.  This avoids\nhosting an arbitrary-query GraphQL parser in the bare-metal\nkernel while preserving the typed query/mutation surface that\nmost MDMs prefer for graph-shaped data.\n\nThe same `mTLS` + scope-bitmask auth applies — the operation's\nrequired scope is documented inline in the SDL.\n",
+        "operationId": "postGraphQL",
+        "security": [
+          {
+            "mTLS": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphQLRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "GraphQL response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphQLResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

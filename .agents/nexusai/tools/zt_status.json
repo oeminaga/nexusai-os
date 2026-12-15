@@ -1,0 +1,21 @@
+{
+  "name": "zt_status",
+  "description": "Zero-trust strict mode; pin/revoked/scope counts.",
+  "parameters": {},
+  "cli_template": "zt status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is zero trust strict mode on",
+    "how many peer certificates are pinned",
+    "count revoked client certificates"
+  ],
+  "tags": [
+    "zerotrust",
+    "pinning",
+    "certificate"
+  ],
+  "aliases": [
+    "zero_trust_status"
+  ]
+}

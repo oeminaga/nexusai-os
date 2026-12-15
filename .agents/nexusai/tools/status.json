@@ -1,0 +1,20 @@
+{
+  "name": "status",
+  "description": "Aggregate OS status (fs/security/npu/ota/llm/agent).",
+  "parameters": {},
+  "cli_template": "status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show overall system status",
+    "aggregate os status",
+    "how is the device doing"
+  ],
+  "tags": [
+    "status",
+    "system"
+  ],
+  "aliases": [
+    "agent"
+  ]
+}

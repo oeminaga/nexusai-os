@@ -1,0 +1,16 @@
+{
+  "name": "storage_events",
+  "description": "Recent storage errors.",
+  "parameters": {},
+  "cli_template": "storage events",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "recent storage errors",
+    "did the card report io retries"
+  ],
+  "tags": [
+    "storage"
+  ],
+  "aliases": []
+}

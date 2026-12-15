@@ -1,0 +1,7 @@
+{
+  "kind": "mock",
+  "model_revision": "deterministic-harness-double-v1",
+  "runtime": "host-python",
+  "hardware": "host",
+  "results_role": "harness-validation-only"
+}

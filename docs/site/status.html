@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release status - NexusAI OS</title>
+<meta name="description" content="What is verified and what remains before production deployments.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Release status - NexusAI OS">
+<meta property="og:description" content="What is verified and what remains before production deployments.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=245a85b9eb">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="medical.html">Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html" aria-current=page>Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<h1>Release status</h1>
+<p class="lead">This page lists what is verified and what remains before production deployments. It summarizes the public release gate. The gate itself is the source of truth and changes: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/PRODUCTION_READINESS.md">docs/PRODUCTION_READINESS.md</a>.</p>
+
+<section>
+<h2>What remains before production deployments</h2>
+<ul>
+<li><strong>No external audit</strong> of the custom TLS and crypto implementation. The threat model treats this as blocking.</li>
+<li><strong>Development provisioning:</strong> the checked-in configuration is a development one. A per-device tool generates the certificate, SSH host key and storage seed, and the host key is stable once either is provisioned; production still needs a manufacturing CA and a root secret kept off the boot medium.</li>
+<li><strong>Hardware trust story</strong> per target: secure boot, key storage, rollback protection. IOMMU isolation for the NPU runs on the Orange Pi 5B (the deliberate-fault test is still to come), and the monotonic counter can be simulated.</li>
+<li><strong>Board evidence missing:</strong> watchdog reset, fault response, trusted time, soak and recovery are largely QEMU-verified only.</li>
+<li><strong>OTA is not yet rehearsed on a board:</strong> delivery, boot control and the boot-confirmation health gate work on the SD boot medium in code and pass in QEMU, but no update has been staged, confirmed or rolled back on real hardware. The download is plain HTTP (the signed artifact is verified, the transport is not authenticated), and the first stage does not yet fall back when a slot fails to load.</li>
+<li><strong>Outbound TLS</strong> validates server certificate chains for hosts the operator gave a trust anchor and refuses unconfigured hosts by default; there is no built-in CA list and no CRL or OCSP lookup (only an operator-kept list of revoked certificate fingerprints), and this path is tested on the host and in QEMU, not on a board.</li>
+<li><strong>Filesystem encryption is confidentiality-only:</strong> data extents carry no integrity tag, and the default key is ephemeral per boot.</li>
+<li><strong>Release process:</strong> signed artifacts, dependency review and SBOM are documented as requirements for a production release.</li>
+<li><strong>Narrow medical protocols,</strong> not validated against external interoperability suites.</li>
+<li><strong>Networking:</strong> IPv4 only; Wi-Fi, cellular and Bluetooth have no data path yet.</li>
+</ul>
+</section>
+
+<section>
+<h2>What works today</h2>
+<ul>
+<li>Signed OTA flow with rollback guard and replay protection, in QEMU.</li>
+<li>Key-only SSH with throttling and a hash-chained audit log.</li>
+<li>A large host and QEMU test suite, fuzzing in CI, SBOM and provenance generation.</li>
+<li>One board (Orange Pi 5B) boots on silicon.</li>
+</ul>
+</section>
+
+<section>
+<p>Roadmap: <a href="https://github.com/oeminaga/nexusai-os/blob/main/ROADMAP.md">ROADMAP.md</a> · Vulnerabilities: <a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">private advisory process</a></p>
+</section>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

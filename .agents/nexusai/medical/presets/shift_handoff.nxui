@@ -1,0 +1,9 @@
+// Shift handoff (spec §5 Tier A).
+window "Shift handoff" accent=blue
+  input #nurse_from "From" max=24
+  input #nurse_to "To" max=24
+  textarea #summary "Summary" rows=4
+  textarea #pending "Pending" rows=3
+  row
+    button "Save" on=append:/var/medical/handoff.txt
+    button "Quit"

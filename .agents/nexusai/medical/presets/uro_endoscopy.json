@@ -1,0 +1,18 @@
+{
+ "summary": "Uro-endoscopy: cystoscopy / ureteroscopy video with scripted orifice, papillary lesion and stone overlay (demo), case log. Irrigation fluid panel: flow, pressure, volume in and out, fluid deficit (read-only).",
+ "keywords": [
+  "cystoscopy",
+  "ureteroscopy",
+  "uro",
+  "urology",
+  "bladder",
+  "stone",
+  "calculus",
+  "uro-endoscopy",
+  "irrigation",
+  "fluid deficit"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "uro_endoscopy"
+}

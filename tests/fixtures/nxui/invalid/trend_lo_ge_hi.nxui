@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window
+  trend src=hr lo=120 hi=50

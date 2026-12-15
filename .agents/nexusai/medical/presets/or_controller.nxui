@@ -1,0 +1,21 @@
+// Operation controller demo (2026-11-07).  Live readings and the blood-loss tally left; connected equipment, case and tourniquet timers, case events and the record export right.  Blood-loss limit is a placeholder pending clinical sign-off.
+window "OR controller" accent=green
+  alarm_bar
+  row
+    col gap=6
+      grid cols=2 gap=6
+        vital src=hr color=ecg label="HR"
+        vital src=spo2 color=spo2 label="SpO2"
+        vital_group src=nibp layout=bp color=temp label="NIBP"
+        vital src=etco2 color=co2 label="EtCO2"
+        vital src=blood_loss color=art label="Blood loss"
+        vital src=uo color=gray label="Urine"
+      bar_range src=blood_loss lo=0 hi=1000 color=art label="Blood loss mL"
+      infusion src=infusion_1 label="Fluids"
+    col gap=6
+      results src=devices rows=9 label="Equipment"
+      row
+        case_timer kind=case
+        case_timer kind=tourniquet
+      events options="Time-out,Incision,Tourniquet,Counts,Blood,Closure"
+      button "Export" on=export

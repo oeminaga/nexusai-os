@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medical protocols - NexusAI OS</title>
+<meta name="description" content="Security model, medical protocol listeners and their limits, compliance documentation.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Medical protocols - NexusAI OS">
+<meta property="og:description" content="Security model, medical protocol listeners and their limits, compliance documentation.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=245a85b9eb">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="medical.html" aria-current=page>Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<h1>Medical protocols</h1>
+<p class="lead">NexusAI OS is a general-purpose operating system that medical-device makers can build on. It includes four medical protocol listeners and a documented compliance program; the regulatory status of a product built on it belongs to its manufacturer.</p>
+
+<section>
+<h2>Security model</h2>
+<ul>
+<li>TLS 1.3 only with hybrid post-quantum key agreement (<code>X25519MLKEM768</code>) and ML-DSA-65 CertificateVerify by default. Classical identities require an explicit migration build. The TLS stack is custom and has <strong>not</strong> been externally audited.</li>
+<li>SSH uses the <code>mlkem768x25519-sha256</code> hybrid and ML-DSA-65 host/user authentication by default; classical compatibility is migration-only.</li>
+<li>Filesystem encryption at rest protects confidentiality only: data extents carry no integrity tag, and the default key is ephemeral per boot. Signed A/B OTA artifacts with rollback protection.</li>
+<li>The outbound TLS client authenticates a server by a pinned certificate or by validating its chain up to a trust anchor the operator sets per host. There is no built-in CA list and no CRL or OCSP lookup; the operator can revoke a certificate by its fingerprint. Tested on the host and in QEMU, not on a board.</li>
+<li>Hash-chained audit log with an on-device verifier.</li>
+</ul>
+<p><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">SECURITY.md</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/security/THREAT_MODEL_REFRESH.md">Threat model</a></p>
+</section>
+
+<section>
+<h2>Protocol listeners and their limits</h2>
+<p>All four listeners accept only TLS 1.3 with mutual TLS: a client without a trusted certificate is refused. Each one is a build feature, so an image carries only the listeners it was built with. The surface is deliberately narrow. The network exchanges in this table were exercised from host clients against the kernel in QEMU, not on a board; the console views ran in QEMU only in the recordings below, and image decoding is covered by host tests only. None of it has been tested against an external interoperability suite or a real device from another vendor. The table describes what is implemented; it is not a conformance claim.</p>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Protocol</th><th>Port</th><th>What it does</th><th>What it does not do</th></tr></thead>
+<tbody>
+<tr><td>FHIR R4 (HTTPS)</td><td>8443</td><td>Serves a read-only surface: the <code>metadata</code> capability statement, the device's own <code>DeviceDefinition</code>, the project's profile for it (a StructureDefinition) and a GraphQL endpoint. <code>DeviceDefinition/$validate</code> checks a resource you post against that profile and answers with an OperationOutcome; it stores nothing. Once an administrator has switched remote reads on at the device console (off by default), a client whose certificate holds the separate patient-data grant can also read and search what the HL7 listener keeps as <code>Patient</code>, <code>Encounter</code>, <code>Observation</code> and <code>ServiceRequest</code> resources shaped to US Core 6.1.0, and check a posted resource of those types with <code>$validate</code></td><td>No create, update or delete. The patient resources follow the project's own reading of the US Core required elements: they have not been run against the HL7 validator or the Inferno test kit, there is no SMART app launch, and the endpoint is not a US Core server. A resource the sender left incomplete is served without the profile claim. Searches take a short fixed list of parameters and refuse the rest. Paging (<code>_count</code>, <code>_offset</code> and next/previous links), one sort key per type and <code>_include</code> of the patient exist but have host tests only so far; a page is a view of that moment, because the records behind it change. No chained search or reverse includes. The device's own profile is a draft. No terminology lookups</td></tr>
+<tr><td>HL7 v2 over MLLP</td><td>2575</td><td>Parses each message with the delimiters it declares and replies AA, AE or AR. Admissions, transfers and discharges (ADT A01, A02, A03, A04, A06, A07, A08, A11, A12, A13) update a bed census; orders (ORM^O01, OML^O21, OMG^O19, OMI^O23) and results (ORU^R01 and the point-of-care R30, R31, R32) go into a list of recent orders and results. A repeated message is acknowledged but kept once. A signed-in clinician reads these on the local console</td><td>Kept in memory only, until restart: 64 census places, 64 orders, 256 results. Received values never appear on a monitor screen and never raise an alarm. Other message types are acknowledged and not processed. Nothing is forwarded to other systems</td></tr>
+<tr><td>DICOM SCP</td><td>11112</td><td>C-ECHO verification. C-STORE for Secondary Capture, saved as a DICOM Part 10 file. C-FIND (Study Root) over the stored objects at study, series and image level, with exact, wildcard, UID-list and date-range matching. Stores Implicit VR, Explicit VR, JPEG Baseline, lossless JPEG and RLE objects. Uncompressed grayscale and RGB images, the same images under lossless JPEG or RLE, and 8-bit JPEG Baseline ones, decode for device Python. A Modality Worklist query is answered from the HL7 orders the device holds in memory, one entry per open order, only when the client certificate holds both the query grant and the patient-data read grant and an administrator has switched remote reads of patient data on</td><td>Little endian only; no JPEG-LS or JPEG 2000. Lossless JPEG and RLE decoding is checked on the host against files written by GDCM, not yet on a device. No retrieval (C-MOVE, C-GET). The worklist is checked by host tests only and has not been run against a modality; it is gone after a reboot with the orders, has no procedure-step updates (MPPS), and an order that names no modality or station never matches a query that filters on one. A query returns at most 64 matches. Querying needs its own grant on the client certificate; a client holding it can query everything stored, not only its own objects</td></tr>
+<tr><td>ISO/IEEE 11073-20601</td><td>11073</td><td>Manager role: association, configuration and event reports, release. Decodes measurements from the standard pulse oximeter, blood pressure, thermometer, weighing scale and glucose configurations, from an extended configuration whose numeric objects the device describes in its configuration report, and from variable-format reports, and keeps the most recent ones for a signed-in clinician to read on the local console</td><td>Runs over TLS on TCP, which is not a standard 11073 transport, so a device needs a TLS bridge to connect. Kept in memory only (8 devices, 32 measurements each, 24 hours). An extended configuration is kept only for the connection that reported it and only when every numeric object in it can be decoded; this path has host tests only and has not met a real device. No Bluetooth HDP. USB PHDC is recognised in code but has no data path</td></tr>
+</tbody>
+</table></div>
+<p>Your own code can handle the messages. When an administrator switches script access on (it is off by default), a Python script on the device takes whole messages from the MLLP, DICOM and 11073 listeners with <code>mllp.open()</code>, <code>dicom.open()</code> and <code>ieee11073.open()</code>, while the kernel keeps the listener, the mutual TLS, the framing and the replies. While a script is attached, MLLP holds the acknowledgement until the script takes the message: after 5 seconds the sender gets AE "Receiver busy", and a message over 1 MiB gets AR "Message too large". The built-in HL7 processing steps aside while a script is attached.</p>
+<p>Source of truth: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/PRODUCTION_READINESS.md">PRODUCTION_READINESS.md</a> and the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/medical-protocols.md">medical protocol guide</a>.</p>
+</section>
+
+<section id="listener-examples">
+<h2>See the listeners run</h2>
+<p>Each video is a recording of real exchanges: a host client, or a Python script on the device, talks to the kernel running in QEMU over mutual TLS 1.3, and the frames show what was sent, what the device answered and what its console printed. Lines starting with <code>#</code> are notes added by the recording script. All patient data is made up for the test. The kernel is a lab build in which the sign-in code is not checked, so the console views can be shown; a normal build checks it. Nothing here was recorded on a board or against another vendor&rsquo;s system.</p>
+<div class="videos">
+<figure><video controls preload="metadata" poster="media/nexusai-fhir-qemu-poster.jpg" width="1280" height="720"><source src="media/nexusai-fhir-qemu.mp4" type="video/mp4"></video><figcaption>FHIR R4: the capability statement, the device&rsquo;s own DeviceDefinition, <code>$validate</code> accepting that resource and reporting the errors in a broken copy, and a client without a certificate answered 401.</figcaption></figure>
+<figure><video controls preload="metadata" poster="media/nexusai-hl7-qemu-poster.jpg" width="1280" height="720"><source src="media/nexusai-hl7-qemu.mp4" type="video/mp4"></video><figcaption>HL7 v2 over MLLP: an admission, an order and a result are acknowledged AA; the repeated result is acknowledged but kept once; a result without its OBR segment is answered AE. The console views then show the census, the order and the two results after a sign-in.</figcaption></figure>
+<figure><video controls preload="metadata" poster="media/nexusai-dicom-qemu-poster.jpg" width="1280" height="720"><source src="media/nexusai-dicom-qemu.mp4" type="video/mp4"></video><figcaption>DICOM: C-ECHO, two Secondary Capture images stored with C-STORE, a data set whose UIDs do not match its command refused with 0xA900, and C-FIND at study and image level. The stored Part 10 files are listed on the device.</figcaption></figure>
+<figure><video controls preload="metadata" poster="media/nexusai-ieee11073-qemu-poster.jpg" width="1280" height="720"><source src="media/nexusai-ieee11073-qemu.mp4" type="video/mp4"></video><figcaption>ISO/IEEE 11073-20601: association, a confirmed blood-pressure report and its confirmation, release, an agent with an unknown configuration, and the two measurements the manager kept, read on the console after a sign-in.</figcaption></figure>
+<figure><video controls preload="metadata" poster="media/nexusai-medpy-qemu-poster.jpg" width="1280" height="720"><source src="media/nexusai-medpy-qemu.mp4" type="video/mp4"></video><figcaption>Python on the device: <code>fhir.validate</code>, <code>hl7.parse</code>, <code>dicom.find</code> and <code>ieee11073.decode_report</code> call the same code as the listeners. Reading the stored DICOM objects and the kept census, results and measurements is refused until an administrator switches script access on.</figcaption></figure>
+</div>
+<h3>Run the same exchanges</h3>
+<p>Both commands provision test certificates, build the kernel with the medical listeners, boot it in QEMU and talk to it from the host:</p>
+<pre><code>make test-medical-e2e            # pass/fail checks on all four listeners
+make record-medical-listeners    # the exchanges in these videos, recorded again</code></pre>
+<p>Examples from the recording, as sent and as answered:</p>
+<pre><code>POST /fhir/DeviceDefinition/$validate        (a DeviceDefinition without modelNumber; first issue shown)
+HTTP/1.1 200 OK
+{"resourceType": "OperationOutcome", "issue": [{"severity": "error", "code": "required",
+  "details": {"text": "The model number is required."},
+  "expression": ["DeviceDefinition.modelNumber"]}]}</code></pre>
+<pre><code>MSH|^~\&amp;|LAB1|HOSP|NEXUS|ICU|20261212101520||ORU^R01|DEMO-R1|P|2.5.1
+PID|1||SYN-0001^^^HOSP^MR||Example^Synthetic||19800102|F
+OBR|1|PL1|FL1|24331-1^Lipid panel^LN
+OBX|1|NM|2093-3^Cholesterol^LN||182|mg/dL|&lt;200||||F
+
+MSA|AA|DEMO-R1|Message accepted</code></pre>
+<pre><code>C-FIND-RQ  level STUDY, PatientID = DEMO-0001
+  pending 0xFF00  PatientID=DEMO-0001  PatientName=DEMO^SYNTHETIC  StudyDate=20261212
+  final   0x0000  (1 match)</code></pre>
+<pre><code>device% medical ieee11073 measurements --by &lt;user&gt; &lt;password&gt; &lt;code&gt;
+medical ieee11073 measurements: 2 record(s) from 1 agent(s)
+       3 s ago  handle=1  diastolic (18950)  80 mmHg
+       3 s ago  handle=1  systolic (18949)  120 mmHg</code></pre>
+<pre><code>import hl7
+r = hl7.parse(message)                 # the listener's own parser
+for rep in r['reports']:
+    for x in rep['obx']:
+        print(x['id_code'], x['id_text'], '=', x['value'], x['units'])
+# 2093-3 Cholesterol = 182 mg/dL</code></pre>
+<p>How to use the listeners and the Python functions: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/medical-listeners.md">medical listeners guide</a>.</p>
+<p>The recording script is <a href="https://github.com/oeminaga/nexusai-os/blob/main/tools/site/record_medical_listeners.py">tools/site/record_medical_listeners.py</a>; the test clients are in <a href="https://github.com/oeminaga/nexusai-os/blob/main/tools/medical_test_env/README.md">tools/medical_test_env</a>.</p>
+</section>
+
+<section>
+<h2>Compliance program</h2>
+<p>The repository carries a Unified Control Framework mapped to SOC 2, ISO 27001, ISO 27701, ISO 13485, IEC 62304, ISO 14971, IEC 81001-5-1, HIPAA and FDA premarket guidance. This is documentation, traceability and process, built to support a manufacturer's certification work.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/compliance/UCF.md">Unified Control Framework</a> · <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/security/PRODUCTION_GATE_CHECKLIST.md">Production gate checklist</a></p>
+</section>
+
+<section>
+<h2>Before you deploy</h2>
+<p>Read <a href="status.html">Release status</a> for what is verified.</p>
+</section>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is pre-production software and is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

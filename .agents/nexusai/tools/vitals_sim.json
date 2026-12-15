@@ -1,0 +1,24 @@
+{
+  "name": "vitals_sim",
+  "description": "Patient simulator: 'start <scenario> [bed=N]' or 'stop'.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "vitals sim {arg}",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "start a simulated patient",
+    "stop the patient simulator",
+    "run the icu simulation on bed 2"
+  ],
+  "tags": [
+    "medical",
+    "vitals",
+    "simulator"
+  ],
+  "aliases": []
+}

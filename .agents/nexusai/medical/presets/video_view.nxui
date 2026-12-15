@@ -1,0 +1,5 @@
+// Live video view (spec §5, phase 4; a real source publishes the same
+// bus name later - UVC/HDMI capture).
+window "Video" accent=green
+  alarm_bar
+  video src=photo fit=contain label="Video" h=400

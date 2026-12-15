@@ -1,0 +1,23 @@
+// Uro-endoscopy demo (2026-11-07): scripted synthetic scope video, colour
+// palette, AI-style overlay (a scripted demonstration, not inference).
+// Irrigation (2026-12-06): flow, pressure, volume in / out and the fluid
+// deficit (in minus out) are READ from the bus (the simulator today); the
+// screen controls no pump and none of these signals has an alarm limit.
+window "Uro-endoscopy" accent=blue
+  alarm_bar
+  row
+    video src=scope palette=uro ai=on label="Scope" h=380
+    col
+      grid cols=2
+        vital src=hr color=ecg label="HR"
+        vital src=spo2 color=spo2 label="SpO2"
+        vital_group src=nibp layout=bp color=temp label="NIBP"
+        vital src=irrig_deficit color=co2 label="Fluid deficit"
+      row
+        bar_range src=irrig_flow lo=0 hi=1000 color=cvp label="Flow mL/min"
+        bar_range src=irrig_pressure lo=0 hi=150 color=cvp label="Pressure"
+      row
+        bar_range src=irrig_in lo=0 hi=30000 color=gray label="In mL"
+        bar_range src=irrig_out lo=0 hi=30000 color=gray label="Out mL"
+      case_timer
+  events options="Orifice,Lesion,Biopsy,Stone,Photo"

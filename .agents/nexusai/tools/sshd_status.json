@@ -1,0 +1,18 @@
+{
+  "name": "sshd_status",
+  "description": "SSH daemon running/listening/session state.",
+  "parameters": {},
+  "cli_template": "sshd status",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "check sshd status",
+    "is ssh running",
+    "show ssh daemon state"
+  ],
+  "tags": [
+    "ssh",
+    "sshd"
+  ],
+  "aliases": []
+}

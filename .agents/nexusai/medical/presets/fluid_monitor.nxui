@@ -1,0 +1,13 @@
+// Fluid balance (2026-11-27).  The balance and two trends left; current values and infusions right.  Limits are the catalog limits (no lo/hi).
+window "Fluid balance" accent=green
+  alarm_bar
+  row
+    col gap=8
+      fluid_balance src="uo,ebl" label="Output"
+      trend src=uo window=8h color=gray label="Urine 8h" h=120
+      trend src=cvp window=8h color=cvp label="CVP 8h" h=120
+    col gap=8
+      vital src=uo color=gray label="Urine output"
+      vital src=cvp color=cvp label="CVP"
+      infusion src=infusion_1 label="Infusion 1"
+      infusion src=infusion_2 label="Infusion 2"

@@ -1,0 +1,107 @@
+# Mali-G610 (Valhall, PAN_ARCH=10) attributeless fullscreen-triangle VERTEX shader.
+#
+# Emits one oversized clip-space triangle covering the whole viewport from
+# gl_VertexID alone — NO vertex buffers, NO attribute descriptors. This is the
+# vertex half of an IDVS RUN_IDVS clear-by-draw (paired with fullscreen_solid
+# as the fragment shader).
+#
+# Fullscreen-triangle math (attributeless), gl_VertexID in {0,1,2}:
+#   x = ((id & 1) << 2) - 1   ->  {-1,  3, -1}     ==  (id == 1) ?  3.0 : -1.0
+#   y = ((id & 2) << 1) - 1   ->  {-1, -1,  3}     ==  (id == 2) ?  3.0 : -1.0
+#   gl_Position = vec4(x, y, 0.0, 1.0)
+# Computed as float selects (CSEL) on the integer vertex id rather than with
+# bitwise shifts: Valhall LSHIFT_*'s shift operand is encoded as a byte-lane
+# swizzle modifier (not a plain integer operand) which asm.py will not accept as
+# a bare "2", whereas CSEL + IADD_IMM use unambiguous operand syntax.
+#
+# PRELOAD (Valhall arch>=9, bifrost_compile.c bi_vertex_id / bi_emit_store_vary):
+#   r60 = gl_VertexID            -> Shader Program Preload bit12 (0x1000)
+#   r59 = IDVS position-buffer Linear ID (LEA_BUF_IMM base) -> bit11 (0x0800)
+#   => Preload word = 0x1800
+#
+# POSITION STORE (IDVS position-shader path, bi_emit_store_vary arch>=9):
+#   LEA_BUF_IMM computes the position FIFO address from the preloaded r59 index;
+#   the vec4 is written with STORE.i128 tagged .istream (BI_SEG_POS / position
+#   output). offset:0 = position attribute slot 0.
+#
+# ISA refs (Mesa src/panfrost/compiler/valhall/ISA.xml; android.googlesource
+# mirror): MOV.i32 op 0x91/op2 0x0; IADD_IMM.i32 op 0x110 (src A, imm constant:32,
+# "#"-form for arbitrary 32-bit literal); CSEL.u32 op 0x150 (<cmp> condition mod
+# + 4 srcs: Left,Right,IfTrue,IfFalse); LEA_BUF_IMM op 0x5E (sr_count 2, imm
+# table, imm index, src Linear ID); STORE.i128 op 0x61/op2 0x7 with Memory-access
+# .istream (position output). Inline immediate pool (<lut name="Immediates">)
+# holds 0x00000000 (0.0) and 0x3F800000 (1.0) — used directly for z and w — but
+# NOT -1.0/3.0/1/2, which are materialised with IADD_IMM below.
+
+# --- constants -------------------------------------------------------------
+# r10 = 0 (the "Zero" inline immediate); base for IADD_IMM materialisation.
+MOV.i32 r10, 0x00000000
+# r11 = 1, r12 = 2  (integer compare keys for the vertex id)
+IADD_IMM.i32 r11, r10, #0x00000001
+IADD_IMM.i32 r12, r10, #0x00000002
+# SCREEN-SPACE x/y for the oversized fullscreen triangle. Mali Valhall IDVS
+# position shaders output VIEWPORT-TRANSFORMED (screen-space) coordinates, NOT
+# clip space — panvk's VS computes NDC from gl_VertexID then applies the viewport
+# scale+offset in-shader (FMA r0, ndc, u0.w0, u1.w1) before the position store, so
+# the tiler bins screen pixels directly. NDC {-1,3} -> screen {0, 2*dim}:
+#   r13 = 3840.0f (0x45700000) = 2*W (W=1920)   -> x when gl_VertexID == 1
+#   r14 = 4320.0f (0x45870000) = 2*H (H=2160)   -> y when gl_VertexID == 2
+# (Hardcoded for the current 1920x2160 plane; generalise via FAU once pixels land.)
+# Outputting raw clip-space {-1,3} (the prior version) placed a ~4px triangle at the
+# origin, mostly at negative screen coords outside the scissor -> tiler binned nothing.
+IADD_IMM.i32 r13, r10, #0x45700000
+IADD_IMM.i32 r14, r10, #0x45870000
+
+# --- x = (gl_VertexID == 1) ? 3840.0 (2*W) : 0.0 ---------------------------
+# CSEL.u32.eq dst, Left, Right, IfTrue, IfFalse  ->  (Left == Right) ? T : F
+CSEL.u32.eq r0, r60, r11, r13, r10
+
+# --- y = (gl_VertexID == 2) ? 4320.0 (2*H) : 0.0 ---------------------------
+CSEL.u32.eq r1, r60, r12, r14, r10
+
+# --- z = 0.0, w = 1.0 (inline immediate pool) ------------------------------
+MOV.i32 r2, 0x00000000
+MOV.i32 r3, 0x3F800000
+
+# --- emit gl_Position to the IDVS position FIFO ----------------------------
+# Effective address of the position buffer from the preloaded Linear ID (r59).
+# LEA_BUF_IMM writes a 64-bit address pair (sr_count=2) -> r4:r5.
+#
+# table:0xD is MANDATORY (was 0x0 for 14+ boots -> stored to a zero-size/zeroed
+# descriptor -> bounds-dropped, no fault, tiler binned nothing). Mesa
+# pan_nir_lower_vs_outputs.c emits the position/varying store with
+# `pan_res_handle(61, ...)`; valhall.h va_res_fold_table_idx folds logical
+# table 61 -> encoded 61+12-60 = 13 = 0xD. Confirmed byte-for-byte against a
+# panvk RUN_IDVS fullscreen-triangle trace (drm-shim, PAN_GPU_ID=a867):
+#   panvk:  LEA_BUF_IMM.slot0 @r2:r3, r59, table:0xD, index:0x0
+# The per-vertex output index lives in the preloaded r59 source; table 0xD is
+# the IDVS-internal position buffer the hardware allocates because RUN_IDVS is
+# issued with malloc_enable=true (the same buffer the tiler reads geometry from).
+LEA_BUF_IMM.slot0.wait0 @r4:r5, r59, table:0xD, index:0
+# Store gl_Position as FOUR separate i32 .istream writes (X,Y,Z,W at +0/+4/+8/+12),
+# NOT one i128. Mesa's pan_nir_lower_vs_outputs.c emits the position output as
+# per-component STORE.i32.istream and NEVER uses i128 for the position FIFO; the
+# panvk trace confirms it (STORE.i32.istream.slot1/slot2/... per component). A single
+# STORE.i128.istream assembled fine but the tiler binned nothing regardless of the
+# position VALUES (clip-space and screen-space gave byte-identical no-bin results) —
+# i128 to the position (internal-stream) FIFO is dropped/unsupported. Basic FIFO is
+# packed stride-4, so a single LEA base + offset:0/4/8/12 reproduces panvk's layout.
+# .wait0 on the first store waits for LEA_BUF_IMM's address (slot0); stores signal slot1.
+# The `.end` flow control MUST be on the LAST istream position store, NOT a detached
+# NOP.end. panvk's VS ends with `STORE.i32.istream.slot1.end` — the .end on the store
+# is what finalizes/flushes the position FIFO. A separate NOP.end terminates the warp
+# without closing the stream: positions commit only partially (boot showed v1.X dropped
+# to 0 -> degenerate triangle -> tiler discards) and the tiler waits forever on an
+# unclosed position stream (FINISH_TILING never completes -> syncobj timeout). Source:
+# panvk RUN_IDVS trace; Mesa bi_emit_store_vary marks the last position store .end.
+# Store gl_Position (x,y,z,w) to the position FIFO via per-component STORE.i32.istream.
+# The diagnostic (9d261b3) PROVED the VS computes a VALID triangle: VID0=(0,0),
+# VID1=(3840,0), VID2=(0,4320) — the geometry was never degenerate; the earlier
+# "v1.X=0" was the istream linear reflection lying. The one istream deviation from panvk
+# was the SCOREBOARD SLOTS: panvk rotates slot1/slot2/slot0/slot1 across the four stores
+# (+ .wait0 on the LEA), while using one slot for all four dropped the first (X) store.
+# Match panvk's rotation exactly. .end on the last store finalizes the FIFO.
+STORE.i32.istream.slot1 @r0, r4, offset:0
+STORE.i32.istream.slot2 @r1, r4, offset:4
+STORE.i32.istream.slot0 @r2, r4, offset:8
+STORE.i32.istream.slot1.end @r3, r4, offset:12

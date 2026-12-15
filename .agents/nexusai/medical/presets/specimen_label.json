@@ -1,0 +1,12 @@
+{
+ "summary": "Specimen label: specimen id, tube type, barcode.",
+ "keywords": [
+  "specimen",
+  "label",
+  "tube",
+  "sample",
+  "lab"
+ ],
+ "family": "form",
+ "required": []
+}

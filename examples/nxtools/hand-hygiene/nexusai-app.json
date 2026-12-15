@@ -1,0 +1,11 @@
+{
+  "name": "hand-hygiene",
+  "task": "checklist of the four hand hygiene steps before patient contact, with a done count, kept in a file",
+  "template": "checklist",
+  "libraries": [
+    "ui"
+  ],
+  "skills": [
+    "fs-acl-audit"
+  ]
+}

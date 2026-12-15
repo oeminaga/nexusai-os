@@ -1,0 +1,57 @@
+// NexusAI OS — Policy manifest install (UCF NET-001 + SBX-001).
+//
+// Frameworks: SOC2 CC6.6 + CC8.1, ISO 27001 A.5.10 + A.8.32,
+//             HIPAA §164.312(e)(1), IEC 81001-5-1 §5.4.4 + §5.4.5,
+//             FDA premarket §VI.D.
+//
+// Service paths:
+//   /nexusai.policy.v1/InstallNetManifest      — handler TODO
+//   /nexusai.policy.v1/InstallSandboxManifest  — handler TODO
+//
+// Required scope: SCOPE_POLICY_WRITE.  Step-up MFA required (the kernel
+// will return STEP_UP_REQUIRED unless an unexpired MFA verify has been
+// performed against the operator's `last_used_counter`).
+// mTLS: required.
+//
+// The manifest blobs are produced offline by:
+//   tools/compliance/sign_net_policy_manifest.py  (NPMF format)
+//   tools/compliance/sign_sandbox_manifest.py     (NSMF format — TODO)
+//
+// The kernel re-verifies the Ed25519 signature against the trust anchor
+// installed via ops_bundle, rejects replay (manifest_version <=
+// last_installed), and atomically swaps the live policy on success.
+
+syntax = "proto3";
+
+package nexusai.policy.v1;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/policy/v1;policyv1";
+
+service Policy {
+  // Install a signed net-policy (NPMF) manifest.  The body is the raw
+  // wire-format blob; see src/kernel/net_policy/manifest.rs.
+  rpc InstallNetManifest(InstallNetManifestRequest)
+      returns (InstallManifestResponse);
+
+  // Install a signed sandbox (NSMF) manifest for the script identity
+  // encoded in the manifest.
+  rpc InstallSandboxManifest(InstallSandboxManifestRequest)
+      returns (InstallManifestResponse);
+}
+
+message InstallNetManifestRequest {
+  // Raw NPMF manifest bytes.  Bound by ~33 KiB (MAX_HOSTS *
+  // MAX_HOST_LEN + MAX_CIDRS * 5 + 16 + 64 signature).
+  bytes manifest = 1;
+}
+
+message InstallSandboxManifestRequest {
+  // Raw NSMF manifest bytes (fixed 116 bytes today).
+  bytes manifest = 1;
+}
+
+message InstallManifestResponse {
+  // Version that was installed.  Subsequent installs must use a
+  // strictly-greater version; replays are rejected as ReplayedVersion.
+  uint32 installed_version = 1;
+}

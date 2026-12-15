@@ -1,0 +1,3 @@
+// expect: 3 ai-class
+window
+  video src=us_frame ai=det classes="polyp:#f80,polyp:#0cf"

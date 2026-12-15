@@ -1,0 +1,17 @@
+{
+  "name": "fw_stats",
+  "description": "Firewall packet counters.",
+  "parameters": {},
+  "cli_template": "fw stats",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "firewall packet counters",
+    "how many packets were dropped"
+  ],
+  "tags": [
+    "firewall",
+    "security"
+  ],
+  "aliases": []
+}

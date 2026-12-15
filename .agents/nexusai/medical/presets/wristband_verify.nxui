@@ -1,0 +1,7 @@
+// Wristband verification (spec §5 Tier A).
+window "Wristband verify" accent=blue
+  input #mrn "MRN" max=24
+  barcode #band format=code128 value="000000" h=160
+  row
+    button "Verify" on=append:/var/medical/verify.txt
+    button "Quit"

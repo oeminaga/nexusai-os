@@ -1,0 +1,8 @@
+// Equipment checkout (spec §5 Tier A).
+window "Equipment" accent=blue
+  input #device "Device ID" max=24
+  select #condition "Condition" options="OK,Needs service,Broken" value=OK
+  barcode #dev_bc format=code128 value="DEV-0" h=140
+  row
+    button "Log" on=append:/var/medical/equipment.txt
+    button "Quit"

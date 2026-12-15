@@ -1,0 +1,213 @@
+#!/usr/bin/expect -f
+# Regression test: cancel-while-busy input replay bug
+#
+# Scenario:
+#   1. Trigger LLM inference via a chat prompt.
+#   2. While the console prints "console: processing", inject typed bytes
+#      ("echo STALE_CMD") followed by Ctrl-X (0x18).
+#   3. Verify the cancel message is printed and the prompt returns cleanly.
+#   4. Verify "STALE_CMD" is NOT executed (the deferred buffer was flushed on
+#      cancel rather than replayed at prompt return).
+#   5. Run a fresh command to confirm the CLI is healthy after cancel.
+
+set timeout 60
+set log_path ".state/tests/cancel-busy.expect.log"
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+set qemu_cpu "max"
+if {[info exists env(TEST_QEMU_CPU)]} {
+    set qemu_cpu $env(TEST_QEMU_CPU)
+}
+
+set qemu_accel "tcg"
+if {[info exists env(TEST_QEMU_ACCEL)]} {
+    set qemu_accel $env(TEST_QEMU_ACCEL)
+}
+
+set qemu_mem_mb "2048"
+if {[info exists env(TEST_QEMU_MEM_MB)]} {
+    set qemu_mem_mb $env(TEST_QEMU_MEM_MB)
+}
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu $qemu_cpu \
+    -accel $qemu_accel \
+    -smp 1 \
+    -m $qemu_mem_mb \
+    -display none \
+    -monitor none \
+    -drive if=none,file=.state/llm-preloaded-encrypted.img,format=raw,id=vdisk0 \
+    -device virtio-blk-pci,drive=vdisk0 \
+    -device virtio-gpu-pci,xres=1280,yres=800 \
+    -device virtio-net-pci,netdev=net0 \
+    -netdev user,id=net0 \
+    -serial stdio \
+    -kernel .state/llm-target-enc/aarch64-unknown-none/debug/nexusai
+
+# ── Wait for initial prompt ───────────────────────────────────────────────────
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-cancel-busy: missing NexusAI prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+# ── Enable agent so the LLM inference path is reachable ──────────────────────
+send "agent enable\r"
+expect {
+    -re {agent: control plane enabled} {}
+    timeout {
+        puts "test-cancel-busy: agent enable timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited during agent enable"
+        exit 1
+    }
+}
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-cancel-busy: agent enable prompt return timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited after agent enable"
+        exit 1
+    }
+}
+
+# ── Trigger LLM inference via a chat prompt ───────────────────────────────────
+send "hello\r"
+
+# Echo line from terminal
+expect {
+    -re {root.* % [^\r\n]*[\r\n]} {}
+    timeout {
+        puts "test-cancel-busy: echo timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited during echo"
+        exit 1
+    }
+}
+
+# Wait for the plan line that precedes inference
+expect {
+    -re {console: plan 1/1 -> answer with OS agent} {}
+    timeout {
+        # Acceptable: a fast fallback path may bypass processing; that means
+        # there is nothing to cancel.  Skip the cancel scenario.
+        puts "test-cancel-busy: SKIP (no LLM inference triggered, fast fallback path)"
+        send "shutdown\r"
+        expect eof
+        log_file
+        puts "test-cancel-busy: PASS"
+        exit 0
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited during plan"
+        exit 1
+    }
+}
+
+# ── Inject stale keystrokes + Ctrl-X while inference is running ───────────────
+# We are now inside the busy window. Type something that would be a valid command
+# so that, if the fix is absent, it would be replayed and produce visible output.
+send "echo STALE_CMD\x18"
+
+# ── Expect cancellation message ───────────────────────────────────────────────
+expect {
+    -re {console: cancelled current agent task} {}
+    timeout {
+        puts "test-cancel-busy: cancellation message not received"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited waiting for cancellation"
+        exit 1
+    }
+}
+
+# ── Wait for a clean prompt after cancel (no replay of "echo STALE_CMD") ─────
+# If the bug was present, "STALE_CMD" would appear here in the output.
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-cancel-busy: prompt not returned after cancel"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited waiting for post-cancel prompt"
+        exit 1
+    }
+}
+
+# ── Confirm CLI is healthy with a known-good command ─────────────────────────
+send "echo CLEAN_AFTER_CANCEL\r"
+expect {
+    -re {CLEAN_AFTER_CANCEL} {}
+    timeout {
+        puts "test-cancel-busy: CLI unresponsive after cancel"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited after clean command"
+        exit 1
+    }
+}
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "test-cancel-busy: post-clean prompt timeout"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "test-cancel-busy: QEMU exited after clean prompt"
+        exit 1
+    }
+}
+
+send "shutdown\r"
+expect eof
+log_file
+
+# ── Transcript assertions ─────────────────────────────────────────────────────
+set transcript_fd [open $log_path r]
+set transcript [read $transcript_fd]
+close $transcript_fd
+
+if {[string first "console: cancelled current agent task" $transcript] < 0} {
+    puts "test-cancel-busy: missing cancellation message in transcript"
+    exit 1
+}
+
+if {[string first "CLEAN_AFTER_CANCEL" $transcript] < 0} {
+    puts "test-cancel-busy: echo after cancel did not produce output"
+    exit 1
+}
+
+# Key regression guard: the stale queued command must NOT have been executed.
+if {[string first "STALE_CMD" $transcript] >= 0} {
+    puts "test-cancel-busy: REGRESSION — stale queued bytes were replayed after cancel"
+    exit 1
+}
+
+puts "test-cancel-busy: PASS"

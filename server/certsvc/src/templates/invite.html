@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card narrow" aria-labelledby="invite-heading">
+  <h1 id="invite-heading">Accept an invite</h1>
+  {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+  {% if step == "token" %}
+  <p>Enter the one-time token you were given in person or by phone.</p>
+  <form method="post" action="/portal/invite" autocomplete="off">
+    <div class="field"><label for="token">Invite token</label><input id="token" name="token" type="password" required maxlength="64" autocomplete="off" spellcheck="false"></div>
+    <button type="submit">Continue</button>
+  </form>
+  {% else if step == "enrol" %}
+  <p>Add this secret to an authenticator app (TOTP, 6 digits, 30 seconds). It is shown only during this enrolment.</p>
+  <p>Secret: <code id="totp-secret">{{ secret.as_str() }}</code></p>
+  <p class="hint">Or paste this key URI into the app: <code>{{ otpauth.as_str() }}</code></p>
+  <form method="post" action="/portal/invite" autocomplete="off">
+    <input type="hidden" name="token" value="{{ token.as_str() }}">
+    <input type="hidden" name="enrolment" value="{{ enrolment }}">
+    <div class="field"><label for="password">New password (12 or more characters)</label><input id="password" name="password" type="password" required minlength="12" maxlength="1024" autocomplete="new-password"></div>
+    <div class="field"><label for="totp">Current code from the app</label><input id="totp" name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code"></div>
+    <button type="submit">Enrol</button>
+  </form>
+  {% else if step == "done" %}
+  <p id="enrolled">Your account is ready. <a href="/portal/login">Sign in</a> with your address, the new password and a later code from the app.</p>
+  {% else %}
+  <p>Wait a few minutes before trying again.</p>
+  {% endif %}
+</section>
+{% endblock %}

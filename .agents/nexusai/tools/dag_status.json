@@ -1,0 +1,15 @@
+{
+  "name": "dag_status",
+  "description": "Last recorded task-DAG run outcome.",
+  "parameters": {},
+  "cli_template": "dag status",
+  "tier": "advisory",
+  "plan_step": false,
+  "examples": [
+    "show the last task dag run outcome"
+  ],
+  "tags": [
+    "dag"
+  ],
+  "aliases": []
+}

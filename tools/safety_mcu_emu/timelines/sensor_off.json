@@ -1,0 +1,6 @@
+{"note": "The SpO2 probe comes off at 15 s; the operator acknowledges at 30 s (a deliberate disconnect); it is back at 60 s.",
+ "events": [
+  {"at_ms": 15000, "tech": {"code": 2, "signal": "spo2", "active": true}, "mute": "spo2"},
+  {"at_ms": 30000, "key": "audio_pause"},
+  {"at_ms": 60000, "tech": {"code": 2, "signal": "spo2", "active": false}, "unmute": "spo2"}
+ ]}

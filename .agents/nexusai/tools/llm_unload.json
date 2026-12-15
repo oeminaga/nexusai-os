@@ -1,0 +1,21 @@
+{
+  "name": "llm_unload",
+  "description": "Unload the local model.",
+  "parameters": {},
+  "cli_template": "llm unload",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "unload the llm model",
+    "free the llm slot"
+  ],
+  "tags": [
+    "llm"
+  ],
+  "aliases": [],
+  "effects": [
+    {
+      "do": "clear llm.slot(primary).loaded"
+    }
+  ]
+}

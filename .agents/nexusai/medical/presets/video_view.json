@@ -1,0 +1,13 @@
+{
+ "summary": "Live video pane (HDMI/UVC capture when a source publishes; sim otherwise).",
+ "keywords": [
+  "video",
+  "endoscope",
+  "camera",
+  "capture",
+  "hdmi"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

@@ -1,0 +1,13 @@
+{
+ "summary": "Wound/derm photo with a pinned caliper measurement.",
+ "keywords": [
+  "wound",
+  "photo",
+  "derm",
+  "lesion",
+  "skin"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

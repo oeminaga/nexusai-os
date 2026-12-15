@@ -1,0 +1,13 @@
+{
+  "name": "nexusai-imager-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Electron desktop wrapper for the NexusAI Imager backend.",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^37.0.0"
+  }
+}

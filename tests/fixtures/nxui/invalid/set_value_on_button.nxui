@@ -1,0 +1,4 @@
+// expect: 4 set-value
+window
+  label #l "x"
+  button #a "A" on=set:l:{value}

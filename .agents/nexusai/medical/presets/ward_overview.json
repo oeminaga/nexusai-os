@@ -1,0 +1,1 @@
+{"summary": "Ward overview: a grid of eight beds with numerics only and the worst alarm per tile.", "keywords": ["ward overview", "eight beds", "nurse station", "all beds", "monitor"], "family": "monitoring", "required": [], "demo_scenario": "ward", "demo_beds": ["ward", "demo", "icu", "ward", "normal", "ward", "home", "ward"]}

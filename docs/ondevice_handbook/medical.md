@@ -1,0 +1,49 @@
+# Medical protocols
+
+Default posture: HIPAA-bound clinical-adjacent workloads.
+Feature-gated; the `medical-device` build bundle pulls in
+`fhir-r4` + `hl7-v2` + `ieee-11073` + `dicom` + `mllp` + `smart-on-fhir`.
+
+## Status
+
+- `medical status` — lists which protocol modules are compiled in.
+
+## FHIR R4
+
+- Builders: observation, bundle, patient, device, device-metric; a parser
+  for resource type and string fields.
+- Default port 8443 (HTTPS — TLS 1.3 only).
+- `medical fhir ping https://<host>[/base-path]` checks connectivity;
+  `medical fhir ping-ip <ipv4> https://<host>[/base-path]` skips DNS.
+- SMART on FHIR: JWT client assertion (RFC 7523; ML-DSA-65, ES256
+  only in classical builds).
+
+## HL7 v2 + MLLP
+
+- HL7 v2.5.1 codec: ORU^R01, ADT, orders; MLLP framing (SB/EB/CR).
+- The MLLP listener (2575, TLS) receives and ACKs only (AA/AE/AR); rows
+  stay in RAM; no outbound sender.
+
+## DICOM
+
+- Codec: C-ECHO/C-STORE/C-FIND request builders (SCU).
+- The SCP (11112, TLS) serves C-ECHO, Secondary Capture C-STORE (Part 10
+  files) and Study Root C-FIND (before 2026-12-12: no C-FIND/C-MOVE SCP);
+  no C-GET, C-MOVE or worklist.
+
+## IEEE 11073
+
+- ISO/IEEE 11073 PHD personal health device exchange (AARQ, AARE, RLRQ,
+  RLRE, PRST).
+
+## Monitoring screens
+
+Patient-monitor, ultrasound and form screens, vitals simulator and sensor
+connection (`monitor ...`, `vitals ...`) are in the `monitor` topic:
+`handbook show monitor`.
+
+## Compliance note
+
+Compliance (SOC 2, ISO 27001/13485, IEC 62304, HIPAA, …) is tracked in
+`docs/compliance/UCF.md`; cross-walks are generated. Release state is NOT
+production-ready; see `docs/PRODUCTION_READINESS.md`.

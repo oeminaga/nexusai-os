@@ -1,0 +1,247 @@
+# Mali-G610 (Valhall, PAN_ARCH=10) compute kernel: NXUI view3d shade step (2026-12-13).
+#
+# One pixel per thread.  Reads the two-word record the CPU visibility step wrote for the pixel,
+# reads four texels of the baked atlas, and writes the colour - the SAME integer steps as
+# kernel/view3d_shade.rs `shade_record` (the colour definition; the table next to it walks this
+# file line by line).  A host test runs this text through an interpreter against `shade_record`
+# (tests/nxui_tests.rs, view3d_shade_vasm); on the board the boot self-check compares a 64x64
+# block bit for bit before the path is armed.  BOARD-UNTESTED as of this date.
+#
+# Dispatch = the proven WG=(8,1,1) one-row workgroups, JOB=(ceil(w/8), h, 1).
+# col = GLOBAL_ID_0 (r60), row = WORKGROUP_ID_1 (r58).  NEVER r61.
+#
+# Ops: only the set fb_blit_cs runs on the board (MOV, IADD_IMM, IADD, IMUL, RSHIFT_OR with a
+# .b00 shift register, CSEL.u32.lt, LOAD/STORE.i32 offset:0, .wait1, .end).  So:
+#   left shift   = IMUL by a power of two (wrapping)
+#   field        = (word * 2^a) >> b
+#   16 - f       = f * 0xFFFFFFFF + 16
+#   v & 0xFC     = (v >> 2) * 4
+#   address      = 32-bit base + index*4 in the low register, high register 0 (every range is
+#                  below 4 GiB and the glue refuses a range that would wrap)
+#
+# Guards (a thread that must not touch real memory has EVERY address replaced by `scratch`):
+#   ok    = col < w AND row < h                     record loads
+#   ok2   = ok AND drawn AND texel < atlas_texels   texel loads and the store
+#           AND texel + stride + 1 < atlas_texels
+# A pixel that is not drawn stores to scratch, so the destination keeps what is under it (the
+# CPU path writes 0 = "skip" for it).  The atlas bound is one the CPU path has too (`shade_record`
+# reads 0 there); here such a pixel is skipped whole - the visibility step never produces one,
+# and a wild read would be a GPU page fault.
+#
+# Nine params are sentinel IADD_IMM.i32 immediates, patched per frame
+# (view3d_shade::patch_view3d_shade_params):
+#   0xB5B00000 = rec_base        0xB5B10000 = atlas_base   0xB5B20000 = atlas_w (level 0)
+#   0xB5B30000 = dst_base        0xB5B40000 = dst_row_pixels
+#   0xB5B50000 = w               0xB5B60000 = h            0xB5B70000 = scratch
+#   0xB5B80000 = atlas_texels
+#
+# Registers:
+#   r10 = 0, r11 = 1, r12 = w, r13 = h, r14 = scratch, r15 = guard flag (0/1)
+#   r0:r1, r2:r3      record word addresses          r26 = word0 (texel index), r27 = word1
+#   r16:r17 .. r22:r23 texel addresses               r28..r31 = t00, t10, t01, t11
+#   r24:r25           destination address
+#   r40 drawn, r41 level, r42 fy, r43 fx, r44 gloss_add, r45 light, r46 16-fx, r47 16-fy
+#   r0, r2, r4, r6    the four blend weights (after the record loads are done)
+#   r8                the colour being built
+MOV.i32 r10, 0x00000000
+IADD_IMM.i32 r11, r10, #0x00000001
+IADD_IMM.i32 r12, r10, #0xB5B50000
+IADD_IMM.i32 r13, r10, #0xB5B60000
+IADD_IMM.i32 r14, r10, #0xB5B70000
+# ok (r15) = col < w AND row < h
+CSEL.u32.lt r15, r60, r12, r11, r10
+CSEL.u32.lt r15, r58, r13, r15, r10
+# record byte offset (r32) = (row*w + col) * 8
+IMUL.i32 r32, r58, r12
+IADD.u32 r32, r32, r60
+IADD_IMM.i32 r33, r10, #0x00000008
+IMUL.i32 r32, r32, r33
+# word0 address (r0:r1) = rec_base + offset, word1 address (r2:r3) = that + 4; scratch when !ok
+IADD_IMM.i32 r34, r10, #0xB5B00000
+IADD.u32 r0, r34, r32
+IADD_IMM.i32 r2, r0, #0x00000004
+CSEL.u32.lt r0, r10, r15, r0, r14
+CSEL.u32.lt r2, r10, r15, r2, r14
+MOV.i32 r1, 0x00000000
+MOV.i32 r3, 0x00000000
+LOAD.i32.unsigned.slot1 @r26, r0, offset:0
+LOAD.i32.unsigned.slot1 @r27, r2, offset:0
+# drawn (r40) = (word1 * 2^31) >> 31.  .wait1 stalls until both record loads are done.
+IADD_IMM.i32.wait1 r38, r10, #0x80000000
+IMUL.i32 r40, r27, r38
+IADD_IMM.i32 r39, r10, #0x0000001F
+RSHIFT_OR.i32 r40, r40, r39.b00, r10
+# level (r41) = (word1 * 2^28) >> 29
+IADD_IMM.i32 r38, r10, #0x10000000
+IMUL.i32 r41, r27, r38
+IADD_IMM.i32 r39, r10, #0x0000001D
+RSHIFT_OR.i32 r41, r41, r39.b00, r10
+# fy (r42) = (word1 * 2^24) >> 28, fx (r43) = (word1 * 2^20) >> 28
+IADD_IMM.i32 r39, r10, #0x0000001C
+IADD_IMM.i32 r38, r10, #0x01000000
+IMUL.i32 r42, r27, r38
+RSHIFT_OR.i32 r42, r42, r39.b00, r10
+IADD_IMM.i32 r38, r10, #0x00100000
+IMUL.i32 r43, r27, r38
+RSHIFT_OR.i32 r43, r43, r39.b00, r10
+# gloss_add (r44) = (word1 * 2^12) >> 24
+IADD_IMM.i32 r38, r10, #0x00001000
+IMUL.i32 r44, r27, r38
+IADD_IMM.i32 r39, r10, #0x00000018
+RSHIFT_OR.i32 r44, r44, r39.b00, r10
+# light (r45) = min((word1 * 2) >> 21, 1024)
+IADD_IMM.i32 r38, r10, #0x00000002
+IMUL.i32 r45, r27, r38
+IADD_IMM.i32 r39, r10, #0x00000015
+RSHIFT_OR.i32 r45, r45, r39.b00, r10
+IADD_IMM.i32 r38, r10, #0x00000401
+IADD_IMM.i32 r39, r10, #0x00000400
+CSEL.u32.lt r45, r45, r38, r45, r39
+# stride (r32) = (atlas_w >> level) + 1
+IADD_IMM.i32 r32, r10, #0xB5B20000
+RSHIFT_OR.i32 r32, r32, r41.b00, r10
+IADD_IMM.i32 r32, r32, #0x00000001
+# ok2 (r15) = ok AND drawn AND texel < atlas_texels AND texel + stride + 1 < atlas_texels
+CSEL.u32.lt r15, r10, r40, r15, r10
+IADD_IMM.i32 r33, r10, #0xB5B80000
+CSEL.u32.lt r15, r26, r33, r15, r10
+IADD.u32 r34, r26, r32
+IADD_IMM.i32 r34, r34, #0x00000001
+CSEL.u32.lt r15, r34, r33, r15, r10
+# texel addresses: t00 = atlas_base + texel*4, t10 = t00 + 4, t01 = t00 + stride*4, t11 = t01 + 4
+IADD_IMM.i32 r39, r10, #0x00000004
+IADD_IMM.i32 r38, r10, #0xB5B10000
+IMUL.i32 r16, r26, r39
+IADD.u32 r16, r16, r38
+IADD_IMM.i32 r18, r16, #0x00000004
+IMUL.i32 r20, r32, r39
+IADD.u32 r20, r20, r16
+IADD_IMM.i32 r22, r20, #0x00000004
+CSEL.u32.lt r16, r10, r15, r16, r14
+CSEL.u32.lt r18, r10, r15, r18, r14
+CSEL.u32.lt r20, r10, r15, r20, r14
+CSEL.u32.lt r22, r10, r15, r22, r14
+MOV.i32 r17, 0x00000000
+MOV.i32 r19, 0x00000000
+MOV.i32 r21, 0x00000000
+MOV.i32 r23, 0x00000000
+LOAD.i32.unsigned.slot1 @r28, r16, offset:0
+LOAD.i32.unsigned.slot1 @r29, r18, offset:0
+LOAD.i32.unsigned.slot1 @r30, r20, offset:0
+LOAD.i32.unsigned.slot1 @r31, r22, offset:0
+# destination address (r24:r25) = dst_base + (row*dst_row_pixels + col)*4; scratch when !ok2.
+# .wait1 stalls until the four texel loads are done.
+IADD_IMM.i32.wait1 r38, r10, #0xB5B40000
+IMUL.i32 r24, r58, r38
+IADD.u32 r24, r24, r60
+IMUL.i32 r24, r24, r39
+IADD_IMM.i32 r38, r10, #0xB5B30000
+IADD.u32 r24, r24, r38
+CSEL.u32.lt r24, r10, r15, r24, r14
+MOV.i32 r25, 0x00000000
+# 16-fx (r46), 16-fy (r47)
+IADD_IMM.i32 r38, r10, #0xFFFFFFFF
+IMUL.i32 r46, r43, r38
+IADD_IMM.i32 r46, r46, #0x00000010
+IMUL.i32 r47, r42, r38
+IADD_IMM.i32 r47, r47, #0x00000010
+# weights: w00 (r0) = (16-fx)(16-fy), w10 (r2) = fx(16-fy), w01 (r4) = (16-fx)fy, w11 (r6) = fx*fy
+IMUL.i32 r0, r46, r47
+IMUL.i32 r2, r43, r47
+IMUL.i32 r4, r46, r42
+IMUL.i32 r6, r43, r42
+# constants of the channel steps: r33 = 24, r34 = 8, r36 = 10, r37 = 256, r35 = 255, r39 = 2,
+# r40 = 4, r41 = 256 (the colour shift as a multiply)
+IADD_IMM.i32 r33, r10, #0x00000018
+IADD_IMM.i32 r34, r10, #0x00000008
+IADD_IMM.i32 r36, r10, #0x0000000A
+IADD_IMM.i32 r37, r10, #0x00000100
+IADD_IMM.i32 r35, r10, #0x000000FF
+IADD_IMM.i32 r39, r10, #0x00000002
+IADD_IMM.i32 r40, r10, #0x00000004
+IADD_IMM.i32 r41, r10, #0x00000100
+# ---- red: channel = (texel * 2^8) >> 24
+IADD_IMM.i32 r32, r10, #0x00000100
+IMUL.i32 r16, r28, r32
+RSHIFT_OR.i32 r16, r16, r33.b00, r10
+IMUL.i32 r18, r29, r32
+RSHIFT_OR.i32 r18, r18, r33.b00, r10
+IMUL.i32 r20, r30, r32
+RSHIFT_OR.i32 r20, r20, r33.b00, r10
+IMUL.i32 r22, r31, r32
+RSHIFT_OR.i32 r22, r22, r33.b00, r10
+# tex = (c00*w00 + c10*w10 + c01*w01 + c11*w11) >> 8
+IMUL.i32 r16, r16, r0
+IMUL.i32 r18, r18, r2
+IMUL.i32 r20, r20, r4
+IMUL.i32 r22, r22, r6
+IADD.u32 r16, r16, r18
+IADD.u32 r16, r16, r20
+IADD.u32 r16, r16, r22
+RSHIFT_OR.i32 r16, r16, r34.b00, r10
+# v = ((tex * light) >> 10) + gloss_add; min 255; clear the two low bits
+IMUL.i32 r16, r16, r45
+RSHIFT_OR.i32 r16, r16, r36.b00, r10
+IADD.u32 r16, r16, r44
+CSEL.u32.lt r16, r16, r37, r16, r35
+RSHIFT_OR.i32 r16, r16, r39.b00, r10
+IMUL.i32 r16, r16, r40
+# colour (r8) = red
+IADD.u32 r8, r16, r10
+# ---- green: channel = (texel * 2^16) >> 24
+IADD_IMM.i32 r32, r10, #0x00010000
+IMUL.i32 r16, r28, r32
+RSHIFT_OR.i32 r16, r16, r33.b00, r10
+IMUL.i32 r18, r29, r32
+RSHIFT_OR.i32 r18, r18, r33.b00, r10
+IMUL.i32 r20, r30, r32
+RSHIFT_OR.i32 r20, r20, r33.b00, r10
+IMUL.i32 r22, r31, r32
+RSHIFT_OR.i32 r22, r22, r33.b00, r10
+IMUL.i32 r16, r16, r0
+IMUL.i32 r18, r18, r2
+IMUL.i32 r20, r20, r4
+IMUL.i32 r22, r22, r6
+IADD.u32 r16, r16, r18
+IADD.u32 r16, r16, r20
+IADD.u32 r16, r16, r22
+RSHIFT_OR.i32 r16, r16, r34.b00, r10
+IMUL.i32 r16, r16, r45
+RSHIFT_OR.i32 r16, r16, r36.b00, r10
+IADD.u32 r16, r16, r44
+CSEL.u32.lt r16, r16, r37, r16, r35
+RSHIFT_OR.i32 r16, r16, r39.b00, r10
+IMUL.i32 r16, r16, r40
+# colour = colour*256 + green
+IMUL.i32 r8, r8, r41
+IADD.u32 r8, r8, r16
+# ---- blue: channel = (texel * 2^24) >> 24
+IADD_IMM.i32 r32, r10, #0x01000000
+IMUL.i32 r16, r28, r32
+RSHIFT_OR.i32 r16, r16, r33.b00, r10
+IMUL.i32 r18, r29, r32
+RSHIFT_OR.i32 r18, r18, r33.b00, r10
+IMUL.i32 r20, r30, r32
+RSHIFT_OR.i32 r20, r20, r33.b00, r10
+IMUL.i32 r22, r31, r32
+RSHIFT_OR.i32 r22, r22, r33.b00, r10
+IMUL.i32 r16, r16, r0
+IMUL.i32 r18, r18, r2
+IMUL.i32 r20, r20, r4
+IMUL.i32 r22, r22, r6
+IADD.u32 r16, r16, r18
+IADD.u32 r16, r16, r20
+IADD.u32 r16, r16, r22
+RSHIFT_OR.i32 r16, r16, r34.b00, r10
+IMUL.i32 r16, r16, r45
+RSHIFT_OR.i32 r16, r16, r36.b00, r10
+IADD.u32 r16, r16, r44
+CSEL.u32.lt r16, r16, r37, r16, r35
+RSHIFT_OR.i32 r16, r16, r39.b00, r10
+IMUL.i32 r16, r16, r40
+# colour = colour*256 + blue, then opaque alpha
+IMUL.i32 r8, r8, r41
+IADD.u32 r8, r8, r16
+IADD_IMM.i32 r8, r8, #0xFF000000
+# store.  .end flushes + terminates.
+STORE.i32.slot0.end @r8, r24, offset:0

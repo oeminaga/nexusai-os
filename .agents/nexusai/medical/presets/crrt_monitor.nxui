@@ -1,0 +1,16 @@
+// CRRT monitor (spec §5, phase 3).
+window "CRRT" accent=green
+  alarm_bar
+  row
+    col
+      grid cols=2
+        vital src=blood_flow color=gray label="Blood flow"
+        vital src=uf_rate color=gray label="UF rate"
+        vital src=p_access color=art label="P access"
+        vital src=p_return color=cvp label="P return"
+        vital src=uf_total color=gray label="UF total"
+        vital src=uo color=gray label="UO"
+      fluid_balance src="uo,ebl" label="Fluids"
+    col
+      trend src=uo window=4h h=140 label="UO"
+      vital src=hr color=ecg label="HR"

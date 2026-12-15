@@ -1,0 +1,5 @@
+group theatre-2: 2 members, 2 failure domains, witness vendor-arbiter
+  member hang or crash: survived (automatic takeover)
+  board, card or power fault: survived
+  repeatable software bug: NOT survived (identical software on every member)
+  note: this assumes the arbiter shares no board and no supply with either member

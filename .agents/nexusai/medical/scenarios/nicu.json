@@ -1,0 +1,17 @@
+{
+ "name": "nicu",
+ "seed": 27,
+ "signals": {
+  "hr": 148,
+  "spo2": 95,
+  "pr": 148,
+  "rr": 44,
+  "incub_temp": 36.6,
+  "incub_humidity": 65,
+  "incub_o2": 28,
+  "temp_core": 36.9
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

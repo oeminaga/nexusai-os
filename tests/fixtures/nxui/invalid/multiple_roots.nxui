@@ -1,0 +1,3 @@
+// expect: 3 multiple-roots
+window
+window

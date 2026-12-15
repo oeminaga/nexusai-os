@@ -1,0 +1,104 @@
+# CODEOWNERS — mandatory reviewers per path
+# Required by SOC2 CC8.1, ISO 27001 A.8.32, IEC 62304 §5.1.1.
+#
+# Policy note: rules listing two teams require approval from any one of them per
+# GitHub's CODEOWNERS semantics. Membership of @security-engineering and
+# @regulatory teams must be ≥2 humans on rotation so a single OOO does not
+# block PRs. Backup escalation: see docs/development/branching.md.
+#
+# Self-protecting rule: this file and the PR template are themselves owned by
+# the security + platform teams to prevent unilateral CODEOWNERS rewrite.
+
+# Default: any commit needs at least one reviewer from platform-engineering
+*                                       @platform-engineering
+
+# Self-protect: CODEOWNERS and PR template
+/.github/CODEOWNERS                     @security-engineering @platform-engineering
+/.github/pull_request_template.md       @security-engineering @platform-engineering
+
+# Licensing and governance: the no-special-rights model (GOVERNANCE.md)
+/LICENSE                                @security-engineering @platform-engineering
+/NOTICE                                 @security-engineering @platform-engineering
+/THIRD_PARTY.md                         @security-engineering @platform-engineering
+/CONTRIBUTING.md                        @security-engineering @platform-engineering
+/GOVERNANCE.md                          @security-engineering @platform-engineering
+/MAINTAINERS                            @security-engineering @platform-engineering
+/deny.toml                              @security-engineering @platform-engineering
+/tools/ci/check_license_integrity.py    @security-engineering @platform-engineering
+
+# Image library
+/images/                                @security-engineering @platform-engineering
+/tools/images/                          @security-engineering @platform-engineering
+/tools/ci/check_images.py               @security-engineering @platform-engineering
+/.github/workflows/images.yml           @security-engineering @platform-engineering
+/.github/workflows/mirror-image.yml     @security-engineering @platform-engineering
+
+# Build manifests + supply chain
+/Cargo.toml                             @security-engineering @platform-engineering
+/Cargo.lock                             @security-engineering @platform-engineering
+/build.rs                               @security-engineering @platform-engineering
+/.cargo/config.toml                     @security-engineering @platform-engineering
+/tools/miot-provision/Cargo.toml        @security-engineering @platform-engineering
+/tools/miot-provision/Cargo.lock        @security-engineering @platform-engineering
+
+# Security-critical kernel code: requires security-engineering review
+/src/kernel/crypto.rs                   @security-engineering @platform-engineering
+/src/kernel/crypto_backend.rs           @security-engineering @platform-engineering
+/src/kernel/audit.rs                    @security-engineering @platform-engineering
+/src/kernel/rbac.rs                     @security-engineering @platform-engineering
+/src/kernel/security.rs                 @security-engineering @platform-engineering
+/src/kernel/security_config.rs          @security-engineering @platform-engineering
+/src/kernel/key_hierarchy.rs            @security-engineering @platform-engineering
+/src/kernel/rng.rs                      @security-engineering @platform-engineering
+/src/kernel/tls.rs                      @security-engineering @platform-engineering
+/src/kernel/tls_client.rs               @security-engineering @platform-engineering
+/src/kernel/https.rs                    @security-engineering @platform-engineering
+/src/kernel/https_client.rs             @security-engineering @platform-engineering
+/src/kernel/ssh.rs                      @security-engineering @platform-engineering
+/src/kernel/ssh_crypto.rs               @security-engineering @platform-engineering
+/src/kernel/sshd.rs                     @security-engineering @platform-engineering
+/src/kernel/webhook.rs                  @security-engineering @platform-engineering
+/src/kernel/session.rs                  @security-engineering @platform-engineering
+/src/kernel/smart_auth.rs               @security-engineering @regulatory
+/src/kernel/firewall.rs                 @security-engineering @platform-engineering
+/src/kernel/cloud_storage.rs            @security-engineering @platform-engineering
+/src/kernel/agent_control.rs            @security-engineering @platform-engineering
+/src/kernel/syscall.rs                  @security-engineering @platform-engineering
+/src/kernel/python.rs                   @security-engineering @platform-engineering
+/src/kernel/webhook.py                  @security-engineering
+
+# MicroPython FFI bridge: trust boundary between interpreter and Rust kernel
+/micropython_port/nexusai_mp.c          @security-engineering @platform-engineering
+/micropython_port/mphalport.c           @security-engineering @platform-engineering
+/micropython_port/mphalport.h           @security-engineering @platform-engineering
+/micropython_port/mpconfigport.h        @security-engineering @platform-engineering
+
+# Medical / PHI-touching kernel code: requires regulatory + security review
+/src/kernel/dicom.rs                    @regulatory @security-engineering
+/src/kernel/medimg.rs                   @regulatory @security-engineering
+/src/kernel/medimg.py                   @regulatory @security-engineering
+/src/kernel/fhir.rs                     @regulatory @security-engineering
+/src/kernel/hl7.rs                      @regulatory @security-engineering
+/src/kernel/ieee11073.rs                @regulatory @security-engineering
+/src/kernel/mllp.rs                     @regulatory @security-engineering
+
+# Medical / PHI-touching Python sidecars: also require regulatory review
+/micropython_port/dicom.py              @regulatory @security-engineering
+/micropython_port/fhir.py               @regulatory @security-engineering
+/micropython_port/hl7.py                @regulatory @security-engineering
+/micropython_port/mllp.py               @regulatory @security-engineering
+/micropython_port/ieee11073.py          @regulatory @security-engineering
+/micropython_port/medimage.py           @regulatory @security-engineering
+/micropython_port/smart_auth.py         @security-engineering @regulatory
+/micropython_port/cloud.py              @security-engineering
+
+# Compliance documentation: requires regulatory + security
+/docs/compliance/                       @regulatory @security-engineering
+/COMPLIANCE_*.md                        @regulatory @security-engineering
+/SECURITY.md                            @security-engineering
+
+# CI / release infrastructure: platform + security
+/.github/workflows/                     @platform-engineering @security-engineering
+/.gitattributes                         @platform-engineering
+/deny.toml                              @security-engineering
+/.gitleaks.toml                         @security-engineering

@@ -1,0 +1,17 @@
+{
+ "summary": "Fetal monitoring: FHR over uterine activity (CTG), paper-style.",
+ "keywords": [
+  "ctg",
+  "fetal",
+  "fhr",
+  "toco",
+  "obstetric",
+  "labour",
+  "labor"
+ ],
+ "family": "monitoring",
+ "required": [
+  "hr"
+ ],
+ "demo_scenario": "ctg"
+}

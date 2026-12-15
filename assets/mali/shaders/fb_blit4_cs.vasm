@@ -1,0 +1,67 @@
+# Mali-G610 (Valhall, PAN_ARCH=10) WIDE 1:1 compute blit — 4 pixels/thread via 4x SCALAR i32.
+#
+# 1:1 copy (src region == dst region, no scaling). Each thread copies 4 CONSECUTIVE pixels with four
+# proven LOAD.i32 + STORE.i32 (offset:0/4/8/12 byte immediate) -> 4x fewer threads + 4x fewer
+# workgroup launches than the 1-px blit, attacking the 4K per-thread/half-warp overhead (26.6ms @
+# 8.3M px is NOT bandwidth-bound). Replaces the i128 wide kernel (LOAD.i128/STORE.i128 HANG on G610,
+# 2026-06-29 — see git history); the scalar i32 LOAD/STORE ops are the proven, hang-free path.
+#
+# Dispatch WG=(8,1,1), JOB=(ceil((w/4)/8), h, 1) = ceil(w/32) x h. t = GLOBAL_ID_0 (r60) = group-of-4
+# column index; dy = WORKGROUP_ID_1 (r58) = row. NEVER GLOBAL_ID_1 (broken on G610). Requires w%4==0
+# (3840 is 4-aligned); one bounds test (t<w4 AND dy<h) covers all 4 pixels of the group.
+#   pixel col0 = t*4 ; src/dst word(col0) = dy*row_pixels + t*4 ; addr = base + (word<<2)
+#   pixels k=0..3 at byte offset 0/4/8/12 from the col0 address.
+# All addressing 32-bit (fb < 4 GiB, hi=0); SHADDX shift:2 with .w0 32-bit src (NEVER shift:0).
+#
+# Seven sentinel IADD_IMM.i32 immediates (patch_blit4_params; strides are in PIXELS here):
+#   0xB4B70000 src_base lo  0xB4B10000 src_row_pixels  0xB4B20000 dst_base lo
+#   0xB4B30000 dst_row_pixels  0xB4B40000 w4(=w/4)  0xB4B50000 h  0xB4B60000 scratch lo
+#
+# BOUNDS GUARD STRATEGY: CSEL guards on BOTH src and dst addresses (before loads and before stores).
+# Threads with anomalous IDs (G610 dispatch quirk on small job_x) get redirected to the scratch BO
+# (64 bytes, always mapped) for all loads AND stores — no translation fault for any thread ID.
+MOV.i32 r10, 0x00000000
+# r6 = t*4 (col0 of this group of 4), via t<<2
+IADD_IMM.i32 r9, r10, #0x00000002
+LSHIFT_OR.i32 r6, r60, r9.b00, r10
+# src word index(col0) = dy*src_row_pixels + t*4
+IADD_IMM.i32 r4, r10, #0xB4B10000
+IMUL.i32 r5, r58, r4
+IADD.u32 r5, r5, r6
+# src addr (r2:r3) = src_base + (word<<2)
+IADD_IMM.i32 r2, r10, #0xB4B70000
+MOV.i32 r3, 0x00000000
+SHADDX.u64 r2, r2, r5.w0, shift:2
+# load bounds/scratch BEFORE src loads (needed to guard src addr)
+IADD_IMM.i32 r7, r10, #0xB4B40000
+IADD_IMM.i32 r8, r10, #0xB4B50000
+IADD_IMM.i32 r16, r10, #0xB4B60000
+MOV.i32 r17, 0x00000000
+# src bounds guard: redirect r2:r3 to scratch if t(r60)>=w4(r7) OR dy(r58)>=h(r8)
+CSEL.u32.lt r2, r60, r7, r2, r16
+CSEL.u32.lt r3, r60, r7, r3, r17
+CSEL.u32.lt r2, r58, r8, r2, r16
+CSEL.u32.lt r3, r58, r8, r3, r17
+# load 4 consecutive source pixels into r20..r23 (slot1, byte offsets 0/4/8/12)
+LOAD.i32.unsigned.slot1 @r20, r2, offset:0
+LOAD.i32.unsigned.slot1 @r21, r2, offset:4
+LOAD.i32.unsigned.slot1 @r22, r2, offset:8
+LOAD.i32.unsigned.slot1 @r23, r2, offset:12
+# dst word index(col0) = dy*dst_row_pixels + t*4 ; .wait1 stalls until ALL 4 loads complete
+IADD_IMM.i32.wait1 r4, r10, #0xB4B30000
+IMUL.i32 r5, r58, r4
+IADD.u32 r5, r5, r6
+# dst addr (r0:r1) = dst_base + (word<<2)
+IADD_IMM.i32 r0, r10, #0xB4B20000
+MOV.i32 r1, 0x00000000
+SHADDX.u64 r0, r0, r5.w0, shift:2
+# dst bounds guard: redirect r0:r1 to scratch if t(r60)>=w4(r7) OR dy(r58)>=h(r8)
+CSEL.u32.lt r0, r60, r7, r0, r16
+CSEL.u32.lt r1, r60, r7, r1, r17
+CSEL.u32.lt r0, r58, r8, r0, r16
+CSEL.u32.lt r1, r58, r8, r1, r17
+# store the 4 pixels (byte offsets 0/4/8/12); last store .end flushes + terminates.
+STORE.i32.slot0 @r20, r0, offset:0
+STORE.i32.slot0 @r21, r0, offset:4
+STORE.i32.slot0 @r22, r0, offset:8
+STORE.i32.slot0.end @r23, r0, offset:12

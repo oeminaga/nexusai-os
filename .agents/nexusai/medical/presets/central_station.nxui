@@ -1,0 +1,4 @@
+// Central station (2026-11-05, spec §5).  Four beds, numerics only, worst alarm per tile; limits and alarms are per bed on the bus.
+window "Central station" accent=green
+  alarm_bar
+  bed_grid beds=4

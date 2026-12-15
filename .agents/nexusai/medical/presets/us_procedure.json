@@ -1,0 +1,16 @@
+{
+ "summary": "Procedure view: ultrasound beside HR/SpO2/NIBP (vascular access, blocks).",
+ "keywords": [
+  "ultrasound",
+  "procedure",
+  "nerve block",
+  "vascular access",
+  "line"
+ ],
+ "family": "ultrasound",
+ "required": [
+  "hr",
+  "spo2"
+ ],
+ "demo_scenario": "icu"
+}

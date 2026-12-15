@@ -1,0 +1,10 @@
+// Supply count (2026-11-27).  Operational form; appends one line per entry.
+window "Supply count" accent=blue
+  input #item "Item" max=48
+  input #location "Location" max=32
+  input #count "Count" kind=number max=5
+  select #reorder "Reorder" options="No,Yes" value=No
+  row
+    button "Save" on=append:/var/medical/supplies.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

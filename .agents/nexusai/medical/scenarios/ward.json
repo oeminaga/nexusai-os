@@ -1,0 +1,21 @@
+{
+ "name": "ward",
+ "seed": 21,
+ "signals": {
+  "hr": 72,
+  "spo2": 98,
+  "nibp": [
+   120,
+   80,
+   93
+  ],
+  "rr": 12,
+  "temp_core": 36.8,
+  "steps": 6200,
+  "weight": 78.5,
+  "rhr": 64,
+  "sleep_stage": 0,
+  "posture": 0
+ },
+ "events": []
+}

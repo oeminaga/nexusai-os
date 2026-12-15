@@ -1,0 +1,29 @@
+{
+ "format": "nxpackage/1",
+ "name": "os-looks",
+ "version": "0.2.0",
+ "publisher": "acme-medical",
+ "description": "Two read-only looks at the device",
+ "workflows": [
+  {
+   "name": "os-look",
+   "description": "Show the OS status",
+   "steps": [
+    {
+     "id": "os",
+     "cmd": "status"
+    }
+   ]
+  },
+  {
+   "name": "disk-look",
+   "description": "Show storage",
+   "steps": [
+    {
+     "id": "st",
+     "cmd": "storage_status"
+    }
+   ]
+  }
+ ]
+}

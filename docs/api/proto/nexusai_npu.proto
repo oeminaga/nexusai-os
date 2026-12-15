@@ -1,0 +1,45 @@
+// NexusAI OS — NPU bidirectional inference streaming.
+//
+// Service path: /nexusai.NPU/StreamResults
+// Required scope: SCOPE_INFERENCE_STREAM.
+// mTLS: required.
+//
+// Bidirectional streaming RPC — operator pushes inference inputs, the
+// device returns inference results.  Separate from the bulk metrics
+// stream so a single client can consume one without the other.
+
+syntax = "proto3";
+
+package nexusai.npu;
+
+option go_package = "github.com/oeminaga/nexusai-os/client/npu;npuv1";
+
+service Npu {
+  rpc StreamResults(stream InferenceRequest) returns (stream InferenceResult);
+}
+
+message InferenceRequest {
+  // Caller-supplied correlation id (echoed in the response).
+  uint64 request_id = 1;
+
+  // Model identifier — must already be registered with the device
+  // (see the model-management surface, separately documented).
+  string model_id = 2;
+
+  // Input tensor — shape + dtype encoded out-of-band by the model
+  // contract.  Bound by the kernel's bounded-buffer policy.
+  bytes input = 3;
+}
+
+message InferenceResult {
+  uint64 request_id = 1;
+
+  // Output tensor.
+  bytes output = 2;
+
+  // Inference latency in microseconds, server-measured.
+  uint32 latency_us = 3;
+
+  // Optional structured error.
+  string error = 4;
+}

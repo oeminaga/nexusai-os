@@ -1,0 +1,28 @@
+# Verifies community image manifests submitted by pull request (image library, spec
+# docs/superpowers/specs/2026-11-01-image-library-design.md): schema, then a
+# download check (size, SHA-256, boot signature, partition table, no private-key
+# material) and a check that the source and build-recipe links resolve.
+# All `uses:` are SHA-pinned (tools/ci/check_workflow_policy.py).
+name: check-images
+
+on:
+  pull_request:
+    paths: ["images/**", "tools/ci/check_images.py"]
+
+permissions:
+  contents: read
+
+jobs:
+  manifests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Validate all manifests
+        run: python3 tools/ci/check_images.py
+      - name: Verify the downloads of added, changed and renamed manifests
+        run: |
+          FILES=$(git diff --name-only --no-renames --diff-filter=AM "${{ github.event.pull_request.base.sha }}" HEAD -- 'images/*/*.json')
+          if [ -n "$FILES" ]; then python3 tools/ci/check_images.py --verify $FILES; fi

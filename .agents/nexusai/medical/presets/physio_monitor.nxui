@@ -1,0 +1,19 @@
+// General physiological monitor (2026-11-04, spec §5).  Long trends are phase 2.
+window "Physio monitor" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=104
+      wave src=resp_wave speed=6.25 scale=auto color=resp label="Resp effort" h=104
+      wave src=eeg_fp1 speed=25 scale=auto color=eeg label="EEG Fp1" h=104
+      wave src=eeg_fp2 speed=25 scale=auto color=eeg label="EEG Fp2" h=104
+      wave src=emg_wave speed=25 scale=auto color=gray label="EMG" h=104
+    grid cols=2 gap=8
+      vital src=hr color=ecg label="HR ECG"
+      vital src=hrv_rmssd color=ecg label="HRV RMSSD"
+      vital src=rr color=resp label="RR"
+      vital src=spo2 color=spo2 label="SpO2"
+      vital src=eda digits=1 color=gray label="EDA"
+      vital src=temp_core digits=1 color=temp label="Temp core"
+      vital src=temp_skin digits=1 color=temp label="Temp skin"
+      vital src=cgm color=gray label="Glucose"

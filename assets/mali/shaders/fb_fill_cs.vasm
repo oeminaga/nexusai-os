@@ -1,0 +1,32 @@
+# Mali-G610 (Valhall, PAN_ARCH=10) compute FB-fill kernel.
+#
+# Each compute invocation writes a solid color to one framebuffer pixel, sidestepping
+# the tiler entirely (the tiler-retire path is blocked; RUN_FRAGMENT can't clear without
+# the tiler — see docs/superpowers/plans/2026-06-28-mali-compute-fb-fill.md). Dispatched
+# as 16200 workgroups x 256 threads = 4,147,200 = 1920*2160 = exact pixel count, so
+# global_id in [0, W*H) maps 1:1 to a pixel and NO bound check is needed.
+#
+# PRELOAD (Valhall arch>=9, compiler.h bi_preload_reg): GLOBAL_ID_0 -> r60. The SPD
+# preload field must set R60 (bit 12 of R48-R63 => 0x1000).
+#
+# Pixel address: RT is mapped at GPU VA 0x10000000 (-> PA 0xE0000000); the framebuffer is
+# tightly packed (stride = width*4), so addr = 0x10000000 + global_id*4.
+#
+# r10 = 0 (zero base for IADD_IMM materialisation)
+MOV.i32 r10, 0x00000000
+# r6:r7 = RT base 0x10000000 (low | high)
+IADD_IMM.i32 r6, r10, #0x10000000
+MOV.i32 r7, 0x00000000
+# r8:r9 = global_id (r60) zero-extended to 64-bit. r9=0 is MANDATORY: our SHADDX encodes
+# src1 as the full 64-bit pair [r8:r9] (the assembler emits no .w0 swizzle), so a garbage
+# r9 would corrupt the shifted high bits -> wrong address -> AS fault.
+IADD_IMM.i32 r8, r60, #0x00000000
+MOV.i32 r9, 0x00000000
+# r6:r7 = r6:r7 + (r8:r9 << 2) = RT_base + global_id*4. SHADDX.s64 dst,src0,src1,shift:
+#   dst(64) = src0(64, added) + (src1(64) << shift). Operands named by the low reg.
+SHADDX.s64 r6, r6, r8, shift:2
+# r0 = color (red, 0x00FF0000 in the RT's R8G8B8A8 layout)
+IADD_IMM.i32 r0, r10, #0x00FF0000
+# Store the color to the pixel (NORMAL global store, NOT .istream — compute writes linear
+# memory). `.end` terminates the warp (flushes the store), mirroring the FS/VS terminators.
+STORE.i32.slot0.end @r0, r6, offset:0

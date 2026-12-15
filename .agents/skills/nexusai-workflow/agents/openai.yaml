@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Workflow Files"
+  short_description: "Write, check and deploy a workflow file for the NexusAI on-device agent."
+  default_prompt: "Write the requested NexusAI workflow file, check it with check-workflow, and deploy only after confirmation."
+policy:
+  allow_implicit_invocation: true

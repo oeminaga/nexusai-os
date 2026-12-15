@@ -1,0 +1,119 @@
+#!/usr/bin/expect -f
+# Crash reproduction: enable native cursor overlay and trigger mouse movement
+# to capture exception_default_handler telemetry (ESR/ELR/FAR/registers/BT)
+set timeout 60
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 4 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+expect {
+    -re {root.* % } {}
+    timeout {
+        puts "FAIL: no prompt"
+        send "\001x"
+        exit 1
+    }
+    eof {
+        puts "FAIL: QEMU exited before prompt"
+        exit 1
+    }
+}
+
+# Launch GUI python which exercises the cursor overlay path
+send "gui python\r"
+
+# Collect all output for 40 seconds; look for crash or clean operation
+set got_exception 0
+set got_esr 0
+set output_lines {}
+set timeout 40
+expect {
+    -re {!!! EXCEPTION TRAP !!!} {
+        set got_exception 1
+        lappend output_lines "--- EXCEPTION TRAP ---"
+        exp_continue
+    }
+    -re {(ESR=0x[0-9a-fA-F]+ ELR=0x[0-9a-fA-F]+ FAR=0x[0-9a-fA-F]+)} {
+        set got_esr 1
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(INSN_AT_ELR=0x[0-9a-fA-F]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(EC=[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(DA: DFSC=[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(X0=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(X20=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(X8=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(BT[0-9]+_FP=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(BT_STOP[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(TS\+0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(SP=0x[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {(CORE=[^\r\n]+)} {
+        lappend output_lines $expect_out(1,string)
+        exp_continue
+    }
+    -re {Traceback} {
+        lappend output_lines "Python Traceback detected"
+        exp_continue
+    }
+    timeout {}
+    eof {}
+}
+
+send "\001x"
+expect eof
+
+puts "\n=== Cursor Overlay Crash Telemetry ==="
+foreach line $output_lines {
+    puts "  $line"
+}
+puts "=== exception=$got_exception esr_seen=$got_esr ==="
+
+if {$got_exception == 1} {
+    puts "RESULT: CRASH CAPTURED - see telemetry above"
+    exit 0
+} else {
+    puts "RESULT: No crash observed (overlay may not have triggered)"
+    exit 2
+}

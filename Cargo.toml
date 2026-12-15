@@ -1,0 +1,881 @@
+[package]
+name = "nexusai"
+version = "0.7.0"
+publish = false
+license = "GPL-2.0-only"
+edition = "2021"
+rust-version = "1.95"
+
+[features]
+default = ["micropython", "video-vpu", "npu-rk3588", "npu-rk3588s", "llm-gguf-direct", "memory-agent", "host-unit-tests", "hdmi-rx", "usb-uvc", "display-virtio-gpu", "ssh-pqc", "tls-pqc", "ota-pqc", "iommu", "cert-bundle", "fonts-embedded", "stt", "driver-modules"]
+micropython = []
+# NPU DMA isolation behind the RK3588 IOMMU (2026-11-01; src/kernel/iommu.rs,
+# src/drivers/rknpu/{iommu,isolation}.rs; UCF SBX-002, SOC 2 CC6.1, HIPAA
+# 164.312(a)(1)).  Default-on: on RK3588 the three NPU cores translate through
+# one deny-by-default domain holding only rknpu::mem buffers, probe/enable
+# failure falls back to the old bypass with a console line + audit row.
+# Inert where the capability table is empty (QEMU virt, RPi, AM62x).  Kill
+# switches for bring-up: build `NEXUSAI_IOMMU=0`, console `iommu off`; both
+# audited.  Board verification pending (Orange Pi 5B).
+iommu = []
+# Sandboxed WebAssembly apps (2026-11-04): host-compiled wasm32-wasip1 Rust
+# programs run in the wasmi interpreter, capabilities from signed NSMF
+# manifests only (UCF SBX-001).  Default-off until board smoke passes.
+# Spec: docs/superpowers/specs/2026-11-04-wasm-rust-apps-design.md.
+wasm-apps = ["dep:wasmi"]
+# Example apps on the card (2026-12-12): the Python apps of examples/nxtools
+# and the Wasm `hello` app are embedded by build.rs and written at boot to
+# /sandbox/<name>/main.py and /opt/nxapps/hello.wasm where absent (the board
+# images stage no file tree and default to a per-boot FS key).  Placeholder
+# example content, never clinical.  Default-off; in the 5B LLM images.
+example-apps = []
+# Signed static-AArch64 EL0 driver packages with manifest-scoped hardware
+# access, plus fully privileged native EL1 resident/IRQ modules (2026-12-02).
+# Default-on with signed-address PnP (2026-12-03); physical-board verification
+# remains pending. No package means no third-party module is loaded or run.
+driver-modules = []
+# QEMU-only virtual I2C device for the loadable-driver gate; never a board image.
+driver-test-device = ["driver-modules"]
+# USB MTP recording export (2026-11-16, spec docs/superpowers/specs/
+# 2026-11-15-usb-mtp-recording-export-design.md): read-only MTP export of
+# /export, sign-in gated, AES-256 ZIP by default, per-file audit.  Default
+# OFF and in no board bundle until board-verified (plan 3).
+usb-mtp = []
+# Safety link, host side (2026-11-21; design
+# docs/superpowers/specs/2026-11-21-safety-host-link-design.md, system design
+# 2026-11-17-icu-monitor-safety-architecture-design.md 5.6): the NexusAI end
+# of the link to the ICU monitor's safety MCU.  The MCU decides alarms and
+# numbers; this side shows them verbatim and reports what it drew (IEC 62304
+# 5.3.5 segregation: the host carries no alarm logic).  Default-off.  Alone
+# it compiles the service with NO transport and NO key, so it stays down:
+# the board's SPI link and key provisioning are later slices.
+safety-link = ["dep:nxsafe-link"]
+# Redundancy group (2026-12-09): N instances agree on one leader that owns
+# the outputs.  Default-off; board-untested.  Spec
+# docs/superpowers/specs/2026-12-09-redundancy-group-design.md.
+redundancy-group = ["dep:nxgroup"]
+# QEMU bench ONLY: the redundancy group's peer-hardware lines (fence, alive,
+# select, vendor arbiter) as ASCII lines on `virt`'s second PL011 to
+# tools/group_witness_emu.py.  group_svc.rs refuses it with soc-rk3588 and
+# with the other two users of that port.
+group-peer-qemu = ["redundancy-group"]
+# QEMU bench ONLY: the second PL011 of the `virt` machine as the transport
+# and the all-zero device key `tools/safety_mcu_emu` defaults to.  A known
+# key must never reach a board: safety_link_svc.rs refuses to compile this
+# with soc-rk3588 (HIPAA 164.312(d), IEC 81001-5-1 authentication).
+safety-link-qemu = ["safety-link"]
+# QEMU bench ONLY (2026-11-30, sensor sources): the second PL011 of the
+# `virt` machine as the byte stream to an external NXSS sensor
+# (`tools/nxss_ref_sensor.py`).  The port exists only when QEMU was given a
+# second -serial, so it is not probed at runtime.  sensor_svc.rs refuses
+# this with soc-rk3588 and with safety-link-qemu (same port).
+sensor-uart-qemu = []
+# ICU bedside monitor build: the medical protocols without imaging (no
+# `dicom`), so the host can be argued IEC 62304 Class B beside the Class C
+# safety MCU.  `medimg` still compiles in; gating it is a separate change.
+icu-monitor = ["safety-link", "fhir-r4", "hl7-v2", "mllp", "ieee-11073"]
+# Gates the std-only host test targets (tests/kernel_unit_tests.rs,
+# tests/tls_client_certverify.rs) via required-features.  On by default so
+# every documented host-side test invocation keeps working unchanged; the
+# bare-metal CI gates (clippy/check with --no-default-features) skip them
+# instead of failing to link std for aarch64-unknown-none.  Nothing is
+# disabled on any target where the tests can actually run.
+host-unit-tests = []
+# Timer-IRQ pre-emption for EL0 processes only (2026-12-02). EL1 services stay
+# cooperative. Two-worker EL0 QEMU gate passes; default-off pending board verification.
+rtos-preempt = []
+# QEMU-only two-worker EL0 fixture. Never include in a board or release image.
+rtos-el0-test = ["rtos-preempt"]
+# On-device speech-to-text (Whisper-tiny.en, `listen <file.wav>`, 2026-12-01).
+# Default-on since 2026-12-03. Generic images use `listen load <lba>`; 5B LLM
+# images stage a pack and lazy-load it on first use. Board verification pending.
+stt = []
+# KEYS-8 (2026-09-29, [security-crypto-trust-15]): QEMU-only — makes sunset
+# initiate an SSH re-key every 64 packets so `make test-ssh-rekey` can prove
+# the server-initiated path.  NEVER in a board bundle or release image.
+ssh-rekey-test = ["sunset/rekey-test-threshold"]
+# PQC-1 (2026-10-10): post-quantum hybrid SSH key exchange.  Turns on the
+# vendored sunset's `mlkem` feature so sshd offers `mlkem768x25519-sha256`
+# (ML-KEM-768 per FIPS 203 + X25519, draft-ietf-sshm-mlkem-hybrid-kex) FIRST
+# and keeps curve25519-sha256 as the fallback for pre-9.9 clients.  OpenSSH
+# 10.0 (2025-04) made the same hybrid its default; NIST IR 8547 deprecates
+# classical-only key agreement in 2030 and disallows it in 2035 but exempts
+# hybrids; CNSA 2.0 and docs/compliance/CRYPTO_MODULE_STATEMENT.md §8
+# ("hybrid PQ first") call for exactly this shape.  The server side only
+# encapsulates (no ML-KEM keygen); the hybrid adds ~1.2 KB per KEX message
+# (fits the 4 KiB sshd session buffers) and runs on the core-0 boot stack.
+# No sshd.rs change.  Default-on; this flag is the kill switch should silicon
+# show a stack or KEX-time regression.  Evidence: `make test-sshd-pqc`
+# (UCF CR-007, risk R-035).  Pulls ml-kem 0.2.x (0.2.3 at lock time) +
+# kem/hybrid-array/sha3/keccak into Cargo.lock — annotated in
+# docs/compliance/SOUP_ANNOTATIONS.yaml.
+ssh-pqc = ["sunset/mlkem", "sunset/mldsa"]
+# PQC-3 (2026-10-10): TLS 1.3 hybrid key agreement X25519MLKEM768 (RFC 10024,
+# NamedGroup 0x11EC) on every in-kernel listener and the outbound client.
+# Pulls `ml-kem` in as a DIRECT dependency (the vendored sunset already uses
+# the same crate for SSH, so no new crate is resolved; only the nexusai
+# dependency line in Cargo.lock changes).  The kernel uses
+# the crate's `deterministic` API with coins drawn from kernel::rng — the
+# randomized API does exactly that internally — so no rand_core adapter is
+# needed and host tests are repeatable.  Default-on; build without it to
+# fall back to classical X25519 only (kill switch).  Evidence:
+# `make test-medical-e2e` (OpenSSL 3.6 forcing -groups X25519MLKEM768), host
+# tests in tests/{kernel_unit_tests,real_modules,tls_client_certverify}.rs.
+# UCF CR-007, risk R-035.
+tls-pqc = []
+# PQC-4a (2026-10-11): ML-DSA-65 (FIPS 204) VERIFICATION of hybrid
+# Ed25519+ML-DSA-65 OTA artifacts (NXOTAMF2).  Devices only verify; the
+# ML-DSA signing key lives in the key ceremony.  Default-on; built without
+# it the kernel refuses NXOTAMF2 with CryptoBackendUnavailable and keeps
+# accepting NXOTAMF1 (kill switch, N-1 rule).  Evidence: tests/fixtures/pqc
+# OpenSSL vector, ota_artifact_tests / ota_real_tests hybrid cases,
+# `make test-ota-delivery`.  UCF CR-007, risk R-035 (forge-later).
+ota-pqc = []
+# Signed per-hospital trust bundles (NXCB0001): the no-alloc parser is linked
+# into the kernel; Task 4 adds verification and the offline cert load service.
+cert-bundle = ["dep:nxcert-bundle", "ota-pqc"]
+# KEYS-10 (2026-09-29 gap review [security-crypto-trust-v04], appendix
+# audit-logging-observability-v01): DEV/BENCH ONLY.  Accepts UNSIGNED
+# /etc/agentic/server-pins.conf and /etc/zt_cert_scopes.bin, and applies
+# /etc/agentic/hipaa-mode-override.  Without it (every board bundle and
+# release image) unsigned policy files are ignored and the override is
+# refused and audited.  Never add to a bundle.  HIPAA §164.312(b), SOC 2 CC8.1.
+dev-config-overrides = []
+# High-DRAM (>4 GiB) model region for the LLM resident pack on 16-GB RK3588
+# boards.  DISABLED by default: caused an allocator free-list corruption on
+# silicon (2026-07-04).  Off = every allocation uses the proven low-DRAM
+# heap; TinyLlama-class packs still fit.  See main.rs MODEL_HEAP init.
+npu-high-dram-model-heap = []
+# In-kernel GGUF reader for the LLM Track-2 path.  Build-time only — operators
+# who prefer a smaller image can disable this feature; local inference keeps
+# PHI on the device by construction, so it has no runtime HIPAA-mode gate.
+llm-gguf-direct = []
+# Q4 matvec via NEON SDOT (i8 dot product) instead of FP NEON FMA.
+# Retained as a no-op alias for backward compatibility.  SDOT Q4 matvec
+# is now always compiled on aarch64 and runtime-gated on FEAT_DotProd
+# via `cpufeatures::has_dotprod()` (ID_AA64ISAR0_EL1.DP), so non-DotProd
+# hosts (qemu-tcg cortex-a72, older ARM cores) auto-fall-back to the
+# NEON FMA path without needing build-time configuration.
+llm-sdot-matvec = []
+# Dump first-layer hidden-state slices to UART at every substep of the
+# Gemma-2 / generic forward pass.  Use to compare against a Python HF
+# reference and pin down where our kernel diverges (currently used for
+# the Gemma 2 garble investigation).  Verbose: ~16 lines per decoded
+# token.  Off by default.
+llm-trace = []
+npu-rk3588 = []
+npu-rk3588s = []
+npu-hailo = []
+npu-ethosu = []
+npu-nvidia = []
+npu-vendor-fw = []
+npu-ti-tidl = []
+# Intel NPU (AI Boost on Meteor Lake / Lunar Lake / Arrow Lake — `intel_vpu`).
+npu-intel = []
+# AMD XDNA NPU (Ryzen AI on Phoenix / Hawk Point / Strix Point — `amdxdna`).
+npu-amd-xdna = []
+# Open-source Versatile Tensor Accelerator (VTA from Apache TVM, FPGA + SoC).
+npu-open-vta = []
+# Google Coral Edge TPU (Apex M.2 / mini-PCIe Accelerator).
+npu-coral = []
+# Pre-populate `assets/rknpu_matvec/` with placeholder blobs so the build's
+# "0 of 29 geometries bundled" warning goes away in CI environments that
+# don't have access to Orange Pi 5 hardware.  Stub blobs use a sentinel
+# `mode = 0xFFFF_FFFF` that `lookup_rknpu2_matvec_regcmd` rejects, so the
+# runtime ALWAYS falls back to CPU SDOT — they cannot accidentally execute
+# on real silicon.  Builds compiled with this feature emit a loud boot
+# banner so an operator never confuses a stub build for a real-NPU build.
+rknpu-stub-blobs = []
+llm-runtime = []
+agent-control = ["llm-runtime"]
+agentic-os = ["llm-runtime", "agent-control"]
+memory-agent = []
+monotonic-tpm = []
+monotonic-secure-element = []
+monotonic-efuse = []
+vga-mmio = []
+display-native-rpi = []
+# soc-rk3588: real RK3588/RK3588S silicon (vs QEMU virt).  Switches the boot
+# core — UART2 @ 0xFE66_0000 (16550/DesignWare), RAM base @ 0x0, RK3588 MMU
+# device window, GICv3 — away from the QEMU PL011/0x40000000/GICv2 defaults.
+# Pulled in by the board profiles.  2026-10-28: NO LONGER implied by the
+# display-native-rk3588* features — those must stay bootable on QEMU virt
+# (test-vga-cli-rk3588), and a soc-rk3588 kernel has no PL011 UART, a
+# different RAM base and GIC there (serial-silent boot).  RK3588 MMIO in the
+# boot path is gated on soc-rk3588 (main.rs CRU/HDMI bring-up), not on the
+# display features.
+# Real RK3588 silicon.  Implies `iommu` (2026-11-01, UCF SBX-002) so an RK3588
+# image built with --no-default-features still isolates NPU DMA; the build
+# kill switch is NEXUSAI_IOMMU=0 only.
+soc-rk3588 = ["iommu"]
+# HYM8563 RTC on I2C6 @0x51 (Orange Pi 5B DT rtc@51; UCF TIME-001 trusted
+# time source — ISO 27001 A.8.17, HIPAA 164.312(b)).  Seeds the wall clock at
+# boot and receives NTP write-back.
+rtc-hym8563 = ["soc-rk3588"]
+display-native-rk3588 = []
+display-native-rk3588s = []
+display-native-arduino-ventuno-q = []
+display-native-ti-am62x = []
+# Default-ON (2026-09-24) so QEMU builds show the GUI without extra feature
+# flags; runtime falls back to the software framebuffer when no virtio-gpu
+# device is attached, so headless boots are unaffected. HVF note: the
+# virtio-gpu PCI ECAM probe is compiled out under `hvf-runtime`
+# (display_virtio_gpu.rs), so `make run-hvf` keeps working with this default.
+display-virtio-gpu = []
+# Font library (2026-11-28): embed the default font family's packs
+# (.state/fonts/inter-{regular,bold}.nxf, built by `make font-packs`, or
+# $NEXUSAI_FONT_PACK_DIR) in the kernel image.  The RK3588 images stage no
+# file tree and default to a per-boot FS key, so /system/fonts cannot carry
+# the default family there.  Embeds nothing when the pack files are absent;
+# the GUI then draws with the builtin Edge Neo font as before.
+fonts-embedded = []
+camera-rk3588 = []
+camera-rk3588s = []
+camera-rpi = []
+camera-arduino-ventuno-q = []
+camera-ti-am62x = []
+wifi-rk3588 = []
+modem-quectel = []
+modem-simcom = []
+modem-generic-at = []
+video-vpu = []
+# M.2 PCIe 2.0 Gigabit Ethernet (RTL8111/I211-AT style MMIO driver scaffold)
+net-m2-pcie-gbe = []
+# Onboard GMAC1 (DWMAC EQoS 4.20a) + RTL8211F RGMII PHY — the wired RJ45 on
+# RK3588/RK3588S boards (Orange Pi 5B uses GMAC1 @ 0xFE1C0000)
+net-gmac-rk3588 = []
+# Storage interfaces
+# SPI NOR Flash ROM 16 MB (W25Q128 / GD25Q128) connected to SPI0
+blk-spi-flash = []
+# M.2 PCIe 4.0 x4 NVMe SSD (256 GB – 2 TB, 2280 form factor)
+blk-nvme-m2 = []
+# eMMC host controller (SDHCI, HS400, up to 256 GB) — supports OS boot
+blk-emmc = []
+# TF/microSD card slot — data only, does NOT support OS boot
+blk-tf-sdmmc = []
+# Raw SD region below the EFS2 volume for persisted KV prefix snapshots, so the
+# system-prompt vectors survive reboots under the default per-boot random FS key
+# (src/kernel/kv_raw_region.rs).  Checksum-only integrity; kill switch = build
+# without it.  Only meaningful on the SD backend (board-local-llm).
+kv-raw-region = []
+# Interaction log backup region (2026-12-09, UCF LOG-007): a second copy of
+# every interaction-log row in a raw 8 MiB ring on the boot medium, outside
+# the filesystem (src/kernel/interaction_backup.rs).  On the 5B it is the
+# tail of the KV raw region and needs `kv-raw-region`.  A raw writer to the
+# boot medium that no board has run yet: DEFAULT-OFF and in no board bundle
+# until gate docs/evidence/board/2026-12-09-io-log-backup-g1.md passes.
+io-log-backup = []
+# Mac-side KV seed generation (tools/gen_kv_seed_mac.sh): stamps snapshots with
+# the host-seed backend tag and adds `agent synth export` (UART dump). Never in
+# a shipped image.
+kv-host-seed = []
+# Board local-LLM bring-up: seed /etc/agentic LLM config into the ephemeral
+# RK3588 FS at boot and route `disk-blob:` model reads through the board's
+# DWMMC microSD controller (blk_dwmmc) instead of QEMU virtio-blk.  Enabled by
+# `make image-orangepi-5b-llm`.  Pulls in the microSD controller and streamed
+# model-weight access so Orange Pi 5B does not preload the entire disk blob.
+board-local-llm = ["blk-tf-sdmmc", "llm-streamed-weights", "kv-raw-region"]
+# Experimental streamed model-weight access.  When enabled, disk-blob model
+# loads parse metadata from a bounded storage read window instead of retaining
+# the whole pack in RAM.  Enabled by board-local-llm; default off elsewhere so
+# QEMU and manifest-backed model loading keep the resident-pack path.
+llm-streamed-weights = []
+# SP2: re-enable the single-core-only secondary roles (boot video demo,
+# cooperative service/agent schedulers running MicroPython/ONNX). OFF in SP1:
+# secondaries run ONLY the lock-free llm_workers mailbox or park (AMP model).
+# Enabling this before SP2's per-core VM + scheduler-queue locking land will
+# reintroduce the cross-core shared-state corruption SP1 removed.
+smp-secondary-tasks = []
+# FAULT workstream (2026-09-29, docs/superpowers/plans/2026-09-29-gap-fault-response.md).
+# Test-only fault injection: the `fault inject ...` CLI verbs and the
+# supervisor inject_fault() API.  NEVER in a shipped image (IEC 62304 §5.5 /
+# ISO 13485 test-code segregation; review core-kernel-v05).
+# `make test-fault-response` and the board fault batch enable it explicitly.
+fault-injection = []
+# Bench-only: `membench poke`, an UNAUDITED console write to RK3588 clock
+# selectors for A/B-testing bus clocks without a flash (2026-11-17).  Never
+# enable in a shipped image (SOC 2 CC8.1, ISO 27001 A.8.32).
+bench-poke = []
+# OTA-5 (2026-10-10): `ota test fail <criterion>` / `ota test stop-after-persist` /
+# `ota test corrupt-slot` console verbs for exercising the health gate and
+# probation deadline under QEMU without waiting real wall-clock minutes.
+# NEVER in a shipped image — same IEC 62304 §5.5 test-code-segregation rule
+# as fault-injection above.
+ota-test-hooks = []
+# Escape hatch for OTA-15's future board-rehearsal harness: `build.rs`
+# refuses `ota-test-hooks` together with any `board-*` feature unless this
+# is also set. Deliberately empty — OTA-15 is not this task's scope.
+ota-rehearsal = []
+# Make asynchronous external aborts (SError) fatal: unmask DAIF.A at the end
+# of the boot phase so an SError traps and resets.  OFF by default since the
+# 2026-10-02 Orange Pi 5B reboot loop (src/kernel/fault.rs serror_init); the
+# QEMU fault-response test builds with it so the trap path stays tested.
+serror-fatal = []
+# Arm the hardware watchdog (RK3588 DW-WDT / QEMU i6300esb) from the kernel.
+# OFF by default since the 2026-10-02 Orange Pi 5B reboot loop; the QEMU
+# fault tests enable it.  Pair with SKELETON_WDT=1 for the first stage.
+hw-watchdog = []
+# Attempt PSCI SYSTEM_RESET (SMC to TF-A BL31) before the CRU global soft
+# reset on RK3588.  OFF by default since the 2026-10-09 board incident: the
+# SMC aborted twice with EC=0x21 / ESR=0x86000004 (sick BL31 or a broken
+# TF-A reset path), and an aborting SMC never returns to reach the CRU
+# fallback.  The CRU reset is proven on the target and needs no firmware;
+# enable only for boot chains with a healthy TF-A.
+psci-system-reset = []
+# TEST ONLY: the timer interrupt no longer reaches the watchdog pet hook,
+# mimicking the Orange Pi 5B no-BL31 chain where the kernel's GICv3 timer IRQ
+# is not delivered (2026-10-02 reboot loop).  Never in a board image.
+test-no-timer-irq = []
+# DANGER — bring-up debugging only: panic / fatal trap HALT (the
+# pre-2026-09-29 behaviour) instead of persist-and-reset, and the kernel
+# never arms the hardware watchdog.  Pair with SKELETON_WDT=0 on RK3588
+# images or the first-stage watchdog resets the halted board after ~89 s.
+fault-halt-debug = []
+# DANGER — LAB BENCH ONLY (2026-11-23, operator request: bench-test the USB
+# drive without an authenticator app).  Device-user sign-in skips the TOTP
+# check: any 6-digit code (e.g. 000000) passes, the PASSWORD IS STILL
+# CHECKED.  Removes the second factor that HIPAA §164.312(d) person/entity
+# authentication and the USB export spec rely on — never in a shipped image.
+# Every skipped check is an audit row + an audit.log event (`lab_no_mfa`)
+# and every boot prints a warning.  `make flash LAB_NO_MFA=1` adds it to the
+# 5B LLM images; `make test-lab-no-mfa` is the QEMU evidence.
+lab-no-mfa = []
+# Run with only the primary CPU (single core, no PSCI cpu_on for secondaries).
+# QEMU/HVF gates only (2026-11-29): combined with soc-rk3588 it is a compile
+# error in src/main.rs - board images always run all cores.
+single_core = []
+# RGA2 hardware 2D fill accelerator (RK3588). Default off; CPU fallback always.
+rga-2d = []
+# RKVDEC2 video decoder bring-up/probe (RK3588). Default off.
+rkvdec = []
+# Skip PL011 UART re-initialization (QEMU firmware pre-initializes it)
+qemu_skip_uart_init = []
+# Shared HVF-runtime gate — pulled in by both `qemu-hvf` and
+# `qemu-hvf-smp` so kernel call-sites that must avoid HVF-trapping
+# instructions can `#[cfg(feature = "hvf-runtime")]` ONCE without
+# having to enumerate every HVF feature variant.  Things gated here:
+#   * PCI ECAM probes and PCIe BAR access (HVF traps with ISV=0 and
+#     the kernel cannot recover — see memory note 2026-05-10).
+#   * Memory-layout tweaks for HVF's 8 GiB guest cap and its handling
+#     of large RAM regions.
+#   * Skipping PL011 UART re-init (QEMU's HVF firmware pre-inits it
+#     and a full disable/re-enable corrupts the RX FIFO).
+#   * Anything else that's HVF-specific regardless of vCPU count.
+# `hvf-runtime` pulls in `extended-ram` (the 8 GiB RAM map + larger heap) since
+# HVF guests are sized for alt-model packs.  `extended-ram` can also be enabled
+# standalone (e.g. on the run-llm/TCG path with a >=8 GiB guest) to load 2B+
+# models without the rest of the HVF behavior.
+hvf-runtime = ["extended-ram"]
+
+# Map RAM up to 8 GiB (L1 indices 1..=7) and size the heap at ~50% of RAM so a
+# 2 GB+ alt-model pack (Gemma 2 2B, Phi-3.5 mini) fits.  REQUIRES the guest to
+# actually have >= 8 GiB of RAM (run-llm passes -m 10240); enabling it on a
+# smaller guest would let the heap allocate into unbacked physical RAM.
+extended-ram = []
+# Apple Silicon HVF acceleration bundle: single-core + skip UART re-init.
+# Conservative default — uses one core because older QEMU/HVF combos did
+# not emulate PSCI cpu_on reliably.  For SMP under HVF use `qemu-hvf-smp`.
+qemu-hvf = ["single_core", "early-exception-trace", "hvf-runtime"]
+# Same as qemu-hvf but without single_core — wakes secondary cores via
+# PSCI.  Works on modern QEMU + Apple Silicon HVF; fall back to qemu-hvf
+# if secondary-core bring-up hangs.  Pair with QEMU_SMP=4 (or higher).
+qemu-hvf-smp = ["early-exception-trace", "hvf-runtime"]
+# Emit a raw-UART dump of ESR/FAR/ELR/MPIDR/SP at the very top of every
+# AArch64 EL1 exception vector entry, BEFORE the register-save prologue
+# pushes anything onto the (potentially-broken) stack.  Useful for
+# diagnosing HVF early-exception aborts where the stack has underflowed
+# into PCI MMIO and the second-level fault hides the originating fault
+# (ISV=0 syndrome).  Costs ~30 instructions + ~6 hex dumps per entry.
+early-exception-trace = []
+# Boot to splash screen only (no interactive CLI)
+splash_screen_only = []
+# Emit verbose TLS handshake byte fingerprints in https_client.  Off in
+# production: the fingerprints leak information useful for traffic analysis
+# and aren't needed once the TLS layer is stable.  Enable for protocol-level
+# debugging only.
+debug_tls_trace = []
+# Emit widget probe framebuffer dumps to UART during boot for non-interactive capture.
+boot-widget-capture = []
+# Parked: draw a persistent NexusAI/DigiCyst login screen as the last paint at boot.
+# Off by default (deferred); default boot leaves the clean static logo on the panel.
+login-screen = []
+# HDMI RX (input capture) — Orange Pi 5 Plus / 5 Ultra only (full RK3588;
+# the RK3588S 5/5B has no HDMI input jack).  Default-ON so camera/HDMI input
+# are reachable from Python (`import camera`) on every image; all hardware
+# paths are additionally gated on `soc-rk3588` (see drivers/camera.rs), so
+# non-RK3588 builds (QEMU virt) compile the code inert and fall back to the
+# test-pattern backend.
+hdmi-rx = []
+# USB 3.0/2.0 host (DesignWare DWC3 + xHCI)
+usb-host = []
+# USB Video Class (UVC) camera/capture-dongle driver — HDMI-to-USB capture
+# sources via the xHCI bulk/isoch streaming path. Implies usb-host.
+# Default-ON (same rationale as hdmi-rx): the RK3588 controller MMIO paths
+# are gated on `soc-rk3588` via `kernel::memory::ENABLE_USB_DWC3`, so QEMU
+# builds carry the driver without ever touching RK3588 registers.
+usb-uvc = ["usb-host"]
+# Audio I2S + ES8316 codec (headphone/mic jack)
+audio-rk3588 = []
+# Bluetooth 5.3 + BLE via HCI UART transport
+bluetooth-rk3588 = []
+# MIPI DSI TX 4-lane display output (Synopsys DW MIPI-DSI Host)
+mipi-dsi-tx = []
+# Mali-G610 MP4 GPU (Arm Valhall — OpenGL ES 3.2 / Vulkan 1.2)
+gpu-mali-rk3588 = []
+# Mali-G610 CSF (Command Stream Frontend) GPU acceleration path.
+# Requires the CSF firmware blob in assets/mali/.  Default off; soc-rk3588-gated.
+mali-csf = ["gpu-mali-rk3588"]
+# CI/no-hardware builds: emit sentinel firmware+shader blobs so the build links
+# without bundling the real (redistributable) blob and never dispatches at runtime.
+# Mirror of rknpu-stub-blobs.
+mali-stub-blobs = []
+# Orange Pi AI Station board bundle: RK3588S + display + M.2 GbE + all storage
+board-orangepi-ai-station = ["soc-rk3588", "npu-rk3588s", "display-native-rk3588s", "camera-rk3588s", "net-m2-pcie-gbe", "wifi-rk3588", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+# Orange Pi 5B board bundle: RK3588S + onboard eMMC/wireless profile.
+# No hdmi-rx — the 5B has no HDMI input jack (RK3588S). USB HDMI capture
+# (usb-uvc) works fine though: the MS2109-class dongles are SoC-agnostic.
+board-orangepi-5b = ["soc-rk3588", "npu-rk3588s", "display-native-rk3588s", "camera-rk3588s", "net-gmac-rk3588", "wifi-rk3588", "usb-uvc", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d", "rtc-hym8563"]  # net-gmac-rk3588: onboard GMAC1+RTL8211F wired Ethernet; mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+# Orange Pi 5 Ultra board bundle: RK3588 (full-die) + HDMI input + all storage
+board-orangepi-5-ultra = ["soc-rk3588", "npu-rk3588", "display-native-rk3588", "camera-rk3588", "net-m2-pcie-gbe", "wifi-rk3588", "hdmi-rx", "usb-uvc", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+# Orange Pi 5 Plus board bundle: RK3588 (full-die) + Plus-specific U-Boot/DTB path.
+board-orangepi-5-plus = ["soc-rk3588", "npu-rk3588", "display-native-rk3588", "camera-rk3588", "net-m2-pcie-gbe", "wifi-rk3588", "hdmi-rx", "usb-uvc", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+# Arduino Ventuno Q edge profile: native display + CSI camera compatibility path
+board-arduino-ventuno-q = ["display-native-arduino-ventuno-q", "camera-arduino-ventuno-q"]
+# Texas Instruments AM62x edge profile: native display + camera + TIDL NPU probe
+board-ti-am62x = ["display-native-ti-am62x", "camera-ti-am62x", "npu-ti-tidl"]
+# Raspberry Pi board bundle: native display + CSI camera
+board-raspberry-pi = ["display-native-rpi", "camera-rpi"]
+# ── Medical device protocol feature flags ─────────────────────────────────────
+# FHIR R4 resource builders and minimal inbound JSON parser
+fhir-r4 = []
+# HL7 v2.5.1 ORU^R01 and ADT^A01/A03 message builders
+hl7-v2 = []
+# ISO/IEEE 11073-20601 Personal Health Device (PHD) protocol codec
+ieee-11073 = []
+# DICOM PS3.7/PS3.8 DIMSE PDU builders (C-ECHO, C-STORE, C-FIND, A-ASSOCIATE)
+dicom = []
+# MLLP (Minimal Lower Layer Protocol) TCP transport for HL7 v2.
+# Pulls in hl7-v2: the MLLP framing layer only carries HL7 v2 messages and the
+# ACK path (build_ack) emits HL7 v2 MSA segments, so MLLP-without-HL7 is not a
+# shippable configuration.
+mllp = ["hl7-v2"]
+# SMART on FHIR Backend Services (RFC 7523 JWT client authentication)
+smart-on-fhir = ["fhir-r4"]
+# Medical device integration bundle: all medical protocols
+medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir"]
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+
+[profile.test]
+panic = "unwind"   # required: lets cargo test catch per-test panics
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+
+# Fast profile — release-speed optimisations without LTO, compatible with HVF.
+# Use: cargo build --profile fast  (or make run-hvf RELEASE=fast)
+[profile.fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 1
+
+[dependencies]
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+# Explicitly retain GHASH block zeroization after the crypto-bigint 0.7
+# migration stopped enabling this transitively (HIPAA 164.312(d)(2)(i)).
+generic-array = { version = "0.14.7", default-features = false, features = ["zeroize"] }
+hkdf = { version = "0.12", default-features = false }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+# USB MTP export (2026-11-16): WinZip AE-2 = AES-256-CTR (little-endian
+# counter) + HMAC-SHA1 + PBKDF2-HMAC-SHA1, see src/kernel/zip_aes.rs.
+aes = { version = "0.8", default-features = false, features = ["zeroize"] }
+ctr = { version = "=0.9.2", default-features = false }
+# CMS AuthEnvelopedData (2026-11-24): GCM's 32-bit BE counter + GHASH.
+# ghash/zeroize erases its constructor scratch; the direct polyval feature also
+# enables its backend Drop erasure (HIPAA §164.312(d)(2)(i), IEC 62304 §5.7.4).
+ghash = { version = "=0.5.1", default-features = false, features = ["zeroize"] }
+polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }
+sha1 = { version = "0.10", default-features = false }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# QUIC ChaCha20 header protection (RFC 9001 §5.4.4) needs the raw stream
+# cipher; same 0.9 crate chacha20poly1305 already pulls in (no new SOUP).
+chacha20 = { version = "0.9", default-features = false }
+x25519-dalek = { version = "3.0", default-features = false, features = ["static_secrets", "zeroize"] }
+getrandom = { version = "0.2", features = ["custom"], default-features = false }
+getrandom_04 = { package = "getrandom", version = "0.4.3", default-features = false, features = ["sys_rng"] }
+zeroize = { version = "1.7", default-features = false, features = ["alloc"] }
+# Vendored via [patch.crates-io] below (exit-status patch); keep the version
+# requirement matching third_party/sunset's Cargo.toml.
+sunset = { version = "0.4.0", default-features = false }
+# PQC-3: ML-KEM-768 (FIPS 203) for the TLS hybrid group; see feature `tls-pqc`.
+ml-kem = { version = "0.2", default-features = false, features = ["zeroize", "deterministic"] }
+# PQC-4a: ML-DSA-65 verifier; its default features would pull getrandom 0.4 + pkcs8 — off.
+ml-dsa = { version = "0.1", default-features = false, features = ["zeroize"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["alloc"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh"] }
+# `pkcs1v15` (2026-12-06, no extra crates): verification of RSASSA-PKCS1-v1_5
+# CERTIFICATE signatures in x509_chain.rs — what public CAs sign with.  It
+# stays forbidden in CertificateVerify (RFC 8446 §4.4.3, KEYS-1).
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
+# ECDSA P-384 issuer keys in outbound server chains (`kernel/x509_chain.rs`,
+# 2026-12-06): most public-web roots and many intermediates are P-384, so a
+# P-256-only validator could not anchor them.  Verification only.
+p384 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+rand_core = { version = "=0.6.4", default-features = false }
+# RSA 0.10 / P-256 0.14 use the 2026 digest and RNG traits; the aliases keep
+# the older HMAC/ML-KEM interfaces explicit during their migration window.
+rand_core_10 = { package = "rand_core", version = "=0.10.1", default-features = false }
+sha2_11 = { package = "sha2", version = "0.11", default-features = false, features = ["oid"] }
+libm = { version = "0.2", default-features = false }
+# Wasm app sandbox interpreter (feature `wasm-apps`).  no_std: std/wat/simd/
+# memory64 off; btree collections keep wasmi free of hash-seed randomness.
+# portable-dispatch is REQUIRED (2026-11-04, QEMU-diagnosed): wasmi's default
+# dispatch chains every guest instruction as a tail call and is only flat when
+# LLVM's sibling-call optimisation fires; when it does not, each instruction
+# adds a stack frame.  A host debug build overflowed its stack on a guest
+# `loop {}`, and on the device (no guard page under the kernel stack) the
+# first call never returned.  The portable loop dispatch costs ~4x per op but
+# its stack use is independent of guest behaviour and of the opt-level.
+wasmi = { version = "2.0.5", default-features = false, features = ["libm", "validate", "prefer-btree-collections", "portable-dispatch"], optional = true }
+# Safety link protocol crate (Class C, no_std, no deps): the kernel links it
+# only under `safety-link`.  Also a dev-dependency below for the host tests.
+nxsafe-link = { path = "crates/nxsafe-link", version = "0.1.0", optional = true }
+nxcert-bundle = { path = "crates/nxcert-bundle", version = "0.1.0", optional = true }
+# Redundancy group protocol crate (2026-12-09, no_std, no deps): linked only
+# under `redundancy-group`.  Also a dev-dependency below for the host tests.
+nxgroup = { path = "crates/nxgroup", version = "0.1.0", optional = true }
+spin = { version = "0.9.9", default-features = false, features = ["mutex", "spin_mutex"] }
+
+[build-dependencies]
+# Used by build.rs to link libmicropython.a when `micropython` feature is active
+# (no extra crates needed – we use cargo:rustc-link-* directives directly)
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
+# Gap review 2026-10-10 N7: re-hash the embedded Mali CSF firmware against
+# the Makefile's MALI_CSFFW_SHA256 pin (same crate/version as the kernel dep).
+sha2 = { version = "0.10", default-features = false }
+
+# Safety link (2026-11-17, spec docs/superpowers/specs/
+# 2026-11-17-icu-monitor-safety-architecture-design.md): the shared no_std
+# protocol crate.  A dev-dependency for now (parity tests in
+# tests/medical_gui_tests.rs; also makes it a workspace member); the kernel
+# links it in sub-project 3.
+[dev-dependencies]
+nxcert-bundle = { path = "crates/nxcert-bundle", version = "0.1.0", features = ["alloc"] }
+nxsafe-link = { path = "crates/nxsafe-link", version = "0.1.0" }
+# Alarm core of the safety MCU (2026-11-17); a workspace member through this
+# dev-dependency, like nxsafe-link.
+nxsafe-core = { path = "crates/nxsafe-core", version = "0.1.0" }
+nxgroup = { path = "crates/nxgroup", version = "0.1.0" }
+rand = { version = "0.10" }
+
+# 2026-12-06: outbound TLS server certificate chain validation — the REAL
+# src/kernel/x509_chain.rs against OpenSSL-minted fixtures.
+[[test]]
+name = "x509_chain_tests"
+path = "tests/x509_chain_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "group_store_tests"
+path = "tests/group_store_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "kernel_unit_tests"
+path = "tests/kernel_unit_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "rtos_tests"
+path = "tests/rtos_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "driver_module_tests"
+path = "tests/driver_module_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "el1_module_tests"
+path = "tests/el1_module_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Speech-to-text leaves (2026-12-01): WAV, log-mel, pack, tokenizer, Whisper.
+[[test]]
+name = "stt_tests"
+path = "tests/stt_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "tls_client_certverify"
+path = "tests/tls_client_certverify.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# `fs salvage` (2026-11-27, PRODUCTION_READINESS blocker 9): the real fs.rs
+# against a write-counting mock device (zero writes in every salvage path).
+[[test]]
+name = "efs2_salvage_tests"
+path = "tests/efs2_salvage_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Host tests that mount REAL security/kernel modules behind the recording
+# audit shim (CI gap plan Task 8, 2026-09-29; testing-ci-release-01/-06).
+[[test]]
+name = "real_modules"
+path = "tests/real_modules.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "hid_digitizer_tests"
+path = "tests/hid_digitizer_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# KV-snapshot prefix-text hash (2026-11-03): stored token ids adopted at boot.
+[[test]]
+name = "usb_export_rules_tests"
+path = "tests/usb_export_rules_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# USB sign-in window form rules + texts (2026-11-16, usb-mtp plan 3 T6).
+[[test]]
+name = "usb_share_ui_tests"
+path = "tests/usb_share_ui_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "usb_role_tests"
+path = "tests/usb_role_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# FUSB302 Type-C register decode + detach filter (2026-11-16, usb-mtp plan 3 T2).
+[[test]]
+name = "fusb302_tests"
+path = "tests/fusb302_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# USB gadget (MTP) descriptors + EP0 decoder (2026-11-16, usb-mtp plan 3 T3).
+[[test]]
+name = "usb_gadget_desc_tests"
+path = "tests/usb_gadget_desc_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# DWC3 device-mode vocabulary + EP0 machine (2026-11-16, usb-mtp plan 3 T5).
+[[test]]
+name = "dwc3_gadget_proto_tests"
+path = "tests/dwc3_gadget_proto_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# MTP bulk container assembler + ZLP rule (2026-11-16, usb-mtp plan 3 T4).
+[[test]]
+name = "mtp_bulk_tests"
+path = "tests/mtp_bulk_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "mtp_proto_tests"
+path = "tests/mtp_proto_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# QUIC + HTTP/3 client (2026-11-16): quic_packet.rs and friends.
+[[test]]
+name = "quic_tests"
+path = "tests/quic_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "quic_interop"
+path = "tests/quic_interop.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "zip_aes_tests"
+path = "tests/zip_aes_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# CMS AuthEnvelopedData DER + random-access AES-256-GCM (2026-11-24).
+[[test]]
+name = "cms_env_tests"
+path = "tests/cms_env_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# X.509 recipient metadata + RSA-OAEP / P-256 ECDH OpenSSL interop.
+[[test]]
+name = "x509_cert_info_tests"
+path = "tests/x509_cert_info_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "msc_scsi_tests"
+path = "tests/msc_scsi_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "exfat_view_tests"
+path = "tests/exfat_view_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "barcode_tests"
+path = "tests/barcode_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Barcode reader (2026-11-30): Code 128 / EAN-13 / UPC-A from camera frames.
+[[test]]
+name = "barcode_scan_tests"
+path = "tests/barcode_scan_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Font library (2026-11-28): NXFP pack parser + text layout leaves.
+[[test]]
+name = "font_pack_tests"
+path = "tests/font_pack_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Device user store codec (2026-11-15): user_store_codec.rs.
+[[test]]
+name = "user_store_tests"
+path = "tests/user_store_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "kv_prefix_ids"
+path = "tests/kv_prefix_ids.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# NXUI GUI language core (2026-11-03): ui_markup.rs + ui_layout.rs.
+[[test]]
+name = "nxui_tests"
+path = "tests/nxui_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# WASI preview-1 shim leaf for the Wasm app sandbox (2026-11-04).
+[[test]]
+name = "wasi_shim_tests"
+path = "tests/wasi_shim_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Medical GUI phase 1 (2026-11-04): signal catalog parser and, in later tasks,
+# bus / sim / policy.
+[[test]]
+name = "medical_gui_tests"
+path = "tests/medical_gui_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Answer policy (2026-12-01): did-you-mean + answer confidence.
+[[test]]
+name = "answer_policy_tests"
+path = "tests/answer_policy_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Agent world model (2026-12-02): fact vocabulary + snapshot leaves.
+[[test]]
+name = "world_model_tests"
+path = "tests/world_model_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[bin]]
+name = "nexusai"
+path = "src/main.rs"
+test = false    # bare-metal binary cannot compile for the host target
+
+[workspace]
+members = ["crates/nxcert-bundle"]
+# tools/miot-provision is a standalone host CLI with its own lockfile;
+# without the exclude cargo refused to build it at all (CI gap plan T7).
+exclude = ["boot/rk3588-skeleton", "tools/miot-provision", "examples/nxapps/hello", "tools/safety_mcu_emu", "server/certsvc", "third_party/sunset"]
+
+# sunset is vendored at third_party/sunset with a NexusAI patch adding
+# server-side `Runner::send_exit_status()` (RFC 4254 §6.6): upstream sunset
+# (all releases through 0.6.0) only *receives* exit-status client-side, so
+# our sshd exec sessions closed without an exit code and OpenSSH clients
+# reported rc=255 despite successful output. Keep the version in sync with
+# the crates.io requirement above when bumping sunset.
+[patch.crates-io]
+sunset = { path = "third_party/sunset" }
+
+# QR reader (2026-11-30): module-grid decoder + frame locator.
+[[test]]
+name = "qr_read_tests"
+path = "tests/qr_read_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# NXUI camera widget (2026-11-30): frame store + fit + scale.
+[[test]]
+name = "ui_frame_tests"
+path = "tests/ui_frame_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Screen/console capture (2026-11-30): PNG encoder + NXSR recording container.
+[[test]]
+name = "capture_tests"
+path = "tests/capture_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Real-time detection frame slots (2026-12-09).
+[[test]]
+name = "det_tests"
+path = "tests/det_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# Interaction log (2026-12-09, UCF LOG-007): row format, line chain, flow table.
+[[test]]
+name = "interaction_log_tests"
+path = "tests/interaction_log_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# DICOM stored-object format (2026-12-12): Part 10 header, image decode and
+# Study Root C-FIND matching — the REAL src/kernel/dicom_file.rs + dicom.rs.
+[[test]]
+name = "dicom_file_tests"
+path = "tests/dicom_file_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]

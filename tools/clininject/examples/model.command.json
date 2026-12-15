@@ -1,0 +1,12 @@
+{
+  "kind": "command",
+  "command": "python3 /absolute/path/to/tools/clininject/examples/command_agent.py",
+  "timeout": 120,
+  "model_revision": "command-adapter-contract-example",
+  "runtime": "host-command",
+  "results_role": "adapter-validation-only",
+  "guard": {
+    "command": "python3 /absolute/path/to/pinned_guard.py",
+    "threshold": 0.5
+  }
+}

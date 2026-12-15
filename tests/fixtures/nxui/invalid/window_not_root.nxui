@@ -1,0 +1,4 @@
+// expect: 4 window-not-root
+window
+  row
+    window

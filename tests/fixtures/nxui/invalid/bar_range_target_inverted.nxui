@@ -1,0 +1,3 @@
+// expect: 3 bad-value
+window "X"
+  bar_range src=cgm target_lo=180 target_hi=70

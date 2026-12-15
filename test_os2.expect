@@ -1,0 +1,42 @@
+#!/usr/bin/expect -f
+set timeout 10
+spawn ssh -p 2222 root@127.0.0.1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password
+expect "password:"
+send "edgeos\r"
+expect "edgeos>"
+
+# Drop into python REPL
+send "python\r"
+expect ">>>"
+
+# Let's test imports and our new features
+send "import os\r"
+expect ">>>"
+
+send "os.mkdir('test_dir')\r"
+expect ">>>"
+
+send "os.stat('test_dir')\r"
+expect ">>>"
+
+send "os.makedirs('a/b/c')\r"
+expect ">>>"
+
+send "os.listdir('.')\r"
+expect ">>>"
+
+send "os.chdir('test_dir')\r"
+expect ">>>"
+
+send "os.getcwd()\r"
+expect ">>>"
+
+send "os.urandom(4)\r"
+expect ">>>"
+
+# Exit python
+send "\x04"
+expect "edgeos>"
+
+send "poweroff\r"
+expect eof

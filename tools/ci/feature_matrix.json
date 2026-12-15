@@ -1,0 +1,26 @@
+{
+  "_comment": "C-FEATUREMATRIX (CI gap plan Task 6, 2026-09-29): every cargo feature configuration that ships or is a documented profile. The default and --no-default-features builds live in ci.yml's build job. Danger flags (npu-high-dram-model-heap, smp-secondary-tasks, *-stub-blobs) are forbidden. Add an entry when you add a board/bundle/profile feature.",
+  "entries": [
+    {"id": "agentic-os", "mode": "check", "args": ["--features", "agentic-os"]},
+    {"id": "wasm-apps", "mode": "check", "args": ["--features", "wasm-apps"]},
+    {"id": "usb-mtp", "mode": "check", "args": ["--features", "usb-mtp"]},
+    {"id": "5b-usb-mtp", "mode": "check", "args": ["--features", "board-orangepi-5b,usb-mtp"]},
+    {"id": "medical-device", "mode": "check", "args": ["--features", "medical-device"]},
+    {"id": "icu-monitor", "mode": "check", "args": ["--features", "icu-monitor"]},
+    {"id": "safety-link-qemu", "mode": "check", "args": ["--features", "safety-link-qemu"]},
+    {"id": "qemu-hvf", "mode": "check", "args": ["--features", "qemu-hvf"]},
+    {"id": "qemu-hvf-smp", "mode": "check", "args": ["--features", "qemu-hvf-smp"]},
+    {"id": "board-orangepi-5b", "mode": "check", "args": ["--features", "board-orangepi-5b"]},
+    {"id": "board-orangepi-5b-no-default", "mode": "check", "args": ["--no-default-features", "--features", "board-orangepi-5b"]},
+    {"id": "orangepi-5b-llm-image", "mode": "build", "source": "Makefile LLM_BOARD_FEATURE default (image-orangepi-5b-llm)",
+     "args": ["--release", "--features", "board-orangepi-5b,mali-csf,board-local-llm,llm-runtime,agent-control,llm-trace"]},
+    {"id": "orangepi-5b-medical-agentic", "mode": "check", "args": ["--features", "board-orangepi-5b,medical-device,agentic-os"]},
+    {"id": "board-orangepi-5-plus", "mode": "check", "args": ["--features", "board-orangepi-5-plus"]},
+    {"id": "board-orangepi-5-ultra", "mode": "check", "args": ["--features", "board-orangepi-5-ultra"]},
+    {"id": "board-orangepi-ai-station", "mode": "check", "args": ["--features", "board-orangepi-ai-station"]},
+    {"id": "board-raspberry-pi", "mode": "check", "args": ["--features", "board-raspberry-pi"]},
+    {"id": "board-arduino-ventuno-q", "mode": "check", "args": ["--features", "board-arduino-ventuno-q"]},
+    {"id": "board-ti-am62x", "mode": "check", "args": ["--features", "board-ti-am62x"]},
+    {"id": "redundancy-group", "mode": "check", "args": ["--features", "redundancy-group"]}
+  ]
+}

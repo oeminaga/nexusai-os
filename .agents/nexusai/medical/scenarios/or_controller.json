@@ -1,0 +1,146 @@
+{
+ "name": "or_controller",
+ "seed": 47,
+ "loop_s": 60,
+ "signals": {
+  "hr": 74,
+  "spo2": 98,
+  "pr": 74,
+  "pi": 3.1,
+  "nibp": [
+   122,
+   76,
+   91
+  ],
+  "etco2": 36,
+  "rr": 12,
+  "temp_core": 36.5,
+  "uo": 45,
+  "blood_loss": 20,
+  "infusion_1": [
+   250.0,
+   0
+  ]
+ },
+ "ramps": [
+  {
+   "id": "blood_loss",
+   "to": 150,
+   "start_s": 6,
+   "dur_s": 18
+  },
+  {
+   "id": "blood_loss",
+   "to": 380,
+   "start_s": 26,
+   "dur_s": 18
+  },
+  {
+   "id": "blood_loss",
+   "to": 560,
+   "start_s": 46,
+   "dur_s": 10
+  },
+  {
+   "id": "hr",
+   "to": 98,
+   "start_s": 44,
+   "dur_s": 12
+  },
+  {
+   "id": "nibp",
+   "to": [
+    98,
+    58,
+    71
+   ],
+   "start_s": 44,
+   "dur_s": 12
+  },
+  {
+   "id": "infusion_1",
+   "to": [
+    250.0,
+    250.0
+   ],
+   "start_s": 0,
+   "dur_s": 60
+  }
+ ],
+ "faults": [],
+ "events": [
+  {
+   "label": "Time-out",
+   "at_s": 2
+  },
+  {
+   "label": "Incision",
+   "at_s": 6
+  },
+  {
+   "label": "Tourniquet",
+   "at_s": 8
+  },
+  {
+   "label": "Counts",
+   "at_s": 30
+  },
+  {
+   "label": "Blood",
+   "at_s": 50
+  },
+  {
+   "label": "Closure",
+   "at_s": 57
+  }
+ ],
+ "tables": {
+  "devices": [
+   [
+    "Patient monitor",
+    "Connected",
+    "ok"
+   ],
+   [
+    "Ventilator",
+    "VC 18 cmH2O",
+    "ok"
+   ],
+   [
+    "Electrosurgery",
+    "Standby",
+    "ok"
+   ],
+   [
+    "Suction canister",
+    "In use",
+    "ok"
+   ],
+   [
+    "Cell saver",
+    "Not connected",
+    "H"
+   ],
+   [
+    "Warmer",
+    "NO SIGNAL",
+    "C"
+   ],
+   [
+    "Tourniquet",
+    "250 mmHg",
+    "ok"
+   ],
+   [
+    "Infusion pump",
+    "Running",
+    "ok"
+   ],
+   [
+    "Scope tower",
+    "Connected",
+    "ok"
+   ]
+  ]
+ }
+}

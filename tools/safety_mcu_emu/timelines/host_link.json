@@ -1,0 +1,4 @@
+{"note": "QEMU host-link test (make test-safety-host-link): beats stop at 45 s and do not resume, so the asystole alarm stays active while the test looks at the screen.",
+ "events": [
+  {"at_ms": 45000, "beats": false}
+ ]}

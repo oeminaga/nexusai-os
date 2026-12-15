@@ -1,0 +1,14 @@
+// Depth of anesthesia (2026-11-27).  EEG, EMG and the BIS trend left; numerics right.  Limits are the catalog limits (no lo/hi).
+window "Depth of anesthesia" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=eeg_fp1 speed=25 scale=auto color=eeg label="EEG Fp1" h=110
+      wave src=eeg_fp2 speed=25 scale=auto color=eeg label="EEG Fp2" h=110
+      wave src=emg_wave speed=25 scale=auto color=gray label="EMG" h=90
+      trend src=bis window=4h color=eeg label="BIS 4h" h=110
+    grid cols=2 gap=8
+      vital src=bis color=eeg label="BIS"
+      vital src=mac digits=1 color=gray label="MAC"
+      vital src=tof_ratio color=gray label="TOF ratio"
+      vital src=hr color=ecg label="HR ECG"

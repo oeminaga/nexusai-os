@@ -1,0 +1,4 @@
+// US ellipse (2026-11-27).  One frozen frame with an ellipse caliper.
+window "US ellipse" accent=green
+  alarm_bar
+  caliper src=us_frame kind=ellipse x1=30 y1=30 x2=70 y2=65 unit=cm label="Ellipse" h=360

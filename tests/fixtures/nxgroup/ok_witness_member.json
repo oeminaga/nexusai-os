@@ -1,0 +1,45 @@
+{
+  "format": "nxgroup/1",
+  "group": "ward-4",
+  "members": [
+    {
+      "id": 1,
+      "kind": "board",
+      "domain": "board-a",
+      "address": "10.0.0.11",
+      "cert_sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": 2,
+      "kind": "board",
+      "domain": "board-b",
+      "address": "10.0.0.12",
+      "cert_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "id": 3,
+      "kind": "board",
+      "domain": "board-c",
+      "address": "10.0.0.13",
+      "cert_sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    }
+  ],
+  "witness": "member:3",
+  "outputs": {
+    "service_address": "10.0.0.10",
+    "listeners": [
+      "fhir",
+      "dicom"
+    ],
+    "display": true
+  },
+  "peer_hw": {
+    "storage": "separate"
+  },
+  "timing": {
+    "heartbeat_ms": 100,
+    "lease_ms": 1000,
+    "elect_min_ms": 1500,
+    "elect_max_ms": 3000
+  }
+}

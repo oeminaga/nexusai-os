@@ -1,0 +1,9 @@
+{
+ "model": "vit_tiny",
+ "input_dims": [
+  64
+ ],
+ "output_dims": [
+  64
+ ]
+}

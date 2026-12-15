@@ -1,0 +1,12 @@
+// Pulse oximetry (2026-11-27).  Pleth, trend and histogram left; SpO2 first on the right.  Limits are the catalog limits (no lo/hi).
+window "Pulse oximetry" accent=green
+  alarm_bar
+  row
+    col gap=8
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=200
+      trend src=spo2 window=8h color=spo2 label="SpO2 8h" h=120
+      histogram src=spo2 bins=8 window=1h label="SpO2 1h" h=120
+    col gap=8
+      vital src=spo2 size=l color=spo2 label="SpO2"
+      vital src=pr color=spo2 label="Pulse"
+      vital src=pi digits=1 color=gray label="PI"

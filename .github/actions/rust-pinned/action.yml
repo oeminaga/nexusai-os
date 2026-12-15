@@ -1,0 +1,52 @@
+# Install EXACTLY the toolchain pinned by rust-toolchain.toml (channel,
+# components, targets) and fail if rustc disagrees.  Replaces
+# dtolnay/rust-toolchain@stable/@nightly (testing-ci-release-v01,
+# 2026-09-29, CI gap plan Task 1).
+# Controls: SOC2 CC8.1; IEC 62304 §5.1.10, §8.1.2; ISO 27001 A.8.25.
+name: rust-pinned
+description: Install the rust-toolchain.toml toolchain and export HOST_TARGET.
+inputs:
+  toolchain-override:
+    description: >
+      Additional dated toolchain for the cargo-fuzz jobs only (e.g.
+      nightly-2026-09-15), used as `cargo +<toolchain>`.  Empty = none.
+    required: false
+    default: ""
+outputs:
+  host-target:
+    description: rustc host tuple (e.g. aarch64-unknown-linux-gnu)
+    value: ${{ steps.pin.outputs.host }}
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      env:
+        OVERRIDE: ${{ inputs.toolchain-override }}
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        read -r channel comps targets < <(python3 - <<'PY'
+        import tomllib
+        t = tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]
+        print(t["channel"], ",".join(t.get("components", [])), ",".join(t.get("targets", [])))
+        PY
+        )
+        rustup toolchain install "$channel" --profile minimal --component "$comps" --target "$targets"
+        if [ -n "$OVERRIDE" ]; then
+          rustup toolchain install "$OVERRIDE" --profile minimal
+        fi
+        got="$(rustc --version | awk '{print $2}')"
+        if [ "$got" != "$channel" ]; then
+          echo "::error::rustc reports $got but rust-toolchain.toml pins $channel"
+          exit 1
+        fi
+        host="$(rustc -vV | sed -n 's/^host: //p')"
+        echo "host=$host" >> "$GITHUB_OUTPUT"
+        echo "HOST_TARGET=$host" >> "$GITHUB_ENV"
+        echo "rust-pinned: rustc $got host=$host ${OVERRIDE:+extra=$OVERRIDE}"

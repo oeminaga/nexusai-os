@@ -1,0 +1,18 @@
+#!/usr/bin/expect -f
+set timeout 10
+spawn ssh -p 2222 root@127.0.0.1 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password
+expect "password:"
+send "edgeos\r"
+expect "edgeos>"
+send "python\r"
+expect ">>>"
+send "f = open('test_file.txt', 'w')\r"
+expect ">>>"
+send "f.write('hello world')\r"
+expect ">>>"
+send "f.close()\r"
+expect ">>>"
+send "\x04"
+expect "edgeos>"
+send "poweroff\r"
+expect eof

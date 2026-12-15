@@ -1,0 +1,1 @@
+{"summary": "EEG montage: six raw EEG channels with spectral edge frequency, suppression ratio, signal quality and BIS.", "keywords": ["eeg montage", "raw eeg", "eeg channels", "electroencephalogram", "monitor"], "family": "monitoring", "required": ["sef"], "demo_scenario": "neuro"}

@@ -1,0 +1,86 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const ROOT = path.resolve(__dirname, '..', '..', '..');
+const CANONICAL = path.join(ROOT, '.agents', 'skills', 'nexusai-os-dev', 'SKILL.md');
+const CLAUDE = path.join(ROOT, '.claude', 'skills', 'nexusai-os-dev', 'SKILL.md');
+const KIMI = path.join(ROOT, 'integrations', 'kimi-code', 'nexusai-os');
+
+function frontmatter(file, nameRequired = true) {
+  const text = fs.readFileSync(file, 'utf8');
+  const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  assert.ok(match, `missing frontmatter: ${file}`);
+  if (nameRequired) {
+    assert.match(match[1], /^name:\s*\S+/m);
+  }
+  assert.match(match[1], /^description:\s*\S+/m);
+  return text;
+}
+
+test('Codex and Kimi canonical skill is complete and has no accidental positional expansion', () => {
+  const skill = frontmatter(CANONICAL);
+  assert.match(skill, /^name: nexusai-os-dev$/m);
+  assert.match(skill, /tools\/vscode-nexusai\/src\/cli\.js/);
+  assert.match(skill, /make test-nxdrv/);
+  assert.match(skill, /fully privileged kernel code/);
+  assert.match(skill, /strict|host-key-checked/);
+  assert.doesNotMatch(skill, /\$[0-9]/, 'Kimi expands $0..$9 inside skill bodies');
+  assert.ok(fs.existsSync(path.join(path.dirname(CANONICAL), 'agents', 'openai.yaml')));
+});
+
+test('Claude Code skill delegates to the same canonical workflow', () => {
+  const skill = frontmatter(CLAUDE);
+  assert.match(skill, /^name: nexusai-os-dev$/m);
+  assert.match(skill, /\.agents\/skills\/nexusai-os-dev\/SKILL\.md/);
+  assert.match(skill, /\$ARGUMENTS/);
+});
+
+test('Kimi plugin manifest and command prompts are present and grounded', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(KIMI, 'kimi.plugin.json'), 'utf8'));
+  assert.equal(manifest.name, 'nexusai-os');
+  assert.equal(manifest.commands, './commands/');
+  frontmatter(path.join(KIMI, 'SKILL.md'));
+  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status'];
+  assert.deepEqual(fs.readdirSync(path.join(KIMI, 'commands')).filter((file) => file.endsWith('.md')).sort(),
+    [...commands].sort().map((name) => `${name}.md`));
+  for (const command of commands) {
+    const text = frontmatter(path.join(KIMI, 'commands', `${command}.md`), false);
+    assert.match(text, /\$ARGUMENTS/);
+    assert.match(text, /nexusai-os-dev\/SKILL\.md/);
+  }
+  const deploy = fs.readFileSync(path.join(KIMI, 'commands', 'deploy.md'), 'utf8');
+  assert.match(deploy, /strict host-key checking/);
+  assert.match(deploy, /Never read or print private-key contents/);
+});
+
+test('the VS Code package exports the same CLI for assistant hosts', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+  const cli = manifest.bin['nexusai-os'];
+  assert.equal(cli, './src/cli.js');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', cli)));
+});
+
+test('the workflow skill reaches Codex, Kimi and Claude Code the same way', () => {
+  const canonical = path.join(ROOT, '.agents', 'skills', 'nexusai-workflow', 'SKILL.md');
+  const skill = frontmatter(canonical);
+  assert.match(skill, /^name: nexusai-workflow$/m);
+  assert.match(skill, /check-workflow/);
+  assert.match(skill, /WF\d\d|WFnn/);
+  assert.match(skill, /unverified/);
+  assert.match(skill, /confirm/i);
+  assert.match(skill, /never invent|Never invent/);
+  assert.match(skill, /check-package/);
+  assert.match(skill, /PKnn/);
+  assert.match(skill, /Never ask for, store\s+or send that sign-in/);
+  assert.doesNotMatch(skill, /\$[0-9]/, 'Kimi expands $0..$9 inside skill bodies');
+  assert.ok(fs.existsSync(path.join(path.dirname(canonical), 'agents', 'openai.yaml')));
+  const claude = frontmatter(path.join(ROOT, '.claude', 'skills', 'nexusai-workflow', 'SKILL.md'));
+  assert.match(claude, /^name: nexusai-workflow$/m);
+  assert.match(claude, /\.agents\/skills\/nexusai-workflow\/SKILL\.md/);
+  assert.match(claude, /\$ARGUMENTS/);
+  assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-workflow\/SKILL\.md/);
+});

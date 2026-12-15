@@ -1,0 +1,17 @@
+{
+  "name": "agent_jobs",
+  "description": "Agent job queue.",
+  "parameters": {},
+  "cli_template": "agent jobs",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "pending agent jobs",
+    "what jobs is the agent running"
+  ],
+  "tags": [
+    "agent",
+    "jobs"
+  ],
+  "aliases": []
+}

@@ -1,0 +1,25 @@
+{
+ "name": "neuro",
+ "seed": 22,
+ "signals": {
+  "hr": 68,
+  "spo2": 99,
+  "pr": 68,
+  "nibp": [
+   124,
+   78,
+   94
+  ],
+  "icp": 16,
+  "cpp": 76,
+  "bis": 42,
+  "sef": 13,
+  "sr": 12,
+  "sqi": 90,
+  "rr": 12,
+  "etco2": 35
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

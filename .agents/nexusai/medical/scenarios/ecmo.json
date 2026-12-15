@@ -1,0 +1,25 @@
+{
+ "name": "ecmo",
+ "seed": 25,
+ "signals": {
+  "hr": 84,
+  "spo2": 96,
+  "pr": 84,
+  "nibp": [
+   110,
+   66,
+   82
+  ],
+  "ecmo_flow": 3.8,
+  "ecmo_rpm": 3200,
+  "p_pre": -40,
+  "p_post": 210,
+  "svo2": 71,
+  "pump_state": 0,
+  "rr": 12,
+  "etco2": 34
+ },
+ "ramps": [],
+ "faults": [],
+ "events": []
+}

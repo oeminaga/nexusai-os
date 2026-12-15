@@ -1,0 +1,6 @@
+// Vitals trend view (spec §5 Tier A).
+window "Vitals trend" accent=blue
+  row
+    trend src=hr window=4h h=150 label="HR"
+    trend src=spo2 window=4h h=150 label="SpO2"
+  trend_table src="hr,spo2,rr" interval=5m rows=6

@@ -1,0 +1,10 @@
+// Call log (2026-11-27).  Operational form; appends one line per entry.
+window "Call log" accent=blue
+  input #caller "Caller" max=48
+  input #regarding "Regarding" max=48
+  textarea #message "Message" rows=3 max=200
+  toggle #urgent "Urgent"
+  row
+    button "Save" on=append:/var/medical/calls.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

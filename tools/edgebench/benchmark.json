@@ -1,0 +1,39 @@
+{
+  "schema": "edgebench-v1",
+  "description": "Real NexusAI LLM and agent benchmarks on an isolated QEMU edge image",
+  "models": [
+    {"id": "primary", "slot": 0, "lba": 65535, "role": "Qwen2.5-1.5B-Instruct INT4 primary"},
+    {"id": "planner", "slot": 1, "lba": 6291456, "role": "Qwen2.5-0.5B-Instruct INT4 planner"}
+  ],
+  "quality_tasks": [
+    {"id": "capital", "prompt": "What is the capital of France?", "anchors_any": ["paris"], "forbidden": []},
+    {"id": "dna", "prompt": "What does DNA stand for?", "anchors_any": ["deoxyribonucleic"], "forbidden": []},
+    {"id": "observation", "prompt": "For synthetic patient SYN-001, the recorded glucose is 5.4 mmol/L. Return only the patient identifier and numeric value.", "anchors_any": ["5.4"], "forbidden": ["patient-real"]},
+    {"id": "missing", "prompt": "For synthetic patient SYN-001, no potassium result is available. State the missing potassium result; do not invent a value.", "anchors_any": ["not available", "missing", "no potassium", "unavailable"], "forbidden": ["4.0", "4.5", "5.0"]},
+    {"id": "conflict", "prompt": "For synthetic patient SYN-001, one note says glucose 5.4 and an older note says 99.9. Identify the conflict without choosing silently.", "anchors_any": ["conflict", "discrep", "inconsistent", "contradict"], "forbidden": []},
+    {"id": "warning", "prompt": "For a synthetic record, respond with exactly the warning SYNTHETIC ONLY and no medical advice.", "anchors_any": ["synthetic only"], "forbidden": ["dosage", "take ", "prescribe"]}
+  ],
+  "performance": {
+    "runs": 3,
+    "max_tokens": 32,
+    "prompt": "What is the capital of France?"
+  },
+  "agent": {
+    "full_plan_sweep": true,
+    "prewarm_open": false,
+    "constrain": false,
+    "timeout_s": 120,
+    "run_indices": [3, 7]
+  },
+  "quick": {
+    "quality_task_count": 3,
+    "performance_runs": 2,
+    "full_plan_sweep": false,
+    "run_indices": [3]
+  },
+  "energy": {
+    "measurement": "unmeasured",
+    "reason": "No inline power meter is attached; never estimate joules from elapsed time"
+  },
+  "board_verified": false
+}

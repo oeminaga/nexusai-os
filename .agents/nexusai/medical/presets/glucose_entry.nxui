@@ -1,0 +1,10 @@
+// Glucose entry (2026-11-27).  Operational form; appends one line per entry.
+window "Glucose entry" accent=blue
+  input #mrn "MRN" max=24
+  input #glucose "Glucose" kind=number max=5
+  select #unit "Unit" options="mg/dL,mmol/L" value="mg/dL"
+  select #timing "Timing" options="Fasting,Before meal,After meal,Bedtime" value=Fasting
+  row
+    button "Save" on=append:/var/medical/glucose.txt accent=blue
+    button "Clear" on=clear
+    button "Quit"

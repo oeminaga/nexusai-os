@@ -1,0 +1,17 @@
+{
+  "name": "rec_list",
+  "description": "Saved recordings.",
+  "parameters": {},
+  "cli_template": "ls /rec",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "list saved recordings",
+    "files in the rec folder"
+  ],
+  "tags": [
+    "recordings",
+    "storage"
+  ],
+  "aliases": []
+}

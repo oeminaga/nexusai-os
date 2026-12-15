@@ -1,0 +1,17 @@
+{
+  "k": 8,
+  "widen": 2,
+  "min_hits": 2,
+  "score_floor": 0.5,
+  "bm25_k1": 1.2,
+  "bm25_b": 0.75,
+  "max_always_skills": 2,
+  "prompt_budget_tokens": 1400,
+  "skill_body_budget_tokens": 400,
+  "stopwords": [
+    "the", "a", "an", "and", "or", "then", "please", "show", "me", "check",
+    "status", "run", "what", "is", "up", "my", "to", "of", "in", "it", "on",
+    "do", "be", "we", "at", "as", "by", "so", "if", "no", "for", "you",
+    "your", "with", "that", "this", "find", "report", "note"
+  ]
+}

@@ -1,0 +1,1 @@
+{"summary": "Procedural sedation monitor: pleth and capnogram with SpO2, EtCO2, HR, RR and cycled NIBP, event buttons and a procedure timer.", "keywords": ["sedation","procedural sedation","conscious sedation","capnography","monitor"], "family": "monitoring", "required": ["spo2","etco2","hr"], "demo_scenario": "demo"}

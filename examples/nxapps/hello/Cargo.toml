@@ -1,0 +1,20 @@
+# Example NexusAI Wasm app (2026-11-04) and the QEMU test fixture for the
+# sandbox (make test-wasm-app).  A standalone crate, excluded from the kernel
+# workspace: it targets wasm32-wasip1 with std, never the bare-metal target.
+# Build: make app-build APP=examples/nxapps/hello
+[package]
+name = "hello"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = true
+codegen-units = 1
+
+[workspace]

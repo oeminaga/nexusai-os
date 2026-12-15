@@ -1,0 +1,11 @@
+// Temperature (2026-11-27).  Two 8 h trends left; core temperature first on the right.  Limits are the catalog limits (no lo/hi).
+window "Temperature" accent=green
+  alarm_bar
+  row
+    col gap=8
+      trend src=temp_core window=8h color=temp label="Core 8h" h=180
+      trend src=temp_skin window=8h color=temp label="Skin 8h" h=180
+    col gap=8
+      vital src=temp_core size=l digits=1 color=temp label="Temp core"
+      vital src=temp_skin digits=1 color=temp label="Temp skin"
+      delta src=temp_core baseline=start window=1h color=temp label="Core change"

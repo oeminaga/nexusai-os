@@ -1,0 +1,1 @@
+{"summary": "Neonatal transport monitor: ECG, pleth and respiration waves with extra-large HR and SpO2 and core temperature.", "keywords": ["neonatal transport", "newborn transfer", "incubator transport", "monitor"], "family": "monitoring", "required": ["hr", "spo2"], "demo_scenario": "nicu"}

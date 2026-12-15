@@ -1,0 +1,130 @@
+#!/usr/bin/expect -f
+# Diagnostic: test whether Python REPL works after MJPEG stream open.
+# Uses careful pattern matching to avoid matching command echos.
+
+set timeout 120
+log_user 1
+
+spawn make run DISPLAY_FEATURES=display-virtio-gpu
+
+# Wait for shell prompt
+expect {
+    -re {root.*(%|#|\$)} {}
+    timeout { puts "\nFAIL: no shell prompt"; exit 1 }
+}
+sleep 2
+
+# Enter Python REPL
+send "python\r"
+expect {
+    ">>> " {}
+    timeout { puts "\nFAIL: no python prompt"; exit 1 }
+}
+sleep 1
+
+# ── T1: basic REPL sanity (before stream) ──
+send "print(42+58)\r"
+expect {
+    -re {100\r?\n} { puts "\n=== T1 PASS: basic REPL works ===" }
+    timeout { puts "\n=== T1 FAIL: basic REPL timeout ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T2: screen_info ──
+send "import _gui\r"
+expect ">>> "
+sleep 1
+send "_gui.screen_info()\r"
+expect {
+    -re {\((\d+), (\d+)\)} {
+        puts "\n=== T2 PASS: screen=$expect_out(0,string) ==="
+    }
+    timeout { puts "\n=== T2 FAIL: screen_info timeout ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T3: fill_rect test (GPU works?) ──
+send "_gui.begin_frame()\r"
+expect ">>> "
+send "_gui.fill_rect(0,0,200,200,0xFFFF0000)\r"
+expect ">>> "
+send "_gui.end_frame()\r"
+expect ">>> "
+send "print(99+1)\r"
+expect {
+    -re {100\r?\n} { puts "\n=== T3 PASS: fill_rect+flush ok ===" }
+    timeout { puts "\n=== T3 FAIL: fill_rect timeout ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T4: open MJPEG stream ──
+send "import _camera\r"
+expect ">>> "
+sleep 1
+send "_camera.mjpeg_demo_stream_open(320,240,4)\r"
+expect {
+    "True" { puts "\n=== T4 PASS: stream opened ===" }
+    -re {ValueError|Error|error} { puts "\n=== T4 FAIL: stream open error ===" }
+    timeout { puts "\n=== T4 FAIL: stream open timeout ===" }
+}
+expect ">>> "
+sleep 3
+
+# ── T5: simple REPL AFTER stream open ──
+# This is the critical test! If this fails, core 1 activity
+# is breaking the REPL.
+send "print(77+33)\r"
+expect {
+    -re {110\r?\n} { puts "\n=== T5 PASS: REPL works after stream open ===" }
+    -re {repl failed} { puts "\n=== T5 FAIL: REPL broken after stream open ==="; puts "  $expect_out(buffer)" }
+    timeout { puts "\n=== T5 FAIL: REPL timeout after stream open ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T6: another REPL command after stream ──
+send "print(2**10)\r"
+expect {
+    -re {1024\r?\n} { puts "\n=== T6 PASS: second cmd after stream ok ===" }
+    -re {repl failed} { puts "\n=== T6 FAIL: REPL still broken ==="; puts "  $expect_out(buffer)" }
+    timeout { puts "\n=== T6 FAIL: timeout ===" }
+}
+expect ">>> "
+sleep 1
+
+# ── T7: blit test after stream ──
+send "_gui.begin_frame()\r"
+expect ">>> "
+send "import _camera\r"
+expect ">>> "
+send "_camera.demo_stream_blit(100,100)\r"
+expect {
+    "True" { puts "\n=== T7 PASS: blit returned True ===" }
+    "False" { puts "\n=== T7 INFO: blit returned False (no frame ready yet) ===" }
+    -re {repl failed} { puts "\n=== T7 FAIL: blit REPL failed ==="; puts "  $expect_out(buffer)" }
+    timeout { puts "\n=== T7 FAIL: blit timeout ===" }
+}
+expect ">>> "
+send "_gui.end_frame()\r"
+expect ">>> "
+sleep 1
+
+# ── T8: close stream and test REPL again ──
+send "_camera.mjpeg_stream_close()\r"
+expect ">>> "
+sleep 1
+send "print(123+456)\r"
+expect {
+    -re {579\r?\n} { puts "\n=== T8 PASS: REPL works after stream close ===" }
+    -re {repl failed} { puts "\n=== T8 FAIL: REPL broken after close too ==="; puts "  $expect_out(buffer)" }
+    timeout { puts "\n=== T8 FAIL: timeout after close ===" }
+}
+
+puts "\n=== DIAGNOSTICS COMPLETE ==="
+sleep 2
+send "\x01x"
+sleep 1
+exit 0

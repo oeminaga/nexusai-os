@@ -1,0 +1,17 @@
+[package]
+name = "nxgroup"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "GPL-2.0-only"
+publish = false
+description = "Redundancy group protocol: leader election, lease and group log for N NexusAI OS instances"
+
+# The library has NO dependencies (`core` only, no alloc).
+[dependencies]
+
+# Reference implementations the tests check against; never linked into the
+# library.  Same versions as the kernel's own SOUP entries.
+[dev-dependencies]
+hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.10", default-features = false }

@@ -1,0 +1,22 @@
+// ICU bedside monitor (2026-11-05, spec §5).  Six waves left; numerics, 8 h trends, two infusions and the output balance right.  Limits are the catalog limits (no lo/hi).
+window "ICU bedside" accent=green
+  alarm_bar
+  row
+    col gap=4
+      wave src=ecg_ii speed=25 scale=10 color=ecg label="ECG II" h=64
+      wave src=ecg_v5 speed=25 scale=10 color=ecg label="ECG V5" h=64
+      wave src=pleth speed=25 scale=auto color=spo2 label="Pleth" h=64
+      wave src=abp_wave speed=25 scale=auto color=art label="ABP" h=64
+      wave src=cvp_wave speed=25 scale=auto color=cvp label="CVP" h=64
+      wave src=resp_wave speed=6.25 scale=auto color=resp label="Resp" h=64
+    col gap=4
+      grid cols=4 gap=4
+        vital src=hr color=ecg label="HR ECG"
+        vital src=spo2 color=spo2 label="SpO2"
+        vital_group src=nibp layout=bp color=temp label="NIBP"
+        vital src=rr color=resp label="RR"
+      trend src=hr window=8h color=ecg label="HR 8h" h=60
+      trend src=abp window=8h color=art label="MAP 8h" h=60
+      infusion src=infusion_1 label="Infusion 1"
+      infusion src=infusion_2 label="Infusion 2"
+      fluid_balance src="uo,ebl" label="Output"

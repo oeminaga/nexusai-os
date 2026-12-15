@@ -1,0 +1,12 @@
+{
+  "name": "visitor-badge",
+  "task": "register a visitor with full name and company, show a QR code of the entry and keep every entry in a file",
+  "template": "badge",
+  "libraries": [
+    "ui",
+    "barcode"
+  ],
+  "skills": [
+    "display-check"
+  ]
+}

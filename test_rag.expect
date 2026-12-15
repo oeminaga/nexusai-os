@@ -1,0 +1,181 @@
+#!/usr/bin/expect -f
+# test_rag.expect — end-to-end test for the in-kernel RAG subsystem
+# Tests: status, build from a temp file written via the shell, query, save, load, clear
+set timeout 30
+set log_path "/tmp/rag-selftest.expect.log"
+
+file delete -force $log_path
+log_file -noappend $log_path
+
+spawn qemu-system-aarch64 \
+    -M virt \
+    -cpu max \
+    -accel tcg,thread=multi \
+    -smp 1 \
+    -m 2048 \
+    -nographic \
+    -monitor none \
+    -device virtio-gpu-pci \
+    -device virtio-keyboard-pci \
+    -device virtio-tablet-pci \
+    -device virtio-mouse-pci \
+    -kernel target/aarch64-unknown-none/debug/nexusai
+
+proc bail {msg} {
+    global log_path
+    puts "test-rag: $msg"
+    send "\001x"
+    exit 1
+}
+
+# ── Wait for boot prompt ─────────────────────────────────────────────────────
+expect {
+    -re {root.* % } {}
+    timeout { bail "boot timed out" }
+    eof     { bail "QEMU exited during boot" }
+}
+
+# ── 1. Initial status (handbook auto-indexed at boot) ────────────────────────
+# Since the 2026-09-06 boot hook (main.rs: kernel::handbook::ensure_indexed)
+# the RAG store is never empty at the first prompt — the compiled-in handbook
+# is indexed automatically.  Capture the baseline count instead of the stale
+# chunks=0 assertion; the build step below must push it higher.
+send "rag status\r"
+expect {
+    -re {rag: chunks=([0-9]+)} { set baseline $expect_out(1,string) }
+    timeout { bail "rag status timed out" }
+    eof     { bail "QEMU exited during rag status" }
+}
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag status prompt timed out" }
+    eof     { bail "QEMU exited during rag status (prompt)" }
+}
+
+# ── 2. Write a small test document via the write CLI command ─────────────────
+send "write /var/log/rag_test_doc.txt NexusAI is an embedded aarch64 operating system written in Rust. It runs on bare metal without a standard library. The RAG module enables retrieval-augmented generation using TF scoring. LLM inference is performed natively on the CPU cores.\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "write test doc timed out" }
+    eof     { bail "QEMU exited during write test doc" }
+}
+
+# ── 3. Build index from test doc ─────────────────────────────────────────────
+send "rag build /var/log/rag_test_doc.txt\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag build timed out" }
+    eof     { bail "QEMU exited during rag build" }
+}
+
+# ── 4. Status should now report more chunks than the baseline ────────────────
+send "rag status\r"
+expect {
+    -re {rag: chunks=([0-9]+)} { set after_build $expect_out(1,string) }
+    timeout { bail "rag status (post-build) timed out" }
+    eof     { bail "QEMU exited during rag status (post-build)" }
+}
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag status (post-build) prompt timed out" }
+    eof     { bail "QEMU exited during rag status (post-build prompt)" }
+}
+
+# ── 5. Query ─────────────────────────────────────────────────────────────────
+send "rag query Rust embedded aarch64\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag query timed out" }
+    eof     { bail "QEMU exited during rag query" }
+}
+
+# ── 6. Save index ─────────────────────────────────────────────────────────────
+send "rag save\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag save timed out" }
+    eof     { bail "QEMU exited during rag save" }
+}
+
+# ── 7. Clear, then reload ────────────────────────────────────────────────────
+send "rag clear\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag clear timed out" }
+    eof     { bail "QEMU exited during rag clear" }
+}
+
+send "rag load\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "rag load timed out" }
+    eof     { bail "QEMU exited during rag load" }
+}
+
+# ── 8. Final status ───────────────────────────────────────────────────────────
+send "rag status\r"
+expect {
+    -re {root.* % } {}
+    timeout { bail "final rag status timed out" }
+    eof     { bail "QEMU exited during final rag status" }
+}
+
+send "\001x"
+expect eof
+log_file
+
+# ── Analyse transcript ────────────────────────────────────────────────────────
+set fd [open $log_path r]
+set t  [read $fd]
+close $fd
+
+set fail 0
+
+# Initial status: handbook auto-indexed at boot → chunks > 0
+if {![info exists baseline] || $baseline < 1} {
+    puts "test-rag: FAIL — expected handbook chunks indexed at boot (chunks>0)"
+    set fail 1
+}
+
+# Build succeeded: "rag: indexed N chunk(s)"
+if {![regexp {rag: indexed [1-9][0-9]* chunk\(s\)} $t]} {
+    puts "test-rag: FAIL — no successful rag build output"
+    set fail 1
+}
+
+# Post-build status: chunk count grew past the boot baseline
+if {![info exists baseline]} { set baseline 0 }
+if {![info exists after_build] || $after_build <= $baseline} {
+    puts "test-rag: FAIL — chunk count did not increase after rag build"
+    set fail 1
+}
+
+# Query returned results
+if {![regexp {rag: [1-9][0-9]* result\(s\)} $t]} {
+    puts "test-rag: FAIL — rag query returned no results"
+    set fail 1
+}
+
+# Save succeeded
+if {[string first "rag: index saved" $t] < 0} {
+    puts "test-rag: FAIL — rag save did not report success"
+    set fail 1
+}
+
+# Clear succeeded
+if {[string first "rag: index cleared" $t] < 0} {
+    puts "test-rag: FAIL — rag clear did not report success"
+    set fail 1
+}
+
+# Load succeeded after clear
+if {![regexp {rag: loaded chunks=[1-9][0-9]*} $t]} {
+    puts "test-rag: FAIL — rag load after clear did not restore chunks"
+    set fail 1
+}
+
+if {$fail} {
+    exit 1
+}
+
+puts "test-rag: PASS"

@@ -1,0 +1,232 @@
+# ─── Device / Software Branding ───────────────────────────────────────────────
+#
+# Edit this file to customise the boot identity of your OS image.
+# Changes take effect on the next `cargo build`.
+#
+# ─── Name ─────────────────────────────────────────────────────────────────────
+
+# Short product / device name shown in the status bar, SSH banner, HTTP headers,
+# shell prompt, and boot log prefix.
+device_name: "DigiCyst"
+
+# Human-readable long name (used in HTML pages, about screens, etc.)
+display_name: "DigiCyst Medical Device Platform"
+
+# Version string appended to server headers and about screens.
+# `{cargo_version}` is replaced by build.rs with Cargo.toml's package version,
+# the single firmware version identity (2026-09-29, testing-ci-release-19 /
+# documentation-dx-06; IEC 62304 §8.1.2 configuration identification).
+version: "{cargo_version}"
+
+# ─── UART Boot Logo (ASCII art) ──────────────────────────────────────────────
+#
+# Each entry is one line printed to the serial console during early boot.
+# Keep lines ≤ 60 characters so they fit a standard 80-column terminal.
+#
+boot_logo:
+  - "  ____  _       _  ____           _   "
+  - " |  _ \\(_) __ _(_)/ ___|   _ ___| |_ "
+  - " | | | | |/ _` | | |  | | | / __| __|"
+  - " | |_| | | (_| | | |__| |_| \\__ \\ |_ "
+  - " |____/|_|\\__, |_|\\____\\__, |___/\\__|"
+  - "          |___/        |___/          "
+
+# ─── Graphical Boot Logo ─────────────────────────────────────────────────────
+#
+# Path (relative to repo root) to a 128×128 24-bit BMP used for the
+# framebuffer splash screen.  Leave empty to keep the built-in fallback.
+#
+boot_logo_bmp: "assets/boot_logo.bmp"
+
+# ─── Boot Background Image ───────────────────────────────────────────────────
+#
+# Optional BMP image tiled / stretched as the boot splash background.
+# Should match your target resolution (e.g. 1280×720 or 1920×1080 24-bit BMP).
+# Leave empty for the default solid-black background.
+#
+boot_background_bmp: ""
+
+# ─── Boot Wordmark ───────────────────────────────────────────────────────────
+#
+# Text rendered below the boot logo on the graphical splash screen.
+# Typically the product name.  Leave empty to use `device_name`.
+#
+boot_wordmark: "DigiCyst"
+
+# ─── Boot Company / Signature Line ───────────────────────────────────────────
+#
+# Small text rendered below the wordmark on the boot splash (e.g. corporation
+# name).  A four-digit year is appended automatically.  Leave empty to hide.
+#
+boot_company: "DigiCyst Inc."
+
+# ─── Boot Log Prefix ─────────────────────────────────────────────────────────
+#
+# Prefix for kernel log lines printed during boot (lowercase, no spaces).
+# Example: "digicyst: kernel boot start"
+#
+log_prefix: "digicyst"
+
+# ─── Shell Prompt ─────────────────────────────────────────────────────────────
+#
+# The interactive prompt shown in the window manager console panel.
+#
+shell_prompt: "root@digicyst ~ %"
+
+# ─── SSH Banner ───────────────────────────────────────────────────────────────
+#
+# Welcome message shown after successful SSH authentication.
+#
+ssh_banner: "Welcome to DigiCyst Encrypted Shell"
+
+# ─── HTTP Server Identity ────────────────────────────────────────────────────
+#
+# Value of the `Server:` HTTP response header.
+#
+http_server_id: "DigiCyst/1.0"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Device Unique Identification (UDI)
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# These fields uniquely identify the physical device / software instance.
+# They appear in TLS certificates, gRPC DeviceStatus, audit logs, and the
+# boot console.
+
+# Unique device identifier embedded in TLS certificates and gRPC responses.
+# For FDA 21 CFR 830 / EU MDR UDI compliance use the full UDI-DI string.
+device_id: "DigiCyst-MedDevice-001"
+
+# Device serial number (factory-assigned, unique per unit).
+serial_number: "DC-2026-000001"
+
+# Firmware / software version reported in gRPC DeviceStatus and OTA checks.
+firmware_version: "DigiCyst-{cargo_version}-medical"
+
+# Device manufacturer (shown in TLS certificate issuer field and about screens).
+manufacturer: "DigiCyst Inc."
+
+# Device model identifier.
+model: "DC-100"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Security Certificates & Keys
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Paths are relative to the repository root.
+# All files are embedded at compile time — they are NOT read at runtime.
+#
+# ── TLS Server Certificate ───────────────────────────────────────────────────
+#
+# PEM-encoded X.509 certificate served during TLS 1.3 handshake.
+# If empty, every TLS listener refuses handshakes: there is no built-in
+# fallback certificate since 2026-09-29 (KEYS-5; the old fallback leaked the
+# signing key).  Per-device builds may set NEXUSAI_TLS_CERT_PEM_PATH instead.
+#
+tls_cert_pem: ""
+
+# PEM-encoded private key matching `tls_cert_pem`.
+# Supported types: Ed25519, ECDSA-P256.
+# WARNING: this key is compiled into the binary — protect your build artifacts.
+#
+# Encrypted keys are refused (unattended boot). Override: NEXUSAI_TLS_KEY_PEM_PATH.
+tls_key_pem: ""
+
+# ── Certificate Authority (CA) Certificate ───────────────────────────────────
+#
+# RESERVED (2026-09-29, KEYS-4): embedded if set, but NOT read by this kernel.
+# Inbound mTLS trust is the signed client pin manifest (/etc/zt_client_pins.bin,
+# PinManifestVerify key 0xD605) and OTA trust is the OtaVerify key (0xD604).
+# CA-anchored client-chain validation is planned (ROT workstream).  The build
+# prints a warning when this is non-empty.  See docs/security/KEY_ROLES.md.
+ca_cert_pem: ""
+
+# ── SSH Host Key ─────────────────────────────────────────────────────────────
+#
+# Path to an Ed25519 private key (OpenSSH format) used as persistent SSH host
+# key.  When provided the device fingerprint stays stable across reboots.
+# If empty: a stable host key is derived from the provisioned FS seed
+# (fs_key_persistence_strategy: provisioned-hmac); only with no provisioned
+# seed at all is a fresh ephemeral key generated (sshd prints a WARNING).
+# The boot log prints the fingerprint: "sshd: host key SHA256:... source=...".
+# Override path: NEXUSAI_SSH_HOST_KEY_PATH.  Encrypted keys are refused.
+#
+ssh_host_key: ""
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Screensaver
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# The screensaver activates after a period of inactivity (no keyboard/mouse
+# input).  Set timeout_secs to 0 to disable.
+#
+# Available styles:
+#   "bouncing_logo" — Bouncing boot logo (DVD-style)
+#   "starfield"     — Classic starfield fly-through
+#   "clock"         — Large digital clock on black background
+#   "blank"         — Black screen (power-saving)
+#
+screensaver_timeout_secs: 120
+screensaver_style: "bouncing_logo"
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Display Resolution Selection
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Policy options:
+#   "max_available" - choose the highest preferred tier that fits host + buffer
+#   "native"        - use host-reported mode as-is
+#
+# Tier names (used in display_resolution_preference):
+#   "hd"    = 1280x720
+#   "wxga"  = 1280x800
+#   "fwxga" = 1366x768
+#   "fhd"   = 1920x1080
+#   "wuxga" = 1920x1200
+#   "4k"    = 3840x2160
+#   "8k"    = 7680x4320
+#
+# Default prefers FHD (1920x1080), then falls back to lower tiers.
+display_resolution_policy: "max_available"
+display_resolution_preference:
+  - "fhd"
+  - "fwxga"
+  - "wxga"
+  - "hd"
+
+# DPI / UI Scale Override
+# Set to 0 for automatic scale selection (recommended).
+# Set 1–5 to force a specific UI scale factor regardless of resolution.
+#   1 = 1:1 (480p base)   3 = HiDPI (4K)
+#   2 = standard (1080p)  4 = Retina (5K)  5 = ultra (8K)
+dpi_scale_override: 0
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Filesystem Encryption
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# When enabled, all file data blocks are encrypted with ChaCha20 using a
+# 256-bit key generated from the kernel CSPRNG at each boot.
+#
+# HIPAA §164.312(a)(2)(iv): Encryption and Decryption of ePHI at rest.
+# NIST SP 800-111:  Guide to Storage Encryption Technologies.
+#
+# Set to false to disable (NOT recommended for production / PHI workloads).
+#
+enable_fs_encryption: true
+enable_tls_hardening: true
+enable_audit_logging: true
+fs_encryption: true
+
+# Filesystem key persistence strategy:
+#   ephemeral-random = generate a new data-block key every boot; secure but not
+#                      compatible with offline-staged persistent encrypted data.
+#   provisioned-hmac = derive a stable per-device key from a provisioned seed
+#                      plus device identity. Required for encrypted offline LLM
+#                      persistence.
+fs_key_persistence_strategy: "ephemeral-random"
+
+# Optional path to a per-device provisioning seed file. Keep this empty in
+# source control and inject it during manufacturing or local validation via
+# NEXUSAI_FS_KEY_SEED_PATH.
+fs_key_seed_path: ""

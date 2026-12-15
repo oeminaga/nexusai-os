@@ -1,0 +1,9 @@
+window "Voice form" accent=blue
+  input #name "Name"
+  textarea #notes "Notes" rows=3
+  row
+    button #ask "Speak name" on=listen:name
+    button #dictate "Dictate notes" on=listen:notes
+  select #c "Colour" options="red,blue" on="say:Colour {value}"
+  button "Read back" on="say:Please check the name on screen"
+  button "Save" on=append:/var/voice_form.txt

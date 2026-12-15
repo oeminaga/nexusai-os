@@ -1,0 +1,22 @@
+# Copilot Instructions for NexusAI OS
+
+## Project Shape
+- This repository is a Rust `no_std`/`no_main` operating-system kernel for AArch64 targets, with QEMU `virt` as the primary development baseline.
+- Core code lives under `src/kernel`, architecture support under `src/arch`, hardware drivers under `src/drivers`, host-side helpers under `tools` and `scripts`, and host-native regression tests under `tests`.
+- The default Cargo target is `aarch64-unknown-none` via `.cargo/config.toml`; host tests must override the target explicitly.
+
+## Build And Test
+- Bare-metal no-default check: `cargo check --target aarch64-unknown-none --no-default-features`
+- Host unit tests: `cargo test --test kernel_unit_tests --target host-tuple` (any host)
+- Host unit tests in CI/Linux: `cargo test --test kernel_unit_tests --target x86_64-unknown-linux-gnu`
+- QEMU smoke paths are exposed through the `Makefile`; prefer existing `make test-*` targets over ad hoc QEMU commands.
+
+## Code Guidelines
+- Keep kernel changes narrowly scoped and preserve `no_std` compatibility unless code is explicitly host-only.
+- Do not let references to `static mut` kernel tables escape after releasing their lock; prefer scoped closure APIs or owned snapshots.
+- Treat raw pointers, MMIO, trap frames, and process address-space transitions as safety-sensitive. Add or preserve concise `Safety:` comments around unsafe blocks.
+- Avoid large formatting-only churn. This tree has historical formatting drift, so combine formatter cleanup with functional work only when the scope is intentionally broad.
+
+## Review Notes
+- `docs/CODE_REVIEW_REPORT.md` is a historical deep review. Verify each finding against current code before acting because several high-priority items have already been fixed.
+- Current CI Clippy with `-D warnings` still reports repository-wide pre-existing lints; do not assume a new patch introduced all Clippy failures without checking the touched paths.

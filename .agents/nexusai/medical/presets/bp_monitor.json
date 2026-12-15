@@ -1,0 +1,1 @@
+{"summary": "Blood pressure view: cycled NIBP with its 24 h trend, the cycle control, heart rate and a 15 min heart-rate table.", "keywords": ["blood pressure", "nibp", "cuff", "hypertension", "monitor"], "family": "monitoring", "required": ["nibp"], "demo_scenario": "ward"}

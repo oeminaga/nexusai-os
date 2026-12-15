@@ -1,0 +1,1 @@
+{"summary": "Ward round view: HR, SpO2, NIBP, RR and core temperature with 24 h HR and SpO2 trends and a 15 min table.", "keywords": ["ward round","rounds","general ward","bedside round","monitor"], "family": "monitoring", "required": ["hr","spo2","nibp","rr"], "demo_scenario": "ward"}

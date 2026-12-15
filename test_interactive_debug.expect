@@ -1,0 +1,24 @@
+#!/usr/bin/expect -f
+set timeout 10
+spawn make run
+expect {
+    -re {root.* % } {}
+    timeout { exit 1 }
+}
+expect {
+    -re {root.* % } {}
+    timeout {}
+}
+send "\r"
+expect {
+    -re {root.* % } {}
+    timeout {}
+}
+send "gui widgets\r"
+expect {
+    -re {gui demo runtime recovery: .*} {
+        puts "\n\n=== EXCEPTION ===\n$expect_out(0,string)\n====================\n"
+        exit 0
+    }
+}
+exit 0
