@@ -446,7 +446,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q qemu-system-arm openssh-client python3-venv
-          python3 -m venv .venv
+          # The mTLS clients load ML-DSA-65 keys through Python's ssl module,
+          # which needs OpenSSL >= 3.5; Ubuntu 24.04's Python links 3.0.
+          pipx install -q 'uv==0.9.5'
+          uv venv -q --seed --managed-python --python 3.13 .venv
+          .venv/bin/python -c "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO >= (3, 5)"
           .venv/bin/pip install -q -r tools/ci/requirements-ci.txt
       - name: QEMU scenarios and medical mTLS e2e
         shell: bash
@@ -488,7 +492,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q qemu-system-arm openssh-client python3-venv
-          python3 -m venv .venv
+          # The mTLS clients load ML-DSA-65 keys through Python's ssl module,
+          # which needs OpenSSL >= 3.5; Ubuntu 24.04's Python links 3.0.
+          pipx install -q 'uv==0.9.5'
+          uv venv -q --seed --managed-python --python 3.13 .venv
+          .venv/bin/python -c "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO >= (3, 5)"
           .venv/bin/pip install -q -r tools/ci/requirements-ci.txt
       # Sibling-plan QEMU regressions (NET/TIME/ENT/KEYS/FAULT/SVC), split from
       # `qemu` so neither job exceeds its timeout (CI final review I1, 2026-10-01).

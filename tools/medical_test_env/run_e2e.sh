@@ -404,7 +404,9 @@ if [ "${E2E_ADVERSARIAL:-0}" != "1" ] && openssl version 2>/dev/null | grep -qE 
                 CLIENT_RC=1
             fi
         done
-        if [ "$TLS_IDENTITY_ALG" = "mldsa65" ]; then
+        # The liveness build allows classical groups, so the refusal is only
+        # checked on the default image.
+        if [ "$TLS_IDENTITY_ALG" = "mldsa65" ] && [ "${E2E_LIVENESS:-0}" != "1" ]; then
             probe="$LOG_DIR/pqc-probe-$name-X25519.log"
             openssl s_client -connect "127.0.0.1:$port" -tls1_3 -groups X25519 \
                 -cert "$STATE_DIR/client.crt" -key "$STATE_DIR/client.key" -CAfile "$SERVER_CERT" \

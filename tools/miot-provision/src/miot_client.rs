@@ -95,8 +95,9 @@ mod inner {
             .send()
             .context("miot revoke request failed")?;
         if !resp.status().is_success() {
+            let status = resp.status();
             let body = resp.text().unwrap_or_default();
-            anyhow::bail!("Revocation failed HTTP {}: {body}", resp.status());
+            anyhow::bail!("Revocation failed HTTP {status}: {body}");
         }
         Ok(())
     }

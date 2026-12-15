@@ -33,6 +33,9 @@ echo "ssh_identity_e2e[$MODE]: building"
 # NEXUSAI_CONSOLE_NOTICES=1 (2026-10-27 console-notices gate): this script
 # waits on `dhcp lease acquired` and greps the `sshd: host key` fingerprint
 # line from the serial log — both are log-only by default now.
+# An Ed25519 host key and admin key are the classical migration path; the
+# default image takes only ML-DSA-65 identities.
+NEXUSAI_ALLOW_CLASSICAL=1 \
 NEXUSAI_FS_KEY_SEED_PATH=.state/fs_key_seed.bin \
 NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 NEXUSAI_CONSOLE_NOTICES=1 \
