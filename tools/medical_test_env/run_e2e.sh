@@ -254,6 +254,12 @@ liveness() {
     m=$(mark); guest 'sshd status\n'; wait_serial 'listening=yes' 20 "$m" || return 1
     guest 'write /var/spin.py while True:\\n    pass\\n\n'; sleep 2
     guest 'write /var/spin20.py import time\\nt = time.ticks_ms()\\nwhile time.ticks_diff(time.ticks_ms(), t) < 20000:\\n    pass\\n\n'; sleep 2
+    # The agent is enabled in staged autonomy by default, and steps a and f
+    # produce SSH auth denials on purpose (pre-auth and idle deadlines).  At
+    # three of them it drops port 22 - correct, but it evicted step e's SSH
+    # session mid-script, so its exec never returned and CI hung there
+    # (2026-12-15).  Off until step d, which enables it itself.
+    guest 'agent disable\n'; sleep 1
     echo "run_e2e: liveness [a] baseline + SSH pre-auth deadline"
     run_clients dicom,fhir "--ssh-banner-port $SSH_PORT --ssh-preauth-port $SSH_PORT" || return 1
     echo "run_e2e: liveness [f] SSH idle deadline is not reset by keepalives"
