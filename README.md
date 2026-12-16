@@ -5,6 +5,17 @@
 [![Compliance](https://github.com/oeminaga/nexusai-os/actions/workflows/compliance.yml/badge.svg)](https://github.com/oeminaga/nexusai-os/actions/workflows/compliance.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/license-GPL--2.0--only-blue.svg)](LICENSE)
 [![SBOM](https://img.shields.io/badge/SBOM-SPDX%202.3%20%2B%20CycloneDX%201.5-blue.svg)](tools/compliance/generate_sbom.sh)
+[![Fuzz Nightly](https://github.com/oeminaga/nexusai-os/actions/workflows/fuzz-nightly.yml/badge.svg)](https://github.com/oeminaga/nexusai-os/actions/workflows/fuzz-nightly.yml)
+[![Website](https://github.com/oeminaga/nexusai-os/actions/workflows/pages.yml/badge.svg)](https://oeminaga.github.io/nexusai-os/)
+
+[![Rust 1.95](https://img.shields.io/badge/rust-1.95.0-orange.svg?logo=rust)](rust-toolchain.toml)
+[![no_std](https://img.shields.io/badge/no__std-bare%20metal-informational.svg)](Cargo.toml)
+[![Platform: AArch64](https://img.shields.io/badge/platform-AArch64%20%7C%20RK3588%20%7C%20QEMU-lightgrey.svg)](docs/site/get-started.html)
+[![Post-quantum](https://img.shields.io/badge/crypto-ML--KEM--768%20%2B%20ML--DSA--65-8A2BE2.svg)](docs/compliance/CRYPTO_MODULE_STATEMENT.md)
+[![Last commit](https://img.shields.io/github/last-commit/oeminaga/nexusai-os.svg)](https://github.com/oeminaga/nexusai-os/commits/main)
+[![Issues](https://img.shields.io/github/issues/oeminaga/nexusai-os.svg)](https://github.com/oeminaga/nexusai-os/issues)
+[![Stars](https://img.shields.io/github/stars/oeminaga/nexusai-os.svg?style=social)](https://github.com/oeminaga/nexusai-os/stargazers)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 **An operating system for AI devices.** It boots
 straight on the board with no Linux underneath, runs language models on the
