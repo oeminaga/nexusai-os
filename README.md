@@ -129,6 +129,12 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) to get set up, and
 [SECURITY.md](SECURITY.md) to report a vulnerability. To support the project,
 see [GitHub Sponsors](https://github.com/sponsors/oeminaga).
 
+## Contributors
+
+- **Okyaz Eminaga** — author and maintainer
+- **AI coders** — much of the code was written with AI coding assistants under
+  the maintainer's direction and review: Claude (Anthropic) and Kimi (Moonshot AI)
+
 ## License
 
 NexusAI OS is free software under the **GNU General Public License v2.0 only**
