@@ -530,3 +530,55 @@ covered those constants.
   dump tool (only possible on `provisioned-hmac` builds; per-boot-key cards
   cannot be decrypted offline).  Still a release blocker for board fleets
   (`docs/PRODUCTION_READINESS.md` item 9); not board-verified.
+
+## Scanner and correction (`fs check`, `fs repair`, 2026-12-18)
+
+Rules in `src/kernel/efs2_check.rs` (pure), device reads and the repair in
+`src/kernel/fs.rs`. Host tests in `tests/efs2_salvage_tests.rs`, QEMU test
+`make test-fs-check`. Not run on a board.
+
+`fs check` reads only and prints counts and inode ids, never a name.
+
+| Part | What is read | A finding means |
+| --- | --- | --- |
+| superblock | read back and authenticated, same generation and volume as mounted | the next mount fails at the superblock |
+| log | every committed record of the mounted generation, authenticated at its slot | the next mount fails at `log-replay` (rule 3) |
+| tree | the live tables against themselves: names, link counts, reachability, extents, free list | a kernel fault changed the tables |
+| data (`fs check data`, slow) | every extent of every file, once | a sector the medium refuses to read |
+
+The data pass checks readability only. Extent data carries no integrity
+tag, so wrong bytes that read without an error are not detected.
+
+On a boot where the volume did not mount, `fs check` looks at the untouched
+volume again: it says whether the superblock reads now (a read failure at
+boot that has gone away means "restart, do not format") and, when it
+verifies, how long the committed log prefix is.
+
+`fs repair CONFIRM` runs on a mounted volume, from the local console, never
+for agent origin. It:
+
+1. drops directory entries that name nothing;
+2. gives in-use inodes that no entry names a name under `/lost+found`
+   (`inode.<id>`);
+3. sets link counts to the number of names;
+4. moves detached directories under `/lost+found` (the mount's own step);
+5. recomputes the free list;
+6. writes the whole log again from the live state as a new generation (the
+   log-wrap checkpoint, started early at the next multiple of the log size,
+   so the replay rule holds) and reads it back.
+
+Step 6 rewrites the superblock and every metadata record, so a record the
+medium no longer returns is replaced while the truth is still in RAM. A
+power cut inside the rewrite is the same exposure as inside any log wrap.
+
+It refuses, and writes nothing, when:
+
+- the volume did not mount (owner decision 2: an unmounted volume is never
+  written; `fs salvage` reads it);
+- two files claim the same sectors, an extent lies outside the data area, a
+  size exceeds its content, a directory has two names or the root is
+  missing (no rule can decide these);
+- the volume is still format v5 or mid-migration.
+
+Unreadable file data is reported and never corrected: there is no second
+copy.

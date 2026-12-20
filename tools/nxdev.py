@@ -661,12 +661,24 @@ def device_skill_names(client: SshClient) -> set[str]:
     return names
 
 
-def load_package(path_text: str, tools, skills) -> tuple[dict, bytes]:
-    """Read, validate and convert a package; returns (document, canonical JSON)."""
+def load_package(path_text: str, tools, skills, libraries=None) -> tuple[dict, bytes]:
+    """Read, validate and convert a package; returns (document, canonical JSON).
+    `libraries`: playbook-library package files whose playbooks the agents
+    may follow (checked as the device checks them at install)."""
     nxp = _nxpackage()
     path = local_file(path_text)
     document = nxp.load(path)
-    nxp.validate(document, stem=nxp.stem_of(path), tools=tools, skills=skills)
+    playbooks = None
+    if libraries:
+        docs = []
+        for lib in libraries:
+            lib_path = local_file(lib)
+            lib_doc = nxp.load(lib_path)
+            nxp.validate(lib_doc, stem=nxp.stem_of(lib_path), tools=tools, skills=skills)
+            docs.append(lib_doc)
+        playbooks = nxp.library_playbooks(docs)
+    nxp.validate(document, stem=nxp.stem_of(path), tools=tools, skills=skills,
+                 playbooks=playbooks)
     return document, nxp.canonical_json(document)
 
 
@@ -689,7 +701,7 @@ def run_package_command(args: argparse.Namespace, client: SshClient) -> int:
             tools, skills = device_tool_names(client), device_skill_names(client)
         else:
             tools, skills = nxp.nxworkflow.seed_tools(repo), nxp.seed_skills(repo)
-        document, canonical = load_package(args.file, tools, skills)
+        document, canonical = load_package(args.file, tools, skills, args.library)
         if args.emit:
             sys.stdout.write(canonical.decode("utf-8"))
         print(
@@ -739,7 +751,7 @@ def run_package_command(args: argparse.Namespace, client: SshClient) -> int:
                 raise NxdevError(f"missing signature {signature}")
         elif nxp.needs_signature(document):
             raise NxdevError(
-                "this package adds tools, prompts, policies or agents: "
+                "this package adds tools, prompts, policies, agents or playbooks: "
                 "sign it (nxdev package sign) and push with --signed"
             )
         with tempfile.TemporaryDirectory(prefix="nxdev-package-") as temporary:
@@ -904,6 +916,9 @@ def build_parser() -> argparse.ArgumentParser:
     package_check.add_argument("file")
     package_check.add_argument("--device", action="store_true", help="check names against the connected device, not the repository seed")
     package_check.add_argument("--emit", action="store_true", help="print the JSON that would be pushed")
+    package_check.add_argument("--library", action="append", default=[],
+                               help="a playbook-library package whose playbooks the agents follow "
+                                    "(repeatable)")
     package_sign = package_commands.add_parser("sign", help="sign a package with the device's config-signing key")
     package_sign.add_argument("file")
     package_sign.add_argument("--key", required=True, help="path of the Ed25519 config-signing key (never printed)")

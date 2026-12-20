@@ -71,6 +71,20 @@ struct Engine {
     med: Medical,
     /// USB sign-in window state (2026-11-16, usb-mtp plan 3 Task 6).
     usb: UsbWin,
+    /// `vga::mode_generation` the layout was made for (2026-12-17).
+    mode_gen: usize,
+    /// A monitoring document that does not fit the current display size:
+    /// nothing of it is drawn until a size it fits comes back.
+    display_refused: bool,
+    /// `camera src=` nodes: the kernel shows the open camera in them
+    /// (2026-12-18).
+    live: Vec<usize>,
+    /// What those nodes last drew: (the camera is open, its frame count).
+    live_seen: (bool, u32),
+    /// After a read that gave no camera picture: no new read before this
+    /// (wrapping ms), so a source that went away costs one wait, not one
+    /// per step.
+    live_retry_ms: Option<u32>,
 }
 
 /// The USB sign-in window (`usb_share_ui::DOC`).  `registered` = the kernel
@@ -308,6 +322,17 @@ pub fn load(src: &str, native_draw: bool) -> Result<u32, String> {
     // text and report the same line numbers.
     let src = super::nxui_script::dedent(src);
     let doc = parse(&src).map_err(|e| e.message())?;
+    // `camera overlay="..."` (2026-12-18): shapes `ui_overlay` does not
+    // describe refuse the window, in the parser's own error form - never a
+    // window that silently draws less than its document says.
+    for n in &doc.nodes {
+        if let Some(ov) = n.attr("overlay").filter(|_| n.kind == Kind::Camera) {
+            if super::ui_overlay::parse(ov).is_err() {
+                return Err(alloc::format!("line {}: bad-value: overlay", n.line));
+            }
+        }
+    }
+    let mode_gen = crate::drivers::vga::mode_generation();
     let (w, h) = screen_size();
     // 2026-11-30 (5B, small button labels until the first click): the shared
     // button painters (`wm::draw_button*`) size their label from the window
@@ -349,6 +374,14 @@ pub fn load(src: &str, native_draw: bool) -> Result<u32, String> {
         registered: has_usb_handlers(&app) && usb_claim(),
         ..UsbWin::default()
     };
+    let live = app
+        .doc()
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::Camera && n.attr("src").is_some())
+        .map(|(i, _)| i)
+        .collect();
     let engine = Engine {
         app,
         native_draw,
@@ -356,6 +389,11 @@ pub fn load(src: &str, native_draw: bool) -> Result<u32, String> {
         queue: VecDeque::new(),
         med,
         usb,
+        mode_gen,
+        display_refused: false,
+        live,
+        live_seen: (false, 0),
+        live_retry_ms: None,
     };
     let mut guard = ENGINES.lock();
     let h = guard.get_or_insert_with(Slots::new).insert(engine);
@@ -376,6 +414,8 @@ pub fn close(h: u32) {
     // the next screen draws, and nothing ticks the producer once this window
     // is gone.  A window that is still open restarts it on its next poll.
     super::demo_stream_hd::stop();
+    crate::drivers::vga::release_gui_present();
+    layer_off();
     let usb_window = ENGINES
         .lock()
         .as_mut()
@@ -683,6 +723,73 @@ fn write_failure_code(path: &str, generic: &'static str) -> &'static str {
     }
 }
 
+/// The display changed mode under the window (2026-12-17, operator: "the OS
+/// should adapt to the change in resolution of the monitor"): lay the
+/// document out again for the new size with the same rules `load` used, and
+/// redraw it whole.  A monitoring document must pass the medical admission
+/// gate again at the new size; one that no longer fits is NOT shown clipped
+/// (a hidden vital is the hazard the gate exists for) - the window ends with
+/// an `error` event naming the size, the same refusal `load` gives.
+fn adapt_to_display(e: &mut Engine) {
+    let gen = crate::drivers::vga::mode_generation();
+    if gen == e.mode_gen {
+        return;
+    }
+    e.mode_gen = gen;
+    let (w, h) = screen_size();
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    if let Ok(screen_h) = usize::try_from(h) {
+        super::wm::set_scale(screen_h);
+    }
+    let status = chrome_status(e.app.doc());
+    let (lay, chrome) = layout_with_status(
+        e.app.doc(),
+        w,
+        h,
+        metrics(),
+        true,
+        &footer_worst_text(),
+        status,
+    );
+    if has_monitoring(e.app.doc()) {
+        let doc = e.app.doc();
+        let verdict =
+            super::vitals::with_bus(|_, cat| monitoring_gate(doc, lay.overflow, Some(cat)))
+                .unwrap_or_else(|| monitoring_gate(doc, lay.overflow, None));
+        if let Err(why) = verdict {
+            // Never the old layout clipped, never the last values frozen on
+            // screen: a plain notice over the whole display instead.
+            e.display_refused = true;
+            if e.native_draw {
+                let (sw, sh) = (w.unsigned_abs() as usize, h.unsigned_abs() as usize);
+                crate::drivers::vga::begin_frame();
+                crate::drivers::vga::clear(0xFF00_0000);
+                super::wm::draw_message_box(
+                    sw,
+                    sh,
+                    "Display changed",
+                    "This monitoring screen does not fit the new display size.",
+                );
+                crate::drivers::vga::end_frame();
+            }
+            e.queue.push_back(error_event(
+                alloc::format!("display {w}x{h}"),
+                &alloc::format!(
+                    "this screen does not fit the new display size: {}",
+                    why.message()
+                ),
+            ));
+            return;
+        }
+    }
+    e.display_refused = false;
+    e.app.set_layout(lay);
+    e.med.chrome = chrome;
+    super::console_log::status_note(&alloc::format!("gui: window laid out again for {w}x{h}"));
+}
+
 fn error_event(path: String, what: &str) -> Event {
     Event {
         kind: "error",
@@ -702,8 +809,21 @@ fn error_event(path: String, what: &str) -> Event {
 /// held.
 pub fn poll(h: u32) -> Result<Option<Event>, ()> {
     let (event, doze) = with_engine(h, |e| {
+        adapt_to_display(e);
         let step = read_input(e);
-        for input in step.inputs {
+        let refused = e.display_refused;
+        if refused
+            && step.inputs.iter().any(
+                |i| matches!(i, Input::Key { code, .. } if *code == super::ui_runtime::KEY_ESC),
+            )
+        {
+            // Security review 2026-12-17: the layout under a refused window
+            // is not on screen, so a press or key must never reach a widget
+            // there (an alarm silence, a confirm button).  ESC still ends the
+            // window; every other input is dropped below.
+            run_action(e, Action::Quit);
+        }
+        for input in step.inputs.into_iter().filter(|_| !refused) {
             // Phase-2a widgets own presses on their buttons and keys while
             // the intake box is focused (Task 6); the rest go to the app.
             if let Some(actions) = e.med.take_input(&mut e.app, &input) {
@@ -727,15 +847,49 @@ pub fn poll(h: u32) -> Result<Option<Event>, ()> {
             e.native_draw && OPEN_WINDOWS.load(core::sync::atomic::Ordering::Acquire) == 1,
         );
         if !e.med.widgets.is_empty() {
-            e.med.refresh(&mut e.app, e.native_draw, step.now_ms);
+            e.med
+                .refresh(&mut e.app, e.native_draw && !e.display_refused, step.now_ms);
         }
         #[cfg(feature = "usb-mtp")]
         if e.usb.registered {
             usb_refresh(e, step.now_ms);
         }
-        if e.native_draw {
+        let live_cam = live_camera_step(e, step.now_ms);
+        if e.native_draw && !e.display_refused {
             let dirty = e.app.take_dirty();
             if !dirty.is_empty() || e.med.footer_dirty {
+                draw(&e.app, &mut e.med, &dirty);
+            }
+        }
+        // One whole-screen live picture going straight to the screen: the
+        // next frames are shown HERE, without the doze, the return to the
+        // script and the input read between two of them (2026-12-19, owner:
+        // "camera stream does great, I want the same experience"; each of
+        // those cost time inside a 16.7 ms frame).  Ends after 30 ms (the
+        // script's idle callback and the service pump get their turn), at a
+        // key, a button or a pointer the hardware does not move.
+        if live_cam
+            && e.native_draw
+            && !e.display_refused
+            && !step.had_input
+            && e.queue.is_empty()
+            && e.live.len() == 1
+            && e.med.widgets.is_empty()
+            && !e.usb.registered
+            && live_dma::direct()
+        {
+            let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
+            let deadline = crate::arch::aarch64::counter_value().wrapping_add(freq / 1000 * 30);
+            let mut seen = live_input_pack(step.mouse.0, step.mouse.1, step.mouse.2);
+            while !live_input_wake(&mut seen)
+                && crate::arch::aarch64::counter_value() < deadline
+                && live_camera_step(e, step.now_ms)
+                && live_dma::direct()
+            {
+                let dirty = e.app.take_dirty();
+                if dirty.is_empty() {
+                    break;
+                }
                 draw(&e.app, &mut e.med, &dirty);
             }
         }
@@ -744,6 +898,15 @@ pub fn poll(h: u32) -> Result<Option<Event>, ()> {
         // A running stream ends the doze at its next frame deadline.
         let stream_wait_ms = super::demo_stream_hd::wait_us(super::demo_stream_hd::now_us())
             .map(super::demo_stream_fmt::doze_ms);
+        // A live camera picture: the read above already waited for the
+        // source's next frame, so the doze is only the 1 ms that lets
+        // `idle_wait` run the service pump.
+        let stream_wait_ms = if live_cam {
+            super::live_content::mark(super::live_content::Kind::Video);
+            Some(stream_wait_ms.map_or(1, |w| w.min(1)))
+        } else {
+            stream_wait_ms
+        };
         // Live content (cert-sync fix round 3, 2026-11-26, review I-A):
         // stamped every frame, so a scheduled background job that would hold
         // core 0 (the cert check-in) never starts over a watched screen.
@@ -863,7 +1026,7 @@ pub fn focus(h: u32, id: &str) -> Result<Result<(), &'static str>, ()> {
 /// (`node`): it follows a full redraw, and is queued when `SIMULATED` flips.
 pub fn dirty(h: u32) -> Result<Vec<usize>, ()> {
     with_engine(h, |e| {
-        if e.native_draw {
+        if e.native_draw || e.display_refused {
             return Vec::new();
         }
         let mut out = e.app.take_dirty();
@@ -908,7 +1071,7 @@ pub fn draw_barcode(h: u32, id: &str) -> Result<bool, ()> {
         if node.kind == Kind::View3d {
             draw_view3d_widget(app, idx, r, cap, s);
         } else if node.kind == Kind::Camera {
-            draw_camera_widget(app, idx, r, cap, s);
+            draw_camera_widget(app, idx, r, cap, s, false);
         } else {
             draw_barcode_widget(node, &app.display_value(idx), r, cap, s);
         }
@@ -1177,16 +1340,102 @@ fn draw_view3d_widget(app: &App, idx: usize, r: Rect, cap: i32, s: usize) {
     );
 }
 
-/// Caption (if any), then the latest pushed picture in a bordered box
-/// (2026-11-30).  `fit=contain` (default) shows the whole frame centred with
-/// its aspect kept; `fit=cover` fills the box and crops; `mirror=on` flips it
-/// left-right.  Until a script pushes a frame the box says so.
-fn draw_camera_widget(app: &App, idx: usize, r: Rect, cap: i32, s: usize) {
-    use super::ui_frame;
+/// The open camera is what a `camera src=<src>` node shows.
+fn live_source_open(src: &str) -> bool {
+    crate::drivers::camera::info().is_some_and(|i| {
+        src != "hdmi" || i.backend == crate::drivers::camera::CameraBackend::Rk3588HdmiRx
+    })
+}
+
+/// `camera src=` nodes (2026-12-18, owner: an overlay over the HDMI input
+/// stream from Python / NXUI): once per step, take the open camera's next
+/// frame and queue the nodes for redraw when there is new content.  The
+/// kernel never OPENS a camera here - the script (`camera.open_hdmi()`) or
+/// the operator (`camera hdmi`) does; a window only shows what is open.
+///
+/// A script that reads frames itself (`cap.read()` in its idle function, to
+/// analyse them) is not raced: when the frame count moved since the last
+/// draw, that frame is shown and no second one is read, so the boxes the
+/// script set belong to the picture under them as closely as its own loop
+/// allows.  Returns whether a live picture is being shown.
+fn live_camera_step(e: &mut Engine, now_ms: u32) -> bool {
+    use crate::drivers::camera;
+    if e.live.is_empty() {
+        return false;
+    }
+    let wanted = e.live.iter().any(|&i| {
+        e.app
+            .doc()
+            .nodes
+            .get(i)
+            .and_then(|n| n.attr("src"))
+            .is_some_and(live_source_open)
+    });
+    if wanted && camera::content_frames() == e.live_seen.1 {
+        // `wrapping_sub` < 2^31 = the retry time has come.
+        let due = e
+            .live_retry_ms
+            .is_none_or(|t| now_ms.wrapping_sub(t) < 0x8000_0000);
+        // One un-mirrored live picture: the receiver's buffer goes to RGA2.
+        let dma = due
+            && e.live.len() == 1
+            && e.app
+                .doc()
+                .nodes
+                .get(e.live[0])
+                .is_some_and(|n| n.attr("mirror") != Some("on"))
+            && live_dma::read();
+        if dma {
+            e.live_retry_ms = None;
+            e.app.mark_dirty(e.live[0]);
+            return wanted;
+        }
+        if due {
+            e.live_retry_ms = None;
+            // HDMI: waits for the source's next frame (at most 250 ms when
+            // the signal went away, then the driver's test pattern).
+            let got = camera::read_frame_fresh().is_some();
+            if !got || camera::last_frame_synthetic() {
+                e.live_retry_ms = Some(now_ms.wrapping_add(500));
+            }
+        }
+    }
+    let cur = (wanted, camera::content_frames());
+    if cur != e.live_seen {
+        e.live_seen = cur;
+        live_dma::cpu_frame();
+        for i in 0..e.live.len() {
+            e.app.mark_dirty(e.live[i]);
+        }
+    }
+    wanted
+}
+
+/// Rows of one band of a camera picture (scratch = 32 rows, whatever the
+/// picture's size).
+const CAMERA_BAND_ROWS: usize = 32;
+
+/// Caption (if any), then the picture in a bordered box (2026-11-30).
+/// `fit=contain` (default) shows the whole frame centred with its aspect
+/// kept; `fit=cover` fills the box and crops; `mirror=on` flips it
+/// left-right.  The picture is the latest frame a script pushed, or with
+/// `src=` the open camera's own latest frame (2026-12-18); until there is
+/// one the box says so.  The script's overlay (`ui_overlay`) is painted
+/// into the scaled rows before they are drawn, so picture and drawing
+/// reach the screen as one frame.
+fn draw_camera_widget(app: &App, idx: usize, r: Rect, cap: i32, s: usize, partial: bool) {
+    use super::{ui_frame, ui_overlay};
+    use crate::drivers::camera;
     let Some(node) = app.doc().nodes.get(idx) else {
         return;
     };
-    if cap > 0 {
+    // `full=on`: the box is the screen - no caption, no border, black bars.
+    let full = super::ui_layout::full_camera(app.doc()) == Some(idx);
+    let cap = if full { 0 } else { cap };
+    // The caption is drawn with the full frame only: a partial redraw (a
+    // new picture) has not cleared under it, and blended glyphs drawn over
+    // themselves grow heavier.
+    if cap > 0 && !partial {
         text(r.x, r.y + 4, &node.text, theme(TH_HINT), s, r.w);
     }
     let frame = Rect {
@@ -1198,21 +1447,1274 @@ fn draw_camera_widget(app: &App, idx: usize, r: Rect, cap: i32, s: usize) {
     if frame.x < 0 || frame.y < 0 || frame.w < 8 || frame.h < 8 {
         return;
     }
-    fill(frame, theme(TH_INPUT_BG));
-    outline(frame, theme(TH_BORDER));
-    let (bx, by, bw, bh) = (frame.x + 2, frame.y + 2, frame.w - 4, frame.h - 4);
-    let Some(pic) = app.frame(idx) else {
-        text(bx + 6, by + 6, "No picture yet", theme(TH_HINT), 1, bw - 12);
-        return;
+    let inner = if full {
+        frame
+    } else {
+        outline(frame, theme(TH_BORDER));
+        Rect {
+            x: frame.x + 2,
+            y: frame.y + 2,
+            w: frame.w - 4,
+            h: frame.h - 4,
+        }
+    };
+    let placard = |what: &str| {
+        fill(inner, theme(TH_INPUT_BG));
+        text(
+            inner.x + 6,
+            inner.y + 6,
+            what,
+            theme(TH_HINT),
+            1,
+            inner.w - 12,
+        );
+    };
+    // The pixels: packed RGB888, `fw` to a row.
+    let (rgb, fw, fh, synthetic): (&[u8], usize, usize, bool) = match node.attr("src") {
+        None => match app.frame(idx) {
+            Some(pic) => (pic.rgb(), pic.w, pic.h, false),
+            None => return placard("No picture yet"),
+        },
+        Some(src) => {
+            let Some(info) = camera::info().filter(|_| live_source_open(src)) else {
+                return placard(if src == "hdmi" {
+                    "HDMI input is not open (camera.open_hdmi() or: camera hdmi)"
+                } else {
+                    "No camera is open (camera.open() or: camera hdmi | camera usb)"
+                });
+            };
+            if node.attr("mirror") != Some("on") {
+                if let Some((phys, pitch, w, h)) = live_dma::take() {
+                    let pic = Picture {
+                        rgb: &[],
+                        w,
+                        h,
+                        synthetic: false,
+                        dma: Some((phys, pitch)),
+                    };
+                    let cover = node.attr("fit") == Some("cover");
+                    let bg = if full {
+                        0xFF00_0000
+                    } else {
+                        theme(TH_INPUT_BG)
+                    };
+                    paint_picture(inner, &pic, cover, false, app.overlay(idx), bg);
+                    return;
+                }
+                if live_dma::keep() {
+                    // Nothing new to show: what is on screen stays, and a
+                    // direct frame is not replaced by the pixel buffer.
+                    if live_dma::direct() {
+                        crate::drivers::vga::hold_gui_present();
+                    }
+                    return;
+                }
+            }
+            if camera::content_frames() == 0 {
+                return placard("Waiting for the first picture");
+            }
+            // A numbered-camera read decoded over the shared buffer: keep
+            // what is on screen, the next frame of the open camera redraws.
+            if !camera::main_frame_intact() {
+                return;
+            }
+            let n = info.width * info.height * 3;
+            match camera::frame_buf().get(..n) {
+                Some(px) => (px, info.width, info.height, camera::last_frame_synthetic()),
+                None => return placard("No picture yet"),
+            }
+        }
     };
     let cover = node.attr("fit") == Some("cover");
     let mirror = node.attr("mirror") == Some("on");
-    let (bw_u, bh_u) = (u(bw), u(bh));
-    let Some(f) = ui_frame::fit(pic.w, pic.h, bw_u, bh_u, cover) else {
-        return;
+    let bg = if full {
+        0xFF00_0000
+    } else {
+        theme(TH_INPUT_BG)
     };
-    let px = ui_frame::to_argb(pic, f, cover, mirror);
-    crate::drivers::vga::draw_argb_buffer(u(bx) + f.off_x, u(by) + f.off_y, f.dst_w, f.dst_h, &px);
+    let pic = Picture {
+        rgb,
+        w: fw,
+        h: fh,
+        synthetic,
+        dma: None,
+    };
+    if !paint_picture(inner, &pic, cover, mirror, app.overlay(idx), bg) {
+        placard("Not enough memory for the picture");
+    }
+}
+
+/// What one band of a picture needs: the source frame, the column map, the
+/// overlay and where the rows go in the window's pixel buffer (`buf` = its
+/// address, `stride` pixels a row; the picture's top-left at (`x`, `y`)).
+struct PictureBands<'a> {
+    rgb: &'a [u8],
+    fw: usize,
+    cols: &'a [usize],
+    map: &'a super::ui_overlay::Map,
+    overlay: Option<&'a super::ui_overlay::Overlay>,
+    buf: usize,
+    stride: usize,
+    x: usize,
+    y: usize,
+}
+
+/// Band `tile` of the picture: each row scaled from the camera frame
+/// straight into its place, then the overlay's shapes over it.
+fn picture_band(b: &PictureBands, tile: usize) {
+    let (dw, dh) = (b.map.dst_w, b.map.dst_h);
+    let y0 = tile * CAMERA_BAND_ROWS;
+    let y1 = (y0 + CAMERA_BAND_ROWS).min(dh);
+    for y in y0..y1 {
+        // SAFETY: `paint_picture` checked that the picture's box lies inside
+        // the buffer (`x + dw <= stride`, `y + dh <= rows`); tiles are
+        // disjoint row ranges and the buffer outlives the dispatch.
+        let row = unsafe {
+            core::slice::from_raw_parts_mut((b.buf as *mut u32).add((b.y + y) * b.stride + b.x), dw)
+        };
+        // No column map = RGA2 put the picture there already.
+        if !b.cols.is_empty() {
+            super::ui_frame::scale_rows(b.rgb, b.fw, b.map.win, dh, b.cols, y, 1, row);
+        }
+        if let Some(ov) = b.overlay {
+            super::ui_overlay::paint(ov, b.map, y, 1, row);
+        }
+    }
+}
+
+/// One camera picture: packed RGB888, `w` to a row; `synthetic` = the
+/// driver's generated pattern, not a camera picture.
+struct Picture<'a> {
+    rgb: &'a [u8],
+    w: usize,
+    h: usize,
+    synthetic: bool,
+    /// The HDMI receiver's own buffer (address, row pitch; packed B,G,R)
+    /// for the RGA2 path - then `rgb` is empty.
+    dma: Option<(usize, usize)>,
+}
+
+/// Where a live picture's time goes, for `camera status` (board
+/// 2026-12-19: the picture lagged and nothing said why).  Sums since the
+/// last read; microseconds.
+pub mod live_stats {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    /// Frames by route: 0 straight to the screen, 1 RGA2 into the window,
+    /// 2 CPU bands.
+    static FRAMES: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    /// Waiting for the receiver's next frame.
+    static WAIT_US: AtomicU64 = AtomicU64::new(0);
+    /// Scaling, drawing, and (route 0) the flip.
+    static DRAW_US: AtomicU64 = AtomicU64::new(0);
+    static SINCE_US: AtomicU64 = AtomicU64::new(0);
+
+    pub fn us() -> u64 {
+        let f = crate::arch::aarch64::counter_frequency_hz();
+        if f == 0 {
+            return 0;
+        }
+        ((u128::from(crate::arch::aarch64::counter_value()) * 1_000_000) / u128::from(f)) as u64
+    }
+
+    pub fn waited(us: u64) {
+        WAIT_US.fetch_add(us, Relaxed);
+    }
+
+    pub fn drew(route: usize, us: u64) {
+        FRAMES[route.min(2)].fetch_add(1, Relaxed);
+        DRAW_US.fetch_add(us, Relaxed);
+    }
+
+    pub struct Snapshot {
+        pub frames: [u64; 3],
+        pub wait_us: u64,
+        pub draw_us: u64,
+        /// Time the sums cover.
+        pub span_us: u64,
+    }
+
+    pub fn take() -> Snapshot {
+        let now = us();
+        let since = SINCE_US.swap(now, Relaxed);
+        Snapshot {
+            frames: [
+                FRAMES[0].swap(0, Relaxed),
+                FRAMES[1].swap(0, Relaxed),
+                FRAMES[2].swap(0, Relaxed),
+            ],
+            wait_us: WAIT_US.swap(0, Relaxed),
+            draw_us: DRAW_US.swap(0, Relaxed),
+            span_us: now.saturating_sub(since),
+        }
+    }
+}
+
+/// The HDMI path with no CPU pass over the picture (2026-12-18, owner: a
+/// live picture with a drawing over it must run at 4K; BOARD-UNVERIFIED).
+/// The receiver's buffer is scaled by RGA2 straight into the window's pixel
+/// buffer (`vga::blit_bgr888_dma_into_pixels`), the overlay is painted over
+/// it there, and the frame's ordinary present shows both.  The CPU path
+/// costs a copy + R/B swap of the frame (23 ms at 4K, measured for `camera
+/// stream` 2026-12-17) and a scale of 8 million pixels; this one costs
+/// neither.  Only at the source's own size, never mirrored, one live
+/// picture per window; the first refusal by RGA2 keeps the CPU path for
+/// the boot.
+mod live_dma {
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    static PHYS: AtomicUsize = AtomicUsize::new(0);
+    static PITCH: AtomicUsize = AtomicUsize::new(0);
+    static W: AtomicUsize = AtomicUsize::new(0);
+    static H: AtomicUsize = AtomicUsize::new(0);
+    /// A slot read this poll and not drawn yet.
+    static FRESH: AtomicBool = AtomicBool::new(false);
+    /// The picture on screen came from a slot and no CPU frame is newer:
+    /// a redraw with no new slot (the script changed the drawing between
+    /// two frames) keeps the pixels instead of showing the camera buffer,
+    /// which this path never filled.
+    static KEEP: AtomicBool = AtomicBool::new(false);
+    static REFUSED: AtomicBool = AtomicBool::new(false);
+    /// The frame on screen went straight to the screen (`paint_direct`):
+    /// the pixel buffer does not hold it.
+    static DIRECT: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_direct(on: bool) {
+        DIRECT.store(on, Relaxed);
+    }
+
+    pub fn direct() -> bool {
+        DIRECT.load(Relaxed)
+    }
+
+    /// The next HDMI frame as a slot, when this path may be used.
+    pub fn read() -> bool {
+        use crate::drivers::camera;
+        if REFUSED.load(Relaxed) || !camera::hdmi_at_source_size() {
+            return false;
+        }
+        let t0 = super::live_stats::us();
+        let slot = camera::read_hdmi_slot();
+        super::live_stats::waited(super::live_stats::us().saturating_sub(t0));
+        let Some(slot) = slot else {
+            return false;
+        };
+        PHYS.store(slot.phys, Relaxed);
+        PITCH.store(slot.pitch, Relaxed);
+        W.store(slot.width, Relaxed);
+        H.store(slot.height, Relaxed);
+        FRESH.store(true, Relaxed);
+        KEEP.store(true, Relaxed);
+        true
+    }
+
+    /// The slot of this poll, once: (address, pitch, width, height).
+    pub fn take() -> Option<(usize, usize, usize, usize)> {
+        FRESH.swap(false, Relaxed).then(|| {
+            (
+                PHYS.load(Relaxed),
+                PITCH.load(Relaxed),
+                W.load(Relaxed),
+                H.load(Relaxed),
+            )
+        })
+    }
+
+    pub fn keep() -> bool {
+        KEEP.load(Relaxed)
+    }
+
+    /// A CPU frame is the newest picture now.
+    pub fn cpu_frame() {
+        FRESH.store(false, Relaxed);
+        KEEP.store(false, Relaxed);
+        DIRECT.store(false, Relaxed);
+    }
+
+    pub fn refused() -> bool {
+        REFUSED.load(Relaxed)
+    }
+
+    pub fn refuse() {
+        REFUSED.store(true, Relaxed);
+        cpu_frame();
+    }
+}
+
+/// The picture fitted into `inner` (bars in `bg`), the overlay's shapes
+/// painted into its rows, its words over them.  One painter for the NXUI
+/// `camera` widget and the `gui` toolkit's `LiveView` (`draw_live_camera`), so both
+/// show the same pixels.  `false` = no memory for the one band of scratch.
+fn paint_picture(
+    inner: Rect,
+    pic: &Picture,
+    cover: bool,
+    mirror: bool,
+    overlay: Option<&super::ui_overlay::Overlay>,
+    bg: u32,
+) -> bool {
+    let t0 = live_stats::us();
+    let was_refused = live_dma::refused();
+    let ok = paint_picture_inner(inner, pic, cover, mirror, overlay, bg);
+    let route = if pic.dma.is_none() || was_refused != live_dma::refused() {
+        2
+    } else if live_dma::direct() {
+        0
+    } else {
+        1
+    };
+    live_stats::drew(route, live_stats::us().saturating_sub(t0));
+    ok
+}
+
+fn paint_picture_inner(
+    inner: Rect,
+    pic: &Picture,
+    cover: bool,
+    mirror: bool,
+    overlay: Option<&super::ui_overlay::Overlay>,
+    bg: u32,
+) -> bool {
+    use super::{ui_frame, ui_overlay};
+    let (rgb, fw, fh, synthetic) = (pic.rgb, pic.w, pic.h, pic.synthetic);
+    let Some(f) = ui_frame::fit(fw, fh, u(inner.w), u(inner.h), cover) else {
+        return true;
+    };
+    // The whole screen, HDMI at its own size: straight to the screen.
+    if let Some((phys, pitch)) = pic.dma {
+        if paint_direct(inner, pic, (phys, pitch), f, cover, overlay) {
+            live_dma::set_direct(true);
+            return true;
+        }
+        live_dma::set_direct(false);
+    }
+    // Every other route paints the drawing into the picture itself.
+    layer_off();
+    let (dw, dh) = (f.dst_w, f.dst_h);
+    let (px0, py0) = (u(inner.x) + f.off_x, u(inner.y) + f.off_y);
+    // Only the bars beside the picture are filled: a fill of the whole box
+    // under a 30 or 60 fps picture would flash between the two.
+    let (off_x, off_y) = (
+        i32::try_from(f.off_x).unwrap_or(0),
+        i32::try_from(f.off_y).unwrap_or(0),
+    );
+    let (dw_i, dh_i) = (
+        i32::try_from(dw).unwrap_or(0),
+        i32::try_from(dh).unwrap_or(0),
+    );
+    fill(Rect { h: off_y, ..inner }, bg);
+    fill(
+        Rect {
+            y: inner.y + off_y + dh_i,
+            h: inner.h - off_y - dh_i,
+            ..inner
+        },
+        bg,
+    );
+    fill(
+        Rect {
+            y: inner.y + off_y,
+            w: off_x,
+            h: dh_i,
+            ..inner
+        },
+        bg,
+    );
+    fill(
+        Rect {
+            x: inner.x + off_x + dw_i,
+            y: inner.y + off_y,
+            w: inner.w - off_x - dw_i,
+            h: dh_i,
+        },
+        bg,
+    );
+    let mut win = ui_frame::window(fw, fh, f, cover);
+    if pic.dma.is_some() {
+        // RGA2 reads 24-bit rows from a word-aligned address.
+        win.0 &= !3;
+    }
+    let map = ui_overlay::Map {
+        frame_w: fw,
+        frame_h: fh,
+        win,
+        dst_w: dw,
+        dst_h: dh,
+        mirror,
+    };
+    let mut by_rga2 = false;
+    if let Some((phys, pitch)) = pic.dma {
+        let r = super::img_ops::FitRect {
+            sx: win.0,
+            sy: win.1,
+            sw: win.2,
+            sh: win.3,
+            x: px0,
+            y: py0,
+            w: dw,
+            h: dh,
+        };
+        if !crate::drivers::vga::blit_bgr888_dma_into_pixels(phys, pitch, &r) {
+            // RGA2 does not take this: the CPU path from the next frame on
+            // (this one is skipped - the camera buffer was not filled).
+            live_dma::refuse();
+            return true;
+        }
+        by_rga2 = true;
+        // The drawing over RGA2's pixels, row by row in place.
+        if let Some(ov) = overlay {
+            crate::drivers::vga::shade_rows(py0, dh, |buf, mode_w, mode_h| {
+                if px0 + dw > mode_w || py0 + dh > mode_h {
+                    return false;
+                }
+                let b = PictureBands {
+                    rgb: &[],
+                    fw,
+                    cols: &[],
+                    map: &map,
+                    overlay: Some(ov),
+                    buf,
+                    stride: mode_w,
+                    x: px0,
+                    y: py0,
+                };
+                for t in 0..dh.div_ceil(CAMERA_BAND_ROWS) {
+                    picture_band(&b, t);
+                }
+                true
+            });
+        }
+    }
+    if !by_rga2 {
+        // A failed reservation draws nothing (never an aborting allocation for
+        // a picture).
+        let mut cols: Vec<usize> = Vec::new();
+        if cols.try_reserve_exact(dw).is_err() {
+            return false;
+        }
+        ui_frame::col_map(win, dw, mirror, &mut cols);
+        // Into the window's own pixel buffer, like every fill and glyph of this
+        // frame, so picture, drawing and words are presented together.  Board
+        // 2026-12-18: `draw_argb_buffer` writes the scanned buffer directly on
+        // the RK3588 path, and the frame's flush then copied the pixel buffer
+        // (the box's background) over it - the picture flickered against the
+        // background at the frame rate.
+        //
+        // Rows are scaled and painted in place, as 32-row bands on the
+        // `llm_workers` pool (owner 2026-12-18: a 4K picture is 8 million
+        // pixels a frame for one core otherwise); the pool refuses while an
+        // inference holds it, and the bands then run here one after another.
+        // Any split gives the same pixels (`ui_frame::scale_rows`,
+        // `ui_overlay::paint`).
+        let wrote = crate::drivers::vga::shade_rows(py0, dh, |buf, mode_w, mode_h| {
+            if px0 + dw > mode_w || py0 + dh > mode_h {
+                return false;
+            }
+            let b = PictureBands {
+                rgb,
+                fw,
+                cols: &cols,
+                map: &map,
+                overlay,
+                buf,
+                stride: mode_w,
+                x: px0,
+                y: py0,
+            };
+            let tiles = dh.div_ceil(CAMERA_BAND_ROWS);
+            if crate::kernel::llm_workers::parallel_for_each(tiles, 1, 2, &b, picture_band).is_err()
+            {
+                for t in 0..tiles {
+                    picture_band(&b, t);
+                }
+            }
+            true
+        });
+        if !wrote {
+            // A box that reaches past the screen: one clipped band at a time.
+            let band_rows = CAMERA_BAND_ROWS.min(dh);
+            let mut band: Vec<u32> = Vec::new();
+            if band.try_reserve_exact(band_rows * dw).is_err() {
+                return false;
+            }
+            band.resize(band_rows * dw, 0xFF00_0000);
+            let mut y = 0;
+            while y < dh {
+                let rows = band_rows.min(dh - y);
+                let part = &mut band[..rows * dw];
+                ui_frame::scale_rows(rgb, fw, win, dh, &cols, y, rows, part);
+                if let Some(ov) = overlay {
+                    ui_overlay::paint(ov, &map, y, rows, part);
+                }
+                crate::drivers::vga::write_rows(px0, py0 + y, dw, part);
+                y += rows;
+            }
+        }
+    }
+    // Words: glyphs over the finished rows, a dark copy one step down-right
+    // first so they read on any picture.  Cut at the picture's right edge;
+    // a line that starts near the bottom edge is moved up to fit (a small
+    // widget must not lose its caption); a start outside the picture is
+    // not drawn.
+    let label = |x: i64, y: i64, words: &str, color: u32, size: usize| {
+        let line_h = i64::from(metrics().char_h) * size as i64 + size as i64;
+        if x < 0 || y < 0 || x >= dw as i64 || y >= dh as i64 || line_h > dh as i64 {
+            return;
+        }
+        let y = y.min(dh as i64 - line_h);
+        let (sx, sy) = (
+            i32::try_from(px0 as i64 + x).unwrap_or(0),
+            i32::try_from(py0 as i64 + y).unwrap_or(0),
+        );
+        let room = i32::try_from(dw as i64 - x).unwrap_or(0);
+        let d = i32::try_from(size).unwrap_or(1);
+        text(sx + d, sy + d, words, 0xFF00_0000, size, room - d);
+        text(sx, sy, words, color, size, room - d);
+    };
+    if let Some(ov) = overlay {
+        for sh in &ov.shapes {
+            if let ui_overlay::Shape::Text {
+                x,
+                y,
+                color,
+                size,
+                text: words,
+            } = sh
+            {
+                let (px, py) = map.point(*x, *y);
+                label(px, py, words, *color, usize::from(*size));
+            }
+        }
+    }
+    if synthetic {
+        // The driver's generated pattern, not a camera picture: say so.
+        label(8, 8, "NO SIGNAL - test pattern", 0xFFFF_5757, 2);
+    }
+    true
+}
+
+/// Background the words of a direct frame are rasterised on; never copied
+/// to the screen.  Not black: the words' shadow is.
+const WORD_KEY: u32 = 0xFF01_0101;
+
+/// The words of `overlay`, each rasterised into its own small box of the
+/// window's pixel buffer on [`WORD_KEY`]; the boxes as (x, y, w, h) on the
+/// screen.  The caller copies every pixel that is not the key.
+fn raster_words(
+    overlay: Option<&super::ui_overlay::Overlay>,
+    map: &super::ui_overlay::Map,
+    at: (usize, usize, usize, usize),
+) -> Vec<(usize, usize, usize, usize)> {
+    use super::ui_overlay;
+    const KEY: u32 = WORD_KEY;
+    let (px0, py0, dw, dh) = at;
+    let mut boxes: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for sh in overlay.map_or(&[][..], |ov| &ov.shapes[..]) {
+        let ui_overlay::Shape::Text {
+            x,
+            y,
+            color,
+            size,
+            text: words,
+        } = sh
+        else {
+            continue;
+        };
+        let size = usize::from(*size);
+        let (tx, ty) = map.point(*x, *y);
+        let line_h = i64::from(metrics().char_h) * size as i64 + size as i64;
+        if tx < 0 || ty < 0 || tx >= dw as i64 || ty >= dh as i64 || line_h > dh as i64 {
+            continue;
+        }
+        let ty = ty.min(dh as i64 - line_h);
+        let d = i32::try_from(size).unwrap_or(1);
+        let (sx, sy) = (
+            i32::try_from(px0 as i64 + tx).unwrap_or(0),
+            i32::try_from(py0 as i64 + ty).unwrap_or(0),
+        );
+        let room = i32::try_from(dw as i64 - tx).unwrap_or(0);
+        let tw = i32::try_from(crate::kernel::font::ambient_width(words, size))
+            .unwrap_or(i32::MAX)
+            .saturating_add(d + 2)
+            .min(room);
+        let bh = i32::try_from(line_h)
+            .unwrap_or(0)
+            .saturating_add(d + 2)
+            .min(i32::try_from(py0 + dh).unwrap_or(0) - sy);
+        if tw <= 0 || bh <= 0 || boxes.try_reserve(1).is_err() {
+            continue;
+        }
+        fill(
+            Rect {
+                x: sx,
+                y: sy,
+                w: tw,
+                h: bh,
+            },
+            KEY,
+        );
+        text(sx + d, sy + d, words, 0xFF00_0000, size, room - d);
+        text(sx, sy, words, *color, size, room - d);
+        boxes.push((u(sx), u(sy), u(tw), u(bh)));
+    }
+    boxes
+}
+
+/// The toolkit's live widget is gone: the screen is the GUI's again.
+pub fn live_camera_closed() {
+    crate::drivers::vga::release_gui_present();
+    layer_off();
+}
+
+/// What [`layer_route`] did with the drawing.
+enum LayerRoute {
+    /// It is on the overlay plane, current.
+    Shown,
+    /// No plane on this display (or no memory): the caller paints it.
+    No,
+}
+
+/// The drawing on the overlay plane, as last painted.
+struct LayerState {
+    shown: Option<(super::ui_overlay::Overlay, [usize; 8])>,
+    /// What each of the plane's two buffers holds: (x0, x1, y0, y1).
+    boxes: [Vec<(usize, usize, usize, usize)>; 2],
+    /// The buffer's content is not known to `boxes` (never painted, or the
+    /// plane was given up since): cleared whole before its next painting.
+    /// Board 2026-12-19: `layer_off` forgot the boxes while the buffers
+    /// kept the old drawing, and the next start of the app showed it.
+    wipe: [bool; 2],
+    /// A drawing a worker core is painting into the hidden buffer
+    /// (`layer_job_entry`).  Its content is the worker's until
+    /// `bg_job::poll_done_on(SLOT_OVERLAY)`.
+    job: Option<alloc::boxed::Box<LayerJob>>,
+    /// The plane went off while `job` ran: its result is thrown away.
+    job_dead: bool,
+    /// A painted buffer waiting to be put on screen right after the
+    /// picture's own flip (`layer_commit`).
+    to_show: Option<usize>,
+}
+
+/// One drawing for the worker: everything by value or by address, nothing
+/// of the engine's state.
+struct LayerJob {
+    buf: usize,
+    idx: usize,
+    stride: usize,
+    rows: usize,
+    wipe: bool,
+    dirty: Vec<(usize, usize, usize, usize)>,
+    overlay: super::ui_overlay::Overlay,
+    map: super::ui_overlay::Map,
+    at: (usize, usize, usize, usize),
+    key: [usize; 8],
+    /// Result: the boxes painted.
+    now: Vec<(usize, usize, usize, usize)>,
+}
+
+static LAYER: spin::Mutex<LayerState> = spin::Mutex::new(LayerState {
+    shown: None,
+    boxes: [Vec::new(), Vec::new()],
+    wipe: [true, true],
+    job: None,
+    job_dead: false,
+    to_show: None,
+});
+
+/// The plane is not used (any more): off, and painted afresh next time.
+fn layer_off() {
+    let mut st = LAYER.lock();
+    st.shown = None;
+    st.boxes = [Vec::new(), Vec::new()];
+    st.wipe = [true, true];
+    st.to_show = None;
+    if st.job.is_some() {
+        st.job_dead = true;
+    }
+    drop(st);
+    crate::drivers::vga::overlay_layer_off();
+}
+
+/// Erase what `buf` still holds (`dirty`, or all of it for `wipe`), paint
+/// the shapes of `overlay` and clean the cache of every pixel touched (the
+/// display reads the buffer by DMA).  The boxes painted.  No words.  Pure
+/// pixel work on a buffer nobody else touches: runs on core 0 or a worker.
+#[allow(clippy::too_many_arguments)]
+fn layer_pixels(
+    buf: usize,
+    stride: usize,
+    rows: usize,
+    wipe: bool,
+    dirty: &[(usize, usize, usize, usize)],
+    overlay: &super::ui_overlay::Overlay,
+    map: &super::ui_overlay::Map,
+    at: (usize, usize, usize, usize),
+) -> Vec<(usize, usize, usize, usize)> {
+    use super::ui_overlay;
+    let (px0, py0, dw, dh) = at;
+    if wipe {
+        // SAFETY: the plane's buffer holds `rows` rows of `stride` ARGB
+        // pixels (`overlay_layer_hidden`) and is not the one on screen.
+        unsafe {
+            core::slice::from_raw_parts_mut(buf as *mut u32, stride * rows).fill(0);
+        }
+        crate::arch::aarch64::flush_data_cache_range(buf, buf + stride * rows * 4);
+    } else {
+        for &(x0, x1, y0, y1) in dirty {
+            for y in y0..y1.min(rows) {
+                if x0 < x1 && x1 <= stride {
+                    // SAFETY: as above; the box is inside the buffer
+                    // (checked here).
+                    unsafe {
+                        core::slice::from_raw_parts_mut(
+                            (buf as *mut u32).add(y * stride + x0),
+                            x1 - x0,
+                        )
+                        .fill(0);
+                    }
+                }
+            }
+        }
+    }
+    let mut now: Vec<(usize, usize, usize, usize)> = Vec::new();
+    if px0 + dw <= stride && py0 + dh <= rows {
+        // Every row once: a second pass would tint a tinted row again.
+        if let Some((a, b)) = ui_overlay::rows(overlay, map) {
+            for y in a..b.min(dh) {
+                // SAFETY: as above; the picture's box is inside the buffer
+                // (checked just above).
+                let row = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        (buf as *mut u32).add((py0 + y) * stride + px0),
+                        dw,
+                    )
+                };
+                ui_overlay::paint_layer(overlay, map, y, 1, row);
+            }
+        }
+        ui_overlay::boxes(overlay, map, &mut now);
+        for d in &mut now {
+            *d = (px0 + d.0, px0 + d.1, py0 + d.2, py0 + d.3);
+        }
+    }
+    let erased: &[(usize, usize, usize, usize)] = if wipe { &[] } else { dirty };
+    for &(x0, x1, y0, y1) in erased.iter().chain(now.iter()) {
+        let x1 = x1.min(stride);
+        for y in y0..y1.min(rows) {
+            if x0 < x1 {
+                let row = buf + y * stride * 4;
+                crate::arch::aarch64::flush_data_cache_range(row + x0 * 4, row + x1 * 4);
+            }
+        }
+    }
+    now
+}
+
+/// The words of `overlay` into `buf`: rasterised in the window's pixel
+/// buffer (the font draws there), copied opaque into the layer, cache
+/// cleaned; their boxes are added to `now`.  Core 0 only (font, `vga`).
+fn layer_words(
+    buf: usize,
+    stride: usize,
+    rows: usize,
+    overlay: &super::ui_overlay::Overlay,
+    map: &super::ui_overlay::Map,
+    at: (usize, usize, usize, usize),
+    now: &mut Vec<(usize, usize, usize, usize)>,
+) {
+    use crate::drivers::vga;
+    let words = raster_words(Some(overlay), map, at);
+    if let Some(lo) = words.iter().map(|b| b.1).min() {
+        let hi = words.iter().map(|b| b.1 + b.3).max().unwrap_or(lo);
+        vga::shade_rows(lo, hi - lo, |pixels, mode_w, mode_h| {
+            for &(bx, by, bw, bh) in &words {
+                if bx + bw > mode_w.min(stride) || by + bh > mode_h.min(rows) {
+                    continue;
+                }
+                for y in by..by + bh {
+                    // SAFETY: the pixel buffer holds `mode_h` rows of
+                    // `mode_w` pixels (`shade_rows`), the layer `rows` of
+                    // `stride`; the box is inside both and they are two
+                    // different buffers.
+                    let (from, to) = unsafe {
+                        (
+                            core::slice::from_raw_parts(
+                                (pixels as *const u32).add(y * mode_w + bx),
+                                bw,
+                            ),
+                            core::slice::from_raw_parts_mut(
+                                (buf as *mut u32).add(y * stride + bx),
+                                bw,
+                            ),
+                        )
+                    };
+                    for (d, s) in to.iter_mut().zip(from) {
+                        if *s != WORD_KEY {
+                            *d = *s | 0xFF00_0000;
+                        }
+                    }
+                    let row = buf + y * stride * 4;
+                    crate::arch::aarch64::flush_data_cache_range(row + bx * 4, row + (bx + bw) * 4);
+                }
+            }
+            true
+        });
+    }
+    for b in &words {
+        now.push((b.0, b.0 + b.2, b.1, b.1 + b.3));
+    }
+}
+
+/// Worker entry (`bg_job`, `SLOT_OVERLAY`).
+///
+/// # Safety
+/// `ctx` is the `LayerJob` boxed in `LAYER.job`, which core 0 leaves alone
+/// until `poll_done_on`; its `buf` is the HIDDEN overlay buffer, which
+/// nothing scans or writes while the job is in flight (`layer_route` asks
+/// for no buffer and shows none then).
+unsafe fn layer_job_entry(ctx: *mut ()) {
+    // SAFETY: see above.
+    let j = unsafe { &mut *(ctx as *mut LayerJob) };
+    j.now = layer_pixels(
+        j.buf, j.stride, j.rows, j.wipe, &j.dirty, &j.overlay, &j.map, j.at,
+    );
+}
+
+/// Put a buffer `layer_route` finished on screen.  Called right AFTER the
+/// picture's own flip was committed, so both latch at the same frame
+/// boundary and the picture's next latch wait is not lengthened by the
+/// drawing's (they share one pending bit).
+fn layer_commit() {
+    let mut st = LAYER.lock();
+    if let Some(idx) = st.to_show.take() {
+        if !crate::drivers::vga::overlay_layer_show(idx) {
+            st.shown = None;
+        }
+    }
+}
+
+/// Hardware route for the drawing over a whole-screen direct picture
+/// (2026-12-19, owner: "use hardware acceleration for overlay"; the painted
+/// route lagged behind `camera stream` on the board).  The shapes and words
+/// go into a transparent ARGB buffer that a display plane blends over the
+/// picture (`vop2_rk3588::OwnPlane::Overlay`).  The buffer is painted only
+/// when the drawing CHANGES - a script's ten updates a second, not the
+/// picture's sixty frames - into the hidden one of two buffers, then
+/// flipped.  A frame costs the drawing nothing.  BOARD-UNVERIFIED.
+fn layer_route(
+    overlay: Option<&super::ui_overlay::Overlay>,
+    map: &super::ui_overlay::Map,
+    at: (usize, usize, usize, usize),
+    mode: (usize, usize),
+) -> LayerRoute {
+    use super::bg_job;
+    use crate::drivers::vga;
+    if !vga::overlay_layer_available() {
+        return LayerRoute::No;
+    }
+    let (px0, py0, dw, dh) = at;
+    let key = [px0, py0, dw, dh, map.win.0, map.win.1, map.win.2, map.win.3];
+    let mut st = LAYER.lock();
+    // A drawing on a worker core: the picture never waits for it.  Until
+    // it ends the last drawing stays on screen and no buffer is asked for
+    // (the hidden one is the worker's).
+    if st.job.is_some() {
+        if !bg_job::poll_done_on(bg_job::SLOT_OVERLAY) {
+            return LayerRoute::Shown;
+        }
+        let Some(mut job) = st.job.take() else {
+            return LayerRoute::Shown;
+        };
+        let dead = core::mem::take(&mut st.job_dead);
+        if dead || job.key != key || job.stride != mode.0 || job.rows != mode.1 {
+            // Painted for a plane or a geometry that is gone.
+            st.wipe[job.idx] = true;
+        } else {
+            let mut now = core::mem::take(&mut job.now);
+            layer_words(
+                job.buf,
+                job.stride,
+                job.rows,
+                &job.overlay,
+                &job.map,
+                job.at,
+                &mut now,
+            );
+            st.boxes[job.idx] = now;
+            st.shown = Some((core::mem::take(&mut job.overlay), key));
+            st.to_show = Some(job.idx);
+            // Shown after this frame's flip; the next drawing starts at
+            // the next frame (the hidden buffer changes with the show).
+            return LayerRoute::Shown;
+        }
+    }
+    if st.to_show.is_some() {
+        return LayerRoute::Shown;
+    }
+    // Nothing to draw: no plane (and no 66 MiB of buffers for one).
+    let Some(ov) = overlay.filter(|ov| !ov.shapes.is_empty()) else {
+        st.shown = None;
+        drop(st);
+        vga::overlay_layer_off();
+        return LayerRoute::Shown;
+    };
+    let current =
+        vga::overlay_layer_on() && st.shown.as_ref().is_some_and(|(o, k)| *k == key && o == ov);
+    if current {
+        return LayerRoute::Shown;
+    }
+    let Some((buf, idx)) = vga::overlay_layer_hidden(mode.0, mode.1) else {
+        st.shown = None;
+        return LayerRoute::No;
+    };
+    let (stride, rows) = mode;
+    let wipe = core::mem::take(&mut st.wipe[idx]);
+    let dirty = core::mem::take(&mut st.boxes[idx]);
+    // The painter's own core when there is one (2026-12-19, owner: the
+    // drawing gets dedicated resources and the stream is not touched; a
+    // repaint on this core stood between two frames of the picture, ten
+    // times a second).  The first drawing is painted here, so a picture
+    // never starts without it.
+    if bg_job::available() && vga::overlay_layer_on() {
+        let mut job = alloc::boxed::Box::new(LayerJob {
+            buf,
+            idx,
+            stride,
+            rows,
+            wipe,
+            dirty,
+            overlay: ov.clone(),
+            map: *map,
+            at,
+            key,
+            now: Vec::new(),
+        });
+        let ctx = core::ptr::addr_of_mut!(*job).cast::<()>();
+        // SAFETY: the job is boxed (stable address) and kept in `LAYER`
+        // until `poll_done_on`; core 0 does not touch it or its buffer
+        // meanwhile (the branch at the top of this function).
+        if unsafe { bg_job::post_on(bg_job::SLOT_OVERLAY, layer_job_entry, ctx) } {
+            st.job = Some(job);
+            st.job_dead = false;
+            return LayerRoute::Shown;
+        }
+        // Not posted: paint here with what the job was given.
+        let j = *job;
+        let mut now = layer_pixels(buf, stride, rows, j.wipe, &j.dirty, ov, map, at);
+        layer_words(buf, stride, rows, ov, map, at, &mut now);
+        return layer_show_now(&mut st, idx, now, ov, key);
+    }
+    let mut now = layer_pixels(buf, stride, rows, wipe, &dirty, ov, map, at);
+    layer_words(buf, stride, rows, ov, map, at, &mut now);
+    layer_show_now(&mut st, idx, now, ov, key)
+}
+
+fn layer_show_now(
+    st: &mut LayerState,
+    idx: usize,
+    now: Vec<(usize, usize, usize, usize)>,
+    ov: &super::ui_overlay::Overlay,
+    key: [usize; 8],
+) -> LayerRoute {
+    if !crate::drivers::vga::overlay_layer_show(idx) {
+        st.shown = None;
+        return LayerRoute::No;
+    }
+    st.boxes[idx] = now;
+    st.shown = Some((ov.clone(), key));
+    LayerRoute::Shown
+}
+
+/// A whole-screen HDMI picture with a drawing over it, with no copy of the
+/// frame for the drawing (2026-12-18, owner: "overlay should have
+/// transparent background and should not copy the frame"; BOARD-UNVERIFIED).
+/// The frame takes the path of `camera stream`: RGA2 scales the receiver's
+/// buffer once into the HIDDEN flip buffer.  The drawing is then painted
+/// there - only the pixels of its shapes, everything else stays the
+/// picture - and the flip shows both.  The window's pixel buffer is not
+/// presented for this frame (`vga::hold_gui_present`); it serves only as
+/// the place the words are rasterised, on a key colour, before their
+/// pixels are copied over the picture.  False = not the whole screen, no
+/// live flip chain or RGA2 refused: the caller takes the next route.
+fn paint_direct(
+    inner: Rect,
+    pic: &Picture,
+    src: (usize, usize),
+    f: super::ui_frame::Fit,
+    cover: bool,
+    overlay: Option<&super::ui_overlay::Overlay>,
+) -> bool {
+    use super::{ui_frame, ui_overlay};
+    use crate::drivers::vga;
+    const KEY: u32 = WORD_KEY;
+    let (mw, mh) = vga::mode_dims();
+    if (inner.x, inner.y) != (0, 0) || u(inner.w) != mw || u(inner.h) != mh {
+        return false;
+    }
+    let (dw, dh) = (f.dst_w, f.dst_h);
+    let (px0, py0) = (f.off_x, f.off_y);
+    let mut win = ui_frame::window(pic.w, pic.h, f, cover);
+    win.0 &= !3;
+    let map = ui_overlay::Map {
+        frame_w: pic.w,
+        frame_h: pic.h,
+        win,
+        dst_w: dw,
+        dst_h: dh,
+        mirror: false,
+    };
+    // The drawing as a plane of its own when the display can blend one:
+    // the frame path below is then `camera stream`'s, untouched.
+    match layer_route(overlay, &map, (px0, py0, dw, dh), (mw, mh)) {
+        LayerRoute::Shown => {
+            let r = super::img_ops::FitRect {
+                sx: win.0,
+                sy: win.1,
+                sw: win.2,
+                sh: win.3,
+                x: px0,
+                y: py0,
+                w: dw,
+                h: dh,
+            };
+            if vga::draw_bgr888_dma_fit(src.0, src.1, &r) {
+                layer_commit();
+                vga::hold_gui_present();
+                return true;
+            }
+            layer_off();
+            return false;
+        }
+        LayerRoute::No => {}
+    }
+    let boxes = raster_words(overlay, &map, (px0, py0, dw, dh));
+    let shape_rows = overlay.and_then(|ov| ui_overlay::rows(ov, &map));
+    // What the cache is cleaned for after painting: each shape's own box and
+    // each word box, never the row span of all of them - one line from top
+    // to bottom made that the whole 4K buffer, every frame (board
+    // 2026-12-19: the picture lagged).
+    let mut dirty: Vec<(usize, usize, usize, usize)> = Vec::new();
+    if let Some(ov) = overlay {
+        ui_overlay::boxes(ov, &map, &mut dirty);
+    }
+    for d in &mut dirty {
+        *d = (px0 + d.0, px0 + d.1, py0 + d.2, py0 + d.3);
+    }
+    for b in &boxes {
+        dirty.push((b.0, b.0 + b.2, b.1, b.1 + b.3));
+    }
+    let r = super::img_ops::FitRect {
+        sx: win.0,
+        sy: win.1,
+        sw: win.2,
+        sh: win.3,
+        x: px0,
+        y: py0,
+        w: dw,
+        h: dh,
+    };
+    let mut paint = |fr: &vga::DirectFrame| -> Option<(usize, usize)> {
+        if px0 + dw > fr.stride || py0 + dh > fr.rows {
+            return None;
+        }
+        if let (Some(ov), Some((a, b))) = (overlay, shape_rows) {
+            let bands = PictureBands {
+                rgb: &[],
+                fw: pic.w,
+                cols: &[],
+                map: &map,
+                overlay: Some(ov),
+                buf: fr.hidden,
+                stride: fr.stride,
+                x: px0,
+                y: py0,
+            };
+            for t in a / CAMERA_BAND_ROWS..=(b - 1) / CAMERA_BAND_ROWS {
+                picture_band(&bands, t);
+            }
+        }
+        for &(bx, by, bw, bh) in &boxes {
+            if bx + bw > fr.stride || by + bh > fr.rows {
+                continue;
+            }
+            for y in by..by + bh {
+                // SAFETY: both buffers hold `fr.rows` rows of `fr.stride`
+                // pixels (the display driver's contract for `DirectFrame`)
+                // and the box lies inside them (checked above); they are
+                // two different buffers.
+                let (from, to) = unsafe {
+                    (
+                        core::slice::from_raw_parts(
+                            (fr.pixels as *const u32).add(y * fr.stride + bx),
+                            bw,
+                        ),
+                        core::slice::from_raw_parts_mut(
+                            (fr.hidden as *mut u32).add(y * fr.stride + bx),
+                            bw,
+                        ),
+                    )
+                };
+                for (d, s) in to.iter_mut().zip(from) {
+                    if *s != KEY {
+                        *d = *s;
+                    }
+                }
+            }
+        }
+        for &(x0, x1, y0, y1) in &dirty {
+            let (x1, y1) = (x1.min(fr.stride), y1.min(fr.rows));
+            for y in y0..y1 {
+                if x0 < x1 {
+                    let row = fr.hidden + y * fr.stride * 4;
+                    crate::arch::aarch64::flush_data_cache_range(row + x0 * 4, row + x1 * 4);
+                }
+            }
+        }
+        // Cleaned above, box by box.
+        None
+    };
+    if !vga::draw_bgr888_dma_fit_painted(src.0, src.1, &r, &mut paint) {
+        return false;
+    }
+    vga::hold_gui_present();
+    true
+}
+
+/// `gui.LiveView` (2026-12-18, owner: the Python toolkit shows the live
+/// input with a drawing over it as NXUI does): the OPEN camera's newest
+/// frame fitted into the box at (`x`, `y`), `shapes` (the `ui_overlay` text
+/// form) over it.  Reads one frame per call when the camera has no newer
+/// one; never opens a camera.  `Ok(true)` = a picture was drawn,
+/// `Ok(false)` = none yet or no camera (the box is filled black),
+/// `Err(())` = `shapes` is not a drawing (nothing is drawn).
+pub fn draw_live_camera(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    shapes: &str,
+    cover: bool,
+    mirror: bool,
+) -> Result<bool, ()> {
+    let overlay = live_overlay(shapes)?;
+    Ok(draw_live_parsed(
+        Rect { x, y, w, h },
+        overlay.as_ref(),
+        cover,
+        mirror,
+    ))
+}
+
+/// The last live picture went straight to the screen (the flip-chain
+/// route), not through the window's pixel buffer.
+pub fn live_direct() -> bool {
+    live_dma::direct()
+}
+
+/// Mouse state as one word (the form `_gui.idle_wait` compares).
+pub fn live_input_pack(x: u32, y: u32, buttons: u32) -> u64 {
+    (u64::from(x) << 32) | (u64::from(y) << 8) | u64::from(buttons)
+}
+
+/// Between two frames of a native frame loop: has the user done something
+/// the app has to see?  A key, a button, or pointer motion that only the
+/// app can draw.  Pure motion with the hardware pointer on is handled here
+/// (the plane is moved, `seen` follows) and is not a wake.
+pub fn live_input_wake(seen: &mut u64) -> bool {
+    use crate::drivers::virtio_input as input;
+    // A detector on a worker core is collected per shown frame, not per
+    // pump tick (board 2026-12-19, AI PAUSED under a live view).
+    super::det_svc::tick_core();
+    input::poll_all_foreground_gui();
+    let m = input::mouse_state();
+    let cur = live_input_pack(m.x as u32, m.y as u32, m.buttons as u32);
+    if cur != *seen {
+        #[cfg(feature = "soc-rk3588")]
+        let moved_here = (cur & 0xFF) == (*seen & 0xFF) && crate::kernel::wm::hw_cursor_active();
+        #[cfg(not(feature = "soc-rk3588"))]
+        let moved_here = false;
+        if !moved_here {
+            return true;
+        }
+        #[cfg(feature = "soc-rk3588")]
+        crate::kernel::wm::hw_cursor_move(m.x, m.y);
+        *seen = cur;
+    }
+    input::key_event_pending()
+}
+
+/// The box of a `draw_live` / `live_run` call.
+pub fn live_rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+/// The drawing of a `draw_live` call: `None` for no shapes, `Err` for text
+/// that is not a drawing.
+pub fn live_overlay(shapes: &str) -> Result<Option<super::ui_overlay::Overlay>, ()> {
+    if shapes.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(super::ui_overlay::parse(shapes)?))
+    }
+}
+
+/// One frame of [`draw_live_camera`] with the drawing already parsed (the
+/// native frame loop `_gui.live_run` parses once, not once per frame).
+pub fn draw_live_parsed(
+    inner: Rect,
+    overlay: Option<&super::ui_overlay::Overlay>,
+    cover: bool,
+    mirror: bool,
+) -> bool {
+    use crate::drivers::camera;
+    use core::sync::atomic::{AtomicU64, Ordering};
+    /// The frame count at the last draw: a script that read a frame itself
+    /// since then is shown that frame, not raced with a second read.
+    static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
+    let (x, y, w, h) = (inner.x, inner.y, inner.w, inner.h);
+    if x < 0 || y < 0 || w < 8 || h < 8 {
+        return false;
+    }
+    let Some(info) = camera::info() else {
+        fill(inner, 0xFF00_0000);
+        return false;
+    };
+    // The RGA2 path first (`live_dma`): no CPU pass over the picture.
+    if !mirror && live_dma::read() {
+        if let Some((phys, pitch, pw, ph)) = live_dma::take() {
+            let pic = Picture {
+                rgb: &[],
+                w: pw,
+                h: ph,
+                synthetic: false,
+                dma: Some((phys, pitch)),
+            };
+            paint_picture(inner, &pic, cover, false, overlay, 0xFF00_0000);
+            return true;
+        }
+    }
+    live_dma::cpu_frame();
+    if camera::content_frames() as u64 == SEEN.load(Ordering::Relaxed) {
+        let _ = camera::read_frame_fresh();
+    }
+    SEEN.store(camera::content_frames() as u64, Ordering::Relaxed);
+    let n = info.width * info.height * 3;
+    let px = camera::frame_buf().get(..n);
+    let (Some(rgb), true) = (
+        px,
+        camera::content_frames() != 0 && camera::main_frame_intact(),
+    ) else {
+        fill(inner, 0xFF00_0000);
+        return false;
+    };
+    let pic = Picture {
+        rgb,
+        w: info.width,
+        h: info.height,
+        synthetic: camera::last_frame_synthetic(),
+        dma: None,
+    };
+    paint_picture(inner, &pic, cover, mirror, overlay, 0xFF00_0000)
 }
 
 fn fill(r: Rect, color: u32) {
@@ -1315,6 +2817,16 @@ fn draw_node(app: &App, idx: usize, partial: bool) {
             return;
         }
     }
+    // `camera full=on`: the picture is the whole screen; the window draws
+    // only its background (shown until the first frame) and no other node
+    // is drawn - their boxes are empty.
+    let full_cam = super::ui_layout::full_camera(app.doc());
+    if full_cam.is_some_and(|c| c != idx) {
+        if node.kind == Kind::Window {
+            crate::drivers::vga::clear(0xFF00_0000);
+        }
+        return;
+    }
     // Typeface for everything this node draws, including the shared
     // button/check painters (font library, 2026-11-28).  Headings and the
     // window title take the family's bold weight.
@@ -1334,7 +2846,10 @@ fn draw_node(app: &App, idx: usize, partial: bool) {
     let clip = |x: i32, y: i32, t: &str, color: u32, sc: usize| {
         text(x, y, t, color, sc, r.x + r.w - x);
     };
-    if partial && node.kind != Kind::Window {
+    // A camera repaints its whole box itself (bars, picture, placard): a
+    // background fill under a 30 or 60 fps picture is a 4K fill per frame
+    // for nothing.
+    if partial && !matches!(node.kind, Kind::Window | Kind::Camera) {
         let bg = if inside_panel(app, idx) {
             theme(TH_INPUT_BG)
         } else {
@@ -1601,7 +3116,7 @@ fn draw_node(app: &App, idx: usize, partial: bool) {
         }
         Kind::Barcode => draw_barcode_widget(node, &value, r, cap, s),
         Kind::View3d => draw_view3d_widget(app, idx, r, cap, s),
-        Kind::Camera => draw_camera_widget(app, idx, r, cap, s),
+        Kind::Camera => draw_camera_widget(app, idx, r, cap, s, partial),
         Kind::Panel => {
             crate::drivers::vga::fill_rounded_rect(
                 u(r.x),

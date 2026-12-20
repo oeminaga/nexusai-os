@@ -14,6 +14,8 @@ unsafe fn smc_call(function_id: u32, arg1: u64, arg2: u64, arg3: u64) -> i32 {
     // (EL3->EL2->EL1), so PSCI uses SMC — an HVC from EL1 would trap to the
     // now-empty EL2.
     #[cfg(feature = "soc-rk3588")]
+    crate::arch::aarch64::drain_serror_before_smc("psci");
+    #[cfg(feature = "soc-rk3588")]
     // Safety: SMC conduit to resident TF-A BL31 at EL3 (the carve-out stays
     // unmapped at NS EL1 — see the history note below); nostack, x0-x3 only.
     unsafe {

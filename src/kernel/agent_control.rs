@@ -24,12 +24,12 @@ const PRESSURE_DECAY_STEP: u32 = 1;
 const AUTH_PRESSURE_THRESHOLD: u32 = 3;
 const SECURITY_PRESSURE_THRESHOLD: u32 = 4;
 const DEFAULT_AGENT_ENABLED: bool = true;
-const FORCE_BOOT_ACTIVE: bool = cfg!(all(
-    feature = "board-orangepi-5b",
-    feature = "board-local-llm"
-));
+// 2026-12-17: any RK3588 board image that carries the models (5B full, and
+// now the 5 Plus full image too), not only the 5B - the two cards share one
+// model layout and should start the agent the same way.
+const FORCE_BOOT_ACTIVE: bool = cfg!(all(feature = "soc-rk3588", feature = "board-local-llm"));
 const AVOID_INLINE_TICK_ON_CONSOLE_CORE: bool = cfg!(all(
-    feature = "board-orangepi-5b",
+    feature = "soc-rk3588",
     feature = "board-local-llm",
     feature = "single_core"
 ));

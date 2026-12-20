@@ -5491,6 +5491,54 @@ pub fn npu_batched_wait_totals() -> (u64, u64) {
     )
 }
 
+/// The M=1 int8 dispatcher's own share of a call (2026-12-19), beside
+/// `job::group_phase_totals`: 0 = entry to the first submit (checks, blob
+/// lookup, leases, input copy and clean, slice plan, regcmd patch), 1 =
+/// last completion to return (output invalidate + copy to the caller).
+/// Counted for the two three-core routes only.  Raw counter ticks.
+static INT8_CALL_PHASE_TICKS: [core::sync::atomic::AtomicU64; 2] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+static INT8_CALL_PHASE_CALLS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn record_int8_call_phases(prep_ticks: u64, read_ticks: u64) {
+    use core::sync::atomic::Ordering;
+    INT8_CALL_PHASE_TICKS[0].fetch_add(prep_ticks, Ordering::Relaxed);
+    INT8_CALL_PHASE_TICKS[1].fetch_add(read_ticks, Ordering::Relaxed);
+    INT8_CALL_PHASE_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Per-call averages in nanoseconds for `npu status`:
+/// `(calls, prep, read, group submits, [iommu prepare, program, wait, after])`.
+/// The four group figures are per GROUP SUBMIT (a tall shape runs several
+/// per call).
+pub fn npu_int8_dispatch_phase_ns() -> (u64, u64, u64, u64, [u64; 4]) {
+    use core::sync::atomic::Ordering;
+    let hz = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let ns = |ticks: u64, n: u64| -> u64 {
+        if n == 0 {
+            0
+        } else {
+            (u128::from(ticks) * 1_000_000_000 / u128::from(hz) / u128::from(n)) as u64
+        }
+    };
+    let calls = INT8_CALL_PHASE_CALLS.load(Ordering::Relaxed);
+    let (group, submits) = crate::drivers::rknpu::job::group_phase_totals();
+    (
+        calls,
+        ns(INT8_CALL_PHASE_TICKS[0].load(Ordering::Relaxed), calls),
+        ns(INT8_CALL_PHASE_TICKS[1].load(Ordering::Relaxed), calls),
+        submits,
+        [
+            ns(group[0], submits),
+            ns(group[1], submits),
+            ns(group[2], submits),
+            ns(group[3], submits),
+        ],
+    )
+}
+
 pub fn npu_dispatch_us_total() -> u64 {
     let ticks = NPU_DISPATCH_TICKS.load(core::sync::atomic::Ordering::Relaxed);
     let hz = crate::arch::aarch64::counter_frequency_hz();
@@ -5916,6 +5964,7 @@ fn rknpu_run_llm_int8_matvec(
     // route is chosen, so whichever route runs the boot's first submit is the
     // one that warms.  See `NPU_INT8_FIRST_DISPATCH_PRIMED`.
     let warm_first_of_boot = take_int8_warm_resubmit_once();
+    let submit_start = crate::arch::aarch64::counter_value();
     let mut grouped_submit_failed = false;
     let grouped_ok = if let Some(slices) = three_core {
         // Slice blobs by reference: the grouped patcher (2026-10-02) reads
@@ -6060,8 +6109,16 @@ fn rknpu_run_llm_int8_matvec(
         false
     };
     if grouped_ok {
+        let read_start = crate::arch::aarch64::counter_value();
         dma_output.sync_from_device_len(req.rows * core::mem::size_of::<i32>());
         req.output_int32[..req.rows].copy_from_slice(&output_buf[..req.rows]);
+        // The slice plan and regcmd patch of this route run after
+        // `submit_start`, so they are in neither figure: what the per-shape
+        // overhead holds beyond prep + read + the group phases is that part.
+        record_int8_call_phases(
+            submit_start.wrapping_sub(dispatch_start),
+            crate::arch::aarch64::counter_value().wrapping_sub(read_start),
+        );
         record_npu_shape_dispatch(
             req.rows,
             req.cols,
@@ -6165,8 +6222,15 @@ fn rknpu_run_llm_int8_matvec(
             }
         }
     }
+    let read_start = crate::arch::aarch64::counter_value();
     dma_output.sync_from_device_len(req.rows * core::mem::size_of::<i32>());
     req.output_int32[..req.rows].copy_from_slice(&output_buf[..req.rows]);
+    if chunks_done_multicore {
+        record_int8_call_phases(
+            submit_start.wrapping_sub(dispatch_start),
+            crate::arch::aarch64::counter_value().wrapping_sub(read_start),
+        );
+    }
     record_npu_shape_dispatch(
         req.rows,
         req.cols,

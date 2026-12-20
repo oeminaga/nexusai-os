@@ -1,0 +1,7 @@
+// Live camera picture (2026-12-18): the kernel shows the open camera
+// (`live`) or only the HDMI input (`hdmi`); a script draws over it.
+window "Scope" accent=blue size=l
+  camera #scope src=hdmi h=2160 fit=contain
+  camera #any "Any camera" src=live h=240 fit=cover mirror=on
+  camera #drawn src=live overlay="rect 100 100 300 200 #f80 3;text 100 60 #fff 2 Region A"
+  button "Close" on=quit

@@ -164,6 +164,9 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
     // The redundancy group key (2026-12-09): one key opens every member's
     // frames - never operator-readable (console, SFTP, Python).
     "/etc/agentic/group/key.bin",
+    // Bluetooth bonds (2026-12-19): long-term link keys.  A reader of this
+    // file can decrypt and impersonate every paired device.
+    "/etc/agentic/bt/bonds.db",
 ];
 
 /// Files only the kernel writes (reads stay open).  `/etc/agentic/iolog.conf`
@@ -174,6 +177,9 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
 pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     "/etc/agentic/iolog.conf",
     "/etc/agentic/startup.conf",
+    // Agent loop settings (2026-12-17): mode and budgets change what an
+    // agent may do unattended; only `agent loop mode|budget` writes them.
+    "/etc/agentic/loop.conf",
     // Device management (2026-12-13): the replay state and the report the
     // server reads are the kernel's own words.
     "/etc/agentic/mdm.state",
@@ -188,7 +194,15 @@ pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
 /// a file there (security review 2026-12-06).
 /// `/etc/agentic/group` (2026-12-09): the redundancy group's stored vote and
 /// log; an operator edit could make a member vote twice in one term.
-pub const KERNEL_ONLY_WRITE_DIRS: &[&str] = &["/etc/agentic/packages", "/etc/agentic/group"];
+pub const KERNEL_ONLY_WRITE_DIRS: &[&str] = &[
+    "/etc/agentic/packages",
+    "/etc/agentic/group",
+    // Local playbooks (2026-12-17): written only by `agent playbook save`.
+    "/etc/agentic/playbooks",
+    // Bluetooth switch and bonds (2026-12-19): written only by `bt on|off`
+    // (Admin) and by a pairing the Admin started.
+    "/etc/agentic/bt",
+];
 
 /// `//` collapsed, trailing `/` dropped (root stays `/`).
 fn canonical(path: &str) -> String {

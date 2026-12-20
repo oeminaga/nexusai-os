@@ -1266,6 +1266,65 @@ pub fn validate_server_chain(
     }
 }
 
+/// A TLS 1.2 `ServerKeyExchange` signature (RFC 5246 §7.4.3, RFC 8422
+/// §5.4) by the key of `leaf_der`, over `message`, with the TLS
+/// `SignatureScheme` `scheme`: RSA PKCS#1 v1.5 (0x0401/0501/0601),
+/// RSA-PSS-RSAE (0x0804/0805/0806, salt = digest length) or ECDSA with
+/// SHA-256 / SHA-384 (0x0403/0503) on a P-256 or P-384 key.
+///
+/// Classical algorithms only.  Used solely by the Wi-Fi Enterprise TLS
+/// client (`drivers/wifi_tls12.rs`, 2026-12-17 owner decision: RADIUS
+/// servers sign with RSA or ECDSA); the outbound HTTPS client never calls
+/// it.  The leaf's chain must already have been validated.
+pub fn verify_tls12_signature(leaf_der: &[u8], scheme: u16, message: &[u8], sig: &[u8]) -> bool {
+    use p256::ecdsa::signature::hazmat::PrehashVerifier;
+    let Ok(leaf) = parse_cert(leaf_der) else {
+        return false;
+    };
+    match scheme {
+        0x0403 | 0x0503 => {
+            let (d256, d384) = (Sha256::digest(message), Sha384::digest(message));
+            let digest: &[u8] = if scheme == 0x0503 { &d384 } else { &d256 };
+            if leaf.spki_alg == SPKI_EC_P256 {
+                match (
+                    p256::ecdsa::VerifyingKey::from_sec1_bytes(leaf.spki_key),
+                    p256::ecdsa::Signature::from_der(sig),
+                ) {
+                    (Ok(key), Ok(sig)) => key.verify_prehash(digest, &sig).is_ok(),
+                    _ => false,
+                }
+            } else if leaf.spki_alg == SPKI_EC_P384 {
+                match (
+                    p384::ecdsa::VerifyingKey::from_sec1_bytes(leaf.spki_key),
+                    p384::ecdsa::Signature::from_der(sig),
+                ) {
+                    (Ok(key), Ok(sig)) => key.verify_prehash(digest, &sig).is_ok(),
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        }
+        0x0401 | 0x0501 | 0x0601 | 0x0804 | 0x0805 | 0x0806 => {
+            if leaf.spki_alg != SPKI_RSA {
+                return false;
+            }
+            let Some(key) = rsa_key(leaf.spki_key) else {
+                return false;
+            };
+            match scheme {
+                0x0401 => verify_rsa!(sha2_11::Sha256, key, message, sig),
+                0x0501 => verify_rsa!(sha2_11::Sha384, key, message, sig),
+                0x0601 => verify_rsa!(sha2_11::Sha512, key, message, sig),
+                0x0804 => verify_rsa_pss!(sha2_11::Sha256, key, 32, message, sig),
+                0x0805 => verify_rsa_pss!(sha2_11::Sha384, key, 48, message, sig),
+                _ => verify_rsa_pss!(sha2_11::Sha512, key, 64, message, sig),
+            }
+        }
+        _ => false,
+    }
+}
+
 // ─── Server authentication policy ────────────────────────────────────────────
 
 /// What the outbound client does with a server's Certificate message.

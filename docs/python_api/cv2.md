@@ -58,9 +58,9 @@ A subset of the CPython `cv2` (OpenCV) interface for bare-metal NexusAI OS: `Vid
 - **Errors:** none — returns `False` when the FFI is unavailable.
 - FFI bridge to `_camera.gpu_3d_resource_probe()`.
 
-### `imshow(window_name, frame, width=None, height=None)`
+### `imshow(window_name, frame, width=None, height=None, fit=None)`
 
-- **Signature:** `imshow(window_name, frame, width=None, height=None)`
+- **Signature:** `imshow(window_name, frame, width=None, height=None, fit=None)`
 - **Parameters:**
 
   | Name | Type | Default | Description |
@@ -69,10 +69,11 @@ A subset of the CPython `cv2` (OpenCV) interface for bare-metal NexusAI OS: `Vid
   | `frame` | `bytes` / `bytearray` | — | Packed RGB888 pixel data, `width * height * 3` bytes (`.tobytes()` called if present) |
   | `width` | `int` | `None` | Frame width in pixels; auto-detected from frame size if omitted |
   | `height` | `int` | `None` | Frame height in pixels; auto-detected from frame size if omitted |
+  | `fit` | `str` | `None` | `None` = 1:1, centred; `'contain'`, `'cover'` or `'stretch'` = scaled to the whole screen, as in [`camera.imshow`](camera.md) |
 
 - **Returns:** `None`.
-- **Errors:** raises `ImportError` if the `_camera` module is missing.
-- Auto-detection recognizes 640×480, 320×240, 1280×720, 1920×1080 by byte length; any other size defaults to 640×480. Blits via `_camera.display_frame()`.
+- **Errors:** raises `ImportError` if the `_camera` module is missing; `ValueError` for another `fit`.
+- Auto-detection recognizes 640×480, 320×240, 1280×720, 1920×1080 by byte length; any other size defaults to 640×480. Blits via `_camera.display_frame()` (`_camera.display_frame_fit()` with a `fit`).
 
 ### `waitKey(delay=0)`
 

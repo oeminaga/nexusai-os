@@ -4440,7 +4440,9 @@ fn sw_clear(c: &mut GlContext, mask: u32) {
 /// otherwise RGBA8 → RGB888 conversion + `vga::draw_rgb_buffer` (the same
 /// mechanism the render3d software demo and the window manager use).
 fn sw_present(c: &mut GlContext) {
-    if c.sw_accel && crate::kernel::glaccel::present() {
+    // The Mali present writes the MAIN monitor's scanout; a frame for the
+    // extended screen (display 1, 2026-12-18) takes the vga path below.
+    if c.sw_accel && vga::active_display() == 0 && crate::kernel::glaccel::present() {
         return;
     }
     let (w, h) = (c.screen_w as usize, c.screen_h as usize);

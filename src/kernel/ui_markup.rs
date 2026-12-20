@@ -625,6 +625,10 @@ pub const FRAME_PALETTES: &[&str] = &[
     "gray", "gi", "uro", "gastro", "colon", "cysto", "turbt", "turp",
 ];
 
+/// `camera src=`: `live` = the open camera, `hdmi` = the open camera only
+/// while it is the HDMI input (2026-12-18).
+pub const CAMERA_SOURCES: &[&str] = &["live", "hdmi"];
+
 /// `view3d model=` - the meshes `ui_view3d::builtin` generates (2026-11-28).
 /// One list for the parser, the runtime and the rasterizer.
 pub const VIEW3D_MODELS: &[&str] = &[
@@ -1057,11 +1061,26 @@ fn schema(kind: Kind) -> (&'static [(&'static str, Rule)], &'static [&'static st
         ),
         // No `on=`: a script feeds it frames; nothing fires from it.  `mirror=on`
         // flips left-right (a self-view), `fit=cover` fills the box and crops.
+        // `src` (2026-12-18): the kernel shows the OPEN camera itself, frame
+        // by frame - `live` whatever is open, `hdmi` only the HDMI input.
+        // `h` reaches 2160 since then (a picture over a whole 4K screen).
         Kind::Camera => (
             &[
-                ("h", Rule::Int(64, 1080)),
+                ("h", Rule::Int(64, 2160)),
                 ("fit", Rule::Enum(&["contain", "cover"])),
                 ("mirror", Rule::Enum(ON_OFF)),
+                ("src", Rule::Enum(CAMERA_SOURCES)),
+                // A drawing the document itself puts over the picture (a
+                // window with no script: `monitor` presets).  Length only
+                // here; `ui_engine::load` refuses shapes `ui_overlay`
+                // does not describe.
+                ("overlay", Rule::Text(1024)),
+                // `full=on` (2026-12-18, owner: the overlay belongs over a
+                // whole screen): the picture takes the WHOLE screen and
+                // nothing else of the window is drawn (`ui_layout::
+                // full_camera`).  Ignored in a monitoring window, which
+                // keeps its alarm bar and footer.
+                ("full", Rule::Enum(ON_OFF)),
             ],
             &[],
         ),

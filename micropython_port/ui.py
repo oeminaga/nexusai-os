@@ -72,6 +72,34 @@ class Event:
         self.id = id
 
 
+def _milli(v):
+    v = int(v)
+    return 0 if v < 0 else 1000 if v > 1000 else v
+
+
+def overlay_text(shapes):
+    """The text form of a list of overlay shape tuples (see App.overlay);
+    `gui.LiveView.overlay` takes the same tuples.  Positions and sizes are
+    held to 0..1000 and a text to 64 bytes here, so a box that reaches past
+    the picture's edge is drawn cut off and not refused (`bad-value`)."""
+    lines = []
+    for s in shapes:
+        if s[0] == 'text':
+            color = s[4] if len(s) > 4 else '#ffffff'
+            size = s[5] if len(s) > 5 else 2
+            words = str(s[3]).replace('\n', ' ').replace(';', ',')
+            while len(bytes(words, 'utf-8')) > 64:
+                words = words[:-1]
+            lines.append('text %d %d %s %d %s'
+                         % (_milli(s[1]), _milli(s[2]), color, int(size),
+                            words))
+        else:
+            parts = [s[0]] + [str(_milli(v)) for v in s[1:5]]
+            parts += [str(v) for v in s[5:]]
+            lines.append(' '.join(parts))
+    return '\n'.join(lines)
+
+
 class App:
     """A running NXUI window.  Prefer `ui.load(src)` to constructing it."""
 
@@ -108,6 +136,25 @@ class App:
         widget keeps only the latest frame.  Raises ValueError(no-such-id |
         read-only [not a camera widget] | bad-value)."""
         _gui.ui_set_frame(self._h, id, data, width, height, channels)
+
+    def overlay(self, id, shapes=()):
+        """Draw over the picture of `camera` widget `id` (2026-12-18).
+
+        The kernel paints the shapes into every frame before it reaches the
+        screen, so they stay on a live picture (`camera src=hdmi`) without
+        flicker until the next call replaces them; `overlay(id)` removes
+        them.  Positions and sizes are whole numbers in THOUSANDTHS of the
+        camera picture (0 = left / top, 1000 = right / bottom), whatever the
+        widget's size.  Each shape is a tuple:
+
+            ('rect', x, y, w, h[, color[, thickness]])   outline
+            ('fill', x, y, w, h[, color[, percent]])     tinted area
+            ('line', x1, y1, x2, y2[, color[, thickness]])
+            ('text', x, y, words[, color[, size]])       size 1..4
+
+        `color` is '#rgb' or '#rrggbb'.  At most 64 shapes, 64 bytes a text.
+        Raises ValueError(no-such-id | read-only | bad-value)."""
+        _gui.ui_set(self._h, id, 'overlay:' + overlay_text(shapes))
 
     def idle(self, fn):
         """Call `fn()` whenever the window has no event to report (2026-11-30,

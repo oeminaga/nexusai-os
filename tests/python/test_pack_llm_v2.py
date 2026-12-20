@@ -219,3 +219,12 @@ def test_dense_q8_pack_sets_quant_embed_format_and_size(tmp_path):
     # per 32 weights.  embed 32x64, wq/wk/wv/wo 64x64, w1/w3 128x64,
     # w2 64x128, lm_head 32x64  ->  1408 blocks.
     assert len(outs["q8"]) - len(outs["q4_0"]) == 1408 * (36 - 20)
+
+
+def test_encode_rope_theta_whole_units_above_u32_thousandths():
+    import pack_llm_v2 as p
+    assert p.encode_rope_theta(10000.0) == 10_000_000
+    assert p.encode_rope_theta(1_000_000.0) == 1_000_000_000
+    enc = p.encode_rope_theta(5_000_000.0)
+    assert enc == p.ROPE_THETA_WHOLE_FLAG | 5_000_000
+    assert p.ARCH_DEFAULTS["qwen3"]["arch_kind"] == 7

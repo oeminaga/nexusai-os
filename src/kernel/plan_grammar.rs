@@ -305,6 +305,28 @@ pub fn allowed_continuations<N: AsRef<str>>(
     }
 }
 
+/// True when the reply so far already holds a step whose `"cmd"` is the
+/// tool `pin` (2026-12-18).  Pins are positional -- pin `i` belongs to
+/// action `i` -- and the author may spend a free step on a tool pinned for
+/// a later one, or skip an action that has no pin; the later pin would then
+/// force the same command a second time.  A pin whose tool is already in
+/// the plan is dropped and that step is the author's again.  The step
+/// being written never matches: its head has no terminator yet.
+pub fn pin_already_used(rendered: &[u8], pin: &str) -> bool {
+    const KEY: &[u8] = b"\"cmd\":\"";
+    let pin = pin.as_bytes();
+    let mut at = 0usize;
+    while let Some(off) = rendered[at..].windows(KEY.len()).position(|w| w == KEY) {
+        let start = at + off + KEY.len();
+        let rest = &rendered[start..];
+        if rest.starts_with(pin) && matches!(rest.get(pin.len()), Some(b'"' | b' ')) {
+            return true;
+        }
+        at = start;
+    }
+    false
+}
+
 // ── Per-step Restricted/Open state machine ──────────────────────────────
 
 /// Reply prefix candidates.  The trailing `\n` is part of the marker: a
@@ -521,6 +543,15 @@ impl<'a> PlanCursor<'a> {
     /// never leave the automaton without a legal continuation.
     pub fn with_min_steps(mut self, n: usize) -> Self {
         self.shape.min_steps = n.min(PLAN_MAX_STEPS) as u8;
+        self
+    }
+
+    /// Builder: the most steps the plan may hold (step mode, 2026-12-17;
+    /// see `PlanShape::max_steps`); clamped to 1..=`PLAN_MAX_STEPS`.  A floor
+    /// above the ceiling is lowered to it (`PlanShape::step_floor`), in
+    /// either builder order, so the two can never leave no legal close.
+    pub fn with_max_steps(mut self, n: usize) -> Self {
+        self.shape.max_steps = n.clamp(1, PLAN_MAX_STEPS) as u8;
         self
     }
 
@@ -909,9 +940,27 @@ pub struct PlanShape {
     /// tool.  The grammar only refuses the early `]`; which tool each
     /// further step names is still the model's choice among the routed ones.
     min_steps: u8,
+    /// The steps array may not hold more than this many steps (2026-12-17,
+    /// step mode: one step per turn; 0 = `PLAN_MAX_STEPS`).  After the
+    /// last allowed step's `}` only `]` is legal, so the model cannot emit
+    /// a second step.  A floor above it is lowered to it.
+    max_steps: u8,
 }
 
 impl PlanShape {
+    /// Effective ceiling on steps (`max_steps`, 0 = `PLAN_MAX_STEPS`).
+    fn step_cap(&self) -> usize {
+        match self.max_steps {
+            0 => PLAN_MAX_STEPS,
+            n => usize::from(n),
+        }
+    }
+
+    /// Effective floor: `min_steps` never above the ceiling.
+    fn step_floor(&self) -> u8 {
+        self.min_steps.min(self.step_cap() as u8)
+    }
+
     const fn new() -> Self {
         Self {
             state: ShapeState::Start,
@@ -924,6 +973,7 @@ impl PlanShape {
             needed: 0,
             value_started: false,
             min_steps: 0,
+            max_steps: 0,
         }
     }
 
@@ -1145,10 +1195,10 @@ impl PlanShape {
             {
                 ShapeState::NeedsQuote
             }
-            (ShapeState::StepsNext, b',') if usize::from(self.steps_open) < PLAN_MAX_STEPS => {
+            (ShapeState::StepsNext, b',') if usize::from(self.steps_open) < self.step_cap() => {
                 ShapeState::StepOpen
             }
-            (ShapeState::StepsNext, b']') if self.steps_open >= self.min_steps => {
+            (ShapeState::StepsNext, b']') if self.steps_open >= self.step_floor() => {
                 ShapeState::RootClose
             }
             (ShapeState::RootClose, b'}') => ShapeState::Done,
@@ -1170,6 +1220,17 @@ impl PlanCursor<'_> {
             Phase::PreJson | Phase::Json if !self.shape_broken => Some(self.shape),
             _ => None,
         }
+    }
+
+    /// 0-based ordinal of the step the cursor is inside, for the per-step
+    /// tool pin (2026-12-18).  `None` before the first step opens, outside
+    /// the manifest, or once the automaton lost track (`shape_broken`): a
+    /// pin applied to the wrong step would be worse than none.
+    pub fn step_index(&self) -> Option<usize> {
+        if self.phase != Phase::Json || self.shape_broken {
+            return None;
+        }
+        usize::from(self.shape.steps_open).checked_sub(1)
     }
 
     /// An illegal byte reached the cursor (shape filter off, or a step that

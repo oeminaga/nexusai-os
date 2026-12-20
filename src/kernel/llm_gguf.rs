@@ -644,7 +644,10 @@ pub fn metadata_to_model_arch(md: &GgufMetadata) -> ModelArch {
                 0_u32,
                 1_u32,
             ),
-            ArchKind::Qwen2 => (
+            // Qwen3 is unreachable like Olmoe below: on-device GGUF loading
+            // does not allow "qwen3" (its QK-norm section is written
+            // host-side by `tools/gguf_to_nxllm.py`).
+            ArchKind::Qwen2 | ArchKind::Qwen3 => (
                 ActFn::Silu,
                 NormKind::Rmsnorm,
                 0_u32,

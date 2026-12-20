@@ -1,0 +1,28 @@
+[package]
+name = "nxbt"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "GPL-2.0-only"
+publish = false
+description = "Bluetooth Low Energy central host stack for NexusAI OS: HCI, L2CAP, Security Manager (LE Secure Connections only), GATT client, Realtek controller patch"
+
+# The library has NO dependencies (`core` only, no alloc).  AES-128, P-256
+# and random numbers come from the caller through `Crypto`.
+[dependencies]
+
+[features]
+# A virtual controller with one simulated peripheral (heart-rate sensor,
+# GATT server, LE Secure Connections responder).  Host tests and the QEMU
+# bench transport only; never a board build.
+sim = []
+
+# Reference primitives the tests hand to the library; never linked into it.
+# Same versions as the kernel's own SOUP entries.
+[dev-dependencies]
+aes = { version = "0.8", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
+
+[[test]]
+name = "stack"
+required-features = ["sim"]

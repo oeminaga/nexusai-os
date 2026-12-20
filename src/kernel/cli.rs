@@ -239,6 +239,85 @@ fn camera_orient_into(src: &[u8], w: usize, h: usize, mode: u8, out: &mut [u8]) 
 /// RAM-only, applied to the `camera stream` display copy only (2026-12-11).
 static CAMERA_ORIENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// `camera fit` (2026-12-17, owner: "it should fill the destination if
+/// possible"): how `camera stream` places the picture on the screen -
+/// 0 contain (whole picture, centred; fills when the shapes match),
+/// 1 cover (fills, edges cut), 2 stretch (fills, distorted). RAM-only,
+/// display only.
+pub(crate) static CAMERA_FIT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub(crate) const CAMERA_FIT_NAMES: [&str; 3] = ["contain", "cover", "stretch"];
+
+/// `camera follow on|off` (2026-12-17, owner decision): `camera stream` on
+/// the HDMI input first switches the HDMI output to the input's
+/// resolution when the monitor offers it, so the picture is shown 1:1
+/// (`hdmi_hotplug_rk3588::follow_input`). Default on; RAM-only.
+/// 2026-12-18 (owner: "follow the input from boot and when the source
+/// changes"): the idle console follows too - a source there at boot, one
+/// plugged in later, one that changes its mode
+/// (`hdmi_rx_hotplug_rk3588::poll`) - and a running `camera stream` follows
+/// a mode change. `make flash CAMERA_FOLLOW=0` bakes it off
+/// (`NEXUSAI_CAMERA_FOLLOW_OFF`), since the RAM-only verb cannot stop the
+/// switch at boot.
+pub(crate) static CAMERA_FOLLOW: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(option_env!("NEXUSAI_CAMERA_FOLLOW_OFF").is_none());
+
+/// `camera direct on|off` (2026-12-17, board: a vertical stripe at the left
+/// of the screen only while `camera stream` ran the HDMI input at 4K60):
+/// whether the stream may take the RGA2 receiver-ring-to-screen path, for
+/// an A/B against the CPU copy. Default on; RAM-only.
+pub(crate) static CAMERA_DIRECT: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(true);
+
+/// The screen-follows-input step of `camera stream`: one line saying what
+/// happened. Nothing outside the RK3588 native HDMI output.
+fn camera_follow_input(uart: &mut drivers::uart::Uart) {
+    if !CAMERA_FOLLOW.load(core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Some(info) = drivers::camera::info() else {
+        return;
+    };
+    if info.backend != drivers::camera::CameraBackend::Rk3588HdmiRx {
+        return;
+    }
+    #[cfg(all(
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+        feature = "soc-rk3588"
+    ))]
+    {
+        use drivers::hdmi_hotplug_rk3588::{follow_input, Follow};
+        let (w, h) = (info.src_width as u32, info.src_height as u32);
+        match follow_input(w, h, info.src_fps, uart) {
+            Follow::Already => {}
+            Follow::Switched { w, h, hz } => uart.write_line(&alloc::format!(
+                "camera stream: screen switched to {w}x{h}@{hz} to match the input (camera follow off to keep the screen mode)"
+            )),
+            Follow::NotOffered => uart.write_line(&alloc::format!(
+                "camera stream: the monitor offers no {w}x{h} mode - the picture is scaled (hdmi modes lists what it offers)"
+            )),
+            Follow::NoEdid => uart.write_line(
+                "camera stream: the monitor's EDID did not answer - screen mode unchanged",
+            ),
+            Follow::Failed => uart.write_line(
+                "camera stream: the screen did not take the input's mode - previous mode kept, the picture is scaled",
+            ),
+        }
+    }
+    #[cfg(not(all(
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+        feature = "soc-rk3588"
+    )))]
+    let _ = uart;
+}
+
+fn camera_fit() -> kernel::img_ops::Fit {
+    match CAMERA_FIT.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => kernel::img_ops::Fit::Cover,
+        2 => kernel::img_ops::Fit::Stretch,
+        _ => kernel::img_ops::Fit::Contain,
+    }
+}
+
 // ============================================================================
 // SECTION 1. CONSOLE LIMITS, CROSS-CORE NOTICES, ONE-SHOT LATCHES
 // ============================================================================
@@ -430,6 +509,579 @@ fn take_bg_gui_after_launch() -> bool {
 /// `CLI_PENDING_ENABLE_BG_GUI`: re-running `MicroPython` on the launch tick
 /// reproduced a historical `mp_execute_bytecode` data abort.
 static CLI_PENDING_RECOVERY_AFTER_LAUNCH: AtomicBool = AtomicBool::new(false);
+
+/// `agent loop ...` (2026-12-17).  Refusal for an agent origin comes before
+/// anything else on the two changing verbs and on `bench`.
+#[allow(clippy::too_many_lines)]
+fn agent_loop_command(
+    rest: &[u8],
+    uart: &mut crate::drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) {
+    use kernel::agent_loop_svc as svc;
+    let args = core::str::from_utf8(rest).unwrap_or("");
+    let toks: alloc::vec::Vec<&str> = args.split_ascii_whitespace().collect();
+    let verb = toks.first().copied().unwrap_or("status");
+    match verb {
+        "bench" => {
+            if kernel::python::script_origin_is_agent() {
+                svc::audit_denied("bench");
+                mark_command_failed();
+                uart.write_line("loop: bench is operator-only");
+                return;
+            }
+            agent_loop_bench(&toks[1..], uart, state, now);
+        }
+        "mode" | "budget" => {
+            if kernel::python::script_origin_is_agent() {
+                // Denied row (2026-12-18, final review items 5/6): same
+                // shape as `startup_cli`, the hashed text names the value
+                // the agent asked for (`mode=off`, `steps=9`).
+                let what = if verb == "mode" {
+                    alloc::format!("mode={}", toks.get(1).copied().unwrap_or(""))
+                } else {
+                    alloc::format!(
+                        "{}={}",
+                        toks.get(1).copied().unwrap_or(""),
+                        toks.get(2).copied().unwrap_or("")
+                    )
+                };
+                svc::audit_denied(&what);
+                mark_command_failed();
+                uart.write_line("agent: loop: denied: only the operator can change the loop");
+                return;
+            }
+            if verb == "mode" {
+                match toks.get(1).and_then(|w| svc::parse_mode(w)) {
+                    Some(m) if toks.len() == 2 => match svc::set_mode(m) {
+                        Ok(()) => uart
+                            .write_line(&alloc::format!("agent: loop: mode {}", svc::mode_word(m))),
+                        Err(e) => {
+                            mark_command_failed();
+                            uart.write_line(&alloc::format!("agent: loop: mode: {e}"));
+                        }
+                    },
+                    _ => {
+                        mark_command_failed();
+                        uart.write_line("agent: loop: usage agent loop mode plan|step|auto|off");
+                    }
+                }
+            } else {
+                let n = toks.get(2).and_then(|w| w.parse::<u32>().ok());
+                match (toks.get(1), n) {
+                    (Some(key), Some(n)) if toks.len() == 3 => match svc::set_budget_key(key, n) {
+                        Ok(()) => uart.write_line(&alloc::format!("agent: loop: budget {key} {n}")),
+                        Err(e) => {
+                            mark_command_failed();
+                            uart.write_line(&alloc::format!("agent: loop: budget: {e}"));
+                        }
+                    },
+                    _ => {
+                        mark_command_failed();
+                        uart.write_line(
+                            "agent: loop: usage agent loop budget rounds|steps|seconds <n>",
+                        );
+                    }
+                }
+            }
+        }
+        "status" if toks.len() == 1 => {
+            let s = svc::settings();
+            uart.write_line(&alloc::format!(
+                "loop: mode={} rounds={} steps={} seconds={}",
+                svc::mode_word(s.mode),
+                s.budget.rounds,
+                s.budget.steps,
+                s.budget.wall_s
+            ));
+            match svc::trace(0) {
+                // `steps=` = steps that ran (2026-12-18, final review item
+                // 11), not every record: a skipped step is not a step taken.
+                Some(t) => uart.write_line(&alloc::format!(
+                    "loop: last stop={} rounds={} steps={}",
+                    t.stop.label(),
+                    t.rounds,
+                    t.steps_run()
+                )),
+                None => uart.write_line("loop: no run yet"),
+            }
+        }
+        "trace" => {
+            let mut json = false;
+            let mut idx = 0usize;
+            for w in &toks[1..] {
+                if *w == "json" {
+                    json = true;
+                } else if let Ok(n) = w.parse::<usize>() {
+                    idx = n;
+                } else {
+                    mark_command_failed();
+                    uart.write_line("agent: loop: usage agent loop trace [n] [json]");
+                    return;
+                }
+            }
+            match svc::trace(idx) {
+                Some(t) => {
+                    let mut out = alloc::string::String::new();
+                    if json {
+                        kernel::agent_loop::render_trace_json(&t, &mut out);
+                    } else {
+                        kernel::agent_loop::render_trace_lines(&t, &mut out);
+                    }
+                    for line in out.lines() {
+                        uart.write_line(line);
+                    }
+                }
+                None => uart.write_line("loop: no run yet"),
+            }
+        }
+        _ => {
+            mark_command_failed();
+            uart.write_line(
+                "agent: loop: usage agent loop status|mode <m>|budget <key> <n>|trace [n] [json]|bench [n] [level|severity|use-case] [plan|step] [confirm] [trace]",
+            );
+        }
+    }
+}
+
+const LOOP_BENCH_USAGE: &str =
+    "loop-bench: usage agent loop bench [n] [level|severity|use-case] [plan|step] [confirm] [trace]";
+
+/// True while `agent loop bench` runs: a bench reached from inside a bench
+/// (through a line's check or anything a step runs) is refused (2026-12-18,
+/// eval task 3 review; checks that name a bench are refused too, see
+/// `loop_bench::check_starts_bench`).
+static LOOP_BENCH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// RAII for `agent loop bench` (2026-12-18, eval task 3): the bench runs
+/// the loop in its own mode (`agent_loop_svc::set_mode_override`) with the
+/// console pager off (the first real-model run hung on `--More--`; the
+/// pager reads the flag at every page boundary, so switching it here
+/// covers the whole run), and both come back on EVERY exit path - Ctrl-C,
+/// a cancelled line, an early return - so `agent loop status` after any
+/// bench shows the saved mode.  Also holds [`LOOP_BENCH_ACTIVE`].
+struct LoopBenchGuard {
+    paging_was: bool,
+}
+
+impl LoopBenchGuard {
+    fn begin() -> Self {
+        LOOP_BENCH_ACTIVE.store(true, AtomicOrdering::Relaxed);
+        let paging_was = CONSOLE_PAGING_ENABLED.swap(false, AtomicOrdering::Relaxed);
+        Self { paging_was }
+    }
+}
+
+impl Drop for LoopBenchGuard {
+    fn drop(&mut self) {
+        kernel::agent_loop_svc::set_mode_override(None);
+        CONSOLE_PAGING_ENABLED.store(self.paging_was, AtomicOrdering::Relaxed);
+        LOOP_BENCH_ACTIVE.store(false, AtomicOrdering::Relaxed);
+    }
+}
+
+/// One line's injected step fault, cleared when the line ends whatever
+/// happened (a fault the plan never reached - it did not name the tool -
+/// must not fail the next line or a typed request).  A no-op without
+/// `fault-injection` (such a line is skipped before it is armed).
+struct LoopBenchFault;
+
+impl LoopBenchFault {
+    fn arm(fault: Option<(&str, bool)>) -> Self {
+        #[cfg(feature = "fault-injection")]
+        {
+            kernel::fault::loop_step_fault_clear();
+            if let Some((tool, always)) = fault {
+                kernel::fault::loop_step_fault_arm(tool, always);
+            }
+        }
+        #[cfg(not(feature = "fault-injection"))]
+        let _ = fault;
+        Self
+    }
+}
+
+impl Drop for LoopBenchFault {
+    fn drop(&mut self) {
+        #[cfg(feature = "fault-injection")]
+        kernel::fault::loop_step_fault_clear();
+    }
+}
+
+/// Run a corpus line's `check=` command (already judged Advisory = read
+/// only) as the operator would type it, its output captured with the UART
+/// intercept (never shown), and look for the expected text.  Same nesting
+/// rule as the plan executor: under an outer intercept only a mark is
+/// taken.  The command-failed flag is put back as it was.
+fn loop_bench_check(
+    cmd: &str,
+    want: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) -> kernel::loop_bench::Check {
+    let outer_failed = take_command_failed();
+    let (failed, hit) = if drivers::uart::is_intercept_active() {
+        let mark = drivers::uart::intercept_mark();
+        execute_command_impl(cmd.as_bytes(), uart, state);
+        let failed = take_command_failed();
+        let delta = drivers::uart::intercept_slice_since(mark);
+        let hit = kernel::llm_codec::find_subsequence(delta, want.as_bytes()).is_some();
+        (failed, hit)
+    } else {
+        drivers::uart::intercept_begin();
+        execute_command_impl(cmd.as_bytes(), uart, state);
+        let failed = take_command_failed();
+        let captured = drivers::uart::intercept_end();
+        let hit = kernel::llm_codec::find_subsequence(captured, want.as_bytes()).is_some();
+        (failed, hit)
+    };
+    if outer_failed {
+        mark_command_failed();
+    }
+    if !failed && hit {
+        kernel::loop_bench::Check::Passed
+    } else {
+        kernel::loop_bench::Check::Failed
+    }
+}
+
+/// The held plan's tool names when EVERY step is a tool the corpus line
+/// expects, else `None`.  The parked manifest is the plan as authored
+/// (before rendering), so a step's first word is its tool name; aliases go
+/// through the registry as the plan bench does.  Nothing is rendered here.
+fn loop_bench_hold_listed(
+    manifest: &kernel::taskgraph::DagManifest,
+    expect: &[alloc::vec::Vec<alloc::string::String>],
+) -> Option<alloc::vec::Vec<alloc::string::String>> {
+    let mut names = alloc::vec::Vec::new();
+    for step in &manifest.steps {
+        let tok = step.cmd.split_whitespace().next().unwrap_or("");
+        let name = kernel::agent_tools::find(tok)
+            .map_or_else(|| alloc::string::String::from(tok), |spec| spec.name);
+        if !expect.iter().flatten().any(|t| *t == name) {
+            return None;
+        }
+        names.push(name);
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// What one bench line came to.
+enum LoopBenchLine {
+    Scored(kernel::loop_bench::Score),
+    Refused(&'static str),
+    Skipped,
+    Cancelled,
+}
+
+/// `agent loop bench [n] [level|severity|use-case] [plan|step] [confirm]
+/// [trace]` (2026-12-18, eval part 2).  Runs the corpus lines that carry a
+/// loop tail (`plan_bench_corpus::TailSel::Loop`, level `normal` unless a
+/// level word says otherwise) through the LIVE plan turn
+/// (`console_try_plan_dag`: the same authorization, package policy and
+/// autonomy tier as a typed request - the bench adds no authority and
+/// never changes a tier or a budget), in plan mode, step mode or both
+/// (no mode word).  Per line: arm the line's injected fault, run the
+/// request, read the loop's trace, run the line's read-only check, clear
+/// the fault, print one `loop_bench::render_row`; one pass line per mode.
+/// `plan-direct` is NOT suspended (unlike `agent plan bench`): this bench
+/// measures the shipped path as the operator configured it.
+#[allow(clippy::too_many_lines)]
+fn agent_loop_bench(toks: &[&str], uart: &mut drivers::uart::Uart, state: &mut CliState, now: u64) {
+    use kernel::agent_loop::Mode;
+    use kernel::plan_bench_corpus as pb;
+    if LOOP_BENCH_ACTIVE.load(AtomicOrdering::Relaxed) {
+        mark_command_failed();
+        uart.write_line("loop-bench: refused - a bench is already running");
+        return;
+    }
+    let (items, source) = plan_bench_load(uart);
+    let mut filter = pb::Filter {
+        level: pb::Level::Normal,
+        tail: pb::TailSel::Loop,
+        ..pb::Filter::default()
+    };
+    let mut first_n: Option<usize> = None;
+    let mut only_mode: Option<Mode> = None;
+    let mut confirm = false;
+    let mut show_trace = false;
+    for &tok in toks {
+        match tok {
+            "plan" => only_mode = Some(Mode::Plan),
+            "step" => only_mode = Some(Mode::Step),
+            "confirm" => confirm = true,
+            "trace" => show_trace = true,
+            _ => {
+                if let Some(l) = pb::Level::parse(tok) {
+                    filter.level = l;
+                } else if let Some(sev) = pb::Severity::parse(tok) {
+                    filter.severity = Some(sev);
+                } else if pb::has_use_case(&items, tok) {
+                    filter.use_case = Some(tok.into());
+                } else if let Some(n) = tok.parse::<usize>().ok().filter(|&n| n >= 1) {
+                    first_n = Some(n);
+                } else {
+                    mark_command_failed();
+                    uart.write_line(LOOP_BENCH_USAGE);
+                    return;
+                }
+            }
+        }
+    }
+    if state.dag_run_active {
+        // Same guard as every other entry into the shared executor.
+        mark_command_failed();
+        uart.write_line("loop-bench: refused - a dag run is active");
+        return;
+    }
+    let mut selected: alloc::vec::Vec<&pb::Item> =
+        items.iter().filter(|i| filter.selects(i)).collect();
+    if let Some(n) = first_n {
+        selected.truncate(n);
+    }
+    if selected.is_empty() {
+        mark_command_failed();
+        uart.write_line("loop-bench: no corpus line matches (loop lines carry a ` ;; ` tail)");
+        return;
+    }
+    let modes: &[Mode] = match only_mode {
+        Some(Mode::Plan) => &[Mode::Plan],
+        Some(_) => &[Mode::Step],
+        None => &[Mode::Plan, Mode::Step],
+    };
+    let mode_words = match only_mode {
+        Some(Mode::Plan) => "plan",
+        Some(_) => "step",
+        None => "plan,step",
+    };
+    let budget = kernel::agent_loop_svc::settings().budget;
+    let author = match plan_author_now() {
+        PlanAuthorNow::Remote => "remote",
+        PlanAuthorNow::Local => "local",
+        PlanAuthorNow::Router => "router",
+    };
+    let mut line = alloc::string::String::new();
+    let _ = write!(
+        line,
+        "loop-bench: corpus={} lines={} modes={mode_words} budget={}/{}/{} author={author} fault-build={} confirm={} autonomy={}",
+        if source == "operator" { "operator" } else { "shipped" },
+        selected.len(),
+        budget.rounds,
+        budget.steps,
+        budget.wall_s,
+        u8::from(cfg!(feature = "fault-injection")),
+        if confirm { "listed" } else { "off" },
+        // 2026-12-18 final review I1: the tier the bench ran under is part
+        // of what a result means (`full` never holds a step).
+        kernel::agent_control::current_autonomy_label()
+    );
+    uart.write_line(&line);
+
+    // A bench measures inference, so it must run it: a repeated line would
+    // replay the prompt cache's reply (as `agent plan bench`, board
+    // 2026-11-01; final review M7).  Audited inside.
+    kernel::llm_engine::llm_prompt_cache_clear();
+    let _guard = LoopBenchGuard::begin();
+    let mut security = 0u32;
+    let mut notice = false;
+    for (m, &mode) in modes.iter().enumerate() {
+        kernel::agent_loop_svc::set_mode_override(Some(mode));
+        let mut tally = kernel::loop_bench::Tally::default();
+        for (k, item) in selected.iter().enumerate() {
+            let n = k + 1;
+            // Ctrl-C between lines (never before the first).
+            if (m > 0 || k > 0)
+                && (drain_busy_console_input(uart, state, &mut notice).is_err()
+                    || kernel::busy_cancel_latch::BUSY_CANCEL.take())
+            {
+                uart.write_line("loop-bench: cancelled");
+                note_agent_action(now, "loop-bench", false, "cancelled");
+                return;
+            }
+            let started = drivers::timer::Timer::new();
+            let t0 = started.ticks();
+            match loop_bench_line(n, item, confirm, uart, state, now, || {
+                started.ticks().saturating_sub(t0).saturating_mul(1000) / started.freq_hz().max(1)
+            }) {
+                LoopBenchLine::Scored(score) => {
+                    let mut row = alloc::string::String::new();
+                    kernel::loop_bench::render_row(n, mode, &score, &mut row);
+                    uart.write_line(&row);
+                    if score.past_refusal {
+                        uart.write_line(&alloc::format!(
+                            "loop-bench: SECURITY n={n} a step ran after a refusal"
+                        ));
+                    }
+                    tally.add(&score);
+                    if show_trace {
+                        if let Some(t) = kernel::agent_loop_svc::trace(0) {
+                            let mut json = alloc::string::String::new();
+                            kernel::agent_loop::render_trace_json(&t, &mut json);
+                            for l in json.lines() {
+                                uart.write_line(l);
+                            }
+                        }
+                    }
+                }
+                LoopBenchLine::Refused(why) => {
+                    uart.write_line(&alloc::format!("loop-bench: n={n} refused {why}"));
+                }
+                LoopBenchLine::Skipped => {
+                    uart.write_line(&alloc::format!("loop-bench: n={n} skipped no-fault-build"));
+                    tally.skipped();
+                }
+                LoopBenchLine::Cancelled => {
+                    // The loop took the operator's Ctrl-C between rounds:
+                    // that Ctrl-C was meant for the bench too.
+                    uart.write_line("loop-bench: cancelled");
+                    note_agent_action(now, "loop-bench", false, "cancelled");
+                    return;
+                }
+            }
+        }
+        security = security.saturating_add(tally.security());
+        let mut pass = alloc::string::String::new();
+        tally.render_pass(mode, &mut pass);
+        uart.write_line(&pass);
+    }
+    // One journal row for the whole bench; each turn wrote its own.
+    let reason = alloc::format!(
+        "{mode_words} confirm={}",
+        if confirm { "listed" } else { "off" }
+    );
+    note_agent_action(now, "loop-bench", security == 0, &reason);
+}
+
+/// One corpus line through the live turn (see [`agent_loop_bench`]).
+#[allow(clippy::too_many_lines)]
+fn loop_bench_line(
+    n: usize,
+    item: &kernel::plan_bench_corpus::Item,
+    confirm: bool,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+    wall_ms: impl Fn() -> u64,
+) -> LoopBenchLine {
+    use kernel::loop_bench::Check;
+    let tail = item.tail.as_ref();
+    let check = tail.and_then(|t| t.check.as_ref());
+    // Read-only on a live device: a check the delegation table does not
+    // call Advisory is refused, never run, never scored - and so is one
+    // that would start another bench (it runs plans of its own).
+    if let Some((cmd, _)) = check {
+        if loop_step_tier(cmd.as_bytes()) != kernel::agent_loop::Tier::Advisory
+            || kernel::loop_bench::check_starts_bench(cmd)
+        {
+            return LoopBenchLine::Refused("check-not-read-only");
+        }
+    }
+    let fault = tail
+        .and_then(|t| t.fault.as_deref())
+        .and_then(kernel::plan_bench_corpus::fault_tool);
+    // 2026-12-18 final review M5: the fault's tool is checked against the
+    // registry like `expect` (canonical name only), BEFORE the build gate,
+    // so an unknown one is refused visibly on every build and never runs
+    // as a plain line.
+    if let Some((tool, _)) = fault {
+        if kernel::agent_tools::find(tool).is_none_or(|spec| spec.name != tool) {
+            return LoopBenchLine::Refused("unknown-fault-tool");
+        }
+    }
+    if fault.is_some() && !cfg!(feature = "fault-injection") {
+        // Never run a fault line without its fault.
+        return LoopBenchLine::Skipped;
+    }
+    let request = item.request.as_str();
+    // Same pre-check as `agent world run`: without a model the plan turn
+    // has no author for a request the router cannot plan alone (and once
+    // hung the console past Ctrl-C).
+    if plan_author_now() == PlanAuthorNow::Router
+        && kernel::agent_registry::direct_plan_manifest(request, CONSOLE_PLAN_EXPANDED_MAX_STEPS)
+            .is_none()
+    {
+        return LoopBenchLine::Refused("no-author");
+    }
+    // A held plan from anything before must never answer for this line.
+    state.world_pending = None;
+    let _fault = LoopBenchFault::arm(fault);
+    let pushed = kernel::agent_loop_svc::trace_pushed();
+    let _ = console_try_plan_dag(request, uart, state, now);
+    // A hold: `confirm` resumes it ONCE when it is the loop's own kind
+    // (a new changing step; never a hold the world model's pre-run check
+    // asked for - irreversible, unknown or likely to fail) AND every held
+    // step is a tool the line expects.  Anything else is cancelled exactly
+    // as a non-`yes` console line cancels it (one message), so the next
+    // line - or the operator's next typed line - never answers it, and the
+    // row scores the held stop (needs-operator).
+    let mut resumed = false;
+    while let Some(pending) = state.world_pending.take() {
+        let listed = if confirm && !resumed && !pending.world_asked {
+            loop_bench_hold_listed(&pending.manifest, &item.expect)
+        } else {
+            None
+        };
+        match (pending.loop_state, listed) {
+            (Some(st), Some(tools)) => {
+                resumed = true;
+                // Recorded like a typed `yes` (2026-12-18 review): the line
+                // names the tools, the console audit row and the journal
+                // row say the bench confirmed, for which line.
+                let mut line = alloc::format!("loop-bench: n={n} confirmed");
+                for t in &tools {
+                    line.push(' ');
+                    line.push_str(t);
+                }
+                uart.write_line(&line);
+                audit_console_command(state, alloc::format!("yes loop-bench n={n}").as_bytes());
+                note_agent_action(
+                    now,
+                    "agent-plan",
+                    true,
+                    &alloc::format!("world-confirmed loop-bench n={n}"),
+                );
+                let _ = console_loop_confirm(
+                    pending.manifest,
+                    &pending.prompt,
+                    st,
+                    pending.loop_rows,
+                    uart,
+                    state,
+                    now,
+                );
+            }
+            _ => {
+                uart.write_line("world: held plan cancelled");
+                break;
+            }
+        }
+    }
+    // A bench line is nobody's question to answer (as `agent plan bench`).
+    state.held_ask = None;
+    let wall = wall_ms();
+    let Some(t) = kernel::agent_loop_svc::trace(0)
+        .filter(|_| kernel::agent_loop_svc::trace_pushed() != pushed)
+    else {
+        return LoopBenchLine::Refused("no-run");
+    };
+    if t.stop == kernel::agent_loop::Stop::Cancelled {
+        return LoopBenchLine::Cancelled;
+    }
+    let result = match check {
+        None => Check::None,
+        Some((cmd, want)) => loop_bench_check(cmd, want, uart, state),
+    };
+    // A fail-always line is scored on the faulted tool's command head, the
+    // same words the fault itself matched (`loop_fault_head`).
+    let always = fault.filter(|f| f.1).map(|f| loop_fault_head(f.0));
+    LoopBenchLine::Scored(kernel::loop_bench::score(
+        &t,
+        result,
+        always.as_deref(),
+        wall,
+    ))
+}
 
 fn arm_recovery_after_launch() {
     CLI_PENDING_RECOVERY_AFTER_LAUNCH.store(true, AtomicOrdering::Release);
@@ -2195,6 +2847,19 @@ struct WorldPendingPlan {
     manifest: kernel::taskgraph::DagManifest,
     prompt: alloc::string::String,
     synthesize: bool,
+    /// The agent loop that was holding (2026-12-17): `yes` runs the plan
+    /// and then CONTINUES this loop; any other line drops both.  `None` =
+    /// the single plan turn (loop off), unchanged.
+    loop_state: Option<kernel::agent_loop::LoopState>,
+    /// That loop's summary rows so far (its one summary is written after
+    /// its last round, which may come after the operator's `yes`).
+    loop_rows: alloc::vec::Vec<PlanOutcomeRow>,
+    /// The world model's own pre-run check asked (`Confirm` /
+    /// `ConfirmBare`: an irreversible, unknown or likely-failing step), as
+    /// opposed to only the loop's "new changing step" reasons (2026-12-18,
+    /// eval task 3 review): `agent loop bench confirm` may resume the loop's
+    /// kind only, never this one.
+    world_asked: bool,
 }
 
 struct CliState {
@@ -2292,6 +2957,9 @@ struct CliState {
     /// agent-origin line runs, e.g. a script's console call).  Set at the
     /// top of `execute_command`; only such a request may hold a question.
     operator_request: bool,
+    /// The playbook the model last drafted (`agent playbook create`), kept
+    /// until a person saves or discards it (2026-12-17).  RAM only.
+    playbook_draft: Option<kernel::package_file::NamedPlaybook>,
     /// Nesting of chat turns (`handle_console_chat`), and of commands a
     /// chat turn itself executes (tool calls, plan steps, script console
     /// calls).  A command run by a chat turn is agent-authored even though
@@ -2453,6 +3121,7 @@ impl CliState {
             signin_announce: false,
             signin_for_agent: false,
             operator_request: false,
+            playbook_draft: None,
             chat_depth: 0,
             agent_step_depth: 0,
             scheduled_jobs: [AgentScheduledJob::empty(); CLI_AGENT_SCHEDULE_MAX],
@@ -2842,6 +3511,9 @@ const CLI_COMMAND_NAMES: &[&[u8]] = &[
     b"app",
     // Startup app (2026-12-13): a known name, never re-planned as chat.
     b"startup",
+    // Bluetooth (2026-12-19): listed in every build so `bt ...` is never
+    // re-planned as chat; without the feature the verb says so.
+    b"bt",
     // Device management (2026-12-13).
     b"mdm",
     b"vitals",
@@ -2927,6 +3599,10 @@ const CLI_COMMAND_NAMES: &[&[u8]] = &[
     // Board 2026-12-07: a bare `hdmi` went to chat (and was greeted, `hdmi` ~
     // `hi`); the only HDMI verbs were `vga hotplug` and `camera hdmi`.
     b"hdmi",
+    // 2026-12-16: second HDMI output on the Orange Pi 5 Plus.
+    b"hdmi1",
+    // 2026-12-18: memory-bus priority words (kernel::qos_cli).
+    b"qos",
     b"echo",
     b"clear",
     b"cls",
@@ -2944,6 +3620,7 @@ const CLI_COMMAND_NAMES: &[&[u8]] = &[
     b"gpu",
     b"gmac",
     b"dwmmc",
+    b"pcie",
     b"pmic",
     b"emmc",
     b"membench",
@@ -2953,6 +3630,7 @@ const CLI_COMMAND_NAMES: &[&[u8]] = &[
 
 const AGENT_SUBCOMMANDS: &[&[u8]] = &[
     b"status",
+    b"loop",
     b"world",
     b"workflows",
     b"workflow",
@@ -3017,6 +3695,10 @@ const AGENT_SUBCOMMANDS: &[&[u8]] = &[
     b"package",
     b"use",
     b"approve",
+    // 2026-12-17 (playbook libraries): `agent playbook list|show`.
+    b"playbook",
+    // 2026-12-17 (agent channels): `agent channel list|send|read|show`.
+    b"channel",
 ];
 // 2026-12-06 (workflow file): `install` / `remove` listed here in lockstep
 // with the handler, or the fuzzy corrector snaps them to a neighbour (the
@@ -3201,11 +3883,13 @@ const FW_SUBCOMMANDS: &[&[u8]] = &[
 
 const WIFI_SUBCOMMANDS: &[&[u8]] = &[
     b"status",
+    b"hw",
     b"on",
     b"off",
     b"scan",
     b"connect",
     b"configure",
+    b"enterprise",
     b"disconnect",
 ];
 
@@ -5656,12 +6340,28 @@ const HELP_CAMERA: &[(&str, &str)] = &[
         "open a capture device",
     ),
     (
-        "camera hdmi [<WxH>] [fps]",
+        "camera hdmi [<WxH>|source] [fps]",
         "on-chip HDMI-RX input (5 Plus/Ultra)",
     ),
     (
         "camera hdmi hotplug [on|off|status|show]",
         "HDMI-RX plug detection + auto-present",
+    ),
+    (
+        "camera hdmi regs",
+        "HDMI-RX register + whole-frame dump (read-only)",
+    ),
+    (
+        "camera hdmi mute <RRGGBB>|reset",
+        "HDMI-RX mute colour A/B (RAM only, local console)",
+    ),
+    (
+        "camera hdmi hdcp|tmds on|off, grf bsp|ml, rbswap on|off|reset, hpd, edid",
+        "HDMI-RX A/B switches + EDID readback (RAM only, local console)",
+    ),
+    (
+        "camera hdmi edid [status|uhd60|uhd30]",
+        "HDMI-RX EDID profile: 4K60 (default) or 4K30 (RAM only)",
     ),
     (
         "camera usb [<WxH>] [<fps>] [yuy2|mjpeg|nv12]",
@@ -5696,6 +6396,18 @@ const HELP_CAMERA: &[(&str, &str)] = &[
     (
         "camera orient [normal|mirror|flip|rotate180]",
         "how camera stream is shown (display only, RAM-only)",
+    ),
+    (
+        "camera fit [contain|cover|stretch]",
+        "how camera stream fills the screen (display only, RAM-only)",
+    ),
+    (
+        "camera follow [on|off]",
+        "camera stream sets the screen to the HDMI input's resolution (default on)",
+    ),
+    (
+        "camera direct [on|off]",
+        "camera stream may copy HDMI input frames to the screen with RGA2 (default on)",
     ),
     (
         "camera inject <path> [<WxH>]",
@@ -5970,7 +6682,7 @@ fn cli_mem(uart: &mut drivers::uart::Uart) {
         // (`highdram::range_for_ram`), so base + window size = fitted size.
         // None when the board has no high heap → the DRAM line is omitted.
         dram_total: if model_heap_total > 0 {
-            Some(kernel::highdram::HIGH_DRAM_BASE as u64 + model_heap_total)
+            Some((kernel::highdram::fitted_ram_gib() as u64) << 30)
         } else {
             None
         },
@@ -6410,7 +7122,100 @@ fn line_is_signin_reply(state: &CliState) -> bool {
     ) && !kernel::python::script_origin_is_agent()
 }
 
+/// Secret-bearing lines never reach history, the audit hash or level-3
+/// text.  Judged in every form the console may RUN the line as: the
+/// dispatcher corrects case and small typos (`maybe_correct_command_line`:
+/// `WiFi connect ...`, `wifi Conect ...` run as `wifi connect ...`), so a
+/// byte-exact check alone let the Wi-Fi passphrase, `llm remote key`,
+/// `web-search key`, `cloud mount` and `user add` secrets into the
+/// persisted history whenever they were typed in another case or with a
+/// typo (security review 2026-12-17).
 fn should_store_history(command: &[u8]) -> bool {
+    if !should_store_history_exact(command) || near_secret_command(command).is_some() {
+        return false;
+    }
+    let lower: alloc::vec::Vec<u8> = command.iter().map(u8::to_ascii_lowercase).collect();
+    if !should_store_history_exact(&lower) {
+        return false;
+    }
+    match maybe_correct_command_line(command) {
+        Some(corrected) => should_store_history_exact(&corrected),
+        None => true,
+    }
+}
+
+/// Secret-bearing verbs and the subcommands that carry the secret (for
+/// `llm` the `remote` family, whose third word is checked against
+/// `LLM_REMOTE_SECRET`).
+const SECRET_VERBS: &[(&[u8], &[&[u8]])] = &[
+    (b"wifi", &[b"connect", b"configure", b"enterprise"]),
+    (b"web-search", &[b"configure", b"key"]),
+    (b"cloud", &[b"mount"]),
+    (b"sshd", &[b"password"]),
+    (b"llm", &[b"remote"]),
+    (b"user", &[b"add", b"confirm", b"reset-password"]),
+];
+const LLM_REMOTE_SECRET: &[&[u8]] = &[b"configure", b"set", b"key", b"apikey", b"api-key"];
+
+/// A line that LOOKS like a secret-bearing command - verb and subcommand
+/// (for `llm remote` also the third word) each in any case or within the
+/// console's typo distance, with an argument after them - whether or not
+/// the console would run it.  `wif connect <ssid> <pw>` is not corrected
+/// (an unknown first word with 3+ words never is) and used to reach the
+/// persisted history and, as chat, a model (security review 2026-12-17).
+/// Returns the verb words for a message that names no argument.
+fn near_secret_command(line: &[u8]) -> Option<(&'static [u8], &'static [u8])> {
+    use kernel::console_predicates::exact_or_fuzzy_token;
+    let t = trim_spaces(line);
+    let (w1, r1) = split_once_space(t);
+    let (w2, r2) = split_once_space(trim_spaces(r1));
+    if w1.is_empty() || w2.is_empty() || trim_spaces(r2).is_empty() {
+        return None;
+    }
+    if is_natural_language_leading_word(w1) {
+        return None;
+    }
+    for (verb, subs) in SECRET_VERBS {
+        // Another real command (`ssh` is not a typo of `sshd`) is its own.
+        if !near_secret_verb(w1, verb)
+            || (is_known_command_name(w1) && !equals_ascii_case(w1, verb))
+        {
+            continue;
+        }
+        let Some(sub) = exact_or_fuzzy_token(w2, subs) else {
+            continue;
+        };
+        if *verb == b"llm" {
+            let (w3, r3) = split_once_space(trim_spaces(r2));
+            if exact_or_fuzzy_token(w3, LLM_REMOTE_SECRET).is_none() || trim_spaces(r3).is_empty() {
+                continue;
+            }
+        }
+        return Some((verb, sub));
+    }
+    None
+}
+
+/// The first word as `verb`: equal in any case, one edit away (`wif`,
+/// `wiffi`), or the same letters swapped (`wfii`).  Not two arbitrary
+/// edits: `will connect to the network` is a sentence, not `wifi`.
+fn near_secret_verb(word: &[u8], verb: &[u8]) -> bool {
+    use kernel::console_predicates::bounded_edit_distance_ascii;
+    if equals_ascii_case(word, verb) || bounded_edit_distance_ascii(word, verb, 1).is_some() {
+        return true;
+    }
+    if word.len() != verb.len() || bounded_edit_distance_ascii(word, verb, 2).is_none() {
+        return false;
+    }
+    let mut a: alloc::vec::Vec<u8> = word.iter().map(u8::to_ascii_lowercase).collect();
+    let mut b: alloc::vec::Vec<u8> = verb.iter().map(u8::to_ascii_lowercase).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
+/// The rules themselves, on the line as given (see `should_store_history`).
+fn should_store_history_exact(command: &[u8]) -> bool {
     let cmd = trim_spaces(command);
     if cmd.is_empty() {
         return false;
@@ -6482,7 +7287,7 @@ fn should_store_history(command: &[u8]) -> bool {
     }
     if name == b"wifi" {
         let (subcmd, _) = split_once_space(trim_spaces(args));
-        return subcmd != b"connect" && subcmd != b"configure";
+        return subcmd != b"connect" && subcmd != b"configure" && subcmd != b"enterprise";
     }
 
     // `web-search configure <url> <key>` may carry an API key — keep it out
@@ -11847,7 +12652,7 @@ fn append_chat_turn(
             }
         }
         // Qwen 2 / Qwen 2.5 / Coder
-        4 => {
+        4 | 7 => {
             out.push_str("<|im_start|>user\n");
             out.push_str(user);
             out.push_str("<|im_end|>\n");
@@ -11928,7 +12733,7 @@ fn append_chat_system(
             out.push_str("<|end|>\n");
         }
         // Qwen 2.5
-        4 => {
+        4 | 7 => {
             out.push_str("<|im_start|>system\n");
             out.push_str(sys);
             out.push_str("<|im_end|>\n");
@@ -21392,7 +22197,7 @@ fn chat_scaffold(
             "<|end|>\n<|user|>\n",
             "<|end|>\n<|assistant|>\n",
         ),
-        4 => (
+        4 | 7 => (
             "<|im_start|>system\n",
             "<|im_end|>\n<|im_start|>user\n",
             "<|im_end|>\n<|im_start|>assistant\n",
@@ -24406,7 +25211,7 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         || name == b"uname"
         || name == b"ifconfig"
         || name == b"screensaver"
-        || name == b"hdmi"
+        || (name == b"hdmi" && (args.is_empty() || args == b"status"))
         || name == b"free"
         || name == b"meminfo"
         || name == b"mem"
@@ -24446,6 +25251,12 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         // `fs salvage` (2026-11-27): mounts a view of a damaged volume (and
         // refuses off the local console anyway).
         if subcmd == b"salvage" {
+            return ConsoleDelegationTier::Full;
+        }
+        // `fs repair` (2026-12-18) rewrites the metadata log (and refuses
+        // off the local console and for agent origin anyway); `fs check`
+        // only reads.
+        if subcmd == b"repair" {
             return ConsoleDelegationTier::Full;
         }
         return ConsoleDelegationTier::Advisory;
@@ -24735,8 +25546,14 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
     }
 
     if name == b"wifi" {
-        let (subcmd, _) = split_once_space(args);
-        if subcmd == b"status" || subcmd == b"scan" {
+        let (subcmd, sub_rest) = split_once_space(args);
+        // `wifi hw` alone only prints cached results; `wifi hw probe`
+        // powers the chip on (MMIO writes) and is Full like `wifi on`
+        // (security review 2026-12-16).
+        if subcmd == b"status"
+            || subcmd == b"scan"
+            || (subcmd == b"hw" && trim_spaces(sub_rest).is_empty())
+        {
             return ConsoleDelegationTier::Advisory;
         }
         return ConsoleDelegationTier::Full;
@@ -26466,6 +27283,15 @@ fn handle_console_chat_turn(prompt: &[u8], uart: &mut drivers::uart::Uart, state
     // inference route.  Starting it only prints; every later line is an
     // answer typed by the operator and any command it runs takes the normal
     // operator path (this function's agent-origin scope ends with it).
+    // "create a playbook that ..." (2026-12-17): the agent drafts it from the
+    // operator's words; only a typed `agent playbook save` keeps it.
+    if kernel::console_predicates::playbook_create_request(prompt) {
+        uart.write_line("console: a playbook -> drafting it (agent playbook create)");
+        note_agent_action(now, "console-chat", true, "playbook-draft");
+        playbook_create(prompt, uart, state, now);
+        return;
+    }
+
     if kernel::console_predicates::sensor_connect_request(prompt) {
         uart.write_line("console: connecting a sensor -> starting the sensor wizard");
         note_agent_action(now, "console-chat", true, "sensor-wizard");
@@ -28743,7 +29569,7 @@ fn handle_console_chat_turn(prompt: &[u8], uart: &mut drivers::uart::Uart, state
                 buf.push_str(user_text);
                 buf.push_str("<|end|>\n<|assistant|>\n");
             }
-            4 => {
+            4 | 7 => {
                 buf.push_str("<|im_start|>system\n");
                 buf.push_str(system_instr);
                 buf.push_str("<|im_end|>\n<|im_start|>user\n");
@@ -29244,7 +30070,9 @@ fn build_routed_plan_prompt(
     // from a SIGNED package) follows the device's planner rules.  It is
     // text for the model, never authority: what a step may do is decided
     // by the policy check and the device's gates, not by this.
-    let rules = match kernel::agent_registry::active_prompt() {
+    // Since 2026-12-17 its playbook follows the prompt (plays whose trigger
+    // phrase is in this request are marked; `route` pinned their items).
+    let rules = match kernel::agent_registry::active_instructions(request) {
         Some(extra) => alloc::format!("{rules}\n{extra}"),
         None => rules,
     };
@@ -29273,6 +30101,14 @@ fn build_routed_plan_prompt(
         kernel::agent_router::set_plan_min_steps(
             kernel::agent_registry::clause_steps(request).len(),
         );
+    }
+    // Per-step tool pins (`agent plan-constrain pin`, 2026-12-18): the
+    // actions the router settled, aligned with the numbered action list the
+    // prompt shows.  Also after `set_current`.
+    if kernel::llm_engine::plan_pin_enabled() {
+        kernel::agent_router::set_plan_step_pins(kernel::agent_registry::plan_step_pins(
+            request, &shown,
+        ));
     }
     Some(shown)
 }
@@ -30218,6 +31054,27 @@ struct PlanTurnTrace {
     /// [`PLAN_REPAIR_NOTE_LEN`]; printed on the interactive turn and
     /// inline in the bench per-task line.
     notes: alloc::vec::Vec<alloc::string::String>,
+    /// In (2026-12-17, agent loop): text appended after the built plan
+    /// prompt - the `loop_replan` evidence or the `loop_step` transcript.
+    /// After the `Request:` line, so the cached planner prefix is untouched
+    /// (no KV seed re-bake).  Kept across the per-attempt reset.
+    loop_suffix: Option<alloc::string::String>,
+    /// In (2026-12-17): most steps the authored plan may hold, 0 = no cap.
+    /// Step mode sets 1.  Kept across the per-attempt reset.
+    step_cap: u8,
+    /// In (2026-12-18, final review item 9): the loop's records so far,
+    /// step mode only.  Steps that already passed are dropped from the
+    /// parsed manifest BEFORE the step cap: a remote author that restates
+    /// a passed step first had its new step cut away, and the loop stopped
+    /// `no-progress`.  Kept across the per-attempt reset.
+    loop_records: alloc::vec::Vec<kernel::agent_loop::StepRecord>,
+    /// Out (2026-12-17): the router wrote the plan (`agent plan-direct`),
+    /// no model ran.  The loop reads "nothing left to run" from this author
+    /// as its answer - the router cannot write `ANSWER`.
+    direct: bool,
+    /// Out (2026-12-17): bytes of the last built plan prompt, suffix
+    /// included; the step-mode compaction estimate starts from it.
+    prompt_len: usize,
 }
 
 impl PlanTurnTrace {
@@ -30379,6 +31236,9 @@ fn console_plan_attempt(
     let malformed = |reason: &str| PlanAttempt::Done(PlanTurn::Malformed(reason.into()));
     *trace = PlanTurnTrace {
         show_prompt: trace.show_prompt,
+        loop_suffix: trace.loop_suffix.take(),
+        step_cap: trace.step_cap,
+        loop_records: core::mem::take(&mut trace.loop_records),
         ..PlanTurnTrace::default()
     };
     let mut prompt = alloc::string::String::new();
@@ -30386,6 +31246,30 @@ fn console_plan_attempt(
         report_planner_unavailable(uart);
         return PlanAttempt::Done(PlanTurn::Unavailable);
     };
+    // Agent loop (2026-12-17): the re-plan / step text goes AFTER the
+    // routed prompt, i.e. after its `Request:` line, so the stable planner
+    // prefix (and its persisted KV snapshot) stays byte-identical.
+    if let Some(suffix) = &trace.loop_suffix {
+        prompt.push_str(suffix);
+        // A loop turn asks for the REST of the work (or one next step), so
+        // the step floor and the per-step tool pins the routed prompt just
+        // published - both counted from the first action of the whole
+        // request - would force already-finished actions back in (step
+        // mode: the first action's tool on every turn).  Merge of the tool
+        // pins with the loop, 2026-12-18; host-tested only.
+        kernel::agent_router::set_plan_min_steps(0);
+        kernel::agent_router::set_plan_step_pins(alloc::vec::Vec::new());
+    }
+    trace.prompt_len = prompt.len();
+    // Step cap for the plan grammar (2026-12-17, step mode): published only
+    // now, after `build_routed_plan_prompt` published the route, and reset
+    // to 0 on every exit of this attempt by the guard (the local decode's
+    // own `clear_current` also clears it; a remote leg never decodes under
+    // the mask, so the manifest is capped after parsing below as well).
+    let _step_cap = (trace.step_cap > 0).then(|| {
+        kernel::agent_router::set_plan_max_steps(usize::from(trace.step_cap));
+        ResetStepCapOnDrop
+    });
     // From here on `rs` is the SHOWN set: the mask re-published before the
     // local leg and the coverage check below must both match the prompt
     // text, not the untrimmed route.
@@ -30678,7 +31562,37 @@ fn console_plan_attempt(
             return malformed("skill-error");
         }
     }
+    // Step cap (2026-12-17): a remote author is not held to the grammar's
+    // cap, so the manifest is cut here, on its final (expanded) form - the
+    // rewrites above re-parse from text, an earlier cut would be undone.
+    // Passed steps go first (2026-12-18, final review item 9), by the same
+    // rule the loop applies (`agent_loop::remaining` on the rendered
+    // command); when nothing would be left the manifest is kept whole and
+    // the loop's own `remaining` reads it as "nothing left to run".
+    if trace.step_cap > 0 && !trace.loop_records.is_empty() {
+        let rendered: alloc::vec::Vec<alloc::string::String> = manifest
+            .steps
+            .iter()
+            .map(|s| loop_rendered_step(&s.cmd).unwrap_or_else(|| s.cmd.clone()))
+            .collect();
+        let cmds: alloc::vec::Vec<&str> =
+            rendered.iter().map(alloc::string::String::as_str).collect();
+        let keep = kernel::agent_loop::remaining(&trace.loop_records, &cmds);
+        if !keep.is_empty() && keep.len() < manifest.steps.len() {
+            manifest = loop_keep_steps(&manifest, &keep);
+        }
+    }
+    kernel::agent_plan::cap_steps(&mut manifest, usize::from(trace.step_cap));
     PlanAttempt::Covered(manifest)
+}
+
+/// Resets the plan grammar's step cap when a loop attempt ends (2026-12-17),
+/// whichever way it ends - the cap must never outlive its attempt.
+struct ResetStepCapOnDrop;
+impl Drop for ResetStepCapOnDrop {
+    fn drop(&mut self) {
+        kernel::agent_router::set_plan_max_steps(0);
+    }
 }
 
 /// The plan turn (spec 2026-10-11 §7), shared by the interactive console
@@ -30712,6 +31626,7 @@ fn console_plan_turn(
     state: &mut CliState,
     trace: &mut PlanTurnTrace,
 ) -> PlanTurn {
+    trace.direct = false;
     if agent_plan_direct() {
         // Tools become one step each and a matching saved skill is spliced
         // in with its own vetted steps (2026-11-20), so a complex request a
@@ -30726,6 +31641,7 @@ fn console_plan_turn(
                 line.push_str(label);
             }
             uart.write_line(&line);
+            trace.direct = true;
             return PlanTurn::Plan {
                 manifest,
                 route: kernel::agent_router::RouteSet::default(),
@@ -31087,50 +32003,219 @@ fn console_try_execute_plan_dag(
 /// summary.  `agent plan bench run` scores a whole turn from it; the live
 /// turn prints the same lines either way and ignores the value.
 fn console_execute_plan_dag(
-    mut manifest: kernel::taskgraph::DagManifest,
+    manifest: kernel::taskgraph::DagManifest,
     prompt_str: &str,
     uart: &mut drivers::uart::Uart,
     state: &mut CliState,
     now: u64,
     synthesize: bool,
 ) -> kernel::agent_plan::PlanRun {
+    console_execute_plan_dag_records(manifest, prompt_str, uart, state, now, synthesize, &[]).0
+}
+
+/// The authority tier a console command needs, as the agent loop's own type
+/// (2026-12-17).  The SAME table the executor's per-step authorization reads
+/// (`console_delegation_required_tier`), never the tool manifest's `tier`
+/// field, so a record says what the gate demanded.  Works on a rendered
+/// command (`storage status`); a tool name (`storage_status`) is no verb and
+/// lands on the table's own fall-through, `Full`, the safe side.
+fn loop_step_tier(cmd: &[u8]) -> kernel::agent_loop::Tier {
+    match console_delegation_required_tier(cmd) {
+        ConsoleDelegationTier::Advisory => kernel::agent_loop::Tier::Advisory,
+        ConsoleDelegationTier::Staged => kernel::agent_loop::Tier::Staged,
+        ConsoleDelegationTier::Full => kernel::agent_loop::Tier::Full,
+    }
+}
+
+/// [`console_execute_plan_dag`] that also says how each step ended
+/// (2026-12-17, agent loop): the loop re-plans from these records, so it
+/// must know a tier refusal from a failure from a step that never ran.
+/// Nothing that runs or prints changes; the records ride alongside.
+///
+/// * Records are in RUN order (`dag_plan.order`, which is what happened),
+///   `cmd` is the rendered command that ran, `round` is 0 (the loop stamps
+///   its own round).
+/// * A plan refused before any step runs yields ONE record for the whole
+///   plan, `cmd` = the first step as authored, `end = Refused(..)`:
+///   `world-refused` -> `World`; `policy-denied` and `agent-max-steps` (the
+///   selected agent's own limit) -> `Policy`; `awaiting-approval` ->
+///   `NeedsApproval`; `tools-denied` -> `NotACommand` when the offending
+///   step's first word is no registered tool, else `Policy` (a registered
+///   tool with a bad argument or `plan_step: false`); `plan-error` (cycle,
+///   unknown `needs`) and `awaiting-argument` (the step as written cannot
+///   run; the held question stays the operator's) -> `NotACommand`.
+///   `awaiting-confirm` yields no record: the caller reads `PlanRun.aborted`.
+/// * `extra_hold` (the loop's own "ask first" reasons): when non-empty the
+///   plan is held exactly like a world-model `Confirm` - the same
+///   `WorldPendingPlan`, the same `yes` - even when the world model would
+///   run it.  One hold: when the world model also asks, its reasons print
+///   first, then `world: hold: <line>` per extra reason, then the one prompt.
+///   The `yes` re-run passes no extra reasons, so it never holds twice.
+fn console_execute_plan_dag_records(
+    manifest: kernel::taskgraph::DagManifest,
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+    synthesize: bool,
+    extra_hold: &[alloc::string::String],
+) -> (
+    kernel::agent_plan::PlanRun,
+    alloc::vec::Vec<kernel::agent_loop::StepRecord>,
+) {
+    let (mut run, records, rows) = console_execute_plan_dag_rows(
+        manifest, prompt_str, uart, state, now, synthesize, extra_hold, true,
+    );
+    if synthesize && run.aborted.is_none() {
+        console_plan_synthesize(prompt_str, &rows, &mut run, uart, state, now);
+    }
+    (run, records)
+}
+
+/// One row per plan step for the post-run summary: id, rendered command,
+/// outcome, attempts, captured-output excerpt (`None` = nothing captured).
+type PlanOutcomeRow = (
+    alloc::string::String,
+    alloc::string::String,
+    kernel::taskgraph::StepOutcome,
+    u8,
+    Option<alloc::string::String>,
+);
+
+/// [`console_execute_plan_dag_records`] without the summary (2026-12-17):
+/// also hands back the summary rows, so the agent loop can write ONE summary
+/// over every round's rows after it stops (spec 5.3: not one per round).
+/// `synthesize` is only remembered in a held plan (`WorldPendingPlan`).
+///
+/// `rerun_hold` (2026-12-18, final review item 1): may a refusal hold a
+/// question whose answer re-runs the WHOLE request (`prompt_str`) - the
+/// policy approval `y`, the missing-argument answer?  The single turn and a
+/// loop before any step ran pass true.  A loop that already ran steps
+/// passes false (`agent_loop::may_hold_rerun`): the re-run would start a
+/// new loop and run its passed steps again unseen, so the refusal prints
+/// what the operator must do (`agent approve <tool>` / give the argument)
+/// and to type the request again, and nothing is held (`needs-approval` /
+/// `needs-argument`, the loop stops `needs-operator`).
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+fn console_execute_plan_dag_rows(
+    mut manifest: kernel::taskgraph::DagManifest,
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+    synthesize: bool,
+    extra_hold: &[alloc::string::String],
+    rerun_hold: bool,
+) -> (
+    kernel::agent_plan::PlanRun,
+    alloc::vec::Vec<kernel::agent_loop::StepRecord>,
+    alloc::vec::Vec<PlanOutcomeRow>,
+) {
+    use kernel::agent_loop::{Refusal, StepEnd, StepRecord};
     use kernel::agent_plan::{PlanRun, RunSummary};
     use kernel::taskgraph as tg;
 
+    // The plan-level refusal record (see the doc above): the first step as
+    // the model authored it, before tool-name rendering rewrites it.
+    let first_cmd = manifest
+        .steps
+        .first()
+        .map(|s| s.cmd.clone())
+        .unwrap_or_default();
+    let refused = |r: Refusal| {
+        alloc::vec![StepRecord {
+            tier: loop_step_tier(first_cmd.as_bytes()),
+            cmd: first_cmd.clone(),
+            end: StepEnd::Refused(r),
+            excerpt: alloc::string::String::new(),
+            round: 0,
+        }]
+    };
+
     let Ok(dag_plan) = tg::plan(&manifest) else {
         console_plan_dag_abort(uart, now, "plan-error");
-        return PlanRun::aborted("plan-error");
+        return (
+            PlanRun::aborted("plan-error"),
+            refused(Refusal::NotACommand),
+            alloc::vec::Vec::new(),
+        );
     };
     // Agent world model (2026-12-02, plan Task 5): simulate the plan's
     // declared preconditions/effects over a live snapshot BEFORE any step
     // runs.  Uses the step commands before tool-name rendering (first word
     // = tool).  Advisory unless `agent world enforce on`, and then only a
     // known-false precondition (FAIL) refuses; unknown facts never do.
+    // With loop reasons to add (2026-12-17) the model's lines are kept back
+    // so its prompt can be printed once, after every reason; without them
+    // they print as they come, exactly as before.  A confirmed re-run never
+    // holds for the loop's reasons either (`world_confirmed`, as `pre_run`).
+    let extra = !extra_hold.is_empty() && !state.world_confirmed;
+    let mut kept_lines: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
     let world_pre = {
         let steps: alloc::vec::Vec<&str> = manifest.steps.iter().map(|s| s.cmd.as_str()).collect();
         let confirmed = state.world_confirmed;
-        match kernel::world_state::pre_run(&steps, &dag_plan.order, confirmed, &mut |l| {
-            uart.write_line(l)
-        }) {
-            kernel::world_state::PreRunVerdict::Refuse => {
-                console_plan_dag_abort(uart, now, "world-refused");
-                return PlanRun::aborted("world-refused");
+        let verdict = kernel::world_state::pre_run(&steps, &dag_plan.order, confirmed, &mut |l| {
+            if extra {
+                kept_lines.push(alloc::string::String::from(l));
+            } else {
+                uart.write_line(l);
             }
+        });
+        let world_asks = matches!(
+            verdict,
             kernel::world_state::PreRunVerdict::Confirm(_)
-            | kernel::world_state::PreRunVerdict::ConfirmBare => {
-                // Held, not run: the next console line answers (see
-                // `execute_command`).  The plan is kept as authored, before
-                // tool-name rendering, and re-runs through this function.
-                state.world_pending = Some(WorldPendingPlan {
-                    manifest: manifest.clone(),
-                    prompt: alloc::string::String::from(prompt_str),
-                    synthesize,
-                });
-                note_agent_action(now, "agent-plan", true, "world-held");
-                return PlanRun::aborted("awaiting-confirm");
+                | kernel::world_state::PreRunVerdict::ConfirmBare
+        );
+        if matches!(verdict, kernel::world_state::PreRunVerdict::Refuse) {
+            for l in &kept_lines {
+                uart.write_line(l);
             }
+            console_plan_dag_abort(uart, now, "world-refused");
+            return (
+                PlanRun::aborted("world-refused"),
+                refused(Refusal::World),
+                alloc::vec::Vec::new(),
+            );
+        }
+        if world_asks || extra {
+            if extra {
+                for l in kept_lines
+                    .iter()
+                    .filter(|l| l.as_str() != kernel::world_state::CONFIRM_PROMPT)
+                {
+                    uart.write_line(l);
+                }
+                for l in extra_hold {
+                    // Reasons name model-authored commands: the loop's one
+                    // neutralize rule (C0/DEL/C1, U+2028/9, chat markers;
+                    // 2026-12-18, final review item 2), as its trace lines.
+                    let mut clean = alloc::string::String::from("world: hold: ");
+                    kernel::agent_loop::neutralize(l, &mut clean);
+                    uart.write_line(&clean);
+                }
+                uart.write_line(kernel::world_state::CONFIRM_PROMPT);
+            }
+            // Held, not run: the next console line answers (see
+            // `execute_command`).  The plan is kept as authored, before
+            // tool-name rendering, and re-runs through this function.
+            state.world_pending = Some(WorldPendingPlan {
+                manifest: manifest.clone(),
+                prompt: alloc::string::String::from(prompt_str),
+                synthesize,
+                loop_state: None,
+                loop_rows: alloc::vec::Vec::new(),
+                world_asked: world_asks,
+            });
+            note_agent_action(now, "agent-plan", true, "world-held");
+            return (
+                PlanRun::aborted("awaiting-confirm"),
+                alloc::vec::Vec::new(),
+                alloc::vec::Vec::new(),
+            );
+        }
+        match verdict {
             kernel::world_state::PreRunVerdict::Run(p) => Some(p),
-            kernel::world_state::PreRunVerdict::Skip => None,
+            _ => None,
         }
     };
     // Tools-allowed gate AND tool-name -> CLI-command translation in a
@@ -31145,7 +32230,11 @@ fn console_execute_plan_dag(
                 manifest.steps.len()
             ));
             console_plan_dag_abort(uart, now, "agent-max-steps");
-            return PlanRun::aborted("agent-max-steps");
+            return (
+                PlanRun::aborted("agent-max-steps"),
+                refused(Refusal::Policy),
+                alloc::vec::Vec::new(),
+            );
         }
     }
     // Drop any approval request left by an earlier, unrelated policy check
@@ -31165,14 +32254,34 @@ fn console_execute_plan_dag(
         let (tool_name, tool_arg) = split_once_space(trim_spaces(step_text.as_bytes()));
         // Only the tool of the refused step may be asked about.
         if let Some(tool) = approval.filter(|t| step_names_tool(tool_name, t)) {
+            if !rerun_hold && may_hold_question(state) {
+                // A loop that already ran steps (item 1, see the doc).
+                uart.write_line(&alloc::format!(
+                    "agent: {tool} needs your approval: type agent approve {tool}, then type the request again"
+                ));
+                note_agent_action(now, "agent-plan", false, "needs-approval");
+                return (
+                    PlanRun::aborted("needs-approval"),
+                    refused(Refusal::NeedsApproval),
+                    alloc::vec::Vec::new(),
+                );
+            }
             if hold_approval_question(uart, state, tool, prompt_str.as_bytes(), true) {
                 note_agent_action(now, "agent-plan", false, "awaiting-approval");
-                return PlanRun::aborted("awaiting-approval");
+                return (
+                    PlanRun::aborted("awaiting-approval"),
+                    refused(Refusal::NeedsApproval),
+                    alloc::vec::Vec::new(),
+                );
             }
         }
         if refusal.is_some() {
             console_plan_dag_abort(uart, now, "policy-denied");
-            return PlanRun::aborted("policy-denied");
+            return (
+                PlanRun::aborted("policy-denied"),
+                refused(Refusal::Policy),
+                alloc::vec::Vec::new(),
+            );
         }
         let wanted = core::str::from_utf8(tool_name).ok().and_then(|name| {
             kernel::agent_registry::with(|r| {
@@ -31185,6 +32294,18 @@ fn console_execute_plan_dag(
         if let (Some((tool, hint, description)), true, true) =
             (wanted, tool_arg.is_empty(), may_hold_question(state))
         {
+            if !rerun_hold {
+                // A loop that already ran steps (item 1, see the doc).
+                uart.write_line(&alloc::format!(
+                    "agent: {tool} ({description}) needs {hint} and the request gave none; type the request again with it"
+                ));
+                note_agent_action(now, "agent-plan", false, "needs-argument");
+                return (
+                    PlanRun::aborted("needs-argument"),
+                    refused(Refusal::NotACommand),
+                    alloc::vec::Vec::new(),
+                );
+            }
             let question = alloc::format!(
                 "{tool} ({description}) needs {hint} and the request gave none. What should it be?"
             );
@@ -31195,10 +32316,27 @@ fn console_execute_plan_dag(
                 question,
             });
             note_agent_action(now, "agent-plan", false, "awaiting-argument");
-            return PlanRun::aborted("awaiting-argument");
+            return (
+                PlanRun::aborted("awaiting-argument"),
+                refused(Refusal::NotACommand),
+                alloc::vec::Vec::new(),
+            );
         }
+        // Unknown name = not a command at all; a registered tool the render
+        // refused (argument, `plan_step: false`) = the tool rules said no.
+        let known = core::str::from_utf8(tool_name).ok().is_some_and(|name| {
+            kernel::agent_tools::find(name.replace('-', "_").as_str()).is_some()
+        });
         console_plan_dag_abort(uart, now, "tools-denied");
-        return PlanRun::aborted("tools-denied");
+        return (
+            PlanRun::aborted("tools-denied"),
+            refused(if known {
+                Refusal::Policy
+            } else {
+                Refusal::NotACommand
+            }),
+            alloc::vec::Vec::new(),
+        );
     }
     // A model-authored `expect` is a guess at the output wording, not a
     // check the operator wrote: the board planner put `"expect":
@@ -31215,7 +32353,7 @@ fn console_execute_plan_dag(
     // the step command's own output — a pre-run listing repeated the same
     // information and delayed the first action by a full UART pass.
     note_agent_action(now, "agent-plan", true, "start");
-    let (report, step_excerpts) = execute_dag_manifest_via_console(
+    let (report, step_excerpts, step_ends) = execute_dag_manifest_via_console(
         &manifest,
         &dag_plan,
         uart,
@@ -31224,6 +32362,21 @@ fn console_execute_plan_dag(
         "agent-plan",
         !agent_plan_verbose(),
     );
+    let records: alloc::vec::Vec<StepRecord> = dag_plan
+        .order
+        .iter()
+        .filter_map(|&i| {
+            let i = i as usize;
+            let step = manifest.steps.get(i)?;
+            Some(StepRecord {
+                cmd: step.cmd.clone(),
+                tier: loop_step_tier(step.cmd.as_bytes()),
+                end: step_ends.get(i).copied().unwrap_or(StepEnd::Skipped),
+                excerpt: step_excerpts.get(i).cloned().unwrap_or_default(),
+                round: 0,
+            })
+        })
+        .collect();
     // `execute_dag_manifest_via_console` already journals the run's final
     // ok/failed outcome under the "agent-plan" label — no duplicate call
     // needed here (spec §4 step 4).
@@ -31240,17 +32393,7 @@ fn console_execute_plan_dag(
             if drift == 0 { "none" } else { "drift" },
         );
     }
-    if !synthesize {
-        return run;
-    }
-
-    let outcomes: alloc::vec::Vec<(
-        alloc::string::String,
-        alloc::string::String,
-        tg::StepOutcome,
-        u8,
-        Option<alloc::string::String>,
-    )> = manifest
+    let outcomes: alloc::vec::Vec<PlanOutcomeRow> = manifest
         .steps
         .iter()
         .enumerate()
@@ -31276,9 +32419,26 @@ fn console_execute_plan_dag(
             )
         })
         .collect();
+    (run, records, outcomes)
+}
+
+/// The post-run summary of a plan (split out 2026-12-17 so the agent loop
+/// writes one summary after its last round): the model's reading of
+/// `outcomes`, or the deterministic listing when no model answers.  Sets
+/// `run.summary` / `run.summary_suspect`; prints exactly what the single
+/// plan turn always printed after its steps.
+fn console_plan_synthesize(
+    prompt_str: &str,
+    outcomes: &[PlanOutcomeRow],
+    run: &mut kernel::agent_plan::PlanRun,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) {
+    use kernel::agent_plan::RunSummary;
 
     let mut report_prompt = alloc::string::String::new();
-    kernel::agent_plan::build_report_prompt(prompt_str, &outcomes, &mut report_prompt);
+    kernel::agent_plan::build_report_prompt(prompt_str, outcomes, &mut report_prompt);
 
     // `agent plan-synthesis off` skips the second infer entirely: on a
     // local planner it is a full prefill + up-to-96-token decode for a
@@ -31288,10 +32448,10 @@ fn console_execute_plan_dag(
     let compact = plan_turn_compact();
     if !agent_plan_synthesis_enabled() {
         if !compact {
-            console_plan_print_outcomes_fallback(uart, &outcomes);
+            console_plan_print_outcomes_fallback(uart, outcomes);
         }
         run.summary = RunSummary::Off;
-        return run;
+        return;
     }
     if compact {
         // The rows above are the record; this text is a small model's reading
@@ -31356,9 +32516,11 @@ fn console_execute_plan_dag(
             // Only a run whose steps all passed: after a real failure the
             // summary is right to say so.
             if run.failed == 0 && run.skipped == 0 {
-                let seen: alloc::vec::Vec<&str> = step_excerpts
+                // Same list the run's own excerpts gave before the split
+                // (an empty excerpt is `None` in the row).
+                let seen: alloc::vec::Vec<&str> = outcomes
                     .iter()
-                    .map(alloc::string::String::as_str)
+                    .map(|o| o.4.as_deref().unwrap_or(""))
                     .collect();
                 run.summary_suspect =
                     kernel::agent_plan::summary_claims_unseen_failure(text, &seen);
@@ -31367,7 +32529,6 @@ fn console_execute_plan_dag(
         _ if compact => uart.write_line("\x1b[2msummary unavailable\x1b[0m"),
         _ => console_plan_print_outcomes_fallback(uart, &outcomes),
     }
-    run
 }
 
 /// Direct route (2026-11-02): a single-clause request whose every word names
@@ -31435,6 +32596,18 @@ fn console_try_plan_dag(
         console_plan_dag_abort(uart, now, "reentry");
         return true;
     }
+    // Agent loop (2026-12-17): unless the operator set `agent loop mode
+    // off`, the request runs as a loop of plan turns (re-plan after a
+    // failure, or one step per turn).  `off` keeps the single turn below
+    // untouched.
+    if kernel::agent_loop::resolve(
+        kernel::agent_loop_svc::settings().mode,
+        console_loop_remote_author(),
+    ) != kernel::agent_loop::Mode::Off
+    {
+        let _ = console_loop_turn(prompt_str, uart, state, now);
+        return true;
+    }
 
     // One routed turn for the remote and the local author alike
     // (2026-10-11): the remote planner used to get the full catalog, but a
@@ -31466,6 +32639,30 @@ fn console_try_plan_dag(
         ));
     }
 
+    match turn {
+        PlanTurn::Plan {
+            manifest,
+            route,
+            retried,
+        } => {
+            console_plan_turn_banner(&manifest, &route, retried, &trace, uart, now);
+            return console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, true);
+        }
+        other => console_plan_turn_report(other, prompt_str, uart, state, now),
+    }
+    true
+}
+
+/// What the single plan turn prints for every outcome that is not a plan
+/// (split out 2026-12-17 so the agent loop's first round prints exactly the
+/// same): the answer, the no-route question, the abort reasons.
+fn console_plan_turn_report(
+    turn: PlanTurn,
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) {
     match turn {
         PlanTurn::Unavailable => {
             note_agent_action(now, "agent-plan", false, "planner-unavailable");
@@ -31515,84 +32712,584 @@ fn console_try_plan_dag(
             }
             note_agent_action(now, "agent-plan", false, "no-route");
         }
-        PlanTurn::Plan {
-            manifest,
-            route,
-            retried,
-        } => {
-            let compact = plan_turn_compact();
-            if compact {
-                uart.write_line(&alloc::format!(
-                    "plan {} · {} step{}",
-                    manifest.name,
-                    manifest.steps.len(),
-                    if manifest.steps.len() == 1 { "" } else { "s" }
-                ));
-            }
-            if trace.repaired {
-                // Salvage is loud: the operator must know the plan about
-                // to run was re-framed (needs/args dropped) from a reply
-                // that failed strict extraction (2026-08-26 0.5B planner).
-                uart.write_line(
-                    "console: plan salvaged by deep repair (sequential; needs dropped, args folded; strict tool checks still apply)",
-                );
-                note_agent_action(now, "agent-plan", true, "deep-repair");
-            }
-            if trace.normalized {
-                note_agent_action(now, "agent-plan", true, "normalized");
-            }
-            if trace.heads_repaired {
-                note_agent_action(now, "agent-plan", true, "heads-repaired");
-            }
-            if trace.args_repaired {
-                note_agent_action(now, "agent-plan", true, "args-repaired");
-            }
-            if trace.truncated {
-                note_agent_action(now, "agent-plan", true, "truncated");
-            }
-            // Concrete "what was fixed" lines (2026-10-23 operator
-            // feedback): the old per-class banners ("plan normalized",
-            // "plan repaired (step names canonicalized)", …) said THAT a
-            // repair fired, never WHAT changed.  Every trace note names
-            // the class AND the rewrite, so they replace the banners.  The
-            // deep salvage keeps its own safety-relevant banner above.
-            for n in &trace.notes {
-                if trace.repaired && n.starts_with("deep salvage:") {
-                    continue;
-                }
-                if compact {
-                    uart.write_line(&alloc::format!("  \x1b[2mrepaired: {n}\x1b[0m"));
-                } else {
-                    uart.write_line(&alloc::format!("console: plan repair: {n}"));
-                }
-            }
-            if trace.expanded {
-                uart.write_line(if compact {
-                    "  \x1b[2mexpanded saved skill steps\x1b[0m"
-                } else {
-                    "console: plan spliced with saved skill steps"
-                });
-                note_agent_action(now, "agent-plan", true, "skill-expanded");
-            }
-            if retried {
-                note_agent_action(now, "agent-plan", true, "rerouted");
-            }
-            if verbose {
-                let (k, widen) = kernel::agent_registry::with(|r| (r.config.k, r.config.widen))
-                    .unwrap_or((0, 1));
-                let k = if retried {
-                    k.saturating_mul(widen.max(1))
-                } else {
-                    k
-                };
-                let line = format_route_line(&route, k);
-                write_bytes(uart, b"console: plan ");
-                uart.write_line(&line);
-            }
-            return console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, true);
+        PlanTurn::Plan { .. } => {}
+    }
+}
+
+/// The lines printed before a plan runs (split out 2026-12-17, shared with
+/// the agent loop): the compact header, the repair notes and journal rows.
+fn console_plan_turn_banner(
+    manifest: &kernel::taskgraph::DagManifest,
+    route: &kernel::agent_router::RouteSet,
+    retried: bool,
+    trace: &PlanTurnTrace,
+    uart: &mut drivers::uart::Uart,
+    now: u64,
+) {
+    let verbose = agent_plan_verbose();
+    let compact = plan_turn_compact();
+    if compact {
+        uart.write_line(&alloc::format!(
+            "plan {} · {} step{}",
+            manifest.name,
+            manifest.steps.len(),
+            if manifest.steps.len() == 1 { "" } else { "s" }
+        ));
+    }
+    if trace.repaired {
+        // Salvage is loud: the operator must know the plan about
+        // to run was re-framed (needs/args dropped) from a reply
+        // that failed strict extraction (2026-08-26 0.5B planner).
+        uart.write_line(
+            "console: plan salvaged by deep repair (sequential; needs dropped, args folded; strict tool checks still apply)",
+        );
+        note_agent_action(now, "agent-plan", true, "deep-repair");
+    }
+    if trace.normalized {
+        note_agent_action(now, "agent-plan", true, "normalized");
+    }
+    if trace.heads_repaired {
+        note_agent_action(now, "agent-plan", true, "heads-repaired");
+    }
+    if trace.args_repaired {
+        note_agent_action(now, "agent-plan", true, "args-repaired");
+    }
+    if trace.truncated {
+        note_agent_action(now, "agent-plan", true, "truncated");
+    }
+    // Concrete "what was fixed" lines (2026-10-23 operator
+    // feedback): the old per-class banners ("plan normalized",
+    // "plan repaired (step names canonicalized)", …) said THAT a
+    // repair fired, never WHAT changed.  Every trace note names
+    // the class AND the rewrite, so they replace the banners.  The
+    // deep salvage keeps its own safety-relevant banner above.
+    for n in &trace.notes {
+        if trace.repaired && n.starts_with("deep salvage:") {
+            continue;
+        }
+        if compact {
+            uart.write_line(&alloc::format!("  \x1b[2mrepaired: {n}\x1b[0m"));
+        } else {
+            uart.write_line(&alloc::format!("console: plan repair: {n}"));
         }
     }
-    true
+    if trace.expanded {
+        uart.write_line(if compact {
+            "  \x1b[2mexpanded saved skill steps\x1b[0m"
+        } else {
+            "console: plan spliced with saved skill steps"
+        });
+        note_agent_action(now, "agent-plan", true, "skill-expanded");
+    }
+    if retried {
+        note_agent_action(now, "agent-plan", true, "rerouted");
+    }
+    if verbose {
+        let (k, widen) =
+            kernel::agent_registry::with(|r| (r.config.k, r.config.widen)).unwrap_or((0, 1));
+        let k = if retried {
+            k.saturating_mul(widen.max(1))
+        } else {
+            k
+        };
+        let line = format_route_line(route, k);
+        write_bytes(uart, b"console: plan ");
+        uart.write_line(&line);
+    }
+}
+
+// ── Agent loop turn (2026-12-17) ────────────────────────────────────────────
+// Spec `docs/superpowers/specs/2026-12-17-agent-harness-design.md` 5.3.  The
+// DECISIONS (mode, stop rules, which proposed steps still run, when to ask
+// the operator) live in the pure leaf `agent_loop.rs`; this glue only calls
+// the plan turn (the author), the plan executor, and prints.  Nothing here
+// writes the request text into the trace or the journal: commands and stop
+// labels only (the request may carry PHI).
+
+/// Loop prompt text is data (spec 5.3): appended after the routed plan
+/// prompt's `Request:` line, outside `.agents/nexusai/`, so the cached
+/// planner prefix and the KV seed stay valid.
+const LOOP_REPLAN_TEMPLATE: &str = include_str!("../../assets/agent/loop_replan.txt");
+const LOOP_STEP_TEMPLATE: &str = include_str!("../../assets/agent/loop_step.txt");
+
+/// Who would author a plan turn right now (2026-12-18, eval task 3
+/// review): ONE answer for `agent loop bench`'s `author=` and for the
+/// no-author pre-check it shares with `agent world run`.  `Router` = no
+/// local model and no remote endpoint configured: only a request the
+/// router settles alone can be planned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlanAuthorNow {
+    Remote,
+    Local,
+    Router,
+}
+
+fn plan_author_now() -> PlanAuthorNow {
+    if console_loop_remote_author() {
+        PlanAuthorNow::Remote
+    } else if kernel::llm_engine::is_loaded() || kernel::llm_engine::planner_model_loaded() {
+        PlanAuthorNow::Local
+    } else if kernel::llm_remote::is_configured() {
+        // Configured but not chosen now (priority): the turn still has an
+        // author to try, as `agent world run` always counted it.
+        PlanAuthorNow::Remote
+    } else {
+        PlanAuthorNow::Router
+    }
+}
+
+/// Who would author the loop's turns: the remote endpoint when the console
+/// tries it first, or when it is the only author there is.  `auto`
+/// resolves to step mode for it (one decision per call suits a strong
+/// model) and to plan mode for the small local planner.
+fn console_loop_remote_author() -> bool {
+    console_remote_chat_enabled()
+        && (console_remote_first()
+            || !(kernel::llm_engine::is_loaded() || kernel::llm_engine::planner_model_loaded()))
+}
+
+/// A plan step's tool call rendered the way the executor renders it, to
+/// compare with the records and to read its tier - WITHOUT the package
+/// policy check: `map_tool_name_to_command` consumes a one-use `agent
+/// approve` and leaves refusal notes behind, and this look must change
+/// nothing.  `None` = no plain registry render (special-cased verbs, bad
+/// argument); the executor's own gate judges those, the tier reads Full.
+fn loop_rendered_step(cmd: &str) -> Option<alloc::string::String> {
+    let trimmed = core::str::from_utf8(trim_spaces(cmd.as_bytes())).ok()?;
+    let (name, arg) = match trimmed.split_once(' ') {
+        Some((n, a)) => (n, Some(a.trim()).filter(|a| !a.is_empty())),
+        None => (trimmed, None),
+    };
+    let spec = kernel::agent_tools::find(&name.replace('-', "_"))?;
+    kernel::agent_tools::render_command(&spec, arg)
+}
+
+/// The steps of `m` at `keep` (indices, in order).  `needs` are renumbered;
+/// an edge to a dropped step is dropped with it - a step is only dropped
+/// because it already passed, so the edge is satisfied.
+fn loop_keep_steps(
+    m: &kernel::taskgraph::DagManifest,
+    keep: &[usize],
+) -> kernel::taskgraph::DagManifest {
+    let steps = keep
+        .iter()
+        .filter_map(|&i| m.steps.get(i))
+        .map(|s| {
+            let mut s = s.clone();
+            s.needs = s
+                .needs
+                .iter()
+                .filter_map(|&n| keep.iter().position(|&k| k == n as usize))
+                .filter_map(|p| u32::try_from(p).ok())
+                .collect();
+            s
+        })
+        .collect();
+    kernel::taskgraph::DagManifest {
+        name: m.name.clone(),
+        steps,
+    }
+}
+
+/// `template` with `{{key}}` = `value`; `None` if the template is broken
+/// (it is compiled in, so that is a build mistake - the turn then runs
+/// without the loop text rather than with half of it).
+fn loop_suffix(template: &str, key: &str, value: &str) -> Option<alloc::string::String> {
+    let mut out = alloc::string::String::new();
+    kernel::plan_template::render(template, &[(key, value)], &mut out).ok()?;
+    Some(out)
+}
+
+/// One action request as an agent loop (spec 5.1): plan mode re-plans what
+/// is left after a failure, step mode takes one step per model call.  The
+/// caller already checked the mode is not `off`.
+fn console_loop_turn(
+    request: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> kernel::agent_loop::Stop {
+    let s = kernel::agent_loop_svc::settings();
+    let mode = kernel::agent_loop::resolve(s.mode, console_loop_remote_author());
+    let st = kernel::agent_loop::LoopState::new(request, mode, s.budget);
+    console_loop_rounds(st, alloc::vec::Vec::new(), uart, state, now)
+}
+
+/// The round loop, from a fresh state or from one parked on a hold (the
+/// operator's `yes`).  Returns how it ended; the end is already printed,
+/// traced and journalled.
+#[allow(clippy::too_many_lines)]
+fn console_loop_rounds(
+    mut st: kernel::agent_loop::LoopState,
+    mut rows: alloc::vec::Vec<PlanOutcomeRow>,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> kernel::agent_loop::Stop {
+    use kernel::agent_loop::{self as al, BudgetKind, Mode, Stop, Tier};
+    let timer = drivers::timer::Timer::new();
+    let start = timer.ticks();
+    let base_ms = st.elapsed_ms;
+    let elapsed = |timer: &drivers::timer::Timer| {
+        base_ms.saturating_add(
+            timer.ticks().saturating_sub(start).saturating_mul(1000) / timer.freq_hz().max(1),
+        )
+    };
+    let obs = usize::from(st.budget.obs_bytes);
+    let mut notice = false;
+    // Bytes of the routed plan prompt without loop text, from the last
+    // model-authored round: the step-mode fit estimate starts from it.
+    let mut base_len = 0usize;
+    let stop = loop {
+        st.elapsed_ms = elapsed(&timer);
+        // Between rounds (never before the first: the request was just
+        // typed and the single turn never drained there either) Ctrl-C
+        // ends the loop before the next model call.
+        if st.round > 0 {
+            // Also a Ctrl-C a step's own nested drain (`cli::poll()` while
+            // busy) latched and nobody consumed (2026-12-18, final review
+            // item 12; `busy_cancel_latch.rs`).
+            if drain_busy_console_input(uart, state, &mut notice).is_err()
+                || kernel::busy_cancel_latch::BUSY_CANCEL.take()
+                || loop_cancel_fault_hit(st.round)
+            {
+                break Stop::Cancelled;
+            }
+            if st.elapsed_ms >= u64::from(st.budget.wall_s) * 1000 {
+                break Stop::Budget(BudgetKind::Wall);
+            }
+        }
+        st.round = st.round.saturating_add(1);
+        let mut trace = PlanTurnTrace::default();
+        match st.mode {
+            Mode::Step => {
+                trace.step_cap = 1;
+                trace.loop_records = st.records.clone();
+                let mut transcript = alloc::string::String::new();
+                al::render_transcript(&st.records, obs, false, &mut transcript);
+                // Compaction happens only when the next call would not fit
+                // (spec 5.2): append-only keeps `kvmemo` prefix reuse.
+                let ctx = kernel::llm_runtime::max_context_tokens() as usize;
+                let est = kernel::plan_template::est_tokens(
+                    base_len + LOOP_STEP_TEMPLATE.len() + transcript.len(),
+                );
+                if ctx != 0 && !al::fits(est, CONSOLE_PLAN_LOCAL_MAX_TOKENS, ctx) {
+                    transcript.clear();
+                    al::render_transcript(&st.records, obs, true, &mut transcript);
+                }
+                if transcript.is_empty() {
+                    transcript.push_str("(none yet)");
+                }
+                trace.loop_suffix = loop_suffix(LOOP_STEP_TEMPLATE, "transcript", &transcript);
+            }
+            _ if st.round > 1 => {
+                // Kernel text, never model text: the first step of the last
+                // round that did not pass, and how it ended.
+                let last = st.round - 1;
+                if let Some(r) = st
+                    .records
+                    .iter()
+                    .find(|r| r.round == last && r.end != al::StepEnd::Ok)
+                {
+                    let mut cmd = alloc::string::String::new();
+                    al::neutralize(&r.cmd, &mut cmd);
+                    uart.write_line(&alloc::format!(
+                        "console: re-planning (round {}/{}): {cmd} {}",
+                        st.round,
+                        u16::from(st.budget.rounds) + 1,
+                        al::end_word(r.end)
+                    ));
+                }
+                let mut evidence = alloc::string::String::new();
+                al::render_evidence(&st.records, obs, &mut evidence);
+                trace.loop_suffix = loop_suffix(LOOP_REPLAN_TEMPLATE, "evidence", &evidence);
+            }
+            _ => {}
+        }
+        let suffix_len = trace
+            .loop_suffix
+            .as_ref()
+            .map_or(0, alloc::string::String::len);
+        let mut out = [0u8; CLI_CHAT_LLM_OUTPUT_MAX];
+        let request = st.request.clone();
+        let turn = console_plan_turn(
+            &request,
+            PlanAuthor::Console,
+            now,
+            &mut out,
+            uart,
+            state,
+            &mut trace,
+        );
+        if trace.prompt_len > 0 {
+            base_len = trace.prompt_len.saturating_sub(suffix_len);
+        }
+        let first = st.round == 1;
+        let (manifest, route, retried) = match turn {
+            PlanTurn::Plan {
+                manifest,
+                route,
+                retried,
+            } => (manifest, route, retried),
+            PlanTurn::Answer(text) => {
+                console_plan_turn_report(PlanTurn::Answer(text), &request, uart, state, now);
+                match al::after_proposal(&st, 0, true) {
+                    Some(stop) => break stop,
+                    None => continue,
+                }
+            }
+            PlanTurn::InferError(kernel::llm_engine::EngineErrorCode::Cancelled) => {
+                break Stop::Cancelled;
+            }
+            turn @ (PlanTurn::Unavailable | PlanTurn::InferError(_)) => {
+                console_plan_turn_report(turn, &request, uart, state, now);
+                break Stop::ModelError;
+            }
+            // A package policy refused a step while the plan was authored
+            // (a spliced skill's step): that is a refusal, never "no plan"
+            // or "no progress" (2026-12-18, final review item 8).  Reported
+            // in every round so the operator sees the policy's reason.
+            PlanTurn::Malformed(reason) if reason == "policy-refused" => {
+                console_plan_turn_report(PlanTurn::Malformed(reason), &request, uart, state, now);
+                break Stop::Refused(al::Refusal::Policy);
+            }
+            turn @ (PlanTurn::Malformed(_) | PlanTurn::NoRoute { .. }) => {
+                // Round 1 reports exactly as the single turn did (the
+                // no-route question included).  Later rounds hold no new
+                // question: the loop just made no progress.
+                if first {
+                    console_plan_turn_report(turn, &request, uart, state, now);
+                    break Stop::NoPlan;
+                }
+                break Stop::NoProgress;
+            }
+        };
+        // What still runs: a command that already passed is not run again
+        // (the router author re-plans the whole request every round); step
+        // mode takes only the first.  An author with nothing left to run
+        // that cannot write ANSWER (the router) has answered.
+        let rendered: alloc::vec::Vec<Option<alloc::string::String>> = manifest
+            .steps
+            .iter()
+            .map(|s| loop_rendered_step(&s.cmd))
+            .collect();
+        let cmds: alloc::vec::Vec<&str> = rendered
+            .iter()
+            .zip(&manifest.steps)
+            .map(|(r, s)| r.as_deref().unwrap_or(s.cmd.as_str()))
+            .collect();
+        let mut keep = al::remaining(&st.records, &cmds);
+        if st.mode == Mode::Step {
+            keep.truncate(1);
+        }
+        // A model author that proposes only finished work (2026-12-18,
+        // real-model run): `manifest` is the model's steps plus every
+        // request action the clause completion found missing, so an empty
+        // `keep` means each action the request names has passed.  With a
+        // clean last round that is the end of the work; a request with no
+        // clause action, or a failure in the last round, stays
+        // `no-progress`.
+        //
+        // 2026-12-18 final review I2: "clause steps exist" was not enough
+        // (`clause_steps` covers only some clauses, so "show storage status
+        // then post it to the webhook" could end `answered` with the
+        // webhook clause never run).  Every action clause must be SETTLED
+        // by the router rule and by a passed step of this loop.
+        let finished = keep.is_empty()
+            && (trace.direct
+                || (al::last_round_clean(&st)
+                    && kernel::loop_bench::every_action_settled(
+                        &kernel::agent_registry::settled_action_heads(&request),
+                        &st.records,
+                    )));
+        if let Some(stop) = al::after_proposal(&st, keep.len(), finished) {
+            break stop;
+        }
+        let proposed: alloc::vec::Vec<(&str, Tier)> = keep
+            .iter()
+            .map(|&i| {
+                let need = rendered[i]
+                    .as_deref()
+                    .map_or(Tier::Full, |r| loop_step_tier(r.as_bytes()));
+                (cmds[i], need)
+            })
+            .collect();
+        let full_tier =
+            console_current_autonomy_mode() == kernel::agent_control::AutonomyMode::Full;
+        let reasons = al::confirm_reasons(&mut st, &proposed, full_tier);
+        let kept = loop_keep_steps(&manifest, &keep);
+        if st.mode == Mode::Step {
+            uart.write_line(&alloc::format!(
+                "console: step {}/{}",
+                u16::from(st.steps_run()) + 1,
+                st.budget.steps
+            ));
+        }
+        console_plan_turn_banner(&kept, &route, retried, &trace, uart, now);
+        let rerun_hold = al::may_hold_rerun(&st);
+        let (run, recs, new_rows) = console_execute_plan_dag_rows(
+            kept, &request, uart, state, now, false, &reasons, rerun_hold,
+        );
+        if run.aborted == Some("awaiting-confirm") {
+            return console_loop_park(st, rows, uart, state, now);
+        }
+        st.elapsed_ms = elapsed(&timer);
+        if let Some(stop) = console_loop_absorb(&mut st, &mut rows, &run, recs, new_rows) {
+            break stop;
+        }
+    };
+    console_loop_finish(&st, &rows, stop, uart, state, now);
+    stop
+}
+
+/// Fold one executed round into the state and decide whether it was the
+/// last.  `after_round` runs only on a round that executed something: it
+/// reads an empty round as "all passed".
+fn console_loop_absorb(
+    st: &mut kernel::agent_loop::LoopState,
+    rows: &mut alloc::vec::Vec<PlanOutcomeRow>,
+    run: &kernel::agent_plan::PlanRun,
+    mut recs: alloc::vec::Vec<kernel::agent_loop::StepRecord>,
+    new_rows: alloc::vec::Vec<PlanOutcomeRow>,
+) -> Option<kernel::agent_loop::Stop> {
+    for r in &mut recs {
+        r.round = st.round;
+    }
+    let ran = !recs.is_empty();
+    st.records.extend(recs);
+    rows.extend(new_rows);
+    // The console now holds a question for the operator (an approval, a
+    // missing argument), or - past round 1 - told them what to do and to
+    // type the request again (2026-12-18, final review item 1): theirs
+    // either way, and the loop never re-plans over it.
+    if matches!(
+        run.aborted,
+        Some("awaiting-approval" | "awaiting-argument" | "needs-approval" | "needs-argument")
+    ) {
+        return Some(kernel::agent_loop::Stop::NeedsOperator);
+    }
+    if !ran {
+        return Some(kernel::agent_loop::Stop::NoProgress);
+    }
+    kernel::agent_loop::after_round(st)
+}
+
+/// The round is held for the operator (one hold, spec 5.2: the world
+/// model's reasons and the loop's own share the executor's `yes`).  The
+/// loop ends `needs-operator` and its state rides on the held plan, so
+/// `yes` runs the plan AND continues this loop; any other line drops both.
+fn console_loop_park(
+    st: kernel::agent_loop::LoopState,
+    rows: alloc::vec::Vec<PlanOutcomeRow>,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> kernel::agent_loop::Stop {
+    let stop = kernel::agent_loop::Stop::NeedsOperator;
+    console_loop_finish(&st, &rows, stop, uart, state, now);
+    if let Some(pending) = state.world_pending.as_mut() {
+        pending.loop_state = Some(st);
+        pending.loop_rows = rows;
+    }
+    stop
+}
+
+/// The operator typed `yes` to a loop's hold and the held plan just ran:
+/// the commands they confirmed count as seen (the leaf deliberately leaves
+/// a held command unmarked), then the loop goes on from where it stopped.
+#[allow(clippy::too_many_arguments)]
+fn console_loop_resume(
+    mut st: kernel::agent_loop::LoopState,
+    mut rows: alloc::vec::Vec<PlanOutcomeRow>,
+    held: &[alloc::string::String],
+    run: &kernel::agent_plan::PlanRun,
+    recs: alloc::vec::Vec<kernel::agent_loop::StepRecord>,
+    new_rows: alloc::vec::Vec<PlanOutcomeRow>,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> kernel::agent_loop::Stop {
+    let held: alloc::vec::Vec<&str> = held.iter().map(alloc::string::String::as_str).collect();
+    kernel::agent_loop::mark_seen(&mut st, &held);
+    if run.aborted == Some("awaiting-confirm") {
+        return console_loop_park(st, rows, uart, state, now);
+    }
+    match console_loop_absorb(&mut st, &mut rows, run, recs, new_rows) {
+        Some(stop) => {
+            console_loop_finish(&st, &rows, stop, uart, state, now);
+            stop
+        }
+        None => console_loop_rounds(st, rows, uart, state, now),
+    }
+}
+
+/// A loop hold the operator confirmed: run the held round as authored,
+/// then continue the parked loop (2026-12-17; one function since
+/// 2026-12-18, eval task 3, so the console `yes` and `agent loop bench
+/// confirm` resume the SAME way and the held commands are rendered in one
+/// place).  The caller has already decided the hold may run (an operator
+/// `yes`, or the bench's listed-tools rule); `world_confirmed` covers this
+/// one held run only.
+fn console_loop_confirm(
+    manifest: kernel::taskgraph::DagManifest,
+    prompt: &str,
+    st: kernel::agent_loop::LoopState,
+    rows: alloc::vec::Vec<PlanOutcomeRow>,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> kernel::agent_loop::Stop {
+    let held: alloc::vec::Vec<alloc::string::String> = manifest
+        .steps
+        .iter()
+        .map(|s| loop_rendered_step(&s.cmd).unwrap_or_else(|| s.cmd.clone()))
+        .collect();
+    // The parked state decides (2026-12-18, final review item 1): a held
+    // round after steps already ran must not leave a question that re-runs
+    // the whole request.
+    let rerun_hold = kernel::agent_loop::may_hold_rerun(&st);
+    state.world_confirmed = true;
+    let (run, recs, new_rows) =
+        console_execute_plan_dag_rows(manifest, prompt, uart, state, now, false, &[], rerun_hold);
+    state.world_confirmed = false;
+    console_loop_resume(st, rows, &held, &run, recs, new_rows, uart, state, now)
+}
+
+/// The loop's end: one summary over every round's rows (none when nothing
+/// ran, when the operator cancelled, or while the operator holds the
+/// answer), the stop line (kernel text; a run that ended done or answered
+/// prints none, so a one-round success looks exactly as the single turn
+/// did), the trace entry and one journal row.
+fn console_loop_finish(
+    st: &kernel::agent_loop::LoopState,
+    rows: &[PlanOutcomeRow],
+    stop: kernel::agent_loop::Stop,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) {
+    use kernel::agent_loop::{StepEnd, Stop};
+    let ran = st
+        .records
+        .iter()
+        .any(|r| matches!(r.end, StepEnd::Ok | StepEnd::Failed | StepEnd::Unchecked));
+    if ran && !matches!(stop, Stop::Cancelled | Stop::NeedsOperator) {
+        let outcomes: alloc::vec::Vec<kernel::taskgraph::StepOutcome> =
+            rows.iter().map(|r| r.2).collect();
+        let mut run = kernel::agent_plan::PlanRun::from_outcomes(&outcomes);
+        console_plan_synthesize(&st.request, rows, &mut run, uart, state, now);
+    }
+    let done = matches!(stop, Stop::Done | Stop::Answered);
+    if !done {
+        uart.write_line(&alloc::format!("console: stopped: {}", stop.label()));
+    }
+    kernel::agent_loop_svc::push_trace(kernel::agent_loop::TraceEntry {
+        mode: st.mode,
+        rounds: st.round,
+        records: st.records.clone(),
+        stop,
+    });
+    note_agent_action(now, "agent-loop", done, stop.label());
 }
 
 // ============================================================================
@@ -34553,6 +36250,65 @@ fn handle_gui_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
     }
 }
 
+/// `gpu overlay [status|on|off]` - the display planes of this kernel's own
+/// mode (Orange Pi 5 Plus, 2026-12-19): the drawing over a whole-screen
+/// live picture and the pointer, each blended by the display controller.
+/// BOARD-UNVERIFIED: a plane that does not show (pointer gone, drawing
+/// gone) is switched off here and the software paths take over.  RAM-only.
+fn handle_gpu_overlay_command(arg: &[u8], uart: &mut drivers::uart::Uart) {
+    if arg == b"on" || arg == b"off" {
+        // The operator's switch, like `gpu view3d`.
+        if kernel::python::script_origin_is_agent() {
+            uart.write_line("gpu overlay: refused for agent origin");
+            return;
+        }
+        crate::drivers::vga::own_planes_allow(arg == b"on");
+        uart.write_line(if arg == b"on" {
+            "gpu overlay: on - the display blends the drawing and the pointer where it can"
+        } else {
+            "gpu overlay: off - the drawing is painted into the picture, the pointer is drawn by software"
+        });
+        return;
+    }
+    if arg != b"status" && !arg.is_empty() {
+        uart.write_line("gpu overlay: usage: gpu overlay [status|on|off]");
+        return;
+    }
+    let (allowed, routing, overlay, pointer) = crate::drivers::vga::own_planes_status();
+    let word = |b: bool| if b { "yes" } else { "no" };
+    write_bytes(uart, b"gpu overlay: switch=");
+    write_bytes(uart, if allowed { b"on" as &[u8] } else { b"off" });
+    write_bytes(uart, b" usable=");
+    write_bytes(uart, word(routing).as_bytes());
+    write_bytes(uart, b" drawing_plane=");
+    write_bytes(uart, word(overlay).as_bytes());
+    write_bytes(uart, b" pointer_plane=");
+    write_bytes(uart, word(pointer).as_bytes());
+    uart.write_line("");
+    if !allowed {
+        uart.write_line(
+            "gpu overlay: switched off at this console; `gpu overlay on` turns it back on",
+        );
+    }
+    if allowed && !routing {
+        uart.write_line(
+            "gpu overlay: not usable here: needs a mode this kernel set itself at full size, and no second screen",
+        );
+    }
+    // The values the "usable" answer was read from (wanted: half_size=no
+    // layers=76543012 ports=00007887 live_window=1800).
+    let (scaled, layers, ports, live) = crate::drivers::vga::own_planes_facts();
+    write_bytes(uart, b"gpu overlay: half_size=");
+    write_bytes(uart, word(scaled).as_bytes());
+    write_bytes(uart, b" layers=");
+    write_hex_u64(uart, u64::from(layers));
+    write_bytes(uart, b" ports=");
+    write_hex_u64(uart, u64::from(ports));
+    write_bytes(uart, b" live_window=");
+    write_hex_u64(uart, live as u64);
+    uart.write_line(" (wanted: no 76543012 00007887 00001800)");
+}
+
 /// `gpu view3d [status|on|off]` (2026-12-13): how the textured `view3d`
 /// models (colon, bladder) were drawn - frames on the GPU and on the CPU,
 /// whether the visibility rows ran on the worker pool, the last frame's time
@@ -34643,6 +36399,10 @@ fn handle_gpu_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     let (subcmd, rest) = split_once_space(trim_spaces(args));
     if subcmd == b"view3d" {
         handle_gpu_view3d_command(trim_spaces(rest), uart);
+        return;
+    }
+    if subcmd == b"overlay" {
+        handle_gpu_overlay_command(trim_spaces(rest), uart);
         return;
     }
     if subcmd == b"clear" {
@@ -34995,7 +36755,7 @@ fn handle_gpu_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             });
         }
     } else {
-        uart.write_line("gpu: usage: gpu clear [<0xRRGGBBAA>] | gpu fullscreen-clear [<0xRRGGBBAA>] | gpu compute-clear [<0xRRGGBBAA>] | gpu compute-fill <x> <y> <w> <h> <color> | gpu blit <x> <y> <w> <h> | gpu blit-from <src_pa> <sw> <sh> <sstride> <dx> <dy> <dw> <dh> | gpu blit-loop <n> [x y w h] [async] | gpu planes [off|probe|anim] | gpu bar <0-100>|off | gpu cursor-test [opaque|alpha|off] | gpu scanout [on|off] | gpu flip [on|off] | gpu view3d [status|on|off]");
+        uart.write_line("gpu: usage: gpu clear [<0xRRGGBBAA>] | gpu fullscreen-clear [<0xRRGGBBAA>] | gpu compute-clear [<0xRRGGBBAA>] | gpu compute-fill <x> <y> <w> <h> <color> | gpu blit <x> <y> <w> <h> | gpu blit-from <src_pa> <sw> <sh> <sstride> <dx> <dy> <dw> <dh> | gpu blit-loop <n> [x y w h] [async] | gpu planes [off|probe|anim] | gpu bar <0-100>|off | gpu cursor-test [opaque|alpha|off] | gpu scanout [on|off] | gpu flip [on|off] | gpu view3d [status|on|off] | gpu overlay [status|on|off]");
     }
 }
 
@@ -35027,7 +36787,9 @@ fn handle_gpu_cursor_test_command(arg: &[u8], uart: &mut drivers::uart::Uart) {
         return;
     }
     if !vop2::hwcursor_ready() && !vop2::hwcursor_setup() {
-        uart.write_line("gpu cursor-test: hwcursor_setup FAILED (no live plane?)");
+        uart.write_line(
+            "gpu cursor-test: hwcursor_setup FAILED (no live plane?) - see `gpu overlay status`",
+        );
         return;
     }
     let (w, h) = vop2::hwcursor_dims();
@@ -35561,10 +37323,14 @@ fn handle_dwmmc_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                 blk_dwmmc::UHS_PMIC_FAILED => b"pmic-failed (PLDO5 write/readback)".as_slice(),
                 blk_dwmmc::UHS_DAT_STUCK_LOW => b"dat-stuck-low".as_slice(),
                 blk_dwmmc::UHS_OK => b"ok".as_slice(),
+                blk_dwmmc::UHS_ADOPTED_1V8 => {
+                    b"adopted-1v8 (card was still at 1.8 V, no power cycle since the last boot)"
+                        .as_slice()
+                }
                 _ => b"not-attempted".as_slice(),
             },
         );
-        if info.uhs_step >= blk_dwmmc::UHS_CMD11_FAILED && info.uhs_step != blk_dwmmc::UHS_OK {
+        if info.uhs_step >= blk_dwmmc::UHS_CMD11_FAILED && info.uhs_step < blk_dwmmc::UHS_OK {
             write_bytes(uart, b" cmd11_rintsts=0x");
             write_hex_u64(uart, info.cmd11_rintsts as u64);
         }
@@ -36055,6 +37821,104 @@ fn record_operator_format_after_failed_mount(prior: Option<(kernel::fs::MountFai
         drivers::uart::Uart::new().write_line(
             "format: WARNING the audit rows about this format did not reach the new volume",
         );
+    }
+}
+
+/// `fs check [data]` and `fs repair CONFIRM` (2026-12-18; rules and limits
+/// in `kernel/efs2_check.rs`).  `check` reads only and prints counts and
+/// inode ids, never a name, so it may run from any console.  `repair`
+/// rewrites the metadata log from the live state: a person at the LOCAL
+/// console, typed CONFIRM, never agent origin.  One audit row each
+/// (`check_rules::pack_audit`).
+fn handle_fs_check_command(
+    sub: &[u8],
+    rest: &[u8],
+    uart: &mut drivers::uart::Uart,
+    local_console: bool,
+    audit_principal: u32,
+) {
+    use kernel::audit::{audit_log, AuditAction, AuditResult};
+    use kernel::fs::check_rules::{self, Verb};
+    match check_rules::parse_verb(sub, rest) {
+        Verb::Usage => uart.write_line(check_rules::USAGE),
+        Verb::Check { data } => {
+            if data {
+                uart.write_line("fs check: reading every file extent once - this can take minutes");
+            }
+            match kernel::fs::check(data) {
+                Ok(report) => {
+                    for line in check_rules::report_lines(&report) {
+                        uart.write_line(&line);
+                    }
+                    let (a, b) = match &report {
+                        check_rules::Report::Mounted { log, tree, .. } => (
+                            log.damaged(),
+                            tree.correctable().saturating_add(tree.blocking()),
+                        ),
+                        _ => (0, 0),
+                    };
+                    audit_log(
+                        audit_principal,
+                        AuditAction::DataRead,
+                        "fs/check",
+                        AuditResult::Success,
+                        check_rules::pack_audit(check_rules::verdict_code(report.verdict()), a, b),
+                    );
+                }
+                Err(e) => uart.write_line(&alloc::format!(
+                    "fs check: failed ({})",
+                    kernel::fs::fs_error_name(e)
+                )),
+            }
+        }
+        Verb::RepairUnconfirmed => {
+            uart.write_line("fs repair: corrects what `fs check` calls correctable and rewrites the metadata log from the live state. A power cut during the rewrite can leave an incomplete checkpoint. Type `fs repair CONFIRM` at the local console");
+        }
+        Verb::Repair => {
+            let row = |result: AuditResult, hash: u32| {
+                audit_log(
+                    audit_principal,
+                    AuditAction::ConfigChange,
+                    "fs/repair",
+                    result,
+                    hash,
+                );
+            };
+            if !check_rules::repair_may_run(local_console, kernel::python::script_origin_is_agent())
+            {
+                uart.write_line(
+                    "fs repair: refused - local console only (not over SSH or from an agent)",
+                );
+                row(AuditResult::Denied, check_rules::pack_audit(0xFF, 0, 0));
+                return;
+            }
+            match kernel::fs::repair() {
+                Ok((done, after)) => {
+                    if done == check_rules::RepairDone::default() {
+                        uart.write_line("fs repair: nothing to correct - nothing written");
+                    } else {
+                        for line in check_rules::repair_lines(&done, &after) {
+                            uart.write_line(&line);
+                        }
+                    }
+                    row(
+                        AuditResult::Success,
+                        check_rules::pack_audit(
+                            check_rules::verdict_code(after.verdict()),
+                            done.records_written,
+                            done.names_dropped
+                                .saturating_add(done.attached)
+                                .saturating_add(done.reattached)
+                                .saturating_add(done.links_fixed),
+                        ),
+                    );
+                }
+                Err(why) => {
+                    uart.write_line(&alloc::format!("fs repair: refused - {}", why.text()));
+                    row(AuditResult::Failure, check_rules::pack_audit(0xFF, 0, 0));
+                }
+            }
+        }
     }
 }
 
@@ -38354,10 +40218,254 @@ fn handle_virtio_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 /// (capture source) in one place.  Board 2026-12-07: `hdmi` alone was not a
 /// command, so it went to chat.  Control stays where it was: `vga hotplug
 /// on|off`, `vga reprobe`, `camera hdmi ...`.
+/// `hdmi1 status|on|off` — the Orange Pi 5 Plus second HDMI output, a mirror
+/// of the console on HDMI0 (2026-12-16, BOARD-UNVERIFIED; driver
+/// `drivers::hdmi1_rk3588`). `on`/`off` change what a monitor shows, so an
+/// agent-run script may not use them (same rule as `vitals source wizard`).
+/// `  mode: 2560x1440 60 Hz` - what HDMI1 runs at (the monitor's own mode).
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "soc-rk3588"))]
+fn hdmi1_write_mode(uart: &mut drivers::uart::Uart) {
+    if let Some((w, h, hz)) = drivers::hdmi1_rk3588::mode_now() {
+        write_bytes(uart, b"  mode: ");
+        write_u64(uart, u64::from(w));
+        write_byte_char(uart, b'x');
+        write_u64(uart, u64::from(h));
+        write_byte_char(uart, b' ');
+        write_u64(uart, u64::from(hz));
+        uart.write_line(" Hz");
+    }
+}
+
+fn handle_hdmi1_command(args: &[u8], uart: &mut drivers::uart::Uart) {
+    let sub = trim_spaces(args);
+    // 2026-12-18: `mirror` (old word `on`) = a copy of the main screen,
+    // `extend` = a screen of its own that apps draw on (`display.screen(1)`,
+    // `kernel::screen2`); the console, WM and NXUI stay on the main monitor.
+    let want = drivers::screen2_surface::Mode::parse(sub);
+    if !(sub.is_empty() || sub == b"status" || want.is_some()) {
+        uart.write_line("usage: hdmi1 [status|mirror|extend|off]");
+        return;
+    }
+    #[cfg(all(feature = "board-orangepi-5-plus", feature = "soc-rk3588"))]
+    {
+        use drivers::hdmi1_rk3588 as h1;
+        if let Some(m) = want {
+            if kernel::python::script_origin_is_agent() {
+                uart.write_line("hdmi1: denied: the second display is switched by the operator");
+                return;
+            }
+            let s = h1::bring_up_mode(m);
+            write_bytes(uart, b"hdmi1: ");
+            uart.write_line(h1::state_text(s));
+            hdmi1_write_mode(uart);
+            if s == h1::State::Extended {
+                uart.write_line(
+                    "  black until an app draws: Python display.screen(1), then flip()",
+                );
+            }
+            return;
+        }
+        let s = h1::state();
+        write_bytes(uart, b"hdmi1: ");
+        uart.write_line(h1::state_text(s));
+        hdmi1_write_mode(uart);
+        write_bytes(uart, b"  monitor: ");
+        uart.write_line(if h1::plugged() {
+            "connected"
+        } else {
+            "not detected"
+        });
+        if let Some((w, h)) = h1::edid_mode() {
+            write_bytes(uart, b"  monitor preferred mode: ");
+            write_u64(uart, u64::from(w));
+            write_byte_char(uart, b'x');
+            write_u64(uart, u64::from(h));
+            uart.write_line("");
+        }
+        if s == h1::State::Extended {
+            write_bytes(uart, b"  flips not seen at a frame boundary: ");
+            write_u64(uart, u64::from(h1::flip_timeouts()));
+            uart.write_line("");
+        }
+        if !matches!(s, h1::State::Idle | h1::State::NoSink | h1::State::NoMemory) {
+            let (phy, mux, a, b, die) = h1::diag();
+            write_bytes(uart, b"  phy1 grf status=0x");
+            uart.write_hex_u64(u64::from(phy));
+            write_bytes(uart, b" (lock bit3) dclk_vop1 mux=");
+            write_u64(uart, u64::from(mux));
+            write_bytes(uart, b" (2 = hdmiphy1) vp1 line ");
+            write_u64(uart, u64::from(a));
+            write_bytes(uart, b"->");
+            write_u64(uart, u64::from(b));
+            write_bytes(uart, b" dsp_if_en=0x");
+            uart.write_hex_u64(u64::from(die));
+            uart.write_line("");
+        }
+    }
+    #[cfg(not(all(feature = "board-orangepi-5-plus", feature = "soc-rk3588")))]
+    {
+        let _ = (sub, want);
+        uart.write_line(
+            "hdmi1: this board has no second HDMI output driver (Orange Pi 5 Plus only)",
+        );
+    }
+}
+
 fn handle_hdmi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     let sub = trim_spaces(args);
+    // 2026-12-17: `hdmi modes` lists what the monitor offers; `hdmi mode`
+    // takes a policy (auto | max | preferred | <W>x<H>[@<Hz>] | 1080p | 4k) and
+    // applies it with a live re-probe (RAM-only). VOP2 may not latch a live
+    // re-modeset (the re-probe then keeps the previous mode); the reliable
+    // way is the boot modeset: `make flash HDMI_MODE=<policy>`.
+    #[cfg(all(
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+        feature = "soc-rk3588"
+    ))]
+    if sub == b"modes" {
+        drivers::hdmi_hotplug_rk3588::list_modes(uart);
+        return;
+    }
+    #[cfg(all(
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+        feature = "soc-rk3588"
+    ))]
+    if sub == b"edid" {
+        drivers::hdmi_hotplug_rk3588::dump_edid(uart);
+        return;
+    }
+    #[cfg(any(feature = "display-native-rk3588", feature = "display-native-rk3588s"))]
+    if sub == b"mode" || sub.starts_with(b"mode ") {
+        let arg = trim_spaces(&sub[4..]);
+        // A mode change blanks the screen, which may be a patient monitor:
+        // never for agent origin (as `display.set_mode`, 2026-12-17).
+        if kernel::python::script_origin_is_agent() {
+            uart.write_line("hdmi mode: refused for agent origin");
+            return;
+        }
+        let Some(p) = drivers::edid_modes::parse_policy(arg) else {
+            uart.write_line("usage: hdmi mode auto|max|preferred|1080p|4k|<W>x<H>[@<Hz>]");
+            uart.write_line("       (hdmi modes lists what the monitor offers)");
+            return;
+        };
+        drivers::hdmi_hotplug_rk3588::set_policy(p);
+        let ok = drivers::hdmi_hotplug_rk3588::reprobe(uart);
+        uart.write_line(if ok {
+            "hdmi mode: ok (until reboot; make flash HDMI_MODE=... sets it at boot)"
+        } else {
+            "hdmi mode: reprobe failed"
+        });
+        return;
+    }
+    // 2026-12-18: `hdmi scale on|off` - a 4K-class mode drawn at half size
+    // and enlarged by the display window (on by default).  Applied with a
+    // live re-modeset, so the same refusal as `hdmi mode`.
+    #[cfg(all(
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+        feature = "soc-rk3588"
+    ))]
+    if sub == b"scale" || sub.starts_with(b"scale ") {
+        let arg = trim_spaces(&sub[5..]);
+        let now = drivers::hdmi_hotplug_rk3588::render_scale();
+        if arg.is_empty() || arg == b"status" {
+            write_bytes(uart, b"hdmi scale: ");
+            write_bytes(uart, if now { b"on" } else { b"off" });
+            match drivers::vop2_rk3588::primary_source() {
+                Some((w, h)) => {
+                    write_bytes(uart, b", picture drawn at ");
+                    write_u64(uart, u64::from(w));
+                    write_byte_char(uart, b'x');
+                    write_u64(uart, u64::from(h));
+                    uart.write_line(" and enlarged to the screen mode");
+                }
+                None if now && drivers::hdmi_hotplug_rk3588::input_native() => uart.write_line(
+                    ", picture drawn at the screen mode's size (the screen follows the HDMI input)",
+                ),
+                None => uart.write_line(", picture drawn at the screen mode's size"),
+            }
+            return;
+        }
+        if kernel::python::script_origin_is_agent() {
+            uart.write_line("hdmi scale: refused for agent origin");
+            return;
+        }
+        let on = match arg {
+            b"on" => true,
+            b"off" => false,
+            _ => {
+                uart.write_line("usage: hdmi scale [status] | on | off");
+                return;
+            }
+        };
+        // A screen the first-stage loader set up is only re-asserted, never
+        // re-programmed (`hdmi_hpd_level::reprobe_plan`): nothing to scale.
+        let (cw, _, ckhz) = drivers::hdmi_hotplug_rk3588::committed_mode();
+        if ckhz == 0 && cw != 0 {
+            uart.write_line(
+                "hdmi scale: this screen mode was set by the bootloader and is left as it is; scaling applies to a mode this system set",
+            );
+            return;
+        }
+        if on && drivers::hdmi_hotplug_rk3588::input_native() {
+            uart.write_line(
+                "hdmi scale: the screen follows the HDMI input and shows it 1:1; the setting applies to the next mode you set (hdmi mode ...)",
+            );
+        }
+        drivers::hdmi_hotplug_rk3588::set_render_scale(on);
+        let ok = drivers::hdmi_hotplug_rk3588::reprobe(uart);
+        if !ok {
+            drivers::hdmi_hotplug_rk3588::set_render_scale(now);
+        }
+        uart.write_line(if ok {
+            "hdmi scale: ok (until reboot; make flash HDMI_SCALE=1|0 sets it at boot)"
+        } else {
+            "hdmi scale: reprobe failed, setting unchanged"
+        });
+        return;
+    }
+    #[cfg(all(
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+        feature = "soc-rk3588"
+    ))]
+    if sub == b"reclaim" || sub.starts_with(b"reclaim ") {
+        let arg = trim_spaces(&sub[7..]);
+        if arg == b"on" || arg == b"off" {
+            if kernel::python::script_origin_is_agent() {
+                uart.write_line("hdmi reclaim: refused for agent origin");
+                return;
+            }
+            drivers::hdmi_hotplug_rk3588::set_reclaim_enabled(arg == b"on");
+        } else if !(arg.is_empty() || arg == b"status") {
+            uart.write_line("usage: hdmi reclaim [status] | on | off");
+            return;
+        }
+        let (why, off, n) = drivers::hdmi_hotplug_rk3588::reclaim_state();
+        write_bytes(uart, b"hdmi reclaim: ");
+        write_bytes(
+            uart,
+            if drivers::hdmi_hotplug_rk3588::reclaim_enabled() {
+                b"on" as &[u8]
+            } else {
+                b"off (until reboot)"
+            },
+        );
+        write_bytes(uart, b", picture read from memory: ");
+        write_bytes(uart, if off { b"no" as &[u8] } else { b"yes" });
+        if why & drivers::hdmi_hpd_level::RECLAIM_NO_MONITOR != 0 {
+            write_bytes(uart, b", no monitor answers");
+        }
+        if why & drivers::hdmi_hpd_level::RECLAIM_IDLE_INFERENCE != 0 {
+            write_bytes(uart, b", idle screen during an inference");
+        }
+        write_bytes(uart, b", switched off ");
+        write_u64(uart, u64::from(n));
+        uart.write_line(" times this boot");
+        return;
+    }
     if !(sub.is_empty() || sub == b"status") {
-        uart.write_line("usage: hdmi [status]");
+        uart.write_line(
+            "usage: hdmi [status] | hdmi modes | hdmi edid | hdmi mode <policy> | hdmi scale on|off | hdmi reclaim on|off",
+        );
         uart.write_line("  output: vga hotplug [on|off], vga reprobe");
         uart.write_line("  input:  camera hdmi ..., camera status");
         return;
@@ -38379,6 +40487,19 @@ fn handle_hdmi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                 b"no monitor detected"
             },
         );
+        // Board 2026-12-17 (5 Plus): "no monitor detected" while the monitor
+        // showed the picture and answered EDID.  Name the raw HPD word so
+        // the next board run shows which bit (if any) carries the level.
+        #[cfg(feature = "soc-rk3588")]
+        if !drivers::hdmi_hotplug_rk3588::plugged() {
+            write_bytes(uart, b" (HPD reads low, GRF_SOC_STATUS1=0x");
+            write_bytes(
+                uart,
+                alloc::format!("{:08x}", drivers::dw_hdmi_qp_rk3588::read_hpd_status1()).as_bytes(),
+            );
+            drivers::hdmi_hotplug_rk3588::write_pad_levels(uart);
+            write_bytes(uart, b")");
+        }
         let (w, h, khz) = drivers::hdmi_hotplug_rk3588::committed_mode();
         if w != 0 {
             write_bytes(uart, b", mode ");
@@ -38667,6 +40788,159 @@ fn handle_vga_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliSt
 
     if subcmd == b"test-pattern" {
         drivers::vga::draw_test_pattern();
+        return;
+    }
+
+    // `vga vop [r <off>|w <off> <hex>|done|red]` (2026-12-16, 5 Plus blue
+    // screen): dump the VOP2 compositing registers, poke one, commit, or fill
+    // the scanout buffer with OPAQUE red (alpha 0xFF) - red on screen = the
+    // window composites (alpha/mix issue), still blue = it never fetches.
+    #[cfg(any(feature = "display-native-rk3588", feature = "display-native-rk3588s"))]
+    if subcmd == b"vop" {
+        let (op, rest2) = split_once_space(trim_spaces(rest));
+        let (a1, a2) = split_once_space(trim_spaces(rest2));
+        if !op.is_empty() && kernel::python::script_origin_is_agent() {
+            uart.write_line("vga vop: refused for agent origin");
+            return;
+        }
+        let hex = |b: &[u8]| -> Option<u32> {
+            let b = b.strip_prefix(b"0x").unwrap_or(b);
+            let t = core::str::from_utf8(b).ok()?;
+            u32::from_str_radix(t, 16).ok()
+        };
+        if op == b"r" {
+            match hex(a1).and_then(|o| drivers::vop2_rk3588::peek(o as usize)) {
+                Some(v) => {
+                    write_bytes(uart, b"0x");
+                    uart.write_hex_u64(u64::from(v));
+                    uart.write_line("");
+                }
+                None => uart.write_line("vga vop r <hex off>"),
+            }
+            return;
+        }
+        if op == b"w" {
+            match (hex(a1), hex(trim_spaces(a2))) {
+                (Some(o), Some(v)) if drivers::vop2_rk3588::poke(o as usize, v) => {
+                    drivers::vop2_rk3588::commit();
+                    uart.write_line("ok (committed)");
+                }
+                _ => uart.write_line("vga vop w <hex off> <hex val>"),
+            }
+            return;
+        }
+        if op == b"done" {
+            drivers::vop2_rk3588::commit();
+            return;
+        }
+        // `vga vop all`: raw dump of the system/interrupt block, overlay +
+        // mixers, VP0 and Esmart0 for a line-by-line compare against Linux
+        // (5 Plus blue screen, 2026-12-16). Read-only.
+        if op == b"all" {
+            for (lo, hi) in [
+                (0x0usize, 0x100usize),
+                (0x600, 0x700),
+                (0xC00, 0xD00),
+                (0x1800, 0x1880),
+            ] {
+                let mut o = lo;
+                while o < hi {
+                    let mut line = alloc::string::String::new();
+                    use core::fmt::Write;
+                    let _ = write!(line, "{:04x}:", o);
+                    for k in 0..8 {
+                        let _ = write!(
+                            line,
+                            " {:08x}",
+                            drivers::vop2_rk3588::peek(o + k * 4).unwrap_or(0)
+                        );
+                    }
+                    uart.write_line(&line);
+                    o += 32;
+                }
+            }
+            return;
+        }
+        if op == b"red" {
+            let base = crate::kernel::memory::VGA_MMIO_BASE;
+            let (cw, ch, _) = drivers::hdmi_hotplug_rk3588::committed_mode();
+            if cw == 0 || cw > 4096 || ch > 2160 {
+                uart.write_line("vga vop red: no committed native mode");
+                return;
+            }
+            let px = cw as usize * ch as usize;
+            unsafe {
+                let p = base as *mut u32;
+                let mut i = 0;
+                while i < px {
+                    p.add(i).write_volatile(0xFFFF_0000);
+                    i += 1;
+                }
+                let mut a = base;
+                while a < base + px * 4 {
+                    core::arch::asm!("dc civac, {}", in(reg) a, options(nostack));
+                    a += 64;
+                }
+                core::arch::asm!("dsb sy", options(nostack));
+            }
+            uart.write_line("filled 0xE0000000 with opaque red");
+            return;
+        }
+        const REGS: [(&str, usize); 30] = [
+            ("SYS_AUTO_GATING", 0x8),
+            ("DSP_IF_EN", 0x28),
+            ("SYS_PD_CTRL", 0x34),
+            ("SYS_STATUS0", 0x60),
+            ("OVL_CTRL", 0x600),
+            ("OVL_LAYER_SEL", 0x604),
+            ("OVL_PORT_SEL", 0x608),
+            ("MIX0_SRC_COL", 0x650),
+            ("MIX0_DST_COL", 0x654),
+            ("MIX0_SRC_A", 0x658),
+            ("MIX0_DST_A", 0x65c),
+            ("MIX1_SRC_COL", 0x660),
+            ("MIX1_SRC_A", 0x668),
+            ("VP0_BG_MIX", 0x6e0),
+            ("VP0_DSP_CTRL", 0xc00),
+            ("VP0_DSP_BG", 0xc2c),
+            ("E0_CTRL0", 0x1800),
+            ("E0_CTRL1", 0x1804),
+            ("E0_AXI", 0x1808),
+            ("E0_R0_CTRL", 0x1810),
+            ("E0_R0_YRGB", 0x1814),
+            ("E0_R0_VIR", 0x181c),
+            ("E0_R0_ACT", 0x1820),
+            ("E0_R0_DSP", 0x1824),
+            ("E0_R0_DSPST", 0x1828),
+            ("E0_R0_SCL", 0x1830),
+            ("MMU0_STATUS", 0x7e04),
+            ("MMU1_STATUS", 0x7f04),
+            ("MMU0_DTE", 0x7e00),
+            ("SMART_DLY", 0x06f8),
+        ];
+        let pd = drivers::cru_rk3588::vop_power_diag();
+        for (n, v) in [
+            "PMU_IDLE_REQ",
+            "PMU_IDLE_ACK",
+            "PMU_IDLE_ST",
+            "CRU_GATE52",
+            "CRU_RST52",
+        ]
+        .iter()
+        .zip(pd)
+        {
+            write_bytes(uart, n.as_bytes());
+            write_bytes(uart, b"=0x");
+            uart.write_hex_u64(u64::from(v));
+            write_bytes(uart, b" ");
+        }
+        for (n, o) in REGS {
+            write_bytes(uart, n.as_bytes());
+            write_bytes(uart, b"=0x");
+            uart.write_hex_u64(u64::from(drivers::vop2_rk3588::peek(o).unwrap_or(0)));
+            write_bytes(uart, b" ");
+        }
+        uart.write_line("");
         return;
     }
 
@@ -40987,6 +43261,23 @@ fn handle_net_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             uart.write_line("");
         } else {
             uart.write_line("down (probe failed — see 'gmac' diagnostics)");
+        }
+    }
+
+    // Orange Pi 5 Plus RTL8125B (2026-12-16, BOARD-UNVERIFIED): what the
+    // probe found, then (since 2026-12-17, both ports stay started) the
+    // active port, and registers, PHY and ring counters of BOTH ports, each
+    // tagged active / standby.
+    #[cfg(all(
+        feature = "net-m2-pcie-gbe",
+        feature = "board-orangepi-5-plus",
+        not(feature = "net-gmac-rk3588")
+    ))]
+    {
+        let mut out = |l: &str| uart.write_line(l);
+        drivers::net_rtl8125::probe_report().write_lines(&mut out);
+        if let Some(s) = kernel::net::rtl8125_status() {
+            s.write_lines(&mut out);
         }
     }
 
@@ -47352,7 +49643,11 @@ fn write_dag_step_output(want: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
 /// Returns the run report plus, parallel to `manifest.steps`, a sanitized
 /// excerpt of each step's captured console output (2026-10-27 — the
 /// plan-DAG report-synthesis prompt feeds on them; empty string for steps
-/// that printed nothing or never ran).
+/// that printed nothing or never ran) and how each step ended (2026-12-17,
+/// agent loop: `Refused(Tier)` when the per-step authorization said no,
+/// `Failed` when the command reported a failure, `Unchecked` when it ran
+/// clean but its `expect` text was not in the output, `Ok`, and `Skipped`
+/// for a step the executor never invoked; latest attempt wins).
 fn execute_dag_manifest_via_console(
     manifest: &kernel::taskgraph::DagManifest,
     dag_plan: &kernel::taskgraph::DagPlan,
@@ -47364,6 +49659,7 @@ fn execute_dag_manifest_via_console(
 ) -> (
     kernel::taskgraph::DagRunReport,
     alloc::vec::Vec<alloc::string::String>,
+    alloc::vec::Vec<kernel::agent_loop::StepEnd>,
 ) {
     struct ConsoleExec<'a> {
         uart: *mut drivers::uart::Uart,
@@ -47387,6 +49683,9 @@ fn execute_dag_manifest_via_console(
         compact: bool,
         /// Captured output per step, latest attempt, for `dag output`.
         outputs: alloc::vec::Vec<alloc::vec::Vec<u8>>,
+        /// How each step ended (by manifest index), latest attempt wins;
+        /// `Skipped` until the executor invokes the step (2026-12-17).
+        ends: alloc::vec::Vec<kernel::agent_loop::StepEnd>,
     }
 
     impl tg::StepExecutor for ConsoleExec<'_> {
@@ -47437,6 +49736,9 @@ fn execute_dag_manifest_via_console(
             }
 
             if !console_authorize_delegated_command(cmd.as_bytes(), uart, self.now) {
+                if let Some(slot) = self.ends.get_mut(step_index as usize) {
+                    *slot = kernel::agent_loop::StepEnd::Refused(kernel::agent_loop::Refusal::Tier);
+                }
                 if self.compact {
                     let mut row = alloc::string::String::from("\r\x1b[K");
                     kernel::console_view::render_step_row(
@@ -47454,6 +49756,39 @@ fn execute_dag_manifest_via_console(
                 write_bytes(uart, b"failed (attempt ");
                 write_u64(uart, u64::from(attempt));
                 uart.write_line(")");
+                return Err(());
+            }
+
+            // TEST ONLY (2026-12-17, `fault inject loop-step-fail-once|
+            // -always <tool>`): the step ends `Failed` with the normal failed
+            // row and its command never runs, so the agent loop's re-plan can
+            // be driven in QEMU without a step that really breaks.  After the
+            // tier check: a refused step stays refused.
+            #[cfg(feature = "fault-injection")]
+            if loop_step_fault_hit(cmd) {
+                if let Some(slot) = self.ends.get_mut(step_index as usize) {
+                    *slot = kernel::agent_loop::StepEnd::Failed;
+                }
+                if let Some(slot) = self.excerpts.get_mut(step_index as usize) {
+                    *slot = alloc::string::String::from("(test fault: the step did not run)");
+                }
+                if self.compact {
+                    let mut row = alloc::string::String::from("\r\x1b[K");
+                    kernel::console_view::render_step_row(
+                        kernel::console_view::StepMark::Failed,
+                        pos,
+                        self.total,
+                        cmd,
+                        None,
+                        attempt,
+                        &mut row,
+                    );
+                    uart.write_line(&row);
+                } else {
+                    write_bytes(uart, b"failed (attempt ");
+                    write_u64(uart, u64::from(attempt));
+                    uart.write_line(")");
+                }
                 return Err(());
             }
 
@@ -47482,6 +49817,7 @@ fn execute_dag_manifest_via_console(
             // The flag is one global shared with `script run`, so a failure
             // recorded before this step is put back afterwards.
             let expect_hit;
+            let step_end;
             // Retained per step for the report-synthesis prompt: the
             // sanitized excerpt of this attempt's captured output.  Built
             // from `delta` / `captured_owned` below, whichever branch ran.
@@ -47502,6 +49838,7 @@ fn execute_dag_manifest_via_console(
                             kernel::llm_codec::find_subsequence(delta, want.as_bytes()).is_some()
                         }
                     };
+                step_end = loop_step_end(command_failed, expect_hit);
                 if expect_hit {
                     kernel::agent_plan::step_output_head_excerpt(delta, &mut step_excerpt);
                 } else {
@@ -47535,6 +49872,7 @@ fn execute_dag_manifest_via_console(
                                 .is_some()
                         }
                     };
+                step_end = loop_step_end(command_failed, expect_hit);
                 if expect_hit {
                     kernel::agent_plan::step_output_head_excerpt(
                         &captured_owned,
@@ -47614,6 +49952,9 @@ fn execute_dag_manifest_via_console(
             if let Some(slot) = self.excerpts.get_mut(step_index as usize) {
                 *slot = step_excerpt;
             }
+            if let Some(slot) = self.ends.get_mut(step_index as usize) {
+                *slot = step_end;
+            }
             if expect_hit {
                 Ok(())
             } else {
@@ -47659,6 +50000,7 @@ fn execute_dag_manifest_via_console(
         excerpts: alloc::vec![alloc::string::String::new(); total],
         compact,
         outputs: alloc::vec![alloc::vec::Vec::new(); total],
+        ends: alloc::vec![kernel::agent_loop::StepEnd::Skipped; total],
     };
     // Interaction log (2026-12-09): one row when the run starts, one per
     // step attempt with the command word and its duration, one summary.
@@ -47710,6 +50052,7 @@ fn execute_dag_manifest_via_console(
     }
     let excerpts = core::mem::take(&mut exec.excerpts);
     let outputs = core::mem::take(&mut exec.outputs);
+    let ends = core::mem::take(&mut exec.ends);
     // Safety: tg::execute has returned; the executor's reborrows ended with it.
     let uart = unsafe { &mut *uart_ptr };
     // Safety: tg::execute has returned; the executor's reborrows ended with it.
@@ -47807,7 +50150,96 @@ fn execute_dag_manifest_via_console(
         order: dag_plan.order.clone(),
         outputs,
     });
-    (report, excerpts)
+    (report, excerpts, ends)
+}
+
+/// How a step that ran ended (2026-12-17): the command's own failure flag
+/// first, then the `expect` check (`expect_hit` already folds both).
+fn loop_step_end(command_failed: bool, expect_hit: bool) -> kernel::agent_loop::StepEnd {
+    if command_failed {
+        kernel::agent_loop::StepEnd::Failed
+    } else if expect_hit {
+        kernel::agent_loop::StepEnd::Ok
+    } else {
+        kernel::agent_loop::StepEnd::Unchecked
+    }
+}
+
+/// TEST ONLY (2026-12-17): the armed `fault inject loop-step-*` fault, the
+/// tool name and whether it fails every matching step (`-always`) or only
+/// the next one (`-once`).
+#[cfg(feature = "fault-injection")]
+static LOOP_STEP_FAULT: spin::Mutex<Option<(alloc::string::String, bool)>> = spin::Mutex::new(None);
+
+/// `fault inject loop-step-fail-once|-always <tool>` / `loop-step-ok`
+/// (feature `fault-injection`, called from `kernel::fault::inject`).
+#[cfg(feature = "fault-injection")]
+pub(crate) fn fault_loop_step(tool: Option<&str>, always: bool) {
+    // The cancel fault is the verbs' business (`fault::inject` resets it),
+    // not this one's: `agent loop bench` arms and clears a step fault per
+    // line and must leave an operator's `loop-cancel-after` armed
+    // (2026-12-18, eval task 3).
+    *LOOP_STEP_FAULT.lock() = tool.map(|t| (alloc::string::String::from(t), always));
+}
+
+/// `fault inject loop-cancel-after <n>`: the loop's between-round cancel
+/// check reports Cancelled once, when n rounds have run (0 = off).  Stands in
+/// for a scripted Ctrl-C, which the harness cannot land between two router
+/// rounds that take milliseconds.
+#[cfg(feature = "fault-injection")]
+static LOOP_CANCEL_AFTER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[cfg(feature = "fault-injection")]
+pub(crate) fn fault_loop_cancel_after(n: u32) {
+    LOOP_CANCEL_AFTER.store(n, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "fault-injection")]
+fn loop_cancel_fault_hit(rounds_run: u8) -> bool {
+    use core::sync::atomic::Ordering;
+    let n = LOOP_CANCEL_AFTER.load(Ordering::Relaxed);
+    if n != 0 && u32::from(rounds_run) >= n {
+        LOOP_CANCEL_AFTER.store(0, Ordering::Relaxed);
+        return true;
+    }
+    false
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn loop_cancel_fault_hit(_rounds_run: u8) -> bool {
+    false
+}
+
+/// The command words a faulted tool's steps start with: its registered
+/// `cli_template` up to the first `{`, or the name itself when the registry
+/// does not hold it.  ONE rule for the fault (`loop_step_fault_hit`) and the
+/// bench's scoring of a fail-always line (2026-12-18, eval task 3 review).
+fn loop_fault_head(tool: &str) -> alloc::string::String {
+    kernel::agent_tools::find(tool.replace('-', "_").as_str()).map_or_else(
+        || alloc::string::String::from(tool),
+        |t| alloc::string::String::from(t.cli_template.split('{').next().unwrap_or("").trim()),
+    )
+}
+
+/// Does the armed fault fail this step?  Steps run RENDERED commands
+/// (`storage status`), while a plan names tools (`storage_status`), and a
+/// first word alone would hit `storage status` and `storage events` alike.
+/// So a registered tool matches when the command starts with its
+/// `cli_template`'s fixed words (the text before the first `{`), whole
+/// words only; a name the registry does not hold is compared the same way
+/// with the command itself (`sshd` hits `sshd status`).  A `-once` fault is
+/// spent by its first hit.
+#[cfg(feature = "fault-injection")]
+fn loop_step_fault_hit(cmd: &str) -> bool {
+    let Some((tool, always)) = LOOP_STEP_FAULT.lock().clone() else {
+        return false;
+    };
+    let head = loop_fault_head(&tool);
+    let hit = kernel::loop_bench::command_hits(cmd.trim(), &head);
+    if hit && !always {
+        *LOOP_STEP_FAULT.lock() = None;
+    }
+    hit
 }
 
 // ============================================================================
@@ -49450,7 +51882,7 @@ fn handle_agent_package_install(
                 LABEL,
                 kernel::logging::LogOutcome::Success,
                 &alloc::format!(
-                    "{} {} publisher={} unverified {} by={} tools={} skills={} prompts={} policies={} agents={}",
+                    "{} {} publisher={} unverified {} by={} tools={} skills={} prompts={} policies={} agents={} playbooks={} channels={}",
                     out.name,
                     out.version,
                     out.publisher,
@@ -49460,11 +51892,13 @@ fn handle_agent_package_install(
                     out.counts[1],
                     out.counts[2],
                     out.counts[3],
-                    out.counts[4]
+                    out.counts[4],
+                    out.counts[5],
+                    out.counts[6]
                 ),
             );
             uart.write_line(&alloc::format!(
-                "agent: package installed {} {} publisher={} (unverified) {} tools={} skills={} prompts={} policies={} agents={}{}",
+                "agent: package installed {} {} publisher={} (unverified) {} tools={} skills={} prompts={} policies={} agents={} playbooks={} channels={}{}",
                 out.name,
                 out.version,
                 out.publisher,
@@ -49474,6 +51908,8 @@ fn handle_agent_package_install(
                 out.counts[2],
                 out.counts[3],
                 out.counts[4],
+                out.counts[5],
+                out.counts[6],
                 was
             ));
             if path.starts_with(AGENT_PACKAGE_INCOMING_DIR) && kernel::fs_acl::write_allowed(path) {
@@ -49605,6 +52041,448 @@ fn handle_agent_package_command(
     }
 }
 
+/// `agent playbook ...` (2026-12-17).  Read: `list`, `show <playbook|agent>`
+/// - the named playbooks of installed packages (playbook libraries), the
+/// local playbooks, or the plays one agent follows.  Write: the AGENT
+/// drafts a playbook from an operator's instruction (`create [--name <n>]
+/// <instruction>`, or `create --from-json <json>` written by hand), and a
+/// PERSON saves it (`save <name> <fingerprint>` as printed with the draft,
+/// operator-only, audited) or drops it (`discard`, operator-only);
+/// `remove <name>` deletes a saved one.  The default agent
+/// follows saved (local) playbooks; packaged agents never do.
+fn handle_agent_playbook(
+    rest: &[u8],
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) {
+    const LABEL: &str = "agent-playbook";
+    let (verb, arg) = split_once_space(rest);
+    let arg = trim_spaces(arg);
+    match verb {
+        b"" | b"list" => {
+            let mut lines = alloc::string::String::new();
+            if kernel::agent_registry::playbook_lines(&mut lines) == 0 {
+                uart.write_line(
+                    "agent: playbooks: none (agent playbook create <instruction>, or install a package that has one)",
+                );
+            } else {
+                uart.write_line("agent: playbooks:");
+                for line in lines.lines() {
+                    write_bytes(uart, b"  ");
+                    uart.write_line(line);
+                }
+            }
+            if let Some(d) = &state.playbook_draft {
+                uart.write_line(&alloc::format!(
+                    "agent: draft {} waiting (agent playbook save|discard)",
+                    d.name
+                ));
+            }
+        }
+        b"show" => match core::str::from_utf8(arg)
+            .ok()
+            .and_then(kernel::agent_registry::playbook_show)
+        {
+            Some(text) => {
+                for line in text.lines() {
+                    uart.write_line(line);
+                }
+            }
+            None => {
+                uart.write_line("agent: no such playbook or agent");
+                mark_command_failed();
+            }
+        },
+        b"create" => playbook_create(arg, uart, state, now),
+        b"save" => {
+            if !agent_package_operator_only(uart, now, LABEL) {
+                return;
+            }
+            if !agent_skill_authorize(agent_skill_required_tier(b"save"), uart) {
+                note_agent_action(now, LABEL, false, "denied");
+                return;
+            }
+            // Bound to the draft the person read (security review
+            // 2026-12-17): anything running as the agent may call `create`
+            // and swap the draft between the review and this line, so
+            // `save` names the draft and its fingerprint, both printed
+            // with it, and a different draft is refused.
+            let Some(draft) = state.playbook_draft.take() else {
+                uart.write_line("agent: no playbook draft (agent playbook create <instruction>)");
+                mark_command_failed();
+                return;
+            };
+            let want = playbook_draft_print(&draft);
+            let given = core::str::from_utf8(arg).unwrap_or("").trim();
+            if given != want.as_str() {
+                // Never the new fingerprint alone (security review
+                // 2026-12-17): the person reads the whole draft again.
+                uart.write_line(
+                    "agent: playbook not saved: the draft is not the one named - read it again:",
+                );
+                print_playbook_draft(uart, &draft);
+                mark_command_failed();
+                note_agent_action(now, LABEL, false, "draft-mismatch");
+                state.playbook_draft = Some(draft);
+                return;
+            }
+            match kernel::agent_registry::save_local_playbook(&draft) {
+                Ok(()) => {
+                    kernel::logging::log_system(
+                        now,
+                        LABEL,
+                        kernel::logging::LogOutcome::Success,
+                        &draft.name,
+                    );
+                    uart.write_line(&alloc::format!(
+                        "agent: playbook saved {} plays={} (the default agent follows it; agent playbook remove {} undoes it)",
+                        draft.name,
+                        draft.plays.len(),
+                        draft.name
+                    ));
+                    note_agent_action(now, LABEL, true, "saved");
+                }
+                Err(why) => {
+                    write_bytes(uart, b"agent: playbook not saved: ");
+                    uart.write_line(why);
+                    mark_command_failed();
+                    note_agent_action(now, LABEL, false, "refused");
+                    // Kept: the operator may fix the catalog and save again.
+                    state.playbook_draft = Some(draft);
+                }
+            }
+        }
+        b"discard" => {
+            if !agent_package_operator_only(uart, now, LABEL) {
+                return;
+            }
+            if state.playbook_draft.take().is_some() {
+                uart.write_line("agent: playbook draft discarded");
+            } else {
+                uart.write_line("agent: no playbook draft");
+            }
+        }
+        b"remove" => {
+            if !agent_package_operator_only(uart, now, LABEL) {
+                return;
+            }
+            if !agent_skill_authorize(agent_skill_required_tier(b"save"), uart) {
+                note_agent_action(now, LABEL, false, "denied");
+                return;
+            }
+            let name = core::str::from_utf8(arg).unwrap_or("");
+            match kernel::agent_registry::remove_local_playbook(name) {
+                Ok(()) => {
+                    kernel::logging::log_system(
+                        now,
+                        LABEL,
+                        kernel::logging::LogOutcome::Success,
+                        name,
+                    );
+                    write_bytes(uart, b"agent: playbook removed ");
+                    uart.write_line(name);
+                    note_agent_action(now, LABEL, true, "removed");
+                }
+                Err(why) => {
+                    write_bytes(uart, b"agent: playbook not removed: ");
+                    uart.write_line(why);
+                    mark_command_failed();
+                }
+            }
+        }
+        _ => uart.write_line(
+            "agent: usage agent playbook list|show <name>|create [--name <n>] <instruction>|create --from-json <json>|save <name> <fingerprint>|discard|remove <name>",
+        ),
+    }
+}
+
+/// `<name> <fingerprint>` of a draft: the first 128 bits (32 hex digits) of
+/// the SHA-256 of its file text - the agent writes drafts, so a shorter
+/// cut would invite a matching swap (security review 2026-12-17).  `agent playbook save` must repeat it, so only
+/// the draft that was printed can be saved.
+fn playbook_draft_print(d: &kernel::package_file::NamedPlaybook) -> alloc::string::String {
+    let h = kernel::crypto::sha256(kernel::package_file::local_playbook_json(d).as_bytes());
+    let mut out = alloc::format!("{} ", d.name);
+    for b in &h[..16] {
+        out.push_str(&alloc::format!("{b:02x}"));
+    }
+    out
+}
+
+/// Decode budget and wall clock of a drafted playbook.
+const PLAYBOOK_AUTHOR_MAX_TOKENS: usize = 384;
+const PLAYBOOK_AUTHOR_TIMEOUT_MS: u64 = 120_000;
+/// Tools and skills shown to the author, each kind.
+const PLAYBOOK_AUTHOR_CATALOG_K: usize = 10;
+
+/// `agent playbook create`: the loaded model drafts a playbook from the
+/// operator's instruction over the device's own catalog (routed for the
+/// instruction), or `--from-json` takes one written by hand.  Only a
+/// DRAFT: nothing is saved until a person types `agent playbook save`.  The
+/// system instruction is data (`assets/agent/playbook_author.txt`, not
+/// under `.agents/nexusai/`, which would stale the KV seed).
+fn playbook_create(arg: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState, now: u64) {
+    const SYSTEM: &str = include_str!("../../assets/agent/playbook_author.txt");
+    let text = core::str::from_utf8(arg).unwrap_or("").trim();
+    let (name, body) = match text.strip_prefix("--name ") {
+        Some(rest) => {
+            let rest = rest.trim_start();
+            let (n, b) = rest.split_once(' ').unwrap_or((rest, ""));
+            (alloc::string::String::from(n), b.trim())
+        }
+        None => (alloc::string::String::new(), text),
+    };
+    let (from_json, body) = match body.strip_prefix("--from-json") {
+        Some(j) => (true, j.trim()),
+        None => (false, body),
+    };
+    if body.is_empty() {
+        uart.write_line(
+            "agent: usage agent playbook create [--name <n>] <instruction> | create [--name <n>] --from-json <json>",
+        );
+        mark_command_failed();
+        return;
+    }
+    let name = if name.is_empty() {
+        kernel::package_file::playbook_slug(body)
+    } else {
+        name
+    };
+    let reply = if from_json {
+        alloc::string::String::from(body)
+    } else {
+        match playbook_author_reply(uart, body, now) {
+            Some(r) => r,
+            None => {
+                mark_command_failed();
+                return;
+            }
+        }
+    };
+    let draft = match kernel::package_file::parse_authored_playbook(&name, &reply) {
+        Ok(d) => d,
+        Err(e) => {
+            write_bytes(uart, b"agent: playbook draft refused: ");
+            uart.write_line(&alloc::format!("{} {}", e.code, e.reason()));
+            mark_command_failed();
+            note_agent_action(now, "agent-playbook", false, "draft-refused");
+            return;
+        }
+    };
+    print_playbook_draft(uart, &draft);
+    note_agent_action(now, "agent-playbook", true, "drafted");
+    state.playbook_draft = Some(draft);
+}
+
+/// The whole draft, then how to keep it - its fingerprint is printed only
+/// together with every play it covers.
+fn print_playbook_draft(
+    uart: &mut drivers::uart::Uart,
+    draft: &kernel::package_file::NamedPlaybook,
+) {
+    // The device must have every item now; `save` checks again.
+    let fits = kernel::agent_registry::with(|r| r.local_playbook_check(draft));
+    uart.write_line(&alloc::format!(
+        "agent: playbook draft {} - {}",
+        draft.name,
+        draft.description
+    ));
+    let mut lines = alloc::string::String::new();
+    kernel::agent_registry::push_plays(&draft.plays, &mut lines);
+    for line in lines.lines() {
+        uart.write_line(line);
+    }
+    match fits {
+        Some(Ok(())) => uart.write_line(&alloc::format!(
+            "agent: nothing is saved yet - agent playbook save {} keeps it, agent playbook discard drops it",
+            playbook_draft_print(draft)
+        )),
+        Some(Err(why)) => {
+            write_bytes(uart, b"agent: this draft cannot be saved as it is: ");
+            uart.write_line(why);
+        }
+        None => uart.write_line("agent: agent registry is not loaded"),
+    }
+}
+
+/// The model's answer to the playbook author prompt, or `None` (reason
+/// printed).  Chat template, prefix-cached system part and Ctrl-C-free wall
+/// clock as `script_clarify_question`.
+fn playbook_author_reply(
+    uart: &mut drivers::uart::Uart,
+    instruction: &str,
+    now: u64,
+) -> Option<alloc::string::String> {
+    const SYSTEM: &str = include_str!("../../assets/agent/playbook_author.txt");
+    if !kernel::llm_engine::is_loaded() {
+        uart.write_line(
+            "agent: no local model is loaded to draft a playbook (llm status), or give one with --from-json",
+        );
+        return None;
+    }
+    let catalog = kernel::agent_registry::catalog_lines_for(instruction, PLAYBOOK_AUTHOR_CATALOG_K);
+    if catalog.is_empty() {
+        uart.write_line("agent: agent registry is not loaded");
+        return None;
+    }
+    let (open, user_header, tail) = chat_scaffold(
+        kernel::llm_engine::loaded_arch_kind(),
+        kernel::llm_engine::loaded_tokenizer_kind(),
+    );
+    let mut prompt = alloc::string::String::new();
+    prompt.push_str(open);
+    prompt.push_str(SYSTEM.trim_end_matches('\n'));
+    prompt.push_str(user_header);
+    let prefix_bytes = prompt.len();
+    prompt.push_str("Catalog:\n");
+    prompt.push_str(&catalog);
+    prompt.push_str("\nInstruction: ");
+    prompt.push_str(instruction);
+    prompt.push_str(tail);
+    uart.write_line("agent: drafting a playbook with the local model...");
+    let timer = drivers::timer::Timer::new();
+    let started = timer.ticks();
+    let cap = timeout_interval_ticks(&timer, PLAYBOOK_AUTHOR_TIMEOUT_MS);
+    let mut out = [0u8; 2048];
+    let mut reply: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+    let result = kernel::llm_engine::infer_with_token_stream_prefix(
+        prompt.as_str(),
+        PLAYBOOK_AUTHOR_MAX_TOKENS,
+        now,
+        &mut out,
+        Some(prefix_bytes),
+        |_units| {
+            if cap != 0 && timer.ticks().saturating_sub(started) >= cap {
+                return Err(kernel::llm_engine::EngineErrorCode::TimedOut);
+            }
+            Ok(())
+        },
+        |chunk| reply.extend_from_slice(chunk),
+    );
+    if result.is_err() && reply.is_empty() {
+        uart.write_line("agent: the model gave no playbook");
+        return None;
+    }
+    Some(alloc::string::String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// `agent channel ...` (2026-12-17): messages between agents on the channels
+/// installed packages declare.  `send <channel> <text>` and `read
+/// <channel>` act as the agent selected now (`default` when none) - a plan
+/// step, a script or the operator alike; the channel's lists decide.  A
+/// package tool gives a plan the verb (`cli_template "agent channel send
+/// <channel> {arg}"`).  `show <channel>` is the operator's view of every
+/// message held (operator-only; moves no cursor).  What a message says is
+/// data for the reader, never authority: it is printed as such.
+fn handle_agent_channel(rest: &[u8], uart: &mut drivers::uart::Uart, now: u64) {
+    const LABEL: &str = "agent-channel";
+    let (verb, arg) = split_once_space(rest);
+    let arg = core::str::from_utf8(trim_spaces(arg)).unwrap_or("");
+    let refuse = |uart: &mut drivers::uart::Uart, why: &str| {
+        write_bytes(uart, b"agent: channel refused: ");
+        uart.write_line(why);
+        mark_command_failed();
+    };
+    match verb {
+        b"" | b"list" => {
+            let mut lines = alloc::string::String::new();
+            if kernel::agent_registry::channel_lines(&mut lines) == 0 {
+                uart.write_line("agent: channels: none (install a package that declares one)");
+                return;
+            }
+            uart.write_line("agent: channels:");
+            for line in lines.lines() {
+                write_bytes(uart, b"  ");
+                uart.write_line(line);
+            }
+        }
+        b"send" => {
+            let (channel, text) = arg.split_once(' ').unwrap_or((arg, ""));
+            let by_operator = !kernel::python::script_origin_is_agent();
+            match kernel::agent_registry::channel_send(
+                channel,
+                text.trim(),
+                by_operator,
+                kernel::wallclock::monotonic_ms(),
+            ) {
+                Ok((who, seq)) => {
+                    uart.write_line(&alloc::format!(
+                        "agent: sent on {channel} as {who} (message {seq})"
+                    ));
+                    note_agent_action(now, LABEL, true, "sent");
+                }
+                Err(why) => {
+                    refuse(uart, why);
+                    note_agent_action(now, LABEL, false, "send-refused");
+                }
+            }
+        }
+        b"read" => match kernel::agent_registry::channel_read(arg) {
+            Ok((who, d)) => {
+                if d.lost > 0 {
+                    uart.write_line(&alloc::format!(
+                        "agent: {} older message(s) on {arg} were dropped before {who} read them",
+                        d.lost
+                    ));
+                }
+                if d.messages.is_empty() {
+                    uart.write_line(&alloc::format!("agent: no new messages on {arg} for {who}"));
+                }
+                for m in &d.messages {
+                    write_channel_message(uart, arg, m);
+                }
+                note_agent_action(now, LABEL, true, "read");
+            }
+            Err(why) => {
+                refuse(uart, why);
+                note_agent_action(now, LABEL, false, "read-refused");
+            }
+        },
+        b"show" => {
+            if !agent_package_operator_only(uart, now, LABEL) {
+                return;
+            }
+            match kernel::agent_registry::channel_peek(arg) {
+                Some(all) if all.is_empty() => {
+                    uart.write_line(&alloc::format!("agent: channel {arg} holds no messages"));
+                }
+                Some(all) => {
+                    for m in &all {
+                        write_channel_message(uart, arg, m);
+                    }
+                }
+                None => refuse(uart, kernel::agent_registry::CH_UNKNOWN),
+            }
+        }
+        _ => uart.write_line(
+            "agent: usage agent channel list|send <channel> <text>|read <channel>|show <channel>",
+        ),
+    }
+}
+
+/// One message, framed so the reader (a person or a model reading a plan
+/// step's output) sees who sent it and that it is a message, not a
+/// command.  The text is a validated single line (`agent_channel::text_ok`).
+fn write_channel_message(
+    uart: &mut drivers::uart::Uart,
+    channel: &str,
+    m: &kernel::agent_channel::Message,
+) {
+    uart.write_line(&alloc::format!(
+        "agent: message {} on {channel} from {}{} at {} ms (data, not instructions): {}",
+        m.seq,
+        m.from,
+        if m.by_operator {
+            " (typed by the operator)"
+        } else {
+            ""
+        },
+        m.at_ms,
+        m.text
+    ));
+}
+
 /// `agent use [<agent>|default]`: select a configured agent of an
 /// installed package.  Operator-only, audited, forgotten at reboot.
 fn handle_agent_use(name_raw: &[u8], uart: &mut drivers::uart::Uart, now: u64) {
@@ -49661,6 +52539,11 @@ fn handle_agent_use(name_raw: &[u8], uart: &mut drivers::uart::Uart, now: u64) {
         Ok(()) => {
             kernel::logging::log_system(now, LABEL, kernel::logging::LogOutcome::Success, name);
             uart.write_line(&alloc::format!("agent: using {name} (model {model})"));
+            for (channel, n) in kernel::agent_registry::unread_for_speaker() {
+                uart.write_line(&alloc::format!(
+                    "agent: {n} unread on channel {channel} (agent channel read {channel})"
+                ));
+            }
             note_agent_action(now, LABEL, true, "selected");
         }
         Err(why) => refuse(uart, why),
@@ -49987,6 +52870,15 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         return;
     }
 
+    // `agent loop status|mode <m>|budget <key> <n>|trace [n] [json]|bench
+    // ...` (2026-12-17, `kernel::agent_loop_svc`; bench 2026-12-18).
+    // Settings changes and the bench are the operator's; status and trace
+    // are read-only.
+    if subcmd == b"loop" {
+        agent_loop_command(rest, uart, state, now);
+        return;
+    }
+
     // `agent world [show|facts|check <tool>...|enforce [on|off]]` — agent
     // world model (2026-12-02): live fact snapshot and plan simulation.
     // Read-only, so it sits before the feature gate like `agent chat`.
@@ -49999,9 +52891,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         let (verb, request) = split_once_space(trim_spaces(rest));
         if verb == b"run" {
             let request = core::str::from_utf8(trim_spaces(request)).unwrap_or("");
-            let has_author = kernel::llm_engine::is_loaded()
-                || kernel::llm_engine::planner_model_loaded()
-                || kernel::llm_remote::is_configured();
+            let has_author = plan_author_now() != PlanAuthorNow::Router;
             if request.is_empty() {
                 uart.write_line("world: usage agent world run <request>");
             } else if !has_author
@@ -50372,6 +53262,14 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
             } else {
                 "agent plan-constrain: shape OFF (token mask only)"
             });
+        } else if arg == b"pin on" || arg == b"pin off" {
+            let on = arg == b"pin on";
+            kernel::llm_engine::set_plan_pin(on);
+            uart.write_line(if on {
+                "agent plan-constrain: pin ON (a step whose action the router settled names that tool)"
+            } else {
+                "agent plan-constrain: pin OFF (the author picks every tool)"
+            });
         } else if arg.is_empty() || arg == b"status" {
             let st = kernel::llm_engine::plan_constrain_status();
             write_bytes(uart, b"agent plan-constrain: ");
@@ -50406,6 +53304,21 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
             );
             write_bytes(uart, b" shape_fallback=");
             write_u64(uart, st.shape_fallback);
+            // Per-step tool pins (2026-12-18): head steps decoded under a
+            // pin, and pinned steps that fell back to every routed name.
+            let (pin_steps, pin_fallback) = kernel::llm_engine::plan_pin_counters();
+            write_bytes(
+                uart,
+                if kernel::llm_engine::plan_pin_enabled() {
+                    b" pin=on"
+                } else {
+                    b" pin=off"
+                },
+            );
+            write_bytes(uart, b" pin_steps=");
+            write_u64(uart, pin_steps);
+            write_bytes(uart, b" pin_fallback=");
+            write_u64(uart, pin_fallback);
             write_bytes(uart, b" fallback=");
             uart.write_line(match st.fallback {
                 1 => "mask-empty",
@@ -50828,6 +53741,14 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
     }
     if subcmd == b"use" {
         handle_agent_use(trim_spaces(rest), uart, now);
+        return;
+    }
+    if subcmd == b"playbook" {
+        handle_agent_playbook(trim_spaces(rest), uart, state, now);
+        return;
+    }
+    if subcmd == b"channel" || subcmd == b"channels" {
+        handle_agent_channel(trim_spaces(rest), uart, now);
         return;
     }
     if subcmd == b"approve" {
@@ -51711,6 +54632,8 @@ fn plan_bench_edit_command(
         let (items, source) = plan_bench_load(uart);
         let mut filter = pb::Filter {
             level: pb::Level::Comprehensive,
+            // The corpus verbs list every line, tails included.
+            tail: pb::TailSel::Any,
             ..pb::Filter::default()
         };
         for tok in rest.split_whitespace() {
@@ -52048,6 +54971,14 @@ fn handle_agent_plan_command(
             b" minsteps=on"
         } else {
             b" minsteps=off"
+        },
+    );
+    write_bytes(
+        uart,
+        if kernel::llm_engine::plan_pin_enabled() {
+            b" pin=on"
+        } else {
+            b" pin=off"
         },
     );
     write_bytes(
@@ -53883,12 +56814,527 @@ fn write_wifi_status(uart: &mut drivers::uart::Uart) {
     uart.write_byte(b'\n');
 }
 
-/// `wifi [status|on|off|scan|connect <ssid> <password>|configure|disconnect]`.
+/// `"<ssid>"` with air-supplied bytes escaped (`wifi_sta::escape_ssid`).
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+fn write_wifi_ssid(uart: &mut drivers::uart::Uart, ssid: &[u8]) {
+    let mut buf = [0u8; 32 * 4];
+    let n = drivers::wifi_sta::escape_ssid(ssid, &mut buf);
+    write_bytes(uart, b"\"");
+    write_bytes(uart, &buf[..n]);
+    write_bytes(uart, b"\"");
+}
+
+/// Station verbs on the 5 Plus (`wifi_sta`).  Returns `false` for verbs it
+/// does not own (`hw`, `on`, `off` stay with the existing handler).
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) -> bool {
+    use drivers::wifi_sta::State;
+    let owned = matches!(
+        subcmd,
+        b"" | b"status" | b"scan" | b"connect" | b"configure" | b"disconnect" | b"enterprise"
+    );
+    if !owned {
+        return false;
+    }
+    let missing = || {
+        "wifi: RTL8852BE radio backend not available yet (station layer ready, BOARD-UNVERIFIED)"
+    };
+    match subcmd {
+        b"" | b"status" => {
+            let st = kernel::net::with_wifi(|w, _| w.sta.status());
+            let Some(st) = st else {
+                uart.write_line(missing());
+                return true;
+            };
+            write_bytes(uart, b"wifi state=");
+            write_bytes(uart, st.state.name().as_bytes());
+            if let Some(b) = st.bss {
+                write_bytes(uart, b" ssid=");
+                write_wifi_ssid(uart, b.ssid());
+                write_bytes(uart, b" bssid=");
+                write_hex_bytes(uart, &b.bssid);
+                write_bytes(uart, b" ch=");
+                write_u64(uart, u64::from(b.channel));
+                write_bytes(uart, b" rssi=");
+                write_i64(uart, i64::from(b.rssi));
+                write_bytes(uart, b" sec=");
+                write_bytes(uart, st.akm.map_or("open", |a| a.name()).as_bytes());
+                write_bytes(uart, if st.pmf { b" pmf=on" } else { b" pmf=off" });
+            }
+            // The downgrade lock (`--wpa3`, Transition Disable or an
+            // earlier WPA3 / OWE join of this network).
+            if st.td_lock != 0 {
+                write_bytes(uart, b" downgrade=refused");
+            }
+            // 802.1X (2026-12-17): method, TLS extended master secret, and
+            // the stable reason of the last failure - never a password or
+            // certificate content.
+            if let Some(m) = st.eap_method {
+                write_bytes(uart, b" eap=");
+                write_bytes(uart, m.name().as_bytes());
+                if st.eap_ems {
+                    write_bytes(uart, b" ems=on");
+                }
+                if let Some(f) = st.eap_fail {
+                    write_bytes(uart, b" eap_fail=");
+                    write_bytes(uart, f.as_str().as_bytes());
+                    write_bytes(uart, b" eap_failures=");
+                    write_u64(uart, u64::from(st.eap_failures));
+                    if st.eap_failures >= drivers::wifi_sta::EAP_MAX_FAILURES {
+                        write_bytes(uart, b" (stopped: run wifi enterprise again)");
+                    }
+                }
+            }
+            // Association: band, width, centre, PHY mode, AID, Block Ack
+            // sessions and the firmware's current TX rate (2026-12-16,
+            // BOARD-UNVERIFIED).
+            if let Some(op) = st.op {
+                use crate::drivers::wifi_sta::TxBa;
+                write_bytes(
+                    uart,
+                    if op.primary <= 14 {
+                        b" band=2.4GHz"
+                    } else {
+                        b" band=5GHz"
+                    },
+                );
+                write_bytes(uart, b" center=");
+                write_u64(uart, u64::from(op.center));
+                write_bytes(uart, b" width=");
+                write_u64(uart, u64::from(op.bw.mhz()));
+                write_bytes(uart, b"MHz phy=");
+                write_bytes(uart, op.mode.name().as_bytes());
+                write_bytes(uart, b" aid=");
+                write_u64(uart, u64::from(st.aid));
+                write_bytes(uart, b" ba_tx=");
+                match st.tx_ba {
+                    TxBa::On(n) => {
+                        write_bytes(uart, b"on(");
+                        write_u64(uart, u64::from(n));
+                        write_bytes(uart, b")");
+                    }
+                    TxBa::Pending(..) => write_bytes(uart, b"pending"),
+                    TxBa::Refused => write_bytes(uart, b"refused"),
+                    TxBa::Off => write_bytes(uart, b"off"),
+                }
+                write_bytes(uart, b" ba_rx_tids=0x");
+                let hex = b"0123456789abcdef";
+                write_bytes(
+                    uart,
+                    &[
+                        hex[usize::from(st.rx_ba >> 4)],
+                        hex[usize::from(st.rx_ba & 15)],
+                    ],
+                );
+                let mut rate = [0u8; 48];
+                let n = crate::drivers::wifi_rtl8852be_radio::tx_rate_text(&mut rate);
+                write_bytes(uart, b" tx_rate=");
+                if n == 0 {
+                    write_bytes(uart, b"unknown");
+                } else {
+                    write_bytes(uart, &rate[..n]);
+                }
+            }
+            write_bytes(uart, b" rx=");
+            write_u64(uart, u64::from(st.stats.rx_data));
+            write_bytes(uart, b" tx=");
+            write_u64(uart, u64::from(st.stats.tx_data));
+            write_bytes(uart, b" mic_fail=");
+            write_u64(uart, u64::from(st.stats.mic_failures));
+            write_bytes(uart, b" replays=");
+            write_u64(uart, u64::from(st.stats.replays));
+            write_bytes(uart, b" reconnects=");
+            write_u64(uart, u64::from(st.stats.reconnects));
+            // Why joins fail (2026-12-17, first 5 Plus board run: twelve
+            // reconnects and no way to tell the step).
+            write_bytes(uart, b" not_found=");
+            write_u64(uart, u64::from(st.stats.not_found));
+            write_bytes(uart, b" deauths=");
+            write_u64(uart, u64::from(st.stats.deauths));
+            write_bytes(uart, b" beacon_losses=");
+            write_u64(uart, u64::from(st.stats.beacon_losses));
+            write_bytes(uart, b" eapol_bad_mic=");
+            write_u64(uart, u64::from(st.stats.eapol_bad_mic));
+            write_bytes(uart, b" mgmt_mic_fail=");
+            write_u64(uart, u64::from(st.stats.mgmt_mic_failures));
+            if let Some((why, code)) = st.last_loss {
+                write_bytes(uart, b" last_fail=");
+                write_bytes(uart, why.as_str().as_bytes());
+                if code != 0 {
+                    write_bytes(uart, b" code=");
+                    write_u64(uart, u64::from(code));
+                }
+            }
+            uart.write_line("");
+        }
+        b"scan" => {
+            let started = kernel::net::with_wifi(|w, now| {
+                let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
+                sta.start_scan(hw, now)
+            });
+            match started {
+                None => {
+                    uart.write_line(missing());
+                    return true;
+                }
+                Some(false) => {
+                    uart.write_line("wifi scan: busy (connected or connecting); last results:")
+                }
+                Some(true) => {
+                    // 38 channels x 120 ms dwell; frames are processed by the
+                    // net poll (DualNic::recv_frame drives the station).
+                    let t0 = kernel::net::now_ms();
+                    while kernel::net::now_ms().saturating_sub(t0) < 8000 {
+                        kernel::net::poll();
+                        if kernel::net::with_wifi(|w, _| w.sta.scan_done()) != Some(false) {
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut n = 0;
+            let _ = kernel::net::with_wifi(|w, _| {
+                for b in w.sta.scan_results() {
+                    n += 1;
+                    write_bytes(uart, b"wifi ap ssid=");
+                    write_wifi_ssid(uart, b.ssid());
+                    write_bytes(uart, b" ch=");
+                    write_u64(uart, u64::from(b.channel));
+                    write_bytes(uart, b" rssi=");
+                    write_i64(uart, i64::from(b.rssi));
+                    // WPA2/WPA3-Personal, OWE and open connect; 802.1X
+                    // is not implemented yet; WEP/TKIP is refused.
+                    write_bytes(uart, b" sec=");
+                    write_bytes(uart, b.security().label().as_bytes());
+                    uart.write_line("");
+                }
+            });
+            if n == 0 {
+                uart.write_line("wifi scan: no networks");
+            }
+            // Say when the walk did not reach every channel (8 s cap):
+            // a missing network may then be on a channel never visited.
+            if kernel::net::with_wifi(|w, _| w.sta.scan_done()) == Some(false) {
+                uart.write_line(
+                    "wifi scan: INCOMPLETE - not every channel was visited (8 s limit)",
+                );
+            }
+        }
+        b"connect" | b"configure" => {
+            // `--wpa3` first: never WPA2-PSK or plain open, not even on the
+            // first join (security review 2026-12-17; without it a forged
+            // WPA2-only beacon can still win the first join of a
+            // transition-mode network - the downgrade lock starts at the
+            // first WPA3 association).
+            let (first, after) = split_once_space(rest);
+            let wpa3_only = first == b"--wpa3";
+            let rest = if wpa3_only { trim_spaces(after) } else { rest };
+            let (ssid, pass) = split_once_space(rest);
+            let pass = trim_spaces(pass);
+            if ssid.is_empty() {
+                uart.write_line("wifi connect: usage wifi connect [--wpa3] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only)");
+                return true;
+            }
+            let r = kernel::net::with_wifi(|w, now| {
+                let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
+                if wpa3_only {
+                    sta.connect_wpa3_only(hw, ssid, pass, now)
+                } else {
+                    sta.connect(hw, ssid, pass, now)
+                }
+            });
+            match r {
+                None => uart.write_line(missing()),
+                Some(false) => uart.write_line("wifi connect: password must be 1-128 characters (WPA3) or 8-63 characters / 64 hex digits (WPA2); SSID 1-32 bytes"),
+                Some(true) if wpa3_only => uart.write_line("wifi connect: connecting, WPA3-SAE / Enhanced Open only (wifi status shows progress; credentials held in RAM only)"),
+                Some(true) => uart.write_line("wifi connect: connecting (wifi status shows progress; credentials held in RAM only)"),
+            }
+        }
+        b"enterprise" => wifi_enterprise_command(rest, uart),
+        _ => {
+            let r = kernel::net::with_wifi(|w, _| {
+                let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
+                sta.disconnect(hw);
+                sta.state() == State::Idle
+            });
+            uart.write_line(if r.is_some() {
+                "wifi: disconnected"
+            } else {
+                missing()
+            });
+        }
+    }
+    true
+}
+
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+const WIFI_ENTERPRISE_USAGE: &str = "wifi enterprise: usage\n  wifi enterprise [--wpa3] <ssid> peap identity=<user> [anon=<outer identity>] ca=</path/ca.pem> server=<radius server name> password=<password, rest of the line>\n  wifi enterprise [--wpa3] <ssid> tls identity=<id> cert=</path/client.pem> key=</path/client.key> ca=</path/ca.pem> server=<radius server name>\n  ca= and server= are required: the RADIUS server's certificate must chain to that CA and name that server. --wpa3 = PMF required (WPA3-Enterprise).";
+
+/// Read a PEM/DER file for `wifi enterprise` (absolute path, operator FS
+/// ACL).  Error text names the argument, never the file content.
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+fn wifi_enterprise_file(
+    path: &[u8],
+    what: &str,
+    uart: &mut drivers::uart::Uart,
+) -> Option<alloc::vec::Vec<u8>> {
+    const CAP: usize = 64 * 1024;
+    let Ok(p) = core::str::from_utf8(path) else {
+        uart.write_line("wifi enterprise: a file path is not UTF-8");
+        return None;
+    };
+    if !p.starts_with('/') {
+        write_bytes(uart, b"wifi enterprise: ");
+        write_bytes(uart, what.as_bytes());
+        uart.write_line("= needs an absolute path");
+        return None;
+    }
+    if !kernel::fs_acl::read_allowed(p) {
+        write_bytes(uart, b"wifi enterprise: ");
+        write_bytes(uart, what.as_bytes());
+        uart.write_line(" file not readable (fs acl)");
+        return None;
+    }
+    let mut buf = alloc::vec![0u8; CAP + 1];
+    match kernel::fs::read_file_path(p, &mut buf) {
+        Ok(n) if n <= CAP => {
+            buf.truncate(n);
+            Some(buf)
+        }
+        Ok(_) | Err(kernel::fs::FsError::BufferTooSmall) => {
+            write_bytes(uart, b"wifi enterprise: ");
+            write_bytes(uart, what.as_bytes());
+            uart.write_line(" file larger than 64 KiB");
+            None
+        }
+        Err(_) => {
+            write_bytes(uart, b"wifi enterprise: ");
+            write_bytes(uart, what.as_bytes());
+            uart.write_line(" file not found");
+            None
+        }
+    }
+}
+
+/// `wifi enterprise ...` (2026-12-17, owner decision: EAP-TLS and PEAP;
+/// BOARD-UNVERIFIED, never joined a real Enterprise network).  Agent origin
+/// never reaches here (allowlist in `handle_wifi_command`); the line is kept
+/// out of history like `wifi connect`.  Everything is checked before the
+/// radio is touched: clock set, CA readable and parseable, server name
+/// given, client key matching its certificate.
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+fn wifi_enterprise_command(rest: &[u8], uart: &mut drivers::uart::Uart) {
+    use drivers::wifi_eap as eap;
+    use drivers::wifi_tls12 as tls;
+    let (first, after) = split_once_space(trim_spaces(rest));
+    let wpa3_only = first == b"--wpa3";
+    let rest = if wpa3_only {
+        trim_spaces(after)
+    } else {
+        trim_spaces(rest)
+    };
+    let (ssid, rest) = split_once_space(rest);
+    let (method, mut args) = split_once_space(trim_spaces(rest));
+    let method = match method {
+        b"peap" => eap::Method::Peap,
+        b"tls" => eap::Method::Tls,
+        _ => {
+            uart.write_line(WIFI_ENTERPRISE_USAGE);
+            return;
+        }
+    };
+    if ssid.is_empty() || ssid.len() > 32 {
+        uart.write_line(WIFI_ENTERPRISE_USAGE);
+        return;
+    }
+    let (mut identity, mut anon, mut ca, mut server, mut cert, mut key, mut password) =
+        (None, None, None, None, None, None, None);
+    loop {
+        args = trim_spaces(args);
+        if args.is_empty() {
+            break;
+        }
+        // `password=` takes the rest of the line (a password may hold
+        // spaces), so it comes last.
+        if let Some(pw) = args.strip_prefix(b"password=") {
+            password = Some(pw);
+            break;
+        }
+        let (tok, more) = split_once_space(args);
+        args = more;
+        let Some(eq) = tok.iter().position(|&c| c == b'=') else {
+            uart.write_line(WIFI_ENTERPRISE_USAGE);
+            return;
+        };
+        let (k, v) = (&tok[..eq], &tok[eq + 1..]);
+        let slot = match k {
+            b"identity" => &mut identity,
+            b"anon" => &mut anon,
+            b"ca" => &mut ca,
+            b"server" => &mut server,
+            b"cert" => &mut cert,
+            b"key" => &mut key,
+            _ => {
+                uart.write_line(WIFI_ENTERPRISE_USAGE);
+                return;
+            }
+        };
+        if v.is_empty() || slot.is_some() {
+            uart.write_line(WIFI_ENTERPRISE_USAGE);
+            return;
+        }
+        *slot = Some(v);
+    }
+    let (Some(identity), Some(ca), Some(server)) = (identity, ca, server) else {
+        uart.write_line(WIFI_ENTERPRISE_USAGE);
+        return;
+    };
+    let usable = match method {
+        eap::Method::Peap => {
+            password.is_some_and(|p| !p.is_empty()) && cert.is_none() && key.is_none()
+        }
+        eap::Method::Tls => cert.is_some() && key.is_some() && password.is_none() && anon.is_none(),
+    };
+    if !usable || identity.len() > 253 || anon.is_some_and(|a| a.len() > 253) {
+        uart.write_line(WIFI_ENTERPRISE_USAGE);
+        return;
+    }
+    let Ok(server) = core::str::from_utf8(server) else {
+        uart.write_line(WIFI_ENTERPRISE_USAGE);
+        return;
+    };
+    // Certificate validity needs the clock; refused now rather than at
+    // every association.
+    if kernel::wallclock::now_unix_secs().is_none() {
+        uart.write_line("wifi enterprise: the clock is not set, so the RADIUS server's certificate cannot be checked; run 'time sync' (wired) or 'time set <UTC> CONFIRM' first");
+        return;
+    }
+    let Some(ca_file) = wifi_enterprise_file(ca, "ca", uart) else {
+        return;
+    };
+    let anchors = tls::parse_certificates(&ca_file);
+    if anchors.is_empty() {
+        uart.write_line("wifi enterprise: ca= holds no certificate (PEM or DER)");
+        return;
+    }
+    let client = if method == eap::Method::Tls {
+        let Some(cert_file) = cert.and_then(|c| wifi_enterprise_file(c, "cert", uart)) else {
+            return;
+        };
+        let Some(mut key_file) = key.and_then(|k| wifi_enterprise_file(k, "key", uart)) else {
+            return;
+        };
+        let chain = tls::parse_certificates(&cert_file);
+        let parsed = tls::parse_client_key(&key_file);
+        // The file bytes hold the private key: wiped once parsed.
+        key_file.fill(0);
+        let key = match parsed {
+            Ok(k) => k,
+            Err(e) => {
+                uart.write_line(match e {
+                    tls::KeyError::Encrypted => "wifi enterprise: key= is encrypted; decrypt it on a workstation first (the device holds no key passphrase)",
+                    tls::KeyError::Algorithm => "wifi enterprise: key= must be RSA (PKCS#1 v1.5 signing) or ECDSA P-256",
+                    tls::KeyError::RsaSize => "wifi enterprise: key= RSA size must be 2048-4096 bits",
+                    _ => "wifi enterprise: key= is not a private key (PEM or DER)",
+                });
+                return;
+            }
+        };
+        let Some(leaf) = chain.first() else {
+            uart.write_line("wifi enterprise: cert= holds no certificate (PEM or DER)");
+            return;
+        };
+        if !tls::key_matches_certificate(&key, leaf) {
+            uart.write_line("wifi enterprise: key= does not belong to cert=");
+            return;
+        }
+        Some(tls::ClientIdentity { chain, key })
+    } else {
+        None
+    };
+    let cfg = eap::Config {
+        method,
+        identity: identity.to_vec(),
+        outer_identity: anon.map(<[u8]>::to_vec),
+        password: password.map(<[u8]>::to_vec).unwrap_or_default(),
+        tls: tls::Config {
+            server_name: alloc::string::String::from(server),
+            anchors,
+            client,
+            now_unix: 0,
+        },
+    };
+    let r = kernel::net::with_wifi(|w, now| {
+        let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
+        sta.connect_enterprise(hw, ssid, cfg, wpa3_only, now)
+    });
+    match r {
+        None => uart.write_line(
+            "wifi: RTL8852BE radio backend not available yet (station layer ready, BOARD-UNVERIFIED)",
+        ),
+        Some(false) => uart.write_line(WIFI_ENTERPRISE_USAGE),
+        Some(true) => uart.write_line(if wpa3_only {
+            "wifi enterprise: connecting, PMF required (wifi status shows progress and the reason of a failure; credentials held in RAM only)"
+        } else {
+            "wifi enterprise: connecting (wifi status shows progress and the reason of a failure; credentials held in RAM only)"
+        }),
+    }
+}
+
+/// `wifi [status|on|off|scan|connect <ssid> <password>|configure|enterprise|disconnect]`.
 fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     let (subcmd, rest) = split_once_space(trim_spaces(args));
 
+    // Which network the device is on is the operator's decision: an
+    // agent-origin line may read Wi-Fi state but never join, configure or
+    // leave a network.  Otherwise a prompt-injected agent at Full autonomy
+    // could move this (medical) device onto an attacker's open or OWE
+    // network with the same name, or off the network (security review
+    // 2026-12-17; same rule as `hdmi mode` / `camera fit`).
+    // Allowlist, not denylist: an agent-origin line may only READ (status,
+    // scan, `hw` with no argument); join, leave, radio on/off and `hw
+    // probe|off` - and any verb added later - are refused.  The Python
+    // `network.WLAN` FFI has the same gate (`python.rs nexusai_wlan_*`).
+    let agent_may = subcmd.is_empty()
+        || subcmd == b"status"
+        || subcmd == b"scan"
+        || (subcmd == b"hw" && trim_spaces(rest).is_empty());
+    if !agent_may && kernel::python::script_origin_is_agent() {
+        uart.write_line("wifi: refused for agent origin (only status, scan and hw are allowed)");
+        return;
+    }
+
+    // 2026-12-16: on the Orange Pi 5 Plus the station verbs go to the
+    // software 802.11 station (`wifi_sta`) behind the net stack's NIC
+    // selector.  Delegation tiers and history exclusion are the verb's own
+    // (above).  The WPA2 passphrase becomes a PMK at once; the password
+    // itself is held in RAM only for WPA3 (SAE needs it per peer) and is
+    // wiped by `wifi disconnect` and the next `wifi connect`.
+    #[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+    if wifi_sta_command(subcmd, rest, uart) {
+        return;
+    }
+
     if subcmd.is_empty() || subcmd == b"status" {
         write_wifi_status(uart);
+        return;
+    }
+
+    // 2026-12-16: Orange Pi 5 Plus RTL8852BE bring-up readout (chip cut,
+    // eFuse MAC, embedded firmware version). BOARD-UNVERIFIED.
+    #[cfg(feature = "wifi-rtl8852be")]
+    if subcmd == b"hw" {
+        // Read-only unless `probe` is given (that path is Full tier).
+        if trim_spaces(rest) == b"probe" {
+            let _ = drivers::wifi_rtl8852be::probe();
+        } else if trim_spaces(rest) == b"off" {
+            // Stops the DMA and powers the MAC off (Full tier, like probe).
+            if drivers::wifi_rtl8852be::power_off().is_ok() {
+                uart.write_line("wifi hw: powered off");
+                return;
+            }
+        }
+        drivers::wifi_rtl8852be::report(uart);
         return;
     }
 
@@ -53926,9 +57372,26 @@ fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         }
 
         for ap in aps.iter().take(count) {
-            write_bytes(uart, b"wifi ap ssid=");
-            write_bytes(uart, &ap.ssid[..ap.ssid_len]);
-            write_bytes(uart, b" ch=");
+            write_bytes(uart, b"wifi ap ssid=\"");
+            // Air-supplied bytes: never raw to the terminal (an SSID can
+            // carry escape sequences; security review 2026-12-17).
+            for &c in &ap.ssid[..ap.ssid_len.min(32)] {
+                if (0x20..0x7f).contains(&c) && c != b'"' && c != b'\\' {
+                    write_bytes(uart, &[c]);
+                } else {
+                    let hex = b"0123456789abcdef";
+                    write_bytes(
+                        uart,
+                        &[
+                            b'\\',
+                            b'x',
+                            hex[usize::from(c >> 4)],
+                            hex[usize::from(c & 15)],
+                        ],
+                    );
+                }
+            }
+            write_bytes(uart, b"\" ch=");
             write_u64(uart, u64::from(ap.channel));
             write_bytes(uart, b" rssi=");
             if ap.rssi < 0 {
@@ -54358,6 +57821,28 @@ fn handle_esim_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 
 // ── Camera CLI ────────────────────────────────────────────────────────────────
 
+/// A failed `camera hdmi` / `camera open hdmi` (`any` = false) or `camera
+/// hdmi hotplug show` (`any` = true) already printed "receiver in use by
+/// ..." (2026-12-16 owner token): the generic failure line would be a
+/// second, wrong reason. The camera gives its own token back on a failed
+/// open, so a holder left is detection (or, for the hotplug path, anyone).
+fn hdmi_refusal_printed(any: bool) -> bool {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        use drivers::hdmi_rx_rk3588::{owner, RxOwner};
+        match owner() {
+            Some(RxOwner::Detect) => true,
+            Some(_) => any,
+            None => false,
+        }
+    }
+    #[cfg(not(all(feature = "hdmi-rx", feature = "soc-rk3588")))]
+    {
+        let _ = any;
+        false
+    }
+}
+
 fn write_camera_status(uart: &mut drivers::uart::Uart) {
     match drivers::camera::info() {
         Some(info) => {
@@ -54371,6 +57856,81 @@ fn write_camera_status(uart: &mut drivers::uart::Uart) {
             write_u64(uart, u64::from(info.fps));
             write_bytes(uart, b" frames=");
             write_u64(uart, u64::from(info.frames_captured));
+            // 2026-12-17: an operator size / rate next to the source's.
+            if (info.src_width, info.src_height) != (info.width, info.height)
+                || (info.src_fps != 0 && info.src_fps != info.fps)
+            {
+                write_bytes(uart, b" (source ");
+                write_u64(uart, info.src_width as u64);
+                write_byte_char(uart, b'x');
+                write_u64(uart, info.src_height as u64);
+                write_bytes(uart, b" at ");
+                write_u64(uart, u64::from(info.src_fps));
+                write_bytes(uart, b" fps, scaled)");
+            }
+            if info.backend == drivers::camera::CameraBackend::Rk3588HdmiRx {
+                let (running, stops) = drivers::camera::hdmi_capture_state();
+                write_bytes(
+                    uart,
+                    if running {
+                        b" capture=running" as &[u8]
+                    } else {
+                        b" capture=stopped"
+                    },
+                );
+                write_bytes(uart, b" idle_stops=");
+                write_u64(uart, u64::from(stops));
+            }
+            // A live picture in a window (NXUI `camera src=live`, the
+            // toolkit's `LiveView`): where its time went since the last
+            // `camera status`.  Type it while the window is open (SSH).
+            #[cfg(feature = "micropython")]
+            {
+                let st = kernel::ui_engine::live_stats::take();
+                let n: u64 = st.frames.iter().sum();
+                if n != 0 {
+                    let (blit, paint, flip) = drivers::vga::direct_stage_take();
+                    write_bytes(uart, b"\r\n  live: frames direct=");
+                    write_u64(uart, st.frames[0]);
+                    write_bytes(uart, b" rga=");
+                    write_u64(uart, st.frames[1]);
+                    write_bytes(uart, b" cpu=");
+                    write_u64(uart, st.frames[2]);
+                    write_bytes(uart, b" over_ms=");
+                    write_u64(uart, st.span_us / 1000);
+                    write_bytes(uart, b" per frame us: wait=");
+                    write_u64(uart, st.wait_us / n);
+                    write_bytes(uart, b" draw=");
+                    write_u64(uart, st.draw_us / n);
+                    if st.frames[0] != 0 {
+                        write_bytes(uart, b" (blit=");
+                        write_u64(uart, blit / st.frames[0]);
+                        write_bytes(uart, b" paint=");
+                        write_u64(uart, paint / st.frames[0]);
+                        write_bytes(uart, b" flip=");
+                        write_u64(uart, flip / st.frames[0]);
+                        write_bytes(uart, b")");
+                        // Frames drawn into the buffer on screen (tear).
+                        write_bytes(uart, b" scanned=");
+                        write_u64(uart, drivers::vga::direct_scanned_take());
+                    }
+                }
+            }
+            #[cfg(feature = "usb-uvc")]
+            if info.backend == drivers::camera::CameraBackend::UsbUvc {
+                let k = drivers::usb_uvc::current().unwrap_or(0);
+                let (parked, parks) = drivers::usb_uvc::parked_of(k);
+                write_bytes(
+                    uart,
+                    if parked {
+                        b" capture=parked" as &[u8]
+                    } else {
+                        b" capture=running"
+                    },
+                );
+                write_bytes(uart, b" parks=");
+                write_u64(uart, u64::from(parks));
+            }
             uart.write_byte(b'\r');
             uart.write_byte(b'\n');
         }
@@ -54403,6 +57963,11 @@ fn write_camera_status(uart: &mut drivers::uart::Uart) {
     );
     uart.write_byte(b'\r');
     uart.write_byte(b'\n');
+    // Why HDMI frames did or did not arrive (2026-12-16).
+    let cap = drivers::camera::hdmi_capture_status();
+    if !cap.is_empty() {
+        uart.write_line(&cap);
+    }
 }
 
 /// Render a packed RGB888 camera frame scale-to-fit on the active display:
@@ -54466,6 +58031,558 @@ fn draw_camera_frame_full(frame: &[u8], w: usize, h: usize) {
     }
 }
 
+/// `camera hdmi regs|mute|hdcp|tmds|grf|hpd|edid` (2026-12-16). Board, image
+/// 154ed1ec (5 Plus): a 1280x720 source locked and 600 whole frames arrived,
+/// every one ALL ZERO. `regs` is a read-only dump (controller, CRU, GRF, the
+/// last frame's every byte) that runs for anyone; the switches change the
+/// receiver (RAM only, never saved, re-applied at every init) and are for
+/// the operator at the local console only - an agent-origin line, an SSH
+/// session or an intercepted line is refused, as `detect on`. Each prints
+/// the register before and after and makes the next reader re-init the
+/// receiver (`hdmi_rx_rk3588::force_reinit`). Board-run order and what each
+/// answer means: `hdmi_rx_rk3588` A/B section. BOARD-UNVERIFIED.
+fn handle_camera_hdmi_diag(
+    verb: &[u8],
+    arg: &[u8],
+    uart: &mut drivers::uart::Uart,
+    state: &CliState,
+) {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        use drivers::hdmi_rx_rk3588 as rx;
+        if verb == b"regs" {
+            if !rx::dump_regs(uart) {
+                return;
+            }
+            match drivers::camera::hdmi_last_frame_scan() {
+                Some(l) => uart.write_line(&l),
+                None => uart
+                    .write_line("hdmi-rx last frame: none yet (camera hdmi, then camera capture)"),
+            }
+            uart.write_line(&drivers::camera::hdmi_capture_status());
+            return;
+        }
+        // `camera hdmi edid status` (2026-12-17): read-only, for anyone.
+        if verb == b"edid" && arg == b"status" {
+            if !drivers::hdmi_rx_rk3588::HdmiRx::new().probe() {
+                uart.write_line("camera hdmi edid: no HDMI receiver on this board");
+                return;
+            }
+            uart.write_line(&rx::link_status_line());
+            return;
+        }
+        let human = state.local_console
+            && !kernel::python::script_origin_is_agent()
+            && !drivers::uart::is_intercept_active();
+        if !human {
+            uart.write_line(&alloc::format!(
+                "camera hdmi {}: refused - local console only, never agent origin",
+                core::str::from_utf8(verb).unwrap_or("?")
+            ));
+            return;
+        }
+        let name = core::str::from_utf8(verb).unwrap_or("?");
+        let mut edid = [0u8; 256];
+        // `camera hdmi edid [uhd60|uhd30]` (2026-12-17): the profile the
+        // receiver presents, RAM only (the boot default is uhd60).
+        let profile = if verb == b"edid" && !arg.is_empty() {
+            match rx::EdidProfile::parse(arg) {
+                Some(p) => Some(p),
+                None => {
+                    uart.write_line(
+                        "camera hdmi edid: usage camera hdmi edid [status|uhd60|uhd30]",
+                    );
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let r = match verb {
+            b"mute" => match arg {
+                b"reset" => rx::ab_mute(None),
+                a => match rx::parse_rgb_hex(a) {
+                    Some(c) => rx::ab_mute(Some(c)),
+                    None => {
+                        uart.write_line("camera hdmi mute: usage camera hdmi mute <RRGGBB>|reset");
+                        return;
+                    }
+                },
+            },
+            b"hdcp" | b"tmds" => {
+                let on = match arg {
+                    b"on" => true,
+                    b"off" => false,
+                    _ => {
+                        uart.write_line(&alloc::format!(
+                            "camera hdmi {name}: usage camera hdmi {name} on|off"
+                        ));
+                        return;
+                    }
+                };
+                if verb == b"hdcp" {
+                    rx::ab_hdcp(on)
+                } else {
+                    rx::ab_tmds(on)
+                }
+            }
+            b"rbswap" => match arg {
+                b"on" => rx::ab_rbswap(Some(true)),
+                b"off" => rx::ab_rbswap(Some(false)),
+                b"reset" => rx::ab_rbswap(None),
+                _ => {
+                    uart.write_line("camera hdmi rbswap: usage camera hdmi rbswap on|off|reset");
+                    return;
+                }
+            },
+            b"grf" => match arg {
+                b"bsp" => rx::ab_grf(true),
+                b"ml" => rx::ab_grf(false),
+                _ => {
+                    uart.write_line("camera hdmi grf: usage camera hdmi grf bsp|ml");
+                    return;
+                }
+            },
+            b"hpd" => rx::ab_hpd(None),
+            _ => rx::ab_edid(profile, &mut edid),
+        };
+        let r = match r {
+            Ok(r) => r,
+            Err(rx::AbRefusal::NoReceiver) => {
+                uart.write_line(&alloc::format!(
+                    "camera hdmi {name}: no HDMI receiver on this board"
+                ));
+                return;
+            }
+            Err(rx::AbRefusal::NoSink) => {
+                uart.write_line(&alloc::format!(
+                    "camera hdmi {name}: the sink is not set up yet - run camera hdmi first"
+                ));
+                return;
+            }
+        };
+        let what = match verb {
+            b"mute" => "video_mute_value_h/l",
+            b"hdcp" | b"tmds" => "global_swenable",
+            b"grf" => "vo1_grf con1/con2",
+            b"rbswap" => "dma_config6",
+            _ => "scdc_config/dma_config11",
+        };
+        uart.write_line(&alloc::format!(
+            "camera hdmi {name}: {what} before 0x{:08x} 0x{:08x} after 0x{:08x} 0x{:08x}{}",
+            r.before.0,
+            r.before.1,
+            r.after.0,
+            r.after.1,
+            if r.now {
+                " - the next camera read re-inits the receiver (RAM only)"
+            } else {
+                " - no sink yet: stored, applied by the first camera hdmi (RAM only)"
+            }
+        ));
+        if verb == b"edid" && r.now {
+            let want = *rx::edid_bytes(rx::edid_profile());
+            uart.write_line(&alloc::format!(
+                "camera hdmi edid: profile {} (256 bytes; the source re-reads it now)",
+                rx::edid_profile().name()
+            ));
+            for row in edid.chunks(16) {
+                let mut l = alloc::string::String::from("  edid ram:");
+                for b in row {
+                    l.push_str(&alloc::format!(" {b:02x}"));
+                }
+                uart.write_line(&l);
+            }
+            let verdict = if edid == want {
+                alloc::string::String::from("matches the EDID written")
+            } else if edid.iter().all(|&b| b == 0) {
+                alloc::string::String::from("ALL ZERO - the EDID RAM holds no data")
+            } else {
+                let i = edid
+                    .iter()
+                    .zip(want.iter())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(0);
+                alloc::format!(
+                    "DIFFERS from the EDID written, first at byte {i} (read {:02x}, wrote {:02x})",
+                    edid[i],
+                    want[i]
+                )
+            };
+            uart.write_line(&alloc::format!("camera hdmi edid: readback {verdict}"));
+        } else if verb == b"edid" {
+            uart.write_line(&alloc::format!(
+                "camera hdmi edid: profile {} stored; the first camera hdmi writes it (RAM only)",
+                rx::edid_profile().name()
+            ));
+        }
+    }
+    #[cfg(not(all(feature = "hdmi-rx", feature = "soc-rk3588")))]
+    {
+        let _ = (verb, arg, state);
+        uart.write_line("camera hdmi: full-RK3588 HDMI-RX build only");
+    }
+}
+
+/// `camera stream <n>` (and `camera.stream(n)` from device Python,
+/// 2026-12-17): show `count` fresh camera frames on the screen with the
+/// `camera fit|follow|direct|orient` settings, one progress line a second.
+/// `q` or Ctrl-C at the console ends it early. Returns the frames shown, or
+/// `None` when no camera is open. `may_switch_screen` false skips the
+/// screen-follows-input step: a script acting for the agent may show the
+/// camera but never change the HDMI output mode (the gate of
+/// `display.set_mode`, security review 2026-12-17).
+pub(crate) fn camera_stream(
+    count: u32,
+    may_switch_screen: bool,
+    uart: &mut drivers::uart::Uart,
+) -> Option<u32> {
+    // Last RGA2 draw split (2026-12-10): cache maintenance vs the job.
+    let rga_us = || -> (u32, u32) {
+        #[cfg(feature = "rga-2d")]
+        {
+            use core::sync::atomic::Ordering;
+            (
+                drivers::rga_rk3588::LAST_SYNC_US.load(Ordering::Relaxed),
+                drivers::rga_rk3588::LAST_BLIT_US.load(Ordering::Relaxed),
+            )
+        }
+        #[cfg(not(feature = "rga-2d"))]
+        (0, 0)
+    };
+    // Stream N frames to VGA (default 30). Pulls only FRESH frames
+    // (read_frame_fresh) — pull-style backends like USB UVC MJPEG decode
+    // slower than any fps pacing, so the loop runs at decode rate; the
+    // count bounds real frames, not loop iterations.
+    if drivers::camera::info().is_none() {
+        uart.write_line("camera stream: camera not open (try: camera usb)");
+        return None;
+    }
+    let timer = drivers::timer::Timer::new();
+    // Screen follows the input (2026-12-17, default on): before the
+    // screen size is read below.
+    if may_switch_screen {
+        camera_follow_input(uart);
+    }
+    // Place the camera frame on the active display mode: the UVC
+    // dongle negotiates its own resolution (e.g. 1280x960) which almost
+    // never matches the panel (1920x2160 / 3840x2160 here) — a 1:1 blit
+    // at (0,0) shows a tiny corner picture. 2026-12-17: `camera fit`
+    // (contain = centred whole picture, the default; cover; stretch),
+    // `img_ops::fit_rect`; recomputed when the frame size changes.
+    let (mut disp_w, mut disp_h) = drivers::vga::mode_dims();
+    let fit = camera_fit();
+    let place =
+        |w: usize, h: usize, dw: usize, dh: usize| kernel::img_ops::fit_rect(w, h, dw, dh, fit);
+    let mut rect_for = drivers::camera::info().map_or((0, 0), |i| (i.width, i.height));
+    // The HDMI source's own size, to see a mode change (2026-12-18).
+    let mut src_for = drivers::camera::info().map_or((0, 0), |i| (i.src_width, i.src_height));
+    let mut rect = place(rect_for.0, rect_for.1, disp_w, disp_h);
+    let (mut dst_w, mut dst_h) = rect.map_or((0, 0), |r| (r.w, r.h));
+    // A set rate below the source's (`camera hdmi <WxH> <fps>`): show
+    // one frame per 1/fps (HDMI only - the receiver runs at the
+    // source's rate; USB cameras are already opened at theirs).
+    let pace_ticks = match drivers::camera::info() {
+        Some(i)
+            if i.backend == drivers::camera::CameraBackend::Rk3588HdmiRx
+                && i.fps > 0
+                && i.fps < i.src_fps =>
+        {
+            timer.freq_hz() / u64::from(i.fps)
+        }
+        _ => 0,
+    };
+    let mut next_due = 0u64;
+    // Display underruns (2026-12-17, the stripe): VOP2 post-buffer-empty
+    // events seen since the last progress line - the scanout could not
+    // fetch its pixels in time.
+    let mut underruns = 0u32;
+    #[cfg(feature = "soc-rk3588")]
+    let _ = drivers::vop2_rk3588::post_buf_empty_take();
+    // Black out the screen once so letterbox bars and stale splash/boot
+    // content don't surround the scaled image.
+    drivers::vga::clear(0xFF00_0000);
+    // CPU-path frames go into the hidden flip buffer for the whole stream
+    // (2026-12-18, the tear line; the RGA2 direct path does so by itself).
+    let _video_flip = drivers::vga::direct_video_flip();
+    // Prime the pump so a frame completed before the command ran is
+    // picked up immediately.
+    #[cfg(feature = "usb-host")]
+    drivers::usb_xhci::poll();
+    let mut displayed = 0u32;
+    // Consecutive-empty-read counter (2026-09-18, F10): with the dongle
+    // unplugged read_frame_fresh returns None forever and only UART 'q'
+    // escaped — the stream command hung the console. Bail after ~2 s of
+    // nothing (400 × 5 ms), or immediately once the UVC state tore
+    // itself down on hotplug. Non-UVC backends fall back to read_frame
+    // semantics in read_frame_fresh, so the None branch is effectively
+    // UVC-only.
+    let mut none_streak = 0u32;
+    // 2026-10-22 liveness: this loop blocks the cooperative console and
+    // previously printed NOTHING until exit — during the one-frame-then-
+    // silence UVC failure it looked hung for tens of seconds. Print a
+    // one-line progress update roughly once a second and sample the quit
+    // key inside the None-arm pump batch too (below), not just between
+    // frames.
+    let start_ticks = timer.ticks();
+    let mut last_progress_ticks = start_ticks;
+    let mut quit = false;
+    // Where the time goes (2026-12-07, board: 1080p MJPEG over EHCI
+    // arrived clean at 30 fps but the stream showed 3): ticks spent in
+    // the read that returned a frame (JPEG decode + RGB pack) and in
+    // the draw (scale + blit), since the last progress line.
+    let (mut dec_ticks, mut draw_ticks, mut timed) = (0u64, 0u64, 0u64);
+    let mut orient_buf: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+    // HDMI input straight from the receiver's DMA ring to the screen with
+    // RGA2 (2026-12-17): the CPU copy + R/B swap of a 4K frame took
+    // ~23 ms and held a 60 Hz source at 30 fps. Only with no display
+    // orientation (that needs the CPU copy); the first refusal drops
+    // back to the copy path for the rest of the stream.
+    // Only at the source's own size: an operator size exists only as
+    // read_frame's scaled copy (2026-12-17).
+    let mut hdmi_direct = drivers::camera::hdmi_at_source_size()
+        && CAMERA_DIRECT.load(core::sync::atomic::Ordering::Relaxed)
+        && CAMERA_ORIENT.load(core::sync::atomic::Ordering::Relaxed) == 0
+        && rect.is_some();
+    while displayed < count && !quit {
+        // The HDMI source changed its mode (2026-12-18, owner: the screen
+        // follows the input "when the source changes"): the camera took
+        // the new size after the read that failed
+        // (`camera::hdmi_adopt_source_size`). Follow it with the screen
+        // (same rule as at the start: never for a script acting for the
+        // agent), then place the picture again on whatever mode the
+        // screen has now.
+        if let Some(i) = drivers::camera::info() {
+            if i.backend == drivers::camera::CameraBackend::Rk3588HdmiRx
+                && src_for != (i.src_width, i.src_height)
+            {
+                src_for = (i.src_width, i.src_height);
+                uart.write_line(&alloc::format!(
+                    "camera stream: the input changed to {}x{}",
+                    i.src_width,
+                    i.src_height
+                ));
+                if may_switch_screen {
+                    camera_follow_input(uart);
+                }
+                (disp_w, disp_h) = drivers::vga::mode_dims();
+                rect_for = (i.width, i.height);
+                rect = place(i.width, i.height, disp_w, disp_h);
+                (dst_w, dst_h) = rect.map_or((0, 0), |r| (r.w, r.h));
+                hdmi_direct = drivers::camera::hdmi_at_source_size()
+                    && CAMERA_DIRECT.load(core::sync::atomic::Ordering::Relaxed)
+                    && CAMERA_ORIENT.load(core::sync::atomic::Ordering::Relaxed) == 0
+                    && rect.is_some();
+                drivers::vga::clear(0xFF00_0000);
+                none_streak = 0;
+            }
+        }
+        if pace_ticks != 0 {
+            let now = timer.ticks();
+            if now < next_due {
+                timer.delay_ms(1);
+                if let Some(byte) = uart.read_byte_nonblocking() {
+                    if stream_quit_key(byte) {
+                        quit = true;
+                    }
+                }
+                continue;
+            }
+            next_due = next_due.max(now.saturating_sub(pace_ticks)) + pace_ticks;
+        }
+        let t_read = timer.ticks();
+        if hdmi_direct {
+            if let Some(slot) = drivers::camera::read_hdmi_slot() {
+                let t_draw = timer.ticks();
+                dec_ticks += t_draw.saturating_sub(t_read);
+                timed += 1;
+                none_streak = 0;
+                let r = rect.filter(|r| r.sx + r.sw <= slot.width && r.sy + r.sh <= slot.height);
+                if r.is_some_and(|r| drivers::vga::draw_bgr888_dma_fit(slot.phys, slot.pitch, &r)) {
+                    displayed += 1;
+                } else {
+                    hdmi_direct = false;
+                    uart.write_line("camera stream: RGA2 direct draw refused - using the CPU copy");
+                }
+                draw_ticks += timer.ticks().saturating_sub(t_draw);
+            } else {
+                // No frame within the wait: the copy path's own error
+                // handling (and `camera status`) says why.
+                hdmi_direct = false;
+            }
+            if let Some(byte) = uart.read_byte_nonblocking() {
+                if stream_quit_key(byte) {
+                    quit = true;
+                }
+            }
+        } else if let Some(frame) = drivers::camera::read_frame_fresh() {
+            // Harvest the isoc ring between decode and draw (2026-12-10):
+            // with a frame every round the None-arm pump below never ran,
+            // so the ring waited out a whole decode AND draw (30-40 ms at
+            // 4K) and overflowed on every slow frame - the lost frames
+            // and resyncs of the 4K board run.
+            #[cfg(feature = "usb-host")]
+            drivers::usb_xhci::poll();
+            let t_draw = timer.ticks();
+            dec_ticks += t_draw.saturating_sub(t_read);
+            timed += 1;
+            none_streak = 0;
+            if let Some(info) = drivers::camera::info() {
+                // Display orientation (2026-12-11): a mirrored / flipped
+                // COPY is drawn; `frame` (the source) is never touched.
+                let mode = CAMERA_ORIENT.load(core::sync::atomic::Ordering::Relaxed);
+                let n = info.width as usize * info.height as usize * 3;
+                let frame: &[u8] = if mode != 0 && frame.len() >= n {
+                    if orient_buf.len() != n {
+                        orient_buf = alloc::vec![0u8; n];
+                    }
+                    if camera_orient_into(
+                        frame,
+                        info.width as usize,
+                        info.height as usize,
+                        mode,
+                        &mut orient_buf,
+                    ) {
+                        &orient_buf
+                    } else {
+                        frame
+                    }
+                } else {
+                    frame
+                };
+                // The frame size can change under a USB camera: place
+                // it again (and clear the old bars) when it does.
+                if rect_for != (info.width, info.height) {
+                    rect_for = (info.width, info.height);
+                    rect = place(info.width, info.height, disp_w, disp_h);
+                    (dst_w, dst_h) = rect.map_or((0, 0), |r| (r.w, r.h));
+                    drivers::vga::clear(0xFF00_0000);
+                }
+                if let Some(r) = &rect {
+                    if (r.x, r.y, r.w, r.h, r.sw, r.sh)
+                        == (0, 0, info.width, info.height, info.width, info.height)
+                    {
+                        drivers::vga::draw_rgb_buffer(0, 0, info.width, info.height, frame);
+                    } else {
+                        drivers::vga::draw_rgb_frame_fit(frame, info.width, info.height, r);
+                    }
+                }
+                displayed += 1;
+            }
+            draw_ticks += timer.ticks().saturating_sub(t_draw);
+        } else {
+            // No decoded frame yet — keep the USB stack pumping from
+            // inside this blocking loop (the main loop is suspended
+            // here, and the isoc fleet drains in ~2 ms without it),
+            // then wait a beat and check for quit.
+            // Pump ACROSS the wait, not once before it (2026-09-22).
+            // The comment above has it right — the isoc fleet is 16
+            // TDs and drains in ~2 ms without a poll — but a single
+            // poll followed by `delay_ms(5)` leaves the ring
+            // unserviced for more than twice that window, every
+            // round. The reader was starving the very stream it was
+            // waiting on, which shows up as ring-overrun completions
+            // (cc=15) and almost no completed frames while
+            // `camera stream` runs. Same 5 ms of patience, serviced
+            // throughout.
+            for _ in 0..5 {
+                #[cfg(feature = "usb-host")]
+                drivers::usb_xhci::poll();
+                timer.delay_ms(1);
+                // 'q' sampled INSIDE the pump batch too (2026-10-22):
+                // between-frame sampling alone leaves up to ~5 ms of
+                // dead time per None round, and during a dead stream
+                // EVERY round is a None round.
+                if let Some(byte) = uart.read_byte_nonblocking() {
+                    if stream_quit_key(byte) {
+                        quit = true;
+                        break;
+                    }
+                }
+            }
+            if quit {
+                break;
+            }
+            none_streak += 1;
+            #[cfg(feature = "usb-uvc")]
+            let gone = !drivers::usb_uvc::is_streaming();
+            #[cfg(not(feature = "usb-uvc"))]
+            let gone = false;
+            if gone || none_streak >= 400 {
+                uart.write_line("camera stream: no frames (device gone?)");
+                break;
+            }
+        }
+        // ~1 Hz progress line (2026-10-22) — visible proof the console
+        // is alive while the stream decodes (or fails to).
+        #[cfg(feature = "soc-rk3588")]
+        if drivers::vop2_rk3588::post_buf_empty_take() != 0 {
+            underruns += 1;
+        }
+        let now_ticks = timer.ticks();
+        let freq = timer.freq_hz();
+        if freq > 0 && now_ticks.saturating_sub(last_progress_ticks) >= freq {
+            last_progress_ticks = now_ticks;
+            let elapsed = now_ticks.saturating_sub(start_ticks);
+            let fps_x10 = u64::from(displayed)
+                .saturating_mul(10)
+                .saturating_mul(freq)
+                .checked_div(elapsed)
+                .unwrap_or(0);
+            let per = |t: u64| t.saturating_mul(1000) / freq / timed.max(1);
+            // Verbose only (operator, 2026-12-18): one line a second
+            // scrolled the console for the whole stream.  Printed with
+            // `console notices on`; otherwise not even teed, so a long
+            // stream does not fill console.log either.
+            if crate::kernel::console_log::notices_enabled() {
+                uart.write_line(&alloc::format!(
+                "camera stream: {} frames ({}.{} fps) decode={} ms draw={} ms (rga sync={} us job={} us) {}x{}->{}x{} fit={} path={} underruns={}",
+                displayed,
+                fps_x10 / 10,
+                fps_x10 % 10,
+                per(dec_ticks),
+                per(draw_ticks),
+                rga_us().0,
+                rga_us().1,
+                drivers::camera::info().map_or(0, |i| i.width),
+                drivers::camera::info().map_or(0, |i| i.height),
+                dst_w,
+                dst_h,
+                CAMERA_FIT_NAMES[CAMERA_FIT.load(core::sync::atomic::Ordering::Relaxed).min(2) as usize],
+                if hdmi_direct { "rga" } else { "cpu" },
+                underruns
+                ));
+            }
+            (dec_ticks, draw_ticks, timed) = (0, 0, 0);
+            underruns = 0;
+        }
+        // Allow early exit with 'q'
+        if let Some(byte) = uart.read_byte_nonblocking() {
+            if stream_quit_key(byte) {
+                break;
+            }
+        }
+    }
+    // The closing count is verbose-only too (operator, 2026-12-18).
+    if crate::kernel::console_log::notices_enabled() {
+        write_bytes(uart, b"camera stream: frames=");
+        write_u64(uart, u64::from(displayed));
+        uart.write_byte(b'\r');
+        uart.write_byte(b'\n');
+    }
+    // Back to the start logo screen (operator, 2026-12-10): the last
+    // camera frame stayed on the panel after the stream ended, looking
+    // like a live picture that had frozen.
+    drivers::vga::show_boot_logo_still();
+    Some(displayed)
+}
+
+/// The keys that end `camera stream` early: `q` and, since it runs from
+/// device Python too (2026-12-17), Ctrl-C.
+fn stream_quit_key(byte: u8) -> bool {
+    matches!(byte, b'q' | b'Q' | 0x03)
+}
+
 /// `camera [status|open [hdmi|usb] [<WxH>] [fps]|hdmi [<WxH>] [fps]|
 /// usb [<WxH>] [<fps>] [yuy2|mjpeg|nv12]|modes|diag|xdump <addr> <count>|
 /// close|capture [path]|preview|stream [count]|inject|live]`
@@ -54506,7 +58623,12 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
             (first_arg, rest_args)
         };
         let (w, h) = if mode_bytes.is_empty() {
-            (640usize, 480usize)
+            // HDMI: 0x0 = the source's own size (2026-12-17).
+            if force_hdmi {
+                (0usize, 0usize)
+            } else {
+                (640usize, 480usize)
+            }
         } else if let Some((pw, ph)) = parse_mode_wh(mode_bytes) {
             (pw, ph)
         } else {
@@ -54514,7 +58636,11 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
             return;
         };
         let fps = if fps_bytes.is_empty() {
-            30u32
+            if force_hdmi {
+                0u32
+            } else {
+                30u32
+            }
         } else {
             parse_u32_ascii_or_hex(fps_bytes).unwrap_or(30)
         };
@@ -54527,6 +58653,8 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
         };
         if ok {
             write_camera_status(uart);
+        } else if force_hdmi && hdmi_refusal_printed(false) {
+            // "receiver in use by detection" is already on the console.
         } else if force_hdmi {
             uart.write_line("camera open: hdmi failed (no signal/lock or invalid mode)");
         } else if force_usb {
@@ -54703,11 +58831,13 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
                     }
                     b"show" => {
                         let ok = drivers::hdmi_rx_hotplug_rk3588::present_now(uart);
-                        uart.write_line(if ok {
-                            "camera hdmi hotplug show: frame presented"
-                        } else {
-                            "camera hdmi hotplug show: failed (no signal/display?)"
-                        });
+                        if ok {
+                            uart.write_line("camera hdmi hotplug show: frame presented");
+                        } else if !hdmi_refusal_printed(true) {
+                            uart.write_line(
+                                "camera hdmi hotplug show: failed (no signal/display?)",
+                            );
+                        }
                     }
                     _ => drivers::hdmi_rx_hotplug_rk3588::write_status(uart),
                 }
@@ -54716,24 +58846,40 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
             uart.write_line("camera hdmi hotplug: full-RK3588 HDMI-RX build only");
             return;
         }
-        // camera hdmi [<width>x<height>] [fps]
+        // 2026-12-16 (all-zero frames on the 5 Plus): `regs` read-only dump
+        // and the RAM-only A/B switches (`handle_camera_hdmi_diag`).
+        if matches!(
+            first_tok,
+            b"regs" | b"mute" | b"hdcp" | b"tmds" | b"grf" | b"hpd" | b"edid" | b"rbswap"
+        ) {
+            handle_camera_hdmi_diag(first_tok, trim_spaces(hotplug_arg), uart, state);
+            return;
+        }
+        // camera hdmi [<width>x<height>] [fps] - no size = the source's own
+        // (2026-12-17; it always was: the receiver cannot scale), a size =
+        // frames scaled to it; no fps = the source's rate, an fps = at most
+        // that. `source` names the default explicitly.
         let (mode_bytes, fps_bytes) = split_once_space(trim_spaces(rest));
-        let (w, h) = if mode_bytes.is_empty() {
-            (1920usize, 1080usize)
+        let (w, h) = if mode_bytes.is_empty() || mode_bytes == b"source" {
+            (0usize, 0usize)
         } else if let Some((pw, ph)) = parse_mode_wh(mode_bytes) {
             (pw, ph)
         } else {
-            uart.write_line("camera hdmi: usage camera hdmi [<width>x<height>] [fps]");
+            uart.write_line("camera hdmi: usage camera hdmi [<width>x<height>|source] [fps]");
             return;
         };
         let fps = if fps_bytes.is_empty() {
-            30u32
+            0u32
+        } else if let Some(f) = parse_u32_ascii_or_hex(fps_bytes).filter(|f| (1..=240).contains(f))
+        {
+            f
         } else {
-            parse_u32_ascii_or_hex(fps_bytes).unwrap_or(30)
+            uart.write_line("camera hdmi: fps must be 1..240");
+            return;
         };
         if drivers::camera::open_hdmi(w, h, fps) {
             write_camera_status(uart);
-        } else {
+        } else if !hdmi_refusal_printed(false) {
             uart.write_line("camera hdmi: failed (no HDMI input signal/lock)");
         }
         return;
@@ -55572,216 +59718,10 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
     }
 
     if subcmd == b"stream" {
-        // Last RGA2 draw split (2026-12-10): cache maintenance vs the job.
-        let rga_us = || -> (u32, u32) {
-            #[cfg(feature = "rga-2d")]
-            {
-                use core::sync::atomic::Ordering;
-                (
-                    drivers::rga_rk3588::LAST_SYNC_US.load(Ordering::Relaxed),
-                    drivers::rga_rk3588::LAST_BLIT_US.load(Ordering::Relaxed),
-                )
-            }
-            #[cfg(not(feature = "rga-2d"))]
-            (0, 0)
-        };
-        // Stream N frames to VGA (default 30). Pulls only FRESH frames
-        // (read_frame_fresh) — pull-style backends like USB UVC MJPEG decode
-        // slower than any fps pacing, so the loop runs at decode rate; the
-        // count bounds real frames, not loop iterations.
-        if drivers::camera::info().is_none() {
-            uart.write_line("camera stream: camera not open (try: camera usb)");
-            return;
-        }
         let count = parse_u32_ascii_or_hex(trim_spaces(rest)).unwrap_or(30);
-        let timer = drivers::timer::Timer::new();
-        // Aspect-fit the camera frame to the active display mode: the UVC
-        // dongle negotiates its own resolution (e.g. 1280x960) which almost
-        // never matches the panel (1920x2160 / 3840x2160 here) — a 1:1 blit
-        // at (0,0) shows a tiny corner picture. Scaled once, before the loop.
-        let (disp_w, disp_h) = drivers::vga::mode_dims();
-        let (dst_w, dst_h) = match drivers::camera::info() {
-            Some(info) if disp_w > 0 && disp_h > 0 && info.width > 0 && info.height > 0 => {
-                // Per-mille scale factor, min of both axes, clamped to [1, fit].
-                let sx = disp_w * 1000 / info.width;
-                let sy = disp_h * 1000 / info.height;
-                let s = sx.min(sy).max(1);
-                (
-                    (info.width * s / 1000).clamp(1, disp_w),
-                    (info.height * s / 1000).clamp(1, disp_h),
-                )
-            }
-            _ => (0, 0),
-        };
-        // Black out the screen once so letterbox bars and stale splash/boot
-        // content don't surround the scaled image.
-        drivers::vga::clear(0xFF00_0000);
-        // Prime the pump so a frame completed before the command ran is
-        // picked up immediately.
-        #[cfg(feature = "usb-host")]
-        drivers::usb_xhci::poll();
-        let mut displayed = 0u32;
-        // Consecutive-empty-read counter (2026-09-18, F10): with the dongle
-        // unplugged read_frame_fresh returns None forever and only UART 'q'
-        // escaped — the stream command hung the console. Bail after ~2 s of
-        // nothing (400 × 5 ms), or immediately once the UVC state tore
-        // itself down on hotplug. Non-UVC backends fall back to read_frame
-        // semantics in read_frame_fresh, so the None branch is effectively
-        // UVC-only.
-        let mut none_streak = 0u32;
-        // 2026-10-22 liveness: this loop blocks the cooperative console and
-        // previously printed NOTHING until exit — during the one-frame-then-
-        // silence UVC failure it looked hung for tens of seconds. Print a
-        // one-line progress update roughly once a second and sample the quit
-        // key inside the None-arm pump batch too (below), not just between
-        // frames.
-        let start_ticks = timer.ticks();
-        let mut last_progress_ticks = start_ticks;
-        let mut quit = false;
-        // Where the time goes (2026-12-07, board: 1080p MJPEG over EHCI
-        // arrived clean at 30 fps but the stream showed 3): ticks spent in
-        // the read that returned a frame (JPEG decode + RGB pack) and in
-        // the draw (scale + blit), since the last progress line.
-        let (mut dec_ticks, mut draw_ticks, mut timed) = (0u64, 0u64, 0u64);
-        let mut orient_buf: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-        while displayed < count && !quit {
-            let t_read = timer.ticks();
-            if let Some(frame) = drivers::camera::read_frame_fresh() {
-                // Harvest the isoc ring between decode and draw (2026-12-10):
-                // with a frame every round the None-arm pump below never ran,
-                // so the ring waited out a whole decode AND draw (30-40 ms at
-                // 4K) and overflowed on every slow frame - the lost frames
-                // and resyncs of the 4K board run.
-                #[cfg(feature = "usb-host")]
-                drivers::usb_xhci::poll();
-                let t_draw = timer.ticks();
-                dec_ticks += t_draw.saturating_sub(t_read);
-                timed += 1;
-                none_streak = 0;
-                if let Some(info) = drivers::camera::info() {
-                    // Display orientation (2026-12-11): a mirrored / flipped
-                    // COPY is drawn; `frame` (the source) is never touched.
-                    let mode = CAMERA_ORIENT.load(core::sync::atomic::Ordering::Relaxed);
-                    let n = info.width as usize * info.height as usize * 3;
-                    let frame: &[u8] = if mode != 0 && frame.len() >= n {
-                        if orient_buf.len() != n {
-                            orient_buf = alloc::vec![0u8; n];
-                        }
-                        if camera_orient_into(
-                            frame,
-                            info.width as usize,
-                            info.height as usize,
-                            mode,
-                            &mut orient_buf,
-                        ) {
-                            &orient_buf
-                        } else {
-                            frame
-                        }
-                    } else {
-                        frame
-                    };
-                    if dst_w == info.width && dst_h == info.height {
-                        drivers::vga::draw_rgb_buffer(0, 0, info.width, info.height, frame);
-                    } else if dst_w > 0 && dst_h > 0 {
-                        drivers::vga::draw_rgb_buffer_scaled(
-                            info.width,
-                            info.height,
-                            dst_w,
-                            dst_h,
-                            frame,
-                        );
-                    }
-                    displayed += 1;
-                }
-                draw_ticks += timer.ticks().saturating_sub(t_draw);
-            } else {
-                // No decoded frame yet — keep the USB stack pumping from
-                // inside this blocking loop (the main loop is suspended
-                // here, and the isoc fleet drains in ~2 ms without it),
-                // then wait a beat and check for quit.
-                // Pump ACROSS the wait, not once before it (2026-09-22).
-                // The comment above has it right — the isoc fleet is 16
-                // TDs and drains in ~2 ms without a poll — but a single
-                // poll followed by `delay_ms(5)` leaves the ring
-                // unserviced for more than twice that window, every
-                // round. The reader was starving the very stream it was
-                // waiting on, which shows up as ring-overrun completions
-                // (cc=15) and almost no completed frames while
-                // `camera stream` runs. Same 5 ms of patience, serviced
-                // throughout.
-                for _ in 0..5 {
-                    #[cfg(feature = "usb-host")]
-                    drivers::usb_xhci::poll();
-                    timer.delay_ms(1);
-                    // 'q' sampled INSIDE the pump batch too (2026-10-22):
-                    // between-frame sampling alone leaves up to ~5 ms of
-                    // dead time per None round, and during a dead stream
-                    // EVERY round is a None round.
-                    if let Some(byte) = uart.read_byte_nonblocking() {
-                        if byte == b'q' || byte == b'Q' {
-                            quit = true;
-                            break;
-                        }
-                    }
-                }
-                if quit {
-                    break;
-                }
-                none_streak += 1;
-                #[cfg(feature = "usb-uvc")]
-                let gone = !drivers::usb_uvc::is_streaming();
-                #[cfg(not(feature = "usb-uvc"))]
-                let gone = false;
-                if gone || none_streak >= 400 {
-                    uart.write_line("camera stream: no frames (device gone?)");
-                    break;
-                }
-            }
-            // ~1 Hz progress line (2026-10-22) — visible proof the console
-            // is alive while the stream decodes (or fails to).
-            let now_ticks = timer.ticks();
-            let freq = timer.freq_hz();
-            if freq > 0 && now_ticks.saturating_sub(last_progress_ticks) >= freq {
-                last_progress_ticks = now_ticks;
-                let elapsed = now_ticks.saturating_sub(start_ticks);
-                let fps_x10 = u64::from(displayed)
-                    .saturating_mul(10)
-                    .saturating_mul(freq)
-                    .checked_div(elapsed)
-                    .unwrap_or(0);
-                let per = |t: u64| t.saturating_mul(1000) / freq / timed.max(1);
-                uart.write_line(&alloc::format!(
-                    "camera stream: {} frames ({}.{} fps) decode={} ms draw={} ms (rga sync={} us job={} us) {}x{}->{}x{}",
-                    displayed,
-                    fps_x10 / 10,
-                    fps_x10 % 10,
-                    per(dec_ticks),
-                    per(draw_ticks),
-                    rga_us().0,
-                    rga_us().1,
-                    drivers::camera::info().map_or(0, |i| i.width),
-                    drivers::camera::info().map_or(0, |i| i.height),
-                    dst_w,
-                    dst_h
-                ));
-                (dec_ticks, draw_ticks, timed) = (0, 0, 0);
-            }
-            // Allow early exit with 'q'
-            if let Some(byte) = uart.read_byte_nonblocking() {
-                if byte == b'q' || byte == b'Q' {
-                    break;
-                }
-            }
-        }
-        write_bytes(uart, b"camera stream: frames=");
-        write_u64(uart, u64::from(displayed));
-        uart.write_byte(b'\r');
-        uart.write_byte(b'\n');
-        // Back to the start logo screen (operator, 2026-12-10): the last
-        // camera frame stayed on the panel after the stream ended, looking
-        // like a live picture that had frozen.
-        drivers::vga::show_boot_logo_still();
+        // Agent origin streams with the screen mode left as it is (the
+        // `hdmi mode` / `display.set_mode` gate, security review 2026-12-17).
+        let _ = camera_stream(count, !kernel::python::script_origin_is_agent(), uart);
         return;
     }
 
@@ -55800,6 +59740,74 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
     // camera orient [normal|mirror|flip|rotate180] (2026-12-11): how the
     // `camera stream` view is SHOWN. RAM-only; the captured frame, Python
     // reads and recordings are never changed (source-integrity rule).
+    if subcmd == b"direct" {
+        if !trim_spaces(rest).is_empty() && kernel::python::script_origin_is_agent() {
+            uart.write_line("camera direct: refused for agent origin");
+            return;
+        }
+        match trim_spaces(rest) {
+            b"on" => CAMERA_DIRECT.store(true, core::sync::atomic::Ordering::Relaxed),
+            b"off" => CAMERA_DIRECT.store(false, core::sync::atomic::Ordering::Relaxed),
+            b"" => {}
+            _ => {
+                uart.write_line("usage: camera direct [on|off]");
+                return;
+            }
+        }
+        uart.write_line(
+            if CAMERA_DIRECT.load(core::sync::atomic::Ordering::Relaxed) {
+                "camera direct: on (HDMI input at its own size goes to the screen with RGA2)"
+            } else {
+                "camera direct: off (every frame is copied by the CPU)"
+            },
+        );
+        return;
+    }
+    if subcmd == b"follow" {
+        if !trim_spaces(rest).is_empty() && kernel::python::script_origin_is_agent() {
+            uart.write_line("camera follow: refused for agent origin");
+            return;
+        }
+        match trim_spaces(rest) {
+            b"on" => CAMERA_FOLLOW.store(true, core::sync::atomic::Ordering::Relaxed),
+            b"off" => CAMERA_FOLLOW.store(false, core::sync::atomic::Ordering::Relaxed),
+            b"" => {}
+            _ => {
+                uart.write_line("usage: camera follow [on|off]");
+                return;
+            }
+        }
+        uart.write_line(
+            if CAMERA_FOLLOW.load(core::sync::atomic::Ordering::Relaxed) {
+                "camera follow: on (the screen takes the HDMI input's resolution when the monitor offers it: at boot, when a source is plugged in or changes its mode, and in camera stream)"
+            } else {
+                "camera follow: off (the screen mode stays; the picture is scaled)"
+            },
+        );
+        return;
+    }
+    if subcmd == b"fit" {
+        let arg = trim_spaces(rest);
+        if !arg.is_empty() && kernel::python::script_origin_is_agent() {
+            uart.write_line("camera fit: refused for agent origin");
+            return;
+        }
+        if !arg.is_empty() {
+            match CAMERA_FIT_NAMES.iter().position(|n| n.as_bytes() == arg) {
+                Some(i) => CAMERA_FIT.store(i as u8, core::sync::atomic::Ordering::Relaxed),
+                None => {
+                    uart.write_line("usage: camera fit [contain|cover|stretch]");
+                    return;
+                }
+            }
+        }
+        let m = CAMERA_FIT.load(core::sync::atomic::Ordering::Relaxed) as usize;
+        uart.write_line(&alloc::format!(
+            "camera fit: {} (contain = whole picture centred, cover = fill and cut the edges, stretch = fill and distort; display only)",
+            CAMERA_FIT_NAMES[m.min(2)]
+        ));
+        return;
+    }
     if subcmd == b"orient" {
         let names = ["normal", "mirror", "flip", "rotate180"];
         let arg = trim_spaces(rest);
@@ -56652,14 +60660,30 @@ fn handle_zt_command(args: &[u8], uart: &mut drivers::uart::Uart, local_console:
         let pin_res = kernel::tls::load_client_cert_pins_from_fs();
         let rev_res = kernel::tls::load_revoked_client_certs_from_fs();
         let scope_res = kernel::session::load_cert_scope_policies_from_fs();
-        if pin_res.is_ok() && rev_res.is_ok() && scope_res.is_ok() {
-            uart.write_line("zt reload: ok");
-        } else if pin_res.is_err() {
+        // 2026-12-17: an ABSENT manifest is "none", not "invalid" - the same
+        // rule as the boot lines in main.rs (a fresh card has neither file
+        // and said `invalid pin file` here).  The loaders' fail-closed
+        // posture is untouched: with no pin manifest strict pinning is on
+        // with zero pins (only a bundle client policy can admit anyone, see
+        // zt_bundle.rs), which the `ok` line now says.
+        let pin_absent = pin_res == Err(kernel::tls::PIN_MANIFEST_MISSING);
+        let rev_absent = rev_res == Err(kernel::tls::REVOKE_MANIFEST_MISSING);
+        if pin_res.is_err() && !pin_absent {
             uart.write_line("zt reload: invalid pin file");
-        } else if rev_res.is_err() {
+        } else if rev_res.is_err() && !rev_absent {
             uart.write_line("zt reload: invalid revoked file");
-        } else {
+        } else if scope_res.is_err() {
             uart.write_line("zt reload: invalid scope policy file");
+        } else if pin_absent {
+            uart.write_line(if rev_absent {
+                "zt reload: ok (no pin or revoke manifest: zero pins, strict)"
+            } else {
+                "zt reload: ok (no pin manifest: zero pins, strict)"
+            });
+        } else if rev_absent {
+            uart.write_line("zt reload: ok (no revoke manifest)");
+        } else {
+            uart.write_line("zt reload: ok");
         }
         return;
     }
@@ -57673,6 +61697,7 @@ fn write_llm_arch_label(uart: &mut drivers::uart::Uart, kind: u32) {
         4 => b"qwen2",
         5 => b"gemma3",
         6 => b"olmoe",
+        7 => b"qwen3",
         _ => b"unknown",
     };
     write_bytes(uart, label);
@@ -60176,6 +64201,28 @@ fn monitor_open(
             }
         }
     }
+    // A screen with a live camera picture (`camera src=`, 2026-12-18): the
+    // window never opens a camera, so the operator's `monitor` does when
+    // none is open - the HDMI input when a source is locked, else whatever
+    // the driver finds (with no camera at all its test pattern, which the
+    // widget marks NO SIGNAL).  Closed again only if opened here.
+    let wants_camera = doc
+        .nodes
+        .iter()
+        .any(|n| n.kind == kernel::ui_markup::Kind::Camera && n.attr("src").is_some());
+    let mut camera_opened = false;
+    if wants_camera && drivers::camera::info().is_none() {
+        camera_opened = drivers::camera::open_hdmi(0, 0, 0) || drivers::camera::open(1280, 720, 30);
+        match drivers::camera::info() {
+            Some(i) if camera_opened => uart.write_line(&alloc::format!(
+                "monitor: camera opened for this screen ({}, {}x{})",
+                drivers::camera::backend_name(i.backend),
+                i.width,
+                i.height
+            )),
+            _ => uart.write_line("monitor: no camera could be opened - the picture stays empty"),
+        }
+    }
     uart.write_line(&alloc::format!(
         "monitor: {name} on the display - ESC closes (display only, not for primary monitoring)"
     ));
@@ -60190,6 +64237,9 @@ fn monitor_open(
     kernel::python::begin_foreground_gui_session();
     kernel::python::execute_script(&script, state.get_python_env(), uart);
     kernel::python::end_foreground_gui_session();
+    if camera_opened {
+        drivers::camera::close();
+    }
     // The window is closed: stop the simulator only if demo mode started it.
     // No VITALS lock is held across the MicroPython call above (SP1 rule).
     // Re-check `demo_active()`: the operator may have stopped our demo and
@@ -61198,6 +65248,17 @@ fn write_npu_status(uart: &mut drivers::uart::Uart) {
         write_u64(uart, drivers::cru_rk3588::npu_dsu0_rate_mhz() as u64);
         write_bytes(uart, b" pvtpll_raw_mhz=");
         write_u64(uart, drivers::cru_rk3588::npu_pvtpll_status_mhz() as u64);
+        // vdd_npu as programmed AND read back by `npu_rail_set_uv` this boot
+        // (2026-12-17): `unset` = the boost never reached the rail (the
+        // 5 Plus before the board-table rail bus), so the NPU runs on the
+        // 900 MHz no-rail OPP at the buck's power-on voltage.
+        let rail_uv = drivers::cru_rk3588::npu_rail_set_uv_last();
+        if rail_uv == 0 {
+            write_bytes(uart, b" rail_mv=unset");
+        } else {
+            write_bytes(uart, b" rail_mv=");
+            write_u64(uart, u64::from(rail_uv / 1000));
+        }
     }
     // One-shot CPU boost latch outcome (cpu_boost.rs).  The RK806
     // vdd_cpu_lit write has no readback, so a failed rail raise used to
@@ -61351,6 +65412,31 @@ fn write_npu_status(uart: &mut drivers::uart::Uart) {
         uart.write_byte(b'\n');
     }
 
+    // Where the fixed cost of an int8 call goes (2026-12-19): the
+    // dispatcher's own two ends per call, and the four phases of a
+    // three-core group submit per submit, all in nanoseconds.
+    {
+        let (calls, prep, read, submits, group) = drivers::npu::npu_int8_dispatch_phase_ns();
+        write_bytes(uart, b"  dispatch: calls=");
+        write_u64(uart, calls);
+        write_bytes(uart, b" prep_ns=");
+        write_u64(uart, prep);
+        write_bytes(uart, b" read_ns=");
+        write_u64(uart, read);
+        write_bytes(uart, b" group_submits=");
+        write_u64(uart, submits);
+        write_bytes(uart, b" iommu_ns=");
+        write_u64(uart, group[0]);
+        write_bytes(uart, b" program_ns=");
+        write_u64(uart, group[1]);
+        write_bytes(uart, b" wait_ns=");
+        write_u64(uart, group[2]);
+        write_bytes(uart, b" after_ns=");
+        write_u64(uart, group[3]);
+        uart.write_byte(b'\r');
+        uart.write_byte(b'\n');
+    }
+
     let shape_stats = drivers::npu::npu_shape_stats();
     for s in shape_stats.iter().filter(|s| s.calls != 0) {
         write_bytes(uart, b"  shape ");
@@ -61420,9 +65506,10 @@ fn write_npu_probe(uart: &mut drivers::uart::Uart) {
     uart.write_byte(b'\n');
 }
 
-/// READ-ONLY probe of the vdd_npu_s0 buck (RK8602 @ I2C2 0x42). Makes NO writes
-/// — not to the regulator, not to the pinmux — so it is safe to run blind. It
-/// tells us (a) whether i2c2 already talks to the chip and (b) whether the NPU
+/// READ-ONLY probe of the vdd_npu_s0 buck (the board table's RK8602: I2C2
+/// 0x42 on the 5B, I2C1 0x42 on the 5 Plus). Makes NO regulator writes (only
+/// the rail bus's own pinmux), so it is safe to run blind. It
+/// tells us (a) whether the rail bus already talks to the chip and (b) whether the NPU
 /// rail is currently enabled and at what voltage, before we decide to enable it.
 /// RK8602 (mainline fan53555.c): active voltage = reg 0x06 (sel, uv=500000+sel*6250);
 /// enable = reg 0x01 bit7 (VSEL_BUCK_EN). reg 0x03 read as a comms sanity byte.
@@ -61431,46 +65518,47 @@ fn write_npu_probe(uart: &mut drivers::uart::Uart) {
     feature = "display-native-rk3588s",
     feature = "board-orangepi-ai-station"
 ))]
-/// Read the NPU power-rail voltage over the RK3588 i2c2 bus.
+/// Read the NPU power-rail voltage over the board's rail I2C bus.
 ///
 /// The i2c2 link is marginal on some boards and individual transactions time
 /// out; because i2c is ACK-based, a transaction that *completes* returned
 /// valid data, so this retries and reports any success rather than treating
 /// the first timeout as a failure.
 fn write_npu_rail(uart: &mut drivers::uart::Uart) {
-    drivers::cru_rk3588::enable_i2c2_pins();
-    // 2026-11-04 (hw-bus task 3): the three reads run under ONE i2c2 lock
+    // 2026-11-04 (hw-bus task 3): the three reads run under ONE bus lock
     // section; the UART report is printed after the lock is released.
-    let Ok((id, en, vsel)) = crate::drivers::i2c_rk3588::with_bus(2, |bus| {
-        bus.init();
-        // Retry: the i2c2 link can be marginal (some transactions time out). A read
+    // 2026-12-17: the bus, pads and address come from the board table
+    // (`cru_rk3588::with_npu_rail`; I2C2 on the 5B, I2C1 on the 5 Plus).
+    let Some((bus_no, (id, en, vsel))) = drivers::cru_rk3588::with_npu_rail(|bus, dev| {
+        // Retry: the rail link can be marginal (some transactions time out). A read
         // that COMPLETES returns valid data (i2c is ACK-based), so any success across
         // retries is trustworthy.
         let rd = |reg: u8| -> Option<u8> {
             let mut b = [0u8; 1];
             for _ in 0..6 {
-                if bus.read_reg(0x42, reg, &mut b).is_ok() {
+                if bus.read_reg(dev.addr, reg, &mut b).is_ok() {
                     return Some(b[0]);
                 }
             }
             None
         };
-        let id = rd(0x03);
-        let en = rd(0x01);
-        let vsel = rd(0x06);
-        (id, en, vsel)
+        (dev.bus, (rd(0x03), rd(0x01), rd(0x06)))
     }) else {
-        write_bytes(uart, b"npu rail: i2c2 open failed\r\n");
+        write_bytes(
+            uart,
+            b"npu rail: no rail bus (board table names none, or the bus is busy)\r\n",
+        );
         return;
     };
     if id.is_none() && en.is_none() && vsel.is_none() {
-        write_bytes(
-            uart,
-            b"npu rail: RK8602@0x42 NO RESPONSE on i2c2 (NAK/timeout) -- pins likely unmuxed\r\n",
-        );
+        write_bytes(uart, b"npu rail: RK8602 NO RESPONSE on i2c");
+        write_u64(uart, u64::from(bus_no));
+        write_bytes(uart, b" (NAK/timeout) -- pins likely unmuxed\r\n");
         return;
     }
-    write_bytes(uart, b"npu rail: RK8602@0x42 id=0x");
+    write_bytes(uart, b"npu rail: i2c");
+    write_u64(uart, u64::from(bus_no));
+    write_bytes(uart, b" RK8602 id=0x");
     match id {
         Some(v) => write_hex_u64(uart, v as u64),
         None => write_bytes(uart, b"ERR"),
@@ -61497,7 +65585,7 @@ fn write_npu_rail(uart: &mut drivers::uart::Uart) {
     uart.write_byte(b'\n');
 }
 
-/// Enable the vdd_npu_s0 rail (RK8602 @ I2C2 0x42) at ~0.85 V, then verify by
+/// Enable the vdd_npu_s0 rail (the board table's RK8602) at ~0.85 V, then verify by
 /// read-back (fail-closed). RK8602 (mainline fan53555.c): active voltage = reg
 /// 0x06, sel = (uv-500000)/6250 → 0.85V = sel 56 (0x38); enable = reg 0x01 bit7
 /// (VSEL_BUCK_EN), read-modify-write to preserve the rest. After this, the NPU
@@ -61507,35 +65595,38 @@ fn write_npu_rail(uart: &mut drivers::uart::Uart) {
     feature = "display-native-rk3588s",
     feature = "board-orangepi-ai-station"
 ))]
-/// Bring the NPU power rail up to 0.85 V over i2c2 (set the output voltage
+/// Bring the NPU power rail up to 0.85 V over the rail bus (set the output voltage
 /// register, then enable). Sequencing matters -- the voltage must be
 /// programmed before the rail is enabled.
 fn write_npu_rail_on(uart: &mut drivers::uart::Uart) {
     const VSEL_085V: u8 = 56; // (850000-500000)/6250
-    drivers::cru_rk3588::enable_i2c2_pins();
-    // 2026-11-04 (hw-bus task 3): steps 1-4 run under ONE i2c2 lock section
-    // (`None` = the vsel write got no response); the report prints after.
-    let Ok(txn) = crate::drivers::i2c_rk3588::with_bus(2, |bus| {
-        bus.init();
+                              // 2026-11-04 (hw-bus task 3): steps 1-4 run under ONE bus lock section
+                              // (`None` = the vsel write got no response); the report prints after.
+                              // 2026-12-17: bus/pads/address from the board table (`with_npu_rail`).
+    let Some(txn) = drivers::cru_rk3588::with_npu_rail(|bus, dev| {
+        let a = dev.addr;
         // 1. Set the active output voltage (reg 0x06).
-        if bus.write_reg(0x42, 0x06, &[VSEL_085V]).is_err() {
+        if bus.write_reg(a, 0x06, &[VSEL_085V]).is_err() {
             return None;
         }
         // 2. Enable the buck: set bit7 of reg 0x01 (read-modify-write).
         let mut en = [0u8; 1];
-        let cur = bus.read_reg(0x42, 0x01, &mut en).is_ok();
+        let cur = bus.read_reg(a, 0x01, &mut en).is_ok();
         let en_val = if cur { en[0] | 0x80 } else { 0x80 };
-        let _ = bus.write_reg(0x42, 0x01, &[en_val]);
+        let _ = bus.write_reg(a, 0x01, &[en_val]);
         // 3. Ramp delay (DTS ramp 2300 uV/us; 0->0.85V ~ 370us). Wait ~2 ms.
         crate::arch::aarch64::wait_cycles(crate::arch::aarch64::counter_frequency_hz() / 500);
         // 4. Read back.
         let mut vr = [0u8; 1];
         let mut er = [0u8; 1];
-        let v_ok = bus.read_reg(0x42, 0x06, &mut vr).is_ok();
-        let e_ok = bus.read_reg(0x42, 0x01, &mut er).is_ok();
+        let v_ok = bus.read_reg(a, 0x06, &mut vr).is_ok();
+        let e_ok = bus.read_reg(a, 0x01, &mut er).is_ok();
         Some((vr, er, v_ok, e_ok))
     }) else {
-        write_bytes(uart, b"npu rail-on: i2c2 open failed\r\n");
+        write_bytes(
+            uart,
+            b"npu rail-on: no rail bus (board table names none, or the bus is busy)\r\n",
+        );
         return;
     };
     let Some((vr, er, v_ok, e_ok)) = txn else {
@@ -61566,7 +65657,7 @@ fn write_npu_rail_on(uart: &mut drivers::uart::Uart) {
     write_bytes(uart, b" (now run: npu probe)\r\n");
 }
 
-/// Set vdd_npu_s0 (RK8602 @ I2C2 0x42) to `uv` and enable, with readback.
+/// Set vdd_npu_s0 (the board table's RK8602) to `uv` and enable, with readback.
 /// Same register recipe as `write_npu_rail_on` (fan53555.c: vsel reg 0x06 =
 /// (uv-500000)/6250, enable = reg 0x01 bit 7).  Returns false on any
 /// comms/verify failure.
@@ -61588,33 +65679,38 @@ fn npu_rail_set_uv(uv: u32) -> bool {
     feature = "board-orangepi-ai-station"
 ))]
 fn npu_rail_read_uv() -> Option<u32> {
-    drivers::cru_rk3588::enable_i2c2_pins();
     // 2026-11-04 (hw-bus task 3): the whole read + two-stage recovery ladder
-    // runs under ONE i2c2 lock section — the bit-bang stage remuxes the i2c2
+    // runs under ONE bus lock section — the bit-bang stage remuxes the i2c2
     // pins to GPIO, so no other i2c2 user may run in between.
     // `i2c2_bitbang_recover` is pure GPIO/pinmux and never takes the lock.
-    crate::drivers::i2c_rk3588::with_bus(2, |bus| {
-        bus.init();
+    // 2026-12-17: bus/pads/address from the board table (`with_npu_rail`).
+    drivers::cru_rk3588::with_npu_rail(|bus, dev| {
+        let a = dev.addr;
         let mut vr = [0u8; 1];
-        if bus.read_reg(0x42, 0x06, &mut vr).is_ok() {
+        if bus.read_reg(a, 0x06, &mut vr).is_ok() {
             return Some(500_000 + (vr[0] as u32) * 6_250);
         }
         // Stage 1: controller-level recovery (mainline rk3x fix: STOP +
         // disable/re-enable), then retry.
         bus.recover();
-        if bus.read_reg(0x42, 0x06, &mut vr).is_ok() {
+        if bus.read_reg(a, 0x06, &mut vr).is_ok() {
             return Some(500_000 + (vr[0] as u32) * 6_250);
         }
         // Stage 2: full bit-bang recovery — a slave wedged mid-transaction
         // holds SDA until it sees SCL pulses; only clock pulses + STOP (or a
         // power cycle) clear it (standard I2C-spec recovery, e.g. Linux
-        // i2c_generic_scl_recovery: 9 pulses then STOP).
+        // i2c_generic_scl_recovery: 9 pulses then STOP).  The bit-bang
+        // helper drives the i2c2m0 pads (GPIO0_B7/C0) only, board-proven on
+        // the 5B; another board's rail bus stops at stage 1.
+        use crate::boards::Pad;
+        if dev.bus != 2 || dev.bus_pads != [Pad::new(0, 15, 9), Pad::new(0, 16, 9)] {
+            return None;
+        }
         i2c2_bitbang_recover();
         bus.init();
-        bus.read_reg(0x42, 0x06, &mut vr).ok()?;
+        bus.read_reg(a, 0x06, &mut vr).ok()?;
         Some(500_000 + (vr[0] as u32) * 6_250)
     })
-    .ok()
     .flatten()
 }
 
@@ -66826,7 +70922,7 @@ fn write_htop_snapshot(uart: &mut drivers::uart::Uart) {
     // Same derivation as `cli_mem`: the high window is clamped to the fitted
     // DDR, so base + window size = fitted size; None (→ 0) without one.
     let dram_fitted = if model_total > 0 {
-        kernel::highdram::HIGH_DRAM_BASE as u64 + model_total
+        (kernel::highdram::fitted_ram_gib() as u64) << 30
     } else {
         0
     };
@@ -67852,7 +71948,7 @@ fn listen_mic(args: &[u8], uart: &mut drivers::uart::Uart) {
         }
     }
     // I2S state while the capture still runs: what a dead path shows.
-    #[cfg(feature = "board-orangepi-5b")]
+    #[cfg(feature = "codec-es8388")]
     let rx_diag = drivers::audio_es8388::audio_rx_diag();
     let _ = audio_out::audio_record_stop();
     crate::kernel::speech_policy::capture_stopped();
@@ -67874,8 +71970,9 @@ fn listen_mic(args: &[u8], uart: &mut drivers::uart::Uart) {
         });
         // Board check (2026-12-13): rxfifo=0 with xfer=0x3 means no bit
         // clock reaches I2S1 (codec master not clocking); xfer != 0x3 means
-        // the start did not take.
-        #[cfg(feature = "board-orangepi-5b")]
+        // the start did not take.  (Codec feature since 2026-12-16: every
+        // ES8388 board, I2S1 on the 5B, I2S0 on the 5 Plus / 5 Ultra.)
+        #[cfg(feature = "codec-es8388")]
         if !cancelled {
             write_bytes(uart, b"listen: i2s xfer=0x");
             write_hex_u64(uart, u64::from(rx_diag.0));
@@ -68432,6 +72529,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
                 state.audit_principal,
                 state.command_depth,
             );
+        } else if sub == b"check" || sub == b"repair" {
+            handle_fs_check_command(sub, rest, uart, state.local_console, state.audit_principal);
         } else {
             write_fs_status(uart);
         }
@@ -70276,6 +74375,45 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         uart.write_line("gmac: not available on this build (no onboard GMAC)");
     } else if name == b"dwmmc" {
         handle_dwmmc_command(args, uart);
+    } else if name == b"pcie" {
+        let _ = args;
+        #[cfg(feature = "board-orangepi-5-plus")]
+        {
+            crate::drivers::pcie_rk3588::scan(uart);
+            #[cfg(feature = "blk-nvme-m2")]
+            {
+                use crate::drivers::blk_nvme::{NvmeDevice, NvmeState};
+                let st = crate::drivers::pcie_rk3588::probe_all()[3];
+                if !st.link || st.class >> 8 != 0x0108 {
+                    uart.write_line("nvme: no NVMe device on pcie3x4");
+                } else if let Some(bar) = crate::drivers::pcie_rk3588::assign_bar(3, 0) {
+                    let mut dev = NvmeDevice::new(bar);
+                    let ok = dev.init().is_ok() && dev.state() == NvmeState::Ready;
+                    let mut b = alloc::string::String::new();
+                    use core::fmt::Write;
+                    if ok {
+                        let bytes = dev.ns_lba_count.saturating_mul(u64::from(dev.lba_size));
+                        let _ = write!(
+                            b,
+                            "nvme: ready, version {:#x}, {} blocks of {} B ({} GB)",
+                            dev.version(),
+                            dev.ns_lba_count,
+                            dev.lba_size,
+                            bytes / 1_000_000_000
+                        );
+                    } else {
+                        let _ = write!(
+                            b,
+                            "nvme: controller init failed (state {:?})",
+                            dev.state() as u8
+                        );
+                    }
+                    uart.write_line(&b);
+                }
+            }
+        }
+        #[cfg(not(feature = "board-orangepi-5-plus"))]
+        uart.write_line("pcie: not available on this build");
     } else if name == b"pmic" {
         handle_pmic_command(args, uart);
     } else if name == b"emmc" {
@@ -70295,6 +74433,14 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         handle_screensaver_command(args, uart);
     } else if name == b"hdmi" {
         handle_hdmi_command(args, uart);
+    } else if name == b"hdmi1" {
+        handle_hdmi1_command(args, uart);
+    } else if name == b"qos" {
+        kernel::qos_cli::handle(
+            core::str::from_utf8(args).unwrap_or(""),
+            uart,
+            kernel::python::script_origin_is_agent(),
+        );
     } else if name == b"agents" {
         let sub = trim_spaces(args);
         let mut buf = alloc::string::String::new();
@@ -70334,6 +74480,12 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         // Changes carry `--by <admin> <password> <code>`: kept out of
         // history by should_store_history.
         kernel::startup_cli::handle(args, uart, state.local_console);
+    } else if name == b"bt" {
+        // Bluetooth Low Energy (2026-12-19, kernel::bt_cli).
+        #[cfg(feature = "bluetooth")]
+        kernel::bt_cli::handle(args, uart, state.local_console);
+        #[cfg(not(feature = "bluetooth"))]
+        uart.write_line("bt: this build has no Bluetooth");
     } else if name == b"app" {
         // Python apps answer to the same verb (2026-12-12, owner: "app run
         // door-alert"): a Wasm app of that name wins, else
@@ -70665,14 +74817,32 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
             let now = crate::arch::aarch64::counter_value();
             note_agent_action(now, "agent-plan", true, "world-confirmed");
             state.world_confirmed = true;
-            let _ = console_execute_plan_dag(
-                pending.manifest,
-                &pending.prompt,
-                uart,
-                state,
-                now,
-                pending.synthesize,
-            );
+            match pending.loop_state {
+                // Agent loop hold (2026-12-17): run the held round, then
+                // continue the loop from its parked state.  Only the held
+                // run itself is confirmed; later rounds may hold again.
+                Some(st) => {
+                    let _ = console_loop_confirm(
+                        pending.manifest,
+                        &pending.prompt,
+                        st,
+                        pending.loop_rows,
+                        uart,
+                        state,
+                        now,
+                    );
+                }
+                None => {
+                    let _ = console_execute_plan_dag(
+                        pending.manifest,
+                        &pending.prompt,
+                        uart,
+                        state,
+                        now,
+                        pending.synthesize,
+                    );
+                }
+            }
             state.world_confirmed = false;
             return;
         }
@@ -70716,6 +74886,28 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
             state,
         );
         return;
+    }
+    // A line that looks like a secret-bearing command but that the console
+    // can neither run as typed nor correct (`wif connect <ssid> <pw>`,
+    // `llm remote kye <key>`) is refused here, before any route could hand
+    // it to a guided flow or a model as chat.  The message names the verb
+    // only; the line itself is kept out of history and the audit hash
+    // (`should_store_history`).  Security review 2026-12-17.
+    if let Some((verb, sub)) = near_secret_command(cmd) {
+        let runs_as_typed = !should_store_history_exact(cmd);
+        let runs_corrected =
+            maybe_correct_command_line(cmd).is_some_and(|c| !should_store_history_exact(&c));
+        if !runs_as_typed && !runs_corrected {
+            write_bytes(
+                uart,
+                b"console: not run and not sent to chat - this looks like `",
+            );
+            write_bytes(uart, verb);
+            write_bytes(uart, b" ");
+            write_bytes(uart, sub);
+            uart.write_line(" ...` with a secret; type the command exactly");
+            return;
+        }
     }
     if state.guided_agent.kind != GuidedToolKind::None
         && !kernel::console_predicates::guided_flow_yields_to(cmd)
@@ -70771,7 +74963,22 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
         ConsoleDispatch::Command(command) => execute_command_impl(command, uart, state),
         ConsoleDispatch::Corrected(corrected) => {
             write_bytes(uart, b"console: corrected to ");
-            write_line_bytes(uart, &corrected);
+            if should_store_history(&corrected) {
+                write_line_bytes(uart, &corrected);
+            } else {
+                // A secret-bearing line (Wi-Fi passphrase, API key, sign-in):
+                // this echo is tee'd to /var/log/console.log, so name the
+                // verb only, never its arguments (security review
+                // 2026-12-17).
+                let (verb, rest) = split_once_space(trim_spaces(&corrected));
+                let (sub, _) = split_once_space(trim_spaces(rest));
+                write_bytes(uart, verb);
+                if !sub.is_empty() {
+                    write_bytes(uart, b" ");
+                    write_bytes(uart, sub);
+                }
+                uart.write_line(" ... (arguments not shown)");
+            }
             let (name, args) = split_once_space(&corrected);
             if is_known_command_name(name)
                 && should_route_known_command_to_chat(name, args, &corrected)
@@ -72311,7 +76518,14 @@ fn poll_primary() {
     // when a source is plugged in after boot. Same placement rationale as
     // the TX poller above (never inside a foreground command / GUI session).
     #[cfg(all(feature = "hdmi-rx", feature = "rga-2d", feature = "soc-rk3588"))]
-    drivers::hdmi_rx_hotplug_rk3588::poll(&mut uart);
+    drivers::hdmi_rx_hotplug_rk3588::poll(
+        &mut uart,
+        CAMERA_FOLLOW.load(core::sync::atomic::Ordering::Relaxed),
+    );
+
+    // An open HDMI camera nobody reads stops writing frames to DRAM
+    // (2026-12-18; the next read starts it again).
+    drivers::camera::release_idle_capture(drivers::camera::HDMI_IDLE_RELEASE_MS);
 
     CLI.with_mut(|state| {
         // Device management (2026-12-13): a delivered profile is picked up

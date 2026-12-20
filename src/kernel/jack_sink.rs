@@ -77,15 +77,16 @@ impl PcmSink for JackSink {
     }
 }
 
-/// Interrupt-fed jack sink (2026-12-13, Orange Pi 5B, BOARD-UNVERIFIED):
-/// `write` only queues the samples and returns; the I2S1 transmit interrupt
-/// plays them (`audio_es8388::live_*`).  `start` keeps a running stream
+/// Interrupt-fed jack sink (2026-12-13, Orange Pi 5B; every ES8388 board
+/// since 2026-12-16; BOARD-UNVERIFIED): `write` only queues the samples and
+/// returns; the codec's I2S transmit interrupt plays them
+/// (`audio_es8388::live_*`).  `start` keeps a running stream
 /// (no codec re-init between phrases) and `stop` leaves it playing - the
 /// owner ends the stream with `speech_turn::live_finish`.
-#[cfg(feature = "board-orangepi-5b")]
+#[cfg(feature = "codec-es8388")]
 pub struct LiveSink;
 
-#[cfg(feature = "board-orangepi-5b")]
+#[cfg(feature = "codec-es8388")]
 impl PcmSink for LiveSink {
     fn start(&mut self, sample_rate: u32) -> Result<(), ()> {
         if sample_rate != 48_000 || !crate::drivers::audio_es8388::live_start() {

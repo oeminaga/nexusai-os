@@ -147,11 +147,14 @@ fn handle_irq() -> bool {
             }
         } else if irq_id == npu::NPU_IRQ_ID {
             npu::handle_mmio_irq();
-        } else if cfg!(feature = "board-orangepi-5b")
-            && irq_id == crate::drivers::audio_es8388::I2S1_IRQ_ID
+        } else if cfg!(feature = "codec-es8388")
+            && Some(irq_id) == crate::drivers::audio_es8388::I2S_IRQ_ID
         {
-            // Live speech playback (2026-12-13): refill the I2S1 TX FIFO
-            // from the PCM ring.  Lock-free and heap-free by construction.
+            // Live speech playback (2026-12-13): refill the codec I2S TX
+            // FIFO from the PCM ring.  Lock-free and heap-free by
+            // construction.  2026-12-16: the id is the board table's I2S
+            // `interrupts` (5B I2S1 = 213 as before, 5 Plus / 5 Ultra
+            // I2S0 = 212), gated on the codec feature, not the 5B.
             crate::drivers::audio_es8388::handle_tx_irq();
         } else {
             UNKNOWN_IRQ_LAST.store(irq_id, Ordering::Release);

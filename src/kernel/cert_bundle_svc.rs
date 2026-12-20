@@ -334,6 +334,15 @@ mod service {
         Some(id)
     }
 
+    /// `provisioned()` is `None`: the boot line and the `cert status` line.
+    /// 2026-12-17 (5 Plus first boot; the operator answered "???"): this is
+    /// the normal state of every image `make flash` builds - the bundle root
+    /// public keys and the tenant/group ids are build inputs (build.rs) that
+    /// no board recipe sets - so the line names them instead of leaving the
+    /// operator to guess.  A malformed value never gets here: build.rs
+    /// refuses it, so `None` only ever means "not all four were given".
+    const NOT_PROVISIONED_LINE: &str = "cert: not provisioned (no trust-bundle root built in: NEXUSAI_CERT_ROOT_ED25519_PUBKEY_PATH, NEXUSAI_CERT_ROOT_MLDSA65_PUBKEY_PATH, NEXUSAI_CERT_TENANT, NEXUSAI_CERT_GROUP)";
+
     fn provisioned() -> Option<(RootKey<'static>, Pinned)> {
         let ed25519: &[u8; 32] = branding::CERT_ROOT_ED25519_PUBKEY?.try_into().ok()?;
         let mldsa65: &[u8; 1952] = branding::CERT_ROOT_MLDSA65_PUBKEY?.try_into().ok()?;
@@ -2372,7 +2381,7 @@ mod service {
         }
         if provisioned().is_none() {
             clear_active();
-            uart.write_line("cert: not provisioned");
+            uart.write_line(NOT_PROVISIONED_LINE);
             return;
         }
         match fs::stat_path(BUNDLE_PATH) {
@@ -2544,7 +2553,7 @@ mod service {
 
     fn write_status(uart: &mut Uart) {
         if provisioned().is_none() {
-            uart.write_line("cert: not provisioned");
+            uart.write_line(NOT_PROVISIONED_LINE);
             return;
         }
         write_sync_status(uart);

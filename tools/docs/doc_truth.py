@@ -140,7 +140,8 @@ REQUIRED_CLAIMS: list[tuple[str, str, str]] = [
     ("docs/python_api/README.md", r"not in the device image", "APPX python-runtime-gui-v02"),
     ("docs/agent-resources/policy.md", r"There is no Python-reachable consent or step-up primitive", "agent-control-plane-17"),
     ("docs/deployment/VERIFIED_BOOT_PER_BOARD.md", r"^## Orange Pi 5B", "storage-fs-ota-20 / board-support-19"),
-    # The README maturity legend makes untagged bullets 5B claims (TRUTH final
+    # The maturity legend (docs/REFERENCE.md since 2026-12-15, the README
+    # before) makes untagged bullets 5B claims (TRUTH final
     # review I4, 2026-10-01): board-pending features must say so.
     ("docs/REFERENCE.md", r"^- \*\*\[QEMU\]\*\* Defined fault response.*5B verification pending", "platform-boot-time-power-v05"),
     ("docs/REFERENCE.md", r"HYM8563 on the Orange Pi 5B[^\n]*5B verification pending", "platform-boot-time-power-01"),

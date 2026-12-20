@@ -17,6 +17,8 @@
 *.iso binary
 *.pdf binary
 *.hex binary
+# Device tree blobs: src/boards/ tables pin their sha256 (2026-12-16).
+*.dtb binary
 ssh_policy.hex text eol=lf
 
 # Source files: explicit text

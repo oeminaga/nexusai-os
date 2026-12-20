@@ -1,5 +1,6 @@
 """test-sensor-agent: an agent origin can neither start, answer nor drive the
-sensor wizard or connect a sensor (2026-12-01).
+sensor wizard or connect a sensor (2026-12-01), nor join or leave a Wi-Fi
+network (2026-12-17).
 
 Needs the test-only `fault as-agent <line>` verb (feature `fault-injection`),
 which runs a console line through the real command funnel with an agent
@@ -43,5 +44,16 @@ def run(kernel, log, cpu_args):
         out = con.run("vitals source list", timeout=60)
         assert "vitals: no sensor source bound" in out, out
         assert not re.search(r"streaming|found \(not confirmed\)", out), out
+
+        # Wi-Fi join / leave are operator-only too (2026-12-17); reading the
+        # state stays allowed.
+        wifi_deny = "wifi: refused for agent origin"
+        for line in ("wifi connect LabNet notasecret", "wifi configure LabNet notasecret",
+                     "wifi disconnect", "wifi on", "wifi off", "wifi hw probe", "wifi newverb"):
+            out = con.run(f"fault as-agent {line}", timeout=60)
+            assert wifi_deny in out, (line, out)
+        for line in ("wifi status", "wifi", "wifi scan", "wifi hw"):
+            out = con.run(f"fault as-agent {line}", timeout=60)
+            assert wifi_deny not in out, (line, out)
     print("sensor_agent: PASS")
     return 0

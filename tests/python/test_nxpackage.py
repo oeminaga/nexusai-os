@@ -25,7 +25,7 @@ def code_of(path, **kw):
 
 def test_fixtures_accept():
     paths = sorted((FIX / "accept").glob("*.json"))
-    assert len(paths) == 2
+    assert len(paths) == 3
     for path in paths:
         assert code_of(path) == "accepted", path.name
 
@@ -94,3 +94,31 @@ def test_refusal_detail_never_carries_file_text(tmp_path):
 def test_committed_editor_schema_matches_the_rules():
     committed = ROOT / "tools" / "vscode-nexusai" / "schemas" / "package.schema.json"
     assert json.loads(committed.read_text()) == nxpackage.json_schema()
+
+
+def test_playbook_library_examples_resolve_like_the_device():
+    """The ops-desk agent follows the ops-playbooks library: resolved only
+    with the library given, and the library's plays must fit the agent."""
+    ex = ROOT / "examples" / "nxpackages"
+    seed_tools = nxpackage.nxworkflow.seed_tools(ROOT)
+    seed_skills = nxpackage.seed_skills(ROOT)
+    lib = nxpackage.load(ex / "ops-playbooks" / "ops-playbooks.nxpackage.json")
+    nxpackage.validate(lib, stem="ops-playbooks", tools=seed_tools, skills=seed_skills)
+    assert nxpackage.needs_signature(lib), "playbooks are instruction text"
+    books = nxpackage.library_playbooks([lib])
+    desk = nxpackage.load(ex / "ops-desk" / "ops-desk.nxpackage.json")
+    nxpackage.validate(desk, stem="ops-desk", tools=seed_tools, skills=seed_skills,
+                       playbooks=books)
+    plays = nxpackage.resolve_plays(desk["agents"][0], books)
+    assert [p["do"] for p in plays][:2] == ["status", "system-health"]
+    with pytest.raises(nxpackage.PackageError) as refused:
+        nxpackage.validate(desk, playbooks={})
+    assert refused.value.code == "PK13"
+    narrow = json.loads(json.dumps(desk))
+    narrow["agents"][0]["skills"].remove("net-check")
+    with pytest.raises(nxpackage.PackageError):
+        nxpackage.validate(narrow, playbooks=books)
+    with pytest.raises(nxpackage.PackageError):
+        nxpackage.library_playbooks([lib, lib])
+    assert nxpackage.phrase_in("os status", "show the OS-status now")
+    assert not nxpackage.phrase_in("bed", "beds")

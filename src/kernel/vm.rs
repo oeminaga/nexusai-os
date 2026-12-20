@@ -97,6 +97,11 @@ static mut L2_HIGH_DEVICE_3: L2Table = L2Table([0; PAGE_TABLE_ENTRIES]); // 0xC0
                                                                          // as Normal Cacheable.  Lets a heap larger than 4 GiB hold a 2 GB+ pack
                                                                          // (Phi-3.5 mini, Llama 3.2 3B, Qwen 2.5 3B).  Each table is 4 KiB; the
                                                                          // total cost of leaving them allocated even under TCG is 16 KiB BSS.
+/// RK3588: the one high-DRAM GiB that holds the firmware holes (15..16 GiB on
+/// 16/32 GB boards) is mapped in 2 MiB blocks so the holes stay unmapped.
+#[cfg(feature = "soc-rk3588")]
+#[cfg_attr(not(target_vendor = "apple"), link_section = ".page_tables")]
+static mut L2_RAM_FW_HOLE: L2Table = L2Table([0; PAGE_TABLE_ENTRIES]);
 #[cfg_attr(not(target_vendor = "apple"), link_section = ".page_tables")]
 static mut L2_RAM_4: L2Table = L2Table([0; PAGE_TABLE_ENTRIES]); // 0x1_0000_0000–0x1_4000_0000
 #[cfg_attr(not(target_vendor = "apple"), link_section = ".page_tables")]
@@ -109,6 +114,17 @@ static mut L2_RAM_7: L2Table = L2Table([0; PAGE_TABLE_ENTRIES]); // 0x1_C000_000
 static mut L2_PCI_ECAM_HIGH: L2Table = L2Table([0; PAGE_TABLE_ENTRIES]); // 0x4010000000+
 #[cfg_attr(not(target_vendor = "apple"), link_section = ".page_tables")]
 static mut L3_GUARD_BLOCK: L3Table = L3Table([0; PAGE_TABLE_ENTRIES]);
+/// RK3588 Orange Pi 5 Plus: the first 2 MiB of DRAM split into pages so the
+/// ONE non-secure page BL31 shares with us — the SCMI agent-0 channel at
+/// 0x10F000 (`drivers/scmi_msg.rs`) — can be mapped Device while the secure
+/// carve-out around it stays INVALID (2026-12-17).
+#[cfg(all(
+    feature = "soc-rk3588",
+    feature = "board-orangepi-5-plus",
+    not(feature = "board-orangepi-5b")
+))]
+#[cfg_attr(not(target_vendor = "apple"), link_section = ".page_tables")]
+static mut L3_SCMI_SHMEM_BLOCK: L3Table = L3Table([0; PAGE_TABLE_ENTRIES]);
 /// Static L3 table for the 2 MiB block whose tail is zero-fill padding after
 /// `__text_end`.  Pages before `__text_end` map as RX; pages from `__text_end`
 /// to block-end map as RO+NX.  Any branch into the gap now raises EC=0x21
@@ -311,6 +327,66 @@ pub fn bootstrap_identity_map() {
                 .write_volatile(l1_table_descriptor(l2 as u64));
         }
 
+        // Kernel stack guard (2026-12-16): the QEMU map splits the 2 MiB block
+        // holding `__stack_guard_*` into 4 KiB pages with the guard pages
+        // INVALID; this flat RK3588 map never did, so a boot-stack overflow ran
+        // silently into whatever sits below and `verify_stack_guard` reported
+        // "verification failed" on every RK3588 board (5B and 5 Plus logs).
+        // Same split here, reusing L3_GUARD_BLOCK (unused on this path).
+        {
+            let guard_va = core::ptr::addr_of!(__stack_guard_start) as u64;
+            let guard_va_end = core::ptr::addr_of!(__stack_guard_end) as u64;
+            let block = guard_va & !(L2_BLOCK_SIZE - 1);
+            let gib = (block >> 30) as usize;
+            if guard_va_end > guard_va && gib < l2_tables.len() && block < RK3588_PERIPH_BASE {
+                let l2 = l2_tables[gib];
+                let idx = ((block & 0x3FFF_FFFF) / L2_BLOCK_SIZE) as usize;
+                let l3 = core::ptr::addr_of_mut!(L3_GUARD_BLOCK.0).cast::<u64>();
+                for j in 0..PAGE_TABLE_ENTRIES {
+                    let pa = block + (j as u64) * (PAGE_SIZE_4K as u64);
+                    let in_guard = pa < guard_va_end && guard_va < pa + PAGE_SIZE_4K as u64;
+                    l3.add(j).write_volatile(if in_guard {
+                        0
+                    } else {
+                        l3_page_descriptor(
+                            pa,
+                            ATTR_INDEX_NORMAL,
+                            DESC_SH_INNER,
+                            DESC_AP_RW_EL1,
+                            false,
+                        )
+                    });
+                }
+                l2.add(idx).write_volatile(l1_table_descriptor(l3 as u64));
+            }
+        }
+
+        // SCMI channel page (5 Plus, 2026-12-17).  The carve-out loop above
+        // left L2_LOW_DEVICE[0] (0x0..0x200000) INVALID; replace it with an L3
+        // table that maps exactly one page, 0x10F000, Device-nGnRnE RW XN —
+        // everything else in the block stays invalid, so the secure carve-out
+        // [0, 0x10F000) is still unreachable.  The page itself is non-secure
+        // (TF-A secures only [0, 1 MiB)); Device, never Normal-cacheable,
+        // because a cacheable NS alias of memory BL31 touches is exactly what
+        // corrupted it in 2026-09.  `l2_low_device_audit` reads 0 invalid
+        // entries on this board from now on (entry 0 is a table).
+        #[cfg(all(feature = "board-orangepi-5-plus", not(feature = "board-orangepi-5b")))]
+        {
+            let page = crate::drivers::scmi_msg::SHMEM_BASE;
+            let l3 = core::ptr::addr_of_mut!(L3_SCMI_SHMEM_BLOCK.0).cast::<u64>();
+            for j in 0..PAGE_TABLE_ENTRIES {
+                let pa = (j as u64) * (PAGE_SIZE_4K as u64);
+                l3.add(j).write_volatile(if pa == page {
+                    l3_page_descriptor(pa, ATTR_INDEX_DEVICE, 0, DESC_AP_RW_EL1, true)
+                } else {
+                    0
+                });
+            }
+            let s = l3 as usize;
+            aarch64::flush_data_cache_range(s, s + core::mem::size_of::<L3Table>());
+            l2_tables[0].write_volatile(l1_table_descriptor(l3 as u64));
+        }
+
         // High DRAM [0x1_0000_0000, 0x4_0000_0000) as 1-GiB L1 BLOCK
         // descriptors (no L2 needed): Normal WB inner-shareable RW,
         // execute-never (data only — the kernel never runs from high DRAM).
@@ -325,13 +401,72 @@ pub fn bootstrap_identity_map() {
         // mask in the helper keeps bits [47:21] and a 1-GiB-aligned base has
         // zero low bits, so reuse is exact.  (The QEMU-virt high-RAM map for
         // MoE packs lives in the `not(soc-rk3588)` variant below.)
-        #[cfg(feature = "board-orangepi-5b")]
+        //
+        // Dynamic since 2026-12-16 (Orange Pi 5 Plus, 32 GB, came up with
+        // 3.4 GB usable): every RK3588 board, sized from the DDR blob's
+        // PMU1GRF sys_reg words (`dram_size`), the build env only as the
+        // fallback.  A GiB holding a firmware hole gets an L2 table whose hole
+        // blocks stay INVALID (`highdram::RK3588_FW_HOLES`).
+        #[cfg(feature = "soc-rk3588")]
+        {
+            const PMU1GRF_OS_REG2: usize = 0xFD58_A208;
+            const PMU1GRF_OS_REG4: usize = 0xFD58_A210;
+            let (r2a, r3a, r2b, r3b) = (
+                (PMU1GRF_OS_REG2 as *const u32).read_volatile(),
+                ((PMU1GRF_OS_REG2 + 4) as *const u32).read_volatile(),
+                (PMU1GRF_OS_REG4 as *const u32).read_volatile(),
+                ((PMU1GRF_OS_REG4 + 4) as *const u32).read_volatile(),
+            );
+            if let Some(g) = crate::kernel::dram_size::detected_ram_gib(r2a, r3a, r2b, r3b) {
+                crate::kernel::highdram::set_fitted_gib(g);
+            }
+        }
+        #[cfg(feature = "soc-rk3588")]
         for l1_idx in 4usize..crate::kernel::highdram::map_top_l1_index() {
             let phys = (l1_idx as u64) * 0x4000_0000;
+            if crate::kernel::highdram::overlaps_fw_hole(phys as usize, 0x4000_0000) {
+                let l2 = core::ptr::addr_of_mut!(L2_RAM_FW_HOLE.0) as *mut u64;
+                for j in 0..PAGE_TABLE_ENTRIES {
+                    let bphys = phys + (j as u64) * L2_BLOCK_SIZE;
+                    let desc = if crate::kernel::highdram::overlaps_fw_hole(
+                        bphys as usize,
+                        L2_BLOCK_SIZE as usize,
+                    ) {
+                        0
+                    } else {
+                        l2_block_descriptor_with_ap(
+                            bphys,
+                            ATTR_INDEX_NORMAL,
+                            DESC_SH_INNER,
+                            DESC_AP_RW_EL1,
+                            true,
+                        )
+                    };
+                    l2.add(j).write_volatile(desc);
+                }
+                l1.add(l1_idx)
+                    .write_volatile(l1_table_descriptor(l2 as u64));
+                continue;
+            }
             l1.add(l1_idx).write_volatile(l2_block_descriptor_with_ap(
                 phys,
                 ATTR_INDEX_NORMAL,
                 DESC_SH_INNER,
+                DESC_AP_RW_EL1,
+                true,
+            ));
+        }
+
+        // PCIe DBI space (0xA_4000_0000..0xA_8000_0000: pcie3x4 and the
+        // three 5 Plus x1 controllers' DBI at 0xA_4080/40C0/4100_0000) as one
+        // 1 GiB Device block, L1 index 41 (2026-12-16). Far above any fitted
+        // DRAM the high map reaches on these boards.
+        #[cfg(feature = "board-orangepi-5-plus")]
+        if crate::kernel::highdram::map_top_l1_index() <= 41 {
+            l1.add(41).write_volatile(l2_block_descriptor_with_ap(
+                0xA_4000_0000,
+                ATTR_INDEX_DEVICE,
+                0,
                 DESC_AP_RW_EL1,
                 true,
             ));
@@ -1568,16 +1703,45 @@ pub fn verify_stack_guard() -> Result<(), ()> {
     // debug builds. checked_sub makes it fail closed: a guard below the GiB-1
     // RAM window means the dedicated guard page was never installed (the rk3588
     // bootstrap uses a flat 2 MiB map), so report "unverified" instead of panicking.
-    let Some(guard_off) = guard_va.checked_sub(0x4000_0000) else {
-        return Err(());
+    // RK3588 (2026-12-16): the flat map now splits the guard block too, in
+    // whichever of the four low GiB tables holds it.
+    #[cfg(feature = "soc-rk3588")]
+    let (l2_ptr, l2_idx) = {
+        let gib = (guard_va >> 30) as usize;
+        // Safety: taking addresses only; nothing is read or written here.
+        let tables: [*const u64; 4] = unsafe {
+            [
+                core::ptr::addr_of!(L2_LOW_DEVICE.0).cast::<u64>(),
+                core::ptr::addr_of!(L2_RAM_NORMAL.0).cast::<u64>(),
+                core::ptr::addr_of!(L2_HIGH_DEVICE_2.0).cast::<u64>(),
+                core::ptr::addr_of!(L2_HIGH_DEVICE_3.0).cast::<u64>(),
+            ]
+        };
+        if gib >= tables.len() {
+            return Err(());
+        }
+        (
+            tables[gib],
+            ((guard_va & 0x3FFF_FFFF) / L2_BLOCK_SIZE) as usize,
+        )
     };
-    let l2_idx = (guard_off / L2_BLOCK_SIZE) as usize;
-    if l2_idx >= PAGE_TABLE_ENTRIES {
-        return Err(());
-    }
+    #[cfg(not(feature = "soc-rk3588"))]
+    let (l2_ptr, l2_idx) = {
+        let Some(guard_off) = guard_va.checked_sub(0x4000_0000) else {
+            return Err(());
+        };
+        let l2_idx = (guard_off / L2_BLOCK_SIZE) as usize;
+        if l2_idx >= PAGE_TABLE_ENTRIES {
+            return Err(());
+        }
+        // Safety: address only.
+        (
+            unsafe { core::ptr::addr_of!(L2_RAM_NORMAL.0).cast::<u64>() },
+            l2_idx,
+        )
+    };
     // Safety: the kernel's page tables are stable after bootstrap.
     unsafe {
-        let l2_ptr = core::ptr::addr_of!(L2_RAM_NORMAL.0).cast::<u64>();
         let l2_entry = l2_ptr.add(l2_idx).read_volatile();
         if l2_entry & 0b11 != DESC_VALID_TABLE {
             return Err(()); // guard block not split — install never ran

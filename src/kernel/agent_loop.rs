@@ -1,0 +1,670 @@
+//! Agent loop decisions (2026-12-17) - pure leaf, host-tested.
+//!
+//! The on-device agent used to plan once and stop at the first failed step.
+//! The loop lets it re-plan after a failure (plan mode) or take one step per
+//! model call (step mode, for a remote author).  This file holds only the
+//! DECISIONS: which mode, which budget, when to stop, which proposed steps
+//! still need to run.  No kernel imports: the glue in `cli.rs` runs steps,
+//! reads the clock and maps its own tier/refusal types onto these.
+//! Spec `docs/superpowers/specs/2026-12-17-agent-harness-design.md` 5.2.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Loop mode as the operator sets it; `Auto` is resolved by the author.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Plan,
+    Step,
+    Auto,
+    Off,
+}
+
+/// Auto = step mode when a remote model authors (one decision per call
+/// suits a strong model), plan mode for the small local planner.
+#[must_use]
+pub fn resolve(mode: Mode, remote_author: bool) -> Mode {
+    match mode {
+        Mode::Auto if remote_author => Mode::Step,
+        Mode::Auto => Mode::Plan,
+        m => m,
+    }
+}
+
+/// Hard limits of one loop run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub rounds: u8,
+    pub steps: u8,
+    pub wall_s: u16,
+    pub obs_bytes: u16,
+}
+
+impl Budget {
+    pub const DEFAULT: Budget = Budget {
+        rounds: 3,
+        steps: 8,
+        wall_s: 180,
+        obs_bytes: 512,
+    };
+}
+
+/// Mirror of the `agent_manifest` autonomy tier (the glue maps it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tier {
+    Advisory,
+    Staged,
+    Full,
+}
+
+/// Why a step was refused rather than run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Tier,
+    Policy,
+    NeedsApproval,
+    NotACommand,
+    World,
+}
+
+/// How one step ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepEnd {
+    Ok,
+    Failed,
+    Unchecked,
+    Refused(Refusal),
+    Skipped,
+}
+
+/// One executed (or skipped) step, kept for the next model call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRecord {
+    pub cmd: String,
+    pub tier: Tier,
+    pub end: StepEnd,
+    pub excerpt: String,
+    pub round: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetKind {
+    Rounds,
+    Steps,
+    Wall,
+}
+
+/// Why the loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    Done,
+    Answered,
+    Budget(BudgetKind),
+    NoProgress,
+    Refused(Refusal),
+    Cancelled,
+    NeedsOperator,
+    ModelError,
+    NoPlan,
+}
+
+impl Stop {
+    /// Stable console / audit label.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Stop::Done => "done",
+            Stop::Answered => "answered",
+            Stop::Budget(BudgetKind::Rounds) => "budget-rounds",
+            Stop::Budget(BudgetKind::Steps) => "budget-steps",
+            Stop::Budget(BudgetKind::Wall) => "budget-wall",
+            Stop::NoProgress => "no-progress",
+            Stop::Refused(Refusal::Tier) => "refused-tier",
+            Stop::Refused(Refusal::Policy) => "refused-policy",
+            Stop::Refused(Refusal::NeedsApproval) => "refused-approval",
+            Stop::Refused(Refusal::NotACommand) => "refused-command",
+            Stop::Refused(Refusal::World) => "refused-world",
+            Stop::Cancelled => "cancelled",
+            Stop::NeedsOperator => "needs-operator",
+            Stop::ModelError => "model-error",
+            Stop::NoPlan => "no-plan",
+        }
+    }
+}
+
+/// State of one loop run.  `mode` is already resolved (Plan or Step).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopState {
+    pub request: String,
+    pub mode: Mode,
+    pub budget: Budget,
+    pub round: u8,
+    pub records: Vec<StepRecord>,
+    pub seen: Vec<String>,
+    pub elapsed_ms: u64,
+}
+
+impl LoopState {
+    #[must_use]
+    pub fn new(request: &str, mode: Mode, budget: Budget) -> Self {
+        LoopState {
+            request: String::from(request),
+            mode,
+            budget,
+            round: 0,
+            records: Vec::new(),
+            seen: Vec::new(),
+            elapsed_ms: 0,
+        }
+    }
+
+    /// Steps that really ran (a skipped one costs no budget).
+    #[must_use]
+    pub fn steps_run(&self) -> u8 {
+        count_run(&self.records)
+    }
+}
+
+fn count_run(records: &[StepRecord]) -> u8 {
+    let n = records.iter().filter(|r| r.end != StepEnd::Skipped).count();
+    u8::try_from(n).unwrap_or(u8::MAX)
+}
+
+/// May a question whose answer RE-RUNS the whole request (a policy
+/// approval, a missing tool argument) be held now?  Only before any step of
+/// this loop ran.  Fix 2026-12-18 (final review, item 1): the held `y` /
+/// answer goes through `handle_console_chat`, which starts a NEW loop at
+/// round 1 - steps that already passed (state-changing ones included) would
+/// run again without the operator seeing them.  Later the loop stops
+/// `needs-operator` and tells the operator what to do instead.
+#[must_use]
+pub fn may_hold_rerun(st: &LoopState) -> bool {
+    st.round <= 1 && st.records.is_empty()
+}
+
+/// Indices of `proposed` still to run: a command (exact string) that
+/// already ended `Ok` is not run again.
+#[must_use]
+pub fn remaining(records: &[StepRecord], proposed: &[&str]) -> Vec<usize> {
+    proposed
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !records.iter().any(|r| r.end == StepEnd::Ok && r.cmd == **p))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn is_failure(e: StepEnd) -> bool {
+    matches!(e, StepEnd::Failed | StepEnd::Unchecked)
+}
+
+/// Decision after each executed round, rules in this order.  The rounds
+/// limit is plan-mode only (round 1 is the first plan, so the loop allows
+/// `1 + budget.rounds`); steps and wall apply to both modes.
+#[must_use]
+pub fn after_round(st: &LoopState) -> Option<Stop> {
+    let this = || st.records.iter().filter(|r| r.round == st.round);
+    if let Some(StepEnd::Refused(r)) = this()
+        .map(|r| r.end)
+        .find(|e| matches!(e, StepEnd::Refused(_)))
+    {
+        return Some(Stop::Refused(r));
+    }
+    let plan = st.mode == Mode::Plan;
+    if plan && this().all(|r| r.end == StepEnd::Ok) {
+        return Some(Stop::Done);
+    }
+    // The same command failing in two different rounds: a retry that
+    // changed nothing is not progress.
+    for (i, a) in st.records.iter().enumerate() {
+        if is_failure(a.end)
+            && st.records[i + 1..]
+                .iter()
+                .any(|b| b.cmd == a.cmd && is_failure(b.end) && b.round != a.round)
+        {
+            return Some(Stop::NoProgress);
+        }
+    }
+    if plan && st.round > st.budget.rounds {
+        return Some(Stop::Budget(BudgetKind::Rounds));
+    }
+    if st.steps_run() >= st.budget.steps {
+        return Some(Stop::Budget(BudgetKind::Steps));
+    }
+    if st.elapsed_ms >= u64::from(st.budget.wall_s) * 1000 {
+        return Some(Stop::Budget(BudgetKind::Wall));
+    }
+    None
+}
+
+/// Decision after the model proposed something: `kept` = steps left to
+/// run after `remaining`, `answered` = the model gave a final answer.
+///
+/// Contract: called BEFORE the proposed round runs, and the glue has
+/// usually already counted that round (`st.round` = the round being
+/// authored, which has no records yet).  A plan-mode answer is therefore
+/// judged on the last round that EXECUTED steps (the highest `round` in
+/// `records`), never on `st.round`: an answer after a failed round is
+/// `Answered` (the request was not carried out whole), only an answer
+/// after an all-ok round (or before any step ran) is `Done`.  Fix
+/// 2026-12-18: comparing with `st.round` always saw the empty new round
+/// and turned every such answer into `Done`.
+#[must_use]
+pub fn after_proposal(st: &LoopState, kept: usize, answered: bool) -> Option<Stop> {
+    if answered {
+        let last_run = st.records.iter().map(|r| r.round).max();
+        let failed_last = st
+            .records
+            .iter()
+            .any(|r| Some(r.round) == last_run && r.end != StepEnd::Ok);
+        return Some(if st.mode == Mode::Plan && !failed_last {
+            Stop::Done
+        } else {
+            Stop::Answered
+        });
+    }
+    if kept == 0 {
+        return Some(Stop::NoProgress);
+    }
+    None
+}
+
+/// True when the last round that executed steps had no failure (and when
+/// no step ran at all).  The glue uses it for a MODEL author that proposes
+/// only commands that already passed: with every action of the request
+/// done (the clause completion found nothing to add either) that is the
+/// end of the work, not a stalled loop.  Real-model run 2026-12-18
+/// (QEMU/HVF, 1.5B): step mode did the right steps in 10 of 10 requests
+/// and then stopped `no-progress`, because the model re-proposes a done
+/// step instead of writing ANSWER.
+#[must_use]
+pub fn last_round_clean(st: &LoopState) -> bool {
+    let last_run = st.records.iter().map(|r| r.round).max();
+    !st.records
+        .iter()
+        .any(|r| Some(r.round) == last_run && r.end != StepEnd::Ok)
+}
+
+// ── Confirmation, evidence, transcript, settings, trace (2026-12-17, task 2) ─
+
+/// Why the operator should be asked before this round runs.  Plan mode's
+/// first round is the operator's own request and never asks; afterwards a
+/// changing (non-Advisory) command not seen before is a step the operator
+/// has not read yet.  `full_tier` = the operator already gave the agent
+/// full autonomy, so nothing is asked.  Every proposed command is
+/// remembered only when it needs no approval (plan round 1, Advisory, or
+/// `full_tier`): a command that produced a reason is NOT marked here, the
+/// glue calls `mark_seen` after the operator's `yes`, so a declined step
+/// is asked about again (fix 2026-12-17).
+pub fn confirm_reasons(
+    st: &mut LoopState,
+    proposed: &[(&str, Tier)],
+    full_tier: bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let first_plan = st.mode == Mode::Plan && st.round == 1;
+    for (cmd, tier) in proposed {
+        let known = st.seen.iter().any(|s| s == cmd);
+        if !first_plan && !full_tier && !known && *tier != Tier::Advisory {
+            out.push(alloc::format!("new changing step: {cmd}"));
+        }
+        if !known && (first_plan || full_tier || *tier == Tier::Advisory) {
+            st.seen.push(String::from(*cmd));
+        }
+    }
+    out
+}
+
+/// Remember commands the operator approved or the loop ran.
+pub fn mark_seen(st: &mut LoopState, cmds: &[&str]) {
+    for c in cmds {
+        if !st.seen.iter().any(|s| s == c) {
+            st.seen.push(String::from(*c));
+        }
+    }
+}
+
+/// Stable one-word outcome (trace lines, evidence, the console's re-plan line).
+#[must_use]
+pub fn end_word(e: StepEnd) -> &'static str {
+    match e {
+        StepEnd::Ok => "ok",
+        StepEnd::Failed => "failed",
+        StepEnd::Unchecked => "unchecked",
+        StepEnd::Refused(_) => "refused",
+        StepEnd::Skipped => "skipped",
+    }
+}
+
+/// Chat-template markers that must never reach a model prompt whole
+/// (2026-12-18, final review item 2).  Each is broken by a space after its
+/// FIRST char, so the tokenizer cannot see a special token.  `<|` / `|>`
+/// cover the `<|im_start|>` / `<|endoftext|>` family, `</` covers `</s>`
+/// and the closing fence of the loop prompts' device-output block (an
+/// excerpt must not be able to close the block early).
+const MARKERS: [&str; 10] = [
+    "<|",
+    "|>",
+    "</",
+    "<s>",
+    "<start_of_turn>",
+    "<end_of_turn>",
+    "[INST]",
+    "[/INST]",
+    "<bos>",
+    "<eos>",
+];
+
+/// THE one rule for text the loop hands on (evidence, transcript, trace
+/// lines, the `world: hold:` line), 2026-12-18 final review item 2: every
+/// `char::is_control` char (C0 incl. newline, DEL, C1) and U+2028 / U+2029
+/// become `?` - an excerpt cannot add a line of its own (a forged `ok rm
+/// ...` evidence line) nor move the terminal - and chat-template markers
+/// are broken.  Ordinary text passes unchanged.
+pub fn neutralize(text: &str, out: &mut String) {
+    for (i, c) in text.char_indices() {
+        if c.is_control() || c == '\u{2028}' || c == '\u{2029}' {
+            out.push('?');
+            continue;
+        }
+        out.push(c);
+        if MARKERS.iter().any(|m| text[i..].starts_with(m)) {
+            out.push(' ');
+        }
+    }
+}
+
+/// At most `max` bytes of `s`, backed off to a char boundary, `...` when cut
+/// (EFS2 / console excerpts hold UTF-8; a split char would be garbage).
+/// Neutralized (2026-12-18): the cut is made first, so a marker split by
+/// the cut is never completed by `...`.
+fn push_trimmed(s: &str, max: usize, out: &mut String) {
+    if s.len() <= max {
+        neutralize(s, out);
+        return;
+    }
+    let mut n = max;
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    neutralize(&s[..n], out);
+    out.push_str("...");
+}
+
+/// Compact result list handed to the model for the next call.  One line
+/// per record; only the LAST executed round's failures carry an excerpt,
+/// earlier rounds are one bare line each (2026-12-18, final review item
+/// 10: three rounds of excerpts crowded the 1024-token plan budget; the
+/// same idea as the transcript's `compact`).  Commands and excerpts go
+/// through [`neutralize`].
+pub fn render_evidence(records: &[StepRecord], obs_bytes: usize, out: &mut String) {
+    let last = records.iter().map(|r| r.round).max();
+    for (i, r) in records.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match r.end {
+            StepEnd::Ok => out.push_str("ok "),
+            StepEnd::Failed | StepEnd::Unchecked => {
+                out.push_str(end_word(r.end));
+                out.push(' ');
+            }
+            StepEnd::Refused(_) => out.push_str("refused "),
+            StepEnd::Skipped => out.push_str("not run "),
+        }
+        neutralize(&r.cmd, out);
+        if matches!(r.end, StepEnd::Failed | StepEnd::Unchecked) && Some(r.round) == last {
+            out.push_str(": ");
+            push_trimmed(&r.excerpt, obs_bytes, out);
+        }
+    }
+}
+
+/// Step-mode transcript.  `compact` keeps excerpts only for the last two
+/// records so a small context window is spent on the newest evidence.
+pub fn render_transcript(
+    records: &[StepRecord],
+    obs_bytes: usize,
+    compact: bool,
+    out: &mut String,
+) {
+    let n = records.len();
+    for (i, r) in records.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&alloc::format!("step {}: ", i + 1));
+        neutralize(&r.cmd, out);
+        out.push_str(" -> ");
+        out.push_str(end_word(r.end));
+        if (!compact || i + 2 >= n) && !r.excerpt.is_empty() {
+            out.push('\n');
+            push_trimmed(&r.excerpt, obs_bytes, out);
+        }
+    }
+}
+
+/// Does prompt + answer + a 64-token margin fit the model context?
+#[must_use]
+pub fn fits(prompt_tokens: usize, out_tokens: usize, context: usize) -> bool {
+    prompt_tokens.saturating_add(out_tokens).saturating_add(64) <= context
+}
+
+/// Operator settings saved between boots (`obs_bytes` is not one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    pub mode: Mode,
+    pub budget: Budget,
+}
+
+impl Settings {
+    /// `Off` (2026-12-18, final review item 3, controller ruling): the loop
+    /// stays off until a real-model run is recorded
+    /// (`docs/development/agent-harness.md`); the owner decides when `auto`
+    /// becomes the default.
+    pub const DEFAULT: Settings = Settings {
+        mode: Mode::Off,
+        budget: Budget::DEFAULT,
+    };
+}
+
+/// What reading `/etc/agentic/loop.conf` found (2026-12-18, final review
+/// item 4): the glue classifies, [`decide_load`] decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavedRead<'a> {
+    /// The path resolved and nothing is there.
+    NoFile,
+    /// The file system answered with an error (not mounted yet, transient).
+    NotReady,
+    /// The file exists and could not be read whole.
+    Unreadable,
+    /// The file's bytes.
+    Text(&'a [u8]),
+}
+
+/// Settings to use, whether to remember them for the boot (`latch`), and
+/// whether to print the one "settings file invalid" note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadOutcome {
+    pub settings: Settings,
+    pub latch: bool,
+    pub note: bool,
+}
+
+/// No file = the defaults, for good.  A file that exists but cannot be
+/// used = loop OFF (never the defaults, whatever they become: an operator
+/// who wrote the file meant something, and off is the old single turn)
+/// with one note.  A file system that is not ready = the defaults for this
+/// call only; the next use reads again (it used to latch the defaults for
+/// the whole boot, silently).
+#[must_use]
+pub fn decide_load(r: SavedRead<'_>) -> LoadOutcome {
+    let off = Settings {
+        mode: Mode::Off,
+        budget: Budget::DEFAULT,
+    };
+    let (settings, latch, note) = match r {
+        SavedRead::NoFile => (Settings::DEFAULT, true, false),
+        SavedRead::NotReady => (Settings::DEFAULT, false, false),
+        SavedRead::Unreadable => (off, true, true),
+        SavedRead::Text(b) => match core::str::from_utf8(b).ok().and_then(parse_settings) {
+            Some(s) => (s, true, false),
+            None => (off, true, true),
+        },
+    };
+    LoadOutcome {
+        settings,
+        latch,
+        note,
+    }
+}
+
+/// `end`-terminated like the other saved configs, so a cut-short file is
+/// rejected whole.  Strict: unknown key, bad value or duplicate = `None`.
+#[must_use]
+pub fn parse_settings(text: &str) -> Option<Settings> {
+    let mut s = Settings::DEFAULT;
+    let (mut m, mut r, mut st, mut w) = (false, false, false, false);
+    let mut ended = false;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if ended {
+            return None;
+        }
+        if line == "end" {
+            ended = true;
+            continue;
+        }
+        let (k, v) = line.split_once('=')?;
+        let (k, v) = (k.trim(), v.trim());
+        match k {
+            "mode" => {
+                if m {
+                    return None;
+                }
+                m = true;
+                s.mode = match v {
+                    "plan" => Mode::Plan,
+                    "step" => Mode::Step,
+                    "auto" => Mode::Auto,
+                    "off" => Mode::Off,
+                    _ => return None,
+                };
+            }
+            "rounds" | "steps" | "seconds" => {
+                let seen = match k {
+                    "rounds" => &mut r,
+                    "steps" => &mut st,
+                    _ => &mut w,
+                };
+                if *seen {
+                    return None;
+                }
+                *seen = true;
+                let n: u32 = v.parse().ok()?;
+                set_budget(&mut s.budget, k, n).ok()?;
+            }
+            _ => return None,
+        }
+    }
+    ended.then_some(s)
+}
+
+#[must_use]
+pub fn serialize_settings(s: &Settings) -> String {
+    let mode = match s.mode {
+        Mode::Plan => "plan",
+        Mode::Step => "step",
+        Mode::Auto => "auto",
+        Mode::Off => "off",
+    };
+    alloc::format!(
+        "mode={}\nrounds={}\nsteps={}\nseconds={}\nend\n",
+        mode,
+        s.budget.rounds,
+        s.budget.steps,
+        s.budget.wall_s
+    )
+}
+
+/// Bounded budget edit: rounds 1..=6, steps 1..=16, seconds 10..=600.
+pub fn set_budget(b: &mut Budget, key: &str, n: u32) -> Result<(), &'static str> {
+    match key {
+        "rounds" if (1..=6).contains(&n) => b.rounds = n as u8,
+        "steps" if (1..=16).contains(&n) => b.steps = n as u8,
+        "seconds" if (10..=600).contains(&n) => b.wall_s = n as u16,
+        "rounds" | "steps" | "seconds" => return Err("out of range"),
+        _ => return Err("unknown budget"),
+    }
+    Ok(())
+}
+
+/// Audit-side record of one finished run: no request, no excerpts (either
+/// may carry PHI); commands and outcomes only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceEntry {
+    pub mode: Mode,
+    pub rounds: u8,
+    pub records: Vec<StepRecord>,
+    pub stop: Stop,
+}
+
+impl TraceEntry {
+    /// Steps that ran, same rule as [`LoopState::steps_run`] (2026-12-18,
+    /// final review item 11: `agent loop status` counted skipped records).
+    #[must_use]
+    pub fn steps_run(&self) -> u8 {
+        count_run(&self.records)
+    }
+}
+
+fn mode_word(m: Mode) -> &'static str {
+    match m {
+        Mode::Plan => "plan",
+        Mode::Step => "step",
+        Mode::Auto => "auto",
+        Mode::Off => "off",
+    }
+}
+
+pub fn render_trace_lines(t: &TraceEntry, out: &mut String) {
+    for (i, r) in t.records.iter().enumerate() {
+        out.push_str(&alloc::format!("round {} step {} ", r.round, i + 1));
+        neutralize(&r.cmd, out);
+        out.push(' ');
+        out.push_str(end_word(r.end));
+        out.push('\n');
+    }
+    out.push_str("stop ");
+    out.push_str(t.stop.label());
+}
+
+fn json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&alloc::format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+pub fn render_trace_json(t: &TraceEntry, out: &mut String) {
+    out.push_str(&alloc::format!(
+        "{{\"mode\":\"{}\",\"rounds\":{},\"stop\":\"{}\",\"steps\":[",
+        mode_word(t.mode),
+        t.rounds,
+        t.stop.label()
+    ));
+    for (i, r) in t.records.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&alloc::format!("{{\"round\":{},\"cmd\":", r.round));
+        json_str(&r.cmd, out);
+        out.push_str(&alloc::format!(",\"end\":\"{}\"}}", end_word(r.end)));
+    }
+    out.push_str("]}");
+}

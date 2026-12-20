@@ -123,6 +123,8 @@ def run(kernel, log, cpu_args):
         assert "ASYNC_TICK True True" in out, f"tick during recognition: {out.strip()[-400:]}"
         assert "ASYNC_NESTED True" in out, f"nested voice call: {out.strip()[-400:]}"
         assert "ASYNC_AFTER True" in out, f"recogniser after a refused nested call: {out.strip()[-400:]}"
+        assert "ASYNC_CONSOLE True" in out, f"console from a tick: {out.strip()[-400:]}"
+        assert "ASYNC_MUTABLE True True" in out, f"audio changed during the call: {out.strip()[-400:]}"
 
         out = con.run("python run /rec/talk_test.py", timeout=5 * LISTEN_TIMEOUT)
         assert f"PY-LISTEN[{JFK}]" in out, f"audio.listen wrong:\n{out}"

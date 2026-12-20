@@ -265,6 +265,10 @@ pub mod hw {
         op: usize,
         port: u8,
         mode: Mode,
+        /// The endpoint last put in the schedule: what `unpark` restarts
+        /// (2026-12-18). `None` after a mode switch that left the camera
+        /// stopped at alt 0.
+        last: Option<crate::drivers::usb_uvc::HostStream>,
         td_len: u16,
         uf_mask: u8,
         /// First frame (mod 1024) not yet collected.
@@ -566,6 +570,7 @@ pub mod hw {
                 op,
                 port,
                 mode: Mode::Parked,
+                last: None,
                 td_len: 0,
                 uf_mask: 0xFF,
                 next_frame: 0,
@@ -684,6 +689,7 @@ pub mod hw {
     /// Arm the periodic schedule for `s`: frame f runs iTD[f % ITD_RING].
     unsafe fn start_stream(st: &mut Ehci, s: crate::drivers::usb_uvc::HostStream) {
         let op = st.op;
+        st.last = Some(s);
         st.td_len = s.td_len.min(ITD_SLOT_BYTES as u16);
         st.uf_mask = uframe_mask(s.b_interval);
         let itds = &mut *core::ptr::addr_of_mut!(ITDS);
@@ -749,13 +755,57 @@ pub mod hw {
                             SetModeResult::Ok
                         }
                         Err((why, resume)) => {
-                            if let Some(s) = resume {
-                                start_stream(st, s);
+                            match resume {
+                                Some(s) => start_stream(st, s),
+                                None => st.last = None,
                             }
                             why
                         }
                     }
                 }
+            }
+        };
+        BUSY.store(false, core::sync::atomic::Ordering::Release);
+        r
+    }
+
+    /// Take an unread camera's endpoint out of the periodic schedule
+    /// (`usb_uvc::hw::park_idle`, 2026-12-18): no transaction, no harvest.
+    /// The device keeps its alternate setting, so `unpark` needs no
+    /// negotiation. BOARD-UNVERIFIED.
+    pub fn park() -> bool {
+        if BUSY.swap(true, core::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let r = unsafe {
+            match (*core::ptr::addr_of_mut!(ACTIVE)).as_mut() {
+                Some(st) if st.mode == Mode::Streaming => {
+                    stop_stream(st);
+                    true
+                }
+                _ => false,
+            }
+        };
+        BUSY.store(false, core::sync::atomic::Ordering::Release);
+        r
+    }
+
+    /// Put the endpoint `park` took out back in the schedule.
+    pub fn unpark() -> bool {
+        if BUSY.swap(true, core::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        let r = unsafe {
+            match (*core::ptr::addr_of_mut!(ACTIVE)).as_mut() {
+                Some(st) if st.mode == Mode::Streaming => true,
+                Some(st) => match st.last {
+                    Some(s) => {
+                        start_stream(st, s);
+                        true
+                    }
+                    None => false,
+                },
+                None => false,
             }
         };
         BUSY.store(false, core::sync::atomic::Ordering::Release);

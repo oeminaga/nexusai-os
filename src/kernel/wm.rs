@@ -5635,6 +5635,9 @@ use core::sync::atomic::{
     AtomicBool as WmAtomicBool, AtomicU32 as WmAtomicU32, Ordering as WmOrdering,
 };
 static HW_CURSOR_ACTIVE: WmAtomicBool = WmAtomicBool::new(false);
+/// `vga::mode_generation` the hardware cursor plane was set up for.
+#[cfg(feature = "soc-rk3588")]
+static HW_CURSOR_GEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 /// Intra-surface offset the cursor art is currently painted at (edge clamp).
 static HW_CURSOR_OFF: WmAtomicU32 = WmAtomicU32::new(0);
 
@@ -5699,10 +5702,19 @@ fn hw_cursor_paint(ox: usize, oy: usize) {
 /// before the render loop). Returns whether the hardware cursor is active.
 /// Also used by the Python GUI FFI (python.rs cursor overlay) so `gui widgets`
 /// gets the same one-register-write cursor as `gui run`.
+///
+/// 2026-12-17: the plane is set up for one display mode (its window is
+/// clamped to the screen and its art is drawn at that mode's UI scale), so
+/// after a mode change (`vga::mode_generation`) an active cursor is taken
+/// down and set up again here, at the caller's - new - scale.
 #[cfg(feature = "soc-rk3588")]
 pub(crate) fn hw_cursor_try_enable(mx: usize, my: usize) -> bool {
+    let gen = vga::mode_generation();
     if HW_CURSOR_ACTIVE.load(WmOrdering::Acquire) {
-        return true;
+        if HW_CURSOR_GEN.load(WmOrdering::Relaxed) == gen {
+            return true;
+        }
+        hw_cursor_disable();
     }
     if !crate::drivers::vop2_rk3588::hwcursor_setup() {
         return false;
@@ -5710,6 +5722,7 @@ pub(crate) fn hw_cursor_try_enable(mx: usize, my: usize) -> bool {
     hw_cursor_paint(0, 0);
     HW_CURSOR_OFF.store(0, WmOrdering::Relaxed);
     let _ = crate::drivers::vop2_rk3588::hwcursor_move(mx as u16, my as u16);
+    HW_CURSOR_GEN.store(gen, WmOrdering::Relaxed);
     HW_CURSOR_ACTIVE.store(true, WmOrdering::Release);
     true
 }
@@ -5923,6 +5936,8 @@ pub struct GuiSession {
     // exit check there only sees the serial FIFO, so without this a USB
     // keyboard had no way out of the GUI.
     exit_requested: bool,
+    /// `vga::mode_generation` the session is laid out for (2026-12-17).
+    mode_gen: usize,
 }
 
 impl GuiSession {
@@ -5969,7 +5984,64 @@ impl GuiSession {
             long_press_armed: false,
             swipe_open_armed: false,
             exit_requested: false,
+            mode_gen: vga::mode_generation(),
         }
+    }
+
+    /// The display changed mode under the session (2026-12-17, operator: "the
+    /// OS should adapt to the change in resolution of the monitor" - an HDMI
+    /// re-probe, `hdmi mode`, `camera follow`): take the new size, scale and
+    /// pointer range, fit every window inside the new screen (a maximized
+    /// one fills it again), drop the pixels saved under menus and the
+    /// cursor (they belong to the old frame) and redraw everything.
+    pub fn adapt_to_display(&mut self) {
+        let gen = vga::mode_generation();
+        if gen == self.mode_gen {
+            return;
+        }
+        self.mode_gen = gen;
+        let (w, h) = vga::mode_dims();
+        if w <= 1 || h <= 1 || (w == self.screen_w && h == self.screen_h) {
+            // Same size (a refresh-rate change or a re-registered buffer):
+            // only the picture must be drawn again.
+            self.cursor_back_valid = false;
+            self.dirty = true;
+            return;
+        }
+        self.screen_w = w;
+        self.screen_h = h;
+        crate::drivers::virtio_input::set_screen_size(w, h);
+        set_scale(h);
+        let top = sc(TASKBAR_H);
+        for win in self.desktop.windows.iter_mut().flatten() {
+            if win.is_maximized() {
+                win.x = 0;
+                win.y = top;
+                win.w = w;
+                win.h = h.saturating_sub(top);
+                continue;
+            }
+            win.w = win.w.min(w);
+            win.h = win.h.min(h.saturating_sub(top));
+            win.x = win.x.min(w.saturating_sub(win.w));
+            win.y = win.y.clamp(top, h.saturating_sub(win.h).max(top));
+        }
+        self.start_menu_open = false;
+        self.context_menu_open = false;
+        self.start_menu_back = None;
+        self.start_menu_back_rect = (0, 0, 0, 0);
+        self.context_menu_back = None;
+        self.context_menu_back_rect = (0, 0, 0, 0);
+        self.caption_back = None;
+        self.caption_back_rect = (0, 0, 0, 0);
+        self.cursor_back_valid = false;
+        #[cfg(feature = "soc-rk3588")]
+        {
+            let m = crate::drivers::virtio_input::mouse_state();
+            let _ = hw_cursor_try_enable(m.x.min(w - 1), m.y.min(h - 1));
+        }
+        self.dirty = true;
+        super::console_log::status_note(&alloc::format!("gui: desktop laid out again for {w}x{h}"));
     }
 
     /// Keep cursor-only redraws paced to avoid flush storms on very high-rate
@@ -7990,6 +8062,7 @@ pub fn run_interactive(screen_w: usize, screen_h: usize) {
         // KEY_RING; while the GUI owns the console, cli::poll() is
         // busy-gated and drains (discards) them — GUI key consumers must
         // handle their keys inside process_input (as ESC/Ctrl+C above do).
+        session.adapt_to_display();
         session.process_input();
         if session.exit_requested {
             // ESC or Ctrl+C from a USB/virtio keyboard.

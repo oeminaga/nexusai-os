@@ -1,0 +1,3 @@
+window "Full"
+  camera #cam src=live full=on overlay="rect 100 100 200 200 #f80 2"
+  button "Close" on=quit

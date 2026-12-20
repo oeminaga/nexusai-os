@@ -43,7 +43,25 @@ pub enum ArchKind {
     /// `ModelArch` words are all spoken for.  `hidden_dim` in the v1 header
     /// is the PER-EXPERT FFN size (1024 for OLMoE-1B-7B).
     Olmoe = 6,
+    /// Qwen 3 dense (Qwen3-4B-Instruct-2507 and siblings, 2026-12-19).  The
+    /// Qwen 2 block with two differences: NO q/k/v projection biases, and a
+    /// per-head QK `RmsNorm` (`head_dim` weights per layer, plain multiplier)
+    /// after the head reshape and before `RoPE` - the Gemma 3 pack section and
+    /// application site with `NormKind::Rmsnorm`.  `head_dim * heads` is NOT
+    /// `dim` on the 4B (32 x 128 = 4096 vs 2560), so `head_dim` must come from
+    /// the pack.  Theta is 5,000,000, which does not fit `rope_theta_x1000`
+    /// as thousandths - see `ROPE_THETA_WHOLE_FLAG`.  Tokenizer: the Qwen 2
+    /// byte-level BPE (`HfBpeQwen2`), chat template `ChatML`.
+    Qwen3 = 7,
 }
+
+/// `rope_theta_x1000` holds theta in thousandths in a `u32`, so the largest
+/// theta it can carry is about 4.29 million.  Qwen 3 uses 5,000,000.  With
+/// this bit set the low 31 bits are theta in WHOLE units instead.  Every
+/// value written before 2026-12-19 (10k, 500k, 1M as thousandths) is below
+/// 2^31, so old packs read unchanged.  Mirrored by `encode_rope_theta` in
+/// `tools/pack_llm_v2.py`.
+pub const ROPE_THETA_WHOLE_FLAG: u32 = 0x8000_0000;
 
 /// MLP activation function. Llama / Qwen / Phi all use `SiLU`; Gemma 2 uses
 /// the GELU-tanh approximation.
@@ -190,6 +208,30 @@ impl ModelArch {
         }
     }
 
+    /// Theta as the forward path uses it.  0 = absent = the legacy Llama
+    /// default of 10,000.
+    pub fn rope_theta(&self) -> f32 {
+        let raw = self.rope_theta_x1000;
+        if raw == 0 {
+            10_000.0
+        } else if raw & ROPE_THETA_WHOLE_FLAG != 0 {
+            (raw & !ROPE_THETA_WHOLE_FLAG) as f32
+        } else {
+            (raw as f32) / 1000.0
+        }
+    }
+
+    /// Norm form of the per-head QK norm (Gemma 3 and Qwen 3 packs): the
+    /// model's own `RmsNorm` form, so Gemma 3 keeps `1 + w` and Qwen 3 gets
+    /// the plain multiplier.
+    pub fn per_head_qk_norm_kind(&self) -> NormKind {
+        if self.norm_kind == NormKind::RmsnormGemma as u32 {
+            NormKind::RmsnormGemma
+        } else {
+            NormKind::Rmsnorm
+        }
+    }
+
     /// Reject descriptors whose discriminants are out of range, whose
     /// sliding-window attention size exceeds the model's context length,
     /// whose head dimension is zero, or whose reserved word is set. Other
@@ -201,7 +243,7 @@ impl ModelArch {
         // we only need the zero-guard below.
         let _ = dim;
 
-        if !matches!(self.arch_kind, 1..=6) {
+        if !matches!(self.arch_kind, 1..=7) {
             return Err(ModelArchValidationError::UnknownArch(self.arch_kind));
         }
         if !matches!(self.act_fn, 1 | 2) {

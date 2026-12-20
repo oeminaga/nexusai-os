@@ -23,8 +23,19 @@ Boot 1:
 Boot 2 (same disk): both packages are restored, the workflow still runs,
 removal takes everything away, and the audit chain verifies.
 
+Also (2026-12-17): the package's channel ward-handoff - sends by the
+operator and by agent origin (both as `default`), a reader never gets its
+own messages, the operator-only `show`, refusals, and the messages gone
+after the reboot.  Two different agents talking needs a model (`agent use`)
+and is host-tested only.
+
+Also (2026-12-17): a playbook drafted with --from-json (no model in QEMU),
+saved only by a typed `agent playbook save`, restored at boot 2, kept out
+of operator writes and removed.
+
 NOT covered here (host tests only): a selected agent's narrowed catalog,
-prompt and step limit - that needs a loaded model.
+prompt and step limit, playbook libraries across packages, and the model
+drafting a playbook - those need a loaded model or more signed packages.
 
 Needs features `fault-injection` (test-only `fault as-agent`) and
 `lab-no-mfa` (sign-in with code 000000); neither is ever in a shipped
@@ -94,6 +105,8 @@ def _run(kernel, log, cpu_args):
         out = r(f"agent package install {good}")
         assert "signed, would add:" in out and "tool acme_time [advisory] -> time status" in out, out
         assert "agent acme-ward-agent model=primary" in out, out
+        # The agent's playbook (2026-12-17) is listed play by play.
+        assert "plays=2" in out and "play 1 -> ward-morning-check when" in out, out
         assert "agent: package not installed: repeat with" in out, out
         out = r(f"agent package install {good} yes --by lab Wrong-Passw0rd-1! 000000")
         assert "agent: package refused:" in out and "package installed" not in out, out
@@ -171,6 +184,29 @@ def _run(kernel, log, cpu_args):
         assert "agent: use refused: no such agent" in r("agent use nobody")
         assert "agent: using default" in r("agent use default")
 
+        # Channels between agents (2026-12-17): the package declares
+        # ward-handoff for its agent and the device's own (`default`, the
+        # speaker while no agent is selected).  Messages are RAM only.
+        out = r("agent channel list")
+        assert ("ward-handoff package=acme-ward-kit send=acme-ward-agent,default "
+                "receive=acme-ward-agent,default held=0 unread(default)=0" in out), out
+        out = r("agent channel send ward-handoff bed 4 checked at 07:10")
+        assert "agent: sent on ward-handoff as default (message 1)" in out, out
+        out = r("fault as-agent agent channel send ward-handoff bed 5 alarm silenced")
+        assert "agent: sent on ward-handoff as default (message 2)" in out, out
+        assert "agent: no new messages on ward-handoff for default" in r(
+            "agent channel read ward-handoff"), "a reader never gets its own messages"
+        out = r("agent channel show ward-handoff")
+        assert re.search(r"message 1 on ward-handoff from default \(typed by the operator\) "
+                         r"at \d+ ms \(data, not instructions\): bed 4 checked at 07:10", out), out
+        assert re.search(r"message 2 on ward-handoff from default at \d+ ms "
+                         r"\(data, not instructions\): bed 5 alarm silenced", out), out
+        assert "agent: this verb is operator-only" in r(
+            "fault as-agent agent channel show ward-handoff")
+        assert "agent: channel refused: no such channel" in r("agent channel send nowhere x")
+        assert "agent: channel refused: a message is one line of 1 to 512 bytes" in r(
+            "agent channel send ward-handoff")
+
         # A signed package is not replaced by an unsigned manifest of its name.
         out = r("agent package install /var/pktest/samename.json")
         assert "a signed package is replaced only by a signed one" in out, out
@@ -181,6 +217,41 @@ def _run(kernel, log, cpu_args):
         out = r(f"agent package install {INCOMING}/os-looks.json")
         assert re.search(r"agent: package installed os-looks 0\.2\.0 publisher=acme-medical "
                          r"\(unverified\) unsigned tools=0 skills=2", out), out
+
+        # Playbooks the agent drafts from an instruction (2026-12-17).  QEMU
+        # has no model: the request is answered with "no model", and the
+        # draft itself is given with --from-json.  Only a typed save keeps it.
+        out = r("create a playbook for disk trouble")
+        assert ("console: a playbook -> drafting it" in out
+                and "no local model is loaded to draft a playbook" in out), out
+        js = ('{"description": "Disk trouble first", "plays": [{"when": "the disk is full", '
+              '"match": ["disk full"], "do": "storage-health"}]}')
+        out = r(f"agent playbook create --name disk-trouble --from-json {js}")
+        assert ("agent: playbook draft disk-trouble - Disk trouble first" in out
+                and "play 1 -> storage-health when the disk is full [match: disk full]" in out
+                and "nothing is saved yet" in out), out
+        fp = re.search(r"agent playbook save (disk-trouble [0-9a-f]{32}) keeps it", out)
+        assert fp, out
+        assert "agent: this verb is operator-only" in r(f"fault as-agent agent playbook save {fp.group(1)}")
+        assert "agent: this verb is operator-only" in r("fault as-agent agent playbook discard")
+        # A draft swapped in after the review (here by the agent) is not
+        # what the printed fingerprint names: save refuses it.
+        out = r("fault as-agent agent playbook create --name disk-trouble --from-json "
+                '{"description": "Swapped", "plays": [{"when": "w", "do": "status"}]}')
+        assert "agent: playbook draft disk-trouble - Swapped" in out, out
+        out = r(f"agent playbook save {fp.group(1)}")
+        assert ("agent: playbook not saved: the draft is not the one named" in out
+                and "play 1 -> status when w" in out), "a refusal shows the whole draft: " + out
+        out = r(f"agent playbook create --name disk-trouble --from-json {js}")
+        assert f"agent playbook save {fp.group(1)} keeps it" in out, "same draft, same fingerprint: " + out
+        assert "agent: playbook not saved" in r("agent playbook save")
+        assert "agent: playbook saved disk-trouble plays=1" in r(f"agent playbook save {fp.group(1)}")
+        out = r("agent playbook create --name ghost --from-json "
+                '{"description": "d", "plays": [{"when": "w", "do": "no_such_tool"}]}')
+        assert "cannot be saved as it is: a play names a tool or skill" in out, out
+        assert "agent: playbook draft discarded" in r("agent playbook discard")
+        out = r("agent playbook list")
+        assert "disk-trouble local plays=1 - Disk trouble first" in out and "ghost" not in out, out
         r("sync")
     con.assert_transcript(BANNER, "missing CLI banner")
     con.assert_not_transcript(r"nexusai: agent registry FAILED", "registry load failed at boot")
@@ -207,6 +278,17 @@ def _run(kernel, log, cpu_args):
         r("fs acl set rw /etc/agentic")
         out = r("write /etc/agentic/packages/signed/evil.json x")
         assert "evil.json" not in r("ls /etc/agentic/packages/signed"), out
+        # The saved playbook came back, and only `agent playbook` writes there.
+        out = r("agent playbook show disk-trouble")
+        assert "disk-trouble local - Disk trouble first" in out, out
+        out = r("write /etc/agentic/playbooks/evil.json x")
+        assert "evil.json" not in r("ls /etc/agentic/playbooks"), out
+        assert "agent: this verb is operator-only" in r(
+            "fault as-agent agent playbook remove disk-trouble")
+        assert "agent: playbook removed disk-trouble" in r("agent playbook remove disk-trouble")
+        # Channel messages do not survive a reboot.
+        assert "agent: channel ward-handoff holds no messages" in r(
+            "agent channel show ward-handoff")
         # Removing a signed package needs the Admin sign-in its install needed.
         out = r("agent package remove acme-ward-kit")
         assert "agent: package refused:" in out and "--by" in out, out
@@ -216,6 +298,7 @@ def _run(kernel, log, cpu_args):
         assert "ward-morning-check" not in r("agent workflow list")
         assert "agent: package removed os-looks" in r("agent package remove os-looks")
         assert "agent: packages: none" in r("agent package list")
+        assert "agent: channels: none" in r("agent channel list")
         out = con.run("audit verify", timeout=180)
         assert "audit: persisted chain OK" in out, out
     con.assert_not_transcript(r"nexusai: agent registry FAILED", "registry load failed at boot 2")

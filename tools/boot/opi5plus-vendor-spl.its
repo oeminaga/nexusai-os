@@ -1,0 +1,59 @@
+/dts-v1/;
+/ {
+	description = "NexusAI kernel + TF-A BL31 for the Orange Pi 5 Plus vendor SPL";
+	#address-cells = <1>;
+	images {
+		uboot {
+			description = "NexusAI kernel";
+			data = /incbin/("nexusai.bin");
+			type = "standalone";
+			arch = "arm64";
+			os = "U-Boot";
+			compression = "none";
+			load = <0x00480000>;
+			entry = <0x00480000>;
+			hash { algo = "sha256"; };
+		};
+		atf-1 {
+			description = "ARM Trusted Firmware";
+			data = /incbin/("atf-1.bin");
+			type = "firmware";
+			arch = "arm64";
+			os = "arm-trusted-firmware";
+			compression = "none";
+			load = <0x00040000>;
+			/* REQUIRED: without it the vendor SPL jumped to the "U-Boot"
+			   entry as if it were BL31 (board 2026-12-16: kernel ran at
+			   EL3, MMU off, aborted on its first exclusive access). */
+			entry = <0x00040000>;
+			hash { algo = "sha256"; };
+		};
+		atf-2 {
+			description = "ARM Trusted Firmware";
+			data = /incbin/("atf-2.bin");
+			type = "firmware";
+			arch = "arm64";
+			os = "arm-trusted-firmware";
+			compression = "none";
+			load = <0xff100000>;
+			hash { algo = "sha256"; };
+		};
+		fdt {
+			description = "rk3588-orangepi-5-plus";
+			data = /incbin/("fdt.dtb");
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			hash { algo = "sha256"; };
+		};
+	};
+	configurations {
+		default = "conf";
+		conf {
+			description = "NexusAI";
+			firmware = "atf-1";
+			loadables = "uboot", "atf-2";
+			fdt = "fdt";
+		};
+	};
+};

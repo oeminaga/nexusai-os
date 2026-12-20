@@ -581,6 +581,23 @@ fn parse_u64(s: &[u8]) -> Option<u64> {
     Some(v)
 }
 
+/// Arm the plan-step fault for one tool (`-once` or `-always`): the body of
+/// `fault inject loop-step-fail-once|-always <tool>`, also called by `agent
+/// loop bench` per corpus line (2026-12-18, eval task 3).  Touches only the
+/// step fault, never a pending `loop-cancel-after`.
+#[cfg(feature = "fault-injection")]
+pub fn loop_step_fault_arm(tool: &str, always: bool) {
+    crate::kernel::cli::fault_loop_step(Some(tool), always);
+}
+
+/// Clear the plan-step fault (`loop-step-ok` minus the cancel fault): the
+/// bench runs this after every line, so a fault the plan never reached
+/// (it did not name the tool) cannot fail a later line or a typed request.
+#[cfg(feature = "fault-injection")]
+pub fn loop_step_fault_clear() {
+    crate::kernel::cli::fault_loop_step(None, false);
+}
+
 #[cfg(feature = "fault-injection")]
 fn inject(args: &[u8], uart: &mut Uart) {
     let (kind, rest) = split_word(args);
@@ -609,6 +626,14 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::interaction_svc::fault_fail_file(true);
             uart.write_line("fault: interaction log file writes now fail");
         }
+        // `fs check` / `fs repair` (2026-12-18, `make test-fs-check`): one
+        // committed log record damaged on the medium under a mounted volume.
+        b"fs-log-damage" => match crate::kernel::fs::fault_damage_log_slot() {
+            Some(slot) => uart.write_line(&alloc::format!(
+                "fault: log slot {slot} damaged on the medium"
+            )),
+            None => uart.write_line("fault: no committed log record to damage"),
+        },
         b"io-log-file-ok" => {
             crate::kernel::interaction_svc::fault_fail_file(false);
             uart.write_line("fault: interaction log file writes work again");
@@ -684,6 +709,43 @@ fn inject(args: &[u8], uart: &mut Uart) {
                     "fault: that collector device works again"
                 });
             }
+        }
+        // Agent loop (2026-12-17, `make test-agent-loop`): a plan step that
+        // runs the named tool fails without running - once, or every time -
+        // so the loop's re-plan is reachable without a step that really
+        // breaks.  Matching rule: `cli::loop_step_fault_hit`.
+        b"loop-step-fail-once" | b"loop-step-fail-always" => {
+            let always = kind == b"loop-step-fail-always";
+            match core::str::from_utf8(trim(rest)) {
+                Ok(tool) if !tool.is_empty() && !tool.contains(' ') => {
+                    // The verb also ends a pending `loop-cancel-after` (as
+                    // it always did); `loop_step_fault_arm` alone does not.
+                    crate::kernel::cli::fault_loop_cancel_after(0);
+                    loop_step_fault_arm(tool, always);
+                    uart.write_line(&alloc::format!(
+                        "fault: {} {tool} step fails",
+                        if always { "every" } else { "the next" }
+                    ));
+                }
+                _ => uart.write_line("fault: usage: fault inject loop-step-fail-once|loop-step-fail-always <tool>"),
+            }
+        }
+        b"loop-cancel-after" => match core::str::from_utf8(trim(rest))
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            Some(n) if n > 0 => {
+                crate::kernel::cli::fault_loop_cancel_after(n);
+                uart.write_line(&alloc::format!(
+                    "fault: the agent loop is cancelled after {n} round(s)"
+                ));
+            }
+            _ => uart.write_line("fault: usage: fault inject loop-cancel-after <n>"),
+        },
+        b"loop-step-ok" => {
+            crate::kernel::cli::fault_loop_cancel_after(0);
+            loop_step_fault_clear();
+            uart.write_line("fault: plan steps run normally again");
         }
         b"clear-streak" => {
             STREAK.store(0, Ordering::Release);
@@ -763,7 +825,7 @@ fn inject(args: &[u8], uart: &mut Uart) {
             });
         }
         _ => uart.write_line(
-            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak>",
+            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok>",
         ),
     }
 }

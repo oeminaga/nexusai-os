@@ -37,3 +37,32 @@ except RuntimeError as e:
     print('ASYNC_NESTED', 'busy' in str(e))
 
 print('ASYNC_AFTER', len(audio.listen(buf)) > 10)
+
+# Security review 2026-12-14: a tick may not reach the model, the voice or
+# the console another way, and audio the script can still change is copied
+# before the kernel reads it.
+import _agent
+
+
+def console_from_tick():
+    _agent.run('llm status')
+
+
+try:
+    audio.listen(buf, tick=console_from_tick)
+    print('ASYNC_CONSOLE no error')
+except RuntimeError as e:
+    print('ASYNC_CONSOLE', 'busy' in str(e))
+
+mutable = bytearray(buf)
+moved = [False]
+
+
+def grow():
+    # Growing a bytearray moves its storage: the old block is free memory.
+    if not moved[0]:
+        moved[0] = True
+        mutable.extend(bytes(len(mutable)))
+
+
+print('ASYNC_MUTABLE', 'country' in audio.listen(mutable, tick=grow).lower(), moved[0])

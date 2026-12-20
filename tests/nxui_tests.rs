@@ -38,6 +38,10 @@ mod ui_view3d;
 #[path = "../src/kernel/ui_frame.rs"]
 mod ui_frame;
 
+// Drawings over a `camera` picture (2026-12-18).
+#[path = "../src/kernel/ui_overlay.rs"]
+mod ui_overlay;
+
 #[path = "../src/kernel/ui_runtime.rs"]
 mod ui_runtime;
 
@@ -462,6 +466,43 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
 
 fn lay(src: &str, w: i32, h: i32) -> Layout {
     layout(&parse(src).expect("parses"), w, h, M8)
+}
+
+/// `camera full=on` (2026-12-18): the picture's box is the screen and no
+/// other node has one; a monitoring window ignores it (alarm bar and footer
+/// stay), and `full=off` is an ordinary camera.
+#[test]
+fn camera_full_takes_the_whole_screen() {
+    let src =
+        "window \"T\"\n  label \"x\"\n  camera #cam src=live full=on\n  button \"Close\" on=quit\n";
+    let doc = parse(src).expect("parses");
+    let cam = doc.find("cam").unwrap();
+    assert_eq!(ui_layout::full_camera(&doc), Some(cam));
+    let l = layout(&doc, 1920, 1080, M8);
+    let screen = ui_layout::Rect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
+    assert!(!l.overflow);
+    for (i, r) in l.rects.iter().enumerate() {
+        if i == 0 || i == cam {
+            assert_eq!(*r, screen, "node {i}");
+        } else {
+            assert_eq!(*r, ui_layout::Rect::default(), "node {i}");
+        }
+    }
+    // Taller than the screen without it; still no overflow with it.
+    let tall = parse("window\n  camera #cam src=live h=2160 full=on\n").unwrap();
+    assert!(!layout(&tall, 1280, 720, M8).overflow);
+    let off = parse("window\n  camera #cam src=live full=off\n").unwrap();
+    assert_eq!(ui_layout::full_camera(&off), None);
+    let med = parse("window\n  alarm_bar\n  camera #cam src=live full=on\n").unwrap();
+    assert_eq!(ui_layout::full_camera(&med), None);
+    let lm = layout(&med, 1280, 720, M8);
+    assert!(lm.rects[med.find("cam").unwrap()].h < 720);
+    assert!(parse("window\n  camera full=yes\n").is_err());
 }
 
 #[test]
@@ -3277,6 +3318,46 @@ mod set_action {
         assert_eq!(a.set("cam", "stretch"), Err("bad-value"));
         assert_eq!(a.set("cam", "clear"), Ok(()));
         assert!(a.frame(c).is_none());
+    }
+
+    #[test]
+    fn camera_overlay_is_set_replaced_and_removed_by_text() {
+        let mut a = app("window\n  camera #cam src=hdmi h=200\n  label #l \"x\"\n");
+        let c = a.doc().find("cam").unwrap();
+        assert!(a.overlay(c).is_none());
+        a.take_dirty();
+        assert_eq!(
+            a.set(
+                "cam",
+                "overlay:rect 100 100 300 200 #f80 3\ntext 100 60 #fff 2 Polyp 0.92"
+            ),
+            Ok(())
+        );
+        assert_eq!(a.overlay(c).unwrap().shapes.len(), 2);
+        // The widget is redrawn, and only it.
+        assert_eq!(a.take_dirty(), [c]);
+        // A refused description keeps the drawing that was there.
+        assert_eq!(a.set("cam", "overlay:circle 1 2 3"), Err("bad-value"));
+        assert_eq!(a.overlay(c).unwrap().shapes.len(), 2);
+        assert_eq!(a.set("cam", "overlay:line 0 0 1000 1000"), Ok(()));
+        assert_eq!(a.overlay(c).unwrap().shapes.len(), 1);
+        // `clear` drops a pushed picture, never the drawing.
+        assert_eq!(a.set("cam", "clear"), Ok(()));
+        assert!(a.overlay(c).is_some());
+        assert_eq!(a.set("cam", "overlay:"), Ok(()));
+        assert!(a.overlay(c).is_none());
+        // The document's own drawing is there from the start; a script
+        // replaces it like any other.
+        let b = app("window\n  camera #c src=live overlay=\"rect 0 0 500 500 #f80;text 10 10 #fff 2 A b\"\n");
+        let c = b.doc().find("c").unwrap();
+        assert_eq!(b.overlay(c).unwrap().shapes.len(), 2);
+        let b = app("window\n  camera #c overlay=\"circle 1\"\n");
+        assert!(b.overlay(b.doc().find("c").unwrap()).is_none());
+        // `src` takes only its two words.
+        assert!(parse("window\n  camera src=live\n").is_ok());
+        assert!(parse("window\n  camera src=usb9\n").is_err());
+        assert!(parse("window\n  camera h=2160\n").is_ok());
+        assert!(parse("window\n  camera h=2161\n").is_err());
     }
 
     #[test]

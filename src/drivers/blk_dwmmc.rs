@@ -362,6 +362,95 @@ fn gpll_hz() -> u64 {
     }
 }
 
+/// What the last SCMI cclk_sd exchange saw (kHz at the card, CLKDIV 0):
+/// before, after; 0 = unknown.  For `dwmmc info` / the boot line.
+static SCMI_CCLK_BEFORE_KHZ: AtomicU64 = AtomicU64::new(0);
+static SCMI_CCLK_AFTER_KHZ: AtomicU64 = AtomicU64::new(0);
+/// Card base clock (Hz) once BL31 confirmed it; 0 = not yet.
+static SCMI_CARD_BASE_HZ: AtomicU64 = AtomicU64::new(0);
+/// The one console line about the SCMI exchange has been printed.
+static SCMI_REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Card base clock (kHz, CLKDIV 0) before and after the SCMI request, when
+/// this board asks BL31 for cclk_sd (Orange Pi 5 Plus).  `(0, 0)` elsewhere.
+pub fn scmi_cclk_khz() -> (u64, u64) {
+    (
+        SCMI_CCLK_BEFORE_KHZ.load(Ordering::Relaxed),
+        SCMI_CCLK_AFTER_KHZ.load(Ordering::Relaxed),
+    )
+}
+
+/// Orange Pi 5 Plus (2026-12-17): set cclk_sd through TF-A's SCMI clock
+/// server to the same rate the 5B's first stage programs, and return the
+/// card base clock (Hz, CLKDIV 0) BL31 reports afterwards.
+///
+/// Board evidence for why: the vendor SPL leaves cclk_sd at ~49.5 MHz
+/// (GPLL/24), the kernel's policy mirror assumed 297 MHz, so `mode=hs
+/// div=2` ran the card at 6.2 MHz and a 1 GiB pack loaded at 3.1 MB/s.
+/// BL31's get_rate reads the live SCRU field, so this is the first REAL
+/// readback of cclk_sd the kernel has (the mirror cannot detect a wrong
+/// source clock — see `cclk_policy_hz`).  `None` = BL31 did not answer;
+/// the caller keeps the policy value and prints why.
+#[cfg(all(feature = "board-orangepi-5-plus", not(feature = "board-orangepi-5b")))]
+fn scmi_program_cclk_sd() -> Option<u64> {
+    use crate::drivers::scmi_msg as m;
+    use crate::drivers::scmi_rk3588 as scmi;
+    // Once per boot: cclk_sd keeps its rate across controller resets, so a
+    // bring-up retry (card outage back-off, `reinit_card`) reuses the
+    // readback instead of repeating the SMCs and the console line — the
+    // 2026-12-13 outage fix keeps every retry silent (review 2026-12-17).
+    let known = SCMI_CARD_BASE_HZ.load(Ordering::Relaxed);
+    if known != 0 {
+        return Some(known);
+    }
+    if SCMI_REPORTED.swap(true, Ordering::Relaxed) {
+        // A previous attempt failed and was reported; try again quietly.
+        let req = m::cclk_sd_request_hz(gpll_hz())?;
+        let _ = scmi::clock_rate_set(m::SCMI_CCLK_SD, req);
+        let hz = scmi::clock_rate_get(m::SCMI_CCLK_SD)
+            .ok()
+            .and_then(m::decode_cclk_sd_rate)
+            .map(|(parent, div)| m::card_base_hz(parent, div, gpll_hz()))
+            .filter(|&h| h > 0)?;
+        SCMI_CARD_BASE_HZ.store(hz, Ordering::Relaxed);
+        return Some(hz);
+    }
+    let g = gpll_hz();
+    let card_hz = |rate: u64| {
+        m::decode_cclk_sd_rate(rate).map(|(parent, div)| m::card_base_hz(parent, div, g))
+    };
+    let before = scmi::clock_rate_get(m::SCMI_CCLK_SD).ok();
+    let before_card = before.and_then(card_hz);
+    SCMI_CCLK_BEFORE_KHZ.store(before_card.unwrap_or(0) / 1000, Ordering::Relaxed);
+    let set = match m::cclk_sd_request_hz(g) {
+        Some(req) => scmi::clock_rate_set(m::SCMI_CCLK_SD, req),
+        None => Err(-2),
+    };
+    let after = scmi::clock_rate_get(m::SCMI_CCLK_SD).ok();
+    let after_card = after.and_then(card_hz);
+    SCMI_CCLK_AFTER_KHZ.store(after_card.unwrap_or(0) / 1000, Ordering::Relaxed);
+
+    let mut uart = crate::drivers::uart::Uart::new();
+    uart.write(b"sd: cclk_sd via SCMI: before=");
+    uart.write_dec(before.map_or(0, |r| (r / 1000) as u32));
+    uart.write(b" kHz after=");
+    uart.write_dec(after.map_or(0, |r| (r / 1000) as u32));
+    uart.write(b" kHz card_base=");
+    uart.write_dec(after_card.map_or(0, |h| (h / 1000) as u32));
+    uart.write(b" kHz set=");
+    match set {
+        Ok(()) => uart.write(b"ok"),
+        Err(e) => {
+            uart.write(b"err ");
+            uart.write_dec(e.unsigned_abs());
+        }
+    }
+    uart.write_line("");
+    let hz = after_card.filter(|&h| h > 0)?;
+    SCMI_CARD_BASE_HZ.store(hz, Ordering::Relaxed);
+    Some(hz)
+}
+
 /// Raw GPLL PLL_CON words, so the postdiv field behind the 2x correction in
 /// `gpll_hz` can be pinned from a single boot instead of another flash cycle.
 fn gpll_con_words() -> (u32, u32, u32) {
@@ -1730,32 +1819,53 @@ impl Sdmmc {
     /// spec-defined way out of a (half-)switched state.
     unsafe fn power_cycle_card(&mut self) {
         crumb(b'P');
-        unsafe {
-            let _ = crate::drivers::rk806::set_vccio_sd_uv(crate::drivers::rk806::VCCIO_SD_3V3_UV);
-            let uhs = self.readl(DWMCI_UHS_REG);
-            self.writel(DWMCI_UHS_REG, uhs & !DWMCI_UHS_REG_18V);
+        // Orange Pi 5 Plus (board 2026-12-19: `mode=hs vqmmc_1v8=0
+        // uhs=adopted-1v8`, 17 MB/s): the card's VDD is the always-on RK806
+        // DCDC8, there is nothing to cycle, and GPIO4_B5 is the 5B's switch,
+        // not this board's.  A card that is at 1.8 V signalling STAYS there,
+        // so raising vqmmc to 3.3 V only puts host and card at different
+        // levels.  Leave rail, controller level and `vqmmc_1v8` as they are;
+        // reset the phases only.  The re-init then runs at the card's level
+        // (`init_card` adopts 1.8 V when the rail is not there yet).
+        // BOARD-UNVERIFIED.
+        #[cfg(all(feature = "board-orangepi-5-plus", not(feature = "board-orangepi-5b")))]
+        {
+            set_sample_phase(self.cclk_hz.max(1), 0);
+            set_drv_phase(self.cclk_hz.max(1), 90);
+            self.drv_phase = 90;
+            self.sample_phase_deg = -1;
+            return;
         }
-        set_sample_phase(self.cclk_hz.max(1), 0);
-        set_drv_phase(self.cclk_hz.max(1), 90);
-        self.drv_phase = 90;
+        #[cfg(not(all(feature = "board-orangepi-5-plus", not(feature = "board-orangepi-5b"))))]
+        {
+            unsafe {
+                let _ =
+                    crate::drivers::rk806::set_vccio_sd_uv(crate::drivers::rk806::VCCIO_SD_3V3_UV);
+                let uhs = self.readl(DWMCI_UHS_REG);
+                self.writel(DWMCI_UHS_REG, uhs & !DWMCI_UHS_REG_18V);
+            }
+            set_sample_phase(self.cclk_hz.max(1), 0);
+            set_drv_phase(self.cclk_hz.max(1), 90);
+            self.drv_phase = 90;
 
-        use crate::drivers::gpio_rk3588::{self as gpio, Direction, GpioPin};
-        // GPIO4's pclk MUST be ungated first — an MMIO access to an
-        // unclocked GPIO bank stalls the bus with no abort (froze the board
-        // on 2026-07-02 when this path ran with the bank gate closed).
-        crate::drivers::cru_rk3588::enable_gpio4();
-        let vmmc_en = GpioPin::from_group(4, 1, 5); // GPIO4_B5, active-low
-        gpio::set_direction(vmmc_en, Direction::Output);
-        gpio::write_pin(vmmc_en, true); // off
-                                        // Generous off-time: bulk caps on vcc_3v3_sd hold the rail up for
-                                        // tens of ms; 50 ms proved marginal on the 5B (the follow-up
-                                        // ACMD41 timed out once before the card came back).
-        Self::delay_ms(150);
-        gpio::write_pin(vmmc_en, false); // on
-        Self::delay_ms(50);
+            use crate::drivers::gpio_rk3588::{self as gpio, Direction, GpioPin};
+            // GPIO4's pclk MUST be ungated first — an MMIO access to an
+            // unclocked GPIO bank stalls the bus with no abort (froze the board
+            // on 2026-07-02 when this path ran with the bank gate closed).
+            crate::drivers::cru_rk3588::enable_gpio4();
+            let vmmc_en = GpioPin::from_group(4, 1, 5); // GPIO4_B5, active-low
+            gpio::set_direction(vmmc_en, Direction::Output);
+            gpio::write_pin(vmmc_en, true); // off
+                                            // Generous off-time: bulk caps on vcc_3v3_sd hold the rail up for
+                                            // tens of ms; 50 ms proved marginal on the 5B (the follow-up
+                                            // ACMD41 timed out once before the card came back).
+            Self::delay_ms(150);
+            gpio::write_pin(vmmc_en, false); // on
+            Self::delay_ms(50);
 
-        self.vqmmc_1v8 = false;
-        self.sample_phase_deg = -1;
+            self.vqmmc_1v8 = false;
+            self.sample_phase_deg = -1;
+        }
     }
 
     /// CMD6 SWITCH_FUNC: query (`mode_set = false`) or set group-1 access
@@ -1783,6 +1893,71 @@ impl Sdmmc {
                     .data_transfer_read(blk.as_mut_ptr(), (blk.len() / 4) as u32)
                     .is_ok()
                 && blk == TUNING_BLK_PATTERN_4BIT
+        }
+    }
+
+    /// Clean up after a failed tuning block so the NEXT phase is judged on
+    /// its own (2026-12-18, Orange Pi 5 Plus: `tuning pass=2/36 mask=0x3`,
+    /// then the mode ladder's `setup_bus` failed and init fell to `mode=hs`,
+    /// 17.6 MB/s).  At a bad sample phase the RESPONSE of CMD19 is lost as
+    /// often as its data; `send_cmd_data` then returns before the data
+    /// phase with the CIU still expecting a block, and nothing reset it:
+    /// the next command queued behind PRV_DAT_WAIT and every later phase
+    /// failed whatever its real result.  The 5B never showed it because its
+    /// sweep passes 36/36.  Linux dw_mmc.c does the same on a command or
+    /// data error with data expected: stop/abort (CMD12) and a controller
+    /// reset followed by a clock update.  Every result is ignored - a card
+    /// already back in tran state may not answer CMD12.  BOARD-UNVERIFIED.
+    unsafe fn tuning_recover(&mut self) {
+        unsafe {
+            let _ = self.wait_reset(DWMCI_RESET_ALL);
+            self.writel(
+                DWMCI_CMD,
+                DWMCI_CMD_PRV_DAT_WAIT | DWMCI_CMD_UPD_CLK | DWMCI_CMD_START,
+            );
+            let _ = self.wait_clk_update();
+            self.writel(DWMCI_RINTSTS, DWMCI_INTMSK_ALL);
+            let _ = self.send_cmd(12, 0, Resp::R1, false, 0);
+            let mut n = SPIN_BUSY;
+            while n > 0 && self.readl(DWMCI_STATUS) & DWMCI_BUSY != 0 {
+                n -= 1;
+                core::hint::spin_loop();
+            }
+            self.writel(DWMCI_RINTSTS, DWMCI_INTMSK_ALL);
+        }
+    }
+
+    /// Real reads at the sample phase now programmed: four single blocks
+    /// and one 16-block CMD18, PIO, from the start of the card.  `Err` holds
+    /// RINTSTS of the failed transfer; the controller is cleaned up as after
+    /// a failed tuning block.  Contents are not checked - the CRC is.
+    unsafe fn phase_read_check(&mut self) -> Result<(), u32> {
+        unsafe {
+            let mut buf = [0u32; 16 * 512 / 4];
+            let dst = buf.as_mut_ptr().cast::<u8>();
+            let mut good = true;
+            for lba in 0..4u64 {
+                let arg = self.block_arg(lba);
+                good = self.send_cmd(17, arg, Resp::R1, true, 1).is_ok()
+                    && self.data_transfer_read(dst, 512 / 4).is_ok();
+                if !good {
+                    break;
+                }
+            }
+            if good {
+                let arg = self.block_arg(0);
+                good = self.send_cmd(18, arg, Resp::R1, true, 16).is_ok()
+                    && self.data_transfer_read(dst, 16 * (512 / 4)).is_ok();
+                if good {
+                    good = self.send_cmd(12, 0, Resp::R1b, false, 0).is_ok();
+                }
+            }
+            if good {
+                return Ok(());
+            }
+            let rint = self.readl(DWMCI_RINTSTS);
+            self.tuning_recover();
+            Err(rint)
         }
     }
 
@@ -1821,6 +1996,9 @@ impl Sdmmc {
             for (i, slot) in ok.iter_mut().enumerate() {
                 set_sample_phase(self.cclk_hz, (i * 360 / TUNING_NUM_PHASES) as u32);
                 *slot = self.tuning_block_ok();
+                if !*slot {
+                    self.tuning_recover();
+                }
             }
             // Retain the pass bitmap: the width of the passing window is
             // independent evidence about the REAL card clock.  At a genuine
@@ -1836,10 +2014,53 @@ impl Sdmmc {
             TUNING_OK_MASK.store(mask, Ordering::Relaxed);
             match best_phase_index(&ok) {
                 Some((best, width)) if width >= MIN_TUNING_WINDOW_PHASES => {
-                    let deg = (best * 360 / TUNING_NUM_PHASES) as u32;
-                    set_sample_phase(self.cclk_hz, deg);
-                    self.sample_phase_deg = deg as i32;
-                    Ok(())
+                    // A phase is accepted only after REAL block reads at it
+                    // (2026-12-19, Orange Pi 5 Plus: 31/36 phases passed
+                    // CMD19, the middle of the window was taken, and the
+                    // superblock read then failed twice; the same is on
+                    // record for the RK3528 with this controller).  CMD19
+                    // moves one 64-byte block; it does not prove 512-byte
+                    // and multi-block reads.  Candidates in order: the
+                    // middle of the window (mainline Linux), the middle of
+                    // its part at or below 270 degrees (Rockchip's kernel
+                    // trusts nothing above), then the exact quadrants.
+                    // None reads = this mode is refused and the caller's
+                    // ladder goes one mode down.  BOARD-UNVERIFIED.
+                    let n = TUNING_NUM_PHASES;
+                    let start = (best + n - width / 2) % n;
+                    let low_len = (0..width)
+                        .take_while(|k| (start + k) % n <= 27 && start + k < n)
+                        .count();
+                    let vendor = if low_len > 0 {
+                        start + low_len / 2
+                    } else {
+                        best
+                    };
+                    let cands = [best, vendor, 18, 9, 27, 0];
+                    for (ci, &c) in cands.iter().enumerate() {
+                        if !ok[c] || cands[..ci].contains(&c) {
+                            continue;
+                        }
+                        let deg = (c * 360 / n) as u32;
+                        set_sample_phase(self.cclk_hz, deg);
+                        match self.phase_read_check() {
+                            Ok(()) => {
+                                self.sample_phase_deg = deg as i32;
+                                return Ok(());
+                            }
+                            Err(rint) => {
+                                let mut uart = crate::drivers::uart::Uart::new();
+                                uart.write(b"sd: tuned phase ");
+                                uart.write_dec(deg);
+                                uart.write(b" deg failed the read check rintsts=");
+                                uart.write_hex_u64(u64::from(rint));
+                                uart.write_line("");
+                            }
+                        }
+                    }
+                    set_sample_phase(self.cclk_hz, 0);
+                    self.sample_phase_deg = -1;
+                    Err(())
                 }
                 _ => {
                     set_sample_phase(self.cclk_hz, 0);
@@ -1853,8 +2074,29 @@ impl Sdmmc {
     unsafe fn init(&mut self) -> Result<(), ()> {
         unsafe {
             self.cclk_hz = cclk_policy_hz(gpll_hz());
+            // 5 Plus: no first stage of ours programmed cclk_sd; ask BL31.
+            // A failure leaves the policy value unless BL31 told us the real
+            // rate, in which case the dividers are computed from THAT.
+            #[cfg(all(feature = "board-orangepi-5-plus", not(feature = "board-orangepi-5b")))]
+            if let Some(real) = scmi_program_cclk_sd() {
+                self.cclk_hz = real;
+            }
             if self.init_card(!self.uhs_blocked).is_ok() {
                 return Ok(());
+            }
+            // One more try at the top mode before settling for 3.3 V
+            // (2026-12-18, owner: the highest rate by default, after a reset
+            // too).  One failed UHS attempt used to pin the whole boot to
+            // `mode=hs` (about 18 MB/s against 60-70).  After the power
+            // cycle the card is either cold again (5B: S18A + CMD11 as on a
+            // first boot) or, where its supply cannot be cut (5 Plus), still
+            // at 1.8 V and adopted by `init_card`.  Costs one extra init on
+            // a card that truly cannot do UHS.  BOARD-UNVERIFIED.
+            if !self.uhs_blocked {
+                self.power_cycle_card();
+                if self.init_card(true).is_ok() {
+                    return Ok(());
+                }
             }
             // A failed UHS attempt can leave the card half-switched; the
             // spec-defined recovery is a power cycle, then plain 3.3 V init.
@@ -1983,9 +2225,45 @@ impl Sdmmc {
             } else {
                 0
             };
-            let mut mode = if self.vqmmc_1v8 && support & (1 << SD_FN_SDR104) != 0 {
+            // Card already at 1.8 V signalling (2026-12-18, Orange Pi 5 Plus:
+            // 17.7 MB/s `mode=hs` after a restart, 60-70 MB/s before).  A
+            // card leaves 1.8 V mode only when its VDD is cut.  On the 5 Plus
+            // VDD is the always-on RK806 DCDC8 (no switch in the DT), so a
+            // restart that does not drop that rail hands us a card still in
+            // the mode the previous boot negotiated: ACMD41 then answers
+            // without S18A, and CMD11 is not allowed.  The card tells us so
+            // itself: group-1 functions SDR50/SDR104 are listed ONLY at
+            // 1.8 V signalling (SD spec; Linux sd.c `mmc_sd_card_using_v18`
+            // and its re-init at 1.8 V).  Then only the HOST side moves:
+            // clock gated, vqmmc + controller to 1.8 V, clock back - the
+            // host half of `switch_voltage_1v8`, no CMD11.  A failed rail
+            // write leaves everything as it was and the card runs HS.
+            // BOARD-UNVERIFIED.
+            const UHS_FNS: u8 = (1 << SD_FN_SDR50) | (1 << SD_FN_SDR104);
+            // The rail follows the CARD whether or not a UHS mode is wanted
+            // (2026-12-19): the 3.3 V fallback init of a card that is at
+            // 1.8 V must still talk to it at 1.8 V.
+            if !self.vqmmc_1v8 && support & UHS_FNS != 0 {
+                crumb(b'R');
+                if self.clock_gate(false, false).is_ok() {
+                    let rail = crate::drivers::rk806::set_vccio_sd_uv_best_effort(
+                        crate::drivers::rk806::VCCIO_SD_1V8_UV,
+                    );
+                    if rail {
+                        let uhs = self.readl(DWMCI_UHS_REG);
+                        self.writel(DWMCI_UHS_REG, uhs | DWMCI_UHS_REG_18V);
+                        Self::delay_ms(10);
+                    }
+                    self.clock_gate(true, false)?;
+                    if rail {
+                        self.vqmmc_1v8 = true;
+                        uhs_step(UHS_ADOPTED_1V8);
+                    }
+                }
+            }
+            let mut mode = if try_uhs && self.vqmmc_1v8 && support & (1 << SD_FN_SDR104) != 0 {
                 BusMode::Sdr104
-            } else if self.vqmmc_1v8 && support & (1 << SD_FN_SDR50) != 0 {
+            } else if try_uhs && self.vqmmc_1v8 && support & (1 << SD_FN_SDR50) != 0 {
                 BusMode::Sdr50
             } else if support & (1 << SD_FN_HS) != 0 {
                 BusMode::Hs
@@ -2428,6 +2706,9 @@ pub const UHS_CLOCK_GATE_FAILED: u8 = 4;
 pub const UHS_PMIC_FAILED: u8 = 5;
 pub const UHS_DAT_STUCK_LOW: u8 = 6;
 pub const UHS_OK: u8 = 7;
+/// No S18A, but the card listed UHS functions: it was already at 1.8 V
+/// (not power-cycled since the last boot) and the host followed it.
+pub const UHS_ADOPTED_1V8: u8 = 8;
 static UHS_STEP: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 /// RINTSTS at CMD11 completion/timeout — which bits the CIU actually
 /// raised during the voltage-switch command (forensics for `dwmmc info`).
@@ -2616,6 +2897,19 @@ pub fn reinit_card() -> bool {
     }
     note_init_result(ok);
     ok
+}
+
+/// `reinit_card` with the UHS modes ruled out for the rest of the boot
+/// (2026-12-18, Orange Pi 5 Plus: init reached `I` twice - `ABCDVUFGTI`,
+/// then `PABCFGRTI` after the power cycle - and the superblock read failed
+/// both times, so the boot ran without persistence).  A tuning sweep that
+/// passes on 64-byte CMD19 blocks is no proof that real data reads work at
+/// that phase; when they do not, the slow mode that reads is worth more
+/// than the fast one that does not.  The cost is the load rate (about
+/// 18 MB/s `mode=hs` against 60-70).  BOARD-UNVERIFIED.
+pub fn reinit_card_no_uhs() -> bool {
+    DEVICE.lock().uhs_blocked = true;
+    reinit_card()
 }
 
 /// Controller/card snapshot.  Initialises the card on first use (same as the

@@ -1,0 +1,9 @@
+// Live input with a drawing over it (2026-12-18): the open camera (HDMI
+// input when a source is connected) over the WHOLE screen (`full=on`), with
+// a FIXED overlay the document itself carries - thirds, a centre cross, one
+// labelled region and a caption.  A demonstration of the overlay: nothing
+// here looks at the picture.  No medical widget: a monitoring window keeps
+// its alarm bar and footer and would not give the picture the screen.
+// ESC closes.
+window "Live input with overlay"
+  camera #live src=live full=on overlay="line 333 0 333 1000 #fff 1;line 667 0 667 1000 #fff 1;line 0 333 1000 333 #fff 1;line 0 667 1000 667 #fff 1;line 470 500 530 500 #fc0 3;line 500 450 500 550 #fc0 3;rect 560 250 260 320 #f80 4;fill 560 150 260 100 #000 60;text 570 160 #f80 2 Region A;fill 0 920 1000 80 #000 55;text 15 940 #fff 2 DEMO OVERLAY - fixed drawing, not an analysis - ESC closes"

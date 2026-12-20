@@ -196,5 +196,6 @@ pub const WIFI_REG_ON: GpioPin = GpioPin::from_group(4, 1, 4); // B=1, bit 4
 pub const WIFI_WAKE_HOST: GpioPin = GpioPin::from_group(4, 1, 5);
 /// User LED (active-low) — GPIO3_C4 (pin 20).
 pub const USER_LED: GpioPin = GpioPin::from_group(3, 2, 4);
-/// HDMI HPD (hot-plug detect) — GPIO4_B6 (pin 14).
-pub const HDMI_HPD: GpioPin = GpioPin::from_group(4, 1, 6);
+// `HDMI_HPD` (GPIO4_B6) removed 2026-12-16: that pin is the Orange Pi 5B's
+// HDMI0 tx_on / `frl-enable-gpios` line, not an HPD input, and it now comes
+// from the board table (`crate::boards`, `HdmiTx::frl_enable`).

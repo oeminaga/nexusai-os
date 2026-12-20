@@ -138,6 +138,9 @@ def main():
     bad("description-quoted", "WF11", setk("description", '"Morning check"'))
     bad("tag-comma", "WF11", setk("tags", ["daily,ward"]))
     bad("guidance-fence", "WF11", setk("guidance", "see ```json here"))
+    # Bidi / C1 controls (security review 2026-12-17).
+    bad("description-bidi", "WF11", setk("description", "Morning \u202echeck"))
+    bad("guidance-c1-csi", "WF11", setk("guidance", "see \u009b2J here"))
     bad("example-quoted", "WF11", setk("examples", ["'run it'"]))
     bad("inject-always", "WF12", setk("inject", "always"))
     bad("tier-root", "WF12", setk("tier", "root"))

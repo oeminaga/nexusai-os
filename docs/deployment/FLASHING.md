@@ -22,6 +22,22 @@ below and [`../ORANGEPI_5B_BOARD.md`](../ORANGEPI_5B_BOARD.md).  Its image is
 a raw SD image under `.state/rk3588-boot/` with no FAT boot partition, so the
 identity-injection steps below do not apply to it (`--dev` only).
 
+The Orange Pi 5 Plus is flashed with `make flash BOARD=orangepi-5-plus DEV=1`
+(2026-12-17).  It is a dual boot: Orange Pi's SPL and U-Boot stay in the SPI
+flash, so with no card the board still starts Ubuntu from the eMMC; with the
+card in, that SPL loads our FIT from the SD (TF-A BL31 + the NexusAI kernel +
+the 5 Plus DTB).  Behind the FIT the card carries the same models at the same
+places as the 5B's full image (`make image-orangepi-5-plus-full` ->
+`.state/rk3588-boot/nexusai-5plus-full.img`, about 14 GiB; the EFS2 volume
+starts at 13.5 GiB, so the card must be larger than that, as for the 5B);
+`MODELS=0` writes the kernel-only card (`make image-orangepi-5-plus-fit` ->
+`.state/rk3588-boot/nexusai-5plus-fit.img`).  Loading the models has not yet
+run on a 5 Plus.  No verified boot and no A/B on this path, `--dev` only.
+`HDMI_MODE=auto|max|preferred|<W>x<H>[@<Hz>]` picks the HDMI output mode at boot;
+`ORANGEPI5_PLUS_RAM_GB` is the fallback DRAM size when the boot-time read of
+the fitted size fails (default 32).  The older U-Boot/FAT disk image is still
+built by `make image-orangepi-5-plus`, but has not been run on the board.
+
 ## Safety
 
 The flasher refuses to write to:

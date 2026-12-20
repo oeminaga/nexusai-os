@@ -235,6 +235,13 @@ camera-rpi = []
 camera-arduino-ventuno-q = []
 camera-ti-am62x = []
 wifi-rk3588 = []
+# RTL8852BE (PCIe 10ec:b852) on the Orange Pi 5 Plus M.2 E-key slot
+# (2026-12-16, BOARD-UNVERIFIED): power-on, eFuse, firmware parse; needs
+# board-orangepi-5-plus (pcie_rk3588). Firmware via `make stage-rtw8852b-fw`.
+# WPA2/3-Enterprise (2026-12-17, owner decision): MD4 + DES exist ONLY for
+# MSCHAPv2 inside PEAP (RFC 2759, MS-PEAP) and are compiled into no image
+# without this radio.
+wifi-rtl8852be = ["dep:md4", "dep:des"]
 modem-quectel = []
 modem-simcom = []
 modem-generic-at = []
@@ -414,10 +421,34 @@ usb-host = []
 # are gated on `soc-rk3588` via `kernel::memory::ENABLE_USB_DWC3`, so QEMU
 # builds carry the driver without ever touching RK3588 registers.
 usb-uvc = ["usb-host"]
-# Audio I2S + ES8316 codec (headphone/mic jack)
+# Audio I2S + codec (headphone/mic jack).  Which codec driver the
+# `audio_out` facade uses is the codec feature below, not a board feature.
 audio-rk3588 = []
-# Bluetooth 5.3 + BLE via HCI UART transport
+# Headphone-jack codec (2026-12-16): one per board bundle, matching the
+# `compatible` of the codec in the board's table (`crate::boards`, generated
+# from the board DT; host test `codec_feature_matches_board_table` in
+# tests/board_tables_tests.rs).  `codec-es8388` selects `audio_es8388`
+# (5B: I2S1, codec clock master; 5 Plus / 5 Ultra: I2S0, SoC clock master);
+# without it the facade uses `audio_es8316` (AI Station; inert on QEMU).
+codec-es8388 = ["audio-rk3588"]
+codec-es8316 = ["audio-rk3588"]
+# Board marker only (the combo module has a Bluetooth half); the stack is
+# `bluetooth` below.  The 2026 HCI-UART scaffold it once selected was never
+# called and drove the wrong UART type; removed 2026-12-19.
 bluetooth-rk3588 = []
+# Bluetooth Low Energy, central role (2026-12-19): host stack crates/nxbt,
+# service kernel/bt_svc.rs, console `bt`, Python `bluetooth`.  The radio is
+# off until an Admin types `bt on`.  BOARD-UNVERIFIED.  Guide
+# docs/development/bluetooth.md.
+bluetooth = ["dep:nxbt"]
+# The controller on USB (Core Vol 4 Part B) with the Realtek patch download:
+# the RTL8852BE's Bluetooth half on the Orange Pi 5 Plus, behind the
+# on-board hub (drivers/usb_xhci_tree.rs).  Never run on a board; in no
+# board bundle until one has shown it working.
+bt-usb = ["bluetooth", "usb-host"]
+# QEMU bench ONLY: a simulated controller and one simulated heart-rate
+# peripheral (nxbt::sim) instead of a radio.  Never a board build.
+bt-sim = ["bluetooth", "nxbt/sim"]
 # MIPI DSI TX 4-lane display output (Synopsys DW MIPI-DSI Host)
 mipi-dsi-tx = []
 # Mali-G610 MP4 GPU (Arm Valhall — OpenGL ES 3.2 / Vulkan 1.2)
@@ -430,15 +461,15 @@ mali-csf = ["gpu-mali-rk3588"]
 # Mirror of rknpu-stub-blobs.
 mali-stub-blobs = []
 # Orange Pi AI Station board bundle: RK3588S + display + M.2 GbE + all storage
-board-orangepi-ai-station = ["soc-rk3588", "npu-rk3588s", "display-native-rk3588s", "camera-rk3588s", "net-m2-pcie-gbe", "wifi-rk3588", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+board-orangepi-ai-station = ["soc-rk3588", "npu-rk3588s", "display-native-rk3588s", "camera-rk3588s", "net-m2-pcie-gbe", "wifi-rk3588", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "codec-es8316", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
 # Orange Pi 5B board bundle: RK3588S + onboard eMMC/wireless profile.
 # No hdmi-rx — the 5B has no HDMI input jack (RK3588S). USB HDMI capture
 # (usb-uvc) works fine though: the MS2109-class dongles are SoC-agnostic.
-board-orangepi-5b = ["soc-rk3588", "npu-rk3588s", "display-native-rk3588s", "camera-rk3588s", "net-gmac-rk3588", "wifi-rk3588", "usb-uvc", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d", "rtc-hym8563"]  # net-gmac-rk3588: onboard GMAC1+RTL8211F wired Ethernet; mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+board-orangepi-5b = ["soc-rk3588", "npu-rk3588s", "display-native-rk3588s", "camera-rk3588s", "net-gmac-rk3588", "wifi-rk3588", "usb-uvc", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "codec-es8388", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d", "rtc-hym8563"]  # net-gmac-rk3588: onboard GMAC1+RTL8211F wired Ethernet; mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
 # Orange Pi 5 Ultra board bundle: RK3588 (full-die) + HDMI input + all storage
-board-orangepi-5-ultra = ["soc-rk3588", "npu-rk3588", "display-native-rk3588", "camera-rk3588", "net-m2-pcie-gbe", "wifi-rk3588", "hdmi-rx", "usb-uvc", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+board-orangepi-5-ultra = ["soc-rk3588", "npu-rk3588", "display-native-rk3588", "camera-rk3588", "net-m2-pcie-gbe", "wifi-rk3588", "hdmi-rx", "usb-uvc", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "codec-es8388", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
 # Orange Pi 5 Plus board bundle: RK3588 (full-die) + Plus-specific U-Boot/DTB path.
-board-orangepi-5-plus = ["soc-rk3588", "npu-rk3588", "display-native-rk3588", "camera-rk3588", "net-m2-pcie-gbe", "wifi-rk3588", "hdmi-rx", "usb-uvc", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
+board-orangepi-5-plus = ["soc-rk3588", "npu-rk3588", "display-native-rk3588", "camera-rk3588", "net-m2-pcie-gbe", "wifi-rk3588", "wifi-rtl8852be", "hdmi-rx", "usb-uvc", "blk-spi-flash", "blk-nvme-m2", "blk-emmc", "blk-tf-sdmmc", "usb-host", "audio-rk3588", "codec-es8388", "bluetooth-rk3588", "mipi-dsi-tx", "gpu-mali-rk3588", "mali-csf", "rga-2d"]  # mali-csf: GPU compute offload for GL present (glaccel); non-fatal if firmware/blob absent
 # Arduino Ventuno Q edge profile: native display + CSI camera compatibility path
 board-arduino-ventuno-q = ["display-native-arduino-ventuno-q", "camera-arduino-ventuno-q"]
 # Texas Instruments AM62x edge profile: native display + camera + TIDL NPU probe
@@ -503,6 +534,13 @@ ctr = { version = "=0.9.2", default-features = false }
 ghash = { version = "=0.5.1", default-features = false, features = ["zeroize"] }
 polyval = { version = "=0.6.2", default-features = false, features = ["zeroize"] }
 sha1 = { version = "0.10", default-features = false }
+# PEAP-MSCHAPv2 (wifi-rtl8852be only, 2026-12-17): the NT password hash is
+# MD4 and the challenge response is DES by protocol definition (RFC 2759);
+# the server computes the same values, so they cannot be replaced.  Their
+# weakness is why MSCHAPv2 runs only inside a TLS tunnel whose server
+# certificate was validated (`drivers/wifi_eap.rs`).
+md4 = { version = "0.10", default-features = false, optional = true }
+des = { version = "0.8", default-features = false, optional = true }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 # QUIC ChaCha20 header protection (RFC 9001 §5.4.4) needs the raw stream
 # cipher; same 0.9 crate chacha20poly1305 already pulls in (no new SOUP).
@@ -551,6 +589,9 @@ nxcert-bundle = { path = "crates/nxcert-bundle", version = "0.1.0", optional = t
 # Redundancy group protocol crate (2026-12-09, no_std, no deps): linked only
 # under `redundancy-group`.  Also a dev-dependency below for the host tests.
 nxgroup = { path = "crates/nxgroup", version = "0.1.0", optional = true }
+# Bluetooth LE central host stack (2026-12-19, no_std, no deps, no alloc):
+# linked only under `bluetooth`.  Also a dev-dependency below (host tests).
+nxbt = { path = "crates/nxbt", version = "0.1.0", optional = true }
 spin = { version = "0.9.9", default-features = false, features = ["mutex", "spin_mutex"] }
 
 [build-dependencies]
@@ -574,7 +615,11 @@ nxsafe-link = { path = "crates/nxsafe-link", version = "0.1.0" }
 # dev-dependency, like nxsafe-link.
 nxsafe-core = { path = "crates/nxsafe-core", version = "0.1.0" }
 nxgroup = { path = "crates/nxgroup", version = "0.1.0" }
+nxbt = { path = "crates/nxbt", version = "0.1.0", features = ["sim"] }
 rand = { version = "0.10" }
+# Host tests of the PEAP-MSCHAPv2 leaf (`tests/wifi_eap_tests.rs`).
+md4 = { version = "0.10", default-features = false }
+des = { version = "0.8", default-features = false }
 
 # 2026-12-06: outbound TLS server certificate chain validation — the REAL
 # src/kernel/x509_chain.rs against OpenSSL-minted fixtures.
@@ -584,9 +629,31 @@ path = "tests/x509_chain_tests.rs"
 harness = true
 required-features = ["host-unit-tests"]
 
+# 2026-12-17: WPA2/3-Enterprise - MSCHAPv2 vectors, the Enterprise TLS 1.2
+# client against openssl s_server, EAP framing (src/drivers/wifi_eap.rs).
+[[test]]
+name = "wifi_eap_tests"
+path = "tests/wifi_eap_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
 [[test]]
 name = "group_store_tests"
 path = "tests/group_store_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# 2026-12-16: per-board hardware tables generated from each board's DTB
+# (src/boards/, tools/gen_board_desc.py) vs the pre-table driver constants.
+[[test]]
+name = "board_tables_tests"
+path = "tests/board_tables_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+[[test]]
+name = "wifi_security_tests"
+path = "tests/wifi_security_tests.rs"
 harness = true
 required-features = ["host-unit-tests"]
 

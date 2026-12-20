@@ -167,6 +167,55 @@ pub fn serror_pending() -> bool {
     isr & (1 << 8) != 0
 }
 
+/// Set by `drain_pending_serror`, read and cleared by the `SError` vector
+/// (`serror_current_el_spx_entry` in boot.S).
+#[no_mangle]
+pub static SERROR_DRAIN_ARMED: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+/// `ESR_EL1` of the last drained `SError`.
+#[no_mangle]
+pub static SERROR_DRAIN_ESR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Take a pending, masked `SError` on purpose and return its `ESR_EL1`.
+///
+/// Board 2026-12-19 (Orange Pi 5 Plus): an `SError` latched during boot stayed
+/// masked (the default, see `fault::serror_init`), and the next SMC - the SD
+/// clock request to BL31 - ended in "PANIC at PC" inside BL31, which reflects
+/// a pending abort to EL1 and panics when it is still pending after 100
+/// rounds.  Every SMC caller drains first.  `None` = nothing was pending.
+/// The abort is recorded, not fatal: with A masked it was being ignored
+/// anyway.  Call with a valid stack (the vector uses 16 bytes of it).
+pub fn drain_pending_serror() -> Option<u64> {
+    use core::sync::atomic::Ordering;
+    if !serror_pending() {
+        return None;
+    }
+    SERROR_DRAIN_ARMED.store(1, Ordering::SeqCst);
+    let prior: u64;
+    // Safety: DAIF read/write, EL1-permitted; the armed vector returns here.
+    unsafe {
+        core::arch::asm!("mrs {0}, daif", out(reg) prior, options(nomem, nostack));
+        core::arch::asm!("msr daifclr, #0b0100", "isb", "nop", options(nostack));
+        core::arch::asm!("msr daif, {0}", in(reg) prior, options(nomem, nostack));
+    }
+    if SERROR_DRAIN_ARMED.swap(0, Ordering::SeqCst) != 0 {
+        return None; // not delivered
+    }
+    Some(SERROR_DRAIN_ESR.load(Ordering::SeqCst))
+}
+
+/// Drain before an SMC and say so on the console (`who` = the caller).
+pub fn drain_serror_before_smc(who: &str) {
+    if let Some(esr) = drain_pending_serror() {
+        let mut uart = crate::drivers::uart::Uart::new();
+        uart.write(b"nexusai: serror: pending abort taken before ");
+        uart.write(who.as_bytes());
+        uart.write(b" esr=");
+        uart.write_hex_u64(esr);
+        uart.write_line(" (recorded, not fatal)");
+    }
+}
+
 /// Clear PSTATE.A so asynchronous external aborts are TAKEN (vector 0x380 ->
 /// `exception_no_recover_entry` -> fatal dump -> `safe_reset`) instead of pended
 /// forever (review APPX core-kernel-v02: boot.S masks D/A/I/F at entry and

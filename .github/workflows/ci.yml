@@ -119,6 +119,15 @@ jobs:
           python3 tools/ci/record_results.py libtest --suite host:cargo-test \
             --log host-tests.log --exit-code "$rc" --out dist/evidence/parts/host-tests.json
           exit "$rc"
+      # Bluetooth LE host stack (crates/nxbt): a workspace member the root
+      # `--tests` run does not cover.  Host tests run the stack against its
+      # own simulated controller; the bare-metal build is the no_std check.
+      - name: Bluetooth stack crate (host tests + bare-metal build + clippy)
+        shell: bash
+        run: |
+          cargo test --locked --target "$HOST_TARGET" -p nxbt --features sim
+          cargo build --locked -p nxbt --target aarch64-unknown-none
+          cargo clippy --locked -p nxbt --target aarch64-unknown-none -- -D warnings
       # Safety link protocol crate (crates/nxsafe-link, IEC 62304 Class C):
       # a workspace member the root `--tests` run does not cover.
       - name: Safety link crate (host tests + bare-metal build + no-panic gate)
@@ -136,6 +145,9 @@ jobs:
           cargo test --locked --manifest-path tools/safety_mcu_emu/Cargo.toml --target "$HOST_TARGET"
           # The signal table must match the medical catalog it is generated from.
           python3 tools/gen_safety_signal_table.py --check
+          # The per-board pin tables must match the DTBs (and supplements)
+          # they were generated from (src/boards/, 2026-12-16).
+          python3 tools/gen_board_desc.py --check
           # ...and may only be appended to: its indices are wire protocol and
           # MCU stored settings (IEC 62304 8.1.2).  The checkout is shallow,
           # so fetch the one base commit to compare with.
@@ -561,7 +573,8 @@ jobs:
           suite host-tooling python3 -m pytest -q tests/python/test_gguf_to_nxllm.py \
             tests/python/test_append_pack_to_image.py tests/python/test_family_fixtures.py \
             tests/python/test_pack_llm_v2.py tests/python/test_pip_support.py \
-            tests/python/test_sign_boot_image.py tests/python/test_gen_safety_signal_table.py
+            tests/python/test_sign_boot_image.py tests/python/test_gen_safety_signal_table.py \
+            tests/python/test_gen_board_desc.py
           suite qemu-harness-unit python3 -m unittest discover -s tools/qemu_harness/tests -v
           exit "$status"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

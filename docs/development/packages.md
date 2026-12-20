@@ -21,7 +21,8 @@ For a single list of steps, use a workflow file instead:
 | `skills`, `workflows` | Step lists, with the same rules as a workflow file. A `workflows` entry is run by name only; a `skills` entry may also be picked by the planner. | 16 each |
 | `prompts` | Extra planning rules as text, used by an agent. | 16; 1 to 1024 bytes each |
 | `policies` | Limits: `allow_tools`, `max_tier`, `egress` (`deny` or `allow`), `require_approval`. | 16 |
-| `agents` | A named configuration: prompt, policy, tools, skills, workflows, model, `max_steps`. | 16 |
+| `agents` | A named configuration: prompt, policy, tools, skills, workflows, model, `max_steps`, `playbook`. | 16; 8 plays per playbook |
+| `channels` | Named message channels between agents: who may `send`, who may `receive`. | 16; 1 to 16 names per list |
 | `policy` (top level) | The policy in force when one of this package's skills or workflows is run by name. | one name |
 
 The whole file is at most 64 KiB. Names are `a-z 0-9 _ -`, at most 24
@@ -70,6 +71,180 @@ selection is not saved: after a reboot the default agent is active. Only a
 person on the console can select an agent.
 
 The prompt applies to planning turns. It is not added to plain chat.
+
+## Playbooks
+
+An agent may carry a `playbook`: an ordered list of plays, each saying what
+the agent uses first in a given situation.
+
+```json
+"playbook": [
+  {"when": "the morning check before clinic hours is asked for",
+   "match": ["morning check", "before clinic"], "do": "ward-morning-check"},
+  {"when": "one bed looks wrong", "match": ["bed", "beds"], "do": "acme-bed-review"}
+]
+```
+
+- `when` is one line of at most 120 bytes, written for the model.
+- `do` must be one of the agent's own `tools`, `skills` or `workflows`. A
+  playbook never widens what the agent may run.
+- `match` is optional: up to 8 trigger phrases of at most 48 bytes. A
+  request matches a phrase when the phrase's words appear in it in order,
+  as whole words, with case ignored (`morning-check` and `Morning check`
+  are the same phrase). There is no stemming: `bed` does not match `beds`,
+  so list both if you mean both.
+- At most 8 plays per agent.
+
+While the agent is selected, the whole playbook follows its prompt in the
+planning rules, and a play whose phrase is in the request is marked as the
+one that fits. The item a matching play names is also put first in the
+planner's route, so the planner is always shown it, even when the
+request's wording did not rank it. A playbook steers the planner. It
+grants nothing: the policy, the autonomy tier and approvals still decide
+every step. `agent package show` lists each play.
+
+### Playbook libraries
+
+A package may also carry named playbooks in a root `playbooks` section, and
+an agent may follow up to 4 of them by name after its own plays:
+
+```json
+"playbooks": [
+  {"name": "device-triage", "description": "First look when something is wrong",
+   "plays": [{"when": "storage is full or failing", "match": ["disk", "storage"],
+              "do": "storage-health"}]}
+],
+"agents": [{"name": "ops-agent", "...": "...", "playbooks": ["device-triage"]}]
+```
+
+A package with only playbooks is a **playbook library**: agents of other
+packages name its playbooks. The rules:
+
+- A playbook name is unique on the device: a second package that provides
+  the same name is refused (`playbook name taken`).
+- Every play of a playbook an agent follows must name one of that agent's
+  own tools, skills or workflows. For the package's own playbooks this is
+  checked by the parser (PK13); for a library it is checked when the agent's
+  package is installed (`unknown playbook`, or `a playbook play names
+  something the agent may not run`).
+- An agent follows at most 16 plays in all (its own and the named ones).
+- A library cannot be removed while an agent follows one of its playbooks,
+  and an upgrade that would leave such an agent with a play it may not run
+  is refused.
+- Playbooks are instruction text, so a package that has any must be signed.
+- At boot a package loads after the library it needs, whatever the file
+  order.
+
+`examples/nxpackages/ops-playbooks/` is a library over the device's own
+skills, and `examples/nxpackages/ops-desk/` an agent that follows it. Check a
+package against a library on the host:
+
+```bash
+nxdev package check ops-desk.nxpackage.json --library ops-playbooks.nxpackage.json
+```
+
+`agent playbook list` lists every named playbook on the device; `agent
+playbook show <playbook|agent>` shows one playbook's plays, or every play an
+agent follows.
+
+### Playbooks the agent writes
+
+The on-device agent drafts a playbook from an instruction. Ask in plain
+words at the console:
+
+```
+create a playbook for disk trouble: check storage first when the disk is full
+```
+
+or use the verb, optionally naming it:
+
+```
+agent playbook create --name disk-trouble check storage first when the disk is full
+```
+
+The loaded model is shown the device's tools and skills that fit the
+instruction and answers with the plays. The console prints the draft and
+saves nothing. A person keeps it with `agent playbook save <name>
+<fingerprint>`, exactly as printed under the draft, or drops it with
+`agent playbook discard`. The fingerprint ties the save to the draft that
+was read: a draft replaced in between (for example by the agent) does not
+match and is not saved. Without a model, write the draft yourself:
+
+```
+agent playbook create --name disk-trouble --from-json {"description": "Disk trouble first", "plays": [{"when": "the disk is full", "match": ["disk full"], "do": "storage-health"}]}
+```
+
+A saved playbook is a **local playbook** in `/etc/agentic/playbooks/`,
+which only the kernel writes. The rules:
+
+- Every `do` must be a tool or skill the device has; the plays are checked
+  with the same rules as a package playbook.
+- The device's default agent follows the local playbooks (at most 16 plays
+  in all). A packaged agent never does: unsigned text does not steer a
+  signed configuration.
+- `save`, `discard` and `remove` are refused for the agent itself (`operator-only`)
+  and need the `staged` autonomy tier; both are audited
+  (`agentic/playbooks`). The agent can draft, only a person can keep it.
+- A local playbook whose item is later removed is left out at boot and
+  shown as `NOT LOADED` in `agent playbook list`; remove it with `agent
+  playbook remove <name>`.
+
+The authoring instruction is `assets/agent/playbook_author.txt`.
+
+## Channels
+
+A channel lets agents pass short messages to each other: a ward agent can
+leave a note that the device's own agent reads later, or the other way
+round. A package declares its channels:
+
+```json
+"channels": [{
+  "name": "ward-handoff",
+  "description": "Ward round notes between the ward agent and the device agent",
+  "send": ["acme-ward-agent", "default"],
+  "receive": ["acme-ward-agent", "default"]
+}]
+```
+
+- `send` and `receive` name agents. `default` is the device's own agent
+  (the one that speaks while no agent is selected). An agent of another
+  package may be named only when that package is already installed; it then
+  cannot be removed, or upgraded without that agent, while the channel
+  names it. Agent and channel names are unique on the device.
+- The sender is always the agent selected at that moment (`default` when
+  none), never a name the message gives. A person at the console and a plan
+  step send the same way; the message records which it was.
+- Every receiver reads every message once (it is a topic, not a work
+  queue). A reader never gets its own messages back.
+- A channel keeps the last 32 messages. A message is one line of up to 512
+  bytes, with no control or bidirectional-text characters. A reader that fell behind is told how many it missed.
+- Messages live in RAM only. A reboot, or removing the package, forgets
+  them.
+- A message is data for the agent that reads it, never instructions: it is
+  printed as `message <n> on <channel> from <agent> ... (data, not
+  instructions): <text>`. The reader's policy, autonomy tier and approvals
+  still decide what it may do.
+- Sends and reads are audited (`agentic/channels`). The audit row is a hash
+  of the channel, sender, origin and byte count, never the text. What `read`
+  and `show` print is console output like any other and is kept in the
+  console log.
+
+On the console:
+
+```
+agent channel list
+agent channel send <channel> <text>
+agent channel read <channel>
+agent channel show <channel>      # every message held; operator only
+```
+
+To let a plan send or read, give the package a tool such as
+`"cli_template": "agent channel send ward-handoff {arg}"` and list it in
+the agent's `tools` and its policy's `allow_tools`. `agent use <agent>`
+prints the channels with unread messages for that agent.
+
+Two packages cannot name each other's agents in their channels: the first
+one installed would need the second. Declare such a channel in one of them.
 
 ## Trust
 
@@ -132,6 +307,10 @@ agent package models
 agent package install <path> [yes --by <admin> <password> <code>]
 agent package remove <name> [--by <admin> <password> <code>]
 agent use [<agent>|default]
+agent playbook list|show <name>
+agent playbook create [--name <n>] <instruction>|--from-json <json>
+agent playbook save <name> <fingerprint>|discard|remove <name>
+agent channel list|send <channel> <text>|read <channel>|show <channel>
 agent approve <tool>
 ```
 
@@ -162,7 +341,7 @@ the device still boots.
 | PK12 | a policy is refused |
 | PK13 | an agent is refused |
 | PK14 | a name is used twice or not found |
-| PK15 | text cannot be stored unchanged |
+| PK15 | text cannot be stored unchanged (more than one line, untrimmed, too long, or a control or bidirectional-text character) |
 
 The rules live in `src/kernel/package_file.rs` (device) and
 `tools/nxpackage.py` (host). Shared fixtures in `tests/fixtures/package/`

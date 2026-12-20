@@ -160,6 +160,8 @@ pub fn describe(dev: Dev) -> &'static str {
         Dev::Nvme => {
             if !cfg!(feature = "blk-nvme-m2") {
                 "no driver in this build"
+            } else if cfg!(feature = "board-orangepi-5-plus") {
+                "M.2 NVMe on pcie3x4"
             } else if cfg!(feature = "soc-rk3588") {
                 "M.2 (needs the RK3588 PCIe host driver)"
             } else {
@@ -174,6 +176,19 @@ pub fn describe(dev: Dev) -> &'static str {
 #[cfg(any(feature = "blk-emmc", feature = "blk-nvme-m2"))]
 #[allow(dead_code)]
 fn pci_bar0(class: u8, subclass: u8) -> Option<usize> {
+    // Orange Pi 5 Plus (2026-12-16): the M.2 slot sits behind pcie3x4.
+    #[cfg(feature = "board-orangepi-5-plus")]
+    {
+        use crate::drivers::pcie_rk3588 as rc;
+        let st = rc::probe_all();
+        for (i, s) in st.iter().enumerate() {
+            if s.link && (s.class >> 16) as u8 == class && (s.class >> 8) as u8 == subclass {
+                return rc::assign_bar(i, 0);
+            }
+        }
+        return None;
+    }
+    #[allow(unreachable_code)]
     use crate::drivers::pci;
     let mut found = None;
     pci::enumerate_devices(|d| {

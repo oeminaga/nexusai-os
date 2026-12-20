@@ -19,6 +19,10 @@ use alloc::vec::Vec;
 pub fn inputs(doc: &Doc) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for n in &doc.nodes {
+        // `camera src=live|hdmi` names the open camera, not an input.
+        if n.kind == super::ui_markup::Kind::Camera {
+            continue;
+        }
         if let Some(v) = n.attr("src") {
             for part in v.trim_matches('"').split(',') {
                 let id = part.trim();

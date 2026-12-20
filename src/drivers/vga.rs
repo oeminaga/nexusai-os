@@ -84,6 +84,10 @@ struct PerDisplayState {
     boot_splash_drawn: bool,
     boot_logo_animated: bool,
     boot_progress: u8,
+    /// This display is the extended screen on the second HDMI output
+    /// (2026-12-18): no handoff FB, no native device, no virtio scanout -
+    /// every present goes through [`secondary_present`].
+    secondary_out: bool,
     mode_width: usize,
     mode_height: usize,
     batch_active: bool,
@@ -154,6 +158,7 @@ impl PerDisplayState {
             boot_splash_drawn: false,
             boot_logo_animated: false,
             boot_progress: 0,
+            secondary_out: false,
             mode_width: VGA_DEFAULT_WIDTH,
             mode_height: VGA_DEFAULT_HEIGHT,
             batch_active: false,
@@ -463,6 +468,81 @@ pub fn display_count() -> usize {
     DISPLAYS.get_count()
 }
 
+/// Make the extended screen on the second HDMI output this layer's display 1
+/// (`Some((w, h))`) or take it away (`None`) - 2026-12-18, owner: "our
+/// graphic engine should have access and use these monitors".  Called by
+/// `hdmi1_rk3588` on every state change, so display 1 exists exactly while
+/// HDMI1 is an extended display.
+///
+/// While attached, everything that draws through this layer reaches the
+/// second monitor by selecting display 1 (`set_active_display(1)`, Python
+/// `gui.App(display=1)` / `_gui.set_display(1)`): the draw lands in display
+/// 1's own compose buffer and a present copies it whole to the hidden HDMI1
+/// buffer and flips at the frame boundary.  The window manager's desktop,
+/// the hardware cursor and the console stay on display 0.
+///
+/// Detaching returns drawing to display 0, so a GUI that was on display 1
+/// keeps running on the main monitor rather than drawing nowhere.
+pub fn secondary_set(mode: Option<(usize, usize)>) {
+    let was = DISPLAYS.with_display_ref(1, |st| st.secondary_out);
+    match mode {
+        Some((w, h)) if w > 0 && h > 0 && w <= VGA_MAX_WIDTH && h <= VGA_MAX_HEIGHT => {
+            DISPLAYS.with_display_mut(1, |st| {
+                st.secondary_out = true;
+                st.handoff = None;
+                st.native = None;
+                st.virtio_gpu_active = false;
+                st.mmio_base = None;
+                st.mode_width = w;
+                st.mode_height = h;
+                sync_pixel_store(st);
+                st.pixels_mut()[..w * h].fill(0);
+            });
+            DISPLAYS.set_count(2);
+        }
+        _ => {
+            if !was {
+                return; // never ours: leave a virtio second scanout alone
+            }
+            DISPLAYS.with_display_mut(1, |st| st.secondary_out = false);
+            DISPLAYS.set_count(1);
+            if active() == 1 {
+                set_active_display(0);
+            }
+        }
+    }
+}
+
+/// True while display 1 is the extended screen on the second HDMI output.
+pub fn secondary_attached() -> bool {
+    DISPLAYS.with_display_ref(1, |st| st.secondary_out)
+}
+
+/// Present display 1: its whole compose buffer into the hidden HDMI1 buffer,
+/// then a flip.  Whole-frame (8 MiB at 1080p) - no dirty-row bands yet.
+fn secondary_present(state: &mut PerDisplayState) -> bool {
+    // Safety: single-threaded cooperative kernel — display state statics are only touched from the GUI/draw path on the primary core.
+    unsafe {
+        DIRTY_Y_MIN = usize::MAX;
+        DIRTY_Y_MAX = 0;
+    }
+    #[cfg(all(feature = "board-orangepi-5-plus", feature = "soc-rk3588"))]
+    {
+        let (w, h) = (state.mode_width, state.mode_height);
+        let px = state.pixels();
+        if w.saturating_mul(h) > px.len() {
+            return false;
+        }
+        let drawn = super::hdmi1_rk3588::with_back(|s| s.copy_from(px, w, h)).is_some();
+        return drawn && super::hdmi1_rk3588::flip(false);
+    }
+    #[allow(unreachable_code)]
+    {
+        let _ = state;
+        false
+    }
+}
+
 fn backend_from_state(state: &PerDisplayState) -> VgaBackend {
     if let Some(native) = state.native {
         return match native.backend {
@@ -743,6 +823,24 @@ pub fn mode_dims() -> (usize, usize) {
     DISPLAYS.with_display_ref(active(), |state| (state.mode_width, state.mode_height))
 }
 
+/// Display mode generation (2026-12-17, "the OS should adapt to the change in
+/// resolution of the monitor"): bumped every time a mode setter runs
+/// (`set_mode`, `set_native_mode_dims`, `set_native_handoff_fb` - the last
+/// is what an HDMI re-probe, `hdmi mode` and `camera follow` reach).  A
+/// screen owner that laid itself out for one size (the window manager, an
+/// NXUI window, the idle start-logo screen) compares it with the value it
+/// drew for and lays itself out again.  A counter rather than the dims
+/// alone: a re-probe can also replace the scanout buffer at the same size.
+static MODE_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+pub fn mode_generation() -> usize {
+    MODE_GENERATION.load(Ordering::Acquire)
+}
+
+fn bump_mode_generation() {
+    MODE_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
 pub fn status_for_display(display: usize) -> VgaStatus {
     DISPLAYS.with_display_ref(display, |state| VgaStatus {
         width: state.handoff.map_or(VGA_DEFAULT_WIDTH, |fb| fb.width),
@@ -791,6 +889,7 @@ pub fn set_native_mode_dims(width: usize, height: usize) {
         state.mode_height = height.min(VGA_MAX_HEIGHT);
         sync_pixel_store(state);
     });
+    bump_mode_generation();
 }
 
 /// Register an already-live framebuffer — one the platform bring-up is *already*
@@ -836,9 +935,18 @@ pub fn set_native_handoff_fb(base: usize, width: usize, height: usize, stride_px
         state.mmio_base = Some(base);
         sync_pixel_store(state);
     });
+    bump_mode_generation();
 }
 
 pub fn set_mode(width: usize, height: usize) -> Result<(), VgaModeError> {
+    let r = set_mode_locked(width, height);
+    if r.is_ok() {
+        bump_mode_generation();
+    }
+    r
+}
+
+fn set_mode_locked(width: usize, height: usize) -> Result<(), VgaModeError> {
     DISPLAYS.with_display_mut(active(), |state| {
         if width == 0 || height == 0 {
             return Err(VgaModeError::InvalidMode);
@@ -1234,6 +1342,10 @@ fn teardown_flip_chain_locked(state: &mut PerDisplayState) {
     let _ = crate::drivers::vop2_rk3588::wait_flip_latched(state.flip.vp, 50_000);
     state.flip.chain.deactivate();
     state.flip.pending = false;
+    // Presents write the scanned buffer directly from here on.
+    unsafe {
+        DIRECT_FLIP_BARS[state.display_idx.min(MAX_DISPLAYS - 1)] = [None; 2];
+    }
     if let Some(mut fb) = state.handoff {
         fb.base = front0;
         state.handoff = Some(fb);
@@ -1416,6 +1528,15 @@ pub fn mark_frame_rendered(y: usize, h: usize) {
 /// to only the modified region of the framebuffer.
 pub fn flush_scanout_now() {
     DISPLAYS.with_display_mut(active(), |state| {
+        if state.secondary_out {
+            state.last_flush_ok = secondary_present(state);
+            return;
+        }
+        // See `flush_outputs`: a held present leaves the rows dirty.
+        if gui_present_held() {
+            return;
+        }
+        overlay_layer_drop_stale();
         // Safety: single-threaded cooperative kernel — display state statics are only touched from the GUI/draw path on the primary core.
         let (dy_min, dy_max) = unsafe { (DIRTY_Y_MIN, DIRTY_Y_MAX) };
         // Reset dirty tracker for next batch
@@ -1621,7 +1742,10 @@ pub fn restore_rect(x: usize, y: usize, w: usize, h: usize, buf: &[u32]) {
                     .copy_from_slice(&buf[src_start..src_start + cw]);
             }
         }
-        mark_dirty_rows(y, y + ch);
+        // Rows `y .. y+ch` (2026-12-18: this passed `y + ch` as the height, so
+        // taking a pointer off a 4K screen marked up to half of it dirty and
+        // the next present copied all of that).
+        mark_dirty_rows(y, ch);
     });
 }
 
@@ -1630,6 +1754,16 @@ pub fn restore_rect(x: usize, y: usize, w: usize, h: usize, buf: &[u32]) {
 pub fn flush_rects(rects: &[(usize, usize, usize, usize)]) {
     DISPLAYS.with_display_mut(active(), |state| {
         let di = state.display_idx.min(MAX_DISPLAYS - 1);
+        if state.secondary_out {
+            state.last_flush_ok = secondary_present(state);
+            return;
+        }
+        // See `flush_outputs`: a held present leaves the rows dirty.
+        if gui_present_held() {
+            mark_dirty_rows(0, state.mode_height);
+            return;
+        }
+        overlay_layer_drop_stale();
 
         // ── Zero-copy direct scanout: VOP2 scans state.pixels() itself ──────
         // The draw already landed in the scanned buffer; just clean the
@@ -3775,6 +3909,15 @@ fn draw_boot_progress_handoff(fb: HandoffFb, width: usize, height: usize, progre
 
 fn flush_outputs(display: usize, state: &mut PerDisplayState) -> bool {
     let di = state.display_idx.min(MAX_DISPLAYS - 1);
+    if state.secondary_out {
+        return secondary_present(state);
+    }
+    // A direct frame with its drawing is on screen (`hold_gui_present`):
+    // the pixel buffer does not hold it, so it is not presented over it.
+    if gui_present_held() {
+        return true;
+    }
+    overlay_layer_drop_stale();
 
     // ── Zero-copy direct scanout (page-flip Increment 1) ──────────────────
     // Once enabled, VOP2 scans state.pixels() directly: skip the full-FB copy
@@ -4240,6 +4383,11 @@ fn flip_present(state: &mut PerDisplayState) -> bool {
     }
     if bmin >= bmax {
         return true; // nothing new to present — skip the flip entirely
+    }
+    // GUI pixels go into this buffer: a direct video draw may no longer
+    // take its surround for black (`direct_flip_target`).
+    unsafe {
+        DIRECT_FLIP_BARS[di][bi] = None;
     }
     let y0 = bmin.min(mode_h);
     let y1 = bmax.min(mode_h);
@@ -5102,6 +5250,14 @@ pub fn draw_rgb_buffer(x_start: usize, y_start: usize, width: usize, height: usi
             if draw_w == 0 || draw_h == 0 {
                 return;
             }
+            // The hidden flip buffer inside a video loop (2026-12-18), else
+            // the scanned one.
+            let hidden = if bpp == 4 {
+                video_flip_target(state, fb.stride, (x_start, y_start, draw_w, draw_h))
+            } else {
+                None
+            };
+            let fb_base = hidden.unwrap_or(fb.base);
 
             if bpp == 4 {
                 // RGA2 offload (RK3588 board builds): DMA format-convert the
@@ -5116,12 +5272,13 @@ pub fn draw_rgb_buffer(x_start: usize, y_start: usize, width: usize, height: usi
                         width * 3,
                         draw_w as u32,
                         draw_h as u32,
-                        fb.base,
+                        fb_base,
                         fb.stride,
                         x_start as u32,
                         y_start as u32,
                     );
                     if converted {
+                        video_flip_commit(state, hidden);
                         state.frames_rendered = state.frames_rendered.saturating_add(1);
                         state.last_flush_ok = true;
                         let defer = unsafe { DEFER_SCANOUT_FLUSH };
@@ -5134,7 +5291,7 @@ pub fn draw_rgb_buffer(x_start: usize, y_start: usize, width: usize, height: usi
                 // Fast path: convert a row of RGB → ARGB into a staging buffer
                 // then write 32-bit stores per pixel.  Volatile stores are
                 // required for MMIO framebuffers.
-                let base = fb.base as *mut u32;
+                let base = fb_base as *mut u32;
                 let stride_px = fb.stride / 4;
 
                 for y in 0..draw_h {
@@ -5191,7 +5348,8 @@ pub fn draw_rgb_buffer(x_start: usize, y_start: usize, width: usize, height: usi
             // Safety: single-threaded cooperative kernel — display state statics are only touched from the GUI/draw path on the primary core.
             let defer = unsafe { DEFER_SCANOUT_FLUSH };
             if !defer {
-                crate::arch::aarch64::flush_data_cache_range(fb.base, fb.base + fb_size);
+                crate::arch::aarch64::flush_data_cache_range(fb_base, fb_base + fb_size);
+                video_flip_commit(state, hidden);
                 if state.virtio_gpu_active && !state.batch_active {
                     let _ = display_virtio_gpu::flush_scanout(active());
                 }
@@ -5325,6 +5483,730 @@ pub fn draw_argb_buffer(x_start: usize, y_start: usize, width: usize, height: us
             state.last_flush_ok = flush_outputs(active(), state);
         }
     });
+}
+
+/// What lies outside the picture box in each flip-chain buffer during a
+/// direct video draw (index = buffer identity as in `FLIP_BAND_*`): the box
+/// `(x, y, w, h)` whose surround was painted black, `None` = unknown (the
+/// GUI presented into it since). Only read and written under the display
+/// lock by `direct_flip_target` / `flip_present`.
+#[cfg(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+))]
+static mut DIRECT_FLIP_BARS: [[Option<(usize, usize, usize, usize)>; 2]; MAX_DISPLAYS] =
+    [[None; 2]; MAX_DISPLAYS];
+
+/// The buffer a direct video frame is drawn into when the flip chain is
+/// live: the chain's BACK buffer, never the one on screen (2026-12-18,
+/// board: a 4K `camera stream` showed a horizontal line across fast-changing
+/// pictures - the RGA2 job takes milliseconds at 4K and wrote the scanned
+/// buffer, so the scanout passed the write position once a frame; with the
+/// screen following the input both run at one rate and the tear stood
+/// still, mid-screen). Waits (bounded) for the previous flip's latch first:
+/// until then the plane may still scan this buffer. `None` = no live chain
+/// or the latch did not arrive; the caller then draws the scanned buffer as
+/// before. The surround of box `(x, y, w, h)` is painted black once per
+/// buffer, because the back buffer still holds whatever the GUI last put
+/// there.
+#[cfg(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+))]
+fn direct_flip_target(
+    state: &mut PerDisplayState,
+    stride: usize,
+    bx: (usize, usize, usize, usize),
+) -> Option<usize> {
+    if !flip_enabled() || unsafe { DEFER_SCANOUT_FLUSH } || !state.flip.chain.is_active() {
+        return None;
+    }
+    let (mode_w, mode_h) = (state.mode_width, state.mode_height);
+    let bytes = mode_w.saturating_mul(mode_h).saturating_mul(4);
+    if bytes > state.flip.back_bytes || stride != mode_w * 4 {
+        return None;
+    }
+    if state.flip.pending {
+        let hz = u64::from(display_refresh_hz().max(24));
+        let timeout_us = ((2_000_000u64 / hz) as u32).clamp(8_000, 50_000);
+        if !crate::drivers::vop2_rk3588::wait_flip_latched(state.flip.vp, timeout_us) {
+            return None;
+        }
+        state.flip.pending = false;
+    }
+    let back = state.flip.chain.back();
+    let di = state.display_idx.min(MAX_DISPLAYS - 1);
+    let bi = usize::from(back == state.flip.back_phys);
+    let (x, y, w, h) = bx;
+    if (x, y, w, h) != (0, 0, mode_w, mode_h) && unsafe { DIRECT_FLIP_BARS[di][bi] } != Some(bx) {
+        // Safety: `back..back + bytes` is the chain's back buffer (identity
+        // mapped, `bytes <= back_bytes` checked above, the handoff FB is the
+        // same size by `flip_geometry_ok`), not scanned after the latch
+        // wait above; the box lies inside the mode (checked by the caller).
+        unsafe {
+            let px = back as *mut u32;
+            for row in 0..mode_h {
+                let line = px.add(row * mode_w);
+                if row < y || row >= y + h {
+                    core::slice::from_raw_parts_mut(line, mode_w).fill(0xFF00_0000);
+                } else {
+                    core::slice::from_raw_parts_mut(line, x).fill(0xFF00_0000);
+                    core::slice::from_raw_parts_mut(line.add(x + w), mode_w - x - w)
+                        .fill(0xFF00_0000);
+                }
+            }
+            // Every CPU writer of a scanout buffer flushes after writing
+            // (`maybe_enable_flip_chain` note, 2026-11-30).
+            crate::arch::aarch64::flush_data_cache_range(back, back + bytes);
+            DIRECT_FLIP_BARS[di][bi] = Some(bx);
+        }
+    }
+    Some(back)
+}
+
+/// Show the back buffer a direct video frame was drawn into: repoint the
+/// plane (latched at the next frame boundary, so the change itself cannot
+/// tear), swap the roles and keep `handoff.base` / `mmio_base` naming the
+/// buffer on screen - steps (3)+(4) of `flip_present`. Both buffers are
+/// marked wholly dirty so the GUI repaints all of each after the video.
+#[cfg(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+))]
+fn direct_flip_commit(state: &mut PerDisplayState, back: usize) {
+    crate::drivers::vop2_rk3588::repoint_plane_fb(state.flip.yrgb_off, back);
+    state.flip.pending = true;
+    state.flip.chain.swap();
+    let now_front = state.flip.chain.front();
+    if let Some(mut fb) = state.handoff {
+        fb.base = now_front;
+        state.handoff = Some(fb);
+    }
+    state.mmio_base = Some(now_front);
+    mark_dirty_rows(0, state.mode_height);
+}
+
+/// Set while a full-screen video loop (`camera stream`) is drawing: the
+/// CPU-path frame draws (`draw_rgb_buffer`, `draw_rgb_frame_fit`) then go
+/// into the hidden flip buffer too (`video_flip_target`). Off for every
+/// other caller of those two (GL present, `imshow`, the video player),
+/// whose pictures share the screen with pixels this would hide.
+static DIRECT_VIDEO_FLIP: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Held by a full-screen video loop; dropping it ends the mode.
+pub struct DirectVideoFlip(());
+
+impl Drop for DirectVideoFlip {
+    fn drop(&mut self) {
+        DIRECT_VIDEO_FLIP.store(false, Ordering::Release);
+    }
+}
+
+/// Begin drawing CPU-path video frames tear-free (2026-12-18: the line
+/// across a 4K stream, same cause as the RGA2 direct path - see
+/// `direct_flip_target`). The caller owns the whole screen until the
+/// returned guard is dropped.
+pub fn direct_video_flip() -> DirectVideoFlip {
+    DIRECT_VIDEO_FLIP.store(true, Ordering::Release);
+    DirectVideoFlip(())
+}
+
+/// `direct_flip_target` for the CPU-path frame draws: only inside a
+/// `direct_video_flip` scope.
+#[allow(unused_variables)]
+fn video_flip_target(
+    state: &mut PerDisplayState,
+    stride: usize,
+    bx: (usize, usize, usize, usize),
+) -> Option<usize> {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    if DIRECT_VIDEO_FLIP.load(Ordering::Acquire) {
+        return direct_flip_target(state, stride, bx);
+    }
+    None
+}
+
+/// Show the buffer `video_flip_target` handed out, if it handed one out.
+#[allow(unused_variables)]
+fn video_flip_commit(state: &mut PerDisplayState, hidden: Option<usize>) {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    if let Some(back) = hidden {
+        direct_flip_commit(state, back);
+    }
+}
+
+/// Draw a packed B,G,R frame that another DMA engine wrote (the HDMI
+/// receiver's ring, `camera::read_hdmi_slot`) into screen rectangle `r`
+/// (`img_ops::fit_rect`: source crop + destination box), with RGA2 and no
+/// CPU pass over the source (2026-12-17: 4K `camera stream` held at 30 fps
+/// by the CPU copy; same day, centred / filled placement, `camera fit`).
+/// False when RGA2 or the direct framebuffer is not there, or the geometry
+/// is out of its range: the caller then reads the frame through the CPU
+/// path.
+#[allow(unused_variables)]
+pub fn draw_bgr888_dma_fit(
+    src_phys: usize,
+    src_stride: usize,
+    r: &crate::kernel::img_ops::FitRect,
+) -> bool {
+    draw_bgr888_dma_fit_inner(src_phys, src_stride, r, None)
+}
+
+/// What a painter of [`draw_bgr888_dma_fit_painted`] is given: the hidden
+/// buffer the frame was just drawn into and the window's pixel buffer (both
+/// `stride` pixels a row, XRGB), and the mode's height.
+pub struct DirectFrame {
+    pub hidden: usize,
+    pub pixels: usize,
+    pub stride: usize,
+    pub rows: usize,
+}
+
+/// [`draw_bgr888_dma_fit`], then `paint` draws over the frame IN THE HIDDEN
+/// BUFFER before it is shown (2026-12-18, owner: a drawing over the live
+/// input has a transparent background and the frame is not copied for it).
+/// The frame passes RGA2 once, exactly as in `camera stream`; `paint`
+/// touches only the pixels of its shapes and returns the screen rows
+/// `[y0, y1)` it wrote, whose cache lines are then cleaned for the scanout.
+/// Picture and drawing appear together at the flip.  Only with the flip
+/// chain live: without a hidden buffer the drawing would be painted on the
+/// screen after the picture, so this returns false and draws nothing.
+/// BOARD-UNVERIFIED.
+pub fn draw_bgr888_dma_fit_painted(
+    src_phys: usize,
+    src_stride: usize,
+    r: &crate::kernel::img_ops::FitRect,
+    paint: &mut dyn FnMut(&DirectFrame) -> Option<(usize, usize)>,
+) -> bool {
+    draw_bgr888_dma_fit_inner(src_phys, src_stride, r, Some(paint))
+}
+
+// The overlay plane (`vop2_rk3588::OwnPlane::Overlay`, 2026-12-19): a
+// transparent ARGB picture of the screen's size that the display controller
+// blends over the main picture.  `false` / `None` on every display that has
+// none - the caller then paints its drawing into the picture.
+
+/// Operator switch for the overlay and pointer planes of this kernel's own
+/// mode (`gpu overlay on|off`, RAM-only).  Off turns both planes off now;
+/// the painted drawing and the software pointer take over.
+#[allow(unused_variables)]
+pub fn own_planes_allow(on: bool) {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        use crate::drivers::vop2_rk3588 as vop2;
+        if !on {
+            vop2::overlay_layer_off();
+            // Through the window manager, which then draws the pointer
+            // itself (its own "active" flag goes off with the plane).
+            #[cfg(feature = "soc-rk3588")]
+            crate::kernel::wm::hw_cursor_disable();
+        }
+        vop2::own_planes_allow(on);
+    }
+}
+
+/// The values behind "usable" (see `vop2_rk3588::own_mode_facts`).
+pub fn own_planes_facts() -> (bool, u32, u32, usize) {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        crate::drivers::vop2_rk3588::own_mode_facts()
+    }
+    #[cfg(not(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    )))]
+    (false, 0, 0, 0)
+}
+
+/// (switch on, the display's routing allows the planes, overlay plane on,
+/// pointer plane on).  All false on a display that has none.
+pub fn own_planes_status() -> (bool, bool, bool, bool) {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        use crate::drivers::vop2_rk3588 as vop2;
+        (
+            vop2::own_planes_allowed(),
+            vop2::own_mode_routing(),
+            vop2::own_plane_is_on(vop2::OwnPlane::Overlay),
+            vop2::own_plane_is_on(vop2::OwnPlane::Pointer),
+        )
+    }
+    #[cfg(not(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    )))]
+    (false, false, false, false)
+}
+
+/// This display can show an overlay plane right now.
+pub fn overlay_layer_available() -> bool {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        active() == 0 && crate::drivers::vop2_rk3588::own_mode_routing()
+    }
+    #[cfg(not(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    )))]
+    false
+}
+
+/// The plane's hidden buffer for a `w` x `h` screen: (address, index); `w`
+/// ARGB pixels a row.  Paint, clean the cache, then [`overlay_layer_show`].
+#[allow(unused_variables)]
+pub fn overlay_layer_hidden(w: usize, h: usize) -> Option<(usize, usize)> {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        crate::drivers::vop2_rk3588::overlay_layer_hidden(w, h)
+    }
+    #[cfg(not(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    )))]
+    None
+}
+
+#[allow(unused_variables)]
+pub fn overlay_layer_show(index: usize) -> bool {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        crate::drivers::vop2_rk3588::overlay_layer_show(index)
+    }
+    #[cfg(not(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    )))]
+    false
+}
+
+pub fn overlay_layer_on() -> bool {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    {
+        crate::drivers::vop2_rk3588::overlay_layer_on()
+    }
+    #[cfg(not(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    )))]
+    false
+}
+
+pub fn overlay_layer_off() {
+    #[cfg(any(
+        feature = "display-native-rk3588",
+        feature = "display-native-rk3588s",
+        feature = "board-orangepi-ai-station"
+    ))]
+    crate::drivers::vop2_rk3588::overlay_layer_off();
+}
+
+/// A GUI present is going out, so no direct frame owns the screen (it would
+/// be held, `gui_present_held`): a drawing still on the overlay plane
+/// belongs to a picture that is gone - a window that closed, a script that
+/// ended without closing its widget.  One atomic load when there is none.
+fn overlay_layer_drop_stale() {
+    if overlay_layer_on() {
+        overlay_layer_off();
+    }
+}
+
+/// GUI presents are skipped while a direct frame is on screen: the frame
+/// and its drawing are in the flip buffers and the window's pixel buffer
+/// does not hold them.  Set by the caller of
+/// [`draw_bgr888_dma_fit_painted`] for every frame it drew; the rows stay
+/// dirty, so the first present that is not held repaints the whole screen.
+///
+/// A TIME, not a one-frame flag (board 2026-12-19: with a one-frame flag a
+/// pointer move between two frames presented the stale pixel buffer and the
+/// whole-screen picture flashed white): held until `GUI_HOLD_MS` after the
+/// last direct frame, so a picture that stops gives the screen back by
+/// itself, or until [`release_gui_present`].
+static GUI_PRESENT_HOLD_UNTIL: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+const GUI_HOLD_MS: u64 = 300;
+
+pub fn hold_gui_present() {
+    let until = crate::kernel::wallclock::monotonic_ms().saturating_add(GUI_HOLD_MS);
+    GUI_PRESENT_HOLD_UNTIL.store(until, Ordering::Release);
+}
+
+/// A direct frame owns the screen right now: no GUI present, no software
+/// pointer.
+pub fn gui_present_held() -> bool {
+    let until = GUI_PRESENT_HOLD_UNTIL.load(Ordering::Acquire);
+    until != 0 && crate::kernel::wallclock::monotonic_ms() < until
+}
+
+/// The window that drew direct frames is gone: the next present repaints.
+pub fn release_gui_present() {
+    GUI_PRESENT_HOLD_UNTIL.store(0, Ordering::Release);
+}
+
+/// Microseconds on the generic timer, for the stage times below.
+fn stage_us() -> u64 {
+    let f = crate::arch::aarch64::counter_frequency_hz();
+    if f == 0 {
+        return 0;
+    }
+    ((u128::from(crate::arch::aarch64::counter_value()) * 1_000_000) / u128::from(f)) as u64
+}
+
+/// Where a direct frame's time goes (board 2026-12-19: the whole-screen live
+/// picture lagged and nothing said which step): sums in microseconds of the
+/// RGA2 blit, the overlay paint + cache clean, and the flip, since the last
+/// [`direct_stage_take`].  Read by `camera status`.
+static DIRECT_STAGE_US: [core::sync::atomic::AtomicU64; 3] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+
+/// (blit, paint, flip) microsecond sums since the last call.
+/// Direct frames that had no hidden buffer and were blitted into the buffer
+/// ON SCREEN since the last call (a line across fast motion): no live flip
+/// chain, or the last flip's latch did not come in time.
+pub fn direct_scanned_take() -> u64 {
+    DIRECT_SCANNED.swap(0, Ordering::Relaxed)
+}
+
+static DIRECT_SCANNED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn direct_stage_take() -> (u64, u64, u64) {
+    (
+        DIRECT_STAGE_US[0].swap(0, Ordering::Relaxed),
+        DIRECT_STAGE_US[1].swap(0, Ordering::Relaxed),
+        DIRECT_STAGE_US[2].swap(0, Ordering::Relaxed),
+    )
+}
+
+#[allow(unused_variables, unused_mut)]
+fn draw_bgr888_dma_fit_inner(
+    src_phys: usize,
+    src_stride: usize,
+    r: &crate::kernel::img_ops::FitRect,
+    mut paint: Option<&mut dyn FnMut(&DirectFrame) -> Option<(usize, usize)>>,
+) -> bool {
+    #[cfg(all(feature = "rga-2d", target_os = "none"))]
+    {
+        let mut done = false;
+        DISPLAYS.with_display_mut(active(), |state| {
+            if r.x + r.w > state.mode_width || r.y + r.h > state.mode_height {
+                return;
+            }
+            if !use_direct_handoff_fb(state) {
+                return;
+            }
+            let fb = state.handoff.unwrap();
+            let fb_size = fb.stride * fb.height;
+            if fb_size == 0 || fb_size > fb.size || handoff_bpp(fb.format) != 4 {
+                return;
+            }
+            // Into the hidden buffer when the flip chain is live, shown at
+            // the frame boundary (2026-12-18, the line across a 4K stream);
+            // else the scanned buffer as before.
+            #[cfg(any(
+                feature = "display-native-rk3588",
+                feature = "display-native-rk3588s",
+                feature = "board-orangepi-ai-station"
+            ))]
+            let hidden = direct_flip_target(state, fb.stride, (r.x, r.y, r.w, r.h));
+            #[cfg(not(any(
+                feature = "display-native-rk3588",
+                feature = "display-native-rk3588s",
+                feature = "board-orangepi-ai-station"
+            )))]
+            let hidden: Option<usize> = None;
+            if paint.is_some() && hidden.is_none() {
+                return;
+            }
+            if hidden.is_none() {
+                DIRECT_SCANNED.fetch_add(1, Ordering::Relaxed);
+            }
+            let t_blit = stage_us();
+            if !crate::drivers::rga_rk3588::bgr888_dma_scale_blit(
+                src_phys + r.sy * src_stride + r.sx * 3,
+                src_stride,
+                r.sw as u32,
+                r.sh as u32,
+                hidden.unwrap_or(fb.base),
+                fb.stride,
+                r.x as u32,
+                r.y as u32,
+                r.w as u32,
+                r.h as u32,
+            ) {
+                return;
+            }
+            let t_paint = stage_us();
+            DIRECT_STAGE_US[0].fetch_add(t_paint.saturating_sub(t_blit), Ordering::Relaxed);
+            if let (Some(paint), Some(back)) = (paint.as_mut(), hidden) {
+                let frame = DirectFrame {
+                    hidden: back,
+                    pixels: state.pixels_mut().as_ptr() as usize,
+                    stride: fb.stride / 4,
+                    rows: state.mode_height,
+                };
+                if let Some((y0, y1)) = paint(&frame) {
+                    let (y0, y1) = (y0.min(frame.rows), y1.min(frame.rows));
+                    if y0 < y1 {
+                        // Every CPU writer of a scanout buffer flushes
+                        // after writing.
+                        crate::arch::aarch64::flush_data_cache_range(
+                            back + y0 * fb.stride,
+                            back + y1 * fb.stride,
+                        );
+                    }
+                }
+            }
+            #[cfg(any(
+                feature = "display-native-rk3588",
+                feature = "display-native-rk3588s",
+                feature = "board-orangepi-ai-station"
+            ))]
+            let t_flip = stage_us();
+            DIRECT_STAGE_US[1].fetch_add(t_flip.saturating_sub(t_paint), Ordering::Relaxed);
+            if let Some(back) = hidden {
+                direct_flip_commit(state, back);
+            }
+            DIRECT_STAGE_US[2].fetch_add(stage_us().saturating_sub(t_flip), Ordering::Relaxed);
+            state.frames_rendered = state.frames_rendered.saturating_add(1);
+            state.last_flush_ok = true;
+            let defer = unsafe { DEFER_SCANOUT_FLUSH };
+            if !defer && state.virtio_gpu_active && !state.batch_active {
+                let _ = display_virtio_gpu::flush_scanout(active());
+            }
+            done = true;
+        });
+        done
+    }
+    #[cfg(not(all(feature = "rga-2d", target_os = "none")))]
+    false
+}
+
+/// A packed B,G,R frame that another DMA engine wrote (the HDMI receiver's
+/// ring) scaled by RGA2 into the active display's PIXEL buffer - the buffer
+/// every fill and glyph of a GUI frame goes to - at rectangle `r`
+/// (2026-12-18, owner: a live picture with a drawing over it must run at
+/// 4K).  Unlike [`draw_bgr888_dma_fit`] nothing reaches the screen here:
+/// the caller paints over the picture and the frame's ordinary present
+/// shows both together.  No CPU pass over the source or the picture.
+///
+/// The destination rows are cleaned and dropped from the D-cache first:
+/// lines the CPU wrote there earlier (the last frame's drawing) would be
+/// written back over RGA2's pixels later, and would be read stale by a
+/// tint.  False when RGA2 is not there, the buffer is above 4 GiB (RGA2
+/// addresses are 32-bit), or the geometry is outside what RGA2 takes; the
+/// caller then scales on the CPU.  BOARD-UNVERIFIED.
+#[allow(unused_variables)]
+pub fn blit_bgr888_dma_into_pixels(
+    src_phys: usize,
+    src_stride: usize,
+    r: &crate::kernel::img_ops::FitRect,
+) -> bool {
+    #[cfg(all(feature = "rga-2d", target_os = "none"))]
+    {
+        let mut done = false;
+        DISPLAYS.with_display_mut(active(), |state| {
+            if state.virtio_gpu_active || state.secondary_out {
+                return;
+            }
+            let (mw, mh) = (state.mode_width, state.mode_height);
+            if r.w == 0 || r.h == 0 || r.x + r.w > mw || r.y + r.h > mh {
+                return;
+            }
+            let buf = state.pixels_mut();
+            if buf.len() < mw.saturating_mul(mh) {
+                return;
+            }
+            let base = buf.as_ptr() as usize;
+            let stride = mw * 4;
+            if base % 4 != 0 || base.saturating_add(stride * mh) > 0x1_0000_0000 {
+                return;
+            }
+            crate::arch::aarch64::flush_data_cache_range(
+                base + r.y * stride,
+                base + (r.y + r.h) * stride,
+            );
+            if !crate::drivers::rga_rk3588::bgr888_dma_scale_blit(
+                src_phys + r.sy * src_stride + r.sx * 3,
+                src_stride,
+                r.sw as u32,
+                r.sh as u32,
+                base,
+                stride,
+                r.x as u32,
+                r.y as u32,
+                r.w as u32,
+                r.h as u32,
+            ) {
+                return;
+            }
+            state.frames_rendered = state.frames_rendered.saturating_add(1);
+            mark_dirty_rows(r.y, r.h);
+            done = true;
+        });
+        done
+    }
+    #[cfg(not(all(feature = "rga-2d", target_os = "none")))]
+    false
+}
+
+/// Draw a packed R,G,B `w` x `h` frame into screen rectangle `r`
+/// (`img_ops::fit_rect`, 2026-12-17 `camera fit`): RGA2 when it takes the
+/// geometry, else a CPU nearest-neighbour loop. Without the direct
+/// framebuffer (software display) the crop and offset are not applied:
+/// the whole frame is scaled to `r.w` x `r.h` at the origin.
+pub fn draw_rgb_frame_fit(data: &[u8], w: usize, h: usize, r: &crate::kernel::img_ops::FitRect) {
+    if w == 0 || h == 0 || r.w == 0 || r.h == 0 || data.len() < w * h * 3 {
+        return;
+    }
+    if r.sx + r.sw > w || r.sy + r.sh > h {
+        return;
+    }
+    let mut handled = false;
+    DISPLAYS.with_display_mut(active(), |state| {
+        if !use_direct_handoff_fb(state) {
+            return;
+        }
+        let fb = state.handoff.unwrap();
+        let fb_size = fb.stride * fb.height;
+        if fb_size == 0 || fb_size > fb.size || handoff_bpp(fb.format) != 4 {
+            return;
+        }
+        if r.x + r.w > state.mode_width || r.y + r.h > state.mode_height {
+            return;
+        }
+        handled = true;
+        let off = (r.sy * w + r.sx) * 3;
+        // The hidden flip buffer inside a video loop, else the scanned one.
+        let hidden = video_flip_target(state, fb.stride, (r.x, r.y, r.w, r.h));
+        let fb_base = hidden.unwrap_or(fb.base);
+        #[cfg(all(feature = "rga-2d", target_os = "none"))]
+        {
+            let src = data[off..].as_ptr() as usize;
+            // RGA2 addresses are 32-bit: a frame held above 4 GiB (device
+            // Python's `imshow(fit=...)` hands its own buffer here since
+            // 2026-12-17) takes the CPU loop below.
+            let src_end = data.as_ptr() as usize + w * h * 3;
+            if (w * 3) % 4 == 0
+                && src % 4 == 0
+                && src_end <= 0x1_0000_0000
+                && crate::drivers::rga_rk3588::geometry_ok(
+                    r.sw as u32,
+                    r.sh as u32,
+                    r.w as u32,
+                    r.h as u32,
+                )
+                && crate::drivers::rga_rk3588::convert_blit(
+                    crate::drivers::rga_rk3588::RGA2_SRC_INFO_RGB888,
+                    crate::drivers::rga_rk3588::RGA2_DST_INFO_XRGB8888,
+                    src,
+                    w * 3,
+                    r.sw as u32,
+                    r.sh as u32,
+                    fb_base,
+                    fb.stride,
+                    r.x as u32,
+                    r.y as u32,
+                    r.w as u32,
+                    r.h as u32,
+                )
+            {
+                video_flip_commit(state, hidden);
+                state.frames_rendered = state.frames_rendered.saturating_add(1);
+                state.last_flush_ok = true;
+                let defer = unsafe { DEFER_SCANOUT_FLUSH };
+                if !defer && state.virtio_gpu_active && !state.batch_active {
+                    let _ = display_virtio_gpu::flush_scanout(active());
+                }
+                return;
+            }
+        }
+        let base = fb_base as *mut u32;
+        let stride_px = fb.stride / 4;
+        for dy in 0..r.h {
+            let sy = r.sy + dy * r.sh / r.h;
+            let srow = (sy * w + r.sx) * 3;
+            let drow = (r.y + dy) * stride_px + r.x;
+            for dx in 0..r.w {
+                let si = srow + (dx * r.sw / r.w) * 3;
+                let pixel = 0xFF00_0000
+                    | (u32::from(data[si]) << 16)
+                    | (u32::from(data[si + 1]) << 8)
+                    | u32::from(data[si + 2]);
+                // Safety: r lies inside the mode (checked above), which lies
+                // inside the handoff FB (fb_size check).
+                unsafe { core::ptr::write_volatile(base.add(drow + dx), pixel) };
+            }
+        }
+        state.frames_rendered = state.frames_rendered.saturating_add(1);
+        state.last_flush_ok = true;
+        let defer = unsafe { DEFER_SCANOUT_FLUSH };
+        if hidden.is_some() {
+            // The flush must precede the flip (never under `defer`: the
+            // chain is not live then).
+            let a = fb_base + r.y * fb.stride;
+            crate::arch::aarch64::flush_data_cache_range(a, a + r.h * fb.stride);
+            video_flip_commit(state, hidden);
+        } else if defer {
+            mark_dirty_rows(r.y, r.h);
+        } else {
+            let a = fb.base + r.y * fb.stride;
+            crate::arch::aarch64::flush_data_cache_range(a, a + r.h * fb.stride);
+            if state.virtio_gpu_active && !state.batch_active {
+                let _ = display_virtio_gpu::flush_scanout(active());
+            }
+        }
+    });
+    if !handled {
+        draw_rgb_buffer_scaled(w, h, r.w, r.h, data);
+    }
 }
 
 /// Blit an RGB888 source buffer to the framebuffer with nearest-neighbor

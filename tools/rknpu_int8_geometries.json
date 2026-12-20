@@ -455,6 +455,110 @@
    "row_bytes": 1024,
    "mode": 2,
    "_doc": "MoE expert down-proj (dim x hidden_per_expert).  Blob generated 2026-11-06 by tools/gen_int8_blob.py (GPL-free, byte-parity-proven against six bundled shapes).  The router (64x2048) stays on CPU."
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 4096,
+   "cols": 2560,
+   "row_bytes": 2560,
+   "mode": 2,
+   "_doc": "q_proj: 32 heads x 128 = 4096 rows, WIDER than dim 2560 (exact per-projection QKV plan: core0 = q) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 2048,
+   "cols": 2560,
+   "row_bytes": 2560,
+   "mode": 2,
+   "_doc": "fused QKV 4096+1024+1024 = 6144 rows, balanced 3-core slice (6144/3) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 4864,
+   "cols": 2560,
+   "row_bytes": 2560,
+   "mode": 2,
+   "_doc": "gate/up single 9728 rows is above the 8192 single-task ceiling: 2 x 4864; fused gate/up 19456 = 4 x 4864 (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 3264,
+   "cols": 2560,
+   "row_bytes": 2560,
+   "mode": 2,
+   "_doc": "fused gate/up 19456 rows padded to 19584 = 6 x 3264 (two waves of three cores, 128 pad rows) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 8192,
+   "cols": 2560,
+   "row_bytes": 2560,
+   "mode": 2,
+   "_doc": "classifier chunk: 151936 = 18 x 8192 + 1 x 4480 (same split as the Qwen2.5 packs) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 4480,
+   "cols": 2560,
+   "row_bytes": 2560,
+   "mode": 2,
+   "_doc": "classifier remainder chunk (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 2560,
+   "cols": 9728,
+   "row_bytes": 9728,
+   "mode": 2,
+   "_doc": "down-proj (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 864,
+   "cols": 9728,
+   "row_bytes": 9728,
+   "mode": 2,
+   "_doc": "down-proj 3-core slice: 2560 rows padded to 2592 = 3 x 864 (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 2560,
+   "cols": 4096,
+   "row_bytes": 4096,
+   "mode": 2,
+   "_doc": "o_proj: input is the 4096-wide attention output (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 864,
+   "cols": 4096,
+   "row_bytes": 4096,
+   "mode": 2,
+   "_doc": "o_proj 3-core slice: 2560 rows padded to 2592 = 3 x 864 (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 448,
+   "cols": 9728,
+   "row_bytes": 9728,
+   "mode": 2,
+   "_doc": "down-proj CPU+NPU row split: 3 equal chunks of a 1344-row NPU share (`npu pool hybrid down 1344`; no share is the default for this model, the 1.5B default 960 has no blob here) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 544,
+   "cols": 9728,
+   "row_bytes": 9728,
+   "mode": 2,
+   "_doc": "down-proj CPU+NPU row split: 3 equal chunks of a 1632-row NPU share (`npu pool hybrid down 1632`) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
+  },
+  {
+   "model": "qwen3-4b",
+   "rows": 512,
+   "cols": 4096,
+   "row_bytes": 4096,
+   "mode": 2,
+   "_doc": "o_proj CPU+NPU row split: 3 equal chunks of a 1536-row NPU share (`npu pool hybrid wo 1536`) (2026-12-19, tools/gen_int8_blob.py, board-unverified)"
   }
  ]
 }

@@ -21,7 +21,7 @@
 <main class="wrap" id="main">
 
 <h1>Get started</h1>
-<p class="lead">Build an image, write it to an SD card with a graphical imager or the command line, and boot a board. The Orange Pi 5B is the one board verified on silicon.</p>
+<p class="lead">Build an image, write it to an SD card with a graphical imager or the command line, and boot a board. The Orange Pi 5B and the Orange Pi 5 Plus run on hardware today; the <a href="#orangepi-5-plus">5 Plus steps</a> are below.</p>
 <figure class="fig">
 <svg viewBox="0 0 640 120" role="img" aria-labelledby="ff-t ff-d">
 <title id="ff-t">From source to a running board</title>
@@ -85,7 +85,7 @@ python3 tools/install_dev_tools.py</code></pre>
 <thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th><th>Ready-made image</th></tr></thead>
 <tbody>
 <tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td><code>make flash BOARD=orangepi-5b DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td>Coming soon</td></tr>
-<tr><td>Orange Pi 5 Plus</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code></td><td>Coming soon</td></tr>
+<tr><td>Orange Pi 5 Plus (RK3588)</td><td>Boots on silicon from the SD card</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td>Coming soon</td></tr>
 <tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-ultra DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-ai-station DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>Raspberry Pi</td><td>Pending</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td><td>Coming soon</td></tr>
@@ -94,8 +94,8 @@ python3 tools/install_dev_tools.py</code></pre>
 <tr><td>QEMU <code>virt</code> (no hardware)</td><td>Reference platform</td><td>No card needed: <code>make run-8s</code></td><td>Not needed</td></tr>
 </tbody>
 </table></div>
-<p>To build an image without writing it, use <code>make image-&lt;board&gt;</code> (for the Orange Pi 5B: <code>make image-orangepi-5b-full</code> or <code>make image-orangepi-5b-nomodels</code>).</p>
-<p>The Orange Pi 5B boots through the skeleton bootloader and TF-A BL31; its image needs no U-Boot. Per-board details and flashing options are in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">the flashing runbook</a>. Maturity tags come from the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/REFERENCE.md">reference</a>.</p>
+<p>To build an image without writing it, use <code>make image-&lt;board&gt;</code> (for the Orange Pi 5B: <code>make image-orangepi-5b-full</code> or <code>make image-orangepi-5b-nomodels</code>; for the Orange Pi 5 Plus: <code>make image-orangepi-5-plus-full</code> or <code>make image-orangepi-5-plus-fit</code>).</p>
+<p>The Orange Pi 5B boots through the skeleton bootloader and TF-A BL31; its image needs no U-Boot. The Orange Pi 5 Plus card is loaded by the loader already in the board&rsquo;s SPI flash, so the system on its eMMC stays in place. Per-board details and flashing options are in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">the flashing runbook</a>. Maturity tags come from the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/REFERENCE.md">reference</a>.</p>
 </section>
 
 <section>
@@ -110,13 +110,14 @@ make imager-web    # same UI in your browser</code></pre>
 <p>This is the command we use ourselves. It builds the image for the board, finds the card, asks before it writes, verifies the write and ejects the card.</p>
 <pre><code>make flash BOARD=orangepi-5b DEV=1            # full image: kernel, models, prompt seed
 make flash BOARD=orangepi-5b DEV=1 MODELS=0   # kernel only, for driver and board work
+make flash BOARD=orangepi-5-plus DEV=1        # Orange Pi 5 Plus: dual-boot card, same models
 make flash                                    # asks for the board and the card</code></pre>
 <ul>
 <li><strong>The card.</strong> With one SD card inserted it is selected for you and shown in the final prompt. With none or several, the disks are listed and you choose. <code>DEVICE=/dev/disk4</code> names it yourself.</li>
-<li><strong>Bench or production.</strong> <code>DEV=1</code> writes a bench image with no per-device identity. Without it, the other boards expect <code>SERIAL=</code>, <code>HOSTNAME_ARG=</code>, <code>CA_CERT=</code> and <code>CA_KEY=</code> and inject a device identity after the write. The Orange Pi 5B image has no boot partition to inject into, so it is always flashed with <code>DEV=1</code>.</li>
+<li><strong>Bench or production.</strong> <code>DEV=1</code> writes a bench image with no per-device identity. Without it, the other boards expect <code>SERIAL=</code>, <code>HOSTNAME_ARG=</code>, <code>CA_CERT=</code> and <code>CA_KEY=</code> and inject a device identity after the write. The Orange Pi 5B and 5 Plus images have no boot partition to inject into, so they are always flashed with <code>DEV=1</code>.</li>
 <li><strong>Save your choices.</strong> <code>make flash-config BOARD=orangepi-5b DEV=1</code> stores them, and afterwards plain <code>make flash</code> is enough.</li>
-<li><strong>The built image is deleted</strong> after a successful write, because the card has it and a full 5B image is about 13 GiB. <code>KEEP_IMAGE=1</code> keeps it.</li>
-<li><strong>First full 5B build.</strong> It needs the model packs on your machine, and it prepares the prompt seed when that is missing or out of date, which takes about 25 minutes.</li>
+<li><strong>The built image is deleted</strong> after a successful write, because the card has it and a full image is about 13 GiB or more. <code>KEEP_IMAGE=1</code> keeps it.</li>
+<li><strong>First full build.</strong> It needs the model packs on your machine, and it prepares the prompt seed when that is missing or out of date, which takes about 25 minutes.</li>
 <li><strong>Data on the card.</strong> Recordings, users and the audit log on a card that already ran NexusAI OS are kept. <code>WIPE_FS_VOLUME=1</code> erases them and asks for a typed confirmation.</li>
 </ul>
 <h3>Command line: write an image you already have</h3>
@@ -124,6 +125,52 @@ make flash                                    # asks for the board and the card<
 make flash-image IMAGE=&lt;path to the image&gt; DEVICE=/dev/disk4 FLASH_CONFIRM=1</code></pre>
 <div class="note"><strong>Writing a disk erases it.</strong> The flasher refuses internal and system disks, devices over 1 TiB and devices under 64 MiB, then verifies the write with a SHA-256 readback and records an audit entry. Always check <code>make flash-list</code> before you confirm.</div>
 <p>Full runbook, per-device identity injection and checksum options: <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">FLASHING.md</a>.</p>
+</section>
+
+<section id="orangepi-5-plus">
+<h2>Write a card for the Orange Pi 5 Plus</h2>
+<p>The Orange Pi 5 Plus starts NexusAI OS from a microSD card and keeps what it already has. The loader in the board&rsquo;s SPI flash looks at the card first: with the card in, it starts NexusAI OS; with the card out, the board starts the system on its eMMC as before. Writing the card changes nothing on the board itself.</p>
+<h3>What you need</h3>
+<ul>
+<li>An Orange Pi 5 Plus with Orange Pi&rsquo;s own loader in its SPI flash.</li>
+<li>A microSD card of 32 GB or more for the full image, and a card reader.</li>
+<li>A PC or Mac with the repository cloned and its toolchain installed (<code>make deps-macos</code> checks a Mac).</li>
+<li>A 3.3 V USB serial adapter for the console, and, if you want a screen, an HDMI monitor.</li>
+</ul>
+<h3>Steps</h3>
+<ol class="steps">
+<li>Put the card in the reader. Leave other removable disks unplugged, so the card is the only candidate.</li>
+<li>Run the flash command from the repository root:
+<pre><code>make flash BOARD=orangepi-5-plus DEV=1            # kernel and models
+make flash BOARD=orangepi-5-plus DEV=1 MODELS=0   # kernel only: small and quick to build</code></pre>
+It builds the image, finds the card, shows the disk it chose and waits for your yes. Then it writes, reads the card back to verify it and ejects it. <code>DEVICE=/dev/disk4</code> names the card yourself; check it with <code>make flash-list</code> first.</li>
+<li>Power the board off, insert the card and connect the serial adapter to the debug UART (UART2, <strong>1500000</strong> baud): <code>screen /dev/cu.usbserial-0001 1500000</code>.</li>
+<li>Power on. The vendor loader prints <code>Trying to boot from MMC1</code>, then the NexusAI OS banner and the console prompt appear on the serial port.</li>
+<li>To return to the system on the eMMC, power off and take the card out.</li>
+</ol>
+<h3>What the full card holds</h3>
+<p>The same models at the same places as the Orange Pi 5B card: the Qwen2.5 1.5B console model, the 0.5B planner, the code model, the OLMoE packs, Whisper and the voice. The first full build needs the model packs on your machine and prepares the prompt seed, which takes about 25 minutes when it is missing or out of date. If you have built the Qwen3-4B pack (<code>make download-qwen3-4b pack-qwen3-4b</code>), the card carries it as model slot 5; pick it on the board with <code>llm model select 5</code> and <code>llm open selected</code>.</p>
+<h3>Choices you can bake into the card</h3>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Add to <code>make flash</code></th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>HDMI_MODE=auto|max|preferred|&lt;W&gt;x&lt;H&gt;[@&lt;Hz&gt;]</code></td><td>The HDMI output mode at boot. The default, <code>auto</code>, is 3840x2160 when the monitor and the link offer it, else the monitor&rsquo;s preferred mode.</td></tr>
+<tr><td><code>CAMERA_FOLLOW=0</code></td><td>The screen keeps its own mode and does not follow the HDMI input&rsquo;s.</td></tr>
+<tr><td><code>NET_STATIC=192.168.50.2/24</code></td><td>A fixed network address, up at boot.</td></tr>
+<tr><td><code>STARTUP_APP=&lt;name&gt;</code></td><td>One app that runs by itself after boot.</td></tr>
+<tr><td><code>BT=1</code></td><td>Bluetooth switched on at boot (<code>BT=0</code> leaves the Bluetooth transport out of the build).</td></tr>
+<tr><td><code>QWEN3_PRIMARY=1</code></td><td>Qwen3-4B as the console model, when its pack is on the card.</td></tr>
+<tr><td><code>KEEP_IMAGE=1</code></td><td>Keeps the built image on your machine after the write.</td></tr>
+<tr><td><code>WIPE_FS_VOLUME=1</code></td><td>Erases the data volume of a card that already ran NexusAI OS. It asks for a typed confirmation.</td></tr>
+</tbody>
+</table></div>
+<h3>First commands on the board</h3>
+<pre><code>hdmi status            # the screen mode in use
+camera hdmi            # open the HDMI input as a camera
+camera stream          # show the input on the HDMI output
+llm status             # the loaded models
+net status             # both Ethernet ports</code></pre>
+<p>This card is a development image: <code>DEV=1</code> only, with no verified boot and no A/B update slots on this boot path. What has run on the 5 Plus and what has not is on the <a href="features.html#boards">Features</a> page; the build details are in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">the flashing runbook</a>.</p>
 </section>
 
 <section>

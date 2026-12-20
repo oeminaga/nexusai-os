@@ -12,8 +12,8 @@
 
 use crate::kernel::time_civil::{civil_from_unix, unix_from_civil, weekday, Civil};
 
-pub const I2C_BUS: u8 = 6;
-pub const I2C_ADDR: u8 = 0x51;
+// I2C_BUS (6) / I2C_ADDR (0x51) moved out 2026-12-16: board wiring, now the
+// board table's `rtc` (`crate::boards`, read by rtc_hym8563.rs).
 pub const REG_CTL1: u8 = 0x00;
 pub const CTL1_STOP: u8 = 1 << 5;
 pub const REG_SEC: u8 = 0x02;

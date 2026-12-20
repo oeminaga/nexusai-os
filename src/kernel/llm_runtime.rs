@@ -67,11 +67,21 @@ pub const MODEL_REGISTRY_PATH: &str = "/etc/agentic/llm-models.conf";
 // so using 65535 made zero-setup boot read unrelated sectors and report
 // `pack-invalid`.
 pub const AUTOBOOT_MODEL_PATH: &str = llm_engine::BOARD_DISK_BLOB_PATH;
-pub const MAX_MODEL_SLOTS: usize = 4;
+// Slots 0..=4 (2026-12-17): 0 dense primary, 1 planner, 2/3/4 the OLMoE
+// Q2S/Q3S/Q4 packs of the full 5B / 5 Plus cards.  Slot 4 was added by the
+// image recipe on 2026-11-11 but this cap stayed at 4, so every full card
+// carrying the Q4 pack printed "moe slot seed failed (extra slot)" at boot
+// and `llm model select 4` was refused: 4.3 GB staged, unreachable (5 Plus
+// board 2026-12-17).  main.rs asserts the cap covers slot 4.
+// Slot 5 (2026-12-19): the Qwen3-4B pack of the Orange Pi 5 Plus full card.
+pub const MAX_MODEL_SLOTS: usize = 6;
 
 const MAX_MODEL_PATH_BYTES: usize = 160;
 const CONFIG_READ_MAX: usize = 512;
-const REGISTRY_READ_MAX: usize = 768;
+// Holds a registry of MAX_MODEL_SLOTS entries at the longest path
+// (6 x ~181 B + header lines); 768 only fit four, and a file that outgrows
+// the buffer fails to load (BufferTooSmall) rather than truncating.
+const REGISTRY_READ_MAX: usize = 1280;
 const UNSELECTED_SLOT: u8 = u8::MAX;
 
 const FEATURE_AVAILABLE: bool = cfg!(feature = "llm-runtime");

@@ -1,0 +1,39 @@
+{
+  "_comment": [
+    "Facts that NEWER mainline Linux device trees carry but the pinned DTBs in this folder (Armbian 7.0.7-edge build) do not.",
+    "Read by tools/gen_board_desc.py. Each entry adds one *-gpios property to one node, in upstream DTS spelling, with the upstream source.",
+    "The generator REFUSES an entry once the pinned DTB has the property itself (stale) or a different value (contradiction):",
+    "when a newer DTB is copied in, delete the entries it makes redundant.",
+    "Never put a value here that no upstream device tree states."
+  ],
+  "rk3588s-orangepi-5b": [
+    {
+      "node": "/hdmi@fde80000",
+      "property": "frl-enable-gpios",
+      "value": "gpio4 RK_PB6 GPIO_ACTIVE_LOW",
+      "source": "mainline rk3588s-orangepi-5.dtsi (included by rk3588s-orangepi-5b.dts via rk3588s-orangepi-5-5b.dtsi), https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/rockchip/rk3588s-orangepi-5.dtsi, Collabora frl-enable-gpios series 2026-04/05"
+    }
+  ],
+  "rk3588s-orangepi-5": [
+    {
+      "node": "/hdmi@fde80000",
+      "property": "frl-enable-gpios",
+      "value": "gpio4 RK_PB6 GPIO_ACTIVE_LOW",
+      "source": "mainline rk3588s-orangepi-5.dtsi, https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/rockchip/rk3588s-orangepi-5.dtsi, Collabora frl-enable-gpios series 2026-04/05"
+    }
+  ],
+  "rk3588-orangepi-5-plus": [
+    {
+      "node": "/hdmi@fde80000",
+      "property": "frl-enable-gpios",
+      "value": "gpio4 RK_PB1 GPIO_ACTIVE_LOW",
+      "source": "mainline rk3588-orangepi-5-plus.dts, https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts, patch https://patch.msgid.link/20260428-dts-rk-frl-enable-gpios-v2-4-924df9db884a@collabora.com"
+    },
+    {
+      "node": "/hdmi@fdea0000",
+      "property": "frl-enable-gpios",
+      "value": "gpio4 RK_PB2 GPIO_ACTIVE_LOW",
+      "source": "mainline rk3588-orangepi-5-plus.dts, https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/rockchip/rk3588-orangepi-5-plus.dts, patch https://patch.msgid.link/20260428-dts-rk-frl-enable-gpios-v2-4-924df9db884a@collabora.com"
+    }
+  ]
+}

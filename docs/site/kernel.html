@@ -49,8 +49,8 @@
 <section>
 <h2>At a glance</h2>
 <div class="spec">
-<div class="row"><div>Language</div><div><p>Rust with <code>no_std</code>, plus a small AArch64 assembly entry file (<a href="https://github.com/oeminaga/nexusai-os/blob/main/src/boot.S">src/boot.S</a>). Roughly 530,000 lines of Rust under <a href="https://github.com/oeminaga/nexusai-os/tree/main/src">src/</a>.</p></div></div>
-<div class="row"><div>Architecture</div><div><p>AArch64: the kernel runs at EL1; static applications and signed driver probes can run at EL0. Reference platform is QEMU <code>virt</code>; the Orange Pi 5B (RK3588S) is the board that boots on silicon.</p></div></div>
+<div class="row"><div>Language</div><div><p>Rust with <code>no_std</code>, plus a small AArch64 assembly entry file (<a href="https://github.com/oeminaga/nexusai-os/blob/main/src/boot.S">src/boot.S</a>). Roughly 590,000 lines of Rust under <a href="https://github.com/oeminaga/nexusai-os/tree/main/src">src/</a>.</p></div></div>
+<div class="row"><div>Architecture</div><div><p>AArch64: the kernel runs at EL1; static applications and signed driver probes can run at EL0. Reference platform is QEMU <code>virt</code>; the Orange Pi 5B (RK3588S) and the Orange Pi 5 Plus (RK3588) boot on silicon.</p></div></div>
 <div class="row"><div>Kernel model</div><div><p>Monolithic EL1 services, with static EL0 processes in separate address spaces for RTOS applications and signed driver probes. The monolithic design decision is recorded in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/rfcs/0001-el0-process-dispatch.md">RFC 0001</a>; the implemented process ABI is in the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rtos-api.md">RTOS guide</a>.</p></div></div>
 <div class="row"><div>Scheduling</div><div><p>Cooperative run-to-completion EL1 services on core 0, with a nested service pump that keeps SSH and the medical listeners responsive while Python, the GUI or the LLM run (<a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/service-loop-bounded-latency.md">design record</a>). EL0 priority/round-robin scheduling is implemented; timer pre-emption is optional and default-off.</p></div></div>
 <div class="row"><div>Memory</div><div><p>EL1 MMU with section-aware permissions, a page-frame allocator and a free-list heap. When the optional high-memory model heap is enabled, a boot-time write and readback sweep guards it.</p></div></div>
@@ -73,7 +73,7 @@
 <li>Services start under a supervisor: filesystem, network, SSH and the listeners.</li>
 <li>The console opens.</li>
 </ol>
-<p>On the Orange Pi 5B a minimal skeleton bootloader (<code>boot/rk3588-skeleton</code>) can chain-load TF-A BL31 and enter the kernel at <code>0x00480000</code>. Under QEMU the kernel loads at <code>0x40080000</code>.</p>
+<p>On the Orange Pi 5B a minimal skeleton bootloader (<code>boot/rk3588-skeleton</code>) can chain-load TF-A BL31 and enter the kernel at <code>0x00480000</code>. On the Orange Pi 5 Plus the loader in the SPI flash loads TF-A BL31 and the kernel from the SD card. Under QEMU the kernel loads at <code>0x40080000</code>.</p>
 </section>
 
 <section>
@@ -104,7 +104,7 @@
 <li>EL0 processes have separate address spaces, but EL1 services and native driver modules remain fully privileged and share the monolithic kernel trust boundary. See <a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">SECURITY.md</a>.</li>
 <li>IOMMU isolation for the NPU runs on the Orange Pi 5B. Other DMA-capable devices (display, video decoder, USB, Ethernet) can still reach all memory until they are covered.</li>
 <li>IPv4 only.</li>
-<li>Hardware support is the Orange Pi 5B on silicon, plus QEMU.</li>
+<li>Hardware support is the Orange Pi 5B and the Orange Pi 5 Plus on silicon, plus QEMU.</li>
 </ul>
 <p>Open work on these is on the <a href="roadmap.html">Roadmap</a>.</p>
 </section>

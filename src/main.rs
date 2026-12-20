@@ -15,6 +15,9 @@
 extern crate alloc;
 
 mod arch;
+// Per-board hardware tables generated from each board's DT (2026-12-16,
+// tools/gen_board_desc.py; pure leaf, host-tested).
+mod boards;
 mod drivers;
 mod kernel;
 
@@ -1543,6 +1546,9 @@ fn bring_up_native_hdmi_early(uart: &mut drivers::uart::Uart) -> bool {
         return true;
     }
     uart.write_line("nexusai: HDMI: no live U-Boot plane — falling back to own modeset");
+    // 5 Plus: HDMI TX level shifters (tx_on GPIOs) must be on before HPD/TMDS.
+    #[cfg(feature = "board-orangepi-5-plus")]
+    drivers::hdmi_hotplug_rk3588::wire_connector_power();
 
     // ── Stage 0: clocks + DDC/HPD io-path (NO modeset yet) ──────────────────
     // Reparent VP0's dclk onto the hdptx PHY pixel clock now, BEFORE the PHY
@@ -1609,6 +1615,8 @@ fn bring_up_native_hdmi_early(uart: &mut drivers::uart::Uart) -> bool {
                 uart.write_hex_u64(*byte as u64);
             }
             uart.write_line(" (expect 0 FF FF FF FF FF FF 0)");
+            // A later re-probe whose read comes back damaged uses this one.
+            drivers::hdmi_hotplug_rk3588::remember_edid(&edid);
             // Identify the sink's HDMI version + limits from the CEA-861 VSDBs so
             // we drive HDMI 1.0/DVI, 1.4, or 2.0 sinks correctly (scrambling only
             // when the sink actually supports SCDC).
@@ -1670,58 +1678,52 @@ fn bring_up_native_hdmi_early(uart: &mut drivers::uart::Uart) -> bool {
                     uart.write(" vtotal=0x".as_bytes());
                     uart.write_hex_u64(d.vtotal as u64);
                     uart.write_line("");
-                    // Pace the GUI render loop to the actual panel: refresh =
-                    // pixclk / (htotal*vtotal), derived from the EDID DTD we just
-                    // parsed (e.g. 277250 kHz / (2080*2222) = 60 Hz for the
-                    // 1920x2160 panel) — so the frame cap matches the monitor
-                    // instead of assuming 1080p60.
-                    {
-                        let denom = (d.htotal as u64) * (d.vtotal as u64);
-                        if denom != 0 {
-                            let hz = ((d.pixclk_khz as u64 * 1000 + denom / 2) / denom) as u32;
-                            drivers::vga::set_display_refresh_hz(hz);
-                        }
-                    }
-                    // Sanity-bound the pixel clock (25..600 MHz) so a corrupt EDID
-                    // can't program a wild PLL. Take the preferred DTD as the native
-                    // mode whenever it differs from plain 1920x1080.
-                    if d.hact >= 640
-                        && d.vact >= 480
-                        && d.pixclk_khz >= 25_000
-                        && d.pixclk_khz <= 600_000
-                        && (d.hact != 1920 || d.vact != 1080)
-                    {
-                        let t = drivers::vop2_rk3588::Timing::from_dtd(
-                            d.hact,
-                            d.hsync_start,
-                            d.hsync_end,
-                            d.htotal,
-                            d.vact,
-                            d.vsync_start,
-                            d.vsync_end,
-                            d.vtotal,
-                            d.hsync_pos,
-                            d.vsync_pos,
-                        );
-                        uart.write("nexusai: EDID sync: hsync_pos=".as_bytes());
-                        uart.write(if d.hsync_pos {
-                            "1".as_bytes()
-                        } else {
-                            "0".as_bytes()
-                        });
-                        uart.write(" vsync_pos=".as_bytes());
-                        uart.write(if d.vsync_pos {
-                            "1".as_bytes()
-                        } else {
-                            "0".as_bytes()
-                        });
-                        uart.write(" -> VO1_CON0 sync_pol=0x".as_bytes());
-                        uart.write_hex_u64(t.sync_pol as u64);
-                        uart.write_line("");
-                        native = Some((t, d.pixclk_khz, d.hact as usize, d.vact as usize));
-                    }
                 }
                 None => uart.write_line("nexusai: EDID preferred-DTD parse FAILED"),
+            }
+            // 2026-12-17: the mode is chosen by the output mode policy
+            // (`make flash HDMI_MODE=auto|max|preferred|<W>x<H>[@<Hz>]`,
+            // default auto = 3840x2160 when offered, else the monitor's
+            // first descriptor as before) from
+            // every mode the EDID lists - `hdmi_hotplug_rk3588::select_mode`,
+            // shared with the re-probe. `None` = fixed CEA 1080p60 below.
+            if let Some(d) = drivers::hdmi_hotplug_rk3588::select_mode(&edid, Some(caps), uart) {
+                // Pace the GUI render loop to the actual panel: refresh =
+                // pixclk / (htotal*vtotal) of the mode we drive (e.g. 277250 kHz
+                // / (2080*2222) = 60 Hz for the 1920x2160 panel) - so the frame
+                // cap matches the monitor instead of assuming 1080p60.
+                let hz = d.refresh_hz();
+                if hz != 0 {
+                    drivers::vga::set_display_refresh_hz(hz);
+                }
+                let t = drivers::vop2_rk3588::Timing::from_dtd(
+                    d.hact,
+                    d.hsync_start,
+                    d.hsync_end,
+                    d.htotal,
+                    d.vact,
+                    d.vsync_start,
+                    d.vsync_end,
+                    d.vtotal,
+                    d.hsync_pos,
+                    d.vsync_pos,
+                );
+                uart.write("nexusai: EDID sync: hsync_pos=".as_bytes());
+                uart.write(if d.hsync_pos {
+                    "1".as_bytes()
+                } else {
+                    "0".as_bytes()
+                });
+                uart.write(" vsync_pos=".as_bytes());
+                uart.write(if d.vsync_pos {
+                    "1".as_bytes()
+                } else {
+                    "0".as_bytes()
+                });
+                uart.write(" -> VO1_CON0 sync_pol=0x".as_bytes());
+                uart.write_hex_u64(t.sync_pol as u64);
+                uart.write_line("");
+                native = Some((t, d.pixclk_khz, d.hact as usize, d.vact as usize));
             }
         }
         Err(e) => {
@@ -1763,9 +1765,14 @@ fn bring_up_native_hdmi_early(uart: &mut drivers::uart::Uart) -> bool {
             } else {
                 "HDMI1.4 <=340MHz (LOWBR)"
             });
-            paint_rgb_blocks(FB, w, h); // diagnostic: RED|GREEN|BLUE blocks
+            // 2026-12-18: a 4K-class mode is drawn at half size and enlarged
+            // by the main window (`hdmi_hotplug_rk3588::render_source_for`);
+            // the diagnostic blocks go into the buffer at the drawn size.
+            let src = drivers::hdmi_hotplug_rk3588::render_source_for(w as u32, h as u32);
+            let (pw, ph) = src.map_or((w, h), |(sw, sh)| (sw as usize, sh as usize));
+            paint_rgb_blocks(FB, pw, ph); // diagnostic: RED|GREEN|BLUE blocks
             let locked = drivers::hdptx_rk3588::enable_tmds_for_rate((rate_khz as u64) * 1000, 8);
-            drivers::vop2_rk3588::set_mode(&t, FB);
+            let _ = drivers::vop2_rk3588::set_mode_src(&t, FB, src);
             uart.write(if locked {
                 "nexusai: HDMI: NATIVE PHY locked, mux=0x".as_bytes()
             } else {
@@ -1954,8 +1961,24 @@ fn bring_up_native_hdmi_early(uart: &mut drivers::uart::Uart) -> bool {
     // through display_rk3588). Required so draw_boot_screen()/flush_mmio() use the
     // correct size + stride; leaving mode_width/height at 0 makes draw_boot_screen
     // index by zero and panic, which drops the HDMI signal entirely.
-    drivers::vga::set_native_mode_dims(disp_w, disp_h);
-    uart.write_line("nexusai: HDMI native bring-up: VOP2 config retained; compositor dims set");
+    //
+    // 2026-12-16 (Orange Pi 5 Plus, vendor-SPL boot: no U-Boot plane to
+    // inherit, so THIS branch is the live one): dims alone left mmio_base
+    // unset, so nothing the console drew ever reached the scanned buffer and
+    // the monitor showed the pre-boot fill (blue) forever (`vga` printed
+    // mmio=0 flush_ok=0). Register the scanned buffer the way the hotplug
+    // reprobe's full path does: Esmart0 scans VGA_MMIO_BASE with VIR = hact.
+    // 2026-12-18: under a scaled main window the buffer is the DRAWN size
+    // (`vop2_rk3588::primary_source`, half a 4K-class mode); the committed
+    // mode noted above stays the screen's.
+    let (fb_w, fb_h) = drivers::vop2_rk3588::primary_source()
+        .map_or((disp_w, disp_h), |(sw, sh)| (sw as usize, sh as usize));
+    drivers::vga::set_native_handoff_fb(kernel::memory::VGA_MMIO_BASE, fb_w, fb_h, fb_w);
+    uart.write_line(if (fb_w, fb_h) == (disp_w, disp_h) {
+        "nexusai: HDMI native bring-up: VOP2 config retained; scanout buffer registered"
+    } else {
+        "nexusai: HDMI native bring-up: VOP2 config retained; scanout buffer registered at half size (scaled by the display; `hdmi scale off` draws at the mode's size)"
+    });
     true
 }
 
@@ -2120,6 +2143,12 @@ pub extern "C" fn kmain_secondary() -> ! {
 // QEMU/HVF gates (`qemu-hvf`), where one vCPU is a host constraint.  Every
 // RK3588 image boots through BL31 and runs all 8 cores, so a board build
 // that asks for it is a mistake caught here rather than a slow card.
+// 2026-12-19: the simulated Bluetooth controller answers as a radio that
+// does not exist; a board image with it would show a sensor that is not
+// there.
+#[cfg(all(feature = "bt-sim", feature = "soc-rk3588"))]
+compile_error!("bt-sim is a QEMU bench feature: a board image uses a real controller (bt-usb)");
+
 #[cfg(all(feature = "single_core", feature = "soc-rk3588"))]
 compile_error!(
     "single_core is a QEMU/HVF-only feature: RK3588 board images always run all cores (BL31 + PSCI)"
@@ -2371,10 +2400,10 @@ pub extern "C" fn kmain() -> ! {
     // `extended-ram` heap already extends past 4 GiB (50% of RAM), so a
     // [4 GiB, fit) MODEL_HEAP would overlap it.  QEMU grows the LOW heap
     // instead (see `memory.rs` extended-ram fallback + the vm.rs L1 blocks).
-    #[cfg(all(feature = "board-orangepi-5b", feature = "npu-high-dram-model-heap"))]
+    #[cfg(all(feature = "soc-rk3588", feature = "npu-high-dram-model-heap"))]
     {
         let mut hd_uart = drivers::uart::Uart::new();
-        #[cfg(feature = "board-orangepi-5b")]
+        #[cfg(feature = "soc-rk3588")]
         let ram_gib = {
             // Runtime fitted-RAM detection (2026-10-08): decode the Rockchip
             // DDR blob's sys_reg density words (PMU1GRF os_reg[2..5]) instead of
@@ -2415,9 +2444,10 @@ pub extern "C" fn kmain() -> ! {
                 }
             }
         };
-        #[cfg(not(feature = "board-orangepi-5b"))]
+        #[cfg(not(feature = "soc-rk3588"))]
         let ram_gib = kernel::highdram::configured_ram_gib();
-        match kernel::highdram::range_for_ram(ram_gib << 30) {
+        // heap_range_for_ram: ends at the first firmware hole (16+ GB boards).
+        match kernel::highdram::heap_range_for_ram(ram_gib << 30) {
             Some((base, end)) => {
                 if kernel::memory::sweep_validate_high_dram(base, end) {
                     kernel::allocator::MODEL_HEAP.init_with_range(base, end);
@@ -2441,6 +2471,9 @@ pub extern "C" fn kmain() -> ! {
     // --- HVF debug probe: 'C' after BOOT_ALLOCATOR.init ---
     early_boot_probe(b'C');
     kernel::frame_allocator::PAGE_FRAMES.init();
+    // HDMI IN capture ring (2 x 25.3 MiB, 4K-sized) before anything else
+    // takes the 256 MiB frame pool below 4 GiB (2026-12-16).
+    drivers::camera::hdmi_reserve_ring();
     // --- HVF debug probe: 'D' after PAGE_FRAMES.init ---
     early_boot_probe(b'D');
 
@@ -2615,6 +2648,13 @@ pub extern "C" fn kmain() -> ! {
         // (or, controller absent, as before: Fallback).
         #[cfg(all(feature = "board-orangepi-5b", feature = "usb-mtp"))]
         kernel::usb_role_svc::init(&mut uart);
+        // Host-port supplies from the board table (2026-12-19, `bt-usb`
+        // builds only until a board has shown it): on the Orange Pi 5 Plus
+        // this is GPIO3_B7, the power of the on-board hub the M.2 card's
+        // Bluetooth half sits behind.  Early, so the hub and the devices on
+        // it have their power-up time while the PHYs come up.
+        #[cfg(all(feature = "bt-usb", feature = "soc-rk3588"))]
+        drivers::usb2phy_rk3588::enable_host_port_supplies(&mut uart);
         // Bring up the RK3588 USB2 PHY (OTG ports) — without it the DWC3
         // controller can't sense a USB2 device (skeleton boot does no USB init;
         // DWC3 init() only clears the UTMI suspend bit, not the PHY GRF state).
@@ -2985,6 +3025,38 @@ pub extern "C" fn kmain() -> ! {
         let _ = &mut uart;
         false
     };
+    // Orange Pi 5 Plus second HDMI output (2026-12-16, BOARD-UNVERIFIED):
+    // mirror the console HDMI0 now shows onto HDMI TX1 when a monitor is on it.
+    // Only after HDMI0 has a live plane (the mirror clones it); with HPD low
+    // only TX1 clocks/pins/GRF routing are touched. `hdmi1 on|off|status` at
+    // the console.
+    #[cfg(all(feature = "board-orangepi-5-plus", feature = "soc-rk3588"))]
+    if _native_hdmi_ready {
+        let s = drivers::hdmi1_rk3588::bring_up();
+        uart.write("nexusai: HDMI1: ".as_bytes());
+        uart.write_line(drivers::hdmi1_rk3588::state_text(s));
+    }
+
+    // Orange Pi 5 Plus full image (2026-12-19, owner decision): the vendor SPL
+    // hands over no plane, so the inherit above found nothing and the screen
+    // stayed black until the console prompt.  Set the mode here instead (see
+    // `hdmi_hotplug_rk3588::boot_first_probe` for the crash-gate note).
+    // After the HDMI1 block on purpose: the second output is not brought up
+    // from this path.  BOARD-UNVERIFIED.
+    #[cfg(all(
+        feature = "board-local-llm",
+        feature = "board-orangepi-5-plus",
+        not(feature = "board-orangepi-5b"),
+        any(feature = "display-native-rk3588", feature = "display-native-rk3588s")
+    ))]
+    let _native_hdmi_ready =
+        _native_hdmi_ready || drivers::hdmi_hotplug_rk3588::boot_first_probe(&mut uart);
+    // 2026-12-19: name the boot step that latches an SError (the 5 Plus
+    // BL31 panic at the SD clock SMC).
+    #[cfg(all(target_os = "none", feature = "soc-rk3588"))]
+    if arch::aarch64::serror_pending() {
+        uart.write_line("nexusai: serror: pending after display bring-up");
+    }
 
     // Mali-G610 (Valhall CSF) GPU M0 walking-skeleton bring-up + compute self-test.
     // Gated on mali-csf (implies gpu-mali-rk3588) and the bare-metal target.
@@ -2993,6 +3065,10 @@ pub extern "C" fn kmain() -> ! {
     #[cfg(all(feature = "mali-csf", target_os = "none"))]
     {
         let _ = drivers::mali::init(&mut uart);
+    }
+    #[cfg(all(target_os = "none", feature = "soc-rk3588"))]
+    if arch::aarch64::serror_pending() {
+        uart.write_line("nexusai: serror: pending after gpu bring-up");
     }
 
     // Initialize virtio-input devices (tablet/keyboard) after VGA so we can set
@@ -3560,6 +3636,12 @@ pub extern "C" fn kmain() -> ! {
     if let Some(note) = kernel::font_cli::boot_init() {
         kernel::console_log::status_note(&note);
     }
+    // Bluetooth (2026-12-19): off unless an Admin saved `bt on` or the
+    // image was built with it on.
+    #[cfg(feature = "bluetooth")]
+    if let Some(note) = kernel::bt_svc::boot_init() {
+        kernel::console_log::status_note(note);
+    }
     if drivers::vga::status().mmio_enabled {
         boot_info(&mut uart, "nexusai: vga mmio output enabled");
     } else {
@@ -3710,18 +3792,44 @@ pub extern "C" fn kmain() -> ! {
         uart.write_line("nexusai: fs failed creating /etc");
     }
 
+    // 2026-12-17 (5 Plus first boot; the operator answered "???"): a MISSING
+    // signed manifest is the normal state of a card nobody has provisioned,
+    // yet it printed `pin table invalid` / `revoke table invalid` - the same
+    // words as a manifest that exists and fails to read, parse or verify.
+    // The posture is unchanged and identical in both cases (the loaders have
+    // already cleared the table and forced strict pinning, so no mTLS client
+    // is accepted until a signed manifest or a trust bundle grants one); only
+    // the words now say which, and a real failure names its reason.  The
+    // `Ok(0)` line used to say "permissive mode", which a loaded manifest
+    // never is: the loader forces strict on success as well.  Both missing
+    // cases keep their security-log row (reason `*-absent`, not `invalid-*`).
     match kernel::tls::load_client_cert_pins_from_fs() {
         Ok(0) => boot_info(
             &mut uart,
-            "nexusai: tls client pin table empty (permissive mode)",
+            "nexusai: tls client pin table empty (signed; no pinned client - only a trust bundle can admit one)",
         ),
         Ok(n) => {
             if n > 0 {
                 boot_info(&mut uart, "nexusai: tls client pin table loaded");
             }
         }
-        Err(_) => {
-            uart.write_line("nexusai: tls client pin table invalid");
+        Err(kernel::tls::PIN_MANIFEST_MISSING) => {
+            uart.write_line(
+                "nexusai: tls client pin table: none configured (no mTLS client accepted until a trust bundle or signed pin manifest grants one)",
+            );
+            kernel::logging::log_security(
+                timer.ticks(),
+                "tls",
+                "client-pin-load",
+                kernel::tls::CLIENT_CERT_PIN_PATH,
+                kernel::logging::LogOutcome::Failure,
+                "pin-file-absent",
+            );
+        }
+        Err(reason) => {
+            uart.write_line(&alloc::format!(
+                "nexusai: tls client pin table invalid ({reason})"
+            ));
             kernel::logging::log_security(
                 timer.ticks(),
                 "tls",
@@ -3736,8 +3844,23 @@ pub extern "C" fn kmain() -> ! {
     match kernel::tls::load_revoked_client_certs_from_fs() {
         Ok(0) => boot_info(&mut uart, "nexusai: tls client revoke table empty"),
         Ok(_) => boot_info(&mut uart, "nexusai: tls client revoke table loaded"),
-        Err(_) => {
-            uart.write_line("nexusai: tls client revoke table invalid");
+        Err(kernel::tls::REVOKE_MANIFEST_MISSING) => {
+            uart.write_line(
+                "nexusai: tls client revoke table: none configured (local revocation list empty)",
+            );
+            kernel::logging::log_security(
+                timer.ticks(),
+                "tls",
+                "client-revoke-load",
+                kernel::tls::CLIENT_CERT_REVOKE_PATH,
+                kernel::logging::LogOutcome::Failure,
+                "revoke-file-absent",
+            );
+        }
+        Err(reason) => {
+            uart.write_line(&alloc::format!(
+                "nexusai: tls client revoke table invalid ({reason})"
+            ));
             kernel::logging::log_security(
                 timer.ticks(),
                 "tls",
@@ -3872,9 +3995,25 @@ pub extern "C" fn kmain() -> ! {
             kernel::identity_material::scheme_label(scheme)
         ));
     } else {
+        // 2026-12-17: `not-provisioned` is the normal state of every image
+        // `make flash` builds - the identity is build-time only (branding
+        // `tls_key_pem` / `tls_cert_pem` or the env overrides) and no board
+        // recipe embeds one - so that case says how to get one, in the words
+        // `servers diagnose` already uses.  The other labels are faults in
+        // material that WAS embedded and keep the bare line.  The prefix is
+        // unchanged: tools/qemu_harness/scenarios/cli.py greps
+        // `tls-identity: not-provisioned`.
+        let next_step = if tls_identity
+            == kernel::device_identity::TlsIdentityStatus::NotProvisioned
+        {
+            " (none built in: rebuild with NEXUSAI_TLS_KEY_PEM_PATH + NEXUSAI_TLS_CERT_PEM_PATH, docs/security/KEY_ROLES.md)"
+        } else {
+            ""
+        };
         uart.write_line(&alloc::format!(
-            "tls-identity: {} - TLS listeners will refuse handshakes",
-            tls_identity.label()
+            "tls-identity: {} - TLS listeners will refuse handshakes{}",
+            tls_identity.label(),
+            next_step
         ));
         kernel::logging::log_security(
             timer.ticks(),
@@ -4160,6 +4299,8 @@ pub extern "C" fn kmain() -> ! {
                 Some("2") if !kernel::llm_engine::BOARD_MOE_BLOB_LBA_STR.is_empty() => 2,
                 Some("3") if !kernel::llm_engine::BOARD_MOE2_BLOB_LBA_STR.is_empty() => 3,
                 Some("4") if !kernel::llm_engine::BOARD_MOE3_BLOB_LBA_STR.is_empty() => 4,
+                #[cfg(feature = "board-orangepi-5-plus")]
+                Some("5") if !kernel::llm_engine::BOARD_QWEN3_BLOB_LBA_STR.is_empty() => 5,
                 _ => 0,
             };
             let registered = kernel::llm_runtime::register_model_volatile(
@@ -4190,7 +4331,10 @@ pub extern "C" fn kmain() -> ! {
             }
             // Extra MoE quant slots (2026-11-11): Q3S at slot 3, Q4 at
             // slot 4 when the image build staged them — same
-            // registered-never-selected contract as slot 2.
+            // registered-never-selected contract as slot 2.  The registry
+            // cap must cover slot 4 (it did not until 2026-12-17: the Q4
+            // pack was staged but never registered).
+            const _: () = assert!(kernel::llm_runtime::MAX_MODEL_SLOTS > 4);
             for (slot, lba_str, path) in [
                 (
                     3,
@@ -4212,8 +4356,29 @@ pub extern "C" fn kmain() -> ! {
                         now_ticks,
                     );
                     if !ok {
-                        uart.write_line("nexusai: board llm moe slot seed failed (extra slot)");
+                        uart.write_line(&alloc::format!(
+                            "nexusai: board llm moe slot seed failed (slot {slot}, {path})"
+                        ));
                     }
+                }
+            }
+            // Qwen3-4B at slot 5 (2026-12-19, owner: Orange Pi 5 Plus only).
+            // A 2.85 GiB dense pack that runs CPU-only; the 5B's 8 GB cannot
+            // hold it beside the primary, so no other board registers it even
+            // if a build bakes the LBA.  Registered, not selected:
+            // `llm model select 5 && llm open selected`.
+            #[cfg(feature = "board-orangepi-5-plus")]
+            if !kernel::llm_engine::BOARD_QWEN3_BLOB_LBA_STR.is_empty() {
+                const _: () = assert!(kernel::llm_runtime::MAX_MODEL_SLOTS > 5);
+                let ok = kernel::llm_runtime::register_model_volatile(
+                    5,
+                    kernel::llm_engine::BOARD_QWEN3_BLOB_PATH,
+                    kernel::llm_runtime::ModelProfile::Small,
+                    4096,
+                    now_ticks,
+                );
+                if !ok {
+                    uart.write_line("nexusai: board llm qwen3 slot seed failed (slot 5)");
                 }
             }
             let selected = kernel::llm_runtime::select_model_volatile(primary_slot, now_ticks);
@@ -5161,13 +5326,23 @@ pub extern "C" fn kmain() -> ! {
     // the NIC (clocks/pinmux/GRF/PHY-reset were programmed by
     // cru_rk3588::enable_all_peripherals → enable_gmac1, which is a hard
     // prerequisite — GMAC MMIO with gated clocks stalls the bus).
-    #[cfg(all(feature = "soc-rk3588", feature = "net-gmac-rk3588"))]
+    // Orange Pi 5 Plus (2026-12-16): the two RTL8125B on PCIe x1 + the
+    // RTL8852BE Wi-Fi (`net::dual_nic`). Until this date the 5 Plus fell
+    // into the skip below, so the Ethernet driver never ran (board: `net
+    // status` showed both ports "not probed").
+    #[cfg(all(
+        feature = "soc-rk3588",
+        any(feature = "net-gmac-rk3588", feature = "board-orangepi-5-plus")
+    ))]
     let net_up = kernel::net::init([0, 0, 0, 0]);
     // On real RK3588 silicon without the GMAC feature the virtio-net probe
     // targets QEMU-virt MMIO addresses that don't exist on the board and
     // fault/hang. Skip it; all net services below live in this `if`, so they
     // are correctly skipped when net is down.
-    #[cfg(all(feature = "soc-rk3588", not(feature = "net-gmac-rk3588")))]
+    #[cfg(all(
+        feature = "soc-rk3588",
+        not(any(feature = "net-gmac-rk3588", feature = "board-orangepi-5-plus"))
+    ))]
     let net_up = {
         boot_info(
             &mut uart,
@@ -5636,11 +5811,24 @@ pub extern "C" fn kmain() -> ! {
             uart.write_line("");
             uart.write_line(&note);
         }
+        // Bluetooth (2026-12-19): a link that ended, a device asking to be
+        // paired, a saved pairing the device no longer accepts.
+        #[cfg(feature = "bluetooth")]
+        while let Some(note) = kernel::bt_svc::take_notice() {
+            uart.write_line("");
+            uart.write_line(&note);
+        }
         // Background `shot` / `rec screen` results (2026-11-30): the verb
         // returned at once so the console stayed usable; say when it ends.
         while let Some(note) = kernel::screen_capture::take_notice() {
             uart.write_line("");
             uart.write_line(&note);
+        }
+        // Detection's HDMI stream stopped (2026-12-16): said once here, not
+        // from the pump; `detect status` keeps showing `src=lost`.
+        if let Some(note) = kernel::det_svc::take_notice() {
+            uart.write_line("");
+            uart.write_line(note);
         }
         // Screensaver on the idle logo screen (2026-12-06): until now only
         // the WM run loop drew it, so an idle board never showed one.

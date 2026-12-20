@@ -311,7 +311,7 @@ impl StoreFlag {
 
 /// True when the text `parts` (joined) look like they carry a credential:
 /// a `--by <user> <password> <code>` sign-in anywhere, or a line whose verb
-/// always takes one (`user`, `usb`, `wifi configure`, `llm remote key`,
+/// always takes one (`user`, `usb`, `wifi configure|connect|enterprise`, `llm remote key`,
 /// `cloud mount`, `group key`).  Level-3 capture drops such text whole
 /// (security review 2026-12-09): the console dispatcher already withholds
 /// these lines, but agent steps and journal reasons reach `text` by other
@@ -323,7 +323,7 @@ pub fn carries_sign_in(parts: &[&[u8]]) -> bool {
     // No allocation (called on every capture): stream the bytes, keep the
     // last four for `--by` and the first three words in fixed buffers.
     let mut last = [0u8; 4];
-    let mut words = [[0u8; 9]; 3];
+    let mut words = [[0u8; 10]; 3];
     let mut lens = [0usize; 3];
     let mut word = 0usize;
     let mut in_word = false;
@@ -339,14 +339,14 @@ pub fn carries_sign_in(parts: &[&[u8]]) -> bool {
             }
         } else if word < 3 {
             in_word = true;
-            if lens[word] < 9 {
+            if lens[word] < 10 {
                 words[word][lens[word]] = b;
             }
             lens[word] += 1;
         }
     }
     let w = |i: usize| -> &[u8] {
-        if lens[i] <= 9 {
+        if lens[i] <= 10 {
             &words[i][..lens[i]]
         } else {
             b""
@@ -354,7 +354,7 @@ pub fn carries_sign_in(parts: &[&[u8]]) -> bool {
     };
     let (first, second, third) = (w(0), w(1), w(2));
     matches!(first, b"user" | b"usb")
-        || (first == b"wifi" && second == b"configure")
+        || (first == b"wifi" && matches!(second, b"configure" | b"connect" | b"enterprise"))
         || (first == b"llm" && second == b"remote" && third == b"key")
         || (first == b"cloud" && second == b"mount")
         || (first == b"group" && second == b"key")

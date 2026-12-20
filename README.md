@@ -88,10 +88,12 @@ Patient data shown is simulated or synthetic.
 
 ## Put it on a board
 
-The Orange Pi 5B (RK3588S) is the board it runs on today.
+The Orange Pi 5B (RK3588S) and the Orange Pi 5 Plus (RK3588) are the boards
+it runs on today.
 
 ```bash
 make flash BOARD=orangepi-5b DEV=1
+make flash BOARD=orangepi-5-plus DEV=1   # dual boot from the SD card, same models as the 5B
 ```
 
 This builds the image, finds your SD card, asks before it writes and verifies
@@ -103,7 +105,8 @@ the write. Add `MODELS=0` for a small kernel-only image. Details are in the
 | --- | --- |
 | QEMU `virt` | Reference platform; most tests run here |
 | Orange Pi 5B | Boots and runs on hardware |
-| Orange Pi 5 Plus, 5 Ultra, AI Station | Board profiles, not yet run on hardware |
+| Orange Pi 5 Plus | Boots on hardware from the SD card; HDMI input and camera streaming work |
+| Orange Pi 5 Ultra, AI Station | Board profiles, not yet run on hardware |
 | Raspberry Pi, Arduino Ventuno Q, TI AM62x | Early scaffolds |
 
 ## Build something

@@ -72,6 +72,16 @@ repos:
         files: ^(crates/nxcert-bundle/zt_scopes\.json|server/certsvc/src/zt_scopes\.rs|src/kernel/(session|fhir)\.rs|tools/gen_zt_scope_table\.py)$
         pass_filenames: false
 
+      # Board tables (2026-12-16): src/boards/<board>.rs are generated from
+      # the board DTBs in assets/boards/; a hand edit or a new DTB without a
+      # regeneration fails here (IEC 62304 8.1.2 configuration items).
+      - id: board-tables
+        name: board hardware tables (fresh vs their DTBs)
+        entry: python3 tools/gen_board_desc.py --check
+        language: system
+        files: ^(assets/boards/.*|src/boards/.*\.rs|tools/gen_board_desc\.py)$
+        pass_filenames: false
+
       - id: cargo-check
         name: cargo check (aarch64-unknown-none, no default features)
         entry: cargo check --target aarch64-unknown-none --no-default-features

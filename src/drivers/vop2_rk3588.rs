@@ -248,6 +248,16 @@ const VP0_BG_MIX_CTRL: usize = 0x06e0;
 const SMART_DLY_NUM: usize = 0x06f8;
 const ESMART0_WIN_DLY: u32 = 23; // rk3588 Esmart0 win_data.dly[VOP2_DLY_MODE_DEFAULT]
 const VP0_BG_DLY: u32 = 0x34; // petabyt dp_bg_mix_ctrl=0x34000000 (full-chain tap, port_mux=7)
+/// VP0's own background delay for [`set_mode`] (2026-12-17, 5 Plus board: a
+/// vertical stripe at the LEFT of a full-screen 4K camera picture, "offset
+/// issue" - the picture sat a few pixels right of the active area).  The
+/// vendor formula above with OUR routing: VP0 taps the full chain
+/// (OVL_PORT_SEL port_mux = 7 = nr_mixers), so bg_ovl_dly = (7 - 7) << 1 = 0
+/// and bg_dly = VP0's pre_scan_max_dly = 54 (mainline rk3588_vop_video_ports
+/// vp0 `pre_scan_max_dly = { 76, 65, 65, 54 }`, sdr2sdr).  The 0x34 = 52
+/// taken from petabyt is VP2's value (its pre_scan_max_dly is 52; petabyt
+/// drives VP2), two core cycles short on VP0.  BOARD-UNVERIFIED.
+const VP0_BG_DLY_SET_MODE: u32 = 54;
 const PORT_MUX_MASK: u32 = 0xf;
 const LAYER_SEL_PORT_SHIFT: u32 = 16;
 const LAYER_SEL_PORT_MASK: u32 = 0x3;
@@ -356,6 +366,32 @@ pub const T_1080P60: Timing = Timing {
     sync_pol: 0,
 };
 
+/// Per-VP interrupt raw status / clear (Linux rockchip_vop2_reg.h
+/// `RK3568_VP_INT_RAW_STATUS(vp)` = 0xAC + vp * 0x10, `_INT_CLR` = 0xA4 +
+/// vp * 0x10, hiword write-enable) and POST_BUF_EMPTY_INTR = bit 6
+/// (rockchip_drm_vop2.h).  The raw bit latches whether or not the
+/// interrupt is enabled.
+const VP_INT_CLR0: usize = 0x00A4;
+const VP_INT_RAW0: usize = 0x00AC;
+const POST_BUF_EMPTY: u32 = 1 << 6;
+
+/// Which video ports reported a post-buffer-empty (scanout underrun) since
+/// the last call, as a bit mask (bit n = VP n); clears what it reports
+/// (2026-12-17, diagnosing a stripe seen only during a 4K60 camera stream).
+pub fn post_buf_empty_take() -> u32 {
+    let mut mask = 0;
+    for vp in 0..4 {
+        if r(VP_INT_RAW0 + vp * 0x10) & POST_BUF_EMPTY != 0 {
+            w(
+                VP_INT_CLR0 + vp * 0x10,
+                (POST_BUF_EMPTY << 16) | POST_BUF_EMPTY,
+            );
+            mask |= 1 << vp;
+        }
+    }
+    mask
+}
+
 #[inline]
 fn w(off: usize, val: u32) {
     unsafe { ((VOP2_BASE + off) as *mut u32).write_volatile(val) }
@@ -408,6 +444,26 @@ pub fn probe_esmart0() -> [u32; 9] {
         r(ESMART0_REGION0_SCL_CTRL), // expect 0x44 (scaler datapath on)
         r(ESMART0_CTRL0),            // expect 0x04 (csc mode)
     ]
+}
+
+/// Size the main window (Esmart0, [`set_mode_src`]) is DRAWN at while the
+/// window scaler enlarges it to the screen mode: `(w << 16) | h`, 0 = drawn
+/// at the mode's own size (2026-12-18, `vop2_planes::render_source`).
+static PRIMARY_SRC: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `Some((w, h))` while the main window is drawn smaller than the screen
+/// mode and scaled up by the window.  Everything that places ANOTHER window
+/// in screen coordinates (hardware cursor, progress bar, video overlay)
+/// refuses while this is set - their callers fall back to drawing into the
+/// picture - because their positions and sizes are given in picture pixels,
+/// which are no longer screen pixels.  The HDMI1 clone is a 1:1 window on
+/// the same buffer and needs no change: it reads the drawn size from
+/// `probe_uboot_plane`.
+pub fn primary_source() -> Option<(u32, u32)> {
+    match PRIMARY_SRC.load(core::sync::atomic::Ordering::Acquire) {
+        0 => None,
+        v => Some((v >> 16, v & 0xFFFF)),
+    }
 }
 
 /// Inherited plane left live by Rockchip U-Boot: its visible size, row stride
@@ -511,11 +567,25 @@ pub fn probe_uboot_plane() -> Option<UbootPlane> {
         if base == video_base {
             continue;
         }
+        // A scaled main window (2026-12-18): DSP_INFO is the SCREEN size, but
+        // every caller sizes a buffer or a blit from this answer - the flip
+        // chain, the Mali and RGA present, glaccel.  Reporting the 4K screen
+        // for a 1080p buffer would have them write four times past its end.
+        // Report the size the buffer is drawn at (ACT_INFO, as recorded).
+        let fix = |mut p: UbootPlane| {
+            if base == 0x1800 {
+                if let Some((sw, sh)) = primary_source() {
+                    p.width = sw as usize;
+                    p.height = sh as usize;
+                }
+            }
+            p
+        };
         if let Some(p) = try_layout(base, &SMART_LAYOUT) {
-            return Some(p);
+            return Some(fix(p));
         }
         if let Some(p) = try_layout(base, &ESMART_LAYOUT) {
-            return Some(p);
+            return Some(fix(p));
         }
     }
     None
@@ -528,7 +598,323 @@ pub fn probe_uboot_plane() -> Option<UbootPlane> {
 pub fn repoint_plane_fb(yrgb_off: usize, fb: usize) {
     crate::kernel::memory::dma_pa_assert(fb as u64);
     w(yrgb_off, fb as u32);
+    // HDMI1 mirror (2026-12-16): the VP1 clone window scans the SAME buffer, so
+    // a flip of the live plane is a flip of the clone too, in the same commit.
+    // No clone active (every build but a 5 Plus with `hdmi1 on`) = one atomic
+    // load, no extra MMIO — the HDMI0 path is unchanged.
+    let clone = CLONE_WIN_BASE.load(HwOrdering::Acquire);
+    if clone != 0 && CLONE_LIVE_YRGB.load(HwOrdering::Acquire) == yrgb_off {
+        w(clone + 0x14, fb as u32);
+    }
     cfg_done();
+}
+
+// ── HDMI1 mirror: a second window on VP1 scanning the live framebuffer ──────
+// 2026-12-16, Orange Pi 5 Plus, BOARD-UNVERIFIED. Mainline sources:
+// `rockchip_vop2_reg.c` (rk3588_set_intf_mux HDMI1 branch, rk3588_vop_win_data,
+// RK3568_VP_BG_MIX_CTRL) and `rockchip_drm_vop2.h` register fields:
+//   DSP_IF_EN   RK3588_SYS_DSP_INFACE_EN_HDMI1 = BIT(5),
+//               RK3588_SYS_DSP_INFACE_EN_EDP_HDMI1_MUX = GENMASK(19, 18) (= VP id)
+//   DSP_IF_CTRL RK3588_DSP_IF_EDP_HDMI1_DCLK_DIV = GENMASK(21, 20),
+//               RK3588_DSP_IF_EDP_HDMI1_PCLK_DIV = GENMASK(22, 22)
+//   VOP_GRF CON2 BIT(4) = HDMITX1 enable; VO1_GRF CON0 GENMASK(8, 7) = HDMI1
+//   sync polarity (HDMI0's are BIT(1) and GENMASK(6, 5), as set_mode writes).
+//   VP1 registers at 0xC00 + 1*0x100; BG_MIX_CTRL(vp) = 0x6E0 + vp*4.
+// The divider VALUES copy what set_mode writes for HDMI0 (dclk 2, pclk 1 at
+// 8 bpc, 148.5 MHz): the HDMI1 fields have the same meaning, the numbers are
+// this project's HDMI0 choice, not read from mainline's rk3588_calc_cru_cfg.
+// The clone is an Esmart window (`program_window`'s layout). Esmart0 = base
+// 0x1800, layer id 2, AXI ids 0x0a/0x0b; Esmart1 = base 0x1a00, layer id 3,
+// AXI ids 0x0c/0x01 (mainline win_data; NOTE `vop2_planes::layer_sel_id` gives
+// Esmart1 = 6, which disagrees with mainline - this path uses mainline's ids
+// via `vop2_mix_plan` and leaves the older table alone). Both use
+// win_data.dly[default] = 23, in SMART_DLY_NUM [7:0] / [15:8].
+static CLONE_WIN_BASE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static CLONE_LIVE_YRGB: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// The VP1 window scans a framebuffer of its own (extended display), not the
+/// console plane.
+static CLONE_OWN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+const VP1_BASE: usize = 0x0D00;
+const VP1_BG_MIX_CTRL: usize = 0x06e4;
+const RK3588_HDMI1_EN_SHIFT: u32 = 5;
+const RK3588_HDMI_EDP1_MUX_SHIFT: u32 = 18;
+const HDMI_EDP1_DCLK_DIV_SHIFT: u32 = 20;
+const HDMI_EDP1_PIXCLK_DIV_SHIFT: u32 = 22;
+const RK3588_GRF_HDMITX1_ENABLE_SHIFT: u32 = 4;
+const HDMI1_SYNC_POL_SHIFT: u32 = 7;
+const RK3588_GRF_VO1_CON6: usize = 0x0018;
+const RK3588_HPD_HDMI1_IO_EN: u32 = 1 << 13;
+const RK3588_HDMI1_GRANT_SEL: u32 = 1 << 12;
+
+/// Why the VP1 clone could not be set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloneErr {
+    /// No live console plane to mirror (nothing scanning on HDMI0).
+    NoLivePlane,
+    /// Esmart0 and Esmart1 are both taken (live plane, video overlay, enabled).
+    NoFreeWindow,
+    /// VP1 already composites another window - never stolen.
+    Vp1Busy,
+}
+
+/// Clone window currently on VP1 (VOP2 register offset of its CTRL0), if any.
+pub fn hdmi1_clone_window() -> Option<usize> {
+    match CLONE_WIN_BASE.load(HwOrdering::Acquire) {
+        0 => None,
+        b => Some(b),
+    }
+}
+
+/// HDMI1 DDC + HPD io-path in the GRFs (no VOP2 register): VO1_CON6
+/// SCLIN/SDAIN/MODE/I2S_SEL (mainline `dw_hdmi_qp_rk3588_io_init` writes CON6
+/// for port 1 where port 0 uses CON3), SYS_GRF SOC_CON7 `HPD_HDMI1_IO_EN`
+/// BIT(13), VO1_CON9 `HDMI1_GRANT_SEL` BIT(12). Hiword-masked, touches only
+/// HDMI1 bits, idempotent. Needed before the HDMI1 HPD level or EDID can be read.
+pub fn init_hdmi1_ddc_hpd_path() {
+    grf_hiword_write(
+        VO1_GRF_BASE,
+        RK3588_GRF_VO1_CON6,
+        RK3588_SCLIN_MASK | RK3588_SDAIN_MASK | RK3588_MODE_MASK | RK3588_I2S_SEL_MASK,
+        RK3588_SCLIN_MASK | RK3588_SDAIN_MASK | RK3588_MODE_MASK | RK3588_I2S_SEL_MASK,
+    );
+    grf_hiword_write(
+        SYS_GRF_BASE,
+        RK3588_GRF_SOC_CON7,
+        RK3588_HPD_HDMI1_IO_EN,
+        RK3588_HPD_HDMI1_IO_EN,
+    );
+    grf_hiword_write(
+        VO1_GRF_BASE,
+        RK3588_GRF_VO1_CON9,
+        RK3588_HDMI1_GRANT_SEL,
+        RK3588_HDMI1_GRANT_SEL,
+    );
+}
+
+/// Put a clone of the live console plane on VP1 and route VP1 -> HDMI1 at
+/// timing `t`. Prerequisites (caller, `hdmi1_rk3588`): VOP2 clocks on
+/// (`cru_rk3588::enable_vop2`), dclk_vop1 parented on HDPTX1's PLL and that PLL
+/// locked. The clone shows the top-left `min(live, t)` rectangle at 1:1 - no
+/// scaler, so a live plane larger than `t` is cropped, a smaller one sits on the
+/// black VP1 background. Everything is committed by ONE `cfg_done`.
+pub fn hdmi1_clone_on(t: &Timing) -> Result<usize, CloneErr> {
+    hdmi1_window_on(t, None)
+}
+
+/// A framebuffer of its own for the HDMI1 window (the extended display,
+/// 2026-12-18): XRGB8888, physically contiguous, below 4 GiB.
+#[derive(Clone, Copy)]
+pub struct OwnFb {
+    pub phys: usize,
+    pub width: u32,
+    pub height: u32,
+    /// Row length in pixels.
+    pub stride: u32,
+}
+
+/// [`hdmi1_clone_on`] with a choice of what the VP1 window scans: `None` =
+/// the live console plane (mirror, follows its page flips), `Some` = a
+/// framebuffer of its own (extended display; flips only by
+/// [`hdmi1_window_flip`], needs no picture on HDMI0).  Same register
+/// sequence either way - only the address, size and stride differ.
+/// BOARD-UNVERIFIED.
+pub fn hdmi1_window_on(t: &Timing, own: Option<OwnFb>) -> Result<usize, CloneErr> {
+    use crate::drivers::vop2_mix_plan as plan;
+    let live = probe_uboot_plane();
+    if own.is_none() && live.is_none() {
+        return Err(CloneErr::NoLivePlane);
+    }
+    if let Some(o) = own {
+        crate::kernel::memory::dma_pa_assert(o.phys as u64);
+    }
+    // No live plane (extend only): 0 matches no candidate window.
+    let live_base = live.as_ref().map_or(0, |l| l.yrgb_off & !0x1ff);
+    let video_base = VIDEO_WIN_BASE.load(HwOrdering::Acquire);
+    let existing = CLONE_WIN_BASE.load(HwOrdering::Acquire);
+    // (base, mainline layer id, ctrl1 axi ids, dly shift in SMART_DLY_NUM)
+    let candidates: [(usize, u32, u32, u32); 2] = [
+        (0x1800, 2, (0x0a << 4) | (0x0b << 12), 0),
+        (0x1a00, 3, (0x0c << 4) | (0x01 << 12), 8),
+    ];
+    let mut pick = None;
+    for c in candidates {
+        let enabled = r(c.0 + 0x10) & 1 != 0;
+        if c.0 == live_base || c.0 == video_base || (enabled && c.0 != existing) {
+            continue;
+        }
+        pick = Some(c);
+        break;
+    }
+    let Some((base, layer_id, axi_ids, dly_shift)) = pick else {
+        return Err(CloneErr::NoFreeWindow);
+    };
+    let Some((ls, ps)) = plan::plan_move(r(OVL_LAYER_SEL), r(OVL_PORT_SEL), layer_id, Some(1))
+    else {
+        return Err(CloneErr::Vp1Busy);
+    };
+
+    // ── VP1 timing (set_mode PHASE 2 shape, VP1 register block) ──
+    let htotal = t.hact + t.hfp + t.hsync + t.hbp;
+    let hact_st = t.hsync + t.hbp;
+    let hact_end = hact_st + t.hact;
+    let vtotal = t.vact + t.vfp + t.vsync + t.vbp;
+    let vact_st = t.vsync + t.vbp;
+    let vact_end = vact_st + t.vact;
+    w(VP1_BASE + VP_DSP_HTOTAL_HS_END, (htotal << 16) | t.hsync);
+    w(VP1_BASE + VP_DSP_HACT_ST_END, (hact_st << 16) | hact_end);
+    w(VP1_BASE + VP_DSP_VTOTAL_VS_END, (vtotal << 16) | t.vsync);
+    w(VP1_BASE + VP_DSP_VACT_ST_END, (vact_st << 16) | vact_end);
+    w(VP1_BASE + VP_DSP_BG, 0); // black around a smaller clone
+    let pre_scan = 40 + t.hact / 2 - 1;
+    // 999 at 1080p (the value this path was written with) = 40 + hact / 2
+    // - 1, the shape of set_mode's VP0 line; other modes scale with hact
+    // (2026-12-18, HDMI1 at the monitor's own mode).
+    w(VP1_BASE + VP_PRE_SCAN_HTIMING, (pre_scan << 16) | t.hsync);
+    w(VP1_BASE + VP_POST_DSP_HACT_INFO, (hact_st << 16) | hact_end);
+    w(VP1_BASE + VP_POST_DSP_VACT_INFO, (vact_st << 16) | vact_end);
+    w(
+        VP1_BASE + VP_POST_SCL_FACTOR_YRGB,
+        (POST_SCL_IDENTITY << 16) | POST_SCL_IDENTITY,
+    );
+    w(VP1_BASE + VP_POST_SCL_CTRL, 0);
+    w(VP1_BASE + VP_DSP_CTRL, 0x0000_000F); // OUT_MODE AAAA, standby off
+    update(VP1_BASE + VP_CLK_CTRL, 0xf, 0x2);
+    w(VP1_BASE + VP_BCSH_CTRL, 0);
+    w(VP1_BASE + VP_BCSH_COLOR, 0);
+    // DSP_IF_POL bit28 (immediate commit of the IF block) as an RMW: HDMI0's
+    // live path wrote it already; a plain write here would clear HDMI0's bits.
+    update(DSP_IF_POL, IF_CTRL_REG_DONE_IMD, IF_CTRL_REG_DONE_IMD);
+    update(
+        DSP_IF_CTRL,
+        (0x3 << HDMI_EDP1_DCLK_DIV_SHIFT) | (0x1 << HDMI_EDP1_PIXCLK_DIV_SHIFT),
+        (2 << HDMI_EDP1_DCLK_DIV_SHIFT) | (1 << HDMI_EDP1_PIXCLK_DIV_SHIFT),
+    );
+    update(VP1_BG_MIX_CTRL, 0xFF << 24, VP0_BG_DLY << 24);
+    let line_flag = (vact_end & LINE_FLAG_NUM_MASK) | ((vact_end & LINE_FLAG_NUM_MASK) << 16);
+    w(VP_LINE_FLAG + 4, line_flag); // VP1 line flag (0x70 + vp*4), irq-free
+
+    // ── clone window (program_window's Esmart sequence) ──
+    let (src_w, src_h, src_stride, fb, follow) = match (own, live.as_ref()) {
+        (Some(o), _) => (o.width, o.height, o.stride, o.phys as u32, 0),
+        (None, Some(l)) => (
+            l.width as u32,
+            l.height as u32,
+            l.stride as u32,
+            r(l.yrgb_off),
+            l.yrgb_off,
+        ),
+        (None, None) => return Err(CloneErr::NoLivePlane),
+    };
+    let w_px = src_w.min(t.hact).max(1);
+    let h_px = src_h.min(t.vact).max(1);
+    w(base + 0x34, 0); // REGION0_SCL_FACTOR_YRGB
+    w(base + 0x30, ESMART0_SCL_CTRL_IDENTITY);
+    w(base + 0x04, axi_ids); // CTRL1
+    update(base + 0x08, 1 << 1, 0); // AXI_CTRL: axi bus id 0
+    w(base + 0x10, 0); // REGION0_CTRL: format 0 (XRGB8888), not yet enabled
+    w(base + 0x1c, src_stride);
+    w(base + 0x14, fb);
+    w(base + 0x20, ((h_px - 1) << 16) | (w_px - 1));
+    w(base + 0x24, ((h_px - 1) << 16) | (w_px - 1));
+    w(base + 0x28, 0);
+    w(base, 0); // CTRL0
+    wm(base + 0x10, 1, 1); // WIN_EN (hiword-masked)
+    update(
+        SMART_DLY_NUM,
+        0xFF << dly_shift,
+        ESMART0_WIN_DLY << dly_shift,
+    );
+
+    // ── routing: window -> VP1, VP1 -> HDMI1 ──
+    update(
+        OVL_CTRL,
+        OVL_PORT_MUX_REG_DONE_IMD,
+        OVL_PORT_MUX_REG_DONE_IMD,
+    );
+    w(OVL_LAYER_SEL, ls);
+    w(OVL_PORT_SEL, ps);
+    update(
+        DSP_IF_EN,
+        (1 << RK3588_HDMI1_EN_SHIFT) | (IF_MUX_MASK << RK3588_HDMI_EDP1_MUX_SHIFT),
+        (1 << RK3588_HDMI1_EN_SHIFT) | (1 << RK3588_HDMI_EDP1_MUX_SHIFT),
+    );
+    grf_mask_write(
+        VOP_GRF_BASE,
+        RK3588_GRF_VOP_CON2,
+        1,
+        RK3588_GRF_HDMITX1_ENABLE_SHIFT,
+        1,
+    );
+    grf_mask_write(
+        VO1_GRF_BASE,
+        RK3588_GRF_VO1_CON0,
+        HDMI_SYNC_POL_MASK,
+        HDMI1_SYNC_POL_SHIFT,
+        t.sync_pol,
+    );
+    init_hdmi1_ddc_hpd_path();
+    grf_hiword_write(
+        VO1_GRF_BASE,
+        RK3588_GRF_VO1_CON6,
+        RK3588_COMPRESS_MODE_MASK | RK3588_COLOR_FORMAT_MASK | RK3588_COLOR_DEPTH_MASK,
+        0,
+    );
+    // Extended display: `follow` = 0, so a page flip of the console plane
+    // never repoints this window.
+    CLONE_LIVE_YRGB.store(follow, HwOrdering::Release);
+    CLONE_OWN.store(own.is_some(), HwOrdering::Release);
+    CLONE_WIN_BASE.store(base, HwOrdering::Release);
+    cfg_done();
+    Ok(base)
+}
+
+/// Point the extended display's window at another framebuffer; live at
+/// VP1's next frame boundary ([`wait_flip_latched`]`(1, ..)`).  False when
+/// HDMI1 is not showing a framebuffer of its own.
+pub fn hdmi1_window_flip(fb_phys: usize) -> bool {
+    let base = CLONE_WIN_BASE.load(HwOrdering::Acquire);
+    if base == 0 || !CLONE_OWN.load(HwOrdering::Acquire) {
+        return false;
+    }
+    crate::kernel::memory::dma_pa_assert(fb_phys as u64);
+    w(base + 0x14, fb_phys as u32);
+    cfg_done();
+    true
+}
+
+/// Take the VP1 clone down: window off, out of the chain, HDMI1 interface off,
+/// VP1 to standby. The live plane's VP keeps its windows in order.
+pub fn hdmi1_clone_off() {
+    use crate::drivers::vop2_mix_plan as plan;
+    let base = CLONE_WIN_BASE.swap(0, HwOrdering::AcqRel);
+    CLONE_OWN.store(false, HwOrdering::Release);
+    if base != 0 {
+        wm(base + 0x10, 1, 0); // WIN_EN = 0
+        let layer_id = if base == 0x1800 { 2 } else { 3 };
+        if let Some((ls, ps)) = plan::plan_move(r(OVL_LAYER_SEL), r(OVL_PORT_SEL), layer_id, None) {
+            update(
+                OVL_CTRL,
+                OVL_PORT_MUX_REG_DONE_IMD,
+                OVL_PORT_MUX_REG_DONE_IMD,
+            );
+            w(OVL_LAYER_SEL, ls);
+            w(OVL_PORT_SEL, ps);
+        }
+    }
+    update(DSP_IF_EN, 1 << RK3588_HDMI1_EN_SHIFT, 0);
+    w(VP1_BASE + VP_DSP_CTRL, VP_DSP_STANDBY_EN | 0xF);
+    CLONE_LIVE_YRGB.store(0, HwOrdering::Release);
+    cfg_done();
+}
+
+/// Two VP1 scanline samples ~a few ms apart + DSP_IF_EN, for `hdmi1 status`
+/// (different samples = VP1 is scanning, i.e. dclk_vop1 runs).
+pub fn hdmi1_vp1_probe() -> (u32, u32, u32) {
+    let a = read_vcnt(1);
+    for _ in 0..200_000 {
+        core::hint::spin_loop();
+    }
+    (a, read_vcnt(1), r(DSP_IF_EN))
 }
 
 // ── Page-flip / frame-boundary support (GUI tear-free present, Phase 2) ──────
@@ -641,11 +1027,24 @@ fn esmart_win_params(win: crate::drivers::vop2_planes::WinId) -> Option<(usize, 
 /// `false` for windows not yet wired (Cluster/Smart — HW-ITER). Layer 1 of the
 /// standard VOP2 compositor; consumed by `vop2_commit_planes`.
 pub fn program_window(p: &crate::drivers::vop2_planes::PlaneCfg) -> bool {
-    use crate::drivers::vop2_planes as planes;
     let (base, axi_ids, dly, dly_shift) = match esmart_win_params(p.win) {
         Some(v) => v,
         None => return false,
     };
+    program_window_at(base, axi_ids, 0, dly, dly_shift, p)
+}
+
+/// [`program_window`] for an Esmart-layout window given by its register
+/// base (`p.win` is not read).
+fn program_window_at(
+    base: usize,
+    axi_ids: u32,
+    axi_bus: u32,
+    dly: u32,
+    dly_shift: u32,
+    p: &crate::drivers::vop2_planes::PlaneCfg,
+) -> bool {
+    use crate::drivers::vop2_planes as planes;
     // Esmart region register offsets relative to CTRL0 base (see the const block).
     let ctrl1 = base + 0x04;
     let axi_ctrl = base + 0x08;
@@ -661,7 +1060,20 @@ pub fn program_window(p: &crate::drivers::vop2_planes::PlaneCfg) -> bool {
     w(scl_factor, 0);
     w(scl_ctrl, ESMART0_SCL_CTRL_IDENTITY);
     w(ctrl1, axi_ids);
-    update(axi_ctrl, 1 << 1, 0);
+    // AXI bus of the window's fetch (bit 1).  Esmart0 / Esmart1 are on bus
+    // 0, Esmart2 / Esmart3 on bus 1 with the SAME read ids as Esmart0 /
+    // Esmart1: Esmart2 put on bus 0 fetches with the main window's ids and
+    // the main picture went black (5 Plus, 2026-12-19).
+    update(axi_ctrl, 1 << 1, (axi_bus & 1) << 1);
+    if r(axi_ctrl) & (1 << 1) != (axi_bus & 1) << 1 {
+        // The plain write did not take: this register wants the write mask
+        // (as the window enable does).  A window on the wrong bus is never
+        // switched on.
+        wm(axi_ctrl, 1 << 1, (axi_bus & 1) << 1);
+        if r(axi_ctrl) & (1 << 1) != (axi_bus & 1) << 1 {
+            return false;
+        }
+    }
     // REGION0_CTRL [5:1] = format (0 = ARGB/XRGB8888); WIN_EN (bit0) set last.
     w(region_ctrl, planes::win_format_bits(p.fmt) << 1);
     w(vir, planes::vir_words(p.stride_px));
@@ -781,6 +1193,39 @@ pub fn disable_window(win: crate::drivers::vop2_planes::WinId) -> bool {
     wm(region_ctrl, 1, 0); // WIN_EN = 0 (hiword-masked)
     cfg_done();
     true
+}
+
+/// Raw VOP2 register read/write by offset (bring-up console `vga vop`,
+/// 2026-12-16 5 Plus blue screen). Offsets are bounds-checked to the VOP2
+/// window (0..0x8000, word aligned).
+pub fn peek(off: usize) -> Option<u32> {
+    (off < 0x8000 && off % 4 == 0).then(|| r(off))
+}
+/// See `peek`. Writes the value as given (callers add any hiword mask).
+pub fn poke(off: usize, val: u32) -> bool {
+    // Never a DMA address register (window YRGB/CBR master at block+0x14/0x18,
+    // Esmart regions at +0x30 steps) nor the IOMMU banks: a poke must not be
+    // able to point a display master at arbitrary memory (security review
+    // 2026-12-16). Window blocks span 0x1000..0x2000.
+    // ALLOWLIST (security reviews 2026-12-16): auto-gating, DSP_IF_EN,
+    // SYS_PD_CTRL; the overlay/layer-mix/BG-mix block 0x600..0x700; the four
+    // video-port timing/background blocks 0xC00..0x1000; Esmart0's control
+    // words. Excluded on purpose: the write-back master (0x40..0x5C), every
+    // window address/stride/size register and the IOMMU banks.
+    let allowed = matches!(off, 0x08 | 0x28 | 0x34)
+        || (0x600..0x700).contains(&off)
+        || (0xC00..0x1000).contains(&off)
+        || matches!(off, 0x1800 | 0x1804 | 0x1808 | 0x1810 | 0x1830);
+    if allowed && off % 4 == 0 {
+        w(off, val);
+        true
+    } else {
+        false
+    }
+}
+/// Commit shadowed VOP2 registers (`vga vop done`).
+pub fn commit() {
+    cfg_done();
 }
 
 /// Read the overlay routing registers: `[OVL_CTRL, OVL_LAYER_SEL, OVL_PORT_SEL]`.
@@ -918,11 +1363,21 @@ pub fn add_vp2_overlay_top(win: crate::drivers::vop2_planes::WinId) -> Option<us
         // VP2 has no base layer; can't add an overlay on top of nothing.
         return None;
     }
-    let n = port2_mux + 1; // current number of VP2 layers
-    if n >= 6 {
+    // VP2's span starts after VP0's and VP1's (2026-12-16: the HDMI1 mirror
+    // puts one layer on VP1). With VP0/VP1 idle `ofs` is 0 and this is the
+    // original arithmetic unchanged.
+    let ofs = {
+        let s = crate::drivers::vop2_mix_plan::vp_spans(ps);
+        (s[0].1 + s[1].1) as usize
+    };
+    if port2_mux + 1 <= ofs {
+        return None;
+    }
+    let n = port2_mux + 1 - ofs; // current number of VP2 layers
+    if n >= 6 || port2_mux + 1 > 7 {
         return None; // no free layer slot
     }
-    let new_idx = n; // place overlay on top
+    let new_idx = ofs + n; // place overlay on top
 
     // If the window is already part of the VP2 layer stack, REUSE it: a
     // previous session's teardown (hwcursor_off) only disables the window and
@@ -930,8 +1385,8 @@ pub fn add_vp2_overlay_top(win: crate::drivers::vop2_planes::WinId) -> Option<us
     // what a fresh add would program. No register writes needed — the caller
     // re-enables the window via program_window and rewrites the mixer regs.
     let win_id = win.layer_sel_id();
-    let mut i = 0usize;
-    while i < n {
+    let mut i = ofs;
+    while i < ofs + n {
         if ((ls >> (i * 4)) & 0xf) == win_id {
             let vp0_layers = {
                 let m = (ps & 0xf) as usize;
@@ -995,6 +1450,348 @@ pub fn add_vp2_overlay_top(win: crate::drivers::vop2_planes::WinId) -> Option<us
     Some(vp0_layers + vp1_layers)
 }
 
+// ── Alpha planes over this kernel's OWN mode (2026-12-19, Orange Pi 5 Plus) ───
+//
+// Owner, board 2026-12-19: the 5 Plus had no hardware pointer, and a drawing
+// over a whole-screen live picture was painted into every frame by the CPU
+// and lagged behind `camera stream`.  Both are planes of their own now: the
+// display controller blends them over the picture and the frame path does
+// nothing for them.
+//
+// The pointer and bar planes above join VP2, where the 5B's bootloader left
+// the live plane.  [`set_mode`] routes differently: VP0 taps the WHOLE layer
+// chain (`OVL_PORT_SEL` = 0x7887) with every window on VP0 and Esmart0 at
+// the bottom (`OVL_LAYER_SEL` = 0x76543012), so the other windows already
+// sit in the chain, disabled.  A plane here is therefore ONLY a window
+// enable: no routing register is written.
+//
+// BOARD-UNVERIFIED, and what is taken from the reference driver from memory
+// rather than from a file in this tree is marked:
+// - window bases: Esmart1 = Esmart0 + 0x200, Esmart2 = + 0x400 (the 5B's
+//   live "Smart0" window, proven there);
+// - AXI read ids: Esmart1 0x0c / 0x01 on bus 0, Esmart2 0x0a / 0x0b on bus
+//   1 (FROM MEMORY of mainline `rk3588_vop_win_data`; Esmart0's 0x0a /
+//   0x0b on bus 0 is the proven value in this file).  Board 2026-12-19:
+//   Esmart2 on bus 0 shared the main window's ids and the main picture
+//   went black when the pointer plane came on; the bus bit is the fix,
+//   itself unverified;
+// - delay: 23 for every Esmart, in its own byte of SMART_DLY_NUM (bytes
+//   1 and 2; the vendor formula quoted at `ESMART0_WIN_DLY`).  A wrong
+//   delay drops the layer from the mix: invisible again;
+// - WHICH chain position each window has is not needed: all seven layer
+//   mixers get the per-pixel-alpha words while a plane is on.  A disabled
+//   window takes no part in the mix whatever its mixer says (the proven
+//   state of this mode: seven mixers set, one window on), and the bottom
+//   layer passes through no mixer.  The opaque words come back when the
+//   last plane goes off, for a later HDMI1 window.
+// Either plane failing shows as "nothing there", never as a wrong main
+// picture - unless a window's fetch disturbs the bus, which only the board
+// can say.  `gpu cursor-test` shows the pointer plane by itself.
+
+/// The two planes of this kernel's own mode.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum OwnPlane {
+    /// The drawing over a whole-screen live picture.
+    Overlay,
+    /// The pointer.
+    Pointer,
+}
+
+const OWN_LAYER_SEL: u32 = 0x7654_3012;
+const OWN_PORT_SEL: u32 = 0x0000_7887;
+/// Bit per [`OwnPlane`] that is on.
+static OWN_PLANES_ON: HwAtomicU32 = HwAtomicU32::new(0);
+/// Operator switch (`gpu planes own on|off`): off = no plane of this kind
+/// for the boot, the software paths take over.
+static OWN_PLANES_ALLOWED: HwAtomicBool = HwAtomicBool::new(true);
+
+/// (register base, AXI ids word, AXI bus, SMART_DLY_NUM byte shift).
+/// Esmart1 = ids 0x0c / 0x01 on bus 0 (the HDMI1 window's values in this
+/// file); Esmart2 = Esmart0's ids 0x0a / 0x0b on bus 1.
+fn own_plane_params(which: OwnPlane) -> (usize, u32, u32, u32) {
+    match which {
+        OwnPlane::Overlay => (ESMART0_CTRL0 + 0x200, (0x0c << 4) | (0x01 << 12), 0, 8),
+        OwnPlane::Pointer => (ESMART0_CTRL0 + 0x400, (0x0a << 4) | (0x0b << 12), 1, 16),
+    }
+}
+
+/// This kernel set the mode itself, drawn at the mode's size, and nothing
+/// (the HDMI1 window) moved a layer since: the planes below may be used.
+pub fn own_mode_routing() -> bool {
+    OWN_PLANES_ALLOWED.load(HwOrdering::Acquire)
+        && primary_source().is_none()
+        && r(OVL_LAYER_SEL) == OWN_LAYER_SEL
+        && r(OVL_PORT_SEL) == OWN_PORT_SEL
+        && probe_uboot_plane().is_some_and(|p| {
+            matches!(
+                live_win_from_yrgb(p.yrgb_off),
+                crate::drivers::vop2_planes::WinId::Esmart0
+            )
+        })
+}
+
+/// What `own_mode_routing` looked at, for `gpu overlay status`: (drawn at
+/// half size, layer order word, port word, live window's register base or 0
+/// with no live window).
+pub fn own_mode_facts() -> (bool, u32, u32, usize) {
+    (
+        primary_source().is_some(),
+        r(OVL_LAYER_SEL),
+        r(OVL_PORT_SEL),
+        probe_uboot_plane().map_or(0, |p| p.yrgb_off & !0x1ff),
+    )
+}
+
+pub fn own_planes_allow(on: bool) {
+    OWN_PLANES_ALLOWED.store(on, HwOrdering::Release);
+}
+
+pub fn own_planes_allowed() -> bool {
+    OWN_PLANES_ALLOWED.load(HwOrdering::Acquire)
+}
+
+pub fn own_plane_is_on(which: OwnPlane) -> bool {
+    OWN_PLANES_ON.load(HwOrdering::Acquire) & (1 << which as u32) != 0
+}
+
+fn own_mix_words(per_pixel: bool) {
+    let mut mix = 0;
+    while mix < 7 {
+        let b = MIX0_SRC_COLOR_CTRL + mix * 0x10;
+        if per_pixel {
+            w(b, HWCURSOR_MIX_SRC_COLOR);
+            w(b + 4, HWCURSOR_MIX_DST_COLOR);
+            w(b + 8, HWCURSOR_MIX_SRC_ALPHA);
+            w(b + 12, HWCURSOR_MIX_DST_ALPHA);
+        } else {
+            // `set_mode`'s words for an opaque layer.
+            w(b, 0x00FF_01A0);
+            w(b + 4, 0x00FF_0060);
+            w(b + 8, 0x0000_0020);
+            w(b + 12, 0x0000_0074);
+        }
+        mix += 1;
+    }
+}
+
+/// Show an ARGB8888 buffer (straight alpha, `stride_px` pixels a row, below
+/// 4 GiB, already cleaned from the cache) as `which` at (`x`, `y`).  `false`
+/// = not this kernel's own mode, or the box does not fit the screen;
+/// nothing is written then.
+pub fn own_plane_on(
+    which: OwnPlane,
+    fb_phys: usize,
+    x: u16,
+    y: u16,
+    w_px: u16,
+    h_px: u16,
+    stride_px: u32,
+) -> bool {
+    use crate::drivers::vop2_planes::{PixFmt, PlaneCfg, WinId};
+    if !own_mode_routing() || fb_phys == 0 || fb_phys as u64 + 4 > 0x1_0000_0000 {
+        return false;
+    }
+    let Some(p) = probe_uboot_plane() else {
+        return false;
+    };
+    if u32::from(x) + u32::from(w_px) > p.width as u32
+        || u32::from(y) + u32::from(h_px) > p.height as u32
+        || w_px < 2
+        || h_px < 1
+    {
+        return false;
+    }
+    let (base, axi_ids, axi_bus, dly_shift) = own_plane_params(which);
+    power_on_esmart_domain();
+    let cfg = PlaneCfg {
+        win: WinId::Esmart1, // not read by `program_window_at`
+        fb_phys: fb_phys as u64,
+        fmt: PixFmt::Argb8888,
+        x,
+        y,
+        w: w_px,
+        h: h_px,
+        stride_px,
+        zpos: 1,
+        alpha: 255,
+    };
+    if !program_window_at(base, axi_ids, axi_bus, ESMART0_WIN_DLY, dly_shift, &cfg) {
+        return false;
+    }
+    own_mix_words(true);
+    cfg_done();
+    OWN_PLANES_ON.fetch_or(1 << which as u32, HwOrdering::AcqRel);
+    true
+}
+
+/// Another buffer of the same shape, shown from the next frame on.
+pub fn own_plane_flip(which: OwnPlane, fb_phys: usize) {
+    if !own_plane_is_on(which) || fb_phys as u64 + 4 > 0x1_0000_0000 {
+        return;
+    }
+    crate::kernel::memory::dma_pa_assert(fb_phys as u64);
+    w(own_plane_params(which).0 + 0x14, fb_phys as u32);
+    cfg_done();
+}
+
+/// Move the plane's top-left corner (the caller keeps it on the screen).
+pub fn own_plane_move(which: OwnPlane, x: u16, y: u16) {
+    if !own_plane_is_on(which) {
+        return;
+    }
+    w(
+        own_plane_params(which).0 + 0x28,
+        crate::drivers::vop2_planes::dsp_st(x, y),
+    );
+    cfg_done();
+}
+
+pub fn own_plane_off(which: OwnPlane) {
+    let bit = 1 << which as u32;
+    let before = OWN_PLANES_ON.fetch_and(!bit, HwOrdering::AcqRel);
+    if before & bit == 0 {
+        return;
+    }
+    wm(own_plane_params(which).0 + 0x10, 1, 0); // WIN_EN = 0
+    if before & !bit == 0 {
+        own_mix_words(false);
+    }
+    cfg_done();
+}
+
+/// A mode-set starts from no plane: both windows off before the new timing
+/// (their boxes are the OLD mode's), flags cleared.  The mode-set writes
+/// the mixers and commits.
+fn own_planes_reset() {
+    if OWN_PLANES_ON.swap(0, HwOrdering::AcqRel) != 0 {
+        wm(own_plane_params(OwnPlane::Overlay).0 + 0x10, 1, 0);
+        wm(own_plane_params(OwnPlane::Pointer).0 + 0x10, 1, 0);
+    }
+    OVERLAY_LAYER_FRONT.store(usize::MAX, HwOrdering::Release);
+    // Only a pointer that was one of these planes; the VP2 pointer of an
+    // inherited mode keeps its state as before.
+    if HWCURSOR_WIN.load(HwOrdering::Relaxed) == HWCURSOR_WIN_OWN {
+        HWCURSOR_READY.store(false, HwOrdering::Release);
+    }
+}
+
+// The overlay plane's two buffers: one shown, one being painted.  Taken
+// once per size from the frame allocator (below 4 GiB: the address
+// registers are 32-bit), kept for the boot.
+static OVERLAY_LAYER_BUF: [core::sync::atomic::AtomicUsize; 2] = [
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+];
+static OVERLAY_LAYER_CAP: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static OVERLAY_LAYER_WH: HwAtomicU32 = HwAtomicU32::new(0);
+/// Index of the buffer on screen; `usize::MAX` = the plane is off.
+static OVERLAY_LAYER_FRONT: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(usize::MAX);
+
+fn overlay_layer_alloc(bytes: usize) -> Option<usize> {
+    let page = crate::kernel::memory::PAGE_SIZE_4K;
+    let pages = bytes.div_ceil(page).max(1);
+    let addr = crate::kernel::frame_allocator::PAGE_FRAMES.alloc_frames(pages)?;
+    let end = addr.checked_add(pages * page)?;
+    if end > 0x1_0000_0000 || !crate::kernel::memory::dma_pa_ok(addr as u64) {
+        // SAFETY: the frames just taken, used by nobody.
+        unsafe {
+            crate::kernel::frame_allocator::PAGE_FRAMES.free_frames(addr, pages);
+        }
+        return None;
+    }
+    Some(addr)
+}
+
+/// The overlay plane's HIDDEN buffer for a `w` x `h` screen: `(address,
+/// index)`, `w` ARGB pixels a row, all transparent the first time.  The
+/// caller paints it, cleans the cache for what it wrote and calls
+/// [`overlay_layer_show`] with the index.  `None` = not this kernel's own
+/// mode, switched off, or no memory.
+pub fn overlay_layer_hidden(w_px: usize, h_px: usize) -> Option<(usize, usize)> {
+    use core::sync::atomic::Ordering::{AcqRel, Acquire, Release};
+    if !own_mode_routing() || w_px == 0 || h_px == 0 || w_px > 4096 || h_px > 4096 {
+        return None;
+    }
+    let bytes = w_px * h_px * 4;
+    let wh = ((w_px as u32) << 16) | h_px as u32;
+    if OVERLAY_LAYER_WH.load(Acquire) != wh || OVERLAY_LAYER_BUF[0].load(Acquire) == 0 {
+        // Another size: the plane goes off first, so nothing scans a buffer
+        // that is freed or cleared here.
+        overlay_layer_off();
+        let cap = OVERLAY_LAYER_CAP.load(Acquire);
+        if bytes > cap {
+            let page = crate::kernel::memory::PAGE_SIZE_4K;
+            for slot in &OVERLAY_LAYER_BUF {
+                let old = slot.swap(0, AcqRel);
+                if old != 0 {
+                    // SAFETY: frames `overlay_layer_alloc` returned for
+                    // `cap` bytes; the plane is off.
+                    unsafe {
+                        crate::kernel::frame_allocator::PAGE_FRAMES
+                            .free_frames(old, cap.div_ceil(page).max(1));
+                    }
+                }
+            }
+            OVERLAY_LAYER_CAP.store(0, Release);
+            let a = overlay_layer_alloc(bytes)?;
+            let Some(b) = overlay_layer_alloc(bytes) else {
+                // SAFETY: the frames just taken for `bytes`.
+                unsafe {
+                    crate::kernel::frame_allocator::PAGE_FRAMES
+                        .free_frames(a, bytes.div_ceil(page).max(1));
+                }
+                return None;
+            };
+            OVERLAY_LAYER_BUF[0].store(a, Release);
+            OVERLAY_LAYER_BUF[1].store(b, Release);
+            OVERLAY_LAYER_CAP.store(bytes, Release);
+        }
+        for slot in &OVERLAY_LAYER_BUF {
+            let a = slot.load(Acquire);
+            // SAFETY: `bytes` <= the frames this module owns at `a`,
+            // identity mapped; the plane is off.
+            unsafe {
+                core::ptr::write_bytes(a as *mut u8, 0, bytes);
+            }
+            crate::arch::aarch64::flush_data_cache_range(a, a + bytes);
+        }
+        OVERLAY_LAYER_WH.store(wh, Release);
+    }
+    let front = OVERLAY_LAYER_FRONT.load(Acquire);
+    let hidden = if front == 0 { 1 } else { 0 };
+    Some((OVERLAY_LAYER_BUF[hidden].load(Acquire), hidden))
+}
+
+/// Show buffer `index` of [`overlay_layer_hidden`] from the next frame on.
+pub fn overlay_layer_show(index: usize) -> bool {
+    use core::sync::atomic::Ordering::{Acquire, Release};
+    let (Some(slot), wh) = (OVERLAY_LAYER_BUF.get(index), OVERLAY_LAYER_WH.load(Acquire)) else {
+        return false;
+    };
+    let fb = slot.load(Acquire);
+    if fb == 0 || wh == 0 {
+        return false;
+    }
+    let (w_px, h_px) = ((wh >> 16) as u16, (wh & 0xFFFF) as u16);
+    if own_plane_is_on(OwnPlane::Overlay) {
+        own_plane_flip(OwnPlane::Overlay, fb);
+    } else if !own_plane_on(OwnPlane::Overlay, fb, 0, 0, w_px, h_px, u32::from(w_px)) {
+        return false;
+    }
+    OVERLAY_LAYER_FRONT.store(index, Release);
+    true
+}
+
+pub fn overlay_layer_on() -> bool {
+    OVERLAY_LAYER_FRONT.load(HwOrdering::Acquire) != usize::MAX
+}
+
+pub fn overlay_layer_off() {
+    own_plane_off(OwnPlane::Overlay);
+    OVERLAY_LAYER_FRONT.store(usize::MAX, HwOrdering::Release);
+}
+
 // ── HW progress bar on the VP2 overlay plane (GUI HW-accel, Phase A) ──────────
 use core::sync::atomic::{
     AtomicBool as HwAtomicBool, AtomicU32 as HwAtomicU32, Ordering as HwOrdering,
@@ -1033,6 +1830,11 @@ pub fn hwbar_setup(x: u16, y: u16, w: u16, h: u16) -> bool {
     use crate::drivers::vop2_planes::{PixFmt, PlaneCfg, WinId};
     let w = w.max(2);
     let h = h.max(1);
+    // Positions are picture pixels; under a scaled main window they are not
+    // screen pixels (see `primary_source`).  The caller draws the bar itself.
+    if primary_source().is_some() {
+        return false;
+    }
     let p = match probe_uboot_plane() {
         Some(p) => p,
         None => return false,
@@ -1174,6 +1976,8 @@ static HWCURSOR_READY: HwAtomicBool = HwAtomicBool::new(false);
 /// Screen bounds captured at setup: (sw << 16) | sh.
 static HWCURSOR_SCREEN: HwAtomicU32 = HwAtomicU32::new(0);
 static HWCURSOR_WIN: HwAtomicU32 = HwAtomicU32::new(0); // WinId layer_sel_id
+/// `HWCURSOR_WIN` value for the pointer plane of this kernel's own mode.
+const HWCURSOR_WIN_OWN: u32 = 0xFF;
 
 /// Surface dimensions of the cursor plane (fixed).
 pub fn hwcursor_dims() -> (usize, usize) {
@@ -1204,10 +2008,42 @@ pub fn hwcursor_flush() {
 /// transparent surface, enables per-pixel alpha on MIX0, and latches once.
 pub fn hwcursor_setup() -> bool {
     use crate::drivers::vop2_planes::{PixFmt, PlaneCfg, WinId};
+    // As `hwbar_setup`: the software cursor takes over under a scaled main
+    // window (see `primary_source`).
+    if primary_source().is_some() {
+        return false;
+    }
     let p = match probe_uboot_plane() {
         Some(p) => p,
         None => return false,
     };
+    // This kernel's own mode (5 Plus): the pointer is a window enable, no
+    // routing change (see `OwnPlane`).
+    if own_mode_routing() {
+        let surf = hwcursor_surface();
+        for px in surf.iter_mut() {
+            *px = 0;
+        }
+        hwcursor_flush();
+        if !own_plane_on(
+            OwnPlane::Pointer,
+            HWCURSOR_FB as usize,
+            0,
+            0,
+            HWCURSOR_W as u16,
+            HWCURSOR_H as u16,
+            HWCURSOR_W as u32,
+        ) {
+            return false;
+        }
+        HWCURSOR_SCREEN.store(
+            ((p.width as u32) << 16) | p.height as u32,
+            HwOrdering::Relaxed,
+        );
+        HWCURSOR_WIN.store(HWCURSOR_WIN_OWN, HwOrdering::Relaxed);
+        HWCURSOR_READY.store(true, HwOrdering::Release);
+        return true;
+    }
     let live_win = live_win_from_yrgb(p.yrgb_off);
     // Prefer Esmart0 — the on-silicon-PROVEN overlay window (hwbar path); the
     // 5B live plane is Smart0 so Esmart0 is normally free. Esmart1's AXI/dly
@@ -1285,6 +2121,10 @@ pub fn hwcursor_move(x: u16, y: u16) -> (u16, u16) {
     let max_y = sh.saturating_sub(HWCURSOR_H as u16);
     let wx = x.min(max_x);
     let wy = y.min(max_y);
+    if HWCURSOR_WIN.load(HwOrdering::Relaxed) == HWCURSOR_WIN_OWN {
+        own_plane_move(OwnPlane::Pointer, wx, wy);
+        return (x - wx, y - wy);
+    }
     use crate::drivers::vop2_planes::WinId;
     let win = match HWCURSOR_WIN.load(HwOrdering::Relaxed) {
         2 => WinId::Esmart0,
@@ -1305,6 +2145,10 @@ pub fn hwcursor_off() -> bool {
     use crate::drivers::vop2_planes::WinId;
     if !HWCURSOR_READY.swap(false, HwOrdering::AcqRel) {
         return false;
+    }
+    if HWCURSOR_WIN.load(HwOrdering::Relaxed) == HWCURSOR_WIN_OWN {
+        own_plane_off(OwnPlane::Pointer);
+        return true;
     }
     let win = match HWCURSOR_WIN.load(HwOrdering::Relaxed) {
         2 => WinId::Esmart0,
@@ -1451,6 +2295,11 @@ pub fn video_overlay_show(
     dst_h: u32,
 ) -> bool {
     use crate::drivers::vop2_planes as planes;
+    // The pane rectangle is in picture pixels (see `primary_source`): the
+    // caller keeps its framebuffer path.
+    if primary_source().is_some() {
+        return false;
+    }
     let Some(p) = probe_uboot_plane() else {
         return false;
     };
@@ -1587,6 +2436,83 @@ pub fn dump_regs_at(base: usize) -> [u32; 8] {
         r(base + 0x30),
         r(base + 0x34),
     ]
+}
+
+/// Windows [`scanout_pause`] switched off: bit n = Cluster n, bit 4 + n =
+/// Esmart n.  0 = nothing paused.
+static SCANOUT_PAUSED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Enable register (bit 0) of window `i` of the pause mask: Cluster win0
+/// ctrl0 at +0x00, Esmart region0 ctrl at +0x10 (`probe_uboot_plane`).
+fn scanout_win_enable_reg(i: usize) -> usize {
+    if i < 4 {
+        0x1000 + i * 0x200
+    } else {
+        0x1800 + (i - 4) * 0x200 + 0x10
+    }
+}
+
+/// Stop every window from reading its framebuffer (2026-12-18, owner: "if
+/// we do not use the monitor at all we need to reclaim that bandwidth").
+/// A 3840x2160@60 XRGB window reads about 2 GB/s of the ~30 GB/s the model
+/// decode shares with it.  Only the window enable bits change: timing, PHY
+/// and link stay up, the screen shows the video port's background, and
+/// [`scanout_resume`] brings the picture back at the next frame with no
+/// modeset.  Returns true when at least one window was switched off by this
+/// call.  The caller (`hdmi_hotplug_rk3588`) only calls with a committed
+/// mode, so the VOP2 is clocked.  BOARD-UNVERIFIED.
+pub fn scanout_pause() -> bool {
+    use core::sync::atomic::Ordering;
+    if SCANOUT_PAUSED.load(Ordering::Acquire) != 0 {
+        return false;
+    }
+    // The extended display on HDMI1 is a screen an app draws on: in use, so
+    // it keeps its picture (same rule as a foreground GUI on the main one).
+    let keep = if CLONE_OWN.load(HwOrdering::Acquire) {
+        CLONE_WIN_BASE.load(HwOrdering::Acquire) + 0x10
+    } else {
+        0
+    };
+    let mut mask = 0u32;
+    for i in 0..8 {
+        let reg = scanout_win_enable_reg(i);
+        if reg == keep {
+            continue;
+        }
+        let v = r(reg);
+        if v & 1 != 0 {
+            w(reg, v & !1);
+            mask |= 1 << i;
+        }
+    }
+    if mask == 0 {
+        return false;
+    }
+    SCANOUT_PAUSED.store(mask, Ordering::Release);
+    cfg_done();
+    true
+}
+
+/// Switch the windows [`scanout_pause`] turned off back on.  A window that
+/// something else enabled meanwhile is left as it is.
+pub fn scanout_resume() -> bool {
+    use core::sync::atomic::Ordering;
+    let mask = SCANOUT_PAUSED.swap(0, Ordering::AcqRel);
+    if mask == 0 {
+        return false;
+    }
+    for i in 0..8 {
+        if mask & (1 << i) != 0 {
+            let reg = scanout_win_enable_reg(i);
+            w(reg, r(reg) | 1);
+        }
+    }
+    cfg_done();
+    true
+}
+
+pub fn scanout_paused() -> bool {
+    SCANOUT_PAUSED.load(core::sync::atomic::Ordering::Acquire) != 0
 }
 
 /// Latch pending VP register writes (all video ports).
@@ -1751,6 +2677,32 @@ fn setup_iommu_identity(fb_phys: usize, size: usize) {
 /// (DCLK_CORE_DIV=2, if_pixclk_div=1, if_dclk_div=2) are the HDMI 8bpc non-DSC
 /// values, which are identical for 148.5 MHz (1080p60) and 277.25 MHz (2160p60).
 pub fn set_mode(t: &Timing, fb_phys: usize) {
+    let _ = set_mode_src(t, fb_phys, None);
+}
+
+/// [`set_mode`] with the main window drawn at `src` (w, h) and enlarged to
+/// the mode by the Esmart scaler (2026-12-18; `vop2_planes::render_source`
+/// picks `src`).  The buffer at `fb_phys` is then `src.0` pixels per row.
+/// Returns whether the window is scaled: `false` = drawn at the mode's size
+/// (`src` was `None`, equal to the mode, or outside the scaler's range - the
+/// caller must then register the buffer at the MODE's size).
+/// BOARD-UNVERIFIED: the scale words are `vop2_planes::esmart_scale`, the
+/// reference's `vop2_setup_scale`, which no board run has yet shown on this
+/// window (the video overlay that shares them is still behind its gate G1).
+pub fn set_mode_src(t: &Timing, fb_phys: usize, src: Option<(u32, u32)>) -> bool {
+    own_planes_reset();
+    let scaled = src.and_then(|(sw, sh)| {
+        if sw == t.hact && sh == t.vact {
+            return None;
+        }
+        let sc = crate::drivers::vop2_planes::esmart_scale(sw, sh, t.hact, t.vact)?;
+        // An enlargement only: vertical pre-decimation lives in REGION0_CTRL,
+        // which this path writes as the proven plain `1`.
+        if sc.gt2 || sc.gt4 || sw > t.hact || sh > t.vact {
+            return None;
+        }
+        Some((sw, sh, sc))
+    });
     // ── CLEAN re-implementation following the RK3588 vendor U-Boot rockchip_vop2.c
     // enable order EXACTLY:
     //   global_initial (power domains + overlay routing)
@@ -1815,7 +2767,12 @@ pub fn set_mode(t: &Timing, fb_phys: usize) {
     // Esmart0 (phys_id 2) sits at chain position 2; every other position holds its own
     // (disabled → transparent) window. This is the PROVEN bare-metal value — our earlier
     // hand-computed 0x6420 / port_mux=3 never composited.
-    w(OVL_LAYER_SEL, 0x7654_3210);
+    // 2026-12-16 (5 Plus blue screen, research vs Linux vop2_setup_layer_mixer):
+    // Esmart0 (phys id 2) at zpos 0 = the BOTTOM layer, which Linux never runs
+    // through a layer mixer - it sits straight on the VP background. Swap ids 0
+    // and 2 so LAYER_SEL stays a permutation of 0..7. The identity map put
+    // Esmart0 at zpos 2 behind MIX1, whose words were wrong (see below).
+    w(OVL_LAYER_SEL, 0x7654_3012);
     // PORT_MUX: the ACTIVE vp taps the FULL chain (=7=nr_mixers), NOT cumulative-layers-1.
     // VP0=7 (full 8-layer chain → includes Esmart0 at pos2), VP1/VP2=8 (off), VP3=7 (last
     // slot). win-sel-port high half = 0 → all windows belong to VP0. (petabyt taps VP2=7.)
@@ -1850,8 +2807,21 @@ pub fn set_mode(t: &Timing, fb_phys: usize) {
         1 => 0x8000_00FF,    // EL1 → blue
         _ => 0x80FF_0000,    // EL2 (expected) → green
     };
-    w(VP0_BASE + VP_DSP_BG, dsp_bg);
-    w(VP0_BASE + VP_PRE_SCAN_HTIMING, (999 << 16) | t.hsync);
+    // 2026-12-16, 5 Plus blue screen ROOT CAUSE (hypothesis under board
+    // test): VP_DSP_BG bit 31 is DSP_BG_EN - with it set the VP outputs the
+    // background colour INSTEAD of the layer mix (Rockchip uses it to blank a
+    // port). This EL diagnostic always set bit 31 (0x800000FF), so every
+    // window, routing and mixer fix behind it showed the same solid blue; the
+    // 2026-11-03 "blue after re-plug" on the 5B was this write too. The EL
+    // value is still computed for the log; the register gets black, BG off.
+    let _ = dsp_bg;
+    w(VP0_BASE + VP_DSP_BG, 0);
+    // Linux: pre_scan_dly = bg_dly + hdisplay/2 - 1, from the SAME bg_dly
+    // written to VP0_BG_MIX_CTRL below (was a hard-coded 999).
+    w(
+        VP0_BASE + VP_PRE_SCAN_HTIMING,
+        ((VP0_BG_DLY_SET_MODE + t.hact / 2 - 1) << 16) | t.hsync,
+    );
     w(VP0_BASE + VP_POST_DSP_HACT_INFO, (hact_st << 16) | hact_end);
     w(VP0_BASE + VP_POST_DSP_VACT_INFO, (vact_st << 16) | vact_end);
     w(
@@ -1889,24 +2859,31 @@ pub fn set_mode(t: &Timing, fb_phys: usize) {
     // hiword-masked, per the vendor's vop2_mask_write(REGION0_CTRL, EN_MASK, WIN_EN, 1)).
     // Everything else is reverted to its original (signal-present) form so the only change
     // vs the green builds is that WIN_ENABLE now actually gets set.
-    w(ESMART0_REGION0_SCL_FACTOR_YRGB, 0);
-    w(ESMART0_REGION0_SCL_CTRL, ESMART0_SCL_CTRL_IDENTITY);
+    // 2026-12-18: a 4K-class mode may be drawn at half size (`scaled`); the
+    // window then reads `src` pixels per row and the scaler fills the mode.
+    // DSP_INFO below stays the mode in both cases.
+    let (src_w, src_h, scl_factor, scl_ctrl) = match &scaled {
+        Some((sw, sh, sc)) => (*sw, *sh, sc.factor, sc.scl_ctrl),
+        None => (t.hact, t.vact, 0, ESMART0_SCL_CTRL_IDENTITY),
+    };
+    w(ESMART0_REGION0_SCL_FACTOR_YRGB, scl_factor);
+    w(ESMART0_REGION0_SCL_CTRL, scl_ctrl);
     w(ESMART0_CTRL1, ESMART0_CTRL1_AXI_IDS);
     update(ESMART0_AXI_CTRL, 1 << 1, 0);
     w(ESMART0_REGION0_CTRL, 0);
-    w(ESMART0_REGION0_VIR, t.hact);
+    w(ESMART0_REGION0_VIR, src_w);
     w(ESMART0_REGION0_YRGB_MST, fb_phys as u32);
-    w(
-        ESMART0_REGION0_ACT_INFO,
-        ((t.vact - 1) << 16) | (t.hact - 1),
-    );
+    w(ESMART0_REGION0_ACT_INFO, ((src_h - 1) << 16) | (src_w - 1));
     w(
         ESMART0_REGION0_DSP_INFO,
         ((t.vact - 1) << 16) | (t.hact - 1),
     );
     w(ESMART0_REGION0_DSP_ST, 0);
     w(ESMART0_CTRL0, 0);
-    wm(ESMART0_REGION0_CTRL, 1, 1); // WIN_EN = 1 — the ONLY masked write (the actual fix)
+    // WIN_EN = 1 as a PLAIN write. Window registers are not write-masked on
+    // RK3588 (Linux: cached RMW; vendor U-Boot enables with write_mask=false);
+    // the earlier wm() left bit 16 = UV_SWAP set (readback 0x10001).
+    w(ESMART0_REGION0_CTRL, 1);
 
     // (overlay routing now done EARLY in PHASE 1c — vendor order — so the window→VP0
     // mixer assignment is live, via OVL_CTRL bit28 immediate-commit, before this point.)
@@ -1918,7 +2895,27 @@ pub fn set_mode(t: &Timing, fb_phys: usize) {
     // from the composite (absent on screen despite every other register being correct).
     //   SMART_DLY_NUM[7:0] = Esmart0 dly = 23; VP0_BG_MIX_CTRL[31:24] = bg_dly = 0x28.
     update(SMART_DLY_NUM, 0xFF, ESMART0_WIN_DLY);
-    update(VP0_BG_MIX_CTRL, 0xFF << 24, VP0_BG_DLY << 24);
+    update(VP0_BG_MIX_CTRL, 0xFF << 24, VP0_BG_DLY_SET_MODE << 24);
+
+    // Layer-mix alpha. CORRECTED 2026-12-16 after the source research: the
+    // alpha-control word is control [9:0] + glb_alpha [23:16] (Linux
+    // rockchip_vop2_reg.c, vendor U-Boot rockchip_vop2.c); the src factor uses
+    // the vop2 enum where SRC_GLOBAL = 5. The previous 0xFF00_0180 put 0xFF in
+    // undefined bits 31:24 = GLOBAL blend at alpha 0, so every mixed layer
+    // vanished over the VP background (the blue screen). Linux's words for an
+    // opaque layer (vop2_parse_alpha): src_color 0x00FF01A0, dst_color
+    // 0x00FF0060, src_alpha 0x20, dst_alpha 0x74; HDR0_SRC_COLOR_CTRL = 0.
+    // Esmart0 is now the bottom layer (no mixer); these cover any layer above.
+    let mut mix = 0;
+    while mix < 7 {
+        let b = 0x0650 + mix * 0x10;
+        w(b, 0x00FF_01A0);
+        w(b + 4, 0x00FF_0060);
+        w(b + 8, 0x0000_0020);
+        w(b + 12, 0x0000_0074);
+        mix += 1;
+    }
+    w(0x06C0, 0); // HDR0_SRC_COLOR_CTRL
 
     // (No layer-MIX writes — petabyt and the vendor U-Boot both leave the layer mixers at
     // their reset values; an enabled opaque window composites correctly without them.)
@@ -1945,7 +2942,15 @@ pub fn set_mode(t: &Timing, fb_phys: usize) {
         LINE_FLAG_NUM_MASK | (LINE_FLAG_NUM_MASK << 16),
         line_flag,
     );
+    PRIMARY_SRC.store(
+        match &scaled {
+            Some((sw, sh, _)) => (*sw << 16) | *sh,
+            None => 0,
+        },
+        core::sync::atomic::Ordering::Release,
+    );
     cfg_done();
+    scaled.is_some()
 }
 
 /// Enable Cluster0 as a real-time VIDEO overlay plane on z-layer 1 — composited ON

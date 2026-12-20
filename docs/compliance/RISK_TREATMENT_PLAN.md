@@ -47,3 +47,4 @@ Generated for ISO 27001 §6.1.3.e and ISO/IEC 27005 risk-treatment evidence.
 | `R-039` The board drives 5 V VBUS into a PC's USB port | mitigate | USB-001 | hardware-engineering | 2026-Q4 | open |
 | `R-040` AI detection overlay misleads the operator (missed, false, stale or mismatched result) | mitigate | — | clinical-engineering | 2027-Q1 | open |
 | `R-041` Kept patient data read by a remote FHIR client that should not have it | mitigate | AC-015 | security-engineering | 2027-Q1 | open |
+| `R-042` An agent re-plan adds a changing step the operator never saw | mitigate | — | security-engineering | 2027-Q1 | open |

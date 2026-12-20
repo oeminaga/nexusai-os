@@ -4,7 +4,7 @@
 #
 # Widgets:  Label, Separator, Button, CheckBox, RadioGroup, RadioButton,
 #           Panel, TextBox, InputField, ProgressBar, Slider, SpinBox,
-#           ScrollBar, ListBox, Dropdown, Canvas, Image, VideoPlayer
+#           ScrollBar, ListBox, Dropdown, Canvas, Image, VideoPlayer, LiveView
 # Layout:   HBox, VBox
 # Chrome:   Window, Dialog, TabView, MenuBar, StatusBar
 # App:      App (event loop: mouse, keyboard, focus, hover, timers, shortcuts)
@@ -4304,6 +4304,137 @@ class VideoPlayer(Widget):
     def dispose(self):
         self.close()
 
+class LiveView(Widget):
+    """The open camera, live, with a drawing over it (2026-12-18).
+
+    The kernel fits the newest frame of the OPEN camera (the HDMI input, a
+    USB or CSI camera) into the widget and paints the overlay into the same
+    pixels, so picture and drawing reach the screen together.  The script
+    opens the camera (`camera.open_hdmi()`); this widget only shows it.
+
+        cap = camera.open_hdmi()
+        view = gui.LiveView()                 # no size = the whole screen
+        view.overlay([('rect', 400, 300, 200, 250, '#ff8800', 4),
+                      ('text', 410, 250, 'box', '#ff8800', 2)])
+        app.add(view)
+
+    Shapes are the tuples of `ui.App.overlay`: positions in THOUSANDTHS of
+    the picture.  `fit='contain'` shows the whole picture with black bars,
+    `'cover'` fills the box and crops.  The same painter as the NXUI
+    `camera src=live` widget."""
+
+    # The app loop skips its per-widget copies for it (redraw_widgets).
+    _live_surface = True
+
+    def __init__(self, x=0, y=0, w=0, h=0, fit='contain', mirror=False,
+                 fps=60):
+        if w <= 0 or h <= 0:
+            sw, sh = _gui.screen_info()
+            if w <= 0:
+                w = sw - x
+            if h <= 0:
+                h = sh - y
+        super().__init__(x, y, w, h)
+        self._flags = (1 if fit == 'cover' else 0) | (2 if mirror else 0)
+        self._shapes = ''
+        self._fps = fps if fps and fps > 0 else 60
+        self._timer = None
+        self._stream = False
+        self.has_picture = False
+
+    def overlay(self, shapes=()):
+        """Replace the drawing; `overlay()` removes it.  Raises
+        ValueError('bad-value') at the next draw for a shape the kernel
+        does not know."""
+        from ui import overlay_text
+        self._shapes = overlay_text(shapes)
+        # While the kernel runs the frames (`_run`), the next frame takes
+        # the new drawing by itself: no redraw of the scene.
+        if not self._stream:
+            self.invalidate()
+
+    def _whole_screen(self):
+        if getattr(_gui, 'live_run', None) is None:
+            return False
+        sw, sh = _gui.screen_info()
+        return self.x == 0 and self.y == 0 and self.w == sw and self.h == sh
+
+    def _run(self, budget, mx, my, btns):
+        """Frames shown by the kernel's own frame loop until `budget` ms
+        passed or the user pressed something (the app loop calls this in
+        place of its idle wait).  0 = no picture."""
+        _mark_live_video()
+        n = _gui.live_run(self.x, self.y, self.w, self.h, self._shapes,
+                          self._flags, budget, mx, my, btns)
+        has = n > 0
+        if has != self.has_picture:
+            self.has_picture = has
+            if not has:
+                # Back to the app loop's own drawing ("No camera picture").
+                self._stream = False
+                if _current_app is not None:
+                    _current_app._live_stream = None
+                self.invalidate()
+        return n
+
+    def _on_timer(self, timer):
+        if not self.visible:
+            return False
+        _mark_live_video()
+        self.invalidate()
+        return True
+
+    def draw(self):
+        if not self.visible:
+            return
+        draw = getattr(_gui, 'draw_live', None)
+        if draw is None:
+            _gui.fill_rect(self.x, self.y, self.w, self.h, BLACK)
+            return
+        self.has_picture = draw(self.x, self.y, self.w, self.h,
+                                self._shapes, self._flags)
+        # A whole-screen picture that is there: from here the kernel shows
+        # the frames (App._step -> _run), at the source's own rate, and
+        # this widget is not redrawn per frame.  Anything else (a box in a
+        # window, no picture yet) keeps the timer.
+        stream = (self.has_picture and _current_app is not None
+                  and self._whole_screen())
+        if stream:
+            self._stream = True
+            _current_app._live_stream = self
+            if self._timer is not None:
+                self._timer.stop()
+                _current_app.remove_timer(self._timer)
+                self._timer = None
+        elif self._timer is None and _current_app is not None:
+            self._stream = False
+            self._timer = Timer(max(1, 1000 // self._fps), self._on_timer,
+                                repeat=True)
+            _current_app.add_timer(self._timer)
+        if not self.has_picture:
+            _gui.draw_text(self.x + 8, self.y + 8, 'No camera picture',
+                           COL_TEXT_SEC, 0, _ui_scale)
+
+    def dispose(self):
+        if self._timer is not None:
+            self._timer.stop()
+            if _current_app is not None:
+                _current_app.remove_timer(self._timer)
+            self._timer = None
+        self._stream = False
+        if (_current_app is not None
+                and getattr(_current_app, '_live_stream', None) is self):
+            _current_app._live_stream = None
+        # An empty box tells the kernel the picture is gone, so the next
+        # present repaints the screen at once.
+        draw = getattr(_gui, 'draw_live', None)
+        if draw is not None:
+            try:
+                draw(0, 0, 0, 0, '', 0)
+            except Exception:
+                pass
+
+
 # ── HBox / VBox layout containers ────────────────────────────────────────────
 
 class HBox(Widget):
@@ -5766,7 +5897,9 @@ class App:
         set_ui_scale(self._screen_h)
         set_touch_profile(self._screen_w, self._screen_h)
         _apply_touch_metrics()
-        self.show_gpu_3d_badge = True
+        # Off by default (owner 2026-12-18): the badge sat over every app's
+        # top-right corner.  Set True for the status badge and its panel.
+        self.show_gpu_3d_badge = False
         self._gpu_3d_diag_visible = False
         self._gpu_3d_badge_rect = (0, 0, 0, 0)
         self._fault_count = 0
@@ -7051,8 +7184,9 @@ class App:
         the compositing, Python only re-renders content that changed."""
         if not getattr(w, 'visible', True):
             return
-        if not HAS_WIDGET_CACHE:
+        if not HAS_WIDGET_CACHE or getattr(w, '_live_surface', False):
             self._safe_widget_call(w, 'draw', 'draw')
+            w._painted = True
             return
         cid = getattr(w, '_cache_id', 0)
         if not cid:
@@ -7459,8 +7593,12 @@ class App:
             _ry = max(0, _by0 - _m)
             _rw = min(self._screen_w - _rx, _bx1 + _m - _rx)
             _rh = min(self._screen_h - _ry, _by1 + _m - _ry)
+            # A live surface (LiveView) repaints its whole rect itself every
+            # frame: no scene restore before, no cache capture and no scene
+            # update after - at 4K each is a 33 MB copy per frame.
+            _live = getattr(w, '_live_surface', False)
             try:
-                if _rw <= 0 or _rh <= 0 or not _gui.scene_restore_rect(_rx, _ry, _rw, _rh):
+                if _rw <= 0 or _rh <= 0 or not (_live or _gui.scene_restore_rect(_rx, _ry, _rw, _rh)):
                     # Stale/invalid cache: bail to a full redraw for safety.
                     self._partial_pass = False
                     _gui.end_frame()
@@ -7508,7 +7646,7 @@ class App:
             # (observed as hov=3/5 → 0/10/nocache over a session).
             # Ancestors correctly stay dirty (their composites are stale);
             # the nearest-ancestor walk only needs THIS widget clean.
-            if HAS_WIDGET_CACHE and not _blitted:
+            if HAS_WIDGET_CACHE and not _blitted and not _live:
                 cid = getattr(w, '_cache_id', 0)
                 if not cid:
                     self._cache_seq = getattr(self, '_cache_seq', 0) + 1
@@ -7532,10 +7670,11 @@ class App:
                     _native_gui.frame_rect(_rx, _ry, _rw, _rh)
                 except Exception:
                     pass
-            try:
-                _gui.scene_update_rect(_rx, _ry, _rw, _rh)
-            except Exception:
-                pass
+            if not _live:
+                try:
+                    _gui.scene_update_rect(_rx, _ry, _rw, _rh)
+                except Exception:
+                    pass
             # Heal ANCESTOR composites in place with the same inflated rect
             # (fresh screen pixels), then mark them clean. Without this,
             # every child partial left containers cache-dirty forever, so
@@ -7863,9 +8002,22 @@ class App:
                     # partial redraw (animation ticks: progress bars, sliders);
                     # only callbacks that queued nothing keep the legacy
                     # full-scene dirty (they may have mutated state directly).
+                    #
+                    # Not while a whole-screen live picture is the app's only
+                    # widget and the kernel shows its frames (LiveView._run):
+                    # there is nothing of the scene to repaint, and the full
+                    # redraw (a screen clear and a scene copy under a running
+                    # picture, at the timer's rate) showed as flicker on the
+                    # board 2026-12-19.  A callback that wants one calls
+                    # app.invalidate().
                     if len(self._dirty_widgets) == dw_before:
-                        self._dirty = True
-                        self._dirty_why = 'timer'
+                        _ls = getattr(self, '_live_stream', None)
+                        if not (_ls is not None and _ls.visible
+                                and not self._overlays
+                                and len(self.widgets) == 1
+                                and self.widgets[0] is _ls):
+                            self._dirty = True
+                            self._dirty_why = 'timer'
             except Exception as exc:
                 t.stop()
                 self._report_fault('timer', exc)
@@ -8192,6 +8344,32 @@ class App:
                     _due = ticks_diff(t._next, now)
                     if _due < _budget:
                         _budget = _due
+            # A whole-screen live picture: the kernel shows frames for the
+            # same time instead of sleeping (LiveView._run), unless
+            # something is open on top of it.
+            _ls = getattr(self, '_live_stream', None)
+            if (_budget > 0 and _ls is not None and _ls.visible
+                    and not self._overlays):
+                # The picture runs until the next timer is due (at most
+                # 100 ms), not the 50 ms doze cap: every return to this
+                # loop is a gap between two frames (board 2026-12-19, the
+                # live view less smooth than `camera stream`).  Keys and
+                # buttons end the kernel's loop at once.
+                _lb = 100
+                for t in self._timers:
+                    if t.active:
+                        _due = ticks_diff(t._next, now)
+                        if _due < _lb:
+                            _lb = _due
+                if _lb < 1:
+                    _lb = 1
+                try:
+                    if _ls._run(_lb, mx, my, btns) > 0:
+                        return True
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
             if _budget > 0:
                 try:
                     # Pass the step-start mouse state as the doze baseline:

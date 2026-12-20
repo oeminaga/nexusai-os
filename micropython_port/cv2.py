@@ -881,7 +881,7 @@ class VideoCapture:
 
 # ── Display functions ─────────────────────────────────────────────────────────
 
-def imshow(window_name, frame, width=None, height=None):
+def imshow(window_name, frame, width=None, height=None, fit=None):
     """Display a frame on the active display (VGA/virtio-gpu).
 
     Parameters
@@ -894,6 +894,9 @@ def imshow(window_name, frame, width=None, height=None):
         Frame width in pixels (auto-detected from frame size if omitted)
     height : int, optional
         Frame height in pixels (auto-detected from frame size if omitted)
+    fit : str, optional
+        None = 1:1, centred.  'contain', 'cover' or 'stretch' = scaled to
+        the whole screen (see camera.imshow).
     """
     if not _HAS_CAMERA:
         raise ImportError("Display not available (_camera module missing)")
@@ -918,7 +921,13 @@ def imshow(window_name, frame, width=None, height=None):
             # Default to 640x480 if unknown
             width, height = 640, 480
 
-    _require_camera().display_frame(frame, width, height)
+    if fit is None:
+        _require_camera().display_frame(frame, width, height)
+    else:
+        fits = ('contain', 'cover', 'stretch')
+        if fit not in fits:
+            raise ValueError("fit must be one of 'contain', 'cover', 'stretch'")
+        _require_camera().display_frame_fit(frame, width, height, fits.index(fit))
 
 
 def waitKey(delay=0):

@@ -521,6 +521,19 @@ pub fn usb_attach(hc: &str, vid: u16, pid: u16) {
     emit(r);
 }
 
+/// A Bluetooth link came up, went away or was paired (2026-12-19): the
+/// peer's address and the event, never a value read from it.
+#[cfg(feature = "bluetooth")]
+pub fn bt_link(peer: &str, what: &'static str) {
+    let mut r = il::Record::new(Dir::Out, Outcome::Ok);
+    r.chan = il::Field::new("bt");
+    r.peer = il::Field::new(peer);
+    r.actor = il::Field::new("operator");
+    r.what = il::Field::new("le");
+    r.note = il::Field::new(what);
+    emit(r);
+}
+
 /// Called by `AuditLog::log` for every audit row: the ones that are an
 /// exchange with the outside world (sign-ins, console commands, exports,
 /// USB, sensors' safety link, agent tool runs, policy denials) get a mirror

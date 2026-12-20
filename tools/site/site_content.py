@@ -132,6 +132,7 @@ features = f"""
  ("Phi-3.5", "mini.", "5b"),
  ("TinyLlama", "1.1B demo pack.", "5b"),
  ("MedGemma", "4B with a vision projector. Experimental.", "5b"),
+ ("Qwen3-4B", "the Qwen3-4B-Instruct dense model as an extra model slot on the Orange Pi 5 Plus card (<code>llm model select 5</code>). It loads and answers under QEMU with the real pack; it has not run on the board yet.", "qemu"),
  ("OLMoE-1B-7B", "mixture of experts, from 2-bit (Q2S) and 3-bit (Q3S) expert packs, with experts batched across the CPU cores.", "5b"),
  ("Dense Q8 packs", "8-bit dense packs (Qwen2.5 0.5B) for higher fidelity, on the CPU and the NPU int8 path.", "5b"),
  ("Raw GGUF", "load a GGUF file directly with <code>llm open gguf-blob:&lt;LBA&gt;</code>. Llama-family architectures with F32, Q4_0, Q4_1 and Q6_K tensors; other families go through the packer.", "5b"),
@@ -146,6 +147,8 @@ features = f"""
  ("Firewall control", "<code>fw</code> rules apply to new and existing connections, and the agent can add lockdown rules.", "5b"),
  ("GUI from a sentence", "<code>gui &lt;request&gt;</code> renders one of a gallery of tested templates (counter, form, status board and more) before falling back to model-written code.", "5b"),
  ("Python access", "the <code>agent_os</code> module exposes answers, tool lists and generation to scripts.", "5b"),
+ ("Agent loop", "after a step fails, the agent can plan the rest again or work one step per model call, within budgets for rounds, steps and time (<code>agent loop mode</code>). A new changing step waits for a typed yes unless autonomy is <code>full</code>. It is off by default; <code>agent loop bench</code> and <code>make agent-eval</code> measure it with a real model. See the " + L("docs/development/agent-harness.md", "agent harness guide") + ".", "qemu"),
+ ("Playbooks and channels", "a packaged agent can carry a playbook of ordered plays that steer which tool or skill it picks, the agent can draft a playbook from an instruction for the operator to review and save, and agents exchange short one-line messages over named channels. Playbooks steer and never add authority.", "qemu"),
  ("Workflow files and packages", "deploy an agent workflow as one JSON file (<code>agent workflow install</code>, or <code>nxdev workflow push</code> from a PC), or a whole package of tools, skills, workflows, prompts and policies installed and removed together. A workflow gains no authority of its own, and policies can only tighten what the agent may do. See the " + L("docs/development/workflows.md", "workflow guide") + " and the " + L("docs/development/packages.md", "package guide") + ".", "qemu"),
 ])}
 {fsec("security", "Security", "See " + L("SECURITY.md", "SECURITY.md") + " for the threat model.", [
@@ -168,12 +171,16 @@ features = f"""
  ("Wired Ethernet", "gigabit Ethernet (DWMAC) on the Orange Pi 5B, DHCP, DNS, ping and the <code>net</code> commands.", "5b"),
  ("Servers and clients", "HTTPS on 8443, gRPC client and server, HTTP/2, an HTTP/3 client, outbound HTTPS with certificate pinning, and cloud mounts for GCS, S3 and OneDrive.", "5b"),
  ("Redundancy group", "two or more devices on one Ethernet network elect one leader with a Raft-style protocol over authenticated messages; only the leader owns the service address, the medical listeners and the screen, and a standby takes over when the leader stops answering. Vendor boards with dual hardware can add a reset line and an alive line so the takeover does not wait for the old leader&rsquo;s lease. Two boards cannot be told apart if they start at the same instant with the same member number. See the " + L("docs/development/redundancy-group.md", "redundancy guide") + ".", "qemu"),
- ("Wi-Fi, cellular, eSIM, Bluetooth", "drivers and register maps exist but there is no data path yet.", "scaf"),
+ ("Two 2.5 Gb Ethernet ports on the Orange Pi 5 Plus", "both RTL8125B ports are started and the link fails over from one to the other; <code>net status</code> shows both. Built into the 5 Plus image and not yet verified on the board.", "unv"),
+ ("Wi-Fi on the Orange Pi 5 Plus", "a station driver for the board&rsquo;s RTL8852BE card with WPA3-Personal, Enhanced Open, protected management frames, downgrade protection and WPA2/3-Enterprise (EAP-TLS and PEAP). Tested on the host, including against <code>openssl s_server</code>; joining a network on the board is not verified yet. See the " + L("docs/development/wifi-enterprise.md", "enterprise Wi-Fi guide") + ".", "unv"),
+ ("Bluetooth Low Energy", "the device acts as a BLE central with a GATT client: scan, connect, pair with LE Secure Connections only, read, write and subscribe, from the <code>bt</code> command and the Python <code>bluetooth</code> module. Off at boot until an Admin switches it on; a script can never pair. Tested against a simulated controller; the USB transport for the 5 Plus is written and has not run on a board. See the " + L("docs/development/bluetooth.md", "Bluetooth guide") + ".", "qemu"),
+ ("Cellular and eSIM", "drivers and register maps exist but there is no data path yet.", "scaf"),
 ])}
 {fsec("storage", "Storage and updates", "", [
  ("EFS2 filesystem", "log-structured, whole-device, with metadata integrity tags and unlimited file size; the SD card works on the 5B.", "5b"),
  ("Block drivers", "virtio-blk, DWMMC SD, eMMC and an NVMe inventory.", "5b"),
  ("A/B OTA state machine", "signed artifacts, rollback guard, replay protection and a health gate before an update is confirmed. Written for the SD boot medium too, but not yet rehearsed on a board.", "qemu"),
+ ("Filesystem check and repair", "<code>fs check</code> reads back and authenticates the superblock and every committed log record and checks the tables against themselves; <code>fs repair CONFIRM</code> corrects the tables without deleting a file and never writes to a volume that did not mount. See the " + L("docs/architecture/efs2-format-v6.md", "EFS2 format reference") + ".", "qemu"),
  ("Recordings", "<code>rec</code> commands for append-only capture files.", "5b"),
  ("Screenshots and screen recording", "<code>shot screen|console</code> saves a PNG and <code>rec screen|console</code> records in the background while the console stays usable; Python scripts can call <code>gui.screenshot()</code>. A host tool turns a recording into MP4.", "qemu"),
  ("USB recording export", "<code>rec export</code> releases a recording and <code>usb share</code> serves it to a PC as a read-only USB drive (MTP is selectable), as an AES-256 zip by default, behind a sign-in with idle and total timeouts; every file is audited. Verified with loopbacks in QEMU; the USB-C transport is built into the 5B images and its board checks are pending.", "qemu"),
@@ -184,7 +191,9 @@ features = f"""
  ("NXGraph: your own models", "export any model to ONNX and compile it on the host with <code>tools/onnx_to_nxgraph.py</code>. The compiler quantizes to INT8, checks the result against an f32 reference (it fails above 2% error) and emits the NPU shapes to stage. Run it with <code>ai nxgraph run &lt;path&gt;</code>. Limits today: single-sample inference, no grouped or dilated convolution, no dynamic weights, and a new model needs its NPU blobs regenerated and the kernel rebuilt. See the " + L("docs/npu/nxgraph.md", "specification") + ".", "5b"),
  ("Pathology models", "Prov-GigaPath, Prov-GigaPath-Flash and GigaTIME-Flash export to ONNX and run end to end through NXGraph on the host, with int8-versus-float checks.", "impl"),
  ("Other NPUs", "Hailo, Ethos-U, NVIDIA and TI TIDL have register maps only.", "scaf"),
- ("Camera and capture", "USB cameras are supported: plug in a webcam or an HDMI capture dongle (USB Video Class) and <code>camera stream</code> shows the live picture. <code>camera modes</code> lists what the camera offers and <code>camera usb &lt;WxH&gt; [fps]</code> picks the resolution and frame rate. MJPEG frames are decoded by the RK3588 hardware JPEG decoder and scaled by RGA. Scripts read frames with <code>import camera</code>, and NXUI windows show them in the <code>camera</code> widget. On-chip HDMI input is for the 5 Plus and 5 Ultra.", "5b"),
+ ("Camera and capture", "USB cameras are supported: plug in a webcam or an HDMI capture dongle (USB Video Class) and <code>camera stream</code> shows the live picture. <code>camera modes</code> lists what the camera offers and <code>camera usb &lt;WxH&gt; [fps]</code> picks the resolution and frame rate. MJPEG frames are decoded by the RK3588 hardware JPEG decoder and scaled by RGA. Scripts read frames with <code>import camera</code>, and NXUI windows show them in the <code>camera</code> widget.", "5b"),
+ ("HDMI input on the Orange Pi 5 Plus", "the board&rsquo;s HDMI input is a camera source up to 3840x2160 at 60 Hz: <code>camera hdmi</code> opens it and <code>camera stream</code> shows it on the HDMI output, and the screen follows the input&rsquo;s mode (<code>camera follow</code>). Python reads it with <code>import camera</code>.", "5b"),
+ ("Drawing over the live picture", "an NXUI <code>camera src=live</code> widget or a whole-screen <code>gui.LiveView</code> shows the open camera, and a script draws rectangles, lines and text over it with <code>app.overlay()</code>. The <code>hdmi-overlay</code> and <code>hdmi-detect-gui</code> examples show it; <code>detect on source=view</code> analyses the frames the app is showing, with the models on a worker core. Checked under QEMU with a test pattern.", "qemu"),
  ("Audio output", "a headphone-jack driver for the board's codec (ES8388 on the Orange Pi 5B, ES8316 on the other RK3588 boards); <code>say probe</code> checks the codec and <code>say tone</code> plays a 440 Hz test tone.", "impl"),
  ("Text-to-speech", "<code>say &lt;text&gt;</code> speaks through the headphone jack with an on-device neural voice (a Piper/VITS voice converted to an <code>.nxtts</code> pack), with no cloud call. The 5B full image stages the voice pack when one is built; board verification is pending.", "impl"),
  ("Speech-to-text and voice turns", "local Whisper-tiny English transcription with <code>listen</code> and <code>audio.listen()</code>; <code>audio.talk()</code> connects listening, the selected LLM and on-device speech. WAV and in-memory PCM are accepted, and remote model use requires an explicit opt-in. See the " + L("docs/python_api/audio.md", "audio API") + ". Board verification is pending.", "impl"),
@@ -195,6 +204,8 @@ features = f"""
 ])}
 {fsec("gui", "Graphics and GUI", "", [
  ("Display", "RK3588 VOP2 and HDMI output with EDID mode setting and hotplug.", "5b"),
+ ("4K output by default", "the HDMI output takes 3840x2160 when the monitor and the link offer it, else the monitor&rsquo;s preferred mode; <code>hdmi modes</code> lists what the monitor offers and <code>hdmi mode</code> or <code>make flash HDMI_MODE=</code> picks one.", "impl"),
+ ("Second screen on the Orange Pi 5 Plus", "<code>hdmi1 mirror|extend</code> drives the second HDMI output, as a copy of the first or as a picture of its own that an app draws (<code>display.second()</code>, <code>gui.App(display=1)</code>). Not yet verified on the board.", "unv"),
  ("Window manager and widgets", "a Python GUI toolkit, screensaver, boot splash, Unicode with Arabic right-to-left text.", "5b"),
  ("NXUI", "a compact GUI language (52% fewer tokens than JSON) that the kernel parses, validates and lays out; all 26 built-in templates are NXUI data. See the " + L("docs/gui/nxui.md", "NXUI reference") + ".", "5b"),
  ("Interactive 3D widgets", "the NXUI <code>view3d</code> software rasterizer draws built-in meshes or script-supplied geometry with depth buffering, drag, zoom, spin and wireframe controls without taking over the display. Two textured examples are generated in code: <code>model=bladder</code>, an organ seen from outside with a tissue surface (mucosa, vessels and a wet highlight), and <code>model=colon</code>, a view from inside the colon along its folded lining, lit like an endoscope. Both are illustrations, not anatomical references. The <code>viewer3d</code> and <code>form3d</code> templates use it. See the " + L("docs/gui/nxui.md", "NXUI 3D reference") + ".", "qemu"),
@@ -211,6 +222,7 @@ features = f"""
 {fsec("python", "Python and apps", "A MicroPython VM with frozen device shims. API reference: " + L("docs/python_api", "docs/python_api") + ".", [
  ("MicroPython", "with shims for <code>os</code>, <code>socket</code>, <code>camera</code>, <code>cv2</code>, <code>gl</code>, <code>grpc</code>, <code>gui</code>, <code>agent_os</code>, <code>numpy</code>, <code>pandas</code> and more; <code>pip</code> installs single-file packages locally.", "5b"),
  ("Vision models from Python", "<code>nn.NxModel</code> runs a compiled <code>.nxgraph</code> from the filesystem, ViTs and dense-output decoders included.", "5b"),
+ ("asyncio", "<code>async</code> and <code>await</code> with a single-thread scheduler under the CPython names, and voice, model and camera calls that give other tasks a turn (<code>voice.aio</code>, <code>agent_os.aio</code>, <code>read_async()</code>).", "qemu"),
  ("I2C and SPI", "<code>machine.I2C</code> and <code>machine.SPI</code> over buses enabled one at a time, with role checks and audit.", "unv"),
  ("Rust apps", "ordinary Rust crates built for <code>wasm32-wasip1</code> run in a metered WebAssembly sandbox (<code>app run</code>) with memory and time limits and signed capability grants.", "qemu"),
  ("EL0 applications and RTOS ABI", "static AArch64 ELFs launch with separate address spaces and 64 KiB non-executable stacks through <code>rtos exec</code>. The freestanding C ABI provides arguments, exit/wait, sleeping, bounded queues, notifications, recursive priority-inheritance mutexes, semaphores and timers. Optional EL0 timer pre-emption is a separate default-off feature; EL1 services stay cooperative. See the " + L("docs/development/rtos-api.md", "RTOS ABI guide") + ".", "qemu"),
@@ -231,7 +243,9 @@ features = f"""
 ])}
 {fsec("boards", "Boards and drivers", "See the board table on " + LL("get-started.html", "Get started") + ".", [
  ("Orange Pi 5B", "boots on silicon.", "5b"),
- ("Orange Pi 5 Plus, 5 Ultra, AI Station", "board profiles for the same SoC family.", "unv"),
+ ("Orange Pi 5 Plus", "boots on silicon from an SD card, beside the system on its eMMC; HDMI input and camera streaming work. " + LL("get-started.html#orangepi-5-plus", "How to write the card") + ".", "5b"),
+ ("Orange Pi 5 Ultra, AI Station", "board profiles for the same SoC family.", "unv"),
+ ("Per-board pin tables", "each Orange Pi board&rsquo;s pins and supplies are generated from its mainline device tree, so a driver reads a table and not a hard-coded pin. See the " + L("docs/development/board-tables.md", "board tables guide") + ".", "impl"),
  ("Raspberry Pi, Arduino Ventuno Q, TI AM62x", "profiles that do not yet run.", "scaf"),
  ("Drivers", "UART, GIC, timer, PCIe, GPIO, I2C, SPI, USB (xHCI, DWC3, HID, UVC), audio codecs, Mali G610, RGA, video decoders, RTC, PMIC, watchdog and TRNG.", "5b"),
  ("Loadable signed drivers and PnP", "Freestanding C and <code>no_std</code> Rust modules share the NXDRV package protocol and deploy without an OS rebuild. Signed EL0 I²C probes run in separate address spaces; native EL1 modules support resident polling, IRQs and clean removal but are fully privileged. PnP is on by default: installation, boot restoration and connection edges probe only signed addresses, with disconnect/reconnect tracking and an operator opt-out. The " + LL("drivers.html", "driver library") + " and " + L("docs/development/loadable-drivers.md", "protocol and installation guide") + " cover packaging, signing and use. Board verification is pending.", "qemu"),
@@ -281,11 +295,11 @@ roadmap = f"""
 <h2>Next: breadth and depth</h2>
 <ul>
 <li><strong>Board verification:</strong> much of the newest work has run only on a host or in QEMU. Each of these needs its board run: speech-to-text, text-to-speech and the microphone; signed loadable drivers and plug and play; the read-only USB drive and MTP export; signed agent packages and approvals; the client access policy from the signed certificate bundle; real-time detection and the live video pane; the redundancy group; signed management profiles; Python <code>asyncio</code> during a model answer.</li>
-<li><strong>Networking:</strong> IPv6; Wi-Fi, cellular and Bluetooth data paths; egress controls.</li>
-<li><strong>Storage:</strong> an integrity tag on file data, a filesystem checker, stronger audit-log durability.</li>
+<li><strong>Networking:</strong> IPv6; board verification of Wi-Fi and Bluetooth on the Orange Pi 5 Plus; a cellular data path; egress controls.</li>
+<li><strong>Storage:</strong> an integrity tag on file data, a board run of the filesystem checker, stronger audit-log durability.</li>
 <li><strong>Medical protocols:</strong> runs against external interoperability suites and real peer devices; HL7 forwarding to other systems; DICOM retrieval (C-MOVE, C-GET) and worklist procedure-step updates; 11073 over USB and Bluetooth.</li>
 <li><strong>Device management:</strong> a server and network check-in for management profiles, which today arrive as signed files.</li>
-<li><strong>Hardware:</strong> more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery; NPU power management; a thermal governor.</li>
+<li><strong>Hardware:</strong> on the Orange Pi 5 Plus, board runs of model loading, both Ethernet ports, the second HDMI output and the display planes; more boards verified on silicon; NPU coverage and speed; runtime device-tree discovery; NPU power management; a thermal governor.</li>
 <li><strong>AI:</strong> faster reading of long prompts, a faster first token at the console, and better answers from the small on-device models. NXGraph: models loaded at runtime, batched inference and wider ONNX operator coverage.</li>
 </ul>
 </section>
@@ -406,6 +420,11 @@ def news(title, body, k, href, cta, href2=None, cta2=None):
     return f'<article><h3>{title}</h3><p>{body}</p><p class="nfoot">{tag(k)} <a href="{href}">{cta}</a>{more}</p></article>'
 
 _NEWS = [
+ news("Runs on the Orange Pi 5 Plus", "NexusAI OS now boots on the Orange Pi 5 Plus from an SD card. The loader in the board&rsquo;s SPI flash starts it when the card is in, and the system on the eMMC starts when it is out. One command builds and writes the card, with the same models as the Orange Pi 5B.", "5b", "get-started.html#orangepi-5-plus", "Write the card"),
+ news("HDMI input up to 4K60, with your drawing on top", "On the Orange Pi 5 Plus the HDMI input is a camera: <code>camera stream</code> shows a 3840x2160, 60 Hz source on the HDMI output and the screen follows the input&rsquo;s mode. An NXUI window or a Python app can draw boxes, lines and text over the live picture.", "5b", R + "docs/gui/nxui.md", "NXUI reference"),
+ news("An agent that tries again", "After a failed step the agent can plan the rest again or go one step per model call, within budgets you set, and it holds a new changing step for a typed yes. It is off by default, and a bench measures it with a real model. Agents in a package can follow playbooks and pass messages over channels.", "qemu", R + "docs/development/agent-harness.md", "Agent harness guide"),
+ news("Bluetooth Low Energy and stronger Wi-Fi", "The device can scan, connect and pair with BLE sensors as a central, from the console and from Python, with LE Secure Connections only. The Wi-Fi station for the Orange Pi 5 Plus gains WPA3, Enhanced Open and WPA2/3-Enterprise. Both are tested on the host and under QEMU; board runs are next.", "qemu", R + "docs/development/bluetooth.md", "Bluetooth guide", R + "docs/development/wifi-enterprise.md", "Enterprise Wi-Fi guide"),
+ news("Check and repair the filesystem", "<code>fs check</code> reads back and authenticates the filesystem&rsquo;s records, and <code>fs repair</code> corrects its tables without deleting a file. It never writes to a volume that did not mount.", "qemu", R + "docs/architecture/efs2-format-v6.md", "EFS2 format reference"),
  news("Start an app at power-on, manage devices with a signed file", "<code>startup set &lt;app&gt;</code> picks one app that runs by itself after boot, with a five-second window to cancel. A signed management profile can set that app, list the apps a device must have and carry a one-time command; the device applies it on the signature alone and writes a report. There is no management server.", "qemu", R + "docs/development/mdm.md", "Management profile guide"),
  news("Outbound connections check the whole certificate chain", "When the device calls a server, it can now validate the server&rsquo;s certificate chain up to a trust anchor the operator sets for that host, and an operator can revoke any certificate by its fingerprint with <code>server-pin revoke-cert</code>. A revoked certificate is refused even when it is pinned.", "qemu", R + "docs/security/OUTBOUND_TLS_SERVER_AUTH.md", "How servers are authenticated"),
  news("Medical listeners that do more, shown running", "The FHIR listener now publishes a profile for the device&rsquo;s own description and checks a posted resource against it. The HL7 listener keeps a bed census, orders and results from the messages it reads. The DICOM listener stores Part 10 files and answers Study Root queries, and the 11073 manager keeps the measurements it decodes. Four short recordings show each exchange against the kernel in QEMU, with made-up test data.", "qemu", "medical.html#listener-examples", "Watch the recordings", R + "docs/medical-protocols.md", "Protocol guide"),
@@ -452,12 +471,13 @@ INSIDE = "".join([
  panel("Medical screens, ready made", "Monitoring screens, forms and tools that the operator or the on-device AI can open or change from a sentence.", ["100 screens: 48 patient-monitoring layouts, 22 ultrasound and video views and 30 forms", "A built-in simulator drives them", "Alarm-limit settings can only be tightened, with every change audited", "NXUI takes 52% fewer tokens than the same window in JSON", "3D views, live camera panes and a barcode reader"], "features.html#gui", "Graphics and GUI"),
  panel("Medical protocols built in", "Four listeners in the kernel, each requiring mutual TLS.", ["FHIR with a device profile and a check of posted resources", "HL7 over MLLP: admissions, orders and results", "DICOM: stores Part 10 files and answers Study Root queries", "An IEEE 11073 manager that keeps the measurements it decodes", "Python scripts can read whole messages from the listeners"], "medical.html", "Medical protocols"),
  panel("Security on by default", "The default posture is a device that handles protected health information.", ["TLS 1.3 only, with X25519 + ML-KEM-768 key exchange and ML-DSA-65 signatures", "File contents and metadata encrypted at rest", "A hash-chained audit log the device checks with <code>audit verify</code>", "Named roles, password plus a one-time code, and key-only SSH", "Signed A/B updates with rollback and replay protection"], "#patient-data", "Protecting patient data"),
- panel("A platform to build on", "Write apps, drivers and screens on your PC and push them to a running device.", ["Python on the device, with numpy, pandas and scikit-learn modules", "Rust apps in a metered sandbox with signed grants", "Signed C or Rust drivers loaded without rebuilding the OS", "A VS Code extension and a development skill for coding assistants", "Boots in QEMU, so no board is needed to start"], "get-started.html", "Get started"),
+ panel("A platform to build on", "Write apps, drivers and screens on your PC and push them to a running device.", ["Python on the device, with numpy, pandas and scikit-learn modules", "Rust apps in a metered sandbox with signed grants", "Signed C or Rust drivers loaded without rebuilding the OS", "A VS Code extension and a development skill for coding assistants", "Boots in QEMU, so no board is needed to start", "One command writes a card for the Orange Pi 5B or 5 Plus"], "get-started.html", "Get started"),
 ])
 
 BOARDS = "".join([
  news("Rockchip RK3588 and RK3588S", "The chips the project is developed and measured on, with NPU, display, camera, USB and Ethernet drivers.", "5b", "get-started.html", "Build and write an image"),
- news("Orange Pi 5 Plus, 5 Ultra, AI Station", "Board profiles exist. Run one and report what works.", "unv", HW, "Send a bring-up report"),
+ news("Orange Pi 5 Plus", "Boots from an SD card and leaves the system on its eMMC in place. HDMI input and camera streaming work.", "5b", "get-started.html#orangepi-5-plus", "Write the card", HW, "Send a bring-up report"),
+ news("Orange Pi 5 Ultra, AI Station", "Board profiles exist. Run one and report what works.", "unv", HW, "Send a bring-up report"),
  news("Raspberry Pi", "Pending: the profile builds and is waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
  news("Arduino Ventuno Q", "Pending: the profile builds and is waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
  news("TI AM62x", "Pending: the profile builds and is waiting for someone with the board.", "scaf", HW, "Send a bring-up report"),
@@ -737,7 +757,7 @@ index2 = f"""
 <p class="chips"><a href="{R}LICENSE">License (GPL-2.0-only)</a> <a href="roadmap.html">Roadmap</a> <a href="{R}GOVERNANCE.md">Governance</a> <a href="{R}CODE_OF_CONDUCT.md">Code of conduct</a> <a href="{GH}/discussions">Discussions</a> <a href="{R}CHANGELOG.md">Changelog</a> <a href="{GH}">Source code</a></p>
 <h3>Where you can help</h3>
 <div class="spec">
-{row("Bring up a board", "Run it on an Orange Pi 5 Plus, 5 Ultra or another RK3588 board and report what works.", HW, "Send a bring-up report")}
+{row("Bring up a board", "Run it on an Orange Pi 5 Plus and report what works, or try a 5 Ultra or another RK3588 board.", HW, "Send a bring-up report")}
 {row("Write a driver", "Package a C or Rust driver, sign it and load it on a running device without rebuilding the OS.", "drivers.html", "Open the driver library")}
 {row("Medical protocols", "Broader coverage validated against external interoperability suites.", "roadmap.html", "See the roadmap")}
 {row("AI runtime", "More NXGraph operators, batched inference and faster reading of very long prompts.", "roadmap.html", "See the roadmap")}
@@ -748,6 +768,7 @@ index2 = f"""
 <pre><code>git clone https://github.com/oeminaga/nexusai-os.git
 cd OS
 make run-8s     # boot the kernel in QEMU
+make flash BOARD=orangepi-5-plus DEV=1     # or write a card for a board
 python3 tools/install_dev_tools.py     # editor extension and assistant skill</code></pre>
 <p>One installer sets up the VS Code extension and the NexusAI development skill for your coding assistant on Windows, macOS and Linux. <a href="get-started.html">Get started</a> has the steps for each platform, and <a href="get-started.html#new-app">how to build an app with your AI coder</a>.</p>
 </section>
@@ -798,7 +819,7 @@ kernel = f"""
 <h2>At a glance</h2>
 <div class="spec">
 {row("Language", "Rust with <code>no_std</code>, plus a small AArch64 assembly entry file (" + L("src/boot.S", "src/boot.S") + "). Roughly " + _SRC_TXT + " lines of Rust under " + L("src", "src/") + ".")}
-{row("Architecture", "AArch64: the kernel runs at EL1; static applications and signed driver probes can run at EL0. Reference platform is QEMU <code>virt</code>; the Orange Pi 5B (RK3588S) is the board that boots on silicon.")}
+{row("Architecture", "AArch64: the kernel runs at EL1; static applications and signed driver probes can run at EL0. Reference platform is QEMU <code>virt</code>; the Orange Pi 5B (RK3588S) and the Orange Pi 5 Plus (RK3588) boot on silicon.")}
 {row("Kernel model", "Monolithic EL1 services, with static EL0 processes in separate address spaces for RTOS applications and signed driver probes. The monolithic design decision is recorded in " + L("docs/rfcs/0001-el0-process-dispatch.md", "RFC 0001") + "; the implemented process ABI is in the " + L("docs/development/rtos-api.md", "RTOS guide") + ".")}
 {row("Scheduling", "Cooperative run-to-completion EL1 services on core 0, with a nested service pump that keeps SSH and the medical listeners responsive while Python, the GUI or the LLM run (" + L("docs/architecture/service-loop-bounded-latency.md", "design record") + "). EL0 priority/round-robin scheduling is implemented; timer pre-emption is optional and default-off.")}
 {row("Memory", "EL1 MMU with section-aware permissions, a page-frame allocator and a free-list heap. When the optional high-memory model heap is enabled, a boot-time write and readback sweep guards it.")}
@@ -821,7 +842,7 @@ kernel = f"""
 <li>Services start under a supervisor: filesystem, network, SSH and the listeners.</li>
 <li>The console opens.</li>
 </ol>
-<p>On the Orange Pi 5B a minimal skeleton bootloader (<code>boot/rk3588-skeleton</code>) can chain-load TF-A BL31 and enter the kernel at <code>0x00480000</code>. Under QEMU the kernel loads at <code>0x40080000</code>.</p>
+<p>On the Orange Pi 5B a minimal skeleton bootloader (<code>boot/rk3588-skeleton</code>) can chain-load TF-A BL31 and enter the kernel at <code>0x00480000</code>. On the Orange Pi 5 Plus the loader in the SPI flash loads TF-A BL31 and the kernel from the SD card. Under QEMU the kernel loads at <code>0x40080000</code>.</p>
 </section>
 
 <section>
@@ -852,7 +873,7 @@ kernel = f"""
 <li>EL0 processes have separate address spaces, but EL1 services and native driver modules remain fully privileged and share the monolithic kernel trust boundary. See <a href="{R}SECURITY.md">SECURITY.md</a>.</li>
 <li>IOMMU isolation for the NPU runs on the Orange Pi 5B. Other DMA-capable devices (display, video decoder, USB, Ethernet) can still reach all memory until they are covered.</li>
 <li>IPv4 only.</li>
-<li>Hardware support is the Orange Pi 5B on silicon, plus QEMU.</li>
+<li>Hardware support is the Orange Pi 5B and the Orange Pi 5 Plus on silicon, plus QEMU.</li>
 </ul>
 <p>Open work on these is on the <a href="roadmap.html">Roadmap</a>.</p>
 </section>

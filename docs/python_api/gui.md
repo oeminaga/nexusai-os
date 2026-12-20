@@ -764,6 +764,28 @@ Displays an RGB888 byte buffer.
   - **Parameters:** | Name | Type | Default | Description | |---|---|---|---| | `x, y, w, h` | int | — | rect | | `data` | bytes/buffer \| None | `None` | RGB888 pixel data |
 - **`draw()`** — `_gui.draw_rgb()` blit when `data` is set.
 
+### `LiveView`
+The open camera, live, with a drawing over it (2026-12-18). The kernel fits the newest frame of the OPEN camera (HDMI input, USB or CSI) into the widget and paints the overlay into the same pixels; it is the same painter as the NXUI `camera src=live` widget. The script opens the camera; the widget only shows it. QEMU-tested with the test pattern; board-untested, rate unmeasured. On RK3588 with the HDMI input at its own size the picture takes the RGA2 route described in `docs/gui/nxui.md` ("Speed"); the app loop makes none of its per-widget copies for this widget.
+
+- **`__init__(x=0, y=0, w=0, h=0, fit='contain', mirror=False, fps=60)`** — no size = the rest of the screen from (`x`, `y`), so `gui.LiveView()` is the whole screen. `fit='contain'` keeps the whole picture with black bars, `'cover'` fills and crops. `fps` is how often the widget asks for a new frame when it is a box inside a window. A whole-screen view does not use it: the kernel shows the frames itself, one per frame of the source, and the app loop runs only when one of its timers is due or the user presses something (`_gui.live_run`; `overlay()` then costs no redraw of the scene). Not measured on a board.
+- **`overlay(shapes=())`** — replace the drawing; no argument removes it. Shapes are the tuples of `ui.App.overlay` (`rect`, `fill`, `line`, `text`), positions in thousandths of the picture. A shape the kernel does not know raises `ValueError('bad-value')` at the next draw.
+- **`has_picture`** — whether the last draw showed a camera picture.
+- **`dispose()`** — stop its timer.
+
+```python
+import gui, camera
+cap = camera.open_hdmi()
+app = gui.App('Live')
+view = gui.LiveView()
+view.overlay([('rect', 400, 300, 200, 250, '#ff8800', 4),
+              ('text', 410, 250, 'box', '#ff8800', 2)])
+app.add(view)
+app.run()
+cap.release()
+```
+
+A complete app: `examples/nxtools/hdmi-overlay-gui` (type `hdmi-overlay-gui` on the 5B / 5 Plus images).
+
 ### `VideoPlayer`
 Plays video or camera frames inside the GUI compositor, driven by a `Timer` at the source fps. Frame source is the `cv2` device shim (`cv2.VideoCapture`); a `demo:` string source selects the built-in synthetic stream.
 
@@ -925,7 +947,7 @@ Top-level application container and event loop. One `App` is current at a time (
 
 - **`__init__(title='NexusAI OS App', bg=DESKTOP, display=0)`**
   - **Parameters:** | Name | Type | Default | Description | |---|---|---|---| | `title` | str | `'NexusAI OS App'` | app title | | `bg` | int | `DESKTOP` | scene clear colour | | `display` | int | `0` | display index |
-  - Also computes UI scale and touch profile from the screen, applies touch metrics, and shows the GPU-3D badge (`show_gpu_3d_badge` attribute; click the badge for a diagnostics panel).
+  - Also computes UI scale and touch profile from the screen, applies touch metrics, and prepares the GPU-3D badge, which is off by default since 2026-12-18 (set `app.show_gpu_3d_badge = True` to show it; click the badge for a diagnostics panel).
 - **Properties:** `caps_lock` (bool), `mouse_pos` (`(x, y)`), `mouse_buttons` (bitmask, bit0=left/bit1=right/bit2=middle).
 - **`set_screen_resize_handler(callback)`** — register `callback(sw, sh, old_sw, old_sh)` for runtime resolution changes.
 - **`add(widget)`** — append a top-level widget; returns the widget (chainable).

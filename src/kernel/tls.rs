@@ -100,6 +100,16 @@ pub const CLIENT_CERT_PIN_PATH: &str = "/etc/zt_client_pins.bin";
 /// File containing the SIGNED client cert revocation manifest (`b"ZTRV"`
 /// envelope, otherwise identical to the pin file).
 pub const CLIENT_CERT_REVOKE_PATH: &str = "/etc/zt_client_revoked.bin";
+/// The error the pin loader returns when `/etc/zt_client_pins.bin` does not
+/// exist (fail-closed: strict on, zero pins).  Named (2026-12-17, 5 Plus
+/// first boot: the console said `pin table invalid` on a card nobody had
+/// provisioned) so the boot path can tell "no manifest yet" — the normal
+/// state of a freshly flashed device — from a manifest that exists and fails
+/// to read, parse or verify.  The posture is the same either way; only the
+/// wording differs.
+pub const PIN_MANIFEST_MISSING: &str = "pin manifest missing";
+/// Same as [`PIN_MANIFEST_MISSING`] for `/etc/zt_client_revoked.bin`.
+pub const REVOKE_MANIFEST_MISSING: &str = "revoke manifest missing";
 const MAX_PINNED_CLIENT_CERTS: usize = crate::kernel::tls_pinfile::MAX_ENTRIES;
 const MAX_REVOKED_CLIENT_CERTS: usize = crate::kernel::tls_pinfile::MAX_ENTRIES;
 /// A maximum-size manifest must not hit the read buffer before signature
@@ -164,7 +174,7 @@ fn unlock_cert_table() {
 ///
 /// All non-`NotFound` errors are surfaced to the caller as a static
 /// string for the boot path's audit logging.  `NotFound` is mapped
-/// to `Err("pin manifest missing")` rather than `Ok(0)` to make the
+/// to `Err(PIN_MANIFEST_MISSING)` rather than `Ok(0)` to make the
 /// fail-closed posture observable in the boot-time logs.
 pub fn load_client_cert_pins_from_fs() -> Result<usize, &'static str> {
     use crate::kernel::tls_pinfile::{
@@ -182,7 +192,7 @@ pub fn load_client_cert_pins_from_fs() -> Result<usize, &'static str> {
         Ok(n) => n,
         Err(crate::kernel::fs::FsError::NotFound) => {
             audit_pin_failure("client_pin_manifest", 1);
-            return Err("pin manifest missing");
+            return Err(PIN_MANIFEST_MISSING);
         }
         Err(_) => {
             audit_pin_failure("client_pin_manifest", 2);
@@ -462,7 +472,7 @@ pub fn load_revoked_client_certs_from_fs() -> Result<usize, &'static str> {
         Ok(n) => n,
         Err(crate::kernel::fs::FsError::NotFound) => {
             audit_pin_failure("client_revoke_manifest", 1);
-            return Err("revoke manifest missing");
+            return Err(REVOKE_MANIFEST_MISSING);
         }
         Err(_) => {
             audit_pin_failure("client_revoke_manifest", 2);

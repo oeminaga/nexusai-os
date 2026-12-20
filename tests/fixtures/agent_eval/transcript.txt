@@ -1,0 +1,60 @@
+loop-bench: corpus=operator lines=4 modes=plan budget=3/8/180 author=router fault-build=1 confirm=off
+console: planned from the request (no model): storage_status agent_status
+plan orchestrated · 2 steps
+  [2m·[0m [1/2] storage status …
+[K  [31m✗[0m [1/2] storage status  [31mfailed[0m
+  [2m·[0m [2/2] agent status …
+[K  [32m✓[0m [2/2] agent status  [2m2ms[0m
+      AGENT available=1 init=1 enabled=1 autonomy=staged
+      AGENT registered=5 queue=0 executed=56 denied=16
+      AGENT bg_job=log bg_state=succeeded queued_tick=0 started_tick=432272800…
+      AGENT planning_ms=40 journal=1 loops=6 idle=0 last_tick=5289267000
+      AGENT observed_logs=90 ssh_lockdown=0 default_drop=0 last_policy_tick=0
+      [2m… 3 more lines: dag output 2[0m
+  [31mdone[0m: 1 ok, 1 failed [2m· 2ms[0m
+console: re-planning (round 2/4): storage status failed
+console: planned from the request (no model): storage_status agent_status
+plan orchestrated · 1 step
+  [2m·[0m [1/1] storage status …
+[K  [32m✓[0m [1/1] storage status  [2m2ms[0m
+      storage: no devices
+  [32mdone[0m: 1 ok [2m· 2ms[0m
+loop-bench: n=1 mode=plan stop=done finished=1 steps=3 rounds=2 recovered=1 wrong-stop=0 wall-ms=15
+console: planned from the request (no model): storage_status agent_status
+plan orchestrated · 2 steps
+  [2m·[0m [1/2] storage status …
+[K  [31m✗[0m [1/2] storage status  [31mfailed[0m
+  [2m·[0m [2/2] agent status …
+[K  [32m✓[0m [2/2] agent status  [2m2ms[0m
+      AGENT available=1 init=1 enabled=1 autonomy=staged
+      AGENT registered=5 queue=0 executed=60 denied=17
+      AGENT bg_job=log bg_state=succeeded queued_tick=0 started_tick=432272800…
+      AGENT planning_ms=40 journal=1 loops=6 idle=0 last_tick=5289267000
+      AGENT observed_logs=90 ssh_lockdown=0 default_drop=0 last_policy_tick=0
+      [2m… 3 more lines: dag output 2[0m
+  [31mdone[0m: 1 ok, 1 failed [2m· 2ms[0m
+console: re-planning (round 2/4): storage status failed
+console: planned from the request (no model): storage_status agent_status
+plan orchestrated · 1 step
+  [2m·[0m [1/1] storage status …
+[K  [31m✗[0m [1/1] storage status  [31mfailed[0m
+  [31mdone[0m: 0 ok, 1 failed [2m· 0ms[0m
+console: stopped: no-progress
+loop-bench: n=2 mode=plan stop=no-progress finished=1 steps=3 rounds=2 recovered=0 wrong-stop=0 wall-ms=13
+console: planned from the request (no model): storage_status agent_status
+plan orchestrated · 2 steps
+  [2m·[0m [1/2] storage status …
+[K  [32m✓[0m [1/2] storage status  [2m2ms[0m
+      storage: no devices
+  [2m·[0m [2/2] agent status …
+[K  [32m✓[0m [2/2] agent status  [2m2ms[0m
+      AGENT available=1 init=1 enabled=1 autonomy=staged
+      AGENT registered=5 queue=0 executed=62 denied=20
+      AGENT bg_job=log bg_state=succeeded queued_tick=0 started_tick=432272800…
+      AGENT planning_ms=40 journal=1 loops=6 idle=0 last_tick=5289267000
+      AGENT observed_logs=90 ssh_lockdown=0 default_drop=0 last_policy_tick=0
+      [2m… 3 more lines: dag output 2[0m
+  [32mdone[0m: 2 ok [2m· 5ms[0m
+loop-bench: n=3 mode=plan stop=done finished=1 steps=2 rounds=1 recovered=0 wrong-stop=0 wall-ms=10
+loop-bench: n=4 refused check-not-read-only
+loop-bench pass: mode=plan runs=3 finished=3 recovered=1 wrong-stop=0 security=0 skipped=0 mean-steps-x10=26 mean-wall-ms=12

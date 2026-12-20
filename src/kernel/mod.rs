@@ -3,6 +3,10 @@ pub mod agent_audit_format;
 pub mod agent_cmd_bridge;
 pub mod agent_control;
 pub mod agent_genesis;
+// Agent channels (2026-12-17): RAM message queues between agents, pure.
+pub mod agent_channel;
+pub mod agent_loop;
+pub mod agent_loop_svc;
 pub mod agent_manifest;
 pub mod agent_plan;
 pub mod agent_registry;
@@ -63,6 +67,10 @@ pub mod det_decode;
 pub mod det_pipeline;
 pub mod det_seg;
 pub mod det_tiles;
+// Agent loop bench scoring (2026-12-18), pure; `agent loop bench` uses it.
+pub mod loop_bench;
+// One long job on an idle worker core, not waited for (2026-12-19).
+pub mod bg_job;
 // Real-time detection glue + `detect` verb (2026-12-09).
 pub mod det_cli;
 pub mod det_svc;
@@ -73,6 +81,8 @@ pub mod dhcp_wire;
 pub mod example_apps;
 pub mod png_enc;
 pub mod qr_read;
+/// Second HDMI output as a screen an app draws on (2026-12-18).
+pub mod screen2;
 pub mod screen_capture;
 pub mod screen_rec_fmt;
 pub mod user_cli;
@@ -328,6 +338,13 @@ pub mod nxui_script;
 pub mod persistence_policy;
 /// Pure leaf: Python / Rust syntax highlighting for the console editor.
 pub mod startup_cli;
+// Bluetooth Low Energy (2026-12-19): service + console verb over crates/nxbt.
+#[cfg(feature = "bluetooth")]
+pub mod bt_cli;
+#[cfg(feature = "micropython")]
+pub mod bt_ffi;
+#[cfg(feature = "bluetooth")]
+pub mod bt_svc;
 pub mod startup_conf;
 pub mod syntax;
 pub mod tcp_timers;
@@ -339,6 +356,7 @@ pub mod ui_ffi;
 pub mod ui_frame;
 pub mod ui_layout;
 pub mod ui_markup;
+pub mod ui_overlay;
 pub mod ui_runtime;
 pub mod ui_view3d;
 // Pixel record, atlas and THE colour definition of the textured view3d
@@ -477,6 +495,7 @@ pub mod py_names;
 pub mod py_signature;
 pub mod python;
 pub mod q4_gemm;
+pub mod qos_cli;
 pub mod quic_conn;
 pub mod quic_frame;
 pub mod quic_packet;

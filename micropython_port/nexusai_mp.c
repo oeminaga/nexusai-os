@@ -49,6 +49,7 @@
 #include "socket_src.h"
 #include "server_src.h"
 #include "camera_src.h"
+#include "display_src.h"
 #include "cv2_src.h"
 #include "os_src.h"
 #include "time_src.h"
@@ -60,6 +61,7 @@
 #include "hl7_py_src.h"
 #include "mllp_py_src.h"
 #include "medchan_py_src.h"
+#include "bluetooth_py_src.h"
 #include "ieee11073_py_src.h"
 #include "dicom_py_src.h"
 #include "medimage_py_src.h"
@@ -966,6 +968,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD("requests",               requests_src),
     VMOD("asyncio",                asyncio_src),
     VMOD("camera",                 camera_src),
+    VMOD("display",                display_src),
     VMOD("cv2",                    cv2_src),
     VMOD("os",                     os_src),
     VMOD("time",                   time_src),
@@ -978,6 +981,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD("hl7",                    hl7_py_src),
     VMOD("mllp",                   mllp_py_src),
     VMOD("medchan",                medchan_py_src),
+    VMOD("bluetooth",              bluetooth_py_src),
     VMOD("ieee11073",              ieee11073_py_src),
     VMOD("dicom",                  dicom_py_src),
     // 2026-12-12: documented since the module was written, never importable.
@@ -1134,8 +1138,25 @@ extern int  nexusai_onnx_run_handle(
     unsigned char *out_backend,
     unsigned int  *out_output_len);
 
+/* Refuse a native that reaches the language model, the speech models, the
+ * NPU or the console from inside the tick of a long voice / model call
+ * (2026-12-14, security review of the asyncio work).  The tick's Python
+ * code runs while the kernel is in the middle of an answer and holds the
+ * engine state; a second way into that state from here would alias it.
+ * `audio_call_begin` refuses the three long calls; this refuses the rest.
+ * A NEW native that reaches llm_engine / stt / tts / the NPU or runs a
+ * console command MUST call it. */
+static int audio_tick_depth;
+static void audio_tick_refuse(void) {
+    if (audio_tick_depth > 0) {
+        mp_raise_msg(&mp_type_RuntimeError,
+                     MP_ERROR_TEXT("busy - not available while a model or voice call is running"));
+    }
+}
+
 // onnx.run(path: str, input: bytes) -> dict {"backend": int, "output_len": int}
 static mp_obj_t onnx_run(mp_obj_t path_obj, mp_obj_t input_obj) {
+    audio_tick_refuse();
     size_t path_len;
     const char *path = mp_obj_str_get_data(path_obj, &path_len);
 
@@ -1189,6 +1210,7 @@ MP_DEFINE_CONST_FUN_OBJ_1(onnx_inspect_obj, onnx_inspect);
 //   dict {"backend": int, "output_len": int, "npu_job_id": int,
 //         "npu_ops": int, "cpu_ops": int}
 static mp_obj_t onnx_run_verbose(mp_obj_t path_obj, mp_obj_t input_obj) {
+    audio_tick_refuse();
     size_t path_len;
     const char *path = mp_obj_str_get_data(path_obj, &path_len);
 
@@ -1252,6 +1274,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(onnx_precision_caps_obj, onnx_precision_caps);
 // onnx.set_precision(input_dtype: int, weight_dtype: int, output_dtype: int) -> None
 //   dtype codes: 0=INT4, 1=INT8, 2=INT16, 3=FP16
 static mp_obj_t onnx_set_precision(mp_obj_t input_obj, mp_obj_t weight_obj, mp_obj_t output_obj) {
+    audio_tick_refuse();
     unsigned int input_dt  = (unsigned int)mp_obj_get_int(input_obj);
     unsigned int weight_dt = (unsigned int)mp_obj_get_int(weight_obj);
     unsigned int output_dt = (unsigned int)mp_obj_get_int(output_obj);
@@ -1285,6 +1308,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(onnx_backend_name_obj, onnx_backend_name);
 
 // onnx.load(path: str) -> int  (handle 0-3, or RuntimeError)
 static mp_obj_t onnx_load(mp_obj_t path_obj) {
+    audio_tick_refuse();
     size_t path_len;
     const char *path = mp_obj_str_get_data(path_obj, &path_len);
     int handle = nexusai_onnx_load_model(
@@ -1299,6 +1323,7 @@ MP_DEFINE_CONST_FUN_OBJ_1(onnx_load_obj, onnx_load);
 // onnx.close([handle: int]) -> None
 // With no handle, closes all loaded model slots.
 static mp_obj_t onnx_close(size_t n_args, const mp_obj_t *args) {
+    audio_tick_refuse();
     if (n_args == 0) {
         nexusai_onnx_clear_all();
         return mp_const_none;
@@ -1315,6 +1340,7 @@ MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(onnx_close_obj, 0, 1, onnx_close);
 
 // onnx.clear() -> int  (number of slots freed)
 static mp_obj_t onnx_clear(void) {
+    audio_tick_refuse();
     unsigned int freed = nexusai_onnx_clear_all();
     return mp_obj_new_int(freed);
 }
@@ -1322,6 +1348,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(onnx_clear_obj, onnx_clear);
 
 // onnx.run_handle(handle: int, input: bytes) -> dict {"backend": int, "output_len": int}
 static mp_obj_t onnx_run_handle(mp_obj_t handle_obj, mp_obj_t input_obj) {
+    audio_tick_refuse();
     unsigned int handle = (unsigned int)mp_obj_get_int(handle_obj);
 
     mp_buffer_info_t bufinfo;
@@ -1439,6 +1466,7 @@ MP_DEFINE_CONST_FUN_OBJ_1(nxgraph_probe_obj, nxgraph_probe);
 //   out must hold at least probe()["output_len"]*4 bytes and receives the
 //   output tensor in the same layout.
 static mp_obj_t nxgraph_run(mp_obj_t path_obj, mp_obj_t input_obj, mp_obj_t out_obj) {
+    audio_tick_refuse();
     size_t path_len;
     const char *path = mp_obj_str_get_data(path_obj, &path_len);
 
@@ -1571,6 +1599,7 @@ static mp_obj_t ov_set_input(mp_obj_t request_obj, mp_obj_t input_obj) {
 MP_DEFINE_CONST_FUN_OBJ_2(ov_set_input_obj, ov_set_input);
 
 static mp_obj_t ov_infer(mp_obj_t request_obj) {
+    audio_tick_refuse();
     unsigned int request_handle = (unsigned int)mp_obj_get_int(request_obj);
     unsigned char device = 0xFF;
     unsigned int  output_len = 0;
@@ -2295,6 +2324,11 @@ extern int  nexusai_cam_info(unsigned int *out_w, unsigned int *out_h,
                              unsigned char *out_backend, unsigned int backend_len);
 extern int  nexusai_display_frame(const unsigned char *ptr, unsigned int len,
                                   unsigned int w, unsigned int h);
+extern int  nexusai_display_frame_fit(const unsigned char *ptr, unsigned int len,
+                                      unsigned int w, unsigned int h, unsigned int fit);
+extern int  nexusai_cam_src_info(unsigned int *w, unsigned int *h, unsigned int *fps);
+extern int  nexusai_cam_setting(unsigned int which, int value);
+extern int  nexusai_cam_stream(unsigned int frames);
 extern int  nexusai_stream_mjpeg(const unsigned char *ptr, unsigned int len);
 extern int  nexusai_cam_demo_frame(unsigned char *out, unsigned int max_bytes,
                                    unsigned int w, unsigned int h,
@@ -2420,6 +2454,58 @@ static mp_obj_t camera_read_usb(mp_obj_t k_obj) {
 }
 MP_DEFINE_CONST_FUN_OBJ_1(camera_read_usb_obj, camera_read_usb);
 
+/* camera.src_info() -> (width, height, fps) of the source behind the open
+ * camera (the HDMI input's own size when frames are scaled), or raises
+ * OSError(ENODEV) when no camera is open (2026-12-17). */
+static mp_obj_t camera_src_info(void) {
+    unsigned int w = 0, h = 0, fps = 0;
+    if (nexusai_cam_src_info(&w, &h, &fps) != 0) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    mp_obj_t items[3] = {
+        mp_obj_new_int_from_uint(w),
+        mp_obj_new_int_from_uint(h),
+        mp_obj_new_int_from_uint(fps),
+    };
+    return mp_obj_new_tuple(3, items);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(camera_src_info_obj, camera_src_info);
+
+/* camera.setting(which, value) -> int: the console's RAM-only camera
+ * settings (0 fit: 0 contain / 1 cover / 2 stretch, 1 follow, 2 direct);
+ * value < 0 only reads.  Raises ValueError for an unknown setting or value,
+ * OSError(EPERM) for a change by a script acting for the agent (2026-12-17). */
+static mp_obj_t camera_setting(mp_obj_t which_obj, mp_obj_t value_obj) {
+    mp_int_t which = mp_obj_get_int(which_obj);
+    int rc = which < 0 ? -1
+        : nexusai_cam_setting((unsigned int)which, (int)mp_obj_get_int(value_obj));
+    if (rc == -2) {
+        /* a change asked by a script acting for the agent */
+        mp_raise_OSError(MP_EPERM);
+    }
+    if (rc < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("camera setting: unknown setting or value"));
+    }
+    return mp_obj_new_int(rc);
+}
+MP_DEFINE_CONST_FUN_OBJ_2(camera_setting_obj, camera_setting);
+
+/* camera.stream(frames) -> frames shown: the console's `camera stream`
+ * loop (blocks; `q` or Ctrl-C at the console ends it).  Raises
+ * OSError(ENODEV) when no camera is open (2026-12-17). */
+static mp_obj_t camera_stream(mp_obj_t frames_obj) {
+    mp_int_t frames = mp_obj_get_int(frames_obj);
+    if (frames < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("frames must be >= 0"));
+    }
+    int n = nexusai_cam_stream((unsigned int)frames);
+    if (n < 0) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    return mp_obj_new_int(n);
+}
+MP_DEFINE_CONST_FUN_OBJ_1(camera_stream_obj, camera_stream);
+
 /* camera.hdmi_connected() -> bool */
 static mp_obj_t camera_hdmi_connected(void) {
     return mp_obj_new_bool(nexusai_cam_hdmi_connected() != 0);
@@ -2492,6 +2578,31 @@ static mp_obj_t camera_display_frame(mp_obj_t data_obj, mp_obj_t w_obj, mp_obj_t
     return mp_const_none;
 }
 MP_DEFINE_CONST_FUN_OBJ_3(camera_display_frame_obj, camera_display_frame);
+
+/* camera.display_frame_fit(data, w, h, fit) -> None: the frame on the whole
+ * screen placed by fit (0 contain, 1 cover, 2 stretch), 2026-12-17. */
+static mp_obj_t camera_display_frame_fit(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    mp_buffer_info_t buf;
+    mp_get_buffer_raise(args[0], &buf, MP_BUFFER_READ);
+    mp_int_t w = mp_obj_get_int(args[1]);
+    mp_int_t h = mp_obj_get_int(args[2]);
+    mp_int_t fit = mp_obj_get_int(args[3]);
+    if (w < 0 || h < 0 || fit < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("display_frame_fit: negative argument"));
+    }
+    int rc = nexusai_display_frame_fit((const unsigned char *)buf.buf,
+                                       (unsigned int)buf.len, (unsigned int)w,
+                                       (unsigned int)h, (unsigned int)fit);
+    if (rc == -1) {
+        mp_raise_ValueError(MP_ERROR_TEXT("display_frame_fit: buffer too small for w*h*3"));
+    }
+    if (rc != 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("display_frame_fit: bad fit or empty picture"));
+    }
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(camera_display_frame_fit_obj, 4, 4, camera_display_frame_fit);
 
 /* camera.stream_mjpeg(data_bytes) → int (frames shown)
    Iterates a raw MJPEG stream and streams each JPEG frame to the display. */
@@ -2890,6 +3001,10 @@ static const mp_rom_map_elem_t camera_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_usb_present),  MP_ROM_PTR(&camera_usb_present_obj)    },
     { MP_ROM_QSTR(MP_QSTR_read_usb),     MP_ROM_PTR(&camera_read_usb_obj)       },
     { MP_ROM_QSTR(MP_QSTR_hdmi_connected), MP_ROM_PTR(&camera_hdmi_connected_obj) },
+    { MP_ROM_QSTR(MP_QSTR_src_info),     MP_ROM_PTR(&camera_src_info_obj)       },
+    { MP_ROM_QSTR(MP_QSTR_setting),      MP_ROM_PTR(&camera_setting_obj)        },
+    { MP_ROM_QSTR(MP_QSTR_stream),       MP_ROM_PTR(&camera_stream_obj)         },
+    { MP_ROM_QSTR(MP_QSTR_display_frame_fit), MP_ROM_PTR(&camera_display_frame_fit_obj) },
     { MP_ROM_QSTR(MP_QSTR_read),         MP_ROM_PTR(&camera_read_obj)           },
     { MP_ROM_QSTR(MP_QSTR_close),        MP_ROM_PTR(&camera_close_obj)          },
     { MP_ROM_QSTR(MP_QSTR_info),         MP_ROM_PTR(&camera_info_obj)           },
@@ -2936,6 +3051,219 @@ const mp_obj_module_t mp_module_camera = {
     .globals = (mp_obj_dict_t *)&camera_module_globals,
 };
 MP_REGISTER_MODULE(MP_QSTR__camera, mp_module_camera);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// _display — screen size, HDMI output modes (2026-12-17)
+// ─────────────────────────────────────────────────────────────────────────────
+
+extern int nexusai_disp_info(unsigned int *out);
+extern int nexusai_disp_modes(unsigned int *link, unsigned int *rows, unsigned int max_rows);
+extern int nexusai_disp_policy(unsigned char *out, unsigned int cap);
+extern int nexusai_disp_set_mode(const unsigned char *text, unsigned int len);
+
+#define NEXUSAI_DISP_MAX_MODES 48
+
+/* _display.info() -> (width, height, refresh_hz, generation) */
+static mp_obj_t display_info(void) {
+    unsigned int v[4] = {0, 0, 0, 0};
+    nexusai_disp_info(v);
+    mp_obj_t items[4] = {
+        mp_obj_new_int_from_uint(v[0]),
+        mp_obj_new_int_from_uint(v[1]),
+        mp_obj_new_int_from_uint(v[2]),
+        mp_obj_new_int_from_uint(v[3]),
+    };
+    return mp_obj_new_tuple(4, items);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(display_info_obj, display_info);
+
+/* _display.modes() -> ((version, max_pixclk_khz, scrambling),
+ *                      [(w, h, hz, pixclk_khz, vic, usable, flags), ...])
+ * OSError(ENODEV) without a native HDMI output, OSError(EIO) when the
+ * monitor's EDID did not answer. */
+static mp_obj_t display_modes(void) {
+    unsigned int link[3] = {0, 0, 0};
+    static unsigned int rows[NEXUSAI_DISP_MAX_MODES * 7];
+    int n = nexusai_disp_modes(link, rows, NEXUSAI_DISP_MAX_MODES);
+    if (n == -1) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    if (n < 0) {
+        mp_raise_OSError(MP_EIO);
+    }
+    mp_obj_t lk[3] = {
+        mp_obj_new_int_from_uint(link[0]),
+        mp_obj_new_int_from_uint(link[1]),
+        mp_obj_new_int_from_uint(link[2]),
+    };
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    for (int i = 0; i < n; i++) {
+        mp_obj_t r[7];
+        for (int k = 0; k < 7; k++) {
+            r[k] = mp_obj_new_int_from_uint(rows[i * 7 + k]);
+        }
+        mp_obj_list_append(list, mp_obj_new_tuple(7, r));
+    }
+    mp_obj_t out[2] = { mp_obj_new_tuple(3, lk), list };
+    return mp_obj_new_tuple(2, out);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(display_modes_obj, display_modes);
+
+/* _display.policy() -> str, OSError(ENODEV) without a native HDMI output */
+static mp_obj_t display_policy(void) {
+    unsigned char txt[32];
+    int n = nexusai_disp_policy(txt, sizeof(txt));
+    if (n < 0) {
+        mp_raise_OSError(MP_ENODEV);
+    }
+    return mp_obj_new_str((const char *)txt, (size_t)n);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(display_policy_obj, display_policy);
+
+/* _display.set_mode(policy) -> True.  ValueError: not a policy;
+ * OSError(EIO): the re-probe failed (previous mode kept); OSError(EPERM):
+ * refused for a script acting for the agent; OSError(ENODEV): no native
+ * HDMI output. */
+static mp_obj_t display_set_mode(mp_obj_t policy_obj) {
+    size_t len = 0;
+    const char *p = mp_obj_str_get_data(policy_obj, &len);
+    int rc = nexusai_disp_set_mode((const unsigned char *)p, (unsigned int)len);
+    switch (rc) {
+        case 0: return mp_const_true;
+        case -2: mp_raise_ValueError(MP_ERROR_TEXT("not a mode policy: max, preferred, 1080p, 4k or WxH[@Hz]"));
+        case -3: mp_raise_OSError(MP_EIO);
+        case -4: mp_raise_OSError(MP_EPERM);
+        default: mp_raise_OSError(MP_ENODEV);
+    }
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(display_set_mode_obj, display_set_mode);
+
+/* ── second screen (2026-12-18): the second HDMI output as an extended
+ * display a script draws on.  kernel/screen2.rs; codes: -1 ENODEV, -2
+ * ValueError, -3 EIO, -4 EPERM, -5 EBUSY-like "not extended" (ENXIO). */
+extern int nexusai_scr2_info(unsigned int *out);
+extern int nexusai_scr2_set_mode(unsigned int mode);
+extern int nexusai_scr2_fill(int x, int y, int w, int h, unsigned int color);
+extern int nexusai_scr2_blit(const unsigned char *ptr, unsigned int len,
+                             unsigned int w, unsigned int h, unsigned int fmt,
+                             int x, int y, unsigned int fit);
+extern int nexusai_scr2_text(const unsigned char *ptr, unsigned int len,
+                             int x, int y, unsigned int color,
+                             unsigned int scale, int *end_x);
+extern int nexusai_scr2_flip(void);
+
+static void display_scr2_raise(int rc) {
+    switch (rc) {
+        case 0: return;
+        case -2: mp_raise_ValueError(MP_ERROR_TEXT("bad argument, or picture data shorter than width*height"));
+        case -3: mp_raise_OSError(MP_EIO);
+        case -4: mp_raise_OSError(MP_EPERM);
+        case -5: mp_raise_OSError(MP_ENXIO);
+        default: mp_raise_OSError(MP_ENODEV);
+    }
+}
+
+/* _display.screen2_info() -> (mode, width, height); mode 0 off, 1 mirror,
+ * 2 extend.  OSError(ENODEV) without a second HDMI output. */
+static mp_obj_t display_screen2_info(void) {
+    unsigned int v[3] = {0, 0, 0};
+    display_scr2_raise(nexusai_scr2_info(v));
+    mp_obj_t items[3] = {
+        mp_obj_new_int_from_uint(v[0]),
+        mp_obj_new_int_from_uint(v[1]),
+        mp_obj_new_int_from_uint(v[2]),
+    };
+    return mp_obj_new_tuple(3, items);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(display_screen2_info_obj, display_screen2_info);
+
+/* _display.screen2_set_mode(mode) -> None */
+static mp_obj_t display_screen2_set_mode(mp_obj_t mode_obj) {
+    mp_int_t m = mp_obj_get_int(mode_obj);
+    if (m < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("bad mode"));
+    }
+    display_scr2_raise(nexusai_scr2_set_mode((unsigned int)m));
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(display_screen2_set_mode_obj, display_screen2_set_mode);
+
+/* _display.screen2_fill(x, y, w, h, color) -> None */
+static mp_obj_t display_screen2_fill(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    display_scr2_raise(nexusai_scr2_fill(
+        (int)mp_obj_get_int(args[0]), (int)mp_obj_get_int(args[1]),
+        (int)mp_obj_get_int(args[2]), (int)mp_obj_get_int(args[3]),
+        (unsigned int)mp_obj_get_int_truncated(args[4])));
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_screen2_fill_obj, 5, 5, display_screen2_fill);
+
+/* _display.screen2_blit(data, w, h, fmt, x, y, fit) -> None
+ * fmt 0 RGB888, 1 BGR888, 2 XRGB8888, 3 grey8. */
+static mp_obj_t display_screen2_blit(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    mp_buffer_info_t buf;
+    mp_get_buffer_raise(args[0], &buf, MP_BUFFER_READ);
+    mp_int_t w = mp_obj_get_int(args[1]);
+    mp_int_t h = mp_obj_get_int(args[2]);
+    mp_int_t fmt = mp_obj_get_int(args[3]);
+    if (w <= 0 || h <= 0 || fmt < 0 || buf.len > 0xffffffffu) {
+        mp_raise_ValueError(MP_ERROR_TEXT("bad picture size or format"));
+    }
+    display_scr2_raise(nexusai_scr2_blit(
+        (const unsigned char *)buf.buf, (unsigned int)buf.len,
+        (unsigned int)w, (unsigned int)h, (unsigned int)fmt,
+        (int)mp_obj_get_int(args[4]), (int)mp_obj_get_int(args[5]),
+        mp_obj_is_true(args[6]) ? 1u : 0u));
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_screen2_blit_obj, 7, 7, display_screen2_blit);
+
+/* _display.screen2_text(text, x, y, color, scale) -> x after the text */
+static mp_obj_t display_screen2_text(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    size_t len = 0;
+    const char *p = mp_obj_str_get_data(args[0], &len);
+    mp_int_t scale = mp_obj_get_int(args[4]);
+    int end_x = 0;
+    display_scr2_raise(nexusai_scr2_text(
+        (const unsigned char *)p, (unsigned int)len,
+        (int)mp_obj_get_int(args[1]), (int)mp_obj_get_int(args[2]),
+        (unsigned int)mp_obj_get_int_truncated(args[3]),
+        scale < 1 ? 1u : (unsigned int)scale, &end_x));
+    return mp_obj_new_int(end_x);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(display_screen2_text_obj, 5, 5, display_screen2_text);
+
+/* _display.screen2_flip() -> None */
+static mp_obj_t display_screen2_flip(void) {
+    display_scr2_raise(nexusai_scr2_flip());
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_0(display_screen2_flip_obj, display_screen2_flip);
+
+static const mp_rom_map_elem_t display_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__display)    },
+    { MP_ROM_QSTR(MP_QSTR_info),     MP_ROM_PTR(&display_info_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_modes),    MP_ROM_PTR(&display_modes_obj)    },
+    { MP_ROM_QSTR(MP_QSTR_policy),   MP_ROM_PTR(&display_policy_obj)   },
+    { MP_ROM_QSTR(MP_QSTR_set_mode), MP_ROM_PTR(&display_set_mode_obj) },
+    { MP_ROM_QSTR(MP_QSTR_screen2_info),     MP_ROM_PTR(&display_screen2_info_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_screen2_set_mode), MP_ROM_PTR(&display_screen2_set_mode_obj) },
+    { MP_ROM_QSTR(MP_QSTR_screen2_fill),     MP_ROM_PTR(&display_screen2_fill_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_screen2_blit),     MP_ROM_PTR(&display_screen2_blit_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_screen2_text),     MP_ROM_PTR(&display_screen2_text_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_screen2_flip),     MP_ROM_PTR(&display_screen2_flip_obj)     },
+};
+MP_DEFINE_CONST_DICT(display_module_globals, display_module_globals_table);
+
+const mp_obj_module_t mp_module_display = {
+    .base    = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&display_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__display, mp_module_display);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // _img — image operations on packed frames (RGB888 / grey bytes), run as row
@@ -3282,7 +3610,7 @@ extern int          nexusai_audio_live_speaking(void);
  *    own C frame / are used before any further Python allocation. */
 static mp_obj_t audio_tick_cb = MP_OBJ_NULL;
 static mp_obj_t audio_tick_exc = MP_OBJ_NULL;
-static int audio_tick_depth = 0;
+/* audio_tick_depth is defined above audio_tick_refuse(). */
 static int audio_call_active = 0;
 
 int nexusai_audio_tick_c(void) {
@@ -3453,6 +3781,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(audio_headphone_detected_obj, audio_headphone_detected
 /* _audio.say(text) -> int (48 kHz samples played).  On-device neural TTS
  * to the headphone jack (2026-12-01).  RuntimeError on failure. */
 static mp_obj_t audio_say_fn(mp_obj_t text_obj) {
+    audio_tick_refuse();
     size_t len;
     const char *text = mp_obj_str_get_data(text_obj, &len);
     int rc = nexusai_audio_say((const unsigned char *)text, (unsigned int)len);
@@ -3472,6 +3801,7 @@ MP_DEFINE_CONST_FUN_OBJ_1(audio_say_obj, audio_say_fn);
  * available on this board (use _audio.say).  One call renders about three
  * seconds of speech: pass short phrases. */
 static mp_obj_t audio_say_live_fn(mp_obj_t text_obj) {
+    audio_tick_refuse();
     size_t len;
     const char *text = mp_obj_str_get_data(text_obj, &len);
     int rc = nexusai_audio_say_live((const unsigned char *)text, (unsigned int)len);
@@ -3494,6 +3824,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(audio_speaking_obj, audio_speaking_fn);
 
 /* _audio.wait() -> None.  Block until queued speech has been heard. */
 static mp_obj_t audio_wait_fn(void) {
+    audio_tick_refuse();
     nexusai_audio_live_finish();
     return mp_const_none;
 }
@@ -3541,14 +3872,30 @@ static mp_obj_t audio_listen_fn(size_t n_args, const mp_obj_t *args) {
     if (mp_obj_is_str(args[0])) {
         size_t plen;
         const char *path = mp_obj_str_get_data(args[0], &plen);
+        /* No tick in the file form, but the same guard: the recogniser
+         * must not be entered from inside another call's tick. */
+        audio_call_begin(mp_const_none);
         rc = nexusai_audio_listen((const unsigned char *)path, (unsigned int)plen,
                                   (unsigned char *)vstr.buf, 4096);
+        audio_call_end(&vstr);
     } else {
         mp_buffer_info_t bi;
-        mp_get_buffer_raise(args[0], &bi, MP_BUFFER_READ);
+        mp_obj_t tick = n_args > 3 ? args[3] : mp_const_none;
+        /* With a tick, Python code runs while the kernel reads the audio.
+         * A bytearray / array / memoryview can be resized or freed by that
+         * code, which would leave the kernel reading freed memory
+         * (2026-12-14, security review).  Only immutable `bytes` is read in
+         * place; anything else is copied first.  `pcm` keeps the copy
+         * reachable from this C frame for the whole call. */
+        volatile mp_obj_t pcm = args[0];
+        if (tick != mp_const_none && !mp_obj_is_type(args[0], &mp_type_bytes)) {
+            mp_get_buffer_raise(args[0], &bi, MP_BUFFER_READ);
+            pcm = mp_obj_new_bytes((const byte *)bi.buf, bi.len);
+        }
+        mp_get_buffer_raise(pcm, &bi, MP_BUFFER_READ);
         unsigned int rate = n_args > 1 ? (unsigned int)mp_obj_get_int(args[1]) : 16000;
         unsigned int ch = n_args > 2 ? (unsigned int)mp_obj_get_int(args[2]) : 1;
-        audio_call_begin(n_args > 3 ? args[3] : mp_const_none);
+        audio_call_begin(tick);
         rc = nexusai_audio_listen_pcm((const unsigned char *)bi.buf, (unsigned int)bi.len,
                                       rate, ch, (unsigned char *)vstr.buf, 4096);
         audio_call_end(&vstr);
@@ -4403,6 +4750,7 @@ extern int nexusai_check_manage_agents(void);
 
 /* _agent.run(cmd: str) -> int (0 success, negative on denied/error) */
 static mp_obj_t agent_run(mp_obj_t cmd_obj) {
+    audio_tick_refuse();
     size_t cmd_len;
     const char *cmd = mp_obj_str_get_data(cmd_obj, &cmd_len);
     int rc = nexusai_agent_run_command((const unsigned char *)cmd, (unsigned int)cmd_len);
@@ -4412,6 +4760,7 @@ MP_DEFINE_CONST_FUN_OBJ_1(agent_run_obj, agent_run);
 
 /* _agent.ask(prompt: str) -> str */
 static mp_obj_t agent_ask(mp_obj_t prompt_obj) {
+    audio_tick_refuse();
     size_t prompt_len;
     const char *prompt = mp_obj_str_get_data(prompt_obj, &prompt_len);
     unsigned char out[384];
@@ -4553,6 +4902,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(llm_is_remote_active_obj, llm_is_remote_active);
  *   "_llm.vision_chat: permission denied"  (sandbox NetworkOut)
  */
 static mp_obj_t llm_vision_chat(size_t n_args, const mp_obj_t *args) {
+    audio_tick_refuse();
     size_t sys_len, user_len, image_len, mime_len;
     const char *sys_str   = mp_obj_str_get_data(args[0], &sys_len);
     const char *user_str  = mp_obj_str_get_data(args[1], &user_len);
@@ -4607,6 +4957,7 @@ MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(llm_vision_chat_obj, 4, 5, llm_vision_chat);
  *   "_llm.set_host: permission denied"  (sandbox RbacChange)
  */
 static mp_obj_t llm_set_host(size_t n_args, const mp_obj_t *args) {
+    audio_tick_refuse();
     size_t host_len, ip_len = 0;
     const char *host_str = mp_obj_str_get_data(args[0], &host_len);
     const char *ip_str   = (n_args >= 2) ? mp_obj_str_get_data(args[1], &ip_len) : NULL;
@@ -4641,6 +4992,7 @@ MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(llm_set_host_obj, 1, 2, llm_set_host);
  * not-initialised or permission denied.
  */
 static mp_obj_t llm_set_priority(mp_obj_t value_obj) {
+    audio_tick_refuse();
     unsigned int value;
     if (mp_obj_is_int(value_obj)) {
         value = (unsigned int)mp_obj_get_int(value_obj);
@@ -7287,6 +7639,56 @@ static mp_obj_t gui_ui_draw_barcode(mp_obj_t h_obj, mp_obj_t id_obj) {
 }
 MP_DEFINE_CONST_FUN_OBJ_2(gui_ui_draw_barcode_obj, gui_ui_draw_barcode);
 
+/* _gui.draw_live(x, y, w, h, shapes, flags) -> bool   (2026-12-18)
+ * The open camera's newest frame fitted into the box, `shapes` (the overlay
+ * text form of ui.py) drawn over it.  flags: 1 = cover, 2 = mirror.
+ * False: no camera open or no picture yet.  ValueError: bad shapes. */
+extern int nexusai_gui_draw_live(int x, int y, int w, int h, const unsigned char *shapes,
+                                 unsigned int shapes_len, unsigned int flags);
+static mp_obj_t gui_draw_live(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    size_t sl;
+    const char *shapes = mp_obj_str_get_data(args[4], &sl);
+    int rc = nexusai_gui_draw_live(mp_obj_get_int(args[0]), mp_obj_get_int(args[1]),
+                                   mp_obj_get_int(args[2]), mp_obj_get_int(args[3]),
+                                   (const unsigned char *)shapes, (unsigned int)sl,
+                                   (unsigned int)mp_obj_get_int(args[5]));
+    if (rc < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("bad-value"));
+    }
+    return mp_obj_new_bool(rc == 1);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(gui_draw_live_obj, 6, 6, gui_draw_live);
+
+/* _gui.live_run(x, y, w, h, shapes, flags, budget_ms, seen_x, seen_y,
+ *               seen_btns) -> int   (2026-12-19)
+ * The frame loop in the kernel: frames of the open camera with `shapes`
+ * over them, one after another, until budget_ms passed, a key waits or a
+ * mouse button changed.  Returns the frames shown (0: no picture - wait
+ * another way).  ValueError: bad shapes. */
+extern int nexusai_gui_live_run(int x, int y, int w, int h, const unsigned char *shapes,
+                                unsigned int shapes_len, unsigned int flags,
+                                unsigned int budget_ms, unsigned int seen_x,
+                                unsigned int seen_y, unsigned int seen_btns);
+static mp_obj_t gui_live_run(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    size_t sl;
+    const char *shapes = mp_obj_str_get_data(args[4], &sl);
+    int rc = nexusai_gui_live_run(mp_obj_get_int(args[0]), mp_obj_get_int(args[1]),
+                                  mp_obj_get_int(args[2]), mp_obj_get_int(args[3]),
+                                  (const unsigned char *)shapes, (unsigned int)sl,
+                                  (unsigned int)mp_obj_get_int(args[5]),
+                                  (unsigned int)mp_obj_get_int(args[6]),
+                                  (unsigned int)mp_obj_get_int(args[7]),
+                                  (unsigned int)mp_obj_get_int(args[8]),
+                                  (unsigned int)mp_obj_get_int(args[9]));
+    if (rc < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("bad-value"));
+    }
+    return mp_obj_new_int(rc);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(gui_live_run_obj, 10, 10, gui_live_run);
+
 static mp_obj_t gui_ui_close(mp_obj_t h_obj) {
     nexusai_ui_close((unsigned int)mp_obj_get_int(h_obj));
     return mp_const_none;
@@ -7453,6 +7855,8 @@ static const mp_rom_map_elem_t gui_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_ui_set_frame),      MP_ROM_PTR(&gui_ui_set_frame_obj)      },
     { MP_ROM_QSTR(MP_QSTR_ui_draw_barcode),   MP_ROM_PTR(&gui_ui_draw_barcode_obj)   },
     { MP_ROM_QSTR(MP_QSTR_draw_barcode),      MP_ROM_PTR(&gui_draw_barcode_obj)      },
+    { MP_ROM_QSTR(MP_QSTR_draw_live),         MP_ROM_PTR(&gui_draw_live_obj)         },
+    { MP_ROM_QSTR(MP_QSTR_live_run),          MP_ROM_PTR(&gui_live_run_obj)          },
     { MP_ROM_QSTR(MP_QSTR_screenshot),        MP_ROM_PTR(&gui_screenshot_obj)        },
     { MP_ROM_QSTR(MP_QSTR_barcode_matrix),    MP_ROM_PTR(&gui_barcode_matrix_obj)    },
     { MP_ROM_QSTR(MP_QSTR_scan_barcode),      MP_ROM_PTR(&gui_scan_barcode_obj)      },
@@ -8170,6 +8574,53 @@ const mp_obj_module_t mp_module_medchan = {
 };
 MP_REGISTER_MODULE(MP_QSTR__medchan, mp_module_medchan);
 
+// ─── _bt native module (2026-12-19) ────────────────────────────────────────
+//
+// Bluetooth Low Energy for bluetooth.py.  One native: call(op, data) ->
+// bytes.  Every rule (operator switch, agent origin, no pairing from a
+// script) is in kernel/bt_ffi.rs.  The calls wait on the radio with the
+// service pump running, so they are refused inside the tick of a running
+// model / voice call like every other long native.
+extern int nexusai_bt_call(unsigned int op, const unsigned char *data,
+    unsigned int data_len, unsigned char **out_ptr, unsigned int *out_len);
+
+static mp_obj_t bt_call(mp_obj_t op_obj, mp_obj_t data_obj) {
+    audio_tick_refuse();
+    mp_buffer_info_t data;
+    mp_get_buffer_raise(data_obj, &data, MP_BUFFER_READ);
+    unsigned char *out = NULL;
+    unsigned int out_len = 0;
+    int rc = nexusai_bt_call((unsigned int)mp_obj_get_int(op_obj),
+        data.buf, (unsigned int)data.len, &out, &out_len);
+    if (rc != 0) mp_raise_OSError(-rc);
+    // Copy, then give the kernel buffer back; freed through nlr when the
+    // allocation of the bytes object raises.
+    nlr_buf_t nlr;
+    mp_obj_t result = mp_const_none;
+    if (nlr_push(&nlr) == 0) {
+        result = mp_obj_new_bytes(out, out_len);
+        nlr_pop();
+        nexusai_fhir_free_buffer(out, out_len);
+    } else {
+        nexusai_fhir_free_buffer(out, out_len);
+        nlr_jump(nlr.ret_val);
+    }
+    return result;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(bt_call_obj, bt_call);
+
+static const mp_rom_map_elem_t bt_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__bt) },
+    { MP_ROM_QSTR(MP_QSTR_call), MP_ROM_PTR(&bt_call_obj) },
+};
+MP_DEFINE_CONST_DICT(bt_module_globals, bt_module_globals_table);
+
+const mp_obj_module_t mp_module_bt = {
+    .base = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&bt_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__bt, mp_module_bt);
+
 // ─── _ieee11073 native module ──────────────────────────────────────────────
 
 extern int nexusai_ieee11073_build_aarq(
@@ -8681,6 +9132,7 @@ static mp_obj_t rag_load(void) {
 MP_DEFINE_CONST_FUN_OBJ_0(rag_load_obj, rag_load);
 
 static mp_obj_t rag_index_text(mp_obj_t path_obj, mp_obj_t data_obj) {
+    audio_tick_refuse();
     size_t path_len;
     const char *path = mp_obj_str_get_data(path_obj, &path_len);
     mp_buffer_info_t data;
@@ -8695,6 +9147,7 @@ static mp_obj_t rag_index_text(mp_obj_t path_obj, mp_obj_t data_obj) {
 MP_DEFINE_CONST_FUN_OBJ_2(rag_index_text_obj, rag_index_text);
 
 static mp_obj_t rag_query_common(mp_obj_t query_obj, mp_obj_t k_obj, bool graph) {
+    audio_tick_refuse();
     size_t query_len;
     const char *query = mp_obj_str_get_data(query_obj, &query_len);
     unsigned int k = (unsigned int)mp_obj_get_int(k_obj);

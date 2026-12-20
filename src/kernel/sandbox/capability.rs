@@ -111,10 +111,18 @@ pub enum Capability {
     /// `PhiRead`/`PhiWrite`: putting those in the console set would open
     /// every other PHI-gated FFI call too.  SOC 2 CC6.1, HIPAA 164.312(a).
     MedStream = 12,
+    /// Use the Bluetooth radio from a script (2026-12-19, `bluetooth`
+    /// module: scan, connect, GATT read / write / notifications).  The
+    /// capability says "may use the radio at all"; the Admin's `bt on`
+    /// (default off) is the device switch, pairing stays an Admin act at
+    /// the console, and agent-origin scripts are refused outright in
+    /// `bt_ffi`.  The `HwBus` pattern: the console script set holds it, any
+    /// other app only through a signed NSMF grant.  SOC 2 CC6.1.
+    Bluetooth = 13,
 }
 
 // Compile-time guard: every Capability variant must fit in the u32 bitset.
-const _: () = assert!((Capability::MedStream as u8) < 32);
+const _: () = assert!((Capability::Bluetooth as u8) < 32);
 
 impl Capability {
     /// Bit index for the bitset.
@@ -164,7 +172,8 @@ impl CapabilitySet {
                 | Capability::HwBus.bit()
                 | Capability::Microphone.bit()
                 | Capability::AmbientListen.bit()
-                | Capability::MedStream.bit(),
+                | Capability::MedStream.bit()
+                | Capability::Bluetooth.bit(),
         )
     }
 
@@ -224,7 +233,8 @@ impl CapabilitySet {
             | Capability::HwBus.bit()
             | Capability::Microphone.bit()
             | Capability::AmbientListen.bit()
-            | Capability::MedStream.bit();
+            | Capability::MedStream.bit()
+            | Capability::Bluetooth.bit();
         Self(bits & VALID_MASK)
     }
 }
@@ -479,7 +489,8 @@ pub(crate) fn check_for_script(script_id: ScriptId, requested: Capability) -> bo
                     | Capability::NetworkOut.bit()
                     | Capability::HwBus.bit()
                     | Capability::Microphone.bit()
-                    | Capability::MedStream.bit(),
+                    | Capability::MedStream.bit()
+                    | Capability::Bluetooth.bit(),
             );
             return default_caps.contains(requested);
         }

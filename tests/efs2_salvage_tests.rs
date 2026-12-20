@@ -773,3 +773,372 @@ fn the_verb_runs_only_typed_directly() {
     );
     assert!(!rules::WRAPPED_REFUSAL.contains('/'), "no path in the text");
 }
+
+// ─── `fs check` / `fs repair` (2026-12-18, src/kernel/efs2_check.rs) ───────
+
+use kernel_fs_real::check_rules as chk;
+
+fn slot_lba(slot: u32) -> usize {
+    let (base, _) = fsr::virtio_region().unwrap();
+    (base + 8 + u64::from(slot) * 8) as usize
+}
+
+/// A mounted volume with inline files, one extent file and a directory.
+fn small_volume() {
+    fsr::test_set_log_sectors_override(256); // 32 slots
+    mount_fresh();
+    ok(fsr::create_dir_path("/keep"));
+    ok(fsr::create_file_path("/keep/a.txt", b"alpha"));
+    ok(fsr::create_file_path("/keep/big.bin", &vec![0x5Au8; 9000]));
+    ok(fsr::create_file_path("/b.txt", b"bravo"));
+    ok(fsr::create_file_path("/c.txt", b"charlie"));
+}
+
+fn mounted(r: &chk::Report) -> (chk::Superblock, chk::LogHealth, chk::TreeFindings) {
+    match r {
+        chk::Report::Mounted {
+            superblock,
+            log,
+            tree,
+            ..
+        } => (*superblock, *log, *tree),
+        other => panic!("not a mounted report: {other:?}"),
+    }
+}
+
+fn files_intact() {
+    assert_eq!(ok(read_all("/keep/a.txt")), b"alpha");
+    assert_eq!(ok(read_all("/b.txt")), b"bravo");
+    assert_eq!(ok(read_all("/c.txt")), b"charlie");
+    assert_eq!(ok(read_all("/keep/big.bin")), vec![0x5Au8; 9000]);
+}
+
+#[test]
+fn check_of_a_sound_volume_is_clean_and_writes_nothing() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    let writes = blk_virtio::test_writes();
+    let r = ok(fsr::check(true));
+    let (sb, log, tree) = mounted(&r);
+    assert_eq!(sb, chk::Superblock::Sound);
+    assert_eq!((log.expected, log.records, log.damaged()), (5, 5, 0));
+    assert_eq!(tree, chk::TreeFindings::default());
+    assert_eq!(r.verdict(), chk::Verdict::Clean);
+    match r {
+        chk::Report::Mounted { data: Some(d), .. } => {
+            assert_eq!((d.files, d.unreadable_units), (1, 0));
+            assert!(d.units >= 1);
+        }
+        _ => panic!("data scan missing"),
+    }
+    // A repair of a clean volume does nothing at all.
+    let (done, after) = fsr::repair().unwrap_or_else(|e| panic!("{}", e.text()));
+    assert_eq!(done, chk::RepairDone::default());
+    assert_eq!(after.verdict(), chk::Verdict::Clean);
+    assert_eq!(
+        blk_virtio::test_writes(),
+        writes,
+        "scan + no-op repair wrote"
+    );
+}
+
+/// THE case the scanner exists for: a committed record goes bad while the
+/// volume is mounted.  Unrepaired, the next boot degrades; repaired, it
+/// mounts with every file.
+#[test]
+fn a_lost_log_record_is_found_and_rewritten_from_the_live_state() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    blk_virtio::test_corrupt_block(slot_lba(1));
+    let r = ok(fsr::check(false));
+    let (_, log, _) = mounted(&r);
+    assert_eq!((log.lost, log.unreadable, log.first_bad), (1, 0, Some(1)));
+    assert_eq!(r.verdict(), chk::Verdict::Repairable);
+    assert_eq!(chk::repair_plan(&r), chk::RepairPlan::Rewrite);
+
+    let generation = fsr::test_generation();
+    let (done, after) = fsr::repair().unwrap_or_else(|e| panic!("{}", e.text()));
+    assert_eq!(done.records_written, 5, "every live entry written again");
+    assert_eq!(after.verdict(), chk::Verdict::Clean);
+    assert_eq!(fsr::test_generation(), generation.wrapping_add(1));
+    let (seq, recs) = fsr::test_log_position();
+    assert_eq!(
+        seq % u64::from(recs),
+        5,
+        "the new generation starts at slot 0"
+    );
+    files_intact();
+
+    reboot();
+    assert_eq!(stage(), "not-degraded", "the repaired volume must mount");
+    assert!(matches!(fsr::mount_outcome(), fsr::MountOutcome::Mounted));
+    files_intact();
+    // And it keeps working as a normal volume.
+    ok(fsr::create_file_path("/after.txt", b"after"));
+    reboot();
+    assert_eq!(ok(read_all("/after.txt")), b"after");
+}
+
+/// The control: the same damage WITHOUT the repair is a degraded boot.
+#[test]
+fn the_same_damage_unrepaired_degrades_the_next_boot() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    blk_virtio::test_corrupt_block(slot_lba(1));
+    reboot();
+    assert_eq!(stage(), "log-replay");
+    // On the degraded boot the scanner reads the untouched volume and the
+    // repair refuses.
+    let writes = blk_virtio::test_writes();
+    match ok(fsr::check(false)) {
+        chk::Report::Degraded(d) => {
+            assert_eq!(d.stage, "log-replay");
+            assert!(!d.was_read_failure);
+            assert_eq!(d.now, None, "the superblock itself verifies");
+            assert_eq!(d.log, Some((1, 3, 0)));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        fsr::repair(),
+        Err(fsr::RepairRefusal::Plan(chk::REFUSE_DEGRADED))
+    ));
+    assert_eq!(
+        blk_virtio::test_writes(),
+        writes,
+        "a degraded volume was written"
+    );
+}
+
+#[test]
+fn an_unreadable_slot_is_counted_and_a_medium_that_keeps_failing_is_said_so() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    blk_virtio::test_fail_reads_of(Some(slot_lba(2)));
+    let r = ok(fsr::check(false));
+    let (_, log, _) = mounted(&r);
+    assert_eq!((log.lost, log.unreadable, log.first_bad), (0, 1, Some(2)));
+    // The mock keeps refusing the sector after the rewrite: the scan after
+    // the repair must say the findings are still there.
+    let (done, after) = fsr::repair().unwrap_or_else(|e| panic!("{}", e.text()));
+    assert_eq!(done.records_written, 5);
+    assert_eq!(after.verdict(), chk::Verdict::Repairable);
+    assert!(chk::repair_lines(&done, &after)[1].contains("STILL has findings"));
+    blk_virtio::test_fail_reads_of(None);
+    assert_eq!(ok(fsr::check(false)).verdict(), chk::Verdict::Clean);
+}
+
+#[test]
+fn table_damage_is_corrected_without_deleting_anything() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    fsr::test_damage_tables(0, "/b.txt", ""); // wrong link count
+    fsr::test_damage_tables(1, "/c.txt", ""); // no name left
+    fsr::test_damage_tables(2, "/", ""); // an entry that names nothing
+    fsr::test_damage_tables(3, "/", ""); // free run listed twice
+    let r = ok(fsr::check(false));
+    let (_, _, tree) = mounted(&r);
+    assert_eq!(
+        (
+            tree.link_mismatch,
+            tree.orphans,
+            tree.dangling,
+            tree.free_mismatch
+        ),
+        (1, 1, 1, true)
+    );
+    assert_eq!(tree.blocking(), 0);
+    assert_eq!(r.verdict(), chk::Verdict::Repairable);
+
+    let (done, after) = fsr::repair().unwrap_or_else(|e| panic!("{}", e.text()));
+    assert_eq!(
+        (
+            done.names_dropped,
+            done.attached,
+            done.links_fixed,
+            done.free_rebuilt
+        ),
+        (1, 1, 1, true)
+    );
+    assert_eq!(after.verdict(), chk::Verdict::Clean);
+    reboot();
+    assert_eq!(stage(), "not-degraded");
+    assert_eq!(ok(read_all("/b.txt")), b"bravo");
+    assert_eq!(ok(read_all("/keep/big.bin")), vec![0x5Au8; 9000]);
+    // The nameless file kept its bytes under an id-only name.
+    let mut entries = vec![fsr::DirListEntry::empty(); 8];
+    let lf = ok(fsr::resolve_path("/lost+found")).expect("lost+found");
+    let n = ok(fsr::list_dir(lf, &mut entries));
+    assert_eq!(n, 1);
+    let name = String::from_utf8(entries[0].name[..entries[0].name_len as usize].to_vec()).unwrap();
+    assert!(name.starts_with("inode."), "{name}");
+    assert_eq!(ok(read_all(&format!("/lost+found/{name}"))), b"charlie");
+    assert!(matches!(
+        fsr::stat_path("/ghost"),
+        Err(fsr::FsError::NotFound)
+    ));
+}
+
+#[test]
+fn two_files_on_the_same_sectors_are_never_decided_by_a_repair() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    ok(fsr::create_file_path("/big2.bin", &vec![0x33u8; 9000]));
+    fsr::test_damage_tables(4, "/big2.bin", "/keep/big.bin");
+    let writes = blk_virtio::test_writes();
+    let r = ok(fsr::check(false));
+    let (_, _, tree) = mounted(&r);
+    assert_eq!(tree.extent_overlaps, 1);
+    assert_eq!(r.verdict(), chk::Verdict::NeedsOperator);
+    assert!(matches!(
+        fsr::repair(),
+        Err(fsr::RepairRefusal::Plan(chk::REFUSE_BLOCKING))
+    ));
+    assert_eq!(blk_virtio::test_writes(), writes, "a refused repair wrote");
+}
+
+/// Orange Pi 5 Plus, 2026-12-18: the superblock could not be READ at boot.
+/// The scanner tells a medium that still fails from one that reads again
+/// (restart, do not format), and never writes.
+#[test]
+fn a_superblock_read_failure_is_told_apart_from_a_bad_volume() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    let (base, _) = fsr::virtio_region().unwrap();
+    blk_virtio::test_fail_reads_of(Some(base as usize));
+    reboot();
+    assert_eq!(stage(), "superblock-read");
+    let writes = blk_virtio::test_writes();
+    match ok(fsr::check(false)) {
+        chk::Report::Degraded(d) => {
+            assert!(d.was_read_failure);
+            assert_eq!(d.now, Some("superblock-read"));
+        }
+        other => panic!("{other:?}"),
+    }
+    blk_virtio::test_fail_reads_of(None);
+    let r = ok(fsr::check(false));
+    match r {
+        chk::Report::Degraded(d) => {
+            assert_eq!(d.now, None);
+            assert_eq!(d.log, Some((5, 0, 0)));
+        }
+        other => panic!("{other:?}"),
+    }
+    let lines = chk::report_lines(&r).join("\n");
+    assert!(
+        lines.contains("restart to mount it (do NOT format)"),
+        "{lines}"
+    );
+    assert!(fsr::repair().is_err());
+    assert_eq!(blk_virtio::test_writes(), writes);
+    reboot();
+    assert_eq!(stage(), "not-degraded");
+    files_intact();
+}
+
+#[test]
+fn unreadable_file_data_is_reported_and_called_uncorrectable() {
+    let _g = LOCK.lock().unwrap();
+    small_volume();
+    let lba = fsr::test_first_extent_lba("/keep/big.bin").expect("extent file");
+    blk_virtio::test_fail_reads_of(Some(lba as usize));
+    let r = ok(fsr::check(true));
+    blk_virtio::test_fail_reads_of(None);
+    match r {
+        chk::Report::Mounted { data: Some(d), .. } => {
+            assert_eq!((d.unreadable_units, d.files_affected), (1, 1));
+            assert!(d.first_inode.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(r.verdict(), chk::Verdict::NeedsOperator);
+    // The metadata is sound, so there is nothing for a repair to write.
+    assert_eq!(chk::repair_plan(&r), chk::RepairPlan::Nothing);
+    let lines = chk::report_lines(&r).join("\n");
+    assert!(lines.contains("readability only"), "{lines}");
+    assert!(lines.contains("cannot be corrected"), "{lines}");
+}
+
+#[test]
+fn check_rules_names_log_count_verbs_and_console_gate() {
+    let n = |used, dir, links| chk::Node { used, dir, links };
+    // 0 root, 1 dir, 2 file with two names but links=1, 3 nameless file,
+    // 4 unused.
+    let nodes = [
+        n(true, true, 1),
+        n(true, true, 1),
+        n(true, false, 1),
+        n(true, false, 1),
+        n(false, false, 0),
+    ];
+    let names = [
+        chk::Name {
+            parent: 0,
+            child: 1,
+        },
+        chk::Name {
+            parent: 0,
+            child: 2,
+        },
+        chk::Name {
+            parent: 1,
+            child: 2,
+        },
+        chk::Name {
+            parent: 0,
+            child: 4,
+        }, // dangling
+        chk::Name {
+            parent: 2,
+            child: 1,
+        }, // under a file
+        chk::Name {
+            parent: 0,
+            child: 9,
+        }, // out of range
+    ];
+    let t = chk::check_names(&nodes, &names, 0);
+    assert_eq!(
+        (
+            t.dangling,
+            t.bad_parent,
+            t.orphans,
+            t.link_mismatch,
+            t.root_bad
+        ),
+        (2, 1, 1, 1, false)
+    );
+    assert!(chk::check_names(&nodes[1..], &[], 0).root_bad == false);
+    assert!(chk::check_names(&[n(true, false, 1)], &[], 0).root_bad);
+
+    let mut ex = [(256, 128), (0, 128), (128, 256), (512, 100), (1024, 128)];
+    assert_eq!(chk::check_extents(&mut ex, 1024, 128), (2, 1));
+
+    assert_eq!(chk::committed_records(0, 32, false), 0);
+    assert_eq!(chk::committed_records(37, 32, false), 5);
+    assert_eq!(chk::committed_records(64, 32, true), 32);
+    assert_eq!(chk::committed_records(64, 32, false), 0);
+    assert_eq!(chk::committed_records(5, 0, true), 0);
+
+    assert_eq!(
+        chk::parse_verb(b"check", b""),
+        chk::Verb::Check { data: false }
+    );
+    assert_eq!(
+        chk::parse_verb(b"check", b" data "),
+        chk::Verb::Check { data: true }
+    );
+    assert_eq!(chk::parse_verb(b"check", b"all"), chk::Verb::Usage);
+    assert_eq!(
+        chk::parse_verb(b"repair", b""),
+        chk::Verb::RepairUnconfirmed
+    );
+    assert_eq!(chk::parse_verb(b"repair", b"confirm"), chk::Verb::Usage);
+    assert_eq!(chk::parse_verb(b"repair", b"CONFIRM"), chk::Verb::Repair);
+
+    assert!(chk::repair_may_run(true, false));
+    assert!(!chk::repair_may_run(false, false), "never over SSH");
+    assert!(!chk::repair_may_run(true, true), "never for the agent");
+    assert_eq!(chk::pack_audit(2, 5000, 3), (2 << 24) | (0xFFF << 12) | 3);
+}

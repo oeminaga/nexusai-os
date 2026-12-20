@@ -228,6 +228,7 @@ def _resolve_tokenizer_kind(arch: str, tokenizer_model: Optional[str]) -> Option
         ("phi3", "llama"): 2,   # SpLlama2
         ("gemma2", "llama"): 3, # SpGemma
         ("qwen2", "gpt2"): 5,   # HfBpeQwen2
+        ("qwen3", "gpt2"): 5,   # HfBpeQwen2 - Qwen 3 keeps the Qwen 2 BPE
         ("olmoe", "gpt2"): 6,   # HfBpeGptNeox — OLMoE (GPT-NeoX byte-level BPE)
     }.get(key)
 
@@ -608,6 +609,15 @@ def convert(
         )
     pieces, max_piece_len = _read_tokenizer(reader, config.get("vocab_size", 0))
     config["vocab_size"] = len(pieces)
+    # Qwen 3 GGUFs carry no `tokenizer.ggml.bos_token_id` (add_bos_token is
+    # false), so the generic fallback above would name token 1 as BOS.  The
+    # HF config's bos_token_id is `<|endoftext|>`; look it up by its bytes.
+    if arch_override in (None, "qwen3") and detected_arch == "qwen3" \
+            and reader.fields.get("tokenizer.ggml.bos_token_id") is None:
+        for idx, (_score, piece, _flags) in enumerate(pieces):
+            if piece == b"<|endoftext|>":
+                config["bos_token_id"] = idx
+                break
     # Raw token bytes (positional → id) for the BPE merge converter.
     raw_token_bytes = [piece for _, piece, _flags in pieces]
     bpe_merges = _read_bpe_merges(reader, raw_token_bytes)
@@ -731,7 +741,11 @@ def convert(
         tokenizer_kind_override=tokenizer_kind_override,
         embed_precision=embed_precision,
         dense_quant=dense_quant,
+        # `tensors` is ours and not used again: let the packer drop each
+        # matrix once stacked (memory, see build_pack).
+        consume_tensors=True,
     )
+    del tensors
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(pack_bytes)

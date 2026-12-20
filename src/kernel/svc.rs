@@ -142,6 +142,12 @@ pub fn service_pump(origin: PumpOrigin) {
     // Operator-connected sensor source (2026-11-30): same contract, one
     // atomic load when nothing is bound.
     crate::kernel::sensor_svc::tick();
+    // Bluetooth (2026-12-19): link supervision and the protocol's 30 s
+    // timers must keep going through a long inference, so every origin
+    // pumps it; one atomic load when the switch is off; the bond file is
+    // written only from the origins where a file write is legal.
+    #[cfg(feature = "bluetooth")]
+    crate::kernel::bt_svc::pump(origin);
     // Real-time detection (2026-12-09): one atomic load when off; the work
     // itself runs only from the main loop, GUI loop and VM hook (never an
     // inference callback: the NPU is not re-entrant), bounded per tick.

@@ -256,6 +256,12 @@ pub const RGA2_DST_INFO_XRGB8888_SWAP: u32 = 0x11;
 /// Constraint: the 24-bit pitch must be word-aligned → width % 4 == 0.
 pub const RGA2_SRC_INFO_RGB888: u32 = 0x12;
 
+/// SRC_INFO for packed 24-bit B,G,R (byte0 = B: the HDMI receiver's store,
+/// `hdmi_rx_rk3588::RGB888_STORE_IS_BGR`): RGA's BGR888 (2) with no source
+/// swap. 0x12 showing byte0 = R correctly (board 2026-12-17, HDMI colours
+/// after the CPU swap) is what makes this the right word for byte0 = B.
+pub const RGA2_SRC_INFO_BGR888: u32 = 0x2;
+
 /// Build the registers for a 1:1 packed-RGB888 -> XRGB8888 convert-blit of a
 /// `w`x`h` image at `src_phys` (row stride `src_stride` bytes = w*3) into the
 /// (dst_x,dst_y) window of an XRGB8888 framebuffer. Callers guarantee
@@ -375,9 +381,9 @@ pub fn build_csc_regs_cfg(
 // ---------------------------------------------------------------------------
 #[cfg(target_os = "none")]
 pub use hw::{
-    blit, blit_scanout, blit_src_presynced, blit_submit, busy, convert_blit, csc_blit_nv12,
-    csc_blit_nv12_cfg, fill_rect, init, job_gen, mark_src_synced, reset, rgb888_convert_blit,
-    rgb888_scale_blit, LAST_BLIT_US, LAST_SYNC_US,
+    bgr888_dma_scale_blit, blit, blit_scanout, blit_src_presynced, blit_submit, busy, convert_blit,
+    csc_blit_nv12, csc_blit_nv12_cfg, fill_rect, init, job_gen, mark_src_synced, reset,
+    rgb888_convert_blit, rgb888_scale_blit, LAST_BLIT_US, LAST_SYNC_US,
 };
 
 #[cfg(target_os = "none")]
@@ -1073,6 +1079,67 @@ mod hw {
         dst_w: u32,
         dst_h: u32,
     ) -> bool {
+        convert_blit_inner(
+            true, src_format, dst_format, src_phys, src_stride, src_w, src_h, dst_phys, dst_stride,
+            dst_x, dst_y, dst_w, dst_h,
+        )
+    }
+
+    /// Packed B,G,R written by another DMA engine (the HDMI receiver's
+    /// ring) -> XRGB8888 framebuffer, scaled. No source clean: the CPU
+    /// never wrote those lines (2026-12-17, 4K `camera stream`: the clean
+    /// walked 25 MB a frame). False when the geometry or pitch is outside
+    /// what RGA2 takes; the caller then uses the CPU path. `src_phys` may
+    /// point into a row (a crop) when it stays word-aligned.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bgr888_dma_scale_blit(
+        src_phys: usize,
+        src_stride: usize,
+        src_w: u32,
+        src_h: u32,
+        dst_phys: usize,
+        dst_stride: usize,
+        dst_x: u32,
+        dst_y: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> bool {
+        if src_stride % 4 != 0 || src_phys % 4 != 0 || !geometry_ok(src_w, src_h, dst_w, dst_h) {
+            return false;
+        }
+        convert_blit_inner(
+            false,
+            RGA2_SRC_INFO_BGR888,
+            RGA2_DST_INFO_XRGB8888,
+            src_phys,
+            src_stride,
+            src_w,
+            src_h,
+            dst_phys,
+            dst_stride,
+            dst_x,
+            dst_y,
+            dst_w,
+            dst_h,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn convert_blit_inner(
+        clean_src: bool,
+        src_format: u32,
+        dst_format: u32,
+        src_phys: usize,
+        src_stride: usize,
+        src_w: u32,
+        src_h: u32,
+        dst_phys: usize,
+        dst_stride: usize,
+        dst_x: u32,
+        dst_y: u32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> bool {
         if !RGA_BLIT_ENABLED {
             return false;
         }
@@ -1094,14 +1161,23 @@ mod hw {
                 src_format, dst_format, src_phys, src_stride, src_w, src_h, dst_phys, dst_stride,
                 dst_x, dst_y, dst_w, dst_h,
             );
-            crate::arch::aarch64::flush_data_cache_range(
-                src_phys,
-                src_phys + (src_h as usize) * src_stride,
-            );
+            use core::sync::atomic::Ordering;
+            let t0 = crate::drivers::timer::Timer::new().ticks();
+            if clean_src {
+                crate::arch::aarch64::flush_data_cache_range(
+                    src_phys,
+                    src_phys + (src_h as usize) * src_stride,
+                );
+            }
             let drow0 = dst_phys + (dst_y as usize) * dst_stride;
             let dspan = (dst_h as usize) * dst_stride;
             crate::arch::aarch64::flush_data_cache_range(drow0, drow0 + dspan);
-            match rga.blit(&regs) {
+            let sync_us = us_since(t0);
+            let t1 = crate::drivers::timer::Timer::new().ticks();
+            let r = rga.blit(&regs);
+            LAST_BLIT_US.store(us_since(t1), Ordering::Relaxed);
+            LAST_SYNC_US.store(sync_us, Ordering::Relaxed);
+            match r {
                 Ok(()) => {
                     crate::arch::aarch64::flush_data_cache_range(drow0, drow0 + dspan);
                     true

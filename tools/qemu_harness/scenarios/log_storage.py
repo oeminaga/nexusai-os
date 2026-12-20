@@ -59,12 +59,46 @@ FORBIDDEN = [
 ]
 
 
+# A secret-bearing verb typed in another case or with a typo is corrected
+# and RUN by the console; its arguments must reach neither the persisted
+# history nor the console.log tee (security review 2026-12-17: the Wi-Fi
+# passphrase did).  The typed echo itself is not tee'd, so only the output
+# of the read-back commands is checked.
+SECRET = "Phrase7731xyz"
+SECRET_LINES = [
+    f"WiFi connect LabNet {SECRET}",
+    f"wifi conect LabNet {SECRET}",
+    f"Web-search key {SECRET}",
+]
+# Typos the console does NOT correct (unknown first word with 3+ words, or a
+# secret third word): such a line is neither run nor sent to chat, and stays
+# out of history and the tee too.
+NEAR_SECRET_LINES = [
+    f"wif connect LabNet {SECRET}",
+    f"llm remote kye {SECRET}",
+]
+
+
 def run(kernel, log, cpu_args):
     argv = qemu_virt_argv(kernel, cpu_args=cpu_args, extra=["-device", "virtio-gpu-pci"])
     with QemuConsole(argv, log) as con:
         con.boot(timeout=300)
         for cmd in COMMANDS:
             con.run(cmd, timeout=120)
+        for line in SECRET_LINES:
+            out = con.run(line, timeout=120)
+            if "corrected to" in out and "(arguments not shown)" not in out:
+                raise AssertionError(f"corrected echo shows arguments: {out!r}")
+        for line in NEAR_SECRET_LINES:
+            out = con.run(line, timeout=120)
+            if "console: not run and not sent to chat" not in out:
+                raise AssertionError(f"near-secret line was not refused: {line.split()[:2]} {out!r}")
+        for read_back in ("log show console", "cat /var/log/console-command-history.log"):
+            out = con.run(read_back, timeout=120)
+            if SECRET in out:
+                raise AssertionError(f"secret persisted, seen in `{read_back}` (log: {con.log_path})")
+        con.assert_transcript(r"console: corrected to wifi connect \.\.\. \(arguments not shown\)",
+                              "typo'd wifi connect was not corrected with the arguments hidden")
     for pattern, message in ASSERTIONS:
         con.assert_transcript(pattern, message)
     for pattern, message in FORBIDDEN:

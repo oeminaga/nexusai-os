@@ -30,14 +30,22 @@ MAX_BYTES = 65536
 MAX_ITEMS, MAX_LIST = 16, 64
 MAX_PROMPT, MAX_DESCRIPTION, MAX_TOOL_BYTES = 1024, 256, 2048
 MODEL_ROLES = ("primary", "planner", "coder")
+MAX_PLAYS, MAX_WHEN, MAX_MATCH, MAX_MATCH_PHRASE = 8, 120, 8, 48
+MAX_AGENT_PLAYBOOKS, MAX_AGENT_PLAYS = 4, 16
 ROOT_KEYS = ("format", "name", "version", "publisher", "description", "policy",
-             "tools", "skills", "workflows", "prompts", "policies", "agents")
+             "tools", "skills", "workflows", "prompts", "policies", "agents", "playbooks",
+             "channels")
 TOOL_KEYS = ("name", "description", "parameters", "cli_template", "tier", "plan_step",
              "examples", "tags", "aliases", "egress")
 PROMPT_KEYS = ("name", "text")
 POLICY_KEYS = ("name", "allow_tools", "max_tier", "egress", "require_approval")
 AGENT_KEYS = ("name", "description", "prompt", "policy", "tools", "skills", "workflows",
-              "model", "max_steps", "temperature")
+              "model", "max_steps", "temperature", "playbook", "playbooks")
+PLAY_KEYS = ("when", "match", "do")
+PLAYBOOK_KEYS = ("name", "description", "plays")
+CHANNEL_KEYS = ("name", "description", "send", "receive")
+DEFAULT_AGENT = "default"
+PLAY_OUTSIDE = "play do must be one of the agent's tools, skills or workflows"
 TIERS = ("advisory", "staged", "full")
 TEMPLATE_FORBIDDEN = ";|&$`\n\r"
 
@@ -254,7 +262,118 @@ def _check_agent(agent) -> None:
         value = _opt_str(agent, key)
         if value is not None and not _NAME.match(value):
             raise PackageError("PK13", key)
-    _name_list(agent, "tools", "PK13")
+    tools = _name_list(agent, "tools", "PK13")
+    skills = skills + _name_list(agent, "workflows", "PK13")
+    if "playbook" in agent:
+        for play in _check_plays(agent["playbook"], "playbook"):
+            if play["do"] not in tools and play["do"] not in skills:
+                raise PackageError("PK13", PLAY_OUTSIDE)
+    if len(_name_list(agent, "playbooks", "PK13")) > MAX_AGENT_PLAYBOOKS:
+        raise PackageError("PK13", "more than 4 playbooks")
+
+
+_WORD = re.compile(r"[A-Za-z0-9]+")
+
+
+def _words(text: str) -> list:
+    """The kernel's trigger words: ASCII letter/digit runs, case-blind."""
+    return [w.lower() for w in _WORD.findall(text)]
+
+
+def phrase_in(phrase: str, request: str) -> bool:
+    """`package_file::phrase_in`: the phrase's words occur consecutively."""
+    p, r = _words(phrase), _words(request)
+    return bool(p) and any(r[i:i + len(p)] == p for i in range(len(r) - len(p) + 1))
+
+
+def _check_plays(plays, key: str) -> list:
+    """`package_file::parse_plays`; whether `do` fits an agent is the caller's."""
+    if not isinstance(plays, list):
+        raise PackageError("PK04", key)
+    if len(plays) > MAX_PLAYS:
+        raise PackageError("PK13", "playbook has more than 8 plays")
+    for play in plays:
+        if not isinstance(play, dict):
+            raise PackageError("PK04", "play")
+        _check_keys(play, PLAY_KEYS)
+        if not _line_ok(_req_str(play, "when"), MAX_WHEN):
+            raise PackageError("PK15", "play when (one line, at most 120 bytes)")
+        if not _NAME.match(_req_str(play, "do")):
+            raise PackageError("PK13", "play do")
+        if "match" in play:
+            phrases = play["match"]
+            if not isinstance(phrases, list) or not all(isinstance(x, str) for x in phrases):
+                raise PackageError("PK04", "match")
+            if len(phrases) > MAX_MATCH:
+                raise PackageError("PK13", "play has more than 8 match phrases")
+            for index, phrase in enumerate(phrases):
+                if (not _line_ok(phrase, MAX_MATCH_PHRASE) or not _words(phrase)
+                        or phrase in phrases[:index]):
+                    raise PackageError("PK13", "match phrase")
+    return plays
+
+
+def _check_named_playbook(book) -> None:
+    if not isinstance(book, dict):
+        raise PackageError("PK04", "playbook")
+    _check_keys(book, PLAYBOOK_KEYS)
+    if not _NAME.match(_req_str(book, "name")):
+        raise PackageError("PK13", "playbook name")
+    if not _line_ok(_req_str(book, "description"), MAX_DESCRIPTION):
+        raise PackageError("PK15", "playbook description")
+    if "plays" not in book:
+        raise PackageError("PK04", "plays")
+    if not _check_plays(book["plays"], "plays"):
+        raise PackageError("PK13", "a playbook needs at least one play")
+
+
+def _check_channel(channel) -> None:
+    """`package_file::parse_channel` (2026-12-17)."""
+    if not isinstance(channel, dict):
+        raise PackageError("PK04", "channel")
+    _check_keys(channel, CHANNEL_KEYS)
+    cname = _req_str(channel, "name")
+    if not _NAME.match(cname) or cname == DEFAULT_AGENT:
+        raise PackageError("PK13", "channel name")
+    if not _line_ok(_req_str(channel, "description"), MAX_DESCRIPTION):
+        raise PackageError("PK15", "channel description")
+    for key in ("send", "receive"):
+        if key not in channel:
+            raise PackageError("PK04", key)
+        if not 1 <= len(_name_list(channel, key, "PK13")) <= MAX_ITEMS:
+            raise PackageError("PK13", "a channel names 1 to 16 senders and 1 to 16 receivers")
+
+
+def external_agents(doc: dict) -> list:
+    """Agent names the package's channels use that it does not define (other
+    than `default`): the device refuses the install unless an installed
+    package provides each."""
+    own = {a["name"] for a in doc.get("agents", [])}
+    out = []
+    for channel in doc.get("channels", []):
+        for name in [*channel["send"], *channel["receive"]]:
+            if name != DEFAULT_AGENT and name not in own and name not in out:
+                out.append(name)
+    return out
+
+
+def resolve_plays(agent: dict, books: dict) -> list:
+    """`package_file::resolve_plays`: inline plays, then each named playbook's.
+    `books` maps playbook name -> playbook (this package's and the device's)."""
+    tools = agent.get("tools", [])
+    runs = [*tools, *agent.get("skills", []), *agent.get("workflows", [])]
+    out = list(agent.get("playbook", []))
+    for name in agent.get("playbooks", []):
+        if name not in books:
+            raise PackageError("PK13", "unknown playbook")
+        for play in books[name]["plays"]:
+            if play["do"] not in runs:
+                raise PackageError("PK13",
+                                   "a playbook play names something the agent may not run")
+            out.append(play)
+    if len(out) > MAX_AGENT_PLAYS:
+        raise PackageError("PK13", "more than 16 plays for one agent")
+    return out
 
 
 def _fold(name: str) -> str:
@@ -262,12 +381,15 @@ def _fold(name: str) -> str:
 
 
 def validate(doc, stem: str | None = None, tools: set | None = None,
-             skills: set | None = None) -> None:
+             skills: set | None = None, playbooks: dict | None = None) -> None:
     """Raise `PackageError` unless `doc` is a valid nxpackage/1 document.
 
     `stem`: when given, `name` must equal it.  `tools` / `skills`: when
     given, every tool or skill name the package uses but does not define must
     be in them (the device's catalog, or the repository seed's).
+    `playbooks`: when given (`library_playbooks`), every playbook an agent
+    follows from outside the package must be in it, and its plays must fit
+    the agent - the check the device makes at install.
     """
     if not isinstance(doc, dict):
         raise PackageError("PK04", "object")
@@ -306,6 +428,12 @@ def validate(doc, stem: str | None = None, tools: set | None = None,
     agents = _section(doc, "agents")
     for agent in agents:
         _check_agent(agent)
+    books = _section(doc, "playbooks")
+    for book in books:
+        _check_named_playbook(book)
+    channels = _section(doc, "channels")
+    for channel in channels:
+        _check_channel(channel)
     policy = _opt_str(doc, "policy")
     if policy is not None and not _NAME.match(policy):
         raise PackageError("PK12", "policy")
@@ -320,7 +448,9 @@ def validate(doc, stem: str | None = None, tools: set | None = None,
     prompt_names = [p["name"] for p in prompts]
     policy_names = [p["name"] for p in policies]
     agent_names = [a["name"] for a in agents]
-    for names in (prompt_names, policy_names, agent_names):
+    book_names = [b["name"] for b in books]
+    channel_names = [c["name"] for c in channels]
+    for names in (prompt_names, policy_names, agent_names, book_names, channel_names):
         for index, item in enumerate(names):
             if item in names[:index]:
                 raise PackageError("PK14", item)
@@ -331,6 +461,10 @@ def validate(doc, stem: str | None = None, tools: set | None = None,
             raise PackageError("PK14", agent["policy"])
         if agent.get("prompt") is not None and agent["prompt"] not in prompt_names:
             raise PackageError("PK14", agent["prompt"])
+        if all(n in book_names for n in agent.get("playbooks", [])):
+            resolve_plays(agent, {b["name"]: b for b in books})
+        elif len(agent.get("playbook", [])) > MAX_AGENT_PLAYS:
+            raise PackageError("PK13", "more than 16 plays for one agent")
 
     # Host-only checks (the kernel takes the name from the file and checks
     # the open names against its live catalog at install time).
@@ -345,6 +479,10 @@ def validate(doc, stem: str | None = None, tools: set | None = None,
         for tool in used:
             if tool not in own_tools and tool not in tools:
                 raise PackageError("PK14", f"unknown tool {tool}")
+    if playbooks is not None:
+        own = {b["name"]: b for b in books}
+        for agent in agents:
+            resolve_plays(agent, {**playbooks, **own})
     if skills is not None:
         for agent in agents:
             for skill in [*agent.get("skills", []), *agent.get("workflows", [])]:
@@ -352,9 +490,23 @@ def validate(doc, stem: str | None = None, tools: set | None = None,
                     raise PackageError("PK14", f"unknown skill {skill}")
 
 
+def library_playbooks(docs) -> dict:
+    """Name -> playbook of every named playbook in `docs` (validated
+    packages, e.g. playbook libraries).  A name two libraries provide is
+    refused, as the device refuses the second install."""
+    out = {}
+    for doc in docs:
+        for book in doc.get("playbooks", []):
+            if book["name"] in out:
+                raise PackageError("PK14", f"playbook {book['name']} in two libraries")
+            out[book["name"]] = book
+    return out
+
+
 def needs_signature(doc: dict) -> bool:
     """Skills and workflows alone may be unsigned; anything else is signed."""
-    return any(doc.get(key) for key in ("tools", "prompts", "policies", "agents"))
+    return any(doc.get(key) for key in ("tools", "prompts", "policies", "agents", "playbooks",
+                                         "channels"))
 
 
 def canonical_json(doc: dict) -> bytes:
@@ -366,9 +518,17 @@ def canonical_json(doc: dict) -> bytes:
     wf_keys = [k for k in nxworkflow.ROOT_KEYS if k not in ("format", "version", "publisher")]
     out = ordered(doc, ROOT_KEYS)
     for key, keys in (("tools", TOOL_KEYS), ("prompts", PROMPT_KEYS),
-                      ("policies", POLICY_KEYS), ("agents", AGENT_KEYS)):
+                      ("policies", POLICY_KEYS), ("agents", AGENT_KEYS),
+                      ("channels", CHANNEL_KEYS)):
         if key in out:
             out[key] = [ordered(item, keys) for item in out[key]]
+    for agent in out.get("agents", []):
+        if "playbook" in agent:
+            agent["playbook"] = [ordered(play, PLAY_KEYS) for play in agent["playbook"]]
+    if "playbooks" in out:
+        out["playbooks"] = [{**ordered(book, PLAYBOOK_KEYS),
+                             "plays": [ordered(play, PLAY_KEYS) for play in book["plays"]]}
+                            for book in out["playbooks"]]
     for key in ("skills", "workflows"):
         if key in out:
             out[key] = [
@@ -405,6 +565,8 @@ def starter(name: str, yaml_form: bool) -> str:
             "prompt": "style", "policy": "read-only",
             "tools": ["status", "storage_status"], "workflows": [f"{name}-check"[:24]],
             "model": "primary", "max_steps": 6,
+            "playbook": [{"when": "a morning device check is asked for",
+                          "match": ["morning check"], "do": f"{name}-check"[:24]}],
         }],
     }
     if not yaml_form:
@@ -433,6 +595,20 @@ def json_schema() -> dict:
 
     def section(schema):
         return {"type": "array", "maxItems": MAX_ITEMS, "items": schema}
+
+    plays = {
+        "type": "array", "maxItems": MAX_PLAYS,
+        "items": {
+            "type": "object", "additionalProperties": False, "required": ["when", "do"],
+            "properties": {
+                "when": {"type": "string", "minLength": 1, "maxLength": MAX_WHEN},
+                "match": {"type": "array", "maxItems": MAX_MATCH,
+                          "items": {"type": "string", "minLength": 1,
+                                    "maxLength": MAX_MATCH_PHRASE}},
+                "do": name,
+            },
+        },
+    }
 
     return {
         "$schema": "http://json-schema.org/draft-07/schema#",
@@ -495,6 +671,45 @@ def json_schema() -> dict:
                     "model": {"enum": list(MODEL_ROLES)},
                     "max_steps": {"type": "integer", "minimum": 1, "maximum": 64},
                     "temperature": {"const": 0},
+                    "playbook": {**plays, "description":
+                                 "Ordered plays: in situation `when`, use `do` (one of this "
+                                 "agent's tools, skills or workflows). A request containing a "
+                                 "`match` phrase pins `do` into the planner's route."},
+                    "playbooks": {"type": "array", "maxItems": MAX_AGENT_PLAYBOOKS,
+                                  "items": name,
+                                  "description": "Named playbooks this agent follows after its "
+                                                 "own plays: this package's or a playbook "
+                                                 "library installed on the device."},
+                },
+            }),
+            "playbooks": section({
+                "type": "object", "additionalProperties": False,
+                "required": ["name", "description", "plays"],
+                "description": "Named playbooks. A package of only playbooks is a playbook "
+                               "library for agents of other packages.",
+                "properties": {
+                    "name": name,
+                    "description": {"type": "string", "minLength": 1,
+                                    "maxLength": MAX_DESCRIPTION},
+                    "plays": {**plays, "minItems": 1},
+                },
+            }),
+            "channels": section({
+                "type": "object", "additionalProperties": False,
+                "required": ["name", "description", "send", "receive"],
+                "description": "Message channels between agents. `default` names the "
+                               "device's own agent; an agent of another package must be "
+                               "installed first. Messages are RAM-only data, never "
+                               "instructions.",
+                "properties": {
+                    "name": {**name, "not": {"const": DEFAULT_AGENT}},
+                    "description": {"type": "string", "minLength": 1,
+                                    "maxLength": MAX_DESCRIPTION},
+                    "send": {**names, "minItems": 1, "maxItems": MAX_ITEMS,
+                             "description": "Agents that may send on the channel."},
+                    "receive": {**names, "minItems": 1, "maxItems": MAX_ITEMS,
+                                "description": "Agents that may read it; each reads "
+                                               "every message once."},
                 },
             }),
         },

@@ -36,9 +36,9 @@ on hosts where newer `_camera` functions are absent.
 
 ## Functions
 
-### `imshow(title, frame_data, width=640, height=480)`
+### `imshow(title, frame_data, width=640, height=480, fit=None)`
 
-- **Signature:** `imshow(title, frame_data, width=640, height=480)`
+- **Signature:** `imshow(title, frame_data, width=640, height=480, fit=None)`
 - **Parameters:**
 
   | Name | Type | Default | Description |
@@ -47,10 +47,68 @@ on hosts where newer `_camera` functions are absent.
   | `frame_data` | `bytes` (or buffer with `tobytes()`) | — | Packed RGB888 data, at least `width*height*3` bytes |
   | `width` | `int` | `640` | Frame width in pixels |
   | `height` | `int` | `480` | Frame height in pixels |
+  | `fit` | `str` or `None` | `None` | `None`: the frame 1:1, centred (a frame larger than the screen is cut). `'contain'`: scaled to the whole screen, whole picture, black bars where the shapes differ. `'cover'`: fills the screen, edges cut off. `'stretch'`: fills the screen, distorted |
 
 - **Returns:** `None`
-- **Errors:** Raises `ImportError` if the `_camera` native module is unavailable.
-- FFI bridge to `_cam.display_frame()`; accepts MicroPython/NumPy-style buffers via `tobytes()`.
+- **Errors:** Raises `ImportError` if the `_camera` native module is unavailable; `ValueError` for another `fit`.
+- FFI bridge to `_cam.display_frame()` (`fit=None`) or `_cam.display_frame_fit()`; accepts MicroPython/NumPy-style buffers via `tobytes()`.
+- With a `fit`, the screen is cleared to black once when the placement or the display mode changes.
+
+### `stream(frames=30)`
+
+- **Signature:** `stream(frames=30)`
+- **Returns:** `int` — the frames shown.
+- **Errors:** `OSError(ENODEV)` when no camera is open; `ValueError` for a negative count.
+- The console's `camera stream` from Python: the screen first switches to the
+  HDMI input's resolution when the monitor offers it (`follow()`), the
+  picture is placed by `fit()`, and the HDMI input at its own size goes
+  straight from the receiver to the screen with RGA2 (`direct()`), so a 4K60
+  source is shown at the source's rate. A script that copies each frame
+  through `read()` and `imshow()` cannot do that: a 4K frame is 24 MB.
+- Blocks until `frames` frames were shown; `q` or Ctrl-C at the console ends
+  it early. Prints one progress line a second and shows the start logo at the
+  end (redraw your own window afterwards). A script acting for the agent
+  streams with the screen mode left as it is (no `follow()` switch), the
+  same rule as `display.set_mode`.
+
+```python
+import camera
+cap = camera.open_hdmi()        # the source's own size
+print(camera.source())          # (3840, 2160, 60)
+camera.fit('cover')             # fill the screen, cut the edges
+camera.stream(600)              # ten seconds at 60 fps
+cap.release()
+```
+
+### `fit(mode=None)`
+
+- **Returns:** `'contain'`, `'cover'` or `'stretch'` — how `stream()` places
+  the picture. With a mode, sets it first.
+- **Errors:** `ValueError` for another mode; `OSError(EPERM)` for a change
+  by a script acting for the agent (also `follow()` and `direct()`; reads
+  are allowed).
+- The same RAM-only setting as the console's `camera fit` (default
+  `contain`); display only, the frames `read()` returns are never changed.
+
+### `follow(on=None)`
+
+- **Returns:** `bool` — whether `stream()` first switches the HDMI output to
+  the HDMI input's resolution when the monitor offers it. With a value, sets
+  it first. The console's `camera follow`; default on; RAM-only.
+
+### `direct(on=None)`
+
+- **Returns:** `bool` — whether `stream()` may draw the HDMI input straight
+  from the receiver to the screen with RGA2 (off = every frame is copied by
+  the CPU). With a value, sets it first. The console's `camera direct`;
+  default on; RAM-only.
+
+### `source()`
+
+- **Returns:** `(width, height, fps)` of the source behind the open camera:
+  for the HDMI input its own resolution and rate, also when the frames are
+  scaled to another size (`VideoCapture('hdmi', width=..., height=...)`).
+- **Errors:** `OSError(ENODEV)` when no camera is open.
 
 ### `imwrite(path, frame_data)`
 
@@ -79,20 +137,23 @@ on hosts where newer `_camera` functions are absent.
 - **Errors:** Raises `ImportError` if the native module is unavailable.
 - FFI bridge to `_cam.stream_mjpeg()`; iterates embedded JPEG frames and blits each to the display.
 
-### `open_hdmi(width=1920, height=1080, fps=30)`
+### `open_hdmi(width=None, height=None, fps=None)`
 
-- **Signature:** `open_hdmi(width=1920, height=1080, fps=30)`
+- **Signature:** `open_hdmi(width=None, height=None, fps=None)`
 - **Parameters:**
 
   | Name | Type | Default | Description |
   | --- | --- | --- | --- |
-  | `width` | `int` | `1920` | Requested capture width in pixels |
-  | `height` | `int` | `1080` | Requested capture height in pixels |
-  | `fps` | `int` | `30` | Requested capture rate |
+  | `width` | `int` | `None` | Frame width; `None` = the source's own (e.g. 3840) |
+  | `height` | `int` | `None` | Frame height; `None` = the source's own (e.g. 2160) |
+  | `fps` | `int` | `None` | At most this rate; `None` = the source's rate |
 
 - **Returns:** `VideoCapture` — an opened capture instance (via `VideoCapture('hdmi', ...).open()`).
-- **Errors:** Propagates `ImportError` if the native module is unavailable.
-- Convenience wrapper that forces the RK3588 HDMI RX backend.
+- **Errors:** Propagates `ImportError` if the native module is unavailable; `ValueError` when only one of `width`/`height` is given.
+- Convenience wrapper that forces the RK3588 HDMI RX backend. The receiver
+  cannot scale and the source chooses its mode, so a `width`/`height` makes
+  the kernel scale every frame (bilinear, on all cores); leave them out to
+  get the source's frames as they are. `camera.info()` reports both sizes.
 
 ### `open_usb(width=640, height=480, fps=30)`
 

@@ -228,4 +228,25 @@ assert '12' in shown, shown
 assert 'wave (native only)' in shown, shown
 assert any(t.startswith('NOT FOR PRIMARY MONITORING') for t in shown), shown
 
+# ── camera overlay (2026-12-18): shapes become the kernel's text form, in
+#    thousandths of the picture; an empty call removes the drawing ──────────
+ui, fake = fresh()
+app = ui.load('window\n  camera #cam src=hdmi\n')
+fake.calls = []
+app.overlay('cam', [
+    ('rect', 100, 200.9, 300, 400, '#f80', 3),
+    ('fill', 0, 900, 1000, 100),
+    ('line', 0, 0, 1000, 1000, '#00ff00'),
+    ('text', 10, 20, 'Polyp; 0.92\nleft'),
+    ('text', 10, 60, 12, '#0cf', 3),
+])
+assert fake.calls == [('set', 'cam', 'overlay:rect 100 200 300 400 #f80 3\n'
+                       'fill 0 900 1000 100\n'
+                       'line 0 0 1000 1000 #00ff00\n'
+                       'text 10 20 #ffffff 2 Polyp, 0.92 left\n'
+                       'text 10 60 #0cf 3 12')], fake.calls
+fake.calls = []
+app.overlay('cam')
+assert fake.calls == [('set', 'cam', 'overlay:')], fake.calls
+
 print("PASS: test_ui_binding")

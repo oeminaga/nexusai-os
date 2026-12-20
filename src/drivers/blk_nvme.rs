@@ -50,6 +50,15 @@ const CSTS_RDY: u32 = 1 << 0; // Controller ready
 const CSTS_CFS: u32 = 1 << 1; // Controller Fatal Status
 
 /// Extract CAP.TO (timeout) — bits 31:24, unit = 500 ms.
+/// RK3588 PCIe is not cache coherent (2026-12-16, Orange Pi 5 Plus): clean
+/// what the controller reads, invalidate what it wrote. Harmless on QEMU.
+fn dma_clean<T>(p: *const T, n: usize) {
+    crate::arch::aarch64::clean_data_cache_range(p as usize, p as usize + n);
+}
+fn dma_inval<T>(p: *const T, n: usize) {
+    crate::arch::aarch64::invalidate_data_cache_range(p as usize, p as usize + n);
+}
+
 fn cap_timeout_ms(cap: u64) -> u32 {
     (((cap >> 24) & 0xFF) as u32 + 1) * 500
 }
@@ -326,6 +335,14 @@ impl NvmeDevice {
                 0,
                 core::mem::size_of::<AdminCq>(),
             );
+            dma_clean(
+                core::ptr::addr_of!(ADMIN_SQ),
+                core::mem::size_of::<AdminSq>(),
+            );
+            dma_clean(
+                core::ptr::addr_of!(ADMIN_CQ),
+                core::mem::size_of::<AdminCq>(),
+            );
             self.admin_sq_tail = 0;
             self.admin_cq_head = 0;
             self.admin_cq_phase = true;
@@ -391,6 +408,11 @@ impl NvmeDevice {
     unsafe fn admin_submit_and_wait(&mut self, sqe: Sqe) -> Result<Cqe, ()> {
         let tail = self.admin_sq_tail as usize;
         core::ptr::write_volatile(&mut ADMIN_SQ.entries[tail] as *mut Sqe, sqe);
+        dma_clean(
+            &ADMIN_SQ.entries[tail] as *const Sqe,
+            core::mem::size_of::<Sqe>(),
+        );
+        core::arch::asm!("dsb sy");
         self.admin_sq_tail = ((tail + 1) % ADMIN_QUEUE_DEPTH) as u16;
 
         // Ring Admin SQ doorbell (queue 0, SQ).
@@ -400,6 +422,10 @@ impl NvmeDevice {
         let head = self.admin_cq_head as usize;
         let mut n = 0u32;
         loop {
+            dma_inval(
+                &ADMIN_CQ.entries[head] as *const Cqe,
+                core::mem::size_of::<Cqe>(),
+            );
             let cqe = core::ptr::read_volatile(&ADMIN_CQ.entries[head]);
             if cqe.phase() == self.admin_cq_phase {
                 // Advance CQ head and ring doorbell.
@@ -424,6 +450,12 @@ impl NvmeDevice {
 
     /// Admin: Create I/O Completion Queue 1.
     unsafe fn admin_create_io_cq(&mut self) -> Result<(), ()> {
+        core::ptr::write_bytes(
+            core::ptr::addr_of_mut!(IO_CQ) as *mut u8,
+            0,
+            core::mem::size_of::<IoCq>(),
+        );
+        dma_clean(core::ptr::addr_of!(IO_CQ), core::mem::size_of::<IoCq>());
         let cq_phys = core::ptr::addr_of!(IO_CQ) as u64;
         let cid = ADMIN_CID.fetch_add(1, Ordering::Relaxed);
         let sqe = Sqe {
@@ -503,7 +535,9 @@ impl NvmeDevice {
             cdw14: 0,
             cdw15: 0,
         };
+        dma_inval(core::ptr::addr_of!(IDENTIFY_BUF), 4096);
         self.admin_submit_and_wait(sqe)?;
+        dma_inval(core::ptr::addr_of!(IDENTIFY_BUF), 4096);
 
         // Parse Identify Namespace data structure:
         //   NSZE (bytes 0..7)  — namespace size in LBAs
@@ -531,6 +565,11 @@ impl NvmeDevice {
     unsafe fn io_submit_and_wait(&mut self, sqe: Sqe) -> Result<(), ()> {
         let tail = self.io_sq_tail as usize;
         core::ptr::write_volatile(&mut IO_SQ.entries[tail] as *mut Sqe, sqe);
+        dma_clean(
+            &IO_SQ.entries[tail] as *const Sqe,
+            core::mem::size_of::<Sqe>(),
+        );
+        core::arch::asm!("dsb sy");
         self.io_sq_tail = ((tail + 1) % IO_QUEUE_DEPTH) as u16;
 
         // I/O SQ 1 doorbell: offset = 0x1000 + 2 * 1 * db_stride
@@ -542,6 +581,10 @@ impl NvmeDevice {
         let head = self.io_cq_head as usize;
         let mut n = 0u32;
         loop {
+            dma_inval(
+                &IO_CQ.entries[head] as *const Cqe,
+                core::mem::size_of::<Cqe>(),
+            );
             let cqe = core::ptr::read_volatile(&IO_CQ.entries[head]);
             if cqe.phase() == self.io_cq_phase {
                 self.io_cq_head = ((head + 1) % IO_QUEUE_DEPTH) as u16;

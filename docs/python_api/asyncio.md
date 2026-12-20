@@ -127,6 +127,18 @@ function (`audio.answer(..., tick=asyncio._pump)`,
 Tasks that run inside such a tick must not start a second long voice call:
 they get `RuntimeError: ... busy`. `voice.aio` handles this with a lock.
 
+The same refusal covers every other call that reaches the language model,
+the speech models, the NPU or the console while the long call is running:
+`_agent.run`, `_agent.ask`, `audio.say`, `audio.wait`, `_llm.vision_chat`,
+`_llm.set_host`, `_llm.set_priority`, running or loading an ONNX / NXGraph
+/ OpenVINO model, and RAG queries and indexing. A task that needs one of
+them takes the lock and waits for the long call to end. Window updates,
+files, sensors, cameras and `audio.speaking()` are not affected.
+
+Audio passed together with a `tick` may be any buffer. `bytes` is read in
+place; a `bytearray`, `array` or `memoryview` is copied first, so changing
+it from another task does not change what is recognised.
+
 ## Example: a window that stays alive while the device talks
 
 ```python

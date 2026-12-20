@@ -180,7 +180,7 @@ large (scale 3). `size=l` on the `window` asks for the whole screen width
 | `canvas` | `h=16..1080`, `on` (a Python draw function) | `h` |
 | `barcode` | `format` (`qr` default, `code128`, `ean13`, `upca`, `datamatrix`), `value` (≤256 B), `h=32..1080` (default 160) — always dark on light; a value the format cannot encode shows the encoder error in the box; `app.set` replaces the value | — |
 | `view3d` | `model=cube\|pyramid\|sphere\|cylinder\|cone\|torus\|bladder\|colon` (default `cube`), `h=64..1080` (default 240), `yaw=-360..360` (default 30), `pitch=-90..90` (default 20), `zoom=25..400` (percent, default 100), `spin=on\|off`, `style=solid\|wire`; `accent` colours the model; id from `#id`, text, else `view3d` | — |
-| `camera` | `h=64..1080` (default 240), `fit=contain\|cover` (contain keeps the whole picture; cover fills the box and crops), `mirror=on\|off` (flip left-right, for a self-view); text is a caption; id from `#id`, text, else `camera`. A script feeds it with `app.frame(id, data, w, h, channels=3)` (RGB888 or gray, ≤1280x800); `app.set(id, 'clear')` drops the picture | — |
+| `camera` | `h=64..2160` (default 240), `fit=contain\|cover` (contain keeps the whole picture; cover fills the box and crops), `mirror=on\|off` (flip left-right, for a self-view), `src=live\|hdmi` (the kernel shows the open camera itself, see "Live picture and overlay" below); `full=on\|off` (the picture takes the whole screen, same section); text is a caption; id from `#id`, text, else `camera`. Without `src` a script feeds it with `app.frame(id, data, w, h, channels=3)` (RGB888 or gray, ≤1280x800); `app.set(id, 'clear')` drops that picture; `app.overlay(id, shapes)` draws over either | — |
 | `wave` | `src` (signal name, optional bed prefix `bed2.hr`), `speed=50\|25\|12.5\|6.25` (mm/s), `scale=auto\|5\|10\|20`, `color` (clinical token: `ecg spo2 art pap cvp co2 resp temp eeg gray`), `label` (≤16 B), `h=32..600` (default 96); id from `#id`, else text, else `src` | `src` |
 | `vital` | `src`, `lo`, `hi` (−99999..99999; `lo<hi`), `digits=0..1` (values are x10 fixed point: one decimal), `color`, `label` (≤16 B); height 120 (`size=l` 180) | `src` |
 | `vital_group` | `src`, `layout=bp\|pair\|triple`, `color`, `label`; height 120 | `src` |
@@ -570,3 +570,149 @@ The kernel copies the bytes and keeps one frame; a bad size, channel count
 or byte count raises `ValueError('bad-value')`, a non-camera id
 `ValueError('read-only')`. It is a viewer: no focus, no events. The scanner
 template uses it for a live view while `barcode.scan` reads the same frames.
+
+### Live picture and overlay (2026-12-18)
+
+With `src=` the kernel shows the OPEN camera in the widget by itself, one
+frame per step of the window, at any size up to the screen's. No
+`app.frame` call and no 1280x800 limit: the pixels go from the camera's
+buffer to the screen without passing through Python.
+
+- `src=live`: whatever camera is open (HDMI input, USB, CSI).
+- `src=hdmi`: the open camera only while it is the HDMI input; otherwise
+  the box says that the HDMI input is not open.
+
+The window never opens a camera. The script does (`camera.open_hdmi()`,
+`camera.VideoCapture(0).open()`), or the operator at the console
+(`camera hdmi`, `camera usb`). Until then the box says so. When the driver
+has no camera picture and delivers its test pattern (no signal; always on
+QEMU), the picture is marked `NO SIGNAL - test pattern`.
+
+`app.overlay(id, shapes)` draws over the picture. The kernel keeps the
+shapes and paints them into every frame before it reaches the screen, so
+they stay on a live picture without flicker until the next call replaces
+them; `app.overlay(id)` removes them. It works on a pushed picture too.
+
+```python
+import camera, ui
+
+cap = camera.open_hdmi()
+app = ui.load('''
+window "Scope" size=l
+  camera #cam src=hdmi h=900
+  button "Close" on=quit
+''')
+app.overlay('cam', [
+    ('rect', 420, 300, 180, 240, '#ff8800', 4),      # outline
+    ('fill', 0, 930, 1000, 70, '#000000', 55),       # tinted bar, 55 %
+    ('line', 500, 450, 500, 550, '#ffcc00', 3),
+    ('text', 15, 945, 'Left kidney', '#ffffff', 2),  # size 1..4
+])
+app.run()
+cap.release()
+```
+
+Positions and sizes are whole numbers in THOUSANDTHS of the camera picture
+(0 = left / top edge, 1000 = right / bottom edge), so a box sits on the
+same part of the picture whatever the widget's size, the screen mode or the
+input's resolution. With `fit=cover` a shape outside the shown part is cut;
+with `mirror=on` shapes flip with the picture (words are not mirrored, they
+start at the flipped point). Colours are `#rgb` or `#rrggbb`; thickness is
+1..16 screen pixels. Limits: 64 shapes, 64 bytes per text. A description
+the kernel refuses raises `ValueError('bad-value')` and leaves the previous
+drawing in place. Shapes are drawn in order, later over earlier; words are
+drawn last, with a dark copy behind them.
+
+To change the drawing while the picture runs, call `app.overlay` from the
+function given to `app.idle` (a few times a second is enough; the picture
+does not wait for it). A script that reads frames itself in that function
+(`cap.read()`, to analyse them) is not raced: the window shows the frame
+the script just read instead of taking another one, so the picture then
+runs at the script's rate.
+
+A document can carry a fixed drawing itself, for a window that runs with no
+script: `camera src=live overlay="rect 560 250 260 320 #f80 4;text 570 160
+#f80 2 Region A"` (same shapes, `;` between them, at most 1024 bytes; a
+shape the kernel does not know refuses the window with `bad-value`). The
+`monitor live_overlay` screen is such a document: the live input with a
+fixed demo drawing beside HR and SpO2. `monitor` opens the camera for a
+screen with a `camera src=` widget when none is open (the HDMI input when a
+source is connected) and closes it again with the window. A line of words
+that would start too close to the bottom edge is moved up to fit.
+
+**Whole screen.** `camera src=live full=on` gives the picture the whole
+screen: no title, no border, black bars only where the input's shape
+differs from the screen's (`fit=cover` crops instead). Nothing else of the
+window is drawn or can be clicked, so put the controls in the overlay or
+leave them out; ESC closes. It is ignored in a window with a medical
+widget, which keeps its alarm bar and footer. `monitor live_overlay` and
+the `hdmi-overlay` example use it. The Python `gui` toolkit has the same
+picture and overlay as `gui.LiveView` (`docs/python_api/gui.md`).
+
+**Speed (2026-12-18, board-unverified).** Four routes, fastest first;
+the kernel picks, the document and the script do not change:
+
+0. The picture is the whole screen (`full=on`, or a `gui.LiveView` that
+   covers it), HDMI input at its own size, not mirrored, RK3588 with the
+   page-flip buffers live: the frame takes the path of `camera stream` -
+   RGA2 scales the receiver's buffer once into the hidden screen buffer.
+   The drawing is painted there over the picture, only the pixels of its
+   shapes (a transparent layer: nothing else is touched and the frame is
+   not copied for it), and the flip shows both. The window's own buffer is
+   not presented for such a frame; the words are rasterised in it and only
+   their pixels are copied over.
+1. HDMI input at its own size, not mirrored, one live picture in the
+   window, not the whole screen: the receiver's buffer is scaled by RGA2
+   into the window's pixel buffer, the drawing is painted over it there and
+   the frame's ordinary present shows both. No CPU pass over the picture
+   (the copy with R/B swap alone was 23 ms a frame at 4K for `camera
+   stream`). The first refusal by RGA2 keeps route 2 for the boot.
+2. Any other camera or size: the camera's RGB frame is scaled and painted
+   in place as 32-row bands on the worker pool (the cores the model runs
+   on; while an inference holds the pool the bands run on one core).
+3. A box that reaches past the screen: one clipped band at a time.
+
+**The drawing as a display plane (2026-12-19, Orange Pi 5 Plus,
+board-unverified).** On route 0, when the kernel set the display mode
+itself and no second screen is in use, the drawing is not painted into the
+frame at all. It goes into a transparent picture of its own that the
+display controller blends over the camera picture. That picture is painted
+only when the drawing changes (a script's few updates a second), into the
+hidden one of two buffers, and shown at the next frame; a camera frame then
+costs exactly what it costs under `camera stream`. The pointer is a plane
+of its own in the same way. Words and shapes look the same as on the
+painted route, to within rounding of translucent fills.
+
+Both planes use display windows this project had not switched on before on
+that board. If one does not show (no drawing, or no pointer), `gpu overlay
+off` puts the drawing back into the frame and the pointer back into
+software for this boot; `gpu overlay status` says what is in use, and `gpu
+cursor-test` shows the pointer plane by itself. The planes need two
+screen-sized buffers (66 MiB at 4K) below 4 GiB; without them the painted
+route is used.
+
+Still not built: the camera picture itself on a display window (no blit of
+the frame at all).
+
+Routes 1 to 3 put the picture in the window's pixel buffer, never in the
+scanned buffer: a direct write there was overwritten by the frame's flush
+and flickered (board 2026-12-18). Route 0 writes the hidden buffer and
+holds that frame's GUI present instead. No rate has been measured on a board.
+
+The text form behind `app.overlay` is `app.set(id, 'overlay:<shapes>')`,
+one shape per line (or `;`): `rect x y w h [#color [thickness]]`,
+`fill x y w h [#color [percent]]`, `line x1 y1 x2 y2 [#color [thickness]]`,
+`text x y #color size words...`. Pure code: `src/kernel/ui_overlay.rs`.
+
+This is the generic, non-medical widget: it shows what the script draws and
+makes no statement about how old a result is. The medical `video src=live`
+pane (above) is the one with the same-frame rule and the AI banners.
+
+Demos: `examples/nxtools/hdmi-overlay` (NXUI) and
+`examples/nxtools/hdmi-overlay-gui` (the `gui` toolkit); on the 5B / 5 Plus
+images type `hdmi-overlay` or `hdmi-overlay-gui`. Tested in QEMU on the driver's test pattern (`make
+test-nxui-overlay`); not yet run on a board, so the rate on a real HDMI
+input is unmeasured. The frame is copied and scaled by the CPU (a 4K input
+costs about 23 ms a frame in the copy alone, measured for `camera stream`);
+open the input at the size you show (`camera.open_hdmi(1920, 1080)`) when
+the source is larger than the widget.

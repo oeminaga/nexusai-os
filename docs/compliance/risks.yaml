@@ -695,7 +695,7 @@ risks:
   likelihood: 3
   impact: 4
   inherent: 12
-  current_controls: ["COMPLIANCE_BAA_TEMPLATE.md"]
+  current_controls: ["docs/compliance/COMPLIANCE_BAA_TEMPLATE.md"]
   current_control_effectiveness: 0.4
   residual: 7
   patient_safety: false
@@ -784,7 +784,7 @@ risks:
   likelihood: 3
   impact: 4
   inherent: 12
-  current_controls: ["COMPLIANCE_ISO27001_CONTROLS.md (outdated numbering)"]
+  current_controls: ["docs/compliance/COMPLIANCE_ISO27001_CONTROLS.md (outdated numbering)"]
   current_control_effectiveness: 0.6
   residual: 4
   patient_safety: false
@@ -927,3 +927,25 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003)."
+
+- id: R-042
+  title: An agent re-plan adds a changing step the operator never saw
+  asset: Device state changed by agent-run console commands (configuration, files, services)
+  threat: after a failed step the agent loop re-plans and the new plan (or the next step-mode step) contains a state-changing command that was not in the plan the operator read, so the operator's view of what the agent will do is out of date
+  vulnerability: a re-plan is authored by a small local model or a remote model whose output is not predictable; before 2026-12-17 the agent planned once and stopped at the first failure
+  threat_actor: none (model error); prompt injection through a command's output text reaching the next model call
+  attack_pattern: automation drift; indirect prompt injection through observations
+  likelihood: 2
+  impact: 3
+  inherent: 6
+  current_controls: ["the loop is off by default (agent loop mode off = the old single plan turn); an existing settings file that cannot be read or parsed also means off", "the hold: a changing step that was not in a plan the operator already saw stops the loop with console: stopped: needs-operator and runs only after a typed yes from the operator (an agent-origin yes is refused); with autonomy full nothing is held", "an approval or missing-argument question whose answer re-runs the whole request is held only before any loop step ran; afterwards the loop stops needs-operator and tells the operator to approve or give the argument and type the request again, so passed steps are never re-run unseen", "the autonomy tier and package policies still gate every step; a tier or policy refusal ends the loop (refused-tier, refused-policy), it is never re-planned around", "hard budgets (3 re-plan rounds, 8 steps, 180 s) and a no-progress stop; Ctrl-C between rounds", "observations fed back to the model are kernel-rendered, bounded (the executor keeps 256 bytes per step; in plan mode only the last round's excerpts), with control characters and chat-template markers neutralized, and fenced in the prompt as device output: data, not instructions", "loop mode and budgets are operator-only configuration, audited as ConfigChange agentic/loop with the value; an agent-origin attempt is refused and audited as Denied"]
+  current_control_effectiveness: 0.5
+  residual: 3
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Implemented 2026-12-17, final-review fixes 2026-12-18 (host-tested, QEMU make test-agent-loop without a model; NOT tested with a real model, a remote author or on the board). Remaining: a measured run with the real packs (guide docs/development/agent-harness.md). Open decision: the loop is default off; the owner decides when to switch to auto after the real-model run. The framing of observations as data is a prompt instruction a model may still ignore; it narrows, it does not remove, indirect prompt injection. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: []
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-17: recorded with the agent loop (part 1 of the agent harness). No existing UCF control covers agent autonomy as its own record, so no control id was added; the mitigations are listed here."

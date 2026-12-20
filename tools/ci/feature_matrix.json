@@ -3,6 +3,9 @@
   "entries": [
     {"id": "agentic-os", "mode": "check", "args": ["--features", "agentic-os"]},
     {"id": "wasm-apps", "mode": "check", "args": ["--features", "wasm-apps"]},
+    {"id": "bluetooth", "mode": "check", "args": ["--features", "bluetooth"]},
+    {"id": "bt-sim", "mode": "check", "args": ["--features", "bt-sim"]},
+    {"id": "5-plus-bt-usb", "mode": "check", "args": ["--features", "board-orangepi-5-plus,bt-usb"]},
     {"id": "usb-mtp", "mode": "check", "args": ["--features", "usb-mtp"]},
     {"id": "5b-usb-mtp", "mode": "check", "args": ["--features", "board-orangepi-5b,usb-mtp"]},
     {"id": "medical-device", "mode": "check", "args": ["--features", "medical-device"]},

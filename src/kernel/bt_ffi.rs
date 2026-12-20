@@ -1,0 +1,216 @@
+//! `_bt.call(op, data)` FFI (2026-12-19): Bluetooth Low Energy for device
+//! Python (`micropython_port/bluetooth.py`).
+//!
+//! What a script may do, and what it may not:
+//!  * Only while an Admin has switched Bluetooth on (`bt on`): that switch
+//!    is the operator's permission for scripts too.  Off = ENODEV.
+//!  * Only with the sandbox capability `Bluetooth` (console scripts hold
+//!    it; a signed app needs the grant).  EACCES without it.
+//!  * Never for agent origin (EPERM + a Denied `bluetooth` row): a script
+//!    the agent wrote does not use the radio.
+//!  * Scan, connect, list, read, write, notifications.  NO pairing, no
+//!    forgetting, no on/off: those change what the device trusts and stay
+//!    with the Admin at the console.  A script uses the pairing the Admin
+//!    made; a characteristic that wants one answers EACCES until then.
+//!  * Values go to the script as bytes and are never logged here.
+//!
+//! One entry point keeps the C side to a single native.  Replies that are
+//! lists use the flat records of `rec_fmt` (names from the air pass its
+//! control-character rule); a value read from a device is returned raw.
+//! Ungated on `bluetooth`: without the feature every call answers ENODEV.
+//! BOARD-UNVERIFIED; QEMU-tested against the simulated controller.
+
+use alloc::vec::Vec;
+
+const EPERM: i32 = 1;
+const EIO: i32 = 5;
+const EACCES: i32 = 13;
+const EBUSY: i32 = 16;
+const ENODEV: i32 = 19;
+const EINVAL: i32 = 22;
+const ENOTCONN: i32 = 107;
+const ETIMEDOUT: i32 = 110;
+
+pub const OP_STATUS: u32 = 0;
+pub const OP_SCAN: u32 = 1;
+pub const OP_CONNECT: u32 = 2;
+pub const OP_DISCONNECT: u32 = 3;
+pub const OP_SERVICES: u32 = 4;
+pub const OP_CHARS: u32 = 5;
+pub const OP_DESCS: u32 = 6;
+pub const OP_READ: u32 = 7;
+pub const OP_WRITE: u32 = 8;
+pub const OP_WRITE_COMMAND: u32 = 9;
+pub const OP_NOTE: u32 = 10;
+
+#[cfg(not(feature = "bluetooth"))]
+fn call(_op: u32, _data: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
+}
+
+#[cfg(feature = "bluetooth")]
+fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
+    use crate::kernel::bt_cli::{parse_addr, uuid_text};
+    use crate::kernel::bt_svc::{self as svc, addr_text, BtError, Phase};
+    use crate::kernel::rec_fmt as rec;
+    use nxbt::att::err;
+
+    fn errno(e: BtError) -> i32 {
+        match e {
+            BtError::Off | BtError::NotUp(_) => ENODEV,
+            BtError::Busy => EBUSY,
+            BtError::Timeout => ETIMEDOUT,
+            BtError::NoSuchConn => ENOTCONN,
+            BtError::Att(err::INSUFFICIENT_AUTHENTICATION | err::INSUFFICIENT_ENCRYPTION) => EACCES,
+            BtError::BadArgument => EINVAL,
+            BtError::Stack(_) | BtError::Hci(_) | BtError::Att(_) => EIO,
+        }
+    }
+    let le16 = |at: usize| -> Result<u16, i32> {
+        match (data.get(at), data.get(at + 1)) {
+            (Some(&a), Some(&b)) => Ok(u16::from_le_bytes([a, b])),
+            _ => Err(EINVAL),
+        }
+    };
+    let conn = || data.first().copied().ok_or(EINVAL);
+
+    if crate::kernel::python::script_origin_is_agent() {
+        svc::audit_denied("bluetooth", "agent-script");
+        return Err(EPERM);
+    }
+    // "May use the radio at all": the console script set holds it, any
+    // other app needs a signed grant (deny = CapabilityDeny row).
+    if !crate::kernel::sandbox::check_or_audit(
+        crate::kernel::sandbox::Capability::Bluetooth,
+        "ffi_bluetooth",
+    ) {
+        return Err(EACCES);
+    }
+    if !svc::enabled() {
+        return Err(ENODEV);
+    }
+    let mut out = Vec::new();
+    match op {
+        OP_STATUS => {
+            let st = svc::status().ok_or(EBUSY)?;
+            rec::begin(&mut out, "status");
+            rec::field(
+                &mut out,
+                "up",
+                if st.phase == Phase::Up { "1" } else { "0" },
+            );
+            rec::field(&mut out, "addr", &addr_text(&st.addr));
+            for (i, c, _) in &st.conns {
+                rec::begin(&mut out, "conn");
+                rec::field_num(&mut out, "c", i64::from(*i));
+                rec::field(&mut out, "addr", &addr_text(&c.addr));
+                rec::field_num(&mut out, "encrypted", i64::from(c.encrypted));
+                rec::field_num(&mut out, "authenticated", i64::from(c.authenticated));
+                rec::field_num(&mut out, "mtu", i64::from(c.mtu));
+            }
+        }
+        OP_SCAN => {
+            let secs = u64::from(data.first().copied().unwrap_or(5));
+            for d in svc::scan(secs).map_err(errno)? {
+                rec::begin(&mut out, "dev");
+                rec::field(&mut out, "addr", &addr_text(&d.addr));
+                rec::field_num(&mut out, "rssi", i64::from(d.rssi));
+                rec::field_num(&mut out, "connectable", i64::from(d.connectable));
+                rec::field(&mut out, "name", &d.name);
+            }
+        }
+        OP_CONNECT => {
+            let text = core::str::from_utf8(data).map_err(|_| EINVAL)?;
+            let addr = parse_addr(text).ok_or(EINVAL)?;
+            out.push(svc::connect(&addr).map_err(errno)?);
+        }
+        OP_DISCONNECT => svc::disconnect(conn()?).map_err(errno)?,
+        OP_SERVICES => {
+            for s in svc::services(conn()?).map_err(errno)? {
+                rec::begin(&mut out, "service");
+                rec::field_num(&mut out, "start", i64::from(s.start));
+                rec::field_num(&mut out, "end", i64::from(s.end));
+                rec::field(&mut out, "uuid", &uuid_text(&s.uuid));
+            }
+        }
+        OP_CHARS => {
+            for c in svc::characteristics(conn()?, le16(1)?, le16(3)?).map_err(errno)? {
+                rec::begin(&mut out, "char");
+                rec::field_num(&mut out, "handle", i64::from(c.value));
+                rec::field_num(&mut out, "props", i64::from(c.props));
+                rec::field(&mut out, "uuid", &uuid_text(&c.uuid));
+            }
+        }
+        OP_DESCS => {
+            for (h, u) in svc::descriptors(conn()?, le16(1)?, le16(3)?).map_err(errno)? {
+                rec::begin(&mut out, "desc");
+                rec::field_num(&mut out, "handle", i64::from(h));
+                rec::field(&mut out, "uuid", &uuid_text(&u));
+            }
+        }
+        OP_READ => out = svc::read(conn()?, le16(1)?).map_err(errno)?,
+        OP_WRITE | OP_WRITE_COMMAND => {
+            let (c, h) = (conn()?, le16(1)?);
+            let value = data.get(3..).ok_or(EINVAL)?;
+            if value.len() > nxbt::ATT_VALUE_MAX {
+                return Err(EINVAL);
+            }
+            if op == OP_WRITE {
+                svc::write(c, h, value).map_err(errno)?;
+            } else {
+                svc::write_command(c, h, value).map_err(errno)?;
+            }
+        }
+        OP_NOTE => {
+            // Empty reply = nothing waiting.  Else: connection, handle, value.
+            let want = data.first().copied().filter(|&c| c != 0xFF);
+            if let Some((c, h, v)) = svc::take_note(want) {
+                out.push(c);
+                out.extend_from_slice(&h.to_le_bytes());
+                out.extend_from_slice(&v);
+            }
+        }
+        _ => return Err(EINVAL),
+    }
+    Ok(out)
+}
+
+/// 0 and a buffer on success (free with `nexusai_fhir_free_buffer`),
+/// -errno otherwise.
+///
+/// # Safety
+/// `data` must be valid for `data_len` bytes (or null/0); `out_ptr` and
+/// `out_len` must be valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_bt_call(
+    op: u32,
+    data: *const u8,
+    data_len: u32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut u32,
+) -> i32 {
+    if out_ptr.is_null() || out_len.is_null() || (data.is_null() && data_len != 0) {
+        return -EINVAL;
+    }
+    let input: &[u8] = if data_len == 0 {
+        &[]
+    } else {
+        // SAFETY: caller contract.
+        unsafe { core::slice::from_raw_parts(data, data_len as usize) }
+    };
+    match call(op, input) {
+        Ok(v) => {
+            let Ok(len) = u32::try_from(v.len()) else {
+                return -EINVAL;
+            };
+            let boxed: alloc::boxed::Box<[u8]> = v.into_boxed_slice();
+            // SAFETY: caller contract.
+            unsafe {
+                *out_ptr = alloc::boxed::Box::into_raw(boxed) as *mut u8;
+                *out_len = len;
+            }
+            0
+        }
+        Err(e) => -e,
+    }
+}

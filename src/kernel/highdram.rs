@@ -143,8 +143,86 @@ pub fn alloc_zeroed_u8_from<A: core::alloc::GlobalAlloc>(
 /// never exceeds the fitted DDR — mapped-but-absent DRAM is exactly the
 /// hazard the 2026-07-04 incident traced to.
 pub fn map_top_l1_index() -> usize {
-    match configured_range() {
-        Some((_, end)) => end >> 30,
-        None => 4,
+    // Dynamic since 2026-12-16: the fitted size the DDR blob reports (see
+    // `set_fitted_gib`), the build env only as a fallback.  Every fitted GiB
+    // is mapped - the heap clamp below keeps the allocator off the firmware
+    // holes, and `vm.rs` leaves the hole blocks themselves unmapped.
+    map_top_for_gib(fitted_ram_gib())
+}
+
+/// One past the last L1 (1 GiB) index mapped for a board with `gib` fitted:
+/// the fitted size, held to [`DRAM_MAP_MAX_GIB`] and to what this kernel's
+/// page tables reach ([`PAGE_TABLE_REACH_GIB`]).
+pub fn map_top_for_gib(gib: usize) -> usize {
+    gib.clamp(4, DRAM_MAP_MAX_GIB.min(PAGE_TABLE_REACH_GIB))
+}
+
+/// Software ceiling on mapped DRAM: 4 TiB (owner decision 2026-12-16; also
+/// `dram_size`'s plausibility ceiling).  What a board can actually reach is
+/// lower: the RK3588 fits at most 32 GiB, its Cortex-A76/A55 cores have a
+/// 40-bit physical address space (1 TiB), and this kernel's page tables
+/// start at L1 (39-bit VA, [`PAGE_TABLE_REACH_GIB`]).  Going past 512 GiB
+/// needs an L0 level in `vm.rs` - no RK3588 board needs it.
+pub const DRAM_MAP_MAX_GIB: usize = 4096;
+
+/// GiB one L1 table (512 x 1 GiB entries, 39-bit VA) can map.
+pub const PAGE_TABLE_REACH_GIB: usize = 512;
+
+/// DRAM the boot firmware keeps for itself below the 16 GiB line.  Read off
+/// the Orange Pi 5 Plus' U-Boot bank list (board 2026-12-16, 32 GB):
+/// `0x100000000-0x3fc000000`, `0x3fc500000-0x3fff00000`, `0x400000000-...`,
+/// i.e. two holes.  Never mapped (`vm.rs`), never in the heap.
+pub const RK3588_FW_HOLES: [(usize, usize); 2] = [
+    (0x3_FC00_0000, 0x3_FC50_0000),
+    (0x3_FFF0_0000, 0x4_0000_0000),
+];
+
+/// Whether `[phys, phys + len)` touches a firmware hole.
+pub fn overlaps_fw_hole(phys: usize, len: usize) -> bool {
+    RK3588_FW_HOLES
+        .iter()
+        .any(|&(lo, hi)| phys < hi && phys + len > lo)
+}
+
+/// The model-heap window for a board with `ram_bytes` fitted: the LARGEST
+/// hole-free stretch of [4 GiB, fitted), held to what the page tables map.
+/// The heap is one contiguous range, so on a 32 GB board it takes the 16 GiB
+/// above the firmware holes rather than the 11.9 GiB below them
+/// (board 2026-12-16: `mem` showed model 12224 MiB of 32 GiB).
+pub fn heap_range_for_ram(ram_bytes: usize) -> Option<(usize, usize)> {
+    let top = ram_bytes.min(PAGE_TABLE_REACH_GIB << 30);
+    let mut best: Option<(usize, usize)> = None;
+    let mut start = HIGH_DRAM_BASE;
+    let mut consider = |lo: usize, hi: usize| {
+        if hi > lo && best.is_none_or(|(b, e)| hi - lo > e - b) {
+            best = Some((lo, hi));
+        }
+    };
+    for &(lo, hi) in &RK3588_FW_HOLES {
+        if lo >= top {
+            break;
+        }
+        consider(start, lo);
+        start = start.max(hi);
+    }
+    consider(start, top);
+    best
+}
+
+/// Fitted DDR decoded at boot (GiB); 0 = not detected yet.
+static FITTED_GIB: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Record the fitted size read from the DDR blob's sys_reg words.  Called by
+/// `vm::bootstrap_identity_map` before the high-DRAM map is built.
+pub fn set_fitted_gib(gib: usize) {
+    FITTED_GIB.store(gib, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Fitted DDR in GiB: the boot-time detection when it succeeded, else the
+/// build-time `NEXUSAI_RAM_GB` (default 8).
+pub fn fitted_ram_gib() -> usize {
+    match FITTED_GIB.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => configured_ram_gib(),
+        g => g,
     }
 }

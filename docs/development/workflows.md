@@ -189,7 +189,7 @@ Notes:
 | `WF08` | Bad `publisher`. |
 | `WF09` | Bad steps: none, duplicate id, `needs` not naming an earlier step, bad `cmd`, or (host check) an unknown tool. |
 | `WF10` | Bad inputs: more than 8, wrong shape, unused, or `${...}` not declared. |
-| `WF11` | Text the device cannot store unchanged: a multi-line or quoted `description`/example, a tag with other characters, a code fence in `guidance`. |
+| `WF11` | Text the device cannot store unchanged: a multi-line or quoted `description`/example, a tag with other characters, a code fence in `guidance`, a control or bidirectional-text character (C0/C1 controls, U+200B..U+200F, U+2028..U+202E, U+2060..U+2069, U+061C, U+FEFF). |
 | `WF12` | `tier` or `inject` value not allowed (`inject: always` is refused). |
 
 The device can also answer `unknown tool`, `name taken`, `not a workflow`,

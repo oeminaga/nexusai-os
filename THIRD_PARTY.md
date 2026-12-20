@@ -50,6 +50,7 @@ attributed here because `NOTICE` names only AI VOBIS LLC and Okyaz Eminaga.
 |---|---|---|
 | `assets/answer_policy.conf` | Answer-policy thresholds (uncalibrated design values) | Project-owned |
 | `assets/answer_policy_words.txt` | Clinical word list for the console did-you-mean | Shipped with the project; no separate license file |
+| `assets/boards` | Mainline Linux device-tree blobs for the Orange Pi 5 / 5B / 5 Plus / 5 Ultra (Armbian 7.0.7-edge build, sha256 in `assets/boards/SOURCES.md`) and `supplements.json`; input to `tools/gen_board_desc.py`, never loaded by the kernel | (GPL-2.0+ OR MIT), the SPDX identifier of the upstream `.dts` sources; see `assets/boards/SOURCES.md` |
 | `assets/boot_logo.bmp` | Boot logo | Shipped with the project; no separate license file |
 | `assets/fhir` | The project's own FHIR DeviceDefinition profile (status `draft`) | Project-owned |
 | `assets/fonts` | `SOURCES.md` and the OFL 1.1 licence texts for Inter, JetBrains Mono and Noto Serif. The font files and packs are not committed (`make font-packs` downloads sha256-pinned releases) | SIL OFL 1.1 for the fonts, see `assets/fonts/LICENSES/` |

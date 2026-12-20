@@ -40,6 +40,10 @@ def run(kernel, log, cpu_args):
         out = con.run("ls /sandbox", timeout=60)
         for name in names:
             assert name in out, f"/sandbox/{name} not seeded: {out[-400:]}"
+        # The image notes what it seeded, so a later image can replace an
+        # example nobody edited and keep an operator's copy.
+        out = con.run("cat /etc/agentic/example_apps.seed", timeout=60)
+        assert "/sandbox/hdmi-overlay/main.py " in out, f"no seed marks: {out[-300:]}"
         out = con.run("cat /sandbox/temp-convert/main.py", timeout=60)
         assert "import ui" in out, f"seeded main.py is not the example: {out[-300:]}"
         out = con.run("app list", timeout=60)

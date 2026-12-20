@@ -171,6 +171,53 @@ unsafe fn cru_reset_assert(addr: usize, bit: u32) {
     w32(addr, (1u32 << (bit + 16)) | (1u32 << bit));
 }
 
+/// Switch on every GPIO-gated supply the board table lists for a HOST port
+/// (2026-12-19, called on `bt-usb` builds only; BOARD-UNVERIFIED).  The
+/// table comes from the board's mainline device tree (`phy-supply` of a
+/// `u2phyN_host` node), and the same pin is driven once however many ports
+/// name it.  OTG supplies are deliberately left out: on the 5B the Type-C
+/// rail belongs to the role service (`usb_role_svc`, the VBUS rule).
+///
+/// Why Bluetooth needs it on the Orange Pi 5 Plus: the device tree's
+/// `vcc5v0_usb20` (GPIO3_B7, active high) is, per the schematic (V1.3.1
+/// sheets 19 and 25, `USB_HUB_PWREN_H`), the enable of the switch feeding
+/// the GL3523 hub and the USB 3 Type-A sockets.  With the pin at its reset
+/// pull-down the hub has no power, so nothing behind it - the M.2 card's
+/// Bluetooth half included - ever appears on the xHCI.  Level first, then
+/// direction, so the pin never drives low on the way.
+#[cfg(all(feature = "bt-usb", feature = "soc-rk3588"))]
+pub fn enable_host_port_supplies(uart: &mut crate::drivers::uart::Uart) {
+    use crate::boards::UsbPort;
+    use crate::drivers::gpio_rk3588 as gpio;
+    let table = crate::boards::current().usb_vbus;
+    for (i, v) in table.iter().enumerate() {
+        if v.port != UsbPort::Host {
+            continue;
+        }
+        let g = v.supply.enable;
+        let seen = table[..i]
+            .iter()
+            .any(|o| o.port == UsbPort::Host && o.supply.enable == g);
+        if seen {
+            continue;
+        }
+        crate::drivers::cru_rk3588::mux_gpio(g);
+        let pin = gpio::GpioPin::new(g.bank, g.pin);
+        gpio::write_pin(pin, g.physical(true));
+        gpio::set_direction(pin, gpio::Direction::Output);
+        if v.supply.startup_us != 0 {
+            delay_us(u64::from(v.supply.startup_us));
+        }
+        uart.write(b"nexusai: usb host supply on (");
+        uart.write(v.supply.name.as_bytes());
+        uart.write(b", GPIO");
+        uart.write_dec(u32::from(g.bank));
+        uart.write(b" pin ");
+        uart.write_dec(u32::from(g.pin));
+        uart.write_line(")");
+    }
+}
+
 /// Orange Pi 5B: switch on the GPIO-gated 5 V VBUS supply of the usbdrd3
 /// OTG0 port (`vbus_typec` regulator in the vendor DT: GPIO3_C0,
 /// enable-active-high). The vendor kernel drives this via the regulator

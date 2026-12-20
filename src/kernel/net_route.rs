@@ -783,3 +783,86 @@ impl LinkMonitor {
         })
     }
 }
+
+// ── Two-port failover (2026-12-17, Orange Pi 5 Plus RTL8125B pair) ───────────
+//
+// Pure rule behind `net_rtl8125::Rtl8125Ports::sample_link`: one NIC made of
+// two ports, the stack on the ACTIVE one. The active port is kept while it
+// has link; when it has been down AND the other up for FAILOVER_SAMPLES
+// samples in a row, the other becomes active.
+//
+// Every one of those FAILOVER_SAMPLES samples - INCLUDING the one that makes
+// the switch - reports the link DOWN to the stack, so its `LinkMonitor` sees
+// LINK_DEBOUNCE_SAMPLES downs, raises WentDown (ARP flush) and then CameUp on
+// the new port (DHCP re-check, ARP announcement + gratuitous ARP, which also
+// moves the station MAC on a switch that had it on the dead port). Review of
+// the first version (same day): the switching sample reported the NEW port's
+// link, so only FAILOVER_SAMPLES - 1 downs reached the monitor and a fast
+// failover raised no event at all.
+
+/// Link samples the active port must be down AND the other port up before
+/// the other becomes active.
+pub const FAILOVER_SAMPLES: u8 = 2;
+const _: () = assert!(FAILOVER_SAMPLES >= LINK_DEBOUNCE_SAMPLES);
+
+/// One sample of `PortFailover::step`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LinkSample {
+    /// What the stack is told: link of the active port, but DOWN in the
+    /// sample that switches (see above).
+    pub up: bool,
+    /// Either port has link (`dual_nic` keeps Ethernet while this holds, so
+    /// a port failover in progress does not flap to Wi-Fi).
+    pub any_up: bool,
+    /// The active port changed in this sample.
+    pub switched: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PortFailover {
+    active: usize,
+    other_up_streak: u8,
+    failovers: u32,
+}
+
+impl PortFailover {
+    /// `active` = 0 or 1, the port the stack starts on.
+    pub const fn new(active: usize) -> Self {
+        Self {
+            active: active & 1,
+            other_up_streak: 0,
+            failovers: 0,
+        }
+    }
+
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    pub fn failovers(&self) -> u32 {
+        self.failovers
+    }
+
+    /// One link sample of both ports (`up[i]` = port i has link; a port that
+    /// did not start is never up).
+    pub fn step(&mut self, up: [bool; 2]) -> LinkSample {
+        let (a, o) = (self.active, 1 - self.active);
+        let mut switched = false;
+        if !up[a] && up[o] {
+            self.other_up_streak = self.other_up_streak.saturating_add(1);
+            if self.other_up_streak >= FAILOVER_SAMPLES {
+                self.active = o;
+                self.other_up_streak = 0;
+                self.failovers = self.failovers.wrapping_add(1);
+                switched = true;
+            }
+        } else {
+            self.other_up_streak = 0;
+        }
+        LinkSample {
+            up: !switched && up[self.active],
+            any_up: up[0] || up[1],
+            switched,
+        }
+    }
+}

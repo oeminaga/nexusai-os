@@ -1,0 +1,60 @@
+{
+  "format": "nxpackage/1",
+  "name": "ops-playbooks",
+  "version": "1.0.0",
+  "publisher": "nexusai",
+  "description": "Shared playbooks for device operations agents",
+  "playbooks": [
+    {
+      "name": "device-triage",
+      "description": "First look when something on the device is wrong",
+      "plays": [
+        {
+          "when": "the device is slow or misbehaving",
+          "match": [
+            "slow",
+            "health"
+          ],
+          "do": "system-health"
+        },
+        {
+          "when": "storage is full or failing",
+          "match": [
+            "disk",
+            "storage"
+          ],
+          "do": "storage-health"
+        },
+        {
+          "when": "the network is unreachable",
+          "match": [
+            "network",
+            "offline"
+          ],
+          "do": "net-check"
+        }
+      ]
+    },
+    {
+      "name": "security-triage",
+      "description": "First look after a security concern",
+      "plays": [
+        {
+          "when": "a security concern is raised",
+          "match": [
+            "security",
+            "intrusion"
+          ],
+          "do": "security-check"
+        },
+        {
+          "when": "logs are asked for after an incident",
+          "match": [
+            "incident"
+          ],
+          "do": "incident-collect"
+        }
+      ]
+    }
+  ]
+}

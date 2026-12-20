@@ -137,7 +137,7 @@ pub fn render_ram(r: &RamInputs, out: &mut String) {
         let reserved = fitted.saturating_sub(r.total + r.model_heap_total);
         let _ = writeln!(
             out,
-            "DRAM  fitted {} MiB = low {} + model {} + reserved {} (kernel/fw/periph)",
+            "DRAM  fitted {} MiB = low {} + model {} + other {} (kernel/fw/periph/not in a heap)",
             mib(fitted),
             mib(r.total),
             mib(r.model_heap_total),

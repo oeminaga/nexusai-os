@@ -35,6 +35,11 @@ pub struct DmaBuffer {
     iova: u32,
     /// In the NPU IOMMU domain; `Drop` unmaps before freeing.
     mapped: bool,
+    /// `Some(map_len)` for a buffer from [`alloc_coherent_high`]: its pages
+    /// are in the high-DRAM MODEL_HEAP (PA >= 4 GiB) and the NPU reaches
+    /// them ONLY through the IOMMU, at an aperture IOVA.  `pa` is 0 for
+    /// such a buffer: it has no 32-bit physical address.
+    high: Option<usize>,
     len: usize,
     layout: Layout,
 }
@@ -142,6 +147,63 @@ fn alloc_inner(bytes: usize, npu_visible: bool) -> Option<DmaBuffer> {
         pa,
         iova,
         mapped,
+        high: None,
+        len: aligned,
+        layout,
+    })
+}
+
+/// A DMA buffer whose pages come from the high-DRAM MODEL_HEAP (2026-12-19).
+///
+/// The low heap that [`alloc_coherent`] draws from ends at
+/// `memory::RK3588_HEAP_CEILING` and cannot grow: DRAM below 4 GiB stops at
+/// the peripheral window.  A model larger than that heap (Qwen3-4B stages
+/// ~3.8 GiB of int8 weights) gets more NPU-visible memory this way: pages
+/// above 4 GiB, mapped by the NPU IOMMU into the IOVA aperture
+/// (`isolation::map_high_buffer`, 768 MiB, shared with the MoE expert
+/// maps).  The V2 page-table entry holds a 40-bit PA; only the IOVA is
+/// 32-bit.
+///
+/// `None` when no NPU IOMMU bank translates (bypass: the NPU would read the
+/// IOVA as a physical address), the MODEL_HEAP is not online or is full, or
+/// the aperture is full.  WEIGHTS ONLY: a buffer the NPU writes must stay
+/// low, because a dispatch after `iommu off` treats this buffer's IOVA as a
+/// PA (see [`DmaBuffer::npu_reachable`], which callers check).
+/// BOARD-UNVERIFIED.
+pub fn alloc_coherent_high(bytes: usize) -> Option<DmaBuffer> {
+    let aligned = (bytes + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+    if aligned == 0 || !super::isolation::iommu_translating() {
+        return None;
+    }
+    let layout = Layout::from_size_align(aligned, PAGE_SIZE).ok()?;
+    // SAFETY: layout is non-zero and page-aligned; a MODEL_HEAP that is not
+    // online returns null.
+    let va = unsafe {
+        <crate::kernel::allocator::LinkedListAllocator as core::alloc::GlobalAlloc>::alloc(
+            &crate::kernel::allocator::MODEL_HEAP,
+            layout,
+        )
+    };
+    if va.is_null() {
+        return None;
+    }
+    // SAFETY: `va` points to `aligned` freshly allocated bytes.
+    unsafe { core::ptr::write_bytes(va, 0, aligned) };
+    aarch64::flush_data_cache_range(va as usize, va as usize + aligned);
+    let mapped = crate::kernel::memory::virt_to_phys(va as usize)
+        .and_then(|pa| super::isolation::map_high_buffer(pa as u64, aligned));
+    let Some((iova, off, map_len)) = mapped else {
+        // SAFETY: allocated above with `layout`.
+        unsafe { alloc::alloc::dealloc(va, layout) };
+        return None;
+    };
+    debug_assert_eq!(off, 0, "page-aligned allocation");
+    Some(DmaBuffer {
+        va,
+        pa: 0,
+        iova: iova + off,
+        mapped: false,
+        high: Some(map_len),
         len: aligned,
         layout,
     })
@@ -170,6 +232,20 @@ impl DmaBuffer {
     #[inline]
     pub fn iova(&self) -> u32 {
         self.iova
+    }
+
+    /// True for a buffer from [`alloc_coherent_high`].
+    #[inline]
+    pub fn is_high(&self) -> bool {
+        self.high.is_some()
+    }
+
+    /// False when handing [`Self::iova`] to the NPU now would be wrong: a
+    /// high buffer exists for the NPU only while its IOMMU translates.
+    /// After `iommu off` the caller must compute on the CPU instead.
+    #[inline]
+    pub fn npu_reachable(&self) -> bool {
+        self.high.is_none() || super::isolation::iommu_translating()
     }
 
     /// Byte length, page-aligned.
@@ -259,6 +335,9 @@ impl Drop for DmaBuffer {
         // kernel stores there next.
         if self.mapped {
             super::isolation::unmap_buffer(self.iova, self.len);
+        }
+        if let Some(map_len) = self.high {
+            super::isolation::unmap_high_buffer(self.iova, map_len);
         }
         // SAFETY: allocated via the same global allocator + layout.
         unsafe { alloc::alloc::dealloc(self.va, self.layout) };

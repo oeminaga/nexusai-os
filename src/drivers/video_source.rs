@@ -48,11 +48,24 @@ pub fn blit_captured_frame(cap_phys: usize, src_pitch: usize, sw: u32, sh: u32) 
 /// RGA. Returns true on success; false if no input is connected, the capture
 /// fails, no display is active, or RGA declines.
 pub fn hdmi_rx_show_frame() -> bool {
+    // Owner token (2026-12-16): the camera or detection drives the receiver;
+    // this one-shot would `init` under their DMA. Refused, never waited for.
+    if let Some(holder) = crate::drivers::hdmi_rx_rk3588::owner() {
+        crate::drivers::uart::Uart::new().write_line(&alloc::format!(
+            "video: HDMI-RX in use by {}",
+            holder.name()
+        ));
+        return false;
+    }
     let pages = (CAP_W * CAP_H * 4).div_ceil(4096);
     let cap_phys = match crate::kernel::frame_allocator::PAGE_FRAMES.alloc_frames(pages) {
         Some(p) => p,
         None => return false,
     };
+    // Free-list pages: clean before the DMA writes, so no dirty line evicted
+    // later lands on the capture (2026-12-16). `convert_blit` cleans and
+    // invalidates before the RGA reads, so nothing is needed after.
+    crate::arch::aarch64::flush_data_cache_range(cap_phys, cap_phys + pages * 4096);
 
     let mut rx = HdmiRx::new();
     rx.set_pixel_format(HdmiRxPixelFormat::Argb8888);
@@ -65,9 +78,15 @@ pub fn hdmi_rx_show_frame() -> bool {
     }
     let (sw, sh) = (fmt.width as u32, fmt.height as u32);
     if sw < 2 || sh < 2 || sw as usize > CAP_W || sh as usize > CAP_H {
+        // 2026-12-17: with the 4K60 EDID a source is expected to arrive at
+        // 3840x2160; this boot preview's buffer is 1920x1080 ARGB. Said,
+        // not silent (`camera hdmi` reads 4K).
+        crate::drivers::uart::Uart::new().write_line(&alloc::format!(
+            "video: HDMI-RX input {sw}x{sh} larger than the preview cap {CAP_W}x{CAP_H} (camera hdmi reads it)"
+        ));
         return false;
     }
-    rx.set_capture_buffer(cap_phys);
+    rx.set_capture_buffer(cap_phys, pages * 4096);
     if rx.capture_frame().is_err() {
         return false;
     }

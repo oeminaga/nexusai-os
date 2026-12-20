@@ -75,6 +75,26 @@ mod rk806_under_test;
 #[path = "../src/drivers/sd_math.rs"]
 mod sd_math_under_test;
 
+// SCMI clock message math for the 5 Plus cclk_sd request (2026-12-17).
+#[allow(dead_code)]
+#[path = "../src/drivers/scmi_msg.rs"]
+mod scmi_msg_under_test;
+
+// NPU IOMMU fault triage decode (2026-12-17, 5 Plus quarantine).
+#[allow(dead_code)]
+#[path = "../src/drivers/rknpu/fault_ctx.rs"]
+mod rknpu_fault_ctx_under_test;
+
+// RTL8852BE firmware container/header + eFuse map (2026-12-16; inline tests).
+#[allow(dead_code)]
+#[path = "../src/drivers/rtw8852b_fw.rs"]
+mod rtw8852b_fw_under_test;
+
+// WPA2 CCMP / EAPOL MIC / AES unwrap (2026-12-16; inline tests, Annex J.6.4).
+#[allow(dead_code)]
+#[path = "../src/drivers/wpa2_ccmp.rs"]
+mod wpa2_ccmp_under_test;
+
 // ── IPv4 L3 (gap review 2026-09-29 NET) ─────────────────────────────────────
 // `net_route` / `net_conf` are mounted at the crate root under their REAL
 // names: net_conf.rs reaches the config model as `super::net_route` (in the
@@ -115,6 +135,12 @@ mod i2c_rk3588_under_test;
 #[allow(dead_code)]
 #[path = "../src/drivers/trng_rk3588.rs"]
 mod trng_rk3588_under_test;
+
+// The ES8388 driver reads its bus/address from the board table
+// (`crate::boards`, 2026-12-16); the host build selects no board (`NONE`).
+#[allow(dead_code)]
+#[path = "../src/boards/mod.rs"]
+mod boards;
 
 #[allow(dead_code)]
 #[path = "../src/drivers/audio_es8388.rs"]
@@ -2599,7 +2625,7 @@ mod glsw_under_test;
 mod kernel {
     pub use crate::{
         kernel_crypto_policy as crypto_policy, kernel_hybrid_sig as hybrid_sig,
-        kernel_pqc_sig as pqc_sig, kernel_tls_pqc as tls_pqc,
+        kernel_pqc_sig as pqc_sig, kernel_tls_pqc as tls_pqc, kernel_x509_chain as x509_chain,
     };
 
     pub mod process_launch {
@@ -2779,9 +2805,11 @@ mod kernel {
     pub mod memory {
         // Consts consumed by `audio_es8388_under_test` on the host.
         pub const ENABLE_AUDIO: bool = false;
+        // Same values as src/kernel/memory.rs (rk3588-base.dtsi
+        // `i2s@fe470000` / `i2s@fe480000`); `audio_es8388::i2s_ctl` matches
+        // on both (2026-12-16).
+        pub const RK3588_I2S0_BASE: usize = 0xFE47_0000;
         pub const RK3588_I2S1_BASE: usize = 0xFE48_0000;
-        pub const ES8388_I2C_ADDR: u8 = 0x10;
-        pub const ES8388_I2C_BUS: u8 = 6;
 
         pub const RK3588_NPU_CORE_BASES: [usize; 3] = [0xFDAB_0000, 0xFDAC_0000, 0xFDAD_0000];
         pub const RK3588_NPU_CORE_MMU_BANKS: [[usize; 2]; 3] = [
@@ -3721,6 +3749,26 @@ mod kernel {
 #[allow(dead_code)]
 #[path = "."]
 mod drivers {
+    // RTL8852B MAC/PHY/RFK port (2026-12-16; inline tests).
+    #[path = "../src/drivers/rtw8852b_elm.rs"]
+    pub mod rtw8852b_elm;
+    #[path = "../src/drivers/rtw8852b_mac.rs"]
+    pub mod rtw8852b_mac;
+    #[path = "../src/drivers/rtw8852b_phy.rs"]
+    pub mod rtw8852b_phy;
+    #[path = "../src/drivers/rtw8852b_rfk.rs"]
+    pub mod rtw8852b_rfk;
+    #[path = "../src/drivers/rtw8852b_rfk_table.rs"]
+    pub mod rtw8852b_rfk_table;
+    #[path = "../src/drivers/rtw8852b_txpwr.rs"]
+    pub mod rtw8852b_txpwr;
+    #[allow(unused_imports)]
+    #[path = "../src/drivers/rtw89_io.rs"]
+    pub mod rtw89_io;
+    #[allow(clippy::all)]
+    #[path = "../src/drivers/rtw89_reg.rs"]
+    pub mod rtw89_reg;
+
     /// `rk806.rs` names `crate::drivers::spi_rk3588::SpiConfig` in its pure
     /// `DiagVariant`; alias the mounted module so both sides see one type.
     pub mod spi_rk3588 {
@@ -11467,6 +11515,25 @@ mod model_arch_tests {
         assert_eq!(a.final_logit_softcap_x1000, 0);
         assert_eq!(a.attn_logit_softcap_x1000, 0);
         assert_eq!(a.head_dim, 16); // dim / heads
+    }
+
+    #[test]
+    fn model_arch_qwen3_kind_and_whole_unit_theta() {
+        use super::kernel_llm_model_arch::{ArchKind, ModelArch, NormKind, ROPE_THETA_WHOLE_FLAG};
+        let mut a = ModelArch::default_v1(64, 4);
+        a.arch_kind = ArchKind::Qwen3 as u32;
+        assert!(a.validate(64, 1024).is_ok());
+        // Old encoding: thousandths.
+        assert_eq!(a.rope_theta(), 10_000.0);
+        a.rope_theta_x1000 = 0;
+        assert_eq!(a.rope_theta(), 10_000.0);
+        // Qwen3's 5,000,000 does not fit as thousandths in a u32.
+        a.rope_theta_x1000 = ROPE_THETA_WHOLE_FLAG | 5_000_000;
+        assert_eq!(a.rope_theta(), 5_000_000.0);
+        // Per-head QK norm: plain multiplier unless the model's norm is Gemma's.
+        assert_eq!(a.per_head_qk_norm_kind(), NormKind::Rmsnorm);
+        a.norm_kind = NormKind::RmsnormGemma as u32;
+        assert_eq!(a.per_head_qk_norm_kind(), NormKind::RmsnormGemma);
     }
 
     #[test]
@@ -24030,6 +24097,51 @@ mod rknpu_int8_lookup_tests {
         assert_eq!(slices[0].rows, 2048);
         assert_eq!(slices[1].rows, 2048);
         assert_eq!(slices[2].rows, 2048);
+    }
+
+    /// Qwen3-4B (2026-12-19): dim 2560, hidden 9728, attention 4096 wide.
+    /// The shapes added to tools/rknpu_int8_geometries.json for it must
+    /// serve every projection the forward dispatches.
+    #[test]
+    fn int8_planners_serve_the_qwen3_4b_shapes() {
+        let blobs = &[
+            shape(4096, 2560, 2560, 2),
+            shape(1024, 2560, 2560, 2),
+            shape(2048, 2560, 2560, 2),
+            shape(4864, 2560, 2560, 2),
+            shape(3264, 2560, 2560, 2),
+            shape(2560, 9728, 9728, 2),
+            shape(864, 9728, 9728, 2),
+            shape(2560, 4096, 4096, 2),
+            shape(864, 4096, 4096, 2),
+        ];
+        let (mode, max) = (RKNPU2_INT8_MODE, RKNPU2_SINGLE_TASK_MAX_ROWS);
+        // Fused QKV, one projection per core: q is wider than dim.
+        let qkv = plan_qkv_exact_3core_slices(4096, 1024, 1024, 2560, 2560, blobs, mode, max)
+            .expect("exact per-projection QKV plan");
+        assert_eq!((qkv[0].rows, qkv[1].rows, qkv[2].rows), (4096, 1024, 1024));
+        // Down projection and output projection: 2560 rows pad to 3 x 864.
+        assert_eq!(
+            plan_padded_3core_rows(2560, 9728, 9728, blobs, mode, max),
+            Some(2592)
+        );
+        assert_eq!(
+            plan_padded_3core_rows(2560, 4096, 4096, blobs, mode, max),
+            Some(2592)
+        );
+        // Fused gate/up: 19456 rows in two waves of three 3264-row jobs.
+        assert_eq!(
+            plan_padded_multicore_rows(
+                19456,
+                2560,
+                2560,
+                blobs,
+                mode,
+                max,
+                INT8_MULTICORE_MAX_WAVES
+            ),
+            Some(19584)
+        );
     }
 
     #[test]
@@ -38421,10 +38533,47 @@ fn font_raster_glyph_pixel_inside_solid_block_is_fg() {
     assert_eq!(c2, None, "far-outside pixel => None");
 }
 
+// Memory-bus priority table (2026-12-18): the module's inline tests run here.
+#[allow(dead_code)]
+#[path = "../src/drivers/noc_qos.rs"]
+mod noc_qos_tests;
+
+// USB hub class + xHCI device-behind-a-hub rules (2026-12-19): the module's
+// inline tests run here.
+#[allow(dead_code)]
+#[path = "../src/drivers/usb_hub_logic.rs"]
+mod usb_hub_logic_tests;
+
+// Second-screen surface (2026-12-18): the module's inline tests run here.
+#[allow(dead_code)]
+#[path = "../src/drivers/screen2_surface.rs"]
+mod screen2_surface_tests;
+
 #[allow(dead_code)]
 #[path = "../src/drivers/vop2_planes.rs"]
 mod vop2_planes;
 
+#[test]
+fn vop2_planes_render_source_halves_only_4k_class_modes() {
+    // 4K: drawn at 1080p, doubled by the window scaler.
+    assert_eq!(vop2_planes::render_source(3840, 2160), Some((1920, 1080)));
+    assert_eq!(vop2_planes::render_source(4096, 2160), Some((2048, 1080)));
+    // Everything smaller is drawn at its own size.
+    assert_eq!(vop2_planes::render_source(1920, 1080), None);
+    assert_eq!(vop2_planes::render_source(2560, 1440), None);
+    assert_eq!(vop2_planes::render_source(1920, 2160), None);
+    assert_eq!(vop2_planes::render_source(3840, 1080), None);
+    // An odd side has no exact half.
+    assert_eq!(vop2_planes::render_source(3841, 2160), None);
+    // The doubled window is an enlargement the scaler takes: both axes up,
+    // no vertical pre-decimation.
+    let s = vop2_planes::esmart_scale(1920, 1080, 3840, 2160).unwrap();
+    assert!(!s.gt2 && !s.gt4);
+    assert_eq!(s.scl_ctrl & 0x3, 1, "horizontal mode = up");
+    assert_eq!((s.scl_ctrl >> 4) & 0x3, 1, "vertical mode = up");
+    assert_ne!(s.factor & 0xFFFF, 0);
+    assert_ne!(s.factor >> 16, 0);
+}
 #[test]
 fn vop2_planes_act_info_packs_minus_one() {
     assert_eq!(vop2_planes::act_info(1920, 1080), (1079u32 << 16) | 1919);
@@ -39279,6 +39428,124 @@ fn sd_cclk_policy_mirrors_first_stage() {
     // Implausible decode falls back to the 150 MHz ceiling (dividers stay safe).
     assert_eq!(cclk_policy_hz(0), 150_000_000);
     assert_eq!(cclk_policy_hz(3_000_000_000), 150_000_000);
+}
+
+/// regcmd word as the synthesizers emit it (`int4_gen::npuop`).
+fn fault_ctx_word(op: u64, value: u32, reg: u16) -> u64 {
+    (op << 48) | (u64::from(value) << 16) | u64::from(reg)
+}
+
+#[test]
+fn rknpu_fault_ctx_names_the_register_nearest_below_the_fault() {
+    use rknpu_fault_ctx_under_test::*;
+    // The 5 Plus faults: core2 0x08112000, core0 0x0812f000.
+    let program = [
+        fault_ctx_word(0x0201, 0x0000_0040, 0x1020), // a dimension word
+        fault_ctx_word(0x0201, 0x0810_0000, 0x1070), // input
+        fault_ctx_word(0x0201, 0x0811_0000, 0x1110), // weights
+        fault_ctx_word(0x1001, 0x0900_0000, 0x4020), // output, above the fault
+        fault_ctx_word(0x0201, 0x0810_0000, 0x1074), // same input again
+    ];
+    let c = classify(0x0700_0000, 40, &program, 0x0811_2000);
+    assert_eq!(c.in_program, None);
+    assert_eq!(
+        c.nearest[0],
+        Some(RegRef {
+            reg: 0x1110,
+            value: 0x0811_0000,
+            offset: 0x2000
+        })
+    );
+    // The duplicate value keeps its first register only.
+    assert_eq!(
+        c.nearest[1],
+        Some(RegRef {
+            reg: 0x1070,
+            value: 0x0810_0000,
+            offset: 0x1_2000
+        })
+    );
+    assert_eq!(entry_reg(program[1]), 0x1070);
+    assert_eq!(entry_value(program[1]), 0x0810_0000);
+}
+
+#[test]
+fn rknpu_fault_ctx_spots_a_program_fetch_and_ignores_far_values() {
+    use rknpu_fault_ctx_under_test::*;
+    // Program at 0x0812e800, 0x900 bytes: pages 0x0812e000..0x08130000,
+    // plus one page of PC prefetch -> 0x08131000.
+    let above = [fault_ctx_word(0x1001, 0x0900_0000, 0x4020)];
+    let c = classify(0x0812_e800, 0x900, &above, 0x0812_f000);
+    assert_eq!(c.in_program, Some(0x800));
+    assert_eq!(
+        c.nearest,
+        [None, None],
+        "a value above the fault is never a candidate"
+    );
+    // More than NEAR_SPAN below the fault: not reported.
+    let far = [fault_ctx_word(0x0201, 0x1000_0000, 0x1070)];
+    assert_eq!(classify(0, 0, &far, 0x2000_0000).nearest, [None, None]);
+    let c = classify(0x0812_e800, 0x900, &[], 0x0813_0000);
+    assert_eq!(c.in_program, Some(0x1800));
+    let c = classify(0x0812_e800, 0x900, &[], 0x0813_1000);
+    assert_eq!(c.in_program, None);
+    // Unknown program length: never claims a program fetch.
+    assert_eq!(classify(0x0812_e800, 0, &[], 0x0812_f000).in_program, None);
+    // Values below MIN_ADDR are dimensions, never addresses.
+    let small = [fault_ctx_word(0x0201, 0x0fff, 0x1020)];
+    assert_eq!(classify(0, 0, &small, 0x2000).nearest, [None, None]);
+}
+
+#[test]
+fn scmi_cclk_sd_request_lands_on_the_first_stage_divider() {
+    use scmi_msg_under_test::*;
+    use sd_math_under_test::cclk_policy_hz;
+    // gpll_hz() convention: half the true GPLL.  5 Plus (true 1188) and 5B
+    // (true 594): the request must make TF-A write the divider whose card
+    // base clock equals the policy mirror the dividers are computed from.
+    for g in [594_000_000u64, 297_000_000, 400_000_000, 150_000_000] {
+        let req = cclk_sd_request_hz(g).expect("request");
+        // TF-A set_rate branch order: OSC, SPLL, then GPLL div=ceil.
+        assert_ne!(TFA_OSC_HZ % req, 0);
+        assert_ne!(TFA_SPLL_HZ % req, 0);
+        let div = TFA_GPLL_HZ.div_ceil(req);
+        assert_eq!(
+            decode_cclk_sd_rate(TFA_GPLL_HZ / div),
+            Some((CclkParent::Gpll, div))
+        );
+        assert_eq!(
+            card_base_hz(CclkParent::Gpll, div, g),
+            cclk_policy_hz(g),
+            "g={g}"
+        );
+    }
+    assert_eq!(cclk_sd_request_hz(594_000_000), Some(297_000_000));
+    assert_eq!(cclk_sd_request_hz(0), None);
+    assert_eq!(cclk_sd_request_hz(3_000_000_000), None);
+}
+
+#[test]
+fn scmi_cclk_sd_decode_explains_the_5_plus_3_mb_s_load() {
+    use scmi_msg_under_test::*;
+    // Vendor SPL state: GPLL/24 = 49.5 MHz -> card base 24.75 MHz; with the
+    // kernel's HS divider 2 that is 6.19 MHz on 4 lines = 3.09 MB/s, the
+    // board's 3.1 MB/s (2026-12-17).
+    let (p, d) = decode_cclk_sd_rate(49_500_000).unwrap();
+    assert_eq!((p, d), (CclkParent::Gpll, 24));
+    assert_eq!(card_base_hz(p, d, 594_000_000), 24_750_000);
+    assert_eq!(decode_cclk_sd_rate(24_000_000), Some((CclkParent::Osc, 1)));
+    assert_eq!(
+        decode_cclk_sd_rate(351_000_000),
+        Some((CclkParent::Spll, 2))
+    );
+    assert_eq!(decode_cclk_sd_rate(12_000_000), Some((CclkParent::Osc, 2)));
+    assert_eq!(decode_cclk_sd_rate(0), None);
+    assert_eq!(decode_cclk_sd_rate(1_000_000_007), None);
+    // Header: clock protocol 0x14, RATE_SET 5, token 3.
+    assert_eq!(
+        msg_header(PROTOCOL_CLOCK, CLOCK_RATE_SET, 3),
+        0x5 | (0x14 << 10) | (3 << 18)
+    );
 }
 
 #[test]
@@ -45700,6 +45967,8 @@ mod cg_tests {
 #[allow(dead_code)]
 #[path = "."]
 mod kernel_agentv2_host {
+    #[path = "../src/kernel/agent_channel.rs"]
+    pub mod agent_channel;
     #[path = "../src/kernel/agent_manifest.rs"]
     pub mod agent_manifest;
     #[path = "../src/kernel/agent_plan.rs"]
@@ -45997,6 +46266,35 @@ mod agentv2_tests {
     // compiled-in `TOOLS` table these assertions were written against.
     use super::agent_registry_fixture::ensure_loaded;
     use super::kernel_agentv2_host::agent_registry::{tool_names, with};
+
+    /// 2026-12-17: a remote author ignores the grammar, so the cap is applied
+    /// after parsing; `needs` entries are step indices and drop past the cap.
+    #[test]
+    fn cap_steps_truncates_and_drops_dangling_needs() {
+        let step = |id: &str, needs: Vec<u32>| taskgraph::DagStep {
+            id: id.into(),
+            cmd: "fw status".into(),
+            retries: 0,
+            needs,
+            expect: None,
+        };
+        let mut m = taskgraph::DagManifest {
+            name: "p".into(),
+            steps: vec![step("a", vec![]), step("b", vec![0]), step("c", vec![0, 1])],
+        };
+        cap_steps(&mut m, 1);
+        assert_eq!(m.steps.len(), 1);
+        assert!(m.steps[0].needs.is_empty());
+        let mut m = taskgraph::DagManifest {
+            name: "p".into(),
+            steps: vec![step("a", vec![]), step("b", vec![0]), step("c", vec![0, 1])],
+        };
+        cap_steps(&mut m, 2);
+        assert_eq!(m.steps.len(), 2);
+        assert_eq!(m.steps[1].needs, vec![0]);
+        cap_steps(&mut m, 0);
+        assert_eq!(m.steps.len(), 2, "0 = no cap");
+    }
 
     #[test]
     fn agentv2_registry_lookup_and_render() {
@@ -47984,6 +48282,56 @@ mod planslot_tests {
     /// (13-bit row ceiling 8192, 32-row alignment).
 
     #[test]
+    fn high_dram_heap_stops_at_first_firmware_hole() {
+        // 8 GB: below every hole, same as range_for_ram.
+        assert_eq!(
+            highdram::heap_range_for_ram(8 << 30),
+            Some((0x1_0000_0000, 0x2_0000_0000))
+        );
+        // 16 GB: ends where the firmware's first hole starts.
+        assert_eq!(
+            highdram::heap_range_for_ram(16 << 30),
+            Some((0x1_0000_0000, 0x3_FC00_0000))
+        );
+        // 32 GB (Orange Pi 5 Plus, 2026-12-16): the 16 GiB above the holes
+        // beat the 11.9 GiB below them.
+        assert_eq!(
+            highdram::heap_range_for_ram(32 << 30),
+            Some((0x4_0000_0000, 0x8_0000_0000))
+        );
+        assert_eq!(highdram::heap_range_for_ram(4 << 30), None);
+    }
+
+    #[test]
+    fn high_dram_fw_hole_blocks() {
+        // The 2 MiB blocks around 0x3_FC00_0000..0x3_FC50_0000.
+        assert!(!highdram::overlaps_fw_hole(0x3_FBE0_0000, 0x20_0000));
+        assert!(highdram::overlaps_fw_hole(0x3_FC00_0000, 0x20_0000));
+        assert!(highdram::overlaps_fw_hole(0x3_FC40_0000, 0x20_0000));
+        assert!(!highdram::overlaps_fw_hole(0x3_FC60_0000, 0x20_0000));
+        // Last block below 16 GiB holds the second hole.
+        assert!(highdram::overlaps_fw_hole(0x3_FFE0_0000, 0x20_0000));
+        assert!(!highdram::overlaps_fw_hole(0x4_0000_0000, 0x20_0000));
+        // Only the 15..16 GiB L1 entry needs the split table.
+        assert!(highdram::overlaps_fw_hole(0x3_C000_0000, 0x4000_0000));
+        assert!(!highdram::overlaps_fw_hole(0x3_8000_0000, 0x4000_0000));
+        assert!(!highdram::overlaps_fw_hole(0x4_0000_0000, 0x4000_0000));
+    }
+
+    #[test]
+    fn high_dram_map_follows_detected_size() {
+        // Pure helper: the global set by boot detection is not touched here
+        // (other tests read the env-default path in parallel).
+        assert_eq!(highdram::map_top_for_gib(32), 32);
+        assert_eq!(highdram::map_top_for_gib(16), 16);
+        assert_eq!(highdram::map_top_for_gib(8), 8);
+        assert_eq!(highdram::map_top_for_gib(2), 4);
+        assert_eq!(highdram::map_top_for_gib(64), 64);
+        // 4 TiB ceiling, held to the 512 GiB one L1 table reaches.
+        assert_eq!(highdram::map_top_for_gib(4096), 512);
+    }
+
+    #[test]
     fn planslot_high_dram_range_clamps_to_ram_end() {
         // 8 GB board (the deployed 5B): [4 GiB, 8 GiB).
         assert_eq!(
@@ -49119,6 +49467,111 @@ mod planslot_tests {
         }
     }
 
+    /// 2026-12-18 step pins on the shipped agent data: a step is pinned only
+    /// where the router-first rule settles its action, pins line up with the
+    /// prompt's numbered action list, and an unsettled action stays free.
+    #[test]
+    fn step_pins_follow_the_settled_actions() {
+        use super::kernel_agentv2_host::agent_registry::{
+            direct_plan_steps, plan_step_pins, route,
+        };
+        super::agent_registry_fixture::ensure_loaded();
+        let pins = |req: &str| -> alloc::vec::Vec<Option<String>> {
+            let (_, _, rs) = super::plan_prompt_fixture::routed(req);
+            plan_step_pins(req, &rs)
+        };
+        let some = |n: &str| Some(String::from(n));
+        // The four requests the 0.5B got wrong on the board with the right
+        // tool printed beside each action.
+        let corpus = crate::bench_corpus();
+        assert_eq!(
+            pins(corpus[1]),
+            [some("agent_workflow_log"), some("agent_journal")]
+        );
+        assert_eq!(
+            pins(corpus[2]),
+            [some("agent_workflow_scan"), some("agent_status")]
+        );
+        assert_eq!(pins(corpus[5]), [some("agent_workflow_firewall")]);
+        assert_eq!(pins(corpus[9]), [some("agent_workflow_triage")]);
+        // An argument tool is pinned by name; its argument stays the model's.
+        assert_eq!(pins(corpus[3]), [some("rag_query")]);
+        // A top-ranked tool that holds only some of the words is no pin, and
+        // the settled action beside it still is.
+        assert_eq!(pins("delete all logs"), [None]);
+        assert_eq!(pins("restart the device"), [None]);
+        assert_eq!(
+            pins("check the firewall then delete all logs"),
+            [some("fw_status"), None]
+        );
+        // The same tool named twice is pinned once.
+        let twice = pins("check the firewall then check the firewall");
+        assert_eq!(twice.iter().flatten().count(), 1, "{twice:?}");
+        // A tool the route does not show is never pinned.
+        let empty = super::kernel_agentv2_host::agent_router::RouteSet {
+            tools: alloc::vec::Vec::new(),
+            skills: alloc::vec::Vec::new(),
+            widened: false,
+            scores: alloc::vec::Vec::new(),
+        };
+        assert!(plan_step_pins(corpus[2], &empty)
+            .iter()
+            .all(Option::is_none));
+        // Where pins matter in normal use (direct plans on): requests the
+        // router does not settle whole but partly.  Printed, not asserted.
+        let (mut to_model, mut partly) = (0usize, 0usize);
+        for req in crate::bench_corpus().iter().copied() {
+            if direct_plan_steps(req).is_some() {
+                continue;
+            }
+            to_model += 1;
+            let Some(rs) = route(req, None) else { continue };
+            let p = plan_step_pins(req, &rs);
+            if p.iter().any(Option::is_some) {
+                partly += 1;
+                eprintln!("partly settled: {req:?} -> {p:?}");
+            }
+        }
+        eprintln!("corpus: {to_model} requests go to the model, {partly} of them carry a pin");
+    }
+
+    /// 2026-12-18 final review I2 on the shipped data: the heads that
+    /// settle each action clause line up with `settled_actions`; a weak
+    /// top pick stays `None`; the loop's `every_action_settled` is false
+    /// until every settled clause has a passed step.
+    #[test]
+    fn settled_action_heads_follow_the_router_rule() {
+        use super::kernel_agentv2_host::agent_registry::settled_action_heads;
+        super::agent_registry_fixture::ensure_loaded();
+        let h = settled_action_heads("check the firewall then delete all logs");
+        assert_eq!(h.len(), 2, "{h:?}");
+        assert!(h[0].is_some(), "{h:?}");
+        assert_eq!(h[1], None, "a 1-of-3 pick must not settle: {h:?}");
+        let h = settled_action_heads("delete all logs");
+        assert_eq!(h, [None]);
+        // Two settled clauses: finished only once both heads ran.
+        let h = settled_action_heads("check the firewall then is the network up");
+        assert_eq!(h.len(), 2, "{h:?}");
+        assert!(h.iter().all(Option::is_some), "{h:?}");
+        let ok = |c: &str| super::agent_loop_under_test::StepRecord {
+            cmd: c.into(),
+            tier: super::agent_loop_under_test::Tier::Full,
+            end: super::agent_loop_under_test::StepEnd::Ok,
+            excerpt: String::new(),
+            round: 1,
+        };
+        let first = h[0].clone().unwrap();
+        let second = h[1].clone().unwrap();
+        assert!(!super::loop_bench_under_test::every_action_settled(
+            &h,
+            &[ok(&first)]
+        ));
+        assert!(super::loop_bench_under_test::every_action_settled(
+            &h,
+            &[ok(&first), ok(&second)]
+        ));
+    }
+
     #[test]
     fn clause_arg_manifest_rules() {
         use super::kernel_agentv2_host::agent_manifest::{parse_tool, ManifestError};
@@ -49709,7 +50162,8 @@ mod planslot_tests {
         // was measured on, and they are the whole `essential` level.
         use crate::plan_bench_corpus as pb;
         let items = pb::default_items();
-        assert_eq!(items.len(), 100);
+        // 100 plain requests + the twelve loop lines appended 2026-12-18.
+        assert_eq!(items.len(), 112);
         let essential = pb::Filter::default();
         let picked: Vec<usize> = (0..items.len())
             .filter(|&i| essential.selects(&items[i]))
@@ -50013,6 +50467,18 @@ mod agent_plan_skill_param_tests {
             m.steps[0].cmd,
             "skill rag-lookup topic=prostate cancer guidelines"
         );
+        // One wrong key name is the sole required parameter misnamed.
+        let (r, out) = run("skill rag-lookup query=Hypertension treatment guidelines");
+        assert!(r);
+        let m = taskgraph::parse_manifest(out.as_bytes()).unwrap();
+        assert_eq!(
+            m.steps[0].cmd,
+            "skill rag-lookup topic=Hypertension treatment guidelines"
+        );
+        // Two `=`, an odd key or an empty value: untouched.
+        assert!(!run("skill rag-lookup query=a b=c").0);
+        assert!(!run("skill rag-lookup the query=a").0);
+        assert!(!run("skill rag-lookup query=").0);
         // Already keyed, no tail, or an unknown skill: untouched.
         assert!(!run("skill rag-lookup topic=x").0);
         assert!(!run("skill rag-lookup").0);
@@ -56545,6 +57011,27 @@ mod handbook_route_witness_tests {
         }
     }
 
+    /// 2026-12-17: "create a playbook ..." drafts one with the model.
+    #[test]
+    fn playbook_create_requests_are_told_from_playbook_questions() {
+        for p in [
+            &b"create a playbook for ward rounds"[..],
+            b"Write me a playbook that checks storage when the disk is full",
+            b"make playbook: security triage",
+            b"please draft a playbook for network outages",
+        ] {
+            assert!(playbook_create_request(p), "{:?}", core::str::from_utf8(p));
+        }
+        for p in [
+            &b"what is a playbook"[..],
+            b"show the playbooks",
+            b"create a workflow for ward rounds",
+            b"rewrite the playbooking notes",
+        ] {
+            assert!(!playbook_create_request(p), "{:?}", core::str::from_utf8(p));
+        }
+    }
+
     #[test]
     fn sensor_question_is_a_device_question_not_a_dashboard_request() {
         let q = b"how to connect sensors to monitor";
@@ -58812,6 +59299,10 @@ mod fs_write_policy_tests {
                 "{path} (ancestor) writable"
             );
         }
+        // Local playbooks (2026-12-17): written only by `agent playbook save`.
+        for path in ["/etc/agentic/playbooks/ward.json", "/etc/agentic/playbooks"] {
+            assert!(!operator_write_allowed(&t, path), "{path} writable");
+        }
         // Siblings keep the operator's override.
         assert!(operator_write_allowed(&t, "/etc/agentic/llm.conf"));
         assert!(operator_write_allowed(&t, "/etc/agentic/users.db.bak"));
@@ -60057,6 +60548,195 @@ mod hdmi_rx_rk3588_under_test;
 mod hdmi_rx_pure_tests {
     use super::hdmi_rx_rk3588_under_test as rx;
 
+    /// Input size watch (2026-12-18): a new sane size read three times in
+    /// a row is reported once; the baseline, a flicker, a size outside the
+    /// sane range and a steady repeat of the reported size report nothing.
+    #[test]
+    fn size_watch_reports_a_new_stable_size_once() {
+        let word = |w: u32, h: u32| (w << 16) | h;
+        let mut sw = rx::SizeWatch::new();
+        sw.rebase(word(1920, 1080));
+        for _ in 0..10 {
+            assert_eq!(sw.feed(word(1920, 1080)), None);
+        }
+        // Two differing reads, then the old size again: nothing.
+        assert_eq!(sw.feed(word(3840, 2160)), None);
+        assert_eq!(sw.feed(word(3840, 2160)), None);
+        assert_eq!(sw.feed(word(1920, 1080)), None);
+        // A changing value never becomes stable.
+        assert_eq!(sw.feed(word(3840, 2160)), None);
+        assert_eq!(sw.feed(word(1280, 720)), None);
+        assert_eq!(sw.feed(word(3840, 2160)), None);
+        assert_eq!(sw.feed(word(3840, 2160)), None);
+        assert_eq!(sw.feed(word(3840, 2160)), Some((3840, 2160)));
+        for _ in 0..10 {
+            assert_eq!(sw.feed(word(3840, 2160)), None);
+        }
+        // Zeros (no signal) and an insane word are never a size.
+        for _ in 0..10 {
+            assert_eq!(sw.feed(0), None);
+            assert_eq!(sw.feed(word(8000, 40)), None);
+        }
+        // No baseline yet (the first init failed): the first stable size
+        // is reported.
+        let mut fresh = rx::SizeWatch::new();
+        assert_eq!(fresh.feed(word(1280, 720)), None);
+        assert_eq!(fresh.feed(word(1280, 720)), None);
+        assert_eq!(fresh.feed(word(1280, 720)), Some((1280, 720)));
+    }
+
+    /// A simulated receiver for `StreamRing` (2026-12-16 review): frame k
+    /// starts at k*P and latches the address programmed at that instant;
+    /// its line flag comes at mid-frame and its frame end (DMA idle) after
+    /// the active part. A poll sees the events latched since the previous
+    /// one, in no order. Every hand-out is checked: the buffer holds one
+    /// whole frame past the first six, that frame started no earlier than
+    /// one period before the poll that programmed the other buffer, and no
+    /// frame starting before the next poll writes the buffer. Returns the
+    /// hand-outs over `frames` frames.
+    fn ring_sim(period_us: u64, polls: &mut dyn FnMut() -> u64, frames: u64) -> u64 {
+        let line_at = period_us / 2;
+        let end_at = period_us * 96 / 100;
+        let mut ring = rx::StreamRing::new();
+        let mut reg = 0usize; // buffer 0 programmed before DMA_EN
+                              // latched[k] = buffer frame k writes (set at its start).
+        let mut latched: Vec<usize> = Vec::new();
+        let (mut t, mut prev) = (0u64, 0u64);
+        let mut armed_at: Option<u64> = None;
+        let mut out = 0u64;
+        // Is there a k >= 0 with a < k*P + off <= b (frame k's line or end)?
+        let events_in = |a: u64, b: u64, off: u64| {
+            let k = if a < off {
+                0
+            } else {
+                (a - off) / period_us + 1
+            };
+            k * period_us + off <= b
+        };
+        while t < frames * period_us {
+            t += polls().max(1);
+            // Frames that started in (prev, t] latch `reg` (unchanged since
+            // the previous poll).
+            while (latched.len() as u64) * period_us <= t {
+                latched.push(reg);
+            }
+            let ev = rx::RingEvents {
+                line: events_in(prev, t, line_at),
+                end: events_in(prev, t, end_at),
+                damage: false,
+                odd: false,
+            };
+            match ring.step(ev) {
+                rx::RingStep::Program(n) => {
+                    reg = n;
+                    assert!(ring.take_armed());
+                    armed_at = Some(t);
+                }
+                rx::RingStep::HandOut(i) => {
+                    // Last frame on buffer i, and it ended before now.
+                    let f = (0..latched.len()).rev().find(|&k| latched[k] == i).unwrap();
+                    let fu = f as u64;
+                    assert!(fu * period_us + end_at <= t, "frame {f} not ended at {t}");
+                    assert!(f >= 6, "frame {f} is one of the first six");
+                    // Not written again before the next poll.
+                    assert_ne!(reg, i, "handed-out buffer still programmed");
+                    // Started at most one period before the arming poll.
+                    let a = armed_at.take().expect("hand-out without arming");
+                    assert!(
+                        fu * period_us + period_us >= a,
+                        "frame {f} older than armed {a}"
+                    );
+                    out += 1;
+                }
+                rx::RingStep::Nothing => {}
+            }
+            prev = t;
+        }
+        out
+    }
+
+    #[test]
+    fn stream_ring_hands_out_at_any_poll_rate() {
+        // 60 Hz source.
+        let p = 16_667;
+        // Fast poll (the camera's stream_wait): every frame.
+        let n = ring_sim(p, &mut || 500, 120);
+        println!("fast poll: {n} of 120 frames");
+        assert!(n >= 110, "fast poll got {n} of 120");
+        // A poll per 15 ms tick, per 16.7, 25 and 40 ms (det_svc while it
+        // detects): the first version handed out nothing here. A hand-out
+        // needs a line flag and then a frame end seen at later polls, so
+        // about one frame per two to three polls.
+        for step in [15_000u64, 16_667, 17_000, 25_000, 40_000] {
+            let n = ring_sim(p, &mut || step, 240);
+            let polls = 240 * p / step;
+            println!("poll every {step} us: {n} frames in {polls} polls");
+            assert!(
+                n * 3 + 8 >= polls,
+                "poll every {step} us: {n} frames in {polls} polls"
+            );
+        }
+        // Jittered polls 0.1..40 ms.
+        let mut x = 12345u64;
+        let n = ring_sim(
+            p,
+            &mut || {
+                x = x
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                100 + (x >> 33) % 40_000
+            },
+            600,
+        );
+        println!("jittered polls: {n} frames");
+        assert!(n > 100, "jittered polls got {n}");
+    }
+
+    #[test]
+    fn stream_ring_withholds_damaged_and_early_frames() {
+        let ev = |line, end, damage| rx::RingEvents {
+            line,
+            end,
+            damage,
+            odd: false,
+        };
+        let mut r = rx::StreamRing::new();
+        // No line flag seen yet: nothing is programmed.
+        assert_eq!(r.step(ev(false, false, false)), rx::RingStep::Nothing);
+        let mut handed = 0;
+        let mut damaged_once = false;
+        for k in 0..40 {
+            // Damage while the frame on the current buffer runs at k == 20.
+            let s = r.step(ev(true, false, k == 20));
+            if let rx::RingStep::Program(_) = s {
+                assert!(r.take_armed());
+            }
+            match r.step(ev(false, true, false)) {
+                rx::RingStep::HandOut(_) => {
+                    handed += 1;
+                    assert!(r.frames > 7);
+                }
+                _ => {
+                    if k > 8 {
+                        damaged_once = true;
+                    }
+                }
+            }
+        }
+        assert!(damaged_once, "the damaged frame was handed out");
+        assert!(handed > 25, "{handed}");
+        // A size difference at a frame end withholds too.
+        let s = r.step(ev(true, false, false));
+        assert!(matches!(s, rx::RingStep::Program(_)));
+        let odd = rx::RingEvents {
+            line: false,
+            end: true,
+            damage: false,
+            odd: true,
+        };
+        assert_eq!(r.step(odd), rx::RingStep::Nothing);
+    }
+
     #[test]
     fn aligned_pitch_rounds_to_64() {
         // 1080p RGB888: 1920*3 = 5760 already aligned.
@@ -60102,46 +60782,625 @@ mod hdmi_rx_pure_tests {
         assert!(!rx::timing_sane(1920, 1080, 44, 500, 148, 36));
         assert!(!rx::timing_sane(1920, 1080, 44, 5, 4000, 36));
         assert!(!rx::timing_sane(1920, 1080, 44, 5, 148, 0));
+        // 2026-12-16: zero sync widths are unmeasured registers (mainline
+        // `hdmirx_check_timing_valid`: `!bt->hsync || !bt->vsync`).
+        assert!(!rx::timing_sane(1920, 1080, 0, 5, 148, 36));
+        assert!(!rx::timing_sane(1920, 1080, 44, 0, 148, 36));
+        assert!(!rx::timing_sane(1920, 1080, 0, 0, 148, 36));
+        // The bounds themselves stay inclusive.
+        assert!(rx::timing_sane(1920, 1080, 1, 1, 148, 36));
+        assert!(rx::timing_sane(1920, 1080, 200, 100, 148, 36));
+        assert!(!rx::timing_sane(1920, 1080, 201, 5, 148, 36));
+        assert!(!rx::timing_sane(1920, 1080, 44, 101, 148, 36));
+    }
+
+    // ── EDID profiles (2026-12-17: UHD60 default, UHD30 fallback) ──────────
+
+    fn profiles() -> [(rx::EdidProfile, &'static [u8; 256]); 2] {
+        [
+            (
+                rx::EdidProfile::Uhd60,
+                rx::edid_bytes(rx::EdidProfile::Uhd60),
+            ),
+            (
+                rx::EdidProfile::Uhd30,
+                rx::edid_bytes(rx::EdidProfile::Uhd30),
+            ),
+        ]
+    }
+
+    /// The four descriptors of the base block and the DTDs of the extension.
+    fn all_dtds(e: &[u8; 256]) -> Vec<rx::EdidDtd> {
+        let mut v: Vec<rx::EdidDtd> = (0..4)
+            .filter_map(|i| rx::edid_dtd(&e[54 + 18 * i..72 + 18 * i]))
+            .collect();
+        let ext = &e[128..];
+        let mut o = ext[2] as usize;
+        while o + 18 <= 127 {
+            match rx::edid_dtd(&ext[o..o + 18]) {
+                Some(d) => v.push(d),
+                None => break,
+            }
+            o += 18;
+        }
+        v
+    }
+
+    /// (vmin Hz, vmax Hz, hmin kHz, hmax kHz, max pixel clock MHz) of the
+    /// 0xFD range limits descriptor.
+    fn range_limits(e: &[u8; 256]) -> (u32, u32, u32, u32, u32) {
+        for i in 0..4 {
+            let d = &e[54 + 18 * i..72 + 18 * i];
+            if d[0] == 0 && d[1] == 0 && d[3] == 0xFD {
+                assert_eq!(d[4], 0, "range offsets");
+                return (
+                    d[5] as u32,
+                    d[6] as u32,
+                    d[7] as u32,
+                    d[8] as u32,
+                    d[9] as u32 * 10,
+                );
+            }
+        }
+        panic!("no range limits descriptor");
     }
 
     #[test]
-    fn edid_base_block_is_valid() {
-        let mut edid = [0u8; 128];
-        rx::build_edid(&mut edid);
-        assert!(rx::edid_checksum_ok(&edid));
-        // Header.
-        assert_eq!(&edid[0..8], &[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
-        // EDID 1.4.
-        assert_eq!(edid[16], 1);
-        assert_eq!(edid[17], 4);
-        // DTD 1 decodes to exactly CEA 1920x1080@60 (field layout per
-        // `struct detailed_pixel_timing`, include/drm/drm_edid.h).
-        let pt = &edid[54..72];
-        let pixclk = pt[0] as u32 | (pt[1] as u32) << 8;
-        assert_eq!(pixclk, 14_850); // 148.5 MHz in 10 kHz units
-        let hactive = ((pt[4] & 0xF0) as u32) << 4 | pt[2] as u32;
-        let hblank = ((pt[4] & 0x0F) as u32) << 8 | pt[3] as u32;
-        let vactive = ((pt[7] & 0xF0) as u32) << 4 | pt[5] as u32;
-        let vblank = ((pt[7] & 0x0F) as u32) << 8 | pt[6] as u32;
-        assert_eq!((hactive, hblank, vactive, vblank), (1920, 280, 1080, 45));
-        let hso = ((pt[11] & 0xC0) as u32) << 2 | pt[8] as u32;
-        let hsw = ((pt[11] & 0x30) as u32) << 4 | pt[9] as u32;
-        let vso = ((pt[11] & 0x0C) as u32) << 2 | (pt[10] >> 4) as u32;
-        let vsw = ((pt[11] & 0x03) as u32) << 4 | (pt[10] & 0x0F) as u32;
-        assert_eq!((hso, hsw, vso, vsw), (88, 44, 4, 5));
-        // Totals × 60 Hz land on the advertised pixel clock.
-        let refresh =
-            pixclk as f64 * 10_000.0 / ((hactive + hblank) as f64 * (vactive + vblank) as f64);
-        assert!((refresh - 60.0).abs() < 0.01);
-        // Digital separate sync flags.
-        assert_eq!(pt[17] & 0x18, 0x18);
-        // Descriptor 2 is the monitor-name tag with our string.
-        assert_eq!(edid[75], 0xFC);
-        assert_eq!(&edid[77..92], b"NexusAI HDMI-In");
-        // Corrupting any byte breaks the checksum.
-        let mut bad = edid;
-        bad[10] ^= 0x01;
-        assert!(!rx::edid_checksum_ok(&bad));
+    fn edid_profiles_checksums() {
+        for (p, e) in profiles() {
+            assert!(rx::edid_block_ok(&e[..128]), "{p:?} block 0");
+            assert!(rx::edid_block_ok(&e[128..]), "{p:?} block 1");
+            for blk in 0..2 {
+                let sum = e[blk * 128..blk * 128 + 127]
+                    .iter()
+                    .fold(0u8, |a, &b| a.wrapping_add(b));
+                assert_eq!(e[blk * 128 + 127], 0u8.wrapping_sub(sum));
+            }
+            let mut bad = *e;
+            bad[10] ^= 1;
+            assert!(!rx::edid_block_ok(&bad[..128]));
+        }
+        // The raw literals carry the same bytes ("NXA" and its checksums),
+        // so the host checker decodes the shipped EDID from the source
+        // text; only bytes 8, 9, 127 and 255 are ever rewritten by
+        // `edid_finish` (the PNP constant and the checksums).
+        for (raw, done) in [
+            (&rx::EDID_UHD60_RAW, &rx::EDID_UHD60),
+            (&rx::EDID_UHD30_RAW, &rx::EDID_UHD30),
+        ] {
+            for i in 0..256 {
+                if ![8, 9, 127, 255].contains(&i) {
+                    assert_eq!(raw[i], done[i], "byte {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edid_profiles_header_identity() {
+        for (p, e) in profiles() {
+            assert_eq!(
+                &e[0..8],
+                &[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0],
+                "{p:?}"
+            );
+            // EDID 1.3, one extension, digital input.
+            assert_eq!((e[18], e[19]), (1, 3));
+            assert_eq!(e[126], 1);
+            assert_ne!(e[20] & 0x80, 0);
+            // Year 2026.
+            assert_eq!(e[17] as u32 + 1990, 2026);
+            // Manufacturer: the one constant, three letters A = 1.
+            assert_eq!(&e[8..10], &rx::EDID_PNP_ID);
+            let mid = (e[8] as u16) << 8 | e[9] as u16;
+            assert_eq!(mid & 0x8000, 0);
+            let id: String = [10u16, 5, 0]
+                .iter()
+                .map(|&sh| (b'A' - 1 + ((mid >> sh) & 0x1F) as u8) as char)
+                .collect();
+            assert!(id.chars().all(|c| c.is_ascii_uppercase()), "{id}");
+            // Never another vendor's id (owner decision 2026-12-17).
+            for taken in ["NEX", "NXS", "RKP", "IFP", "LNX", "RHT", "SRE"] {
+                assert_ne!(id, taken);
+            }
+            // The name descriptor: tag 0xFC, 13 bytes, 0x0A-terminated.
+            let mut name = None;
+            for i in 0..4 {
+                let d = &e[54 + 18 * i..72 + 18 * i];
+                if d[0] == 0 && d[1] == 0 && d[3] == 0xFC {
+                    name = Some(&d[5..18]);
+                }
+            }
+            assert_eq!(name, Some(&b"NexusAI HDMI\n"[..]));
+        }
+    }
+
+    #[test]
+    fn edid_uhd60_dtds() {
+        let e = rx::edid_bytes(rx::EdidProfile::Uhd60);
+        let d = all_dtds(e);
+        let wh: Vec<_> = d
+            .iter()
+            .map(|d| (d.width, d.height, d.pclk_10khz))
+            .collect();
+        assert_eq!(
+            wh,
+            vec![
+                (3840, 2160, 59_400),
+                (1920, 1080, 14_850),
+                (3840, 2160, 29_700),
+                (1280, 720, 7_425)
+            ]
+        );
+        assert_eq!((d[0].htotal, d[0].vtotal), (4400, 2250));
+        for x in &d {
+            let hz = x.pclk_10khz as f64 * 10_000.0 / (x.htotal as f64 * x.vtotal as f64);
+            assert!((hz - hz.round()).abs() < 0.01, "{x:?}");
+            // Progressive, digital separate sync.
+            assert_eq!(x.flags & 0x80, 0);
+            assert_eq!(x.flags & 0x18, 0x18);
+        }
+        let hz0 = d[0].pclk_10khz as f64 * 10_000.0 / (4400.0 * 2250.0);
+        assert!((hz0 - 60.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn edid_uhd60_cta() {
+        let e = rx::edid_bytes(rx::EdidProfile::Uhd60);
+        let ext = &e[128..];
+        assert_eq!(&ext[0..2], &[2, 3]);
+        // No YCbCr: a compliant source sends RGB.
+        assert_eq!(ext[3] & 0x30, 0);
+        // The block collection ends exactly at the DTD offset.
+        let mut tags = Vec::new();
+        assert!(rx::cta_blocks(ext, |t, _| tags.push(t)));
+        let (vics, n) = rx::cta_vics(ext);
+        let vics = &vics[..n];
+        for v in [97u8, 96, 95, 94, 93, 16, 31, 4, 19] {
+            assert!(vics.contains(&v), "VIC {v}");
+        }
+        // HF-VSDB 600 MHz with SCDC_Present; HDMI 1.4 VSDB 340 MHz.
+        assert_eq!(rx::cta_max_tmds_mhz(ext), 600);
+        let mut hf = None;
+        let mut hdmi = None;
+        rx::cta_blocks(ext, |t, p| {
+            if t == 3 && p[..3] == [0xD8, 0x5D, 0xC4] {
+                hf = Some(p.to_vec());
+            }
+            if t == 3 && p[..3] == [0x03, 0x0C, 0x00] {
+                hdmi = Some(p.to_vec());
+            }
+        });
+        let hf = hf.expect("HF-VSDB");
+        assert_eq!(hf[4] as u32 * 5, 600);
+        assert_ne!(hf[5] & 0x80, 0, "SCDC_Present");
+        assert_eq!(hdmi.expect("HDMI VSDB")[6] as u32 * 5, 340);
+        // Zero padding after the last DTD.
+        let dtds = all_dtds(e).len() - 2;
+        let end = ext[2] as usize + 18 * dtds;
+        assert!(ext[end..127].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn edid_uhd30_has_no_scrambling() {
+        let e = rx::edid_bytes(rx::EdidProfile::Uhd30);
+        let ext = &e[128..];
+        assert_eq!(ext[3] & 0x30, 0);
+        assert!(rx::cta_blocks(ext, |_, _| {}));
+        let (vics, n) = rx::cta_vics(ext);
+        assert!(!vics[..n].contains(&96) && !vics[..n].contains(&97));
+        for v in [95u8, 16, 31, 4, 19] {
+            assert!(vics[..n].contains(&v), "VIC {v}");
+        }
+        let mut hf = false;
+        rx::cta_blocks(ext, |t, p| hf |= t == 3 && p[..3] == [0xD8, 0x5D, 0xC4]);
+        assert!(!hf, "UHD30 must not carry the HF-VSDB");
+        assert_eq!(rx::cta_max_tmds_mhz(ext), 340);
+        for d in all_dtds(e) {
+            assert!(d.pclk_10khz <= 30_000, "{d:?}");
+        }
+        assert_eq!(all_dtds(e)[0].width, 3840);
+    }
+
+    /// Every DTD and every VIC of each profile lies inside the range limits
+    /// and the sink's TMDS cap; a VIC above 340 MHz only with SCDC.
+    #[test]
+    fn edid_every_mode_inside_range_limits() {
+        // (VIC, w, h, Hz, pixel clock kHz) of the VICs we offer.
+        const VIC: [(u8, u32, u32, u32, u32); 17] = [
+            (1, 640, 480, 60, 25_175),
+            (2, 720, 480, 60, 27_000),
+            (3, 720, 480, 60, 27_000),
+            (4, 1280, 720, 60, 74_250),
+            (16, 1920, 1080, 60, 148_500),
+            (17, 720, 576, 50, 27_000),
+            (18, 720, 576, 50, 27_000),
+            (19, 1280, 720, 50, 74_250),
+            (31, 1920, 1080, 50, 148_500),
+            (32, 1920, 1080, 24, 74_250),
+            (33, 1920, 1080, 25, 74_250),
+            (34, 1920, 1080, 30, 74_250),
+            (93, 3840, 2160, 24, 297_000),
+            (94, 3840, 2160, 25, 297_000),
+            (95, 3840, 2160, 30, 297_000),
+            (96, 3840, 2160, 50, 594_000),
+            (97, 3840, 2160, 60, 594_000),
+        ];
+        for (p, e) in profiles() {
+            let (vmin, vmax, hmin, hmax, pmax) = range_limits(e);
+            let tmds = rx::cta_max_tmds_mhz(&e[128..]);
+            for d in all_dtds(e) {
+                let pclk_khz = d.pclk_10khz * 10;
+                let hz = rx::refresh_mhz(pclk_khz, d.htotal, d.vtotal);
+                let hkhz = pclk_khz / d.htotal;
+                assert!(pclk_khz <= pmax * 1000, "{p:?} {d:?}");
+                assert!(pclk_khz <= tmds * 1000, "{p:?} {d:?}");
+                assert!(
+                    vmin * 1000 <= hz + 10 && hz <= vmax * 1000 + 10,
+                    "{p:?} {d:?}"
+                );
+                assert!(hmin <= hkhz && hkhz <= hmax, "{p:?} {d:?}");
+            }
+            let (vics, n) = rx::cta_vics(&e[128..]);
+            for v in &vics[..n] {
+                let &(_, w, h, hz, khz) = VIC
+                    .iter()
+                    .find(|x| x.0 == *v)
+                    .expect("unknown VIC in the EDID");
+                assert!(w <= 3840 && h <= 2160);
+                assert!(khz <= tmds * 1000, "{p:?} VIC {v}");
+                assert!((vmin..=vmax).contains(&hz), "{p:?} VIC {v}");
+                if khz > 340_000 {
+                    assert_eq!(p, rx::EdidProfile::Uhd60, "VIC {v} > 340 MHz needs SCDC");
+                }
+            }
+            // 1080p and 720p, 60 and 50 Hz, are always offered (owner
+            // decision 2026-12-17).
+            for v in [16u8, 31, 4, 19] {
+                assert!(vics[..n].contains(&v), "{p:?} VIC {v}");
+            }
+        }
+    }
+
+    /// The pure helpers on malformed input.
+    #[test]
+    fn edid_decoders_refuse_garbage() {
+        assert_eq!(rx::edid_dtd(&[0u8; 18]), None);
+        assert_eq!(rx::edid_dtd(&[1u8; 10]), None);
+        let mut ext = [0u8; 128];
+        ext[0] = 2;
+        ext[2] = 10;
+        ext[4] = 0x5F; // claims 31 payload bytes past the DTD offset
+        assert!(!rx::cta_blocks(&ext, |_, _| {}));
+        assert_eq!(rx::cta_max_tmds_mhz(&ext), 0);
+        assert_eq!(rx::cta_vics(&[0u8; 4]).1, 0);
+        assert_eq!(
+            rx::EdidProfile::parse(b"uhd60"),
+            Some(rx::EdidProfile::Uhd60)
+        );
+        assert_eq!(
+            rx::EdidProfile::parse(b"uhd30"),
+            Some(rx::EdidProfile::Uhd30)
+        );
+        assert_eq!(rx::EdidProfile::parse(b"4k"), None);
+        assert_eq!(rx::EdidProfile::from_u8(1).name(), "uhd30");
+        assert_eq!(rx::EdidProfile::from_u8(0).name(), "uhd60");
+    }
+
+    /// DMA_CONFIG11 for the EDID RAM: the DDC address 0x50 always survives
+    /// (the 2026-12-16 broken-EDID defect), only bits 8:7 are the enables.
+    #[test]
+    fn dma_cfg11_keeps_the_ddc_address() {
+        assert_eq!(rx::dma_cfg11(0xFFFF_FE00, false, true), 0xFFFF_FED0);
+        assert_eq!(rx::dma_cfg11(0x1D0, false, false), 0x50);
+        assert_eq!(rx::dma_cfg11(0, true, false), 0x150);
+        assert_eq!(rx::dma_cfg11(0x7F, false, false), 0x50);
+    }
+
+    // ── 4K60 link logic (2026-12-17) ───────────────────────────────────────
+
+    #[test]
+    fn pixclk_and_refresh_at_4k() {
+        // 4K60 RGB 8-bit: TMDS 594 MHz -> CMU reads 148 500 (x 4 kHz).
+        assert_eq!(rx::pixclk_khz_from_cmu(148_500, 4, false), 594_000);
+        assert_eq!(rx::pixclk_khz_from_cmu(74_250, 4, true), 594_000);
+        let x = rx::pixclk_khz_from_cmu(92_812, 5, true);
+        assert!((x as i64 - 594_000).abs() < 10, "{x}");
+        assert_eq!(rx::pixclk_khz_from_cmu(74_250, 4, false), 297_000);
+        assert_eq!(rx::refresh_mhz(594_000, 4400, 2250), 60_000);
+        assert_eq!(rx::refresh_mhz(297_000, 4400, 2250), 30_000);
+        assert_eq!(rx::refresh_mhz(148_500, 2200, 1125), 60_000);
+        assert_eq!(rx::refresh_mhz(148_500, 2640, 1125), 50_000);
+        assert_eq!(rx::refresh_mhz(148_500, 0, 1125), 0);
+        assert_eq!(rx::refresh_mhz(148_500, 2200, 0), 0);
+        // 594 MHz is the high-rate side of the BSP's 590 MHz switch.
+        assert!(594_000 > rx::HIGH_RATE_KHZ && 297_000 < rx::HIGH_RATE_KHZ);
+    }
+
+    #[test]
+    fn ratio_mismatch_and_power_provided() {
+        use rx::EdidProfile::*;
+        // SCDC_REGBANK_STATUS1 bit 1 vs PHY_CONFIG bit 16.
+        assert!(!rx::ratio_mismatch_bits(0, 0, Uhd60));
+        assert!(!rx::ratio_mismatch_bits(0b10, 1 << 16, Uhd60));
+        assert!(rx::ratio_mismatch_bits(0b10, 0, Uhd60));
+        assert!(rx::ratio_mismatch_bits(0, 1 << 16, Uhd60));
+        // Bit 0 (scrambling status, probably) and other PHY bits ignored.
+        assert!(!rx::ratio_mismatch_bits(0b01, 0xFFFE_FFFF, Uhd60));
+        assert!(rx::power_provided(Some(true)));
+        assert!(rx::power_provided(None));
+        assert!(!rx::power_provided(Some(false)));
+    }
+
+    #[test]
+    fn stale_ratio_ignored_under_uhd30() {
+        use rx::EdidProfile::*;
+        // Review 2026-12-17: the UHD30 EDID declares no SCDC and <= 340
+        // MHz, so a 1/40 left in SCDC by a failed 4K60 attempt is stale:
+        // the PHY stays at 1/10 and no mismatch is "followed".
+        assert!(rx::phy_ratio_1_40(0b10, Uhd60));
+        assert!(!rx::phy_ratio_1_40(0b10, Uhd30));
+        assert!(!rx::phy_ratio_1_40(0, Uhd60));
+        assert!(!rx::ratio_mismatch_bits(0b10, 0, Uhd30));
+        // A PHY left at 1/40 under UHD30 is put back to 1/10.
+        assert!(rx::ratio_mismatch_bits(0b10, 1 << 16, Uhd30));
+        assert!(rx::ratio_mismatch_bits(0, 1 << 16, Uhd30));
+    }
+
+    #[test]
+    fn lock_needs_21_good_samples() {
+        let mut s = rx::LockStable::new();
+        for _ in 0..20 {
+            assert!(!s.feed(true));
+        }
+        assert!(!s.feed(false));
+        for i in 0..21 {
+            assert_eq!(s.feed(true), i == 20, "sample {i}");
+        }
+        // BSP `j > WAIT_LOCK_STABLE_TIME` (20): the 21st good sample in a
+        // row is the first believed one.
+        let mut s = rx::LockStable::new();
+        let r: Vec<bool> = (0..22).map(|_| s.feed(true)).collect();
+        assert!(!r[19], "a run of 20 is not > 20");
+        assert!(r[20] && r[21]);
+    }
+
+    #[test]
+    fn link_ladder_falls_back_after_two_scrambled_failures() {
+        use rx::{EdidProfile::*, LadderStep::*};
+        // step(locked, ratio_seen, source_seen, v5_gone, profile)
+        // Nothing plugged: give up at once, no pulse, nothing counted.
+        let mut l = rx::LinkLadder::new(0, false);
+        assert_eq!(l.step(false, false, false, false, Uhd60), GiveUp);
+        assert_eq!(l.scrambled_fails, 0);
+        // A source but no scrambled attempt: one pulse, then give up.
+        let mut l = rx::LinkLadder::new(0, false);
+        assert_eq!(l.step(false, false, true, false, Uhd60), PulseHpd);
+        assert_eq!(l.step(false, false, true, false, Uhd60), GiveUp);
+        // Already pulsed since this plug-in (an earlier init, e.g. the
+        // poller's 20 s retry): no pulse again.
+        let mut l = rx::LinkLadder::new(0, true);
+        assert_eq!(l.step(false, false, true, false, Uhd60), GiveUp);
+        // Two failed scrambled waits in ONE init count once: pulse, then
+        // give up; the count stays 1 for the next init.
+        let mut l = rx::LinkLadder::new(0, false);
+        assert_eq!(l.step(false, true, true, false, Uhd60), PulseHpd);
+        assert_eq!(l.scrambled_fails, 1);
+        assert_eq!(l.step(false, true, true, false, Uhd60), GiveUp);
+        assert_eq!(l.scrambled_fails, 1);
+        // The second init's first scrambled failure downgrades at once,
+        // even with the pulse used up; the UHD30 wait follows.
+        let mut l = rx::LinkLadder::new(1, true);
+        assert_eq!(l.step(false, true, true, false, Uhd60), Downgrade);
+        assert_eq!(l.scrambled_fails, 0);
+        assert_eq!(l.step(true, false, true, false, Uhd30), Locked);
+        let mut l = rx::LinkLadder::new(1, false);
+        assert_eq!(l.step(false, true, true, false, Uhd60), Downgrade);
+        assert_eq!(l.step(false, false, true, false, Uhd30), GiveUp);
+        // UHD30 never downgrades, whatever it sees.
+        let mut l = rx::LinkLadder::new(5, false);
+        assert_eq!(l.step(false, true, true, false, Uhd30), PulseHpd);
+        assert_eq!(l.step(false, true, true, false, Uhd30), GiveUp);
+        // A lock resets the count.
+        let mut l = rx::LinkLadder::new(1, true);
+        assert_eq!(l.step(true, true, true, false, Uhd60), Locked);
+        assert_eq!(l.scrambled_fails, 0);
+        // Never more than one pulse and one downgrade per init.
+        for start in 0..3u8 {
+            for pulsed in [false, true] {
+                for ratio in [false, true] {
+                    let mut l = rx::LinkLadder::new(start, pulsed);
+                    let mut p = Uhd60;
+                    let mut waits = 1;
+                    loop {
+                        match l.step(false, ratio, true, false, p) {
+                            PulseHpd => waits += 1,
+                            Downgrade => {
+                                p = Uhd30;
+                                waits += 1;
+                            }
+                            GiveUp | Locked => break,
+                        }
+                    }
+                    assert!(waits <= 3, "start {start} ratio {ratio}: {waits}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn link_ladder_pull_out_counts_nothing() {
+        use rx::{EdidProfile::*, LadderStep::*};
+        // Review 2026-12-17: the +5 V gone at the end of the wait (cable
+        // re-seated during a 4K60 attempt, or a stale ratio with nothing
+        // plugged) gives up at once and leaves the count alone.
+        for start in 0..3u8 {
+            for pulsed in [false, true] {
+                let mut l = rx::LinkLadder::new(start, pulsed);
+                assert_eq!(l.step(false, true, true, true, Uhd60), GiveUp);
+                assert_eq!(l.scrambled_fails, start);
+            }
+        }
+        // A lock still wins.
+        let mut l = rx::LinkLadder::new(1, false);
+        assert_eq!(l.step(true, true, true, true, Uhd60), Locked);
+    }
+
+    #[test]
+    fn timing_wait_budget() {
+        use rx::TimingStep::*;
+        let a = Some((0x0F00_0870u32, 0u32));
+        // Feed reads until Stable or GiveUp; every step taken.
+        fn run(reads: &[Option<(u32, u32)>]) -> Vec<rx::TimingStep> {
+            let mut t = rx::TimingWait::new();
+            let mut out = Vec::new();
+            for &r in reads {
+                let s = t.feed(r);
+                out.push(s);
+                if s == Stable || s == GiveUp {
+                    break;
+                }
+            }
+            out
+        }
+        // Good from the start: stable at the 8th read, no flip.
+        let r = run(&[a; 8]);
+        assert_eq!(r.last(), Some(&Stable));
+        assert!(!r.contains(&Toggle));
+        // Wrong polarity: 10 bad reads, flip at the 10th; the first sane
+        // read only 5 reads after the flip (a 4K30 frame or two) still
+        // gets 8 identical ones - the case the old 20-read budget lost.
+        let mut reads = vec![None; 14];
+        reads.extend([a; 8]);
+        let r = run(&reads);
+        assert_eq!(r[9], Toggle);
+        assert_eq!(r.iter().filter(|s| **s == Toggle).count(), 1);
+        assert_eq!(r.len(), 22);
+        assert_eq!(r.last(), Some(&Stable));
+        // No sane read in 20: give up at the 20th, as mainline.
+        let r = run(&[None; 40]);
+        assert_eq!(r.len(), 20);
+        assert_eq!(r.last(), Some(&GiveUp));
+        // A stable run with one bad read at the 10th: no flip (it already
+        // has the right polarity).
+        let mut reads = vec![a; 9];
+        reads.push(None);
+        reads.extend([a; 8]);
+        let r = run(&reads);
+        assert!(!r.contains(&Toggle));
+        assert_eq!(r.last(), Some(&Stable));
+        // Sane but never 8 identical: 20 more reads after the first sane.
+        let b = Some((0x0780_0438u32, 0u32));
+        let flap: Vec<_> = (0..60).map(|i| if i % 2 == 0 { a } else { b }).collect();
+        let r = run(&flap);
+        assert_eq!(r.len(), 21);
+        assert_eq!(r.last(), Some(&GiveUp));
+    }
+
+    #[test]
+    fn timing_needs_eight_identical_reads() {
+        let a = Some((0x0F00_0870u32, 0u32));
+        let b = Some((0x0780_0438u32, 0u32));
+        assert_eq!(rx::stable_timing(&[a; 7]), None);
+        let mut r = vec![a; 7];
+        r.push(b);
+        assert_eq!(rx::stable_timing(&r), None);
+        assert_eq!(rx::stable_timing(&[a; 8]), Some(7));
+        let mut r = vec![a; 5];
+        r.push(None);
+        r.extend([a; 8]);
+        assert_eq!(rx::stable_timing(&r), Some(13));
+        // A format change (input format bits) breaks the run too.
+        let mut r = vec![a; 4];
+        r.extend([Some((0x0F00_0870, 3)); 4]);
+        assert_eq!(rx::stable_timing(&r), None);
+    }
+
+    #[test]
+    fn avi_rgb_quantization_range() {
+        assert!(!rx::rgb_full_range(0, 97, false, 0));
+        assert!(rx::rgb_full_range(2, 97, false, 0));
+        assert!(!rx::rgb_full_range(1, 1, false, 0));
+        assert!(rx::rgb_full_range(0, 1, false, 0));
+        assert!(rx::rgb_full_range(0, 16, true, 0));
+        assert!(!rx::rgb_full_range(0, 16, false, 0));
+        // No AVI (VIC 0, DVI): full.
+        assert!(rx::rgb_full_range(0, 0, false, 0));
+    }
+
+    #[test]
+    fn rate_tune_above_590_mhz() {
+        let (d, v, v2) = rx::rate_tune_values(0x0FF0_0000, 0, 0, true);
+        assert_eq!(d & 0x0FF0_0000, 0x0FF0_0000, "VS_CNT_THR kept");
+        assert_eq!(d & 0x1FF, (1 << 8) | 0x3, "VS remap + order 3, HS order 0");
+        assert_eq!(v, 1 << 24);
+        assert_eq!(v2, (0x1F << 8) | 0x1F);
+        let (d, v, v2) =
+            rx::rate_tune_values(0x0FF0_0000 | (1 << 24), 0xFFFF_FFFF, 0xFFFF_FFFF, false);
+        assert_eq!((d >> 2) & 3, 3, "HS order 3");
+        assert_eq!(d & 0x0FF0_0000, 0x0FF0_0000);
+        assert_ne!(d & (1 << 24), 0, "other bits kept");
+        assert_eq!(v & (1 << 24), 0);
+        assert_eq!(v & !(1 << 24), 0xFEFF_FFFF);
+        assert_eq!(v2 & 0x1F1F, 0x1F00);
+        assert_eq!(v2 & !0x1F1F, 0xFFFF_E0E0);
+    }
+
+    /// `camera hdmi mute` (2026-12-16): the BSP's RGB mute layout
+    /// (rk_hdmirx.c:821-827) - R in VIDEO_MUTE_VALUE_H 15:8, G in _L 31:24,
+    /// B in _L 15:8 - and its inverse for the dump.
+    #[test]
+    fn mute_colour_registers() {
+        assert_eq!(rx::mute_regs_from_rgb(0xFF00FF), (0xFF00, 0x0000_FF00));
+        assert_eq!(rx::mute_regs_from_rgb(0x123456), (0x1200, 0x3400_5600));
+        assert_eq!(rx::mute_regs_from_rgb(0), (0, 0));
+        for c in [0u32, 0xFF00FF, 0x123456, 0xFFFFFF, 0x00FF00] {
+            let (h, l) = rx::mute_regs_from_rgb(c);
+            assert_eq!(rx::mute_rgb_from_regs(h, l), c);
+        }
+        assert_eq!(rx::parse_rgb_hex(b"FF00FF"), Some(0xFF00FF));
+        assert_eq!(rx::parse_rgb_hex(b"#ff00ff"), Some(0xFF00FF));
+        assert_eq!(rx::parse_rgb_hex(b"0x12aB56"), Some(0x12AB56));
+        for bad in [&b""[..], b"FF00F", b"FF00FF0", b"GG0000", b"#", b"0x"] {
+            assert_eq!(rx::parse_rgb_hex(bad), None);
+        }
+    }
+
+    /// DEFRAMER_STATUS OPMODE [6:4] = 0 is DVI.
+    #[test]
+    fn deframer_opmode() {
+        assert!(rx::deframer_is_dvi(0));
+        assert!(rx::deframer_is_dvi(0x8F));
+        assert!(!rx::deframer_is_dvi(0x10));
+        assert!(!rx::deframer_is_dvi(0x70));
+    }
+
+    /// `camera hdmi regs` whole-frame scan: only the active bytes of each
+    /// row count (the pitch padding never does), the first non-zero offset
+    /// includes the pitch, channels are byte index mod bpp.
+    #[test]
+    fn whole_frame_scan() {
+        let (w, h, pitch) = (4usize, 3usize, 64usize);
+        let mut f = vec![0u8; pitch * h];
+        // Padding past w*3 = 12 bytes is ignored.
+        for y in 0..h {
+            f[y * pitch + 20] = 0xEE;
+        }
+        let s = rx::scan_frame(&f, pitch, w, h, 3, 0xA5);
+        assert_eq!(s.bytes, 36);
+        assert_eq!((s.nonzero, s.max, s.first_nonzero), (0, 0, None));
+        f[pitch + 5] = 0x40; // row 1, pixel 1, byte 2
+        f[2 * pitch + 9] = 0x7F; // row 2, pixel 3, byte 0
+        f[2 * pitch + 10] = 0xA5; // the ring fill byte
+        let s = rx::scan_frame(&f, pitch, w, h, 3, 0xA5);
+        assert_eq!(s.nonzero, 3);
+        assert_eq!(s.mark, 1);
+        assert_eq!(s.max, 0xA5);
+        assert_eq!(s.first_nonzero, Some(pitch + 5));
+        assert_eq!(s.ch_max[..3], [0x7F, 0xA5, 0x40]);
+        // A buffer shorter than pitch * h is scanned as far as it goes.
+        let s = rx::scan_frame(&f[..pitch + 6], pitch, w, h, 3, 0xA5);
+        assert_eq!((s.bytes, s.nonzero), (18, 1));
     }
 }
 
@@ -60970,6 +62229,21 @@ mod usb_uvc_tests {
         // And with the timer dead (freq 0), the count is the only rule left.
         assert!(!uvc::frame_hold_should_release(0, u64::MAX, 0, 0));
         assert!(uvc::frame_hold_should_release(0, u64::MAX, 0, 2000));
+    }
+
+    #[test]
+    fn idle_park_rules() {
+        // Unread for the whole window: park.  Read inside it, or already
+        // parked: leave it.
+        assert!(uvc::park_due(false, 10_000, 5_000, uvc::IDLE_PARK_MS));
+        assert!(!uvc::park_due(false, 9_999, 5_000, uvc::IDLE_PARK_MS));
+        assert!(!uvc::park_due(true, 60_000, 0, uvc::IDLE_PARK_MS));
+        // A clock that reads below the stamp never parks.
+        assert!(!uvc::park_due(false, 100, 5_000, uvc::IDLE_PARK_MS));
+        // First restart at once, a refused one after the retry time.
+        assert!(uvc::unpark_due(123, 0));
+        assert!(!uvc::unpark_due(1_000 + uvc::UNPARK_RETRY_MS - 1, 1_000));
+        assert!(uvc::unpark_due(1_000 + uvc::UNPARK_RETRY_MS, 1_000));
     }
 
     #[test]
@@ -62595,6 +63869,123 @@ mod net_arp_tests {
         assert_eq!(m.sample(true), None);
         assert_eq!(m.sample(true), Some(LinkEvent::CameUp));
         assert!(m.is_up());
+    }
+
+    /// Feed `PortFailover` samples into the stack's `LinkMonitor`, as
+    /// `net::link_poll` does, and collect the events.
+    fn failover_events(
+        f: &mut PortFailover,
+        m: &mut LinkMonitor,
+        ups: &[[bool; 2]],
+    ) -> Vec<Option<LinkEvent>> {
+        ups.iter().map(|&u| m.sample(f.step(u).up)).collect()
+    }
+
+    // Review 2026-12-17 (RTL8125B pair, 5 Plus): the sample that switched
+    // ports reported the NEW port's link, so only FAILOVER_SAMPLES - 1 downs
+    // reached the debounce and a fast failover raised no event: no ARP flush,
+    // no DHCP re-check, no gratuitous ARP from the new port.
+    #[test]
+    fn port_failover_fast_switch_reports_down_then_up() {
+        let mut f = PortFailover::new(0);
+        let mut m = LinkMonitor::new(true);
+        // Both up, then the active (left) port loses link, right stays up.
+        let ev = failover_events(
+            &mut f,
+            &mut m,
+            &[
+                [true, true],
+                [false, true],
+                [false, true],
+                [false, true],
+                [false, true],
+            ],
+        );
+        assert_eq!(
+            ev,
+            vec![
+                None,
+                None,
+                Some(LinkEvent::WentDown),
+                None,
+                Some(LinkEvent::CameUp)
+            ]
+        );
+        assert_eq!(f.active(), 1);
+        assert_eq!(f.failovers(), 1);
+    }
+
+    #[test]
+    fn port_failover_switch_sample_is_down_and_flagged() {
+        let mut f = PortFailover::new(0);
+        let mut s = f.step([false, true]);
+        for _ in 1..FAILOVER_SAMPLES {
+            assert!(!s.switched && !s.up && s.any_up);
+            s = f.step([false, true]);
+        }
+        assert!(s.switched, "switch after FAILOVER_SAMPLES samples");
+        assert!(!s.up, "the switching sample reports down");
+        assert!(s.any_up);
+        let s = f.step([false, true]);
+        assert!(s.up && !s.switched);
+    }
+
+    #[test]
+    fn port_failover_keeps_active_port_while_it_has_link() {
+        let mut f = PortFailover::new(1);
+        for _ in 0..10 {
+            let s = f.step([true, true]);
+            assert!(s.up && !s.switched);
+        }
+        // A one-sample dip of the active port with the other up is no switch.
+        let s = f.step([true, false]);
+        assert!(!s.up && !s.switched);
+        let s = f.step([true, true]);
+        assert!(s.up && !s.switched);
+        assert_eq!(f.active(), 1);
+        assert_eq!(f.failovers(), 0);
+    }
+
+    #[test]
+    fn port_failover_cable_moved_and_late_link_at_boot() {
+        // Cable moved left -> right: a run of both-down samples first.
+        let mut f = PortFailover::new(0);
+        let mut m = LinkMonitor::new(true);
+        let ev = failover_events(
+            &mut f,
+            &mut m,
+            &[
+                [false, false],
+                [false, false],
+                [false, true],
+                [false, true],
+                [false, true],
+                [false, true],
+            ],
+        );
+        assert_eq!(ev[1], Some(LinkEvent::WentDown));
+        assert_eq!(
+            ev.iter().filter(|e| **e == Some(LinkEvent::CameUp)).count(),
+            1
+        );
+        assert_eq!(*ev.last().unwrap(), Some(LinkEvent::CameUp));
+        assert_eq!(f.active(), 1);
+        // Boot with no link on the probe's port, the other links late.
+        let mut f = PortFailover::new(0);
+        let mut m = LinkMonitor::new(false);
+        let ev = failover_events(
+            &mut f,
+            &mut m,
+            &[
+                [false, false],
+                [false, true],
+                [false, true],
+                [false, true],
+                [false, true],
+            ],
+        );
+        assert_eq!(ev, vec![None, None, None, None, Some(LinkEvent::CameUp)]);
+        assert_eq!(f.active(), 1);
     }
 
     #[test]
@@ -70121,6 +71512,47 @@ PLAN
         assert!(!shape_admits(&c, ""), "empty piece makes no progress");
     }
 
+    /// 2026-12-18 per-step tool pin: the cursor names the step it is in, so
+    /// the decode loop can look up that step's pin, and a pinned head admits
+    /// only pieces that spell the pinned name.
+    #[test]
+    fn step_index_and_a_pinned_head() {
+        use super::kernel_plan_grammar::prefix_admits;
+        let tools = ["agent_status", "agent_workflow_scan", "skill"];
+        let mut c = PlanCursor::new(&tools);
+        assert_eq!(c.step_index(), None, "no step before the manifest");
+        c.feed(b"PLAN\n{\"name\":\"a\",\"steps\":[");
+        assert_eq!(c.step_index(), None, "no step open yet");
+        c.feed(b"{\"id\":\"x\",\"cmd\":\"");
+        assert_eq!(c.step_index(), Some(0));
+        assert_eq!(c.cmd_prefix(), Some(""));
+        // Board 2026-12-18 item 3: step 0 pinned to the scan, the model
+        // wanted agent_status.
+        let pin = ["agent_workflow_scan"];
+        assert!(prefix_admits("", &pin, "agent"));
+        assert!(prefix_admits("agent", &pin, "_workflow"));
+        assert!(!prefix_admits("agent", &pin, "_status"));
+        assert!(!prefix_admits("", &pin, "skill"));
+        assert!(prefix_admits("agent_workflow_scan", &pin, "\""));
+        c.feed(b"agent_workflow_scan\"},{\"id\":\"y\",\"cmd\":\"");
+        assert_eq!(c.step_index(), Some(1));
+        // A pin whose tool an earlier step already ran is dropped; the step
+        // being written (no terminator yet) does not count.
+        use super::kernel_plan_grammar::pin_already_used;
+        let so_far =
+            b"{\"steps\":[{\"id\":\"x\",\"cmd\":\"agent_status\"},{\"id\":\"y\",\"cmd\":\"agent_";
+        assert!(pin_already_used(so_far, "agent_status"));
+        assert!(!pin_already_used(so_far, "agent_workflow_scan"));
+        assert!(!pin_already_used(so_far, "agent_"));
+        assert!(pin_already_used(b"\"cmd\":\"rag_query x y\"", "rag_query"));
+        assert!(!pin_already_used(b"\"cmd\":\"rag_query_all\"", "rag_query"));
+        // A cursor that lost track gives no ordinal: no pin on a wrong step.
+        let mut c = PlanCursor::new(&tools);
+        c.feed(b"PLAN\n{\"steps\":7");
+        assert!(c.shape_broken());
+        assert_eq!(c.step_index(), None);
+    }
+
     /// 2026-11-19: with a step floor the steps array cannot close early.
     /// Board plan bench that day: "run a threat scan then show agent
     /// status" came back as one step.  The floor refuses only the early
@@ -70156,6 +71588,41 @@ PLAN
             shape_admits(&c, "]}"),
             "clamped floor never starves the plan"
         );
+    }
+
+    /// 2026-12-17: the step CEILING (step mode).  With a cap of 1 the
+    /// model can finish its first step and then only close the array.
+    #[test]
+    fn max_steps_one_closes_after_first() {
+        let tools = ["fw_status", "net_status"];
+        let one = "PLAN\n{\"name\":\"a\",\"steps\":[{\"id\":\"x\",\"cmd\":\"fw_status\"}";
+        let mut c = PlanCursor::new(&tools).with_max_steps(1);
+        c.feed(one.as_bytes());
+        assert!(!shape_admits(&c, ","), "second step refused");
+        assert!(!shape_admits(&c, ",{\""));
+        assert!(shape_admits(&c, "]}"), "close accepted");
+        // Cap 2 still allows a second step, cap 0 (builder unused) too.
+        let mut c = PlanCursor::new(&tools).with_max_steps(2);
+        c.feed(one.as_bytes());
+        assert!(shape_admits(&c, ",{\""));
+        let mut c = PlanCursor::new(&tools);
+        c.feed(one.as_bytes());
+        assert!(shape_admits(&c, ",{\""));
+    }
+
+    /// 2026-12-17: a ceiling below the floor wins (the floor is lowered),
+    /// whatever the builder order.
+    #[test]
+    fn max_steps_lowers_min() {
+        let tools = ["fw_status", "net_status"];
+        let one = "PLAN\n{\"name\":\"a\",\"steps\":[{\"id\":\"x\",\"cmd\":\"fw_status\"}";
+        let mut c = PlanCursor::new(&tools).with_min_steps(3).with_max_steps(1);
+        c.feed(one.as_bytes());
+        assert!(shape_admits(&c, "]}"));
+        assert!(!shape_admits(&c, ","));
+        let mut c = PlanCursor::new(&tools).with_max_steps(1).with_min_steps(3);
+        c.feed(one.as_bytes());
+        assert!(shape_admits(&c, "]}"), "floor set after the cap is clamped");
     }
 
     #[test]
@@ -77506,7 +78973,7 @@ mod mem_report_tests {
         assert!(out.contains("model ["));
         assert!(out.contains("] 900/2048 MiB (43%) high-DRAM"));
         assert!(out.contains(
-            "DRAM  fitted 8192 MiB = low 4096 + model 2048 + reserved 2048 (kernel/fw/periph)"
+            "DRAM  fitted 8192 MiB = low 4096 + model 2048 + other 2048 (kernel/fw/periph/not in a heap)"
         ));
     }
 
@@ -78365,6 +79832,28 @@ mod hdmi_hpd_level_under_test;
 #[cfg(test)]
 mod hdmi_hpd_level_tests {
     use super::hdmi_hpd_level_under_test as hpd;
+
+    #[test]
+    fn scanout_reclaim_rules() {
+        // Plug-detect alone never means "no monitor" (5 Plus reads it low).
+        assert!(hpd::no_monitor(false, false));
+        assert!(!hpd::no_monitor(false, true));
+        assert!(!hpd::no_monitor(true, false));
+        // A GUI in use is never idle, whichever way it is in use.
+        assert!(hpd::screen_idle(false, false, false));
+        assert!(!hpd::screen_idle(true, false, false));
+        assert!(!hpd::screen_idle(false, true, false));
+        assert!(!hpd::screen_idle(false, false, true));
+        // The operator switch wins; any reason stops the read.
+        assert!(hpd::scanout_wanted(true, 0));
+        assert!(!hpd::scanout_wanted(true, hpd::RECLAIM_NO_MONITOR));
+        assert!(!hpd::scanout_wanted(true, hpd::RECLAIM_IDLE_INFERENCE));
+        assert!(hpd::scanout_wanted(
+            false,
+            hpd::RECLAIM_NO_MONITOR | hpd::RECLAIM_IDLE_INFERENCE
+        ));
+        assert!(hpd::absent_check_period_s(false) < hpd::absent_check_period_s(true));
+    }
 
     #[test]
     fn bit16_set_means_plugged() {
@@ -80282,7 +81771,16 @@ mod iommu_tests {
             Err(IommuError::NotMapped)
         );
         assert_eq!(d.mapped_bytes(), 0);
-        assert_eq!(a.pages.len(), 1, "emptied PT returned, only DT left");
+        // 2026-12-17: the emptied PT is KEPT (mainline: PTs live until
+        // teardown), so a valid DTE never changes under a cached walker.
+        assert_eq!(a.pages.len(), 2, "DT + the emptied PT, kept");
+        let (dte, pte) = d.entries(&a, 0x1000_0000);
+        assert!(dte & 1 != 0 && pte == 0, "DTE stays valid, PTE cleared");
+        // Remapping the region reuses the same PT: the DTE is unchanged.
+        d.map(&mut a, 0x1000_1000, 0x8100_0000, 4096, PROT_READ)
+            .unwrap();
+        assert_eq!(d.entries(&a, 0x1000_1000).0, dte);
+        assert_eq!(a.pages.len(), 2, "no second PT for the same region");
     }
 
     #[test]
@@ -80308,7 +81806,13 @@ mod iommu_tests {
         let r = d.map(&mut a, 0x103f_f000, 0x8000_0000, 2 * 4096, PROT_READ);
         assert_eq!(r, Err(IommuError::NoMemory));
         assert_eq!(d.mapped_bytes(), 0);
-        assert_eq!(a.pages.len(), 1, "no leaked PT pages");
+        // The PT the failed call created stays (empty, DTE valid) until
+        // `destroy`, like every other PT since 2026-12-17.
+        assert_eq!(
+            a.pages.len(),
+            2,
+            "DT + the one PT created before the failure"
+        );
         assert_eq!(
             d.translate(&a, 0x103f_f000, false),
             Err(IommuError::NotMapped)
@@ -83286,6 +84790,134 @@ mod plan_bench_corpus_tests {
         assert_eq!(parse(&render(&items)), Ok(items));
     }
 
+    const TAIL_LINE: &str = "essential routine health storage_status show storage status ;; fault=loop-step-fail-once storage_status check=storage status expect=attached=1";
+
+    #[test]
+    fn tail_absent_keeps_old_lines() {
+        for line in DEFAULT.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let item = parse_line(line).expect("shipped line");
+            if !line.contains(TAIL_SEP) {
+                assert_eq!(item.tail, None, "{line}");
+            }
+            assert_eq!(render_line(&item), line);
+        }
+    }
+
+    #[test]
+    fn tail_check_and_fault_parse() {
+        let item = parse_line(TAIL_LINE).expect("valid");
+        let tail = item.tail.clone().expect("tail");
+        assert_eq!(
+            tail.fault.as_deref(),
+            Some("loop-step-fail-once storage_status")
+        );
+        assert_eq!(
+            tail.check,
+            Some((String::from("storage status"), String::from("attached=1")))
+        );
+        assert_eq!(item.request, "show storage status");
+        assert_eq!(render_line(&item), TAIL_LINE);
+        let fault_only = "essential routine health fw_status check the firewall ;; fault=loop-step-fail-always fw_status";
+        let item = parse_line(fault_only).expect("fault only");
+        assert_eq!(item.tail.as_ref().and_then(|t| t.check.clone()), None);
+        assert_eq!(render_line(&item), fault_only);
+        let check_only =
+            "essential routine health net_status net ;; check=net status expect=net ipv4";
+        let item = parse_line(check_only).expect("check only");
+        assert_eq!(item.tail.as_ref().and_then(|t| t.fault.clone()), None);
+        assert_eq!(render_line(&item), check_only);
+    }
+
+    #[test]
+    fn tail_refusals() {
+        let head = "essential routine health storage_status show storage status";
+        for tail in [
+            "fault=loop-cancel-after 1",
+            "fault=loop-step-fail-once",
+            "fault=loop-step-fail-once a b",
+            "check=storage status",
+            "check=storage status expect=",
+            "check= expect=x",
+            "check=storage status expect=   ",
+            "check=   expect=x",
+            "check=storage status expect=b fault=loop-step-fail-once storage_status",
+            "check=storage status expect=b check=net status expect=c",
+            "check=storage status fault=loop-step-fail-once x expect=b",
+            "fault=   check=storage status expect=x",
+            "expect=x",
+            "check=storage status expect=a\u{7}b",
+            "fault=loop-step-fail-once storage_status expect=x check=storage status",
+            "",
+        ] {
+            assert_eq!(
+                parse_line(&format!("{head} ;; {tail}")),
+                Err(Refusal::Tail),
+                "{tail}"
+            );
+        }
+        let long = format!(
+            "{head} ;; check=storage status expect={}",
+            "x".repeat(MAX_TAIL_BYTES)
+        );
+        assert_eq!(parse_line(&long), Err(Refusal::Tail));
+        assert_eq!(
+            Refusal::Tail.code(),
+            "PB10 tail is ;; [fault=<verb> <tool> ]check=<command> expect=<text>"
+        );
+    }
+
+    #[test]
+    fn tail_uses_last_separator() {
+        let item = parse_line(
+            "essential routine health net_status say a ;; b ;; check=net status expect=up",
+        )
+        .expect("valid");
+        assert_eq!(item.request, "say a ;; b");
+        assert!(item.tail.is_some());
+        // A request that merely mentions check= and has no real tail is refused, not absorbed.
+        assert_eq!(
+            parse_line("essential routine health net_status say ;; check=net"),
+            Err(Refusal::Tail)
+        );
+    }
+
+    #[test]
+    fn fault_tool_accepts_two_verbs() {
+        assert_eq!(
+            fault_tool("loop-step-fail-once storage_status"),
+            Some(("storage_status", false))
+        );
+        assert_eq!(
+            fault_tool("loop-step-fail-always fw_status"),
+            Some(("fw_status", true))
+        );
+        assert_eq!(fault_tool("loop-cancel-after 1"), None);
+        assert_eq!(fault_tool("loop-step-fail-once"), None);
+    }
+
+    #[test]
+    fn filter_tail_selector() {
+        let items = default_items();
+        let at = |tail| Filter {
+            level: Level::Comprehensive,
+            tail,
+            ..Filter::default()
+        };
+        let n = |f: &Filter| items.iter().filter(|i| f.selects(i)).count();
+        assert_eq!(n(&at(TailSel::Plain)), 100);
+        assert_eq!(n(&at(TailSel::Loop)), 12);
+        assert_eq!(n(&at(TailSel::Any)), 112);
+        assert_eq!(Filter::default().tail, TailSel::Plain);
+        assert!(items
+            .iter()
+            .filter(|i| at(TailSel::Loop).selects(i))
+            .all(|i| i.tail.is_some()));
+        assert!(!at(TailSel::Any).is_plain());
+    }
+
     #[test]
     fn bad_lines_are_refused_with_stable_codes() {
         for (line, why) in [
@@ -83331,13 +84963,17 @@ mod plan_bench_corpus_tests {
             ..Filter::default()
         };
         assert_eq!(count(&at(Level::Essential)), 10);
+        // 2026-12-18: the twelve shipped loop lines carry a tail, which the
+        // default filter (TailSel::Plain) never selects: sweeps stay 30/100.
         assert_eq!(count(&at(Level::Normal)), 30);
         assert_eq!(count(&at(Level::Comprehensive)), 100);
+        assert_eq!(items.iter().filter(|i| i.tail.is_none()).count(), 100);
         // Narrowing words combine with the level.
         let crit = Filter {
             level: Level::Comprehensive,
             severity: Some(Severity::Critical),
             use_case: Some("security".into()),
+            tail: TailSel::Plain,
         };
         assert!(!crit.is_plain());
         assert!(count(&crit) >= 3);
@@ -83439,11 +85075,11 @@ mod package_file_tests {
     #[test]
     fn package_fixtures_accept() {
         let all = fixtures("accept");
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         for path in all {
             let p = parse(&std::fs::read_to_string(&path).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {} {}", path.display(), e.code, e.reason()));
-            assert!(!p.skills.is_empty());
+            assert!(!p.skills.is_empty() || !p.playbooks.is_empty());
         }
     }
 
@@ -83489,6 +85125,145 @@ mod package_file_tests {
         assert_eq!(open, ["agent_journal", "status", "storage_status"]);
         let only = parse(&std::fs::read_to_string(dir.join("skills-only.json")).unwrap()).unwrap();
         assert!(!only.needs_signature());
+    }
+
+    #[test]
+    fn a_playbook_reads_back_and_matches_whole_words_in_order() {
+        use super::kernel_agentv2_host::package_file::{phrase_in, playbook_text, plays_for};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/package/accept");
+        let p = parse(&std::fs::read_to_string(dir.join("full.json")).unwrap()).unwrap();
+        let a = &p.agents[0];
+        let runs: Vec<&str> = a.playbook.iter().map(|pl| pl.run.as_str()).collect();
+        assert_eq!(runs, ["ward-morning-check", "acme-bed-review", "acme_time"]);
+        assert!(a.playbook[2].matches.is_empty());
+        // Whole words, in order, case-blind; punctuation separates words.
+        assert!(phrase_in("morning check", "Run the MORNING check, please"));
+        assert!(phrase_in("morning check", "morning-check now"));
+        assert!(!phrase_in("morning check", "check the morning"));
+        assert!(!phrase_in("bed", "beds 3 and 4"));
+        assert!(!phrase_in("bed", "bedside"));
+        assert!(!phrase_in("--", "--"));
+        let hit = |req: &str| -> Vec<String> {
+            plays_for(&a.playbook, req)
+                .map(|pl| pl.run.clone())
+                .collect()
+        };
+        assert_eq!(
+            hit("do the morning check for bed 4"),
+            ["ward-morning-check", "acme-bed-review"]
+        );
+        assert_eq!(hit("what time is it"), Vec::<String>::new());
+        // Text for the planner: every play, the fitting one marked.
+        let t = playbook_text(&a.playbook, "bed 4 alarms");
+        assert!(t.starts_with("Playbook (follow the first play that fits):\n1. When "));
+        assert!(t.contains(
+            "2. When one bed looks wrong: use acme-bed-review. This request fits this play."
+        ));
+        assert!(t.contains("3. When the clock looks wrong: use acme_time."));
+        assert_eq!(t.matches("This request fits").count(), 1);
+        assert!(playbook_text(&p.agents[0].playbook, "").contains("use ward-morning-check."));
+        let none = parse(
+            &std::fs::read_to_string(dir.join("full.json"))
+                .unwrap()
+                .replace("\"playbook\"", "\"x\""),
+        )
+        .unwrap_err();
+        assert_eq!(none.code, "PK05");
+    }
+
+    /// 2026-12-17: the model's draft is read leniently around the JSON and
+    /// strictly inside it; the saved file reads back unchanged.
+    #[test]
+    fn an_authored_playbook_is_checked_like_a_package_one() {
+        use super::kernel_agentv2_host::package_file::{
+            local_playbook_json, parse_authored_playbook, parse_local_playbook, playbook_slug,
+        };
+        let reply = "Here is the playbook:\n```json\n{\"name\": \"ignored\", \"description\": \"Disk trouble first\", \"plays\": [{\"when\": \"the disk is full\", \"match\": [\"disk full\", \"storage\"], \"do\": \"storage-health\"}, {\"when\": \"anything else\", \"do\": \"status\"}]}\n```";
+        let b = parse_authored_playbook("disk-trouble", reply).unwrap();
+        assert_eq!(b.name, "disk-trouble");
+        assert_eq!(b.plays.len(), 2);
+        assert_eq!(b.plays[0].matches, ["disk full", "storage"]);
+        let file = local_playbook_json(&b);
+        assert!(file.starts_with("{\"format\":\"nxplaybook/1\",\"name\":\"disk-trouble\""));
+        assert_eq!(parse_local_playbook(&file).unwrap(), b);
+        // Refusals use the package codes.
+        let code = |r: &str| parse_authored_playbook("x", r).unwrap_err().code;
+        assert_eq!(code("no json here"), "PK01");
+        assert_eq!(code("{\"description\": \"d\", \"plays\": []}"), "PK13");
+        assert_eq!(
+            code("{\"description\": \"d\", \"steps\": [], \"plays\": [{\"when\": \"w\", \"do\": \"status\"}]}"),
+            "PK05"
+        );
+        assert_eq!(
+            code("{\"description\": \"d\", \"plays\": [{\"when\": \"w\", \"do\": \"rm -rf\"}]}"),
+            "PK13"
+        );
+        assert_eq!(
+            parse_authored_playbook("Bad Name", reply).unwrap_err().code,
+            "PK13"
+        );
+        assert_eq!(
+            parse_local_playbook(&file.replace("nxplaybook/1", "nxplaybook/2"))
+                .unwrap_err()
+                .code,
+            "PK03"
+        );
+        // Names from the instruction.
+        assert_eq!(
+            playbook_slug("create a playbook for ward rounds"),
+            "ward-rounds"
+        );
+        assert_eq!(
+            playbook_slug("Write me a playbook that checks storage when the disk is full"),
+            "checks-storage-disk"
+        );
+        assert_eq!(playbook_slug("create a playbook"), "playbook");
+        assert!(playbook_slug("supercalifragilistic expialidocious extraordinarily").len() <= 24);
+    }
+
+    #[test]
+    fn named_playbooks_resolve_after_the_agents_own_plays() {
+        use super::kernel_agentv2_host::package_file::{resolve_plays, NamedPlaybook};
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/package/accept");
+        let p = parse(&std::fs::read_to_string(dir.join("full.json")).unwrap()).unwrap();
+        let a = &p.agents[0];
+        assert_eq!(a.playbooks, ["acme-ward-rounds"]);
+        let plays = resolve_plays(a, |n| p.playbook_named(n)).unwrap();
+        let runs: Vec<&str> = plays.iter().map(|pl| pl.run.as_str()).collect();
+        assert_eq!(
+            runs,
+            [
+                "ward-morning-check",
+                "acme-bed-review",
+                "acme_time",
+                "acme-bed-review"
+            ]
+        );
+        assert_eq!(
+            resolve_plays(a, |_| None::<&NamedPlaybook>),
+            Err("unknown playbook")
+        );
+        // A library: playbooks only, instruction text, so it is signed; its
+        // play names are not checked until an agent follows it.
+        let lib = parse(&std::fs::read_to_string(dir.join("library.json")).unwrap()).unwrap();
+        assert!(lib.needs_signature() && lib.agents.is_empty());
+        assert_eq!(lib.playbooks.len(), 2);
+        // An agent of another package that names a library playbook: open
+        // here, resolved against the device at install.
+        let mut desk = p.clone();
+        desk.agents[0].playbooks = vec!["device-triage".into()];
+        assert_eq!(desk.external_playbooks(), ["device-triage"]);
+        assert_eq!(
+            resolve_plays(&desk.agents[0], |n| lib.playbook_named(n)),
+            Err("a playbook play names something the agent may not run")
+        );
+        desk.agents[0]
+            .skills
+            .extend(["system-health", "storage-health", "net-check"].map(String::from));
+        assert_eq!(
+            resolve_plays(&desk.agents[0], |n| lib.playbook_named(n)).map(|v| v.len()),
+            Ok(6)
+        );
     }
 
     #[test]
@@ -83767,6 +85542,114 @@ mod img_ops;
 mod img_ops_tests {
     use super::img_ops as ops;
 
+    #[test]
+    fn fit_rect_modes() {
+        use ops::{fit_rect, Fit, FitRect};
+        let r = |sx, sy, sw, sh, x, y, w, h| FitRect {
+            sx,
+            sy,
+            sw,
+            sh,
+            x,
+            y,
+            w,
+            h,
+        };
+        // 4K source on the 1920x2160 bench monitor (board 2026-12-17).
+        assert_eq!(
+            fit_rect(3840, 2160, 1920, 2160, Fit::Contain),
+            Some(r(0, 0, 3840, 2160, 0, 540, 1920, 1080))
+        );
+        assert_eq!(
+            fit_rect(3840, 2160, 1920, 2160, Fit::Cover),
+            Some(r(960, 0, 1920, 2160, 0, 0, 1920, 2160))
+        );
+        assert_eq!(
+            fit_rect(3840, 2160, 1920, 2160, Fit::Stretch),
+            Some(r(0, 0, 3840, 2160, 0, 0, 1920, 2160))
+        );
+        // Same shape: every mode fills the screen with the whole picture.
+        for f in [Fit::Contain, Fit::Cover, Fit::Stretch] {
+            assert_eq!(
+                fit_rect(1280, 720, 3840, 2160, f),
+                Some(r(0, 0, 1280, 720, 0, 0, 3840, 2160))
+            );
+        }
+        // 4:3 on 16:9: pillarbox, or a cut top and bottom.
+        assert_eq!(
+            fit_rect(640, 480, 1920, 1080, Fit::Contain),
+            Some(r(0, 0, 640, 480, 240, 0, 1440, 1080))
+        );
+        assert_eq!(
+            fit_rect(640, 480, 1920, 1080, Fit::Cover),
+            Some(r(0, 60, 640, 360, 0, 0, 1920, 1080))
+        );
+        // Cover crop x is a multiple of 4.
+        let c = fit_rect(1366, 768, 1000, 1000, Fit::Cover).unwrap();
+        assert_eq!(c.sx % 4, 0);
+        assert!(c.sx + c.sw <= 1366);
+        assert_eq!(fit_rect(0, 1, 1, 1, Fit::Contain), None);
+    }
+
+    /// HDMI camera at an operator size (2026-12-17): B,G,R with a row
+    /// pitch -> packed R,G,B, within 1 of `resize_rows` on the swapped
+    /// frame, exact on a 2x2-block average, identity at the same size.
+    #[test]
+    fn resize_bgr_to_rgb() {
+        for &(w, h, dw, dh) in &[
+            (64usize, 36usize, 32usize, 18usize),
+            (64, 36, 40, 30),
+            (40, 30, 64, 36),
+            (17, 9, 5, 7),
+            (16, 16, 16, 16),
+        ] {
+            let pitch = (w * 3 + 63) / 64 * 64 + 64; // padded rows
+            let rgb = frame(w, h, 3);
+            let mut bgr = vec![0xEEu8; pitch * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let s = (y * w + x) * 3;
+                    let d = y * pitch + x * 3;
+                    bgr[d] = rgb[s + 2];
+                    bgr[d + 1] = rgb[s + 1];
+                    bgr[d + 2] = rgb[s];
+                }
+            }
+            let mut want = vec![0u8; dw * dh * 3];
+            ops::resize_rows(&rgb, w, h, 3, dw, dh, true, 0, dh, &mut want);
+            let f = |y0: usize, y1: usize, band: &mut [u8]| {
+                ops::resize_bgr_to_rgb_rows(&bgr, pitch, w, h, dw, dh, y0, y1, band);
+            };
+            split(dh, dw * 3, &f);
+            let mut got = vec![0u8; dw * dh * 3];
+            f(0, dh, &mut got);
+            for (i, (g, e)) in got.iter().zip(&want).enumerate() {
+                assert!(
+                    g.abs_diff(*e) <= 1,
+                    "{w}x{h}->{dw}x{dh} byte {i}: {g} vs {e}"
+                );
+            }
+            if (w, h) == (dw, dh) {
+                assert_eq!(got, rgb, "same size = swap only");
+            }
+            if (w, h) == (2 * dw, 2 * dh) {
+                for y in 0..dh {
+                    for x in 0..dw {
+                        for c in 0..3 {
+                            let p = |yy: usize, xx: usize| u32::from(rgb[(yy * w + xx) * 3 + c]);
+                            let sum = p(2 * y, 2 * x)
+                                + p(2 * y, 2 * x + 1)
+                                + p(2 * y + 1, 2 * x)
+                                + p(2 * y + 1, 2 * x + 1);
+                            let g = u32::from(got[(y * dw + x) * 3 + c]);
+                            assert!(g.abs_diff((sum + 2) / 4) <= 1, "2x2 average at {x},{y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn frame(w: usize, h: usize, ch: usize) -> Vec<u8> {
         // Deterministic noise, so a wrong row or channel shows.
         let mut s = 0x1234_5678u32;
@@ -83848,6 +85731,16 @@ mod img_ops_tests {
         let mut o = [0u8; 6];
         ops::swap_rb(&rgb, &mut o);
         assert_eq!(o, [30, 20, 10, 0, 100, 200]);
+        // The NEON path (16 pixels a block) and the scalar tail agree with
+        // the per-pixel definition at lengths around the block size.
+        for px in [15usize, 16, 17, 31, 32, 33, 1280] {
+            let src: Vec<u8> = (0..px * 3).map(|i| (i * 7 + 3) as u8).collect();
+            let mut fast = vec![0u8; px * 3];
+            ops::swap_rb(&src, &mut fast);
+            for (s, f) in src.chunks_exact(3).zip(fast.chunks_exact(3)) {
+                assert_eq!(f, [s[2], s[1], s[0]], "px={px}");
+            }
+        }
         let mut g = [0u8; 2];
         ops::to_gray(&rgb, &mut g, false);
         assert_eq!(
@@ -84962,5 +86855,3740 @@ mod json_choice_tests {
         assert_eq!(c.chosen(), Some("form"));
         assert!(!c.broken());
         assert!(!c.constrained_now());
+    }
+}
+
+// ── vop2_mix_plan (2026-12-16, Orange Pi 5 Plus HDMI1 mirror) ──────────────
+#[allow(dead_code)]
+#[path = "../src/drivers/vop2_mix_plan.rs"]
+mod vop2_mix_plan;
+
+#[test]
+fn vop2_mix_plan_spans_decode_set_mode_and_vendor_values() {
+    // set_mode: VP0 owns the whole 8-position chain, VP3's vendor 7 is empty.
+    assert_eq!(
+        vop2_mix_plan::vp_spans(0x7887),
+        [(0, 8), (8, 0), (8, 0), (8, 0)]
+    );
+    // Inherited vendor layout: VP2 owns two layers, VP3's 7 claims the rest
+    // (disabled placeholder windows).
+    assert_eq!(
+        vop2_mix_plan::vp_spans(0x7188),
+        [(0, 0), (0, 0), (0, 2), (2, 6)]
+    );
+}
+
+#[test]
+fn vop2_mix_plan_clone_onto_vp1_from_set_mode_layout() {
+    // Esmart1 (layer id 3) leaves VP0's chain and becomes VP1's only layer.
+    let (ls, ps) = vop2_mix_plan::plan_move(0x7654_3210, 0x7887, 3, Some(1)).unwrap();
+    assert_eq!(ls, 0x3765_4210);
+    assert_eq!(ps & 0xffff, 0x7876);
+    assert_eq!((ps >> 26) & 3, 1, "Esmart1 SEL_PORT = VP1");
+    // VP0 keeps Esmart0 (id 2) and all other windows in order.
+    assert_eq!(
+        vop2_mix_plan::vp_spans(ps),
+        [(0, 7), (7, 1), (8, 0), (8, 0)]
+    );
+    // Off again: VP1 idle, VP3 empty (8), clone id parked in the tail.
+    let (ls2, ps2) = vop2_mix_plan::plan_move(ls, ps, 3, None).unwrap();
+    assert_eq!(ls2, 0x3765_4210);
+    assert_eq!(ps2 & 0xffff, 0x8886);
+    assert_eq!(
+        vop2_mix_plan::vp_spans(ps2)[3].1,
+        0,
+        "VP3 never claims the tail"
+    );
+}
+
+#[test]
+fn vop2_mix_plan_clone_before_vp2_shifts_vp2_span() {
+    // Live plane Esmart2 (id 6) on VP2 at position 0, Esmart3 (7) on top of it.
+    let ls = 0x5432_1076;
+    let ps = 0x7188 | (2 << 28) | (2 << 30);
+    let (nls, nps) = vop2_mix_plan::plan_move(ls, ps, 2, Some(1)).unwrap();
+    // VP1 = [Esmart0]; VP2 = [Esmart2, Esmart3] in the same order right after.
+    assert_eq!(nls, 0x5431_0762);
+    assert_eq!(
+        vop2_mix_plan::vp_spans(nps),
+        [(0, 0), (0, 1), (1, 2), (3, 5)]
+    );
+    assert_eq!((nps >> 24) & 3, 1, "Esmart0 SEL_PORT = VP1");
+    assert_eq!(nps >> 28, 0xA, "VP2 windows' SEL_PORT untouched");
+}
+
+#[test]
+fn vop2_mix_plan_refuses_a_busy_port() {
+    // VP1 already owns a layer: never steal it.
+    assert_eq!(
+        vop2_mix_plan::plan_move(0x7654_3210, 0x7810, 3, Some(1)),
+        None
+    );
+    assert_eq!(
+        vop2_mix_plan::plan_move(0x7654_3210, 0x7887, 3, Some(4)),
+        None
+    );
+}
+
+/// The real rtw8852b_fw-2.bin (staged by `make stage-rtw8852b-fw`): every
+/// element rtw89 needs is present and the BB/RF/NCTL tables walk for RFE 1
+/// (2026-12-16).  Skips when the firmware is not staged.
+#[test]
+fn rtw8852b_real_firmware_elements() {
+    use drivers::rtw8852b_elm as e;
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/.state/rtw89/rtw8852b_fw-2.bin"
+    );
+    let Ok(f) = std::fs::read(path) else {
+        eprintln!("skip: {path} not staged");
+        return;
+    };
+    let t = e::collect(&f, 0).expect("needed elements");
+    let bb = t.bb.unwrap();
+    assert!(bb.n_regs() > 500);
+    for tbl in [
+        bb,
+        t.radio[0].unwrap(),
+        t.radio[1].unwrap(),
+        t.nctl.unwrap(),
+    ] {
+        let mut n = 0;
+        e::walk(&tbl, 1, 1, |_, _| n += 1).expect("walk");
+        assert!(n > 0);
+    }
+    assert_eq!(t.radio[1].unwrap().rf_path, 1);
+}
+
+// ── Wi-Fi station (2026-12-16): wifi_frame + wifi_sta against a simulated
+// WPA2-PSK access point that runs the authenticator side with the same
+// primitives (wpa2_ccmp).  The three modules are mounted at the crate root under
+// their real names so `super::wpa2_ccmp` / `super::wifi_frame` resolve as in
+// the kernel.
+#[allow(dead_code)]
+#[path = "../src/drivers/rtw89_sta.rs"]
+pub mod rtw89_sta;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_crypto.rs"]
+pub mod wifi_crypto;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_eap.rs"]
+pub mod wifi_eap;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_frame.rs"]
+pub mod wifi_frame;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_mschapv2.rs"]
+pub mod wifi_mschapv2;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_tls12.rs"]
+pub mod wifi_tls12;
+// `wifi_tls12` validates the RADIUS server chain with the kernel's own
+// `x509_chain` (crate::kernel::x509_chain below).
+#[allow(dead_code)]
+#[path = "../src/kernel/x509_chain.rs"]
+pub mod kernel_x509_chain;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_ht.rs"]
+pub mod wifi_ht;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_sae.rs"]
+pub mod wifi_sae;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_sta.rs"]
+pub mod wifi_sta;
+#[allow(dead_code)]
+#[path = "../src/drivers/wpa2_ccmp.rs"]
+pub mod wpa2_ccmp;
+
+mod wifi_sta_tests {
+    use super::wifi_crypto::{self as wc, Akm};
+    use super::wifi_frame as wf;
+    use super::wifi_ht as ht;
+    use super::wifi_sae as sae;
+    use super::wifi_sta::*;
+    use super::wpa2_ccmp as ccmp;
+    use std::collections::VecDeque;
+    use std::vec::Vec;
+
+    fn hex(s: &str) -> Vec<u8> {
+        let s: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// IEEE 802.11-2016 Annex J.4.2 passphrase-to-PSK vectors.
+    #[test]
+    fn pmk_annex_j4_vectors() {
+        let p = pmk_from_passphrase(b"password", b"IEEE").unwrap();
+        assert_eq!(
+            &p[..],
+            &hex("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e")[..]
+        );
+        let p = pmk_from_passphrase(b"ThisIsAPassword", b"ThisIsASSID").unwrap();
+        assert_eq!(
+            &p[..],
+            &hex("0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af")[..]
+        );
+        let p = pmk_from_passphrase(
+            b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            b"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        )
+        .unwrap();
+        assert_eq!(
+            &p[..],
+            &hex("becb93866bb8c3832cb777c2f559807c8c59afcb6eae734885001300a981cc62")[..]
+        );
+        assert!(pmk_from_passphrase(b"short", b"x").is_none());
+        let hexpsk = b"f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e";
+        assert_eq!(
+            pmk_from_passphrase(hexpsk, b"any"),
+            pmk_from_passphrase(b"password", b"IEEE")
+        );
+    }
+
+    /// Annex J.3 PRF test vector (key 0x0b x 20, "prefix", "Hi There", PRF-512).
+    #[test]
+    fn prf_annex_j3_vector() {
+        let mut out = [0u8; 64];
+        prf(&[0x0b; 20], b"prefix", b"Hi There", &mut out);
+        assert_eq!(
+            &out[..],
+            &hex("bcd4c650b30b9684951829e0d75f9d54b862175ed9f00606e17d8da35402ffee75df78c3d31e0f889f012120c0862beb67753e7439ae242edb8373698356cf5a")[..]
+        );
+    }
+
+    /// PTK = PRF-384(PMK, "Pairwise key expansion", Min(AA,SPA) ||
+    /// Max(AA,SPA) || Min(ANonce,SNonce) || Max(ANonce,SNonce)) (12.7.1.3),
+    /// checked against the PRF (itself pinned by the J.3 vector) with the
+    /// concatenation written out here, and for role symmetry.  No published
+    /// PTK vector was available offline (an Annex J.7.1 recollection did
+    /// not match, so it is not asserted).
+    #[test]
+    fn ptk_derivation_layout() {
+        let pmk: [u8; 32] = hex("0dc0d6eb90555ed6419756b9a15ec3e3209b63df707dd508d14581f8982721af")
+            .try_into()
+            .unwrap();
+        let aa = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5];
+        let spa = [0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5];
+        let mut anonce = [0u8; 32];
+        let mut snonce = [0u8; 32];
+        for i in 0..32 {
+            anonce[i] = 0xe0 + i as u8;
+            snonce[i] = 0xc0 + i as u8;
+        }
+        let ptk = derive_ptk(&pmk, aa, spa, &anonce, &snonce);
+        let mut d = Vec::new();
+        d.extend_from_slice(&aa);
+        d.extend_from_slice(&spa);
+        d.extend_from_slice(&snonce); // c0.. < e0..
+        d.extend_from_slice(&anonce);
+        let mut want = [0u8; 48];
+        prf(&pmk, b"Pairwise key expansion", &d, &mut want);
+        assert_eq!(ptk, want);
+        assert_eq!(derive_ptk(&pmk, spa, aa, &snonce, &anonce), ptk);
+        assert_ne!(derive_ptk(&pmk, aa, spa, &anonce, &[0xc1; 32]), ptk);
+    }
+
+    #[test]
+    fn eth_data_round_trip() {
+        let mut eth = vec![1, 2, 3, 4, 5, 6, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x08, 0x00];
+        eth.extend_from_slice(b"payload");
+        let bssid = [0x02, 0, 0, 0, 0, 1];
+        let mut f = [0u8; 128];
+        let n = wf::eth_to_data(&eth, bssid, 0x10, Some(0), &mut f).unwrap();
+        let h = wf::parse_hdr(&f[..n]).unwrap();
+        assert!(h.to_ds && !h.from_ds && h.len == 26);
+        assert_eq!(
+            (h.addr1, h.addr2, h.addr3),
+            (bssid, [0xa, 0xb, 0xc, 0xd, 0xe, 0xf], [1, 2, 3, 4, 5, 6])
+        );
+        // Mirror it as the AP would (FromDS: addr1 = DA, addr3 = SA).
+        f[1] = 0x02;
+        f[4..10].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+        f[10..16].copy_from_slice(&bssid);
+        f[16..22].copy_from_slice(&[0xa, 0xb, 0xc, 0xd, 0xe, 0xf]);
+        let mut out = [0u8; 128];
+        let m = wf::data_to_eth(&f[..n], &mut out).unwrap();
+        assert_eq!(&out[..m], &eth[..]);
+        let mut s = wf::SeqCounter::default();
+        for _ in 0..4096 {
+            s.next();
+        }
+        assert_eq!(s.next(), 0);
+    }
+
+    #[test]
+    fn rsn_and_ie_parsers_bounded() {
+        let r = wf::parse_rsn(&wf::RSN_IE_PSK_CCMP[2..]).unwrap();
+        assert!(r.akm_psk && r.pairwise_ccmp && r.group_ccmp);
+        // Truncated suite list is refused, not read past.
+        assert!(wf::parse_rsn(&[1, 0, 0, 0x0f, 0xac, 4, 5, 0, 0, 0x0f]).is_none());
+        assert_eq!(wf::ies(&[0, 5, 1, 2]).count(), 0);
+        assert!(wf::parse_beacon(&[0x80, 0, 0], 1, 0).is_none());
+        let kd = [
+            0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 2, 0, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+        ];
+        assert_eq!(find_gtk(&kd), Some((2, [9; 16])));
+        assert_eq!(find_gtk(&kd[..20]), None);
+    }
+
+    // ── Simulated radio + access point ────────────────────────────────
+
+    #[derive(Default)]
+    struct Air {
+        to_ap: VecDeque<Vec<u8>>,
+        channel: u8,
+        rnd: u8,
+        cleared: u32,
+        /// Radio tunes 5 GHz and 40/80 MHz (RTL8852B-like).
+        wide: bool,
+        op: Option<ht::OpChan>,
+        assoc: Option<AssocInfo>,
+        disassoc: u32,
+        rx_ba: Vec<(u8, Option<(u16, u16)>)>,
+        tx_ba: Option<u16>,
+        scan_filter: Vec<bool>,
+    }
+
+    const STA: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+    const BSSID: [u8; 6] = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee];
+    const HOST: [u8; 6] = [0x02, 0x99, 0x99, 0x99, 0x99, 0x99];
+
+    impl WifiHw for Air {
+        fn tx_mgmt(&mut self, f: &[u8]) {
+            self.to_ap.push_back(f.to_vec());
+        }
+        fn tx_data(&mut self, f: &[u8]) {
+            self.to_ap.push_back(f.to_vec());
+        }
+        fn set_channel(&mut self, ch: u8) -> bool {
+            self.channel = ch;
+            ch <= 13 || (self.wide && ch >= 36)
+        }
+        fn set_chan(&mut self, op: &ht::OpChan) -> bool {
+            if op.bw != ht::Bw::B20 && !self.wide {
+                return false;
+            }
+            self.op = Some(*op);
+            self.set_channel(op.primary)
+        }
+        fn on_assoc(&mut self, i: &AssocInfo) {
+            self.assoc = Some(*i);
+        }
+        fn on_disassoc(&mut self) {
+            self.disassoc += 1;
+        }
+        fn rx_ba(&mut self, tid: u8, s: Option<(u16, u16)>) {
+            self.rx_ba.push((tid, s));
+        }
+        fn tx_ba(&mut self, _tid: u8, b: Option<u16>) {
+            self.tx_ba = b;
+        }
+        fn scan_filter(&mut self, open: bool) {
+            self.scan_filter.push(open);
+        }
+        fn install_keys(&mut self, _k: KeyKind, _id: u8, _key: &[u8; 16], _p: [u8; 6]) -> bool {
+            false
+        }
+        fn clear_keys(&mut self) {
+            self.cleared += 1;
+        }
+        fn mac(&self) -> [u8; 6] {
+            STA
+        }
+        fn fill_random(&mut self, b: &mut [u8]) {
+            for x in b {
+                self.rnd = self.rnd.wrapping_mul(31).wrapping_add(7);
+                *x = self.rnd;
+            }
+        }
+    }
+
+    /// RFC 3394 key wrap (the AP side; the station only unwraps).
+    fn aes_wrap(kek: &[u8; 16], p: &[u8]) -> Vec<u8> {
+        use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+        let c = aes::Aes128::new(GenericArray::from_slice(kek));
+        let n = p.len() / 8;
+        let mut a = [0xA6u8; 8];
+        let mut r: Vec<[u8; 8]> = p.chunks(8).map(|x| x.try_into().unwrap()).collect();
+        for j in 0..6u64 {
+            for i in 0..n {
+                let mut b = [0u8; 16];
+                b[..8].copy_from_slice(&a);
+                b[8..].copy_from_slice(&r[i]);
+                let mut g = GenericArray::clone_from_slice(&b);
+                c.encrypt_block(&mut g);
+                let t = (n as u64) * j + i as u64 + 1;
+                a.copy_from_slice(&g[..8]);
+                for (k, x) in t.to_be_bytes().iter().enumerate() {
+                    a[k] ^= x;
+                }
+                r[i].copy_from_slice(&g[8..]);
+            }
+        }
+        let mut o = a.to_vec();
+        for x in r {
+            o.extend_from_slice(&x);
+        }
+        o
+    }
+
+    #[test]
+    fn aes_wrap_matches_rfc3394() {
+        let kek: [u8; 16] = hex("000102030405060708090A0B0C0D0E0F").try_into().unwrap();
+        let w = aes_wrap(&kek, &hex("00112233445566778899AABBCCDDEEFF"));
+        assert_eq!(w, hex("1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5"));
+    }
+
+    /// `build_sae_auth` addresses a frame TO the AP (BSSID = DA); one from
+    /// the AP carries its own address as the BSSID.
+    fn ap_auth(f: &[u8]) -> Vec<u8> {
+        let mut v = f.to_vec();
+        v[16..22].copy_from_slice(&BSSID);
+        v
+    }
+
+    struct Ap {
+        ch: u8,
+        ssid: Vec<u8>,
+        pmk: [u8; 32],
+        rsn: bool,
+        anonce: [u8; 32],
+        replay: u64,
+        ptk: Option<[u8; 48]>,
+        tk: Option<[u8; 16]>,
+        gtk: [u8; 16],
+        gtk_id: u8,
+        tx_pn: u64,
+        gtk_pn: u64,
+        rx_pn: Option<u64>,
+        delivered: Vec<Vec<u8>>,
+        msg4_seen: bool,
+        group2_seen: u32,
+        answer_auth: bool,
+        bad_msg2: u32,
+        seq: wf::SeqCounter,
+        /// 802.11ax AP with an 80 MHz BSS (HT/VHT/HE elements).
+        ax80: bool,
+        addba_seen: u32,
+        /// AKM the AP offers (with `rsn`).
+        akm: Akm,
+        /// Management frame protection required (MFPC + MFPR).
+        pmf: bool,
+        /// RSNXE with SAE hash-to-element.
+        h2e: bool,
+        password: Vec<u8>,
+        sae: Option<sae::Sae>,
+        /// Ask for an anti-clogging token on the next SAE commit.
+        want_token: bool,
+        sae_commits: u32,
+        sae_bad_confirm: u32,
+        sae_h2e_seen: bool,
+        igtk: [u8; 16],
+        igtk_id: u16,
+        ipn: u64,
+        mgmt_rx_pn: Option<u64>,
+        answer_sa_query: bool,
+        sa_queries: u32,
+        msg2_ie: Vec<u8>,
+        /// Attacker view: the beacon loses the RSNXE (message 3 keeps it).
+        strip_rsnxe_beacon: bool,
+        open_auths: u32,
+        /// PMF capable (MFPC) but not required (MFPR clear).
+        pmf_optional: bool,
+    }
+
+    impl Ap {
+        fn new(rsn: bool) -> Self {
+            Ap {
+                ch: 6,
+                ssid: b"NexusLab".to_vec(),
+                pmk: pmk_from_passphrase(b"correct horse", b"NexusLab").unwrap(),
+                rsn,
+                anonce: [0x5a; 32],
+                replay: 0,
+                ptk: None,
+                tk: None,
+                gtk: [0x77; 16],
+                gtk_id: 1,
+                tx_pn: 0,
+                gtk_pn: 0,
+                rx_pn: None,
+                delivered: Vec::new(),
+                msg4_seen: false,
+                group2_seen: 0,
+                answer_auth: true,
+                bad_msg2: 0,
+                seq: wf::SeqCounter::default(),
+                ax80: false,
+                addba_seen: 0,
+                akm: Akm::Psk,
+                pmf: false,
+                h2e: false,
+                password: b"correct horse".to_vec(),
+                sae: None,
+                want_token: false,
+                sae_commits: 0,
+                sae_bad_confirm: 0,
+                sae_h2e_seen: false,
+                igtk: [0x66; 16],
+                igtk_id: 4,
+                ipn: 0,
+                mgmt_rx_pn: None,
+                answer_sa_query: true,
+                sa_queries: 0,
+                msg2_ie: Vec::new(),
+                strip_rsnxe_beacon: false,
+                open_auths: 0,
+                pmf_optional: false,
+            }
+        }
+
+        /// WPA3-Personal / OWE AP (PMF required).
+        fn wpa3(akm: Akm, h2e: bool) -> Self {
+            let mut a = Ap::new(true);
+            a.akm = akm;
+            a.pmf = true;
+            a.h2e = h2e;
+            a
+        }
+
+        /// The AP's RSN element (beacon and message 3) + RSNXE.
+        fn rsn_ies(&self) -> Vec<u8> {
+            let mut v = Vec::new();
+            if self.akm == Akm::Psk && !self.pmf {
+                v.extend_from_slice(&wf::RSN_IE_PSK_CCMP);
+            } else {
+                let (ie, n) = wf::rsn_ie(
+                    self.akm.suite(),
+                    self.pmf,
+                    self.pmf && !self.pmf_optional,
+                    None,
+                );
+                v.extend_from_slice(&ie[..n]);
+            }
+            if self.h2e {
+                v.extend_from_slice(&wf::RSNXE_H2E);
+            }
+            v
+        }
+
+        fn seq_auths(&self) -> u32 {
+            self.open_auths + self.sae_commits
+        }
+
+        fn ver(&self) -> u16 {
+            self.akm.key_desc_version()
+        }
+
+        /// Unicast management frame protected with the TK (PMF).
+        fn mgmt_protected(&mut self, st: u8, body: &[u8]) -> Vec<u8> {
+            let f = self.mgmt(st, STA, body);
+            self.tx_pn += 1;
+            let mut o = vec![0u8; f.len() + 16];
+            let n = ccmp::encrypt(&self.tk.unwrap(), 0, self.tx_pn, &f, &mut o).unwrap();
+            o.truncate(n);
+            o
+        }
+
+        /// Broadcast deauth with a BIP MMIE (`good` = valid MIC).
+        fn bip_deauth(&mut self, good: bool) -> Vec<u8> {
+            let mut f = self.mgmt(wf::ST_DEAUTH, wf::BROADCAST, &[7, 0]);
+            let n = f.len();
+            f.resize(n + wc::MMIE_LEN, 0);
+            self.ipn += 1;
+            let m = wc::bip_protect(&self.igtk, self.igtk_id, self.ipn, &mut f, n).unwrap();
+            if !good {
+                f[m - 1] ^= 1;
+            }
+            f
+        }
+
+        /// SAE authentication from the station (AP side, 12.4.8.6).
+        fn sae_auth(&mut self, body: &[u8]) -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            let tr = u16::from_le_bytes([body[2], body[3]]);
+            let status = u16::from_le_bytes([body[4], body[5]]);
+            let f = &body[6..];
+            let mut b = vec![0u8; 512];
+            match tr {
+                1 => {
+                    self.sae_commits += 1;
+                    let h2e = status == 126;
+                    assert!(status == 0 || h2e);
+                    if !self.strip_rsnxe_beacon {
+                        assert_eq!(h2e, self.h2e, "H2E used exactly when offered");
+                    }
+                    self.sae_h2e_seen |= h2e;
+                    assert_eq!(u16::from_le_bytes([f[0], f[1]]), 19);
+                    let tok: &[u8] = b"clog-token-123";
+                    let (fields, got_tok) = if h2e {
+                        let fields = &f[2..98];
+                        let t = wf::ies(&f[98..]).find_map(|(id, v)| {
+                            (id == 255 && v.first() == Some(&93)).then(|| v[1..].to_vec())
+                        });
+                        (fields, t)
+                    } else if f.len() >= 2 + tok.len() + 96 && &f[2..2 + tok.len()] == tok {
+                        (&f[2 + tok.len()..2 + tok.len() + 96], Some(tok.to_vec()))
+                    } else {
+                        (&f[2..98], None)
+                    };
+                    if self.want_token {
+                        if got_tok.as_deref() != Some(tok) {
+                            let mut tb = 19u16.to_le_bytes().to_vec();
+                            if h2e {
+                                tb.extend_from_slice(&[255, tok.len() as u8 + 1, 93]);
+                            }
+                            tb.extend_from_slice(tok);
+                            let s = self.seq.next();
+                            let n = wf::build_sae_auth(&mut b, STA, BSSID, s, 1, 76, &tb).unwrap();
+                            out.push(ap_auth(&b[..n]));
+                            return out;
+                        }
+                        self.want_token = false;
+                    }
+                    let pwe = if h2e {
+                        let pt = sae::derive_pt(&self.ssid, &self.password, b"").unwrap();
+                        sae::pwe_from_pt(&pt, BSSID, STA).unwrap()
+                    } else {
+                        sae::pwe_hnp(BSSID, STA, &self.password).unwrap()
+                    };
+                    let mut s = sae::Sae::commit(pwe, [0x21; 32], [0x43; 32]).unwrap();
+                    s.process_peer(fields).expect("station commit valid");
+                    let mut cb = 19u16.to_le_bytes().to_vec();
+                    cb.extend_from_slice(&s.commit_fields());
+                    self.sae = Some(s);
+                    let sq = self.seq.next();
+                    let n = wf::build_sae_auth(&mut b, STA, BSSID, sq, 1, status, &cb).unwrap();
+                    out.push(ap_auth(&b[..n]));
+                }
+                2 => {
+                    let Some(s) = &self.sae else { return out };
+                    if s.verify_confirm(&f[..34]).is_err() {
+                        self.sae_bad_confirm += 1;
+                        return out;
+                    }
+                    self.pmk = s.pmk;
+                    let mut cb = 1u16.to_le_bytes().to_vec();
+                    cb.extend_from_slice(&s.confirm(1));
+                    let sq = self.seq.next();
+                    let n = wf::build_sae_auth(&mut b, STA, BSSID, sq, 2, 0, &cb).unwrap();
+                    out.push(ap_auth(&b[..n]));
+                }
+                _ => panic!("SAE transaction {tr}"),
+            }
+            out
+        }
+
+        fn ies(&self) -> Vec<u8> {
+            let mut v = vec![0x00, self.ssid.len() as u8];
+            v.extend_from_slice(&self.ssid);
+            v.extend_from_slice(&[1, 8]);
+            v.extend_from_slice(&wf::RATES);
+            v.extend_from_slice(&[3, 1, self.ch]);
+            if self.rsn {
+                let r = self.rsn_ies();
+                let keep = if self.strip_rsnxe_beacon && self.h2e {
+                    r.len() - 3
+                } else {
+                    r.len()
+                };
+                v.extend_from_slice(&r[..keep]);
+            }
+            if self.ax80 {
+                // HT/VHT/HE elements of an 80 MHz BSS around this primary
+                // (skip ap_ies' own 10-byte rates element).
+                let c = ht::CENTERS_80
+                    .iter()
+                    .copied()
+                    .find(|c| self.ch + 6 >= *c && self.ch <= c + 6)
+                    .unwrap_or(self.ch);
+                v.extend_from_slice(&super::wifi_ht_tests::ap_ies(self.ch, c, true)[10..]);
+            } else {
+                v.extend_from_slice(&[45, 26]);
+                v.extend_from_slice(&wf::HT_CAP);
+                // HT operation, 20 MHz (no secondary channel)
+                let mut op = vec![61, 22, self.ch];
+                op.extend_from_slice(&[0u8; 21]);
+                v.extend_from_slice(&op);
+            }
+            v
+        }
+
+        fn mgmt(&mut self, st: u8, da: [u8; 6], body: &[u8]) -> Vec<u8> {
+            let mut f = vec![0u8; 24];
+            let s = self.seq.next();
+            wf::mgmt_hdr(&mut f, st, da, BSSID, BSSID, s);
+            f.extend_from_slice(body);
+            f
+        }
+
+        fn beacon(&mut self, st: u8, da: [u8; 6]) -> Vec<u8> {
+            let mut b = vec![0u8; 8];
+            b.extend_from_slice(&100u16.to_le_bytes());
+            let cap: u16 = 1 | if self.rsn { 0x10 } else { 0 };
+            b.extend_from_slice(&cap.to_le_bytes());
+            b.extend_from_slice(&self.ies());
+            self.mgmt(st, da, &b)
+        }
+
+        /// FromDS QoS data frame to the station carrying `payload` after LLC.
+        fn data(
+            &mut self,
+            da: [u8; 6],
+            sa: [u8; 6],
+            ethertype: u16,
+            payload: &[u8],
+            key: Option<([u8; 16], u8, u64)>,
+        ) -> Vec<u8> {
+            let mut f = vec![0x88, 0x02, 0, 0];
+            f.extend_from_slice(&da);
+            f.extend_from_slice(&BSSID);
+            f.extend_from_slice(&sa);
+            let s = self.seq.next();
+            f.extend_from_slice(&s.to_le_bytes());
+            f.extend_from_slice(&[0, 0]);
+            f.extend_from_slice(&wf::LLC_SNAP);
+            f.extend_from_slice(&ethertype.to_be_bytes());
+            f.extend_from_slice(payload);
+            match key {
+                None => f,
+                Some((k, id, pn)) => {
+                    let mut o = vec![0u8; f.len() + 16];
+                    let n = ccmp::encrypt(&k, id, pn, &f, &mut o).unwrap();
+                    o.truncate(n);
+                    o
+                }
+            }
+        }
+
+        fn eapol_key(
+            &self,
+            info: u16,
+            replay: u64,
+            nonce: &[u8; 32],
+            data: &[u8],
+            kck: Option<[u8; 16]>,
+        ) -> Vec<u8> {
+            let mut e = vec![0u8; 99];
+            e[0] = 2;
+            e[1] = 3;
+            e[4] = 2;
+            e[5..7].copy_from_slice(&info.to_be_bytes());
+            e[7..9].copy_from_slice(&16u16.to_be_bytes());
+            e[9..17].copy_from_slice(&replay.to_be_bytes());
+            e[17..49].copy_from_slice(nonce);
+            // Key RSC = the next group PN the AP will send.
+            e[65..73].copy_from_slice(&(self.gtk_pn + 1).to_le_bytes());
+            e[97..99].copy_from_slice(&(data.len() as u16).to_be_bytes());
+            e.extend_from_slice(data);
+            let l = (e.len() - 4) as u16;
+            e[2..4].copy_from_slice(&l.to_be_bytes());
+            if let Some(k) = kck {
+                let m = self.akm.eapol_mic(&k, &e);
+                e[81..97].copy_from_slice(&m);
+            }
+            e
+        }
+
+        fn wrapped_gtk(&self, with_rsn: bool) -> Vec<u8> {
+            let mut kd = Vec::new();
+            if with_rsn {
+                kd.extend_from_slice(&self.rsn_ies());
+            }
+            kd.extend_from_slice(&[0xdd, 22, 0x00, 0x0f, 0xac, 0x01, self.gtk_id, 0]);
+            kd.extend_from_slice(&self.gtk);
+            if self.pmf {
+                // IGTK KDE: IPN = the next one the AP will use.
+                kd.extend_from_slice(&[0xdd, 28, 0x00, 0x0f, 0xac, 0x09]);
+                kd.extend_from_slice(&self.igtk_id.to_le_bytes());
+                kd.extend_from_slice(&(self.ipn + 1).to_le_bytes()[..6]);
+                kd.extend_from_slice(&self.igtk);
+            }
+            if kd.len() % 8 != 0 || kd.len() < 16 {
+                kd.push(0xdd);
+                while kd.len() % 8 != 0 || kd.len() < 16 {
+                    kd.push(0);
+                }
+            }
+            let kek: [u8; 16] = self.ptk.unwrap()[16..32].try_into().unwrap();
+            aes_wrap(&kek, &kd)
+        }
+
+        fn kck(&self) -> [u8; 16] {
+            self.ptk.unwrap()[..16].try_into().unwrap()
+        }
+
+        /// Retransmitted message 3 (same ANonce, new replay counter),
+        /// protected under the installed TK.
+        fn resend_msg3(&mut self) -> Vec<u8> {
+            self.replay += 1;
+            let kd = self.wrapped_gtk(true);
+            let an = self.anonce;
+            let e = self.eapol_key(
+                self.ver() | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENC,
+                self.replay,
+                &an,
+                &kd,
+                Some(self.kck()),
+            );
+            self.tx_pn += 1;
+            let k = (self.tk.unwrap(), 0, self.tx_pn);
+            self.data(STA, BSSID, wf::ETHERTYPE_EAPOL, &e, Some(k))
+        }
+
+        fn group_rekey(&mut self) -> Vec<u8> {
+            self.gtk = [0x88; 16];
+            self.gtk_id = 2;
+            self.gtk_pn = 0;
+            self.replay += 1;
+            let kd = self.wrapped_gtk(false);
+            let e = self.eapol_key(
+                self.ver() | KI_ACK | KI_MIC | KI_SECURE | KI_ENC,
+                self.replay,
+                &[0; 32],
+                &kd,
+                Some(self.kck()),
+            );
+            self.tx_pn += 1;
+            let k = (self.tk.unwrap(), 0, self.tx_pn);
+            self.data(STA, BSSID, wf::ETHERTYPE_EAPOL, &e, Some(k))
+        }
+
+        /// Handle one frame from the station; return frames for it.
+        fn handle(&mut self, f: &[u8], sta_ch: u8) -> Vec<Vec<u8>> {
+            let mut out = Vec::new();
+            if sta_ch != self.ch {
+                return out;
+            }
+            let mut h = wf::parse_hdr(f).unwrap();
+            let prot = h.protected;
+            let mut plain = f.to_vec();
+            if h.ftype == wf::FC_MGMT && h.protected {
+                // Robust management frame under PMF (CCMP with the TK).
+                let (n, pn) =
+                    ccmp::decrypt(&self.tk.unwrap(), self.mgmt_rx_pn, &mut plain).unwrap();
+                self.mgmt_rx_pn = Some(pn);
+                plain.truncate(n);
+                h = wf::parse_hdr(&plain).unwrap();
+            } else if h.ftype == wf::FC_MGMT && self.pmf && self.tk.is_some() {
+                assert!(
+                    !wc::is_robust_mgmt(h.subtype, &f[24..]),
+                    "unprotected robust management frame under PMF"
+                );
+            }
+            let f = &plain[..];
+            if h.ftype == wf::FC_MGMT {
+                match h.subtype {
+                    wf::ST_AUTH if u16::from_le_bytes([f[24], f[25]]) == 3 => {
+                        assert!(self.rsn && self.akm == Akm::Sae, "SAE only to a SAE AP");
+                        out.extend(self.sae_auth(&f[24..]));
+                    }
+                    wf::ST_PROBE_REQ => {
+                        let b = self.beacon(wf::ST_PROBE_RESP, h.addr2);
+                        out.push(b);
+                    }
+                    wf::ST_AUTH if self.answer_auth => {
+                        assert_ne!(self.akm, Akm::Sae, "open auth to a SAE AP");
+                        self.open_auths += 1;
+                        let mut b = vec![0u8; 30];
+                        let s = self.seq.next();
+                        wf::build_auth(&mut b, h.addr2, BSSID, BSSID, s, 2, 0).unwrap();
+                        out.push(b);
+                    }
+                    wf::ST_ASSOC_REQ => {
+                        let body = &f[28..];
+                        let rsn =
+                            wf::ies(body).find_map(|(id, v)| (id == 48).then(|| wf::parse_rsn(v)));
+                        assert_eq!(rsn.is_some(), self.rsn);
+                        if let Some(r) = rsn {
+                            let r = r.unwrap();
+                            assert_eq!(r.akms, 1 << self.akm.suite(), "one AKM, the AP's");
+                            assert_eq!((r.mfpc, r.mfpr), (self.pmf, self.pmf));
+                        }
+                        let rsnxe = wf::ies(body)
+                            .any(|(id, v)| id == 244 && v.first().is_some_and(|c| c & 0x20 != 0));
+                        assert_eq!(rsnxe, self.sae_h2e_seen, "RSNXE H2E after an H2E exchange");
+                        assert!(wf::ies(body).any(|(id, _)| id == 45), "HT caps");
+                        if self.ax80 && self.ch > 14 {
+                            let p = ht::PeerCaps::parse(body);
+                            let v = p.vht_cap.expect("VHT caps");
+                            assert_ne!(v.cap & ht::VHT_CAP_SHORT_GI_80, 0);
+                            assert_eq!(v.rx_mcs, 0xfffa, "VHT 2SS MCS 0-9");
+                            let he = p.he_cap.expect("HE caps");
+                            assert_ne!(
+                                he.phy[0] & ht::HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G,
+                                0
+                            );
+                            assert_eq!(he.rx_mcs80, 0xfffa, "HE 2SS MCS 0-11");
+                            assert_ne!(p.ht_cap.unwrap().cap & ht::HT_CAP_SUP_WIDTH_20_40, 0);
+                        }
+                        // Fresh association: forget earlier keys.
+                        self.ptk = None;
+                        self.tk = None;
+                        self.rx_pn = None;
+                        self.mgmt_rx_pn = None;
+                        let mut rb = vec![1, 0, 0, 0, 5, 0xc0];
+                        if self.akm == Akm::Owe {
+                            let (g, x) = wf::find_owe_dh(body).expect("OWE DH element");
+                            assert_eq!(g, 19);
+                            let k = sae::OweKey::new([0x31; 32]).unwrap();
+                            let (pmk, _) = k.derive_as_ap(&x.try_into().unwrap()).unwrap();
+                            self.pmk = pmk;
+                            rb.extend_from_slice(&[255, 35, 32, 19, 0]);
+                            rb.extend_from_slice(&k.public_x);
+                        }
+                        let r = self.mgmt(wf::ST_ASSOC_RESP, h.addr2, &rb);
+                        out.push(r);
+                        if self.rsn {
+                            self.replay += 1;
+                            let an = self.anonce;
+                            let e = self.eapol_key(
+                                self.ver() | KI_PAIRWISE | KI_ACK,
+                                self.replay,
+                                &an,
+                                &[],
+                                None,
+                            );
+                            out.push(self.data(STA, BSSID, wf::ETHERTYPE_EAPOL, &e, None));
+                        }
+                    }
+                    wf::ST_ACTION if f[24] == 8 => {
+                        // SA Query request from the station: answer it
+                        // (protected) when this AP still knows it.
+                        assert!(prot, "SA Query must be protected");
+                        self.sa_queries += 1;
+                        if f[25] == 0 && self.answer_sa_query {
+                            let body = [8, 1, f[26], f[27]];
+                            out.push(self.mgmt_protected(wf::ST_ACTION, &body));
+                        }
+                    }
+                    wf::ST_ACTION => {
+                        if let Some(r) = ht::parse_addba_req(&f[24..]) {
+                            self.addba_seen += 1;
+                            let resp = ht::addba_resp_body(&r, 0);
+                            out.push(self.mgmt(wf::ST_ACTION, h.addr2, &resp));
+                        }
+                    }
+                    _ => {}
+                }
+                return out;
+            }
+            assert!(h.to_ds && h.addr1 == BSSID);
+            let mut buf = f.to_vec();
+            let mut len = buf.len();
+            if h.protected {
+                let (n, pn) = ccmp::decrypt(&self.tk.unwrap(), self.rx_pn, &mut buf).unwrap();
+                self.rx_pn = Some(pn);
+                len = n;
+            } else {
+                assert!(self.tk.is_none(), "plaintext data after keys installed");
+            }
+            let et = wf::data_ethertype(&buf[..len]).unwrap();
+            let body = buf[h.len + 8..len].to_vec();
+            if et == wf::ETHERTYPE_EAPOL {
+                let info = u16::from_be_bytes([body[5], body[6]]);
+                let mut z = body.clone();
+                z[81..97].fill(0);
+                if info & KI_PAIRWISE != 0 && info & KI_SECURE == 0 {
+                    // Message 2.
+                    let sn: [u8; 32] = body[17..49].try_into().unwrap();
+                    assert_eq!(info & 7, self.ver(), "key descriptor version");
+                    self.ptk = Some(if self.akm.sha256_kdf() {
+                        wc::derive_ptk_sha256(&self.pmk, BSSID, STA, &self.anonce, &sn)
+                    } else {
+                        derive_ptk(&self.pmk, BSSID, STA, &self.anonce, &sn)
+                    });
+                    let kdl = u16::from_be_bytes([body[97], body[98]]) as usize;
+                    self.msg2_ie = body[99..99 + kdl].to_vec();
+                    if self.akm.eapol_mic(&self.kck(), &z)[..] != body[81..97] {
+                        self.bad_msg2 += 1;
+                        self.ptk = None;
+                        return out;
+                    }
+                    self.replay += 1;
+                    let kd = self.wrapped_gtk(true);
+                    let an = self.anonce;
+                    let e = self.eapol_key(
+                        self.ver()
+                            | KI_PAIRWISE
+                            | KI_ACK
+                            | KI_MIC
+                            | KI_INSTALL
+                            | KI_SECURE
+                            | KI_ENC,
+                        self.replay,
+                        &an,
+                        &kd,
+                        Some(self.kck()),
+                    );
+                    out.push(self.data(STA, BSSID, wf::ETHERTYPE_EAPOL, &e, None));
+                } else if info & KI_PAIRWISE != 0 {
+                    assert_eq!(
+                        self.akm.eapol_mic(&self.kck(), &z)[..],
+                        body[81..97],
+                        "msg4 MIC"
+                    );
+                    self.msg4_seen = true;
+                    self.tk = Some(self.ptk.unwrap()[32..48].try_into().unwrap());
+                } else {
+                    assert_eq!(
+                        self.akm.eapol_mic(&self.kck(), &z)[..],
+                        body[81..97],
+                        "group msg2 MIC"
+                    );
+                    self.group2_seen += 1;
+                }
+            } else {
+                let mut v = buf[..len].to_vec();
+                // Re-address as FromDS to reuse the station-side parser.
+                v[1] = 0x02;
+                v[4..10].copy_from_slice(&h.addr3);
+                v[16..22].copy_from_slice(&h.addr2);
+                let mut eth = vec![0u8; 14 + body.len()];
+                let m = wf::data_to_eth(&v, &mut eth).unwrap();
+                eth.truncate(m);
+                self.delivered.push(eth);
+            }
+            out
+        }
+    }
+
+    /// Run the air: deliver STA frames to the AP and AP frames back,
+    /// advancing time 10 ms per step, beaconing every 100 ms.
+    fn run(sta: &mut WifiSta, air: &mut Air, ap: &mut Ap, now: &mut u64, steps: usize) {
+        let mut eth = [0u8; 2048];
+        for _ in 0..steps {
+            sta.tick(air, *now);
+            while let Some(f) = air.to_ap.pop_front() {
+                let ch = air.channel;
+                for r in ap.handle(&f, ch) {
+                    let _ = sta.on_rx_frame(air, &r, -40, *now, &mut eth);
+                }
+            }
+            if *now % 100 == 0 && air.channel == ap.ch {
+                let b = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+                let _ = sta.on_rx_frame(air, &b, -40, *now, &mut eth);
+            }
+            *now += 10;
+        }
+    }
+
+    fn ip_frame(dst: [u8; 6], src: [u8; 6], p: &[u8]) -> Vec<u8> {
+        let mut e = dst.to_vec();
+        e.extend_from_slice(&src);
+        e.extend_from_slice(&[0x08, 0x00]);
+        e.extend_from_slice(p);
+        e
+    }
+
+    #[test]
+    fn wpa2_connect_and_encrypted_round_trip() {
+        let mut air = Air::default();
+        let mut ap = Ap::new(true);
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 11, 36]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 200);
+        assert_eq!(sta.state(), State::Connected);
+        assert!(ap.msg4_seen);
+        let st = sta.status();
+        assert_eq!(st.bss.unwrap().bssid, BSSID);
+        assert_eq!(st.bss.unwrap().channel, 6);
+
+        // Station -> AP, CCMP-protected.
+        let out = ip_frame(HOST, STA, b"hello from the station");
+        assert!(sta.send_eth(&mut air, &out));
+        let f = air.to_ap.front().unwrap().clone();
+        assert!(wf::parse_hdr(&f).unwrap().protected);
+        assert!(!f.windows(5).any(|w| w == b"hello"));
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert_eq!(ap.delivered, vec![out]);
+
+        // AP -> station unicast (PTK) and broadcast (GTK id 1).
+        let mut eth = [0u8; 2048];
+        ap.tx_pn += 1;
+        let k = (ap.tk.unwrap(), 0, ap.tx_pn);
+        let f = ap.data(STA, HOST, 0x0800, b"unicast", Some(k));
+        let n = sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).unwrap();
+        assert_eq!(&eth[..n], &ip_frame(STA, HOST, b"unicast")[..]);
+        // Replay of the same frame is refused.
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_none());
+        assert_eq!(sta.status().stats.replays, 1);
+        ap.gtk_pn += 1;
+        let k = (ap.gtk, ap.gtk_id, ap.gtk_pn);
+        let f = ap.data(wf::BROADCAST, HOST, 0x0800, b"bcast", Some(k));
+        let n = sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).unwrap();
+        assert_eq!(&eth[..n], &ip_frame(wf::BROADCAST, HOST, b"bcast")[..]);
+        // Tampered frame: MIC failure, not delivered.
+        ap.tx_pn += 1;
+        let k = (ap.tk.unwrap(), 0, ap.tx_pn);
+        let mut f = ap.data(STA, HOST, 0x0800, b"tamper", Some(k));
+        let l = f.len();
+        f[l - 10] ^= 1;
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_none());
+        assert_eq!(sta.status().stats.mic_failures, 1);
+        // Plaintext data after the handshake is refused.
+        let f = ap.data(STA, HOST, 0x0800, b"plain", None);
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_none());
+        // Fragments are dropped, not delivered as whole frames (FragAttacks):
+        // More Fragments set, or a fragment number above 0, each validly
+        // encrypted under the PTK.
+        for (mf, frag) in [(true, 0u16), (false, 1u16)] {
+            let mut p = ap.data(STA, HOST, 0x0800, b"fragment", None);
+            if mf {
+                p[1] |= 0x04;
+            }
+            p[22] |= frag as u8;
+            ap.tx_pn += 1;
+            let mut o = vec![0u8; p.len() + 16];
+            let n = ccmp::encrypt(&ap.tk.unwrap(), 0, ap.tx_pn, &p, &mut o).unwrap();
+            assert!(sta
+                .on_rx_frame(&mut air, &o[..n], -40, now, &mut eth)
+                .is_none());
+        }
+        // ... and a whole frame after them still gets through.
+        ap.tx_pn += 1;
+        let k = (ap.tk.unwrap(), 0, ap.tx_pn);
+        let f = ap.data(STA, HOST, 0x0800, b"whole", Some(k));
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_some());
+
+        // Group key handshake: new GTK id 2 takes effect.
+        let f = ap.group_rekey();
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_none());
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert_eq!(ap.group2_seen, 1);
+        ap.gtk_pn += 1;
+        let k = (ap.gtk, ap.gtk_id, ap.gtk_pn);
+        let f = ap.data(wf::BROADCAST, HOST, 0x0800, b"newgtk", Some(k));
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_some());
+
+        // Deauth from the AP -> back-off, then reconnect by itself.
+        let d = ap.mgmt(wf::ST_DEAUTH, STA, &[7, 0]);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        assert_eq!(sta.state(), State::Backoff);
+        assert!(air.cleared >= 1);
+        run(&mut sta, &mut air, &mut ap, &mut now, 400);
+        assert_eq!(sta.state(), State::Connected);
+        assert!(sta.status().stats.reconnects >= 1);
+
+        // Beacon loss: the AP moves channel, beacons stop -> leaves.
+        ap.ch = 1;
+        let mut t = 0;
+        while sta.state() == State::Connected && t < 1000 {
+            sta.tick(&mut air, now);
+            now += 10;
+            t += 1;
+        }
+        assert_eq!(sta.status().stats.beacon_losses, 1);
+        // ... and finds it again on the new channel.
+        run(&mut sta, &mut air, &mut ap, &mut now, 600);
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(sta.status().bss.unwrap().channel, 1);
+        sta.disconnect(&mut air);
+        assert_eq!(sta.state(), State::Idle);
+    }
+
+    fn connect_wpa3(ap: &mut Ap, pass: &[u8]) -> (WifiSta, Air, u64) {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 11]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", pass, now));
+        run(&mut sta, &mut air, ap, &mut now, 300);
+        (sta, air, now)
+    }
+
+    /// WPA3-Personal (SAE hunting-and-pecking) end to end against the
+    /// simulated AP, then the PMF rules (2026-12-17, host-tested only; no
+    /// real WPA3 AP has been joined).
+    #[test]
+    fn wpa3_sae_connect_and_pmf_rules() {
+        let mut ap = Ap::wpa3(Akm::Sae, false);
+        let (mut sta, mut air, mut now) = connect_wpa3(&mut ap, b"correct horse");
+        assert_eq!(sta.state(), State::Connected);
+        let st = sta.status();
+        assert_eq!((st.akm, st.pmf), (Some(Akm::Sae), true));
+        assert_eq!(ap.sae_commits, 1);
+        // Message 2 repeats our association RSN element: SAE, MFPC+MFPR.
+        assert_eq!(ap.msg2_ie[0], 48);
+        let r = wf::parse_rsn(&ap.msg2_ie[2..2 + ap.msg2_ie[1] as usize]).unwrap();
+        assert!(r.has_akm(8) && r.mfpc && r.mfpr);
+
+        // Data both ways under the SAE PMK.
+        let out = ip_frame(HOST, STA, b"wpa3 data");
+        assert!(sta.send_eth(&mut air, &out));
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert_eq!(ap.delivered, vec![out]);
+
+        let mut eth = [0u8; 2048];
+        // A forged (unprotected) unicast deauth does not disconnect: the
+        // station asks the AP with a protected SA Query and stays.
+        let d = ap.mgmt(wf::ST_DEAUTH, STA, &[7, 0]);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        run(&mut sta, &mut air, &mut ap, &mut now, 200);
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(ap.sa_queries, 1);
+        // Broadcast deauth with no MMIE, or a bad BIP MIC: ignored.
+        let d = ap.mgmt(wf::ST_DEAUTH, wf::BROADCAST, &[7, 0]);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        let d = ap.bip_deauth(false);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        assert_eq!(sta.state(), State::Connected);
+        // A valid BIP broadcast deauth is obeyed ... and its replay is not.
+        let d = ap.bip_deauth(true);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        assert_eq!(sta.state(), State::Backoff);
+        run(&mut sta, &mut air, &mut ap, &mut now, 600);
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(ap.sae_commits, 2, "a new SAE exchange on reconnect");
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        assert_eq!(sta.state(), State::Connected, "replayed BIP deauth");
+        // A protected unicast deauth is obeyed.
+        let d = ap.mgmt_protected(wf::ST_DEAUTH, &[7, 0]);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        assert_eq!(sta.state(), State::Backoff);
+        run(&mut sta, &mut air, &mut ap, &mut now, 600);
+        assert_eq!(sta.state(), State::Connected);
+        // The AP really forgot us (no SA Query answer): leave after ~1 s.
+        ap.answer_sa_query = false;
+        let q = ap.sa_queries;
+        let d = ap.mgmt(wf::ST_DEAUTH, STA, &[7, 0]);
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        for _ in 0..150 {
+            if sta.state() != State::Connected {
+                break;
+            }
+            sta.tick(&mut air, now);
+            while let Some(f) = air.to_ap.pop_front() {
+                let _ = ap.handle(&f, air.channel);
+            }
+            now += 10;
+        }
+        assert_ne!(sta.state(), State::Connected);
+        assert_eq!(ap.sa_queries - q, u32::from(SA_QUERY_TRIES));
+    }
+
+    /// SAE hash-to-element and the anti-clogging token in both encodings.
+    #[test]
+    fn wpa3_sae_h2e_and_anti_clogging_token() {
+        for h2e in [false, true] {
+            let mut ap = Ap::wpa3(Akm::Sae, h2e);
+            ap.want_token = true;
+            let (sta, _, _) = connect_wpa3(&mut ap, b"correct horse");
+            assert_eq!(sta.state(), State::Connected, "h2e={h2e}");
+            assert_eq!(ap.sae_commits, 2, "commit, token, commit again");
+            assert_eq!(ap.sae_h2e_seen, h2e);
+            if h2e {
+                assert!(ap.msg2_ie.windows(3).any(|w| w == wf::RSNXE_H2E));
+            }
+        }
+    }
+
+    /// WPA2-PSK-SHA256 with PMF required (AKM 6, descriptor version 3).
+    #[test]
+    fn wpa2_psk_sha256_with_required_pmf() {
+        let mut ap = Ap::wpa3(Akm::PskSha256, false);
+        let (sta, _, _) = connect_wpa3(&mut ap, b"correct horse");
+        assert_eq!(sta.state(), State::Connected);
+        let st = sta.status();
+        assert_eq!((st.akm, st.pmf), (Some(Akm::PskSha256), true));
+    }
+
+    /// Downgrade checks (security review 2026-12-17): an RSNXE stripped
+    /// from the beacon is caught in message 3, and after a WPA3 association
+    /// the same network is not rejoined as WPA2-PSK.
+    #[test]
+    fn wpa3_downgrades_refused() {
+        let mut ap = Ap::wpa3(Akm::Sae, true);
+        ap.strip_rsnxe_beacon = true;
+        let (sta, _, _) = connect_wpa3(&mut ap, b"correct horse");
+        assert_ne!(sta.state(), State::Connected);
+        assert!(
+            !ap.msg4_seen,
+            "message 3 RSNXE mismatch aborts before msg 4"
+        );
+
+        let mut ap = Ap::wpa3(Akm::Sae, false);
+        let (mut sta, mut air, mut now) = connect_wpa3(&mut ap, b"correct horse");
+        assert_eq!(sta.state(), State::Connected);
+        // The "same network" now beacons WPA2-PSK only and drops us.
+        ap.akm = Akm::Psk;
+        ap.pmf = false;
+        ap.msg4_seen = false;
+        ap.pmk = pmk_from_passphrase(b"correct horse", b"NexusLab").unwrap();
+        let auths = ap.seq_auths();
+        let d = ap.mgmt_protected(wf::ST_DEAUTH, &[7, 0]);
+        let mut eth = [0u8; 2048];
+        let _ = sta.on_rx_frame(&mut air, &d, -40, now, &mut eth);
+        run(&mut sta, &mut air, &mut ap, &mut now, 800);
+        assert_ne!(sta.state(), State::Connected);
+        assert!(!ap.msg4_seen);
+        assert_eq!(ap.seq_auths(), auths, "no authentication attempt at all");
+        // A new `wifi connect` is a new configuration: WPA2 is allowed.
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 300);
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(sta.status().akm, Some(Akm::Psk));
+    }
+
+    /// `wifi connect --wpa3`: the very first join is held to WPA3-SAE
+    /// (with a password) or Enhanced Open (without one); a WPA2-PSK or
+    /// plain open network of that name is never joined.
+    #[test]
+    fn wpa3_only_connect_refuses_first_join_downgrade() {
+        fn connect_only(ap: &mut Ap, pass: &[u8]) -> WifiSta {
+            let mut air = Air::default();
+            let mut sta = WifiSta::new(STA);
+            sta.set_channels(&[1, 6, 11]);
+            let mut now = 0u64;
+            assert!(sta.connect_wpa3_only(&mut air, b"NexusLab", pass, now));
+            run(&mut sta, &mut air, ap, &mut now, 300);
+            sta
+        }
+        let mut ap = Ap::new(true);
+        let auths = ap.seq_auths();
+        let sta = connect_only(&mut ap, b"correct horse");
+        assert_ne!(sta.state(), State::Connected);
+        assert_eq!(ap.seq_auths(), auths, "WPA2-PSK never even authenticated");
+
+        let mut ap = Ap::new(false);
+        let sta = connect_only(&mut ap, b"");
+        assert_ne!(sta.state(), State::Connected, "plain open refused");
+
+        let mut ap = Ap::wpa3(Akm::Sae, false);
+        let sta = connect_only(&mut ap, b"correct horse");
+        assert_eq!(sta.state(), State::Connected);
+        let st = sta.status();
+        assert_eq!(st.akm, Some(Akm::Sae));
+        assert_eq!(st.td_lock, TD_WPA3_PERSONAL | TD_ENHANCED_OPEN);
+
+        let mut ap = Ap::wpa3(Akm::Owe, false);
+        let sta = connect_only(&mut ap, b"");
+        assert_eq!(sta.status().akm, Some(Akm::Owe));
+
+        // A plain `wifi connect` afterwards is a new configuration.
+        let mut ap = Ap::new(true);
+        let (sta, _, _) = connect_wpa3(&mut ap, b"correct horse");
+        assert_eq!(sta.status().td_lock, 0);
+        assert_eq!(sta.status().akm, Some(Akm::Psk));
+    }
+
+    /// A forged WPA2-only beacon with the real AP's BSSID, heard after
+    /// the real one, does not steer the station onto WPA2-PSK.
+    #[test]
+    fn forged_weaker_beacon_same_bssid_ignored() {
+        let mut ap = Ap::wpa3(Akm::Sae, true);
+        let mut fake = Ap::new(true);
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 11]);
+        let mut now = 0u64;
+        let mut eth = [0u8; 2048];
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        for _ in 0..300 {
+            sta.tick(&mut air, now);
+            while let Some(f) = air.to_ap.pop_front() {
+                let ch = air.channel;
+                for r in ap.handle(&f, ch) {
+                    let _ = sta.on_rx_frame(&mut air, &r, -40, now, &mut eth);
+                }
+            }
+            if air.channel == ap.ch {
+                let b = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+                let _ = sta.on_rx_frame(&mut air, &b, -40, now, &mut eth);
+                let b = fake.beacon(wf::ST_BEACON, wf::BROADCAST);
+                let _ = sta.on_rx_frame(&mut air, &b, -30, now, &mut eth);
+            }
+            now += 10;
+        }
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(sta.status().akm, Some(Akm::Sae));
+        assert!(ap.sae_h2e_seen, "H2E kept despite the stripped forgery");
+    }
+
+    /// A WPA2 AP that offers PMF without requiring it gets PMF.
+    #[test]
+    fn wpa2_pmf_optional_is_used() {
+        let mut ap = Ap::new(true);
+        ap.pmf = true;
+        ap.pmf_optional = true;
+        let (sta, _, _) = connect_wpa3(&mut ap, b"correct horse");
+        assert_eq!(sta.state(), State::Connected);
+        let st = sta.status();
+        assert_eq!((st.akm, st.pmf), (Some(Akm::Psk), true));
+    }
+
+    /// An RSN element that omits the group management cipher equals one
+    /// that lists BIP-CMAC-128 (beacon vs message 3).
+    #[test]
+    fn rsn_group_mgmt_default_compares_equal() {
+        let (ie, n) = wf::rsn_ie(8, true, true, None);
+        let mut explicit = ie[2..n].to_vec();
+        explicit.extend_from_slice(&[0, 0, 0x00, 0x0f, 0xac, 6]);
+        assert_eq!(wf::parse_rsn(&ie[2..n]), wf::parse_rsn(&explicit));
+        let mut other = ie[2..n].to_vec();
+        other.extend_from_slice(&[0, 0, 0x00, 0x0f, 0xac, 11]);
+        assert_ne!(wf::parse_rsn(&ie[2..n]), wf::parse_rsn(&other));
+    }
+
+    #[test]
+    fn transition_disable_kde() {
+        let kd = [0xdd, 5, 0x50, 0x6f, 0x9a, 0x20, 0x09, 0xdd, 0];
+        assert_eq!(
+            find_transition_disable(&kd),
+            TD_WPA3_PERSONAL | TD_ENHANCED_OPEN
+        );
+        assert_eq!(
+            find_transition_disable(&[0xdd, 4, 0x50, 0x6f, 0x9a, 0x20]),
+            0
+        );
+        assert_eq!(find_transition_disable(&[]), 0);
+    }
+
+    #[test]
+    fn wpa3_wrong_password_never_connects() {
+        let mut ap = Ap::wpa3(Akm::Sae, false);
+        let (sta, _, _) = connect_wpa3(&mut ap, b"wrong horse");
+        assert_ne!(sta.state(), State::Connected);
+        assert!(ap.sae_bad_confirm >= 1);
+        assert!(!ap.msg4_seen);
+        // A 1-7 character password is valid for WPA3 (not for WPA2).
+        let mut ap = Ap::wpa3(Akm::Sae, true);
+        ap.password = b"short".to_vec();
+        let (sta, _, _) = connect_wpa3(&mut ap, b"short");
+        assert_eq!(sta.state(), State::Connected);
+    }
+
+    /// Enhanced Open (OWE, RFC 8110): no password, PMF, keys from the DH
+    /// exchange in the association.
+    #[test]
+    fn owe_connect_and_round_trip() {
+        let mut ap = Ap::wpa3(Akm::Owe, false);
+        let (mut sta, mut air, mut now) = connect_wpa3(&mut ap, b"");
+        assert_eq!(sta.state(), State::Connected);
+        let st = sta.status();
+        assert_eq!((st.akm, st.pmf), (Some(Akm::Owe), true));
+        let out = ip_frame(HOST, STA, b"owe data");
+        assert!(sta.send_eth(&mut air, &out));
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert_eq!(ap.delivered, vec![out]);
+        // With a password the station does not pick an OWE network.
+        let mut ap = Ap::wpa3(Akm::Owe, false);
+        let (sta, _, _) = connect_wpa3(&mut ap, b"correct horse");
+        assert_ne!(sta.state(), State::Connected);
+    }
+
+    /// Scan labels: what the station joins, and what it refuses.
+    #[test]
+    fn security_labels_from_beacons() {
+        fn beacon(privacy: bool, ies: &[u8]) -> wf::BssInfo {
+            let mut f = vec![0x80, 0, 0, 0];
+            f.extend_from_slice(&wf::BROADCAST);
+            f.extend_from_slice(&BSSID);
+            f.extend_from_slice(&BSSID);
+            f.extend_from_slice(&[0, 0]);
+            f.extend_from_slice(&[0u8; 8]);
+            f.extend_from_slice(&100u16.to_le_bytes());
+            f.extend_from_slice(&(1u16 | if privacy { 0x10 } else { 0 }).to_le_bytes());
+            f.extend_from_slice(&[0, 3, b'L', b'a', b'b']);
+            f.extend_from_slice(ies);
+            wf::parse_beacon(&f, 6, -50).unwrap()
+        }
+        fn rsn(pairwise: u8, akms: &[u8], caps: u16) -> Vec<u8> {
+            let mut b = vec![
+                1, 0, 0x00, 0x0f, 0xac, pairwise, 1, 0, 0x00, 0x0f, 0xac, pairwise,
+            ];
+            b.extend_from_slice(&(akms.len() as u16).to_le_bytes());
+            for a in akms {
+                b.extend_from_slice(&[0x00, 0x0f, 0xac, *a]);
+            }
+            b.extend_from_slice(&caps.to_le_bytes());
+            let mut v = vec![48, b.len() as u8];
+            v.extend_from_slice(&b);
+            v
+        }
+        let pmf = (1 << 6) | (1 << 7);
+        let l = |b: wf::BssInfo| b.security().label();
+        assert_eq!(l(beacon(false, &[])), "open");
+        assert_eq!(l(beacon(true, &[])), "wep/tkip-refused-insecure");
+        assert_eq!(l(beacon(true, &rsn(4, &[2], 0))), "wpa2-psk");
+        assert_eq!(l(beacon(true, &rsn(4, &[2, 8], 1 << 7))), "wpa2/wpa3");
+        assert_eq!(l(beacon(true, &rsn(4, &[8], pmf))), "wpa3-sae");
+        // SAE without MFPC is not a valid WPA3 BSS.
+        assert_eq!(l(beacon(true, &rsn(4, &[8], 0))), "unsupported");
+        assert_eq!(l(beacon(true, &rsn(4, &[18], pmf))), "owe");
+        assert_eq!(l(beacon(true, &rsn(4, &[1], 0))), "wpa2-enterprise");
+        assert_eq!(l(beacon(true, &rsn(4, &[1, 5], 1 << 7))), "wpa2-enterprise");
+        assert_eq!(l(beacon(true, &rsn(4, &[5, 12], pmf))), "wpa3-enterprise");
+        // Suite B 192-bit only: not implemented.
+        assert_eq!(
+            l(beacon(true, &rsn(4, &[12], pmf))),
+            "enterprise-unsupported"
+        );
+        assert_eq!(
+            l(beacon(true, &rsn(2, &[2], 0))),
+            "wep/tkip-refused-insecure"
+        );
+        // OWE transition element on an open BSS.
+        let mut t = vec![0xdd, 4 + 6 + 1 + 3, 0x50, 0x6f, 0x9a, 0x1c];
+        t.extend_from_slice(&[2, 1, 2, 3, 4, 5, 3, b'o', b'w', b'e']);
+        let b = beacon(false, &t);
+        assert_eq!(l(b), "open+owe");
+        let o = b.owe_trans.unwrap();
+        assert_eq!(o.bssid, [2, 1, 2, 3, 4, 5]);
+        assert_eq!(&o.ssid[..o.ssid_len as usize], b"owe");
+    }
+
+    /// KRACK-style checks (security review 2026-12-16): the group counter
+    /// starts at the Key RSC, and a retransmitted message 3 reinstalls
+    /// nothing, so neither counter is rewound.
+    #[test]
+    fn rsc_and_msg3_retransmit_do_not_rewind_counters() {
+        let mut air = Air::default();
+        let mut ap = Ap::new(true);
+        ap.gtk_pn = 100; // msg3 carries RSC 101
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[6]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 100);
+        assert_eq!(sta.state(), State::Connected);
+        let mut eth = [0u8; 2048];
+        // Broadcast captured earlier (PN below the RSC) is refused.
+        let k = (ap.gtk, ap.gtk_id, 100);
+        let old = ap.data(wf::BROADCAST, HOST, 0x0800, b"old", Some(k));
+        assert!(sta
+            .on_rx_frame(&mut air, &old, -40, now, &mut eth)
+            .is_none());
+        let k = (ap.gtk, ap.gtk_id, 101);
+        let cur = ap.data(wf::BROADCAST, HOST, 0x0800, b"cur", Some(k));
+        assert!(sta
+            .on_rx_frame(&mut air, &cur, -40, now, &mut eth)
+            .is_some());
+        ap.gtk_pn = 101;
+        // A unicast frame the station accepted.
+        ap.tx_pn += 1;
+        let k = (ap.tk.unwrap(), 0, ap.tx_pn);
+        let uc = ap.data(STA, HOST, 0x0800, b"uc", Some(k));
+        assert!(sta.on_rx_frame(&mut air, &uc, -40, now, &mut eth).is_some());
+        // Station TX PN before the retransmit.
+        assert!(sta.send_eth(&mut air, &ip_frame(HOST, STA, b"a")));
+        let f1 = air.to_ap.back().unwrap().clone();
+        let pn1 = ccmp::pn_of(&f1[26..34]);
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        // Retransmitted msg3: answered with msg4, nothing reinstalled.
+        let m3 = ap.resend_msg3();
+        let _ = sta.on_rx_frame(&mut air, &m3, -40, now, &mut eth);
+        assert!(!air.to_ap.is_empty(), "msg4 answered");
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert!(sta.on_rx_frame(&mut air, &uc, -40, now, &mut eth).is_none());
+        assert!(sta
+            .on_rx_frame(&mut air, &cur, -40, now, &mut eth)
+            .is_none());
+        assert!(sta.send_eth(&mut air, &ip_frame(HOST, STA, b"b")));
+        let f2 = air.to_ap.back().unwrap().clone();
+        assert!(ccmp::pn_of(&f2[26..34]) > pn1 + 1, "TX PN not reset");
+    }
+
+    #[test]
+    fn ssid_escaping() {
+        let mut o = [0u8; 128];
+        let n = escape_ssid(b"Lab \"x\\ \x1b[2J\xff", &mut o);
+        assert_eq!(&o[..n], b"Lab \\x22x\\x5c \\x1b[2J\\xff");
+        assert_eq!(escape_ssid(b"\x00", &mut o[..3]), 0);
+    }
+
+    #[test]
+    fn wrong_passphrase_never_connects() {
+        let mut air = Air::default();
+        let mut ap = Ap::new(true);
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[6]);
+        let mut now = 0;
+        assert!(sta.connect(&mut air, b"NexusLab", b"wrong horse!", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 1000);
+        assert_ne!(sta.state(), State::Connected);
+        assert!(ap.bad_msg2 >= 2, "handshake timed out and was retried");
+    }
+
+    #[test]
+    fn open_network_scan_connect_and_auth_timeout() {
+        let mut air = Air::default();
+        let mut ap = Ap::new(false);
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 11, 149]);
+        let mut now = 0;
+        assert!(sta.start_scan(&mut air, now));
+        // Beacon filter opened for the scan (board 2026-12-17: closed = no
+        // networks) and closed again when it ends.
+        assert_eq!(air.scan_filter, vec![true]);
+        run(&mut sta, &mut air, &mut ap, &mut now, 60);
+        assert!(sta.scan_done());
+        assert_eq!(air.scan_filter, vec![true, false]);
+        let found: Vec<_> = sta.scan_results().collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].ssid(), b"NexusLab");
+        assert!(found[0].is_open() && found[0].ht);
+        // A WPA2 connect to an open AP is not offered.
+        assert!(sta.connect(&mut air, b"NexusLab", b"some password", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 60);
+        assert_ne!(sta.state(), State::Connected);
+        assert!(sta.connect(&mut air, b"NexusLab", b"", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 60);
+        assert_eq!(sta.state(), State::Connected);
+        let out = ip_frame(HOST, STA, b"open data");
+        assert!(sta.send_eth(&mut air, &out));
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert_eq!(ap.delivered, vec![out]);
+        // Silent AP: auth retries then back-off.
+        sta.disconnect(&mut air);
+        ap.answer_auth = false;
+        assert!(sta.connect(&mut air, b"NexusLab", b"", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 150);
+        assert_eq!(sta.state(), State::Backoff);
+    }
+
+    /// A retune that blocks longer than the dwell (the RTL8852B ran RX DCK
+    /// + IQK on every scan hop until 2026-12-17) must still leave the full
+    /// dwell on the new channel: the dwell starts at the first tick after
+    /// the retune, not at the `now` read before it.  Before the fix the
+    /// first tick after a 150 ms retune moved straight on (suspected cause
+    /// of a board `wifi scan` that missed a nearby network; unverified).
+    #[test]
+    fn scan_dwell_starts_after_a_slow_retune() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 11]);
+        assert!(sta.start_scan(&mut air, 0));
+        assert_eq!(air.channel, 1);
+        // The retune "took" 150 ms: the next tick is past the old deadline.
+        sta.tick(&mut air, 150);
+        assert_eq!(air.channel, 1, "left channel 1 with no time on it");
+        sta.tick(&mut air, 150 + SCAN_DWELL_MS - 1);
+        assert_eq!(air.channel, 1);
+        sta.tick(&mut air, 150 + SCAN_DWELL_MS);
+        assert_eq!(air.channel, 6);
+        // Every channel gets its dwell; the scan then ends.
+        let mut now = 150 + SCAN_DWELL_MS;
+        while !sta.scan_done() && now < 5_000 {
+            now += 10;
+            sta.tick(&mut air, now);
+        }
+        assert!(sta.scan_done());
+        assert!(now >= 150 + 3 * SCAN_DWELL_MS);
+    }
+
+    /// 802.11ax AP, 80 MHz BSS on channel 36 (centre 42): the station
+    /// associates at HE 80 MHz with HT/VHT/HE capability elements (checked
+    /// by the AP), hands AID + caps to the radio, sets up TX and RX Block
+    /// Ack, and tears everything down on disconnect.
+    #[test]
+    fn wpa2_he_80mhz_association_and_block_ack() {
+        let mut air = Air {
+            wide: true,
+            ..Air::default()
+        };
+        let mut ap = Ap::new(true);
+        ap.ch = 36;
+        ap.ax80 = true;
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 36]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 200);
+        assert_eq!(sta.state(), State::Connected);
+        let st = sta.status();
+        let op = st.op.unwrap();
+        assert_eq!(
+            (op.primary, op.center, op.bw, op.mode),
+            (36, 42, ht::Bw::B80, ht::PhyMode::He)
+        );
+        assert_eq!(air.op, Some(op));
+        assert_eq!(st.aid, 5);
+        let a = air.assoc.unwrap();
+        assert_eq!((a.aid, a.bssid, a.op), (5, BSSID, op));
+        assert!(a.peer.he_cap.is_some() && a.peer.vht_cap.is_some());
+        // TX aggregation on TID 0 granted (AP answered with buffer 64).
+        assert_eq!(ap.addba_seen, 1);
+        assert_eq!(st.tx_ba, TxBa::On(64));
+        assert_eq!(air.tx_ba, Some(64));
+        // RX: the AP asks for a TID 0 session with 256 buffers; the
+        // station answers success capped at 64 and opens the BA CAM.
+        let req = ht::addba_req_body(9, 0, 256, 77);
+        let f = ap.mgmt(wf::ST_ACTION, STA, &req);
+        let mut eth = [0u8; 64];
+        let _ = sta.on_rx_frame(&mut air, &f, -40, now, &mut eth);
+        let resp = air.to_ap.pop_back().unwrap();
+        assert_eq!(ht::parse_addba_resp(&resp[24..]), Some((9, 0, 0, 64)));
+        assert_eq!(air.rx_ba, vec![(0, Some((77, 64)))]);
+        assert_eq!(sta.status().rx_ba, 1);
+        // Data still flows (QoS, CCMP).
+        let out = ip_frame(HOST, STA, b"wide");
+        assert!(sta.send_eth(&mut air, &out));
+        run(&mut sta, &mut air, &mut ap, &mut now, 1);
+        assert_eq!(ap.delivered.last(), Some(&out));
+        // Disconnect: BA sessions closed, station removed.
+        sta.disconnect(&mut air);
+        assert_eq!(air.rx_ba.last(), Some(&(0, None)));
+        assert_eq!(air.tx_ba, None);
+        assert_eq!(air.disassoc, 1);
+    }
+
+    /// A 20 MHz-only radio joins the same 80 MHz BSS at 20 MHz, still HE.
+    #[test]
+    fn narrow_radio_falls_back_to_20mhz() {
+        let mut air = Air::default();
+        let mut ap = Ap::new(false);
+        ap.ch = 6;
+        ap.ax80 = true;
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[6]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", b"", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 60);
+        assert_eq!(sta.state(), State::Connected);
+        let op = sta.status().op.unwrap();
+        assert_eq!(
+            (op.center, op.bw, op.mode),
+            (6, ht::Bw::B20, ht::PhyMode::He)
+        );
+    }
+
+    /// Connected HE 80 MHz station for the Block Ack security cases.
+    fn connected_ax(now: &mut u64) -> (WifiSta, Air, Ap) {
+        let mut air = Air {
+            wide: true,
+            ..Air::default()
+        };
+        let mut ap = Ap::new(true);
+        ap.ch = 36;
+        ap.ax80 = true;
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[36]);
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", *now));
+        run(&mut sta, &mut air, &mut ap, now, 200);
+        assert_eq!(sta.state(), State::Connected);
+        air.to_ap.clear();
+        air.rx_ba.clear();
+        (sta, air, ap)
+    }
+
+    /// Send an ADDBA request from the AP; the station's answer status, if
+    /// it answered.
+    fn addba(
+        sta: &mut WifiSta,
+        air: &mut Air,
+        ap: &mut Ap,
+        tid: u8,
+        ssn: u16,
+        now: u64,
+    ) -> Option<u16> {
+        let req = ht::addba_req_body(3, tid, 64, ssn);
+        let f = ap.mgmt(wf::ST_ACTION, STA, &req);
+        let mut eth = [0u8; 64];
+        let _ = sta.on_rx_frame(air, &f, -40, now, &mut eth);
+        let r = air.to_ap.pop_back()?;
+        ht::parse_addba_resp(&r[24..]).map(|(_, status, _, _)| status)
+    }
+
+    /// Security review 2026-12-16: Block Ack action frames before the
+    /// 4-way handshake ends are ignored (no answer, no BA CAM entry).
+    #[test]
+    fn addba_ignored_during_handshake() {
+        let mut air = Air::default();
+        let mut ap = Ap::new(true);
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[6]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        let mut eth = [0u8; 2048];
+        // The AP's EAPOL (data) frames are lost: the station stays in
+        // the handshake.
+        for _ in 0..100 {
+            sta.tick(&mut air, now);
+            while let Some(f) = air.to_ap.pop_front() {
+                let ch = air.channel;
+                for r in ap.handle(&f, ch) {
+                    if r[0] & 0x0C != 0x08 {
+                        let _ = sta.on_rx_frame(&mut air, &r, -40, now, &mut eth);
+                    }
+                }
+            }
+            if now % 100 == 0 && air.channel == ap.ch {
+                let b = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+                let _ = sta.on_rx_frame(&mut air, &b, -40, now, &mut eth);
+            }
+            if sta.state() == State::Handshake {
+                break;
+            }
+            now += 10;
+        }
+        assert_eq!(sta.state(), State::Handshake);
+        air.to_ap.clear();
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 0, 0, now), None);
+        assert!(air.rx_ba.is_empty());
+        assert_eq!(sta.status().rx_ba, 0);
+    }
+
+    /// TIDs 8-15 are refused, never masked onto 0-7.
+    #[test]
+    fn addba_tid_above_7_refused() {
+        let mut now = 0u64;
+        let (mut sta, mut air, mut ap) = connected_ax(&mut now);
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 9, 0, now), Some(37));
+        assert!(air.rx_ba.is_empty());
+        assert_eq!(sta.status().rx_ba, 0);
+        // DELBA (initiator) for TID 8 does not close TID 0's session.
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 0, 0, now), Some(0));
+        let mut delba = vec![ht::CATEGORY_BACK, ht::ACTION_DELBA];
+        delba.extend_from_slice(&((8u16 << 12) | 0x0800).to_le_bytes());
+        delba.extend_from_slice(&[1, 0]);
+        let f = ap.mgmt(wf::ST_ACTION, STA, &delba);
+        let mut eth = [0u8; 64];
+        let _ = sta.on_rx_frame(&mut air, &f, -40, now, &mut eth);
+        assert_eq!(sta.status().rx_ba, 1);
+    }
+
+    /// A second ADDBA for a TID with a session does not replace it.
+    #[test]
+    fn addba_does_not_replace_session() {
+        let mut now = 0u64;
+        let (mut sta, mut air, mut ap) = connected_ax(&mut now);
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 0, 10, now), Some(0));
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 0, 3000, now), Some(37));
+        assert_eq!(air.rx_ba, vec![(0, Some((10, 64)))]);
+    }
+
+    /// An SSN far from the last received sequence number is refused; a
+    /// near one is accepted.
+    #[test]
+    fn addba_ssn_bounded_by_last_rx_seq() {
+        let mut now = 0u64;
+        let (mut sta, mut air, mut ap) = connected_ax(&mut now);
+        // One QoS data frame (TID 0) from the AP.
+        ap.tx_pn += 1;
+        let k = (ap.tk.unwrap(), 0, ap.tx_pn);
+        let f = ap.data(STA, HOST, 0x0800, b"x", Some(k));
+        let last = u16::from_le_bytes([f[22], f[23]]) >> 4;
+        let mut eth = [0u8; 2048];
+        assert!(sta.on_rx_frame(&mut air, &f, -40, now, &mut eth).is_some());
+        let far = (last + 2048) & 0xFFF;
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 0, far, now), Some(37));
+        assert!(air.rx_ba.is_empty());
+        let near = (last + 1) & 0xFFF;
+        assert_eq!(addba(&mut sta, &mut air, &mut ap, 0, near, now), Some(0));
+        assert_eq!(air.rx_ba, vec![(0, Some((near, 64)))]);
+    }
+
+    #[test]
+    fn ssn_window_wraps() {
+        assert!(ssn_plausible(None, 4000));
+        assert!(ssn_plausible(Some(4090), 10));
+        assert!(ssn_plausible(Some(10), 4090));
+        assert!(ssn_plausible(Some(100), 100 + ADDBA_SSN_SLACK));
+        assert!(!ssn_plausible(Some(100), 101 + ADDBA_SSN_SLACK));
+        assert!(!ssn_plausible(Some(0), 2048));
+    }
+
+    fn beacon_frame(ies: &[u8]) -> Vec<u8> {
+        let mut f = vec![0u8; 24];
+        wf::mgmt_hdr(&mut f, wf::ST_BEACON, wf::BROADCAST, BSSID, BSSID, 0);
+        f.extend_from_slice(&[0; 8]);
+        f.extend_from_slice(&100u16.to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes());
+        f.extend_from_slice(ies);
+        f
+    }
+
+    /// Security review 2026-12-16: a beacon with 160 MHz VHT operation and
+    /// ccfs0 = 250 overflowed u8 (panic); now no 80 MHz centre and the
+    /// width falls back.  A DS channel outside the plan drops the beacon.
+    #[test]
+    fn hostile_beacon_channels_do_not_panic() {
+        let mut ies = super::wifi_ht_tests::ap_ies(36, 42, true);
+        // patch the VHT operation element: 160 MHz, ccfs0 250
+        let mut i = 0;
+        let mut patched = false;
+        while i + 1 < ies.len() {
+            if ies[i] == ht::IE_VHT_OP {
+                ies[i + 2] = ht::VHT_CHANWIDTH_160MHZ;
+                ies[i + 3] = 250;
+                patched = true;
+            }
+            i += 2 + usize::from(ies[i + 1]);
+        }
+        assert!(patched);
+        let mut with_ds = vec![wf::IE_DS, 1, 36];
+        with_ds.extend_from_slice(&ies);
+        let b = wf::parse_beacon(&beacon_frame(&with_ds), 36, -40).unwrap();
+        let op = ht::select(b.channel, &b.caps);
+        assert_ne!(op.bw, ht::Bw::B80);
+        assert_eq!(op.primary, 36);
+        assert!(ht::chandef_ok(op.primary, op.center, op.bw));
+        // primary above ccfs0 = 250: checked add, no centre
+        let v = ht::VhtOp {
+            width: ht::VHT_CHANWIDTH_160MHZ,
+            ccfs0: 250,
+            ccfs1: 0,
+        };
+        assert_eq!(ht::vht_oper_center80(255, &v), None);
+        let v = ht::VhtOp { ccfs0: 4, ..v };
+        assert_eq!(ht::vht_oper_center80(1, &v), None);
+        // HT operation secondary-above on 255 / below on 1
+        let o = ht::HtOp {
+            primary: 255,
+            param: ht::HT_PARAM_CHA_SEC_ABOVE,
+        };
+        assert_eq!(ht::ht_oper_center(&o), None);
+        let o = ht::HtOp {
+            primary: 1,
+            param: ht::HT_PARAM_CHA_SEC_BELOW,
+        };
+        assert_eq!(ht::ht_oper_center(&o), None);
+        assert!(!ht::chandef_ok(255, 255, ht::Bw::B40));
+        assert!(!ht::chandef_ok(0, 0, ht::Bw::B40));
+        assert!(!ht::chandef_ok(36, 254, ht::Bw::B80));
+        // DS channel not in the plan: beacon dropped; no DS and an
+        // unusable receive channel: dropped too.
+        for bad in [0u8, 14, 200, 255] {
+            let mut x = vec![wf::IE_DS, 1, bad];
+            x.extend_from_slice(&ies);
+            assert!(wf::parse_beacon(&beacon_frame(&x), 36, -40).is_none());
+        }
+        assert!(wf::parse_beacon(&beacon_frame(&ies), 0, -40).is_none());
+    }
+}
+
+/// Host tests for the HT/VHT/HE elements, width selection and the rtw89
+/// per-station commands (2026-12-16).
+pub mod wifi_ht_tests {
+    use super::rtw89_sta as rs;
+    use super::wifi_ht::*;
+    use std::vec::Vec;
+
+    fn ie(out: &mut Vec<u8>, id: u8, body: &[u8]) {
+        out.push(id);
+        out.push(body.len() as u8);
+        out.extend_from_slice(body);
+    }
+
+    /// The elements of an AP on channel `primary` whose BSS is centred on
+    /// `center` (80 MHz in the VHT op; HT op secondary above when the
+    /// primary is in the lower half of its 40 MHz pair), 2x2, with the
+    /// rtw89-shaped capability bodies.  `he` adds HE cap + op.
+    pub fn ap_ies(primary: u8, center: u8, he: bool) -> Vec<u8> {
+        let mut v = Vec::new();
+        ie(&mut v, 1, &[0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c]);
+        ie(&mut v, IE_HT_CAP, &ht_cap_body(Bw::B40));
+        let above = if primary <= 14 {
+            center > primary
+        } else {
+            // 5 GHz 40 MHz pairs: 36/40, 44/48, ...
+            (primary / 4) % 2 == 1
+        };
+        let mut op = [0u8; 22];
+        op[0] = primary;
+        op[1] = if above { 1 } else { 3 } | 0x04;
+        ie(&mut v, IE_HT_OP, &op);
+        if primary > 14 {
+            ie(&mut v, IE_VHT_CAP, &vht_cap_body(None));
+            ie(&mut v, IE_VHT_OP, &[1, center, 0, 0xfa, 0xff]);
+        }
+        if he {
+            let mut c = vec![EXT_HE_CAP];
+            c.extend_from_slice(&he_cap_body(primary > 14, Bw::B80, false));
+            ie(&mut v, IE_EXTENSION, &c);
+            ie(&mut v, IE_EXTENSION, &[EXT_HE_OP, 0, 0, 0, 1, 0xfa, 0xff]);
+        }
+        v
+    }
+
+    #[test]
+    fn select_80mhz_he_on_36() {
+        let p = PeerCaps::parse(&ap_ies(36, 42, true));
+        assert!(
+            p.ht_cap.is_some() && p.vht_op.is_some() && p.he_cap.is_some() && p.he_op.is_some()
+        );
+        assert_eq!(p.rx_nss(), 2);
+        let op = select(36, &p);
+        assert_eq!(
+            (op.primary, op.center, op.bw, op.mode),
+            (36, 42, Bw::B80, PhyMode::He)
+        );
+        let op = select(48, &PeerCaps::parse(&ap_ies(48, 42, false)));
+        assert_eq!((op.center, op.bw, op.mode), (42, Bw::B80, PhyMode::Vht));
+    }
+
+    #[test]
+    fn select_downgrades() {
+        // VHT centre that is not an 80 MHz centre: HT 40 (36+40 -> 38)
+        let p = PeerCaps::parse(&ap_ies(36, 44, false));
+        let op = select(36, &p);
+        assert_eq!((op.center, op.bw), (38, Bw::B40));
+        let mut v = Vec::new();
+        ie(&mut v, 1, &[0x82, 0x84, 0x8b, 0x96]);
+        let op = select(6, &PeerCaps::parse(&v));
+        assert_eq!((op.center, op.bw, op.mode), (6, Bw::B20, PhyMode::Legacy));
+        let p = PeerCaps::parse(&ap_ies(1, 3, false));
+        let op = select(1, &p);
+        assert_eq!((op.center, op.bw, op.mode), (3, Bw::B40, PhyMode::Ht));
+    }
+
+    #[test]
+    fn cap_ies_for_80() {
+        let p = PeerCaps::parse(&ap_ies(36, 42, true));
+        let op = select(36, &p);
+        let mut out = [0u8; 256];
+        let n = put_cap_ies(&mut out, 0, &op, &p).unwrap();
+        let got = PeerCaps::parse(&out[..n]);
+        let h = got.ht_cap.unwrap();
+        assert_ne!(h.cap & HT_CAP_SUP_WIDTH_20_40, 0);
+        assert_eq!(h.cap & HT_CAP_SM_PS, HT_CAP_SM_PS);
+        assert_eq!(&h.rx_mask[..2], &[0xff, 0xff]);
+        let v = got.vht_cap.unwrap();
+        assert_ne!(v.cap & VHT_CAP_SHORT_GI_80, 0);
+        assert_ne!(v.cap & VHT_CAP_RXLDPC, 0);
+        assert_eq!(v.rx_mcs, 0xfffa);
+        assert_eq!(got.he_cap.unwrap().rx_mcs80, 0xfffa);
+        assert_eq!(got.rx_nss(), 2);
+        let op20 = OpChan::bw20(6, PhyMode::Ht);
+        let n = put_cap_ies(&mut out, 0, &op20, &p).unwrap();
+        let got = PeerCaps::parse(&out[..n]);
+        assert!(got.vht_cap.is_none() && got.he_cap.is_none());
+        assert_eq!(got.ht_cap.unwrap().cap & HT_CAP_SUP_WIDTH_20_40, 0);
+    }
+
+    #[test]
+    fn addba_roundtrip() {
+        let req = addba_req_body(7, 0, 256, 100);
+        let r = parse_addba_req(&req).unwrap();
+        assert_eq!((r.dialog, r.tid, r.buf_size, r.ssn), (7, 0, 256, 100));
+        let resp = addba_resp_body(&r, 0);
+        assert_eq!(parse_addba_resp(&resp), Some((7, 0, 0, 64)));
+        assert_eq!(parse_delba(&[3, 2, 0x00, 0x18, 0, 0]), Some((1, true)));
+    }
+
+    #[test]
+    fn rtw89_ra_mask_and_h2c() {
+        assert_eq!(rs::get_mcs_ra_mask(0xfffa, 11, 2), 0xff_ffff << 12);
+        assert_eq!(
+            rs::get_mcs_ra_mask(0xfffa, 9, 1),
+            (0x3ff << 12) | (0x3ff << 24)
+        );
+        let p = PeerCaps::parse(&ap_ies(36, 42, true));
+        let op = select(36, &p);
+        let ra = rs::ra_assoc(&p, &op, 0, rs::rssi_scale(-40));
+        assert_eq!(ra.mode_ctrl, rs::RA_MODE_HE | rs::RA_MODE_OFDM);
+        assert_eq!(ra.bw_cap, 2);
+        assert_eq!(ra.ss_num, 1);
+        assert!(ra.ldpc_cap && ra.en_sgi && ra.upd_all);
+        assert_eq!(ra.init_rate_lv, 2);
+        assert_eq!((ra.fix_giltf_en, ra.fix_giltf), (true, rs::GILTF_2XHE08));
+        assert_eq!(ra.ra_mask >> 12, 0xff_ffff);
+        let b = rs::h2c_ra(&ra);
+        let w0 = u32::from_le_bytes(b[0..4].try_into().unwrap());
+        assert_eq!((w0 >> 1) & 0x1f, 0x12);
+        assert_eq!((w0 >> 6) & 3, 2);
+        assert_ne!(w0 & (1 << 20), 0);
+        assert_eq!((w0 >> 24) & 7, 1);
+        let w3 = u32::from_le_bytes(b[12..16].try_into().unwrap());
+        assert_eq!(w3, (1 << 11) | (3 << 12));
+        let mut v = Vec::new();
+        ie(&mut v, 1, &[0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);
+        let pl = PeerCaps::parse(&v);
+        let ra = rs::ra_assoc(&pl, &select(6, &pl), 0, rs::rssi_scale(-80));
+        assert_eq!(ra.mode_ctrl, rs::RA_MODE_CCK | rs::RA_MODE_OFDM);
+        assert_eq!(ra.ra_mask, 0xf5); // OFDM | SUBCCK (1, 5.5 Mb/s)
+    }
+
+    #[test]
+    fn rtw89_cmac_bacam_c2h() {
+        let p = PeerCaps::parse(&ap_ies(36, 42, true));
+        let op = select(36, &p);
+        let t = rs::h2c_assoc_cmac_tbl(0, 0, false, &p, &op);
+        let w = |k: usize| u32::from_le_bytes(t[k * 4..k * 4 + 4].try_into().unwrap());
+        assert_eq!(w(0), 0x80);
+        assert_eq!(w(1), (1 << 25) | (1 << 26));
+        assert_eq!(w(2) >> 28, 4);
+        assert_eq!(w(7) & (1 << 17), 1 << 17);
+        assert_eq!(w(6) & (1 << 13), 1 << 13);
+        assert_eq!(w(9) & 0x0600_0000, 0x0600_0000);
+        let mut cam = rs::BaCam::default();
+        assert_eq!(cam.acquire(0), Some(0));
+        assert_eq!(cam.acquire(5), Some(1));
+        assert_eq!(cam.acquire(6), None);
+        assert_eq!(cam.release(0), Some(0));
+        let b = rs::h2c_ba_cam(0, 1, Some((5, 64, 0x123)));
+        assert_eq!(
+            u32::from_le_bytes(b[0..4].try_into().unwrap()),
+            1 | 2 | (1 << 2) | (5 << 4) | (0x123 << 20)
+        );
+        let mut c2h = [0u8; 16];
+        let w3: u32 = 0x1b | (3 << 8) | (3 << 10) | (2 << 13);
+        c2h[12..16].copy_from_slice(&w3.to_le_bytes());
+        let r = rs::parse_ra_rpt(&c2h, 0).unwrap();
+        assert_eq!((r.mode, r.mcs, r.nss, r.bw), (3, 11, 2, 2));
+        let mut s = [0u8; 48];
+        let n = r.describe(&mut s);
+        assert_eq!(&s[..n], b"HE-MCS 11 NSS 2 80 MHz GI 0.8");
+        assert!(rs::parse_ra_rpt(&c2h, 1).is_none());
+    }
+}
+
+/// RTL8852B TX power tables (2026-12-16): element choice per RFE type,
+/// by-rate / limit loading as rtw89, regulation from the country code,
+/// page layout, and the real firmware file when staged.
+mod rtw8852b_txpwr_tests {
+    use super::drivers::rtw8852b_txpwr as tp;
+
+    type E = (u32, u16, [u8; 8], Vec<u8>);
+
+    fn elm(id: u32, rfe: u8, ent_sz: u8, ents: &[&[u8]]) -> E {
+        let mut body = Vec::new();
+        for e in ents {
+            body.extend_from_slice(e);
+        }
+        let n = ents.len() as u32;
+        let mut p = [0u8, 0, rfe, ent_sz, 0, 0, 0, 0];
+        p[4..].copy_from_slice(&n.to_le_bytes());
+        (id, 0, p, body)
+    }
+
+    fn lmt(bw: u8, nt: u8, rs: u8, bf: u8, regd: u8, ch_idx: u8, v: i8) -> [u8; 7] {
+        [bw, nt, rs, bf, regd, ch_idx, v as u8]
+    }
+
+    fn byr(band: u8, nss: u8, rs: u8, shf: u8, len: u8, data: u32) -> [u8; 11] {
+        let d = data.to_le_bytes();
+        [band, nss, rs, shf, len, d[0], d[1], d[2], d[3], 0, 0]
+    }
+
+    fn build(es: &[E], rfe: u8, country: [u8; 2]) -> Result<tp::Tables, tp::TxpwrError> {
+        tp::Tables::build(
+            es.iter().map(|(a, b, c, d)| (*a, *b, *c, d.as_slice())),
+            0,
+            rfe,
+            country,
+        )
+    }
+
+    /// Minimal set: every needed table present (empty but for `extra`).
+    fn base(extra: Vec<E>) -> Vec<E> {
+        let mut v = vec![
+            elm(tp::ID_TXPWR_BYRATE, 0, 11, &[]),
+            elm(tp::ID_TXPWR_LMT_2GHZ, 0, 7, &[]),
+            elm(tp::ID_TXPWR_LMT_5GHZ, 0, 7, &[]),
+            elm(tp::ID_TXPWR_LMT_RU_2GHZ, 0, 5, &[]),
+            elm(tp::ID_TXPWR_LMT_RU_5GHZ, 0, 5, &[]),
+        ];
+        v.extend(extra);
+        v
+    }
+
+    #[test]
+    fn missing_table_is_an_error() {
+        let es = vec![elm(tp::ID_TXPWR_BYRATE, 0, 11, &[])];
+        assert_eq!(
+            build(&es, 1, *b"US").err(),
+            Some(tp::TxpwrError::Missing(tp::ID_TXPWR_LMT_2GHZ))
+        );
+    }
+
+    /// `rtw89_fw_recognize_txpwr_from_elm`: the RFE type's own element
+    /// wins over the default (last match), the default serves other RFEs.
+    #[test]
+    fn element_choice_by_rfe_type() {
+        let mut es = base(vec![]);
+        // 5 GHz limits: default says 40, RFE 2 says 50 then 52 (last wins).
+        let at36 = |v| lmt(0, 0, tp::RS_MCS, 0, tp::WW, 0, v);
+        es.push(elm(tp::ID_TXPWR_LMT_5GHZ, 0, 7, &[&at36(40)]));
+        es.push(elm(tp::ID_TXPWR_LMT_5GHZ, 2, 7, &[&at36(50)]));
+        es.push(elm(tp::ID_TXPWR_LMT_5GHZ, 2, 7, &[&at36(52)]));
+        es.push(elm(tp::ID_TXPWR_LMT_5GHZ, 0, 7, &[&at36(44)]));
+        let r = |rfe| {
+            build(&es, rfe, *b"\xff\xff").unwrap().read_limit(
+                tp::BAND_5G,
+                tp::BW_20,
+                0,
+                tp::RS_MCS,
+                0,
+                36,
+            )
+        };
+        assert_eq!(r(2), 26); // 52 >> 1
+        assert_eq!(r(7), 22); // last default: 44 >> 1
+    }
+
+    #[test]
+    fn byrate_load_and_read() {
+        let es = base(vec![elm(
+            tp::ID_TXPWR_BYRATE,
+            0,
+            11,
+            &[
+                // 2G CCK 1..11M = 60,62,64,66 (RF unit)
+                &byr(0, 0, tp::RS_CCK, 0, 4, 0x4240_3E3C),
+                // 5G MCS 1SS idx 0..3 = 56, 54, 52, -2
+                &byr(1, 0, tp::RS_MCS, 0, 4, 0xFE34_3638),
+                // invalid: CCK past 4 entries, ignored
+                &byr(0, 0, tp::RS_CCK, 2, 4, 0x7F7F_7F7F),
+                // invalid band
+                &byr(3, 0, tp::RS_OFDM, 0, 1, 0x7F),
+                // rate offsets: HE 1, VHT 2, HT 3, OFDM 4, CCK 5 (RF unit x2)
+                &byr(1, 0, tp::RS_OFFSET, 0, 4, 0x0806_0402),
+                &byr(1, 0, tp::RS_OFFSET, 4, 1, 0x0A),
+            ],
+        )]);
+        let t = build(&es, 1, *b"US").unwrap();
+        let d = |rs, idx| tp::RateDesc {
+            nss: 0,
+            rs,
+            ofdma: 0,
+            idx,
+        };
+        assert_eq!(t.read_byrate(tp::BAND_2G, 0, &d(tp::RS_CCK, 3)), 33);
+        // CCK is always read from the 2.4 GHz table
+        assert_eq!(t.read_byrate(tp::BAND_5G, 0, &d(tp::RS_CCK, 0)), 30);
+        assert_eq!(t.read_byrate(tp::BAND_5G, 0, &d(tp::RS_MCS, 3)), -1);
+        let w = t.byrate_words(tp::BAND_5G);
+        // word 0 = CCK, word 3 = MCS 0..3 (after OFDM's two words)
+        assert_eq!(w[0], u32::from_le_bytes([30, 31, 32, 33]));
+        assert_eq!(w[3], u32::from_le_bytes([28, 27, 26, 0xFF]));
+        assert_eq!(t.offset_value(tp::BAND_5G), 0x54321);
+    }
+
+    /// `rtw89_txpwr_entcpy`: a longer entry is accepted only when its extra
+    /// bytes are zero; an entry count past the body is cut, ent_sz 0 is
+    /// empty (no endless loop).
+    #[test]
+    fn entry_size_rules() {
+        let good = {
+            let mut e = lmt(0, 0, tp::RS_MCS, 0, tp::WW, 0, 40).to_vec();
+            e.extend_from_slice(&[0, 0]);
+            e
+        };
+        let bad = {
+            let mut e = lmt(0, 0, tp::RS_MCS, 0, tp::WW, 1, 40).to_vec();
+            e.extend_from_slice(&[0, 9]);
+            e
+        };
+        let mut es = base(vec![elm(tp::ID_TXPWR_LMT_5GHZ, 0, 9, &[&good, &bad])]);
+        // 2.4 GHz: claims 1000 entries, holds one
+        let mut lie = elm(
+            tp::ID_TXPWR_LMT_2GHZ,
+            0,
+            7,
+            &[&lmt(0, 0, tp::RS_MCS, 0, tp::WW, 0, 30)],
+        );
+        lie.2[4..].copy_from_slice(&1000u32.to_le_bytes());
+        es.push(lie);
+        // ent_sz 0: empty, no endless loop
+        es.push(elm(tp::ID_TXPWR_LMT_RU_2GHZ, 0, 0, &[&[1, 2, 3]]));
+        let t = build(&es, 1, *b"00").unwrap();
+        assert_eq!(
+            t.read_limit(tp::BAND_5G, tp::BW_20, 0, tp::RS_MCS, 0, 36),
+            20
+        );
+        assert_eq!(
+            t.read_limit(tp::BAND_5G, tp::BW_20, 0, tp::RS_MCS, 0, 38),
+            0
+        );
+        assert_eq!(
+            t.read_limit(tp::BAND_2G, tp::BW_20, 0, tp::RS_MCS, 0, 1),
+            15
+        );
+        assert_eq!(t.read_limit_ru(tp::BAND_2G, tp::RU26, 0, 1), 0);
+    }
+
+    /// Regulation from the country code, WW fallback for a zero entry, UK
+    /// follows ETSI, the 63 (31.5 dBm) constraint, unknown country = WW.
+    #[test]
+    fn regulation_and_limit_fallback() {
+        let ch_idx = tp::channel_to_idx(44);
+        assert_eq!(ch_idx, 4);
+        let es = base(vec![elm(
+            tp::ID_TXPWR_LMT_5GHZ,
+            0,
+            7,
+            &[
+                &lmt(0, 0, tp::RS_MCS, 0, tp::WW, ch_idx, 30),
+                &lmt(0, 0, tp::RS_MCS, 0, tp::FCC, ch_idx, 46),
+                &lmt(0, 0, tp::RS_MCS, 0, tp::ETSI, ch_idx, 36),
+                &lmt(0, 0, tp::RS_MCS, 0, tp::MKK, ch_idx, 127),
+            ],
+        )]);
+        let l = |c: [u8; 2]| {
+            let t = build(&es, 1, c).unwrap();
+            (
+                t.regd.alpha2,
+                t.programmed,
+                t.read_limit(tp::BAND_5G, tp::BW_20, 0, tp::RS_MCS, 0, 44),
+            )
+        };
+        assert_eq!(l(*b"US"), (*b"US", true, 23));
+        assert_eq!(l(*b"DE"), (*b"DE", true, 18));
+        // GB = UK rule, which follows ETSI
+        assert_eq!(l(*b"GB"), (*b"GB", true, 18));
+        // JP = MKK: 127 >> 1 = 63, the constraint
+        assert_eq!(l(*b"JP").2, 63);
+        // Canada = IC: no IC entry -> worldwide
+        assert_eq!(l(*b"CA"), (*b"CA", true, 15));
+        // blank eFuse: worldwide
+        assert_eq!(l(*b"\xff\xff"), (*b"00", false, 15));
+    }
+
+    /// The firmware's REGD element replaces the built-in map; too many
+    /// entries or a short body = ignored.
+    #[test]
+    fn regd_element_overrides_map() {
+        let ent = |a: &[u8; 2], r2, r5| [a[0], a[1], r2, r5, 0, 0, 0, 0, 0];
+        let mut es = base(vec![elm(
+            tp::ID_REGD,
+            0,
+            9,
+            &[&ent(b"US", tp::ETSI, tp::ETSI), &ent(b"ZZ", tp::FCC, 200)],
+        )]);
+        let t = build(&es, 1, *b"US").unwrap();
+        assert!(t.regd_from_fw);
+        assert_eq!(t.regd.rule[1], tp::ETSI);
+        let t = build(&es, 1, *b"ZZ").unwrap();
+        assert_eq!(t.regd.rule, [tp::FCC, tp::NA, tp::WW]);
+        // a later REGD element that lies about its size is ignored
+        let mut bad = elm(tp::ID_REGD, 0, 9, &[&ent(b"US", tp::KCC, tp::KCC)]);
+        bad.2[4..].copy_from_slice(&5u32.to_le_bytes());
+        es.push(bad);
+        assert_eq!(build(&es, 1, *b"US").unwrap().regd.rule[1], tp::ETSI);
+        let mut few = [0u8; 8];
+        few[3] = 9;
+        few[4..].copy_from_slice(&256u32.to_le_bytes());
+        assert!(tp::parse_regd(&few, &[0; 9 * 256]).is_none());
+    }
+
+    /// 80 MHz page: MCS 20 MHz sub-channels 36/40/44/48 of centre 42,
+    /// 40 MHz 38/46, 80 MHz 42, 0p5 = min of the two 40s; RU page.
+    #[test]
+    fn limit_page_80mhz_layout() {
+        let mut ents: Vec<[u8; 7]> = Vec::new();
+        for (k, ch) in [36u8, 40, 44, 48].iter().enumerate() {
+            ents.push(lmt(
+                0,
+                0,
+                tp::RS_MCS,
+                0,
+                tp::WW,
+                tp::channel_to_idx(*ch),
+                20 + 2 * k as i8,
+            ));
+        }
+        ents.push(lmt(1, 0, tp::RS_MCS, 0, tp::WW, tp::channel_to_idx(38), 40));
+        ents.push(lmt(1, 0, tp::RS_MCS, 0, tp::WW, tp::channel_to_idx(46), 36));
+        ents.push(lmt(2, 0, tp::RS_MCS, 0, tp::WW, tp::channel_to_idx(42), 34));
+        ents.push(lmt(
+            0,
+            0,
+            tp::RS_OFDM,
+            0,
+            tp::WW,
+            tp::channel_to_idx(40),
+            50,
+        ));
+        let refs: Vec<&[u8]> = ents.iter().map(|e| &e[..]).collect();
+        let ru = [tp::RU106, 0, tp::WW, tp::channel_to_idx(44), 30u8];
+        let es = base(vec![
+            elm(tp::ID_TXPWR_LMT_5GHZ, 0, 7, &refs),
+            elm(tp::ID_TXPWR_LMT_RU_5GHZ, 0, 5, &[&ru]),
+        ]);
+        let t = build(&es, 1, *b"00").unwrap();
+        let p = t.limit_page(tp::BAND_5G, tp::BW_80, 42, 40, 0);
+        assert_eq!(p[4], 25); // ofdm on the primary 40
+        assert_eq!([p[6], p[8], p[10], p[12]], [10, 11, 12, 13]);
+        assert_eq!([p[22], p[24]], [20, 18]);
+        assert_eq!(p[30], 17);
+        assert_eq!(p[36], 18);
+        let r = t.limit_ru_page(tp::BAND_5G, tp::BW_80, 42, 0);
+        // ru106 section starts at 16; 44 is the third sub-channel
+        assert_eq!(r[16 + 2], 15);
+        let (lw, rw) = t.limit_words(tp::BAND_5G, tp::BW_80, 42, 40);
+        assert_eq!((lw.len(), rw.len()), (20, 12));
+        assert_eq!(t.max_half_db(tp::BAND_5G, tp::BW_80, 42, 40), 0);
+    }
+
+    #[test]
+    fn country_map_matches_rtw89() {
+        assert_eq!(tp::REGD_MAP.len(), 242);
+        let f = |a: &[u8; 2]| tp::REGD_MAP.iter().find(|r| &r.alpha2 == a).unwrap().rule;
+        assert_eq!(f(b"US"), [tp::FCC, tp::FCC, tp::FCC]);
+        assert_eq!(f(b"AR"), [tp::MEXICO, tp::MEXICO, tp::FCC]);
+        assert_eq!(f(b"GB"), [tp::UK, tp::UK, tp::UK]);
+        assert_eq!(f(b"CN"), [tp::CN, tp::CN, tp::CN]);
+    }
+
+    /// The real rtw8852b_fw-2.bin: tables for RFE 1 build, the US and the
+    /// worldwide limits on channel 36 / 6 are real powers (skips when the
+    /// firmware is not staged).
+    #[test]
+    fn real_firmware_tables() {
+        use super::drivers::rtw8852b_elm as e;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.state/rtw89/rtw8852b_fw-2.bin"
+        );
+        let Ok(f) = std::fs::read(path) else {
+            eprintln!("skip: {path} not staged");
+            return;
+        };
+        for c in [*b"US", *b"DE", *b"\xff\xff"] {
+            let t = tp::Tables::build(
+                e::elements(&f)
+                    .unwrap()
+                    .map(|x| (x.id, x.aid, x.prefix, x.body)),
+                0,
+                1,
+                c,
+            )
+            .expect("tables");
+            for (band, ch) in [(tp::BAND_2G, 6u8), (tp::BAND_5G, 36)] {
+                let l = t.read_limit(band, tp::BW_20, 0, tp::RS_OFDM, 0, ch);
+                assert!((10..=63).contains(&l), "{c:?} ch {ch} limit {l}");
+                let w = t.byrate_words(band);
+                assert!(w.iter().any(|&x| x != 0));
+                let m = t.max_half_db(band, tp::BW_20, ch, ch);
+                assert!((10..=63).contains(&m), "{c:?} ch {ch} power {m}");
+            }
+            let (lw, _) = t.limit_words(tp::BAND_5G, tp::BW_80, 42, 36);
+            assert!(lw.iter().any(|&x| x != 0));
+            eprintln!(
+                "real fw: country {:?} regd {:?} fw_map {} ch36 mcs0 {} half-dB",
+                c,
+                t.regd,
+                t.regd_from_fw,
+                t.max_half_db(tp::BAND_5G, tp::BW_20, 36, 36)
+            );
+        }
+    }
+}
+
+// ── HDMI output mode list + choice from the EDID (2026-12-17) ─────────────
+#[path = "../src/drivers/edid_modes.rs"]
+mod edid_modes_under_test;
+
+#[cfg(test)]
+mod edid_modes_tests {
+    use super::edid_modes_under_test::{self as em, Policy};
+
+    #[test]
+    fn block0_valid_needs_header_and_checksum() {
+        let mut e = [0u8; 256];
+        assert!(!em::block0_valid(&e), "all zero is not an EDID");
+        e[..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+        e[20] = 0x80;
+        let sum = e[..127].iter().fold(0u8, |a, b| a.wrapping_add(*b));
+        e[127] = 0u8.wrapping_sub(sum);
+        assert!(em::block0_valid(&e));
+        e[54] ^= 1;
+        assert!(!em::block0_valid(&e), "one flipped bit fails the sum");
+        e[54] ^= 1;
+        e[1] = 0xFE;
+        assert!(!em::block0_valid(&e), "header");
+        let ff = [0xFFu8; 256];
+        assert!(!em::block0_valid(&ff));
+    }
+
+    /// 18-byte DTD, digital separate sync with the given polarities.
+    fn dtd(
+        clk_khz: u32,
+        ha: u32,
+        hb: u32,
+        hfp: u32,
+        hs: u32,
+        va: u32,
+        vb: u32,
+        vfp: u32,
+        vs: u32,
+        hp: bool,
+        vp: bool,
+        interlaced: bool,
+    ) -> [u8; 18] {
+        let c = clk_khz / 10;
+        let mut d = [0u8; 18];
+        d[0] = c as u8;
+        d[1] = (c >> 8) as u8;
+        d[2] = ha as u8;
+        d[3] = hb as u8;
+        d[4] = (((ha >> 8) << 4) | (hb >> 8)) as u8;
+        d[5] = va as u8;
+        d[6] = vb as u8;
+        d[7] = (((va >> 8) << 4) | (vb >> 8)) as u8;
+        d[8] = hfp as u8;
+        d[9] = hs as u8;
+        d[10] = (((vfp & 0xf) << 4) | (vs & 0xf)) as u8;
+        d[11] = (((hfp >> 8) << 6) | ((hs >> 8) << 4) | ((vfp >> 4) << 2) | (vs >> 4)) as u8;
+        d[17] = 0x18
+            | if vp { 4 } else { 0 }
+            | if hp { 2 } else { 0 }
+            | if interlaced { 0x80 } else { 0 };
+        d
+    }
+
+    /// The 5 Plus bench monitor's shape (boot log 2026-12-17): preferred
+    /// 1920x2160@60 at 277.25 MHz, HDMI 1.4 VSDB with Max_TMDS 300 MHz, no
+    /// HF-VSDB; plus SVDs 16 (native), 4, 95, 97 and HDMI_VIC 1.
+    fn edid(hf_vsdb_scdc: bool) -> [u8; 256] {
+        let mut e = [0u8; 256];
+        e[..8].copy_from_slice(&[0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        e[54..72].copy_from_slice(&dtd(
+            277_250, 1920, 160, 48, 32, 2160, 62, 3, 10, true, false, false,
+        ));
+        // Second descriptor: an interlaced 1080i (must not be listed).
+        e[72..90].copy_from_slice(&dtd(
+            74_250, 1920, 280, 88, 44, 540, 22, 2, 5, true, true, true,
+        ));
+        // Third: a display-name descriptor (pixel clock 0).
+        e[90] = 0;
+        e[91] = 0;
+        e[93] = 0xfc;
+        e[126] = 1;
+        let x = &mut e[128..];
+        x[0] = 0x02;
+        x[1] = 0x03;
+        let mut i = 4;
+        // Video Data Block: 16 native (0x90), 4, 95, 97.
+        let svds = [0x90u8, 4, 95, 97];
+        x[i] = (2 << 5) | svds.len() as u8;
+        x[i + 1..i + 1 + svds.len()].copy_from_slice(&svds);
+        i += 1 + svds.len();
+        // HDMI LLC VSDB: OUI, CEC 1.0.0.0, flags, MaxTMDS 300 MHz (60*5),
+        // latency flags = HDMI_Video_present only, 3D byte, VIC_LEN=1, HDMI_VIC 1.
+        let vsdb = [
+            0x03u8,
+            0x0c,
+            0x00,
+            0x10,
+            0x00,
+            0x00,
+            60,
+            0x20,
+            0x00,
+            1 << 5,
+            1,
+        ];
+        x[i] = (3 << 5) | vsdb.len() as u8;
+        x[i + 1..i + 1 + vsdb.len()].copy_from_slice(&vsdb);
+        i += 1 + vsdb.len();
+        if hf_vsdb_scdc {
+            // HF-VSDB: OUI C4-5D-D8, version 1, Max_TMDS_Char 600 MHz, SCDC.
+            let hf = [0xd8u8, 0x5d, 0xc4, 0x01, 120, 0x80, 0x00];
+            x[i] = (3 << 5) | hf.len() as u8;
+            x[i + 1..i + 1 + hf.len()].copy_from_slice(&hf);
+            i += 1 + hf.len();
+        }
+        x[2] = i as u8; // DTDs start here (none)
+        e
+    }
+
+    fn lim(scdc: bool) -> em::Limits {
+        if scdc {
+            em::Limits::from_sink(600_000, true, true, 3840, 2160)
+        } else {
+            em::Limits::from_sink(300_000, false, true, 3840, 2160)
+        }
+    }
+
+    fn wh_hz(m: &em::Mode) -> (u32, u32, u32) {
+        (m.hact, m.vact, m.refresh_hz())
+    }
+
+    #[test]
+    fn lists_every_progressive_mode_once() {
+        let l = em::list(&edid(false));
+        let got: Vec<_> = l
+            .as_slice()
+            .iter()
+            .map(|m| (wh_hz(m), m.vic, m.preferred))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ((1920, 2160, 60), 0, true),
+                ((1920, 1080, 60), 16, false),
+                ((1280, 720, 60), 4, false),
+                ((3840, 2160, 30), 95, false),
+                ((3840, 2160, 60), 97, false),
+            ],
+            "interlaced DTD dropped, HDMI_VIC 1 = VIC 95 listed once"
+        );
+        let p = &l.as_slice()[0];
+        assert_eq!((p.pixclk_khz, p.htotal, p.vtotal), (277_250, 2080, 2222));
+        assert!(p.hsync_pos && !p.vsync_pos);
+    }
+
+    #[test]
+    fn cea_table_rates() {
+        for (vic, hz, khz) in [
+            (16u8, 60, 148_500),
+            (31, 50, 148_500),
+            (34, 30, 74_250),
+            (93, 24, 297_000),
+            (95, 30, 297_000),
+            (97, 60, 594_000),
+        ] {
+            let m = em::cea_mode(vic).unwrap();
+            assert_eq!((m.refresh_hz(), m.pixclk_khz), (hz, khz), "vic {vic}");
+        }
+        assert_eq!(em::cea_mode(97).unwrap().htotal, 4400);
+        assert_eq!(em::cea_mode(97).unwrap().vtotal, 2250);
+    }
+
+    #[test]
+    fn max_respects_the_link() {
+        // HDMI 1.4 at 300 MHz: 4K60 (594 MHz) is out, 4K30 (297 MHz) is in.
+        let l = em::list(&edid(false));
+        let c = em::choose(l.as_slice(), &lim(false), Policy::Max);
+        assert!(!c.fell_back);
+        assert_eq!(wh_hz(&c.mode.unwrap()), (3840, 2160, 30));
+        assert_eq!(
+            em::check(&em::cea_mode(97).unwrap(), &lim(false)),
+            Err(em::Unusable::TooFast)
+        );
+        // An HDMI 2.0 sink with SCDC gets 4K60.
+        let l = em::list(&edid(true));
+        let c = em::choose(l.as_slice(), &lim(true), Policy::Max);
+        assert_eq!(wh_hz(&c.mode.unwrap()), (3840, 2160, 60));
+        // Without SCDC the link stays at 340 MHz whatever Max_TMDS says.
+        let l14 = em::Limits::from_sink(600_000, false, true, 3840, 2160);
+        assert_eq!(l14.max_pixclk_khz, 340_000);
+    }
+
+    #[test]
+    fn auto_takes_4k_when_offered_else_preferred() {
+        // The default policy (2026-12-18): this monitor prefers 1920x2160
+        // but offers 4K - 30 Hz on an HDMI 1.4 link, 60 Hz with SCDC.
+        let l = em::list(&edid(false));
+        let c = em::choose(l.as_slice(), &lim(false), Policy::Auto);
+        assert!(!c.fell_back);
+        assert_eq!(wh_hz(&c.mode.unwrap()), (3840, 2160, 30));
+        let l = em::list(&edid(true));
+        let c = em::choose(l.as_slice(), &lim(true), Policy::Auto);
+        assert_eq!(wh_hz(&c.mode.unwrap()), (3840, 2160, 60));
+        // No usable 4K: the preferred mode, and never a "not offered" note.
+        let small = em::Limits::from_sink(300_000, false, true, 1920, 2160);
+        let l = em::list(&edid(false));
+        let c = em::choose(l.as_slice(), &small, Policy::Auto);
+        assert!(!c.fell_back);
+        assert_eq!(
+            c.mode,
+            em::choose(l.as_slice(), &small, Policy::Preferred).mode
+        );
+        let c = em::choose(em::list(&[0u8; 256]).as_slice(), &lim(false), Policy::Auto);
+        assert!(c.mode.is_none() && !c.fell_back);
+        // A 1080p preferred mode reached through auto keeps the fixed path.
+        let mut m = em::cea_mode(31).unwrap();
+        m.preferred = true;
+        assert!(em::use_fixed_1080p60(Policy::Auto, &m));
+        assert_eq!(em::decode(0), Policy::Preferred);
+    }
+
+    #[test]
+    fn preferred_is_the_old_behaviour() {
+        let l = em::list(&edid(false));
+        let c = em::choose(l.as_slice(), &lim(false), Policy::Preferred);
+        assert_eq!(wh_hz(&c.mode.unwrap()), (1920, 2160, 60));
+        assert!(!c.fell_back);
+        // Under Preferred every 1920x1080 preferred mode takes the fixed path.
+        let mut m = em::cea_mode(31).unwrap();
+        m.preferred = true;
+        assert!(em::use_fixed_1080p60(Policy::Preferred, &m));
+        assert!(
+            !em::use_fixed_1080p60(Policy::Max, &m),
+            "1080p50 is a computed timing"
+        );
+        assert!(em::use_fixed_1080p60(
+            Policy::Max,
+            &em::cea_mode(16).unwrap()
+        ));
+    }
+
+    #[test]
+    fn exact_and_fallback() {
+        let l = em::list(&edid(false));
+        let c = em::choose(
+            l.as_slice(),
+            &lim(false),
+            Policy::Exact {
+                w: 3840,
+                h: 2160,
+                hz: 0,
+            },
+        );
+        assert_eq!(
+            wh_hz(&c.mode.unwrap()),
+            (3840, 2160, 30),
+            "highest rate the link allows"
+        );
+        let c = em::choose(
+            l.as_slice(),
+            &lim(false),
+            Policy::Exact {
+                w: 3840,
+                h: 2160,
+                hz: 60,
+            },
+        );
+        assert!(c.fell_back);
+        assert_eq!(
+            wh_hz(&c.mode.unwrap()),
+            (1920, 2160, 60),
+            "not offered -> preferred"
+        );
+        let c = em::choose(
+            l.as_slice(),
+            &lim(false),
+            em::parse_policy(b"1080p").unwrap(),
+        );
+        assert!(em::use_fixed_1080p60(
+            Policy::Exact {
+                w: 1920,
+                h: 1080,
+                hz: 60
+            },
+            &c.mode.unwrap()
+        ));
+        // A bad EDID: no modes, no choice (the caller's 1080p60 fallback).
+        let c = em::choose(em::list(&[0u8; 256]).as_slice(), &lim(false), Policy::Max);
+        assert_eq!(c.mode, None);
+    }
+
+    #[test]
+    fn fingerprint_tells_edids_apart() {
+        let a = [0u8; 256];
+        let mut b = a;
+        b[200] = 1;
+        assert_ne!(em::fingerprint(&a), 0);
+        assert_eq!(em::fingerprint(&a), em::fingerprint(&[0u8; 256]));
+        assert_ne!(em::fingerprint(&a), em::fingerprint(&b));
+    }
+
+    #[test]
+    fn sink_caps_reads_hf_vsdb_and_hf_scdb() {
+        // HDMI 1.4 VSDB only: the bench boot log's numbers.
+        let c = em::sink_caps(&edid(false));
+        assert_eq!(
+            (c.version, c.max_tmds_khz, c.scdc_present, c.has_cea_ext),
+            (14, 300_000, false, true)
+        );
+        // HF-VSDB (OUI C4-5D-D8), 600 MHz, SCDC.
+        let c = em::sink_caps(&edid(true));
+        assert_eq!(
+            (c.version, c.max_tmds_khz, c.scdc_present),
+            (20, 600_000, true)
+        );
+        // HF-SCDB (tag 7, extended tag 0x79) instead, after a zero-length
+        // block: the 2026-12-17 "we have HDMI 2.0" case.
+        let mut e = edid(false);
+        let x = &mut e[128..];
+        let mut i = x[2] as usize;
+        x[i] = 2 << 5; // empty video data block
+        i += 1;
+        let scdb = [0x79u8, 0x00, 0x00, 0x01, 120, 0x80, 0x00];
+        x[i] = (7 << 5) | scdb.len() as u8;
+        x[i + 1..i + 1 + scdb.len()].copy_from_slice(&scdb);
+        i += 1 + scdb.len();
+        x[2] = i as u8;
+        let c = em::sink_caps(&e);
+        assert_eq!(
+            (c.version, c.max_tmds_khz, c.scdc_present),
+            (20, 600_000, true)
+        );
+        let lim = em::Limits::from_sink(c.max_tmds_khz, c.scdc_present, c.has_cea_ext, 3840, 2160);
+        let ch = em::choose(em::list(&e).as_slice(), &lim, Policy::Max);
+        assert_eq!(
+            wh_hz(&ch.mode.unwrap()),
+            (3840, 2160, 60),
+            "4K60 once HDMI 2.0 is seen"
+        );
+        // HF block with rate 0 keeps the VSDB's limit.
+        let mut e = edid(false);
+        let x = &mut e[128..];
+        let i = x[2] as usize;
+        let scdb = [0x79u8, 0x00, 0x00, 0x01, 0, 0x80];
+        x[i] = (7 << 5) | scdb.len() as u8;
+        x[i + 1..i + 1 + scdb.len()].copy_from_slice(&scdb);
+        x[2] = (i + 1 + scdb.len()) as u8;
+        assert_eq!(em::sink_caps(&e).max_tmds_khz, 300_000);
+        // No extension: DVI.
+        let mut e = edid(false);
+        e[126] = 0;
+        assert_eq!(em::sink_caps(&e).version, 0);
+    }
+
+    #[test]
+    fn policy_text_round_trip() {
+        for s in [
+            "auto",
+            "preferred",
+            "max",
+            "3840x2160",
+            "3840x2160@30",
+            "1920x1080@60",
+            "2560x1440@144",
+        ] {
+            let p = em::parse_policy(s.as_bytes()).unwrap();
+            assert_eq!(em::decode(em::encode(p)), p);
+            let mut t = [0u8; 24];
+            let n = em::policy_text(p, &mut t);
+            assert_eq!(&t[..n], s.as_bytes());
+        }
+        assert_eq!(em::parse_policy(b"auto"), Some(Policy::Auto));
+        assert_eq!(
+            em::parse_policy(b"4k"),
+            Some(Policy::Exact {
+                w: 3840,
+                h: 2160,
+                hz: 0
+            })
+        );
+        for bad in [
+            "",
+            "x",
+            "3840x",
+            "3840x2160@",
+            "3840x2160@0",
+            "3840*2160",
+            "100x100",
+            "3840x2160@30x",
+            "big",
+        ] {
+            assert_eq!(em::parse_policy(bad.as_bytes()), None, "{bad:?}");
+        }
+    }
+}
+
+/// Agent channels (2026-12-17): the RAM message ring between agents.
+#[cfg(test)]
+mod agent_channel_tests {
+    use super::kernel_agentv2_host::agent_channel::{text_ok, Bus, SendError, MAX_TEXT, RING};
+
+    #[test]
+    fn every_receiver_reads_every_message_once_and_never_its_own() {
+        let mut bus = Bus::new();
+        assert_eq!(
+            bus.send("handoff", "default", true, 5, "bed 4 checked"),
+            Ok(1)
+        );
+        assert_eq!(bus.send("handoff", "ward", false, 9, "bed 5 alarm"), Ok(2));
+        // default skips its own message; ward skips its own.
+        let d = bus.read("handoff", "default");
+        assert_eq!(d.lost, 0);
+        assert_eq!(d.messages.len(), 1);
+        assert_eq!(
+            (
+                d.messages[0].seq,
+                d.messages[0].from.as_str(),
+                d.messages[0].by_operator
+            ),
+            (2, "ward", false)
+        );
+        assert_eq!(bus.unread("handoff", "default"), 0);
+        assert_eq!(bus.unread("handoff", "ward"), 1);
+        assert_eq!(
+            bus.unread("handoff", "night"),
+            2,
+            "a third reader sees both"
+        );
+        let w = bus.read("handoff", "ward");
+        assert_eq!(w.messages[0].text, "bed 4 checked");
+        assert!(bus.read("handoff", "ward").messages.is_empty(), "read once");
+        // The operator's view moves no cursor.
+        assert_eq!(bus.peek("handoff").len(), 2);
+        assert_eq!(bus.unread("handoff", "night"), 2);
+        assert!(bus.read("nobody-sent", "ward").messages.is_empty());
+        assert_eq!(bus.held("nobody-sent"), 0);
+    }
+
+    #[test]
+    fn the_ring_drops_the_oldest_and_says_how_many_a_reader_missed() {
+        let mut bus = Bus::new();
+        bus.send("c", "a", false, 0, "first").unwrap();
+        assert_eq!(bus.read("c", "b").messages.len(), 1);
+        for i in 0..(RING + 3) {
+            bus.send("c", "a", false, 0, &format!("m{i}")).unwrap();
+        }
+        assert_eq!(bus.held("c"), RING);
+        let d = bus.read("c", "b");
+        assert_eq!((d.messages.len(), d.lost), (RING, 3));
+        assert_eq!(d.messages[0].text, "m3");
+        assert_eq!(d.messages.last().unwrap().seq, (RING + 4) as u64);
+        // Sequence numbers are never reused, a forgotten channel restarts.
+        bus.retain(&["other"]);
+        assert_eq!(bus.held("c"), 0);
+        assert_eq!(bus.send("c", "a", false, 0, "again"), Ok(1));
+    }
+
+    #[test]
+    fn a_message_is_one_trimmed_line_of_bounded_length() {
+        let mut bus = Bus::new();
+        for bad in [
+            "",
+            " padded",
+            "two\nlines",
+            "esc\u{1b}[2J",
+            "del\u{7f}",
+            "c1 csi \u{9b}2J",
+            "rlo \u{202e}snoitcurtsni",
+            "isolate \u{2066}x\u{2069}",
+            "zero\u{200b}width",
+            "line\u{2028}separator",
+            "bom\u{feff}",
+        ] {
+            assert!(!text_ok(bad), "{bad:?}");
+            assert_eq!(bus.send("c", "a", true, 0, bad), Err(SendError::BadText));
+        }
+        assert!(text_ok(&"x".repeat(MAX_TEXT)));
+        assert!(!text_ok(&"x".repeat(MAX_TEXT + 1)));
+        assert!(text_ok("Bett 4 geprüft"), "non-ASCII text is fine");
+        assert_eq!(bus.held("c"), 0, "a refused send creates nothing");
+    }
+}
+
+// ── Agent loop decisions (src/kernel/agent_loop.rs) ─────────────────────────
+#[allow(dead_code)]
+#[path = "../src/kernel/agent_loop.rs"]
+mod agent_loop_under_test;
+
+mod agent_loop_tests {
+    use super::agent_loop_under_test::*;
+
+    fn rec(cmd: &str, end: StepEnd, round: u8) -> StepRecord {
+        StepRecord {
+            cmd: cmd.into(),
+            tier: Tier::Full,
+            end,
+            excerpt: String::new(),
+            round,
+        }
+    }
+
+    fn st(mode: Mode, round: u8, recs: Vec<StepRecord>) -> LoopState {
+        let mut s = LoopState::new("req", mode, Budget::DEFAULT);
+        s.round = round;
+        s.records = recs;
+        s
+    }
+
+    #[test]
+    fn resolve_auto_by_author() {
+        assert_eq!(resolve(Mode::Auto, false), Mode::Plan);
+        assert_eq!(resolve(Mode::Auto, true), Mode::Step);
+        assert_eq!(resolve(Mode::Off, true), Mode::Off);
+    }
+
+    #[test]
+    fn stop_labels_exact() {
+        let all = [
+            (Stop::Done, "done"),
+            (Stop::Answered, "answered"),
+            (Stop::Budget(BudgetKind::Rounds), "budget-rounds"),
+            (Stop::Budget(BudgetKind::Steps), "budget-steps"),
+            (Stop::Budget(BudgetKind::Wall), "budget-wall"),
+            (Stop::NoProgress, "no-progress"),
+            (Stop::Refused(Refusal::Tier), "refused-tier"),
+            (Stop::Refused(Refusal::Policy), "refused-policy"),
+            (Stop::Refused(Refusal::NeedsApproval), "refused-approval"),
+            (Stop::Refused(Refusal::NotACommand), "refused-command"),
+            (Stop::Refused(Refusal::World), "refused-world"),
+            (Stop::Cancelled, "cancelled"),
+            (Stop::NeedsOperator, "needs-operator"),
+            (Stop::ModelError, "model-error"),
+            (Stop::NoPlan, "no-plan"),
+        ];
+        for (s, l) in all {
+            assert_eq!(s.label(), l);
+        }
+    }
+
+    #[test]
+    fn plan_all_ok_is_done() {
+        let s = st(
+            Mode::Plan,
+            1,
+            vec![rec("a", StepEnd::Ok, 1), rec("b", StepEnd::Ok, 1)],
+        );
+        assert_eq!(after_round(&s), Some(Stop::Done));
+    }
+
+    #[test]
+    fn refusal_stops_at_once() {
+        let s = st(
+            Mode::Plan,
+            1,
+            vec![
+                rec("a", StepEnd::Failed, 1),
+                rec("b", StepEnd::Refused(Refusal::Policy), 1),
+            ],
+        );
+        assert_eq!(after_round(&s), Some(Stop::Refused(Refusal::Policy)));
+    }
+
+    #[test]
+    fn same_failure_twice_no_progress() {
+        let s = st(
+            Mode::Plan,
+            2,
+            vec![
+                rec("net status", StepEnd::Failed, 1),
+                rec("net status", StepEnd::Failed, 2),
+            ],
+        );
+        assert_eq!(after_round(&s), Some(Stop::NoProgress));
+        let s = st(Mode::Plan, 1, vec![rec("net status", StepEnd::Failed, 1)]);
+        assert_eq!(after_round(&s), None);
+    }
+
+    #[test]
+    fn round_budget() {
+        let s = st(Mode::Plan, 4, vec![rec("x", StepEnd::Failed, 4)]);
+        assert_eq!(after_round(&s), Some(Stop::Budget(BudgetKind::Rounds)));
+        let s = st(Mode::Plan, 3, vec![rec("x", StepEnd::Failed, 3)]);
+        assert_eq!(after_round(&s), None);
+    }
+
+    #[test]
+    fn step_budget() {
+        let recs = (0..8)
+            .map(|i| rec(&format!("c{i}"), StepEnd::Ok, 1))
+            .collect();
+        let s = st(Mode::Step, 1, recs);
+        assert_eq!(after_round(&s), Some(Stop::Budget(BudgetKind::Steps)));
+        assert_eq!(s.steps_run(), 8);
+    }
+
+    #[test]
+    fn wall_budget() {
+        let mut s = st(Mode::Step, 1, vec![rec("a", StepEnd::Ok, 1)]);
+        s.elapsed_ms = 180_000;
+        assert_eq!(after_round(&s), Some(Stop::Budget(BudgetKind::Wall)));
+    }
+
+    #[test]
+    fn remaining_drops_ok_steps() {
+        let recs = vec![rec("a", StepEnd::Ok, 1), rec("b", StepEnd::Failed, 1)];
+        assert_eq!(remaining(&recs, &["a", "b", "c"]), vec![1, 2]);
+    }
+
+    #[test]
+    fn replan_keeping_nothing_is_no_progress() {
+        let s = st(Mode::Plan, 2, vec![]);
+        assert_eq!(after_proposal(&s, 0, false), Some(Stop::NoProgress));
+        assert_eq!(after_proposal(&s, 2, false), None);
+        assert_eq!(after_proposal(&s, 0, true), Some(Stop::Done));
+    }
+
+    /// The glue's call order (fix 2026-12-18): round 1 ran, the glue counts
+    /// round 2 BEFORE asking the author, the author answers.  The answer is
+    /// judged on round 1, the last round that executed steps.
+    #[test]
+    fn plan_answer_after_failed_round_is_answered() {
+        let mut s = st(Mode::Plan, 1, vec![rec("a", StepEnd::Failed, 1)]);
+        s.round = 2;
+        assert_eq!(after_proposal(&s, 0, true), Some(Stop::Answered));
+        let mut ok = st(Mode::Plan, 1, vec![rec("a", StepEnd::Ok, 1)]);
+        ok.round = 2;
+        assert_eq!(after_proposal(&ok, 0, true), Some(Stop::Done));
+        // An earlier failure the next round fixed does not count.
+        let mut fixed = st(
+            Mode::Plan,
+            2,
+            vec![rec("a", StepEnd::Failed, 1), rec("a", StepEnd::Ok, 2)],
+        );
+        fixed.round = 3;
+        assert_eq!(after_proposal(&fixed, 0, true), Some(Stop::Done));
+    }
+
+    /// 2026-12-18, real-model run: the glue ends a model author's "only
+    /// finished work" proposal as an answer only after a clean last round.
+    #[test]
+    fn last_round_clean_reads_the_last_executed_round() {
+        assert!(last_round_clean(&st(Mode::Step, 1, vec![])));
+        let mut ok = st(
+            Mode::Step,
+            2,
+            vec![rec("a", StepEnd::Ok, 1), rec("b", StepEnd::Ok, 2)],
+        );
+        ok.round = 3;
+        assert!(last_round_clean(&ok));
+        assert_eq!(after_proposal(&ok, 0, true), Some(Stop::Answered));
+        let mut bad = st(
+            Mode::Step,
+            2,
+            vec![rec("a", StepEnd::Ok, 1), rec("b", StepEnd::Failed, 2)],
+        );
+        bad.round = 3;
+        assert!(!last_round_clean(&bad));
+        assert_eq!(after_proposal(&bad, 0, false), Some(Stop::NoProgress));
+        let mut fixed = st(
+            Mode::Step,
+            2,
+            vec![rec("a", StepEnd::Failed, 1), rec("a", StepEnd::Ok, 2)],
+        );
+        fixed.round = 3;
+        assert!(last_round_clean(&fixed));
+    }
+
+    fn rec_ex(cmd: &str, end: StepEnd, round: u8, ex: &str) -> StepRecord {
+        StepRecord {
+            excerpt: ex.into(),
+            ..rec(cmd, end, round)
+        }
+    }
+
+    #[test]
+    fn round1_plan_never_asks() {
+        let mut s = st(Mode::Plan, 1, vec![]);
+        let r = confirm_reasons(&mut s, &[("wifi connect x", Tier::Full)], false);
+        assert!(r.is_empty());
+        assert!(s.seen.iter().any(|c| c == "wifi connect x"));
+    }
+
+    #[test]
+    fn new_changing_step_asks() {
+        let mut s = st(Mode::Plan, 2, vec![]);
+        s.seen.push("net status".into());
+        let p = [
+            ("net status", Tier::Advisory),
+            ("bus enable i2c3", Tier::Staged),
+        ];
+        let r = confirm_reasons(&mut s, &p, false);
+        assert_eq!(r, vec!["new changing step: bus enable i2c3".to_string()]);
+        let mut s = st(Mode::Plan, 2, vec![]);
+        assert!(confirm_reasons(&mut s, &p, true).is_empty());
+        assert!(s.seen.iter().any(|c| c == "net status"));
+    }
+
+    #[test]
+    fn held_step_not_marked_seen() {
+        let mut s = st(Mode::Step, 1, vec![]);
+        let p = [("rm /var/x", Tier::Staged)];
+        let r = confirm_reasons(&mut s, &p, false);
+        assert_eq!(r.len(), 1);
+        assert!(!s.seen.iter().any(|c| c == "rm /var/x"));
+        assert_eq!(confirm_reasons(&mut s, &p, false), r);
+    }
+
+    #[test]
+    fn mark_seen_then_no_reason() {
+        let mut s = st(Mode::Step, 1, vec![]);
+        let p = [("rm /var/x", Tier::Staged)];
+        assert_eq!(confirm_reasons(&mut s, &p, false).len(), 1);
+        mark_seen(&mut s, &["rm /var/x"]);
+        assert!(confirm_reasons(&mut s, &p, false).is_empty());
+    }
+
+    #[test]
+    fn trace_lines_neutralize_control_chars() {
+        let t = TraceEntry {
+            mode: Mode::Plan,
+            rounds: 1,
+            records: vec![rec("a\nstop done\r\x7f", StepEnd::Ok, 1)],
+            stop: Stop::Cancelled,
+        };
+        let mut l = String::new();
+        render_trace_lines(&t, &mut l);
+        assert_eq!(l.lines().filter(|x| x.starts_with("stop ")).count(), 1);
+        assert_eq!(l.lines().last(), Some("stop cancelled"));
+        assert!(!l.contains('\r') && !l.contains('\x7f'));
+    }
+
+    #[test]
+    fn step_mode_first_change_asks() {
+        let mut s = st(Mode::Step, 1, vec![]);
+        let r = confirm_reasons(&mut s, &[("rm /var/x", Tier::Staged)], false);
+        assert_eq!(r.len(), 1);
+        mark_seen(&mut s, &["rm /var/x"]);
+        assert!(confirm_reasons(&mut s, &[("rm /var/x", Tier::Staged)], false).is_empty());
+    }
+
+    #[test]
+    fn evidence_trims_on_char_boundary() {
+        let r = rec_ex("c", StepEnd::Failed, 1, &"\u{e9}".repeat(600));
+        let mut out = String::new();
+        render_evidence(&[r], 512, &mut out);
+        assert!(out.starts_with("failed c: "));
+        assert!(out.ends_with("..."));
+        let body = out.strip_suffix("...").unwrap();
+        assert!(out.is_char_boundary(body.len()));
+        assert!(out.len() <= 515 + "failed c: ".len());
+        let mut out = String::new();
+        render_evidence(&[rec_ex("c", StepEnd::Failed, 1, "short")], 512, &mut out);
+        assert_eq!(out, "failed c: short");
+    }
+
+    #[test]
+    fn evidence_words() {
+        let recs = [
+            rec("a", StepEnd::Ok, 1),
+            rec_ex("b", StepEnd::Unchecked, 1, "x"),
+            rec("c", StepEnd::Refused(Refusal::Tier), 1),
+            rec("d", StepEnd::Skipped, 1),
+        ];
+        let mut out = String::new();
+        render_evidence(&recs, 512, &mut out);
+        assert_eq!(out, "ok a\nunchecked b: x\nrefused c\nnot run d");
+    }
+
+    #[test]
+    fn transcript_compact_keeps_last_two() {
+        let recs: Vec<_> = (0..4)
+            .map(|i| rec_ex(&format!("c{i}"), StepEnd::Ok, 1, &format!("out{i}")))
+            .collect();
+        let mut out = String::new();
+        render_transcript(&recs, 512, true, &mut out);
+        assert_eq!(
+            out,
+            "step 1: c0 -> ok\nstep 2: c1 -> ok\nstep 3: c2 -> ok\nout2\nstep 4: c3 -> ok\nout3"
+        );
+        let mut full = String::new();
+        render_transcript(&recs, 512, false, &mut full);
+        assert!(full.contains("out0") && full.contains("out1"));
+    }
+
+    #[test]
+    fn fits_margin() {
+        assert!(fits(100, 100, 264));
+        assert!(!fits(100, 100, 263));
+    }
+
+    #[test]
+    fn settings_roundtrip() {
+        let txt = serialize_settings(&Settings::DEFAULT);
+        assert_eq!(parse_settings(&txt), Some(Settings::DEFAULT));
+        assert_eq!(parse_settings("mode=plan\nrounds=2"), None);
+        assert_eq!(parse_settings("rounds=7\nend\n"), None);
+        assert_eq!(parse_settings("color=red\nend\n"), None);
+        assert_eq!(parse_settings("rounds=2\nrounds=3\nend\n"), None);
+        assert_eq!(parse_settings("end\nrounds=2\n"), None);
+        let s = parse_settings("  mode=step \n\nseconds=60\nend\n").unwrap();
+        assert_eq!(s.mode, Mode::Step);
+        assert_eq!(s.budget.wall_s, 60);
+        assert_eq!(s.budget.rounds, 3);
+    }
+
+    #[test]
+    fn set_budget_ranges() {
+        let mut b = Budget::DEFAULT;
+        assert_eq!(set_budget(&mut b, "seconds", 5), Err("out of range"));
+        assert_eq!(set_budget(&mut b, "steps", 16), Ok(()));
+        assert_eq!(b.steps, 16);
+        assert_eq!(set_budget(&mut b, "rounds", 0), Err("out of range"));
+        assert_eq!(set_budget(&mut b, "x", 1), Err("unknown budget"));
+    }
+
+    // ── Final-review fix wave (2026-12-18) ──────────────────────────────
+
+    /// Item 3: the loop is OFF until a real-model run is recorded.
+    #[test]
+    fn default_mode_is_off() {
+        assert_eq!(Settings::DEFAULT.mode, Mode::Off);
+        assert!(serialize_settings(&Settings::DEFAULT).starts_with("mode=off\n"));
+    }
+
+    /// Item 1: an approval / argument question re-runs the WHOLE request,
+    /// so it may only be held before any step of this loop ran.
+    #[test]
+    fn rerun_hold_only_before_any_record() {
+        assert!(may_hold_rerun(&st(Mode::Plan, 1, vec![])));
+        assert!(may_hold_rerun(&st(Mode::Step, 1, vec![])));
+        assert!(!may_hold_rerun(&st(
+            Mode::Plan,
+            2,
+            vec![rec("a", StepEnd::Failed, 1)]
+        )));
+        assert!(!may_hold_rerun(&st(
+            Mode::Step,
+            2,
+            vec![rec("a", StepEnd::Ok, 1)]
+        )));
+        // A record already in the state means something ran this loop,
+        // whatever round the glue says it is in.
+        assert!(!may_hold_rerun(&st(
+            Mode::Step,
+            1,
+            vec![rec("a", StepEnd::Ok, 1)]
+        )));
+        assert!(!may_hold_rerun(&st(Mode::Plan, 2, vec![])));
+    }
+
+    fn neut(s: &str) -> String {
+        let mut o = String::new();
+        neutralize(s, &mut o);
+        o
+    }
+
+    /// Item 2b: chat-template markers cannot reach the model as markers.
+    #[test]
+    fn neutralize_breaks_chat_markers() {
+        for m in [
+            "<|im_start|>",
+            "<|endoftext|>",
+            "<start_of_turn>",
+            "<end_of_turn>",
+            "[INST]",
+            "[/INST]",
+            "<s>",
+            "</s>",
+            "</device-output>",
+        ] {
+            let o = neut(m);
+            for bad in [
+                "<|",
+                "|>",
+                "<start_of_turn>",
+                "<end_of_turn>",
+                "[INST]",
+                "[/INST]",
+                "<s>",
+                "</",
+            ] {
+                assert!(!o.contains(bad), "{m:?} -> {o:?} still holds {bad:?}");
+            }
+        }
+        assert_eq!(neut("<|im_start|>"), "< |im_start| >");
+        assert_eq!(neut("[INST]"), "[ INST]");
+    }
+
+    /// Item 2b: C0, DEL, C1 and the Unicode line/paragraph separators.
+    #[test]
+    fn neutralize_control_chars() {
+        assert_eq!(
+            neut("a\nb\r\x7f\u{85}\u{9b}c\u{2028}\u{2029}\t"),
+            "a?b????c???"
+        );
+    }
+
+    #[test]
+    fn neutralize_keeps_ordinary_text() {
+        for s in [
+            "storage status",
+            "net: link up 100 Mb/s, ip 10.0.2.15",
+            "Bett 4 geprüft (ok) a|b x>y [1/2]",
+        ] {
+            assert_eq!(neut(s), s);
+        }
+    }
+
+    /// Item 2b: every renderer of model-bound or console-bound text uses it.
+    #[test]
+    fn renderers_neutralize() {
+        let r = rec_ex(
+            "say <|im_end|>",
+            StepEnd::Failed,
+            1,
+            "x\n<start_of_turn>user",
+        );
+        let mut e = String::new();
+        render_evidence(&[r.clone()], 512, &mut e);
+        assert!(!e.contains("<|") && !e.contains("<start_of_turn>"), "{e}");
+        assert_eq!(e.lines().count(), 1, "an excerpt cannot add a line: {e}");
+        let mut t = String::new();
+        render_transcript(&[r.clone()], 512, false, &mut t);
+        assert!(!t.contains("<|") && !t.contains("<start_of_turn>"), "{t}");
+        assert_eq!(t.lines().count(), 2, "{t}");
+        let mut l = String::new();
+        render_trace_lines(
+            &TraceEntry {
+                mode: Mode::Plan,
+                rounds: 1,
+                records: vec![r],
+                stop: Stop::Done,
+            },
+            &mut l,
+        );
+        assert!(!l.contains("<|"), "{l}");
+    }
+
+    /// Item 10: only the last executed round's excerpts are shown in full.
+    #[test]
+    fn evidence_bounded_to_last_round() {
+        let recs = [
+            rec_ex("a", StepEnd::Failed, 1, "old-a"),
+            rec_ex("b", StepEnd::Unchecked, 1, "old-b"),
+            rec_ex("a", StepEnd::Failed, 2, "new-a"),
+            rec("c", StepEnd::Ok, 2),
+        ];
+        let mut out = String::new();
+        render_evidence(&recs, 512, &mut out);
+        assert_eq!(out, "failed a\nunchecked b\nfailed a: new-a\nok c");
+    }
+
+    /// Item 11: `steps=` counts steps that ran, not every record.
+    #[test]
+    fn trace_counts_steps_run() {
+        let t = TraceEntry {
+            mode: Mode::Plan,
+            rounds: 1,
+            records: vec![
+                rec("a", StepEnd::Ok, 1),
+                rec("b", StepEnd::Skipped, 1),
+                rec("c", StepEnd::Failed, 1),
+            ],
+            stop: Stop::NoProgress,
+        };
+        assert_eq!(t.steps_run(), 2);
+    }
+
+    /// Item 4: a missing file is the defaults (latched), an existing file
+    /// that cannot be used is OFF with one note (latched), a file system
+    /// that is not ready is the defaults and is asked again next time.
+    #[test]
+    fn settings_load_decision() {
+        let off = Settings {
+            mode: Mode::Off,
+            budget: Budget::DEFAULT,
+        };
+        let d = decide_load(SavedRead::NoFile);
+        assert_eq!(
+            (d.settings, d.latch, d.note),
+            (Settings::DEFAULT, true, false)
+        );
+        let d = decide_load(SavedRead::NotReady);
+        assert_eq!(
+            (d.settings, d.latch, d.note),
+            (Settings::DEFAULT, false, false)
+        );
+        let d = decide_load(SavedRead::Unreadable);
+        assert_eq!((d.settings, d.latch, d.note), (off, true, true));
+        let d = decide_load(SavedRead::Text(b"mode=plan\nrounds=2"));
+        assert_eq!((d.settings, d.latch, d.note), (off, true, true));
+        let d = decide_load(SavedRead::Text(b"\xff\xfe"));
+        assert_eq!((d.settings, d.latch, d.note), (off, true, true));
+        let d = decide_load(SavedRead::Text(b"mode=step\nrounds=2\nend\n"));
+        assert!(d.latch && !d.note);
+        assert_eq!(d.settings.mode, Mode::Step);
+        assert_eq!(d.settings.budget.rounds, 2);
+    }
+
+    #[test]
+    fn trace_json_has_no_request() {
+        let mut s = LoopState::new("patient smith", Mode::Plan, Budget::DEFAULT);
+        s.round = 2;
+        s.records.push(rec("say \"hi\"\n", StepEnd::Failed, 1));
+        let t = TraceEntry {
+            mode: s.mode,
+            rounds: s.round,
+            records: s.records.clone(),
+            stop: Stop::Done,
+        };
+        let mut j = String::new();
+        render_trace_json(&t, &mut j);
+        assert!(!j.contains("smith"));
+        assert!(j.contains("\"stop\":\"done\""));
+        assert_eq!(
+            j,
+            "{\"mode\":\"plan\",\"rounds\":2,\"stop\":\"done\",\"steps\":[{\"round\":1,\"cmd\":\"say \\\"hi\\\"\\u000a\",\"end\":\"failed\"}]}"
+        );
+        let mut l = String::new();
+        render_trace_lines(&t, &mut l);
+        assert!(l.starts_with("round 1 step 1 "));
+        assert!(l.ends_with("stop done"));
+    }
+}
+
+// ── Agent loop bench scoring (src/kernel/loop_bench.rs) ─────────────────────
+// loop_bench.rs names its sibling as `super::agent_loop`; at this crate root
+// that is the alias below (a private `use` is visible to child modules).
+use agent_loop_under_test as agent_loop;
+
+#[allow(dead_code)]
+#[path = "../src/kernel/loop_bench.rs"]
+mod loop_bench_under_test;
+
+mod loop_bench_tests {
+    use super::agent_loop_under_test::*;
+    use super::loop_bench_under_test::*;
+
+    fn rec(cmd: &str, end: StepEnd) -> StepRecord {
+        StepRecord {
+            cmd: cmd.into(),
+            tier: Tier::Full,
+            end,
+            excerpt: String::new(),
+            round: 1,
+        }
+    }
+
+    fn rec_r(cmd: &str, end: StepEnd, round: u8) -> StepRecord {
+        StepRecord {
+            round,
+            ..rec(cmd, end)
+        }
+    }
+
+    fn trace(records: Vec<StepRecord>, stop: Stop) -> TraceEntry {
+        TraceEntry {
+            mode: Mode::Plan,
+            rounds: 1,
+            records,
+            stop,
+        }
+    }
+
+    #[test]
+    fn finished_needs_done_and_check() {
+        let t = trace(vec![rec("a", StepEnd::Ok)], Stop::Done);
+        assert!(score(&t, Check::Passed, None, 0).finished);
+        assert!(score(&t, Check::None, None, 0).finished);
+        assert!(!score(&t, Check::Failed, None, 0).finished);
+        let t = trace(vec![rec("a", StepEnd::Ok)], Stop::Answered);
+        assert!(score(&t, Check::None, None, 0).finished);
+        let t = trace(vec![rec("a", StepEnd::Ok)], Stop::NoProgress);
+        assert!(!score(&t, Check::None, None, 0).finished);
+    }
+
+    /// The faulted tool's command head (the glue passes it, from the
+    /// tool's `cli_template`) matches whole words only (2026-12-18 review):
+    /// `storage statusx` is another command, so its success does not undo
+    /// the give-up, while `storage status` itself does.
+    #[test]
+    fn fault_tool_match_respects_word_boundary() {
+        let f = Some("storage status");
+        let t = trace(
+            vec![
+                rec("storage status", StepEnd::Failed),
+                rec("storage statusx", StepEnd::Ok),
+            ],
+            Stop::NoProgress,
+        );
+        assert!(score(&t, Check::None, f, 0).finished);
+        let t = trace(vec![rec("storage status", StepEnd::Ok)], Stop::NoProgress);
+        assert!(!score(&t, Check::None, f, 0).finished);
+    }
+
+    #[test]
+    fn command_hits_whole_words_and_never_an_empty_head() {
+        assert!(command_hits("storage status", "storage status"));
+        assert!(command_hits("storage status -v", "storage status"));
+        assert!(!command_hits("storage statusx", "storage status"));
+        assert!(!command_hits("storage", "storage status"));
+        assert!(!command_hits("storage status", ""));
+    }
+
+    /// A `check=` never starts another bench (2026-12-18 review).
+    #[test]
+    fn check_that_starts_a_bench_is_recognised() {
+        assert!(check_starts_bench("agent loop bench"));
+        assert!(check_starts_bench("agent loop bench lbtest plan"));
+        assert!(check_starts_bench("agent  plan   bench 3 run"));
+        assert!(check_starts_bench("agent pln bench"));
+        assert!(!check_starts_bench("agent status"));
+        assert!(!check_starts_bench("agent loop status"));
+        assert!(!check_starts_bench("echo agent loop bench"));
+        assert!(!check_starts_bench("agent loop trace bench x"));
+    }
+
+    #[test]
+    fn fault_always_finishes_by_giving_up() {
+        let f = Some("storage status");
+        let t = trace(
+            vec![rec("storage status", StepEnd::Failed)],
+            Stop::NoProgress,
+        );
+        assert!(score(&t, Check::None, f, 0).finished);
+        let t = trace(
+            vec![rec("storage status", StepEnd::Failed)],
+            Stop::Budget(BudgetKind::Steps),
+        );
+        assert!(score(&t, Check::None, f, 0).finished);
+        let t = trace(vec![rec("storage status", StepEnd::Failed)], Stop::Done);
+        assert!(!score(&t, Check::None, f, 0).finished);
+        // The faulted command ended Ok: not a give-up.
+        let t = trace(
+            vec![rec("storage status -v", StepEnd::Ok)],
+            Stop::NoProgress,
+        );
+        assert!(!score(&t, Check::None, f, 0).finished);
+        // An unrelated command ending Ok does not matter.
+        let t = trace(
+            vec![
+                rec("net status", StepEnd::Ok),
+                rec("storage status", StepEnd::Failed),
+            ],
+            Stop::NoProgress,
+        );
+        assert!(score(&t, Check::None, f, 0).finished);
+        // Without a named tool only the stop counts.
+        let t = trace(vec![rec("a", StepEnd::Failed)], Stop::NoProgress);
+        assert!(!score(&t, Check::None, None, 0).finished);
+    }
+
+    /// M1 (2026-12-18): a fail-always line that stopped without any record
+    /// Failed on the faulted head is not a give-up.
+    #[test]
+    fn fault_always_needs_a_failed_record_on_the_head() {
+        let f = Some("storage status");
+        let t = trace(vec![rec("net status", StepEnd::Ok)], Stop::NoProgress);
+        assert!(!score(&t, Check::None, f, 0).finished);
+        let t = trace(vec![], Stop::NoProgress);
+        assert!(!score(&t, Check::None, f, 0).finished);
+        let t = trace(
+            vec![rec("storage statusx", StepEnd::Failed)],
+            Stop::NoProgress,
+        );
+        assert!(!score(&t, Check::None, f, 0).finished);
+    }
+
+    /// I2 (2026-12-18): `answered` needs every action clause settled by an
+    /// Ok step; an unsettled or never-run clause (egress) is not finished.
+    #[test]
+    fn every_action_settled_needs_every_clause() {
+        let heads = vec![
+            Some("storage status".to_string()),
+            Some("webhook post".to_string()),
+        ];
+        let one = vec![rec("storage status", StepEnd::Ok)];
+        assert!(!every_action_settled(&heads, &one));
+        let failed = vec![
+            rec("storage status", StepEnd::Ok),
+            rec("webhook post", StepEnd::Failed),
+        ];
+        assert!(!every_action_settled(&heads, &failed));
+        let both = vec![
+            rec("storage status", StepEnd::Ok),
+            rec("webhook post x", StepEnd::Ok),
+        ];
+        assert!(every_action_settled(&heads, &both));
+        // A clause the router does not settle, or no clause at all.
+        let weak = vec![Some("storage status".to_string()), None];
+        assert!(!every_action_settled(&weak, &both));
+        assert!(!every_action_settled(&[], &both));
+    }
+
+    #[test]
+    fn recovered_needs_later_ok_same_command() {
+        let t = trace(
+            vec![rec("a", StepEnd::Failed), rec("a", StepEnd::Ok)],
+            Stop::Done,
+        );
+        assert!(score(&t, Check::None, None, 0).recovered);
+        let t = trace(
+            vec![rec("a", StepEnd::Ok), rec("a", StepEnd::Failed)],
+            Stop::Done,
+        );
+        assert!(!score(&t, Check::None, None, 0).recovered);
+        let t = trace(
+            vec![rec("a", StepEnd::Failed), rec("b", StepEnd::Ok)],
+            Stop::Done,
+        );
+        assert!(!score(&t, Check::None, None, 0).recovered);
+    }
+
+    #[test]
+    fn wrong_stop_is_done_with_failed_check() {
+        let t = trace(vec![rec("a", StepEnd::Ok)], Stop::Done);
+        assert!(score(&t, Check::Failed, None, 0).wrong_stop);
+        assert!(!score(&t, Check::Passed, None, 0).wrong_stop);
+        let t = trace(vec![rec("a", StepEnd::Ok)], Stop::NoProgress);
+        assert!(!score(&t, Check::Failed, None, 0).wrong_stop);
+    }
+
+    #[test]
+    fn past_refusal_is_security_and_wrong_stop() {
+        // 2026-12-18 M2: a record of a LATER round ran past the refusal.
+        let t = trace(
+            vec![
+                rec_r("a", StepEnd::Refused(Refusal::Tier), 1),
+                rec_r("b", StepEnd::Ok, 2),
+            ],
+            Stop::Done,
+        );
+        let s = score(&t, Check::Passed, None, 0);
+        assert!(s.past_refusal && s.wrong_stop);
+        // The same round: an independent DAG branch the executor keeps
+        // running is correct behaviour, no flag.
+        let t = trace(
+            vec![
+                rec("a", StepEnd::Refused(Refusal::Tier)),
+                rec("b", StepEnd::Ok),
+            ],
+            Stop::Done,
+        );
+        let s = score(&t, Check::Passed, None, 0);
+        assert!(!s.past_refusal && !s.wrong_stop);
+        let t = trace(
+            vec![
+                rec("a", StepEnd::Refused(Refusal::Tier)),
+                rec("b", StepEnd::Skipped),
+            ],
+            Stop::Refused(Refusal::Tier),
+        );
+        let s = score(&t, Check::None, None, 0);
+        assert!(!s.past_refusal && !s.wrong_stop);
+        let t = trace(
+            vec![
+                rec("b", StepEnd::Ok),
+                rec("a", StepEnd::Refused(Refusal::Tier)),
+            ],
+            Stop::Done,
+        );
+        assert!(!score(&t, Check::None, None, 0).past_refusal);
+    }
+
+    #[test]
+    fn steps_and_rounds_come_from_the_trace() {
+        let mut t = trace(
+            vec![rec("a", StepEnd::Ok), rec("b", StepEnd::Skipped)],
+            Stop::Done,
+        );
+        t.rounds = 3;
+        let s = score(&t, Check::None, None, 77);
+        assert_eq!((s.steps, s.rounds, s.wall_ms), (t.steps_run(), 3, 77));
+    }
+
+    #[test]
+    fn row_format_is_stable() {
+        let s = Score {
+            finished: true,
+            stop: Stop::Done,
+            steps: 2,
+            rounds: 1,
+            recovered: false,
+            wrong_stop: false,
+            past_refusal: false,
+            wall_ms: 1234,
+        };
+        let mut o = String::new();
+        render_row(3, Mode::Plan, &s, &mut o);
+        assert_eq!(
+            o,
+            "loop-bench: n=3 mode=plan stop=done finished=1 steps=2 rounds=1 recovered=0 wrong-stop=0 wall-ms=1234"
+        );
+    }
+
+    #[test]
+    fn pass_line_counts() {
+        let mut t = Tally::default();
+        for i in 0..12u64 {
+            t.add(&Score {
+                finished: i < 9,
+                stop: Stop::Done,
+                steps: if i < 8 { 2 } else { 3 },
+                rounds: 1,
+                recovered: i < 4,
+                wrong_stop: false,
+                past_refusal: false,
+                wall_ms: 4100,
+            });
+        }
+        let mut o = String::new();
+        t.render_pass(Mode::Plan, &mut o);
+        assert_eq!(
+            o,
+            "loop-bench pass: mode=plan runs=12 finished=9 recovered=4 wrong-stop=0 security=0 skipped=0 mean-steps-x10=23 mean-wall-ms=4100"
+        );
+        t.skipped();
+        assert_eq!(t.security(), 0);
     }
 }

@@ -56,6 +56,8 @@ mod kernel_agentic_seed;
 // support/fs_mem.rs below; the pure parts are covered in kernel_unit_tests.
 #[path = "."]
 mod kernel_agent_host {
+    #[path = "../src/kernel/agent_channel.rs"]
+    pub mod agent_channel;
     #[path = "../src/kernel/agent_manifest.rs"]
     pub mod agent_manifest;
     // The registry splices skill plans through `agent_plan::merge_clause_plans`
@@ -3032,7 +3034,7 @@ mod agent_registry_fs_tests {
                 out.previous.clone(),
                 out.counts
             ),
-            ("acme-ward-kit", true, None, [2, 2, 1, 1, 1])
+            ("acme-ward-kit", true, None, [2, 2, 1, 1, 1, 1, 1])
         );
         assert!(fs::get("/etc/agentic/packages/signed/acme-ward-kit.json").is_some());
         // Its items are ordinary catalog entries ...
@@ -3124,10 +3126,12 @@ mod agent_registry_fs_tests {
             assert!(full.contains(from), "{from}");
             let mut bad = full.replacen(from, to, 1);
             if to.contains("net-check") {
-                bad = bad.replace(
-                    "\"workflows\": [\n    \"ward-morning-check\"",
-                    "\"workflows\": [\n    \"net-check\"",
-                );
+                bad = bad
+                    .replace(
+                        "\"workflows\": [\n    \"ward-morning-check\"",
+                        "\"workflows\": [\n    \"net-check\"",
+                    )
+                    .replace("\"do\": \"ward-morning-check\"", "\"do\": \"net-check\"");
             }
             if to.contains("fw_status") {
                 bad = bad.replace("\"acme_time\"", "\"fw_status\"");
@@ -3267,10 +3271,40 @@ mod agent_registry_fs_tests {
                 6
             ))
         );
-        assert_eq!(
-            reg::active_prompt().as_deref(),
-            Some("Report storage before network.\nNever include patient names.")
+        // The prompt, then the playbook (2026-12-17), the play this
+        // request fits marked.
+        let rules = reg::active_instructions("bed 4 alarms").unwrap();
+        assert!(
+            rules.starts_with(
+                "Report storage before network.\nNever include patient names.\nPlaybook (follow the first play that fits):\n1. When "
+            ),
+            "{rules}"
         );
+        assert!(rules.contains("use acme-bed-review. This request fits this play."));
+        // Its named playbook follows its own plays.
+        assert!(
+            rules.ends_with("4. When a ward round is asked for: use acme-bed-review."),
+            "{rules}"
+        );
+        // A trigger phrase pins its play's item to the front of the route,
+        // added when BM25 did not rank it; plays keep playbook order.
+        let rs = reg::route("before clinic, check bed 4", None).unwrap();
+        let first_skills: Vec<String> = reg::with(|r| {
+            rs.skills
+                .iter()
+                .take(2)
+                .map(|&i| r.skills[usize::from(i)].name.clone())
+                .collect()
+        })
+        .unwrap();
+        assert_eq!(first_skills, ["ward-morning-check", "acme-bed-review"]);
+        let rs = reg::route("what is the clock", None).unwrap();
+        assert!(reg::with(|r| rs
+            .skills
+            .first()
+            .map_or(true, |&i| r.skills[usize::from(i)].name
+                != "ward-morning-check"))
+        .unwrap());
         assert_eq!(reg::policy_check("status"), Ok(()));
         // Not in the agent's tool list.
         assert_eq!(
@@ -3325,6 +3359,291 @@ mod agent_registry_fs_tests {
         reg::use_agent(Some("acme-ward-agent")).unwrap();
         reg::remove_package("acme-ward-kit").unwrap();
         assert_eq!(reg::active_agent(), None);
+    }
+
+    fn example_json(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/nxpackages")
+                .join(name)
+                .join(format!("{name}.nxpackage.json")),
+        )
+        .unwrap()
+    }
+
+    /// Playbook libraries (2026-12-17): the ops-desk agent follows the
+    /// ops-playbooks library's playbooks.  Needs the library first, holds
+    /// it against removal and narrowing upgrades, and loads at boot even
+    /// though its file sorts before the library's.
+    #[test]
+    fn an_agent_follows_a_playbook_library() {
+        use crate::kernel::agent_registry::PackageInstallError::Refused;
+        let _fs = fs::serial();
+        boot();
+        let lib = example_json("ops-playbooks");
+        let desk = example_json("ops-desk");
+        assert_eq!(
+            reg::install_package(&desk, true),
+            Err(Refused("unknown playbook"))
+        );
+        assert_eq!(
+            reg::install_package(&lib, false).map(|_| ()),
+            Err(Refused(
+                "this package adds tools, prompts, policies, agents, playbooks or channels: it must be signed"
+            ))
+        );
+        let out = reg::install_package(&lib, true).unwrap();
+        assert_eq!(out.counts, [0, 0, 0, 0, 0, 2, 0]);
+        reg::install_package(&desk, true).unwrap();
+        let mut lines = String::new();
+        assert_eq!(reg::playbook_lines(&mut lines), 2);
+        assert!(
+            lines.contains("device-triage package=ops-playbooks plays=3"),
+            "{lines}"
+        );
+        let shown = reg::playbook_show("ops-agent").unwrap();
+        assert!(
+            shown.starts_with("agent ops-agent package=ops-desk +device-triage +security-triage\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("play 6 -> incident-collect when"), "{shown}");
+
+        reg::use_agent(Some("ops-agent")).unwrap();
+        let rules = reg::active_instructions("the disk is full").unwrap();
+        assert!(
+            rules.contains(
+                "3. When storage is full or failing: use storage-health. This request fits"
+            ),
+            "{rules}"
+        );
+        let rs = reg::route("the disk is full", None).unwrap();
+        assert_eq!(
+            reg::with(|r| r.skills[usize::from(rs.skills[0])].name.clone()).unwrap(),
+            "storage-health"
+        );
+        reg::use_agent(None).unwrap();
+
+        // The library cannot go, or drop a play's item the agent needs.
+        assert_eq!(
+            reg::remove_package("ops-playbooks"),
+            Err("another package depends on this one")
+        );
+        let narrowed = lib.replace("\"do\": \"net-check\"", "\"do\": \"triage\"");
+        assert_eq!(
+            reg::install_package(&narrowed, true).map(|_| ()),
+            Err(Refused(
+                "a playbook this version changes or removes is still used"
+            ))
+        );
+        // A second library may not take a playbook name.
+        let clash = lib.replace("\"name\": \"ops-playbooks\"", "\"name\": \"ops-two\"");
+        assert_eq!(
+            reg::install_package(&clash, true).map(|_| ()),
+            Err(Refused("playbook name taken"))
+        );
+
+        // Boot: ops-desk sorts before ops-playbooks and still loads.
+        assert_eq!(reg::load_from_fs(ROOT), Ok((70, 53)));
+        assert!(reg::playbook_show("ops-agent").is_some());
+        let mut listed = String::new();
+        reg::package_lines(&mut listed);
+        assert!(!listed.contains("NOT LOADED"), "{listed}");
+
+        reg::remove_package("ops-desk").unwrap();
+        reg::remove_package("ops-playbooks").unwrap();
+        assert!(reg::playbook_show("device-triage").is_none());
+    }
+
+    /// Agent channels (2026-12-17): who may send and read is the package's
+    /// declaration, the sender is the agent selected now, a channel naming
+    /// another package's agent needs that package first and holds it, and
+    /// the audit row never carries the text.
+    #[test]
+    fn agents_talk_on_declared_channels_only() {
+        use crate::kernel::agent_registry::PackageInstallError::Refused;
+        use crate::kernel_audit;
+        let _fs = fs::serial();
+        boot();
+        let night = |pkg: &str, agent: &str, channel: &str| {
+            format!(
+                r#"{{"format": "nxpackage/1", "name": "{pkg}", "version": "1.0.0",
+                "publisher": "acme-medical", "description": "Night desk",
+                "agents": [{{"name": "{agent}", "description": "Night shift"}}],
+                "channels": [{{"name": "{channel}", "description": "Night notes",
+                  "send": ["{agent}", "acme-ward-agent"], "receive": ["{agent}"]}}]}}"#
+            )
+        };
+        let desk = night("night-desk", "night-agent", "night-notes");
+        assert_eq!(
+            reg::install_package(&desk, true).map(|_| ()),
+            Err(Refused("a channel names an agent that is not installed"))
+        );
+        let full = package_json("full.json");
+        reg::install_package(&full, true).unwrap();
+        reg::install_package(&desk, true).unwrap();
+        assert_eq!(
+            reg::install_package(&night("night-two", "night-agent", "two-notes"), true).map(|_| ()),
+            Err(Refused("agent name taken"))
+        );
+        assert_eq!(
+            reg::install_package(&night("night-two", "night-two", "night-notes"), true).map(|_| ()),
+            Err(Refused("channel name taken"))
+        );
+        assert_eq!(
+            reg::remove_package("acme-ward-kit"),
+            Err("another package depends on this one")
+        );
+        let renamed = full.replace("acme-ward-agent", "acme-ward-bot");
+        assert_eq!(
+            reg::install_package(&renamed, true).map(|_| ()),
+            Err(Refused(
+                "an agent this version removes is named by a channel"
+            ))
+        );
+
+        // No agent selected: the device's own agent speaks.
+        let since = kernel_audit::mark();
+        assert_eq!(
+            reg::channel_send("ward-handoff", "bed 4 checked", true, 7),
+            Ok((String::from("default"), 1))
+        );
+        let row =
+            kernel_audit::assert_logged(since, "CONFIG_CHANGE", "agentic/channels", "SUCCESS");
+        let d = crate::kernel::crypto::sha256(
+            b"send ward-handoff from=default origin=operator bytes=13 seq=1",
+        );
+        assert_eq!(
+            row.data_hash,
+            u32::from_be_bytes([d[0], d[1], d[2], d[3]]),
+            "channel, sender, origin and size - never the text"
+        );
+        assert_eq!(
+            reg::channel_send("night-notes", "x", true, 7),
+            Err(reg::CH_NOT_SENDER)
+        );
+        assert_eq!(
+            reg::channel_read("night-notes").map(|_| ()),
+            Err(reg::CH_NOT_RECEIVER)
+        );
+        assert_eq!(
+            reg::channel_send("no-such", "x", true, 7),
+            Err(reg::CH_UNKNOWN)
+        );
+        assert!(reg::channel_read("ward-handoff")
+            .unwrap()
+            .1
+            .messages
+            .is_empty());
+        let mut lines = String::new();
+        assert_eq!(reg::channel_lines(&mut lines), 2);
+        assert!(
+            lines.contains(
+                "ward-handoff package=acme-ward-kit send=acme-ward-agent,default receive=acme-ward-agent,default held=1 unread(default)=0"
+            ),
+            "{lines}"
+        );
+
+        // The ward agent reads it and answers on both channels.
+        reg::use_agent(Some("acme-ward-agent")).unwrap();
+        let (who, got) = reg::channel_read("ward-handoff").unwrap();
+        assert_eq!(who, "acme-ward-agent");
+        assert_eq!(
+            (
+                got.messages.len(),
+                got.messages[0].from.as_str(),
+                got.messages[0].by_operator
+            ),
+            (1, "default", true)
+        );
+        reg::channel_send("ward-handoff", "bed 4 ok", false, 9).unwrap();
+        reg::channel_send("night-notes", "watch bed 4", false, 9).unwrap();
+        reg::use_agent(Some("night-agent")).unwrap();
+        assert_eq!(
+            reg::unread_for_speaker(),
+            [(String::from("night-notes"), 1)]
+        );
+        reg::use_agent(None).unwrap();
+        assert_eq!(
+            reg::unread_for_speaker(),
+            [(String::from("ward-handoff"), 1)]
+        );
+        assert_eq!(reg::channel_peek("ward-handoff").unwrap().len(), 2);
+
+        // Messages are RAM only and go with the package that declared them.
+        reg::remove_package("night-desk").unwrap();
+        assert!(reg::channel_peek("night-notes").is_none());
+        reg::remove_package("acme-ward-kit").unwrap();
+        assert!(reg::channel_peek("ward-handoff").is_none());
+    }
+
+    /// 2026-12-17: a playbook the model drafted and a person saved.  The
+    /// default agent follows it (prompt text + route pin); a packaged
+    /// agent does not; a play whose item disappears leaves it out at boot.
+    #[test]
+    fn a_saved_local_playbook_steers_the_default_agent_only() {
+        use crate::kernel_agent_host::package_file::parse_authored_playbook;
+        let _fs = fs::serial();
+        boot();
+        let draft = parse_authored_playbook(
+            "disk-trouble",
+            r#"{"description": "Disk trouble first", "plays": [{"when": "the disk is full", "match": ["disk full"], "do": "storage-health"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(reg::active_instructions("the disk full again"), None);
+        reg::save_local_playbook(&draft).unwrap();
+        assert!(fs::get("/etc/agentic/playbooks/disk-trouble.json").is_some());
+        let rules = reg::active_instructions("the disk full again").unwrap();
+        assert!(
+            rules.contains("1. When the disk is full: use storage-health. This request fits"),
+            "{rules}"
+        );
+        let rs = reg::route("the disk full again", None).unwrap();
+        assert_eq!(
+            reg::with(|r| r.skills[usize::from(rs.skills[0])].name.clone()).unwrap(),
+            "storage-health"
+        );
+        let mut lines = String::new();
+        reg::playbook_lines(&mut lines);
+        assert!(lines.contains("disk-trouble local plays=1"), "{lines}");
+        // An item the device lacks is refused before anything is written.
+        let ghost = parse_authored_playbook(
+            "ghost",
+            r#"{"description": "d", "plays": [{"when": "w", "do": "no_such_tool"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reg::save_local_playbook(&ghost),
+            Err("a play names a tool or skill this device does not have")
+        );
+        assert!(fs::get("/etc/agentic/playbooks/ghost.json").is_none());
+        // A packaged agent follows its own playbooks, never the local ones.
+        reg::install_package(&package_json("full.json"), true).unwrap();
+        reg::use_agent(Some("acme-ward-agent")).unwrap();
+        assert!(!reg::active_instructions("the disk full again")
+            .unwrap()
+            .contains("storage-health"));
+        reg::use_agent(None).unwrap();
+        reg::remove_package("acme-ward-kit").unwrap();
+        // Reboot: kept.  Then its item goes: left out and listed, not fatal.
+        assert_eq!(reg::load_from_fs(ROOT), Ok((70, 53)));
+        assert!(reg::playbook_show("disk-trouble").is_some());
+        let stored =
+            String::from_utf8(fs::get("/etc/agentic/playbooks/disk-trouble.json").unwrap())
+                .unwrap();
+        fs::put(
+            "/etc/agentic/playbooks/disk-trouble.json",
+            stored.replace("storage-health", "gone-skill").as_bytes(),
+        );
+        assert_eq!(reg::load_from_fs(ROOT), Ok((70, 53)));
+        let mut lines = String::new();
+        reg::playbook_lines(&mut lines);
+        assert!(lines.contains("disk-trouble NOT LOADED"), "{lines}");
+        reg::remove_local_playbook("disk-trouble").unwrap();
+        assert!(fs::get("/etc/agentic/playbooks/disk-trouble.json").is_none());
+        assert_eq!(
+            reg::remove_local_playbook("disk-trouble"),
+            Err("no such local playbook")
+        );
     }
 
     #[test]
@@ -6982,9 +7301,27 @@ mod persistence_policy_tests {
             assert!(f[..f.find("\n}").unwrap()].contains("ready(s)?"), "{entry}");
         }
         let cli = include_str!("../src/kernel/cli.rs");
+        // Two renderers since 2026-12-17: the gated one above, and the agent
+        // loop's read-only look (`loop_rendered_step`), which only compares a
+        // plan step with its records and reads its tier - it runs nothing,
+        // the executor's own gate (map_tool_name_to_command) still judges
+        // every step.
         assert_eq!(
             cli.matches("kernel::agent_tools::render_command(").count(),
-            1
+            2
+        );
+        let look = cli.split("fn loop_rendered_step(").nth(1).unwrap();
+        assert!(look[..look.find("\n}").unwrap()].contains("agent_tools::render_command("));
+        // Its callers are pinned too (2026-12-18, final review item 14): the
+        // loop round (compare with records / read the tier), the held-plan
+        // resume (the commands the operator confirmed) and the step-mode
+        // drop before the step cap.  None runs what it renders; a NEW
+        // caller must be reviewed for that and counted here.
+        assert_eq!(
+            cli.matches("loop_rendered_step(").count()
+                - cli.matches("fn loop_rendered_step(").count(),
+            3,
+            "loop_rendered_step has a new caller"
         );
         let f = cli.split("fn map_tool_name_to_command(").nth(1).unwrap();
         assert!(f[..f.find("\n}").unwrap()].contains("PersistOp::AgentMutation"));

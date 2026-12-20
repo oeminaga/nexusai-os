@@ -376,9 +376,15 @@ SCHEMA: dict[str, tuple[dict[str, tuple], tuple[str, ...]]] = {
     # Camera pixels (2026-11-30); mirrors ui_markup's `Kind::Camera` schema.
     "camera": (
         {
-            "h": ("int", 64, 1080),
+            "h": ("int", 64, 2160),
             "fit": ("enum", ("contain", "cover")),
             "mirror": ("enum", ("on", "off")),
+            # 2026-12-18: the kernel shows the open camera itself.
+            "src": ("enum", ("live", "hdmi")),
+            # Length only, like the kernel parser; the engine checks shapes.
+            "overlay": ("text", 1024),
+            # The picture over the whole screen (ui_layout::full_camera).
+            "full": ("enum", ("on", "off")),
         },
         (),
     ),

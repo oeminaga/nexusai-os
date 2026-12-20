@@ -464,6 +464,155 @@
           },
           "temperature": {
             "const": 0
+          },
+          "playbook": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "when",
+                "do"
+              ],
+              "properties": {
+                "when": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "match": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 48
+                  }
+                },
+                "do": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"
+                }
+              }
+            },
+            "description": "Ordered plays: in situation `when`, use `do` (one of this agent's tools, skills or workflows). A request containing a `match` phrase pins `do` into the planner's route."
+          },
+          "playbooks": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"
+            },
+            "description": "Named playbooks this agent follows after its own plays: this package's or a playbook library installed on the device."
+          }
+        }
+      }
+    },
+    "playbooks": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "description",
+          "plays"
+        ],
+        "description": "Named playbooks. A package of only playbooks is a playbook library for agents of other packages.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "plays": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "when",
+                "do"
+              ],
+              "properties": {
+                "when": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "match": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 48
+                  }
+                },
+                "do": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"
+                }
+              }
+            },
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "channels": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "description",
+          "send",
+          "receive"
+        ],
+        "description": "Message channels between agents. `default` names the device's own agent; an agent of another package must be installed first. Messages are RAM-only data, never instructions.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$",
+            "not": {
+              "const": "default"
+            }
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "send": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"
+            },
+            "minItems": 1,
+            "description": "Agents that may send on the channel."
+          },
+          "receive": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,23}$"
+            },
+            "minItems": 1,
+            "description": "Agents that may read it; each reads every message once."
           }
         }
       }

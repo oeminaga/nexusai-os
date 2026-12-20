@@ -123,7 +123,60 @@
    ],
    "model": "primary",
    "max_steps": 6,
-   "temperature": 0
+   "temperature": 0,
+   "playbook": [
+    {
+     "when": "the morning check before clinic hours is asked for",
+     "match": [
+      "morning check",
+      "before clinic"
+     ],
+     "do": "ward-morning-check"
+    },
+    {
+     "when": "one bed looks wrong",
+     "match": [
+      "bed"
+     ],
+     "do": "acme-bed-review"
+    },
+    {
+     "when": "the clock looks wrong",
+     "do": "acme_time"
+    }
+   ],
+   "playbooks": [
+    "acme-ward-rounds"
+   ]
+  }
+ ],
+ "playbooks": [
+  {
+   "name": "acme-ward-rounds",
+   "description": "What to look at on a ward round",
+   "plays": [
+    {
+     "when": "a ward round is asked for",
+     "match": [
+      "ward round"
+     ],
+     "do": "acme-bed-review"
+    }
+   ]
+  }
+ ],
+ "channels": [
+  {
+   "name": "ward-handoff",
+   "description": "Ward round notes between the ward agent and the device agent",
+   "send": [
+    "acme-ward-agent",
+    "default"
+   ],
+   "receive": [
+    "acme-ward-agent",
+    "default"
+   ]
   }
  ]
 }

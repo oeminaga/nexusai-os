@@ -1,0 +1,13 @@
+{
+  "name": "hdmi-overlay",
+  "task": "show the HDMI input live over the whole screen and draw a grid, a moving box and a status line over it",
+  "template": "",
+  "libraries": [
+    "ui",
+    "camera",
+    "time"
+  ],
+  "skills": [
+    "display-check"
+  ]
+}

@@ -1631,6 +1631,26 @@ pub fn sensor_connect_request(prompt: &[u8]) -> bool {
         )
 }
 
+/// "create a playbook for ward rounds", "write me a playbook that ..."
+/// (2026-12-17): the word playbook and a verb that asks for one to be
+/// made.  A question about playbooks ("what is a playbook") is not one.
+pub fn playbook_create_request(prompt: &[u8]) -> bool {
+    (contains_word_ascii_case(prompt, b"playbook")
+        || contains_word_ascii_case(prompt, b"playbooks"))
+        && [
+            &b"create"[..],
+            b"make",
+            b"write",
+            b"build",
+            b"draft",
+            b"generate",
+            b"set up",
+            b"add",
+        ]
+        .iter()
+        .any(|v| contains_word_ascii_case(prompt, v))
+}
+
 /// True when a console line must run as a command even while a guided agent
 /// flow is waiting for an answer.  The medical verbs are never a valid answer
 /// to a guided question, and without this a stray `monitor …` typo left the

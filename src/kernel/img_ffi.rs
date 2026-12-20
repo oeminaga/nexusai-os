@@ -87,6 +87,35 @@ fn bands(out: &mut [u8], unit_bytes: usize, per_tile: usize, f: BandFn) {
     }
 }
 
+/// `out` = the `w` x `h` B,G,R frame `src` (rows `pitch` bytes apart)
+/// scaled to `dw` x `dh` packed R,G,B (`img_ops::resize_bgr_to_rgb_rows`),
+/// as row bands on the worker pool (serial when the pool refuses). False
+/// when the sizes do not fit. For the HDMI camera at an operator-chosen
+/// size (2026-12-17).
+#[allow(clippy::too_many_arguments)]
+pub fn resize_bgr_to_rgb_into(
+    src: &[u8],
+    pitch: usize,
+    w: usize,
+    h: usize,
+    dw: usize,
+    dh: usize,
+    out: &mut [u8],
+) -> bool {
+    let Some(n) = ops::frame_len(dw, dh, 3) else {
+        return false;
+    };
+    if w == 0 || h == 0 || pitch < w * 3 || src.len() < pitch * (h - 1) + w * 3 || out.len() < n {
+        return false;
+    }
+    let out = &mut out[..n];
+    let f = |y0: usize, y1: usize, band: &mut [u8]| {
+        ops::resize_bgr_to_rgb_rows(src, pitch, w, h, dw, dh, y0, y1, band);
+    };
+    bands(out, dw * 3, ops::BAND_ROWS, &f);
+    true
+}
+
 /// `out` = the `w` x `h` RGB888 frame `src` in display orientation `mode`
 /// (`img_ops::orient_rows`), as row bands on the worker pool.  False when
 /// the sizes do not match.  For the camera view's display copy only.

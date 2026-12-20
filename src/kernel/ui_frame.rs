@@ -74,12 +74,9 @@ impl Frame {
         Ok(())
     }
 
-    fn px(&self, x: usize, y: usize) -> u32 {
-        let i = (y * self.w + x) * 3;
-        0xFF00_0000
-            | u32::from(self.rgb[i]) << 16
-            | u32::from(self.rgb[i + 1]) << 8
-            | u32::from(self.rgb[i + 2])
+    /// The pixels, packed RGB888, `w` to a row.
+    pub fn rgb(&self) -> &[u8] {
+        &self.rgb
     }
 }
 
@@ -120,32 +117,76 @@ pub fn fit(src_w: usize, src_h: usize, box_w: usize, box_h: usize, cover: bool) 
     })
 }
 
+/// The part of a `fw` x `fh` frame that is shown, as `(x, y, w, h)` in
+/// source pixels: all of it, or (`cover`) the centred crop with the aspect
+/// of the drawn size.
+pub fn window(fw: usize, fh: usize, f: Fit, cover: bool) -> (usize, usize, usize, usize) {
+    let (dw, dh) = (f.dst_w, f.dst_h);
+    if cover && dw != 0 && dh != 0 && dw * fh != dh * fw {
+        if dw * fh > dh * fw {
+            let sh = (fw * dh / dw).clamp(1, fh);
+            (0, (fh - sh) / 2, fw, sh)
+        } else {
+            let sw = (fh * dw / dh).clamp(1, fw);
+            ((fw - sw) / 2, 0, sw, fh)
+        }
+    } else {
+        (0, 0, fw, fh)
+    }
+}
+
+/// Source column of every destination column (2026-12-18, live pictures: no
+/// division per pixel).  `win` is [`window`]'s result.
+pub fn col_map(win: (usize, usize, usize, usize), dw: usize, mirror: bool, out: &mut Vec<usize>) {
+    out.clear();
+    out.extend((0..dw).map(|x| {
+        let cx = if mirror { dw - 1 - x } else { x };
+        win.0 + cx * win.2 / dw
+    }));
+}
+
+/// Rows `y0 .. y0 + rows` of the scaled picture as packed ARGB, `cols.len()`
+/// pixels a row, into `out` (2026-12-18).  `rgb` is packed RGB888, `fw`
+/// pixels a row; `dh` is the full drawn height.  A caller draws a picture
+/// of any size in bands with one small buffer, straight from the camera's
+/// own frame; any split into bands gives the same pixels as [`to_argb`].
+/// Rows or bytes that are not there are left as they are.
+pub fn scale_rows(
+    rgb: &[u8],
+    fw: usize,
+    win: (usize, usize, usize, usize),
+    dh: usize,
+    cols: &[usize],
+    y0: usize,
+    rows: usize,
+    out: &mut [u32],
+) {
+    let dw = cols.len();
+    if dw == 0 || dh == 0 {
+        return;
+    }
+    for (r, row) in out.chunks_exact_mut(dw).take(rows).enumerate() {
+        let sy = win.1 + (y0 + r) * win.3 / dh;
+        let Some(line) = rgb.get(sy * fw * 3..(sy + 1) * fw * 3) else {
+            return;
+        };
+        for (o, &sx) in row.iter_mut().zip(cols) {
+            if let Some(p) = line.get(sx * 3..sx * 3 + 3) {
+                *o = 0xFF00_0000 | u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+            }
+        }
+    }
+}
+
 /// The frame scaled (nearest neighbour) into `fit.dst_w x fit.dst_h` packed
 /// ARGB.  `cover` crops the centre of the source to the box's aspect;
 /// `mirror` flips left-right (a self-view feels natural mirrored).
 pub fn to_argb(frame: &Frame, f: Fit, cover: bool, mirror: bool) -> Vec<u32> {
     let (dw, dh) = (f.dst_w, f.dst_h);
-    // The source window shown: all of it, or the centred crop that matches
-    // the box aspect when covering.
-    let (sx0, sy0, sw, sh) = if cover && dw * frame.h != dh * frame.w {
-        if dw * frame.h > dh * frame.w {
-            let sh = (frame.w * dh / dw).clamp(1, frame.h);
-            (0, (frame.h - sh) / 2, frame.w, sh)
-        } else {
-            let sw = (frame.h * dw / dh).clamp(1, frame.w);
-            ((frame.w - sw) / 2, 0, sw, frame.h)
-        }
-    } else {
-        (0, 0, frame.w, frame.h)
-    };
+    let win = window(frame.w, frame.h, f, cover);
+    let mut cols = Vec::new();
+    col_map(win, dw, mirror, &mut cols);
     let mut out = vec![0u32; dw * dh];
-    for y in 0..dh {
-        let sy = sy0 + y * sh / dh;
-        let row = &mut out[y * dw..(y + 1) * dw];
-        for (x, o) in row.iter_mut().enumerate() {
-            let cx = if mirror { dw - 1 - x } else { x };
-            *o = frame.px(sx0 + cx * sw / dw, sy);
-        }
-    }
+    scale_rows(&frame.rgb, frame.w, win, dh, &cols, 0, dh, &mut out);
     out
 }

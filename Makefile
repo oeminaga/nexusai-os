@@ -124,7 +124,7 @@ ORANGEPI5B_UBOOT_URL ?= https://apt.armbian.com/pool/main/l/linux-u-boot-orangep
 ORANGEPI5B_UBOOT_DIR ?= $(STATE_DIR)/rockchip-bootloader/orangepi5b-edge
 ORANGEPI5B_BUILT_UBOOT_DIR ?= $(STATE_DIR)/rockchip-bootloader/orangepi5b-built
 ARMBIAN_BUILD_DIR ?= $(STATE_DIR)/armbian-build
-ORANGEPI5_PLUS_UBOOT_URL ?= https://apt.armbian.com/pool/main/l/linux-u-boot-orangepi5-plus-current/linux-u-boot-orangepi5-plus-current_26.2.1_arm64__2026.01-S127a-P7896-H2ed3-V7dfd-B2eb2-R448a.deb
+ORANGEPI5_PLUS_UBOOT_URL ?= https://apt.armbian.com/pool/main/l/linux-u-boot-orangepi5-plus-current/linux-u-boot-orangepi5-plus-current_26.11.6_arm64__2026.01-S127a-Pec93-H6fa9-Va9bc-Bd800-R448a.deb
 ORANGEPI5_PLUS_UBOOT_DIR ?= $(STATE_DIR)/rockchip-bootloader/orangepi5-plus-current
 ORANGEPI5_PLUS_SPI_HOST ?=
 ORANGEPI5_PLUS_SPI_USER ?= orangepi
@@ -604,6 +604,16 @@ gen-zt-scopes: ## regenerate server/certsvc/src/zt_scopes.rs from zt_scopes.json
 
 lint-zt-scopes: ## fail if the certsvc scope table is stale or differs from the kernel SCOPE_* bits
 	@$(PYTHON) tools/gen_zt_scope_table.py --check
+
+# Per-board hardware tables (src/boards/<board>.rs, 2026-12-16) are generated
+# from each board's mainline DTB in assets/boards/ (+ the cited supplements);
+# lint-boards fails when a table and its DTB disagree (IEC 62304 8.1.2;
+# pre-commit + CI). Guide: docs/development/board-tables.md.
+gen-boards: ## regenerate src/boards/<board>.rs from the DTBs in assets/boards/
+	@$(PYTHON) tools/gen_board_desc.py
+
+lint-boards: ## fail if a generated board table differs from its DTB
+	@$(PYTHON) tools/gen_board_desc.py --check
 
 # ── MicroPython integration ───────────────────────────────────────────────────
 
@@ -4672,6 +4682,14 @@ test-voice-python: ## QEMU: the `voice` Python module imports, cuts text into pi
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py voice_python --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/voice-python-serial.log
 
+test-display-python: ## QEMU: `display` module (size, mode generation, HDMI refusals) and camera fit/follow/direct/source/stream/imshow(fit=) from Python
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py display_python --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/display-python-serial.log
+
 ## Device-side truth for the Python surface (TRUTH, 2026-09-29): stdlib
 ## modules the docs used to promise are absent, shims that are not embedded
 ## fail to import, and cloud raises NotImplementedError instead of
@@ -4819,6 +4837,16 @@ test-interaction-log: ## QEMU: interaction log (LOG-007) - ssh/dhcp flows, faile
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py interaction_log --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/interaction-log-serial.log
 
+.PHONY: test-fs-check
+test-fs-check: ## QEMU: fs check / fs repair - clean scan, a log record damaged under a mounted volume is found and rewritten, the repaired volume mounts, unrepaired damage degrades and is left untouched; fault-injection build; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features display-virtio-gpu,fault-injection >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py efs2_check --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/efs2-check-serial.log
+
 .PHONY: test-interaction-backup
 test-interaction-backup: ## QEMU: interaction log raw regions (io-log-backup) - unmarked regions never written, backup + collector rings, sealed level-3 text opened by tools/iolog_tool.py, settings, no-store flag, refill at boot; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR) $(STATE_DIR)/interaction-backup-empty
@@ -4906,6 +4934,14 @@ test-detect: ## QEMU: real-time detection pipeline mechanics - synthetic 1080p/4
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py detect --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/detect-serial.log
 
+test-hdmi-detect: ## QEMU: model results over a live whole-screen picture - examples/nxtools/hdmi-detect-gui with `detect on source=view` (the detector analyses the frames the app shows) and `run=core` (models on a worker core, 8 virtual cores) then `run=inline`; tiny random-weight models; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython FAULT_FEATURE=fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py hdmi_detect --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/hdmi-detect-serial.log
+
 test-nxui: ## QEMU: NXUI window end to end — typed form appends a JSON record, Python handler fires (QMP keyboard)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
@@ -4913,6 +4949,14 @@ test-nxui: ## QEMU: NXUI window end to end — typed form appends a JSON record,
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py nxui --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/nxui-serial.log
+
+test-nxui-overlay: ## QEMU: a drawing over a live camera picture - `camera src=live` shows the open camera, app.overlay tints/outlines it, removed, bad shapes refused; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py nxui_overlay --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/nxui-overlay-serial.log
 
 test-gui-chat-badge: ## QEMU: "one field full name ... barcode ... save in a text file" typed at the console -> badge, Code 128, entries appended, evaluation printed once
 	# 2026-11-04 board transcript: First/Last name defaults, QR, no file,
@@ -5070,6 +5114,22 @@ test-lab-no-mfa: ## QEMU: lab-only lab-no-mfa build — boot warning, admin conf
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=usb-mtp,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py lab_no_mfa --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/lab-no-mfa-serial.log
+
+.PHONY: test-bt
+test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - off at boot, Admin switch, agent refusals, scan, connect, GATT listing, numeric-comparison pairing typed at the console, protected read, notification, forget, audit rows; no radio; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_BT_SIM_IO=1 \
+	$(MAKE) build DEV_FEATURE=bt-sim,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py bt --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
+
+.PHONY: test-bt-host
+test-bt-host: ## Host: Bluetooth LE stack crate (crates/nxbt) - pairing methods and refusals, GATT client, Realtek patch container, USB transport framing; set RTL_BT_FW=<rtl8852bu_fw.bin> to parse the real patch file
+	@cargo test --locked -p nxbt --features sim --target $(HOST_TARGET)
+	@cargo build --locked -p nxbt --target aarch64-unknown-none
+	@cargo clippy --locked -p nxbt --target aarch64-unknown-none -- -D warnings
 
 .PHONY: test-usb-mtp
 test-usb-mtp: ## QEMU: USB recording export (usb-mtp) — sharing off by default, Admin-only enable, role gate, rec export sha256, sign-in refusals, loopback MTP (no storage before sign-in, AE-2 zip decrypts with pyzipper, partial = whole, writes refused), revoke on user remove, plain mode attested, audit events
@@ -5299,7 +5359,7 @@ test-nxss-kit: ## host: sensor developer kit - C example in text and binary form
 	@cd $(STATE_DIR)/nxss-kit/unpacked/nxss-kit && if $(PYTHON) nxss_new.py ../projbad --vendor A --model B --inputs nosuch >/dev/null; then echo "test-nxss-kit: FAIL - an unknown input was accepted"; exit 1; fi
 	@echo "test-nxss-kit: PASS"
 
-test-sensor-agent: ## QEMU: an agent origin (test verb `fault as-agent`) cannot add, confirm or remove a sensor, start the wizard, or answer or cancel one the operator started
+test-sensor-agent: ## QEMU: an agent origin (test verb `fault as-agent`) cannot add, confirm or remove a sensor, start the wizard, or answer or cancel one the operator started; nor join or leave Wi-Fi
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
@@ -5867,6 +5927,49 @@ test-llm-moe-real: ## QEMU/HVF: real OLMoE-1B-7B-Instruct (pack v4 MoE) load + g
 	env $$HVFX TEST_QEMU_MEM_MB=12288 NEXUSAI_LLM_MOE_REAL_DISK=$(OLMOE_REAL_DISK) \
 		$(PYTHON) tools/qemu_harness/run_scenario.py llm_moe_real --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/llm-moe-real-serial.log
 
+# Qwen3-4B-Instruct-2507 (dense, ArchKind::Qwen3, 2026-12-19).  The GGUF is
+# a community Q4_0 conversion (the official repo is gated); pinned by sha256.
+QWEN3_4B_GGUF ?= $(STATE_DIR)/models/qwen3-4b-instruct-2507-q4_0.gguf
+QWEN3_4B_GGUF_URL ?= https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_0.gguf
+QWEN3_4B_GGUF_SHA256 ?= e0ba675d86ab277c61701c6793659b2ae801d95e3be791464c321e6fbf613be2
+QWEN3_4B_PACK ?= $(STATE_DIR)/qwen3-4b.nxllm
+QWEN3_4B_DISK := $(STATE_DIR)/qwen3-4b-disk.img
+
+.PHONY: download-qwen3-4b pack-qwen3-4b test-llm-qwen3
+download-qwen3-4b: ## Download the Qwen3-4B-Instruct-2507 GGUF (Q4_0, 2.4 GB, sha256-pinned)
+	$(call DOWNLOAD_GGUF,download-qwen3-4b,$(QWEN3_4B_GGUF),$(QWEN3_4B_GGUF_URL))
+	@echo "$(QWEN3_4B_GGUF_SHA256)  $(QWEN3_4B_GGUF)" | shasum -a 256 -c -
+
+pack-qwen3-4b: ## Pack Qwen3-4B-Instruct-2507 as a .nxllm (2.85 GiB; needs about 21 GB of host memory)
+	@test -f "$(QWEN3_4B_GGUF)" || { echo "pack-qwen3-4b: missing $(QWEN3_4B_GGUF) - run 'make download-qwen3-4b' first"; exit 1; }
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/gguf_to_nxllm.py "$(QWEN3_4B_GGUF)" --max-params 5000000000 --out $(QWEN3_4B_PACK)
+
+test-llm-qwen3: ## QEMU/HVF: real Qwen3-4B-Instruct-2507 load, right answer, greedy determinism (not in test-qemu-ci)
+	# 12 GiB guest + NEXUSAI_RAM_GB=12 like test-llm-moe-real: under HVF the
+	# FDT pointer is lost and the fallback heap is 3976 MB, which cannot
+	# hold the 2913 MiB pack resident beside its workspace (2026-12-19).
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_RAM_GB=12 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,qemu-hvf,display-virtio-gpu >/dev/null
+	@test -f $(QWEN3_4B_PACK) || { echo "test-llm-qwen3: missing $(QWEN3_4B_PACK) - run 'make download-qwen3-4b && make pack-qwen3-4b' first"; exit 1; }
+	@mkdir -p $(MOE_BOOT_ROOT)
+	@rm -f $(QWEN3_4B_DISK)
+	@$(PYTHON) tools/stage_nexusai_fs_image.py \
+		--image $(QWEN3_4B_DISK) --image-size 4G --region-end-lba 65535 \
+		--fs-key-persistence-strategy provisioned-hmac \
+		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
+		--source-dir $(MOE_BOOT_ROOT) --guest-dir / >/dev/null
+	@$(PYTHON) tools/append_pack_to_image.py --image $(QWEN3_4B_DISK) --pack $(QWEN3_4B_PACK) --start-lba 65535
+	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
+		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
+	fi; \
+	env $$HVFX TEST_QEMU_MEM_MB=12288 NEXUSAI_LLM_QWEN3_DISK=$(QWEN3_4B_DISK) \
+		$(PYTHON) tools/qemu_harness/run_scenario.py llm_qwen3_real --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/llm-qwen3-serial.log
+
 .PHONY: test-llm-moe-stream
 test-llm-moe-stream: ## QEMU/HVF: real OLMoE pack through the BOARD path (llm-streamed-weights, windowed SD reads)
 	# 2026-11-06: the 8 GB 5B can never hold the 4.03 GiB pack (4.00 GiB
@@ -6089,6 +6192,28 @@ test-agent-plan-run: ## QEMU: a plan turn end to end without a model (agent plan
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py agent_plan_run --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/agent-plan-run-serial.log
+
+.PHONY: test-agent-loop
+test-agent-loop: ## QEMU: agent loop modes, stop rules and holds without a model
+	# 2026-12-17: settings + console verbs (and, from task 7, the runs).  The
+	# image needs agentic-os AND fault-injection (`fault as-agent`).
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,fault-injection >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py agent_loop --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/agent-loop-serial.log
+
+# Agent loop evaluation with the REAL model (2026-12-18): Mac only (QEMU+HVF),
+# needs `make prepare-llm-real-image`; slow (hours), never in test-qemu-ci.
+# Results are "QEMU/HVF, not board"; one run is one sample.
+AGENT_EVAL_DISK ?= .state/llm-preloaded-encrypted.img
+AGENT_EVAL_SEED ?= .state/fs_key_seed.bin
+AGENT_EVAL_DIRECT ?= both
+.PHONY: agent-eval
+agent-eval: ## Mac: `agent loop bench` with the real model under QEMU/HVF -> reports/agent-loop-<date>-<direct>.csv|md (AGENT_EVAL_DISK, AGENT_EVAL_SEED, AGENT_EVAL_DIRECT=on|off|both, AGENT_EVAL_ARGS)
+	$(PYTHON) tools/agent_eval/run.py --disk $(AGENT_EVAL_DISK) --fs-key-seed $(AGENT_EVAL_SEED) --plan-direct $(AGENT_EVAL_DIRECT) $(AGENT_EVAL_ARGS)
 
 .PHONY: test-dag-view
 test-dag-view: ## QEMU: plan-run checklist via dag run --brief, dag output, plain dag run unchanged
@@ -6857,7 +6982,45 @@ build-rk3588-bl31:
 # (is_stub()->false) for the `mali-csf` build. Proprietary ARM EULA
 # (LICENCE.mali_csffw) — redistributable; record in the SBOM. Gitignored, not
 # committed. Required for any real CSF firmware boot on the Mali GPU.
-MALI_CSFFW_URL ?= https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/arm/mali/arch10.8/mali_csffw.bin
+# Orange Pi 5 Plus RTL8852BE Wi-Fi firmware (2026-12-16): the file rtw89
+# master requests (rtw89/rtw8852b_fw-2.bin), staged into .state/ and
+# embedded by build.rs under feature wifi-rtl8852be. Never committed.
+# Redistributable under linux-firmware LICENCE.rtlwifi_firmware.txt.
+RTW8852B_FW_URL ?= https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/rtw89/rtw8852b_fw-2.bin
+RTW8852B_FW_SHA256 ?= 0b8b054e2e4ac0a5643bb13ad4618d0f1f369a02720602afb9ff0c8ec987aaba
+export RTW8852B_FW_SHA256
+
+.PHONY: stage-rtw8852b-fw
+stage-rtw8852b-fw: ## Fetch + sha256-check the RTL8852BE Wi-Fi firmware into .state/rtw89/
+	@mkdir -p .state/rtw89
+	@curl -sL --fail -o .state/rtw89/rtw8852b_fw-2.bin.part "$(RTW8852B_FW_URL)"
+	@got=$$(shasum -a 256 .state/rtw89/rtw8852b_fw-2.bin.part | cut -d' ' -f1); \
+	  if [ "$$got" != "$(RTW8852B_FW_SHA256)" ]; then \
+	    rm -f .state/rtw89/rtw8852b_fw-2.bin.part; \
+	    echo "FAIL: sha256 mismatch (got $$got, want $(RTW8852B_FW_SHA256))"; exit 1; fi; \
+	  mv .state/rtw89/rtw8852b_fw-2.bin.part .state/rtw89/rtw8852b_fw-2.bin; \
+	  echo "staged: .state/rtw89/rtw8852b_fw-2.bin (sha256 OK)"
+
+# Orange Pi 5 Plus RTL8852BE Bluetooth patch (2026-12-19): the USB half of
+# the card needs linux-firmware rtl_bt/rtl8852bu_fw.bin loaded before HCI
+# Reset.  Staged into .state/ and embedded by build.rs under feature bt-usb.
+# Never committed.  Redistributable under linux-firmware
+# LICENCE.rtlwifi_firmware.txt.  No rtl8852bu_config.bin exists upstream.
+RTL8852BU_FW_URL ?= https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/rtl_bt/rtl8852bu_fw.bin
+RTL8852BU_FW_SHA256 ?= cab2be475f16080a8ac79f054f39b4bac1f95495b04a60a65d2986b9708f50fd
+export RTL8852BU_FW_SHA256
+
+.PHONY: stage-rtl8852bu-fw
+stage-rtl8852bu-fw: ## Fetch + sha256-check the RTL8852BE Bluetooth controller patch into .state/rtl_bt/
+	@mkdir -p .state/rtl_bt
+	@curl -sL --fail -o .state/rtl_bt/rtl8852bu_fw.bin.part "$(RTL8852BU_FW_URL)"
+	@got=$$(shasum -a 256 .state/rtl_bt/rtl8852bu_fw.bin.part | cut -d' ' -f1); \
+	  if [ "$$got" != "$(RTL8852BU_FW_SHA256)" ]; then \
+	    echo "FAIL: sha256 mismatch (got $$got, want $(RTL8852BU_FW_SHA256)); the download stays as .state/rtl_bt/rtl8852bu_fw.bin.part and is never embedded"; exit 1; fi; \
+	  mv .state/rtl_bt/rtl8852bu_fw.bin.part .state/rtl_bt/rtl8852bu_fw.bin; \
+	  echo "staged: .state/rtl_bt/rtl8852bu_fw.bin (sha256 OK)"
+
+MALI_CSFFW_URL ?=https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/arm/mali/arch10.8/mali_csffw.bin
 MALI_CSFFW_SHA256 ?= a27847ea11f8efb3136340c3ba8aab413ae25145eeb4a7f64ff5edd829a2405b
 # Exported so build.rs re-hashes the EMBEDDED blob against the pin on every
 # kernel build (gap review 2026-10-10 N7); a mismatch fails the build.
@@ -6897,6 +7060,125 @@ image-orangepi-5b: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-a
 	  $(NEXUSAI_5B_SKEL) $(SKEL_VB_KERNEL_IN) $(NEXUSAI_5B_IMG) \
 	  $(SKEL_VB_BL31_IN)
 	@echo "image-orangepi-5b: $(NEXUSAI_5B_IMG)"
+
+# --- Orange Pi 5 Plus on the OWN boot chain (skeleton + BL31), no Armbian U-Boot ---
+# 2026-12-16: same skeleton first stage + rkbin DDR blob + TF-A BL31 as the 5B
+# (both are RK3588 family with LPDDR4X, same DDR blob); only the kernel profile
+# differs.  The skeleton still drives the 5B's HDMI0 enable GPIO4_B6 - not yet
+# checked against the 5 Plus schematic.  Kernel-only, board-unverified.
+NEXUSAI_5PLUS_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5plus.img
+image-orangepi-5-plus-skel: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus SD image on the own skeleton boot chain (kernel only)
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	  $(MAKE) kernel-bin BOARD_FEATURE=board-orangepi-5-plus
+	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
+	rust-objcopy -O binary \
+	  boot/rk3588-skeleton/target/aarch64-unknown-none/release/rk3588-skeleton \
+	  boot/rk3588-skeleton/rk3588-skeleton.bin
+	PACK_OS_BIN=boot/rk3588-skeleton/rk3588-skeleton.bin PACK_OUT=$(NEXUSAI_5B_SKEL) \
+	  ./tools/rk3588_pack_skeleton.sh
+	$(SKEL_VB_SIGN_KERNEL_STEP)
+	$(SKEL_VB_SIGN_BL31_STEP)
+	python3 tools/rk3588_make_sdimage.py --ab $(SKEL_VB_PACK_ARGS) \
+	  $(NEXUSAI_5B_SKEL) $(SKEL_VB_KERNEL_IN) $(NEXUSAI_5PLUS_IMG) \
+	  $(SKEL_VB_BL31_IN)
+	@echo "image-orangepi-5-plus-skel: $(NEXUSAI_5PLUS_IMG)"
+
+# --- Orange Pi 5 Plus dual boot, kernel only: `make flash BOARD=orangepi-5-plus MODELS=0` ---
+# 2026-12-17: the one 5 Plus path that has booted on the board.  The vendor
+# SPL + U-Boot stay in the SPI flash (Ubuntu on the eMMC remains the default
+# with no card); with this card in, the vendor SPL loads OUR FIT from the SD
+# (TF-A BL31 + kernel at 0x480000 + the 5 Plus DTB) - see
+# tools/boot/make_opi5plus_fit_image.sh.  No skeleton, no verified boot, no
+# A/B on this path (development only).  Same kernel recipe as the board runs
+# of 2026-12-16/17 (HDMI input 4K capture, `camera stream`, both RTL8125B
+# ports, RTL8852BE Wi-Fi): release profile, provisioned-hmac FS key so the
+# EFS2 volume survives a reboot, high-DRAM model heap.  The fitted DRAM size
+# is read at boot from the DDR blob; ORANGEPI5_PLUS_RAM_GB is only the
+# fallback when that read fails (the board on the bench is 32 GB - set 16 for
+# a 16 GB board).  Kernel only: the image with the models is
+# image-orangepi-5-plus-full below (`make flash` default since 2026-12-17).
+# The app and agent features of the 5B image (LLM_BOARD_FEATURE) are built in
+# too (2026-12-17, owner: the two boards should match): llm-runtime,
+# agent-control, wasm-apps, example-apps.  NOT here: board-local-llm (this
+# card has no packs; image-orangepi-5-plus-full adds it with the 5B's model
+# layout) and usb-mtp (its USB transport is board-orangepi-5b only: OTG0
+# gadget + FUSB302 wiring).
+ORANGEPI5_PLUS_FIT_FEATURES ?= board-orangepi-5-plus,npu-high-dram-model-heap,llm-runtime,agent-control,wasm-apps,example-apps
+NEXUSAI_5PLUS_FIT_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5plus-fit.img
+ORANGEPI5_PLUS_RAM_GB ?= 32
+.PHONY: image-orangepi-5-plus-fit
+image-orangepi-5-plus-fit: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus kernel-only SD card, dual boot through the vendor SPL (`make flash BOARD=orangepi-5-plus MODELS=0`)
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@[ -f .state/rtw89/rtw8852b_fw-2.bin ] || $(MAKE) --no-print-directory stage-rtw8852b-fw \
+	  || echo "image-orangepi-5-plus-fit: WARNING Wi-Fi firmware not staged (offline?) - the RTL8852BE will not come up"
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FIT_FEATURES)$(BT_USB_FEATURE) \
+	    KERNEL_PROFILE=release NEXUSAI_RAM_GB=$(ORANGEPI5_PLUS_RAM_GB)
+	PATH="$$(brew --prefix dtc 2>/dev/null)/bin:$$PATH" \
+	  bash tools/boot/make_opi5plus_fit_image.sh "$(KERNEL_BIN)" "$(NEXUSAI_5PLUS_FIT_IMG)"
+	@echo "image-orangepi-5-plus-fit: $(NEXUSAI_5PLUS_FIT_IMG)"
+
+# --- Orange Pi 5 Plus with the models: what `make flash BOARD=orangepi-5-plus` writes ---
+# 2026-12-17 (owner: the 5 Plus should match the 5B).  The same boot chain as
+# image-orangepi-5-plus-fit (vendor SPL -> our FIT at 8 MiB, dual boot) and
+# the SAME model layout as image-orangepi-5b-full (FULL_IMAGE_KERNEL_ENV,
+# stage-full-model-packs): primary, planner, coder, OLMoE slots, Whisper,
+# voice, KV raw region + baked seed, EFS2 base.  board-local-llm makes the
+# disk-blob loader read the SD through blk_dwmmc (the controller EFS2 already
+# uses on this board).  usb-mtp stays 5B-only (its transport is the 5B's
+# OTG0 + FUSB302).  The budgets are the 5B's for now; the 32 GB board could
+# keep far more resident.  BOARD-UNVERIFIED: pack reads, NPU offload and the
+# KV seed have never run on a 5 Plus.  `make flash BOARD=orangepi-5-plus
+# MODELS=0` keeps writing the kernel-only FIT card.
+NEXUSAI_5PLUS_FULL_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5plus-full.img
+ORANGEPI5_PLUS_FULL_FEATURES ?= $(ORANGEPI5_PLUS_FIT_FEATURES),board-local-llm
+# Qwen3-4B-Instruct-2507 as model slot 5 (2026-12-19, owner: 5 Plus only).
+# Staged when the pack exists (`make download-qwen3-4b pack-qwen3-4b`);
+# QWEN3_SLOT_PACK= leaves it out.  It sits where the shared layout puts the
+# EFS2 base, and this card's KV region + EFS2 base move 3.25 GiB up, so the
+# 5B card is byte-for-byte what it was.  With the Q3S and Q4 OLMoE packs
+# also staged the base is at 16.75 GiB: use a 32 GB card.  The LLM budget is
+# 6656 MB so the 2913 MB pack loads resident (pack <= budget / 2).
+# QWEN3_PRIMARY=1 boots it as the console model.  BOARD-UNVERIFIED.
+QWEN3_SLOT_PACK ?= $(if $(wildcard $(QWEN3_4B_PACK)),$(QWEN3_4B_PACK),)
+QWEN3_BLOB_LBA ?= $(MOE_FS_BASE_LBA)
+QWEN3_PRIMARY ?= 0
+ORANGEPI5_PLUS_FS_BASE_LBA ?= $(if $(QWEN3_SLOT_PACK),$(shell echo $$(( $(MOE_FS_BASE_LBA) + 6815744 ))),$(MOE_FS_BASE_LBA))
+ORANGEPI5_PLUS_QWEN3_ENV = $(if $(QWEN3_SLOT_PACK),NEXUSAI_LLM_QWEN3_BLOB_LBA=$(QWEN3_BLOB_LBA) NEXUSAI_FS_SD_BASE_LBA=$(ORANGEPI5_PLUS_FS_BASE_LBA) NEXUSAI_LLM_BUDGET_MB=6656 $(if $(filter 1,$(QWEN3_PRIMARY)),NEXUSAI_LLM_PRIMARY_SLOT=5))
+.PHONY: image-orangepi-5-plus-full
+image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus SD card with the 5B's models (what `make flash BOARD=orangepi-5-plus` writes)
+	@$(MAKE) --no-print-directory check-full-model-packs FULL_PACK_TAG=image-orangepi-5-plus-full
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@[ -f .state/rtw89/rtw8852b_fw-2.bin ] || $(MAKE) --no-print-directory stage-rtw8852b-fw \
+	  || echo "image-orangepi-5-plus-full: WARNING Wi-Fi firmware not staged (offline?) - the RTL8852BE will not come up"
+	@[ "$(BT)" = "0" ] || [ -f .state/rtl_bt/rtl8852bu_fw.bin ] || $(MAKE) --no-print-directory stage-rtl8852bu-fw \
+	  || echo "image-orangepi-5-plus-full: WARNING Bluetooth patch not staged (offline?) - the controller will not come up"
+	$(FULL_IMAGE_KERNEL_ENV) \
+	$(ORANGEPI5_PLUS_QWEN3_ENV) \
+	NEXUSAI_RAM_GB=$(ORANGEPI5_PLUS_RAM_GB) \
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FULL_FEATURES)$(BT_USB_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	PATH="$$(brew --prefix dtc 2>/dev/null)/bin:$$PATH" \
+	  bash tools/boot/make_opi5plus_fit_image.sh "$(KERNEL_BIN)" "$(NEXUSAI_5PLUS_FULL_IMG)"
+	@fit_end=$$(wc -c < $(NEXUSAI_5PLUS_FULL_IMG)); \
+	 if [ $$(( $(ORANGEPI5B_LLM_LBA) * 512 )) -lt "$$fit_end" ]; then \
+	   echo "image-orangepi-5-plus-full: ERROR primary blob LBA collides with the FIT end $$fit_end"; exit 1; fi
+	$(MAKE) --no-print-directory stage-full-model-packs FULL_PACK_IMG=$(NEXUSAI_5PLUS_FULL_IMG) FULL_PACK_TAG=image-orangepi-5-plus-full MOE_FS_BASE_LBA=$(ORANGEPI5_PLUS_FS_BASE_LBA)
+	@if [ -n "$(QWEN3_SLOT_PACK)" ]; then \
+	  q_end=$$(( $(QWEN3_BLOB_LBA) * 512 + 512 + $$(wc -c < $(QWEN3_SLOT_PACK)) )); \
+	  kv_start=$$(( ($(ORANGEPI5_PLUS_FS_BASE_LBA) - 786432) * 512 )); \
+	  if [ "$$q_end" -gt "$$kv_start" ]; then \
+	    echo "image-orangepi-5-plus-full: ERROR Qwen3 pack end $$q_end overruns the KV region at $$kv_start"; exit 1; fi; \
+	  python3 tools/append_pack_to_image.py \
+	    --image $(NEXUSAI_5PLUS_FULL_IMG) --pack $(QWEN3_SLOT_PACK) --start-lba $(QWEN3_BLOB_LBA) || exit 1; \
+	  echo "image-orangepi-5-plus-full: Qwen3-4B $(QWEN3_SLOT_PACK) @ LBA $(QWEN3_BLOB_LBA) = model slot 5 (llm model select 5)"; \
+	else \
+	  echo "image-orangepi-5-plus-full: no Qwen3-4B pack ($(QWEN3_4B_PACK) missing) - make download-qwen3-4b pack-qwen3-4b"; \
+	fi
+	@echo "image-orangepi-5-plus-full: $(NEXUSAI_5PLUS_FULL_IMG)"
+	@echo "  flash with  make flash BOARD=orangepi-5-plus"
 
 # --- NexusAI on Orange Pi 5B WITH the local LLM model pack on the SD card ---
 # Same skeleton+BL31+kernel SD image as `image-orangepi-5b`, but ALSO appends the
@@ -7039,6 +7321,45 @@ export NEXUSAI_STARTUP_APP
 DEVICE_ID ?=
 NEXUSAI_DEVICE_ID ?= $(DEVICE_ID)
 export NEXUSAI_DEVICE_ID
+# HDMI0 output mode chosen at boot (2026-12-17): `make flash HDMI_MODE=auto`
+# (default since 2026-12-18: 3840x2160 when the monitor + link offer it, else
+# the monitor's own first mode), `max` (most pixels the monitor + link
+# allow), `preferred` (the monitor's own first mode), or `<W>x<H>[@<Hz>]`.  `hdmi modes` on the console lists them.
+HDMI_MODE ?=
+NEXUSAI_HDMI_MODE ?= $(HDMI_MODE)
+export NEXUSAI_HDMI_MODE
+# Opt-in: a 4K-class HDMI mode drawn at half size and enlarged by the display
+# window (2026-12-18): the monitor stays at 4K, the scanout reads a quarter
+# of the memory (board: 4K60 cost dense decode 18.2-18.5 vs 19.0 tok/s).
+# Off by default (every pixel of the mode is drawn); `make flash HDMI_SCALE=1`
+# bakes it on (`hdmi scale on|off` changes it until reboot).  Board-unverified.
+HDMI_SCALE ?=
+NEXUSAI_HDMI_SCALE ?= $(HDMI_SCALE)
+export NEXUSAI_HDMI_SCALE
+# Screen follows the HDMI input (2026-12-18, boards with an HDMI input): on
+# by default - at boot, when a source is plugged in or changes its mode, and
+# in `camera stream`.  `make flash CAMERA_FOLLOW=0` bakes it off, so the
+# screen keeps HDMI_MODE (`camera follow on` turns it on until reboot).
+CAMERA_FOLLOW ?=
+NEXUSAI_CAMERA_FOLLOW ?= $(CAMERA_FOLLOW)
+export NEXUSAI_CAMERA_FOLLOW
+# Bluetooth (2026-12-19): off at every boot until an Admin types `bt on`
+# (the choice is then saved).  `make flash BT=1` bakes the other default
+# for a device whose saved choice does not survive a reboot (per-boot FS
+# key).  Only on a build with the `bluetooth` feature.
+BT ?=
+export BT
+ifeq ($(BT),1)
+export NEXUSAI_BT_DEFAULT := on
+endif
+# The Orange Pi 5 Plus images build the stack and the USB transport in by
+# default (feature bt-usb; owner 2026-12-19: `make flash BOARD=orangepi-5-plus`
+# carries every feature) and stage the pinned Realtek controller patch.
+# `BT=0` leaves both out ("this build has no Bluetooth").  The radio itself
+# still starts OFF until an Admin types `bt on`, unless `BT=1` bakes it on.
+# BOARD-UNVERIFIED: the transport has never run on a board.  Lazy (=): the
+# recipes that use it sit above this line.
+BT_USB_FEATURE = $(if $(filter 0,$(BT)),,$(comma)bt-usb)
 # Lab bench only (2026-11-23): `make flash LAB_NO_MFA=1` adds the
 # lab-no-mfa danger feature (any 6-digit sign-in code passes, password still
 # checked, warning at every boot) to the 5B LLM images.  Never for a shipped
@@ -7247,6 +7568,129 @@ MOE_LLM_BUDGET_MB ?= $(if $(or $(filter 2 3 4,$(MOE_PRIMARY_SLOT)),$(MOE2_SLOT_P
 MOE_SLOT_PACK ?= $(if $(wildcard $(OLMOE_Q2S_PACK)),$(OLMOE_Q2S_PACK),$(OLMOE_PACK))
 
 
+# --- Model layout shared by the full images: 5B and 5 Plus (2026-12-17) ------
+# Both cards carry the SAME packs at the SAME LBAs (primary, Whisper, voice,
+# coder, planner, OLMoE slots, KV raw region, EFS2 base), so one KV seed
+# (`make gen-kv-seed-mac`, pinned to disk-blob:$(ORANGEPI5B_LLM_LBA)) serves
+# both.  The ORANGEPI5B_* names predate the 5 Plus; they are the layout, not
+# the board.  Each image recipe adds its own boot chain, kernel features and
+# NEXUSAI_RAM_GB around these three pieces.
+FULL_IMAGE_KERNEL_ENV = \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_STT_DISK_BLOB_LBA=$(if $(filter 1,$(STT_IMAGE)),$(ORANGEPI5B_STT_LBA),) \
+	$(if $(FULL_TTS_PACK),NEXUSAI_TTS_DISK_BLOB_LBA=$(ORANGEPI5B_FULL_TTS_LBA)) \
+	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \
+	NEXUSAI_LLM_PLANNER_BLOB_LBA=$(if $(filter 1,$(MOE_PLANNER)),$(ORANGEPI5B_PLANNER_LBA),) \
+	NEXUSAI_LLM_BOOT_CTX=$(MOE_BOOT_CTX) \
+	NEXUSAI_LLM_MOE_BLOB_LBA=$(MOE_BLOB_LBA) \
+	NEXUSAI_LLM_MOE2_BLOB_LBA=$(if $(MOE2_SLOT_PACK),$(MOE2_BLOB_LBA),) \
+	NEXUSAI_LLM_MOE3_BLOB_LBA=$(if $(MOE3_SLOT_PACK),$(MOE3_BLOB_LBA),) \
+	NEXUSAI_LLM_CODER_BLOB_LBA=$(if $(CODER_SLOT_PACK),$(ORANGEPI5B_CODER_LBA),) \
+	NEXUSAI_LLM_PRIMARY_SLOT=$(MOE_PRIMARY_SLOT) \
+	NEXUSAI_FS_SD_BASE_LBA=$(MOE_FS_BASE_LBA) \
+	NEXUSAI_MOE_Q4_CACHE_MB=$(MOE_Q4_CACHE_MB) \
+	NEXUSAI_LLM_BUDGET_MB=$(MOE_LLM_BUDGET_MB)
+
+.PHONY: check-full-model-packs stage-full-model-packs
+FULL_PACK_TAG ?= full-image
+check-full-model-packs:
+	@test -f $(MOE_SLOT_PACK) || { \
+	  echo "$(FULL_PACK_TAG): missing MoE pack $(MOE_SLOT_PACK) — make pack-olmoe-q2s (or pack-olmoe for Q4)"; \
+	  exit 1; }
+	@test -f $(LLM_REAL_FLAT_PACK) || { \
+	  echo "$(FULL_PACK_TAG): missing dense primary pack $(LLM_REAL_FLAT_PACK)"; \
+	  exit 1; }
+	@if [ "$(STT_IMAGE)" = "1" ]; then \
+	  test -f $(STT_IMAGE_PACK) || { \
+	    echo "$(FULL_PACK_TAG): missing Whisper pack $(STT_IMAGE_PACK) — make download-whisper-tiny pack-whisper-tiny, or STT_IMAGE_PACK=<pack> (or STT_IMAGE=0)"; \
+	    exit 1; }; \
+	fi
+
+# Appends every pack to an image that already holds its boot chain below
+# ORANGEPI5B_LLM_LBA, then reserves the KV raw region (and splices the seed).
+stage-full-model-packs:
+	@test -n "$(FULL_PACK_IMG)" && test -f "$(FULL_PACK_IMG)" || { \
+	  echo "stage-full-model-packs: FULL_PACK_IMG=<image with its boot chain> required"; exit 1; }
+	python3 tools/append_pack_to_image.py \
+	  --image $(FULL_PACK_IMG) --pack $(LLM_REAL_FLAT_PACK) --start-lba $(ORANGEPI5B_LLM_LBA)
+	@if [ -f "$(PLANNER_PACK)" ] && [ "$(MOE_PLANNER)" = "1" ]; then \
+	  planner_end=$$(( $(ORANGEPI5B_PLANNER_LBA) * 512 + $$(wc -c < $(PLANNER_PACK)) )); \
+	  if [ "$$planner_end" -gt $$(( $(MOE_BLOB_LBA) * 512 )) ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR planner overruns MoE blob LBA"; exit 1; fi; \
+	  python3 tools/append_pack_to_image.py \
+	    --image $(FULL_PACK_IMG) --pack $(PLANNER_PACK) --start-lba $(ORANGEPI5B_PLANNER_LBA); \
+	fi
+	@if [ -n "$(CODER_SLOT_PACK)" ]; then \
+	  primary_end=$$(( $(ORANGEPI5B_LLM_LBA) * 512 + $$(wc -c < $(LLM_REAL_FLAT_PACK)) )); \
+	  coder_end=$$(( $(ORANGEPI5B_CODER_LBA) * 512 + $$(wc -c < $(CODER_SLOT_PACK)) )); \
+	  if [ $$(( $(ORANGEPI5B_CODER_LBA) * 512 )) -lt "$$primary_end" ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR coder blob LBA collides with the primary pack end"; exit 1; fi; \
+	  if [ "$$coder_end" -gt $$(( $(ORANGEPI5B_PLANNER_LBA) * 512 )) ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR coder pack overruns the planner blob LBA"; exit 1; fi; \
+	  if cmp -s $(CODER_SLOT_PACK) $(LLM_REAL_FLAT_PACK); then \
+	    echo "$(FULL_PACK_TAG): ERROR the coder pack IS the primary pack - set MOE_CODER=0"; exit 1; fi; \
+	  python3 tools/append_pack_to_image.py \
+	    --image $(FULL_PACK_IMG) --pack $(CODER_SLOT_PACK) --start-lba $(ORANGEPI5B_CODER_LBA); \
+	  echo "$(FULL_PACK_TAG): coder slot pack @ LBA $(ORANGEPI5B_CODER_LBA) ($(CODER_SLOT_PACK))"; \
+	else \
+	  echo "$(FULL_PACK_TAG): no coder slot (MOE_CODER=$(MOE_CODER), pack $(QWEN25_CODER15_PACK))"; \
+	fi
+	@if [ "$(STT_IMAGE)" = "1" ]; then \
+	  primary_end=$$(( $(ORANGEPI5B_LLM_LBA) * 512 + $$(wc -c < $(LLM_REAL_FLAT_PACK)) )); \
+	  stt_start=$$(( $(ORANGEPI5B_STT_LBA) * 512 )); \
+	  stt_end=$$(( $$stt_start + $$(wc -c < $(STT_IMAGE_PACK)) )); \
+	  next_start=$$(( $(ORANGEPI5B_PLANNER_LBA) * 512 )); \
+	  if [ -n "$(CODER_SLOT_PACK)" ]; then next_start=$$(( $(ORANGEPI5B_CODER_LBA) * 512 )); fi; \
+	  if [ "$$stt_start" -lt "$$primary_end" ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR STT blob overlaps primary pack end $$primary_end"; exit 1; fi; \
+	  if [ "$$stt_end" -gt "$$next_start" ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR STT blob overruns next model blob at $$next_start"; exit 1; fi; \
+	  python3 tools/append_pack_to_image.py \
+	    --image $(FULL_PACK_IMG) --pack $(STT_IMAGE_PACK) \
+	    --magic NXSTTPK1BLOB --start-lba $(ORANGEPI5B_STT_LBA); \
+	  echo "$(FULL_PACK_TAG): Whisper speech pack $(STT_IMAGE_PACK) @ LBA $(ORANGEPI5B_STT_LBA)"; \
+	fi
+	@if [ -n "$(FULL_TTS_PACK)" ]; then \
+	  tts_start=$$(( $(ORANGEPI5B_FULL_TTS_LBA) * 512 )); \
+	  tts_end=$$(( $$tts_start + 512 + $$(wc -c < $(FULL_TTS_PACK)) )); \
+	  prev_end=$$(( $(ORANGEPI5B_LLM_LBA) * 512 + $$(wc -c < $(LLM_REAL_FLAT_PACK)) )); \
+	  if [ "$(STT_IMAGE)" = "1" ]; then prev_end=$$(( $(ORANGEPI5B_STT_LBA) * 512 + 512 + $$(wc -c < $(STT_IMAGE_PACK)) )); fi; \
+	  next_start=$$(( $(ORANGEPI5B_PLANNER_LBA) * 512 )); \
+	  if [ -n "$(CODER_SLOT_PACK)" ]; then next_start=$$(( $(ORANGEPI5B_CODER_LBA) * 512 )); fi; \
+	  if [ "$$tts_start" -lt "$$prev_end" ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR voice pack overlaps the blob before it (ends $$prev_end)"; exit 1; fi; \
+	  if [ "$$tts_end" -gt "$$next_start" ]; then \
+	    echo "$(FULL_PACK_TAG): ERROR voice pack overruns next model blob at $$next_start"; exit 1; fi; \
+	  python3 tools/append_pack_to_image.py \
+	    --image $(FULL_PACK_IMG) --pack $(FULL_TTS_PACK) \
+	    --magic NXTTSPK1BLOB --start-lba $(ORANGEPI5B_FULL_TTS_LBA); \
+	  echo "$(FULL_PACK_TAG): voice pack $(FULL_TTS_PACK) @ LBA $(ORANGEPI5B_FULL_TTS_LBA)"; \
+	else \
+	  echo "$(FULL_PACK_TAG): no voice pack ($(TTS_VOICE_PACK) missing or TTS_IMAGE=0) - say / spoken answers unavailable"; \
+	fi
+	python3 tools/append_pack_to_image.py \
+	  --image $(FULL_PACK_IMG) --pack $(MOE_SLOT_PACK) --start-lba $(MOE_BLOB_LBA)
+	@last_end=$$(( $(MOE_BLOB_LBA) * 512 + $$(wc -c < $(MOE_SLOT_PACK)) )); \
+	 if [ -n "$(MOE2_SLOT_PACK)" ]; then \
+	   if [ $$(( $(MOE2_BLOB_LBA) * 512 )) -lt "$$last_end" ]; then \
+	     echo "$(FULL_PACK_TAG): ERROR Q3S LBA collides with Q2S pack end"; exit 1; fi; \
+	   python3 tools/append_pack_to_image.py \
+	     --image $(FULL_PACK_IMG) --pack $(MOE2_SLOT_PACK) --start-lba $(MOE2_BLOB_LBA); \
+	   last_end=$$(( $(MOE2_BLOB_LBA) * 512 + $$(wc -c < $(MOE2_SLOT_PACK)) )); \
+	 fi; \
+	 if [ -n "$(MOE3_SLOT_PACK)" ]; then \
+	   if [ $$(( $(MOE3_BLOB_LBA) * 512 )) -lt "$$last_end" ]; then \
+	     echo "$(FULL_PACK_TAG): ERROR Q4 LBA collides with Q3S pack end"; exit 1; fi; \
+	   python3 tools/append_pack_to_image.py \
+	     --image $(FULL_PACK_IMG) --pack $(MOE3_SLOT_PACK) --start-lba $(MOE3_BLOB_LBA); \
+	   last_end=$$(( $(MOE3_BLOB_LBA) * 512 + $$(wc -c < $(MOE3_SLOT_PACK)) )); \
+	 fi; \
+	 kv_start=$$(( ($(MOE_FS_BASE_LBA) - 786432) * 512 )); \
+	 if [ "$$last_end" -gt "$$kv_start" ]; then \
+	   echo "$(FULL_PACK_TAG): ERROR MoE pack end overruns KV region"; exit 1; fi
+	python3 tools/reserve_kv_region.py --image $(FULL_PACK_IMG) --fs-base-lba $(MOE_FS_BASE_LBA) $(if $(wildcard $(KV_REGION_SEED)),--seed $(KV_REGION_SEED))
+
 # --- The full image: dense primary + OLMoE slots (2026-11-06) ----------------
 # LLM_TRACE=1 adds the llm-trace feature (per-layer tensor dumps; pair with
 # 'llm tracepos <n>' on the console) to the 5B LLM kernels.
@@ -7266,33 +7710,9 @@ NEXUSAI_5B_FULL_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5b-full.img
 image-orangepi-5b-nomodels: image-orangepi-5b ## Orange Pi 5B kernel-only image (no model packs) for driver and board work
 
 image-orangepi-5b-full: check-skeleton-vb-inputs build-rk3588-bl31 ## THE Orange Pi 5B image: 8-core kernel, primary model, OLMoE slots, baked prompt seed
-	@test -f $(MOE_SLOT_PACK) || { \
-	  echo "image-orangepi-5b-full: missing MoE pack $(MOE_SLOT_PACK) — make pack-olmoe-q2s (or pack-olmoe for Q4)"; \
-	  exit 1; }
-	@test -f $(LLM_REAL_FLAT_PACK) || { \
-	  echo "image-orangepi-5b-full: missing dense primary pack $(LLM_REAL_FLAT_PACK)"; \
-	  exit 1; }
-	@if [ "$(STT_IMAGE)" = "1" ]; then \
-	  test -f $(STT_IMAGE_PACK) || { \
-	    echo "image-orangepi-5b-full: missing Whisper pack $(STT_IMAGE_PACK) — make download-whisper-tiny pack-whisper-tiny, or STT_IMAGE_PACK=<pack> (or STT_IMAGE=0)"; \
-	    exit 1; }; \
-	fi
+	@$(MAKE) --no-print-directory check-full-model-packs FULL_PACK_TAG=image-orangepi-5b-full
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
-	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
-	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
-	NEXUSAI_STT_DISK_BLOB_LBA=$(if $(filter 1,$(STT_IMAGE)),$(ORANGEPI5B_STT_LBA),) \
-	$(if $(FULL_TTS_PACK),NEXUSAI_TTS_DISK_BLOB_LBA=$(ORANGEPI5B_FULL_TTS_LBA)) \
-	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \
-	NEXUSAI_LLM_PLANNER_BLOB_LBA=$(if $(filter 1,$(MOE_PLANNER)),$(ORANGEPI5B_PLANNER_LBA),) \
-	NEXUSAI_LLM_BOOT_CTX=$(MOE_BOOT_CTX) \
-	NEXUSAI_LLM_MOE_BLOB_LBA=$(MOE_BLOB_LBA) \
-	NEXUSAI_LLM_MOE2_BLOB_LBA=$(if $(MOE2_SLOT_PACK),$(MOE2_BLOB_LBA),) \
-	NEXUSAI_LLM_MOE3_BLOB_LBA=$(if $(MOE3_SLOT_PACK),$(MOE3_BLOB_LBA),) \
-	NEXUSAI_LLM_CODER_BLOB_LBA=$(if $(CODER_SLOT_PACK),$(ORANGEPI5B_CODER_LBA),) \
-	NEXUSAI_LLM_PRIMARY_SLOT=$(MOE_PRIMARY_SLOT) \
-	NEXUSAI_FS_SD_BASE_LBA=$(MOE_FS_BASE_LBA) \
-	NEXUSAI_MOE_Q4_CACHE_MB=$(MOE_Q4_CACHE_MB) \
-	NEXUSAI_LLM_BUDGET_MB=$(MOE_LLM_BUDGET_MB) \
+	$(FULL_IMAGE_KERNEL_ENV) \
 	NEXUSAI_RAM_GB=8 \
 	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
@@ -7309,84 +7729,7 @@ image-orangepi-5b-full: check-skeleton-vb-inputs build-rk3588-bl31 ## THE Orange
 	@kern_end=$$(( 8*1024*1024 + $(SKEL_VB_HDR_PAD) + $$(wc -c < $(SKEL_VB_KERNEL_IN)) )); \
 	 if [ $$(( $(ORANGEPI5B_LLM_LBA) * 512 )) -lt "$$kern_end" ]; then \
 	   echo "image-orangepi-5b-full: ERROR primary blob LBA collides with kernel end $$kern_end"; exit 1; fi
-	python3 tools/append_pack_to_image.py \
-	  --image $(NEXUSAI_5B_FULL_IMG) --pack $(LLM_REAL_FLAT_PACK) --start-lba $(ORANGEPI5B_LLM_LBA)
-	@if [ -f "$(PLANNER_PACK)" ] && [ "$(MOE_PLANNER)" = "1" ]; then \
-	  planner_end=$$(( $(ORANGEPI5B_PLANNER_LBA) * 512 + $$(wc -c < $(PLANNER_PACK)) )); \
-	  if [ "$$planner_end" -gt $$(( $(MOE_BLOB_LBA) * 512 )) ]; then \
-	    echo "image-orangepi-5b-full: ERROR planner overruns MoE blob LBA"; exit 1; fi; \
-	  python3 tools/append_pack_to_image.py \
-	    --image $(NEXUSAI_5B_FULL_IMG) --pack $(PLANNER_PACK) --start-lba $(ORANGEPI5B_PLANNER_LBA); \
-	fi
-	@if [ -n "$(CODER_SLOT_PACK)" ]; then \
-	  primary_end=$$(( $(ORANGEPI5B_LLM_LBA) * 512 + $$(wc -c < $(LLM_REAL_FLAT_PACK)) )); \
-	  coder_end=$$(( $(ORANGEPI5B_CODER_LBA) * 512 + $$(wc -c < $(CODER_SLOT_PACK)) )); \
-	  if [ $$(( $(ORANGEPI5B_CODER_LBA) * 512 )) -lt "$$primary_end" ]; then \
-	    echo "image-orangepi-5b-full: ERROR coder blob LBA collides with the primary pack end"; exit 1; fi; \
-	  if [ "$$coder_end" -gt $$(( $(ORANGEPI5B_PLANNER_LBA) * 512 )) ]; then \
-	    echo "image-orangepi-5b-full: ERROR coder pack overruns the planner blob LBA"; exit 1; fi; \
-	  if cmp -s $(CODER_SLOT_PACK) $(LLM_REAL_FLAT_PACK); then \
-	    echo "image-orangepi-5b-full: ERROR the coder pack IS the primary pack - set MOE_CODER=0"; exit 1; fi; \
-	  python3 tools/append_pack_to_image.py \
-	    --image $(NEXUSAI_5B_FULL_IMG) --pack $(CODER_SLOT_PACK) --start-lba $(ORANGEPI5B_CODER_LBA); \
-	  echo "image-orangepi-5b-full: coder slot pack @ LBA $(ORANGEPI5B_CODER_LBA) ($(CODER_SLOT_PACK))"; \
-	else \
-	  echo "image-orangepi-5b-full: no coder slot (MOE_CODER=$(MOE_CODER), pack $(QWEN25_CODER15_PACK))"; \
-	fi
-	@if [ "$(STT_IMAGE)" = "1" ]; then \
-	  primary_end=$$(( $(ORANGEPI5B_LLM_LBA) * 512 + $$(wc -c < $(LLM_REAL_FLAT_PACK)) )); \
-	  stt_start=$$(( $(ORANGEPI5B_STT_LBA) * 512 )); \
-	  stt_end=$$(( $$stt_start + $$(wc -c < $(STT_IMAGE_PACK)) )); \
-	  next_start=$$(( $(ORANGEPI5B_PLANNER_LBA) * 512 )); \
-	  if [ -n "$(CODER_SLOT_PACK)" ]; then next_start=$$(( $(ORANGEPI5B_CODER_LBA) * 512 )); fi; \
-	  if [ "$$stt_start" -lt "$$primary_end" ]; then \
-	    echo "image-orangepi-5b-full: ERROR STT blob overlaps primary pack end $$primary_end"; exit 1; fi; \
-	  if [ "$$stt_end" -gt "$$next_start" ]; then \
-	    echo "image-orangepi-5b-full: ERROR STT blob overruns next model blob at $$next_start"; exit 1; fi; \
-	  python3 tools/append_pack_to_image.py \
-	    --image $(NEXUSAI_5B_FULL_IMG) --pack $(STT_IMAGE_PACK) \
-	    --magic NXSTTPK1BLOB --start-lba $(ORANGEPI5B_STT_LBA); \
-	  echo "image-orangepi-5b-full: Whisper speech pack $(STT_IMAGE_PACK) @ LBA $(ORANGEPI5B_STT_LBA)"; \
-	fi
-	@if [ -n "$(FULL_TTS_PACK)" ]; then \
-	  tts_start=$$(( $(ORANGEPI5B_FULL_TTS_LBA) * 512 )); \
-	  tts_end=$$(( $$tts_start + 512 + $$(wc -c < $(FULL_TTS_PACK)) )); \
-	  prev_end=$$(( $(ORANGEPI5B_LLM_LBA) * 512 + $$(wc -c < $(LLM_REAL_FLAT_PACK)) )); \
-	  if [ "$(STT_IMAGE)" = "1" ]; then prev_end=$$(( $(ORANGEPI5B_STT_LBA) * 512 + 512 + $$(wc -c < $(STT_IMAGE_PACK)) )); fi; \
-	  next_start=$$(( $(ORANGEPI5B_PLANNER_LBA) * 512 )); \
-	  if [ -n "$(CODER_SLOT_PACK)" ]; then next_start=$$(( $(ORANGEPI5B_CODER_LBA) * 512 )); fi; \
-	  if [ "$$tts_start" -lt "$$prev_end" ]; then \
-	    echo "image-orangepi-5b-full: ERROR voice pack overlaps the blob before it (ends $$prev_end)"; exit 1; fi; \
-	  if [ "$$tts_end" -gt "$$next_start" ]; then \
-	    echo "image-orangepi-5b-full: ERROR voice pack overruns next model blob at $$next_start"; exit 1; fi; \
-	  python3 tools/append_pack_to_image.py \
-	    --image $(NEXUSAI_5B_FULL_IMG) --pack $(FULL_TTS_PACK) \
-	    --magic NXTTSPK1BLOB --start-lba $(ORANGEPI5B_FULL_TTS_LBA); \
-	  echo "image-orangepi-5b-full: voice pack $(FULL_TTS_PACK) @ LBA $(ORANGEPI5B_FULL_TTS_LBA)"; \
-	else \
-	  echo "image-orangepi-5b-full: no voice pack ($(TTS_VOICE_PACK) missing or TTS_IMAGE=0) - say / spoken answers unavailable"; \
-	fi
-	python3 tools/append_pack_to_image.py \
-	  --image $(NEXUSAI_5B_FULL_IMG) --pack $(MOE_SLOT_PACK) --start-lba $(MOE_BLOB_LBA)
-	@last_end=$$(( $(MOE_BLOB_LBA) * 512 + $$(wc -c < $(MOE_SLOT_PACK)) )); \
-	 if [ -n "$(MOE2_SLOT_PACK)" ]; then \
-	   if [ $$(( $(MOE2_BLOB_LBA) * 512 )) -lt "$$last_end" ]; then \
-	     echo "image-orangepi-5b-full: ERROR Q3S LBA collides with Q2S pack end"; exit 1; fi; \
-	   python3 tools/append_pack_to_image.py \
-	     --image $(NEXUSAI_5B_FULL_IMG) --pack $(MOE2_SLOT_PACK) --start-lba $(MOE2_BLOB_LBA); \
-	   last_end=$$(( $(MOE2_BLOB_LBA) * 512 + $$(wc -c < $(MOE2_SLOT_PACK)) )); \
-	 fi; \
-	 if [ -n "$(MOE3_SLOT_PACK)" ]; then \
-	   if [ $$(( $(MOE3_BLOB_LBA) * 512 )) -lt "$$last_end" ]; then \
-	     echo "image-orangepi-5b-full: ERROR Q4 LBA collides with Q3S pack end"; exit 1; fi; \
-	   python3 tools/append_pack_to_image.py \
-	     --image $(NEXUSAI_5B_FULL_IMG) --pack $(MOE3_SLOT_PACK) --start-lba $(MOE3_BLOB_LBA); \
-	   last_end=$$(( $(MOE3_BLOB_LBA) * 512 + $$(wc -c < $(MOE3_SLOT_PACK)) )); \
-	 fi; \
-	 kv_start=$$(( ($(MOE_FS_BASE_LBA) - 786432) * 512 )); \
-	 if [ "$$last_end" -gt "$$kv_start" ]; then \
-	   echo "image-orangepi-5b-full: ERROR MoE pack end overruns KV region"; exit 1; fi
-	python3 tools/reserve_kv_region.py --image $(NEXUSAI_5B_FULL_IMG) --fs-base-lba $(MOE_FS_BASE_LBA) $(if $(wildcard $(KV_REGION_SEED)),--seed $(KV_REGION_SEED))
+	$(MAKE) --no-print-directory stage-full-model-packs FULL_PACK_IMG=$(NEXUSAI_5B_FULL_IMG) FULL_PACK_TAG=image-orangepi-5b-full
 	@echo "image-orangepi-5b-full: $(NEXUSAI_5B_FULL_IMG) (8-core kernel)"
 	@echo "  flash with  make flash BOARD=orangepi-5b"
 

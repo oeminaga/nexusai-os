@@ -1,6 +1,6 @@
 //! `detect` console verb (2026-12-09): the operator surface of `det_svc`.
 //!
-//! `detect on model=<path> [source=camera|hdmi|synth4k|synth1080] [tiles=K]
+//! `detect on model=<path> [source=camera|hdmi|view|synth4k|synth1080] [run=inline|core] [tiles=K]
 //! [score=0.25] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status
 //! | bench [frames] | caption`
 //!
@@ -25,7 +25,7 @@ use super::det_decode::SCORE_MIN;
 use super::det_svc::{self, Config, Source, DEFAULT_TILES};
 use crate::drivers::uart::Uart;
 
-const USAGE: &str = "detect: usage detect on model=<path> [source=camera|hdmi|synth4k|synth1080] [tiles=1..16] [score=0..1] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status | bench [frames] | caption";
+const USAGE: &str = "detect: usage detect on model=<path> [source=camera|hdmi|view|synth4k|synth1080] [run=inline|core] [tiles=1..16] [score=0..1] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status | bench [frames] | caption";
 
 pub fn handle(args: &str, uart: &mut Uart, local_console: bool, principal: u32) {
     let args = args.trim();
@@ -129,6 +129,7 @@ fn on(rest: &str, uart: &mut Uart, principal: u32) {
     let mut seg_every = det_svc::DEFAULT_SEG_EVERY;
     let mut txt_task = false;
     let mut txt_every: Option<u64> = None;
+    let mut exec = det_svc::Exec::Inline;
     for kv in rest.split_whitespace() {
         let Some((k, v)) = kv.split_once('=') else {
             uart.write_line(USAGE);
@@ -139,7 +140,16 @@ fn on(rest: &str, uart: &mut Uart, principal: u32) {
             "source" => match Source::parse(v) {
                 Some(s) => source = s,
                 None => {
-                    uart.write_line("detect on: source must be camera, hdmi, synth4k or synth1080");
+                    uart.write_line(
+                        "detect on: source must be camera, hdmi, view, synth4k or synth1080",
+                    );
+                    return;
+                }
+            },
+            "run" => match det_svc::Exec::parse(v) {
+                Some(e) => exec = e,
+                None => {
+                    uart.write_line("detect on: run must be inline or core");
                     return;
                 }
             },
@@ -225,14 +235,27 @@ fn on(rest: &str, uart: &mut Uart, principal: u32) {
         seg_model_path: segmodel,
         seg_every,
         txt_every_ms,
+        exec,
         principal,
     }) {
-        Ok(()) => uart.write_line(&format!(
-            "detect: on source={} model={model_path} tiles={tiles} score={score} tasks=det{}{}",
-            source.name(),
-            if segmodel.is_some() { ",seg" } else { "" },
-            if txt_every_ms.is_some() { ",txt" } else { "" }
-        )),
+        Ok(()) => {
+            uart.write_line(&format!(
+                "detect: on source={} model={model_path} tiles={tiles} score={score} tasks=det{}{}",
+                source.name(),
+                if segmodel.is_some() { ",seg" } else { "" },
+                if txt_every_ms.is_some() { ",txt" } else { "" }
+            ));
+            // `run=core` only: where the model runs for this session.
+            match det_svc::exec_state() {
+                Some((det_svc::Exec::Core, det_svc::Exec::Core)) => uart.write_line(
+                    "detect: run=core - the model runs on a worker core; the picture and the console do not wait for it",
+                ),
+                Some((det_svc::Exec::Core, _)) => uart.write_line(
+                    "detect: run=core is not possible here (no worker core): running inline",
+                ),
+                _ => {}
+            }
+        }
         Err(e) => {
             audit_log(
                 principal,

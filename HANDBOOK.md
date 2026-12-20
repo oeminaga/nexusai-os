@@ -333,9 +333,9 @@ plain-ASCII instruction.
 Two ways to capture an external HDMI source, depending on the board:
 
 On-chip port (Orange Pi 5 Plus / 5 Ultra only — the 5B has no HDMI input
-jack, and the 5/5B RK3588S can't help that): the kernel serves EDID + HPD
-itself; boot blits one frame to the panel (`video: HDMI-RX frame shown
-via RGA`), then `camera hdmi [<WxH>] [fps]`, `camera capture <path>`
+jack, and the 5/5B RK3588S can't help that; works on the 5 Plus, up to
+4K60): the kernel serves EDID + HPD itself; boot blits one frame to the
+panel (`video: HDMI-RX frame shown via RGA`), then `camera hdmi [<WxH>] [fps]`, `camera capture <path>`
 work as with any camera. Plugging a source in *after* boot is handled by
 the input hotplug poller (`src/drivers/hdmi_rx_hotplug_rk3588.rs`, on by
 default): it watches the receiver's TMDS lock at 5 Hz, and on an attach

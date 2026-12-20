@@ -11,7 +11,7 @@
 //! These override the compile-time branding defaults until next boot.
 
 use crate::drivers::vga;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 // ---------------------------------------------------------------------------
 // Activity tracking
@@ -176,6 +176,11 @@ static IDLE_LAST_COST: AtomicU64 = AtomicU64::new(0);
 static IDLE_SHOWS: AtomicU64 = AtomicU64::new(0);
 /// The first [`idle_tick`] counts as activity, so a long boot is not "idle".
 static IDLE_SEEDED: AtomicBool = AtomicBool::new(false);
+/// `vga::mode_generation` the idle screen was drawn for (2026-12-17): after
+/// a display mode change (HDMI re-probe, `hdmi mode`, `camera follow`) the
+/// start logo is drawn again at the new size instead of leaving the old
+/// frame's pixels read at the new stride.
+static IDLE_MODE_GEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Times the screensaver came up on the idle screen this boot.
 pub fn idle_shows() -> u64 {
@@ -201,6 +206,7 @@ pub fn idle_tick() {
     use super::screensaver_idle::{step, Inputs, Step};
 
     if !IDLE_SEEDED.swap(true, Ordering::Relaxed) {
+        IDLE_MODE_GEN.store(vga::mode_generation(), Ordering::Relaxed);
         record_activity();
         return;
     }
@@ -210,6 +216,17 @@ pub fn idle_tick() {
         || super::python::interpreter_busy()
         || super::python::foreground_gui_session_active()
         || super::wm::gui_active_window() != usize::MAX;
+    if !blocked {
+        let gen = vga::mode_generation();
+        if IDLE_MODE_GEN.swap(gen, Ordering::Relaxed) != gen && !IDLE_SHOWN.load(Ordering::Relaxed)
+        {
+            // A running screensaver redraws its whole frame at the new size
+            // by itself; the still start screen needs drawing once.
+            vga::show_boot_logo_still();
+            #[cfg(feature = "login-screen")]
+            vga::draw_login_screen();
+        }
+    }
     let now = crate::arch::aarch64::counter_value();
     let last_activity = LAST_ACTIVITY
         .load(Ordering::Relaxed)

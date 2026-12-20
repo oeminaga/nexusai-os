@@ -1682,6 +1682,25 @@ pub fn find_jpeg_span(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
+/// How long a USB camera may go unread before its stream is parked
+/// (`hw::park_idle`).  Longer than the HDMI input's 2 s: a restart is a
+/// whole PROBE / alternate-setting negotiation over the control pipe.
+pub const IDLE_PARK_MS: u64 = 5000;
+/// A restart that the device refused is not tried again before this.
+pub const UNPARK_RETRY_MS: u64 = 2000;
+
+/// Park rule (2026-12-18): a streaming camera nobody has read for
+/// `max_idle_ms` stops streaming.  Never one already parked, never one a
+/// reader (detection, a GUI, a script loop) touched inside the window.
+pub fn park_due(parked: bool, now_ms: u64, last_read_ms: u64, max_idle_ms: u64) -> bool {
+    !parked && now_ms.saturating_sub(last_read_ms) >= max_idle_ms
+}
+
+/// Whether a read of a parked camera may try the restart now.
+pub fn unpark_due(now_ms: u64, last_try_ms: u64) -> bool {
+    last_try_ms == 0 || now_ms.saturating_sub(last_try_ms) >= UNPARK_RETRY_MS
+}
+
 // ── Hardware side (kernel only) ─────────────────────────────────────────────
 
 #[cfg(target_os = "none")]
@@ -2365,6 +2384,242 @@ pub mod hw {
         current().is_some()
     }
 
+    // ── Parking an unread camera (2026-12-18) ───────────────────────────
+    // Owner: "clear bandwidth once it is not needed" / "park the unread usb
+    // camera too".  A camera streams from the moment it is claimed, reader
+    // or not, and every completion (up to 8000 a second on a high-speed
+    // isochronous pipe) is handled on the core that runs the decode.  A
+    // camera nobody has read for `IDLE_PARK_MS` is parked: its claim, slot
+    // and descriptors stay, the host stops servicing the endpoint; the next
+    // read restarts the stream in the mode it had and returns "no frame
+    // yet" like any read between two frames.  BOARD-UNVERIFIED.
+    static PARKED: [core::sync::atomic::AtomicBool; CAMS] = [
+        core::sync::atomic::AtomicBool::new(false),
+        core::sync::atomic::AtomicBool::new(false),
+    ];
+    static LAST_READ_MS: [core::sync::atomic::AtomicU64; CAMS] = [
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+    ];
+    static UNPARK_TRY_MS: [core::sync::atomic::AtomicU64; CAMS] = [
+        core::sync::atomic::AtomicU64::new(0),
+        core::sync::atomic::AtomicU64::new(0),
+    ];
+    static PARKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+    fn park_clear(k: usize) {
+        use core::sync::atomic::Ordering;
+        PARKED[k].store(false, Ordering::Release);
+        UNPARK_TRY_MS[k].store(0, Ordering::Relaxed);
+        // A fresh claim / mode gets the whole idle window before a park.
+        LAST_READ_MS[k].store(crate::kernel::wallclock::monotonic_ms(), Ordering::Relaxed);
+    }
+
+    /// (camera `k` is parked, parks this boot).
+    pub fn parked_of(k: usize) -> (bool, u32) {
+        use core::sync::atomic::Ordering;
+        (
+            k < CAMS && PARKED[k].load(Ordering::Acquire),
+            PARKS.load(Ordering::Relaxed),
+        )
+    }
+
+    /// A reader touched camera `k`: stamp it, and restart it when parked.
+    unsafe fn note_read(k: usize) {
+        use core::sync::atomic::Ordering;
+        let now = crate::kernel::wallclock::monotonic_ms();
+        LAST_READ_MS[k].store(now, Ordering::Relaxed);
+        if !PARKED[k].load(Ordering::Acquire) {
+            return;
+        }
+        if !super::unpark_due(now, UNPARK_TRY_MS[k].load(Ordering::Relaxed)) {
+            return;
+        }
+        UNPARK_TRY_MS[k].store(now.max(1), Ordering::Relaxed);
+        let ok = if k == 0 { unpark_xhci() } else { unpark_host() };
+        if ok {
+            PARKED[k].store(false, Ordering::Release);
+            UNPARK_TRY_MS[k].store(0, Ordering::Relaxed);
+            // Wait for the first frame of the restarted stream (bounded):
+            // `camera::read_frame` keeps the previous picture when a read
+            // finds no new frame, and after a park that picture is old.
+            let t = crate::drivers::timer::Timer::new();
+            for _ in 0..UNPARK_FIRST_FRAME_MS {
+                crate::drivers::usb_xhci::poll();
+                if cam_ref(k).is_none_or(|st| st.frame_ready) {
+                    break;
+                }
+                t.delay_ms(1);
+            }
+        }
+    }
+
+    /// Longest wait for the first frame after a restart (a 5 fps mode needs
+    /// 200 ms a frame, and the first one may start mid-frame).
+    const UNPARK_FIRST_FRAME_MS: u32 = 600;
+
+    /// Park every camera unread for `max_idle_ms`.  Returns how many this
+    /// call parked.  Console / inference-start context only (it runs
+    /// control transfers), never from inside a USB poll.
+    pub fn park_idle(max_idle_ms: u64) -> u32 {
+        use core::sync::atomic::Ordering;
+        let now = crate::kernel::wallclock::monotonic_ms();
+        let mut n = 0;
+        for k in 0..CAMS {
+            if !present(k)
+                || !super::park_due(
+                    PARKED[k].load(Ordering::Acquire),
+                    now,
+                    LAST_READ_MS[k].load(Ordering::Relaxed),
+                    max_idle_ms,
+                )
+            {
+                continue;
+            }
+            let ok = unsafe {
+                if k == 0 {
+                    park_xhci()
+                } else {
+                    park_host()
+                }
+            };
+            if ok {
+                PARKED[k].store(true, Ordering::Release);
+                PARKS.fetch_add(1, Ordering::Relaxed);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Forget the frame being assembled and the one held: both are from
+    /// before the park.
+    unsafe fn park_drop_frames(k: usize, st: &mut UvcState) {
+        st.frame_ready = false;
+        st.reasm.reset();
+        next_clear(k, 0);
+        if k == 0 {
+            *core::ptr::addr_of_mut!(STASH_LEN) = 0;
+            *core::ptr::addr_of_mut!(PENDING_REARM) = [0; 3];
+            *core::ptr::addr_of_mut!(PENDING_RESTART) = false;
+        }
+    }
+
+    /// xHCI camera: the stop half of `apply_mode` - quiesce the ring through
+    /// the controller, then SET_INTERFACE(0) so the device stops sending.
+    /// A device that refuses alt 0 is parked all the same: with no TD armed
+    /// the host runs no transaction and handles no completion.
+    unsafe fn park_xhci() -> bool {
+        let Some(st) = UVC.as_mut() else {
+            return false;
+        };
+        if st.ctrl >= super::HOST_CTRL {
+            return false;
+        }
+        let Some(xhci) =
+            (*core::ptr::addr_of_mut!(crate::drivers::usb_xhci::ACTIVE_XHCI))[st.ctrl].as_mut()
+        else {
+            return false;
+        };
+        let mut uart = crate::drivers::uart::Uart::new();
+        let ring_base = crate::drivers::usb_xhci::video_ring_phys_pub(st.ctrl);
+        if xhci.recover_ep(st.slot, st.dci, ring_base, true, &mut uart)
+            != crate::drivers::usb_xhci::RecoverResult::Ok
+        {
+            // The ring is in an unknown state: leave the stream to the
+            // pump's own recovery instead of parking on top of it.
+            return false;
+        }
+        let _ = xhci.control_in(
+            st.slot,
+            0x01,
+            0x0B,
+            0,
+            st.info.vs_iface as u16,
+            core::ptr::null_mut(),
+            0,
+            st.ch,
+            &mut uart,
+        );
+        *core::ptr::addr_of_mut!(INFLIGHT) = 0;
+        park_drop_frames(0, st);
+        true
+    }
+
+    /// xHCI camera: the whole `apply_mode` for the mode the camera had
+    /// (the path `camera usb <mode>` takes).  A refusal leaves it parked;
+    /// the next read tries again after `UNPARK_RETRY_MS`.
+    unsafe fn unpark_xhci() -> bool {
+        let Some(st) = UVC.as_mut() else {
+            return false;
+        };
+        if st.ctrl >= super::HOST_CTRL {
+            return false;
+        }
+        let Some(xhci) =
+            (*core::ptr::addr_of_mut!(crate::drivers::usb_xhci::ACTIVE_XHCI))[st.ctrl].as_mut()
+        else {
+            return false;
+        };
+        let max_bps = st
+            .info
+            .alts
+            .iter()
+            .take(st.info.n_alts)
+            .map(|a| alt_bps(a, st.speed) as u64)
+            .max()
+            .unwrap_or(0);
+        let mode = st
+            .info
+            .formats
+            .iter()
+            .take(st.info.n_formats)
+            .enumerate()
+            .find_map(|(fi, f)| {
+                if f.fmt_index != st.fmt_index {
+                    return None;
+                }
+                f.frames
+                    .iter()
+                    .take(f.n_frames)
+                    .position(|d| {
+                        d.w == st.w && d.h == st.h && d.interval_100ns == st.interval_100ns
+                    })
+                    .map(|fr| (fi, fr))
+            });
+        let Some((fi, fr)) = mode else {
+            return false;
+        };
+        let mut uart = crate::drivers::uart::Uart::new();
+        if apply_mode(xhci, st, fi, fr, max_bps, &mut uart) != SetModeResult::Ok {
+            return false;
+        }
+        // A fresh silence window for the re-armed fleet (as after a
+        // recovery), and a session that may recover again.
+        *core::ptr::addr_of_mut!(LAST_OUR_EVENTS) = (*core::ptr::addr_of!(DIAG[0])).our_events;
+        *core::ptr::addr_of_mut!(LAST_PROGRESS_TICKS) = crate::drivers::timer::Timer::new().ticks();
+        true
+    }
+
+    /// EHCI camera: its controller takes the endpoint out of the periodic
+    /// schedule; the device keeps its alternate setting.
+    unsafe fn park_host() -> bool {
+        if !crate::drivers::usb_ehci::hw::park() {
+            return false;
+        }
+        if let Some(st) = UVC_H.as_mut() {
+            park_drop_frames(1, st);
+        }
+        true
+    }
+
+    unsafe fn unpark_host() -> bool {
+        if let Some(st) = UVC_H.as_mut() {
+            park_drop_frames(1, st);
+        }
+        crate::drivers::usb_ehci::hw::unpark()
+    }
+
     /// Tear down UVC state only when the unplugged port is OURS (2026-09-18):
     /// a dongle on another controller/port keeps streaming when a HID
     /// device on the same controller is unplugged.
@@ -2373,6 +2628,7 @@ pub mod hw {
             if let Some(s) = UVC.as_ref() {
                 if s.ctrl == ci && s.port == port {
                     UVC = None;
+                    park_clear(0);
                     PENDING_REARM = [0; 3];
                     PENDING_RESTART = false;
                     // 2026-10-22 replug fix: clear the recovery-storm latch
@@ -2426,6 +2682,9 @@ pub mod hw {
     pub unsafe fn defer_event(ci: usize, slot: u8, dci: u8, status: u32, param: u64) {
         if let Some(s) = UVC.as_ref() {
             if s.ctrl == ci && s.slot == slot && s.dci == dci {
+                if PARKED[0].load(core::sync::atomic::Ordering::Acquire) {
+                    return; // parked: nothing to re-arm (see `inject_event`)
+                }
                 let cc = crate::drivers::usb_xhci::event_cc_pub(status);
                 diag_event(cc);
                 // DWC3_ISOC_CC12_QUIRK (2026-09-18): cc=12 arrives with
@@ -2754,6 +3013,7 @@ pub mod hw {
         }
         next_clear(0, 0);
         UVC = Some(st);
+        park_clear(0);
         // Watchdog baseline (2026-10-22): the silence window starts at
         // claim, not at boot — DIAG.our_events is cumulative across replugs
         // (counters deliberately survive disconnect for postmortems), so
@@ -3058,6 +3318,11 @@ pub mod hw {
         if st.slot != slot || st.dci != dci || st.ctrl >= super::HOST_CTRL {
             return false;
         }
+        if PARKED[0].load(core::sync::atomic::Ordering::Acquire) {
+            // A late completion of a TD the park stopped: ours, and dropped
+            // (re-arming it would restart a stream nobody reads).
+            return true;
+        }
         let ci = st.ctrl;
         let xhci =
             match (*core::ptr::addr_of_mut!(crate::drivers::usb_xhci::ACTIVE_XHCI))[ci].as_mut() {
@@ -3100,6 +3365,25 @@ pub mod hw {
         let dci = st.dci;
         let is_bulk = st.is_bulk;
         let n_td = td_fleet_len(is_bulk);
+        if PARKED[0].load(core::sync::atomic::Ordering::Acquire) {
+            // Parked (`park_idle`): nothing is armed, so nothing may be
+            // re-armed and silence is not a stall.  Late completions of the
+            // stopped TDs are drained and dropped, as this loop has always
+            // dropped what is not for the stream.
+            *core::ptr::addr_of_mut!(PENDING_REARM) = [0; 3];
+            *core::ptr::addr_of_mut!(PENDING_RESTART) = false;
+            for _ in 0..64 {
+                if matches!(
+                    xhci.service_stream(slot),
+                    crate::drivers::usb_xhci::ServiceEvent::Empty
+                ) {
+                    break;
+                }
+            }
+            *core::ptr::addr_of_mut!(LAST_PROGRESS_TICKS) =
+                crate::drivers::timer::Timer::new().ticks();
+            return;
+        }
         let mut pending_restart =
             core::mem::replace(&mut *core::ptr::addr_of_mut!(PENDING_RESTART), false);
         // Pump-gap forensics (2026-11-02): the longest interval between two
@@ -3754,6 +4038,7 @@ pub mod hw {
             pid: info.pid,
             info: iso,
         });
+        park_clear(1);
         uart.write(b"  uvc: streaming ");
         uart.write(super::fmt_name(fmt.fmt).as_bytes());
         uart.write(b" ");
@@ -3880,6 +4165,7 @@ pub mod hw {
     pub fn host_gone() {
         unsafe {
             UVC_H = None;
+            park_clear(1);
             next_clear(1, 0);
         }
     }
@@ -4007,7 +4293,9 @@ pub mod hw {
     /// (2026-12-09, detection capture stamp).
     pub fn frame_ready_ticks() -> Option<u64> {
         unsafe {
-            let st = cam_mut(current()?)?;
+            let k = current()?;
+            note_read(k);
+            let st = cam_mut(k)?;
             if st.frame_ready {
                 Some(st.frame_ready_ticks)
             } else {
@@ -4022,6 +4310,8 @@ pub mod hw {
             if k >= CAMS {
                 return None;
             }
+            cam_ref(k)?;
+            note_read(k);
             let st = cam_mut(k)?;
             if !st.frame_ready {
                 return None;
@@ -4148,7 +4438,13 @@ pub mod hw {
             // back into `host_set_mode`, and restarts.
             match current() {
                 Some(0) => {}
-                Some(_) => return crate::drivers::usb_ehci::hw::set_mode(w, h, fmt_filter),
+                Some(_) => {
+                    let r = crate::drivers::usb_ehci::hw::set_mode(w, h, fmt_filter);
+                    if r == SetModeResult::Ok {
+                        park_clear(1);
+                    }
+                    return r;
+                }
                 None => return SetModeResult::NoDevice,
             }
             let st = match UVC.as_mut() {
@@ -4219,6 +4515,7 @@ pub mod hw {
                 });
             let r = apply_mode(xhci, st, fi, fr, max_bps, &mut uart);
             if r == SetModeResult::Ok {
+                park_clear(0);
                 // Raw-fit-but-tight mode (explicit request rode past the 25%
                 // headroom rule): report it so the CLI can warn about drops.
                 let req = required_bps(st.fmt, w, h, st.interval_100ns);
@@ -4229,6 +4526,7 @@ pub mod hw {
             }
             if let Some((ofi, ofr)) = old {
                 if apply_mode(xhci, st, ofi, ofr, max_bps, &mut uart) == SetModeResult::Ok {
+                    park_clear(0);
                     uart.write_line("  uvc: mode switch failed — previous mode restored");
                 } else {
                     // KEEP THE CLAIM (2026-09-21). Dropping it here used to
@@ -4747,6 +5045,13 @@ pub mod host_stub {
 
     pub unsafe fn pump() {}
 
+    pub fn park_idle(_max_idle_ms: u64) -> u32 {
+        0
+    }
+    pub fn parked_of(_k: usize) -> (bool, u32) {
+        (false, 0)
+    }
+
     // Generic over the controller/UART types: the standalone host test crate
     // (tests/kernel_unit_tests.rs `usb_uvc_under_test`) has no
     // `crate::drivers::usb_xhci`/`uart` modules to name here.
@@ -4767,8 +5072,8 @@ pub mod host_stub {
 
 #[cfg(not(target_os = "none"))]
 pub use host_stub::{
-    camera_info_of, current, diag_snapshot_of, frame_ready_ticks, present, print_controls,
-    read_frame_rgb_of, select, state_of, xhci_state, CAMS,
+    camera_info_of, current, diag_snapshot_of, frame_ready_ticks, park_idle, parked_of, present,
+    print_controls, read_frame_rgb_of, select, state_of, xhci_state, CAMS,
 };
 #[cfg(not(target_os = "none"))]
 pub use host_stub::{
@@ -4777,6 +5082,6 @@ pub use host_stub::{
 };
 #[cfg(target_os = "none")]
 pub use hw::{
-    camera_info_of, current, diag_snapshot_of, frame_ready_ticks, present, print_controls,
-    read_frame_rgb_of, select, state_of, xhci_state, CAMS,
+    camera_info_of, current, diag_snapshot_of, frame_ready_ticks, park_idle, parked_of, present,
+    print_controls, read_frame_rgb_of, select, state_of, xhci_state, CAMS,
 };

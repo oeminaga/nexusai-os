@@ -882,6 +882,8 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
             "keystore",
             "master_key",
             "miot",
+            // A saved Bluetooth pairing is a trust decision (2026-12-19).
+            "bluetooth/bond",
         ]) =>
         {
             Some(("trust", Dir::Local))

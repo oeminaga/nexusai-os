@@ -1,0 +1,39 @@
+{
+  "format": "nxpackage/1",
+  "name": "ops-desk",
+  "version": "1.0.0",
+  "publisher": "nexusai",
+  "description": "Operations agent that follows the shared ops-playbooks library",
+  "agents": [
+    {
+      "name": "ops-agent",
+      "description": "Device operations assistant",
+      "tools": [
+        "status"
+      ],
+      "skills": [
+        "system-health",
+        "storage-health",
+        "net-check",
+        "security-check",
+        "incident-collect"
+      ],
+      "model": "primary",
+      "max_steps": 6,
+      "temperature": 0,
+      "playbook": [
+        {
+          "when": "only the OS status is asked for",
+          "match": [
+            "os status"
+          ],
+          "do": "status"
+        }
+      ],
+      "playbooks": [
+        "device-triage",
+        "security-triage"
+      ]
+    }
+  ]
+}

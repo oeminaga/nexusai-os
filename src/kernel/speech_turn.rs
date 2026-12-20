@@ -47,7 +47,7 @@ pub fn say(text: &str) -> Result<(), &'static str> {
 /// seconds of speech per call, so pass short phrases
 /// (`speech_endpoint::phrase_cut`).
 pub fn say_live(text: &str) -> Result<bool, &'static str> {
-    #[cfg(feature = "board-orangepi-5b")]
+    #[cfg(feature = "codec-es8388")]
     {
         use crate::kernel::tts_engine;
         if text.is_empty() || text.len() > 4096 {
@@ -65,7 +65,7 @@ pub fn say_live(text: &str) -> Result<bool, &'static str> {
             Err(_) => Err("say: synthesis failed"),
         }
     }
-    #[cfg(not(feature = "board-orangepi-5b"))]
+    #[cfg(not(feature = "codec-es8388"))]
     {
         let _ = text;
         Ok(false)
@@ -76,12 +76,12 @@ pub fn say_live(text: &str) -> Result<bool, &'static str> {
 /// non-blocking question behind Python `await voice.aio.wait()`.
 #[must_use]
 pub fn live_speaking() -> bool {
-    #[cfg(feature = "board-orangepi-5b")]
+    #[cfg(feature = "codec-es8388")]
     {
         use crate::drivers::audio_es8388 as codec;
         codec::live_active() && codec::live_queued() > 0
     }
-    #[cfg(not(feature = "board-orangepi-5b"))]
+    #[cfg(not(feature = "codec-es8388"))]
     {
         false
     }
@@ -91,7 +91,7 @@ pub fn live_speaking() -> bool {
 /// the queue length plus two seconds), then stop the live stream so the
 /// microphone can be opened.  Ctrl-C drops what is left.
 pub fn live_finish() {
-    #[cfg(feature = "board-orangepi-5b")]
+    #[cfg(feature = "codec-es8388")]
     {
         use crate::drivers::audio_es8388 as codec;
         if !codec::live_active() {

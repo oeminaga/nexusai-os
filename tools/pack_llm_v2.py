@@ -189,6 +189,25 @@ ARCH_DEFAULTS: dict[str, dict[str, int]] = {
         "tokenizer_kind": 5,     # TokenizerKind::HfBpeQwen2
         "default_tie_embeds": 1, # Qwen 2.5 1.5B ties embeddings
     },
+    # Qwen 3 dense (Qwen3-4B-Instruct-2507 and siblings, 2026-12-19).  The
+    # Qwen 2 block with: NO q/k/v biases; a per-head QK RmsNorm (head_dim
+    # weights per layer, plain multiplier) packed in the Gemma 3 `qk_norm`
+    # section; head_dim * heads != hidden_size on the 4B (32 x 128 = 4096 vs
+    # 2560); rope_theta 5,000,000 (see `encode_rope_theta`).  Same byte-level
+    # BPE as Qwen 2, tied embeddings on the 4B.
+    "qwen3": {
+        "arch_kind": 7,          # ArchKind::Qwen3
+        "act_fn": 1,             # ActFn::Silu
+        "norm_kind": 1,          # NormKind::Rmsnorm
+        "rope_scaling_kind": 0,
+        "rope_scaling_factor_x1000": 0,
+        "swa_window": 0,
+        "swa_pattern": 0,
+        "final_logit_softcap_x1000": 0,
+        "attn_logit_softcap_x1000": 0,
+        "tokenizer_kind": 5,     # TokenizerKind::HfBpeQwen2
+        "default_tie_embeds": 1,
+    },
     # Gemma 3 / MedGemma 4B (text-only).  Differences from Gemma 2:
     # * SWA pattern period 6 (5 local + 1 global), not 2.  Bits = 1
     #   for sliding-window layers; 0xDF6DB6DB encodes the canonical
@@ -247,6 +266,7 @@ HF_ARCH_TO_SHORT: dict[str, str] = {
     "Gemma3ForConditionalGeneration": "gemma3",  # MedGemma 4B text component
     "Phi3ForCausalLM": "phi3",
     "Qwen2ForCausalLM": "qwen2",
+    "Qwen3ForCausalLM": "qwen3",
     "OlmoeForCausalLM": "olmoe",
 }
 
@@ -254,6 +274,24 @@ HF_ARCH_TO_SHORT: dict[str, str] = {
 # legacy piece-table path; HfBpe* (4=Llama3, 5=Qwen2, 6=GptNeox) append the
 # merges block after the piece table.
 SP_TOKENIZER_KINDS = {1, 2, 3}
+
+
+# `rope_theta_x1000` is a u32 of thousandths, so it tops out near 4.29
+# million.  Qwen 3 uses 5,000,000.  Above the range the value is written in
+# WHOLE units with the top bit set (`ROPE_THETA_WHOLE_FLAG` in
+# `src/kernel/llm_model_arch.rs`); everything that fitted before keeps its
+# old encoding, so existing packs stay byte-identical.
+ROPE_THETA_WHOLE_FLAG = 0x8000_0000
+
+
+def encode_rope_theta(rope_theta: float) -> int:
+    x1000 = int(round(rope_theta * 1000))
+    if x1000 < ROPE_THETA_WHOLE_FLAG:
+        return x1000
+    whole = int(round(rope_theta))
+    if whole != rope_theta or whole >= ROPE_THETA_WHOLE_FLAG:
+        raise SystemExit(f"rope_theta {rope_theta} cannot be encoded")
+    return ROPE_THETA_WHOLE_FLAG | whole
 
 
 def parse_args() -> argparse.Namespace:
@@ -655,7 +693,17 @@ def build_pack(
     tokenizer_kind_override: Optional[int] = None,
     embed_precision: str = "q4_0",
     dense_quant: str = "q4_0",
+    consume_tensors: bool = False,
 ) -> bytes:
+    """Build the whole pack in memory.
+
+    `consume_tensors` (2026-12-19): the caller gives up `tensors` - each
+    weight matrix is removed from the dict once it is stacked.  With the FFN
+    stacks now made one at a time, this is what keeps a 4 B dense conversion
+    inside a 24 GB host: Qwen3-4B peaked at 39.8 GB without it, the swap
+    filled the disk, and the finished pack could not be written.  The bytes
+    written are the same either way.
+    """
     if arch not in ARCH_DEFAULTS:
         raise SystemExit(f"unknown architecture: {arch}")
     if dense_quant not in ("q4_0", "q8"):
@@ -761,8 +809,15 @@ def build_pack(
         moe_down = _stack_experts("down_proj")
         moe_up = _stack_experts("up_proj")
 
-    wq = stack_layer_tensors(tensors, "model.layers.{index}.self_attn.q_proj.weight", layers)
-    wk = stack_layer_tensors(tensors, "model.layers.{index}.self_attn.k_proj.weight", layers)
+    def _stack_weights(template: str) -> np.ndarray:
+        stacked = stack_layer_tensors(tensors, template, layers)
+        if consume_tensors:
+            for index in range(layers):
+                tensors.pop(template.format(index=index), None)
+        return stacked
+
+    wq = _stack_weights("model.layers.{index}.self_attn.q_proj.weight")
+    wk = _stack_weights("model.layers.{index}.self_attn.k_proj.weight")
     # Hugging Face Llama stores q_proj/k_proj rows in "neox" form: rotation pairs
     # are at positions (i, i + head_dim/2). The kernel's apply_rope assumes the
     # interleaved llama2.c convention (pairs at (2i, 2i+1)). Permute the output
@@ -775,14 +830,23 @@ def build_pack(
     head_dim = int(config.get("head_dim") or 0) or (dim // heads)
     wq = permute_rope_rows(wq, heads, head_dim)
     wk = permute_rope_rows(wk, kv_heads, head_dim)
-    wv = stack_layer_tensors(tensors, "model.layers.{index}.self_attn.v_proj.weight", layers)
-    wo = stack_layer_tensors(tensors, "model.layers.{index}.self_attn.o_proj.weight", layers)
+    wv = _stack_weights("model.layers.{index}.self_attn.v_proj.weight")
+    wo = _stack_weights("model.layers.{index}.self_attn.o_proj.weight")
     # MoE packs carry no dense FFN — router + per-expert stacks replace it.
-    w1 = w2 = w3 = None
+    # The three dense FFN stacks are the largest arrays of the conversion
+    # (3.6 GB each as f32 on Qwen3-4B), so they are stacked one at a time
+    # where they are quantized, further down.  Only their presence is
+    # checked here, so a missing tensor still fails before any work.
+    FFN_TEMPLATES = (
+        ("model.layers.{index}.mlp.gate_proj.weight", "w1/gate_proj (all layers)"),
+        ("model.layers.{index}.mlp.down_proj.weight", "w2/down_proj (all layers)"),
+        ("model.layers.{index}.mlp.up_proj.weight", "w3/up_proj (all layers)"),
+    )
     if not is_moe:
-        w1 = stack_layer_tensors(tensors, "model.layers.{index}.mlp.gate_proj.weight", layers)
-        w2 = stack_layer_tensors(tensors, "model.layers.{index}.mlp.down_proj.weight", layers)
-        w3 = stack_layer_tensors(tensors, "model.layers.{index}.mlp.up_proj.weight", layers)
+        for template, _label in FFN_TEMPLATES:
+            for index in range(layers):
+                if template.format(index=index) not in tensors:
+                    raise SystemExit(f"missing tensor: {template.format(index=index)}")
     final_rms = require_tensor(tensors, "model.norm.weight")
 
     # Resolve final tie_embeds decision. 'auto' falls back to the arch default;
@@ -869,7 +933,7 @@ def build_pack(
     # v2 ModelArch block — 16 u32s, field order load-bearing (matches
     # `parse_pack_header` in `src/kernel/llm_pack_header.rs`).
     rope_theta = float(config.get("rope_theta", 10_000.0))
-    rope_theta_x1000 = int(round(rope_theta * 1000))
+    rope_theta_x1000 = encode_rope_theta(rope_theta)
     head_dim_field = int(config.get("head_dim", dim // heads))
     # `zlib.crc32` matches Rust's `crc32` (IEEE 802.3 polynomial) which the
     # kernel uses for model_card_hash bookkeeping.
@@ -973,7 +1037,9 @@ def build_pack(
     # mapping as the q/k weight rows (the kernel norms the permuted vector;
     # RMSNorm's rms is permutation-invariant but the weight multiply is
     # not — see the OLMoE note in build_pack_moe_streaming).
-    if arch == "gemma3":
+    # Qwen 3 writes the same section (plain-multiplier weights; the kernel
+    # picks the norm form from the pack's norm_kind).
+    if arch in ("gemma3", "qwen3"):
         head_dim_local = int(config.get("head_dim") or 0) or (dim // heads)
         q_norm = stack_layer_tensors(
             tensors, "model.layers.{index}.self_attn.q_norm.weight", layers,
@@ -1112,19 +1178,23 @@ def build_pack(
             quantize_q4_rows(moe_up,     name="moe up (all layers/experts)"),
         ])
     else:
-        sections.extend([
-            quantize_dense_rows(w1,           name="w1/gate_proj (all layers)"),
-            quantize_dense_rows(w2,           name="w2/down_proj (all layers)"),
-            quantize_dense_rows(w3,           name="w3/up_proj (all layers)"),
-        ])
+        for template, label in FFN_TEMPLATES:
+            stacked = _stack_weights(template)
+            sections.append(quantize_dense_rows(stacked, name=label))
+            del stacked
     if not shared_classifier and lm_head is not None:
         sections.append(quantize_dense_rows(lm_head, name="lm_head"))
 
     # Stamp the body CRC (see PACK_CRC32_FIELD_OFF) so resident loads
     # self-verify against the first-big-SD-read corruption class.
+    # The CRC field is still zero here (the header is packed with 0), so the
+    # CRC of the joined bytes IS the body CRC - no zeroed copy of a
+    # multi-GiB pack is needed.
     pack = bytearray(b"".join(sections))
+    sections.clear()
+    assert pack[PACK_CRC32_FIELD_OFF : PACK_CRC32_FIELD_OFF + 4] == b"\x00" * 4
     pack[PACK_CRC32_FIELD_OFF : PACK_CRC32_FIELD_OFF + 4] = struct.pack(
-        "<I", pack_body_crc32(bytes(pack))
+        "<I", zlib.crc32(pack) & 0xFFFFFFFF
     )
     return bytes(pack)
 
@@ -1514,7 +1584,7 @@ def build_pack_moe_streaming(
 
     head_dim = int(config.get("head_dim") or 0) or (dim // heads)
     rope_theta = float(config.get("rope_theta", 10_000.0))
-    rope_theta_x1000 = int(round(rope_theta * 1000))
+    rope_theta_x1000 = encode_rope_theta(rope_theta)
     head_dim_field = int(config.get("head_dim", dim // heads))
     model_card_hash = zlib.crc32(family.encode("utf-8")) & 0xFFFFFFFF
 

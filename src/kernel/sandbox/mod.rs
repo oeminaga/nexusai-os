@@ -73,6 +73,11 @@ pub fn register_default_script() {
         // in `med_chan_svc` whatever the tier.  Every open / refusal is a
         // MED_STREAM audit row.  SOC 2 CC6.1, HIPAA 164.312(a)(1), (b).
         capability::Capability::MedStream,
+        // Bluetooth (2026-12-19): operator-run Python may use the radio
+        // while the Admin's `bt on` switch is on (default off).  No
+        // pairing from a script; agent-origin scripts are refused in
+        // `bt_ffi` whatever the tier.  SOC 2 CC6.1.
+        capability::Capability::Bluetooth,
     ]);
     let _ = capability::register_script(DEFAULT_SCRIPT_ID, caps);
 }

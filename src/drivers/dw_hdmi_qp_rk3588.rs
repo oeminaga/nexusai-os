@@ -97,16 +97,38 @@ pub struct QpStatus {
     pub hpd_status1: u32,
 }
 
+/// One dw-hdmi-qp controller instance. 2026-12-16 (Orange Pi 5 Plus second
+/// HDMI output): the RK3588 full die carries two identical controllers —
+/// mainline `rk3588-base.dtsi` `hdmi0: hdmi@fde80000`, `rk3588-extra.dtsi`
+/// `hdmi1: hdmi@fdea0000` — and `dw-hdmi-qp.c` programs both with the same
+/// register sequence, so the sequences below take the instance. TX0 keeps the
+/// exact addresses and write order of the 5B board-verified path; TX1 is
+/// BOARD-UNVERIFIED.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ctl(usize);
+/// HDMI TX0 (`hdmi@fde80000`).
+pub const TX0: Ctl = Ctl(HDMI_BASE);
+/// HDMI TX1 (`hdmi@fdea0000`, RK3588 full die only).
+pub const TX1: Ctl = Ctl(0xFDEA_0000);
+
+#[inline]
+fn wb(base: usize, off: usize, val: u32) {
+    unsafe { ((base + off) as *mut u32).write_volatile(val) }
+}
+#[inline]
+fn rb(base: usize, off: usize) -> u32 {
+    unsafe { ((base + off) as *const u32).read_volatile() }
+}
+fn modifyb(base: usize, off: usize, mask: u32, val: u32) {
+    wb(base, off, (rb(base, off) & !mask) | (val & mask));
+}
 #[inline]
 fn w(off: usize, val: u32) {
-    unsafe { ((HDMI_BASE + off) as *mut u32).write_volatile(val) }
+    wb(HDMI_BASE, off, val);
 }
 #[inline]
 fn r(off: usize) -> u32 {
-    unsafe { ((HDMI_BASE + off) as *const u32).read_volatile() }
-}
-fn modify(off: usize, mask: u32, val: u32) {
-    w(off, (r(off) & !mask) | (val & mask));
+    rb(HDMI_BASE, off)
 }
 
 #[inline]
@@ -153,6 +175,15 @@ pub fn hpd_level_int(status1: u32) -> bool {
 /// an inherited (first-stage-driven) link, whose rate the kernel never learned.
 pub fn link_scrambled() -> bool {
     super::hdmi_hpd_level::link_scrambled(r(SCRAMB_CONFIG0))
+}
+
+/// True when the HDMI1 sink asserts HPD: GRF_SOC_STATUS1 bit 24, mainline
+/// `dw_hdmi_qp-rockchip.c` `RK3588_HDMI1_LEVEL_INT BIT(24)` (HDMI0's is bit 16,
+/// read through `hdmi_hpd_level`). Only meaningful once the HDMI1 HPD pad is
+/// muxed (`cru_rk3588::configure_hdmi1_tx_pins`) and SOC_CON7 bit13
+/// (`RK3588_HPD_HDMI1_IO_EN_MASK`) is set. 2026-12-16, BOARD-UNVERIFIED.
+pub fn hpd1_plugged() -> bool {
+    grf_r(RK3588_GRF_SOC_STATUS1) & (1 << 24) != 0
 }
 
 pub fn ihpd_port(status1: u32) -> bool {
@@ -205,13 +236,18 @@ fn avi_words(vic: u8) -> [u32; 8] {
 /// already run [`super::cru_rk3588::enable_hdmitx0`].
 pub fn enable_dvi_regs_only() {
     // Bypass HDCP2 so the link is not gated waiting for authentication.
-    modify(HDCP2LOGIC_CONFIG0, HDCP2_BYPASS, HDCP2_BYPASS);
+    modifyb(HDMI_BASE, HDCP2LOGIC_CONFIG0, HDCP2_BYPASS, HDCP2_BYPASS);
 
     // DVI op-mode: valid video without HDMI infoframes/audio.
-    modify(LINK_CONFIG0, OPMODE_DVI, OPMODE_DVI);
+    modifyb(HDMI_BASE, LINK_CONFIG0, OPMODE_DVI, OPMODE_DVI);
 
     // Make sure no stale AVI/GCP packet scheduling is on (DVI sends none).
-    modify(PKTSCHED_PKT_EN, PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN, 0);
+    modifyb(
+        HDMI_BASE,
+        PKTSCHED_PKT_EN,
+        PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN,
+        0,
+    );
 }
 
 /// Standard Synopsys QP HDMI-mode programming for CEA 1080p60.
@@ -229,62 +265,80 @@ pub fn enable_hdmi_1080p60_regs_only() {
 /// CEA 1080p60, or 0 for a non-CEA mode (e.g. native 1920x2160) so the AVI does
 /// not falsely advertise a 1080p/16:9 format the monitor may try to lock onto.
 pub fn enable_hdmi_regs_only(vic: u8, scramble: bool) {
+    enable_hdmi_regs_only_on(TX0, vic, scramble)
+}
+
+pub fn enable_hdmi_regs_only_on(c: Ctl, vic: u8, scramble: bool) {
     let avi = avi_words(vic);
 
     // Reference dwhdmiqp-core.c:1253-1255 — establish the controller timebase
     // BEFORE anything else. Without TIMER_BASE_CONFIG0 the QP TMDS-FIFO/timer
     // cadence is undefined => per-line shear + flutter (the residual symptom).
-    w(MAINUNIT_0_INT_MASK_N, 0);
-    w(MAINUNIT_1_INT_MASK_N, 0);
-    w(TIMER_BASE_CONFIG0, HDMI_REF_CLK_RATE);
+    wb(c.0, MAINUNIT_0_INT_MASK_N, 0);
+    wb(c.0, MAINUNIT_1_INT_MASK_N, 0);
+    wb(c.0, TIMER_BASE_CONFIG0, HDMI_REF_CLK_RATE);
 
-    w(GLOBAL_SWRESET_REQUEST, AVP_DATAPATH_PACKET_AUDIO_SWINIT_P);
-    w(
+    wb(
+        c.0,
+        GLOBAL_SWRESET_REQUEST,
+        AVP_DATAPATH_PACKET_AUDIO_SWINIT_P,
+    );
+    wb(
+        c.0,
         GLOBAL_SWDISABLE,
         CEC_SWDISABLE | AVP_DATAPATH_PACKET_AUDIO_SWDISABLE,
     );
-    w(AUDIO_INTERFACE_CONTROL0, AUDIO_FIFO_CLR_P);
-    w(
+    wb(c.0, AUDIO_INTERFACE_CONTROL0, AUDIO_FIFO_CLR_P);
+    wb(
+        c.0,
         AUDIO_INTERFACE_CONFIG0,
         I2S_BPCUV_RCV_DIS & I2S_BPCUV_RCV_MSK,
     );
-    w(HDCP2LOGIC_CONFIG0, HDCP2_BYPASS);
-    w(LINK_CONFIG0, 0);
+    wb(c.0, HDCP2LOGIC_CONFIG0, HDCP2_BYPASS);
+    wb(c.0, LINK_CONFIG0, 0);
     // TMDS scrambler: ON for HDMI-2.0 rates > 340 MHz (4K@60), OFF otherwise.
     // Mirrors dw_hdmi_qp_setup's `hdmi_writel(scramble, SCRAMB_CONFIG0)`. Must
     // agree with the sink SCDC Scrambling_Enable (set in scdc_force_tmds) and the
     // PHY HIGHBR lane topology, or the link is invalid → black screen / no signal.
-    w(SCRAMB_CONFIG0, if scramble { 1 } else { 0 });
-    w(PKTSCHED_PKT_EN, 0);
-    w(PKT_AVI_CONTENTS0, avi[0]);
-    w(PKT_AVI_CONTENTS1, avi[1]);
-    w(PKT_AVI_CONTENTS2, avi[2]);
-    w(PKT_AVI_CONTENTS3, avi[3]);
-    w(PKT_AVI_CONTENTS4, avi[4]);
-    w(PKT_AVI_CONTENTS5, avi[5]);
-    w(PKT_AVI_CONTENTS6, avi[6]);
-    w(PKT_AVI_CONTENTS7, avi[7]);
-    w(PKTSCHED_PKT_CONFIG1, 0);
-    w(PKTSCHED_PKT_EN, PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN);
+    wb(c.0, SCRAMB_CONFIG0, if scramble { 1 } else { 0 });
+    wb(c.0, PKTSCHED_PKT_EN, 0);
+    wb(c.0, PKT_AVI_CONTENTS0, avi[0]);
+    wb(c.0, PKT_AVI_CONTENTS1, avi[1]);
+    wb(c.0, PKT_AVI_CONTENTS2, avi[2]);
+    wb(c.0, PKT_AVI_CONTENTS3, avi[3]);
+    wb(c.0, PKT_AVI_CONTENTS4, avi[4]);
+    wb(c.0, PKT_AVI_CONTENTS5, avi[5]);
+    wb(c.0, PKT_AVI_CONTENTS6, avi[6]);
+    wb(c.0, PKT_AVI_CONTENTS7, avi[7]);
+    wb(c.0, PKTSCHED_PKT_CONFIG1, 0);
+    wb(
+        c.0,
+        PKTSCHED_PKT_EN,
+        PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN,
+    );
 }
 
 pub fn read_status() -> QpStatus {
+    read_status_on(TX0)
+}
+
+pub fn read_status_on(c: Ctl) -> QpStatus {
     QpStatus {
-        core_id: r(CORE_ID),
-        version: r(VER_NUMBER),
-        global_swdisable: r(GLOBAL_SWDISABLE),
-        cmu_status: r(CMU_STATUS),
-        mainunit_status0: r(MAINUNIT_STATUS0),
-        video_interface_status0: r(VIDEO_INTERFACE_STATUS0),
-        audio_interface_status0: r(AUDIO_INTERFACE_STATUS0),
-        video_monitor_status0: r(VIDEO_MONITOR_STATUS0),
-        video_monitor_status1: r(VIDEO_MONITOR_STATUS1),
-        video_monitor_status2: r(VIDEO_MONITOR_STATUS2),
-        video_monitor_status3: r(VIDEO_MONITOR_STATUS3),
-        link_config0: r(LINK_CONFIG0),
-        pkt_en: r(PKTSCHED_PKT_EN),
-        pkt_status0: r(PKTSCHED_PKT_STATUS0),
-        pkt_status1: r(PKTSCHED_PKT_STATUS1),
+        core_id: rb(c.0, CORE_ID),
+        version: rb(c.0, VER_NUMBER),
+        global_swdisable: rb(c.0, GLOBAL_SWDISABLE),
+        cmu_status: rb(c.0, CMU_STATUS),
+        mainunit_status0: rb(c.0, MAINUNIT_STATUS0),
+        video_interface_status0: rb(c.0, VIDEO_INTERFACE_STATUS0),
+        audio_interface_status0: rb(c.0, AUDIO_INTERFACE_STATUS0),
+        video_monitor_status0: rb(c.0, VIDEO_MONITOR_STATUS0),
+        video_monitor_status1: rb(c.0, VIDEO_MONITOR_STATUS1),
+        video_monitor_status2: rb(c.0, VIDEO_MONITOR_STATUS2),
+        video_monitor_status3: rb(c.0, VIDEO_MONITOR_STATUS3),
+        link_config0: rb(c.0, LINK_CONFIG0),
+        pkt_en: rb(c.0, PKTSCHED_PKT_EN),
+        pkt_status0: rb(c.0, PKTSCHED_PKT_STATUS0),
+        pkt_status1: rb(c.0, PKTSCHED_PKT_STATUS1),
         hpd_status1: 0xffff_ffff,
     }
 }
@@ -405,13 +459,17 @@ pub enum DdcErr {
 
 /// One-time I2C-master init (dwhdmiqp-core.c:1251-1264).
 pub fn i2cm_init_hw() {
-    w(MAINUNIT_0_INT_MASK_N, 0);
-    w(MAINUNIT_1_INT_MASK_N, 0);
-    w(TIMER_BASE_CONFIG0, HDMI_REF_CLK_RATE);
-    w(I2CM_CONTROL0, 0x01); // software reset
-    w(I2CM_FM_SCL_CONFIG0, 0x085c_085c);
-    modify(I2CM_IF_CTRL0, I2CM_FM_EN, 0); // keep FM_EN clear
-    w(MU1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
+    i2cm_init_hw_on(TX0)
+}
+
+pub fn i2cm_init_hw_on(c: Ctl) {
+    wb(c.0, MAINUNIT_0_INT_MASK_N, 0);
+    wb(c.0, MAINUNIT_1_INT_MASK_N, 0);
+    wb(c.0, TIMER_BASE_CONFIG0, HDMI_REF_CLK_RATE);
+    wb(c.0, I2CM_CONTROL0, 0x01); // software reset
+    wb(c.0, I2CM_FM_SCL_CONFIG0, 0x085c_085c);
+    modifyb(c.0, I2CM_IF_CTRL0, I2CM_FM_EN, 0); // keep FM_EN clear
+    wb(c.0, MU1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
 }
 
 // HARDWARE-CRITICAL: the QP latched status (0x3020) only reflects OP_DONE/NACK
@@ -419,29 +477,41 @@ pub fn i2cm_init_hw() {
 // (dwhdmiqp-core.c:663-665) and re-mutes after (:702-703). Polling a masked
 // status would hang forever.
 fn i2cm_begin() {
-    w(MAINUNIT_1_INT_MASK_N, I2CM_OP_DONE | I2CM_NACK_RCVD);
+    i2cm_begin_on(TX0)
+}
+
+fn i2cm_begin_on(c: Ctl) {
+    wb(c.0, MAINUNIT_1_INT_MASK_N, I2CM_OP_DONE | I2CM_NACK_RCVD);
 }
 fn i2cm_end() {
-    w(MAINUNIT_1_INT_MASK_N, 0);
+    i2cm_end_on(TX0)
+}
+
+fn i2cm_end_on(c: Ctl) {
+    wb(c.0, MAINUNIT_1_INT_MASK_N, 0);
 }
 
 fn i2cm_poll_byte() -> Result<u8, DdcErr> {
+    i2cm_poll_byte_on(TX0)
+}
+
+fn i2cm_poll_byte_on(c: Ctl) -> Result<u8, DdcErr> {
     let mut i = 0u32;
     loop {
-        let s = r(MU1_INT_STATUS) & (I2CM_OP_DONE | I2CM_NACK_RCVD);
+        let s = rb(c.0, MU1_INT_STATUS) & (I2CM_OP_DONE | I2CM_NACK_RCVD);
         if s & I2CM_OP_DONE != 0 {
-            let b = (r(I2CM_RDDATA_0_3) & 0xff) as u8;
-            w(MU1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
+            let b = (rb(c.0, I2CM_RDDATA_0_3) & 0xff) as u8;
+            wb(c.0, MU1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
             return Ok(b);
         }
         if s & I2CM_NACK_RCVD != 0 {
-            w(MU1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
-            w(I2CM_CONTROL0, 0x01); // reset I2CM on error
+            wb(c.0, MU1_INT_CLEAR, I2CM_OP_DONE | I2CM_NACK_RCVD);
+            wb(c.0, I2CM_CONTROL0, 0x01); // reset I2CM on error
             return Err(DdcErr::Nack);
         }
         i += 1;
         if i > 2_000_000 {
-            w(I2CM_CONTROL0, 0x01); // reset on timeout
+            wb(c.0, I2CM_CONTROL0, 0x01); // reset on timeout
             return Err(DdcErr::Timeout);
         }
         core::hint::spin_loop();
@@ -456,14 +526,18 @@ fn i2cm_poll_byte() -> Result<u8, DdcErr> {
 /// which is wrong addressing (block 1 is NOT a separate segment — it is offset
 /// 128 of segment 0) and NACKed on real sinks, so the CEA extension never read.
 pub fn ddc_read_block(block: u8, buf: &mut [u8; 128]) -> Result<(), DdcErr> {
-    i2cm_begin();
+    ddc_read_block_on(TX0, block, buf)
+}
+
+pub fn ddc_read_block_on(c: Ctl, block: u8, buf: &mut [u8; 128]) -> Result<(), DdcErr> {
+    i2cm_begin_on(c);
     let res = (|| -> Result<(), DdcErr> {
         let ext_segment = block >= 2;
         if ext_segment {
-            modify(I2CM_IF_CTRL1, SEG_ADDR_MASK, DDC_SEGMENT_ADDR);
-            modify(I2CM_IF_CTRL1, SEG_PTR_MASK, ((block >> 1) as u32) << 7);
+            modifyb(c.0, I2CM_IF_CTRL1, SEG_ADDR_MASK, DDC_SEGMENT_ADDR);
+            modifyb(c.0, I2CM_IF_CTRL1, SEG_PTR_MASK, ((block >> 1) as u32) << 7);
         }
-        modify(I2CM_IF_CTRL0, FIELD_SLVADDR, DDC_EDID_ADDR << 5);
+        modifyb(c.0, I2CM_IF_CTRL0, FIELD_SLVADDR, DDC_EDID_ADDR << 5);
         let trig = if ext_segment {
             I2CM_EXT_READ
         } else {
@@ -471,14 +545,14 @@ pub fn ddc_read_block(block: u8, buf: &mut [u8; 128]) -> Result<(), DdcErr> {
         };
         let base = (block as u32 & 1) * 128; // byte offset within the 256B segment
         for i in 0..128u32 {
-            modify(I2CM_IF_CTRL0, FIELD_ADDR, (base + i) << 12);
-            modify(I2CM_IF_CTRL0, I2CM_WR_MASK, trig);
-            buf[i as usize] = i2cm_poll_byte()?;
-            modify(I2CM_IF_CTRL0, I2CM_WR_MASK, 0);
+            modifyb(c.0, I2CM_IF_CTRL0, FIELD_ADDR, (base + i) << 12);
+            modifyb(c.0, I2CM_IF_CTRL0, I2CM_WR_MASK, trig);
+            buf[i as usize] = i2cm_poll_byte_on(c)?;
+            modifyb(c.0, I2CM_IF_CTRL0, I2CM_WR_MASK, 0);
         }
         Ok(())
     })();
-    i2cm_end();
+    i2cm_end_on(c);
     res
 }
 
@@ -487,14 +561,18 @@ pub fn ddc_read_block(block: u8, buf: &mut [u8; 128]) -> Result<(), DdcErr> {
 /// NACK the E-DDC segment read, but we don't need it for the preferred mode, so
 /// a block-1 failure is NOT fatal.
 pub fn ddc_read_edid(out: &mut [u8; 256]) -> Result<usize, DdcErr> {
+    ddc_read_edid_on(TX0, out)
+}
+
+pub fn ddc_read_edid_on(c: Ctl, out: &mut [u8; 256]) -> Result<usize, DdcErr> {
     let mut b0 = [0u8; 128];
-    ddc_read_block(0, &mut b0)?;
+    ddc_read_block_on(c, 0, &mut b0)?;
     out[..128].copy_from_slice(&b0);
     if b0[126] == 0 {
         return Ok(128);
     }
     let mut b1 = [0u8; 128];
-    match ddc_read_block(1, &mut b1) {
+    match ddc_read_block_on(c, 1, &mut b1) {
         Ok(()) => {
             out[128..256].copy_from_slice(&b1);
             Ok(256)
@@ -506,33 +584,41 @@ pub fn ddc_read_edid(out: &mut [u8; 256]) -> Result<usize, DdcErr> {
 /// Read one SCDC register from the sink (I2C slave 0x54, FM_READ at `reg`).
 /// `Err(Nack)` means the sink has no SCDC (HDMI 1.4 — TMDS ratio fixed at 1/10).
 pub fn scdc_read(reg: u8) -> Result<u8, DdcErr> {
-    i2cm_begin();
+    scdc_read_on(TX0, reg)
+}
+
+pub fn scdc_read_on(c: Ctl, reg: u8) -> Result<u8, DdcErr> {
+    i2cm_begin_on(c);
     let res = (|| -> Result<u8, DdcErr> {
-        modify(I2CM_IF_CTRL0, FIELD_SLVADDR, SCDC_SLAVE_ADDR << 5);
-        modify(I2CM_IF_CTRL0, FIELD_ADDR, (reg as u32) << 12);
-        modify(I2CM_IF_CTRL0, I2CM_WR_MASK, I2CM_FM_READ);
-        let v = i2cm_poll_byte()?;
-        modify(I2CM_IF_CTRL0, I2CM_WR_MASK, 0);
+        modifyb(c.0, I2CM_IF_CTRL0, FIELD_SLVADDR, SCDC_SLAVE_ADDR << 5);
+        modifyb(c.0, I2CM_IF_CTRL0, FIELD_ADDR, (reg as u32) << 12);
+        modifyb(c.0, I2CM_IF_CTRL0, I2CM_WR_MASK, I2CM_FM_READ);
+        let v = i2cm_poll_byte_on(c)?;
+        modifyb(c.0, I2CM_IF_CTRL0, I2CM_WR_MASK, 0);
         Ok(v)
     })();
-    i2cm_end();
+    i2cm_end_on(c);
     res
 }
 
 /// Write one SCDC register (I2C slave 0x54). Mirrors dw_hdmi_i2c_write: load
 /// WRDATA, set the register address in ADDR, trigger FM_WRITE, wait OP_DONE.
 pub fn scdc_write(reg: u8, val: u8) -> Result<(), DdcErr> {
-    i2cm_begin();
+    scdc_write_on(TX0, reg, val)
+}
+
+pub fn scdc_write_on(c: Ctl, reg: u8, val: u8) -> Result<(), DdcErr> {
+    i2cm_begin_on(c);
     let res = (|| -> Result<(), DdcErr> {
-        modify(I2CM_IF_CTRL0, FIELD_SLVADDR, SCDC_SLAVE_ADDR << 5);
-        w(I2CM_WRDATA_0_3, val as u32);
-        modify(I2CM_IF_CTRL0, FIELD_ADDR, (reg as u32) << 12);
-        modify(I2CM_IF_CTRL0, I2CM_WR_MASK, I2CM_FM_WRITE);
-        i2cm_poll_byte()?; // waits OP_DONE/NACK; RDDATA is don't-care for a write
-        modify(I2CM_IF_CTRL0, I2CM_WR_MASK, 0);
+        modifyb(c.0, I2CM_IF_CTRL0, FIELD_SLVADDR, SCDC_SLAVE_ADDR << 5);
+        wb(c.0, I2CM_WRDATA_0_3, val as u32);
+        modifyb(c.0, I2CM_IF_CTRL0, FIELD_ADDR, (reg as u32) << 12);
+        modifyb(c.0, I2CM_IF_CTRL0, I2CM_WR_MASK, I2CM_FM_WRITE);
+        i2cm_poll_byte_on(c)?; // waits OP_DONE/NACK; RDDATA is don't-care for a write
+        modifyb(c.0, I2CM_IF_CTRL0, I2CM_WR_MASK, 0);
         Ok(())
     })();
-    i2cm_end();
+    i2cm_end_on(c);
     res
 }
 
@@ -556,23 +642,27 @@ pub struct ScdcTmds {
 /// invisible to any VOP2/PHY register comparison. No-op (`supported=false`) when
 /// the sink NACKs SCDC (HDMI 1.4: the ratio is fixed at 1/10 in hardware).
 pub fn scdc_force_tmds(highbr: bool) -> ScdcTmds {
+    scdc_force_tmds_on(TX0, highbr)
+}
+
+pub fn scdc_force_tmds_on(c: Ctl, highbr: bool) -> ScdcTmds {
     // Make sure the I2C master is initialised (the modeset may have reset blocks).
-    i2cm_init_hw();
-    match scdc_read(SCDC_TMDS_CONFIG) {
+    i2cm_init_hw_on(c);
+    match scdc_read_on(c, SCDC_TMDS_CONFIG) {
         Ok(before) => {
             let target = if highbr { 0x03 } else { 0x00 };
             if highbr {
                 // HDMI 2.0 (>340 MHz, e.g. 4K@60): announce source SCDC v1, then
                 // set TMDS_Bit_Clock_Ratio=1/40 (bit1) + Scrambling_Enable (bit0).
                 // Must agree with SCRAMB_CONFIG0=1 and the PHY HIGHBR lanes.
-                let _ = scdc_write(SCDC_SOURCE_VERSION, 1);
+                let _ = scdc_write_on(c, SCDC_SOURCE_VERSION, 1);
             }
-            let wr = match scdc_write(SCDC_TMDS_CONFIG, target) {
+            let wr = match scdc_write_on(c, SCDC_TMDS_CONFIG, target) {
                 Ok(()) => 0u8,
                 Err(DdcErr::Nack) => 1,
                 Err(DdcErr::Timeout) => 2,
             };
-            let after = scdc_read(SCDC_TMDS_CONFIG).unwrap_or(0xff);
+            let after = scdc_read_on(c, SCDC_TMDS_CONFIG).unwrap_or(0xff);
             ScdcTmds {
                 supported: true,
                 before,
@@ -624,55 +714,19 @@ pub struct HdmiCaps {
 /// 165 MHz DVI single-link TMDS limit with no scrambling. The OUI bytes are stored
 /// little-endian in the VSDB body, so 00-0C-03 reads back as 0x000C03.
 pub fn parse_hdmi_caps(edid: &[u8; 256]) -> HdmiCaps {
-    let mut caps = HdmiCaps {
-        version: HdmiVersion::Dvi,
-        max_tmds_khz: 165_000,
-        scdc_present: false,
-        has_cea_ext: false,
-    };
-    if edid[126] == 0 {
-        return caps; // no extension blocks
+    // 2026-12-17: the walk lives in the pure leaf `edid_modes::sink_caps`
+    // (host-tested), which also reads the HF-SCDB (extended tag 0x79).
+    let c = super::edid_modes::sink_caps(edid);
+    HdmiCaps {
+        version: match c.version {
+            20 => HdmiVersion::Hdmi20,
+            14 => HdmiVersion::Hdmi14,
+            _ => HdmiVersion::Dvi,
+        },
+        max_tmds_khz: c.max_tmds_khz,
+        scdc_present: c.scdc_present,
+        has_cea_ext: c.has_cea_ext,
     }
-    let ext = &edid[128..256];
-    if ext[0] != 0x02 {
-        return caps; // not a CEA-861 extension
-    }
-    caps.has_cea_ext = true;
-    let dtd_off = ext[2] as usize; // end of the Data Block Collection
-    if !(4..=127).contains(&dtd_off) {
-        return caps;
-    }
-    let mut i = 4usize;
-    while i < dtd_off {
-        let tag = (ext[i] >> 5) & 0x7;
-        let len = (ext[i] & 0x1f) as usize; // payload length (bytes after this one)
-        if len == 0 || i + 1 + len > 128 {
-            break;
-        }
-        let body = &ext[i + 1..i + 1 + len];
-        if tag == 3 && len >= 3 {
-            let oui = (body[0] as u32) | ((body[1] as u32) << 8) | ((body[2] as u32) << 16);
-            if oui == 0x00_0C_03 {
-                if caps.version == HdmiVersion::Dvi {
-                    caps.version = HdmiVersion::Hdmi14;
-                    caps.max_tmds_khz = 340_000;
-                }
-                if len >= 7 && body[6] != 0 {
-                    caps.max_tmds_khz = (body[6] as u32) * 5_000;
-                }
-            } else if oui == 0xC4_5D_D8 {
-                caps.version = HdmiVersion::Hdmi20;
-                if len >= 5 && body[4] != 0 {
-                    caps.max_tmds_khz = (body[4] as u32) * 5_000;
-                }
-                if len >= 6 {
-                    caps.scdc_present = (body[5] & 0x80) != 0;
-                }
-            }
-        }
-        i += 1 + len;
-    }
-    caps
 }
 
 /// Parsed detailed-timing descriptor.

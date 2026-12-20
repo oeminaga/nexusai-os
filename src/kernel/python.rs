@@ -3719,6 +3719,446 @@ pub(crate) mod mp_ffi {
         0
     }
 
+    /// The source behind the open camera (2026-12-17): the HDMI input's own
+    /// size and rate, which `info()` does not show when the frames are
+    /// scaled to an operator size. Returns 0, or -1 when no camera is open.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_cam_src_info(
+        out_w: *mut u32,
+        out_h: *mut u32,
+        out_fps: *mut u32,
+    ) -> i32 {
+        let Some(inf) = crate::drivers::camera::info() else {
+            return -1;
+        };
+        if !out_w.is_null() {
+            *out_w = u32::try_from(inf.src_width).unwrap_or(u32::MAX);
+        }
+        if !out_h.is_null() {
+            *out_h = u32::try_from(inf.src_height).unwrap_or(u32::MAX);
+        }
+        if !out_fps.is_null() {
+            *out_fps = inf.src_fps;
+        }
+        0
+    }
+
+    /// Device Python's view of the console's RAM-only `camera fit`,
+    /// `camera follow` and `camera direct` settings (2026-12-17): `which` 0 =
+    /// fit (0 contain, 1 cover, 2 stretch), 1 = follow, 2 = direct (0/1). A
+    /// negative `value` only reads. Returns the setting after the call, -1
+    /// for an unknown `which` or a value out of range, -2 for a change asked
+    /// by a script acting for the agent (reads stay allowed; `follow` would
+    /// let it change the screen mode, security review 2026-12-17). Nothing
+    /// changes on an error.
+    #[no_mangle]
+    pub extern "C" fn nexusai_cam_setting(which: u32, value: i32) -> i32 {
+        if value >= 0 && which <= 2 && super::script_origin_is_agent() {
+            return -2;
+        }
+        use crate::kernel::cli::{CAMERA_DIRECT, CAMERA_FIT, CAMERA_FOLLOW};
+        use core::sync::atomic::Ordering;
+        match which {
+            0 => {
+                if value >= 0 {
+                    let Ok(v) = u8::try_from(value) else {
+                        return -1;
+                    };
+                    if v > 2 {
+                        return -1;
+                    }
+                    CAMERA_FIT.store(v, Ordering::Relaxed);
+                }
+                i32::from(CAMERA_FIT.load(Ordering::Relaxed).min(2))
+            }
+            1 | 2 => {
+                let flag = if which == 1 {
+                    &CAMERA_FOLLOW
+                } else {
+                    &CAMERA_DIRECT
+                };
+                match value {
+                    v if v < 0 => {}
+                    0 | 1 => flag.store(value == 1, Ordering::Relaxed),
+                    _ => return -1,
+                }
+                i32::from(flag.load(Ordering::Relaxed))
+            }
+            _ => -1,
+        }
+    }
+
+    /// `camera.stream(frames)` (2026-12-17): the console's `camera stream`
+    /// loop - screen follows the input, `camera fit`, the RGA2 receiver-to-
+    /// screen path at the source's own rate - run from Python, which cannot
+    /// copy 4K frames through the VM at 60 fps. Blocks until `frames` frames
+    /// were shown or `q` / Ctrl-C at the console. Returns the frames shown,
+    /// or -1 when no camera is open. A script acting for the agent streams
+    /// with the screen mode left as it is (no `camera follow` switch).
+    #[no_mangle]
+    pub extern "C" fn nexusai_cam_stream(frames: u32) -> i32 {
+        crate::kernel::live_content::mark(crate::kernel::live_content::Kind::Video);
+        let may_switch_screen = !super::script_origin_is_agent();
+        let mut uart = crate::drivers::uart::Uart::new();
+        match crate::kernel::cli::camera_stream(frames, may_switch_screen, &mut uart) {
+            Some(n) => i32::try_from(n).unwrap_or(i32::MAX),
+            None => -1,
+        }
+    }
+
+    /// `imshow(..., fit=...)` (2026-12-17): draw a packed RGB888 `w` x `h`
+    /// frame on the whole screen placed by `fit` (0 contain, 1 cover, 2
+    /// stretch, `img_ops::fit_rect`), the way `camera stream` does. The
+    /// screen is cleared to black when the placement or the display mode
+    /// changed, so the bars around a contained picture hold no stale
+    /// pixels. Returns 0, -1 for a short buffer, -2 for a bad `fit` or an
+    /// empty picture.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_display_frame_fit(
+        ptr: *const u8,
+        len: u32,
+        w: u32,
+        h: u32,
+        fit: u32,
+    ) -> i32 {
+        use crate::kernel::img_ops::{fit_rect, Fit};
+        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+        static LAST_PLACE: AtomicU64 = AtomicU64::new(0);
+        static LAST_GEN: AtomicUsize = AtomicUsize::new(usize::MAX);
+        let needed = (w as usize).saturating_mul(h as usize).saturating_mul(3);
+        if ptr.is_null() || (len as usize) < needed {
+            return -1;
+        }
+        let fit = match fit {
+            0 => Fit::Contain,
+            1 => Fit::Cover,
+            2 => Fit::Stretch,
+            _ => return -2,
+        };
+        let (dw, dh) = crate::drivers::vga::mode_dims();
+        let Some(r) = fit_rect(w as usize, h as usize, dw, dh, fit) else {
+            return -2;
+        };
+        // A new placement or display mode clears the screen once (clearing
+        // every frame would flicker).
+        let place = (r.x as u64 & 0xFFFF)
+            | ((r.y as u64 & 0xFFFF) << 16)
+            | ((r.w as u64 & 0xFFFF) << 32)
+            | ((r.h as u64 & 0xFFFF) << 48);
+        let gen = crate::drivers::vga::mode_generation();
+        let moved = LAST_PLACE.swap(place, Ordering::Relaxed) != place;
+        let remoded = LAST_GEN.swap(gen, Ordering::Relaxed) != gen;
+        if (moved || remoded) && (r.w < dw || r.h < dh) {
+            crate::drivers::vga::clear(0xFF00_0000);
+        }
+        let data = core::slice::from_raw_parts(ptr, needed);
+        crate::drivers::vga::draw_rgb_frame_fit(data, w as usize, h as usize, &r);
+        0
+    }
+
+    /// Display state for device Python's `display` module (2026-12-17):
+    /// `out[0..4]` = screen width, height, refresh Hz (0 = unknown) and the
+    /// mode generation (`vga::mode_generation`, changes on every mode
+    /// change). Always 0.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_disp_info(out: *mut u32) -> i32 {
+        if out.is_null() {
+            return -1;
+        }
+        let (w, h) = crate::drivers::vga::mode_dims();
+        let vals = [
+            u32::try_from(w).unwrap_or(u32::MAX),
+            u32::try_from(h).unwrap_or(u32::MAX),
+            crate::drivers::vga::display_refresh_hz(),
+            crate::drivers::vga::mode_generation() as u32,
+        ];
+        core::ptr::copy_nonoverlapping(vals.as_ptr(), out, vals.len());
+        0
+    }
+
+    /// `display.modes()` (2026-12-17): what the HDMI0 monitor offers, the
+    /// rows of `hdmi modes`. `link[0..3]` = version (0 DVI, 1 HDMI 1.4, 2
+    /// HDMI 2.0), the highest pixel clock this output drives on it (kHz),
+    /// scrambling supported (0/1). Each mode is 7 words in `rows`: width,
+    /// height, refresh Hz, pixel clock kHz, VIC (0 = the monitor's own
+    /// descriptor), usable (0 ok, 1 too fast for the link, 2 larger than
+    /// 3840x2160, 3 too small), flags (bit 0 the monitor's preferred mode,
+    /// bit 1 on the screen now, bit 2 what `max` picks, bit 3 what
+    /// `preferred` picks). Returns the number of modes (at most
+    /// `max_rows`), -1 when this build has no native HDMI output, -2 when
+    /// the monitor's EDID did not answer.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_disp_modes(
+        link: *mut u32,
+        rows: *mut u32,
+        max_rows: u32,
+    ) -> i32 {
+        #[cfg(all(
+            any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+            feature = "soc-rk3588"
+        ))]
+        {
+            use crate::drivers::dw_hdmi_qp_rk3588::HdmiVersion;
+            use crate::drivers::edid_modes::{self, Policy, Unusable};
+            use crate::drivers::hdmi_hotplug_rk3588 as hp;
+            let Ok(rep) = hp::modes_report() else {
+                return -2;
+            };
+            if !link.is_null() {
+                let l = [
+                    match rep.caps.version {
+                        HdmiVersion::Dvi => 0,
+                        HdmiVersion::Hdmi14 => 1,
+                        HdmiVersion::Hdmi20 => 2,
+                    },
+                    rep.lim.max_pixclk_khz,
+                    u32::from(rep.caps.scdc_present),
+                ];
+                core::ptr::copy_nonoverlapping(l.as_ptr(), link, l.len());
+            }
+            let list = rep.list.as_slice();
+            let pick = |p| edid_modes::choose(list, &rep.lim, p).mode;
+            let (max_pick, pref_pick) = (pick(Policy::Max), pick(Policy::Preferred));
+            let n = list.len().min(max_rows as usize);
+            if rows.is_null() {
+                return -1;
+            }
+            for (i, m) in list[..n].iter().enumerate() {
+                let usable = match edid_modes::check(m, &rep.lim) {
+                    Ok(()) => 0,
+                    Err(Unusable::TooFast) => 1,
+                    Err(Unusable::TooLarge) => 2,
+                    Err(Unusable::TooSmall) => 3,
+                };
+                let flags = u32::from(m.preferred)
+                    | (u32::from(hp::is_current(m)) << 1)
+                    | (u32::from(max_pick.as_ref() == Some(m)) << 2)
+                    | (u32::from(pref_pick.as_ref() == Some(m)) << 3);
+                let r = [
+                    m.hact,
+                    m.vact,
+                    m.refresh_hz(),
+                    m.pixclk_khz,
+                    u32::from(m.vic),
+                    usable,
+                    flags,
+                ];
+                core::ptr::copy_nonoverlapping(r.as_ptr(), rows.add(i * 7), r.len());
+            }
+            return i32::try_from(n).unwrap_or(i32::MAX);
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = (link, rows, max_rows);
+            -1
+        }
+    }
+
+    /// `display.policy()` (2026-12-17): the HDMI0 output mode policy
+    /// (`max`, `preferred`, `<W>x<H>[@<Hz>]`) into `out`. Returns its
+    /// length, or -1 when this build has no native HDMI output.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_disp_policy(out: *mut u8, cap: u32) -> i32 {
+        #[cfg(all(
+            any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+            feature = "soc-rk3588"
+        ))]
+        {
+            let mut txt = [0u8; 24];
+            let n = crate::drivers::edid_modes::policy_text(
+                crate::drivers::hdmi_hotplug_rk3588::policy(),
+                &mut txt,
+            );
+            let n = n.min(cap as usize);
+            if !out.is_null() {
+                core::ptr::copy_nonoverlapping(txt.as_ptr(), out, n);
+            }
+            return i32::try_from(n).unwrap_or(-1);
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = (out, cap);
+            -1
+        }
+    }
+
+    /// `display.set_mode(policy)` (2026-12-17): the console's `hdmi mode
+    /// <policy>` - set the HDMI0 output policy and re-probe (RAM-only; the
+    /// re-probe keeps the previous mode when VOP2 does not latch the new
+    /// one). Refused for a script acting for the agent: the screen may be
+    /// showing a patient monitor, and a mode change blanks it for a moment.
+    /// Returns 0, -1 no native HDMI output, -2 not a policy, -3 the
+    /// re-probe failed, -4 refused (agent origin).
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_disp_set_mode(text: *const u8, len: u32) -> i32 {
+        if super::script_origin_is_agent() {
+            return -4;
+        }
+        #[cfg(all(
+            any(feature = "display-native-rk3588", feature = "display-native-rk3588s"),
+            feature = "soc-rk3588"
+        ))]
+        {
+            if text.is_null() {
+                return -2;
+            }
+            let arg = core::slice::from_raw_parts(text, len as usize);
+            let Some(p) = crate::drivers::edid_modes::parse_policy(arg) else {
+                return -2;
+            };
+            crate::drivers::hdmi_hotplug_rk3588::set_policy(p);
+            let mut uart = crate::drivers::uart::Uart::new();
+            return if crate::drivers::hdmi_hotplug_rk3588::reprobe(&mut uart) {
+                0
+            } else {
+                -3
+            };
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = (text, len);
+            -1
+        }
+    }
+
+    // ── Second screen (`_display.screen2_*`, 2026-12-18) ─────────────────────
+    //
+    // `kernel::screen2`: the second HDMI output as an extended display an app
+    // draws on.  Return codes shared by all: 0 ok, -1 no second output in
+    // this build, -2 bad argument / picture shorter than its size, -3 the
+    // switch failed, -4 refused (agent origin), -5 not an extended display
+    // now.  Buffers are MicroPython heap pointers inside the kernel address
+    // space; every draw clips in the pure leaf.
+
+    fn scr2_rc(e: crate::kernel::screen2::Error) -> i32 {
+        use crate::kernel::screen2::Error;
+        match e {
+            Error::NoDevice => -1,
+            Error::BadPicture => -2,
+            Error::Failed => -3,
+            Error::NotExtended => -5,
+        }
+    }
+
+    /// `out[0..3]` = mode (0 off, 1 mirror, 2 extend), width, height.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_scr2_info(out: *mut u32) -> i32 {
+        match crate::kernel::screen2::info() {
+            Ok((m, w, h)) => {
+                if !out.is_null() {
+                    let v = [m as u32, w as u32, h as u32];
+                    core::ptr::copy_nonoverlapping(v.as_ptr(), out, 3);
+                }
+                0
+            }
+            Err(e) => scr2_rc(e),
+        }
+    }
+
+    /// Switch the second output.  Refused for a script acting for the agent
+    /// (same rule as `display.set_mode` and the `hdmi1` verb: what a monitor
+    /// shows is switched by the operator).
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_scr2_set_mode(mode: u32) -> i32 {
+        if super::script_origin_is_agent() {
+            return -4;
+        }
+        let Some(m) = crate::kernel::screen2::Mode::from_u32(mode) else {
+            return -2;
+        };
+        match crate::kernel::screen2::set_mode(m) {
+            Ok(()) => 0,
+            Err(e) => scr2_rc(e),
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_scr2_fill(x: i32, y: i32, w: i32, h: i32, color: u32) -> i32 {
+        match crate::kernel::screen2::fill_rect(
+            i64::from(x),
+            i64::from(y),
+            i64::from(w),
+            i64::from(h),
+            color,
+        ) {
+            Ok(()) => 0,
+            Err(e) => scr2_rc(e),
+        }
+    }
+
+    /// `fit` != 0: scaled to the screen, shape kept (x, y ignored).
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_scr2_blit(
+        ptr: *const u8,
+        len: u32,
+        w: u32,
+        h: u32,
+        fmt: u32,
+        x: i32,
+        y: i32,
+        fit: u32,
+    ) -> i32 {
+        let Some(fmt) = crate::kernel::screen2::Fmt::from_u32(fmt) else {
+            return -2;
+        };
+        if ptr.is_null() {
+            return -2;
+        }
+        let data = core::slice::from_raw_parts(ptr, len as usize);
+        let r = if fit != 0 {
+            crate::kernel::screen2::show(data, w as usize, h as usize, fmt)
+        } else {
+            crate::kernel::screen2::blit(
+                data,
+                w as usize,
+                h as usize,
+                fmt,
+                i64::from(x),
+                i64::from(y),
+            )
+        };
+        match r {
+            Ok(()) => 0,
+            Err(e) => scr2_rc(e),
+        }
+    }
+
+    /// Returns the x after the last glyph (>= 0 clamps), or a negative code.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_scr2_text(
+        ptr: *const u8,
+        len: u32,
+        x: i32,
+        y: i32,
+        color: u32,
+        scale: u32,
+        end_x: *mut i32,
+    ) -> i32 {
+        if ptr.is_null() {
+            return -2;
+        }
+        let Ok(s) = core::str::from_utf8(core::slice::from_raw_parts(ptr, len as usize)) else {
+            return -2;
+        };
+        match crate::kernel::screen2::text(i64::from(x), i64::from(y), s, color, scale as usize) {
+            Ok(e) => {
+                if !end_x.is_null() {
+                    *end_x = i32::try_from(e).unwrap_or(i32::MAX);
+                }
+                0
+            }
+            Err(e) => scr2_rc(e),
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_scr2_flip() -> i32 {
+        match crate::kernel::screen2::flip() {
+            Ok(()) => 0,
+            Err(e) => scr2_rc(e),
+        }
+    }
+
     // ── Audio FFI (`_audio`) ─────────────────────────────────────────────────
     //
     // Playback and volume go through `kernel::audio_out`, the board-selected
@@ -3748,14 +4188,15 @@ pub(crate) mod mp_ffi {
 
     /// Return the audio state as an integer code:
     /// 0 = uninitialised, 1 = ready, 2 = playing, 3 = recording, 4 = error.
-    /// On the 5B (ES8388 facade has no state query) always 0.
+    /// On ES8388 boards (`codec-es8388`: the driver has no state query)
+    /// always 0.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_audio_state() -> u32 {
-        #[cfg(not(feature = "board-orangepi-5b"))]
+        #[cfg(not(feature = "codec-es8388"))]
         {
             drivers::audio_es8316::audio_state_code()
         }
-        #[cfg(feature = "board-orangepi-5b")]
+        #[cfg(feature = "codec-es8388")]
         {
             0
         }
@@ -3839,11 +4280,11 @@ pub(crate) mod mp_ffi {
         let slice = slice::from_raw_parts_mut(buf, max_bytes as usize);
         // Returns BYTES (2026-12-02; the C wrapper used to guess frames * 4,
         // which padded mono capture with stale bytes).
-        #[cfg(not(feature = "board-orangepi-5b"))]
+        #[cfg(not(feature = "codec-es8388"))]
         {
             drivers::audio_es8316::audio_read_sample_bytes(slice) as i32
         }
-        #[cfg(feature = "board-orangepi-5b")]
+        #[cfg(feature = "codec-es8388")]
         {
             drivers::audio_es8388::audio_read_samples(slice) as i32
         }
@@ -3863,14 +4304,15 @@ pub(crate) mod mp_ffi {
     }
 
     /// 1 if headphones are detected via the codec GPIO flag, 0 otherwise
-    /// (always 0 on the 5B: the ES8388 driver has no jack-detect query).
+    /// (always 0 on ES8388 boards: that driver does not read the board
+    /// table's `hp_det` line).
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_audio_headphone_detected() -> i32 {
-        #[cfg(not(feature = "board-orangepi-5b"))]
+        #[cfg(not(feature = "codec-es8388"))]
         {
             i32::from(drivers::audio_es8316::audio_headphone_detected())
         }
-        #[cfg(feature = "board-orangepi-5b")]
+        #[cfg(feature = "codec-es8388")]
         {
             0
         }
@@ -5248,11 +5690,24 @@ pub(crate) mod mp_ffi {
 
     // ── WiFi driver FFI (RK3588 platform) ────────────────────────────────────
 
+    /// A script acting for the agent may read Wi-Fi state (scan, status,
+    /// config, MAC) but never power the radio, change its mode, join or
+    /// leave a network: which network the device is on is the operator's
+    /// decision (security review 2026-12-17; the console `wifi` verb has
+    /// the same allowlist).
+    #[cfg(feature = "wifi-rk3588")]
+    fn wlan_agent_refused() -> bool {
+        super::script_origin_is_agent()
+    }
+
     /// Initialize WiFi hardware and power on the device.
     /// Returns 0 on success, -1 on failure.
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_init() -> i32 {
+        if wlan_agent_refused() {
+            return -1;
+        }
         match crate::drivers::wifi_rk3588::wifi_power_on() {
             Ok(()) => {
                 crate::drivers::wifi_rk3588::sdio_init();
@@ -5274,6 +5729,9 @@ pub(crate) mod mp_ffi {
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_set_mode(mode: u32) -> i32 {
         use crate::drivers::wifi_rk3588::WifiMode;
+        if wlan_agent_refused() {
+            return -1;
+        }
         let wifi_mode = match mode {
             0 => WifiMode::Off,
             1 => WifiMode::Station,
@@ -5358,7 +5816,7 @@ pub(crate) mod mp_ffi {
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_connect(ssid: *const u8, password: *const u8) -> i32 {
-        if ssid.is_null() || password.is_null() {
+        if ssid.is_null() || password.is_null() || wlan_agent_refused() {
             return -1;
         }
 
@@ -5406,6 +5864,9 @@ pub(crate) mod mp_ffi {
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_disconnect() -> i32 {
+        if wlan_agent_refused() {
+            return -1;
+        }
         crate::drivers::wifi_rk3588::disconnect();
         0
     }
@@ -6259,12 +6720,33 @@ pub(crate) mod mp_ffi {
         crate::drivers::vga::note_gui_frame_presented();
         let n = FRAME_RECT_COUNT;
         FRAME_RECT_COUNT = 0;
+        // 2026-12-18 (owner, monitoring screen on the board: "the cursor
+        // disappears when moving"): the software pointer goes INTO the frame
+        // before it is presented.  It used to be drawn after the present, as
+        // a present of its own.  Under the page-flip chain every present is
+        // a flip, so each frame of a screen that redraws all the time (the
+        // waveforms) was first shown WITHOUT the pointer - begin_frame took
+        // it off the canvas - for at least one refresh, and the pointer only
+        // came back with the next flip.  The kernel's own modeset drives VP0,
+        // where the VOP2 cursor plane (VP2 only) does not come up, so this
+        // is the path on a 4K screen since 4K became the default.
+        let pointer = auto_pointer_compose();
         if n > 0 && n <= FRAME_RECT_CAP {
-            crate::drivers::vga::end_frame_rects(&FRAME_RECTS[..n]);
+            let mut rects = [(0usize, 0usize, 0usize, 0usize); FRAME_RECT_CAP + 1];
+            rects[..n].copy_from_slice(&FRAME_RECTS[..n]);
+            let mut m = n;
+            if let Some(rect) = pointer {
+                rects[m] = rect;
+                m += 1;
+            }
+            crate::drivers::vga::end_frame_rects(&rects[..m]);
         } else {
             crate::drivers::vga::end_frame();
         }
-        auto_pointer_show();
+        if pointer.is_none() {
+            // Hardware cursor plane (or no pointer up): as before.
+            auto_pointer_show();
+        }
     }
 
     // ── Native hover hit-test registry ────────────────────────────────────
@@ -8179,6 +8661,21 @@ pub(crate) mod mp_ffi {
             return;
         }
         OWN_POINTER_SHOWN.store(true, Ordering::Relaxed);
+        OWN_POINTER_SCALE.store(scale, Ordering::Relaxed);
+        // The frame that just ended already drew the software pointer here
+        // (`auto_pointer_compose`): the toolkit's move after its redraw would
+        // only be one more present of the same pixels.
+        if !moved && !crate::kernel::wm::hw_cursor_active() {
+            lock_python_cursor_overlay();
+            let (sw, sh) = crate::drivers::vga::mode_dims();
+            let there = PY_CURSOR_OVERLAY.active
+                && PY_CURSOR_OVERLAY.x == (x as usize).min(sw.saturating_sub(1))
+                && PY_CURSOR_OVERLAY.y == (y as usize).min(sh.saturating_sub(1));
+            unlock_python_cursor_overlay();
+            if there {
+                return;
+            }
+        }
         cursor_overlay_move_impl(x, y, scale);
     }
 
@@ -8187,6 +8684,13 @@ pub(crate) mod mp_ffi {
     static OWN_POINTER_Y: AtomicU32 = AtomicU32::new(u32::MAX);
     static OWN_POINTER_MOVED_MS: AtomicU64 = AtomicU64::new(0);
     static OWN_POINTER_SHOWN: AtomicBool = AtomicBool::new(false);
+    /// Scale of the script's last move (the frame bracket redraws with it).
+    static OWN_POINTER_SCALE: AtomicU32 = AtomicU32::new(1);
+
+    /// The script owns the pointer and it is up (not idle-hidden).
+    fn own_pointer_up() -> bool {
+        !AUTO_POINTER.load(Ordering::Acquire) && OWN_POINTER_SHOWN.load(Ordering::Relaxed)
+    }
 
     /// Called from the per-loop mouse poll: take a script-owned pointer down
     /// once the mouse has been still for `HIDE_AFTER_MS`.
@@ -8282,7 +8786,11 @@ pub(crate) mod mp_ffi {
     /// begin_frame: take the pointer off the canvas so the frame never paints
     /// over (or saves) it.
     fn auto_pointer_hide() {
-        if !auto_pointer_live() {
+        // A script-owned software pointer (the `gui` toolkit) is taken off
+        // the same way since 2026-12-18: the frame then never draws over it
+        // or snapshots it, and `auto_pointer_compose` puts it back before
+        // the present.  Nothing to restore under the hardware cursor plane.
+        if !auto_pointer_live() && !own_pointer_up() {
             return;
         }
         lock_python_cursor_overlay();
@@ -8290,6 +8798,55 @@ pub(crate) mod mp_ffi {
         // into the frame that begin_frame just opened.
         unsafe { restore_python_cursor_overlay() };
         unlock_python_cursor_overlay();
+    }
+
+    /// end_frame, before the present: draw the software pointer into the
+    /// finished frame (begin_frame took it off, so what is saved under it is
+    /// clean) and return its rectangle for the present.  `None` when no
+    /// pointer is up or the hardware cursor plane has it - the caller then
+    /// takes the `auto_pointer_show` path.
+    fn auto_pointer_compose() -> Option<(usize, usize, usize, usize)> {
+        let (screen_w, screen_h) = crate::drivers::vga::mode_dims();
+        if screen_w == 0 || screen_h == 0 || crate::kernel::wm::hw_cursor_active() {
+            return None;
+        }
+        // The automatic pointer, or the one the script moves itself (the
+        // `gui` toolkit: its full redraw presented the frame without the
+        // pointer and moved it back afterwards - the same pointer-less flip).
+        let (x, y, scale) = if own_pointer_up() {
+            (
+                OWN_POINTER_X.load(Ordering::Relaxed),
+                OWN_POINTER_Y.load(Ordering::Relaxed),
+                OWN_POINTER_SCALE.load(Ordering::Relaxed),
+            )
+        } else if auto_pointer_live() && AUTO_POINTER_SHOWN.load(Ordering::Relaxed) {
+            (
+                AUTO_POINTER_X.load(Ordering::Relaxed),
+                AUTO_POINTER_Y.load(Ordering::Relaxed),
+                auto_pointer_scale(screen_h),
+            )
+        } else {
+            return None;
+        };
+        if x == u32::MAX {
+            return None;
+        }
+        let scale = (scale as usize).clamp(1, PY_CURSOR_MAX_SCALE);
+        let x = (x as usize).min(screen_w - 1);
+        let y = (y as usize).min(screen_h - 1);
+        let (extent_w, extent_h) = cursor_extent(scale);
+        let save_w = extent_w.min(screen_w - x);
+        let save_h = extent_h.min(screen_h - y);
+        lock_python_cursor_overlay();
+        // SAFETY: under the overlay lock; the frame is still open, so these
+        // writes are presented with it and not by themselves.
+        unsafe {
+            restore_python_cursor_overlay();
+            save_python_cursor_overlay(x, y, save_w, save_h);
+            draw_python_cursor_overlay(x, y, scale, screen_w, screen_h);
+        }
+        unlock_python_cursor_overlay();
+        Some((x, y, save_w, save_h))
     }
 
     /// end_frame: put the pointer back over the presented frame.
@@ -8353,6 +8910,15 @@ pub(crate) mod mp_ffi {
                 unlock_python_cursor_overlay();
                 return;
             }
+        }
+        // A direct camera frame owns the screen (`vga::hold_gui_present`):
+        // the SOFTWARE pointer lives in the pixel buffer, which is not
+        // presented then.  The hardware pointer above is its own plane and
+        // keeps moving (board 2026-12-19: returning before it hid the
+        // pointer altogether).
+        if crate::drivers::vga::gui_present_held() {
+            unlock_python_cursor_overlay();
+            return;
         }
         let (extent_w, extent_h) = cursor_extent(scale);
         let save_w = extent_w.min(screen_w - x);

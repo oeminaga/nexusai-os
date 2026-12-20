@@ -53,8 +53,34 @@ use crate::drivers::fusb302_logic::{self as fl, Attached, DetachFilter};
 use crate::drivers::{cru_rk3588, i2c_rk3588};
 use crate::kernel::usb_role::Cc;
 
-pub const I2C_BUS: u8 = 6;
-pub const I2C_ADDR: u8 = 0x22;
+/// The board's FUSB302 (2026-12-16, board tables: the board DT's
+/// `fcs,fusb302` node via `crate::boards`; 5B: I2C6 @ 0x22 on the i2c6m3
+/// pads, INT_N GPIO0_D3 - the values this file hard-coded before).  `None` =
+/// none in the board's DT: every access reports a bus fault without
+/// touching the bus.
+const DEV: Option<crate::boards::I2cDev> = match crate::boards::current().typec {
+    Some(t) => Some(t.dev),
+    None => None,
+};
+pub const I2C_BUS: u8 = match DEV {
+    Some(d) => d.bus,
+    None => 0,
+};
+pub const I2C_ADDR: u8 = match DEV {
+    Some(d) => d.addr,
+    None => 0,
+};
+
+/// Clock gates + the controller's pads (board table; idempotent).  `false`
+/// = no FUSB302 on this board.
+fn bus_bringup() -> bool {
+    let Some(d) = DEV else {
+        return false;
+    };
+    cru_rk3588::enable_i2c(d.bus); // pclk+clk gates (idempotent)
+    let _ = cru_rk3588::apply_pads(d.bus_pads); // 5B: GPIO4_B1/B0 → i2c6 func 9
+    true
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fusb302Error {
@@ -127,8 +153,9 @@ pub fn delay_ms(ms: u64) {
 fn on_bus<R>(
     f: impl FnOnce(&i2c_rk3588::I2cBus) -> Result<R, Fusb302Error>,
 ) -> Result<R, Fusb302Error> {
-    cru_rk3588::enable_i2c(I2C_BUS); // pclk+clk gates (idempotent)
-    cru_rk3588::enable_i2c6m3_pins(); // GPIO4_B0/B1 → i2c6 func 9 (idempotent)
+    if !bus_bringup() {
+        return Err(Fusb302Error::Bus);
+    }
     i2c_rk3588::with_bus(I2C_BUS, |i2c| {
         i2c.init();
         let r = f(i2c);
@@ -436,8 +463,10 @@ pub fn safety_read() -> Cc {
     if filter.kind() != Attached::Source {
         return Cc::Busy;
     }
-    cru_rk3588::enable_i2c(I2C_BUS); // idempotent, as in `on_bus`
-    cru_rk3588::enable_i2c6m3_pins();
+    if !bus_bringup() {
+        // Same as a bus fault: no decision this round.
+        return Cc::ReadError;
+    }
     let r = i2c_rk3588::try_with_bus(I2C_BUS, |i2c| {
         i2c.init();
         let r = rd(i2c, fl::STATUS0);

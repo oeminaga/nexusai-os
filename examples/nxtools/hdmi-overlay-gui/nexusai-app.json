@@ -1,0 +1,13 @@
+{
+  "name": "hdmi-overlay-gui",
+  "task": "show the HDMI input live over the whole screen with the gui toolkit and draw a grid, a moving box and a status line over it",
+  "template": "",
+  "libraries": [
+    "gui",
+    "camera",
+    "time"
+  ],
+  "skills": [
+    "display-check"
+  ]
+}

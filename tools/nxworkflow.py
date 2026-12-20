@@ -195,9 +195,16 @@ def _opt_str_list(obj: dict, key: str) -> list:
     return value
 
 
+def _display_unsafe(c: str) -> bool:
+    """`workflow_file::display_unsafe`: C0/C1 controls and the Unicode
+    bidi/format controls that reorder or hide text on screen."""
+    o = ord(c)
+    return (o <= 0x1F or 0x7F <= o <= 0x9F or o == 0x061C or 0x200B <= o <= 0x200F
+            or 0x2028 <= o <= 0x202E or 0x2060 <= o <= 0x2069 or o == 0xFEFF)
+
+
 def _has_control(text: str, allow_newline: bool = False) -> bool:
-    return any((ord(c) < 0x20 or ord(c) == 0x7F) and not (allow_newline and c == "\n")
-               for c in text)
+    return any(_display_unsafe(c) and not (allow_newline and c == "\n") for c in text)
 
 
 def _nbytes(text: str) -> int:

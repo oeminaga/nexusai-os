@@ -83,15 +83,19 @@ Required:
                              raspberry-pi
                              orangepi-ai-station
                              orangepi-5-ultra
+                             orangepi-5-plus    (dual boot: vendor SPL in
+                                                 SPI loads our FIT from the
+                                                 SD; the 5B's models; --dev only)
                              arduino-ventuno-q
                              ti-am62x
                              orangepi-5b        (skeleton -> BL31 -> kernel;
                                                  --dev only)
-  --no-models              orangepi-5b only.  Build and flash the small
-                           kernel-only image (no model packs) for driver and
-                           board work.  Without it the one full image is used:
-                           8-core kernel, the primary model, the OLMoE slots
-                           and the baked prompt seed.
+  --no-models              orangepi-5b and orangepi-5-plus.  Build and flash
+                           the small kernel-only image (no model packs) for
+                           driver and board work.  Without it the full image
+                           is used: 8-core kernel, the primary model, the
+                           OLMoE slots and the baked prompt seed (the 5 Plus
+                           card carries the 5B's layout, 2026-12-17).
   --device <path>          Block device to flash (e.g. /dev/disk4).
                            If omitted, the SD card is detected before anything
                            is built: one is selected (the final prompt still
@@ -272,6 +276,19 @@ VALID_BOARDS=(raspberry-pi orangepi-ai-station orangepi-5-ultra orangepi-5-plus 
 # injection (`--serial`) cannot work here — see the PROD_MODE guard below.
 is_5b() { [[ "$BOARD" == "orangepi-5b" ]]; }
 
+# The Orange Pi 5 Plus (2026-12-17) boots like a dual-boot machine: Orange
+# Pi's SPL + U-Boot stay in the SPI flash (Ubuntu on the eMMC is what boots
+# with no card), and that SPL tries the SD card first, where this image puts
+# a FIT of our TF-A BL31 + the kernel + the 5 Plus DTB
+# (tools/boot/make_opi5plus_fit_image.sh).  It is the only 5 Plus path that
+# has run on the board; the older U-Boot/FAT `image-orangepi-5-plus` disk.img
+# is still built by its own make target.  Raw image, no FAT partition (no
+# --serial).  It shares .state/rk3588-boot/ with the 5B images.  Since
+# 2026-12-17 it has the same two images as the 5B: full (the 5B's model
+# layout, image-orangepi-5-plus-full) and kernel only (MODELS=0, the FIT).
+is_5plus() { [[ "$BOARD" == "orangepi-5-plus" ]]; }
+is_raw_rk() { is_5b || is_5plus; }
+
 resolve_5b_image() {
     if [[ "$MODELS" -eq 1 ]]; then
         IMAGE_TARGET="image-orangepi-5b-full"
@@ -311,12 +328,12 @@ step "Board: $BOARD"
 # ── identity-mode validation ─────────────────────────────────────────────────
 
 PROD_MODE=0
-if [[ -n "$SERIAL" ]] && is_5b; then
+if [[ -n "$SERIAL" ]] && is_raw_rk; then
     # Identity injection mounts the FAT boot partition after dd; the 5B RKNS
     # image is raw (skeleton/BL31/kernel at fixed LBAs, no partition table), so
     # there is nothing to mount.  Fail loudly rather than flash a card the
     # operator believes carries an identity but does not.
-    die "orangepi-5b has no FAT boot partition — --serial identity injection is not supported.
+    die "$BOARD has no FAT boot partition — --serial identity injection is not supported.
      Flash with --dev, then provision over the console/network." 2
 fi
 if [[ -n "$SERIAL" ]]; then
@@ -441,21 +458,30 @@ IMAGE_PATH_5B=""
 if is_5b; then
     resolve_5b_image
     step "Image: $IMAGE_TARGET"
+elif is_5plus; then
+    if [[ "$MODELS" -eq 1 ]]; then
+        IMAGE_TARGET="image-orangepi-5-plus-full"
+        IMAGE_PATH_5B=".state/rk3588-boot/nexusai-5plus-full.img"
+    else
+        IMAGE_TARGET="image-orangepi-5-plus-fit"
+        IMAGE_PATH_5B=".state/rk3588-boot/nexusai-5plus-fit.img"
+    fi
+    step "Image: $IMAGE_TARGET"
 fi
 case "$BOARD" in
     arduino-ventuno-q) IMAGE_DIR=".state/board-images/arduino-ventuno-q";;
-    orangepi-5b)       IMAGE_DIR=".state/rk3588-boot";;
+    orangepi-5b|orangepi-5-plus) IMAGE_DIR=".state/rk3588-boot";;
     *)                 IMAGE_DIR=".state/board-images/$BOARD";;
 esac
 
-# ── step 2a: KV seed (orangepi-5b full image) ───────────────────────────────────
+# ── step 2a: KV seed (orangepi-5b / orangepi-5-plus full image) ─────────────────
 # 2026-11-01: the LLM image splices .state/kv-region.bin (the baked system-prompt
 # KV vectors) and REFUSES a seed generated from different agentic seed data —
 # any prompt / tool / skill edit stales it.  Without a fresh seed the board
 # cold-prefills (~26 min) or, with `agent synth auto` off, skips the model.
 # Resolve it here so `make flash` never dies at the end of a 10-minute build.
 KV_SEED_FILE="${KV_REGION_SEED:-.state/kv-region.bin}"
-if is_5b && [[ "$MODELS" -eq 1 ]] && [[ "$SKIP_IMAGE" -eq 0 ]]; then
+if is_raw_rk && [[ "$MODELS" -eq 1 ]] && [[ "$SKIP_IMAGE" -eq 0 ]]; then
     case "$KV_SEED" in
         auto|regen|stale|off) ;;
         *) die "unknown --kv-seed '$KV_SEED' (one of: auto regen stale off)" 2;;
@@ -524,10 +550,10 @@ fi
 
 if [[ "$SKIP_IMAGE" -eq 0 ]]; then
     step "Building image: make $IMAGE_TARGET"
-    if is_5b; then
-        # The RKNS image size is fixed by skeleton + kernel (+ model blob LBA);
+    if is_raw_rk; then
+        # The RKNS / FIT image size is fixed by its layout (+ model blob LBA);
         # BOOT_IMAGE_SIZE has no meaning here, so refuse rather than ignore it.
-        [[ -z "$IMAGE_SIZE" ]] || die "--image-size does not apply to orangepi-5b (size is fixed by the RKNS layout)." 2
+        [[ -z "$IMAGE_SIZE" ]] || die "--image-size does not apply to $BOARD (size is fixed by the image layout)." 2
         make "$IMAGE_TARGET"
     elif [[ -n "$IMAGE_SIZE" ]]; then
         make "$IMAGE_TARGET" BOOT_IMAGE_SIZE="$IMAGE_SIZE"
@@ -542,7 +568,7 @@ fi
 # Find the actual disk image — naming conventions vary slightly per board.
 # We pick the first .img we find under the board's image directory.
 IMAGE_PATH=""
-if is_5b; then
+if is_raw_rk; then
     # Exact path — .state/rk3588-boot/ holds every 5B image ever built, so
     # "first .img in the directory" would happily flash the wrong one.
     [[ -f "$IMAGE_PATH_5B" ]] \
@@ -559,7 +585,9 @@ fi
 # built it, only in this board's own image folder, and only whole-card images
 # (over 64 MiB): the skeleton, DDR and kernel blobs next to them are inputs
 # of the next build and stay.
-if [[ "$SKIP_IMAGE" -eq 0 && "$KEEP_IMAGE" != 1 ]]; then
+# Never for the 5 Plus: its folder is the 5B's, and a 14 GiB 5B full image
+# (an hour to rebuild) must not go because a 5 Plus card was written.
+if [[ "$SKIP_IMAGE" -eq 0 && "$KEEP_IMAGE" != 1 ]] && ! is_5plus; then
     while IFS= read -r old; do
         [[ "$old" -ef "$IMAGE_PATH" ]] && continue
         warn "deleting earlier image $old ($(du -h "$old" | cut -f1))"
@@ -616,7 +644,9 @@ step "Flashing"
 # pack-read-failed (field report 2026-10-28). For the full 5B image, read
 # back and hash the WHOLE image (about 14 GiB with the MoE packs: minutes).
 verify_bytes_args=()
-if is_5b && [[ "$MODELS" -eq 1 ]]; then
+# The 5 Plus FIT starts at 8 MiB and its kernel runs past 16 MiB: verify the
+# whole image there too (36 MiB kernel only, about 14 GiB with the models).
+if { is_5b && [[ "$MODELS" -eq 1 ]]; } || is_5plus; then
     img_size=$(stat -f%z "$IMAGE_PATH" 2>/dev/null || stat -c%s "$IMAGE_PATH")
     verify_bytes_args=(--verify-bytes "$img_size")
 fi

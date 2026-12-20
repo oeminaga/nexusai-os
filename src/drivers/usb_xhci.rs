@@ -715,6 +715,13 @@ const MAX_CTRL: usize = 3;
 /// per-interrupter, and only ONE UVC device can exist system-wide so one
 /// video ring suffices).
 const MAX_CHANNELS: usize = 2;
+/// Control pipes per controller (2026-12-19): one per root-port channel plus
+/// one for a device BEHIND a hub (`usb_xhci_tree.rs`).  The extra pipe has
+/// its own EP0 ring and contexts but no root port, so the hotplug scan and
+/// `SLOT` / `PORT` keep counting `MAX_CHANNELS`.
+const PIPES: usize = MAX_CHANNELS + 1;
+/// The pipe of the device behind the hub.
+const TREE_PIPE: usize = MAX_CHANNELS;
 
 const ZERO_TRBS: TrbArray = TrbArray {
     t: [Trb {
@@ -768,10 +775,10 @@ pub fn hc_event_stats() -> (u64, u32) {
 
 static mut EVENT_RING: [EventTrbArray; MAX_CTRL] = [ZERO_EVENT_TRBS; MAX_CTRL];
 // EP0 transfer rings are PER CHANNEL (one default-control pipe per device).
-static mut EP0_RING: [[TrbArray; MAX_CHANNELS]; MAX_CTRL] = [[ZERO_TRBS; MAX_CHANNELS]; MAX_CTRL];
+static mut EP0_RING: [[TrbArray; PIPES]; MAX_CTRL] = [[ZERO_TRBS; PIPES]; MAX_CTRL];
 static mut ERST: [[ErstEntry; 1]; MAX_CTRL] = [ZERO_ERST; MAX_CTRL];
-static mut INPUT_CTX: [[CtxArray; MAX_CHANNELS]; MAX_CTRL] = [[ZERO_CTX; MAX_CHANNELS]; MAX_CTRL];
-static mut DEV_CTX: [[CtxArray; MAX_CHANNELS]; MAX_CTRL] = [[ZERO_CTX; MAX_CHANNELS]; MAX_CTRL];
+static mut INPUT_CTX: [[CtxArray; PIPES]; MAX_CTRL] = [[ZERO_CTX; PIPES]; MAX_CTRL];
+static mut DEV_CTX: [[CtxArray; PIPES]; MAX_CTRL] = [[ZERO_CTX; PIPES]; MAX_CTRL];
 static mut SCRATCH_ARRAY: [[u64; 16]; MAX_CTRL] = [[0; 16]; MAX_CTRL];
 static mut SCRATCH_PAGES: [ScratchPages; MAX_CTRL] = [ZERO_SCRATCH; MAX_CTRL];
 #[repr(C, align(64))]
@@ -1069,15 +1076,24 @@ fn udelay(us: u64) {
 /// TD completions must survive until usb_uvc::pump() rearms them, or the
 /// streaming fleet would silently drain. No-op without the usb-uvc feature
 /// (then no second device class exists to produce foreign events).
-#[cfg(feature = "usb-uvc")]
+///
+/// 2026-12-19: a completion of the device behind a hub (the Bluetooth
+/// controller's event / data endpoints) is kept for `tree::pump` the same
+/// way - it is tried first, and only what is not its own goes on to usb_uvc.
 unsafe fn defer_foreign_transfer(ci: usize, e: &Trb) {
-    let slot = event_slot_id(e.control);
-    let dci = ((e.control >> 16) & 0x1F) as u8;
-    crate::drivers::usb_uvc::defer_event(ci, slot, dci, e.status, e.param);
+    #[cfg(feature = "bt-usb")]
+    if tree::defer(ci, e) {
+        return;
+    }
+    #[cfg(feature = "usb-uvc")]
+    {
+        let slot = event_slot_id(e.control);
+        let dci = ((e.control >> 16) & 0x1F) as u8;
+        crate::drivers::usb_uvc::defer_event(ci, slot, dci, e.status, e.param);
+    }
+    #[cfg(not(any(feature = "usb-uvc", feature = "bt-usb")))]
+    let _ = (ci, e);
 }
-
-#[cfg(not(feature = "usb-uvc"))]
-unsafe fn defer_foreign_transfer(_ci: usize, _e: &Trb) {}
 
 /// Is `slot` still owned by a live device on controller `ci`?
 /// (2026-09-18 dead-slot fix, F9.) A transfer event whose slot matches NO
@@ -1097,6 +1113,11 @@ unsafe fn slot_live(ci: usize, slot: u8) -> bool {
         if s.ctrl == ci && s.slot == slot {
             return true;
         }
+    }
+    // 2026-12-19: the device behind a hub has a slot but no channel.
+    #[cfg(feature = "bt-usb")]
+    if tree::owns_slot(ci, slot) {
+        return true;
     }
     false
 }
@@ -1197,8 +1218,8 @@ pub struct Xhci {
     evt_cycle: bool,
     /// Per-channel EP0 producer cursors (2026-09-18): each device's default
     /// control pipe walks its own EP0_RING[ctrl][ch].
-    ch_enq: [usize; MAX_CHANNELS],
-    ch_cycle: [bool; MAX_CHANNELS],
+    ch_enq: [usize; PIPES],
+    ch_cycle: [bool; PIPES],
 }
 
 impl Xhci {
@@ -1416,8 +1437,8 @@ impl Xhci {
             cmd_cycle: true,
             evt_deq: 0,
             evt_cycle: true,
-            ch_enq: [0; MAX_CHANNELS],
-            ch_cycle: [true; MAX_CHANNELS],
+            ch_enq: [0; PIPES],
+            ch_cycle: [true; PIPES],
         })
     }
 
@@ -1738,6 +1759,21 @@ impl Xhci {
         ch: usize,
         uart: &mut crate::drivers::uart::Uart,
     ) -> bool {
+        self.address_device_with(slot, build_slot_context(0, speed, port, 1), speed, ch, uart)
+    }
+
+    /// Address Device with a caller-built slot context (2026-12-19): a
+    /// device behind a hub names its route string and, at low / full speed
+    /// behind a high-speed hub, the hub as its transaction translator
+    /// (`usb_hub_logic::child_slot_context`).  `ch` is a pipe index.
+    pub unsafe fn address_device_with(
+        &mut self,
+        slot: u8,
+        slot_ctx: [u32; 8],
+        speed: u8,
+        ch: usize,
+        uart: &mut crate::drivers::uart::Uart,
+    ) -> bool {
         let stride = self.ctx_size / 4;
 
         // EP0 transfer ring with link TRB.
@@ -1765,7 +1801,7 @@ impl Xhci {
             *w = 0;
         }
         Self::place_ctx(inp, 0, build_input_control_context(0x3), stride);
-        Self::place_ctx(inp, 1, build_slot_context(0, speed, port, 1), stride);
+        Self::place_ctx(inp, 1, slot_ctx, stride);
         Self::place_ctx(
             inp,
             2,
@@ -2688,6 +2724,8 @@ unsafe fn hotplug_tick() {
                 // controller/port is untouched.
                 #[cfg(feature = "usb-uvc")]
                 crate::drivers::usb_uvc::on_disconnect(i, port);
+                #[cfg(feature = "bt-usb")]
+                tree::on_root_disconnect(i, port);
                 HOTPLUG_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
                 let mut u = crate::drivers::uart::Uart::new();
                 u.write_line("nexusai: usb hid disconnected — hotplug scan resumed");
@@ -2786,6 +2824,11 @@ pub fn poll() {
         // UVC camera. Runs under the same guard (one ring walker at a time).
         #[cfg(feature = "usb-uvc")]
         crate::drivers::usb_uvc::pump();
+        // Device behind a hub (2026-12-19): collect the Bluetooth
+        // controller's completions, re-arm its IN endpoints, look at the
+        // hub's ports now and then.  Same guard, same one-walker rule.
+        #[cfg(feature = "bt-usb")]
+        tree::pump();
     }
 }
 
@@ -3127,6 +3170,9 @@ unsafe fn enumerate_device_on(
         u16::from_le_bytes([(*buf).b[8], (*buf).b[9]]),
         u16::from_le_bytes([(*buf).b[10], (*buf).b[11]]),
     );
+    // bDeviceClass, kept for the hub hand-over below (XFER_BUF is reused).
+    #[cfg(feature = "bt-usb")]
+    let dev_class = (*buf).b[4];
 
     // 2) Config descriptor: 9-byte header → wTotalLength → full, into the
     // 4 KiB CFG_BUF (UVC descriptors exceed the old 255-byte XFER_BUF).
@@ -3157,6 +3203,20 @@ unsafe fn enumerate_device_on(
         return false;
     }
     uart.write_line("  xhci: SET_CONFIGURATION ok (device configured)");
+
+    // A hub on the root port (2026-12-19, feature `bt-usb`): hand it to the
+    // tree code, which declares it a hub to the controller, powers its ports
+    // and looks for a Bluetooth controller behind it.  The channel keeps the
+    // hub's slot and root port, so the hotplug scan sees the port as taken
+    // and reports its removal.  Without the feature a hub stays what it was
+    // before: a device with no HID interface.
+    #[cfg(feature = "bt-usb")]
+    if dev_class == crate::drivers::usb_hub_logic::CLASS_HUB {
+        (*core::ptr::addr_of_mut!(SLOT))[ci][ch] = slot;
+        (*core::ptr::addr_of_mut!(PORT))[ci][ch] = port;
+        tree::claim_hub(xhci, ci, ch, slot, port, speed, uart);
+        return true;
+    }
 
     // Dump the config descriptor so the interface/endpoint layout (incl. a
     // non-boot mouse interface) is visible.
@@ -3430,6 +3490,8 @@ pub fn start_and_enable_slot(base: usize, uart: &mut crate::drivers::uart::Uart)
             *e = None;
         }
         (*core::ptr::addr_of_mut!(HID_CH))[ci] = 0xFF;
+        #[cfg(feature = "bt-usb")]
+        tree::on_controller_reset(ci);
     }
     uart.write_line("nexusai: xhci Phase-2 bring-up (start + enable-slot)");
     unsafe {
@@ -3526,6 +3588,8 @@ pub fn release_controller(base: usize) -> bool {
             *e = None;
         }
         (*core::ptr::addr_of_mut!(HID_CH))[i] = 0xFF;
+        #[cfg(feature = "bt-usb")]
+        tree::on_controller_reset(i);
         (*core::ptr::addr_of_mut!(ACTIVE_XHCI))[i] = None;
         (*core::ptr::addr_of_mut!(HOTPLUG_PENDING))[i] = 0;
         (*core::ptr::addr_of_mut!(HOTPLUG_RETRY_AT))[i] = 0;
@@ -3748,3 +3812,10 @@ pub unsafe fn video_ring_trb_lookup(ci: usize, trb_addr: u64) -> Option<u64> {
     }
     None
 }
+
+/// Hub on a root port and the Bluetooth controller behind it (2026-12-19).
+#[cfg(feature = "bt-usb")]
+#[path = "usb_xhci_tree.rs"]
+mod tree;
+#[cfg(feature = "bt-usb")]
+pub use tree::{bt_identity, bt_send_acl, bt_send_command, tree_status, TreeStatus};

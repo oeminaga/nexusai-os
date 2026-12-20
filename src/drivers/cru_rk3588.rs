@@ -146,6 +146,17 @@ pub fn enable_vop2() {
     // works. THIS is why the window was absent in every routing/FB/alpha config: it
     // never had a DMA clock. The vendor's clk_enable_bulk turns these on from the DTS;
     // petabyt assumed "all clocks enabled on reset"; we had only the leaves.
+    // aclk_vop_root rate (2026-12-16, 5 Plus: window never fetched while the
+    // dclk background ran). Nothing set CLKSEL_CON(110) - on the 5B U-Boot
+    // does; on a cold 5 Plus it keeps its reset value. clk-rk3588.c:
+    // COMPOSITE(ACLK_VOP_ROOT, gpll_cpll_dmyaupll_npll_spll_p, CLKSEL_CON(110),
+    // mux [7:5], div [4:0]). BOARD-UNVERIFIED.
+    // 5 Plus only: the 5B keeps the rate its first stage scans out with.
+    #[cfg(feature = "board-orangepi-5-plus")]
+    // Linux DT / U-Boot run ACLK_VOP at 500 MHz (cpll/3); the vendor SPL is not
+    // known to start cpll, so use gpll (always running: the SPL clocks the bus
+    // from it) / 3 = 396 MHz - under 500, ample for one 1080p/2160-line plane.
+    cru_write(CLKSEL_CON_BASE + 110 * 4, (0xFFu32 << 16) | (0 << 5) | 2);
     clk_enable(52, 0); // aclk_vop_root   ← parent of aclk_vop (window AXI DMA)
     clk_enable(52, 1); // aclk_vop_low_root
     clk_enable(52, 2); // hclk_vop_root
@@ -213,8 +224,18 @@ pub fn enable_hdmi_tx() {
 ///                   CLKGATE_CON65 bit 8 (pclk_s_hdmirx)
 ///   clk_cr_para     PMU1 CLKGATE_CON4 bit 11 (24 MHz PHY config-port clock —
 ///                   lives in the PMU1 CRU at 0xFD7F0000, not the main CRU)
-/// Audio (`clk_hdmirx_aud`, CON61 bit 14) is deliberately NOT enabled: video
-/// capture needs no audio and the frac divider would need a rate config.
+/// 2026-12-16 (all-zero frames on the 5 Plus, image 154ed1ec): the other
+/// three clocks of the DT node (rk3588-extra.dtsi `hdmi_receiver` clocks)
+/// are ungated too, as mainline `clk_bulk_prepare_enable` does for every
+/// listed clock (snps_hdmirx.c:2501): HCLK_VO1 (CLKGATE_CON59 b9, GATE_LINK
+/// clk-rk3588.c:2441), PCLK_VO1GRF (CON59 b12, :2446; the VO1_GRF holding
+/// the DDC route) and CLK_HDMIRX_AUD src/frac/gate (CON61 b12/13/14,
+/// :1960-1969). Until then the audio clock was deliberately left gated (its
+/// frac divider has no rate config here; it still has none - ungating a
+/// clock whose parent rate is unset only lets it run at whatever rate the
+/// boot chain left). The HDMI TX bring-up covered hclk_vo1/pclk_vo1grf in
+/// practice. Very weak suspect for black pixels; idempotent hiword writes.
+/// BOARD-UNVERIFIED.
 /// Resets: SRST_A_HDMIRX_BIU=SOFTRST_CON59 b7, SRST_A/P/HDMIRX_REF=
 /// SOFTRST_CON61 b9/10/11, SRST_P_S_HDMIRX=SOFTRST_CON65 b8,
 /// SRST_HDPTX0_HDMIRXPHY_SET=SOFTRST_CON73 b2 (PHY config-port reset).
@@ -232,10 +253,23 @@ pub fn enable_hdmi_rx() {
     for bit in 0..=5u32 {
         clk_enable(59, bit);
     }
+    clk_enable(59, 9); // hclk_vo1 (DT "hclk_vo1", 2026-12-16)
+    clk_enable(59, 12); // pclk_vo1grf (VO1_GRF: DDC route, 2026-12-16)
     clk_enable(61, 9); // aclk_hdmirx
     clk_enable(61, 10); // pclk_hdmirx
     clk_enable(61, 11); // clk_hdmirx_ref
+    clk_enable(61, 12); // clk_hdmirx_aud_src (DT "audio", 2026-12-16)
+    clk_enable(61, 13); // clk_hdmirx_aud_frac
+    clk_enable(61, 14); // clk_hdmirx_aud
     clk_enable(65, 8); // pclk_s_hdmirx
+                       // clk_cr_para source: PMU_CLKSEL_CON(15) mux [6:5] = 0 (xin24m), div
+                       // [4:0] = 0 -> 24 MHz, the rate the PHY_CONFIG REFFREQ_SEL(0) write
+                       // assumes (2026-12-16: the gate alone left whatever mux/div the boot
+                       // chain had; on the vendor-SPL path that may be a PLL that is off).
+                       // SAFETY: HIWORD-masked MMIO write to the PMU1 CRU select register.
+    unsafe {
+        ((PMU1CRU_BASE + CLKSEL_CON_BASE + 15 * 4) as *mut u32).write_volatile(0x007F_0000);
+    }
     pmu1cru_clk_enable(4, 11); // clk_cr_para (PMU1 CRU — see header note)
     softrst_deassert(59, 7); // SRST_A_HDMIRX_BIU
     softrst_deassert(61, 9); // SRST_A_HDMIRX
@@ -243,6 +277,94 @@ pub fn enable_hdmi_rx() {
     softrst_deassert(61, 11); // SRST_HDMIRX_REF
     softrst_deassert(65, 8); // SRST_P_S_HDMIRX
     softrst_deassert(73, 2); // SRST_HDPTX0_HDMIRXPHY_SET
+}
+
+/// Assert (`true`) or release the four resets of the DT `hdmi_receiver`
+/// node ("axi", "apb", "ref", "biu" = SRST_A_HDMIRX SOFTRST_CON61 b9,
+/// SRST_P_HDMIRX b10, SRST_HDMIRX_REF b11, SRST_A_HDMIRX_BIU SOFTRST_CON59
+/// b7; rst-rk3588.c:580, 602-604). 2026-12-16: mainline `hdmirx_enable`
+/// pulses all four for 150 us before the controller is programmed
+/// (snps_hdmirx.c:2505-2510); we only ever released them. The caller does
+/// the timing (`hdmi_rx_rk3588`). The pulse resets the EDID RAM and the HPD
+/// state, so it must never run once the sink is set up. BOARD-UNVERIFIED.
+pub fn hdmi_rx_resets(assert: bool) {
+    let f = if assert {
+        softrst_assert
+    } else {
+        softrst_deassert
+    };
+    f(61, 9); // SRST_A_HDMIRX ("axi")
+    f(61, 10); // SRST_P_HDMIRX ("apb")
+    f(61, 11); // SRST_HDMIRX_REF ("ref")
+    f(59, 7); // SRST_A_HDMIRX_BIU ("biu")
+}
+
+/// Assert (`true`) or release SRST_A_HDMIRX alone (SOFTRST_CON61 b9): the
+/// receiver's DMA/AXI reset, BSP `hdmirx_reset_dma` (rk_hdmirx.c:555-563,
+/// assert + deassert after every lock at :1834). Mainline's function of the
+/// same name (snps_hdmirx.c:201-206) calls `reset_control_reset`, which the
+/// Rockchip CRU does not implement (softrst.c ops = assert/deassert only:
+/// -ENOTSUPP), so on RK3588 mainline never pulses it. 2026-12-16.
+/// BOARD-UNVERIFIED.
+pub fn hdmi_rx_axi_reset(assert: bool) {
+    if assert {
+        softrst_assert(61, 9);
+    } else {
+        softrst_deassert(61, 9);
+    }
+}
+
+/// Read-only snapshot of the CRU / PMU1 CRU words the HDMI receiver depends
+/// on, for `camera hdmi regs` (2026-12-16 black-frame investigation). Gates
+/// read 1 = gated (clock off); resets 1 = held in reset. Plain reads of
+/// clock-controller registers: nothing changes.
+pub fn hdmi_rx_clock_regs() -> [(&'static str, u32); 16] {
+    let pmu1 = |off: usize| -> u32 {
+        // SAFETY: aligned read of a PMU1 CRU register (mapped; written by
+        // `enable_hdmi_rx` / `pmu1cru_clk_enable`).
+        unsafe { ((PMU1CRU_BASE + off) as *const u32).read_volatile() }
+    };
+    [
+        // clk_hdmirx_ref source/divider (rate vs GLOBAL_TIMER_REF_BASE).
+        ("cru clksel128", cru_read(CLKSEL_CON_BASE + 128 * 4)),
+        ("cru clksel129", cru_read(CLKSEL_CON_BASE + 129 * 4)),
+        ("cru clksel157", cru_read(CLKSEL_CON_BASE + 157 * 4)),
+        ("cru mode_con0", cru_read(0x280)),
+        ("cru cpll_con0", cru_read(0x1A0)),
+        ("cru cpll_con1", cru_read(0x1A4)),
+        ("cru cpll_con6", cru_read(0x1B8)),
+        (
+            "cru gate59 (b0-5 vo1 roots, b9 hclk_vo1, b12 pclk_vo1grf)",
+            cru_read(CLKGATE_CON_BASE + 59 * 4),
+        ),
+        ("cru gate60", cru_read(CLKGATE_CON_BASE + 60 * 4)),
+        (
+            "cru gate61 (b9 a, b10 p, b11 ref, b12-14 aud)",
+            cru_read(CLKGATE_CON_BASE + 61 * 4),
+        ),
+        (
+            "cru gate65 (b8 pclk_s)",
+            cru_read(CLKGATE_CON_BASE + 65 * 4),
+        ),
+        ("cru gate74", cru_read(CLKGATE_CON_BASE + 74 * 4)),
+        (
+            "cru softrst59 (b7 biu)",
+            cru_read(SOFTRST_CON_BASE + 59 * 4),
+        ),
+        (
+            "cru softrst61 (b9 a, b10 p, b11 ref)",
+            cru_read(SOFTRST_CON_BASE + 61 * 4),
+        ),
+        (
+            "cru softrst65 (b8 p_s) / 73 (b2 phy set)",
+            (cru_read(SOFTRST_CON_BASE + 65 * 4) & 0xFFFF)
+                | (cru_read(SOFTRST_CON_BASE + 73 * 4) << 16),
+        ),
+        (
+            "pmu1cru gate4 (b11 cr_para) | clksel15 << 16",
+            (pmu1(CLKGATE_CON_BASE + 4 * 4) & 0xFFFF) | (pmu1(CLKSEL_CON_BASE + 15 * 4) << 16),
+        ),
+    ]
 }
 
 /// Enable I2C0 clocks (PMU domain — PMIC bus).
@@ -477,60 +599,28 @@ pub fn enable_i2c0m2_pins() {
     ioc_write(0x400C, (0xfu32 << 24) | (3u32 << 8)); // PMU2 D_L: D2 mux=3 (i2c0_sda_m2)
 }
 
-/// Mux the I2C6 M3 pins (SCL = GPIO4_B1, SDA = GPIO4_B0) to func 9 so the
-/// i2c6 controller reaches the ES8388 audio codec on the Orange Pi 5B.
-///
-/// DigiCyst's skeleton+BL31 boot chain muxes NO pins (same rationale as
-/// `enable_i2c0m2_pins`, board-proven by 9917f2a: the A76 rail boost failed
-/// until i2c0m2 was muxed here).  Board evidence for the 5B codec: `say probe`
-/// → probe=no-ACK with the correct I2C6 base/addr, because the i2c6 pins were
-/// never routed.
-///
-/// DTS (.state/tmp/rk3588s-orangepi-5b.dts:5045-5048): i2c6 pinctrl-0 =
-/// i2c6m3-xfer, rockchip,pins = <4 RK_PB1 9 ...>, <4 RK_PB0 9 ...> — bank 4
-/// (BUS domain; the PMU2 route step applies only to GPIO0 pins B4+, not here).
-/// BUS_IOC offsets follow the in-file convention (GPIO0B_H=0x800C,
-/// GPIO0C_L=0x8010, 0x20/bank; corroborated by `configure_hdmi0_tx_pins`
-/// writing GPIO4B_H=0x808C / GPIO4C_L=0x8090): GPIO4B_L = 0x8088, B0 field
-/// bits [3:0], B1 field bits [7:4], HIWORD-masked.
-///
-/// UNVERIFIED on silicon; fails safe: a wrong mux just leaves the codec
-/// no-ACK exactly as today — no damage possible.
-pub fn enable_i2c6m3_pins() {
-    ioc_write(0x8088, (0xfu32 << 16) | 9u32); // BUS GPIO4B_L: B0 func=9 (i2c6_sda_m3)
-    ioc_write(0x8088, (0xfu32 << 20) | (9u32 << 4)); // BUS GPIO4B_L: B1 func=9 (i2c6_scl_m3)
-}
+// `enable_i2c6m3_pins` (removed 2026-12-16; the I2C users now mux their
+// controller's pads from the board table, `apply_pads(dev.bus_pads)`).
+// History kept: DigiCyst's skeleton+BL31 boot chain muxes NO pins (same
+// rationale as `enable_i2c0m2_pins`, board-proven by 9917f2a), so the 5B
+// codec answered no-ACK until the i2c6m3 pads (GPIO4_B1 scl / GPIO4_B0 sda,
+// func 9, BUS_IOC GPIO4B_L 0x8088) were muxed here.  The 5B table yields the
+// same two writes.  On the 5 Plus those two pads are the USB-C VBUS enable
+// and HDMI0 tx_on, which is why a hard-coded 5B mux had to become a no-op
+// there - the board table now names each board's own I2C6 pads instead.
 
-/// Mux the I2S1 M0 playback pins to func 3 so the codec can see MCLK and the
-/// controller can drive SDO3 — the ES8388 headphone path on the Orange Pi 5B.
-///
-/// Silicon round 3 (2026-07-12): `say probe` ACKs (I2C6 path fixed) but
-/// `say tone` → "write failed" — the I2S1 TX FIFO never drains because the
-/// codec gets no MCLK, i.e. the same skeleton-boot-chain no-pins disease as
-/// i2c0m2 (9917f2a) and i2c6m3.
-///
-/// DTS (.state/tmp/rk3588s-orangepi-5b.dts:5156-5210 + the i2s@fe480000
-/// node's pinctrl-0): i2s1m0 group, all bank 4 func 3 —
-///   mclk = GPIO4_A0, sclk = GPIO4_A1, lrck = GPIO4_A2, sdo3 = GPIO4_B4
-///   (pin 0x0c = 12 = B4 — independently confirming the SDO3 tx-route).
-/// sdi1 (GPIO4_A6) is capture-only and deliberately skipped.
-///
-/// BUS_IOC offsets per the established convention (0x20/bank, corroborated by
-/// `configure_hdmi0_tx_pins` 0x808C/0x8090 and `enable_i2c6m3_pins` 0x8088):
-///   GPIO4A_L = 0x8080 (A0 bits [3:0], A1 [7:4], A2 [11:8]),
-///   GPIO4B_H = 0x808C (B4 bits [3:0]).
-/// HIWORD-masked; UNVERIFIED on silicon; fails safe (wrong mux = still no
-/// BCLK, no damage).
-pub fn enable_i2s1m0_pins() {
-    // Capture data pin (board 2026-12-13: the microphone path had no SDI
-    // pin muxed at all).  5B DTS pinctrl-0 of i2s@fe480000 lists
-    // i2s1m0-sdi1 = <4 RK_PB6 3>, matching `rockchip,i2s-rx-route = <1 ..>`.
-    ioc_write(0x8080, (0xfu32 << 16) | 3u32); // BUS GPIO4A_L: A0 func=3 (i2s1m0_mclk)
-    ioc_write(0x8080, (0xfu32 << 20) | (3u32 << 4)); // BUS GPIO4A_L: A1 func=3 (i2s1m0_sclk)
-    ioc_write(0x8080, (0xfu32 << 24) | (3u32 << 8)); // BUS GPIO4A_L: A2 func=3 (i2s1m0_lrck)
-    ioc_write(0x808C, (0xfu32 << 16) | 3u32); // BUS GPIO4B_H: B4 func=3 (i2s1m0_sdo3)
-    ioc_write(0x808C, (0xfu32 << 24) | (3u32 << 8)); // BUS GPIO4B_H: B6 func=3 (i2s1m0_sdi1)
-}
+// `enable_i2s1m0_pins` (removed 2026-12-16; `audio_es8388` now muxes the
+// board DT's `&i2s1_8ch` pinctrl-0 from the board table with `apply_pads`).
+// History kept: silicon round 3 (2026-07-12) - `say probe` ACKed but `say
+// tone` gave "write failed", the I2S1 TX FIFO never drained because the
+// codec got no MCLK (the skeleton boot chain muxes no pins, as for i2c0m2
+// 9917f2a and i2c6m3).  The helper muxed mclk GPIO4_A0, sclk A1, lrck A2 and
+// sdo3 B4 to func 3 (BUS_IOC GPIO4A_L 0x8080, GPIO4B_H 0x808C) - the table
+// gives the same four writes.  Its capture pin (added 2026-12-13) was WRONG:
+// it muxed GPIO4_B6 (0x808C [11:8]) as i2s1m0_sdi1, but the DT line is
+// `<4 RK_PA6 3>` (vendor DTS `<0x04 0x06 0x03 ..>`: pin 6 = A6, BUS_IOC
+// GPIO4A_H 0x8084 [11:8]).  GPIO4_B6 is the 5B's HDMI0 tx_on /
+// `frl-enable-gpios` line, so each audio init took it away from GPIO.
 
 pub fn enable_i2c2_pins() {
     // SCL = GPIO0_B7, field at bit 12.
@@ -669,6 +759,45 @@ pub fn enable_gpio_all() {
 /// `enable_all_peripherals` ran (e.g. the SD vmmc power-cycle).
 pub fn enable_gpio4() {
     clk_enable(17, 4);
+}
+
+/// Ungate one bank's PCLK_GPIOn (the bits `enable_gpio_all` lists), so a
+/// board-table GPIO can be driven without assuming which bank it is in.
+pub fn enable_gpio_bank(bank: u8) {
+    match bank {
+        0 => pmu1cru_clk_enable(5, 5),
+        1 => clk_enable(16, 14),
+        2 => clk_enable(17, 0),
+        3 => clk_enable(17, 2),
+        4 => clk_enable(17, 4),
+        _ => {}
+    }
+}
+
+/// Mux every pad of a board-table pinctrl group (2026-12-16, `crate::boards`,
+/// generated from the board's DT).  Same register writes as the hand-coded
+/// helpers this replaces: `iomux_rk3588` computes them with the mainline
+/// `rk3588_set_mux` formula (banks 1-4 one hiword BUS_IOC write; GPIO0_B4+
+/// the PMU2/BUS split).  A GPIO0_A0..B3 pad (PMU1_IOC, not mapped here) is
+/// REFUSED: nothing is written for it and the result is `false`, so a caller
+/// can report the board as not fully set up instead of guessing a register.
+pub fn apply_pads(pads: &[crate::boards::Pad]) -> bool {
+    use crate::boards::IocDomain;
+    let mut all = true;
+    for p in pads {
+        if p.domain() == IocDomain::Pmu1 {
+            all = false;
+            continue;
+        }
+        crate::drivers::iomux_rk3588::set_iomux(p.bank, p.pin, p.func);
+    }
+    all
+}
+
+/// Mux a board-table GPIO's pad to GPIO (func 0) and open its bank clock.
+pub fn mux_gpio(g: crate::boards::Gpio) -> bool {
+    enable_gpio_bank(g.bank);
+    apply_pads(&[g.pad()])
 }
 
 /// Enable eMMC host controller clocks.
@@ -858,6 +987,123 @@ pub fn enable_pcie1l2() {
     softrst_deassert(34, 0);
 }
 
+/// Orange Pi 5 Plus PCIe 2.0 x1 controllers (2026-12-16, BOARD-UNVERIFIED).
+/// `idx` 0 = pcie2x1l0 (Wi-Fi, combphy1), 1 = pcie2x1l1 (right RJ45,
+/// combphy2), 2 = pcie2x1l2 (left RJ45, combphy0). Gate/reset positions from
+/// mainline clk-rk3588.c / rst-rk3588.c (indices in the 5 Plus DTS):
+///   DBI 32/15 33/0 33/1, MSTR 33/4..6, SLV 33/9..11, PCLK 33/14 33/15 34/0,
+///   AUX 34/3..5, PIPE l2 38/13 l0 38/14 l1 38/15.
+#[cfg(feature = "board-orangepi-5-plus")]
+const PCIE_X1_GATES: [[(usize, u32); 6]; 4] = [
+    [(32, 15), (33, 4), (33, 9), (33, 14), (34, 3), (38, 14)],
+    [(33, 0), (33, 5), (33, 10), (33, 15), (34, 4), (38, 15)],
+    [(33, 1), (33, 6), (33, 11), (34, 0), (34, 5), (38, 13)],
+    // pcie3x4: DTS ids dbi 315, mst 320, slv 325, pclk 330, aux 335 follow
+    // the same rows; CLK_PCIE_4L_PIPE = CLKGATE_CON(39) b0.
+    [(32, 13), (33, 2), (33, 7), (33, 12), (34, 1), (39, 0)],
+];
+/// (power-up reset, pipe reset) per controller: SRST_PCIEn_POWER_UP and
+/// SRST_P_PCIEn (rst-rk3588.c).
+#[cfg(feature = "board-orangepi-5-plus")]
+const PCIE_X1_RESETS: [[(usize, u32); 2]; 4] = [
+    [(32, 15), (33, 14)],
+    [(33, 0), (33, 15)],
+    [(33, 1), (34, 0)],
+    [(32, 13), (33, 12)],
+];
+
+#[cfg(feature = "board-orangepi-5-plus")]
+pub fn pcie_x1_reset(idx: usize, assert: bool) {
+    for &(r, b) in &PCIE_X1_RESETS[idx] {
+        if assert {
+            softrst_assert(r, b);
+        } else {
+            softrst_deassert(r, b);
+        }
+    }
+}
+
+#[cfg(feature = "board-orangepi-5-plus")]
+pub fn pcie_x1_clocks_on(idx: usize) {
+    for &(r, b) in &PCIE_X1_GATES[idx] {
+        clk_enable(r, b);
+    }
+    // Shared PCIe DMA path (2026-12-16 research, clk-rk3588.c /
+    // rst-rk3588.c): ACLK_PCIE_BRIDGE CLKGATE_CON(32) b8 and ACLK_MMU_PCIE
+    // CLKGATE_CON(34) b7, reset SOFTRST_CON(34) b7. Not needed for DBI, needed
+    // for endpoint DMA (NVMe queues, NIC rings). Idempotent.
+    clk_enable(32, 8);
+    clk_enable(34, 7);
+    softrst_deassert(34, 7);
+}
+
+/// Combo PHY `phy` (0..=2) clocks for PCIe: PCLK_PHP_ROOT 32/0, the PHY APB
+/// gate PHP_CLKGATE_CON(0) bit 5+phy, the pipe-PHY gates CON(38) b3..8 and
+/// CON(37) b0..2, and the reference: PPLL/div when `pll_div` is `Some`
+/// (CLKSEL_CON(176)[5:0] PHY0, [11:6] PHY1, CLKSEL_CON(177)[5:0] PHY2, gate
+/// CON(77) b3+phy, mux CLKSEL_CON(177) b6+phy = 1), else xin24m (gate CON(77)
+/// b phy, mux 0). The divider is set before the mux moves.
+#[cfg(feature = "board-orangepi-5-plus")]
+pub fn combphy_pcie_clocks_on(phy: u32, pll_div: Option<u32>) {
+    clk_enable(32, 0);
+    cru_write(PHP_CRU_OFFSET + CLKGATE_CON_BASE, 1u32 << (5 + phy + 16));
+    for b in 3..=8 {
+        clk_enable(38, b);
+    }
+    for b in 0..=2 {
+        clk_enable(37, b);
+    }
+    match pll_div {
+        Some(div) => {
+            let v = div.saturating_sub(1) & 0x3F;
+            let (reg, shift) = match phy {
+                0 => (176, 0),
+                1 => (176, 6),
+                _ => (177, 0),
+            };
+            cru_write(
+                CLKSEL_CON_BASE + reg * 4,
+                (0x3F << (shift + 16)) | (v << shift),
+            );
+            clk_enable(77, 3 + phy);
+            cru_write(
+                CLKSEL_CON_BASE + 177 * 4,
+                (1u32 << (6 + phy + 16)) | (1 << (6 + phy)),
+            );
+        }
+        None => {
+            clk_enable(77, phy);
+            cru_write(CLKSEL_CON_BASE + 177 * 4, 1u32 << (6 + phy + 16));
+        }
+    }
+}
+
+/// SNPS pcie30phy: PCLK_PCIE30PHY = PHP_CLKGATE_CON(0) b8, SRST_PCIE30_PHY
+/// = PHP SOFTRST_CON(0) b10, SRST_P_PCIE3_PHY (apb) b8 kept released.
+/// Also CLK_PHP_ROOT pipe gate 32/0. Positions after the combphy rows of the
+/// same registers (clk/rst-rk3588.c); BOARD-UNVERIFIED.
+#[cfg(feature = "board-orangepi-5-plus")]
+pub fn pcie30phy_clock_reset(assert: bool) {
+    clk_enable(32, 0);
+    cru_write(PHP_CRU_OFFSET + CLKGATE_CON_BASE, 1u32 << (8 + 16));
+    cru_write(PHP_CRU_OFFSET + SOFTRST_CON_BASE, 1u32 << (8 + 16));
+    let v = if assert { 1u32 << 10 } else { 0 };
+    cru_write(PHP_CRU_OFFSET + SOFTRST_CON_BASE, (1u32 << (10 + 16)) | v);
+}
+
+/// Combo PHY resets: SRST_REF_PIPE_PHYn = SOFTRST_CON(77) b6+n ("phy"),
+/// SRST_P_PCIE2_PHYn = PHP SOFTRST_CON(0) b5+n ("apb", always released so
+/// the registers can be written with the PHY held in reset).
+#[cfg(feature = "board-orangepi-5-plus")]
+pub fn combphy_pcie_reset(phy: u32, assert: bool) {
+    cru_write(PHP_CRU_OFFSET + SOFTRST_CON_BASE, 1u32 << (5 + phy + 16));
+    if assert {
+        softrst_assert(77, 6 + phy);
+    } else {
+        softrst_deassert(77, 6 + phy);
+    }
+}
+
 /// Full GMAC1 board bring-up: clocks, reset, PHP_GRF interface/delay select,
 /// RGMII pinmux, and the RTL8211F reset pulse. Must run BEFORE any GMAC1 MMIO
 /// access (net_gmac_rk3588::probe) — touching the block with gated clocks
@@ -980,7 +1226,7 @@ const PHP_CRU_OFFSET: usize = 0x8000;
 /// PPLL state for the combo-PHY reference choice: (locked, CON0, CON1, CON2).
 /// `RK3588_PMU_PLL_CON(128)` = PHP CRU + 128×4 (clk-rk3588.c `[ppll]`);
 /// lock = CON6 bit 15 (clk-pll.c `RK3588_PLLCON6_LOCK_STATUS`). Read-only.
-#[cfg(feature = "board-orangepi-5b")]
+#[cfg(feature = "soc-rk3588")]
 pub fn ppll_state() -> (bool, u32, u32, u32) {
     let base = PHP_CRU_OFFSET + 128 * 4;
     (
@@ -1165,8 +1411,9 @@ pub fn enable_npu() {
 /// calls this at model-load so the first inference already runs fast.
 /// Returns the achieved MHz.  Idempotent; safe post-boot only.
 ///
-/// Does NOT raise voltage (needs i2c2/RK8602 and could fail on a busy
-/// bus); a rail already at 800 mV supports the 900 MHz OPP.
+/// Does NOT raise voltage (needs the board's RK8602 rail bus, see
+/// `with_npu_rail`, and could fail on a busy bus); a rail already at 800 mV
+/// supports the 900 MHz OPP.
 pub fn npu_boost_gpll_max() -> u32 {
     let selected = npu_pvtpll_selected_mhz();
     let mux_is_pvtpll = cru_read(CLKSEL_CON_BASE + 74 * 4) & 0x1 != 0;
@@ -1179,10 +1426,46 @@ pub fn npu_boost_gpll_max() -> u32 {
     npu_set_clk_mhz(900)
 }
 
-/// Set vdd_npu_s0 (RK8602 buck @ i2c2 0x42) to `uv` and enable, with
-/// readback verify.  fan53555.c recipe: vsel reg 0x06 = (uv-500000)/6250,
-/// enable = reg 0x01 bit 7.  Returns false on any comms/verify failure, or
-/// when the i2c2 driver is compiled out.
+/// Run `f` on the I2C bus of the board's NPU core supply (`vdd_npu_s0`,
+/// `boards::current().vdd_npu`): controller clocks on, the bus pads muxed
+/// from the board table, controller initialised, all under that bus's lock.
+/// `f` gets the bus and the table entry (address = `dev.addr`).  `None` =
+/// the board names no rail (`vdd_npu: None`), a pad the IOC helpers cannot
+/// mux, or the bus lock was not available: every caller reads that as "no
+/// rail control".
+///
+/// 2026-12-17 (Orange Pi 5 Plus NPU at 12.9 tok/s): this used to be I2C2 +
+/// `enable_i2c2_pins()` on every board.  That is the 5B/5 wiring (i2c2m0,
+/// GPIO0_B7/C0); the 5 Plus / 5 Ultra put the same RK8602 on I2C1 (i2c1m2,
+/// GPIO0_D4/D5, mainline rk3588-orangepi-5.dtsi), so every rail write there
+/// went to an empty bus and `npu_boost_max` fell back to the 900 MHz
+/// no-rail OPP at whatever voltage the buck powered up with.
+#[cfg(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+))]
+pub fn with_npu_rail<R>(
+    f: impl FnOnce(&crate::drivers::i2c_rk3588::I2cBus, &crate::boards::I2cDev) -> R,
+) -> Option<R> {
+    let dev = crate::boards::current().vdd_npu?;
+    enable_i2c(dev.bus); // pclk+clk gates, resets deasserted (idempotent)
+    if !apply_pads(dev.bus_pads) {
+        return None;
+    }
+    crate::drivers::i2c_rk3588::with_bus(dev.bus, |bus| {
+        bus.init();
+        f(bus, &dev)
+    })
+    .ok()
+}
+
+/// Set vdd_npu_s0 (the board table's RK8602, `with_npu_rail`) to `uv` and
+/// enable, with readback verify.  fan53555.c recipe for
+/// `fcs,suspend-voltage-selector = <1>` (checked by the table generator):
+/// vsel reg 0x06 = (uv-500000)/6250, enable = reg 0x01 bit 7.  Returns false
+/// on any comms/verify failure, on a board with no rail entry, or when the
+/// i2c driver is compiled out.
 #[cfg(any(
     feature = "display-native-rk3588",
     feature = "display-native-rk3588s",
@@ -1193,30 +1476,53 @@ pub fn npu_rail_set_uv(uv: u32) -> bool {
         return false;
     }
     let vsel = ((uv - 500_000) / 6_250) as u8;
-    enable_i2c2_pins();
-    // Whole set+enable+ramp+verify sequence under ONE i2c2 lock section
+    // Whole set+enable+ramp+verify sequence under ONE bus lock section
     // (2026-11-04 hw-bus task 3): the ~2 ms ramp busy-wait is held inside so
-    // no other i2c2 user can interleave between program and readback.
+    // no other user of the bus can interleave between program and readback.
     // Lock failure (Busy/InvalidBus) = comms failure = false, as before.
-    crate::drivers::i2c_rk3588::with_bus(2, |bus| {
-        bus.init();
-        if bus.write_reg(0x42, 0x06, &[vsel]).is_err() {
+    let ok = with_npu_rail(|bus, dev| {
+        let a = dev.addr;
+        if bus.write_reg(a, 0x06, &[vsel]).is_err() {
             return false;
         }
         let mut en = [0u8; 1];
-        let cur = bus.read_reg(0x42, 0x01, &mut en).is_ok();
+        let cur = bus.read_reg(a, 0x01, &mut en).is_ok();
         let en_val = if cur { en[0] | 0x80 } else { 0x80 };
-        let _ = bus.write_reg(0x42, 0x01, &[en_val]);
+        let _ = bus.write_reg(a, 0x01, &[en_val]);
         // Ramp 2300 uV/us per DTS; wait ~2 ms, then verify.
         crate::arch::aarch64::wait_cycles(crate::arch::aarch64::counter_frequency_hz() / 500);
         let mut vr = [0u8; 1];
         let mut er = [0u8; 1];
-        bus.read_reg(0x42, 0x06, &mut vr).is_ok()
+        bus.read_reg(a, 0x06, &mut vr).is_ok()
             && vr[0] == vsel
-            && bus.read_reg(0x42, 0x01, &mut er).is_ok()
+            && bus.read_reg(a, 0x01, &mut er).is_ok()
             && er[0] & 0x80 != 0
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    if ok {
+        NPU_RAIL_SET_UV.store(uv, core::sync::atomic::Ordering::Relaxed);
+    }
+    ok
+}
+
+/// Last vdd_npu voltage `npu_rail_set_uv` programmed AND read back this
+/// boot, in uV (0 = never set: the rail sits at its power-on value).
+/// Reported by `npu status` as `rail_mv=` (2026-12-17).
+#[cfg(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+))]
+static NPU_RAIL_SET_UV: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// See `NPU_RAIL_SET_UV`.
+#[cfg(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+))]
+pub fn npu_rail_set_uv_last() -> u32 {
+    NPU_RAIL_SET_UV.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(not(any(
@@ -1226,6 +1532,15 @@ pub fn npu_rail_set_uv(uv: u32) -> bool {
 )))]
 pub fn npu_rail_set_uv(_uv: u32) -> bool {
     false
+}
+
+#[cfg(not(any(
+    feature = "display-native-rk3588",
+    feature = "display-native-rk3588s",
+    feature = "board-orangepi-ai-station"
+)))]
+pub fn npu_rail_set_uv_last() -> u32 {
+    0
 }
 
 /// Boost the NPU to the maximum OPP: vdd_npu → 850 mV, then the 1000 MHz
@@ -1342,6 +1657,110 @@ pub fn hdptx0_reset_deassert(line: Hdptx0Reset) {
 
 const CLKSEL_CON_BASE: usize = 0x0300;
 
+// ── HDMI TX1 / hdptx1 PHY (Orange Pi 5 Plus second HDMI output) ────────────
+// 2026-12-16, BOARD-UNVERIFIED. Every line below is read from mainline Linux
+// master (`drivers/clk/rockchip/clk-rk3588.c`, `rst-rk3588.c`), not guessed:
+//   PCLK_HDPTX1            CLKGATE_CON72 b6      (pclk_top_root child)
+//   CLK_USB2PHY_HDPTXRXPHY_REF  PMU_CLKGATE_CON4 b7 — the SAME 24 MHz ref clock
+//                          both PHYs list as "ref" (already ungated for PHY0)
+//   SRST_P_HDPTX1          SOFTRST_CON72 b6      (apb)
+//   SRST_HDPTX1_INIT       PMU1 SOFTRST_CON3 b15
+//   SRST_HDPTX1_CMN        PMU1 SOFTRST_CON4 b0
+//   SRST_HDPTX1_LANE       PMU1 SOFTRST_CON4 b1
+// The HDPTX0 entries in the same table (SRST_P_HDPTX0 72/5, PMU1 3/11..13) are
+// exactly what `hdptx0_reset` already writes, so the PHY1 mapping follows the
+// same, now table-checked, decode.
+
+/// Ungate the HDPTX1 PHY clocks (ref = shared PMU CON4 b7, apb = CON72 b6).
+pub fn enable_hdptx1() {
+    pmu1_cru_write(CLKGATE_CON_BASE + 4 * 4, 1u32 << (7 + 16)); // ref (shared with PHY0)
+    cru_write(CLKGATE_CON_BASE + 72 * 4, 1u32 << (6 + 16)); // PCLK_HDPTX1 (CON72 b6)
+}
+
+/// Assert / de-assert one HDPTX1 PHY reset line (see the table above).
+pub fn hdptx1_reset(line: Hdptx0Reset, assert: bool) {
+    let (pmu, reg, bit) = match line {
+        Hdptx0Reset::Apb => (false, 72usize, 6u32),
+        Hdptx0Reset::Init => (true, 3, 15),
+        Hdptx0Reset::Cmn => (true, 4, 0),
+        Hdptx0Reset::Lane => (true, 4, 1),
+    };
+    let offset = SOFTRST_CON_BASE + reg * 4;
+    let val = (1u32 << (bit + 16)) | if assert { 1u32 << bit } else { 0 };
+    if pmu {
+        pmu1_cru_write(offset, val);
+    } else {
+        cru_write(offset, val);
+    }
+}
+
+/// Clocks, resets and pins of the HDMI TX1 controller (`hdmi1: hdmi@fdea0000`).
+/// Mainline clocks for the node (rk3588-extra.dtsi): PCLK_HDMITX1 CON61 b2,
+/// CLK_HDMITX1_EARC CON61 b6, CLK_HDMITX1_REF CON61 b7, CLK_HDMIHDP1 CON73 b13,
+/// HCLK_VO1 (the VO1 root, opened by `enable_hdmitx0`). Resets SRST_P_HDMITX1
+/// 61/2, SRST_HDMITX1_REF 61/7, SRST_HDMIHDP1 73/13. The VO1 power domain and
+/// the VO1 root gates are shared with TX0, so this runs `enable_hdmitx0` first
+/// (idempotent: gate/reset writes are hiword-masked and only ever OPEN TX0 —
+/// nothing TX0 depends on is closed here).
+pub fn enable_hdmitx1() {
+    enable_hdmitx0();
+    configure_hdmi1_tx_pins();
+    clk_enable(61, 2); // PCLK_HDMITX1
+    clk_enable(61, 6); // CLK_HDMITX1_EARC
+    clk_enable(61, 7); // CLK_HDMITX1_REF
+    clk_enable(73, 13); // CLK_HDMIHDP1
+    softrst_deassert(61, 2); // SRST_P_HDMITX1
+    softrst_deassert(61, 7); // SRST_HDMITX1_REF
+    softrst_deassert(73, 13); // SRST_HDMIHDP1
+    softrst_deassert(52, 15); // SRST_D_VOP2HDMI_BRIDGE1 (rst-rk3588.c 52/15)
+}
+
+/// HDMI TX1 pads from the board table (2026-12-16: the board DT's `&hdmi1`
+/// `pinctrl-0`).  On the 5 Plus that is hdmim2_tx1_cec GPIO3_C4, hdmim0_tx1_hpd
+/// GPIO1_A6, hdmim1_tx1_scl GPIO3_C6, hdmim1_tx1_sda GPIO3_C5, all func 5 -
+/// the same nibbles the hand-coded version wrote (0x8024 0x0f00_0500, GPIO3C_H
+/// 0x8074 0x0fff_0555).  No drive-strength/pull programming (pcfg_* left at
+/// reset) - BOARD-UNVERIFIED.  A board without HDMI1 in its DT muxes nothing.
+pub fn configure_hdmi1_tx_pins() -> bool {
+    configure_hdmi_tx_pins(1)
+}
+
+/// Mux one HDMI TX port's pads (board table; `false` = port not on this board
+/// or a pad refused, see `apply_pads`).
+pub fn configure_hdmi_tx_pins(id: u8) -> bool {
+    match crate::boards::current().hdmi_tx(id) {
+        Some(tx) => apply_pads(tx.pads),
+        None => false,
+    }
+}
+
+/// Reparent dclk_vop1 onto clk_hdmiphy_pixel1 (HDPTX1's PLL output), gating it
+/// across the switch like `route_dclk_vop0_to_hdmiphy0`. Mainline
+/// `clk-rk3588.c`: `COMPOSITE_NODIV(DCLK_VOP1, "dclk_vop1", dclk_vop1_p, ...,
+/// RK3588_CLKSEL_CON(112), 9, 2, ..., RK3588_CLKGATE_CON(53), 0)` with
+/// `dclk_vop1_p = { dclk_vop1_src, clk_hdmiphy_pixel0, clk_hdmiphy_pixel1 }`
+/// → CLKSEL_CON112[10:9] = 2. SRST_D_VOP1 (53/0) is released afterwards.
+/// 2026-12-16, BOARD-UNVERIFIED.
+pub fn route_dclk_vop1_to_hdmiphy1() {
+    clk_disable(53, 0);
+    cru_write(
+        CLKSEL_CON_BASE + 112 * 4,
+        ((0x3u32 << 9) << 16) | (2u32 << 9),
+    );
+    clk_enable(53, 0);
+    softrst_deassert(53, 0); // SRST_D_VOP1
+}
+
+/// Read back the dclk_vop1 mux (CLKSEL_CON112[10:9]); 2 = clk_hdmiphy_pixel1.
+pub fn dclk_vop1_mux() -> u32 {
+    (cru_read(CLKSEL_CON_BASE + 112 * 4) >> 9) & 0x3
+}
+
+/// Gate dclk_vop1 off (used by `hdmi1 off`).
+pub fn gate_dclk_vop1() {
+    clk_disable(53, 0);
+}
+
 pub fn route_dclk_vop0_to_hdmiphy0() {
     // Gate dclk_vop0 (CLKGATE_CON52 bit13) OFF before switching its parent mux,
     // so the CLKSEL_CON112[8:7] flip (dclk_vop0_src -> clk_hdmiphy_pixel0) lands
@@ -1368,29 +1787,28 @@ pub fn dclk_vop0_mux() -> u32 {
     (cru_read(CLKSEL_CON_BASE + 112 * 4) >> 7) & 0x3
 }
 
-pub fn configure_hdmi0_tx_pins() {
-    ioc_write(0x8024, 0x00f0_0050);
-    ioc_write(0x808c, 0xf000_5000);
-    ioc_write(0x8090, 0x00ff_0055);
+/// HDMI TX0 pads from the board table (2026-12-16: the board DT's `&hdmi0`
+/// `pinctrl-0`, hdmim0_tx0_{cec,hpd,scl,sda} = GPIO4_C1, GPIO1_A5, GPIO4_B7,
+/// GPIO4_C0, func 5 on the 5B / 5 Plus / AI Station).  Identical register
+/// state to the hand-coded writes it replaces (0x8024 0x00f0_0050, 0x808C
+/// 0xf000_5000, 0x8090 0x00ff_0055 - C0 and C1 now as two hiword writes).
+/// A board whose DT leaves HDMI0 disabled (5 Ultra) muxes nothing.
+pub fn configure_hdmi0_tx_pins() -> bool {
+    configure_hdmi_tx_pins(0)
 }
 
-/// Mux the Orange Pi 5B HDMI0 connector-enable pin (GPIO4_B6, the vendor DT's
-/// `&hdmi0 { enable-gpios = <&gpio4 RK_PB6 GPIO_ACTIVE_HIGH> }`) to GPIO
-/// func0 so `gpio_rk3588` can drive it output-high. 2026-10-27: the runtime
-/// hotplug path (`hdmi_hotplug_rk3588::wire_connector_power`) needs this on
-/// images where the boot modeset — and therefore any prior pinmux — is
-/// crash-gated off (board-local-llm); mirrors the board-verified skeleton
-/// `board_hdmi0_enable` (boot/rk3588-skeleton/src/main.rs:527), which computes
-/// the register from the mainline pinctrl-rockchip `rk3588_set_mux` formula
-/// (BUS_IOC + bank*0x20 + (pin/4)*4 = 0xFD5F808C, B6 field bits[11:8]).
-/// Hiword-masked to B6's nibble ONLY: `configure_hdmi0_tx_pins`'s 0x808C write
-/// masks bits[15:12] (B7 = hdmitx func), so the two never collide; neighbours
-/// (and the GPIO0-based UART, a different IOC) are untouched. Unclaimed pins
-/// already default to func0, so this is belt-and-suspenders — it removes the
-/// "is the pad even muxed to GPIO?" doubt. Idempotent; safe to repeat.
-pub fn mux_hdmi0_enable_gpio() {
-    ioc_write(0x808c, 0x0f00_0000); // BUS GPIO4B_H: B6 mux field [11:8] -> 0 (GPIO)
-}
+// `mux_hdmi0_enable_gpio` / `mux_hdmi1_enable_gpio` /
+// `mux_opi5plus_hdmi_tx_on_gpio` (removed 2026-12-16): the HDMI TX enable
+// ("tx_on") pins are now the board table's `HdmiTx::frl_enable` and are muxed
+// with `mux_gpio` (`hdmi_hotplug_rk3588::tx_on_tmds`).  History kept: the 5B
+// pin GPIO4_B6 (vendor DT `enable-gpios = <&gpio4 RK_PB6 GPIO_ACTIVE_HIGH>`,
+// mainline `frl-enable-gpios = <&gpio4 RK_PB6 GPIO_ACTIVE_LOW>` - the same
+// physical HIGH for TMDS) mirrors the board-verified skeleton
+// `board_hdmi0_enable` (boot/rk3588-skeleton/src/main.rs:527): BUS_IOC
+// GPIO4B_H 0x808C, B6 nibble [11:8] only, so the B7 hdmitx nibble is never
+// touched; the 5 Plus pins are GPIO4_B1 / GPIO4_B2 (GPIO4B_L 0x8088).  The
+// runtime hotplug path needs the mux on images whose boot modeset is
+// crash-gated off (board-local-llm, 2026-10-27).
 
 const PMU_BASE: usize = 0xFD8D_8000;
 const PMU_PWR: usize = 0x14c;
@@ -1407,6 +1825,25 @@ fn pmu_r(off: usize) -> u32 {
 #[inline]
 fn pmu_w(off: usize, val: u32) {
     unsafe { ((PMU_BASE + off) as *mut u32).write_volatile(val) }
+}
+
+/// PMU power words for the bus-priority up-check (`noc_qos::domain_up`):
+/// `(repair_status 0x290, pwr_gate_sts 0x180)`.  Read-only.
+pub fn pmu_power_words() -> (u32, u32) {
+    (pmu_r(PMU_REPAIR_STATUS), pmu_r(0x180))
+}
+
+/// VOP2 bring-up diagnostics (`vga vop`): PMU BIU idle request / ack / idle
+/// status words and CRU CLKGATE_CON52 / SOFTRST_CON52 (VOP clocks + resets).
+pub fn vop_power_diag() -> [u32; 6] {
+    [
+        pmu_r(PMU_REQ),
+        pmu_r(PMU_ACK),
+        pmu_r(PMU_IDLE),
+        cru_read(CLKGATE_CON_BASE + 52 * 4),
+        cru_read(SOFTRST_CON_BASE + 52 * 4),
+        cru_read(CLKSEL_CON_BASE + 110 * 4),
+    ]
 }
 
 pub fn pd_vo1_repair_status() -> u32 {
@@ -1501,9 +1938,13 @@ pub fn power_on_pd_vop() {
     // biu_idle_sftcon[0] bit13 and polling biu_idle_ack/sts bit13 clear re-connects the
     // bus (mirrors petabyt enable_biu / pm-domains set_idle_request(false); PD_VOP BIU =
     // reg0 bit0xd). This is the step that un-hangs the AXI path on a boot-via-U-Boot.
-    pmu_w(PMU_REQ, 1u32 << (13 + 16)); // biu_idle_sftcon[0] (0x10c) clear bit13
+    // 2026-12-16 (5 Plus, window never fetched with every VOP2 register
+    // right): also release bit 14, the VOP channel BIU (mainline pm-domains
+    // rk3588 PD_VOP idle mask covers the vop and vop_channel NIUs). Releasing
+    // an idle request is benign for any unit. BOARD-UNVERIFIED.
+    pmu_w(PMU_REQ, (1u32 << (13 + 16)) | (1u32 << (14 + 16))); // biu_idle_sftcon[0] clear bits 13,14
     spins = 0;
-    while (pmu_r(PMU_ACK) & (1 << 13)) != 0 || (pmu_r(PMU_IDLE) & (1 << 13)) != 0 {
+    while (pmu_r(PMU_ACK) & (3 << 13)) != 0 || (pmu_r(PMU_IDLE) & (3 << 13)) != 0 {
         spins += 1;
         if spins > 1_000_000 {
             break;
@@ -2190,6 +2631,21 @@ static NPU_PVTPLL_SELECTED_MHZ: core::sync::atomic::AtomicU32 =
 fn npugrf_write(off: usize, val: u32) {
     // SAFETY: identity-mapped MMIO write to the NPU GRF (HIWORD-masked regs).
     unsafe { ((NPUGRF_BASE + off) as *mut u32).write_volatile(val) }
+}
+
+/// `NPU_GRF_NPU_WQOS_CON` (RK3588 TRM Part 1 p. 769): write QoS of the three
+/// NPU cores.  The caller has checked that the NPU domain is up (its GRF
+/// clock and reset are released by the NPU bring-up).
+const NPU_WQOS_CON: usize = 0x48;
+
+pub fn npu_wqos_read() -> u32 {
+    // SAFETY: identity-mapped MMIO read of the NPU GRF.
+    unsafe { ((NPUGRF_BASE + NPU_WQOS_CON) as *const u32).read_volatile() }
+}
+
+/// `word` carries its own write-enable half (`noc_qos::wqos_word`).
+pub fn npu_wqos_write(word: u32) {
+    npugrf_write(NPU_WQOS_CON, word);
 }
 
 /// Raw NPU-GRF PVTPLL diagnostic dump. Unlike the CPU PVTPLL paths, TF-A

@@ -15,6 +15,9 @@ app is the template and how much was written.
 | `shift-notes` | template `text_logger` | Appends one line per note and counts them | `notes.txt` |
 | `stock-count` | no template | Pick an item, count it with + and -, save all counts | `stock.txt` |
 | `temp-convert` | no template | Celsius to Fahrenheit in whole tenths, integers only | none |
+| `hdmi-overlay` | no template, written by hand (no brief files) | Shows the HDMI input live over the whole screen (`camera src=live full=on`) and draws a grid, a moving box and a status line over it with `app.overlay`; ESC closes | none |
+| `hdmi-overlay-gui` | no template, written by hand (no brief files) | The same picture and drawing with the `gui` toolkit: a `gui.LiveView` over the whole screen, `view.overlay` from a timer; ESC closes | none |
+| `hdmi-detect-gui` | no template, written by hand (no brief files) | The live picture over the whole screen with the results of the background detector and segmenter drawn over it (boxes, coarse mask cells, a status strip). Reads only; the operator starts detection first (`camera hdmi`, then `detect on ... source=view run=core`, see the top of its `main.py`). The two models beside it have RANDOM weights: a pipeline rehearsal, never a finding | none |
 
 Files are written under `/sandbox/<app>/`: an app runs as a sandboxed tool
 and a write anywhere else is refused.

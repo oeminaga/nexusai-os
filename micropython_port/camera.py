@@ -68,9 +68,12 @@ class VideoCapture:
     width  : int  — requested capture width in pixels
     height : int  — requested capture height in pixels
     fps    : int  — requested capture rate
+             HDMI: leave width/height/fps out for the source's own size and
+             rate; give them and frames come scaled to that size, at most
+             that rate.  Other backends default to 640x480 at 30.
     """
 
-    def __init__(self, index=0, width=640, height=480, fps=30):
+    def __init__(self, index=0, width=None, height=None, fps=None):
         self._source = index
         self._w      = width
         self._h      = height
@@ -113,11 +116,19 @@ class VideoCapture:
             self._opened = True
             return self
         if self._use_hdmi() and hasattr(_cam, 'open_hdmi'):
-            _cam.open_hdmi(self._w, self._h, self._fps)
-        elif self._use_usb() and hasattr(_cam, 'open_usb'):
-            _cam.open_usb(self._w, self._h, self._fps)
+            # 0 = the source's own size / rate (the receiver cannot scale;
+            # a size is made by the kernel from the source's frames).
+            if (self._w is None) != (self._h is None):
+                raise ValueError('give both width and height, or neither')
+            _cam.open_hdmi(self._w or 0, self._h or 0, self._fps or 0)
         else:
-            _cam.open(self._w, self._h, self._fps)
+            w = 640 if self._w is None else self._w
+            h = 480 if self._h is None else self._h
+            fps = 30 if self._fps is None else self._fps
+            if self._use_usb() and hasattr(_cam, 'open_usb'):
+                _cam.open_usb(w, h, fps)
+            else:
+                _cam.open(w, h, fps)
         self._opened = True
         return self
 
@@ -244,7 +255,16 @@ class VideoCapture:
 
 # ─── Module-level helpers ─────────────────────────────────────────────────────
 
-def imshow(title, frame_data, width=640, height=480):
+FITS = ('contain', 'cover', 'stretch')
+
+
+def _fit_index(fit):
+    if fit not in FITS:
+        raise ValueError("fit must be one of 'contain', 'cover', 'stretch'")
+    return FITS.index(fit)
+
+
+def imshow(title, frame_data, width=640, height=480, fit=None):
     """Display a raw RGB888 frame on the active display.
 
     Compatible with cv2.imshow() in signature.  The ``title`` parameter is
@@ -256,11 +276,71 @@ def imshow(title, frame_data, width=640, height=480):
     frame_data : bytes — packed RGB888 data, at least width*height*3 bytes
     width      : int   — frame width in pixels
     height     : int   — frame height in pixels
+    fit        : None  — the frame 1:1, centred (larger frames are cut)
+                 'contain' — scaled to the whole screen, whole picture
+                 'cover'   — scaled to fill the screen, edges cut off
+                 'stretch' — scaled to fill the screen, distorted
+                 ``fit()`` returns the setting ``camera stream`` uses.
     """
     _require_native()
     if hasattr(frame_data, 'tobytes'):
         frame_data = frame_data.tobytes()
-    _cam.display_frame(frame_data, width, height)
+    if fit is None:
+        _cam.display_frame(frame_data, width, height)
+    else:
+        _cam.display_frame_fit(frame_data, width, height, _fit_index(fit))
+
+
+def fit(mode=None):
+    """How ``stream()`` and the console's ``camera stream`` place the picture:
+    'contain' (whole picture, centred; fills when the shapes match),
+    'cover' (fills, edges cut) or 'stretch' (fills, distorted).  With a
+    mode, sets it.  Returns the setting.  The same RAM-only setting as the
+    console's ``camera fit``; display only.  A change by a script acting
+    for the agent raises OSError(EPERM) (as do follow() and direct())."""
+    _require_native()
+    return FITS[_cam.setting(0, -1 if mode is None else _fit_index(mode))]
+
+
+def _flag(which, on):
+    _require_native()
+    return bool(_cam.setting(which, -1 if on is None else (1 if on else 0)))
+
+
+def follow(on=None):
+    """Whether ``stream()`` first switches the screen to the HDMI input's
+    resolution when the monitor offers it (default on).  With a value, sets
+    it.  The console's ``camera follow``; RAM-only."""
+    return _flag(1, on)
+
+
+def direct(on=None):
+    """Whether ``stream()`` may draw the HDMI input straight from the
+    receiver to the screen with RGA2 (default on; off = every frame is
+    copied by the CPU).  With a value, sets it.  The console's
+    ``camera direct``; RAM-only."""
+    return _flag(2, on)
+
+
+def source():
+    """``(width, height, fps)`` of the source behind the open camera: for the
+    HDMI input its own resolution and rate, also when the frames are scaled
+    to another size.  Raises OSError(ENODEV) when no camera is open."""
+    _require_native()
+    return _cam.src_info()
+
+
+def stream(frames=30):
+    """Show ``frames`` fresh frames of the open camera on the screen, the way
+    the console's ``camera stream`` does: the screen follows the input
+    (``follow()``), the picture is placed by ``fit()``, and the HDMI input
+    goes straight to the screen (``direct()``) at its own rate.  Blocks; ``q``
+    or Ctrl-C at the console ends it early.  Prints one progress line a
+    second and shows the start logo at the end.  Returns the frames shown.
+    A script acting for the agent never switches the screen mode here.
+    Raises OSError(ENODEV) when no camera is open."""
+    _require_native()
+    return _cam.stream(frames)
 
 
 def imwrite(path, frame_data):
@@ -282,8 +362,9 @@ def stream_mjpeg(data):
     return _cam.stream_mjpeg(data)
 
 
-def open_hdmi(width=1920, height=1080, fps=30):
-    """Open camera explicitly via HDMI RX and return VideoCapture."""
+def open_hdmi(width=None, height=None, fps=None):
+    """Open camera explicitly via HDMI RX and return VideoCapture.  No size =
+    the source's own (e.g. 3840x2160); a size = frames scaled to it."""
     cap = VideoCapture('hdmi', width=width, height=height, fps=fps)
     return cap.open()
 

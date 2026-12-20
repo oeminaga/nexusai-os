@@ -32,13 +32,35 @@
 //! console context so they never execute concurrently, and `init()` is
 //! idempotent, but a camera session opened on the HDMI backend and a hotplug
 //! attach re-init serialise through the same hardware.
+//! 2026-12-16: while the camera or `detect on` holds the receiver
+//! (`hdmi_rx_rk3588::owner`) this module runs no `init` at all - no arming,
+//! no attach, no 20 s retry; `show` refuses with the holder's name. Before,
+//! a hotplug attach edge re-ran `init` (ARGB8888) under a running camera
+//! stream. The handles' `init` no longer pulses HPD either: the EDID/HPD
+//! step is once per boot for the whole receiver (`SINK_READY`).
+//! 2026-12-17 (4K60): the failure ladder pulses HPD at most once per
+//! plug-in (`HPD_PULSED` in the driver), and this module's arming and 20 s
+//! retry use `init_quick` (one lock wait), so a source that never locks
+//! costs the console at most one wait per retry. POWERPROVIDED follows the
+//! debounced +5 V between inits (`follow_5v`).
+//! 2026-12-18 (owner request: the screen follows the input "from boot and
+//! when the source changes"): with `camera follow` on (the default) the
+//! poller switches the HDMI output to the input's mode
+//! (`hdmi_hotplug_rk3588::follow_input`) at the first poll after boot when
+//! a source is already there, at every attach, and when the input's size
+//! changes while the lock stays up (`hdmi_rx_rk3588::SizeWatch`, which
+//! re-runs the attach). One try per event, never a retry loop. All of it
+//! runs only here, on the idle console tick - never inside a foreground
+//! command or a GUI session - and never while the camera or detection
+//! holds the receiver (`camera stream` follows by itself).
+//! BOARD-UNVERIFIED, like the live re-modeset it uses.
 //!
 //! Control: `camera hdmi hotplug [on|off|status|show]`. `show` is the manual
 //! single-frame present (analogous to `vga reprobe` on the TX side).
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
-use super::hdmi_rx_rk3588::{HdmiRx, HdmiRxPixelFormat};
+use super::hdmi_rx_rk3588::{HdmiInputFormat, HdmiRx, HdmiRxPixelFormat, SizeWatch};
 use super::uart::Uart;
 use super::video_source;
 
@@ -74,6 +96,12 @@ static STABLE_LEVEL: AtomicU8 = AtomicU8::new(0);
 static CAND_LEVEL: AtomicU8 = AtomicU8::new(0);
 static CAND_COUNT: AtomicU8 = AtomicU8::new(0);
 
+// The source's +5 V, debounced the same way (2026-12-17, `follow_5v`):
+// 0 = unknown, 1 = absent, 2 = present.
+static V5_STABLE: AtomicU8 = AtomicU8::new(0);
+static V5_CAND: AtomicU8 = AtomicU8::new(0);
+static V5_COUNT: AtomicU8 = AtomicU8::new(0);
+
 /// Capture buffer physical address; 0 = not yet allocated. Allocated once on
 /// the first successful attach and kept — the buffer is sized for the
 /// video_source CAP (1920x1080 ARGB), and repeated alloc/free of 8 MiB of
@@ -84,6 +112,52 @@ static CAP_PA: AtomicU64 = AtomicU64::new(0);
 static COMMITTED_W: AtomicU32 = AtomicU32::new(0);
 static COMMITTED_H: AtomicU32 = AtomicU32::new(0);
 static COMMITTED_PIX_KHZ: AtomicU32 = AtomicU32::new(0);
+
+/// `camera follow` as the console tick last passed it to [`poll`].
+static FOLLOW: AtomicBool = AtomicBool::new(true);
+
+/// Input size watch between attach edges. Console-context only, like `RX`.
+static mut WATCH: SizeWatch = SizeWatch::new();
+
+#[allow(static_mut_refs)]
+fn watch() -> &'static mut SizeWatch {
+    unsafe { &mut WATCH }
+}
+
+/// Screen follows the input: switch the HDMI output to `fmt`'s mode when
+/// the monitor offers it, and say what happened in one line. True when the
+/// screen mode was changed. Nothing with `camera follow off`, for an
+/// interlaced input, or in a build without the native HDMI output.
+#[allow(unused_variables)]
+fn follow_screen(fmt: &HdmiInputFormat, uart: &mut Uart) -> bool {
+    if !FOLLOW.load(Ordering::Relaxed) || fmt.interlaced {
+        return false;
+    }
+    #[cfg(any(feature = "display-native-rk3588", feature = "display-native-rk3588s"))]
+    {
+        use super::hdmi_hotplug_rk3588::{follow_input, Follow};
+        let (w, h) = (u32::from(fmt.width), u32::from(fmt.height));
+        match follow_input(w, h, fmt.refresh_mhz.div_ceil(1000), uart) {
+            Follow::Already => {}
+            Follow::Switched { w, h, hz } => {
+                uart.write_line(&alloc::format!(
+                    "nexusai: hdmirx hotplug: screen switched to {w}x{h}@{hz} to match the input (camera follow off keeps the screen mode)"
+                ));
+                return true;
+            }
+            Follow::NotOffered => uart.write_line(&alloc::format!(
+                "nexusai: hdmirx hotplug: the monitor offers no {w}x{h} mode - screen mode unchanged"
+            )),
+            Follow::NoEdid => uart.write_line(
+                "nexusai: hdmirx hotplug: the monitor's EDID did not answer - screen mode unchanged",
+            ),
+            Follow::Failed => uart.write_line(
+                "nexusai: hdmirx hotplug: the screen did not take the input's mode - previous mode kept",
+            ),
+        }
+    }
+    false
+}
 
 /// The receiver instance. Console-context only (core 0: cli tick + CLI
 /// verbs), same `static mut` pattern as the camera pipeline's HDMI_RX.
@@ -116,21 +190,59 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Arm the receiver once: full `init()` powers the PHY/CMU and asserts HPD
-/// to the source (EDID RAM persists afterwards — `sink_ready` skips the
-/// re-program on later inits). Result deliberately ignored: with no source
+/// to the source (EDID RAM persists afterwards — the once-per-boot
+/// `SINK_READY` skips the re-program on later inits). Result deliberately ignored: with no source
 /// attached this returns NotLocked after the driver's lock budget but leaves
 /// the PHY hunting, which is exactly the state the lock-bit poll needs.
-fn arm_once() {
+///
+/// 2026-12-18: the format of a source that was already there (attached
+/// since before boot) is returned, once, so the screen can follow it.
+fn arm_once() -> Option<HdmiInputFormat> {
     if ARMED.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let fmt = rx().init_quick().ok()?;
+    watch().rebase(super::hdmi_rx_rk3588::live_size_word());
+    Some(fmt)
+}
+
+/// Debounce one +5 V sample (`DEBOUNCE_SAMPLES` agreeing ticks) and let
+/// POWERPROVIDED follow a committed change (`hdmi_rx_rk3588::follow_5v`).
+/// The first sample after boot is committed at once.
+#[cfg(target_os = "none")]
+fn track_5v() {
+    let Some(v5) = super::hdmi_rx_rk3588::source_5v_now() else {
+        return;
+    };
+    let level = if v5 { 2u8 } else { 1u8 };
+    let stable = V5_STABLE.load(Ordering::Relaxed);
+    if level == stable {
+        V5_COUNT.store(0, Ordering::Relaxed);
         return;
     }
-    let _ = rx().init();
+    if stable != 0 {
+        if V5_CAND.load(Ordering::Relaxed) != level {
+            V5_CAND.store(level, Ordering::Relaxed);
+            V5_COUNT.store(1, Ordering::Relaxed);
+            return;
+        }
+        let n = V5_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        if n < DEBOUNCE_SAMPLES {
+            return;
+        }
+    }
+    V5_COUNT.store(0, Ordering::Relaxed);
+    V5_STABLE.store(level, Ordering::Relaxed);
+    super::hdmi_rx_rk3588::follow_5v(v5);
 }
+#[cfg(not(target_os = "none"))]
+fn track_5v() {}
 
 /// Throttled poller, called from `cli::poll()` on core 0. MMIO-only and cheap
 /// between events (one CMU status read per 200 ms); the heavy init + capture
 /// runs once per confirmed attach edge (plus the slow disconnected retry).
-pub fn poll(uart: &mut Uart) {
+pub fn poll(uart: &mut Uart, follow: bool) {
+    FOLLOW.store(follow, Ordering::Relaxed);
     if !enabled() {
         return;
     }
@@ -158,7 +270,32 @@ pub fn poll(uart: &mut Uart) {
         return;
     }
 
-    arm_once();
+    // The camera or detection drives the receiver (owner token, 2026-12-16):
+    // no arming, no level tracking, no retry - each would run `init` under
+    // their DMA. Re-baseline so their release is not taken for an edge.
+    if super::hdmi_rx_rk3588::owner().is_some() {
+        STABLE_LEVEL.store(0, Ordering::Relaxed);
+        CAND_COUNT.store(0, Ordering::Relaxed);
+        return;
+    }
+
+    // Source there since before boot (2026-12-18): the screen follows it
+    // now. The boot preview was drawn in the old mode, so a switch is
+    // followed by one more preview.
+    if let Some(fmt) = arm_once() {
+        if follow_screen(&fmt, uart) {
+            attach(uart);
+        }
+    }
+
+    // POWERPROVIDED follows the source's +5 V between inits (review
+    // 2026-12-17), before the ratio copy below.
+    track_5v();
+
+    // 2026-12-17 (4K60): keep the PHY's TMDS clock ratio on the source's
+    // SCDC value between inits, so a scrambled 4K60 source plugged in after
+    // boot can make the lock bit rise (`hdmi_rx_rk3588::ratio_follow`).
+    let _ = super::hdmi_rx_rk3588::ratio_follow();
 
     let level = rx().is_connected();
     let level_u8 = if level { 2u8 } else { 1u8 };
@@ -175,12 +312,23 @@ pub fn poll(uart: &mut Uart) {
     }
     if level_u8 == stable {
         CAND_COUNT.store(0, Ordering::Relaxed);
+        // Locked steady-state (2026-12-18): the source changed its mode
+        // without the lock dropping for two samples - read it again, so
+        // the screen follows and the preview is the new picture.
+        if stable == 2 && follow {
+            if let Some((w, h)) = watch().feed(super::hdmi_rx_rk3588::live_size_word()) {
+                uart.write_line(&alloc::format!(
+                    "nexusai: hdmirx hotplug: the input changed to {w}x{h}"
+                ));
+                attach(uart);
+            }
+        }
         // Disconnected steady-state: slow full-init retry (see header).
         if stable == 1 {
             let lr = LAST_RETRY_TICK.load(Ordering::Relaxed);
             if now.wrapping_sub(lr) >= freq * RETRY_INIT_SECS {
                 LAST_RETRY_TICK.store(now, Ordering::Relaxed);
-                if rx().init().is_ok() {
+                if rx().init_quick().is_ok() {
                     // Lock appeared without the status bit tracking it:
                     // commit the edge here so the normal path re-arms.
                     STABLE_LEVEL.store(2, Ordering::Relaxed);
@@ -231,6 +379,13 @@ fn attach(uart: &mut Uart) -> bool {
 }
 
 fn attach_inner(uart: &mut Uart) -> bool {
+    // Owner token (2026-12-16): never `init` under the camera's or
+    // detection's DMA. A refusal, never a wait.
+    if let Some(holder) = super::hdmi_rx_rk3588::owner() {
+        uart.write("nexusai: hdmirx hotplug: receiver in use by ".as_bytes());
+        uart.write_line(holder.name());
+        return false;
+    }
     let fmt = match rx().init() {
         Ok(f) => f,
         Err(_) => {
@@ -238,9 +393,22 @@ fn attach_inner(uart: &mut Uart) -> bool {
             return false;
         }
     };
+    // The size this init locked to is the watch's baseline; the screen
+    // follows before the preview is drawn (2026-12-18), also for an input
+    // larger than the preview buffer.
+    watch().rebase(super::hdmi_rx_rk3588::live_size_word());
+    follow_screen(&fmt, uart);
     let (sw, sh) = (fmt.width as u32, fmt.height as u32);
     if sw < 2 || sh < 2 || sw as usize > video_source::CAP_W || sh as usize > video_source::CAP_H {
-        uart.write_line("nexusai: hdmirx hotplug: input mode exceeds capture cap");
+        // 2026-12-17: the EDID now offers 3840x2160 (4K60 by default), so a
+        // source is expected to arrive larger than this one-frame preview's
+        // 1920x1080 ARGB buffer; say so instead of a generic failure. The
+        // camera path (`camera hdmi`) reads 4K.
+        uart.write_line(&alloc::format!(
+            "nexusai: hdmirx hotplug: input {sw}x{sh} larger than the preview cap {}x{} (camera hdmi reads it)",
+            video_source::CAP_W,
+            video_source::CAP_H
+        ));
         return false;
     }
 
@@ -261,7 +429,12 @@ fn attach_inner(uart: &mut Uart) -> bool {
         }
     };
 
-    rx().set_capture_buffer(pa);
+    // Free-list pages (first attach) or a frame the RGA read: clean before
+    // the DMA writes, so no dirty line evicted later lands on the capture
+    // (2026-12-16). `convert_blit` cleans + invalidates before reading.
+    let cap_len = (video_source::CAP_W * video_source::CAP_H * 4).div_ceil(4096) * 4096;
+    crate::arch::aarch64::flush_data_cache_range(pa, pa + cap_len);
+    rx().set_capture_buffer(pa, cap_len);
     if rx().capture_frame().is_err() {
         uart.write_line("nexusai: hdmirx hotplug: frame capture failed");
         return false;
@@ -291,7 +464,12 @@ pub fn present_now(uart: &mut Uart) -> bool {
         uart.write_line("hdmirx hotplug: receiver absent (full-RK3588 only)");
         return false;
     }
-    arm_once();
+    if let Some(holder) = super::hdmi_rx_rk3588::owner() {
+        uart.write("hdmirx hotplug: receiver in use by ".as_bytes());
+        uart.write_line(holder.name());
+        return false;
+    }
+    let _ = arm_once();
     attach(uart)
 }
 

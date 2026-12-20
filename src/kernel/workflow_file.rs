@@ -208,8 +208,28 @@ fn valid_version(s: &str) -> bool {
     parts == 3
 }
 
+/// A character no stored, printed text may hold: C0 and C1 controls
+/// (U+009B is a one-byte CSI on terminals that honour C1) and the Unicode
+/// bidi/format controls that reorder or hide what follows them on screen.
+/// Shared by workflow files, agent packages, playbooks and agent channel
+/// messages (security review 2026-12-17: before, only C0 and DEL were
+/// refused, so a model-drafted playbook or a message could rewrite the line
+/// it is printed in).  Mirrored by `tools/nxworkflow.py` `_has_control`.
+pub fn display_unsafe(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00..=0x1f
+            | 0x7f..=0x9f
+            | 0x061c
+            | 0x200b..=0x200f
+            | 0x2028..=0x202e
+            | 0x2060..=0x2069
+            | 0xfeff
+    )
+}
+
 fn has_control(s: &str) -> bool {
-    s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+    s.chars().any(display_unsafe)
 }
 
 /// A value that `frontmatter` reads back exactly as written: one trimmed
@@ -410,9 +430,7 @@ pub fn parse(json: &str) -> Result<WorkflowFile, WorkflowError> {
     let guidance_ok = guidance.len() <= MAX_GUIDANCE
         && guidance.trim() == guidance
         && !guidance.contains("```")
-        && !guidance
-            .chars()
-            .any(|c| c != '\n' && ((c as u32) < 0x20 || c as u32 == 0x7f));
+        && !guidance.chars().any(|c| c != '\n' && display_unsafe(c));
     if !guidance_ok {
         return Err(WorkflowError::Text("guidance"));
     }

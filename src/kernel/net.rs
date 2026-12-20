@@ -20,14 +20,270 @@
 // other build (QEMU virt, boards without the flag) keeps virtio-net. Both
 // drivers expose the same contract: `probe() -> Option<NicDevice>`, a public
 // `mac` field, `send_frame`, `recv_frame`, and `ETH_MTU`.
+// Orange Pi 5 Plus (2026-12-16): the two RTL8125B behind PCIe x1.
 #[cfg(all(feature = "soc-rk3588", feature = "net-gmac-rk3588"))]
 use crate::drivers::net_gmac_rk3588 as nic;
-#[cfg(not(all(feature = "soc-rk3588", feature = "net-gmac-rk3588")))]
+#[cfg(all(
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588"),
+    not(feature = "wifi-rtl8852be")
+))]
+use crate::drivers::net_rtl8125 as nic;
+// 5 Plus with Wi-Fi (2026-12-16): RTL8125B or the RTL8852BE station,
+// whichever has a link (`dual_nic` below).
+#[cfg(all(
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588"),
+    feature = "wifi-rtl8852be"
+))]
+use self::dual_nic as nic;
+#[cfg(not(any(
+    all(feature = "soc-rk3588", feature = "net-gmac-rk3588"),
+    feature = "board-orangepi-5-plus"
+)))]
 use crate::drivers::net_virtio as nic;
 #[cfg(all(feature = "soc-rk3588", feature = "net-gmac-rk3588"))]
 type NicDevice = crate::drivers::net_gmac_rk3588::GmacNet;
-#[cfg(not(all(feature = "soc-rk3588", feature = "net-gmac-rk3588")))]
+#[cfg(all(
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588"),
+    not(feature = "wifi-rtl8852be")
+))]
+type NicDevice = crate::drivers::net_rtl8125::Rtl8125Ports;
+#[cfg(all(
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588"),
+    feature = "wifi-rtl8852be"
+))]
+type NicDevice = dual_nic::DualNic;
+#[cfg(not(any(
+    all(feature = "soc-rk3588", feature = "net-gmac-rk3588"),
+    feature = "board-orangepi-5-plus"
+)))]
 type NicDevice = crate::drivers::net_virtio::VirtioNet;
+
+/// Orange Pi 5 Plus NIC selector (2026-12-16, BOARD-UNVERIFIED): the wired
+/// RTL8125B when its cable is up, else the RTL8852BE Wi-Fi station once it
+/// is associated with the 802.1X port open.  The net stack keeps ONE MAC
+/// (`mac`, the Ethernet one when both exist); frames over Wi-Fi are
+/// translated to the radio's own MAC (Ethernet SA / DA and the ARP sender
+/// / target hardware address), because an AP drops frames whose source is
+/// not the associated station.  A change of the active interface is
+/// reported to the link monitor as one "down" sample so DHCP re-runs on
+/// the new network.
+///
+/// 2026-12-17 (BOARD-UNVERIFIED): `eth` is now BOTH RTL8125B ports
+/// (`Rtl8125Ports`, which fails over between them on link by itself), and
+/// Ethernet is kept while EITHER port has link (`LinkSample::any_up`), so a
+/// port failover in progress does not detour through Wi-Fi.  The "down"
+/// report after an Ethernet <-> Wi-Fi change is now `LINK_DEBOUNCE_SAMPLES`
+/// samples long: the single `false` it used to return was swallowed by the
+/// link monitor's 2-sample debounce, so DHCP never re-ran on the new network.
+/// The change itself is debounced too (review, same day): the wanted
+/// interface must differ from the active one for `LINK_DEBOUNCE_SAMPLES`
+/// samples in a row, so one bad `PHYstatus` read on the only cabled port no
+/// longer costs a switch to Wi-Fi and back (each with its run of "down"
+/// reports, an ARP flush and a DHCP re-check).
+#[cfg(all(
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588"),
+    feature = "wifi-rtl8852be"
+))]
+pub(crate) mod dual_nic {
+    use crate::drivers::net_rtl8125::{self, Rtl8125Ports};
+    use crate::drivers::wifi_net::{self, WifiNet};
+
+    pub const ETH_MTU: usize = net_rtl8125::ETH_MTU;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Active {
+        Eth,
+        Wifi,
+    }
+
+    pub struct DualNic {
+        pub mac: [u8; 6],
+        pub eth: Option<Rtl8125Ports>,
+        pub wifi: Option<WifiNet<wifi_net::Radio>>,
+        pub active: Active,
+        /// Link samples still to report "down" after a change of interface.
+        down_reports: u8,
+        /// Consecutive samples the wanted interface differed from `active`.
+        want_streak: u8,
+        tx: [u8; ETH_MTU],
+    }
+
+    pub fn probe() -> Option<DualNic> {
+        let eth = net_rtl8125::probe();
+        // Wi-Fi bring-up is bounded (`wifi_rtl8852be_radio::bring_up`).
+        let wifi = wifi_net::probe();
+        let mac = match (&eth, &wifi) {
+            (Some(e), _) => e.mac,
+            (None, Some(w)) => w.mac,
+            (None, None) => return None,
+        };
+        let active = if eth.is_some() {
+            Active::Eth
+        } else {
+            Active::Wifi
+        };
+        Some(DualNic {
+            mac,
+            eth,
+            wifi,
+            active,
+            down_reports: 0,
+            want_streak: 0,
+            tx: [0; ETH_MTU],
+        })
+    }
+
+    fn swap_mac(f: &mut [u8], at: usize, from: [u8; 6], to: [u8; 6]) {
+        if f.len() >= at + 6 && f[at..at + 6] == from {
+            f[at..at + 6].copy_from_slice(&to);
+        }
+    }
+
+    fn is_arp(f: &[u8]) -> bool {
+        f.len() >= 42 && f[12..14] == [0x08, 0x06]
+    }
+
+    impl DualNic {
+        pub fn send_frame(&mut self, frame: &[u8]) -> bool {
+            match self.active {
+                Active::Eth => self.eth.as_mut().is_some_and(|e| e.send_frame(frame)),
+                Active::Wifi => {
+                    let Some(w) = self.wifi.as_mut() else {
+                        return false;
+                    };
+                    if frame.len() > ETH_MTU {
+                        return false;
+                    }
+                    let f = &mut self.tx[..frame.len()];
+                    f.copy_from_slice(frame);
+                    swap_mac(f, 6, self.mac, w.mac);
+                    if is_arp(f) {
+                        swap_mac(f, 22, self.mac, w.mac);
+                    }
+                    w.send_frame(f)
+                }
+            }
+        }
+
+        pub fn recv_frame(&mut self, buf: &mut [u8]) -> Option<usize> {
+            // The station runs its timers and handshakes from here, also
+            // while Ethernet is the active interface.
+            let now = super::now_ms();
+            let wifi_got = match self.wifi.as_mut() {
+                Some(w) => w.poll(now, buf).map(|n| (n, w.mac)),
+                None => None,
+            };
+            if let Some((n, wmac)) = wifi_got {
+                if self.active == Active::Wifi {
+                    let f = &mut buf[..n];
+                    swap_mac(f, 0, wmac, self.mac);
+                    if is_arp(f) {
+                        swap_mac(f, 32, wmac, self.mac);
+                    }
+                    return Some(n);
+                }
+            }
+            match self.active {
+                Active::Eth => self.eth.as_mut()?.recv_frame(buf),
+                Active::Wifi => None,
+            }
+        }
+
+        pub fn poll_link(&mut self) -> bool {
+            // A port failover inside `Rtl8125Ports` needs no report here:
+            // every sample of it, the switching one included, already
+            // reports down (`net_route::PortFailover`, host-tested).
+            let (eth_up, eth_any_up) = match self.eth.as_mut() {
+                Some(e) => {
+                    let s = e.sample_link();
+                    (s.up, s.any_up)
+                }
+                None => (false, false),
+            };
+            let wifi_up = self.wifi.as_mut().is_some_and(WifiNet::poll_link);
+            let want = if eth_any_up || !wifi_up {
+                Active::Eth
+            } else {
+                Active::Wifi
+            };
+            let want = if self.eth.is_none() {
+                Active::Wifi
+            } else {
+                want
+            };
+            if want == self.active {
+                self.want_streak = 0;
+            } else {
+                self.want_streak = self.want_streak.saturating_add(1);
+                if self.want_streak >= crate::kernel::net_route::LINK_DEBOUNCE_SAMPLES {
+                    self.active = want;
+                    self.want_streak = 0;
+                    self.down_reports = crate::kernel::net_route::LINK_DEBOUNCE_SAMPLES;
+                }
+            }
+            if self.down_reports > 0 {
+                self.down_reports -= 1;
+                return false;
+            }
+            match self.active {
+                Active::Eth => eth_up,
+                Active::Wifi => wifi_up,
+            }
+        }
+    }
+}
+
+/// Run `f` on the Wi-Fi station NIC (console `wifi` verbs on the 5 Plus).
+/// `None` before the net stack exists or without a radio backend.
+#[cfg(all(
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588"),
+    feature = "wifi-rtl8852be"
+))]
+pub(crate) fn with_wifi<R>(
+    f: impl FnOnce(&mut crate::drivers::wifi_net::WifiNet<crate::drivers::wifi_net::Radio>, u64) -> R,
+) -> Option<R> {
+    // Safety: NET is published once at single-threaded init; the net stack
+    // runs cooperatively on the primary core, as recv_raw_ethernet_frame.
+    let net = unsafe {
+        let ptr = core::ptr::read_volatile(core::ptr::addr_of!(NET));
+        if ptr.is_null() {
+            return None;
+        }
+        &mut *ptr
+    };
+    let now = now_ms();
+    Some(f(net.device.wifi.as_mut()?, now))
+}
+
+/// RTL8125B register/counter snapshot for `net status` (2026-12-16,
+/// BOARD-UNVERIFIED; both ports and which is active since 2026-12-17).
+/// `None` before the stack exists or without the wired NIC (5 Plus with
+/// Wi-Fi only).
+#[cfg(all(
+    feature = "net-m2-pcie-gbe",
+    feature = "board-orangepi-5-plus",
+    not(feature = "net-gmac-rk3588")
+))]
+pub(crate) fn rtl8125_status() -> Option<crate::drivers::net_rtl8125::Status> {
+    let net = net_state()?;
+    #[cfg(not(feature = "wifi-rtl8852be"))]
+    {
+        Some(net.device.status())
+    }
+    #[cfg(feature = "wifi-rtl8852be")]
+    {
+        net.device
+            .eth
+            .as_ref()
+            .map(crate::drivers::net_rtl8125::Rtl8125Ports::status)
+    }
+}
 
 /// Frame MTU of the active NIC backend — re-exported so consumers (dns.rs)
 /// size their buffers without knowing which driver is selected.
@@ -595,7 +851,7 @@ fn net_state() -> Option<&'static mut NetState> {
 
 /// Milliseconds on the arch counter (monotonic, not wall-clock).  ARP
 /// ageing and link polling need relative time only.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
     let t = crate::arch::aarch64::counter_value();
     (t / freq).saturating_mul(1000) + (t % freq).saturating_mul(1000) / freq

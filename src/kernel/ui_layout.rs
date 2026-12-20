@@ -61,6 +61,20 @@ pub fn content_span(doc: &Doc, screen_w: i32) -> (i32, i32) {
         ((sw - MAX_CONTENT_W) / 2, MAX_CONTENT_W)
     }
 }
+/// The camera that takes the whole screen (`camera full=on`, 2026-12-18):
+/// the first such node, and only in a window that is NOT a monitoring
+/// screen - a monitoring window keeps its alarm bar and its footer, so
+/// `full=` is ignored there.  With one, `layout` gives that node the whole
+/// screen and every other node an empty box (not drawn, not clickable);
+/// ESC still closes the window.
+pub fn full_camera(doc: &Doc) -> Option<usize> {
+    if has_monitoring(doc) {
+        return None;
+    }
+    doc.nodes
+        .iter()
+        .position(|n| n.kind == Kind::Camera && n.attr("full") == Some("on"))
+}
 /// Height of the fixed monitoring footer band (`NOT FOR PRIMARY MONITORING ·
 /// SECONDARY DISPLAY`, 2026-11-04 medical GUI Ruling 1).  Reserved here, in
 /// the pure layout, so no document can place a widget over it and the host
@@ -898,13 +912,22 @@ fn layout_impl(
     if fill && has_monitoring(doc) && !has_scroll && !ctx.overflow && spare > 0 {
         ctx.grow_stack(&root.children, title + PAD, gap, spare);
     }
+    let screen = Rect {
+        x: 0,
+        y: 0,
+        w: sw,
+        h: sh,
+    };
+    // `camera full=on`: the picture is the screen; nothing else has a box.
+    if let Some(cam) = full_camera(doc) {
+        for r in &mut ctx.rects {
+            *r = Rect::default();
+        }
+        ctx.rects[cam] = screen;
+        ctx.overflow = false;
+    }
     if let Some(r) = ctx.rects.first_mut() {
-        *r = Rect {
-            x: 0,
-            y: 0,
-            w: sw,
-            h: sh,
-        };
+        *r = screen;
     }
     Layout {
         rects: ctx.rects,

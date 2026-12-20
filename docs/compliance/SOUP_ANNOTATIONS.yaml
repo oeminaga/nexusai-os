@@ -27,10 +27,22 @@ packages:
     evaluation: "RustCrypto; byte-exact against the aes crate in tests/zip_aes_tests.rs and decoded by pyzipper"
 
   sha1:
-    intended_use: "HMAC-SHA1 authentication code and PBKDF2-HMAC-SHA1 key derivation fixed by the WinZip AE-2 format (src/kernel/zip_aes.rs). Never used for signatures or integrity hashes elsewhere."
+    intended_use: "HMAC-SHA1 authentication code and PBKDF2-HMAC-SHA1 key derivation fixed by the WinZip AE-2 format (src/kernel/zip_aes.rs); the Wi-Fi formats that fix SHA-1 (WPA2 PBKDF2/PRF/EAPOL MIC, PEAPv0 PRF+ and crypto binding, MSCHAPv2 hashes; src/drivers/wifi_*.rs, feature wifi-rtl8852be). Never used for signatures or integrity hashes elsewhere."
     requirements: "WinZip AES specification (AE-2); RFC 6070 vector pinned in tests/zip_aes_tests.rs"
     anomalies: "SHA-1 collisions are not relevant to HMAC/PBKDF2 use; the passphrase is 150-bit random. Open compliance item in the spec (PBKDF2-SHA1 acceptability)."
     evaluation: "RustCrypto; pure Rust"
+
+  md4:
+    intended_use: "MD4 of the UTF-16LE password (NtPasswordHash) inside EAP-MSCHAPv2, the inner method of PEAPv0 for WPA2/3-Enterprise Wi-Fi (src/drivers/wifi_mschapv2.rs; feature wifi-rtl8852be, Orange Pi 5 Plus only; 2026-12-17 owner decision). Fixed by RFC 2759; no other use."
+    requirements: "RFC 2759 / RFC 3079 vectors pinned in tests/wifi_eap_tests.rs"
+    anomalies: "MD4 is broken as a hash; here it only derives the password-equivalent NT hash the protocol defines, and runs only inside the server-authenticated TLS tunnel (CRYPTO_MODULE_STATEMENT.md section 2.2 exception)"
+    evaluation: "RustCrypto; pure Rust; protocol-mandated, scoped to one feature"
+
+  des:
+    intended_use: "Single DES with the three 7-octet slices of the NT hash (ChallengeResponse) inside EAP-MSCHAPv2 for PEAPv0 Wi-Fi (src/drivers/wifi_mschapv2.rs; feature wifi-rtl8852be). Fixed by RFC 2759; no encryption of data."
+    requirements: "RFC 2759 section 8.5 vector pinned in tests/wifi_eap_tests.rs"
+    anomalies: "DES is disallowed for confidentiality by SP 800-131A; here it is the protocol's response function only, inside the TLS tunnel (CRYPTO_MODULE_STATEMENT.md section 2.2 exception)"
+    evaluation: "RustCrypto; pure Rust; protocol-mandated, scoped to one feature"
 
   hmac:
     intended_use: "HMAC-SHA256 for webhook signing, audit-log integrity, key derivation"

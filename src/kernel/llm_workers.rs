@@ -547,7 +547,13 @@ pub fn run_worker(core_id: u8) -> ! {
             // compute) before parking.  A worker inside a long storage
             // read simply misses matvec tiles; the tile-claiming protocol
             // tolerates absent workers, so this cannot deadlock a job.
-            if crate::kernel::llm_prefetch::service_once() {
+            //
+            // Then a posted background job (`bg_job`, 2026-12-19: the
+            // detector's `run=core` model runs).  Same reasoning: a worker
+            // inside it claims no tiles, and no pool job waits for it.
+            if crate::kernel::llm_prefetch::service_once()
+                || crate::kernel::bg_job::service_once(core_id)
+            {
                 idle_since = arch::aarch64::counter_value();
             } else {
                 worker_idle_wait(idle_since);

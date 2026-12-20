@@ -54,6 +54,7 @@
 #![allow(dead_code)] // surface is consumed by Rk3588Npu/Rk3588sNpu in npu.rs
 
 pub mod clock_plan;
+pub mod fault_ctx;
 pub mod int4_gen;
 pub mod int8_layout;
 pub mod int8_ork;

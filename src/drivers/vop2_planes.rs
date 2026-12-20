@@ -168,6 +168,25 @@ fn scl_mode(src: u32, dst: u32) -> u32 {
     }
 }
 
+/// Smaller picture the main window is DRAWN at when the screen mode is a
+/// 4K-class one (2026-12-18, owner decision "keep 4k and scale from 1080p").
+/// Board, Orange Pi 5 Plus, same prompt: dense decode 18.2-18.5 tok/s with a
+/// 3840x2160@60 scanout, 18.8 at 30 Hz, 19.0 at 1920x1080 - the scanout's
+/// DRAM traffic (about 2 GB/s for 4K60 XRGB) competes with the
+/// bandwidth-bound part of every token.  The monitor keeps its mode; the
+/// window reads a half-size buffer and the Esmart scaler doubles it.
+/// `None` = draw at the mode's own size: any mode below 3840x2160, an odd
+/// side, or a pair [`esmart_scale`] would refuse.  Exactly half per axis,
+/// never another ratio: a 2x enlargement keeps every drawn pixel a whole
+/// 2x2 block's worth of picture.
+pub fn render_source(mode_w: u32, mode_h: u32) -> Option<(u32, u32)> {
+    if mode_w < 3840 || mode_h < 2160 || mode_w & 1 != 0 || mode_h & 1 != 0 {
+        return None;
+    }
+    let (w, h) = (mode_w / 2, mode_h / 2);
+    esmart_scale(w, h, mode_w, mode_h).map(|_| (w, h))
+}
+
 /// Register values that scale an Esmart window from `src` to `dst`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct EsmartScale {

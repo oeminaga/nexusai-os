@@ -136,6 +136,62 @@ pub fn device_wait_ticks_total() -> u64 {
     DEVICE_WAIT_TICKS.load(Ordering::Relaxed)
 }
 
+/// Where a three-core group submit spends its time outside the device
+/// (2026-12-19, decode at 18.5 tok/s with ~13 us of fixed cost per NPU call
+/// and ~113 calls per token; board `npu status` named the total but not its
+/// parts).  Raw counter ticks per phase: 0 = claim + IOMMU prepare, 1 =
+/// register programming + strobe, 2 = wait for completion, 3 = IOMMU check
+/// after the job.  Read-only telemetry, four counter reads per submit.
+static GROUP_PHASE_TICKS: [AtomicU64; 4] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+static GROUP_PHASE_CALLS: AtomicU64 = AtomicU64::new(0);
+
+/// `(ticks per phase, group submits)`; see [`GROUP_PHASE_TICKS`].
+pub fn group_phase_totals() -> ([u64; 4], u64) {
+    (
+        [
+            GROUP_PHASE_TICKS[0].load(Ordering::Relaxed),
+            GROUP_PHASE_TICKS[1].load(Ordering::Relaxed),
+            GROUP_PHASE_TICKS[2].load(Ordering::Relaxed),
+            GROUP_PHASE_TICKS[3].load(Ordering::Relaxed),
+        ],
+        GROUP_PHASE_CALLS.load(Ordering::Relaxed),
+    )
+}
+
+/// Last program handed to each core (2026-12-17, Orange Pi 5 Plus fault
+/// triage): regcmd IOVA in the high half, byte length in the low half.  Read
+/// only by the IOMMU fault report (`isolation::service_faults` via
+/// `fault_ctx`), so a quarantine names what pointed at the faulting page
+/// instead of only its address.  One relaxed store per program.
+static LAST_PROGRAM: [AtomicU64; MAX_RKNPU_CORES] =
+    [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+fn record_program(core: usize, regcmd_pa: u32, len: usize) {
+    if core < MAX_RKNPU_CORES {
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        LAST_PROGRAM[core].store(
+            (u64::from(regcmd_pa) << 32) | u64::from(len),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// `(regcmd IOVA, byte length)` of the last program `core` was given, if any.
+#[must_use]
+pub fn last_program(core: usize) -> Option<(u32, u32)> {
+    let v = LAST_PROGRAM.get(core)?.load(Ordering::Relaxed);
+    if v == 0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    Some(((v >> 32) as u32, v as u32))
+}
+
 fn record_core_submit(core: usize) {
     if core < MAX_RKNPU_CORES {
         CORE_SUBMITS[core].fetch_add(1, Ordering::Relaxed);
@@ -332,6 +388,7 @@ pub fn pc_core_enable_value(core: usize) -> Option<u32> {
 }
 
 unsafe fn program_core(core: usize, base: usize, regcmd: &[u8], regcmd_pa: u32) {
+    record_program(core, regcmd_pa, regcmd.len());
     let task_number: u32 = 1;
     let task_pp_en: u32 = 1;
     let pc_task_control = ((0x6 | task_pp_en) << regs::PC_TASK_NUMBER_BITS) | task_number;
@@ -363,6 +420,7 @@ unsafe fn program_core_multitask(
     regcmd_pa: u32,
     task_number: u32,
 ) {
+    record_program(core, regcmd_pa, regcmd.len());
     let task_pp_en: u32 = 1;
     let pc_task_control = ((0x6 | task_pp_en) << regs::PC_TASK_NUMBER_BITS) | task_number;
     let core_enable = pc_core_enable_value(core).unwrap_or(regs::PC_CORE_ENABLE_VAL);
@@ -715,6 +773,7 @@ pub fn submit_group_and_wait(jobs: &[CoreSubmitJob<'_>]) -> Result<(), ()> {
     // the CPU forever (below the poll deadlines), so this MUST run before
     // `claim_cores`/`program_core` do any register access.  Returning Err lets
     // the caller fall back to the proven single-core sequential path.
+    let t0 = crate::arch::aarch64::counter_value();
     let power_mask = npu_core_power_mask();
     for job in jobs {
         if power_mask & (1u8 << job.core) == 0 {
@@ -728,6 +787,7 @@ pub fn submit_group_and_wait(jobs: &[CoreSubmitJob<'_>]) -> Result<(), ()> {
     for job in jobs {
         iommu_prepare_core(job.core)?;
     }
+    let t1 = crate::arch::aarch64::counter_value();
     for job in jobs {
         let _ = job.input_pa;
         record_core_submit(job.core);
@@ -743,7 +803,17 @@ pub fn submit_group_and_wait(jobs: &[CoreSubmitJob<'_>]) -> Result<(), ()> {
             strobe_core(job.base);
         }
     }
-    iommu_check_after_job(poll_group_completion(jobs, POLL_BUDGET))
+    let t2 = crate::arch::aarch64::counter_value();
+    let waited = poll_group_completion(jobs, POLL_BUDGET);
+    let t3 = crate::arch::aarch64::counter_value();
+    let result = iommu_check_after_job(waited);
+    let t4 = crate::arch::aarch64::counter_value();
+    GROUP_PHASE_TICKS[0].fetch_add(t1.wrapping_sub(t0), Ordering::Relaxed);
+    GROUP_PHASE_TICKS[1].fetch_add(t2.wrapping_sub(t1), Ordering::Relaxed);
+    GROUP_PHASE_TICKS[2].fetch_add(t3.wrapping_sub(t2), Ordering::Relaxed);
+    GROUP_PHASE_TICKS[3].fetch_add(t4.wrapping_sub(t3), Ordering::Relaxed);
+    GROUP_PHASE_CALLS.fetch_add(1, Ordering::Relaxed);
+    result
 }
 
 /// Submit a single pre-compiled regcmd to one RKNPU2 core and wait for
@@ -831,6 +901,7 @@ pub fn debug_submit_with_amount(
     if iommu_prepare_core(core).is_err() {
         return Err(0);
     }
+    record_program(core, regcmd_pa, regcmd.len());
     irq::arm_completion_wait();
     let task_pp_en: u32 = 1;
     let pc_task_control = ((0x6 | task_pp_en) << regs::PC_TASK_NUMBER_BITS) | task_number;

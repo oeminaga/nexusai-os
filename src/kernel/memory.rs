@@ -219,7 +219,7 @@ pub const RK3588_HEAP_CEILING: usize = 0xD000_0000;
 /// ~260 probe points for the 8-GB board, microseconds of boot time.
 /// 2026-11-06: also built for qemu-hvf (MoE packs need the high-DRAM
 /// MODEL_HEAP on QEMU too — the window there is contiguous virt RAM).
-#[cfg(any(feature = "board-orangepi-5b", feature = "qemu-hvf"))]
+#[cfg(any(feature = "soc-rk3588", feature = "qemu-hvf"))]
 pub fn sweep_validate_high_dram(base: usize, end: usize) -> bool {
     const STRIDE: usize = 32 * 1024 * 1024;
     if base >= end || end - base < 64 {
@@ -369,12 +369,10 @@ pub const RK3588_I2S2_BASE: usize = 0xFE49_0000;
 pub const RK3588_I2S3_BASE: usize = 0xFE4A_0000;
 /// ES8316 audio codec I2C address (7-bit: 0x11).
 pub const ES8316_I2C_ADDR: u8 = 0x11;
-/// ES8388 audio codec I2C address (7-bit: 0x10) — Orange Pi 5B headphone jack.
-/// Source: rk3588s-orangepi-5b.dts `audio-codec@10` on i2c@fec80000 (I2C6),
-/// compatible "everest,es8388".
-pub const ES8388_I2C_ADDR: u8 = 0x10;
-/// I2C bus wired to the ES8388 codec on the Orange Pi 5B (I2C6).
-pub const ES8388_I2C_BUS: u8 = 6;
+// ES8388_I2C_ADDR (0x10) / ES8388_I2C_BUS (6) removed 2026-12-16: the ES8388's
+// bus and address are board wiring and come from the board table
+// (`crate::boards`, generated from rk3588s-orangepi-5b.dtb `audio-codec@10`
+// on i2c@fec80000), read through `audio_es8388::codec_bus()/codec_addr()`.
 
 // ── RK3588 MIPI DSI TX ─────────────────────────────────────────────────────
 // Source: Rockchip RK3588 TRM §16.2 — MIPI DSI controller.

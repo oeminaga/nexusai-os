@@ -357,6 +357,11 @@ pub enum PreRunVerdict {
     ConfirmBare,
 }
 
+/// The one line that asks the operator to confirm a held plan.  Shared
+/// (2026-12-17) with the agent loop's own hold in `cli.rs`, which prints its
+/// reasons before it so the prompt stays the last line.
+pub const CONFIRM_PROMPT: &str = "world: type yes to run this plan; anything else cancels it";
+
 /// Simulate a plan before it runs (plan Task 5).  `steps` are the step
 /// commands BEFORE tool-name rendering (first word = tool name); `order` is
 /// the DAG's execution order.  Prints one line per step that is not plainly
@@ -392,7 +397,7 @@ pub fn pre_run(
         for (i, t) in held {
             out(&alloc::format!("  step {} {t}: irreversible", i + 1));
         }
-        out("world: type yes to run this plan; anything else cancels it");
+        out(CONFIRM_PROMPT);
         return PreRunVerdict::ConfirmBare;
     };
     let models: Vec<Option<ToolModel>> = tools
@@ -486,7 +491,7 @@ pub fn pre_run(
                 out(&alloc::format!("  step {} {}: {r}", i + 1, pre.tools[i]));
             }
         }
-        out("world: type yes to run this plan; anything else cancels it");
+        out(CONFIRM_PROMPT);
         return PreRunVerdict::Confirm(pre);
     }
     PreRunVerdict::Run(pre)

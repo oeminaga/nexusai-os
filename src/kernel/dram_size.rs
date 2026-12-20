@@ -96,13 +96,15 @@ fn sdram_size_mb(sys_reg2: u32, sys_reg3: u32) -> u64 {
 /// Total detected DRAM in bytes from the four PMU1GRF `os_reg` words
 /// (`os_reg[2]`, `os_reg[3]`, `os_reg[4]`, `os_reg[5]`).  `None` when the
 /// decode is implausible — zero, a non-SKU total (< 2 GiB, no RK3588 board
-/// ships less), over the `SoC` ceiling (> 32 GiB), or not a multiple of
+/// ships less), over the software ceiling (> 4 TiB, `highdram::DRAM_MAP_MAX_GIB`), or not a multiple of
 /// 256 MiB.  The caller falls back to the build-time `NEXUSAI_RAM_GB` in
 /// that case; the boot sweep stays the final gate either way.
 pub fn detected_ram_bytes(r2a: u32, r3a: u32, r2b: u32, r3b: u32) -> Option<u64> {
     const MIN_PLAUSIBLE: u64 = 2 << 30; // 2 GiB
 
-    const MAX_PLAUSIBLE: u64 = 32 << 30; // 32 GiB
+    // 4 TiB (owner, 2026-12-16): no RK3588 board fits more than 32 GiB,
+    // but the ceiling follows the map's software limit, not one SoC.
+    const MAX_PLAUSIBLE: u64 = 4096 << 30;
 
     // All-ones / all-zeros scratch defaults are not an encoding.
     if (r2a == 0 && r3a == 0 && r2b == 0 && r3b == 0)

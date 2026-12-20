@@ -272,9 +272,27 @@ fn audit_config(result: crate::kernel::audit::AuditResult, code: u32) {
 /// that is not an absolute rule: `alloc_frame` called under STATE (table
 /// pages) can itself emit frame-allocator OOM / pressure audit rows.  No
 /// deadlock: neither the audit chain nor the console tee takes STATE.
+///
+/// 2026-12-17: only the success notes stay behind `console notices`.  A
+/// failure (isolation off, a refused map) changes what the NPU may reach or
+/// whether it runs at all, and as a status note it was log-only by default:
+/// on the Orange Pi 5 Plus the operator saw the NPU fall to the CPU with no
+/// line saying why, and the rotated console log had dropped it before
+/// anyone looked.  Each failure alert fires at most once per boot.
 fn alert(msg: &str, result: crate::kernel::audit::AuditResult, code: u32) {
-    crate::kernel::console_log::status_note(msg);
+    if matches!(result, crate::kernel::audit::AuditResult::Success) {
+        crate::kernel::console_log::status_note(msg);
+    } else {
+        crate::drivers::uart::Uart::new().write_line(msg);
+    }
     audit_config(result, code);
+}
+
+/// `true` once an IOMMU fault quarantined the NPU (sticky until reboot).
+#[inline]
+#[must_use]
+pub fn quarantined() -> bool {
+    QUARANTINED.load(Ordering::Acquire)
 }
 
 /// Map a freshly allocated, page-aligned DMA buffer into the NPU domain.
@@ -305,6 +323,18 @@ pub fn map_high_buffer(pa: u64, len: usize) -> Option<(u32, u32, usize)> {
         return None;
     }
     live::map_high_buffer(pa, len)
+}
+
+/// True when a bank translates now AND the operator has not switched
+/// isolation off (which takes effect at each core's next job-prepare):
+/// the condition under which a high-DRAM buffer is reachable by the NPU.
+#[must_use]
+pub fn iommu_translating() -> bool {
+    BUILD_ENABLED
+        && has_hw()
+        && LIVE_MASK.load(Ordering::Acquire) != 0
+        && !QUARANTINED.load(Ordering::Acquire)
+        && iommu_mode() == Mode::Isolated
 }
 
 /// Undo [`map_high_buffer`] (aperture slot + PTEs).
@@ -927,6 +957,74 @@ mod live {
         }
     }
 
+    /// Most program words read back for the fault report (8 KiB): every
+    /// synthesized program is far smaller (`int8_ork::REGCMD_BYTES`).
+    const FAULT_PROGRAM_WORDS: usize = 1024;
+
+    /// "npu iommu:   core<N> last program ..." - what in `core`'s last
+    /// program (`job::last_program`) pointed at the faulting page.  Called
+    /// from the post-job poll, while the submitting caller still holds the
+    /// program buffer; diagnostic only (never used for a decision).
+    fn fault_context_line(core: usize, iova: u32) -> alloc::string::String {
+        use core::fmt::Write as _;
+        let mut line = alloc::format!("npu iommu:   core{core} last program ");
+        let Some((pa, len)) = crate::drivers::rknpu::job::last_program(core) else {
+            line.push_str("unknown");
+            return line;
+        };
+        let _ = write!(line, "0x{pa:08x}+{len}");
+        // Identity IOVA == PA for every low-heap DmaBuffer (module doc), and
+        // the low DRAM is identity-mapped for the CPU.
+        let words = (len as usize / 8).min(FAULT_PROGRAM_WORDS);
+        let mut entries = alloc::vec::Vec::new();
+        if pa >= IOVA_WINDOW.0 && entries.try_reserve_exact(words).is_ok() {
+            for i in 0..words {
+                // SAFETY: `pa..pa+len` is the program buffer the job layer
+                // just handed this core; it is identity-mapped DRAM and
+                // still owned by the submitting caller (see above).
+                entries.push(unsafe { ((pa as usize + i * 8) as *const u64).read_volatile() });
+            }
+        }
+        let ctx = crate::drivers::rknpu::fault_ctx::classify(pa, len, &entries, iova);
+        if let Some(off) = ctx.in_program {
+            let _ = write!(line, " - fault is the program fetch (+0x{off:x})");
+        }
+        let mut any = false;
+        for r in ctx.nearest.iter().flatten() {
+            let _ = write!(
+                line,
+                "{} reg 0x{:04x}=0x{:08x} (+0x{:x})",
+                if any { "," } else { " - nearest below:" },
+                r.reg,
+                r.value,
+                r.offset
+            );
+            any = true;
+        }
+        if ctx.in_program.is_none() && !any {
+            line.push_str(" - no register points at or below the page");
+        }
+        // What OUR tables say about the page (`Domain::entries`, readable on
+        // the blocked domain): valid = the walker did not use these tables
+        // (stale cached entry / overwritten table page), invalid = never
+        // mapped.  try_lock: never wait on the map path from here.
+        if let Some(st) = STATE.try_lock() {
+            if let Some(d) = st.domain.as_ref() {
+                let (dte, pte) = d.entries(&FramePages, iova);
+                let _ = write!(
+                    line,
+                    "; tables: dte=0x{dte:08x} pte=0x{pte:08x} ({})",
+                    if pte & 1 != 0 {
+                        "MAPPED - the walker saw something else"
+                    } else {
+                        "not mapped"
+                    }
+                );
+            }
+        }
+        line
+    }
+
     pub(super) fn service_faults(poll_banks: bool) {
         // Task context only.  `poll_banks` reads the live banks' INT_STATUS
         // directly (bounded: 1-2 banks x 3 cores); live cores are powered by
@@ -989,11 +1087,18 @@ mod live {
                 result,
                 iova,
             );
-            crate::kernel::console_log::status_note(&alloc::format!(
-                "npu iommu: FAULT core{core} iova=0x{iova:08x} {}{} - job aborted, NPU quarantined until reboot",
+            // 2026-12-17: on the UART, not a status note (log-only by
+            // default): the quarantine sends every matvec to the CPU for
+            // the rest of the boot, and on the Orange Pi 5 Plus nobody could
+            // tell why.  The second line names what in this core's last
+            // program pointed at the page (`fault_context_line`).
+            let mut uart = crate::drivers::uart::Uart::new();
+            uart.write_line(&alloc::format!(
+                "npu iommu: FAULT core{core} iova=0x{iova:08x} {}{} - job aborted, NPU quarantined until reboot (matvecs run on the CPU)",
                 if kind & KIND_WRITE != 0 { "write" } else { "read" },
                 if kind & KIND_BUS_ERROR != 0 { " bus-error" } else { "" }
             ));
+            uart.write_line(&fault_context_line(core, iova));
         }
         if first {
             audit_config(AuditResult::Denied, CODE_QUARANTINE);

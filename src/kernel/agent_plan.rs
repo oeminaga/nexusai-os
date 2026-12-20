@@ -678,6 +678,21 @@ fn emit_canonical_manifest(out: &mut String, name: &str, steps: &[EmitStep<'_>])
     out.push_str("]}");
 }
 
+/// Step ceiling for a plan the grammar did not constrain (2026-12-17, step
+/// mode): a remote author never sees `PlanShape::max_steps`, so the parsed
+/// manifest is cut to `n` steps and `needs` (step indices) pointing at a
+/// dropped step are removed.  `n == 0` = no cap.
+pub fn cap_steps(m: &mut taskgraph::DagManifest, n: usize) {
+    if n == 0 || m.steps.len() <= n {
+        return;
+    }
+    m.steps.truncate(n);
+    // `needs` holds step indices: anything at or past the new end dangles.
+    for s in &mut m.steps {
+        s.needs.retain(|&i| (i as usize) < n);
+    }
+}
+
 /// Over-plan truncation (added 2026-08-27): the Qwen2.5-1.5B planner
 /// authors structured plans but over-plans past the console's 6-step cap,
 /// and the strict path used to kill the whole turn with
@@ -1792,8 +1807,9 @@ pub fn drop_noarg_step_args_report(
 /// and the whole plan dies).  `sole_param_of` returns the skill's single
 /// REQUIRED parameter name (`None` for unknown skills or any other arity,
 /// which are left untouched), so `skill NAME words` becomes
-/// `skill NAME param=words`.  Only a rest containing no `=` at all is
-/// rewritten — a model-supplied `key=value` is never second-guessed — and
+/// `skill NAME param=words`.  A rest with no `=` is keyed; a rest that is
+/// one `otherkey=words` is re-keyed (2026-12-18); a correct key, two `=`
+/// or an odd key are never second-guessed — and
 /// the keyed value still passes `substitute_params` validation.  `changes`
 /// receives `(model cmd, keyed cmd)` pairs.  Append-style: the caller MUST
 /// `out.clear()` first.
@@ -1813,10 +1829,29 @@ pub fn key_bare_skill_args_report(
             let rest = s.cmd.trim().strip_prefix("skill ")?.trim_start();
             let (name, tail) = rest.split_once(' ')?;
             let tail = tail.trim();
-            if tail.is_empty() || tail.contains('=') {
+            if tail.is_empty() {
                 return None;
             }
             let param = sole_param_of(name)?;
+            // Wrong key name (board 2026-12-18, 0.5B bench item 4: `rag-lookup
+            // query=Hypertension treatment guidelines` died as `skill-error`).
+            // The skill's ONE required parameter is missing and the model
+            // wrote exactly one `word=` in front, so that word can only be a
+            // misnamed spelling of it; without the rename the plan cannot run
+            // at all.  Two `=` or a key with a space are left alone.
+            let tail = match tail.split_once('=') {
+                None => tail,
+                Some((key, value)) => {
+                    let key_ok = !key.is_empty()
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+                    if key == param || !key_ok || value.contains('=') || value.trim().is_empty() {
+                        return None;
+                    }
+                    value.trim()
+                }
+            };
             let mut n = String::from("skill ");
             n.push_str(name);
             n.push(' ');

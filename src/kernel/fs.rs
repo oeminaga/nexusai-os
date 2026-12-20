@@ -94,6 +94,10 @@ use alloc::vec::Vec;
 // that already mount the real fs.rs need no new shim.
 #[path = "efs2_salvage.rs"]
 pub mod salvage_rules;
+// EFS2 scanner / correction decisions (pure leaf, 2026-12-18): `fs check`,
+// `fs repair`.  Same `#[path]` arrangement as the salvage leaf.
+#[path = "efs2_check.rs"]
+pub mod check_rules;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -5517,6 +5521,22 @@ impl FileSystem {
                                 "nexusai: fs: sd card re-init failed",
                             );
                         }
+                        // Still unreadable in the mode the re-init
+                        // negotiated (5 Plus 2026-12-18: SDR104 tuned twice,
+                        // superblock read failed twice): one last bring-up
+                        // without the UHS modes before the mount decides.
+                        // Printed unconditionally - the operator must know
+                        // why the card is slow this boot.
+                        if blk_dwmmc::read_blocks(lba, &mut probe).is_err() {
+                            crate::drivers::uart::Uart::new().write_line(
+                                "nexusai: fs: superblock still unreadable -- sd card re-started without UHS (slow mode this boot; see `dwmmc`)",
+                            );
+                            if !blk_dwmmc::reinit_card_no_uhs() {
+                                crate::kernel::console_log::status_note(
+                                    "nexusai: fs: sd card re-init without UHS failed",
+                                );
+                            }
+                        }
                     }
                 }
                 self.mount_or_format()
@@ -5760,6 +5780,448 @@ impl FileSystem {
         }
         t
     }
+}
+
+/// Why `fs repair` did not run to the end.
+#[derive(Clone, Copy)]
+pub enum RepairRefusal {
+    NotInitialized,
+    /// `check_rules::repair_plan` refused; nothing was written.
+    Plan(&'static str),
+    /// The volume is not one the log rewrite may touch (format v5 kept for
+    /// an unconfirmed image, a migration in progress).  Nothing written.
+    Format,
+    /// The corrected tables still do not validate: the log was NOT
+    /// rewritten (a `/lost+found` directory may have been created).
+    StillInvalid,
+    /// The log rewrite failed part-way (a device write error, or the live
+    /// state does not fit the log).  The next mount reports an incomplete
+    /// checkpoint if the cut was inside it.
+    Write(FsError),
+}
+
+impl RepairRefusal {
+    pub fn text(self) -> alloc::string::String {
+        use alloc::string::String;
+        match self {
+            Self::NotInitialized => String::from("the filesystem is not initialized"),
+            Self::Plan(why) => String::from(why),
+            Self::Format => String::from(
+                "the volume is still on-disk format v5 (kept for an unconfirmed image) or mid-migration: nothing written; see `fs`",
+            ),
+            Self::StillInvalid => String::from(
+                "the corrected tables still do not validate: the log was NOT rewritten; see `fs check`",
+            ),
+            Self::Write(e) => alloc::format!(
+                "the log rewrite FAILED (err={}): the medium did not accept it; do not power off before copying what you need, then replace the card",
+                fs_error_name(e)
+            ),
+        }
+    }
+}
+
+impl FileSystem {
+    /// A read-only second look at a region's superblock (`salvage` set, so
+    /// no path of the instance can write).
+    fn check_probe(kind: StorageBackendKind, base: u64, sectors: u64) -> FileSystem {
+        let mut t = FileSystem::new();
+        t.salvage = true;
+        t.backend_kind = kind;
+        t.configure_region(base, sectors);
+        t
+    }
+
+    fn check_slot(&self, slot: u32) -> check_rules::SlotRead {
+        #[cfg(not(test))]
+        if slot % 256 == 0 {
+            crate::kernel::fault::pet_tick();
+        }
+        match self.read_record(slot) {
+            Ok(Some(_)) => check_rules::SlotRead::Record,
+            Ok(None) => check_rules::SlotRead::NotRecord,
+            Err(_) => check_rules::SlotRead::Unreadable,
+        }
+    }
+
+    fn check_nodes(&self) -> (Vec<check_rules::Node>, Vec<check_rules::Name>) {
+        let nodes = self
+            .inodes
+            .iter()
+            .map(|f| check_rules::Node {
+                used: f.used,
+                dir: f.node_type == NodeType::Directory,
+                links: f.link_count,
+            })
+            .collect();
+        let names = self
+            .dirents
+            .iter()
+            .filter(|d| d.used)
+            .map(|d| check_rules::Name {
+                parent: d.parent_inode,
+                child: d.child_inode,
+            })
+            .collect();
+        (nodes, names)
+    }
+
+    /// The live tables against themselves (`check_rules` holds the rules;
+    /// the extent and size rules are the ones `validate_replayed_state`
+    /// applies at mount, counted instead of refused).
+    fn check_tree(&mut self) -> check_rules::TreeFindings {
+        let (nodes, names) = self.check_nodes();
+        let mut t = check_rules::check_names(&nodes, &names, ROOT_INODE);
+        let mut extents: Vec<(u32, u32)> = Vec::new();
+        for f in &self.inodes {
+            if !f.used {
+                continue;
+            }
+            extents.extend(f.extents.iter().map(|e| (e.start, e.len)));
+            let holds = match &f.inline_data {
+                Some(inline) => {
+                    if inline.len() as u64 == f.size {
+                        f.size
+                    } else {
+                        0
+                    }
+                }
+                None => f.extents.iter().map(|e| u64::from(e.len)).sum::<u64>() * SECTOR as u64,
+            };
+            if (f.node_type == NodeType::Directory && f.size != 0) || holds < f.size {
+                t.size_over_content += 1;
+            }
+        }
+        let (bad, overlaps) =
+            check_rules::check_extents(&mut extents, self.data_sectors, EXTENT_UNIT_U32);
+        t.bad_extents = bad;
+        t.extent_overlaps = overlaps;
+        // Detached = a directory WITH a sound name that no path reaches (a
+        // parent cycle); one without a name is counted as an orphan above.
+        let unreachable = self.unreachable_dirs();
+        let detached = unreachable
+            .iter()
+            .filter(|&&id| {
+                names
+                    .iter()
+                    .any(|&n| n.child == id && check_rules::name_fault(&nodes, n).is_none())
+            })
+            .count();
+        t.detached_dirs = u32::try_from(detached).unwrap_or(u32::MAX);
+        if t.first_inode.is_none() && detached != 0 {
+            t.first_inode = unreachable.first().copied();
+        }
+        // Free list: recompute, compare, put the live one back (a scan
+        // changes nothing).
+        if bad == 0 {
+            let live = core::mem::take(&mut self.free);
+            self.rebuild_free_list();
+            t.free_mismatch = live.len() != self.free.len()
+                || live
+                    .iter()
+                    .zip(&self.free)
+                    .any(|(a, b)| a.start != b.start || a.len != b.len);
+            self.free = live;
+        }
+        t
+    }
+
+    /// `fs check data`: every extent of every file read once, one extent
+    /// unit (64 KiB) per read.  Readability only - there is no tag to check
+    /// the bytes against.
+    fn check_data(&self) -> check_rules::DataHealth {
+        let mut d = check_rules::DataHealth::default();
+        let mut buf = alloc::vec![0u8; EXTENT_UNIT * SECTOR];
+        for (i, f) in self.inodes.iter().enumerate() {
+            if !f.used || f.node_type != NodeType::File || f.extents.is_empty() {
+                continue;
+            }
+            d.files += 1;
+            let mut bad_here = false;
+            for e in &f.extents {
+                let mut off = 0u32;
+                while off < e.len {
+                    #[cfg(not(test))]
+                    crate::kernel::fault::pet_tick();
+                    let n = (e.len - off).min(EXTENT_UNIT_U32) as usize;
+                    let lba = self.data_base + u64::from(e.start) + u64::from(off);
+                    d.units += 1;
+                    if u64::from(e.start) + u64::from(off) + n as u64 > self.data_sectors
+                        || self.disk_read(lba, &mut buf[..n * SECTOR]).is_err()
+                    {
+                        d.unreadable_units += 1;
+                        bad_here = true;
+                    }
+                    off += EXTENT_UNIT_U32;
+                }
+            }
+            if bad_here {
+                d.files_affected += 1;
+                if d.first_inode.is_none() {
+                    d.first_inode = u16::try_from(i).ok();
+                }
+            }
+        }
+        {
+            use zeroize::Zeroize;
+            buf.zeroize();
+        }
+        d
+    }
+
+    /// One scan of the mounted volume.  Reads only.
+    fn check_mounted(&mut self, deep: bool) -> check_rules::Report {
+        let mut probe =
+            FileSystem::check_probe(self.backend_kind, self.region_base, self.region_sectors);
+        let superblock = match probe.read_superblock() {
+            Ok(()) if probe.generation == self.generation && probe.volume_id == self.volume_id => {
+                check_rules::Superblock::Sound
+            }
+            Ok(()) => check_rules::Superblock::Differs,
+            Err(f) if f.stage == MountStage::SuperblockRead => check_rules::Superblock::Unreadable,
+            Err(_) => check_rules::Superblock::Invalid,
+        };
+        // A seq that is a multiple of the log size is an empty generation or
+        // a full one; either end slot holding a record says full.
+        let n = self.log_records;
+        let full = n != 0
+            && self.next_seq != 0
+            && self.next_seq % u64::from(n) == 0
+            && (matches!(self.read_record(0), Ok(Some(_)))
+                || matches!(self.read_record(n - 1), Ok(Some(_))));
+        let expected = check_rules::committed_records(self.next_seq, n, full);
+        let log = check_rules::scan_committed(expected, |slot| self.check_slot(slot));
+        let tree = self.check_tree();
+        let data = deep.then(|| self.check_data());
+        check_rules::Report::Mounted {
+            volatile: !self.is_device_backend(),
+            superblock,
+            log,
+            tree,
+            data,
+        }
+    }
+
+    /// The volume a degraded boot left untouched, looked at again.  Reads
+    /// only (the probe cannot write).
+    fn check_degraded(t: DegradedTarget) -> check_rules::Report {
+        let mut probe = FileSystem::check_probe(t.kind, t.base, t.sectors);
+        let (now, log) = match probe.read_superblock() {
+            Err(f) => (Some(mount_stage_name(f.stage)), None),
+            Ok(()) => {
+                let scan = salvage_rules::scan_log(probe.log_records, |slot| {
+                    match probe.check_slot(slot) {
+                        check_rules::SlotRead::Record => salvage_rules::Slot::Record,
+                        check_rules::SlotRead::NotRecord => salvage_rules::Slot::NotRecord,
+                        check_rules::SlotRead::Unreadable => salvage_rules::Slot::Unreadable,
+                    }
+                });
+                let hole_unreadable =
+                    matches!(scan.hole_at, Some((_, salvage_rules::HoleKind::Unreadable)));
+                (
+                    None,
+                    Some((
+                        scan.prefix,
+                        scan.after_hole,
+                        scan.unreadable_after + u32::from(hole_unreadable),
+                    )),
+                )
+            }
+        };
+        check_rules::Report::Degraded(check_rules::DegradedLook {
+            stage: mount_stage_name(t.failure.stage),
+            was_read_failure: t.failure.stage == MountStage::SuperblockRead,
+            now,
+            log,
+        })
+    }
+
+    /// `fs repair CONFIRM` on the mounted volume (see `efs2_check.rs` for
+    /// what it does and never does).  The caller has checked the console
+    /// rules; this checks the volume's.
+    fn repair(&mut self) -> Result<(check_rules::RepairDone, check_rules::Report), RepairRefusal> {
+        let before = self.check_mounted(false);
+        let mut done = check_rules::RepairDone::default();
+        match check_rules::repair_plan(&before) {
+            check_rules::RepairPlan::Refused(why) => return Err(RepairRefusal::Plan(why)),
+            check_rules::RepairPlan::Nothing => return Ok((done, before)),
+            check_rules::RepairPlan::Rewrite => {}
+        }
+        if self.salvage || self.migrating || self.write_version() != FS_STATE_VERSION {
+            return Err(RepairRefusal::Format);
+        }
+        let check_rules::Report::Mounted { tree, .. } = before else {
+            return Err(RepairRefusal::Format);
+        };
+        if tree.correctable() != 0 {
+            // 1. Entries that name nothing or hang under a non-directory:
+            //    dropped (the entry, never the inode it may still name).
+            let (nodes, _) = self.check_nodes();
+            for d in &mut self.dirents {
+                if d.used
+                    && check_rules::name_fault(
+                        &nodes,
+                        check_rules::Name {
+                            parent: d.parent_inode,
+                            child: d.child_inode,
+                        },
+                    )
+                    .is_some()
+                {
+                    *d = DirEntry::empty();
+                    done.names_dropped += 1;
+                }
+            }
+            // 2. In-use inodes no entry names: a name under /lost+found,
+            //    `inode.<id>` (an id, never a guess at the lost name).
+            let mut named = alloc::vec![0u32; self.inodes.len()];
+            for d in self.dirents.iter().filter(|d| d.used) {
+                named[d.child_inode as usize] += 1;
+            }
+            let orphans: Vec<u16> = (0..self.inodes.len())
+                .filter(|&i| self.inodes[i].used && i != ROOT_INODE as usize && named[i] == 0)
+                .filter_map(|i| u16::try_from(i).ok())
+                .collect();
+            if !orphans.is_empty() {
+                if let Ok(lf) = self.op_create_dir_path("/lost+found") {
+                    for id in orphans {
+                        let name = alloc::format!("inode.{id}");
+                        let room = self.dirents.iter().any(|d| !d.used);
+                        if id == lf || !room || self.find_dirent_slot(lf, name.as_bytes()).is_some()
+                        {
+                            continue;
+                        }
+                        self.add_dirent_slot(lf, id, name.as_bytes());
+                        named[id as usize] = 1;
+                        done.attached += 1;
+                    }
+                }
+            }
+            // 3. Link counts = names (a directory has exactly one).
+            for (i, f) in self.inodes.iter_mut().enumerate() {
+                if !f.used || i == ROOT_INODE as usize || named[i] == 0 {
+                    continue;
+                }
+                let want = u8::try_from(named[i].min(255)).unwrap_or(u8::MAX);
+                if f.link_count != want {
+                    f.link_count = want;
+                    done.links_fixed += 1;
+                }
+            }
+            // 4. Directory cycles: the mount's own re-attach.
+            self.reattach_detached();
+            done.reattached = self.reattached;
+            // 5. Free list from the extents.
+            if tree.free_mismatch {
+                self.rebuild_free_list();
+                done.free_rebuilt = true;
+            }
+            if self.validate_replayed_state().is_err() {
+                return Err(RepairRefusal::StillInvalid);
+            }
+        }
+        // The rewrite: the log-wrap checkpoint, started early.  A generation
+        // must start at slot 0 (the replay rule), i.e. at a seq that is a
+        // multiple of the log size.
+        let n = u64::from(self.log_records.max(1));
+        self.next_seq = self.next_seq.div_ceil(n) * n;
+        let seq0 = self.next_seq;
+        self.checkpoint_log().map_err(RepairRefusal::Write)?;
+        done.records_written = u32::try_from(self.next_seq - seq0).unwrap_or(u32::MAX);
+        let after = self.check_mounted(false);
+        Ok((done, after))
+    }
+}
+
+/// `fs check [data]`: one read-only scan of the mounted volume, or of the
+/// volume a degraded boot left untouched.  Nothing is written.
+pub fn check(deep: bool) -> Result<check_rules::Report, FsError> {
+    ensure_init()?;
+    Ok(FS.with_mut(|fs| match fs.degraded {
+        Some(t) => FileSystem::check_degraded(t),
+        None if MEDIUM_FAILED.load(Ordering::Acquire) => check_rules::Report::NoMedium,
+        None => fs.check_mounted(deep),
+    }))
+}
+
+/// `fs repair CONFIRM`.  Confirmation and the local-console rule are the
+/// caller's job (`check_rules::repair_may_run`).
+pub fn repair() -> Result<(check_rules::RepairDone, check_rules::Report), RepairRefusal> {
+    ensure_init().map_err(|_| RepairRefusal::NotInitialized)?;
+    if SALVAGE_MOUNTED.load(Ordering::Acquire) {
+        return Err(RepairRefusal::Plan(
+            "a salvage mount is active; `fs salvage off` first (nothing written)",
+        ));
+    }
+    FS.with_mut(|fs| match fs.degraded {
+        Some(_) => Err(RepairRefusal::Plan(check_rules::REFUSE_DEGRADED)),
+        None if MEDIUM_FAILED.load(Ordering::Acquire) => {
+            Err(RepairRefusal::Plan(check_rules::REFUSE_NO_MEDIUM))
+        }
+        None => fs.repair(),
+    })
+}
+
+/// Test-only: damage the LIVE tables the way a kernel bug would, so the
+/// scanner and the repair have something to find.  `kind`: 0 = wrong link
+/// count on `path`, 1 = drop every name of `path` (orphan), 2 = add an entry
+/// that names an unused inode, 3 = put the first free run on the free list
+/// twice, 4 = make `path` claim the extents of `other`.
+#[cfg(test)]
+pub(crate) fn test_damage_tables(kind: u8, path: &str, other: &str) {
+    FS.with_mut(|fs| {
+        let id = fs.resolve_path_internal(path).ok().flatten().unwrap_or(0);
+        match kind {
+            0 => fs.inodes[id as usize].link_count = 7,
+            1 => {
+                for d in &mut fs.dirents {
+                    if d.used && d.child_inode == id {
+                        *d = DirEntry::empty();
+                    }
+                }
+            }
+            2 => fs.add_dirent_slot(ROOT_INODE, (MAX_FILES - 1) as u16, b"ghost"),
+            3 => {
+                if let Some(first) = fs.free.first().copied() {
+                    fs.free.push(first);
+                }
+            }
+            _ => {
+                let o = fs.resolve_path_internal(other).ok().flatten().unwrap_or(0);
+                fs.inodes[id as usize].extents = fs.inodes[o as usize].extents.clone();
+            }
+        }
+    });
+}
+
+/// `fault inject fs-log-damage` (fault-injection builds only, never in a
+/// shipped image; `make test-fs-check`): flip one byte of the SECOND
+/// committed log record on the medium, the way a decayed sector would read,
+/// so `fs check` has something real to find on a mounted volume.  Returns
+/// the damaged slot, `None` when the log holds fewer than two records.
+#[cfg(feature = "fault-injection")]
+pub fn fault_damage_log_slot() -> Option<u32> {
+    ensure_init().ok()?;
+    FS.with_mut(|fs| {
+        if fs.degraded.is_some() || fs.next_seq % u64::from(fs.log_records.max(1)) < 2 {
+            return None;
+        }
+        let mut raw = [0u8; RECORD_BYTES];
+        let lba = fs.record_lba(1);
+        fs.disk_read(lba, &mut raw).ok()?;
+        raw[0] ^= 0xFF;
+        fs.disk_write(lba, &raw).ok()?;
+        Some(1)
+    })
+}
+
+/// Test-only: absolute LBA of the first data sector of an extent file.
+#[cfg(test)]
+pub(crate) fn test_first_extent_lba(path: &str) -> Option<u64> {
+    FS.with_ref(|fs| {
+        let id = fs.resolve_path_internal(path).ok().flatten()?;
+        let e = fs.inodes[id as usize].extents.first()?;
+        Some(fs.data_base + u64::from(e.start))
+    })
 }
 
 /// Helper: does this extent list fit one record?

@@ -16,6 +16,7 @@
 // consistently with the rest of the driver layer (see vga.rs).
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 // ─── Public constants ─────────────────────────────────────────────────────────
 pub const CAM_MAX_WIDTH: usize = 3840;
@@ -43,6 +44,12 @@ pub struct CameraInfo {
     pub fps: u32,
     pub backend: CameraBackend,
     pub frames_captured: u32,
+    /// What the source delivers (HDMI: the received mode; elsewhere equal
+    /// to width/height/fps). width/height/fps differ from these when the
+    /// operator asked for another size or a lower rate (2026-12-17).
+    pub src_width: usize,
+    pub src_height: usize,
+    pub src_fps: u32,
 }
 
 // ─── Internal state ───────────────────────────────────────────────────────────
@@ -51,6 +58,10 @@ struct CameraState {
     width: usize,
     height: usize,
     fps: u32,
+    /// The source's own size and rate (see `CameraInfo::src_width`).
+    src_w: usize,
+    src_h: usize,
+    src_fps: u32,
     is_open: bool,
     frames_captured: u32,
     frame_counter: u32,     // drives test-pattern animation
@@ -65,6 +76,9 @@ impl CameraState {
             width: 0,
             height: 0,
             fps: 0,
+            src_w: 0,
+            src_h: 0,
+            src_fps: 0,
             is_open: false,
             frames_captured: 0,
             frame_counter: 0,
@@ -186,8 +200,19 @@ pub fn open(width: usize, height: usize, fps: u32) -> bool {
 
 /// Open the camera with the RK3588 HDMI RX backend explicitly.
 /// Returns `false` when HDMI RX is unavailable or no active HDMI signal is locked.
+///
+/// 2026-12-17 (owner: "the camera should reflect the origin resolution or
+/// the one the user set"): `0, 0` = the source's own size, anything else =
+/// frames scaled to that size (`read_frame`); `fps` 0 = the source's rate,
+/// else at most that rate (`camera stream` paces to it). The receiver
+/// cannot scale and the source picks its mode from our EDID, so a set size
+/// is produced by the CPU (`img_ops::resize_bgr_to_rgb_rows`).
 pub fn open_hdmi(width: usize, height: usize, fps: u32) -> bool {
-    if width == 0 || height == 0 || width > CAM_MAX_WIDTH || height > CAM_MAX_HEIGHT {
+    if (width == 0) != (height == 0)
+        || (width != 0 && (width < 16 || height < 16))
+        || width > CAM_MAX_WIDTH
+        || height > CAM_MAX_HEIGHT
+    {
         return false;
     }
     if !probe_rk3588_hdmi() {
@@ -226,13 +251,21 @@ pub fn hdmi_connected() -> bool {
 fn open_with_backend(width: usize, height: usize, fps: u32, backend: CameraBackend) -> bool {
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let s = unsafe { CAMERA.state_mut() };
+    // A running HDMI RX DMA writes into the shared buffer: stop it before
+    // another backend (or a re-detect) takes the buffer over.
+    stop_rk3588_hdmi();
     s.backend = backend;
     let mut open_w = width;
     let mut open_h = height;
+    let (mut src_w, mut src_h) = (width, height);
     if backend == CameraBackend::Rk3588HdmiRx {
         if let Some((det_w, det_h)) = detect_rk3588_hdmi_format() {
-            open_w = det_w;
-            open_h = det_h;
+            // The source's size, scaled to the operator's when one was set.
+            (src_w, src_h) = (det_w, det_h);
+            if width == 0 || height == 0 {
+                open_w = det_w;
+                open_h = det_h;
+            }
         } else {
             return false;
         }
@@ -242,13 +275,33 @@ fn open_with_backend(width: usize, height: usize, fps: u32, backend: CameraBacke
         if let Some((det_w, det_h)) = detect_usb_uvc_format() {
             open_w = det_w;
             open_h = det_h;
+            (src_w, src_h) = (det_w, det_h);
         } else {
             return false;
         }
     }
     s.width = open_w;
     s.height = open_h;
+    s.src_w = src_w;
+    s.src_h = src_h;
     s.fps = fps.max(1);
+    s.src_fps = s.fps;
+    // HDMI: the receiver takes every frame the source sends, so the rate
+    // is the source's (2026-12-17: `camera status` said fps=30 for a 60 Hz
+    // source); a set fps only lowers it. A requested fps stands alone only
+    // when the rate is unknown.
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    if backend == CameraBackend::Rk3588HdmiRx {
+        let mhz = hdmi_rx().format().refresh_mhz;
+        if mhz > 0 {
+            s.src_fps = mhz.div_ceil(1000).max(1);
+            s.fps = if fps == 0 {
+                s.src_fps
+            } else {
+                fps.min(s.src_fps)
+            };
+        }
+    }
     s.is_open = true;
     s.frames_captured = 0;
     s.frame_counter = 0;
@@ -295,6 +348,7 @@ pub fn read_frame() -> Option<&'static [u8]> {
                 if fw != w || fh != h {
                     s.width = fw;
                     s.height = fh;
+                    (s.src_w, s.src_h) = (fw, fh);
                 }
             } else {
                 // No new frame decoded yet (software MJPEG decode is slower
@@ -395,6 +449,7 @@ pub fn read_frame_fresh() -> Option<&'static [u8]> {
     if fw != w || fh != h {
         s.width = fw;
         s.height = fh;
+        (s.src_w, s.src_h) = (fw, fh);
     }
     s.frame_counter = s.frame_counter.wrapping_add(1);
     s.frames_captured = s.frames_captured.saturating_add(1);
@@ -439,6 +494,11 @@ pub fn frame_buf() -> &'static [u8] {
 pub fn close() {
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let s = unsafe { CAMERA.state_mut() };
+    // Whatever the backend now (2026-12-16 review): `camera inject` and the
+    // host stream switch the backend away from HDMI without a stop, and the
+    // camera kept the receiver's owner token for good. A no-op for a camera
+    // that holds neither the token nor a running stream.
+    stop_rk3588_hdmi();
     s.is_open = false;
     s.backend = CameraBackend::None;
 }
@@ -455,6 +515,9 @@ pub fn info() -> Option<CameraInfo> {
         fps: s.fps,
         backend: s.backend,
         frames_captured: s.frames_captured,
+        src_width: s.src_w,
+        src_height: s.src_h,
+        src_fps: s.src_fps,
     })
 }
 
@@ -485,12 +548,17 @@ pub fn inject_frame(data: &[u8], w: usize, h: usize) -> bool {
     if bytes == 0 || bytes > CAM_BUF_BYTES || data.len() < bytes {
         return false;
     }
+    if s.backend == CameraBackend::Rk3588HdmiRx {
+        // Leaving HDMI: stop its stream and give the receiver back.
+        stop_rk3588_hdmi();
+    }
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let buf = unsafe { CAMERA.buf_mut() };
     note_buf_write(false); // until the frame is complete (main_frame_intact)
     buf[..bytes].copy_from_slice(&data[..bytes]);
     s.width = w;
     s.height = h;
+    (s.src_w, s.src_h) = (w, h);
     s.backend = CameraBackend::HostStream;
     s.host_frame_ready = true;
     s.host_frame_bytes = bytes;
@@ -513,10 +581,15 @@ pub fn open_host_stream(width: usize, height: usize, fps: u32) -> bool {
     }
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let s = unsafe { CAMERA.state_mut() };
+    if s.backend == CameraBackend::Rk3588HdmiRx {
+        // Leaving HDMI: stop its stream and give the receiver back.
+        stop_rk3588_hdmi();
+    }
     s.backend = CameraBackend::HostStream;
     s.width = width;
     s.height = height;
     s.fps = fps.max(1);
+    (s.src_w, s.src_h, s.src_fps) = (width, height, s.fps);
     s.is_open = true;
     s.frames_captured = 0;
     s.frame_counter = 0;
@@ -615,20 +688,488 @@ fn probe_rk3588_hdmi() -> bool {
     false
 }
 
+/// The camera's one HDMI RX handle (2026-12-16). `open` used to detect the
+/// format on a throw-away handle and the frame reader then ran `init` again
+/// on its own, resetting the PHY and the lock a second time.
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+fn hdmi_rx() -> &'static mut crate::drivers::hdmi_rx_rk3588::HdmiRx {
+    static mut HDMI_RX: crate::drivers::hdmi_rx_rk3588::HdmiRx =
+        crate::drivers::hdmi_rx_rk3588::HdmiRx::new();
+    // Safety: single-threaded cooperative kernel; the camera paths are the
+    // only users of this handle and never hold it across a yield.
+    unsafe { &mut *core::ptr::addr_of_mut!(HDMI_RX) }
+}
+
+/// One capture buffer of the HDMI stream: the largest frame the RK3588
+/// receiver delivers (4096 wide, RGB888 pitch 12288, 2160 lines).
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+const HDMI_RING_BYTES: usize = 12288 * 2160;
+
+/// Byte the ring is filled with before the first stream: a frame still
+/// holding it was never written by the DMA (`hdmi_frame_check`).
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+const HDMI_RING_MARK: u8 = 0xA5;
+
+/// The HDMI stream's two DMA buffers: `(addresses, bytes each)`, taken
+/// once from the page frames and never given back (the DMA may still be
+/// writing one after a stop request). Always sized for the largest frame
+/// the receiver delivers (2 x 25.3 MiB below 4 GiB): the DMA has no write
+/// limit, and a source that changes mode writes its new frame size before
+/// any check can stop it - a smaller, mode-sized ring was tried and
+/// rejected the same day (security review). The ring is taken at boot
+/// (`hdmi_reserve_ring`, right after the page frames come up), because the
+/// frame pool below 4 GiB is 256 MiB and shared: taken on first use it was
+/// one more candidate for the silent black picture of 2026-12-16 (5 Plus).
+/// None when the memory is not there; the reason goes to `hdmi_fail`.
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+fn hdmi_ring(need: usize) -> Option<([usize; 2], usize)> {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static RING: AtomicUsize = AtomicUsize::new(0);
+    if need > HDMI_RING_BYTES {
+        hdmi_fail(HdmiFail::TooLarge, need as u64);
+        return None;
+    }
+    let a = RING.load(Ordering::Acquire);
+    if a != 0 {
+        return Some(([a, a + HDMI_RING_BYTES], HDMI_RING_BYTES));
+    }
+    let Some(pa) =
+        crate::kernel::frame_allocator::PAGE_FRAMES.alloc_frames(2 * HDMI_RING_BYTES / 4096)
+    else {
+        hdmi_fail(HdmiFail::RingNoMemory, (2 * HDMI_RING_BYTES) as u64);
+        return None;
+    };
+    if !crate::kernel::memory::dma_pa_ok(pa as u64)
+        || !crate::kernel::memory::dma_pa_ok((pa + 2 * HDMI_RING_BYTES) as u64)
+    {
+        // Not DMA-reachable: keep it (never handed back half-used).
+        hdmi_fail(HdmiFail::RingNotDma, pa as u64);
+        return None;
+    }
+    // Safety: `pa..pa + 2 * HDMI_RING_BYTES` was just handed to us alone by
+    // the frame allocator (identity-mapped kernel RAM).
+    unsafe { core::ptr::write_bytes(pa as *mut u8, HDMI_RING_MARK, 2 * HDMI_RING_BYTES) };
+    // Nothing of the CPU's may stay dirty: a line evicted later would land
+    // on top of a frame the DMA wrote.
+    crate::arch::aarch64::flush_data_cache_range(pa, pa + 2 * HDMI_RING_BYTES);
+    RING.store(pa, Ordering::Release);
+    Some(([pa, pa + HDMI_RING_BYTES], HDMI_RING_BYTES))
+}
+
+/// Boot: take the HDMI capture ring while the frame pool is still empty
+/// (`hdmi_ring`). A no-op without an HDMI receiver build.
+pub fn hdmi_reserve_ring() {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    let _ = hdmi_ring(0);
+}
+
+/// The same ring for `detect on source=hdmi` (2026-12-16 review): only the
+/// holder of the receiver's owner token streams into it, so the camera and
+/// detection never share it at the same time, and as it is never given back
+/// no stopped stream's last frame can land in memory someone else got. The
+/// detector took 2 x 25.3 MiB of its own before (and freed it right after
+/// clearing DMA_EN, with a frame possibly still in flight). After detection
+/// used it the camera's `unwritten=` sample count (`hdmi_frame_check`: the
+/// ring fill byte) no longer means "never written by the DMA".
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+pub fn hdmi_stream_ring() -> Option<([usize; 2], usize)> {
+    hdmi_ring(0)
+}
+
+/// Why an HDMI frame read gave no frame (2026-12-16: the board showed the
+/// fallback picture at 49.8 fps with not one word of why).
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum HdmiFail {
+    NoReceiver = 0,
+    InitFailed,
+    SizeChanged,
+    TooLarge,
+    RingNoMemory,
+    RingNotDma,
+    StartFailed,
+    WaitNotLocked,
+    WaitTimeout,
+    WaitOther,
+    InUse,
+    Unsupported,
+    /// 2026-12-17: the source sends YCbCr although the EDID says RGB only.
+    NotRgb,
+}
+
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+const HDMI_FAIL_NAMES: [&str; 13] = [
+    "no receiver",
+    "lock/format failed",
+    "source size differs from the open camera size",
+    "frame larger than the camera buffer",
+    "no memory below 4 GiB for the capture buffers",
+    "capture buffers not DMA-reachable",
+    "DMA start failed",
+    "signal lost while waiting for a frame",
+    "no frame within the wait",
+    "stream stopped",
+    "receiver in use by detection (detect off)",
+    "input not supported (interlaced)",
+    "source sends YCbCr although the EDID says RGB only",
+];
+
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+static HDMI_FAILS: [core::sync::atomic::AtomicU32; 13] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 13];
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+static HDMI_FAIL_LAST: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0xFF);
+
+/// Count a failed read; the first of each kind is printed with `detail`.
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+fn hdmi_fail(why: HdmiFail, detail: u64) {
+    use core::sync::atomic::Ordering;
+    let i = why as usize;
+    HDMI_FAIL_LAST.store(why as u8, Ordering::Relaxed);
+    if HDMI_FAILS[i].fetch_add(1, Ordering::Relaxed) == 0 {
+        #[cfg(target_os = "none")]
+        {
+            let mut u = crate::drivers::uart::Uart::new();
+            u.write_line(&alloc::format!(
+                "hdmirx: no frame: {} ({:#x})",
+                HDMI_FAIL_NAMES[i],
+                detail
+            ));
+        }
+        #[cfg(not(target_os = "none"))]
+        let _ = detail;
+    }
+}
+
+/// `camera hdmi` diagnostics line: frames handed out, failed reads by
+/// reason, the ring and the stream's own counters.
+pub fn hdmi_capture_status() -> alloc::string::String {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        use core::fmt::Write;
+        use core::sync::atomic::Ordering;
+        let mut out = alloc::string::String::new();
+        let _ = write!(
+            out,
+            "hdmi-rx capture: frames={}",
+            HDMI_FRAMES_OK.load(Ordering::Relaxed)
+        );
+        for (i, c) in HDMI_FAILS.iter().enumerate() {
+            let n = c.load(Ordering::Relaxed);
+            if n > 0 {
+                let _ = write!(out, "; {}: {}", HDMI_FAIL_NAMES[i], n);
+            }
+        }
+        let last = HDMI_FAIL_LAST.load(Ordering::Relaxed) as usize;
+        if last < HDMI_FAIL_NAMES.len() {
+            let _ = write!(out, "; last failure: {}", HDMI_FAIL_NAMES[last]);
+        }
+        let rx = hdmi_rx();
+        let f = rx.format();
+        let (odd, odd_last) = rx.stream_size_odd();
+        let _ = write!(
+            out,
+            "; state={:?} locked={}x{} stream frame ends={} size-differs={} (last {:#x})",
+            rx.state(),
+            f.width,
+            f.height,
+            rx.stream_frames(),
+            odd,
+            odd_last
+        );
+        // 2026-12-17 (4K60): what the lock saw and the EDID in force.
+        let _ = write!(
+            out,
+            "; fps={}.{:02} pixclk={} kHz vic={} range={} ratio={} avi={} fifo-overflows={} edid={}",
+            f.refresh_mhz / 1000,
+            (f.refresh_mhz % 1000) / 10,
+            f.pix_clk_khz,
+            f.vic,
+            if f.rgb_full { "full" } else { "limited" },
+            if f.ratio_40 { "1/40" } else { "1/10" },
+            u8::from(f.avi),
+            rx.stream_overflows(),
+            crate::drivers::hdmi_rx_rk3588::edid_profile().name()
+        );
+        let st: [u32; 6] = core::array::from_fn(|i| HDMI_LAST_STATS[i].load(Ordering::Relaxed));
+        let _ = write!(
+            out,
+            "\r\nhdmi-rx last frame (256 samples): unwritten={} black={} picture={} px(0,0)={:06x} px(centre)={:06x} max={}",
+            st[0], st[1], st[2], st[3], st[4], st[5]
+        );
+        return out;
+    }
+    #[allow(unreachable_code)]
+    alloc::string::String::new()
+}
+
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+static HDMI_FRAMES_OK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// `monotonic_ms` of the last frame the camera took from the HDMI stream,
+/// and how often an unread stream was stopped (`release_idle_capture`).
+static HDMI_LAST_READ_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static HDMI_IDLE_STOPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How long the idle console lets an open HDMI camera go unread before its
+/// capture DMA is stopped.
+pub const HDMI_IDLE_RELEASE_MS: u64 = 2000;
+
+/// Stop the HDMI capture DMA of an open camera that nobody has read for
+/// `max_idle_ms` (2026-12-18, owner: "clear bandwidth once it is not
+/// needed"). Since 2026-12-16 the DMA runs for as long as the camera is
+/// open, so a `camera hdmi` left open at the console, or a script that
+/// ended without `release()`, kept the receiver writing every frame to
+/// DRAM for good: 3840x2160 RGB888 at 60 Hz is 1.5 GB/s of the ~30 GB/s
+/// the decode shares with it (`membench mix`, 2026-11-17). The camera
+/// stays open and keeps the receiver's owner token; the next read finds
+/// the stream stopped and starts it again (`hdmi_next_slot`, at most the
+/// seven frame times a new stream costs). Detection's stream is its own
+/// handle and is never touched. Returns true when a stream was stopped.
+/// Called from the idle console tick (`HDMI_IDLE_RELEASE_MS`) and with 0
+/// at the start of every local inference. BOARD-UNVERIFIED.
+#[allow(unused_variables)]
+pub fn release_idle_capture(max_idle_ms: u64) -> bool {
+    // USB cameras keep their own, longer window whatever the caller's
+    // (`usb_uvc::IDLE_PARK_MS`): a restart is a negotiation, and detection
+    // or a script loop that reads between two tokens must not thrash.
+    #[cfg(feature = "usb-uvc")]
+    crate::drivers::usb_uvc::park_idle(crate::drivers::usb_uvc::IDLE_PARK_MS);
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        use core::sync::atomic::Ordering;
+        let rx = hdmi_rx();
+        if rx.state() != crate::drivers::hdmi_rx_rk3588::HdmiRxState::Capturing {
+            return false;
+        }
+        let idle = crate::kernel::wallclock::monotonic_ms()
+            .saturating_sub(HDMI_LAST_READ_MS.load(Ordering::Relaxed));
+        if idle < max_idle_ms {
+            return false;
+        }
+        rx.stop();
+        HDMI_IDLE_STOPS.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
+/// (capture DMA running for the camera, times an unread stream was stopped).
+pub fn hdmi_capture_state() -> (bool, u32) {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        return (
+            hdmi_rx().state() == crate::drivers::hdmi_rx_rk3588::HdmiRxState::Capturing,
+            HDMI_IDLE_STOPS.load(core::sync::atomic::Ordering::Relaxed),
+        );
+    }
+    #[allow(unreachable_code)]
+    (false, 0)
+}
+
+/// What the last streamed HDMI frame held (board check of the 2026-12-16
+/// black picture: 5200 frames arrived, screen black). 256 samples over the
+/// picture: `unwritten` = still the ring fill byte (the DMA never wrote
+/// there), `black` = all zero, `picture` = anything else; plus the first
+/// and the centre pixel and the largest sample byte. Updated every frame
+/// (256 reads), printed for the first frame and by `camera hdmi`.
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+static HDMI_LAST_STATS: [core::sync::atomic::AtomicU32; 6] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 6];
+
+/// The last HDMI frame the camera handed out: ring buffer PA, pitch, width,
+/// height (all 0 before the first). For `camera hdmi regs` (2026-12-16).
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+static HDMI_LAST_FRAME: [core::sync::atomic::AtomicUsize; 4] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; 4];
+
+/// `camera hdmi regs`: every active byte of the last frame the camera
+/// handed out, not 256 samples (2026-12-16 all-zero frames on the 5 Plus):
+/// the largest byte, how many are not zero, the first non-zero offset and
+/// the largest byte per channel (store order). One non-zero byte anywhere
+/// means data reaches memory. The buffer is the ring's (never written by
+/// the CPU after `hdmi_ring` cleaned it), so it is invalidated and read in
+/// place; if a stream still runs, the DMA may be writing it again, which a
+/// read cannot harm (the numbers then mix two frames). None before the
+/// first frame.
+pub fn hdmi_last_frame_scan() -> Option<alloc::string::String> {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        use core::sync::atomic::Ordering;
+        let [pa, pitch, w, h] =
+            core::array::from_fn::<usize, 4, _>(|i| HDMI_LAST_FRAME[i].load(Ordering::Relaxed));
+        if pa == 0 || w == 0 || h == 0 || pitch * h > HDMI_RING_BYTES {
+            return None;
+        }
+        crate::arch::aarch64::invalidate_data_cache_range(pa, pa + pitch * h);
+        // Safety: `pa..pa + pitch * h` lies inside one ring buffer
+        // (`hdmi_ring`, identity mapped, never freed); read only.
+        let frame = unsafe { core::slice::from_raw_parts(pa as *const u8, pitch * h) };
+        let s = crate::drivers::hdmi_rx_rk3588::scan_frame(frame, pitch, w, h, 3, HDMI_RING_MARK);
+        // Horizontal placement (2026-12-17, 5 Plus: the camera picture sat
+        // right of the screen after the display delay was fixed): dark
+        // columns at each end of three rows, and the first pixels of the
+        // middle row - a band the source never sent is a capture offset.
+        let dark = |o: usize| frame[o] < 16 && frame[o + 1] < 16 && frame[o + 2] < 16;
+        let mut edges = alloc::string::String::new();
+        for y in [h / 4, h / 2, 3 * h / 4] {
+            let row = y * pitch;
+            let left = (0..w).take_while(|&x| dark(row + x * 3)).count();
+            let right = (0..w).rev().take_while(|&x| dark(row + x * 3)).count();
+            edges.push_str(&alloc::format!(
+                " row{y}: dark_left={left} dark_right={right}"
+            ));
+        }
+        let mid = (h / 2) * pitch;
+        edges.push_str(" first8(mid row, store order):");
+        for x in 0..8.min(w) {
+            let o = mid + x * 3;
+            edges.push_str(&alloc::format!(
+                " {:02x}{:02x}{:02x}",
+                frame[o],
+                frame[o + 1],
+                frame[o + 2]
+            ));
+        }
+        return Some(alloc::format!(
+            "{}\r\nhdmi-rx edges:{}",
+            alloc::format!(
+            "hdmi-rx last frame (all {} active bytes, {}x{} pitch {} at {:#x}): max={} nonzero={} first_nonzero={} fill_0xa5={} ch_max(store order)={:02x}/{:02x}/{:02x}",
+            s.bytes,
+            w,
+            h,
+            pitch,
+            pa,
+            s.max,
+            s.nonzero,
+            s.first_nonzero.map_or(alloc::string::String::from("none"), |o| alloc::format!("{o:#x}")),
+            s.mark,
+            s.ch_max[0],
+            s.ch_max[1],
+            s.ch_max[2]
+            ),
+            edges
+        ));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+fn hdmi_frame_check(frame: &[u8], pitch: usize, w: usize, h: usize) {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let (mut mark, mut zero, mut data, mut max) = (0u32, 0u32, 0u32, 0u8);
+    for k in 0..256usize {
+        let (y, x) = ((k / 16) * h / 16 + h / 32, (k % 16) * w / 16 + w / 32);
+        let o = y * pitch + x * 3;
+        let px = &frame[o..o + 3];
+        if px.iter().all(|&b| b == HDMI_RING_MARK) {
+            mark += 1;
+        } else if px.iter().all(|&b| b == 0) {
+            zero += 1;
+        } else {
+            data += 1;
+            max = max.max(px[0]).max(px[1]).max(px[2]);
+        }
+    }
+    let px = |o: usize| {
+        (u32::from(frame[o]) << 16) | (u32::from(frame[o + 1]) << 8) | u32::from(frame[o + 2])
+    };
+    let (p0, pc) = (px(0), px((h / 2) * pitch + (w / 2) * 3));
+    for (slot, v) in HDMI_LAST_STATS
+        .iter()
+        .zip([mark, zero, data, p0, pc, u32::from(max)])
+    {
+        slot.store(v, Ordering::Relaxed);
+    }
+    if DONE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(target_os = "none")]
+    {
+        let mut u = crate::drivers::uart::Uart::new();
+        u.write_line(&alloc::format!(
+            "hdmirx: first frame {}x{} pitch {}: of 256 samples unwritten={} black={} picture={}; px(0,0)={:06x} px(centre)={:06x} max={}",
+            w, h, pitch, mark, zero, data, p0, pc, max
+        ));
+    }
+}
+
+/// Stop the HDMI RX DMA if the camera's handle runs it (close / backend
+/// switch), and give the receiver back (2026-12-16 owner token: the hotplug
+/// poller and `detect on` may use it again).
+fn stop_rk3588_hdmi() {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        let rx = hdmi_rx();
+        if rx.state() == crate::drivers::hdmi_rx_rk3588::HdmiRxState::Capturing {
+            rx.stop();
+        }
+        crate::drivers::hdmi_rx_rk3588::owner_release(
+            crate::drivers::hdmi_rx_rk3588::RxOwner::Camera,
+        );
+    }
+}
+
+/// Take the receiver for the camera (2026-12-16 single-owner token). A
+/// running detection session (`detect on source=hdmi`) holds it: refused at
+/// once, never waited for. `say` prints the refusal (the open path; the
+/// per-frame read path stays quiet).
+#[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+fn take_rk3588_hdmi(say: bool) -> bool {
+    use crate::drivers::hdmi_rx_rk3588::{owner_take, RxOwner};
+    match owner_take(RxOwner::Camera) {
+        Ok(()) => true,
+        Err(holder) => {
+            if say {
+                crate::drivers::uart::Uart::new().write_line(&alloc::format!(
+                    "camera hdmi: receiver in use by {}",
+                    holder.name()
+                ));
+            }
+            false
+        }
+    }
+}
+
 fn detect_rk3588_hdmi_format() -> Option<(usize, usize)> {
     #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
     {
-        use crate::drivers::hdmi_rx_rk3588::{HdmiRx, HdmiRxPixelFormat};
+        use crate::drivers::hdmi_rx_rk3588::HdmiRxPixelFormat;
 
-        let mut rx = HdmiRx::new();
+        let rx = hdmi_rx();
         if !rx.probe() {
             return None;
         }
+        // The camera holds the receiver from open to close (2026-12-16):
+        // its `init` would stop a detection session's DMA.
+        if !take_rk3588_hdmi(true) {
+            return None;
+        }
         rx.set_pixel_format(HdmiRxPixelFormat::Rgb888);
-        let fmt = rx.init().ok()?;
+        let fmt = match rx.init() {
+            Ok(f) => f,
+            Err(_) => {
+                stop_rk3588_hdmi();
+                return None;
+            }
+        };
         let w = fmt.width as usize;
         let h = fmt.height as usize;
         if w == 0 || h == 0 || w > CAM_MAX_WIDTH || h > CAM_MAX_HEIGHT {
+            // 2026-12-17: said, not silent. Our EDIDs offer nothing above
+            // 3840x2160 (no 4096-wide VIC), so this is a source that
+            // ignored them.
+            crate::drivers::uart::Uart::new().write_line(&alloc::format!(
+                "camera hdmi: input {w}x{h} is larger than the camera's {CAM_MAX_WIDTH}x{CAM_MAX_HEIGHT}"
+            ));
+            stop_rk3588_hdmi();
             return None;
         }
         return Some((w, h));
@@ -677,64 +1218,351 @@ fn probe_ti_am62x() -> bool {
 
 // ─── Hardware frame capture (stubs — DMA from known MMIO regions) ─────────────
 
-/// Read one frame from the RK3588 ISP DMA output buffer via the
-/// MIPI CSI + D-PHY driver.  Falls back to false if the port is
-/// not active or no new frame is available.
+/// Wait for the next HDMI-RX frame and return its ring buffer (physical =
+/// virtual address, row pitch). Starts the stream on first use. The DMA
+/// does not write that buffer again before the next call. No cache
+/// maintenance here: a CPU reader invalidates, a DMA reader needs none.
 #[allow(unused_variables)]
-fn read_rk3588_hdmi_frame(buf: &mut [u8; CAM_BUF_BYTES], w: usize, h: usize) -> bool {
+fn hdmi_next_slot(w: usize, h: usize, buf_len: usize) -> Option<(usize, usize)> {
     #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
     {
-        use crate::drivers::hdmi_rx_rk3588::{HdmiRx, HdmiRxPixelFormat, HdmiRxState};
+        use crate::drivers::hdmi_rx_rk3588::{HdmiRxPixelFormat, HdmiRxState};
 
-        static mut HDMI_RX: Option<HdmiRx> = None;
-
-        let rx = unsafe {
-            if HDMI_RX.is_none() {
-                HDMI_RX = Some(HdmiRx::new());
-            }
-            HDMI_RX.as_mut().unwrap()
-        };
+        let rx = hdmi_rx();
 
         if !rx.probe() {
-            return false;
+            hdmi_fail(HdmiFail::NoReceiver, 0);
+            return None;
+        }
+        // Normally still held since open; re-taken after a release (owner
+        // token, 2026-12-16). Refused while detection holds the receiver.
+        if !take_rk3588_hdmi(false) {
+            hdmi_fail(HdmiFail::InUse, 0);
+            return None;
         }
 
         rx.set_pixel_format(HdmiRxPixelFormat::Rgb888);
         if rx.state() == HdmiRxState::NoSignal {
-            let fmt = match rx.init() {
-                Ok(v) => v,
-                Err(_) => return false,
-            };
-            if fmt.width as usize != w || fmt.height as usize != h {
-                return false;
+            if let Err(e) = rx.init() {
+                let why = match e {
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::Unsupported => {
+                        HdmiFail::Unsupported
+                    }
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::UnsupportedFormat => {
+                        HdmiFail::NotRgb
+                    }
+                    _ => HdmiFail::InitFailed,
+                };
+                hdmi_fail(why, e as u64);
+                return None;
             }
         }
 
         let fmt = rx.format();
         if fmt.width as usize != w || fmt.height as usize != h {
-            return false;
+            hdmi_fail(
+                HdmiFail::SizeChanged,
+                ((fmt.width as u64) << 32) | ((fmt.height as u64) << 16) | ((w as u64) << 4),
+            );
+            return None;
         }
 
-        rx.set_capture_buffer(buf.as_mut_ptr() as usize);
         let pitch = rx.pitch();
-        if rx.capture_frame().is_err() {
-            return false;
-        }
-        // The DMA pitch is ALIGN(w×bpp, 64) (no hardware stride register);
-        // compact the rows in place when the source width is not 64-aligned
-        // so read_frame() sees packed RGB888.
         let row_bytes = w * 3;
-        if pitch != row_bytes {
-            for row in 1..h {
-                let src_off = row * pitch;
-                let dst_off = row * row_bytes;
-                buf.copy_within(src_off..src_off + row_bytes, dst_off);
-            }
+        if row_bytes * h > buf_len || pitch < row_bytes {
+            hdmi_fail(HdmiFail::TooLarge, (pitch * h) as u64);
+            return None;
         }
-        true
+        // Continuous stream into the camera's own two buffers (2026-12-16).
+        // Board, same day: one DMA enable per read gave only black frames
+        // (the frames right after DMA_EN come out zeroed). The DMA now runs
+        // while the camera is open and writes only `ring`, which nothing
+        // else uses and is never freed (`hdmi_ring`). `stop_rk3588_hdmi`
+        // (close / backend switch) stops it. The shared camera buffer gets
+        // a copy.
+        let started = rx.state() != HdmiRxState::Capturing;
+        let ring = if started {
+            let Some((ring, len)) = hdmi_ring(pitch * h) else {
+                return None;
+            };
+            if let Err(e) = rx.stream_start(ring[0], ring[1], len) {
+                hdmi_fail(HdmiFail::StartFailed, e as u64);
+                return None;
+            }
+            ring
+        } else {
+            match hdmi_ring(pitch * h) {
+                Some((ring, _)) => ring,
+                None => return None,
+            }
+        };
+        // The first frame comes after the six a stream drops (<= 7 frame
+        // times, 292 ms at 24 Hz).
+        let i = match rx.stream_wait(if started { 1000 } else { 250 }) {
+            Ok(i) => i,
+            Err(e) => {
+                let why = match e {
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::NotLocked
+                    | crate::drivers::hdmi_rx_rk3588::HdmiRxError::NoSignal => {
+                        HdmiFail::WaitNotLocked
+                    }
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::Timeout => HdmiFail::WaitTimeout,
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::FifoOverflow => {
+                        HdmiFail::WaitOther
+                    }
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::Unsupported => {
+                        HdmiFail::Unsupported
+                    }
+                    crate::drivers::hdmi_rx_rk3588::HdmiRxError::UnsupportedFormat => {
+                        HdmiFail::NotRgb
+                    }
+                };
+                hdmi_fail(why, u64::from(rx.stream_frames()));
+                return None;
+            }
+        };
+        HDMI_FRAMES_OK.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        HDMI_LAST_READ_MS.store(
+            crate::kernel::wallclock::monotonic_ms(),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        let src = ring[i];
+        for (slot, v) in HDMI_LAST_FRAME.iter().zip([src, pitch, w, h]) {
+            slot.store(v, core::sync::atomic::Ordering::Relaxed);
+        }
+        Some((src, pitch))
     }
     #[cfg(not(all(feature = "hdmi-rx", feature = "soc-rk3588")))]
-    false
+    None
+}
+
+/// The source changed its mode under an open HDMI camera (2026-12-18,
+/// owner request: the screen follows the input when the source changes).
+/// Until this date the first read after the change re-locked the receiver
+/// and every read from then on failed `SizeChanged`, so `camera stream`
+/// ended with "no frames". Called after a read that gave no frame: when the
+/// receiver is locked to another size than the camera holds, the camera
+/// takes the new size and rate, and the next read delivers it. A camera
+/// opened at the source's own size changes its frame size with it (as a
+/// USB camera's can); one opened at an operator size keeps that size
+/// (`read_frame` scales). The ring is always sized for the largest frame
+/// (`hdmi_ring`), so no buffer changes. BOARD-UNVERIFIED.
+#[allow(unused_variables)]
+fn hdmi_adopt_source_size(s: &mut CameraState) {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        let rx = hdmi_rx();
+        if rx.state() == crate::drivers::hdmi_rx_rk3588::HdmiRxState::NoSignal {
+            return;
+        }
+        let f = rx.format();
+        let (nw, nh) = (f.width as usize, f.height as usize);
+        if (nw, nh) == (s.src_w, s.src_h)
+            || nw < 16
+            || nh < 16
+            || nw > CAM_MAX_WIDTH
+            || nh > CAM_MAX_HEIGHT
+        {
+            return;
+        }
+        let own_size = s.width == s.src_w && s.height == s.src_h;
+        let own_rate = s.fps == s.src_fps;
+        (s.src_w, s.src_h) = (nw, nh);
+        if own_size {
+            (s.width, s.height) = (nw, nh);
+        }
+        if f.refresh_mhz > 0 {
+            let rate = f.refresh_mhz.div_ceil(1000).max(1);
+            s.fps = if own_rate { rate } else { s.fps.min(rate) };
+            s.src_fps = rate;
+        }
+    }
+}
+
+/// One HDMI-RX frame where the receiver's DMA left it: B,G,R bytes
+/// (`hdmi_rx_rk3588::RGB888_STORE_IS_BGR`), `pitch` bytes a row, valid
+/// until the next HDMI read.
+#[derive(Clone, Copy, Debug)]
+pub struct HdmiSlot {
+    pub phys: usize,
+    pub pitch: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// The camera is open on the HDMI-RX backend.
+pub fn hdmi_open() -> bool {
+    // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
+    let s = unsafe { CAMERA.state_mut() };
+    s.is_open && s.backend == CameraBackend::Rk3588HdmiRx
+}
+
+/// The HDMI camera delivers the source's own size, so a DMA reader may show
+/// the receiver's buffer as it is ([`read_hdmi_slot`]); false when the
+/// operator set another size (those frames exist only as `read_frame`'s
+/// scaled copy).
+pub fn hdmi_at_source_size() -> bool {
+    // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
+    let s = unsafe { CAMERA.state_mut() };
+    hdmi_open() && s.width == s.src_w && s.height == s.src_h
+}
+
+/// The next HDMI frame WITHOUT copying it into the camera buffer, for a
+/// DMA reader (RGA2 in `camera stream`, 2026-12-17: the CPU copy + R/B swap
+/// of a 4K frame cost ~23 ms, holding the stream at 30 of the source's
+/// 60 fps). `None` when the camera is not open on the HDMI backend or no
+/// frame came. `read_frame()` callers still get the copied R,G,B buffer.
+pub fn read_hdmi_slot() -> Option<HdmiSlot> {
+    // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
+    let s = unsafe { CAMERA.state_mut() };
+    if !s.is_open || s.backend != CameraBackend::Rk3588HdmiRx {
+        return None;
+    }
+    let (w, h) = (s.src_w, s.src_h);
+    let Some((phys, pitch)) = hdmi_next_slot(w, h, CAM_BUF_BYTES) else {
+        hdmi_adopt_source_size(s);
+        return None;
+    };
+    s.frame_counter = s.frame_counter.wrapping_add(1);
+    s.frames_captured = s.frames_captured.saturating_add(1);
+    // The `camera status` sample line once every 64 frames: it needs an
+    // invalidate of the whole frame (ms at 4K), the stream does not.
+    if s.frames_captured % 64 == 1 {
+        crate::arch::aarch64::invalidate_data_cache_range(phys, phys + pitch * h);
+        // Safety: as in `read_rk3588_hdmi_frame` - the ring buffer belongs
+        // to the camera alone, identity mapped, not rewritten before the
+        // next read.
+        let frame = unsafe { core::slice::from_raw_parts(phys as *const u8, pitch * h) };
+        #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+        hdmi_frame_check(frame, pitch, w, h);
+    }
+    VIEW_PHYS.store(phys, Ordering::Relaxed);
+    VIEW_PITCH.store(pitch, Ordering::Relaxed);
+    VIEW_DIMS.store(((w as u64) << 32) | h as u64, Ordering::Relaxed);
+    VIEW_TICKS.store(crate::arch::aarch64::counter_value(), Ordering::Relaxed);
+    VIEW_SEQ.fetch_add(1, Ordering::Release);
+    Some(HdmiSlot {
+        phys,
+        pitch,
+        width: w,
+        height: h,
+    })
+}
+
+// The frame `read_hdmi_slot` handed out last, for a second reader that
+// must not read the camera itself (2026-12-19: the detector's `source=view`
+// analyses the picture an app is already showing; the receiver has one
+// owner, and a second read would take frames away from the viewer).
+static VIEW_SEQ: AtomicU64 = AtomicU64::new(0);
+static VIEW_PHYS: AtomicUsize = AtomicUsize::new(0);
+static VIEW_PITCH: AtomicUsize = AtomicUsize::new(0);
+static VIEW_DIMS: AtomicU64 = AtomicU64::new(0);
+static VIEW_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// See [`view_slot`].
+#[derive(Clone, Copy)]
+pub struct ViewSlot {
+    /// Counts the frames handed out; never 0.
+    pub seq: u64,
+    pub phys: usize,
+    pub pitch: usize,
+    pub width: usize,
+    pub height: usize,
+    /// Counter value (`CNTVCT`) when the viewer took the frame.
+    pub ticks: u64,
+}
+
+/// The HDMI frame the viewer took last: B,G,R rows of `pitch` bytes in the
+/// camera's capture ring.  `None` when the camera is not open on the HDMI
+/// input or no frame was handed out yet.
+///
+/// The memory is the ring's (never freed), so reading it is always safe;
+/// its CONTENT is that frame only until the receiver writes the buffer
+/// again, which starts no earlier than the viewer's next read.  A reader
+/// that takes longer than that may see rows of the following frame.
+pub fn view_slot() -> Option<ViewSlot> {
+    if !hdmi_open() {
+        return None;
+    }
+    let seq = VIEW_SEQ.load(Ordering::Acquire);
+    let dims = VIEW_DIMS.load(Ordering::Relaxed);
+    let phys = VIEW_PHYS.load(Ordering::Relaxed);
+    if seq == 0 || phys == 0 {
+        return None;
+    }
+    Some(ViewSlot {
+        seq,
+        phys,
+        pitch: VIEW_PITCH.load(Ordering::Relaxed),
+        width: (dims >> 32) as usize,
+        height: (dims & 0xFFFF_FFFF) as usize,
+        ticks: VIEW_TICKS.load(Ordering::Relaxed),
+    })
+}
+
+/// Next HDMI frame copied into the camera buffer as packed R,G,B.
+#[allow(unused_variables)]
+fn read_rk3588_hdmi_frame(buf: &mut [u8; CAM_BUF_BYTES], w: usize, h: usize) -> bool {
+    // The receiver delivers the source's size; `w` x `h` is what the camera
+    // was opened at (the same, or the operator's size, 2026-12-17).
+    let (sw, sh) = {
+        let s = CAMERA.state_ref();
+        (s.src_w, s.src_h)
+    };
+    let Some((src, pitch)) = hdmi_next_slot(sw, sh, buf.len()) else {
+        // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
+        hdmi_adopt_source_size(unsafe { CAMERA.state_mut() });
+        return false;
+    };
+    // The CPU never writes the ring after `hdmi_ring` cleaned it, so an
+    // invalidate only drops lines fetched before the DMA wrote.
+    crate::arch::aarch64::invalidate_data_cache_range(src, src + pitch * sh);
+    // Safety: `src..src + HDMI_RING_BYTES` belongs to the ring alone
+    // (`hdmi_ring`), identity mapped; the DMA does not write buffer `i`
+    // before the next `stream_poll` programs it again.
+    let frame = unsafe { core::slice::from_raw_parts(src as *const u8, pitch * sh) };
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    hdmi_frame_check(frame, pitch, sw, sh);
+    if (w, h) != (sw, sh) {
+        // Operator size: scale + R/B swap + pitch removal in one pass over
+        // the worker pool. Board-unverified.
+        #[cfg(feature = "micropython")]
+        return crate::kernel::img_ffi::resize_bgr_to_rgb_into(frame, pitch, sw, sh, w, h, buf);
+        // No worker-pool glue in this build: one serial pass.
+        #[cfg(not(feature = "micropython"))]
+        {
+            crate::kernel::img_ops::resize_bgr_to_rgb_rows(
+                frame,
+                pitch,
+                sw,
+                sh,
+                w,
+                h,
+                0,
+                h,
+                &mut buf[..w * h * 3],
+            );
+            return true;
+        }
+    }
+    let row_bytes = w * 3;
+    // The DMA pitch is ALIGN(w×bpp, 64) (no hardware stride register):
+    // copy row by row so read_frame() sees packed RGB888. 2026-12-17:
+    // one copy when the pitch is the row (every width whose w*3 is a
+    // multiple of 64: 3840, 1920, 1280), 24.9 MB at 4K. The receiver
+    // stores B,G,R (`hdmi_rx_rk3588::RGB888_STORE_IS_BGR`, board the
+    // same day), so the copy swaps red and blue on the way (NEON).
+    if pitch == row_bytes {
+        crate::kernel::img_ops::swap_rb(&frame[..row_bytes * h], &mut buf[..row_bytes * h]);
+    } else {
+        for row in 0..h {
+            crate::kernel::img_ops::swap_rb(
+                &frame[row * pitch..row * pitch + row_bytes],
+                &mut buf[row * row_bytes..(row + 1) * row_bytes],
+            );
+        }
+    }
+    true
 }
 
 /// Read one frame from the RK3588 ISP DMA output buffer via the

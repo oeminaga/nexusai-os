@@ -82,6 +82,9 @@ CAPS = {
     # 2026-12-06: message channel on a medical listener (mllp / ieee11073 /
     # dicom `open()`); the operator switch `medstream enable` must also be on.
     "med-stream": 12,
+    # 2026-12-19: the Bluetooth radio from a script (`bluetooth` module);
+    # the Admin switch `bt on` must also be on, pairing is never a script's.
+    "bluetooth": 13,
 }
 
 

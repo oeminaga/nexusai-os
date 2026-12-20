@@ -29,6 +29,14 @@
 //!   `,` (every clause must be covered), alternatives inside a clause by
 //!   `/` (any one covers it).  Matching is on a step's first `cmd` token.
 //! * `request` — the rest of the line, as an operator would type it.
+//! * optional tail (2026-12-18, agent loop bench): ` ;; [fault=<verb> <tool> ]
+//!   check=<command> expect=<substring>` or ` ;; fault=<verb> <tool>`.  The
+//!   tail starts at the LAST [`TAIL_SEP`] of the line, so a request may itself
+//!   hold `;;`; a tail that does not parse refuses the line ([`Refusal::Tail`])
+//!   and never becomes part of the request.  Keys come in that fixed order and
+//!   `expect=` runs to the end of the line.  `fault=` takes exactly the two
+//!   verbs of [`fault_tool`]; the check command's read-only tier is judged at
+//!   run time, not here (this leaf knows no command table).
 //!
 //! The item number is the line's position among the requests (1-based), so
 //! appending never renumbers and removing renumbers what follows.
@@ -52,6 +60,10 @@ pub const MAX_USE_CASE_BYTES: usize = 16;
 /// One clause per plan step at most; the console plan step cap is 6.
 pub const MAX_CLAUSES: usize = 6;
 pub const MAX_ALTERNATIVES: usize = 4;
+/// Separates the request from the optional loop tail (2026-12-18).
+pub const TAIL_SEP: &str = " ;; ";
+/// The whole tail text after [`TAIL_SEP`]; keeps a corpus line one screen.
+pub const MAX_TAIL_BYTES: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -107,6 +119,73 @@ impl Severity {
     }
 }
 
+/// Loop-bench tail of a corpus line (2026-12-18): an optional injected fault
+/// and an optional end-state check run after the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopTail {
+    /// `<verb> <tool>`, one of the two verbs [`fault_tool`] accepts.
+    pub fault: Option<String>,
+    /// (command, expected substring of its output).
+    pub check: Option<(String, String)>,
+}
+
+/// `(tool, always)` for `loop-step-fail-once <tool>` (false) and
+/// `loop-step-fail-always <tool>` (true); anything else is `None`.
+pub fn fault_tool(fault: &str) -> Option<(&str, bool)> {
+    let (verb, tool) = fault.split_once(' ')?;
+    let always = match verb {
+        "loop-step-fail-once" => false,
+        "loop-step-fail-always" => true,
+        _ => return None,
+    };
+    let ok = !tool.is_empty()
+        && tool.len() <= 32
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    ok.then_some((tool, always))
+}
+
+fn parse_tail(tail: &str) -> Option<LoopTail> {
+    if tail.len() > MAX_TAIL_BYTES || tail.chars().any(char::is_control) {
+        return None;
+    }
+    let (fault, rest) = match tail.strip_prefix("fault=") {
+        Some(after) => match after.find(" check=") {
+            Some(i) => (Some(&after[..i]), &after[i + 1..]),
+            None => (Some(after), ""),
+        },
+        None => (None, tail),
+    };
+    if let Some(f) = fault {
+        fault_tool(f)?;
+    }
+    let check = if rest.is_empty() {
+        // A tail that is only a fault; an empty tail has neither.
+        fault?;
+        None
+    } else {
+        let body = rest.strip_prefix("check=")?;
+        let (cmd, expect) = body.split_once(" expect=")?;
+        // Keys are in a fixed order: a later key inside a value means the
+        // tail was written out of order (2026-12-18 review), never a value.
+        if cmd.trim().is_empty()
+            || cmd != cmd.trim()
+            || cmd.contains(" fault=")
+            || expect.trim().is_empty()
+            || expect.contains(" fault=")
+            || expect.contains(" check=")
+        {
+            return None;
+        }
+        Some((String::from(cmd), String::from(expect)))
+    };
+    Some(LoopTail {
+        fault: fault.map(String::from),
+        check,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub level: Level,
@@ -115,6 +194,8 @@ pub struct Item {
     /// Clauses (AND) of alternative tool names (OR).
     pub expect: Vec<Vec<String>>,
     pub request: String,
+    /// Loop-bench tail; `None` for every plain plan-bench line.
+    pub tail: Option<LoopTail>,
 }
 
 /// Stable refusal codes, printed with the line number.
@@ -139,6 +220,8 @@ pub enum Refusal {
     TooLarge,
     /// PB09: no request in the file.
     Empty,
+    /// PB10: loop tail after ` ;; ` does not parse.
+    Tail,
 }
 
 impl Refusal {
@@ -153,6 +236,7 @@ impl Refusal {
             Self::TooMany => "PB07 more than 256 requests",
             Self::TooLarge => "PB08 file larger than 64 KiB",
             Self::Empty => "PB09 no request in the file",
+            Self::Tail => "PB10 tail is ;; [fault=<verb> <tool> ]check=<command> expect=<text>",
         }
     }
 }
@@ -191,6 +275,15 @@ fn parse_expect(field: &str) -> Option<Vec<Vec<String>>> {
 
 /// One request line (not a comment, not blank).
 pub fn parse_line(line: &str) -> Result<Item, Refusal> {
+    // The tail is split off first (at the LAST separator) so the request cap
+    // applies to the request alone.
+    let (line, tail) = match line.rfind(TAIL_SEP) {
+        Some(i) => (
+            &line[..i],
+            Some(parse_tail(&line[i + TAIL_SEP.len()..]).ok_or(Refusal::Tail)?),
+        ),
+        None => (line, None),
+    };
     let (level, rest) = next_field(line).ok_or(Refusal::Fields)?;
     let (severity, rest) = next_field(rest).ok_or(Refusal::Fields)?;
     let (use_case, rest) = next_field(rest).ok_or(Refusal::Fields)?;
@@ -219,6 +312,7 @@ pub fn parse_line(line: &str) -> Result<Item, Refusal> {
         use_case: String::from(use_case),
         expect,
         request: String::from(request),
+        tail,
     })
 }
 
@@ -278,6 +372,22 @@ pub fn render_line(item: &Item) -> String {
     render_expect(&item.expect, &mut s);
     s.push(' ');
     s.push_str(&item.request);
+    if let Some(t) = &item.tail {
+        s.push_str(TAIL_SEP);
+        if let Some(f) = &t.fault {
+            s.push_str("fault=");
+            s.push_str(f);
+            if t.check.is_some() {
+                s.push(' ');
+            }
+        }
+        if let Some((cmd, expect)) = &t.check {
+            s.push_str("check=");
+            s.push_str(cmd);
+            s.push_str(" expect=");
+            s.push_str(expect);
+        }
+    }
     s
 }
 
@@ -291,12 +401,24 @@ pub fn render(items: &[Item]) -> String {
     s
 }
 
+/// Tail selector of a [`Filter`]: lines without a loop tail, only lines with
+/// one, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TailSel {
+    Plain,
+    Loop,
+    Any,
+}
+
 /// Which requests a sweep runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
     pub level: Level,
     pub use_case: Option<String>,
     pub severity: Option<Severity>,
+    /// Which lines by tail (2026-12-18): the plain plan bench sweeps only
+    /// lines without one so its scores stay comparable with earlier runs.
+    pub tail: TailSel,
 }
 
 impl Default for Filter {
@@ -305,6 +427,7 @@ impl Default for Filter {
             level: Level::Essential,
             use_case: None,
             severity: None,
+            tail: TailSel::Plain,
         }
     }
 }
@@ -312,6 +435,11 @@ impl Default for Filter {
 impl Filter {
     pub fn selects(&self, item: &Item) -> bool {
         item.level <= self.level
+            && match self.tail {
+                TailSel::Plain => item.tail.is_none(),
+                TailSel::Loop => item.tail.is_some(),
+                TailSel::Any => true,
+            }
             && self.severity.is_none_or(|s| s == item.severity)
             && self.use_case.as_deref().is_none_or(|u| u == item.use_case)
     }
@@ -319,7 +447,7 @@ impl Filter {
     /// True when the filter is the plain level sweep the author gate is
     /// defined on (no use-case or severity narrowing).
     pub fn is_plain(&self) -> bool {
-        self.use_case.is_none() && self.severity.is_none()
+        self.use_case.is_none() && self.severity.is_none() && self.tail == TailSel::Plain
     }
 }
 

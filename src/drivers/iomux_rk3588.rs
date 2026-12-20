@@ -24,8 +24,10 @@ const BUS_IOC: usize = 0x8000;
 /// slots are `(0, 0)`.
 ///
 /// * Banks 1-4: one BUS_IOC write at `0x8000 + bank*0x20 + (pin/4)*4`, 4-bit
-///   field at `(pin%4)*4` (matches `enable_i2c6m3_pins` 0x8088 and
-///   `enable_i2s1m0_pins` 0x8080/0x808C for bank 4).
+///   field at `(pin%4)*4` (matches the former `enable_i2c6m3_pins` 0x8088
+///   and the former `enable_i2s1m0_pins` playback pads 0x8080/0x808C for
+///   bank 4; since 2026-12-16
+///   `cru_rk3588::apply_pads` drives the board-table pads through here).
 /// * Bank 0, pins B4..D7 (12..31): mainline split iomux. `func < 8` -> one
 ///   PMU2_IOC write at `0x4000 + (pin/4)*4 - 0xC` (see `enable_i2c0m2_pins`);
 ///   `func >= 8` -> PMU2 route marker 8 plus BUS_IOC write of `func`

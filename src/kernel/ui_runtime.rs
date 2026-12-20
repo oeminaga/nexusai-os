@@ -28,6 +28,7 @@ use alloc::vec::Vec;
 use super::ui_frame::{Frame, FrameError};
 use super::ui_layout::{Layout, Rect};
 use super::ui_markup::{list_items, Doc, Handler, Kind, MAX_TEXT_BYTES, VIEW3D_MODELS};
+use super::ui_overlay::{self, Overlay};
 use super::ui_view3d::{self, Mesh, View, PITCH_MAX, ZOOM_MAX, ZOOM_MIN};
 
 // ESC..ENTER are `pub` for the medical `fluid_balance` input, which the
@@ -167,6 +168,8 @@ pub struct App {
     meshes: Vec<Option<Mesh>>,
     /// Latest picture of each `camera` node (`None` until a script pushes one).
     frames: Vec<Option<Frame>>,
+    /// Shapes a script put over each `camera` node (2026-12-18).
+    overlays: Vec<Option<Overlay>>,
     /// The `view3d` a held press is rotating, and the pointer position the
     /// rotation has been applied up to.
     grab: Option<(usize, i32, i32)>,
@@ -310,6 +313,19 @@ impl App {
         App {
             meshes,
             frames,
+            // `camera overlay="..."`: the document's own drawing.  The
+            // engine refused the window before this if it does not parse.
+            overlays: doc
+                .nodes
+                .iter()
+                .map(|nd| {
+                    (nd.kind == Kind::Camera)
+                        .then(|| nd.attr("overlay"))
+                        .flatten()
+                        .and_then(|src| ui_overlay::parse(src).ok())
+                        .filter(|ov| !ov.shapes.is_empty())
+                })
+                .collect(),
             grab: None,
             focus: focusables.first().copied(),
             initial: state.clone(),
@@ -332,6 +348,16 @@ impl App {
 
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    /// Lay the window out again (2026-12-17: the display changed size under
+    /// an open window - an HDMI re-probe, `hdmi mode`, `camera follow`).
+    /// Widget state, focus and values are kept; a pointer grab made against
+    /// the old rectangles is dropped, and the next frame is a full redraw.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.grab = None;
+        self.full_redraw = true;
     }
 
     pub fn focus(&self) -> Option<usize> {
@@ -763,6 +789,11 @@ impl App {
         self.frames.get(idx)?.as_ref()
     }
 
+    /// The drawing over `camera` node `idx`, for a renderer.
+    pub fn overlay(&self, idx: usize) -> Option<&Overlay> {
+        self.overlays.get(idx)?.as_ref()
+    }
+
     /// True while a press is holding a `view3d` (the engine sends `Drag` /
     /// `Release` only then).
     pub fn dragging(&self) -> bool {
@@ -1049,7 +1080,19 @@ impl App {
             return self.view3d_command(idx, value);
         }
         if kind == Kind::Camera {
-            // The only word: drop the picture.  Pixels arrive via `set_frame`.
+            // `overlay:<shapes>` (2026-12-18, `app.overlay` in `ui.py`):
+            // replace the drawing over the picture; nothing after the colon
+            // removes it.  A description the parser refuses changes nothing.
+            if let Some(src) = value.strip_prefix("overlay:") {
+                let Ok(ov) = ui_overlay::parse(src) else {
+                    return bad;
+                };
+                self.overlays[idx] = (!ov.shapes.is_empty()).then_some(ov);
+                self.mark(idx);
+                return Ok(());
+            }
+            // The only other word: drop the picture.  Pixels arrive via
+            // `set_frame` (or by themselves with `src=`).
             if value != "clear" {
                 return bad;
             }

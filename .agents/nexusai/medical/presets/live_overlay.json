@@ -1,0 +1,14 @@
+{
+ "summary": "Live HDMI or camera input with a fixed demo overlay (grid, centre cross, labelled region, caption) over the whole screen.",
+ "keywords": [
+  "overlay",
+  "live",
+  "hdmi",
+  "input",
+  "camera",
+  "picture"
+ ],
+ "family": "ultrasound",
+ "required": [],
+ "demo_scenario": "icu"
+}

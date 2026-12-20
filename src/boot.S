@@ -270,7 +270,7 @@ __exception_vectors_start:
     .balign 128
     b exception_no_recover_entry
     .balign 128
-    b exception_no_recover_entry
+    b serror_current_el_spx_entry
 
     // ── Lower EL using AArch64 ──
     // 0x400: Synchronous (SVC from EL0)
@@ -299,6 +299,27 @@ __exception_vectors_start:
     // 0x780: SError
     .balign 128
     b exception_no_recover_entry
+
+// 2026-12-19 (5 Plus board): a masked, pending SError is fatal the moment
+// the kernel makes an SMC - BL31 tries to hand the abort back to EL1, EL1
+// keeps it masked, and after 100 rounds BL31 panics ("PANIC at PC" inside
+// sync_exception_aarch64).  `arch::aarch64::drain_pending_serror` arms
+// SERROR_DRAIN_ARMED, unmasks A for one instruction and lands here: record
+// the syndrome, disarm, return.  Not armed = the fatal path, as before.
+serror_current_el_spx_entry:
+    stp     x16, x17, [sp, #-16]!
+    ldr     x16, =SERROR_DRAIN_ARMED
+    ldr     w17, [x16]
+    cbz     w17, 1f
+    str     wzr, [x16]
+    mrs     x17, esr_el1
+    ldr     x16, =SERROR_DRAIN_ESR
+    str     x17, [x16]
+    ldp     x16, x17, [sp], #16
+    eret
+1:
+    ldp     x16, x17, [sp], #16
+    b       exception_no_recover_entry
 
 exception_no_recover_entry:
     stp     x16, x17, [sp, #-32]!

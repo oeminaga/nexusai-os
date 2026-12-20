@@ -58,7 +58,7 @@ use super::agent_manifest::{
 };
 use super::agent_policy::{Policy, Refusal};
 use super::agent_router::{build_index, Index, RouteSet};
-use super::package_file::{AgentSpec, Package, PackageError};
+use super::package_file::{AgentSpec, NamedPlaybook, Package, PackageError, Play};
 
 /// On-device root of the agentic data tree (spec §4.1).
 pub const ROOT: &str = "/etc/agentic";
@@ -110,6 +110,14 @@ pub struct Registry {
     /// The agent an operator selected with `agent use` — RAM only, gone at
     /// reboot (owner decision 2026-12-06).
     pub active: Option<ActiveAgent>,
+    /// Playbooks the model drafted from an operator's instruction and a
+    /// person saved (`agent playbook save`, 2026-12-17), sorted by name.
+    /// The DEFAULT agent follows them; a packaged agent never does.
+    pub local_playbooks: Vec<NamedPlaybook>,
+    /// Stored local playbooks that no longer fit (a play's item is gone).
+    pub skipped_playbooks: Vec<String>,
+    /// Messages on the packages' agent channels (2026-12-17), RAM only.
+    pub bus: super::agent_channel::Bus,
 }
 
 /// One installed package.  `signed` = its manifest carried a valid
@@ -127,6 +135,8 @@ pub struct ActiveAgent {
     pub spec: AgentSpec,
     pub policy: Option<Policy>,
     pub prompt: Option<String>,
+    /// Inline plays, then each named playbook's (resolved at `agent use`).
+    pub plays: Vec<Play>,
 }
 
 /// A failed load: a static reason for the boot line plus the offending
@@ -175,6 +185,9 @@ impl Registry {
             skipped_packages: Vec::new(),
             skipped_signed: Vec::new(),
             active: None,
+            local_playbooks: Vec::new(),
+            skipped_playbooks: Vec::new(),
+            bus: super::agent_channel::Bus::new(),
         }
     }
 
@@ -417,6 +430,79 @@ impl Registry {
                 });
             }
         }
+        // Agents and channels (2026-12-17).  Agent and channel names are
+        // device-wide: a channel's permission names one agent, so a second
+        // package may not bring an agent of the same name.  An agent a
+        // channel names from elsewhere must be installed now.
+        let others = || self.packages.iter().filter(|p| p.pkg.name != pkg.name);
+        if pkg
+            .agents
+            .iter()
+            .any(|a| others().any(|o| o.pkg.agents.iter().any(|b| b.name == a.name)))
+        {
+            return Err("agent name taken");
+        }
+        if pkg
+            .channels
+            .iter()
+            .any(|c| others().any(|o| o.pkg.channel_named(&c.name).is_some()))
+        {
+            return Err("channel name taken");
+        }
+        for n in pkg.external_agents() {
+            if !others().any(|o| o.pkg.agents.iter().any(|a| a.name == n)) {
+                return Err("a channel names an agent that is not installed");
+            }
+        }
+        // An upgrade may not drop an agent another package's channel names.
+        if let Some(o) = old {
+            for a in &o.agents {
+                if !pkg.agents.iter().any(|n| n.name == a.name)
+                    && others().any(|u| u.pkg.channel_names_agent(&a.name))
+                {
+                    return Err("an agent this version removes is named by a channel");
+                }
+            }
+        }
+        // Playbook libraries (2026-12-17).  Names are device-wide: one
+        // installed package provides each.  The catalog the playbooks are
+        // checked against is the one this package leaves.
+        let other = |n: &str| {
+            self.packages
+                .iter()
+                .filter(|p| p.pkg.name != pkg.name)
+                .find_map(|p| p.pkg.playbook_named(n))
+        };
+        if pkg.playbooks.iter().any(|b| {
+            other(&b.name).is_some() || self.local_playbooks.iter().any(|l| l.name == b.name)
+        }) {
+            return Err("playbook name taken");
+        }
+        for a in &pkg.agents {
+            super::package_file::resolve_plays(a, |n| pkg.playbook_named(n).or_else(|| other(n)))?;
+        }
+        // Another package's agent that follows a playbook of this package
+        // must still be able to run every play of the new version.
+        for user in self.packages.iter().filter(|p| p.pkg.name != pkg.name) {
+            for a in &user.pkg.agents {
+                if !a
+                    .playbooks
+                    .iter()
+                    .any(|n| old.is_some_and(|o| o.playbook_named(n).is_some()))
+                {
+                    continue;
+                }
+                let found = |n: &str| {
+                    user.pkg
+                        .playbook_named(n)
+                        .or_else(|| pkg.playbook_named(n))
+                        .or_else(|| other(n))
+                };
+                if super::package_file::resolve_plays(a, found).is_err() {
+                    return Err("a playbook this version changes or removes is still used");
+                }
+            }
+        }
         if let Some(o) = old {
             let dropped = o
                 .tools
@@ -479,6 +565,36 @@ impl Registry {
         if self.active.as_ref().is_some_and(|a| a.package == name) {
             self.active = None;
         }
+        self.retain_channels();
+    }
+
+    /// Forget the messages of every channel no installed package declares.
+    fn retain_channels(&mut self) {
+        let keep: Vec<String> = self
+            .packages
+            .iter()
+            .flat_map(|p| p.pkg.channels.iter().map(|c| c.name.clone()))
+            .collect();
+        let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+        self.bus.retain(&keep);
+    }
+
+    /// The declared channel `name` and its package.
+    pub fn channel(
+        &self,
+        name: &str,
+    ) -> Option<(&InstalledPackage, &super::package_file::ChannelSpec)> {
+        self.packages
+            .iter()
+            .find_map(|p| p.pkg.channel_named(name).map(|c| (p, c)))
+    }
+
+    /// The agent that speaks now: the selected one, else `default`.
+    pub fn speaker(&self) -> String {
+        self.active.as_ref().map_or_else(
+            || String::from(super::package_file::DEFAULT_AGENT),
+            |a| a.spec.name.clone(),
+        )
     }
 
     /// Put a CHECKED package into the catalog, replacing an installed one
@@ -504,6 +620,72 @@ impl Registry {
             .unwrap_or_else(|i| i);
         self.packages.insert(at, InstalledPackage { pkg, signed });
         Ok(())
+    }
+
+    /// Every play of the local playbooks, in name order (the default
+    /// agent's playbook).
+    pub fn local_plays(&self) -> Vec<Play> {
+        self.local_playbooks
+            .iter()
+            .flat_map(|b| b.plays.iter().cloned())
+            .collect()
+    }
+
+    /// May local playbook `b` be saved (replacing one of the same name)?
+    /// Every `do` must be a tool or skill of this device, the name must not
+    /// be a package's playbook, and the default agent's plays stay at most
+    /// [`super::package_file::MAX_AGENT_PLAYS`].
+    pub fn local_playbook_check(&self, b: &NamedPlaybook) -> Result<(), &'static str> {
+        if self
+            .packages
+            .iter()
+            .any(|p| p.pkg.playbook_named(&b.name).is_some())
+        {
+            return Err("playbook name taken by a package");
+        }
+        for pl in &b.plays {
+            if self.find(&pl.run).is_none() && !self.skills.iter().any(|s| s.name == pl.run) {
+                return Err("a play names a tool or skill this device does not have");
+            }
+        }
+        let others: usize = self
+            .local_playbooks
+            .iter()
+            .filter(|o| o.name != b.name)
+            .map(|o| o.plays.len())
+            .sum();
+        if others + b.plays.len() > super::package_file::MAX_AGENT_PLAYS {
+            return Err("the local playbooks would hold more than 16 plays");
+        }
+        Ok(())
+    }
+
+    /// Playbook `name` for an agent of package `own`: that package's own
+    /// first, else the installed library that provides it.
+    pub fn find_playbook(&self, own: &str, name: &str) -> Option<&NamedPlaybook> {
+        self.package(own)
+            .and_then(|p| p.pkg.playbook_named(name))
+            .or_else(|| {
+                self.packages
+                    .iter()
+                    .find_map(|p| p.pkg.playbook_named(name))
+            })
+    }
+
+    /// Every play agent `a` of package `own` follows
+    /// (`package_file::resolve_plays`).
+    pub fn agent_plays(&self, own: &str, a: &AgentSpec) -> Result<Vec<Play>, &'static str> {
+        super::package_file::resolve_plays(a, |n| self.find_playbook(own, n))
+    }
+
+    /// The installed package (other than `except`) with an agent that
+    /// names playbook `name` from outside its own package.
+    pub fn package_using_playbook(&self, name: &str, except: &str) -> Option<&str> {
+        self.packages
+            .iter()
+            .filter(|p| p.pkg.name != except)
+            .find(|p| p.pkg.external_playbooks().contains(&name))
+            .map(|p| p.pkg.name.as_str())
     }
 
     /// The agent `name` of any installed package.
@@ -690,6 +872,10 @@ impl Registry {
         // Packages last, against the finished catalog.  A stored package
         // that no longer fits this image (a name now taken, a tool gone)
         // is left out and listed — it never costs the device its catalog.
+        // Several passes (2026-12-17): a package whose agent follows a
+        // playbook library loads once the library has, whatever the file
+        // order.  Each pass loads at least one package or ends.
+        let mut pending: Vec<(bool, &str, Option<Package>)> = Vec::new();
         for &(path, bytes) in entries {
             let (signed, file) = if let Some(f) = path.strip_prefix(PKG_SIGNED_DIR) {
                 (true, f)
@@ -701,18 +887,62 @@ impl Registry {
             let Some(stem) = file.strip_suffix(".json") else {
                 continue;
             };
-            let loaded = core::str::from_utf8(bytes)
+            let parsed = core::str::from_utf8(bytes)
                 .ok()
                 .and_then(|t| super::package_file::parse(t).ok())
-                .filter(|p| p.name == stem && (signed || !p.needs_signature()))
-                .filter(|p| reg.package(&p.name).is_none())
-                .filter(|p| reg.package_install_check(p).is_ok())
-                .is_some_and(|p| reg.apply_package(p, signed).is_ok());
-            if !loaded {
-                reg.skipped_packages.push(String::from(stem));
-                if signed {
-                    reg.skipped_signed.push(String::from(stem));
+                .filter(|p| p.name == stem && (signed || !p.needs_signature()));
+            pending.push((signed, stem, parsed));
+        }
+        loop {
+            let before = pending.len();
+            let mut i = 0;
+            while i < pending.len() {
+                let fits = pending[i].2.as_ref().is_some_and(|p| {
+                    reg.package(&p.name).is_none() && reg.package_install_check(p).is_ok()
+                });
+                if fits {
+                    let (signed, stem, p) = pending.remove(i);
+                    if let Some(p) = p {
+                        if reg.apply_package(p, signed).is_err() {
+                            pending.push((signed, stem, None));
+                        }
+                    }
+                } else {
+                    i += 1;
                 }
+            }
+            if pending.len() == before {
+                break;
+            }
+        }
+        for (signed, stem, _) in pending {
+            reg.skipped_packages.push(String::from(stem));
+            if signed {
+                reg.skipped_signed.push(String::from(stem));
+            }
+        }
+        // Local playbooks last, against the finished catalog; one that no
+        // longer fits is left out and listed, never fatal.
+        for &(path, bytes) in entries {
+            let Some(stem) = path
+                .strip_prefix(PLAYBOOK_DIR)
+                .and_then(|f| f.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            let parsed = core::str::from_utf8(bytes)
+                .ok()
+                .and_then(|t| super::package_file::parse_local_playbook(t).ok())
+                .filter(|b| b.name == stem && reg.local_playbook_check(b).is_ok());
+            match parsed {
+                Some(b) => {
+                    let at = reg
+                        .local_playbooks
+                        .binary_search_by(|o| o.name.as_str().cmp(&b.name))
+                        .unwrap_or_else(|i| i);
+                    reg.local_playbooks.insert(at, b);
+                }
+                None => reg.skipped_playbooks.push(String::from(stem)),
             }
         }
         reg.rebuild_index();
@@ -723,6 +953,9 @@ impl Registry {
 /// Where installed package manifests are stored under the data root.  The
 /// directory says whether the manifest was signature-checked at install.
 const PKG_SIGNED_DIR: &str = "packages/signed/";
+/// Local playbooks (2026-12-17), kernel-written only
+/// (`fs_write_policy::KERNEL_ONLY_WRITE_DIRS`).
+const PLAYBOOK_DIR: &str = "playbooks/";
 const PKG_UNSIGNED_DIR: &str = "packages/unsigned/";
 
 fn package_rel(name: &str, signed: bool) -> String {
@@ -863,10 +1096,42 @@ pub fn route(request: &str, k_override: Option<usize>) -> Option<RouteSet> {
                     .get(usize::from(i))
                     .is_some_and(|s| a.spec.skills.contains(&s.name))
             });
+            // Playbook triggers (2026-12-17): the item a matching play names
+            // goes to the FRONT of the route, added when BM25 missed it, so
+            // the prompt budget never drops it and the grammar mask allows
+            // it.  Plays are applied last-first, which leaves them in
+            // playbook order at the front.  `do` is one of the agent's own
+            // names (package_file::parse_playbook), so this never widens the
+            // agent's catalog.
+        }
+        // The default agent follows the local playbooks (2026-12-17).
+        let plays = match &r.active {
+            Some(a) => a.plays.clone(),
+            None => r.local_plays(),
+        };
+        let hits: Vec<&str> = super::package_file::plays_for(&plays, request)
+            .map(|p| p.run.as_str())
+            .collect();
+        for run in hits.iter().rev() {
+            if let Some(i) = r.tools.iter().position(|t| t.name == *run) {
+                pin_front(&mut rs.tools, i);
+            } else if let Some(i) = r.skills.iter().position(|s| s.name == *run) {
+                pin_front(&mut rs.skills, i);
+            }
         }
         Some(rs)
     })
     .flatten()
+}
+
+/// Move registry index `i` to the front of a route list (added if absent).
+/// Indices past `u16` cannot be in a route and are left alone.
+fn pin_front(list: &mut Vec<u16>, i: usize) {
+    let Ok(i) = u16::try_from(i) else {
+        return;
+    };
+    list.retain(|&x| x != i);
+    list.insert(0, i);
 }
 
 /// The tool to run for `request` without planning (`Index::sole_full_match`),
@@ -918,6 +1183,69 @@ pub fn clause_steps(request: &str) -> Vec<(String, String)> {
                     && clause.chars().all(|c| !c.is_control() && c != ';');
                 (t.clause_arg && arg_ok)
                     .then(|| (t.name.clone(), alloc::format!("{} {clause}", t.name)))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Step pins for a model-written plan (2026-12-18; see
+/// `agent_router::Index::settled_actions` and `agent_router::
+/// set_plan_step_pins`): per action clause, the name of the tool the step
+/// must invoke, or `None`.  Only a plan-step tool that sends nothing off
+/// the device and that the prompt LISTS (`shown`) is pinned -- the same
+/// per-tool rules as [`clause_steps`], which appends exactly these tools to
+/// a plan that omits them.  The argument of an argument tool stays the
+/// author's.
+pub fn plan_step_pins(request: &str, shown: &super::agent_router::RouteSet) -> Vec<Option<String>> {
+    with(|r| {
+        let Some(idx) = r.index.as_ref() else {
+            return Vec::new();
+        };
+        let required = |t: u16| {
+            r.tools
+                .get(usize::from(t))
+                .is_some_and(|t| t.parameters.iter().any(|p| p.required))
+        };
+        idx.settled_actions(request, &required)
+            .into_iter()
+            .map(|pin| {
+                let i = pin.filter(|i| shown.tools.contains(i))?;
+                let t = r.tools.get(usize::from(i))?;
+                (t.plan_step && !t.egress).then(|| t.name.clone())
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Per action clause of `request`, the command head (the `cli_template`
+/// text before its first `{`, trimmed) of the tool that SETTLES the clause,
+/// or `None` (2026-12-18, final review I2).  Same rule as [`plan_step_pins`]
+/// (`Index::settled_actions`: top candidate is a tool holding every term of
+/// an argument-free clause, `min_hits` for an argument tool; a weak top pick
+/// such as "delete all logs" -> a log-view tool on 1 of 3 terms stays
+/// `None`) WITHOUT the prompt-listing and egress filters: an off-device tool
+/// still settles its clause, the loop just never gets to run it unless the
+/// author plans it.  The step-mode loop calls this to decide that a model
+/// with nothing left to propose has really answered the request
+/// (`loop_bench::every_action_settled`).
+pub fn settled_action_heads(request: &str) -> Vec<Option<String>> {
+    with(|r| {
+        let Some(idx) = r.index.as_ref() else {
+            return Vec::new();
+        };
+        let required = |t: u16| {
+            r.tools
+                .get(usize::from(t))
+                .is_some_and(|t| t.parameters.iter().any(|p| p.required))
+        };
+        idx.settled_actions(request, &required)
+            .into_iter()
+            .map(|pin| {
+                let t = r.tools.get(usize::from(pin?))?;
+                let head = t.cli_template.split('{').next().unwrap_or("").trim();
+                (!head.is_empty()).then(|| String::from(head))
             })
             .collect()
     })
@@ -1201,7 +1529,7 @@ fn list_names(dir: &str, want: crate::kernel::fs::NodeType) -> Result<Vec<String
 fn collect_fs_entries(root: &str) -> Result<Vec<(String, Vec<u8>)>, LoadError> {
     use crate::kernel::fs::NodeType;
     let mut out = Vec::new();
-    for dir in [PKG_SIGNED_DIR, PKG_UNSIGNED_DIR] {
+    for dir in [PKG_SIGNED_DIR, PKG_UNSIGNED_DIR, PLAYBOOK_DIR] {
         let base = format!("{root}/{}", dir.trim_end_matches('/'));
         for name in list_names(&base, NodeType::File)? {
             if let Some(bytes) =
@@ -1735,6 +2063,197 @@ fn remove_skill_of(name: &str, want: SkillOrigin) -> Result<(), &'static str> {
 
 const AUDIT_PACKAGES: &str = "agentic/packages";
 const AUDIT_AGENTS: &str = "agentic/agents";
+const AUDIT_PLAYBOOKS: &str = "agentic/playbooks";
+const AUDIT_CHANNELS: &str = "agentic/channels";
+
+/// Why a channel send or read was refused.
+pub const CH_UNKNOWN: &str = "no such channel";
+pub const CH_NOT_SENDER: &str = "this agent may not send on this channel";
+pub const CH_NOT_RECEIVER: &str = "this agent may not read this channel";
+
+/// Send `text` on `channel` as the selected agent (`default` when none).
+/// Returns `(sender, seq)`.  Audited with the channel, sender, origin and
+/// byte count - never the text.
+pub fn channel_send(
+    channel: &str,
+    text: &str,
+    by_operator: bool,
+    at_ms: u64,
+) -> Result<(String, u64), &'static str> {
+    let mut guard = REGISTRY.lock();
+    let Some(reg) = guard.as_mut() else {
+        return Err("agent registry is not loaded");
+    };
+    let who = reg.speaker();
+    let Some((_, c)) = reg.channel(channel) else {
+        return Err(CH_UNKNOWN);
+    };
+    if !c.send.contains(&who) {
+        return Err(CH_NOT_SENDER);
+    }
+    let seq = reg
+        .bus
+        .send(channel, &who, by_operator, at_ms, text)
+        .map_err(|e| e.reason())?;
+    audit(
+        AUDIT_CHANNELS,
+        format!(
+            "send {channel} from={who} origin={} bytes={} seq={seq}",
+            if by_operator { "operator" } else { "agent" },
+            text.len()
+        )
+        .as_bytes(),
+    );
+    Ok((who, seq))
+}
+
+/// The unread messages of `channel` for the selected agent (`default` when
+/// none); marks them read.  Audited with a count.
+pub fn channel_read(
+    channel: &str,
+) -> Result<(String, super::agent_channel::Delivery), &'static str> {
+    let mut guard = REGISTRY.lock();
+    let Some(reg) = guard.as_mut() else {
+        return Err("agent registry is not loaded");
+    };
+    let who = reg.speaker();
+    let Some((_, c)) = reg.channel(channel) else {
+        return Err(CH_UNKNOWN);
+    };
+    if !c.receive.contains(&who) {
+        return Err(CH_NOT_RECEIVER);
+    }
+    let d = reg.bus.read(channel, &who);
+    audit(
+        AUDIT_CHANNELS,
+        format!(
+            "read {channel} by={who} messages={} lost={}",
+            d.messages.len(),
+            d.lost
+        )
+        .as_bytes(),
+    );
+    Ok((who, d))
+}
+
+/// Every message `channel` holds, for a person at the console (moves no
+/// cursor).  None = no such channel.
+pub fn channel_peek(channel: &str) -> Option<Vec<super::agent_channel::Message>> {
+    with(|r| r.channel(channel).map(|_| r.bus.peek(channel))).flatten()
+}
+
+/// One line per declared channel: package, who sends, who reads, messages
+/// held, and the unread count of the agent speaking now when it may read.
+pub fn channel_lines(out: &mut String) -> usize {
+    with(|r| {
+        let who = r.speaker();
+        let mut n = 0usize;
+        for p in &r.packages {
+            for c in &p.pkg.channels {
+                out.push_str(&format!(
+                    "{} package={} send={} receive={} held={}",
+                    c.name,
+                    p.pkg.name,
+                    c.send.join(","),
+                    c.receive.join(","),
+                    r.bus.held(&c.name)
+                ));
+                if c.receive.contains(&who) {
+                    out.push_str(&format!(" unread({who})={}", r.bus.unread(&c.name, &who)));
+                }
+                out.push_str(&format!(" - {}\n", c.description));
+                n += 1;
+            }
+        }
+        n
+    })
+    .unwrap_or(0)
+}
+
+/// `(channel, unread)` for every channel the agent speaking now may read
+/// and has unread messages on - printed when an agent is selected.
+pub fn unread_for_speaker() -> Vec<(String, usize)> {
+    with(|r| {
+        let who = r.speaker();
+        r.packages
+            .iter()
+            .flat_map(|p| p.pkg.channels.iter())
+            .filter(|c| c.receive.contains(&who))
+            .map(|c| (c.name.clone(), r.bus.unread(&c.name, &who)))
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Save a local playbook (or replace the one of the same name): a person's
+/// `agent playbook save` of the model's draft.  Audited; the file is the
+/// one thing written.
+pub fn save_local_playbook(b: &NamedPlaybook) -> Result<(), &'static str> {
+    let mut guard = REGISTRY.lock();
+    let Some(reg) = guard.as_mut() else {
+        return Err("agent registry is not loaded");
+    };
+    reg.local_playbook_check(b)?;
+    let json = super::package_file::local_playbook_json(b);
+    write_operator_file(&format!("{PLAYBOOK_DIR}{}.json", b.name), json.as_bytes())?;
+    audit(AUDIT_PLAYBOOKS, json.as_bytes());
+    reg.local_playbooks.retain(|o| o.name != b.name);
+    reg.skipped_playbooks.retain(|o| o != &b.name);
+    let at = reg
+        .local_playbooks
+        .binary_search_by(|o| o.name.as_str().cmp(&b.name))
+        .unwrap_or_else(|i| i);
+    reg.local_playbooks.insert(at, b.clone());
+    clear_approvals();
+    Ok(())
+}
+
+/// Remove a local playbook (also one left out at load).
+pub fn remove_local_playbook(name: &str) -> Result<(), &'static str> {
+    if !valid_name(name) {
+        return Err("bad name");
+    }
+    let mut guard = REGISTRY.lock();
+    let Some(reg) = guard.as_mut() else {
+        return Err("agent registry is not loaded");
+    };
+    let known = reg.local_playbooks.iter().any(|o| o.name == name)
+        || reg.skipped_playbooks.iter().any(|o| o == name);
+    if !known {
+        return Err("no such local playbook");
+    }
+    remove_installed_file(&format!("{PLAYBOOK_DIR}{name}.json"))?;
+    audit(AUDIT_PLAYBOOKS, name.as_bytes());
+    reg.local_playbooks.retain(|o| o.name != name);
+    reg.skipped_playbooks.retain(|o| o != name);
+    clear_approvals();
+    Ok(())
+}
+
+/// The device's tools and skills an instruction is about (BM25 route,
+/// `k` each, no agent filter), as `name - description` lines for the
+/// playbook author's prompt.
+pub fn catalog_lines_for(instruction: &str, k: usize) -> String {
+    with(|r| {
+        let mut out = String::new();
+        let Some(rs) = r.index.as_ref().map(|i| i.route(instruction, k)) else {
+            return out;
+        };
+        for &i in &rs.tools {
+            if let Some(t) = r.tools.get(usize::from(i)) {
+                out.push_str(&format!("{} - {}\n", t.name, t.description));
+            }
+        }
+        for &i in &rs.skills {
+            if let Some(sk) = r.skills.get(usize::from(i)) {
+                out.push_str(&format!("{} - {}\n", sk.name, sk.description));
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
 
 /// What `agent package install` reports on success.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1745,7 +2264,7 @@ pub struct PackageOutcome {
     pub signed: bool,
     pub previous: Option<String>,
     /// tools, skills + workflows, prompts, policies, agents.
-    pub counts: [usize; 5],
+    pub counts: [usize; 7],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1756,13 +2275,15 @@ pub enum PackageInstallError {
     Refused(&'static str),
 }
 
-fn package_counts(p: &Package) -> [usize; 5] {
+fn package_counts(p: &Package) -> [usize; 7] {
     [
         p.tools.len(),
         p.skills.len(),
         p.prompts.len(),
         p.policies.len(),
         p.agents.len(),
+        p.playbooks.len(),
+        p.channels.len(),
     ]
 }
 
@@ -1777,7 +2298,7 @@ pub fn install_package(json: &str, signed: bool) -> Result<PackageOutcome, Packa
     let pkg = super::package_file::parse(json).map_err(File)?;
     if pkg.needs_signature() && !signed {
         return Err(Refused(
-            "this package adds tools, prompts, policies or agents: it must be signed",
+            "this package adds tools, prompts, policies, agents, playbooks or channels: it must be signed",
         ));
     }
     let mut guard = REGISTRY.lock();
@@ -1856,7 +2377,19 @@ pub fn remove_package(name: &str) -> Result<(), &'static str> {
             }
         })
     });
-    if outside_agent {
+    let named_by_channel = reg.packages.iter().filter(|o| o.pkg.name != name).any(|o| {
+        p.pkg
+            .agents
+            .iter()
+            .any(|a| o.pkg.channel_names_agent(&a.name))
+    });
+    if outside_agent
+        || named_by_channel
+        || p.pkg
+            .playbooks
+            .iter()
+            .any(|b| reg.package_using_playbook(&b.name, name).is_some())
+    {
         return Err("another package depends on this one");
     }
     remove_installed_file(&package_rel(name, p.signed))?;
@@ -1936,14 +2469,126 @@ pub fn package_contents(p: &Package, out: &mut String) {
     }
     for a in &p.agents {
         out.push_str(&format!(
-            "  agent {} model={} tools={} skills={} max_steps={}\n",
+            "  agent {} model={} tools={} skills={} max_steps={} plays={} playbooks={}\n",
             a.name,
             a.model,
             a.tools.len(),
             a.skills.len(),
-            a.max_steps
+            a.max_steps,
+            a.playbook.len(),
+            a.playbooks.len()
+        ));
+        push_plays(&a.playbook, out);
+        for n in &a.playbooks {
+            out.push_str(&format!("    follows playbook {n}\n"));
+        }
+    }
+    for c in &p.channels {
+        out.push_str(&format!(
+            "  channel {} send={} receive={} - {}\n",
+            c.name,
+            c.send.join(","),
+            c.receive.join(","),
+            c.description
         ));
     }
+    for b in &p.playbooks {
+        out.push_str(&format!(
+            "  playbook {} plays={} - {}\n",
+            b.name,
+            b.plays.len(),
+            b.description
+        ));
+        push_plays(&b.plays, out);
+    }
+}
+
+pub fn push_plays(plays: &[Play], out: &mut String) {
+    // `when` and the phrases are validated single lines without control
+    // characters (package_file::line_ok), like a description.
+    for (i, pl) in plays.iter().enumerate() {
+        out.push_str(&format!(
+            "    play {} -> {} when {}",
+            i + 1,
+            pl.run,
+            pl.when
+        ));
+        if !pl.matches.is_empty() {
+            out.push_str(&format!(" [match: {}]", pl.matches.join(", ")));
+        }
+        out.push('\n');
+    }
+}
+
+/// `agent playbook list`: one line per named playbook of every installed
+/// package.
+pub fn playbook_lines(out: &mut String) -> usize {
+    with(|r| {
+        let mut n = 0usize;
+        for p in &r.packages {
+            for b in &p.pkg.playbooks {
+                out.push_str(&format!(
+                    "{} package={} plays={} - {}\n",
+                    b.name,
+                    p.pkg.name,
+                    b.plays.len(),
+                    b.description
+                ));
+                n += 1;
+            }
+        }
+        for b in &r.local_playbooks {
+            out.push_str(&format!(
+                "{} local plays={} - {}\n",
+                b.name,
+                b.plays.len(),
+                b.description
+            ));
+            n += 1;
+        }
+        for name in &r.skipped_playbooks {
+            out.push_str(&format!(
+                "{name} NOT LOADED (a play's item is gone): agent playbook remove {name}\n"
+            ));
+            n += 1;
+        }
+        n
+    })
+    .unwrap_or(0)
+}
+
+/// `agent playbook show <name>`: a named playbook, or the plays an agent
+/// follows (inline then named).  None = neither exists.
+pub fn playbook_show(name: &str) -> Option<String> {
+    with(|r| {
+        if let Some(p) = r
+            .packages
+            .iter()
+            .find(|p| p.pkg.playbook_named(name).is_some())
+        {
+            let b = p.pkg.playbook_named(name)?;
+            let mut out = format!("{} package={} - {}\n", b.name, p.pkg.name, b.description);
+            push_plays(&b.plays, &mut out);
+            return Some(out);
+        }
+        if let Some(b) = r.local_playbooks.iter().find(|b| b.name == name) {
+            let mut out = format!("{} local - {}\n", b.name, b.description);
+            push_plays(&b.plays, &mut out);
+            return Some(out);
+        }
+        let (p, a) = r.agent(name)?;
+        let mut out = format!("agent {} package={}", a.name, p.pkg.name);
+        for n in &a.playbooks {
+            out.push_str(&format!(" +{n}"));
+        }
+        out.push('\n');
+        match r.agent_plays(&p.pkg.name, a) {
+            Ok(plays) => push_plays(&plays, &mut out),
+            Err(why) => out.push_str(&format!("    {why}\n")),
+        }
+        Some(out)
+    })
+    .flatten()
 }
 
 /// `agent package show <name>`; None = not an installed package.
@@ -1985,6 +2630,7 @@ pub fn use_agent(name: Option<&str>) -> Result<(), &'static str> {
     let Some((p, a)) = reg.agent(name) else {
         return Err("no such agent");
     };
+    let plays = reg.agent_plays(&p.pkg.name, a)?;
     clear_approvals();
     audit(AUDIT_AGENTS, name.as_bytes());
     reg.active = Some(ActiveAgent {
@@ -2000,6 +2646,7 @@ pub fn use_agent(name: Option<&str>) -> Result<(), &'static str> {
             .as_ref()
             .and_then(|n| p.pkg.prompt_named(n))
             .map(String::from),
+        plays,
     });
     Ok(())
 }
@@ -2019,9 +2666,25 @@ pub fn active_agent() -> Option<(String, String, String, usize)> {
     .flatten()
 }
 
-/// The selected agent's extra instruction text, if it has any.
-pub fn active_prompt() -> Option<String> {
-    with(|r| r.active.as_ref().and_then(|a| a.prompt.clone())).flatten()
+/// The selected agent's extra instruction text for `request`: its prompt,
+/// then its playbook (`AgentSpec::playbook_text`, plays whose trigger is in
+/// the request marked).  None when it has neither.
+pub fn active_instructions(request: &str) -> Option<String> {
+    with(|r| {
+        let Some(a) = r.active.as_ref() else {
+            // The default agent: its local playbooks only.
+            let book = super::package_file::playbook_text(&r.local_plays(), request);
+            return (!book.is_empty()).then_some(book);
+        };
+        let book = super::package_file::playbook_text(&a.plays, request);
+        match (&a.prompt, book.is_empty()) {
+            (None, true) => None,
+            (Some(p), true) => Some(p.clone()),
+            (None, false) => Some(book),
+            (Some(p), false) => Some(format!("{p}\n{book}")),
+        }
+    })
+    .flatten()
 }
 
 /// One line per agent of every installed package (`agent use` with no

@@ -63,6 +63,7 @@ fn derive_model_family(arch_kind: u32, dim: usize, layers: usize, vocab: usize) 
             4 => "qwen2",
             5 => "llama3",
             6 => "olmoe",
+            7 => "qwen3",
             _ => "arch?",
         };
         let mut out = String::new();
@@ -121,6 +122,12 @@ pub const BOARD_MOE_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_MO
 /// slots are all taken on the unified image); empty string = no coder slot.
 pub const BOARD_CODER_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_CODER_BLOB_LBA");
 pub const BOARD_CODER_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_CODER_BLOB_LBA"));
+/// Optional Qwen3-4B slot (2026-12-19, owner: Orange Pi 5 Plus only): baked
+/// by `image-orangepi-5-plus-full` when the pack exists; main.rs registers
+/// it as slot 5 on `board-orangepi-5-plus` builds alone.  REGISTERED, never
+/// auto-selected unless the build bakes `NEXUSAI_LLM_PRIMARY_SLOT=5`.
+pub const BOARD_QWEN3_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_QWEN3_BLOB_LBA");
+pub const BOARD_QWEN3_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_QWEN3_BLOB_LBA"));
 pub const BOARD_MOE2_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_MOE2_BLOB_LBA");
 pub const BOARD_MOE2_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_MOE2_BLOB_LBA"));
 pub const BOARD_MOE3_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_MOE3_BLOB_LBA");
@@ -814,6 +821,134 @@ fn npu_staging_latched() -> bool {
     NPU_STAGING_OOM_LATCHED.load(Ordering::Relaxed)
 }
 
+// ── Partial NPU staging for models larger than the DMA heap (2026-12-19) ──
+// The RKNPU reads staged int8 weights from DMA buffers below 4 GiB, and that
+// low heap is 2.81 GiB.  A model whose whole int8 staging is larger
+// (Qwen3-4B: ~4 GiB) used to run into the OOM latch above on some layer and
+// drop EVERY matvec of EVERY model to the CPU.  For such a model
+// (`LoadedModel::staging_exceeds_low_heap`, mirrored in
+// `PARTIAL_STAGING_LIVE`) the engine now stages tensors in the order the
+// forward meets them - layer 0 first - and stops BEFORE the heap is
+// exhausted: a tensor that would leave less than
+// `PARTIAL_STAGING_RESERVE_BYTES` free is simply not staged and its matvecs
+// take the CPU kernels, while everything staged so far stays on the NPU.
+// One UART line says where it stopped.  The hard latch is untouched and
+// still catches a real allocation failure.  Models that fit keep the old
+// behaviour bit for bit (the budget check is skipped for them).
+//
+// More NPU memory (owner, same day): the low heap cannot grow (DRAM below
+// 4 GiB ends at the peripheral window), so when the low budget is used up a
+// partially staged model's WEIGHT buffers continue in the high-DRAM
+// MODEL_HEAP, mapped for the NPU by its IOMMU
+// (`rknpu::mem::alloc_coherent_high`, the 768 MiB aperture the MoE expert
+// maps use).  Only when that refuses too (aperture or MODEL_HEAP full, IOMMU
+// not translating) does the rest run on the CPU.  A high buffer is
+// unreachable after `iommu off`: the three int8 dispatch paths check
+// `DmaBuffer::npu_reachable` and take the CPU then.  The int4 paths never
+// stage high.  BOARD-UNVERIFIED.
+
+/// Low-heap bytes a partially staged model leaves alone: DMA bounce
+/// buffers, the planner's and the coder's needs, console and file-system
+/// allocations all come from the same heap.
+const PARTIAL_STAGING_RESERVE_BYTES: u64 = 384 * 1024 * 1024;
+
+/// Whole-model int8 staging above this can never fit the low heap beside
+/// anything else; such a model stages partially.
+const PARTIAL_STAGING_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024 + 512 * 1024 * 1024;
+
+/// True while the model doing the forward stages partially.  Stored at
+/// model install and at the top of every `forward_token`, so planner and
+/// coder swaps follow.
+static PARTIAL_STAGING_LIVE: AtomicBool = AtomicBool::new(false);
+
+/// Set once the partial budget is used up; cleared with the OOM latch.
+static PARTIAL_STAGING_FULL: AtomicBool = AtomicBool::new(false);
+
+/// Bytes staged under the partial budget, for the one notice and `llm status`.
+static PARTIAL_STAGING_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Of [`PARTIAL_STAGING_BYTES`], the part that went to high DRAM.
+static PARTIAL_STAGING_HIGH_BYTES: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// `(partial model live, budget used up, bytes staged, of them in high DRAM)`.
+pub fn npu_partial_staging_state() -> (bool, bool, u64, u64) {
+    (
+        PARTIAL_STAGING_LIVE.load(Ordering::Relaxed),
+        PARTIAL_STAGING_FULL.load(Ordering::Relaxed),
+        PARTIAL_STAGING_BYTES.load(Ordering::Relaxed),
+        PARTIAL_STAGING_HIGH_BYTES.load(Ordering::Relaxed),
+    )
+}
+
+/// True when a staging-cache miss must not try to stage: the hard OOM latch,
+/// or - for a partially staged model only - a used-up budget.
+fn npu_staging_refused() -> bool {
+    npu_staging_latched()
+        || (PARTIAL_STAGING_LIVE.load(Ordering::Relaxed)
+            && PARTIAL_STAGING_FULL.load(Ordering::Relaxed))
+}
+
+/// The one allocation every weight-staging site uses.  `None` = this tensor
+/// runs on the CPU.  A model that fits takes the old path: allocate, and a
+/// failure sets the hard latch.  A partially staged model first checks that
+/// the allocation leaves the reserve free; if not, the budget is marked used
+/// up (no latch, the NPU keeps what it has).
+fn npu_staging_alloc(native_len: usize) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
+    npu_staging_alloc_from(native_len, true)
+}
+
+/// [`npu_staging_alloc`] for the int4 paths: low heap only.
+fn npu_staging_alloc_low(native_len: usize) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
+    npu_staging_alloc_from(native_len, false)
+}
+
+fn npu_staging_alloc_from(
+    native_len: usize,
+    may_go_high: bool,
+) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
+    if PARTIAL_STAGING_LIVE.load(Ordering::Relaxed) {
+        let hs = crate::kernel::allocator::heap_stats();
+        let free = crate::kernel::llm_classifier_fit::low_heap_free_bytes(
+            hs.heap_start,
+            hs.heap_end,
+            hs.bytes_allocated,
+            hs.bytes_freed,
+        );
+        if !partial_staging_fits(free, native_len as u64) {
+            if may_go_high {
+                if let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent_high(native_len) {
+                    PARTIAL_STAGING_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
+                    PARTIAL_STAGING_HIGH_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
+                    return Some(dma);
+                }
+            }
+            if !PARTIAL_STAGING_FULL.swap(true, Ordering::Relaxed) {
+                let mut uart = crate::drivers::uart::Uart::new();
+                uart.write_line(&alloc::format!(
+                    "npu: this model is larger than the NPU's memory - {} MiB of weights staged for the NPU ({} MiB of them in high DRAM through the IOMMU), the remaining matvecs run on the CPU",
+                    PARTIAL_STAGING_BYTES.load(Ordering::Relaxed) / (1024 * 1024),
+                    PARTIAL_STAGING_HIGH_BYTES.load(Ordering::Relaxed) / (1024 * 1024)
+                ));
+            }
+            return None;
+        }
+    }
+    let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
+        npu_staging_latch_on();
+        return None;
+    };
+    if PARTIAL_STAGING_LIVE.load(Ordering::Relaxed) {
+        PARTIAL_STAGING_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
+    }
+    Some(dma)
+}
+
+/// Pure rule of the partial budget: the allocation must leave the reserve.
+fn partial_staging_fits(free_bytes: u64, want_bytes: u64) -> bool {
+    free_bytes >= want_bytes.saturating_add(PARTIAL_STAGING_RESERVE_BYTES)
+}
+
 /// Single source of truth for "which compute route produced the K/V
 /// values this boot" — the persisted KV-snapshot's validity key (spec
 /// docs/superpowers/specs/2026-10-12-persistent-kv-snapshot-design.md §2/§3)
@@ -946,18 +1081,33 @@ pub(crate) const KV_SNAPSHOT_PATH_GATE_GUI: &str = "/etc/agentic/kv-snapshot-gat
 
 /// Set the latch and log the transition once (the failing alloc already
 /// emitted its own OOM line; this explains the ensuing silence).
+///
+/// 2026-12-17: an NPU quarantined by an IOMMU fault refuses every DMA
+/// allocation, which lands here too - and "OOM ... until model unload" sent
+/// the Orange Pi 5 Plus operator to unload the planner (no effect, 1345 MiB
+/// were free) when only a reboot clears it.  That case now says so; the
+/// fault itself was printed by `rknpu::isolation` when it happened.
 fn npu_staging_latch_on() {
     if !NPU_STAGING_OOM_LATCHED.swap(true, Ordering::Relaxed) {
         let mut uart = crate::drivers::uart::Uart::new();
-        uart.write_line(
-            "npu: weight-staging OOM — NPU matvec latched to CPU fallback until model unload",
-        );
+        if crate::drivers::rknpu::isolation::quarantined() {
+            uart.write_line(
+                "npu: NPU quarantined after an IOMMU fault - matvecs run on the CPU until reboot (`iommu status`)",
+            );
+        } else {
+            uart.write_line(
+                "npu: weight-staging OOM — NPU matvec latched to CPU fallback until model unload",
+            );
+        }
     }
 }
 
 /// Clear the latch after memory is freed (model drop / planner unload).
 fn npu_staging_latch_clear() {
     NPU_STAGING_OOM_LATCHED.store(false, Ordering::Relaxed);
+    PARTIAL_STAGING_FULL.store(false, Ordering::Relaxed);
+    PARTIAL_STAGING_BYTES.store(0, Ordering::Relaxed);
+    PARTIAL_STAGING_HIGH_BYTES.store(0, Ordering::Relaxed);
 }
 
 // ── Planner-classifier NPU fit pre-flight (2026-10-05) ────────────────────
@@ -1252,6 +1402,35 @@ pub fn set_plan_constrain(enabled: bool) {
     if was != enabled {
         PROMPT_CACHE.lock().clear();
     }
+}
+
+/// `agent plan-constrain pin on|off` (2026-12-18, RAM-only): per-step tool
+/// pins (`agent_router::set_plan_step_pins`).  Default ON; host-tested and
+/// Mac-benched, board-unmeasured.  Flushes the prompt cache like the other
+/// two knobs.
+static PLAN_PIN_ENABLED: AtomicBool = AtomicBool::new(true);
+/// Restricted cmd-head steps decoded under a pin, and pinned steps where no
+/// compact piece extended the pinned name (fell back to all routed names).
+static PLAN_PIN_STEPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PLAN_PIN_FALLBACK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn plan_pin_enabled() -> bool {
+    PLAN_PIN_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_plan_pin(enabled: bool) {
+    let was = PLAN_PIN_ENABLED.swap(enabled, Ordering::Relaxed);
+    if was != enabled {
+        PROMPT_CACHE.lock().clear();
+    }
+}
+
+/// `(pinned head steps, pin fallbacks)` since boot.
+pub fn plan_pin_counters() -> (u64, u64) {
+    (
+        PLAN_PIN_STEPS.load(Ordering::Relaxed),
+        PLAN_PIN_FALLBACK.load(Ordering::Relaxed),
+    )
 }
 
 /// `agent plan-constrain shape on|off`: the board A/B for the structural
@@ -1986,6 +2165,11 @@ struct Workspace {
     hb: Vec<f32>,
     hb2: Vec<f32>,
     q: Vec<f32>,
+    /// Attention output before the `wo` projection: one `head_size` slice
+    /// per head, `max(q_dim, dim)` f32.  Its own buffer since 2026-12-19:
+    /// it used to share `xb` (`dim` long), which Qwen3-4B's 4096-wide
+    /// attention overran.
+    attn_out: Vec<f32>,
     k: Vec<f32>,
     v: Vec<f32>,
     att: Vec<f32>,
@@ -2397,6 +2581,11 @@ struct LoadedModel {
     plan_cmd_head: bool,
     plan_cmd_prefix: [u8; 32],
     plan_cmd_prefix_len: usize,
+    /// The one tool name this step's cmd head may spell (2026-12-18,
+    /// `agent_router::plan_step_pin`), staged with the head above; length 0
+    /// = no pin, the head is filtered against every routed name as before.
+    plan_cmd_pin: [u8; 32],
+    plan_cmd_pin_len: usize,
     /// Schema position staged by `generate` before a restricted step, for
     /// the compact filter in `forward_token` (same staging reason as
     /// `plan_rep_window`).  `None` = no structural filter this step.
@@ -11362,7 +11551,7 @@ fn tile_tok_row(c: &TileTokCtx<'_>, mi: usize) {
                 rmsnorm_in_place(
                     &mut q_row[off..off + head_size],
                     q_norm,
-                    NormKind::RmsnormGemma,
+                    arch.per_head_qk_norm_kind(),
                 );
             }
             for h in 0..config.kv_heads {
@@ -11370,7 +11559,7 @@ fn tile_tok_row(c: &TileTokCtx<'_>, mi: usize) {
                 rmsnorm_in_place(
                     &mut k_row[off..off + head_size],
                     k_norm,
-                    NormKind::RmsnormGemma,
+                    arch.per_head_qk_norm_kind(),
                 );
             }
         }
@@ -13041,13 +13230,12 @@ impl MatvecOffload<'_> {
         ) {
             i
         } else {
-            if npu_staging_latched() {
+            if npu_staging_refused() {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             }
             let native_len = int8_pack::native_weight_len(plan.rows, plan.cols);
-            let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
-                npu_staging_latch_on();
+            let Some(dma) = npu_staging_alloc(native_len) else {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             };
@@ -13093,6 +13281,12 @@ impl MatvecOffload<'_> {
             });
             self.fused_int8_weight_cache.len() - 1
         };
+        // A high-DRAM staging buffer exists for the NPU only while its IOMMU
+        // translates (`iommu off`, quarantine): compute on the CPU then.
+        if !self.fused_int8_weight_cache[idx].dma.npu_reachable() {
+            *self.npu_matvec_cpu_fallbacks += 1;
+            return false;
+        }
 
         // SmoothQuant calibration / one-time re-stage (see run_int8).
         if smoothing && self.fused_int8_weight_cache[idx].smooth.is_calibrating() {
@@ -13468,13 +13662,12 @@ impl MatvecOffload<'_> {
         ) {
             i
         } else {
-            if npu_staging_latched() {
+            if npu_staging_refused() {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             }
             let native_len = int8_pack::native_weight_len(dispatch_rows, plan.cols);
-            let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
-                npu_staging_latch_on();
+            let Some(dma) = npu_staging_alloc(native_len) else {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             };
@@ -13520,6 +13713,15 @@ impl MatvecOffload<'_> {
                 });
             self.fused_gate_up_int8_weight_cache.len() - 1
         };
+        // A high-DRAM staging buffer exists for the NPU only while its IOMMU
+        // translates (`iommu off`, quarantine): compute on the CPU then.
+        if !self.fused_gate_up_int8_weight_cache[idx]
+            .dma
+            .npu_reachable()
+        {
+            *self.npu_matvec_cpu_fallbacks += 1;
+            return false;
+        }
 
         // 1b. SmoothQuant calibration / one-time re-stage (see run_int8).
         if smoothing
@@ -13880,13 +14082,12 @@ impl MatvecOffload<'_> {
         {
             i
         } else {
-            if npu_staging_latched() {
+            if npu_staging_refused() {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             }
             let native_len = int8_pack::native_weight_len(dispatch_rows, cols);
-            let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
-                npu_staging_latch_on();
+            let Some(dma) = npu_staging_alloc(native_len) else {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             };
@@ -13941,6 +14142,12 @@ impl MatvecOffload<'_> {
             });
             self.int8_weight_cache.len() - 1
         };
+        // A high-DRAM staging buffer exists for the NPU only while its IOMMU
+        // translates (`iommu off`, quarantine): compute on the CPU then.
+        if !self.int8_weight_cache[idx].dma.npu_reachable() {
+            *self.npu_matvec_cpu_fallbacks += 1;
+            return false;
+        }
 
         // 1b. SmoothQuant calibration / one-time re-stage.
         if smoothing && self.int8_weight_cache[idx].smooth.is_calibrating() {
@@ -15096,13 +15303,12 @@ impl MatvecOffload<'_> {
         {
             i
         } else {
-            if npu_staging_latched() {
+            if npu_staging_refused() {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             }
             let native_len = npu::int4_weight_bytes(rows, cols);
-            let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
-                npu_staging_latch_on();
+            let Some(dma) = npu_staging_alloc_low(native_len) else {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             };
@@ -15238,13 +15444,12 @@ impl MatvecOffload<'_> {
         {
             i
         } else {
-            if npu_staging_latched() {
+            if npu_staging_refused() {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             }
             let native_len = npu::int4_weight_bytes(rows, cols);
-            let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
-                npu_staging_latch_on();
+            let Some(dma) = npu_staging_alloc_low(native_len) else {
                 *self.npu_matvec_cpu_fallbacks += 1;
                 return false;
             };
@@ -15971,11 +16176,7 @@ fn parse_pack_from_source_with_progress(
         // RoPE theta comes from the v2 ModelArch block as
         // `rope_theta_x1000` (integer scaled by 1000 for wire stability).
         // Fall back to 10,000 (legacy Llama default) if missing or zero.
-        rope_theta: if header.model_arch.rope_theta_x1000 == 0 {
-            10_000.0
-        } else {
-            (header.model_arch.rope_theta_x1000 as f32) / 1000.0
-        },
+        rope_theta: header.model_arch.rope_theta(),
         // Filled in from the LongRope section below when arch_kind == Phi3
         // and rope_scaling_kind == LongRope.  Zero / 1.0 mean "no scaling".
         rope_orig_max_pos: 0,
@@ -16285,7 +16486,13 @@ fn parse_pack_from_source_with_progress(
     // `OlmoeAttention.q_norm` is an RMSNorm over `hidden_size`.  Same
     // fields, different length and application site (see `forward_token`).
     let is_olmoe = arch.arch_kind == crate::kernel::llm_model_arch::ArchKind::Olmoe as u32;
-    let (qk_norm_q, qk_norm_k): (Box<[f32]>, Box<[f32]>) = if is_gemma3 {
+    // Qwen 3 (2026-12-19) carries the same per-head pair: HF
+    // `Qwen3Attention.q_norm` / `k_norm` are RMSNorms over `head_dim`,
+    // applied after the head reshape and before RoPE.  Its weights are the
+    // plain multiplier (`NormKind::Rmsnorm`), not Gemma's `1 + w` - the
+    // forward path takes the kind from `arch.per_head_qk_norm_kind()`.
+    let is_qwen3 = arch.arch_kind == crate::kernel::llm_model_arch::ArchKind::Qwen3 as u32;
+    let (qk_norm_q, qk_norm_k): (Box<[f32]>, Box<[f32]>) = if is_gemma3 || is_qwen3 {
         let q = read_f32_box_source(&mut weight_source, &mut offset, config.layers * head_dim)?;
         let k = read_f32_box_source(&mut weight_source, &mut offset, config.layers * head_dim)?;
         (q, k)
@@ -16596,7 +16803,8 @@ fn parse_pack_from_source_with_progress(
         xb2: vec![0.0; config.dim],
         hb: vec![0.0; config.hidden_dim],
         hb2: vec![0.0; config.hidden_dim],
-        q: vec![0.0; config.dim],
+        q: vec![0.0; q_dim.max(config.dim)],
+        attn_out: vec![0.0; q_dim.max(config.dim)],
         k: vec![0.0; kv_dim],
         v: vec![0.0; kv_dim],
         att: vec![0.0; config.heads * config.seq_len],
@@ -16663,6 +16871,8 @@ fn parse_pack_from_source_with_progress(
         plan_cmd_head: false,
         plan_cmd_prefix: [0; 32],
         plan_cmd_prefix_len: 0,
+        plan_cmd_pin: [0; 32],
+        plan_cmd_pin_len: 0,
         plan_shape: None,
         plan_vocab: None,
         prefix_snapshots: crate::kernel::kv_snapshot::SnapshotStore::new(),
@@ -17534,13 +17744,49 @@ impl LoadedModel {
         }
     }
 
+    /// Qwen3-4B (2026-12-19): `heads * head_dim` = 4096 is WIDER than the
+    /// residual stream (`dim` = 2560).  The token-serial forward sizes its
+    /// attention buffers for that (`Workspace::attn_out`, `q`); the tile /
+    /// batched prefill paths still lay the attention output out at a `dim`
+    /// stride, so such a model prefills token by token until they are
+    /// ported.  Every earlier family has `q_dim <= dim` and is unaffected.
+    fn attn_wider_than_dim(&self) -> bool {
+        let c = &self.config;
+        let head_size = if c.head_dim > 0 {
+            c.head_dim
+        } else {
+            c.dim / c.heads.max(1)
+        };
+        head_size * c.heads > c.dim
+    }
+
+    /// True when this model's whole int8 NPU staging (one byte per weight of
+    /// every projection and the classifier) cannot fit the low DMA heap:
+    /// it then stages partially (see `npu_staging_alloc`).  Dense models
+    /// only; a MoE pack has its own LRU-bounded expert staging.
+    fn staging_exceeds_low_heap(&self) -> bool {
+        let c = &self.config;
+        if c.moe.is_moe() {
+            return false;
+        }
+        let head_size = if c.head_dim > 0 {
+            c.head_dim
+        } else {
+            c.dim / c.heads.max(1)
+        };
+        let (q_dim, kv_dim) = (head_size * c.heads, head_size * c.kv_heads);
+        let per_layer = 2 * q_dim * c.dim + 2 * kv_dim * c.dim + 3 * c.dim * c.hidden_dim;
+        let total = (c.layers * per_layer + c.vocab_size * c.dim) as u64;
+        total > PARTIAL_STAGING_MODEL_BYTES
+    }
+
     /// CPU tile plan for this generate: `(mode, M)` or `None` to stay M=1.
     /// Twin when the decode family is NPU W8A8 (see `cpu_prefill_mode_for`;
     /// the twin needs no Q4 residency — it reads the staged int8 caches —
     /// but like every int8 route it needs a 32-multiple contraction dim),
     /// else the Q4 tile under its own residency/format gate.
     fn cpu_prefill_plan(&self, offload: &MatvecOffload<'_>) -> Option<(TileMode, usize)> {
-        if !cpu_prefill_batch_enabled() {
+        if !cpu_prefill_batch_enabled() || self.attn_wider_than_dim() {
             return None;
         }
         // MoE routed tile (2026-11-12, `moe_ffn_tile`): the attention
@@ -17673,6 +17919,9 @@ impl LoadedModel {
     ///     gate/up, down) not servable by runtime M>1 synthesis at a common M
     ///     (`int8_ork::prefill_m`).
     fn batched_prefill_m(&self, offload: &MatvecOffload<'_>) -> Option<usize> {
+        if self.attn_wider_than_dim() {
+            return None;
+        }
         // MoE packs carry no dense w1/w2/w3 — the tile planner's fused
         // gate/up geometry (and `forward_tile_batched` itself) is dense-only.
         // Per-token GEMV prefill serves MoE models until a routed batched
@@ -19349,6 +19598,7 @@ impl LoadedModel {
         compute_logits: bool,
     ) -> Result<&mut [f32], EngineErrorCode> {
         let config = self.config;
+        PARTIAL_STAGING_LIVE.store(self.staging_exceeds_low_heap(), Ordering::Relaxed);
         // ── ModelArch dispatch values (Tasks 5–9) ──────────────────────────
         // Snapshot the descriptor once per token so the inner loops can
         // branch on cheap u32/f32 fields without re-reading `self.arch`. For
@@ -19433,6 +19683,7 @@ impl LoadedModel {
             hb,
             hb2,
             q,
+            attn_out,
             k,
             v,
             att,
@@ -19602,7 +19853,7 @@ impl LoadedModel {
                         rmsnorm_in_place(
                             &mut q[off..off + head_size],
                             q_norm,
-                            NormKind::RmsnormGemma,
+                            arch.per_head_qk_norm_kind(),
                         );
                     }
                     for h in 0..config.kv_heads {
@@ -19610,7 +19861,7 @@ impl LoadedModel {
                         rmsnorm_in_place(
                             &mut k[off..off + head_size],
                             k_norm,
-                            NormKind::RmsnormGemma,
+                            arch.per_head_qk_norm_kind(),
                         );
                     }
                 }
@@ -19684,7 +19935,7 @@ impl LoadedModel {
                 value_cache[off..off + head_size].copy_from_slice(&v[src..src + head_size]);
             }
 
-            xb.fill(0.0);
+            attn_out.fill(0.0);
             // Attention-score scaling.  Default (Llama / Qwen / Phi / Gemma 3)
             // uses `1/sqrt(head_dim)`.  Gemma 2 instead scales by
             // `1/sqrt(config.query_pre_attn_scalar)`, which equals
@@ -19745,7 +19996,7 @@ impl LoadedModel {
                 q_ptr: q.as_ptr(),
                 q_scaled_ptr: q_scaled.as_mut_ptr(),
                 att_ptr: att.as_mut_ptr(),
-                xb_ptr: xb.as_mut_ptr(),
+                xb_ptr: attn_out.as_mut_ptr(),
                 key_cache_ptr: key_cache.as_ptr(),
                 value_cache_ptr: value_cache.as_ptr(),
                 head_size,
@@ -19861,7 +20112,7 @@ impl LoadedModel {
             phase_add(PHASE_ATTN, pt);
 
             if trace_pos_hit(pos) && layer == 0 {
-                trace_f32("L0 attention-output xb[0..8]", xb, 8);
+                trace_f32("L0 attention-output xb[0..8]", attn_out, 8);
             }
             let pt_mv = phase_start();
             matvec_q4(
@@ -19869,7 +20120,7 @@ impl LoadedModel {
                 weights.wo,
                 layer * config.dim,
                 config.dim,
-                xb,
+                attn_out,
                 xb2,
                 Some(&mut *offload),
                 false, // attention output projection: keep int8
@@ -20335,26 +20586,39 @@ impl LoadedModel {
                     let prefix =
                         core::str::from_utf8(&self.plan_cmd_prefix[..self.plan_cmd_prefix_len])
                             .unwrap_or("");
-                    let admitted = mask
-                        .pieces
-                        .iter()
-                        .filter(|p| {
-                            crate::kernel::plan_grammar::prefix_admits(
-                                prefix,
-                                &mask.names,
-                                p.as_str(),
-                            )
-                        })
-                        .count();
+                    // Pinned step: the candidate names are the one pinned
+                    // tool.  Never-starve as below: when no piece extends
+                    // the pinned name the step falls back to every routed
+                    // name, counted in `PLAN_PIN_FALLBACK`.
+                    let pin_buf =
+                        [
+                            core::str::from_utf8(&self.plan_cmd_pin[..self.plan_cmd_pin_len])
+                                .unwrap_or(""),
+                        ];
+                    let pinned = !pin_buf[0].is_empty()
+                        && mask.pieces.iter().any(|p| {
+                            crate::kernel::plan_grammar::prefix_admits(prefix, &pin_buf, p.as_str())
+                        });
+                    if !pin_buf[0].is_empty() {
+                        if pinned {
+                            PLAN_PIN_STEPS.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            PLAN_PIN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    let admits = |piece: &str| {
+                        if pinned {
+                            crate::kernel::plan_grammar::prefix_admits(prefix, &pin_buf, piece)
+                        } else {
+                            crate::kernel::plan_grammar::prefix_admits(prefix, &mask.names, piece)
+                        }
+                    };
+                    let admitted = mask.pieces.iter().filter(|p| admits(p.as_str())).count();
                     if admitted == 0 {
                         PLAN_CONSTRAIN_PREFIX_FALLBACK.fetch_add(1, Ordering::Relaxed);
                     } else {
                         for (logit, piece) in mask.logits.iter_mut().zip(mask.pieces.iter()) {
-                            if !crate::kernel::plan_grammar::prefix_admits(
-                                prefix,
-                                &mask.names,
-                                piece.as_str(),
-                            ) {
+                            if !admits(piece.as_str()) {
                                 *logit = f32::NEG_INFINITY;
                             }
                         }
@@ -21520,6 +21784,11 @@ impl LoadedModel {
         let mut plan_cursor = crate::kernel::plan_grammar::PlanCursor::new(&plan_tool_names)
             .with_arg_required(&plan_arg_required)
             .with_min_steps(crate::kernel::agent_router::plan_min_steps());
+        // Step mode (2026-12-17): a ceiling beside the floor; 0 = none.
+        let plan_max_steps = crate::kernel::agent_router::plan_max_steps();
+        if plan_max_steps > 0 {
+            plan_cursor = plan_cursor.with_max_steps(plan_max_steps);
+        }
         let mut plan_cursor_len = 0usize;
         // Closed-choice reply constraint (see `REPLY_GRAMMAR`): a copy for
         // this decode, so the lock is not held across the forward passes.
@@ -21750,6 +22019,26 @@ impl LoadedModel {
                         self.plan_cmd_prefix[..hb.len()].copy_from_slice(hb);
                         self.plan_cmd_prefix_len = hb.len();
                         self.plan_cmd_head = true;
+                    }
+                }
+            }
+            // Per-step tool pin: a step whose action the router settled may
+            // only spell that tool.  A head that already left the pinned
+            // name (a step decoded through a fallback) is not pinned.
+            self.plan_cmd_pin_len = 0;
+            if self.plan_cmd_head && PLAN_PIN_ENABLED.load(Ordering::Relaxed) {
+                let pin = plan_cursor
+                    .step_index()
+                    .and_then(crate::kernel::agent_router::plan_step_pin);
+                if let Some(pin) = pin {
+                    let pb = pin.as_bytes();
+                    let head = &self.plan_cmd_prefix[..self.plan_cmd_prefix_len];
+                    if pb.len() <= self.plan_cmd_pin.len()
+                        && pb.starts_with(head)
+                        && !crate::kernel::plan_grammar::pin_already_used(&rendered, &pin)
+                    {
+                        self.plan_cmd_pin[..pb.len()].copy_from_slice(pb);
+                        self.plan_cmd_pin_len = pb.len();
                     }
                 }
             }
@@ -22019,7 +22308,7 @@ pub fn format_chat_prompt(system: &str, user: &str) -> String {
             prompt.push_str(user);
             prompt.push_str("<|end|>\n<|assistant|>\n");
         }
-        4 => {
+        4 | 7 => {
             prompt.push_str("<|im_start|>system\n");
             prompt.push_str(system);
             prompt.push_str("<|im_end|>\n<|im_start|>user\n");
@@ -22864,6 +23153,7 @@ pub fn load_manifest_path_with_progress(
                 state.npu_input_fp16.resize(npu_input_len, 0);
                 state.npu_output_fp16.resize(npu_output_len, 0);
                 io_model_event(&model, "load");
+                PARTIAL_STAGING_LIVE.store(model.staging_exceeds_low_heap(), Ordering::Relaxed);
                 state.model = Some(model);
                 state.last_infer_ticks = now_ticks;
                 state.npu_mode = npu::LlmOffloadMode::Unavailable;
@@ -23034,6 +23324,7 @@ pub fn load_from_gguf(bytes: &[u8], now_ticks: u64) -> Result<(), EngineErrorCod
                 state.npu_input_fp16.resize(npu_input_len, 0);
                 state.npu_output_fp16.resize(npu_output_len, 0);
                 io_model_event(&model, "load");
+                PARTIAL_STAGING_LIVE.store(model.staging_exceeds_low_heap(), Ordering::Relaxed);
                 state.model = Some(model);
                 state.last_infer_ticks = now_ticks;
                 state.npu_mode = npu::LlmOffloadMode::Unavailable;
@@ -23729,6 +24020,17 @@ where
     P: FnMut(usize) -> Result<(), EngineErrorCode>,
     T: FnMut(&[u8]),
 {
+    // Memory rate (2026-12-18): decode is bound by DRAM bytes per second,
+    // and an open HDMI camera keeps its capture DMA writing every frame.
+    // Stop it for the inference; the next camera read starts it again.
+    crate::drivers::camera::release_idle_capture(0);
+    // The screen keeps its picture during an inference (owner 2026-12-18:
+    // a black screen while the model answers is not acceptable; the idle
+    // start screen gave its scanout to the decode for a few hours that day).
+    // The operator's memory-bus priority values for the length of the
+    // inference (`qos llm`); nothing is written when none was typed.
+    #[cfg(feature = "soc-rk3588")]
+    crate::drivers::noc_qos_rk3588::inference_scope(true);
     let start_ms = crate::kernel::wallclock::monotonic_ms();
     let result = infer_with_progress_control_core(
         prompt,
@@ -23741,6 +24043,8 @@ where
         stable_prefix_override,
     );
     let ms = crate::kernel::wallclock::monotonic_ms().saturating_sub(start_ms);
+    #[cfg(feature = "soc-rk3588")]
+    crate::drivers::noc_qos_rk3588::inference_scope(false);
     let sum = crate::kernel::crypto::crc32(prompt.as_bytes());
     let error = result.err().map(EngineErrorCode::label);
     // Level 3 (2026-12-09): prompt and answer, sealed to the vendor's key.
@@ -24690,6 +24994,7 @@ pub fn warmup_with_progress(
         model.plan_turn_active = false;
         model.plan_step_open = true;
         model.plan_cmd_head = false;
+        model.plan_cmd_pin_len = 0;
         // Localisation for the boot warmup freeze (2026-09-22). This call
         // passed a no-op progress callback, so a wedge inside the forward
         // pass showed up on the console as nothing at all: "staging npu

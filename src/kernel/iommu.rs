@@ -201,6 +201,18 @@ impl Domain {
         Ok((len as u64 / PAGE) as u32)
     }
 
+    /// Raw `(DTE, PTE)` the tables hold for `iova` (PTE 0 when the DTE is
+    /// invalid), read even on a blocked domain.  Diagnostic (2026-12-17, the
+    /// Orange Pi 5 Plus NPU fault report): a VALID software entry at a page
+    /// the hardware faulted on means the walker used something other than
+    /// these tables (a stale cached entry or a corrupted table page), an
+    /// invalid one means the address really was never mapped.
+    #[must_use]
+    pub fn entries<A: PageAlloc>(&self, a: &A, iova: u32) -> (u32, u32) {
+        let dte = a.read_u32(self.dt, dt_idx(iova));
+        (dte, self.pte(a, iova))
+    }
+
     /// Current PTE for `iova` (0 if its PT is absent).
     fn pte<A: PageAlloc>(&self, a: &A, iova: u32) -> u32 {
         let dte = a.read_u32(self.dt, dt_idx(iova));
@@ -275,10 +287,9 @@ impl Domain {
         }
     }
 
-    /// Undo the first `done` pages of a failed map, then free every PT the
-    /// rollback left with no valid entry (via `free_if_empty`).  That covers
-    /// PTs this call created; a pre-existing PT is only freed if it ended up
-    /// empty, which is harmless because it holds no mapping.
+    /// Undo the first `done` pages of a failed map.  Page-table pages this
+    /// call created stay allocated with their DTE valid (all entries zero):
+    /// see `unmap` for why a valid DTE is never taken back before `destroy`.
     fn rollback<A: PageAlloc>(&self, a: &mut A, iova: u32, done: u32) {
         for i in 0..done {
             let va = iova + i * 0x1000;
@@ -287,33 +298,25 @@ impl Domain {
                 a.write_u32(dec_addr(self.fmt, dte), pt_idx(va), 0);
             }
         }
-        // The failing page's own DTE was never written; PTs created by this
-        // call (all entries now zero) are released.
-        let mut last = u32::MAX;
-        for i in 0..=done {
-            let di = dt_idx(iova + i * 0x1000) as u32;
-            if di == last {
-                continue;
-            }
-            last = di;
-            self.free_if_empty(a, di as usize);
-        }
-    }
-
-    fn free_if_empty<A: PageAlloc>(&self, a: &mut A, di: usize) {
-        let dte = a.read_u32(self.dt, di);
-        if dte & VALID == 0 {
-            return;
-        }
-        let pt = dec_addr(self.fmt, dte);
-        if (0..ENTRIES).all(|k| a.read_u32(pt, k) & VALID == 0) {
-            a.write_u32(self.dt, di, 0);
-            a.free_page(pt);
-        }
     }
 
     /// Unmap `[iova, iova+len)`; every page must be mapped.  Returns `len`.
-    /// Emptied PT pages are returned to the allocator.
+    ///
+    /// Page-table pages are NOT returned when they empty (2026-12-17): a DTE
+    /// that was ever valid stays valid, pointing at the same PT, until
+    /// `destroy` - mainline rockchip-iommu behaviour (`rk_iommu_unmap` never
+    /// frees a PT; only domain teardown does).  Freeing them let a 4 MiB
+    /// region go DTE valid -> invalid -> valid on ANOTHER page while an
+    /// IOMMU could still hold the old directory entry: the caller zaps only
+    /// TLB lines (`ZAP_ONE_LINE`) of the pages it touches, on banks live at
+    /// that moment, and a bank re-armed later or a cached DTE line pointing
+    /// at the returned (and by then reused) frame would walk garbage.
+    /// Orange Pi 5 Plus 2026-12-17: two NPU cores read-faulted at mapped-
+    /// looking pages of ONE 4 MiB region (DTE 0x20) right after ~17 MB of
+    /// self-check buffers were unmapped and remapped there - this is one of
+    /// the candidate causes, removed here rather than proven.  Cost: at most
+    /// one 4 KiB PT per 4 MiB of IOVA ever used (<= 4 MiB for the whole
+    /// 32-bit space), freed by `destroy`.
     pub fn unmap<A: PageAlloc>(
         &mut self,
         a: &mut A,
@@ -330,14 +333,6 @@ impl Domain {
             let va = iova + i * 0x1000;
             let dte = a.read_u32(self.dt, dt_idx(va));
             a.write_u32(dec_addr(self.fmt, dte), pt_idx(va), 0);
-        }
-        let mut last = usize::MAX;
-        for i in 0..pages {
-            let di = dt_idx(iova + i * 0x1000);
-            if di != last {
-                last = di;
-                self.free_if_empty(a, di);
-            }
         }
         self.mapped -= len;
         Ok(len)

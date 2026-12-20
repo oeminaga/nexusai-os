@@ -68,3 +68,41 @@ pub fn reprobe_plan(committed_pix_khz: u32, committed_w: u32) -> ReprobePlan {
 pub fn link_scrambled(scramb_config0: u32) -> bool {
     scramb_config0 & 1 != 0
 }
+
+/// Why the windows are kept from reading their framebuffer
+/// (`hdmi_hotplug_rk3588::reclaim_*`, 2026-12-18): no monitor answers, or a
+/// local inference runs while the screen only shows the idle start screen.
+pub const RECLAIM_NO_MONITOR: u8 = 1;
+pub const RECLAIM_IDLE_INFERENCE: u8 = 2;
+
+/// No monitor: plug-detect is low AND the EDID does not answer.  Never the
+/// HPD level alone - the Orange Pi 5 Plus reads it low with a monitor
+/// attached and showing the picture (board 2026-12-17).
+pub fn no_monitor(hpd_high: bool, edid_answers: bool) -> bool {
+    !hpd_high && !edid_answers
+}
+
+/// The screen is idle: nothing owns it but the start logo / screensaver.
+/// A foreground Python / NXUI / WM session is in use whatever its input
+/// activity (it may be a patient monitor) and always keeps its picture.
+pub fn screen_idle(interpreter_busy: bool, foreground_gui: bool, wm_window: bool) -> bool {
+    !interpreter_busy && !foreground_gui && !wm_window
+}
+
+/// Whether the windows read their framebuffer, from the operator switch
+/// and the reasons that hold.
+pub fn scanout_wanted(reclaim_enabled: bool, reasons: u8) -> bool {
+    !reclaim_enabled || reasons == 0
+}
+
+/// Seconds between EDID reads while plug-detect is low: quick while no
+/// monitor answers (one arriving on a board without a working plug-detect
+/// is noticed), slow while one does (each read stalls the console for the
+/// length of an I2C block).
+pub fn absent_check_period_s(edid_answered_last: bool) -> u64 {
+    if edid_answered_last {
+        60
+    } else {
+        10
+    }
+}

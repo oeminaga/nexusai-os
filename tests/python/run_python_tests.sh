@@ -28,6 +28,7 @@ HOST_ONLY_TESTS=(
     "test_gguf_to_nxllm.py"
     "test_moe_pack_streaming.py"
     "test_gen_safety_signal_table.py"
+    "test_gen_board_desc.py"
     "test_gen_int8_blob.py"
     "test_append_pack_to_image.py"
     "test_family_fixtures.py"

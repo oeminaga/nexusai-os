@@ -45,6 +45,30 @@ pub fn clear_current() {
     drop(gen);
     *CURRENT.lock() = None;
     PLAN_MIN_STEPS.store(0, core::sync::atomic::Ordering::Release);
+    PLAN_MAX_STEPS.store(0, core::sync::atomic::Ordering::Release);
+    PLAN_STEP_PINS.lock().clear();
+}
+
+/// Tool-name pins for the plan being decoded (2026-12-18): entry `i` is the
+/// tool step `i` must name, or `None` where the author chooses.  Published
+/// beside the route and consumed by the decode loop's `"cmd"` head filter
+/// (`plan_grammar::prefix_admits` against the one pinned name).  Cleared by
+/// [`clear_current`], so pins never outlive their plan turn.
+///
+/// Why: board plan bench 2026-12-18, 0.5B author.  The prompt's numbered
+/// action list named the right tool for every action of items 2, 3, 6 and
+/// 10, and the model still wrote `agent_status` twice, one skill four
+/// times, or another tool.  An instruction the small model does not follow
+/// is made structural, the same step as the token mask and `PlanShape`.
+static PLAN_STEP_PINS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+
+pub fn set_plan_step_pins(pins: Vec<Option<String>>) {
+    *PLAN_STEP_PINS.lock() = pins;
+}
+
+/// The pinned tool name for step `index` (0-based), if any.
+pub fn plan_step_pin(index: usize) -> Option<String> {
+    PLAN_STEP_PINS.lock().get(index).cloned().flatten()
 }
 
 /// Fewest steps the plan being decoded may close with (2026-11-19): the
@@ -64,6 +88,23 @@ pub fn set_plan_min_steps(n: usize) {
 
 pub fn plan_min_steps() -> usize {
     usize::from(PLAN_MIN_STEPS.load(core::sync::atomic::Ordering::Acquire))
+}
+
+/// Most steps the plan being decoded may hold (2026-12-17, step mode: the
+/// loop asks for one step per turn), consumed by the plan grammar's
+/// `PlanShape::max_steps`.  0 = no cap.  Cleared by [`clear_current`] like
+/// [`PLAN_MIN_STEPS`], so it never outlives its plan turn.
+static PLAN_MAX_STEPS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+pub fn set_plan_max_steps(n: usize) {
+    PLAN_MAX_STEPS.store(
+        n.min(usize::from(u8::MAX)) as u8,
+        core::sync::atomic::Ordering::Release,
+    );
+}
+
+pub fn plan_max_steps() -> usize {
+    usize::from(PLAN_MAX_STEPS.load(core::sync::atomic::Ordering::Acquire))
 }
 
 /// Monotonic tag that changes on every `set_current`/`clear_current` call;
@@ -577,6 +618,44 @@ impl Index {
     /// Clause completion appends exactly those tools to a plan that omits
     /// them, so naming them to the author is the same trust decision made
     /// one step earlier.
+    /// Which steps of a model-written plan are decided before the model
+    /// runs (2026-12-18): entry `i` belongs to action clause `i` of
+    /// [`Self::action_clauses`] and is `Some(tool)` when that clause is
+    /// SETTLED by the router-first rule of `agent_registry::
+    /// direct_plan_parts` -- the top candidate is a tool, and an
+    /// argument-free tool holds every clause term, an argument tool at
+    /// least `min_hits` of them.  `takes_required_arg(tool)` tells the two
+    /// apart.  A top score alone is not confidence ("delete all logs"
+    /// ranks `agent_workflow_log` first with 1 of 3 terms), so such a
+    /// clause stays `None` and the author chooses.  A tool already pinned
+    /// by an earlier clause is not pinned twice.
+    pub fn settled_actions(
+        &self,
+        request: &str,
+        takes_required_arg: &dyn Fn(u16) -> bool,
+    ) -> Vec<Option<u16>> {
+        let mut out: Vec<Option<u16>> = Vec::new();
+        for (clause, tool) in self.action_clauses(request) {
+            let pin = tool.filter(|&t| {
+                if out.contains(&Some(t)) {
+                    return false;
+                }
+                match self.clause_support(clause) {
+                    Some((CandidateId::Tool(top), _, found, total)) if top == t => {
+                        if takes_required_arg(t) {
+                            found >= self.cfg.min_hits
+                        } else {
+                            found == total
+                        }
+                    }
+                    _ => false,
+                }
+            });
+            out.push(pin);
+        }
+        out
+    }
+
     pub fn action_clauses<'a>(&self, request: &'a str) -> Vec<(&'a str, Option<u16>)> {
         let out: Vec<(&str, Option<u16>)> = split_clauses(request)
             .into_iter()

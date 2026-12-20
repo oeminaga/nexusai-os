@@ -1,0 +1,142 @@
+"""test-bt: the `bt` console verb against the simulated controller (2026-12-19).
+
+A `bt-sim` kernel carries the stack's own virtual controller with one
+simulated heart-rate sensor ("NX-HRM", `crates/nxbt/src/sim.rs`), built to
+answer a pairing as a device with a display and yes/no keys
+(`NEXUSAI_BT_SIM_IO=1`).  No radio is involved.  Proves:
+* off at boot, and nothing works before an Admin switches it on;
+* `bt on` needs an Admin sign-in, an agent line is refused;
+* scan finds the sensor, connect, services and characteristics list;
+* the protected record is refused before pairing;
+* pairing shows six digits and waits for the typed yes, then the link is
+  encrypted with the identity proven and the record reads;
+* a notification arrives after `bt subscribe`;
+* a second pairing never replaces the saved one (the link is closed);
+* the pairing is listed, removed with an Admin sign-in, and `bt off` closes
+  the connection;
+* audit rows exist and no value read from the device is in the console log.
+"""
+import os
+import re
+
+from harness import QemuConsole, qemu_virt_argv
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+PW = "LabPassw0rd!"
+BY = f"--by lab {PW} 000000"
+SLOW = 300  # PBKDF2 600k iterations under TCG
+PEER = "c0:ff:ee:00:00:01"
+
+
+PY = (
+    "import bluetooth as b; s=b.status(); print('PY up', s['up'], len(s['connections'])); "
+    "d=b.Device(0,'x'); c=d.characteristics(); print('PY chars', len(c), c[1]['uuid']); "
+    "print('PY record', len(d.read(12))); n=d.wait_notification(5); print('PY note', n[0], len(n[1])); "
+    "print('PY nopair', not hasattr(b,'pair') and not hasattr(d,'pair'))"
+)
+PY_AGENT = "exec(%r)" % (
+    "import bluetooth as b\ntry:\n b.scan(1)\n print('PY agent ran')\n"
+    "except b.Denied:\n print('PY agent Denied')"
+)
+
+
+def run(kernel, log, cpu_args):
+    state = os.path.join(REPO, ".state")
+    os.makedirs(state, exist_ok=True)
+    disk = os.path.join(state, "bt-test.img")
+    with open(disk, "wb") as fh:
+        fh.truncate(128 * 1024 * 1024)
+    argv = qemu_virt_argv(kernel, cpu_args=cpu_args, mem="2048M", extra=[
+        "-device", "virtio-gpu-pci",
+        "-drive", f"if=none,file={disk},format=raw,id=vdisk0",
+        "-device", "virtio-blk-pci,drive=vdisk0",
+    ])
+    with QemuConsole(argv, log) as con:
+        con.boot(timeout=300)
+        add = con.run(f"user add lab admin {PW}", SLOW)
+        confirm = con.run(f"user confirm lab {PW} 000000", SLOW)
+        off_status = con.run("bt status", 60)
+        off_scan = con.run("bt scan 2", 60)
+        no_signin = con.run("bt on", SLOW)
+        agent_on = con.run(f"fault as-agent bt on {BY}", SLOW)
+        on = con.run(f"bt on {BY}", SLOW)
+        up = ""
+        for _ in range(20):
+            up = con.run("bt status", 60)
+            if "bt: up" in up:
+                break
+        scan = con.run("bt scan 3", 120)
+        agent_scan = con.run("fault as-agent bt scan 2", 60)
+        agent_devices = con.run("fault as-agent bt devices", 60)
+        conn = con.run("bt connect #1", 120)
+        services = con.run("bt services 0", 120)
+        chars = con.run("bt chars 0", 120)
+        name = con.run("bt read 0 3", 120)
+        locked = con.run("bt read 0 12", 120)
+        pair_nosign = con.run("bt pair 0", SLOW)
+        pair = con.run(f"bt pair 0 {BY}", SLOW)
+        digits = re.search(r"must show (\d{6})", pair)
+        paired = con.run("bt confirm 0 yes", 120)
+        status = con.run("bt status", 60)
+        record = con.run("bt read 0 12", 120)
+        sub = con.run("bt subscribe 0 7", 120)
+        notes = ""
+        for _ in range(10):
+            notes = con.run("bt notes", 60)
+            if "handle 6" in notes:
+                break
+        # Device Python on the paired link: list, read the protected record,
+        # a notification.  Then the same module for agent origin.
+        py = con.run("python -c " + PY, 240)
+        py_agent = con.run("fault as-agent python -c " + PY_AGENT, 120)
+        # A second pairing under an identity that already has one is never
+        # stored: the saved pairing stays and the link is closed.
+        again = con.run(f"bt pair 0 {BY}", SLOW)
+        again_done = con.run("bt confirm 0 yes", 120) if "must show" in again else again
+        bonds = con.run("bt bonds", 60)
+        closed = con.run("bt status", 60)
+        forget = con.run(f"bt forget {PEER} {BY}", SLOW)
+        off = con.run(f"bt off {BY}", SLOW)
+        after = con.run("bt status", 60)
+        audit = con.run("log show event 200", 120)
+        console_log = con.run("log show 400", 120)
+
+    assert "user: lab active" in confirm, f"admin: {add[-400:]} {confirm[-400:]}"
+    assert "bt: off" in off_status, f"not off at boot: {off_status[-400:]}"
+    assert "switched off" in off_scan, f"scan while off: {off_scan[-400:]}"
+    assert "bt: denied: sign in" in no_signin, f"on without sign-in: {no_signin[-400:]}"
+    assert "never by an agent" in agent_on, f"agent switched it on: {agent_on[-400:]}"
+    assert "bt: on" in on, f"bt on: {on[-400:]}"
+    assert "bt: up (controller: simulated" in up, f"not up: {up[-600:]}"
+    assert "NX-HRM" in scan and PEER in scan, f"scan: {scan[-600:]}"
+    assert "never by an agent" in agent_scan, f"agent scanned: {agent_scan[-400:]}"
+    assert "NX-HRM" in agent_devices, f"agent may list: {agent_devices[-400:]}"
+    assert "bt: connected, connection 0" in conn, f"connect: {conn[-600:]}"
+    assert "180d heart rate" in services, f"services: {services[-600:]}"
+    assert "2a37 heart rate measurement  [notify]" in chars, f"chars: {chars[-800:]}"
+    assert "NX-HRM" in name, f"device name: {name[-400:]}"
+    assert "bytes" not in locked, f"protected record read before pairing: {locked[-400:]}"
+    assert "bt: denied: sign in" in pair_nosign, f"pair without sign-in: {pair_nosign[-400:]}"
+    assert digits, f"no six digits to compare: {pair[-600:]}"
+    assert "identity is proven" in paired, f"pairing: {paired[-600:]}"
+    assert "encrypted, identity proven" in status, f"status after pairing: {status[-600:]}"
+    assert "bt: handle 12: 300 bytes" in record, f"record after pairing: {record[-600:]}"
+    assert "2 bytes written" in sub, f"subscribe: {sub[-400:]}"
+    assert "handle 6" in notes, f"no notification: {notes[-600:]}"
+    assert "PY up True 1" in py, f"python status: {py[-800:]}"
+    assert "PY chars 4 2a37" in py, f"python characteristics: {py[-800:]}"
+    assert "PY record 300" in py, f"python read on the paired link: {py[-800:]}"
+    assert "PY note 6 2" in py, f"python notification: {py[-800:]}"
+    assert "PY nopair True" in py, "the script module offers pairing"
+    assert "PY agent Denied" in py_agent, f"agent script used the radio: {py_agent[-600:]}"
+    assert "already saved" in again_done, f"second pairing replaced the first: {again_done[-600:]}"
+    assert "connection 0" not in closed, f"link kept after the refused pairing: {closed[-600:]}"
+    assert PEER in bonds and "identity proven" in bonds, f"bonds: {bonds[-400:]}"
+    assert "bt: pairing removed" in forget, f"forget: {forget[-400:]}"
+    assert "bt: off" in off, f"bt off: {off[-400:]}"
+    assert "bt: off" in after, f"status after off: {after[-400:]}"
+    for row in ("bluetooth/switch", "bluetooth/bond"):
+        assert row in audit, f"no {row} audit row: {audit[-2000:]}"
+    # The name read from the device was printed untee'd: the scan line (a
+    # name from an advertisement) may be logged, the value line may not.
+    assert '"NX-HRM"' not in console_log, "a value read from the device reached the console log"

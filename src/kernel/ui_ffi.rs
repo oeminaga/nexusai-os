@@ -312,3 +312,140 @@ pub unsafe extern "C" fn nexusai_ui_draw_barcode(h: u32, id: *const u8, id_len: 
         Err(()) => -1,
     }
 }
+
+/// `_gui.draw_live(x, y, w, h, shapes, flags)` (2026-12-18): the open
+/// camera's newest frame fitted into the box with `shapes` (the
+/// `ui_overlay` text form) drawn over it - the `gui` toolkit's `LiveView`.
+/// `flags` bit 0 = cover (fill the box, crop), bit 1 = mirror.  1 a picture
+/// was drawn, 0 no camera or no picture yet (box black), -1 `shapes` is not
+/// a drawing or not UTF-8.
+///
+/// # Safety
+/// `shapes` valid for `shapes_len` bytes (may be null when the length is 0).
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_gui_draw_live(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    shapes: *const u8,
+    shapes_len: u32,
+    flags: u32,
+) -> i32 {
+    // An empty box = the widget is gone: give the screen back to the GUI.
+    if w <= 0 || h <= 0 {
+        ui_engine::live_camera_closed();
+        return 0;
+    }
+    let bytes: &[u8] = if shapes.is_null() || shapes_len == 0 {
+        &[]
+    } else {
+        // SAFETY: caller contract.
+        unsafe { core::slice::from_raw_parts(shapes, shapes_len as usize) }
+    };
+    let Ok(text) = core::str::from_utf8(bytes) else {
+        return -1;
+    };
+    match ui_engine::draw_live_camera(x, y, w, h, text, flags & 1 != 0, flags & 2 != 0) {
+        Ok(true) => 1,
+        Ok(false) => 0,
+        Err(()) => -1,
+    }
+}
+
+/// `_gui.live_run(x, y, w, h, shapes, flags, budget_ms, seen_x, seen_y,
+/// seen_btns)` (2026-12-19, owner: "camera stream does great, I want the
+/// same experience" - the toolkit's loop ran a whole-scene redraw around
+/// every frame: a 4K clear and a 4K scene copy).  The frame loop of
+/// `camera stream`, here: frames of the open camera are shown one after
+/// another, with the drawing, WITHOUT returning to Python, until
+/// `budget_ms` passed (the app's next timer), a key is waiting or a mouse
+/// button changed.  Pure pointer motion moves the hardware pointer and
+/// stays in the loop, as `_gui.idle_wait` does.  The source sets the pace:
+/// the frame read waits for the next frame.
+///
+/// Returns the frames shown; 0 = no camera or no picture (the caller waits
+/// its own way, this never spins); -1 = `shapes` is not a drawing.
+/// BOARD-UNVERIFIED.
+///
+/// # Safety
+/// `shapes` valid for `shapes_len` bytes (may be null when the length is 0).
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_gui_live_run(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    shapes: *const u8,
+    shapes_len: u32,
+    flags: u32,
+    budget_ms: u32,
+    seen_x: u32,
+    seen_y: u32,
+    seen_btns: u32,
+) -> i32 {
+    let bytes: &[u8] = if shapes.is_null() || shapes_len == 0 {
+        &[]
+    } else {
+        // SAFETY: caller contract.
+        unsafe { core::slice::from_raw_parts(shapes, shapes_len as usize) }
+    };
+    let Ok(text) = core::str::from_utf8(bytes) else {
+        return -1;
+    };
+    let Ok(overlay) = ui_engine::live_overlay(text) else {
+        return -1;
+    };
+    let inner = ui_engine::live_rect(x, y, w, h);
+    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let deadline = crate::arch::aarch64::counter_value()
+        .wrapping_add((freq / 1000).saturating_mul(u64::from(budget_ms.min(100))));
+    let mut seen = ui_engine::live_input_pack(seen_x, seen_y, seen_btns);
+    // Once per call (the app's timer rate), not per frame: SSH and the
+    // listeners stay served while the picture runs.
+    // At most every 50 ms: a call that ends early (pointer, key) must not
+    // put one more pump between two frames.
+    {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static LAST_PUMP: AtomicU64 = AtomicU64::new(0);
+        let now = crate::arch::aarch64::counter_value();
+        if now.wrapping_sub(LAST_PUMP.load(Ordering::Relaxed)) >= freq / 20 {
+            LAST_PUMP.store(now, Ordering::Relaxed);
+            crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::GuiEventLoop);
+        }
+    }
+    let mut frames = 0;
+    loop {
+        let t0 = crate::arch::aarch64::counter_value();
+        // A picture that goes through the window's pixel buffer (every
+        // route but the direct one): rows and words as ONE present.
+        // Without the batch the rows were flushed first and the words
+        // after them, and with a slow step in between (2026-12-19: a model
+        // run inline in the pump) the screen showed the picture without
+        // its words most of the time.
+        let batch = !ui_engine::live_direct();
+        if batch {
+            crate::drivers::vga::begin_frame();
+        }
+        let shown =
+            ui_engine::draw_live_parsed(inner, overlay.as_ref(), flags & 1 != 0, flags & 2 != 0);
+        if batch {
+            crate::drivers::vga::end_frame();
+        }
+        if !shown {
+            return frames;
+        }
+        frames += 1;
+        // A draw that came back within 2 ms neither waited for a frame nor
+        // moved one (a source with no new frame yet): sleep to the next
+        // tick instead of drawing the same picture in a tight loop.
+        if crate::arch::aarch64::counter_value().wrapping_sub(t0) < freq / 500 {
+            crate::arch::aarch64::wait_for_event();
+        }
+        if ui_engine::live_input_wake(&mut seen)
+            || crate::arch::aarch64::counter_value() >= deadline
+        {
+            return frames;
+        }
+    }
+}

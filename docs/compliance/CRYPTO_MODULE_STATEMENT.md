@@ -61,6 +61,14 @@ The following algorithms are explicitly **not used** by NexusAI OS:
 - **RSA signing / RSA key transport** — not used. RSA *verification* is used in exactly one place: the outbound TLS 1.3 client verifies a server's RSA-PSS-SHA256 CertificateVerify (`src/kernel/tls_client.rs`, crate `rsa` 0.9) and refuses moduli below 2048 bits (`x509_spki::MIN_RSA_MOD_BITS`, the size public endpoints present; NIST SP 800-131A Rev. 2 permits 2048-bit verification through 2030). RSASSA-PKCS1-v1_5 is refused in CertificateVerify (RFC 8446 §4.4.3). Any RSA *signing* key introduced later shall be ≥ 3072 bits per NIST SP 800-57 Part 1 Rev. 5.
 - **CBC-mode AES without an authenticated MAC** — not used; AES-GCM (AEAD) is used everywhere.
 
+**Scoped exception — Wi-Fi 802.1X on the Orange Pi 5 Plus (2026-12-17, owner decision).** WPA2/WPA3-Enterprise needs what the network's RADIUS server speaks, so the `wifi-rtl8852be` station (Orange Pi 5 Plus images only) carries, for the 802.1X exchange and nothing else:
+
+- a **TLS 1.2** client (`src/drivers/wifi_tls12.rs`): ECDHE (X25519, P-256) with AES-128/256-GCM only, RFC 5746 required, extended master secret offered, no resumption or renegotiation. The server chain must validate (`x509_chain`, classical algorithms allowed on this path only) to a CA the operator installs, with the server name the operator gives, at the device clock. The kernel's own TLS stays TLS 1.3 + ML-KEM/ML-DSA; nothing else can reach this client.
+- **RSA PKCS#1 v1.5 signing and ECDSA P-256 signing** with the operator's EAP-TLS client key (2048–4096-bit RSA), in CertificateVerify.
+- **MD4, single DES and SHA-1 inside EAP-MSCHAPv2** (`src/drivers/wifi_mschapv2.rs`), the inner method of PEAPv0, exactly as RFC 2759 / RFC 3079 fix them; they run only inside the server-authenticated TLS tunnel. EAP-TLS needs none of them.
+
+Host-tested against OpenSSL (`tests/wifi_eap_tests.rs`); never run against a production RADIUS server or on the board.
+
 ---
 
 ## 3. FIPS 140-3 designation policy
