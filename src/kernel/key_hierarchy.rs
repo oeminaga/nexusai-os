@@ -290,3 +290,42 @@ fn load_device_seed_io() -> Option<[u8; ROOT_KEY_BYTES]> {
         }
     }
 }
+
+/// `fs key reset CONFIRM` (2026-12-21): blank both seed sectors so the NEXT
+/// boot creates a new per-card seed.  The volume written under the old key
+/// then no longer opens and the mount-failure policy formats it, so this is
+/// a deliberate wipe.  The running boot keeps its key until it restarts.
+pub fn erase_device_seed() -> Result<(), &'static str> {
+    if crate::kernel::branding::FS_KEY_PERSISTENCE_STRATEGY != "device-seed" {
+        return Err("this image bakes its key (not a device-seed build)");
+    }
+    erase_device_seed_io()
+}
+
+#[cfg(not(all(feature = "soc-rk3588", feature = "blk-tf-sdmmc")))]
+fn erase_device_seed_io() -> Result<(), &'static str> {
+    Err("no per-card seed on this platform")
+}
+
+#[cfg(all(feature = "soc-rk3588", feature = "blk-tf-sdmmc"))]
+fn erase_device_seed_io() -> Result<(), &'static str> {
+    use crate::kernel::device_seed as ds;
+    let medium = crate::kernel::block_dev::boot_medium().ok_or("no boot medium")?;
+    let zero = [0u8; ds::SECTOR];
+    for lba in ds::SEED_LBA {
+        medium
+            .write_blocks(lba, &zero)
+            .map_err(|_| "write failed")?;
+    }
+    medium.flush().map_err(|_| "flush failed")?;
+    let mut buf = [0u8; ds::SECTOR];
+    for lba in ds::SEED_LBA {
+        medium
+            .read_blocks(lba, &mut buf)
+            .map_err(|_| "read-back failed")?;
+        if buf.iter().any(|&b| b != 0) {
+            return Err("read-back not blank");
+        }
+    }
+    Ok(())
+}

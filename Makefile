@@ -6760,7 +6760,7 @@ test-doc-truth: ## Host: UCF + documentation truth gates (no QEMU, no cargo)
 BOARD ?=
 HOSTNAME_ARG ?=
 
-flash-config: ## Save `make flash` defaults to .state/flash.conf (BOARD= DEVICE= DEV=1 MODELS=0 KEEP_MOUNTED=1 KV_SEED=auto|regen|stale|off)
+flash-config: ## Save `make flash` defaults to .state/flash.conf (BOARD= DEVICE= DEV=1 MODELS=0 KEEP_MOUNTED=1 KV_SEED=auto|regen|stale|off DEVICE_SEED=1)
 	@mkdir -p $(STATE_DIR)
 	@{ echo "# make flash defaults - written by make flash-config; flags override"; \
 	  $(if $(BOARD),echo "board=$(BOARD)";,) \
@@ -6769,6 +6769,7 @@ flash-config: ## Save `make flash` defaults to .state/flash.conf (BOARD= DEVICE=
 	  $(if $(filter 1,$(DEV)),echo "dev=1";,) \
 	  $(if $(filter 1,$(KEEP_MOUNTED)),echo "keep_mounted=1";,) \
 	  $(if $(KV_SEED),echo "kv_seed=$(KV_SEED)";,) \
+	  $(if $(filter 1,$(DEVICE_SEED)),echo "device_seed=1";,) \
 	  true; } > $(STATE_DIR)/flash.conf
 	@echo "flash-config: wrote $(STATE_DIR)/flash.conf"; cat $(STATE_DIR)/flash.conf
 
@@ -7105,7 +7106,8 @@ image-orangepi-5-plus-skel: check-skeleton-vb-inputs build-rk3588-bl31 stage-mal
 # layout) and usb-mtp (its USB transport is board-orangepi-5b only: OTG0
 # gadget + FUSB302 wiring).
 ORANGEPI5_PLUS_FIT_FEATURES ?= board-orangepi-5-plus,npu-high-dram-model-heap,llm-runtime,agent-control,wasm-apps,example-apps
-# File-system key for the kernel-only card images (2026-12-21).  Default:
+# File-system key for the card images, kernel-only and full (2026-12-21;
+# `make flash DEVICE_SEED=1`, or saved with `make flash-config DEVICE_SEED=1`).  Default:
 # provisioned-hmac with the developer's .state/fs_key_seed.bin baked in.
 # DEVICE_SEED=1 (what published images use): NO seed in the image; each card
 # makes its own at first boot in two raw sectors (`kernel/device_seed.rs`),
@@ -7601,8 +7603,7 @@ MOE_SLOT_PACK ?= $(if $(wildcard $(OLMOE_Q2S_PACK)),$(OLMOE_Q2S_PACK),$(OLMOE_PA
 # the board.  Each image recipe adds its own boot chain, kernel features and
 # NEXUSAI_RAM_GB around these three pieces.
 FULL_IMAGE_KERNEL_ENV = \
-	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
-	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	$(IMAGE_FS_KEY_ENV) \
 	NEXUSAI_STT_DISK_BLOB_LBA=$(if $(filter 1,$(STT_IMAGE)),$(ORANGEPI5B_STT_LBA),) \
 	$(if $(FULL_TTS_PACK),NEXUSAI_TTS_DISK_BLOB_LBA=$(ORANGEPI5B_FULL_TTS_LBA)) \
 	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \

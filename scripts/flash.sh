@@ -208,9 +208,12 @@ if [[ -f "$FLASH_CONFIG_FILE" ]]; then
             dev)          [[ "$val" == 1 ]] && DEV_MODE=1;;
             keep_mounted) [[ "$val" == 1 ]] && KEEP_MOUNTED=1;;
             kv_seed)      KV_SEED="$val";;
+            # Per-card file-system key (2026-12-21): the image bakes no seed,
+            # each card makes its own at first boot.  Read by the Makefile.
+            device_seed)  [[ "$val" == 1 ]] && export DEVICE_SEED=1;;
             # Older spelling of kv_seed=stale.
             kv_seed_allow_stale) [[ "$val" == 1 ]] && KV_SEED=stale;;
-            *) die "$FLASH_CONFIG_FILE: unknown key '$key' (board models device dev keep_mounted kv_seed)" 2;;
+            *) die "$FLASH_CONFIG_FILE: unknown key '$key' (board models device dev keep_mounted kv_seed device_seed)" 2;;
         esac
     done < "$FLASH_CONFIG_FILE"
 fi

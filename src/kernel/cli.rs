@@ -37848,6 +37848,70 @@ fn record_operator_format_after_failed_mount(prior: Option<(kernel::fs::MountFai
     }
 }
 
+/// `fs key [status]` and `fs key reset CONFIRM` (2026-12-21).  Status may
+/// run anywhere (no secret).  Reset blanks the per-card seed sectors so the
+/// next boot makes a new key - the stored files become unreadable and the
+/// volume is formatted at that boot: local console, typed CONFIRM, never
+/// agent origin, one `fs/key-reset` audit row.  BOARD-UNVERIFIED.
+fn handle_fs_key_command(
+    rest: &[u8],
+    uart: &mut drivers::uart::Uart,
+    local_console: bool,
+    audit_principal: u32,
+) {
+    use kernel::audit::{audit_log, AuditAction, AuditResult};
+    let rest = trim_ascii(rest);
+    let (verb, arg) = kernel::console_predicates::split_once_space(rest);
+    if verb.is_empty() || verb == b"status" {
+        uart.write_line(&alloc::format!(
+            "fs key: strategy={} root={} fs={}",
+            kernel::branding::FS_KEY_PERSISTENCE_STRATEGY,
+            kernel::key_hierarchy::root_key_source_label(),
+            kernel::fs::key_persistence_mode_label()
+        ));
+        if let Some(note) = kernel::key_hierarchy::device_seed_note() {
+            uart.write_line(note);
+        }
+        return;
+    }
+    if verb != b"reset" {
+        uart.write_line("usage: fs key [status] | fs key reset CONFIRM");
+        return;
+    }
+    if trim_ascii(arg) != b"CONFIRM" {
+        uart.write_line("fs key reset: the next boot makes a NEW key for this card; every stored file becomes unreadable and the volume is formatted. Type `fs key reset CONFIRM` at the local console, then reboot");
+        return;
+    }
+    let row = |result: AuditResult| {
+        audit_log(
+            audit_principal,
+            AuditAction::ConfigChange,
+            "fs/key-reset",
+            result,
+            0,
+        );
+    };
+    if !local_console || kernel::python::script_origin_is_agent() {
+        uart.write_line(
+            "fs key reset: refused - local console only (not over SSH or from an agent)",
+        );
+        row(AuditResult::Denied);
+        return;
+    }
+    match kernel::key_hierarchy::erase_device_seed() {
+        Ok(()) => {
+            row(AuditResult::Success);
+            uart.write_line("fs key reset: seed erased - this boot keeps its key; type `reboot` to start the card over with a new key");
+        }
+        Err(why) => {
+            row(AuditResult::Failure);
+            uart.write_line(&alloc::format!(
+                "fs key reset: failed ({why}) - nothing changed"
+            ));
+        }
+    }
+}
+
 /// `fs check [data]` and `fs repair CONFIRM` (2026-12-18; rules and limits
 /// in `kernel/efs2_check.rs`).  `check` reads only and prints counts and
 /// inode ids, never a name, so it may run from any console.  `repair`
@@ -73051,6 +73115,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             );
         } else if sub == b"check" || sub == b"repair" {
             handle_fs_check_command(sub, rest, uart, state.local_console, state.audit_principal);
+        } else if sub == b"key" {
+            handle_fs_key_command(rest, uart, state.local_console, state.audit_principal);
         } else {
             write_fs_status(uart);
         }
