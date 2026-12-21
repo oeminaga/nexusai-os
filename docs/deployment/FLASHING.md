@@ -358,6 +358,33 @@ What it does end-to-end:
 `MODELS=0`, `DEV=1`, `KEEP_IMAGE=1`, `FLASH_CONFIRM=1` = `--skip-confirm`);
 `make flash-config` saves defaults in `.state/flash.conf`.
 
+### File-system key: baked or per card (`DEVICE_SEED`)
+
+By default the image bakes `.state/fs_key_seed.bin` into the kernel, so
+every card written from one image shares its file-system key (anyone with
+the image can read those cards).  `DEVICE_SEED=1` bakes no seed: the first
+boot draws 32 bytes from the hardware-seeded generator and writes them to
+two raw sectors of the card (LBA 16000/16001, `src/kernel/device_seed.rs`);
+later boots read them.  Published images are always built this way.
+
+```
+make flash DEVICE_SEED=1            # this flash
+make flash-config DEVICE_SEED=1     # every later make flash (device_seed=1)
+```
+
+On the device:
+
+- `fs key` prints the strategy, where the root key came from and what boot
+  did with the seed (read, created, one copy repaired, or refused).
+- `fs key reset CONFIRM` (local console, never SSH or an agent; audited
+  `fs/key-reset`) blanks the seed: the next boot makes a new key, so the old
+  volume no longer opens and is formatted.
+
+Writing the image again also blanks the seed.  The seed is stored in clear on
+the card.  A record that is there but damaged is never replaced: the boot
+falls back to an ephemeral key and changes nothing (HIPAA mode halts).
+Board-unverified (2026-12-21).
+
 Resume after a failure (image already built, just retry the write):
 
 ```sh

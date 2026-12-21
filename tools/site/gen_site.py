@@ -437,6 +437,7 @@ make flash                                    # asks for the board and the card<
 <ul>
 <li><strong>The card.</strong> With one SD card inserted it is selected for you and shown in the final prompt. With none or several, the disks are listed and you choose. <code>DEVICE=/dev/disk4</code> names it yourself.</li>
 <li><strong>Bench or production.</strong> <code>DEV=1</code> writes a bench image with no per-device identity. Without it, the other boards expect <code>SERIAL=</code>, <code>HOSTNAME_ARG=</code>, <code>CA_CERT=</code> and <code>CA_KEY=</code> and inject a device identity after the write. The Orange Pi 5B and 5 Plus images have no boot partition to inject into, so they are always flashed with <code>DEV=1</code>.</li>
+<li><strong>A key of its own for each card.</strong> By default the image carries your build's file-system key, so every card you write from it shares that key. <code>DEVICE_SEED=1</code> puts no key in the image: each card makes its own at first boot and keeps it on the card. <code>make flash-config DEVICE_SEED=1</code> makes it the default. On the device, <code>fs key</code> shows which key the card uses, and <code>fs key reset CONFIRM</code> (local console only) gives the card a new key at the next reboot, which erases everything stored on it.</li>
 <li><strong>Save your choices.</strong> <code>make flash-config BOARD=orangepi-5b DEV=1</code> stores them, and afterwards plain <code>make flash</code> is enough.</li>
 <li><strong>The built image is deleted</strong> after a successful write, because the card has it and a full image is about 13 GiB or more. <code>KEEP_IMAGE=1</code> keeps it.</li>
 <li><strong>First full build.</strong> It needs the model packs on your machine, and it prepares the prompt seed when that is missing or out of date, which takes about 25 minutes.</li>
@@ -568,7 +569,7 @@ def images_body(manifests):
         '<p>Compare the result with the SHA-256 shown for the image.</p>\n</section>\n'
         '<section>\n<h2>Write the card</h2>\n<p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>\n'
         '<pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>\n'
-        '<p>The published images carry no file-system key: each card creates its own at first boot and keeps it on the card. Writing an image again gives the card a new key, so what was stored on it can no longer be read.</p>\n</section>\n'
+        '<p>The published images carry no file-system key: each card creates its own at first boot and keeps it on the card. Writing an image again gives the card a new key, so what was stored on it can no longer be read. On the console, <code>fs key</code> shows the card\'s key status and <code>fs key reset CONFIRM</code> starts the card over with a new key at the next reboot, erasing what it stored.</p>\n</section>\n'
         '<section>\n<h2>Tiers</h2>\n<table>\n<thead><tr><th>Tier</th><th>Meaning</th></tr></thead>\n<tbody>\n'
         '<tr><td>Official</td><td>Built by project CI from a release tag</td></tr>\n'
         '<tr><td>Verified community</td><td>A maintainer rebuilt it from the author\'s recipe and the checksum matched, or the author has merged contributions to the project</td></tr>\n'

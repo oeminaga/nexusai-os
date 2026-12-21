@@ -97,7 +97,10 @@ make flash BOARD=orangepi-5-plus DEV=1   # dual boot from the SD card, same mode
 ```
 
 This builds the image, finds your SD card, asks before it writes and verifies
-the write. Add `MODELS=0` for a small kernel-only image. Details are in the
+the write. Add `MODELS=0` for a small kernel-only image, and `DEVICE_SEED=1` so each
+card makes its own file-system key at first boot instead of sharing the one
+baked into the image (`make flash-config DEVICE_SEED=1` keeps it; `fs key`
+on the console shows it). Details are in the
 [flashing runbook](docs/deployment/FLASHING.md) and the
 [5B board guide](docs/ORANGEPI_5B_BOARD.md).
 
