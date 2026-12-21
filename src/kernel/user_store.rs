@@ -144,7 +144,16 @@ fn outcome<T>(r: &Result<T, UserError>) -> AuditResult {
 }
 
 fn key_is_persistent() -> bool {
-    crate::kernel::branding::FS_KEY_PERSISTENCE_STRATEGY == "provisioned-hmac"
+    // `device-seed` (2026-12-21) persists like provisioned-hmac when the
+    // card's seed was read; an ephemeral fallback does not.
+    match crate::kernel::branding::FS_KEY_PERSISTENCE_STRATEGY {
+        "provisioned-hmac" => true,
+        "device-seed" => {
+            crate::kernel::key_hierarchy::root_key_source()
+                == crate::kernel::key_hierarchy::RootKeySource::ProvisionedSeed
+        }
+        _ => false,
+    }
 }
 
 fn snapshot() -> UserFile {

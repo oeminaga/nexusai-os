@@ -63,6 +63,10 @@ fn ensure_root_key() -> RootKeySource {
             key.fill(0);
             key[..copy_len].copy_from_slice(&seed[..copy_len]);
             RootKeySource::ProvisionedSeed
+        } else if let Some(seed) = load_device_seed() {
+            // `device-seed` strategy (2026-12-21): this card's own seed.
+            key.copy_from_slice(&seed);
+            RootKeySource::ProvisionedSeed
         } else {
             crate::kernel::rng::getrandom(key);
             RootKeySource::EphemeralRandom
@@ -188,6 +192,101 @@ pub fn derive_key_material(label: &[u8], out: &mut [u8]) {
         // observe a hard failure mode rather than truncated material.
         for byte in out.iter_mut() {
             *byte = 0;
+        }
+    }
+}
+
+/// Outcome of the last `load_device_seed`, for the boot line.
+static DEVICE_SEED_NOTE: AtomicU8 = AtomicU8::new(0);
+
+/// Boot note for the `device-seed` strategy; `None` on other strategies.
+pub fn device_seed_note() -> Option<&'static str> {
+    match DEVICE_SEED_NOTE.load(Ordering::Acquire) {
+        1 => Some("nexusai: device seed read from the boot medium"),
+        2 => Some("nexusai: device seed created on first boot (this card's own key)"),
+        3 => Some("nexusai: device seed read, one damaged copy rewritten"),
+        4 => Some("nexusai: WARNING device seed unusable (damaged or no medium) - root key is ephemeral, nothing on the card was changed"),
+        _ => None,
+    }
+}
+
+/// `device-seed` key strategy (2026-12-21): read, or on a blank card create,
+/// the per-card root seed in two raw sectors of the boot medium
+/// (`device_seed::SEED_LBA`).  Published images carry no seed, so no two
+/// cards share a key.  Fails to `None` (ephemeral root, the HIPAA seed gate
+/// then halts) on any doubt; it never overwrites a non-blank record, because
+/// a new seed would orphan the volume and the mount-failure policy formats.
+/// BOARD-UNVERIFIED.
+fn load_device_seed() -> Option<[u8; ROOT_KEY_BYTES]> {
+    if crate::kernel::branding::FS_KEY_PERSISTENCE_STRATEGY != "device-seed" {
+        return None;
+    }
+    let seed = load_device_seed_io();
+    if seed.is_none() {
+        DEVICE_SEED_NOTE.store(4, Ordering::Release);
+    }
+    seed
+}
+
+// Only on the RK3588 SD boot medium: on QEMU the virtio disk holds EFS2 from
+// LBA 0, so the seed sectors would land inside the volume.
+#[cfg(not(all(feature = "soc-rk3588", feature = "blk-tf-sdmmc")))]
+fn load_device_seed_io() -> Option<[u8; ROOT_KEY_BYTES]> {
+    None
+}
+
+#[cfg(all(feature = "soc-rk3588", feature = "blk-tf-sdmmc"))]
+fn load_device_seed_io() -> Option<[u8; ROOT_KEY_BYTES]> {
+    use crate::kernel::device_seed::{self as ds, Decision};
+    let sha = |d: &[u8]| crate::kernel::crypto::sha256(d);
+    let medium = crate::kernel::block_dev::boot_medium()?;
+    let mut copies = [ds::Copy::Damaged; 2];
+    let mut buf = [0u8; ds::SECTOR];
+    for (i, lba) in ds::SEED_LBA.iter().enumerate() {
+        // One retry: a single transient SD read error must not read as
+        // "damaged" (the BCB reader learned this, ota_doorbell I-2).
+        let ok = medium.read_blocks(*lba, &mut buf).is_ok()
+            || medium.read_blocks(*lba, &mut buf).is_ok();
+        if !ok {
+            return None;
+        }
+        copies[i] = ds::parse(&buf, sha);
+    }
+    match ds::decide(copies[0], copies[1]) {
+        Decision::Refuse => None,
+        Decision::Use { seed, repair } => {
+            if let Some(i) = repair {
+                let rec = ds::encode(&seed, sha);
+                let _ = medium.write_blocks(ds::SEED_LBA[i], &rec);
+                let _ = medium.flush();
+                DEVICE_SEED_NOTE.store(3, Ordering::Release);
+            } else {
+                DEVICE_SEED_NOTE.store(1, Ordering::Release);
+            }
+            Some(seed)
+        }
+        Decision::Generate => {
+            let mut seed = [0u8; ROOT_KEY_BYTES];
+            // Long-term material: the entropy policy must pass (ENT).
+            crate::kernel::rng::try_getrandom(&mut seed).ok()?;
+            if seed.iter().all(|&b| b == 0) {
+                return None;
+            }
+            let rec = ds::encode(&seed, sha);
+            for lba in ds::SEED_LBA {
+                medium.write_blocks(lba, &rec).ok()?;
+            }
+            medium.flush().ok()?;
+            // Read back both copies: a seed the card did not keep would give
+            // a volume no later boot can open.
+            for lba in ds::SEED_LBA {
+                medium.read_blocks(lba, &mut buf).ok()?;
+                if ds::parse(&buf, sha) != ds::Copy::Valid(seed) {
+                    return None;
+                }
+            }
+            DEVICE_SEED_NOTE.store(2, Ordering::Release);
+            Some(seed)
         }
     }
 }

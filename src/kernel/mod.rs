@@ -222,6 +222,7 @@ pub mod fs;
 pub mod fs_acl;
 pub mod fs_write_policy;
 // What persistence-OFF allows and shows (pure leaf, 2026-11-27).
+pub mod device_seed;
 pub mod fw_config;
 pub(crate) mod gl_mipmap;
 pub mod glaccel;

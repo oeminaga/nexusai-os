@@ -3365,6 +3365,15 @@ pub extern "C" fn kmain() -> ! {
     // continue, matching the historical behaviour for dev images.
     if let Ok(()) = kernel::key_hierarchy::require_provisioned_seed() {
         boot_info(&mut uart, "nexusai: provisioned root seed verified");
+    }
+    // `device-seed` strategy (2026-12-21): say where this card's root came
+    // from - unconditionally, a refused seed is not a notice.
+    if let Some(note) = kernel::key_hierarchy::device_seed_note() {
+        uart.write_line(note);
+    }
+    if kernel::key_hierarchy::root_key_source()
+        == kernel::key_hierarchy::RootKeySource::ProvisionedSeed
+    {
     } else {
         let cfg = kernel::security_config::CONFIG_MANAGER.config();
         if cfg.hipaa_mode {

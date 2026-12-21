@@ -166,7 +166,12 @@ enum FsKeyPersistenceMode {
 static FS_KEY_PERSISTENCE_MODE: AtomicU8 = AtomicU8::new(FsKeyPersistenceMode::Disabled as u8);
 
 fn configured_key_persistence_mode() -> FsKeyPersistenceMode {
-    if crate::kernel::branding::FS_KEY_PERSISTENCE_STRATEGY == "provisioned-hmac" {
+    // `device-seed` (2026-12-21) is provisioned-hmac with the seed read
+    // from the card instead of the image (`key_hierarchy::load_device_seed`).
+    if matches!(
+        crate::kernel::branding::FS_KEY_PERSISTENCE_STRATEGY,
+        "provisioned-hmac" | "device-seed"
+    ) {
         FsKeyPersistenceMode::ProvisionedHmac
     } else {
         FsKeyPersistenceMode::EphemeralRandom

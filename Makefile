@@ -7045,8 +7045,7 @@ stage-mali-csffw:
 .PHONY: image-orangepi-5b
 image-orangepi-5b: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-auto
 	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
-	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
-	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	$(IMAGE_FS_KEY_ENV) \
 	  $(MAKE) kernel-bin BOARD_FEATURE=board-orangepi-5b
 	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
 	rust-objcopy -O binary \
@@ -7106,6 +7105,18 @@ image-orangepi-5-plus-skel: check-skeleton-vb-inputs build-rk3588-bl31 stage-mal
 # layout) and usb-mtp (its USB transport is board-orangepi-5b only: OTG0
 # gadget + FUSB302 wiring).
 ORANGEPI5_PLUS_FIT_FEATURES ?= board-orangepi-5-plus,npu-high-dram-model-heap,llm-runtime,agent-control,wasm-apps,example-apps
+# File-system key for the kernel-only card images (2026-12-21).  Default:
+# provisioned-hmac with the developer's .state/fs_key_seed.bin baked in.
+# DEVICE_SEED=1 (what published images use): NO seed in the image; each card
+# makes its own at first boot in two raw sectors (`kernel/device_seed.rs`),
+# so no two cards share a key.  A shared baked seed let anyone with the image
+# decrypt every card written from it.
+DEVICE_SEED ?= 0
+ifeq ($(DEVICE_SEED),1)
+IMAGE_FS_KEY_ENV = NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=device-seed NEXUSAI_FS_KEY_SEED_PATH=
+else
+IMAGE_FS_KEY_ENV = NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin
+endif
 NEXUSAI_5PLUS_FIT_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5plus-fit.img
 ORANGEPI5_PLUS_RAM_GB ?= 32
 .PHONY: image-orangepi-5-plus-fit
@@ -7113,8 +7124,7 @@ image-orangepi-5-plus-fit: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 
 	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f .state/rtw89/rtw8852b_fw-2.bin ] || $(MAKE) --no-print-directory stage-rtw8852b-fw \
 	  || echo "image-orangepi-5-plus-fit: WARNING Wi-Fi firmware not staged (offline?) - the RTL8852BE will not come up"
-	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
-	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	$(IMAGE_FS_KEY_ENV) \
 	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FIT_FEATURES)$(BT_USB_FEATURE) \
 	    KERNEL_PROFILE=release NEXUSAI_RAM_GB=$(ORANGEPI5_PLUS_RAM_GB)
 	PATH="$$(brew --prefix dtc 2>/dev/null)/bin:$$PATH" \

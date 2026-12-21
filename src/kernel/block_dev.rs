@@ -238,7 +238,12 @@ impl BlockDevice for FencedDevice<'_> {
     }
 
     fn write_blocks(&self, lba: u64, buf: &[u8]) -> Result<(), BlkError> {
-        if lba < OTA_WINDOW_START_LBA {
+        // The two per-card seed sectors (`device_seed::SEED_LBA`,
+        // 2026-12-21) are the one exception below the window: exactly those
+        // LBAs, one sector at a time.
+        let seed_sector =
+            crate::kernel::device_seed::SEED_LBA.contains(&lba) && buf.len() == SECTOR_BYTES;
+        if lba < OTA_WINDOW_START_LBA && !seed_sector {
             return Err(BlkError::OutOfRange);
         }
         self.inner.write_blocks(lba, buf)

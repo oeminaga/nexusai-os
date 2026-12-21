@@ -2629,7 +2629,7 @@ mod glsw_under_test;
 
 mod kernel {
     pub use crate::{
-        kernel_crypto_policy as crypto_policy, kernel_hybrid_sig as hybrid_sig,
+        device_seed, kernel_crypto_policy as crypto_policy, kernel_hybrid_sig as hybrid_sig,
         kernel_pqc_sig as pqc_sig, kernel_tls_pqc as tls_pqc, kernel_x509_chain as x509_chain,
     };
 
@@ -90717,5 +90717,75 @@ mod loop_bench_tests {
         );
         t.skipped();
         assert_eq!(t.security(), 0);
+    }
+}
+
+// Per-card root seed record (2026-12-21): the v0.1.0-preview images shared
+// one baked seed; `device-seed` makes one per card at first boot.
+#[path = "../src/kernel/device_seed.rs"]
+pub mod device_seed;
+
+mod device_seed_tests {
+    use super::device_seed::*;
+    use sha2::{Digest, Sha256};
+
+    fn sha(d: &[u8]) -> [u8; 32] {
+        Sha256::digest(d).into()
+    }
+
+    #[test]
+    fn round_trip_and_blank() {
+        let seed = [7u8; 32];
+        let rec = encode(&seed, sha);
+        assert_eq!(parse(&rec, sha), Copy::Valid(seed));
+        assert_eq!(parse(&[0u8; SECTOR], sha), Copy::Blank);
+    }
+
+    #[test]
+    fn any_flipped_bit_is_damaged() {
+        let rec = encode(&[9u8; 32], sha);
+        for i in [0usize, 10, 45, 100, 511] {
+            let mut r = rec;
+            r[i] ^= 1;
+            assert_eq!(parse(&r, sha), Copy::Damaged, "byte {i}");
+        }
+        assert_eq!(parse(&encode(&[0u8; 32], sha), sha), Copy::Damaged);
+    }
+
+    #[test]
+    fn decisions() {
+        let a = Copy::Valid([1; 32]);
+        let b = Copy::Valid([2; 32]);
+        assert_eq!(decide(Copy::Blank, Copy::Blank), Decision::Generate);
+        assert_eq!(
+            decide(a, a),
+            Decision::Use {
+                seed: [1; 32],
+                repair: None
+            }
+        );
+        assert_eq!(
+            decide(a, Copy::Damaged),
+            Decision::Use {
+                seed: [1; 32],
+                repair: Some(1)
+            }
+        );
+        assert_eq!(
+            decide(Copy::Blank, a),
+            Decision::Use {
+                seed: [1; 32],
+                repair: Some(0)
+            }
+        );
+        // Never generate over something that is there.
+        assert_eq!(decide(a, b), Decision::Refuse);
+        assert_eq!(decide(Copy::Damaged, Copy::Blank), Decision::Refuse);
+        assert_eq!(decide(Copy::Damaged, Copy::Damaged), Decision::Refuse);
+    }
+
+    #[test]
+    fn seed_sectors_sit_below_the_ota_window() {
+        assert!(SEED_LBA.iter().all(|&l| l > 8192 + 2048 && l < 16382));
     }
 }

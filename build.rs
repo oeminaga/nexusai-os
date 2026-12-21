@@ -471,6 +471,13 @@ fn generate_branding(out_dir: &Path) {
         None => String::from("pub const CERT_SYNC_PIN_SHA256: Option<[u8; 32]> = None;"),
         Some(pin) => format!("pub const CERT_SYNC_PIN_SHA256: Option<[u8; 32]> = Some({pin:?});"),
     };
+    // `device-seed` (2026-12-21): the seed is made on the card at first
+    // boot; an embedded one would be shared by every copy of the image.
+    assert!(
+        fs_key_persistence_strategy != "device-seed" || fs_key_seed_path.is_empty(),
+        "NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=device-seed must not embed a seed \
+         (unset NEXUSAI_FS_KEY_SEED_PATH)"
+    );
     let fs_seed_const =
         embed_optional_file(&manifest_dir, &fs_key_seed_path, "FS_KEY_PROVISIONING_SEED");
 
