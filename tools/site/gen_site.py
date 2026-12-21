@@ -402,7 +402,7 @@ python3 tools/install_dev_tools.py</code></pre>
 
 <section id="images">
 <h2>1. Pick your board</h2>
-<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-made images are in preparation and will be listed on the <a href="images.html">Images page</a> with a SHA-256 checksum for every file.</p>
+<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-to-write images for the Orange Pi 5B and the Orange Pi 5 Plus are on the <a href="images.html">Images page</a>, with a SHA-256 checksum and a signature for every file. They hold no language-model packs; for the on-device models, build with <code>make flash</code>.</p>
 <table>
 <thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th><th>Ready-made image</th></tr></thead>
 <tbody>
@@ -566,6 +566,9 @@ def images_body(manifests):
         'Check the tier of an image before you use it.</p>\n'
         '<section>\n<h2>Check what you download</h2>\n<pre><code>shasum -a 256 &lt;file&gt;</code></pre>\n'
         '<p>Compare the result with the SHA-256 shown for the image.</p>\n</section>\n'
+        '<section>\n<h2>Write the card</h2>\n<p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>\n'
+        '<pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>\n'
+        '<p>The published images share one file-system key seed, so their encryption at rest does not protect a card from anyone who has the image. Build your own with <code>make flash</code> for a key of your own.</p>\n</section>\n'
         '<section>\n<h2>Tiers</h2>\n<table>\n<thead><tr><th>Tier</th><th>Meaning</th></tr></thead>\n<tbody>\n'
         '<tr><td>Official</td><td>Built by project CI from a release tag</td></tr>\n'
         '<tr><td>Verified community</td><td>A maintainer rebuilt it from the author\'s recipe and the checksum matched, or the author has merged contributions to the project</td></tr>\n'

@@ -28,6 +28,12 @@
 <p>Compare the result with the SHA-256 shown for the image.</p>
 </section>
 <section>
+<h2>Write the card</h2>
+<p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>
+<pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>
+<p>The published images share one file-system key seed, so their encryption at rest does not protect a card from anyone who has the image. Build your own with <code>make flash</code> for a key of your own.</p>
+</section>
+<section>
 <h2>Tiers</h2>
 <div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
 <thead><tr><th>Tier</th><th>Meaning</th></tr></thead>
@@ -38,8 +44,25 @@
 </tbody>
 </table></div>
 </section>
-<section>
-<p>No images have been published yet. See <a href="https://github.com/oeminaga/nexusai-os/blob/main/images/README.md">images/README.md</a> for how to submit an image.</p>
+<section id="orangepi-5b">
+<h2>Orange Pi 5B</h2>
+<p>Board status: Boots on silicon.</p>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Image</th><th>Tier</th><th>Version</th><th>Author</th><th>SHA-256</th><th>Download</th></tr></thead>
+<tbody>
+<tr><td><strong>preview-v0-1-0</strong> <span class="tag t5b">Featured</span><br>Kernel-only SD card image (no model packs). Boots from the microSD on the project&#x27;s own boot chain with verified boot. Write the .img.xz with balenaEtcher or xz -dc | dd.</td><td><span class="tag tier-official">Official</span></td><td>v0.1.0-preview</td><td>Okyaz Eminaga (<a href="https://github.com/oeminaga">@oeminaga</a>)</td><td><code>5d26bcea0185989a68383f85cbca87e5603c0f1b12a9036a1d1478e5999e52de</code></td><td><a href="https://github.com/oeminaga/nexusai-os/releases/download/v0.1.0-preview/nexusai-orangepi-5b-v0.1.0-preview.img.xz">Image</a><br><a href="https://github.com/oeminaga/nexusai-os/archive/refs/tags/v0.1.0-preview.tar.gz">Source</a></td></tr>
+</tbody>
+</table></div>
+</section>
+<section id="orangepi-5-plus">
+<h2>Orange Pi 5 Plus</h2>
+<p>Board status: Boots on silicon from the SD card.</p>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Image</th><th>Tier</th><th>Version</th><th>Author</th><th>SHA-256</th><th>Download</th></tr></thead>
+<tbody>
+<tr><td><strong>preview-v0-1-0</strong> <span class="tag t5b">Featured</span><br>Kernel-only SD card image (no model packs). Dual boot: the factory SPI-flash loader starts NexusAI from the card; without the card the eMMC system boots as before. Write the .img.xz with balenaEtcher or xz -dc | dd.</td><td><span class="tag tier-official">Official</span></td><td>v0.1.0-preview</td><td>Okyaz Eminaga (<a href="https://github.com/oeminaga">@oeminaga</a>)</td><td><code>e68641a55752f86bf7dc566a38938ff8cef5a653eef39e36de5dbb35fc80e1df</code></td><td><a href="https://github.com/oeminaga/nexusai-os/releases/download/v0.1.0-preview/nexusai-orangepi-5-plus-v0.1.0-preview.img.xz">Image</a><br><a href="https://github.com/oeminaga/nexusai-os/archive/refs/tags/v0.1.0-preview.tar.gz">Source</a></td></tr>
+</tbody>
+</table></div>
 </section>
 
 </main>

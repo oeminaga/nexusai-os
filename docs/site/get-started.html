@@ -80,12 +80,12 @@ python3 tools/install_dev_tools.py</code></pre>
 
 <section id="images">
 <h2>1. Pick your board</h2>
-<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-made images are in preparation and will be listed on the <a href="images.html">Images page</a> with a SHA-256 checksum for every file.</p>
+<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-to-write images for the Orange Pi 5B and the Orange Pi 5 Plus are on the <a href="images.html">Images page</a>, with a SHA-256 checksum and a signature for every file. They hold no language-model packs; for the on-device models, build with <code>make flash</code>.</p>
 <div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
 <thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th><th>Ready-made image</th></tr></thead>
 <tbody>
-<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td><code>make flash BOARD=orangepi-5b DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td>Coming soon</td></tr>
-<tr><td>Orange Pi 5 Plus (RK3588)</td><td>Boots on silicon from the SD card</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td>Coming soon</td></tr>
+<tr><td>Orange Pi 5B (RK3588S)</td><td>Boots on silicon</td><td><code>make flash BOARD=orangepi-5b DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td><a href="images.html#orangepi-5b">Download</a></td></tr>
+<tr><td>Orange Pi 5 Plus (RK3588)</td><td>Boots on silicon from the SD card</td><td><code>make flash BOARD=orangepi-5-plus DEV=1</code><br>Kernel only, no models: add <code>MODELS=0</code></td><td><a href="images.html#orangepi-5-plus">Download</a></td></tr>
 <tr><td>Orange Pi 5 Ultra</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-5-ultra DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>Orange Pi AI Station</td><td>Board profile; not verified on silicon</td><td><code>make flash BOARD=orangepi-ai-station DEV=1</code></td><td>Coming soon</td></tr>
 <tr><td>Raspberry Pi</td><td>Pending</td><td><code>make flash BOARD=raspberry-pi DEV=1</code> (needs Raspberry Pi boot files)</td><td>Coming soon</td></tr>
