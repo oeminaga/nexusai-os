@@ -1,0 +1,21 @@
+{
+  "name": "preview-v0-1-1",
+  "board": "orangepi-5-plus",
+  "base_version": "v0.1.1-preview",
+  "tier": "official",
+  "author": {
+    "name": "Okyaz Eminaga",
+    "github": "oeminaga"
+  },
+  "description": "Kernel-only SD card image (no model packs). Each card creates its own file-system key at first boot. Dual boot: the factory SPI-flash loader starts NexusAI from the card; without the card the eMMC system boots as before. Write the .img.xz with balenaEtcher or xz -dc | dd.",
+  "changes": "None: built unchanged from tag v0.1.1-preview by the maintainer (not yet by CI).",
+  "source_url": "https://github.com/oeminaga/nexusai-os/archive/refs/tags/v0.1.1-preview.tar.gz",
+  "build_recipe_url": "https://github.com/oeminaga/nexusai-os/blob/v0.1.1-preview/Makefile",
+  "download_url": "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.1-preview/nexusai-orangepi-5-plus-v0.1.1-preview.img.xz",
+  "size": 5171464,
+  "sha256": "019e37804c531f7cde7b0ef8c5e7f8b4e963e380686b2777836005506776b321",
+  "signature_url": "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.1-preview/nexusai-orangepi-5-plus-v0.1.1-preview.img.xz.sig",
+  "license": "GPL-2.0-only",
+  "created": "2026-12-21",
+  "featured": true
+}

@@ -568,7 +568,7 @@ def images_body(manifests):
         '<p>Compare the result with the SHA-256 shown for the image.</p>\n</section>\n'
         '<section>\n<h2>Write the card</h2>\n<p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>\n'
         '<pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>\n'
-        '<p>The published images share one file-system key seed, so their encryption at rest does not protect a card from anyone who has the image. Build your own with <code>make flash</code> for a key of your own.</p>\n</section>\n'
+        '<p>The published images carry no file-system key: each card creates its own at first boot and keeps it on the card. Writing an image again gives the card a new key, so what was stored on it can no longer be read.</p>\n</section>\n'
         '<section>\n<h2>Tiers</h2>\n<table>\n<thead><tr><th>Tier</th><th>Meaning</th></tr></thead>\n<tbody>\n'
         '<tr><td>Official</td><td>Built by project CI from a release tag</td></tr>\n'
         '<tr><td>Verified community</td><td>A maintainer rebuilt it from the author\'s recipe and the checksum matched, or the author has merged contributions to the project</td></tr>\n'
