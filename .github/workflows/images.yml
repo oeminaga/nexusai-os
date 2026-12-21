@@ -39,7 +39,7 @@ jobs:
             if [ -n "${!v:-}" ]; then echo "$v is set: official images carry no provisioning material" >&2; exit 1; fi
           done
       - name: Build the image
-        run: make image-orangepi-5b
+        run: make image-orangepi-5b DEVICE_SEED=1  # published images never carry a shared FS key seed (2026-12-21)
       - name: Name the image
         run: |
           IMG="nexusai-${BOARD}-${TAG}.img"
