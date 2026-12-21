@@ -7592,7 +7592,16 @@ MOE_LLM_BUDGET_MB ?= $(if $(or $(filter 2 3 4,$(MOE_PRIMARY_SLOT)),$(MOE2_SLOT_P
 # NEXUSAI_LLM_BUDGET_MB=4400 clears the budget/2 residency rule).  Falls back
 # to the Q4 pack (streams via the Q4 slice cache) when the Q2S pack hasn't
 # been built; override with MOE_SLOT_PACK=<path>.
+# MOE_SLOTS=0 (2026-12-21): no OLMoE slot at all - the lean published
+# image (dense primary + planner + coder + Whisper).  Default 1 = unchanged.
+MOE_SLOTS ?= 1
+ifeq ($(MOE_SLOTS),0)
+MOE_SLOT_PACK :=
+MOE2_SLOT_PACK :=
+MOE3_SLOT_PACK :=
+else
 MOE_SLOT_PACK ?= $(if $(wildcard $(OLMOE_Q2S_PACK)),$(OLMOE_Q2S_PACK),$(OLMOE_PACK))
+endif
 
 
 # --- Model layout shared by the full images: 5B and 5 Plus (2026-12-17) ------
@@ -7609,7 +7618,7 @@ FULL_IMAGE_KERNEL_ENV = \
 	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \
 	NEXUSAI_LLM_PLANNER_BLOB_LBA=$(if $(filter 1,$(MOE_PLANNER)),$(ORANGEPI5B_PLANNER_LBA),) \
 	NEXUSAI_LLM_BOOT_CTX=$(MOE_BOOT_CTX) \
-	NEXUSAI_LLM_MOE_BLOB_LBA=$(MOE_BLOB_LBA) \
+	NEXUSAI_LLM_MOE_BLOB_LBA=$(if $(MOE_SLOT_PACK),$(MOE_BLOB_LBA),) \
 	NEXUSAI_LLM_MOE2_BLOB_LBA=$(if $(MOE2_SLOT_PACK),$(MOE2_BLOB_LBA),) \
 	NEXUSAI_LLM_MOE3_BLOB_LBA=$(if $(MOE3_SLOT_PACK),$(MOE3_BLOB_LBA),) \
 	NEXUSAI_LLM_CODER_BLOB_LBA=$(if $(CODER_SLOT_PACK),$(ORANGEPI5B_CODER_LBA),) \
@@ -7621,7 +7630,7 @@ FULL_IMAGE_KERNEL_ENV = \
 .PHONY: check-full-model-packs stage-full-model-packs
 FULL_PACK_TAG ?= full-image
 check-full-model-packs:
-	@test -f $(MOE_SLOT_PACK) || { \
+	@test "$(MOE_SLOTS)" = 0 || test -f $(MOE_SLOT_PACK) || { \
 	  echo "$(FULL_PACK_TAG): missing MoE pack $(MOE_SLOT_PACK) — make pack-olmoe-q2s (or pack-olmoe for Q4)"; \
 	  exit 1; }
 	@test -f $(LLM_REAL_FLAT_PACK) || { \
@@ -7695,9 +7704,10 @@ stage-full-model-packs:
 	else \
 	  echo "$(FULL_PACK_TAG): no voice pack ($(TTS_VOICE_PACK) missing or TTS_IMAGE=0) - say / spoken answers unavailable"; \
 	fi
-	python3 tools/append_pack_to_image.py \
-	  --image $(FULL_PACK_IMG) --pack $(MOE_SLOT_PACK) --start-lba $(MOE_BLOB_LBA)
-	@last_end=$$(( $(MOE_BLOB_LBA) * 512 + $$(wc -c < $(MOE_SLOT_PACK)) )); \
+	@if [ -n "$(MOE_SLOT_PACK)" ]; then python3 tools/append_pack_to_image.py \
+	  --image $(FULL_PACK_IMG) --pack $(MOE_SLOT_PACK) --start-lba $(MOE_BLOB_LBA); \
+	else echo "$(FULL_PACK_TAG): no OLMoE slot (MOE_SLOTS=0)"; fi
+	@last_end=0; [ -z "$(MOE_SLOT_PACK)" ] || last_end=$$(( $(MOE_BLOB_LBA) * 512 + $$(wc -c < $(MOE_SLOT_PACK)) )); \
 	 if [ -n "$(MOE2_SLOT_PACK)" ]; then \
 	   if [ $$(( $(MOE2_BLOB_LBA) * 512 )) -lt "$$last_end" ]; then \
 	     echo "$(FULL_PACK_TAG): ERROR Q3S LBA collides with Q2S pack end"; exit 1; fi; \
