@@ -7316,6 +7316,21 @@ export NEXUSAI_USB_GADGET
 STARTUP_APP ?=
 NEXUSAI_STARTUP_APP ?= $(STARTUP_APP)
 export NEXUSAI_STARTUP_APP
+# Wi-Fi network baked into the image (2026-12-20, 5 Plus): `make flash
+# BOARD=orangepi-5-plus WIFI_SSID=<name> WIFI_PASSWORD=<password>`, or
+# WIFI_PASSWORD_FILE=<file whose first line is the password> to keep it out
+# of the shell history.  Joined at boot; `wifi disconnect` stops it until
+# the next boot.  The password is stored IN CLEAR in the image.  The values
+# reach the build through the environment only (never a recipe line).
+WIFI_SSID ?=
+WIFI_PASSWORD ?=
+WIFI_PASSWORD_FILE ?=
+NEXUSAI_WIFI_SSID ?= $(WIFI_SSID)
+NEXUSAI_WIFI_PASSWORD ?= $(WIFI_PASSWORD)
+NEXUSAI_WIFI_PASSWORD_FILE ?= $(WIFI_PASSWORD_FILE)
+export NEXUSAI_WIFI_SSID
+export NEXUSAI_WIFI_PASSWORD
+export NEXUSAI_WIFI_PASSWORD_FILE
 # Device id for management profiles (2026-12-13): `make flash
 # DEVICE_ID=ward3-bed2`.  A profile names one id or `*`; unset = "unset".
 DEVICE_ID ?=

@@ -1,0 +1,1 @@
+model=/sandbox/hdmi-detect-gui/det_tiny.nxg source=view run=core tasks=det,seg segmodel=/sandbox/hdmi-detect-gui/seg_tiny.nxg

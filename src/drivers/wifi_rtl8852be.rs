@@ -145,6 +145,17 @@ pub struct HwInfo {
     pub wcpu_fw_ctrl: u32,
     /// Physical eFuse 0x5EC/0x5ED (MSS secure-boot selector).
     pub secure_efuse: [u8; 2],
+    /// TSSI / thermal calibration values of the logical map
+    /// (`rtw8852bx_read_efuse` -> `efuse->...`), for the RF calibrations.
+    pub rfk_efuse: super::rtw8852b_rfk::RfkEfuse,
+    /// Receive-gain offsets of the logical map (`efuse_gain.offset*`).
+    pub gain_efuse: super::rtw8852b_phy::bb_gain::GainEfuse,
+    /// The PHY-capability block (`rtw89_parse_phycap_map_ax`: 128 bytes of
+    /// the physical eFuse at 0x580 - gain compensation, thermal and PA
+    /// bias trim).  Not programmed when the read failed.
+    pub phycap: super::rtw8852b_phy::bb_gain::PhyCap,
+    /// The phycap read succeeded (false = `phycap` is the default).
+    pub phycap_read: bool,
 }
 
 static mut INFO: Option<HwInfo> = None;
@@ -164,30 +175,99 @@ pub fn cached() -> Option<Result<HwInfo, HwError>> {
 pub(crate) struct Mmio(pub(crate) usize);
 
 impl Mmio {
-    #[inline]
+    // Every access is ONE general-register load or store written in
+    // assembly (2026-12-20, board).  With `read_volatile` the release
+    // build turned a run of register reads in `rtw8852b_rfk::tssi` into
+    // SIMD loads (`ldr s0, [x9]` + `ld1`), and the first of them took a
+    // synchronous external abort on BB register 0x49c0 - the register the
+    // same function had read through `ldr w9` a few instructions earlier
+    // (`wifi scan` trap, ELR in `tssi`).  Why this PCIe window refuses the
+    // SIMD form is not known; a volatile read does not forbid it, so the
+    // instruction is fixed here.  Host tests keep the plain form.
+    #[inline(always)]
     pub(crate) fn r32(&self, o: usize) -> u32 {
+        let p = self.0 + o;
+        #[cfg(target_arch = "aarch64")]
         // Safety: `self.0` is the assigned BAR (link up, decode on).
-        unsafe { ((self.0 + o) as *const u32).read_volatile() }
+        unsafe {
+            let v: u32;
+            core::arch::asm!("ldr {v:w}, [{p}]", p = in(reg) p, v = out(reg) v,
+                options(nostack, readonly, preserves_flags));
+            v
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        unsafe {
+            (p as *const u32).read_volatile()
+        }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn w32(&self, o: usize, v: u32) {
-        unsafe { ((self.0 + o) as *mut u32).write_volatile(v) }
+        let p = self.0 + o;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("str {v:w}, [{p}]", p = in(reg) p, v = in(reg) v,
+                options(nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        unsafe {
+            (p as *mut u32).write_volatile(v)
+        }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn r16(&self, o: usize) -> u16 {
-        unsafe { ((self.0 + o) as *const u16).read_volatile() }
+        let p = self.0 + o;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let v: u32;
+            core::arch::asm!("ldrh {v:w}, [{p}]", p = in(reg) p, v = out(reg) v,
+                options(nostack, readonly, preserves_flags));
+            v as u16
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        unsafe {
+            (p as *const u16).read_volatile()
+        }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn w16(&self, o: usize, v: u16) {
-        unsafe { ((self.0 + o) as *mut u16).write_volatile(v) }
+        let p = self.0 + o;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("strh {v:w}, [{p}]", p = in(reg) p, v = in(reg) u32::from(v),
+                options(nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        unsafe {
+            (p as *mut u16).write_volatile(v)
+        }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn r8(&self, o: usize) -> u8 {
-        unsafe { ((self.0 + o) as *const u8).read_volatile() }
+        let p = self.0 + o;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let v: u32;
+            core::arch::asm!("ldrb {v:w}, [{p}]", p = in(reg) p, v = out(reg) v,
+                options(nostack, readonly, preserves_flags));
+            v as u8
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        unsafe {
+            (p as *const u8).read_volatile()
+        }
     }
-    #[inline]
+    #[inline(always)]
     pub(crate) fn w8(&self, o: usize, v: u8) {
-        unsafe { ((self.0 + o) as *mut u8).write_volatile(v) }
+        let p = self.0 + o;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("strb {v:w}, [{p}]", p = in(reg) p, v = in(reg) u32::from(v),
+                options(nostack, preserves_flags));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        unsafe {
+            (p as *mut u8).write_volatile(v)
+        }
     }
     pub(crate) fn set32(&self, o: usize, b: u32) {
         self.w32(o, self.r32(o) | b);
@@ -484,6 +564,35 @@ fn probe_inner() -> Result<HwInfo, HwError> {
     efuse_dump(&m, cv, 0x5EC, &mut sec)?;
     let secure_boot = sec != [0xFF, 0xFF];
     fwp::efuse_logical(&phy, &mut log).map_err(|()| HwError::Efuse)?;
+    // rtw89_parse_phycap_map_ax (2026-12-20, BOARD-UNVERIFIED): the block
+    // lies behind the 1216-byte map, read with the same dump as 0x5EC.  A
+    // failed read is not fatal: the PHY then runs without the trims, as on
+    // a chip whose block is not programmed.
+    let mut cap = [0xFFu8; 128];
+    let phycap_read = efuse_dump(&m, cv, 0x580, &mut cap).is_ok();
+    let phycap = if phycap_read {
+        super::rtw8852b_phy::bb_gain::PhyCap::parse(&cap)
+    } else {
+        super::rtw8852b_phy::bb_gain::PhyCap::none()
+    };
+    // rtw8852bx_phycap_parsing_tssi: eight bytes per path, addresses in
+    // decreasing order from 0x5D6 (A) / 0x5AB (B); all 0xFF = not
+    // programmed = trim 0.
+    let mut rfk_efuse = super::rtw8852b_rfk::RfkEfuse::parse(&log);
+    if phycap_read {
+        let mut trim = [[0i8; 8]; 2];
+        let mut pg = false;
+        for (i, top) in [0x5D6usize, 0x5AB].into_iter().enumerate() {
+            for (j, t) in trim[i].iter_mut().enumerate() {
+                let v = cap[top - 0x580 - j];
+                *t = v as i8;
+                pg |= v != 0xFF;
+            }
+        }
+        if pg {
+            rfk_efuse.tssi_trim = trim;
+        }
+    }
     let info = HwInfo {
         device: st.device,
         bar,
@@ -500,6 +609,10 @@ fn probe_inner() -> Result<HwInfo, HwError> {
         ],
         wcpu_fw_ctrl: m.r32(R_AX_WCPU_FW_CTRL),
         secure_efuse: sec,
+        rfk_efuse,
+        gain_efuse: super::rtw8852b_phy::bb_gain::GainEfuse::parse(&log),
+        phycap,
+        phycap_read,
     };
     // Firmware download (2026-12-16): result kept in the FWDL diagnostics
     // whatever happens; `probe` itself succeeds once the chip is powered.

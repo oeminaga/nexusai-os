@@ -779,6 +779,11 @@ pub fn vm_hook(stack_used_bytes: usize) -> HookAction {
         HookAction::Continue => {}
     }
     if stack_used_bytes <= PUMP_MAX_PY_STACK_BYTES {
+        // A whole-screen live picture keeps moving while the script runs
+        // (one atomic load when there is none); under the same stack bound
+        // as the pump.
+        #[cfg(feature = "micropython")]
+        crate::kernel::ui_engine::live_hook_frame();
         service_pump(PumpOrigin::PythonVmHook);
     } else {
         HOOK_STACK_SKIPS.fetch_add(1, Ordering::Relaxed);

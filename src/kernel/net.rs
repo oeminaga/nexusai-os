@@ -116,7 +116,20 @@ pub(crate) mod dual_nic {
     pub fn probe() -> Option<DualNic> {
         let eth = net_rtl8125::probe();
         // Wi-Fi bring-up is bounded (`wifi_rtl8852be_radio::bring_up`).
-        let wifi = wifi_net::probe();
+        let mut wifi = wifi_net::probe();
+        // The network baked into the image (`make flash WIFI_SSID=...`):
+        // start the join now; it runs from the poll loop like a typed
+        // `wifi connect`, and `wifi disconnect` ends it for this boot.
+        // The line names the network only, never the password.
+        if let (Some(w), Some((ssid, pass))) = (wifi.as_mut(), wifi_net::baked()) {
+            let WifiNet { sta, hw, .. } = w;
+            if sta.connect(hw, ssid, pass, super::now_ms()) {
+                crate::kernel::console_log::status_note(&alloc::format!(
+                    "nexusai: wifi: joining the network baked into the image: {}",
+                    core::str::from_utf8(ssid).unwrap_or("(non-text name)")
+                ));
+            }
+        }
         let mac = match (&eth, &wifi) {
             (Some(e), _) => e.mac,
             (None, Some(w)) => w.mac,

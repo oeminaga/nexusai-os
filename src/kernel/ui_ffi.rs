@@ -403,9 +403,12 @@ pub unsafe extern "C" fn nexusai_gui_live_run(
     let mut seen = ui_engine::live_input_pack(seen_x, seen_y, seen_btns);
     // Once per call (the app's timer rate), not per frame: SSH and the
     // listeners stay served while the picture runs.
-    // At most every 50 ms: a call that ends early (pointer, key) must not
-    // put one more pump between two frames.
-    {
+    // The script's time is over: this loop shows the frames again.
+    ui_engine::live_keep_off();
+    // The service pump, at most every 50 ms and AFTER a frame was shown
+    // (2026-12-20: at entry it stood in the same gap as the script's own
+    // time; here it uses the wait for the next source frame).
+    let pump = || {
         use core::sync::atomic::{AtomicU64, Ordering};
         static LAST_PUMP: AtomicU64 = AtomicU64::new(0);
         let now = crate::arch::aarch64::counter_value();
@@ -413,7 +416,7 @@ pub unsafe extern "C" fn nexusai_gui_live_run(
             LAST_PUMP.store(now, Ordering::Relaxed);
             crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::GuiEventLoop);
         }
-    }
+    };
     let mut frames = 0;
     loop {
         let t0 = crate::arch::aarch64::counter_value();
@@ -433,9 +436,13 @@ pub unsafe extern "C" fn nexusai_gui_live_run(
             crate::drivers::vga::end_frame();
         }
         if !shown {
+            pump();
             return frames;
         }
         frames += 1;
+        if frames == 1 {
+            pump();
+        }
         // A draw that came back within 2 ms neither waited for a frame nor
         // moved one (a source with no new frame yet): sleep to the next
         // tick instead of drawing the same picture in a tight loop.
@@ -445,6 +452,11 @@ pub unsafe extern "C" fn nexusai_gui_live_run(
         if ui_engine::live_input_wake(&mut seen)
             || crate::arch::aarch64::counter_value() >= deadline
         {
+            // While the script runs, the VM hook shows the frames of a
+            // whole-screen direct picture (un-mirrored: the direct route).
+            if ui_engine::live_direct() && flags & 2 == 0 {
+                ui_engine::live_keep(inner, overlay.as_ref(), flags & 1 != 0);
+            }
             return frames;
         }
     }

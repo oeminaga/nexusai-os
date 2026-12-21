@@ -414,6 +414,7 @@ pub fn close(h: u32) {
     // the next screen draws, and nothing ticks the producer once this window
     // is gone.  A window that is still open restarts it on its next poll.
     super::demo_stream_hd::stop();
+    live_keep_off();
     crate::drivers::vga::release_gui_present();
     layer_off();
     let usb_window = ENGINES
@@ -2000,6 +2001,52 @@ const WORD_KEY: u32 = 0xFF01_0101;
 /// The words of `overlay`, each rasterised into its own small box of the
 /// window's pixel buffer on [`WORD_KEY`]; the boxes as (x, y, w, h) on the
 /// screen.  The caller copies every pixel that is not the key.
+/// Where a text shape is drawn: screen x, y, the box's width and height,
+/// the shadow offset and the room to the picture's right edge.  `None` =
+/// not a text, or outside the picture.
+fn word_geom(
+    sh: &super::ui_overlay::Shape,
+    map: &super::ui_overlay::Map,
+    at: (usize, usize, usize, usize),
+) -> Option<(i32, i32, i32, i32, i32, i32)> {
+    let super::ui_overlay::Shape::Text {
+        x,
+        y,
+        size,
+        text: words,
+        ..
+    } = sh
+    else {
+        return None;
+    };
+    let (px0, py0, dw, dh) = at;
+    let size = usize::from(*size);
+    let (tx, ty) = map.point(*x, *y);
+    let line_h = i64::from(metrics().char_h) * size as i64 + size as i64;
+    if tx < 0 || ty < 0 || tx >= dw as i64 || ty >= dh as i64 || line_h > dh as i64 {
+        return None;
+    }
+    let ty = ty.min(dh as i64 - line_h);
+    let d = i32::try_from(size).unwrap_or(1);
+    let (sx, sy) = (
+        i32::try_from(px0 as i64 + tx).unwrap_or(0),
+        i32::try_from(py0 as i64 + ty).unwrap_or(0),
+    );
+    let room = i32::try_from(dw as i64 - tx).unwrap_or(0);
+    let tw = i32::try_from(crate::kernel::font::ambient_width(words, size))
+        .unwrap_or(i32::MAX)
+        .saturating_add(d + 2)
+        .min(room);
+    let bh = i32::try_from(line_h)
+        .unwrap_or(0)
+        .saturating_add(d + 2)
+        .min(i32::try_from(py0 + dh).unwrap_or(0) - sy);
+    if tw <= 0 || bh <= 0 {
+        return None;
+    }
+    Some((sx, sy, tw, bh, d, room))
+}
+
 fn raster_words(
     overlay: Option<&super::ui_overlay::Overlay>,
     map: &super::ui_overlay::Map,
@@ -2007,41 +2054,22 @@ fn raster_words(
 ) -> Vec<(usize, usize, usize, usize)> {
     use super::ui_overlay;
     const KEY: u32 = WORD_KEY;
-    let (px0, py0, dw, dh) = at;
     let mut boxes: Vec<(usize, usize, usize, usize)> = Vec::new();
     for sh in overlay.map_or(&[][..], |ov| &ov.shapes[..]) {
         let ui_overlay::Shape::Text {
-            x,
-            y,
             color,
             size,
             text: words,
+            ..
         } = sh
         else {
             continue;
         };
         let size = usize::from(*size);
-        let (tx, ty) = map.point(*x, *y);
-        let line_h = i64::from(metrics().char_h) * size as i64 + size as i64;
-        if tx < 0 || ty < 0 || tx >= dw as i64 || ty >= dh as i64 || line_h > dh as i64 {
+        let Some((sx, sy, tw, bh, d, room)) = word_geom(sh, map, at) else {
             continue;
-        }
-        let ty = ty.min(dh as i64 - line_h);
-        let d = i32::try_from(size).unwrap_or(1);
-        let (sx, sy) = (
-            i32::try_from(px0 as i64 + tx).unwrap_or(0),
-            i32::try_from(py0 as i64 + ty).unwrap_or(0),
-        );
-        let room = i32::try_from(dw as i64 - tx).unwrap_or(0);
-        let tw = i32::try_from(crate::kernel::font::ambient_width(words, size))
-            .unwrap_or(i32::MAX)
-            .saturating_add(d + 2)
-            .min(room);
-        let bh = i32::try_from(line_h)
-            .unwrap_or(0)
-            .saturating_add(d + 2)
-            .min(i32::try_from(py0 + dh).unwrap_or(0) - sy);
-        if tw <= 0 || bh <= 0 || boxes.try_reserve(1).is_err() {
+        };
+        if boxes.try_reserve(1).is_err() {
             continue;
         }
         fill(
@@ -2060,8 +2088,103 @@ fn raster_words(
     boxes
 }
 
+/// What the Python VM hook needs to show the next frame of a whole-screen
+/// direct picture by itself (`live_hook_frame`).
+struct LiveKeep {
+    inner: Rect,
+    overlay: Option<super::ui_overlay::Overlay>,
+    cover: bool,
+    /// Counter value after which the hook stops (the app did not come back
+    /// to `_gui.live_run`: something else is on screen now).
+    until: u64,
+}
+
+static LIVE_KEEP: spin::Mutex<Option<LiveKeep>> = spin::Mutex::new(None);
+static LIVE_KEEP_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// `_gui.live_run` is about to return to the app's script with a
+/// whole-screen direct picture on screen: keep that picture moving from
+/// the VM hook for up to 150 ms (2026-12-20, owner: the picture still
+/// lagged behind `camera stream` - every 100 ms it stood still while the
+/// app's timer callback, the GUI step and the call back into the kernel
+/// ran, and a gap longer than one source frame loses two).
+pub fn live_keep(inner: Rect, overlay: Option<&super::ui_overlay::Overlay>, cover: bool) {
+    let f = crate::arch::aarch64::counter_frequency_hz();
+    let until = crate::arch::aarch64::counter_value().wrapping_add(f * 150 / 1000);
+    *LIVE_KEEP.lock() = Some(LiveKeep {
+        inner,
+        overlay: overlay.cloned(),
+        cover,
+        until,
+    });
+    LIVE_KEEP_ON.store(true, core::sync::atomic::Ordering::Release);
+}
+
+/// The script's time is over (`_gui.live_run` runs again) or the picture
+/// is gone.
+pub fn live_keep_off() {
+    if LIVE_KEEP_ON.swap(false, core::sync::atomic::Ordering::AcqRel) {
+        *LIVE_KEEP.lock() = None;
+    }
+}
+
+/// Python VM hook: one status read of the HDMI stream and, when it hands a
+/// frame out, that frame on screen by the direct route - read, RGA2 blit,
+/// flip, the path of `camera stream`.  Never waits for a frame, never
+/// touches the window's pixel buffer or the script's state, and draws
+/// nothing when the direct route refuses (the hook then stops).  One
+/// atomic load when no picture is kept.
+pub fn live_hook_frame() {
+    use crate::drivers::camera;
+    use core::sync::atomic::Ordering;
+    if !LIVE_KEEP_ON.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(mut g) = LIVE_KEEP.try_lock() else {
+        return;
+    };
+    let Some(k) = g.as_ref() else {
+        return;
+    };
+    let stop = crate::arch::aarch64::counter_value() > k.until || !live_dma::direct();
+    if stop {
+        *g = None;
+        LIVE_KEEP_ON.store(false, Ordering::Release);
+        return;
+    }
+    let Some(slot) = camera::read_hdmi_slot_nowait() else {
+        return;
+    };
+    let t0 = live_stats::us();
+    let pic = Picture {
+        rgb: &[],
+        w: slot.width,
+        h: slot.height,
+        synthetic: false,
+        dma: Some((slot.phys, slot.pitch)),
+    };
+    let shown = super::ui_frame::fit(slot.width, slot.height, u(k.inner.w), u(k.inner.h), k.cover)
+        .is_some_and(|f| {
+            paint_direct(
+                k.inner,
+                &pic,
+                (slot.phys, slot.pitch),
+                f,
+                k.cover,
+                k.overlay.as_ref(),
+            )
+        });
+    if shown {
+        live_stats::drew(0, live_stats::us().saturating_sub(t0));
+    } else {
+        *g = None;
+        LIVE_KEEP_ON.store(false, Ordering::Release);
+    }
+}
+
 /// The toolkit's live widget is gone: the screen is the GUI's again.
 pub fn live_camera_closed() {
+    live_keep_off();
     crate::drivers::vga::release_gui_present();
     layer_off();
 }
@@ -2093,6 +2216,11 @@ struct LayerState {
     /// A painted buffer waiting to be put on screen right after the
     /// picture's own flip (`layer_commit`).
     to_show: Option<usize>,
+    /// Counter value when a buffer was last put on screen.  The display
+    /// takes the new address only at its next frame boundary, so until
+    /// then the OTHER buffer - the one a new drawing would be painted
+    /// into - is still being scanned.
+    shown_at: u64,
 }
 
 /// One drawing for the worker: everything by value or by address, nothing
@@ -2108,6 +2236,8 @@ struct LayerJob {
     map: super::ui_overlay::Map,
     at: (usize, usize, usize, usize),
     key: [usize; 8],
+    /// The drawing's texts, already rasterised (core 0, `WORD_CACHE`).
+    words: Vec<PlacedWord>,
     /// Result: the boxes painted.
     now: Vec<(usize, usize, usize, usize)>,
 }
@@ -2119,10 +2249,16 @@ static LAYER: spin::Mutex<LayerState> = spin::Mutex::new(LayerState {
     job: None,
     job_dead: false,
     to_show: None,
+    shown_at: 0,
 });
+
+/// The plane refused a drawing for this picture (`paint_direct`): the
+/// painted route is used until the plane is given up (`layer_off`).
+static LAYER_REFUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The plane is not used (any more): off, and painted afresh next time.
 fn layer_off() {
+    LAYER_REFUSED.store(false, core::sync::atomic::Ordering::Relaxed);
     let mut st = LAYER.lock();
     st.shown = None;
     st.boxes = [Vec::new(), Vec::new()];
@@ -2210,58 +2346,141 @@ fn layer_pixels(
     now
 }
 
-/// The words of `overlay` into `buf`: rasterised in the window's pixel
-/// buffer (the font draws there), copied opaque into the layer, cache
-/// cleaned; their boxes are added to `now`.  Core 0 only (font, `vga`).
-fn layer_words(
-    buf: usize,
-    stride: usize,
-    rows: usize,
+/// One rasterised text of a drawing: `w` x `h` ARGB pixels, 0 = nothing
+/// there (the tinted area or the picture shows through).
+struct WordBmp {
+    w: usize,
+    h: usize,
+    px: Vec<u32>,
+}
+
+/// A text placed in the layer: screen x, y and its pixels.
+type PlacedWord = (usize, usize, alloc::sync::Arc<WordBmp>);
+
+/// Rasterised texts kept between drawings (2026-12-19, owner: an overlay
+/// update must cost the stream nothing).  The font draws only into the
+/// window's pixel buffer on core 0; a label that was drawn once ("class 1
+/// 94%", the strip's fixed words) is not drawn again - the painter's core
+/// copies its pixels.  Key: the words, colour, size and the clipped box.
+struct WordCache {
+    items: Vec<(
+        (alloc::string::String, u32, u8, usize, usize),
+        alloc::sync::Arc<WordBmp>,
+    )>,
+}
+
+const WORD_CACHE_MAX: usize = 96;
+
+static WORD_CACHE: spin::Mutex<WordCache> = spin::Mutex::new(WordCache { items: Vec::new() });
+
+/// The texts of `overlay` as placed bitmaps: from the cache, or rasterised
+/// now in the window's pixel buffer and kept.  Core 0 only (font, `vga`).
+fn layer_word_bitmaps(
     overlay: &super::ui_overlay::Overlay,
     map: &super::ui_overlay::Map,
     at: (usize, usize, usize, usize),
-    now: &mut Vec<(usize, usize, usize, usize)>,
-) {
+) -> Vec<PlacedWord> {
+    use super::ui_overlay::{Overlay, Shape};
     use crate::drivers::vga;
-    let words = raster_words(Some(overlay), map, at);
-    if let Some(lo) = words.iter().map(|b| b.1).min() {
-        let hi = words.iter().map(|b| b.1 + b.3).max().unwrap_or(lo);
-        vga::shade_rows(lo, hi - lo, |pixels, mode_w, mode_h| {
-            for &(bx, by, bw, bh) in &words {
-                if bx + bw > mode_w.min(stride) || by + bh > mode_h.min(rows) {
-                    continue;
-                }
-                for y in by..by + bh {
+    let mut out: Vec<PlacedWord> = Vec::new();
+    let mut cache = WORD_CACHE.lock();
+    for sh in &overlay.shapes {
+        let Shape::Text {
+            color, size, text, ..
+        } = sh
+        else {
+            continue;
+        };
+        let Some((sx, sy, tw, bh, _, _)) = word_geom(sh, map, at) else {
+            continue;
+        };
+        let (bx, by, bw, bhh) = (u(sx), u(sy), u(tw), u(bh));
+        let hit = cache.items.iter().position(|(k, _)| {
+            k.0 == *text && k.1 == *color && k.2 == *size && k.3 == bw && k.4 == bhh
+        });
+        if let Some(i) = hit {
+            // Most recently used at the end.
+            let e = cache.items.remove(i);
+            out.push((bx, by, e.1.clone()));
+            cache.items.push(e);
+            continue;
+        }
+        // Not seen before: draw this one text on its key colour and take
+        // the pixels.
+        let one = Overlay {
+            shapes: alloc::vec![sh.clone()],
+        };
+        if raster_words(Some(&one), map, at).is_empty() {
+            continue;
+        }
+        let mut px: Vec<u32> = Vec::new();
+        if px.try_reserve_exact(bw * bhh).is_err() {
+            continue;
+        }
+        // Read only: `false` = nothing written, nothing flushed.
+        vga::shade_rows(by, bhh, |pixels, mode_w, mode_h| {
+            if bx + bw <= mode_w && by + bhh <= mode_h {
+                for y in by..by + bhh {
                     // SAFETY: the pixel buffer holds `mode_h` rows of
-                    // `mode_w` pixels (`shade_rows`), the layer `rows` of
-                    // `stride`; the box is inside both and they are two
-                    // different buffers.
-                    let (from, to) = unsafe {
-                        (
-                            core::slice::from_raw_parts(
-                                (pixels as *const u32).add(y * mode_w + bx),
-                                bw,
-                            ),
-                            core::slice::from_raw_parts_mut(
-                                (buf as *mut u32).add(y * stride + bx),
-                                bw,
-                            ),
-                        )
+                    // `mode_w` pixels (`shade_rows`); the box is inside.
+                    let row = unsafe {
+                        core::slice::from_raw_parts((pixels as *const u32).add(y * mode_w + bx), bw)
                     };
-                    for (d, s) in to.iter_mut().zip(from) {
-                        if *s != WORD_KEY {
-                            *d = *s | 0xFF00_0000;
-                        }
-                    }
-                    let row = buf + y * stride * 4;
-                    crate::arch::aarch64::flush_data_cache_range(row + bx * 4, row + (bx + bw) * 4);
+                    px.extend(
+                        row.iter()
+                            .map(|&p| if p == WORD_KEY { 0 } else { p | 0xFF00_0000 }),
+                    );
                 }
             }
-            true
+            false
         });
+        if px.len() != bw * bhh {
+            continue;
+        }
+        let bmp = alloc::sync::Arc::new(WordBmp { w: bw, h: bhh, px });
+        if cache.items.len() >= WORD_CACHE_MAX {
+            cache.items.remove(0);
+        }
+        cache
+            .items
+            .push(((text.clone(), *color, *size, bw, bhh), bmp.clone()));
+        out.push((bx, by, bmp));
     }
-    for b in &words {
-        now.push((b.0, b.0 + b.2, b.1, b.1 + b.3));
+    out
+}
+
+/// Copy placed texts into the layer buffer and clean the cache of their
+/// rows; their boxes are added to `now`.  Pure pixel work: any core.
+fn layer_blit_words(
+    buf: usize,
+    stride: usize,
+    rows: usize,
+    words: &[PlacedWord],
+    now: &mut Vec<(usize, usize, usize, usize)>,
+) {
+    for (bx, by, bmp) in words {
+        let (bx, by) = (*bx, *by);
+        if bx + bmp.w > stride || by + bmp.h > rows {
+            continue;
+        }
+        for y in 0..bmp.h {
+            // SAFETY: the layer holds `rows` rows of `stride` ARGB pixels
+            // and is not on screen; the box is inside it (checked above).
+            let to = unsafe {
+                core::slice::from_raw_parts_mut(
+                    (buf as *mut u32).add((by + y) * stride + bx),
+                    bmp.w,
+                )
+            };
+            for (d, s) in to.iter_mut().zip(&bmp.px[y * bmp.w..(y + 1) * bmp.w]) {
+                if *s != 0 {
+                    *d = *s;
+                }
+            }
+            let row = buf + (by + y) * stride * 4;
+            crate::arch::aarch64::flush_data_cache_range(row + bx * 4, row + (bx + bmp.w) * 4);
+        }
+        now.push((bx, bx + bmp.w, by, by + bmp.h));
     }
 }
 
@@ -2278,6 +2497,9 @@ unsafe fn layer_job_entry(ctx: *mut ()) {
     j.now = layer_pixels(
         j.buf, j.stride, j.rows, j.wipe, &j.dirty, &j.overlay, &j.map, j.at,
     );
+    layer_blit_words(j.buf, j.stride, j.rows, &j.words, &mut j.now);
+    // The bitmaps are shared with the cache; let go of them here.
+    j.words = Vec::new();
 }
 
 /// Put a buffer `layer_route` finished on screen.  Called right AFTER the
@@ -2290,6 +2512,7 @@ fn layer_commit() {
         if !crate::drivers::vga::overlay_layer_show(idx) {
             st.shown = None;
         }
+        st.shown_at = crate::arch::aarch64::counter_value();
     }
 }
 
@@ -2330,16 +2553,7 @@ fn layer_route(
             // Painted for a plane or a geometry that is gone.
             st.wipe[job.idx] = true;
         } else {
-            let mut now = core::mem::take(&mut job.now);
-            layer_words(
-                job.buf,
-                job.stride,
-                job.rows,
-                &job.overlay,
-                &job.map,
-                job.at,
-                &mut now,
-            );
+            let now = core::mem::take(&mut job.now);
             st.boxes[job.idx] = now;
             st.shown = Some((core::mem::take(&mut job.overlay), key));
             st.to_show = Some(job.idx);
@@ -2362,6 +2576,19 @@ fn layer_route(
         vga::overlay_layer_on() && st.shown.as_ref().is_some_and(|(o, k)| *k == key && o == ov);
     if current {
         return LayerRoute::Shown;
+    }
+    // The buffer that would be painted now was on screen until the last
+    // show, and the display leaves it only at its next frame boundary:
+    // erasing and painting it earlier is seen (board 2026-12-19: lines of
+    // the drawing vanished for a moment where the tinted areas are).  Two
+    // display periods after the show it is certainly free; the old drawing
+    // stays until then.
+    if vga::overlay_layer_on() {
+        let hz = u64::from(vga::display_refresh_hz().max(24));
+        let wait = crate::arch::aarch64::counter_frequency_hz() * 2 / hz;
+        if crate::arch::aarch64::counter_value().wrapping_sub(st.shown_at) < wait {
+            return LayerRoute::Shown;
+        }
     }
     let Some((buf, idx)) = vga::overlay_layer_hidden(mode.0, mode.1) else {
         st.shown = None;
@@ -2387,6 +2614,7 @@ fn layer_route(
             map: *map,
             at,
             key,
+            words: layer_word_bitmaps(ov, map, at),
             now: Vec::new(),
         });
         let ctx = core::ptr::addr_of_mut!(*job).cast::<()>();
@@ -2401,11 +2629,12 @@ fn layer_route(
         // Not posted: paint here with what the job was given.
         let j = *job;
         let mut now = layer_pixels(buf, stride, rows, j.wipe, &j.dirty, ov, map, at);
-        layer_words(buf, stride, rows, ov, map, at, &mut now);
+        layer_blit_words(buf, stride, rows, &j.words, &mut now);
         return layer_show_now(&mut st, idx, now, ov, key);
     }
     let mut now = layer_pixels(buf, stride, rows, wipe, &dirty, ov, map, at);
-    layer_words(buf, stride, rows, ov, map, at, &mut now);
+    let words = layer_word_bitmaps(ov, map, at);
+    layer_blit_words(buf, stride, rows, &words, &mut now);
     layer_show_now(&mut st, idx, now, ov, key)
 }
 
@@ -2420,6 +2649,7 @@ fn layer_show_now(
         st.shown = None;
         return LayerRoute::No;
     }
+    st.shown_at = crate::arch::aarch64::counter_value();
     st.boxes[idx] = now;
     st.shown = Some((ov.clone(), key));
     LayerRoute::Shown
@@ -2464,28 +2694,41 @@ fn paint_direct(
         mirror: false,
     };
     // The drawing as a plane of its own when the display can blend one:
-    // the frame path below is then `camera stream`'s, untouched.
-    match layer_route(overlay, &map, (px0, py0, dw, dh), (mw, mh)) {
-        LayerRoute::Shown => {
-            let r = super::img_ops::FitRect {
-                sx: win.0,
-                sy: win.1,
-                sw: win.2,
-                sh: win.3,
-                x: px0,
-                y: py0,
-                w: dw,
-                h: dh,
-            };
-            if vga::draw_bgr888_dma_fit(src.0, src.1, &r) {
-                layer_commit();
-                vga::hold_gui_present();
-                return true;
+    // the frame path is then `camera stream`'s, untouched - read, blit,
+    // flip - and everything the drawing needs on this core (collecting the
+    // painter's job, the words, showing the buffer, posting the next job)
+    // comes AFTER the picture's flip was committed, in the time this core
+    // would otherwise wait for the next source frame (2026-12-19, owner:
+    // an overlay update still delayed the stream slightly - that work
+    // stood between a frame's read and its blit).
+    if vga::overlay_layer_available() && !LAYER_REFUSED.load(core::sync::atomic::Ordering::Relaxed)
+    {
+        let r = super::img_ops::FitRect {
+            sx: win.0,
+            sy: win.1,
+            sw: win.2,
+            sh: win.3,
+            x: px0,
+            y: py0,
+            w: dw,
+            h: dh,
+        };
+        if vga::draw_bgr888_dma_fit(src.0, src.1, &r) {
+            if matches!(
+                layer_route(overlay, &map, (px0, py0, dw, dh), (mw, mh)),
+                LayerRoute::No
+            ) {
+                // No plane after all: the painted route from the next
+                // frame on, until the picture is closed.
+                layer_off();
+                LAYER_REFUSED.store(true, core::sync::atomic::Ordering::Relaxed);
             }
-            layer_off();
-            return false;
+            layer_commit();
+            vga::hold_gui_present();
+            return true;
         }
-        LayerRoute::No => {}
+        layer_off();
+        return false;
     }
     let boxes = raster_words(overlay, &map, (px0, py0, dw, dh));
     let shape_rows = overlay.and_then(|ov| ui_overlay::rows(ov, &map));

@@ -11,6 +11,17 @@
 //! rf_calibrate(io, h2c, ch, st)             -> rx_dck + iqk (+ TSSI off, DPK bypass)
 //! ```
 //!
+//! and, since 2026-12-20, the same with a [`PhyState`] the caller keeps
+//! (eFuse receive-gain offsets, power trim, tracking state):
+//!
+//! ```text
+//! phy_init_with(.., st, &mut ps)            ps.gain_efuse / phycap / xtal_cap set first
+//! set_chan_with(io, h2c, &chan, st, &mut ps), set_chan_only_with(io, &chan, &mut ps)
+//! track::rssi_sample / cfo_sample           per received frame
+//! track::track_2s(io, &mut ps.track, scanning)   every 2 s
+//! track::dig_suspend / dig_resume           around a scan
+//! ```
+//!
 //! Ported from Linux rtw89 master (2026-12): `phy.c` (`rtw89_phy_init_reg`,
 //! `config_bb_reg`, `config_rf_reg_v1`, `rf_reg_store`/`config_rf_reg_fw`,
 //! `preinit_rf_nctl_ax`, `init_rf_nctl`, `rtw89_encode_chan_idx`,
@@ -22,26 +33,61 @@
 //! `init_txpwr_unit`, `set_txpwr_ref`, `cfg_txrx_path`, `ctrl_btg_bt_rx`).
 //! The headline/condition walk itself lives in `rtw8852b_elm::walk`.
 //!
-//! SIMPLIFIED (each marked at the site):
-//!   * BB gain: the RTL8852B firmware file carries no BB_GAIN element, so —
-//!     exactly as Linux does with that file — every gain-error / RPL offset
-//!     is 0 and is written as 0.  The efuse RX gain offsets
-//!     (`set_gain_offset`) are not parsed, which is the `!comp_valid &&
-//!     !offset_valid` path of the C (no writes).
-//!   * TX power: TSSI is off (see `rtw8852b_rfk`).  `phy_init` writes a
-//!     FIXED power (every by-rate entry `FIXED_TXPWR_QDBM`, every limit /
-//!     RU limit `FIXED_LIMIT_QDBM`, offsets 0); since 2026-12-16 the radio
-//!     then calls `set_txpwr` with the firmware's by-rate and regulatory
-//!     limit tables (`rtw8852b_txpwr`) after init and on every tune, and
-//!     the fixed values stay only when those tables cannot be built.  No
-//!     SAR.  Power trim from the efuse (`power_trim`) is not applied.
-//!   * dm_init keeps only bb_sethw, nctl, rfk_init, set_txpwr_ctrl and
-//!     cfg_txrx_path.  DIG / CFO / EDCCA / env monitor / antdiv are dynamic
-//!     tracking loops the driver does not run yet.
-//!   * set_channel_help does not stop/resume the MAC TX scheduler (no
-//!     queued TX at retune time) — it still gates PPDU status, ADC, TSSI
-//!     continuous mode and BB reset like the C.
-//!   * AFE element (`init_bb_afe`) is not parsed (BE-generation element).
+//! Receive-path corrections of 2026-12-20 (audit against Linux for "hears
+//! only strong networks, half the unicast TX not ACKed"; host-tested only,
+//! BOARD-UNVERIFIED):
+//!   * BB gain.  The earlier text here said "the firmware file carries no
+//!     BB_GAIN element, so Linux writes 0 too".  Wrong: without the
+//!     element `rtw89_phy_init_bb_reg` reads `chip->bb_gain_table` =
+//!     `rtw89_8852b_phy_bb_gain_table`.  The table is now data in
+//!     [`bb_gain`] and `set_gain_error` / `set_rxsc_rpl_comp` write its
+//!     values per sub-band on every tune; the eFuse offsets
+//!     (`set_gain_offset`) are written when the caller supplies them in a
+//!     [`PhyState`] (none supplied = the C's `!comp_valid &&
+//!     !offset_valid` path: no writes).
+//!   * BTG.  `cfg_txrx_path` left "BT shares path B's receiver" ON on
+//!     2.4 GHz; in Linux the coexistence code switches it off right after
+//!     when Bluetooth is not running.  [`coex_bt_off`] now does that at
+//!     the end of `phy_init` and after every band change, and
+//!     [`btc_init_rf`] writes the RF half of `btc_init_cfg`.
+//!   * 80 MHz `RFMODE_ORI_RX` was 0x333; the 8852B value is 0xaaa.
+//!   * `dm_init` now also runs physts_parsing_init, env_monitor_init,
+//!     dig_init, dcfo_comp_init, edcca_init and power_trim; the tracking
+//!     loops live in [`track`] and run when the glue calls them.
+//!   * `set_txpwr` writes the TX shape (2.4 GHz DFIR by regulation and
+//!     the OFDM triangular setting).
+//!
+//! SIMPLIFIED (each marked at the site) - what still differs from Linux
+//! and why that is acceptable for ONE station vif on ONE channel context:
+//!   * TX power: TSSI is off (see `rtw8852b_rfk`), so the output power is
+//!     open-loop.  `phy_init` writes a FIXED power (every by-rate entry
+//!     `FIXED_TXPWR_QDBM`, every limit / RU limit `FIXED_LIMIT_QDBM`,
+//!     offsets 0); the radio then calls `set_txpwr` with the firmware's
+//!     by-rate and regulatory limit tables (`rtw8852b_txpwr`) after init
+//!     and on every tune, and the fixed values stay only when those
+//!     tables cannot be built.  No SAR (needs ACPI), no TSSI trim (TSSI
+//!     off).
+//!   * set_channel_help does not stop / resume the MAC TX scheduler
+//!     (`rtw89_chip_stop_sch_tx`).  Linux stops it so no frame leaves
+//!     while the synthesizer moves.  Here the caller retunes from the one
+//!     thread that also submits TX and the firmware scan offload is not
+//!     used, so nothing is submitted during a retune; a frame ALREADY in
+//!     the hardware queue could still go out on the wrong channel.  NOT
+//!     equal to Linux - the glue (MAC owner) should bracket retunes with
+//!     the scheduler stop when it has one.
+//!   * AFE element (`init_bb_afe`) is not parsed: `rtw89_phy_init_bb_afe`
+//!     returns at once unless the firmware file carries an AFE_PWR_SEQ
+//!     element, which only BE-generation files do.  No difference on this
+//!     chip.
+//!   * `stat_init` / `ul_tb_info_init` / `antdiv_init` / `nhm_setting_init`
+//!     of `rtw89_phy_dm_init`: software state only (thermal average, UL
+//!     trigger-based waveform flag), no antenna diversity and no
+//!     `support_noise` on the 8852B - no register is written by Linux
+//!     either, except what `ul_tb_ctrl_track` later does for HE trigger
+//!     frames while associated to an HE AP with heavy uplink (not ported).
+//!   * `bb_wrap_init`, `ch_info_init`, `rfe_gpio`, `rfk_hw_init`: NULL for
+//!     this chip / generation.
+//!
 //! Board-unverified.
 
 use alloc::vec::Vec;
@@ -52,6 +98,73 @@ use super::rtw8852b_rfk::{self as rfk, ChanInfo, RfkState};
 use super::rtw8852b_txpwr as txpwr;
 use super::rtw89_io::{field_prep, H2c, Io, IoExt, RFREG_MASK, RF_PATH_A, RF_PATH_B};
 use super::rtw89_reg::*;
+
+/// The chip's BB gain table and the eFuse receive-gain sources (pure).
+/// A child module (file next to this one) so the host test crate that
+/// mounts this file compiles it too.
+#[path = "rtw8852b_bb_gain.rs"]
+pub mod bb_gain;
+/// DIG / CFO / EDCCA / environment-monitor tracking (pure over `Io`).
+#[path = "rtw89_phy_track.rs"]
+pub mod track;
+
+use bb_gain::{BbGain, GainEfuse, PhyCap};
+
+/// What the PHY keeps between calls (2026-12-20).  Everything has a safe
+/// default, so the functions that take no state behave as with
+/// `PhyState::default()`: the chip's built-in gain table, no eFuse
+/// offsets, no trim, crystal never moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhyState {
+    /// `rtwdev->bb_gain`: the built-in table (or a firmware element's).
+    pub gain: BbGain,
+    /// `efuse_gain.offset*` from the LOGICAL eFuse map
+    /// (`GainEfuse::parse(map)`); default = not programmed.
+    pub gain_efuse: GainEfuse,
+    /// Gain compensation and power trim from the PHY-capability eFuse
+    /// (`PhyCap::parse(128 bytes of the PHYSICAL eFuse at 0x580)`);
+    /// default = not programmed.
+    pub phycap: PhyCap,
+    /// `efuse_gain.offset_base` / `rssi_base`: the two RPL bias bytes
+    /// `bb_sethw` reads after the BB table.  `None` until `phy_init_with`
+    /// ran with this state; no gain offset is written before that.
+    pub rpl_base: Option<(i8, i8)>,
+    /// `efuse->xtal_cap` (logical map 0x2B9) when the glue has written it
+    /// to the crystal; `None` = CFO tracking never moves the crystal.
+    pub xtal_cap: Option<u8>,
+    /// `btc->ant_type == BTC_ANT_SHARED`: odd RFE type.  Set by
+    /// `phy_init_with` from its `rfe` argument.
+    pub ant_shared: bool,
+    /// The tracking loops' state.
+    pub track: track::Track,
+    /// What `rtw89_write_rf` refused during init (SWSI busy), for a
+    /// status line.
+    pub rf_write_fail: u16,
+    /// The gain table came from the firmware's BB_GAIN element.
+    pub gain_from_fw: bool,
+}
+
+impl PhyState {
+    pub fn new() -> Self {
+        Self {
+            gain: BbGain::builtin(),
+            gain_efuse: GainEfuse::none(),
+            phycap: PhyCap::none(),
+            rpl_base: None,
+            xtal_cap: None,
+            ant_shared: false,
+            track: track::Track::new(),
+            rf_write_fail: 0,
+            gain_from_fw: false,
+        }
+    }
+}
+
+impl Default for PhyState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Why PHY bring-up or a channel change stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,8 +686,10 @@ fn ctrl_bw<I: Io + ?Sized>(io: &mut I, pri_ch: u8, bw: u32) {
             io.phy_mask(R_FC0_BW_V1, B_FC0_BW_SET, 0x2);
             io.phy_mask(R_CHBW_MOD_V1, B_CHBW_MOD_SBW, 0x0);
             io.phy_mask(R_CHBW_MOD_V1, B_CHBW_MOD_PRICH, u32::from(pri_ch));
-            io.phy_mask(R_P0_RFMODE_ORI_RX, B_P0_RFMODE_ORI_RX_ALL, 0x333);
-            io.phy_mask(R_P1_RFMODE_ORI_RX, B_P1_RFMODE_ORI_RX_ALL, 0x333);
+            // C: `chip_id == RTL8852BT ? 0x333 : 0xaaa`.  This port wrote
+            // the 8852BT value until 2026-12-20.
+            io.phy_mask(R_P0_RFMODE_ORI_RX, B_P0_RFMODE_ORI_RX_ALL, 0xaaa);
+            io.phy_mask(R_P1_RFMODE_ORI_RX, B_P1_RFMODE_ORI_RX_ALL, 0xaaa);
         }
         _ => {
             io.phy_mask(R_FC0_BW_V1, B_FC0_BW_SET, 0x0);
@@ -621,8 +736,67 @@ fn mask_5m<I: Io + ?Sized>(io: &mut I, chan: &Chan) {
     io.phy_mask(R_ASSIGN_SBD_OPT_V1, B_ASSIGN_SBD_OPT_EN_V1, 0x1);
 }
 
+/// `rtw8852bx_set_gain_error` for both paths: the LNA / TIA gain errors
+/// of the channel's gain band from the BB gain table.
+fn set_gain_error<I: Io + ?Sized>(io: &mut I, gain: &BbGain, subband: u8) {
+    let is_2g = subband == bb_gain::CH_2G;
+    let band = bb_gain::gain_band(subband);
+    for path in 0..2 {
+        for (i, (g, a, mask)) in BB_GAIN_REGS.iter().enumerate() {
+            let v = if i < bb_gain::LNA_GAIN_NUM {
+                gain.lna_gain[band][path][i]
+            } else {
+                gain.tia_gain[band][path][i - bb_gain::LNA_GAIN_NUM]
+            };
+            let reg = if is_2g { g[path] } else { a[path] };
+            io.phy_mask(reg, *mask, u32::from(v as u8));
+        }
+    }
+}
+
+/// `rtw8852bx_set_gain_offset` (`antenna_rx` = both paths).  Writes only
+/// what the eFuse programmed; with a default [`PhyState`] nothing.
+fn set_gain_offset<I: Io + ?Sized>(io: &mut I, ps: &PhyState, subband: u8) {
+    // The bases are read in bb_sethw; before that (state not initialised)
+    // no offset can be formed.
+    let (offset_base, rssi_base) = match ps.rpl_base {
+        Some(b) => b,
+        None if ps.gain_efuse.offset_valid => return,
+        None => (0, 0),
+    };
+    let w =
+        bb_gain::gain_offset_writes(&ps.gain_efuse, &ps.phycap, subband, offset_base, rssi_base);
+    if let Some(c) = w.comp {
+        io.phy_mask(R_P0_AGC_RSVD, 0xff, c[0]);
+        io.phy_mask(R_P1_AGC_RSVD, 0xff, c[1]);
+    }
+    if let Some(o) = w.rssi_ofst {
+        io.phy_mask(R_PATH0_G_TIA1_LNA6_OP1DB_V1, B_PATH0_R_G_OFST_MASK, o[0]);
+        // C uses the path-0 mask name for path 1 as well.
+        io.phy_mask(R_PATH1_G_TIA1_LNA6_OP1DB_V1, B_PATH0_R_G_OFST_MASK, o[1]);
+    }
+    if let Some(b) = w.rpl_bias {
+        io.phy_mask(R_P0_RPL1, B_P0_RPL1_BIAS_MASK, b[0]);
+        io.phy_mask(R_P1_RPL1, B_P0_RPL1_BIAS_MASK, b[1]);
+    }
+    if let Some(c) = w.cck_rpl {
+        io.phy_mask(R_RX_RPL_OFST, B_RX_RPL_OFST_CCK_MASK, c);
+    }
+}
+
+/// `rtw8852bx_set_rxsc_rpl_comp`.
+fn set_rxsc_rpl_comp<I: Io + ?Sized>(io: &mut I, gain: &BbGain, subband: u8) {
+    let (v1, v2, v3) = gain.rxsc_rpl_comp(subband);
+    io.phy_mask(R_P0_RPL1, B_P0_RPL1_MASK, v1);
+    io.phy_mask(R_P1_RPL1, B_P0_RPL1_MASK, v1);
+    io.phy_w32(R_P0_RPL2, v2);
+    io.phy_w32(R_P1_RPL2, v2);
+    io.phy_w32(R_P0_RPL3, v3);
+    io.phy_w32(R_P1_RPL3, v3);
+}
+
 /// `__rtw8852bx_set_channel_bb`.
-fn set_channel_bb<I: Io + ?Sized>(io: &mut I, chan: &Chan) {
+fn set_channel_bb<I: Io + ?Sized>(io: &mut I, chan: &Chan, ps: &PhyState) {
     let central = chan.channel;
     let is_2g = chan.is_2g();
     if is_2g {
@@ -658,21 +832,13 @@ fn set_channel_bb<I: Io + ?Sized>(io: &mut I, chan: &Chan) {
     for ((r, m), v) in fir_regs.iter().zip(fir.iter()) {
         io.phy_mask(*r, *m, *v);
     }
-    // set_gain_error, both paths: SIMPLIFIED to the no-BB_GAIN-element
-    // values (all 0), which is what Linux writes with this firmware file.
-    for path in 0..2 {
-        for (g, a, mask) in BB_GAIN_REGS {
-            io.phy_mask(if is_2g { g[path] } else { a[path] }, mask, 0);
-        }
-    }
-    // set_gain_offset: efuse gain not parsed -> no writes (C !valid path).
-    // set_rxsc_rpl_comp with zero RPL offsets.
-    io.phy_mask(R_P0_RPL1, B_P0_RPL1_MASK, 0);
-    io.phy_mask(R_P1_RPL1, B_P0_RPL1_MASK, 0);
-    io.phy_w32(R_P0_RPL2, 0);
-    io.phy_w32(R_P1_RPL2, 0);
-    io.phy_w32(R_P0_RPL3, 0);
-    io.phy_w32(R_P1_RPL3, 0);
+    // Still rtw8852bx_ctrl_ch: gain error, gain offset, RPL compensation
+    // for the central channel's sub-band (zeros until 2026-12-20, see the
+    // module doc).
+    let subband = bb_gain::subband(central);
+    set_gain_error(io, &ps.gain, subband);
+    set_gain_offset(io, ps, subband);
+    set_rxsc_rpl_comp(io, &ps.gain, subband);
     ctrl_bw(io, chan.pri_ch_idx, chan.bw);
     // rtw8852bx_ctrl_cck_en
     io.phy_mask(R_UPD_CLK_ADC, B_ENABLE_CCK, u32::from(is_2g));
@@ -703,13 +869,28 @@ pub fn set_channel_only<I: Io + ?Sized>(io: &mut I, ch: u8) -> Result<(), PhyErr
     set_chan_only(io, &Chan::bw20(ch))
 }
 
-/// [`set_channel_only`] for any width.
+/// [`set_channel_only`] for any width, with the default [`PhyState`]
+/// (built-in gain table, no eFuse offsets).
 pub fn set_chan_only<I: Io + ?Sized>(io: &mut I, chan: &Chan) -> Result<(), PhyError> {
+    set_chan_only_with(io, chan, &mut PhyState::new())
+}
+
+/// [`set_chan_only`] with the caller's [`PhyState`] (eFuse gain offsets;
+/// the tracker learns the new band and width).
+pub fn set_chan_only_with<I: Io + ?Sized>(
+    io: &mut I,
+    chan: &Chan,
+    ps: &mut PhyState,
+) -> Result<(), PhyError> {
     if !chan_valid(chan) {
         return Err(PhyError::BadChannel(chan.primary));
     }
     let is_2g = chan.is_2g();
-    // enter. SIMPLIFIED: no stop_sch_tx (nothing queued).
+    // The band the baseband is on now, before ctrl_ch rewrites it: what
+    // `__rtw89_set_channel` knows as `band_changed`.
+    let was_2g = io.phy_get(R_PATH0_BAND_SEL_V1, B_PATH0_BAND_SEL_MSK_V1) == 1;
+    // enter.  SIMPLIFIED: no stop_sch_tx - see the module doc; not equal
+    // to Linux for a frame already in the hardware queue.
     cfg_ppdu_status(io, false);
     tssi_cont_en(io, false);
     adc_en(io, false);
@@ -717,7 +898,7 @@ pub fn set_chan_only<I: Io + ?Sized>(io: &mut I, chan: &Chan) -> Result<(), PhyE
     bb_reset_en(io, is_2g, false);
 
     set_channel_mac(io, chan);
-    set_channel_bb(io, chan);
+    set_channel_bb(io, chan, ps);
     rfk::set_channel_rf(io, &chan.rf());
 
     // exit
@@ -725,6 +906,15 @@ pub fn set_chan_only<I: Io + ?Sized>(io: &mut I, chan: &Chan) -> Result<(), PhyE
     adc_en(io, true);
     tssi_cont_en(io, true);
     bb_reset_en(io, is_2g, true);
+
+    // __rtw89_set_channel: `if (!entity_active || band_changed)
+    // rtw89_btc_ntfy_switch_band()` - the coexistence run that follows
+    // rewrites the BTG and pre-AGC state for "Bluetooth not running".
+    // (The first tune is covered by `phy_init`.)
+    if was_2g != is_2g {
+        coex_bt_off(io);
+    }
+    ps.track.set_chan(is_2g, chan.bw);
     Ok(())
 }
 
@@ -748,7 +938,18 @@ pub fn set_chan<I: Io + ?Sized, H: H2c + ?Sized>(
     chan: &Chan,
     st: &mut RfkState,
 ) -> Result<(), PhyError> {
-    set_chan_only(io, chan)?;
+    set_chan_with(io, h, chan, st, &mut PhyState::new())
+}
+
+/// [`set_chan`] with the caller's [`PhyState`].
+pub fn set_chan_with<I: Io + ?Sized, H: H2c + ?Sized>(
+    io: &mut I,
+    h: &mut H,
+    chan: &Chan,
+    st: &mut RfkState,
+    ps: &mut PhyState,
+) -> Result<(), PhyError> {
+    set_chan_only_with(io, chan, ps)?;
     rfk::rfk_channel(io, h, st, &chan.rf());
     Ok(())
 }
@@ -795,9 +996,10 @@ pub fn set_txpwr_fixed<I: Io + ?Sized>(io: &mut I) {
 
 /// `__rtw8852bx_set_txpwr` from the firmware's tables (2026-12-16,
 /// BOARD-UNVERIFIED): by-rate, rate offsets, limit and RU limit pages for
-/// the channel and the regulation in `t` (`rtw8852b_txpwr`).  rtw89 runs
-/// it on every channel change.  Tx shape and the SAR path difference are
-/// not written (SIMPLIFIED, see `rtw8852b_txpwr`).
+/// the channel and the regulation in `t` (`rtw8852b_txpwr`), and since
+/// 2026-12-20 the TX shape.  rtw89 runs it on every channel change.  The
+/// SAR path difference is not written (SIMPLIFIED: no SAR source without
+/// ACPI).
 pub fn set_txpwr<I: Io + ?Sized>(io: &mut I, t: &txpwr::Tables, c: &Chan) {
     let band = if c.is_2g() {
         txpwr::BAND_2G
@@ -808,6 +1010,8 @@ pub fn set_txpwr<I: Io + ?Sized>(io: &mut I, t: &txpwr::Tables, c: &Chan) {
         io.w32(R_AX_PWR_BY_RATE + 4 * i as u32, *w);
     }
     io.mask32(R_AX_PWR_RATE_OFST_CTRL, 0xF_FFFF, t.offset_value(band));
+    // C order: byrate, offset, tx_shape, limit, limit_ru.
+    set_tx_shape(io, c, t.regd_get(band));
     let (lmt, ru) = t.limit_words(band, c.bw as u8, c.channel, c.primary);
     for (i, w) in lmt.iter().enumerate() {
         io.w32(R_AX_PWR_LMT + 4 * i as u32, *w);
@@ -815,6 +1019,78 @@ pub fn set_txpwr<I: Io + ?Sized>(io: &mut I, t: &txpwr::Tables, c: &Chan) {
     for (i, w) in ru.iter().enumerate() {
         io.w32(R_AX_PWR_RU_LMT + 4 * i as u32, *w);
     }
+}
+
+/// `rtw89_8852b_tx_shape_lmt[band][rate section][regd]`
+/// (rtw8852b_table.c): `(CCK, OFDM)`.  Only FCC, IC and MEXICO have a
+/// non-zero entry, on both bands (the CCK column exists for 2.4 GHz
+/// only); every other regulation, and the ones the table does not list,
+/// are 0.  UNSURE: a firmware TX_SHAPE_LMT element would replace this
+/// table in Linux (`rtw89_load_rfe_data_from_fw`); whether the 8852B
+/// firmware file carries one was not checked - the built-in values are
+/// used.
+pub fn tx_shape_lmt(is_2g: bool, regd: u8) -> (u8, u8) {
+    if matches!(regd, txpwr::FCC | txpwr::IC | txpwr::MEXICO) {
+        (u8::from(is_2g), 3)
+    } else {
+        (0, 0)
+    }
+}
+
+/// `rtw8852bx_bb_set_tx_shape_dfir` parameters: `(flat, sharp, sharp_14)`.
+const DFIR_FLAT: [u32; 8] = [
+    0x023D_23FF,
+    0x0029_B354,
+    0x000F_C1C8,
+    0x00FD_B053,
+    0x00F8_6F9A,
+    0x06FA_EF92,
+    0x00FE_5FCC,
+    0x00FF_DFF5,
+];
+const DFIR_SHARP: [u32; 8] = [
+    0x023D_83FF,
+    0x002C_636A,
+    0x0013_F204,
+    0x0000_8090,
+    0x00F8_7FB0,
+    0x06F9_9F83,
+    0x00FD_BFBA,
+    0x0000_3FF5,
+];
+const DFIR_SHARP_14: [u32; 8] = [
+    0x023B_13FF,
+    0x001C_42DE,
+    0x00FD_B0AD,
+    0x00F6_0F6E,
+    0x00FD_8F92,
+    0x0602_D011,
+    0x0001_C02C,
+    0x00FF_F00A,
+];
+
+/// The CCK pulse-shaping filter `set_tx_shape` picks on 2.4 GHz.
+pub fn tx_shape_dfir(ch: u8, tx_shape_cck: u8) -> &'static [u32; 8] {
+    if ch == 14 {
+        &DFIR_SHARP_14
+    } else if tx_shape_cck == 0 {
+        &DFIR_FLAT
+    } else {
+        &DFIR_SHARP
+    }
+}
+
+/// `rtw8852bx_set_tx_shape`: the 2.4 GHz CCK filter (whole words, which
+/// also sets the top byte `ctrl_ch`'s 24-bit writes leave alone) and the
+/// OFDM triangular-window setting, by regulation.
+fn set_tx_shape<I: Io + ?Sized>(io: &mut I, c: &Chan, regd: u8) {
+    let (cck, ofdm) = tx_shape_lmt(c.is_2g(), regd);
+    if c.is_2g() {
+        for (i, v) in tx_shape_dfir(c.channel, cck).iter().enumerate() {
+            io.phy_w32(R_TXFIR0 + ((i as u32) << 2), *v);
+        }
+    }
+    io.phy_mask(R_DCFO_OPT, B_TXSHAPE_TRIANGULAR_CFG, u32::from(ofdm));
 }
 
 /// `__rtw8852bx_init_txpwr_unit` (PHY_0) incl. `set_txpwr_ul_tb_offset(0)`.
@@ -857,8 +1133,10 @@ fn set_txpwr_ctrl<I: Io + ?Sized>(io: &mut I) {
     }
 }
 
-/// `__rtw8852bx_bb_sethw` (efuse gain bases are read but unused here).
-fn bb_sethw<I: Io + ?Sized>(io: &mut I) {
+/// `__rtw8852bx_bb_sethw`.  Returns `(offset_base, rssi_base)`: the RPL
+/// bias bytes "read after loading BB parameters" that `set_gain_offset`
+/// adds the eFuse offsets to.
+fn bb_sethw<I: Io + ?Sized>(io: &mut I) -> (i8, i8) {
     io.phy_clr(R_P0_EN_SOUND_WO_NDP, B_P0_EN_SOUND_WO_NDP);
     io.phy_clr(R_P1_EN_SOUND_WO_NDP, B_P1_EN_SOUND_WO_NDP);
     // rtw8852bx_bb_macid_ctrl_init
@@ -867,10 +1145,14 @@ fn bb_sethw<I: Io + ?Sized>(io: &mut I) {
         io.w32(a, 0);
         a += 4;
     }
+    (
+        io.phy_get(R_P0_RPL1, B_P0_RPL1_BIAS_MASK) as u8 as i8,
+        io.phy_get(R_P1_RPL1, B_P0_RPL1_BIAS_MASK) as u8 as i8,
+    )
 }
 
 /// `__rtw8852bx_bb_cfg_txrx_path` with RF_AB rx, 2 NSS.
-fn cfg_txrx_path<I: Io + ?Sized>(io: &mut I, ch: u8) {
+fn cfg_txrx_path<I: Io + ?Sized>(io: &mut I, ch: u8, ps: &PhyState) {
     // __rtw8852bx_bb_ctrl_rx_path(RF_AB)
     io.phy_mask(R_CHBW_MOD_V1, B_ANT_RX_SEG0, 3);
     io.phy_mask(R_FC0_BW_V1, B_ANT_RX_1RCCA_SEG0, 3);
@@ -880,7 +1162,10 @@ fn cfg_txrx_path<I: Io + ?Sized>(io: &mut I, ch: u8) {
     io.phy_mask(R_RXHE, B_RXHE_USER_MAX, 4);
     io.phy_mask(R_RXHE, B_RXHE_MAX_NSS, 1);
     io.phy_mask(R_RXHE, B_RXHETB_MAX_NSS, 1);
-    // set_gain_offset: no writes (efuse gain not parsed)
+    set_gain_offset(io, ps, bb_gain::subband(ch));
+    // As the C: BTG on for 2.4 GHz with path B receiving.  It does not
+    // stay on - the caller runs `coex_bt_off` next, as Linux's
+    // coexistence code does when Bluetooth is not running.
     ctrl_btg_bt_rx(io, ch <= 14);
     let rst1 = B_P1_TXPW_RSTB_MANON | B_P1_TXPW_RSTB_TSSI;
     io.phy_mask(R_P1_TXPW_RSTB, rst1, 1);
@@ -920,6 +1205,177 @@ fn ctrl_btg_bt_rx<I: Io + ?Sized>(io: &mut I, en: bool) {
     io.phy_mask(R_FC0_BW_V1, B_ANT_RX_BT_SEG0, seg);
     io.phy_mask(R_BT_DYN_DC_EST_EN_V1, B_BT_DYN_DC_EST_EN_MSK, 0x1);
     io.phy_mask(R_GNT_BT_WGT_EN, B_GNT_BT_WGT_EN, wgt);
+}
+
+/// `rtw8852bx_btc_preagc_dis_defs` (`ctrl_nbtg_bt_tx(false)`).
+const BTC_PREAGC_DIS: [(u32, u32, u32); 14] = [
+    (0x46D0, 0x0000_0003, 0x0),
+    (0x4790, 0x0000_0003, 0x0),
+    (0x4AD4, 0xFFFF_FFFF, 0x60),
+    (0x4AE0, 0xFFFF_FFFF, 0x60),
+    (0x4688, 0xFF00_0000, 0x1a),
+    (0x476C, 0xFF00_0000, 0x1a),
+    (0x4694, 0x0000_00FF, 0x2a),
+    (0x4694, 0x0000_FF00, 0x2a),
+    (0x4778, 0x0000_00FF, 0x2a),
+    (0x4778, 0x0000_FF00, 0x2a),
+    (0x4AE4, 0x00FF_FFFF, 0x79E99E),
+    (0x4AEC, 0x00FF_FFFF, 0x79E99E),
+    (0x469C, 0xFC00_0000, 0x26),
+    (0x49F0, 0xFC00_0000, 0x26),
+];
+
+/// The baseband state rtw89's coexistence code leaves when Bluetooth is
+/// NOT running (`!(bt->run_patch_code && bt->enable.now)`), on either
+/// band: coex.c `_set_btg_ctrl` -> `ctrl_btg_bt_rx(false)` and
+/// `_set_wl_preagc_ctrl` -> `ctrl_nbtg_bt_tx(false)`, both run from
+/// `_action_common` at BTC_RSN_NTFY_INIT, at BTC_RSN_NTFY_SWBAND and
+/// whenever the register read-back differs from the wanted state (which
+/// is the case right after `cfg_txrx_path` switched BTG on for 2.4 GHz).
+///
+/// Why it matters on RFE type 1 (antenna shared with Bluetooth on path
+/// B): with BTG left ON, path B's receiver stays on the Bluetooth-shared
+/// LNA path with the BTG gain values (LNA6 OP1dB 0x20, TIA0 0x30, GNT
+/// mux 0) and the baseband treats path B as shared - half the receiver
+/// is desensitised for nothing when Bluetooth is off.
+///
+/// Board-unverified.  Call again if anything else switches BTG on.
+pub fn coex_bt_off<I: Io + ?Sized>(io: &mut I) {
+    ctrl_btg_bt_rx(io, false);
+    for (addr, mask, data) in BTC_PREAGC_DIS {
+        io.phy_mask(addr, mask, data);
+    }
+}
+
+/// `enum rtw89_btc_bt_grp` used below.
+const BTC_BT_SS_GROUP: u32 = 0x0;
+const BTC_BT_TX_GROUP: u32 = 0x2;
+
+/// `rtw8852bx_set_trx_mask`.
+fn set_trx_mask<I: Io + ?Sized>(io: &mut I, path: u8, group: u32, val: u32) -> bool {
+    let a = io.write_rf(path, RR_LUTWE, RFREG_MASK, 0x20000);
+    let b = io.write_rf(path, RR_LUTWA, RFREG_MASK, group);
+    let c = io.write_rf(path, RR_LUTWD0, RFREG_MASK, val);
+    let d = io.write_rf(path, RR_LUTWE, RFREG_MASK, 0x0);
+    a && b && c && d
+}
+
+/// The RF half of `__rtw8852bx_btc_init_cfg` (the MAC half - PTA enable,
+/// GNT, priority masks, break table, BT counters - is
+/// `rtw8852b_mac::coex_wl_only`, which runs in `mac_init`): "rf gnt debug
+/// off" and the TRX mask table that says what the WLAN RF does while
+/// Bluetooth holds the antenna.  Must run AFTER the RF tables
+/// (`rtw89_core_start`: init_rf_reg, then btc_ntfy_init), because the
+/// tables write the same LUT.  `ant_shared` = odd RFE type.  Returns
+/// `false` when an RF write was refused.
+pub fn btc_init_rf<I: Io + ?Sized>(io: &mut I, ant_shared: bool) -> bool {
+    let mut ok = io.write_rf(RF_PATH_A, RR_WLSEL, RFREG_MASK, 0x0);
+    ok &= io.write_rf(RF_PATH_B, RR_WLSEL, RFREG_MASK, 0x0);
+    // (path, group, value)
+    let masks: [(u8, u32, u32); 4] = if ant_shared {
+        // WL TX through if GNT_WL = 0 && BT_S1 = ss group; path A no
+        // mask and path B TX masked in the BT tx group.
+        [
+            (RF_PATH_A, BTC_BT_SS_GROUP, 0x5ff),
+            (RF_PATH_B, BTC_BT_SS_GROUP, 0x5ff),
+            (RF_PATH_A, BTC_BT_TX_GROUP, 0x5ff),
+            (RF_PATH_B, BTC_BT_TX_GROUP, 0x55f),
+        ]
+    } else {
+        [
+            (RF_PATH_A, BTC_BT_SS_GROUP, 0x5df),
+            (RF_PATH_B, BTC_BT_SS_GROUP, 0x5df),
+            (RF_PATH_A, BTC_BT_TX_GROUP, 0x5ff),
+            (RF_PATH_B, BTC_BT_TX_GROUP, 0x5ff),
+        ]
+    };
+    for (path, group, val) in masks {
+        ok &= set_trx_mask(io, path, group, val);
+    }
+    ok
+}
+
+/// `__rtw89_physts_parsing_init` (AX, not monitor mode): which
+/// information elements the PHY status carries per frame class.  Without
+/// it the IE bitmaps keep their reset values; with it CCK frames carry
+/// IE 1 (the common OFDM/CCK element with RSSI and CFO), HT and later
+/// carry IE 20, the per-path extension IEs 4..7 are dropped for normal
+/// frames and failed-detection reports are off.
+///
+/// NOTE for the RX path owner: this changes which IEs follow the PPDU
+/// status header, so a parser must walk the IEs by their type / length
+/// header, never by fixed offsets.
+pub fn physts_parsing_init<I: Io + ?Sized>(io: &mut I) {
+    // rtw89_physts_enable_fail_report(false)
+    io.phy_set(R_PLCP_HISTOGRAM, B_STS_DIS_TRIG_BY_FAIL);
+    io.phy_set(R_PLCP_HISTOGRAM, B_STS_DIS_TRIG_BY_BRK);
+    // enum rtw89_phy_status_bitmap 0..=16
+    for i in 0u32..17 {
+        if let Some((addr, set, clr)) = physts_ie_bitmap_rule(i) {
+            let v = io.phy_r32(addr);
+            io.phy_w32(addr, (v & !clr) | set);
+        }
+    }
+}
+
+/// For one `enum rtw89_phy_status_bitmap` value: `(register, bits set,
+/// bits cleared)` of `__rtw89_physts_parsing_init`; `None` for the pages
+/// the AX generation does not have (RSVD_9, EHT).
+pub fn physts_ie_bitmap_rule(i: u32) -> Option<(u32, u32, u32)> {
+    const RSVD_9: u32 = 9;
+    const EHT_PKT: u32 = 16;
+    const HE_MU: u32 = 6;
+    const VHT_MU: u32 = 7;
+    const TRIG_BASE_PPDU: u32 = 10;
+    const CCK_PKT: u32 = 11;
+    const HT_PKT: u32 = 13;
+    const IE01_CMN_OFDM: u32 = 1 << 1;
+    const IE13_DL_MU_DEF: u32 = 1 << 13;
+    const IE20_DBG_OFDM_FD_USER_SEG_0: u32 = 1 << 20;
+    /// IE04_CMN_EXT_PATH_A ..= IE07_CMN_EXT_PATH_D.
+    const IE_EXT_PATHS: u32 = 0xf0;
+    if i == RSVD_9 || i >= EHT_PKT {
+        return None;
+    }
+    // rtw89_physts_ie_page_valid: pages after the reserved one move down.
+    let page = if i > RSVD_9 { i - 1 } else { i };
+    // R_PHY_STS_BITMAP_ADDR_START = R_PHY_STS_BITMAP_SEARCH_FAIL
+    let addr = R_PHY_STS_BITMAP_SEARCH_FAIL + (page << 2);
+    let (set, clr) = if i == HE_MU || i == VHT_MU {
+        (IE13_DL_MU_DEF, 0)
+    } else if i == TRIG_BASE_PPDU {
+        (IE13_DL_MU_DEF | IE01_CMN_OFDM, 0)
+    } else if i == CCK_PKT {
+        (IE01_CMN_OFDM, IE_EXT_PATHS)
+    } else if i >= HT_PKT {
+        (IE20_DBG_OFDM_FD_USER_SEG_0, IE_EXT_PATHS)
+    } else if i > CCK_PKT {
+        (0, IE_EXT_PATHS)
+    } else {
+        (0, 0)
+    };
+    Some((addr, set, clr))
+}
+
+/// `__rtw8852bx_power_trim` = `rtw8852bx_thermal_trim` +
+/// `rtw8852bx_pa_bias_trim`: the per-board thermal-sensor offset and PA
+/// bias from the PHY-capability eFuse.  Nothing is written unless the
+/// caller supplied a programmed [`PhyCap`].  Returns `false` when an RF
+/// write was refused.
+pub fn power_trim<I: Io + ?Sized>(io: &mut I, cap: &PhyCap) -> bool {
+    let mut ok = true;
+    for path in [RF_PATH_A, RF_PATH_B] {
+        if let Some(v) = cap.thermal_setting(usize::from(path)) {
+            ok &= io.write_rf(path, RR_TM2, RR_TM2_OFF, v);
+        }
+    }
+    for path in [RF_PATH_A, RF_PATH_B] {
+        if let Some((g, a)) = cap.pa_bias(usize::from(path)) {
+            ok &= io.write_rf(path, RR_BIASA, RR_BIASA_TXG, g);
+            ok &= io.write_rf(path, RR_BIASA, RR_BIASA_TXA, a);
+        }
+    }
+    ok
 }
 
 /// `rtw89_phy_preinit_rf_nctl_ax` + NCTL table (`rtw89_phy_init_rf_nctl`).
@@ -996,7 +1452,10 @@ pub fn mac_init<I: Io + ?Sized, H: H2c + ?Sized>(
     vif: &StaVif,
 ) -> Result<(), PhyError> {
     mac::mac_init(io)?;
-    // rtw89_core_start: rtw89_btc_ntfy_init follows rtw89_mac_init.
+    // rtw89_core_start runs rtw89_btc_ntfy_init after init_rf_reg, not
+    // here.  The MAC half (PTA, GNT) does not depend on the BB / RF
+    // tables, so it stays here; the RF half (`btc_init_rf`) and the BB
+    // half (`coex_bt_off`) run in `phy_init` where Linux has them.
     let _ = mac::coex_wl_only(io);
     mac::vif_init(io, h, vif)?;
     Ok(())
@@ -1006,7 +1465,8 @@ pub fn mac_init<I: Io + ?Sized, H: H2c + ?Sized>(
 /// reset_bb_rf, init_bb_reg (+txpwr unit, bb_reset), init_rf_reg (+H2C
 /// RF pages), dm_init subset, PPDU status on.  `rfe` = efuse byte 0x2CA,
 /// `cv` = chip cut version.  `ch` is the channel the RF is calibrated on
-/// first (Linux uses its default chanctx).
+/// first (Linux uses its default chanctx).  Uses the default
+/// [`PhyState`]: built-in gain table, no eFuse offsets, no power trim.
 pub fn phy_init<I: Io + ?Sized, H: H2c + ?Sized>(
     io: &mut I,
     h: &mut H,
@@ -1016,15 +1476,49 @@ pub fn phy_init<I: Io + ?Sized, H: H2c + ?Sized>(
     ch: u8,
     st: &mut RfkState,
 ) -> Result<(), PhyError> {
+    phy_init_with(io, h, t, rfe, cv, ch, st, &mut PhyState::new())
+}
+
+/// [`phy_init`] with the caller's [`PhyState`].  Fill `gain_efuse`,
+/// `phycap` and `xtal_cap` BEFORE the call (each may stay at its
+/// default); keep the state and pass it to `set_chan_with` /
+/// `set_chan_only_with` and to the `track` functions afterwards.
+#[allow(clippy::too_many_arguments)]
+pub fn phy_init_with<I: Io + ?Sized, H: H2c + ?Sized>(
+    io: &mut I,
+    h: &mut H,
+    t: &Tables<'_>,
+    rfe: u8,
+    cv: u8,
+    ch: u8,
+    st: &mut RfkState,
+    ps: &mut PhyState,
+) -> Result<(), PhyError> {
     if !channel_valid(ch) {
         return Err(PhyError::BadChannel(ch));
     }
+    // rtw8852b_btc_set_rfe: `rfe_type % 2` = antenna shared with BT.
+    ps.ant_shared = rfe % 2 == 1;
+    ps.rpl_base = None;
+    ps.rf_write_fail = 0;
     reset_bb_rf(io)?;
     // rtw89_phy_init_bb_reg
     let bb = t.bb.ok_or(PhyError::MissingTable("bb"))?;
     walk_bb(io, &bb, rfe, cv, "bb")?;
     init_txpwr_unit(io);
-    // bb_gain table: absent in this firmware (see module doc).
+    // The bb_gain table is read here in Linux (`elm_info->bb_gain` if the
+    // firmware has the element, else `chip->bb_gain_table`).  It only
+    // fills `rtwdev->bb_gain`; the registers are written per channel in
+    // `set_channel_bb`.  `ps.gain` already holds the built-in table.
+    // Glue 2026-12-20: a firmware BB_GAIN element takes the table's place
+    // exactly as in Linux; a walk that fails keeps the built-in one.
+    if let Some(g) = t.bb_gain {
+        let mut fw_gain = BbGain::from_rows(core::iter::empty());
+        if elm::walk(&g, rfe, cv, |a, d| fw_gain.config(a, d)).is_ok() && g.n_regs() > 0 {
+            ps.gain = fw_gain;
+            ps.gain_from_fw = true;
+        }
+    }
     bb_reset(io);
     // rtw89_phy_init_rf_reg (rf v1 config, by_acv false)
     for path in [RF_PATH_A, RF_PATH_B] {
@@ -1036,15 +1530,38 @@ pub fn phy_init<I: Io + ?Sized, H: H2c + ?Sized>(
         .map_err(|_| PhyError::BadTable("radio"))?;
         config_rf_reg_fw(h, rt.rf_path, &store)?;
     }
-    // rtw89_phy_dm_init (subset)
-    bb_sethw(io);
+    // rtw89_btc_ntfy_init -> btc_init_cfg, RF half (after the RF tables).
+    if !btc_init_rf(io, ps.ant_shared) {
+        ps.rf_write_fail = ps.rf_write_fail.saturating_add(1);
+    }
+    // rtw89_phy_dm_init, in its order.  stat_init: software state only.
+    ps.rpl_base = Some(bb_sethw(io));
+    // env_monitor_init, (nhm: no support_noise), physts_parsing_init,
+    // dig_init, cfo_init (state + dcfo_comp_init; the crystal-cap write
+    // is the glue's), (bb_wrap: NULL), edcca_init.
+    track::env_monitor_init(io, &mut ps.track.env);
+    physts_parsing_init(io);
+    track::dig_init(io, &mut ps.track, cv);
+    track::cfo_init(&mut ps.track.cfo, ps.xtal_cap);
+    track::dcfo_comp_init(io);
+    track::edcca_init(io, &mut ps.track);
+    // (ch_info_init: NULL; ul_tb_info_init, antdiv_init: state only;
+    // rfe_gpio: NULL.)
     init_rf_nctl(io, t, rfe, cv)?;
     // Program the first channel before calibrating on it.
-    set_channel_only(io, ch)?;
+    set_chan_only_with(io, &Chan::bw20(ch), ps)?;
     rfk::rfk_init(io, h, st, &ChanInfo::new(ch));
     set_txpwr_ctrl(io);
     set_txpwr_fixed(io);
-    cfg_txrx_path(io, ch);
+    // rtw89_chip_power_trim
+    if !power_trim(io, &ps.phycap) {
+        ps.rf_write_fail = ps.rf_write_fail.saturating_add(1);
+    }
+    cfg_txrx_path(io, ch, ps);
+    // The coexistence run that follows in Linux (BT not running): BTG off
+    // again, pre-AGC disabled.  Also covers "first tune" of
+    // rtw89_btc_ntfy_switch_band.
+    coex_bt_off(io);
     cfg_ppdu_status(io, true);
     Ok(())
 }
@@ -1146,6 +1663,313 @@ mod tests {
         assert_eq!(
             v,
             field_prep(0x12c - 128, B_DPD_TSSI_CW) | field_prep(0x27 << 3, B_DPD_PWR_CW)
+        );
+    }
+
+    /// Plain register map; RF writes through the serial interface are
+    /// logged as the words written to R_SWSI_DATA_V1 (BB 0x0370).
+    #[derive(Default)]
+    struct Map {
+        r: std::collections::BTreeMap<u32, u32>,
+        swsi: Vec<u32>,
+    }
+
+    impl Io for Map {
+        fn r32(&mut self, a: u32) -> u32 {
+            *self.r.get(&a).unwrap_or(&0)
+        }
+        fn w32(&mut self, a: u32, v: u32) {
+            if a == 0x0370 + super::super::rtw89_io::PHY_CR_BASE {
+                self.swsi.push(v);
+            }
+            self.r.insert(a, v);
+        }
+        fn r16(&mut self, a: u32) -> u16 {
+            self.r32(a) as u16
+        }
+        fn w16(&mut self, a: u32, v: u16) {
+            self.w32(a, u32::from(v));
+        }
+        fn r8(&mut self, a: u32) -> u8 {
+            self.r32(a & !3).to_le_bytes()[(a & 3) as usize]
+        }
+        fn w8(&mut self, a: u32, v: u8) {
+            let mut b = self.r32(a & !3).to_le_bytes();
+            b[(a & 3) as usize] = v;
+            self.w32(a & !3, u32::from_le_bytes(b));
+        }
+        fn udelay(&mut self, _us: u32) {}
+    }
+
+    /// `rtw8852bx_set_gain_error` + `set_rxsc_rpl_comp` on channel 6:
+    /// the values of `rtw89_8852b_phy_bb_reg_gain` rows {0x000,
+    /// 0x18FBDDB7}, {0x001, 0x006F5436}, {0x002, 0x00004F31} (path A) and
+    /// {0x100, 0x1BFEE0B7} (path B) in the `gain_g` registers.
+    #[test]
+    fn gain_registers_2g() {
+        let mut m = Map::default();
+        set_channel_bb(&mut m, &Chan::bw20(6), &PhyState::new());
+        assert_eq!(m.phy_get(0x4678, 0x00ff_0000), 0xB7); // A LNA0
+        assert_eq!(m.phy_get(0x4678, 0xff00_0000), 0xDD); // A LNA1
+        assert_eq!(m.phy_get(0x467C, 0xff00_0000), 0x54); // A LNA5
+        assert_eq!(m.phy_get(0x4680, 0x0000_00ff), 0x6F); // A LNA6
+        assert_eq!(m.phy_get(0x4680, 0x00ff_0000), 0x31); // A TIA0
+        assert_eq!(m.phy_get(0x4680, 0xff00_0000), 0x4F); // A TIA1
+        assert_eq!(m.phy_get(0x475C, 0xff00_0000), 0xE0); // B LNA1
+        assert_eq!(m.phy_get(0x4764, 0xff00_0000), 0x50); // B TIA1
+                                                          // The 5 GHz registers are not touched on 2.4 GHz.
+        assert_eq!(m.phy_r32(0x45DC), 0);
+        // RPL compensation: mean of the two paths.
+        assert_eq!(m.phy_get(R_P0_RPL1, B_P0_RPL1_MASK), 0x00FC_FCF6);
+        assert_eq!(m.phy_get(R_P1_RPL1, B_P0_RPL1_MASK), 0x00FC_FCF6);
+        assert_eq!(m.phy_r32(R_P0_RPL2), 0x0000_00FC);
+        assert_eq!(m.phy_r32(R_P1_RPL3), 0);
+        // No eFuse data: the bias byte and the offset registers stay.
+        assert_eq!(m.phy_get(R_P0_RPL1, B_P0_RPL1_BIAS_MASK), 0);
+        assert_eq!(m.phy_r32(R_P0_AGC_RSVD), 0);
+    }
+
+    /// Channel 36 = 5 GHz low: rows {0x10000, 0x07E6C39E} ... in the
+    /// `gain_a` registers, and the 80 MHz RPL offsets.
+    #[test]
+    fn gain_registers_5g() {
+        let mut m = Map::default();
+        let ps = PhyState::new();
+        set_channel_bb(&mut m, &Chan::bw20(36), &ps);
+        let g = &ps.gain;
+        assert_eq!(
+            g.lna_gain[1][0][..4],
+            [0x9Eu8 as i8, 0xC3u8 as i8, 0xE6u8 as i8, 0x07]
+        );
+        assert_eq!(m.phy_get(0x45DC, 0x00ff_0000), 0x9E); // A LNA0
+        assert_eq!(m.phy_get(0x45DC, 0xff00_0000), 0xC3); // A LNA1
+        assert_eq!(m.phy_get(0x4660, 0x0000_00ff), 0xE6); // A LNA2
+        assert_eq!(
+            m.phy_get(0x4664, 0xff00_0000),
+            u32::from(g.tia_gain[1][0][1] as u8)
+        );
+        assert_eq!(
+            m.phy_get(0x4748, 0x0000_00ff),
+            u32::from(g.lna_gain[1][1][6] as u8)
+        );
+        assert_eq!(m.phy_r32(0x4678), 0); // 2.4 GHz registers untouched
+        assert_eq!(m.phy_get(R_P0_RPL1, B_P0_RPL1_MASK), 0x00F8_F8F4);
+        assert_eq!(m.phy_r32(R_P0_RPL2), 0xF8E8_F8F8);
+        assert_eq!(m.phy_r32(R_P1_RPL3), 0xF808_08E8);
+        // Channel 149 uses the 5 GHz high band's values.
+        set_channel_bb(&mut m, &Chan::bw20(149), &ps);
+        assert_eq!(
+            m.phy_get(0x45DC, 0x00ff_0000),
+            u32::from(g.lna_gain[3][0][0] as u8)
+        );
+    }
+
+    #[test]
+    fn gain_offset_registers() {
+        let mut m = Map::default();
+        let mut ps = PhyState::new();
+        ps.gain_efuse.offset_valid = true;
+        ps.gain_efuse.offset[0][bb_gain::GAIN_OFFSET_2G_OFDM] = 2;
+        ps.gain_efuse.offset[1][bb_gain::GAIN_OFFSET_2G_OFDM] = -1;
+        ps.gain_efuse.offset[0][bb_gain::GAIN_OFFSET_2G_CCK] = 1;
+        ps.phycap.comp_valid = true;
+        ps.phycap.comp[0][0] = -2;
+        // Bases unknown (phy_init_with not run): offsets are not formed.
+        set_gain_offset(&mut m, &ps, bb_gain::CH_2G);
+        assert!(m.r.is_empty());
+        ps.rpl_base = Some((0x10, 0x20));
+        set_gain_offset(&mut m, &ps, bb_gain::CH_2G);
+        assert_eq!(m.phy_get(R_P0_AGC_RSVD, 0xff), 0xF8); // -2 << 2
+        assert_eq!(m.phy_get(R_P1_AGC_RSVD, 0xff), 0);
+        assert_eq!(
+            m.phy_get(R_PATH0_G_TIA1_LNA6_OP1DB_V1, B_PATH0_R_G_OFST_MASK),
+            4
+        );
+        assert_eq!(
+            m.phy_get(R_PATH1_G_TIA1_LNA6_OP1DB_V1, B_PATH0_R_G_OFST_MASK),
+            0xF8
+        );
+        assert_eq!(m.phy_get(R_P0_RPL1, B_P0_RPL1_BIAS_MASK), 0xF0);
+        assert_eq!(m.phy_get(R_P1_RPL1, B_P0_RPL1_BIAS_MASK), 0);
+        assert_eq!(m.phy_get(R_RX_RPL_OFST, B_RX_RPL_OFST_CCK_MASK), 0);
+    }
+
+    #[test]
+    fn rfmode_80mhz_is_the_8852b_value() {
+        let mut m = Map::default();
+        ctrl_bw(&mut m, RTW89_SC_20_LOWEST, rfk::RTW89_CHANNEL_WIDTH_80);
+        assert_eq!(m.phy_get(R_P0_RFMODE_ORI_RX, B_P0_RFMODE_ORI_RX_ALL), 0xaaa);
+        assert_eq!(m.phy_get(R_P1_RFMODE_ORI_RX, B_P1_RFMODE_ORI_RX_ALL), 0xaaa);
+        ctrl_bw(&mut m, RTW89_SC_20_UPPER, rfk::RTW89_CHANNEL_WIDTH_40);
+        assert_eq!(m.phy_get(R_P0_RFMODE_ORI_RX, B_P0_RFMODE_ORI_RX_ALL), 0x333);
+    }
+
+    /// Bluetooth not running: BTG ends OFF on 2.4 GHz and the pre-AGC
+    /// table is the "dis" one.
+    #[test]
+    fn coex_state_for_bt_off() {
+        let mut m = Map::default();
+        let ps = PhyState::new();
+        cfg_txrx_path(&mut m, 6, &ps);
+        // What the C's cfg_txrx_path leaves on 2.4 GHz:
+        assert_eq!(m.phy_get(R_PATH1_BT_SHARE_V1, B_PATH1_BT_SHARE_V1), 1);
+        assert_eq!(m.phy_get(R_PATH1_BTG_PATH_V1, B_PATH1_BTG_PATH_V1), 1);
+        assert_eq!(m.phy_get(R_CHBW_MOD_V1, B_BT_SHARE), 1);
+        coex_bt_off(&mut m);
+        assert_eq!(m.phy_get(R_PATH0_BT_SHARE_V1, B_PATH0_BT_SHARE_V1), 0);
+        assert_eq!(m.phy_get(R_PATH1_BT_SHARE_V1, B_PATH1_BT_SHARE_V1), 0);
+        assert_eq!(m.phy_get(R_PATH1_BTG_PATH_V1, B_PATH1_BTG_PATH_V1), 0);
+        assert_eq!(
+            m.phy_get(R_PATH1_G_LNA6_OP1DB_V1, B_PATH1_G_LNA6_OP1DB_V1),
+            0x1a
+        );
+        assert_eq!(
+            m.phy_get(R_PATH1_G_TIA0_LNA6_OP1DB_V1, B_PATH1_G_TIA0_LNA6_OP1DB_V1),
+            0x2a
+        );
+        assert_eq!(m.phy_get(R_PMAC_GNT, B_PMAC_GNT_P1), 0xc);
+        assert_eq!(m.phy_get(R_CHBW_MOD_V1, B_BT_SHARE), 0);
+        assert_eq!(m.phy_get(R_FC0_BW_V1, B_ANT_RX_BT_SEG0), 0);
+        assert_eq!(m.phy_get(R_BT_DYN_DC_EST_EN_V1, B_BT_DYN_DC_EST_EN_MSK), 1);
+        assert_eq!(m.phy_get(R_GNT_BT_WGT_EN, B_GNT_BT_WGT_EN), 0);
+        // rtw8852bx_btc_preagc_dis_defs
+        assert_eq!(m.phy_r32(0x4AD4), 0x60);
+        assert_eq!(m.phy_get(0x4688, 0xFF00_0000), 0x1a);
+        assert_eq!(m.phy_get(0x4694, 0x0000_FFFF), 0x2a2a);
+        assert_eq!(m.phy_get(0x4AEC, 0x00FF_FFFF), 0x79E99E);
+        assert_eq!(m.phy_get(0x49F0, 0xFC00_0000), 0x26);
+    }
+
+    /// A band change re-runs the coexistence state (`rtw89_btc_ntfy_
+    /// switch_band`); a retune inside the band does not.
+    #[test]
+    fn band_change_reruns_coex() {
+        let mut m = Map::default();
+        let mut ps = PhyState::new();
+        // On 2.4 GHz now.
+        m.phy_mask(R_PATH0_BAND_SEL_V1, B_PATH0_BAND_SEL_MSK_V1, 1);
+        set_chan_only_with(&mut m, &Chan::bw20(11), &mut ps).unwrap();
+        assert_eq!(m.phy_r32(0x4AD4), 0);
+        assert!(ps.track.is_2g);
+        set_chan_only_with(
+            &mut m,
+            &Chan::new(42, 36, rfk::RTW89_CHANNEL_WIDTH_80),
+            &mut ps,
+        )
+        .unwrap();
+        assert_eq!(m.phy_r32(0x4AD4), 0x60);
+        // ctrl_btg_bt_rx(false) after the 5 GHz block of set_channel_bb.
+        assert_eq!(m.phy_get(R_BT_DYN_DC_EST_EN_V1, B_BT_DYN_DC_EST_EN_MSK), 1);
+        assert!(!ps.track.is_2g);
+        assert_eq!(ps.track.bw, rfk::RTW89_CHANNEL_WIDTH_80);
+        assert_eq!(m.phy_get(R_P0_RFMODE_ORI_RX, B_P0_RFMODE_ORI_RX_ALL), 0xaaa);
+    }
+
+    #[test]
+    fn btc_rf_writes() {
+        let w = |path: u32, addr: u32, data: u32| (path << 28) | (addr << 20) | data;
+        let mut m = Map::default();
+        assert!(btc_init_rf(&mut m, true));
+        assert_eq!(m.swsi.len(), 2 + 4 * 4);
+        assert_eq!(m.swsi[0], w(0, RR_WLSEL, 0));
+        assert_eq!(m.swsi[1], w(1, RR_WLSEL, 0));
+        // path A, ss group
+        assert_eq!(
+            m.swsi[2..6],
+            [
+                w(0, RR_LUTWE, 0x20000),
+                w(0, RR_LUTWA, 0),
+                w(0, RR_LUTWD0, 0x5ff),
+                w(0, RR_LUTWE, 0)
+            ]
+        );
+        // path B, tx group: TX masked on the shared path
+        assert_eq!(
+            m.swsi[14..18],
+            [
+                w(1, RR_LUTWE, 0x20000),
+                w(1, RR_LUTWA, 2),
+                w(1, RR_LUTWD0, 0x55f),
+                w(1, RR_LUTWE, 0)
+            ]
+        );
+        let mut m = Map::default();
+        assert!(btc_init_rf(&mut m, false));
+        assert_eq!(m.swsi[4], w(0, RR_LUTWD0, 0x5df));
+        assert_eq!(m.swsi[16], w(1, RR_LUTWD0, 0x5ff));
+    }
+
+    #[test]
+    fn physts_bitmaps() {
+        assert_eq!(physts_ie_bitmap_rule(9), None);
+        assert_eq!(physts_ie_bitmap_rule(16), None);
+        // reg.h: R_PHY_STS_BITMAP_HE_MU 0x754, _TRIGBASE 0x760, _CCK
+        // 0x764, _LEGACY 0x768, _HT 0x76C, _HE 0x774.
+        assert_eq!(physts_ie_bitmap_rule(6), Some((0x754, 1 << 13, 0)));
+        assert_eq!(
+            physts_ie_bitmap_rule(10),
+            Some((0x760, (1 << 13) | (1 << 1), 0))
+        );
+        assert_eq!(physts_ie_bitmap_rule(11), Some((0x764, 1 << 1, 0xf0)));
+        assert_eq!(physts_ie_bitmap_rule(12), Some((0x768, 0, 0xf0)));
+        assert_eq!(physts_ie_bitmap_rule(13), Some((0x76C, 1 << 20, 0xf0)));
+        assert_eq!(physts_ie_bitmap_rule(15), Some((0x774, 1 << 20, 0xf0)));
+        assert_eq!(physts_ie_bitmap_rule(0), Some((0x73C, 0, 0)));
+        let mut m = Map::default();
+        m.phy_w32(0x764, 0x0000_00f1);
+        physts_parsing_init(&mut m);
+        assert_eq!(m.phy_r32(0x764), 0x03);
+        assert_eq!(
+            m.phy_r32(R_PLCP_HISTOGRAM) & (B_STS_DIS_TRIG_BY_FAIL | B_STS_DIS_TRIG_BY_BRK),
+            B_STS_DIS_TRIG_BY_FAIL | B_STS_DIS_TRIG_BY_BRK
+        );
+    }
+
+    #[test]
+    fn tx_shape_by_regulation() {
+        assert_eq!(tx_shape_lmt(true, txpwr::FCC), (1, 3));
+        assert_eq!(tx_shape_lmt(false, txpwr::IC), (0, 3));
+        assert_eq!(tx_shape_lmt(true, txpwr::MEXICO), (1, 3));
+        assert_eq!(tx_shape_lmt(true, txpwr::ETSI), (0, 0));
+        assert_eq!(tx_shape_lmt(false, txpwr::WW), (0, 0));
+        assert_eq!(tx_shape_dfir(14, 0)[0], 0x023B_13FF);
+        assert_eq!(tx_shape_dfir(6, 0)[0], 0x023D_23FF);
+        let mut m = Map::default();
+        set_tx_shape(&mut m, &Chan::bw20(6), txpwr::FCC);
+        assert_eq!(m.phy_r32(R_TXFIR0), 0x023D_83FF);
+        assert_eq!(m.phy_r32(R_TXFIR0 + 28), 0x0000_3FF5);
+        assert_eq!(m.phy_get(R_DCFO_OPT, B_TXSHAPE_TRIANGULAR_CFG), 3);
+        // 5 GHz: no CCK filter write, OFDM setting only.
+        let mut m = Map::default();
+        set_tx_shape(&mut m, &Chan::bw20(36), txpwr::ETSI);
+        assert_eq!(m.phy_r32(R_TXFIR0), 0);
+        assert_eq!(m.phy_get(R_DCFO_OPT, B_TXSHAPE_TRIANGULAR_CFG), 0);
+    }
+
+    #[test]
+    fn power_trim_only_when_programmed() {
+        let mut m = Map::default();
+        assert!(power_trim(&mut m, &PhyCap::none()));
+        assert!(m.swsi.is_empty());
+        let mut raw = [0xFFu8; bb_gain::PHYCAP_SIZE];
+        raw[0x5DF - bb_gain::PHYCAP_ADDR] = 0x15; // path A thermal
+        raw[0x5DC - bb_gain::PHYCAP_ADDR] = 0x02; // path B thermal
+        raw[0x5DE - bb_gain::PHYCAP_ADDR] = 0xA3; // path A PA bias
+        raw[0x5DB - bb_gain::PHYCAP_ADDR] = 0x00;
+        assert!(power_trim(&mut m, &PhyCap::parse(&raw)));
+        // Masked writes: bit 31, path, address, data at the mask.
+        let w = |path: u32, addr: u32, data: u32| (1 << 31) | (path << 28) | (addr << 20) | data;
+        assert_eq!(
+            m.swsi,
+            [
+                // __thm_setting(0x15) = (1 << 3) | (0x15 >> 1) = 0xA
+                w(0, RR_TM2, 0xA << 16),
+                w(1, RR_TM2, 0x1 << 16),
+                w(0, RR_BIASA, 0x3 << 12),
+                w(0, RR_BIASA, 0xA << 16),
+                w(1, RR_BIASA, 0),
+                w(1, RR_BIASA, 0),
+            ]
         );
     }
 

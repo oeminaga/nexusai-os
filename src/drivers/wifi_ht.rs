@@ -54,6 +54,10 @@ pub const HT_MCS_TX_DEFINED: u8 = 0x01;
 pub const HT_PARAM_CHA_SEC_OFFSET: u8 = 0x03;
 pub const HT_PARAM_CHA_SEC_ABOVE: u8 = 0x01;
 pub const HT_PARAM_CHA_SEC_BELOW: u8 = 0x03;
+/// HT Operation Information octet 1, bit 2, "STA Channel Width" (9.4.2.56):
+/// 1 = any width of the Supported Channel Width Set, 0 = 20 MHz only.
+/// (Linux `IEEE80211_HT_PARAM_CHAN_WIDTH_ANY`.)
+pub const HT_PARAM_CHAN_WIDTH_ANY: u8 = 0x04;
 
 // ieee80211-vht.h
 pub const VHT_CAP_MAX_MPDU_LENGTH_3895: u32 = 0;
@@ -515,8 +519,33 @@ pub fn vht_oper_center80(primary: u8, op: &VhtOp) -> Option<u8> {
 /// the station supports (2.4 GHz: 40 MHz, 5 GHz: 80 MHz), falling back
 /// one step at a time when a chandef is not usable (mac80211
 /// `ieee80211_determine_ap_chan` + the `ieee80211_chandef_usable`
-/// downgrade loop).
+/// downgrade loop).  This is what the hardware and the AP allow; the
+/// station joins with `select_for`, which adds its own 2.4 GHz policy.
 pub fn select(primary: u8, p: &PeerCaps) -> OpChan {
+    select_for(primary, p, true)
+}
+
+/// `select` with the station's 2.4 GHz policy: without `allow_2g_40` a
+/// 2.4 GHz BSS is joined at 20 MHz whatever it offers.
+///
+/// Why (2026-12-20): a 40 MHz channel in 2.4 GHz covers two of the three
+/// non-overlapping channels, and 11.15.3 / 11.15.12 allow it only to a
+/// station that scans for overlapping BSSs (OBSS scan, 20/40 BSS
+/// coexistence reports) and honours "40 MHz intolerant" neighbours.  This
+/// station does neither, so it must not use the wide channel on its own
+/// say; Linux marks the 2.4 GHz 40 MHz capability off unless those
+/// requirements are met, and most client drivers ship 20 MHz there (my
+/// memory of mac80211 / vendor defaults - no source on disk).  A 20 MHz
+/// station in a 20/40 BSS is always legal.
+///
+/// Both forms respect HT Operation "STA Channel Width": an AP that keeps
+/// its secondary channel offset but clears that bit has fallen back to
+/// 20 MHz (the 20/40 coexistence mechanism itself) and is joined at
+/// 20 MHz.  Until 2026-12-20 the secondary channel offset alone decided,
+/// as mac80211 `ieee80211_chandef_ht_oper` does (from memory); the
+/// standard's field definition is the stricter reading and costs nothing
+/// against a correct AP.
+pub fn select_for(primary: u8, p: &PeerCaps, allow_2g_40: bool) -> OpChan {
     let is_5g = primary > 14;
     let ht = p.ht_cap.is_some() && p.ht_op.is_some();
     let vht = ht
@@ -541,6 +570,14 @@ pub fn select(primary: u8, p: &PeerCaps) -> OpChan {
     // naming another primary channel than the one the BSS is on is not
     // trusted for the width; stay at 20 MHz.
     if p.ht_op.map(|o| o.primary) != Some(primary) {
+        return OpChan::bw20(primary, mode);
+    }
+    // 20 MHz only: the AP says so, or the 2.4 GHz policy does.
+    let wide = p
+        .ht_op
+        .is_some_and(|o| o.param & HT_PARAM_CHAN_WIDTH_ANY != 0)
+        && (is_5g || allow_2g_40);
+    if !wide {
         return OpChan::bw20(primary, mode);
     }
     let center40 = p.ht_op.as_ref().and_then(ht_oper_center);
@@ -618,9 +655,24 @@ pub fn vht_mcs_map() -> u16 {
 }
 
 /// `rtw89_init_vht_cap` (80 MHz chip, nss 2) adjusted as
-/// `ieee80211_add_vht_ie` does against the AP's VHT capabilities.
+/// `ieee80211_add_vht_ie` does against the AP's VHT capabilities, MINUS
+/// what this port's radio side does not set up (see `WITHDRAWN` below).
 /// Returns the element body (12 bytes).
 pub fn vht_cap_body(ap: Option<&VhtCap>) -> [u8; 12] {
+    // WITHDRAWN 2026-12-20 (restore together with a port of rtw89
+    // `rtw89_mac_bf_assoc` / `rtw89_mac_bfee_ctrl`, which program the
+    // beamformee: sounding protocol, CSI report rate and parameters,
+    // MU group / P_AID):
+    //   VHT_CAP_SU_BEAMFORMEE_CAPABLE, VHT_CAP_MU_BEAMFORMEE_CAPABLE,
+    //   3 << VHT_CAP_BEAMFORMEE_STS_SHIFT.
+    // rtw89 sets all three (`rtw89_init_vht_cap`).  A station that names
+    // them and then answers no NDP announcement costs the AP its sounding
+    // airtime, and an AP that steers on a report that never comes, or
+    // puts the station in an MU group it cannot receive, loses the
+    // frames.  The adjustment code below is kept for the day they return.
+    // KEPT as rtw89 advertises them: RX LDPC, TX STBC, RX STBC 1 stream,
+    // SGI 80, +HTC-VHT (a received HT Control field is skipped by
+    // `wifi_frame::parse_hdr`; nothing has to answer it).
     // SIMPLIFIED: MAX_MPDU_LENGTH_3895 instead of the chip's 11454.
     let mut cap = VHT_CAP_MAX_MPDU_LENGTH_3895
         | VHT_CAP_SHORT_GI_80
@@ -628,10 +680,7 @@ pub fn vht_cap_body(ap: Option<&VhtCap>) -> [u8; 12] {
         | VHT_CAP_HTC_VHT
         | VHT_CAP_MAX_A_MPDU_LENGTH_EXPONENT_MASK
         | VHT_CAP_TXSTBC
-        | VHT_CAP_RXLDPC
-        | VHT_CAP_MU_BEAMFORMEE_CAPABLE
-        | VHT_CAP_SU_BEAMFORMEE_CAPABLE
-        | (3 << VHT_CAP_BEAMFORMEE_STS_SHIFT);
+        | VHT_CAP_RXLDPC;
     // bw_limit <= 80
     cap &= !VHT_CAP_SHORT_GI_160;
     cap &= !VHT_CAP_SUPP_CHAN_WIDTH_MASK;
@@ -674,18 +723,48 @@ pub fn he_mcs_map() -> u16 {
 
 /// `rtw89_init_he_cap` for a station on 2.4 / 5 GHz (RTL8852B, not CAV
 /// cut), adjusted by `ieee80211_get_adjusted_he_cap` for the association
-/// width.  Returns the extension element body after the id: MAC (6), PHY
-/// (11), RX/TX HE-MCS 80 (4) = 21 bytes; no PPE thresholds (rtw89 sets
-/// none).
+/// width, MINUS what this port does not implement.  Returns the extension
+/// element body after the id: MAC (6), PHY (11), RX/TX HE-MCS 80 (4) =
+/// 21 bytes; no PPE thresholds (rtw89 sets none).
+///
+/// WITHDRAWN 2026-12-20 - every bit below is set by rtw89
+/// (`rtw89_init_he_cap`, reference core.c) and is to be restored when the
+/// named piece exists here:
+///  * `HE_MAC_CAP0_HTC_HE` (+HTC-HE) and `HE_MAC_CAP2_BSR`: the AP may then
+///    send A-Control (operating mode, link adaptation) and expect buffer
+///    status reports in our HT Control field; this station builds no HT
+///    Control field and acts on none (it only skips a received one).
+///  * `HE_MAC_CAP4_OPS` (opportunistic power save): no power save at all.
+///  * `HE_MAC_CAP5_HT_VHT_TRIG_FRAME_RX`: an optional way to be triggered
+///    for uplink OFDMA; nothing here was tested against a trigger frame.
+///  * beamformee - `HE_PHY_CAP4_SU_BEAMFORMEE`,
+///    `HE_PHY_CAP4_BEAMFORMEE_MAX_STS_UNDER_80MHZ_4`,
+///    `HE_PHY_CAP5_NG16_SU_FEEDBACK` / `_MU_FEEDBACK`,
+///    `HE_PHY_CAP6_CODEBOOK_SIZE_42_SU` / `_75_MU`,
+///    `HE_PHY_CAP6_TRIG_SU_BEAMFORMING_FB`, `HE_PHY_CAP7_MAX_NC_1`, and
+///    `HE_PHY_CAP2_NDP_4X_LTF_AND_3_2US` (the sounding NDP format): needs
+///    rtw89 `rtw89_mac_bf_assoc` (sounding protocol, CSI report
+///    parameters) on the radio side.  SU beamformee is formally mandatory
+///    for an HE station (my memory of 802.11ax 27.x); an honest "no" is
+///    still better than a sounding sequence nobody answers.
+///
+/// NOT withdrawable: an HE station is triggered for uplink (basic trigger
+/// frames, MU-BAR) whether it wants to or not - there is no capability bit
+/// for it.  The chip answers those in MAC hardware / firmware; rtw89's
+/// driver side for it is tuning only (`rtw89_phy_ul_tb_assoc`).  KEPT with
+/// that in mind: the trigger frame padding duration (16 us is the LONGEST
+/// request - clearing it would claim the station needs none) and All Ack.
+/// KEPT as PHY / MAC hardware properties rtw89 advertises: LDPC, STBC TX /
+/// RX below 80 MHz, DCM, ER SU, 1024-QAM in small RUs, HE MU PPDU receive
+/// forms, the A-MPDU length exponent, 2 streams MCS 0-11.
 pub fn he_cap_body(is_5g: bool, bw: Bw, cv_cav: bool) -> [u8; 21] {
+    // Only the withdrawn NG16 feedback bits depended on the chip cut.
+    let _ = cv_cav;
     let mut mac = [0u8; 6];
-    mac[0] = HE_MAC_CAP0_HTC_HE;
     mac[1] = HE_MAC_CAP1_TF_MAC_PAD_DUR_16US;
-    mac[2] = HE_MAC_CAP2_ALL_ACK | HE_MAC_CAP2_BSR;
+    mac[2] = HE_MAC_CAP2_ALL_ACK;
     mac[3] = HE_MAC_CAP3_MAX_AMPDU_LEN_EXP_EXT_2;
     // SIMPLIFIED: no HE_MAC_CAP4_AMSDU_IN_AMPDU (bounded RX buffers).
-    mac[4] = HE_MAC_CAP4_OPS;
-    mac[5] = HE_MAC_CAP5_HT_VHT_TRIG_FRAME_RX;
     let mut phy = [0u8; 11];
     phy[0] = if is_5g {
         HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G
@@ -695,26 +774,14 @@ pub fn he_cap_body(is_5g: bool, bw: Bw, cv_cav: bool) -> [u8; 21] {
     phy[1] = HE_PHY_CAP1_DEVICE_CLASS_A
         | HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD
         | HE_PHY_CAP1_HE_LTF_AND_GI_FOR_HE_PPDUS_0_8US;
-    phy[2] = HE_PHY_CAP2_NDP_4X_LTF_AND_3_2US
-        | HE_PHY_CAP2_STBC_TX_UNDER_80MHZ
-        | HE_PHY_CAP2_STBC_RX_UNDER_80MHZ
-        | HE_PHY_CAP2_DOPPLER_TX;
+    phy[2] =
+        HE_PHY_CAP2_STBC_TX_UNDER_80MHZ | HE_PHY_CAP2_STBC_RX_UNDER_80MHZ | HE_PHY_CAP2_DOPPLER_TX;
     phy[3] = HE_PHY_CAP3_DCM_MAX_CONST_RX_16_QAM
         | HE_PHY_CAP3_DCM_MAX_CONST_TX_16_QAM
         | HE_PHY_CAP3_DCM_MAX_TX_NSS_2;
-    phy[4] = HE_PHY_CAP4_SU_BEAMFORMEE | HE_PHY_CAP4_BEAMFORMEE_MAX_STS_UNDER_80MHZ_4;
-    phy[5] = if cv_cav {
-        0
-    } else {
-        HE_PHY_CAP5_NG16_SU_FEEDBACK | HE_PHY_CAP5_NG16_MU_FEEDBACK
-    };
-    phy[6] = HE_PHY_CAP6_CODEBOOK_SIZE_42_SU
-        | HE_PHY_CAP6_CODEBOOK_SIZE_75_MU
-        | HE_PHY_CAP6_TRIG_SU_BEAMFORMING_FB
-        | HE_PHY_CAP6_PARTIAL_BW_EXT_RANGE;
-    phy[7] = HE_PHY_CAP7_POWER_BOOST_FACTOR_SUPP
-        | HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI
-        | HE_PHY_CAP7_MAX_NC_1;
+    // phy[4], phy[5]: beamformee only (withdrawn, see above).
+    phy[6] = HE_PHY_CAP6_PARTIAL_BW_EXT_RANGE;
+    phy[7] = HE_PHY_CAP7_POWER_BOOST_FACTOR_SUPP | HE_PHY_CAP7_HE_SU_MU_PPDU_4XLTF_AND_08_US_GI;
     phy[8] = HE_PHY_CAP8_HE_ER_SU_PPDU_4XLTF_AND_08_US_GI
         | HE_PHY_CAP8_HE_ER_SU_1XLTF_AND_08_US_GI
         | HE_PHY_CAP8_DCM_MAX_RU_996;

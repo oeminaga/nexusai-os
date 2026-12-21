@@ -45,10 +45,15 @@ mod wifi_crypto;
 mod wifi_frame;
 #[path = "../src/drivers/wifi_ht.rs"]
 mod wifi_ht;
+#[path = "../src/drivers/wifi_net.rs"]
+mod wifi_net;
 #[path = "../src/drivers/wifi_sae.rs"]
 mod wifi_sae;
 #[path = "../src/drivers/wifi_sta.rs"]
 mod wifi_sta;
+#[allow(dead_code)]
+#[path = "../src/drivers/wifi_trace.rs"]
+mod wifi_trace;
 #[path = "../src/drivers/wpa2_ccmp.rs"]
 mod wpa2_ccmp;
 
@@ -801,11 +806,49 @@ mod sta_e2e {
         clock: u64,
         /// Channel changes (each one a retune + calibration on the board).
         tunes: u32,
+        /// Frames waiting in the radio's RX ring (`WifiNet` tests).
+        rx: VecDeque<Vec<u8>>,
+        /// `install_keys` calls (the key itself is kept in software).
+        key_installs: u32,
+        /// Order of the calls that matter when the station leaves.
+        events: Vec<&'static str>,
+        /// The radio tunes 40 / 80 MHz and 5 GHz channels.
+        wide: bool,
+        all_channels: bool,
+        /// Operating channels of the joins (`set_chan`).
+        ops: Vec<super::wifi_ht::OpChan>,
+    }
+
+    impl super::wifi_net::WifiRx for Air {
+        fn rx_frame(&mut self, buf: &mut [u8]) -> Option<(usize, i8)> {
+            let f = self.rx.pop_front()?;
+            buf[..f.len()].copy_from_slice(&f);
+            Some((f.len(), -40))
+        }
     }
 
     impl WifiHw for Air {
         fn tx_mgmt(&mut self, f: &[u8]) {
+            if f[0] >> 4 == wf::ST_DEAUTH {
+                self.events.push("deauth");
+            }
             self.to_ap.push_back(f.to_vec());
+        }
+        fn tx_flush(&mut self, _max_ms: u32) {
+            self.events.push("flush");
+        }
+        fn on_disassoc(&mut self) {
+            self.events.push("disassoc");
+        }
+        fn clear_keys(&mut self) {
+            self.events.push("clear-keys");
+        }
+        fn set_chan(&mut self, op: &super::wifi_ht::OpChan) -> bool {
+            if (op.bw != super::wifi_ht::Bw::B20 && !self.wide) || !self.set_channel(op.primary) {
+                return false;
+            }
+            self.ops.push(*op);
+            true
         }
         fn tx_data(&mut self, f: &[u8]) {
             self.to_ap.push_back(f.to_vec());
@@ -813,9 +856,10 @@ mod sta_e2e {
         fn set_channel(&mut self, ch: u8) -> bool {
             self.tunes += 1;
             self.channel = ch;
-            ch <= 13
+            ch <= 13 || self.all_channels
         }
         fn install_keys(&mut self, _k: KeyKind, _id: u8, _key: &[u8; 16], _p: [u8; 6]) -> bool {
+            self.key_installs += 1;
             false
         }
         fn mac(&self) -> [u8; 6] {
@@ -2242,5 +2286,1474 @@ mod sta_e2e {
             assert_eq!(w[0].1, w[1].1, "no retune between them");
             assert!(w[1].0 - w[0].0 >= SAE_TIMEOUT_MS);
         }
+    }
+    /// With the AP's commit in and its confirm missing, the timeout
+    /// re-sends the confirm ALONE (12.4.8.6.5).  A commit sent again
+    /// there makes an AP that already accepted us start over and answer
+    /// the association with deauthentication reason 6 (board 2026-12-19).
+    /// Board 2026-12-19: `sae-refused code=1`.  An AP that lost its state
+    /// answers a re-sent commit with a new commit of its own; the confirm
+    /// must be built from that one.
+    #[test]
+    fn sae_confirm_follows_a_changed_ap_commit() {
+        use super::wifi_sae as sae;
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = Ap {
+            akm: Akm::Sae,
+            mfpc: true,
+            mfpr: false,
+            wait_for_start: false,
+            new_radius: Box::new(|| unreachable!("no 802.1X")),
+            radius: None,
+            seq: wf::SeqCounter::default(),
+            assocs: 0,
+            starts: 0,
+            pmk: None,
+            anonce: [0; 32],
+            replay: 0,
+            ptk: None,
+            tk: None,
+            msg4_seen: false,
+            forge_failures: 0,
+            forge_after_password: None,
+        };
+        let mut eth = [0u8; 2048];
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let pwe = sae::pwe_hnp(STA, BSSID, PASSWORD).unwrap();
+        let first = sae::Sae::commit(pwe, [7; 32], [9; 32]).unwrap();
+        let mut second = sae::Sae::commit(pwe, [11; 32], [13; 32]).unwrap();
+        let mut t = 0u64;
+        let mut confirms: Vec<Vec<u8>> = Vec::new();
+        let mut state = 0;
+        for _ in 0..1000 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                let h = wf::parse_hdr(&f).unwrap();
+                let send = |ap: &mut Ap, sta: &mut WifiSta, air: &mut Air, c: &sae::Sae| {
+                    let mut b = vec![3, 0, 1, 0, 0, 0];
+                    b.extend_from_slice(&sae::GROUP.to_le_bytes());
+                    b.extend_from_slice(&c.commit_fields());
+                    let r = ap.mgmt(wf::ST_AUTH, STA, &b);
+                    let mut eth = [0u8; 2048];
+                    let _ = sta.on_rx_frame(air, &r, -40, t, &mut eth);
+                };
+                match h.subtype {
+                    wf::ST_PROBE_REQ => {
+                        let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                        let _ = sta.on_rx_frame(&mut air, &r, -40, t, &mut eth);
+                    }
+                    wf::ST_AUTH if f[24..26] == [3, 0] && f[26..28] == [1, 0] && state == 0 => {
+                        state = 1;
+                        second.process_peer(&f[32..128]).unwrap();
+                        send(&mut ap, &mut sta, &mut air, &first);
+                    }
+                    wf::ST_AUTH if f[24..26] == [3, 0] && f[26..28] == [2, 0] => {
+                        confirms.push(f[30..64].to_vec());
+                        if state == 1 {
+                            // The AP has forgotten the exchange and sends
+                            // a commit with a new scalar and element.
+                            state = 2;
+                            send(&mut ap, &mut sta, &mut air, &second);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if confirms.len() >= 2 {
+                break;
+            }
+            t += 10;
+        }
+        let last_confirm = confirms.get(1).cloned();
+        let c = last_confirm.expect("a confirm after the AP's second commit");
+        assert!(
+            second.verify_confirm(&c).is_ok(),
+            "the confirm is built from the AP's latest commit"
+        );
+    }
+
+    /// Board 2026-12-19: `not_found` with the AP a metre away.  The BSS
+    /// table is 32 entries; more neighbours than that heard first must not
+    /// cost the wanted network its slot.
+    #[test]
+    fn wanted_bss_is_found_behind_a_full_table() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = Ap {
+            akm: Akm::Sae,
+            mfpc: true,
+            mfpr: false,
+            wait_for_start: false,
+            new_radius: Box::new(|| unreachable!("no 802.1X")),
+            radius: None,
+            seq: wf::SeqCounter::default(),
+            assocs: 0,
+            starts: 0,
+            pmk: None,
+            anonce: [0; 32],
+            replay: 0,
+            ptk: None,
+            tk: None,
+            msg4_seen: false,
+            forge_failures: 0,
+            forge_after_password: None,
+        };
+        let mut eth = [0u8; 2048];
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        let mut auth = false;
+        let mut answered = false;
+        for _ in 0..200 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                let h = wf::parse_hdr(&f).unwrap();
+                match h.subtype {
+                    wf::ST_PROBE_REQ if !answered => {
+                        answered = true;
+                        let real = ap.beacon(wf::ST_PROBE_RESP, STA);
+                        let at = real
+                            .windows(SSID.len())
+                            .position(|w| w == SSID)
+                            .expect("SSID in the probe response");
+                        // 40 neighbours first, then the wanted network.
+                        for i in 0..40u8 {
+                            let mut o = real.clone();
+                            o[10..16].copy_from_slice(&[0x02, 0x99, 0, 0, 0, i]);
+                            o[16..22].copy_from_slice(&[0x02, 0x99, 0, 0, 0, i]);
+                            o[at..at + SSID.len()].copy_from_slice(b"Neighbour");
+                            let _ = sta.on_rx_frame(&mut air, &o, -30, t, &mut eth);
+                        }
+                        let _ = sta.on_rx_frame(&mut air, &real, -60, t, &mut eth);
+                    }
+                    wf::ST_AUTH => auth = true,
+                    _ => {}
+                }
+            }
+            if auth {
+                break;
+            }
+            t += 10;
+        }
+        assert!(auth, "the station found its network and began the join");
+        assert_eq!(sta.status().stats.not_found, 0);
+    }
+
+    /// Board 2026-12-19: joins failed at a different step each time.  The
+    /// NIC wrapper ran the station's timers before it read the radio, so an
+    /// answer already in the ring when the deadline passed was a timeout.
+    #[test]
+    fn answer_waiting_at_the_deadline_is_read_before_the_timeout() {
+        use super::wifi_net::{join_active, WifiNet};
+        use super::wifi_sae as sae;
+        let mut ap = Ap {
+            akm: Akm::Sae,
+            mfpc: true,
+            mfpr: false,
+            wait_for_start: false,
+            new_radius: Box::new(|| unreachable!("no 802.1X")),
+            radius: None,
+            seq: wf::SeqCounter::default(),
+            assocs: 0,
+            starts: 0,
+            pmk: None,
+            anonce: [0; 32],
+            replay: 0,
+            ptk: None,
+            tk: None,
+            msg4_seen: false,
+            forge_failures: 0,
+            forge_after_password: None,
+        };
+        let mut nic = WifiNet::new(Air::default());
+        nic.sta.set_channels(&[CH]);
+        let mut eth = [0u8; 2048];
+        assert!(nic.sta.connect(&mut nic.hw, SSID, PASSWORD, 0));
+        let pwe = sae::pwe_hnp(STA, BSSID, PASSWORD).unwrap();
+        let ap_sae = sae::Sae::commit(pwe, [7; 32], [9; 32]).unwrap();
+        let mut t = 0u64;
+        let mut commit_at = None;
+        for _ in 0..1000 {
+            let _ = nic.poll(t, &mut eth);
+            while let Some(f) = nic.hw.to_ap.pop_front() {
+                let h = wf::parse_hdr(&f).unwrap();
+                match h.subtype {
+                    wf::ST_PROBE_REQ => {
+                        let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                        nic.hw.rx.push_back(r);
+                    }
+                    wf::ST_AUTH if f[24..26] == [3, 0] && f[26..28] == [1, 0] => {
+                        commit_at = Some(t);
+                    }
+                    _ => {}
+                }
+            }
+            if commit_at.is_some() {
+                break;
+            }
+            t += 10;
+        }
+        let commit_at = commit_at.expect("station sent its SAE commit");
+        assert!(join_active(), "a join is in progress");
+        // The AP's commit reaches the ring, and the next poll comes only
+        // after the SAE deadline.
+        let mut b = vec![3, 0, 1, 0, 0, 0];
+        b.extend_from_slice(&sae::GROUP.to_le_bytes());
+        b.extend_from_slice(&ap_sae.commit_fields());
+        let r = ap.mgmt(wf::ST_AUTH, STA, &b);
+        nic.hw.rx.push_back(r);
+        let _ = nic.poll(commit_at + SAE_TIMEOUT_MS + 50, &mut eth);
+        let sent: Vec<u16> = nic
+            .hw
+            .to_ap
+            .iter()
+            .filter(|f| f.len() >= 28 && wf::parse_hdr(f).unwrap().subtype == wf::ST_AUTH)
+            .map(|f| u16::from_le_bytes([f[26], f[27]]))
+            .collect();
+        assert_eq!(sent, [2], "the answer is used: confirm, no second commit");
+    }
+
+    #[test]
+    fn sae_confirmed_state_resends_confirm_only() {
+        use super::wifi_sae as sae;
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = Ap {
+            akm: Akm::Sae,
+            mfpc: true,
+            mfpr: false,
+            wait_for_start: false,
+            new_radius: Box::new(|| unreachable!("no 802.1X")),
+            radius: None,
+            seq: wf::SeqCounter::default(),
+            assocs: 0,
+            starts: 0,
+            pmk: None,
+            anonce: [0; 32],
+            replay: 0,
+            ptk: None,
+            tk: None,
+            msg4_seen: false,
+            forge_failures: 0,
+            forge_after_password: None,
+        };
+        let mut eth = [0u8; 2048];
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let pwe = sae::pwe_hnp(STA, BSSID, PASSWORD).unwrap();
+        let ap_sae = sae::Sae::commit(pwe, [7; 32], [9; 32]).unwrap();
+        let mut t = 0u64;
+        // (transaction, time) of every SAE frame the station sends.
+        let mut sent: Vec<(u16, u64)> = Vec::new();
+        let mut answered = false;
+        for _ in 0..1000 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                let h = wf::parse_hdr(&f).unwrap();
+                match h.subtype {
+                    wf::ST_PROBE_REQ => {
+                        let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                        let _ = sta.on_rx_frame(&mut air, &r, -40, t, &mut eth);
+                    }
+                    wf::ST_AUTH if f[24..26] == [3, 0] => {
+                        let tr = u16::from_le_bytes([f[26], f[27]]);
+                        sent.push((tr, t));
+                        if tr == 1 && !answered {
+                            // The AP's commit; its confirm never comes.
+                            answered = true;
+                            let mut b = vec![3, 0, 1, 0, 0, 0];
+                            b.extend_from_slice(&sae::GROUP.to_le_bytes());
+                            b.extend_from_slice(&ap_sae.commit_fields());
+                            let r = ap.mgmt(wf::ST_AUTH, STA, &b);
+                            let _ = sta.on_rx_frame(&mut air, &r, -40, t, &mut eth);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            t += 10;
+            if sent.len() >= 4 {
+                break;
+            }
+        }
+        let trs: Vec<u16> = sent.iter().map(|s| s.0).collect();
+        assert_eq!(trs, [1, 2, 2, 2], "commit, confirm, then confirms only");
+        assert!(sent[2].1 - sent[1].1 >= SAE_TIMEOUT_MS);
+        assert_eq!(sta.state(), State::Authenticating);
+    }
+
+    // ── 2026-12-20 hardening: helpers ──
+
+    /// An access point with no 802.1X server behind it.
+    fn ap(akm: Akm, mfpc: bool) -> Ap {
+        Ap {
+            akm,
+            mfpc,
+            mfpr: false,
+            wait_for_start: false,
+            new_radius: Box::new(|| unreachable!("no 802.1X")),
+            radius: None,
+            seq: wf::SeqCounter::default(),
+            assocs: 0,
+            starts: 0,
+            pmk: None,
+            anonce: [0x5a; 32],
+            replay: 0,
+            ptk: None,
+            tk: None,
+            msg4_seen: false,
+            forge_failures: 0,
+            forge_after_password: None,
+        }
+    }
+
+    fn sub(f: &[u8]) -> u8 {
+        f[0] >> 4
+    }
+
+    fn is_mgmt(f: &[u8], st: u8) -> bool {
+        (f[0] >> 2) & 3 == wf::FC_MGMT && sub(f) == st
+    }
+
+    /// The EAPOL PDU of an unprotected data frame from the station.
+    fn eapol_of(f: &[u8]) -> Option<Vec<u8>> {
+        let h = wf::parse_hdr(f)?;
+        if h.ftype != wf::FC_DATA || h.protected {
+            return None;
+        }
+        (wf::data_ethertype(f) == Some(wf::ETHERTYPE_EAPOL)).then(|| f[h.len + 8..].to_vec())
+    }
+
+    /// 2 or 4 for the station's EAPOL-Key messages.
+    fn key_msg(e: &[u8]) -> u8 {
+        if u16::from_be_bytes([e[5], e[6]]) & KI_SECURE == 0 {
+            2
+        } else {
+            4
+        }
+    }
+
+    /// The same frame from another BSSID.
+    fn as_bssid(mut f: Vec<u8>, b: [u8; 6]) -> Vec<u8> {
+        f[10..16].copy_from_slice(&b);
+        f[16..22].copy_from_slice(&b);
+        f
+    }
+
+    /// A beacon / probe response moved to `ch` (DS Parameter Set and the
+    /// HT Operation primary channel) with HT Operation octet 1 = `param`.
+    fn on_channel(mut f: Vec<u8>, ch: u8, param: u8) -> Vec<u8> {
+        let ds = f.windows(3).position(|w| w == [3, 1, CH]).unwrap();
+        f[ds + 2] = ch;
+        let op = f.windows(3).position(|w| w == [61, 22, CH]).unwrap();
+        f[op + 2] = ch;
+        f[op + 3] = param;
+        f
+    }
+
+    fn pairwise_m1(ap: &mut Ap) -> Vec<u8> {
+        let ver = ap.akm.key_desc_version();
+        let an = ap.anonce;
+        let e = ap.eapol_key(ver | KI_PAIRWISE | KI_ACK, &an, &[], None);
+        ap.data(&e)
+    }
+
+    fn pairwise_m3(ap: &mut Ap) -> Vec<u8> {
+        let ver = ap.akm.key_desc_version();
+        let kck: [u8; 16] = ap.ptk.unwrap()[..16].try_into().unwrap();
+        let kd = ap.msg3_key_data();
+        let an = ap.anonce;
+        let e = ap.eapol_key(
+            ver | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENC,
+            &an,
+            &kd,
+            Some(kck),
+        );
+        ap.data(&e)
+    }
+
+    /// The AP's PTK from the station's message 2 (its MIC is checked).
+    fn take_m2(ap: &mut Ap, e: &[u8]) {
+        let sn: [u8; 32] = e[17..49].try_into().unwrap();
+        let pmk = ap.pmk.unwrap();
+        let ptk = if ap.akm.sha256_kdf() {
+            wc::derive_ptk_sha256(&pmk, BSSID, STA, &ap.anonce, &sn)
+        } else {
+            derive_ptk(&pmk, BSSID, STA, &ap.anonce, &sn)
+        };
+        let kck: [u8; 16] = ptk[..16].try_into().unwrap();
+        let mut z = e.to_vec();
+        z[81..97].fill(0);
+        assert_eq!(ap.akm.eapol_mic(&kck, &z)[..], e[81..97], "msg2 MIC");
+        ap.ptk = Some(ptk);
+    }
+
+    /// A WPA2-PSK access point (open-system authentication, association,
+    /// 4-way handshake) on channel `CH`.
+    fn psk_handle(ap: &mut Ap, f: &[u8], sta_ch: u8) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        if sta_ch != CH {
+            return out;
+        }
+        let h = wf::parse_hdr(f).unwrap();
+        if h.ftype == wf::FC_MGMT {
+            match h.subtype {
+                wf::ST_PROBE_REQ => out.push(ap.beacon(wf::ST_PROBE_RESP, STA)),
+                wf::ST_AUTH => {
+                    let mut b = vec![0u8; 30];
+                    let s = ap.seq.next();
+                    wf::build_auth(&mut b, STA, BSSID, BSSID, s, 2, 0).unwrap();
+                    out.push(b);
+                }
+                wf::ST_ASSOC_REQ => {
+                    ap.assocs += 1;
+                    ap.ptk = None;
+                    ap.tk = None;
+                    ap.msg4_seen = false;
+                    ap.pmk = pmk_from_passphrase(PASSWORD, SSID);
+                    out.push(ap.mgmt(wf::ST_ASSOC_RESP, STA, &[0x11, 0x04, 0, 0, 5, 0xc0]));
+                    ap.replay += 1;
+                    out.push(pairwise_m1(ap));
+                }
+                _ => {}
+            }
+            return out;
+        }
+        let Some(e) = eapol_of(f) else { return out };
+        if e[1] != 3 {
+            return out;
+        }
+        if key_msg(&e) == 2 {
+            take_m2(ap, &e);
+            ap.replay += 1;
+            out.push(pairwise_m3(ap));
+        } else {
+            let kck: [u8; 16] = ap.ptk.unwrap()[..16].try_into().unwrap();
+            let mut z = e.clone();
+            z[81..97].fill(0);
+            assert_eq!(ap.akm.eapol_mic(&kck, &z)[..], e[81..97], "msg4 MIC");
+            assert_eq!(e[9..17], ap.replay.to_be_bytes(), "msg4 replay counter");
+            ap.msg4_seen = true;
+            ap.tk = Some(ap.ptk.unwrap()[32..48].try_into().unwrap());
+        }
+        out
+    }
+
+    /// One tick; every frame the station sent goes to the PSK AP when
+    /// `pass` says so.  Returns the frames sent.
+    fn step(
+        sta: &mut WifiSta,
+        air: &mut Air,
+        ap: &mut Ap,
+        t: u64,
+        pass: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Vec<Vec<u8>> {
+        let mut eth = [0u8; 2048];
+        sta.tick(air, t);
+        let mut sent = Vec::new();
+        while let Some(f) = air.to_ap.pop_front() {
+            if pass(&f) {
+                for r in psk_handle(ap, &f, air.channel) {
+                    let _ = sta.on_rx_frame(air, &r, -40, t, &mut eth);
+                }
+            }
+            sent.push(f);
+        }
+        sent
+    }
+
+    fn feed(sta: &mut WifiSta, air: &mut Air, f: &[u8], t: u64) {
+        let mut eth = [0u8; 2048];
+        let _ = sta.on_rx_frame(air, f, -40, t, &mut eth);
+    }
+
+    /// A station joined to the PSK AP (message 4 received by the AP unless
+    /// `drop_m4`).
+    fn psk_connected(mfpc: bool, drop_m4: bool) -> (WifiSta, Air, Ap, u64) {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, mfpc);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        for _ in 0..300 {
+            step(&mut sta, &mut air, &mut ap, t, &mut |f| {
+                !(drop_m4 && eapol_of(f).is_some_and(|e| e[1] == 3 && key_msg(&e) == 4))
+            });
+            t += 10;
+            if sta.state() == State::Connected {
+                break;
+            }
+        }
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(ap.msg4_seen, !drop_m4);
+        (sta, air, ap, t)
+    }
+
+    fn steps_text(j: JoinSteps) -> String {
+        let mut b = [0u8; 64];
+        let n = j.write(&mut b);
+        String::from_utf8(b[..n].to_vec()).unwrap()
+    }
+
+    fn sae_commit_frame(ap: &mut Ap, c: &super::wifi_sae::Sae) -> Vec<u8> {
+        let mut b = vec![3, 0, 1, 0, 0, 0];
+        b.extend_from_slice(&super::wifi_sae::GROUP.to_le_bytes());
+        b.extend_from_slice(&c.commit_fields());
+        ap.mgmt(wf::ST_AUTH, STA, &b)
+    }
+
+    fn sae_confirm_frame(ap: &mut Ap, c: &super::wifi_sae::Sae, sc: u16) -> Vec<u8> {
+        let mut b = vec![3, 0, 2, 0, 0, 0];
+        b.extend_from_slice(&sc.to_le_bytes());
+        b.extend_from_slice(&c.confirm(sc));
+        ap.mgmt(wf::ST_AUTH, STA, &b)
+    }
+
+    fn is_sae(f: &[u8], trans: u8) -> bool {
+        is_mgmt(f, wf::ST_AUTH) && f[24..26] == [3, 0] && f[26..28] == [trans, 0]
+    }
+
+    // ── 2026-12-20 hardening: tests ──
+
+    /// C1.  Board: the retune of a join blocks for about 300 ms - as long
+    /// as the whole open-system timeout.  The timeout must start when the
+    /// frame has left, and a timeout must re-send the frame, not retune.
+    #[test]
+    fn open_auth_timeout_starts_after_the_retune_and_resends_without_retuning() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        let (mut join_tunes, mut auths) = (0u32, Vec::new());
+        for _ in 0..200 {
+            let (before, was) = (air.tunes, sta.state());
+            let n_auth = auths.len();
+            let sent = step(&mut sta, &mut air, &mut ap, t, &mut |f| {
+                // The first authentication frame is lost.
+                !(is_mgmt(f, wf::ST_AUTH) && n_auth == 0)
+            });
+            if air.tunes != before && was != State::Scanning || {
+                was == State::Scanning && sta.state() == State::Authenticating
+            } {
+                // The retune of the join returned only now.
+                join_tunes += 1;
+                t += 400;
+            }
+            for f in &sent {
+                if is_mgmt(f, wf::ST_AUTH) {
+                    auths.push(t);
+                }
+            }
+            t += 10;
+            if sta.state() == State::Connected || sta.status().last_loss.is_some() {
+                break;
+            }
+        }
+        assert_eq!(join_tunes, 1, "one retune per attempt");
+        assert_eq!(auths.len(), 2, "the frame again after the timeout");
+        assert!(
+            auths[1] - auths[0] >= MGMT_TIMEOUT_MS,
+            "a whole timeout on the channel: {} ms",
+            auths[1] - auths[0]
+        );
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(sta.status().last_loss, None);
+    }
+
+    /// C2.  A listing scan that hears more BSSs than the table holds keeps
+    /// the strongest, not the first.
+    #[test]
+    fn list_scan_keeps_the_strongest_when_the_table_is_full() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.start_scan(&mut air, 0));
+        let real = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+        for i in 0..MAX_BSS as u8 {
+            let level = if i == 3 { -90 } else { -80 };
+            let f = as_bssid(real.clone(), [0x02, 0x99, 0, 0, 0, i]);
+            let mut eth = [0u8; 64];
+            let _ = sta.on_rx_frame(&mut air, &f, level, 0, &mut eth);
+        }
+        let mut eth = [0u8; 64];
+        let strong = [0x02, 0x77, 0, 0, 0, 1];
+        let weak = [0x02, 0x77, 0, 0, 0, 2];
+        let _ = sta.on_rx_frame(&mut air, &as_bssid(real.clone(), weak), -95, 0, &mut eth);
+        let _ = sta.on_rx_frame(&mut air, &as_bssid(real.clone(), strong), -40, 0, &mut eth);
+        assert_eq!(sta.scan_results().count(), MAX_BSS);
+        assert!(sta.scan_results().any(|b| b.bssid == strong));
+        assert!(!sta.scan_results().any(|b| b.bssid == weak));
+        assert!(
+            !sta.scan_results()
+                .any(|b| b.bssid == [0x02, 0x99, 0, 0, 0, 3]),
+            "the weakest entry gave its place"
+        );
+    }
+
+    /// C2.  The level kept for a BSS is that of its strongest sighting on
+    /// its own channel; what leaks into the neighbouring channels does not
+    /// replace it.
+    #[test]
+    fn rssi_is_the_strongest_on_channel_sighting() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[5, CH, 7]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.start_scan(&mut air, 0));
+        let b = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+        let mut t = 0u64;
+        let mut fed = [false; 3];
+        for _ in 0..100 {
+            sta.tick(&mut air, t);
+            air.to_ap.clear();
+            let mut eth = [0u8; 64];
+            match air.channel {
+                5 if !fed[0] => {
+                    fed[0] = true;
+                    let _ = sta.on_rx_frame(&mut air, &b, -40, t, &mut eth);
+                }
+                CH if !fed[1] => {
+                    fed[1] = true;
+                    let _ = sta.on_rx_frame(&mut air, &b, -60, t, &mut eth);
+                    let _ = sta.on_rx_frame(&mut air, &b, -70, t, &mut eth);
+                }
+                7 if !fed[2] && sta.state() == State::Scanning => {
+                    fed[2] = true;
+                    let _ = sta.on_rx_frame(&mut air, &b, -30, t, &mut eth);
+                }
+                _ => {}
+            }
+            t += 10;
+            if sta.scan_done() {
+                break;
+            }
+        }
+        assert_eq!(fed, [true; 3]);
+        let got = sta.scan_results().next().copied().unwrap();
+        assert_eq!((got.channel, got.rssi, got.on_chan), (CH, -60, true));
+    }
+
+    /// Runs connect scans against `bss` (frames fed on every probe request)
+    /// with nobody answering authentication; returns the BSSID of each
+    /// attempt's first authentication frame.
+    fn attempts(sta: &mut WifiSta, air: &mut Air, bss: &[(Vec<u8>, i8)], n: usize) -> Vec<[u8; 6]> {
+        let mut t = 0u64;
+        let mut tried = Vec::new();
+        let mut in_attempt = false;
+        assert!(sta.connect(air, SSID, PASSWORD, t));
+        for _ in 0..6000 {
+            sta.tick(air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                if is_mgmt(&f, wf::ST_PROBE_REQ) {
+                    for (b, level) in bss {
+                        let mut eth = [0u8; 64];
+                        let _ = sta.on_rx_frame(air, b, *level, t, &mut eth);
+                    }
+                } else if is_mgmt(&f, wf::ST_AUTH) && !in_attempt {
+                    in_attempt = true;
+                    tried.push(f[4..10].try_into().unwrap());
+                }
+            }
+            if sta.state() != State::Authenticating {
+                in_attempt = false;
+            }
+            if tried.len() >= n && !in_attempt {
+                break;
+            }
+            t += 20;
+        }
+        tried
+    }
+
+    /// C3.  Among BSSs of the same network and security the one that
+    /// answered our probe request is preferred over a beacon-only one a
+    /// few dB "stronger", and equal ones are told apart by a fixed rule,
+    /// not by the order they were heard in.
+    #[test]
+    fn choice_prefers_a_probe_response_and_breaks_ties_by_bssid() {
+        let (a, b) = ([0x02, 0x10, 0, 0, 0, 1], [0x02, 0x10, 0, 0, 0, 2]);
+        let mut ap = ap(Akm::Psk, false);
+        let beacon = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+        let resp = ap.beacon(wf::ST_PROBE_RESP, STA);
+        // A: beacon only, -50.  B: probe response, -55.
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let set = [
+            (as_bssid(beacon.clone(), a), -50),
+            (as_bssid(resp.clone(), b), -55),
+        ];
+        assert_eq!(attempts(&mut sta, &mut air, &set, 1), [b]);
+        // Equal in everything: the lower BSSID, whichever came first.
+        for order in [[a, b], [b, a]] {
+            let mut air = Air::default();
+            let mut sta = WifiSta::new(STA);
+            sta.set_channels(&[CH]);
+            let set = [
+                (as_bssid(resp.clone(), order[0]), -50),
+                (as_bssid(resp.clone(), order[1]), -50),
+            ];
+            assert_eq!(attempts(&mut sta, &mut air, &set, 1), [a]);
+        }
+    }
+
+    /// Board 2026-12-20: the same network on channel 6 at -46 dBm and on
+    /// channel 44 at -54 dBm - the join goes to 5 GHz.  A 5 GHz BSS weaker
+    /// than `PREFER_5G_MIN_DBM` does not get the preference.
+    #[test]
+    fn five_ghz_is_preferred_when_it_is_strong_enough() {
+        let (a, b) = ([0x02, 0x10, 0, 0, 0, 1], [0x02, 0x10, 0, 0, 0, 2]);
+        let mut ap = ap(Akm::Psk, false);
+        let resp = ap.beacon(wf::ST_PROBE_RESP, STA);
+        for (level_5g, want) in [(-54, b), (-75, a)] {
+            let mut air = Air::default();
+            air.all_channels = true;
+            let mut sta = WifiSta::new(STA);
+            sta.set_channels(&[CH, 44]);
+            let set = [
+                (as_bssid(resp.clone(), a), -46),
+                (as_bssid(on_channel(resp.clone(), 44, 0), b), level_5g),
+            ];
+            assert_eq!(attempts(&mut sta, &mut air, &set, 1), [want], "{level_5g}");
+        }
+    }
+
+    /// C3.  After a failed join the next attempt goes to the next-best
+    /// BSSID of the network before the first is tried again - and never to
+    /// a weaker security mode (the WPA2-only BSS of the same name).
+    #[test]
+    fn failed_bssid_is_passed_over_next_time() {
+        let (a, b, c) = (
+            [0x02, 0x10, 0, 0, 0, 1],
+            [0x02, 0x10, 0, 0, 0, 2],
+            [0x02, 0x10, 0, 0, 0, 3],
+        );
+        let mut sae_ap = ap(Akm::Sae, true);
+        let mut psk_ap = ap(Akm::Psk, false);
+        let sae = sae_ap.beacon(wf::ST_PROBE_RESP, STA);
+        let psk = psk_ap.beacon(wf::ST_PROBE_RESP, STA);
+        let set = [
+            (as_bssid(sae.clone(), a), -40),
+            (as_bssid(sae.clone(), b), -60),
+            (as_bssid(psk.clone(), c), -30),
+        ];
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        assert_eq!(attempts(&mut sta, &mut air, &set, 4), [a, b, a, b]);
+        assert_eq!(sta.status().blocked, 2);
+        sta.disconnect(&mut air);
+        assert_eq!(sta.status().blocked, 0, "forgotten with the network");
+    }
+
+    /// C4.  SAE retries are counted per state (12.4.8.6.4 / .5): commits
+    /// that went unanswered do not use up the confirm's tries.
+    #[test]
+    fn sae_retries_are_counted_per_state() {
+        use super::wifi_sae as sae;
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Sae, true);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let pwe = sae::pwe_hnp(STA, BSSID, PASSWORD).unwrap();
+        let ap_sae = sae::Sae::commit(pwe, [7; 32], [9; 32]).unwrap();
+        let (mut commits, mut confirms) = (0u32, 0u32);
+        let mut t = 0u64;
+        for _ in 0..2000 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                if is_mgmt(&f, wf::ST_PROBE_REQ) {
+                    let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                    feed(&mut sta, &mut air, &r, t);
+                } else if is_sae(&f, 1) {
+                    commits += 1;
+                    // Only the third commit is answered.
+                    if commits == 3 {
+                        let r = sae_commit_frame(&mut ap, &ap_sae);
+                        feed(&mut sta, &mut air, &r, t);
+                    }
+                } else if is_sae(&f, 2) {
+                    confirms += 1;
+                }
+            }
+            t += 20;
+            if sta.status().last_loss.is_some() {
+                break;
+            }
+        }
+        assert_eq!(commits, 3);
+        assert_eq!(
+            confirms,
+            u32::from(MGMT_RETRIES),
+            "a full set of tries for the confirm"
+        );
+        assert_eq!(sta.status().last_loss, Some((Loss::SaeNoConfirm, 0)));
+        assert_eq!(steps_text(sta.status().last_join), "scan,sae-commit");
+    }
+
+    /// C5.  A frame that comes again with the Retry bit and the sequence
+    /// number already received is dropped (10.3.2.14): one message 1 gets
+    /// one message 2.
+    #[test]
+    fn retransmitted_frames_are_dropped_as_duplicates() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        ap.pmk = pmk_from_passphrase(PASSWORD, SSID);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        // Up to the association; the AP's own message 1 is held back.
+        for _ in 0..200 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                let mut r = psk_handle(&mut ap, &f, air.channel);
+                if is_mgmt(&f, wf::ST_ASSOC_REQ) {
+                    r.truncate(1);
+                }
+                for x in r {
+                    feed(&mut sta, &mut air, &x, t);
+                }
+            }
+            t += 10;
+            if sta.state() == State::Handshake {
+                break;
+            }
+        }
+        assert_eq!(sta.state(), State::Handshake);
+        let m1 = pairwise_m1(&mut ap);
+        let mut again = m1.clone();
+        again[1] |= 0x08; // Retry
+        feed(&mut sta, &mut air, &m1, t);
+        feed(&mut sta, &mut air, &again, t);
+        feed(&mut sta, &mut air, &again, t);
+        let m2s = air.to_ap.iter().filter(|f| eapol_of(f).is_some()).count();
+        assert_eq!(m2s, 1, "one answer to one message 1");
+        assert_eq!(sta.status().stats.rx_dups, 2);
+        // The same sequence number WITHOUT the Retry bit is a new frame
+        // (the counter wrapped), and another TID has its own cache.
+        feed(&mut sta, &mut air, &m1, t);
+        let m2s = air.to_ap.iter().filter(|f| eapol_of(f).is_some()).count();
+        assert_eq!(m2s, 2);
+    }
+
+    /// C5 + C10.  A repeated message 1 keeps the SNonce, so a message 3
+    /// built from ANY of our message 2s verifies; a new ANonce gets a new
+    /// SNonce; and message 1's replay counter - which carries no MIC, so
+    /// anyone can send it - does not decide whether message 3 is taken
+    /// (12.7.2): neither a forged huge one nor one equal to message 3's.
+    #[test]
+    fn message_1_again_keeps_the_snonce() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        let mut first_m2 = None;
+        for _ in 0..200 {
+            // The AP's message 3 is held back: message 2 is not passed on.
+            let sent = step(&mut sta, &mut air, &mut ap, t, &mut |f| {
+                eapol_of(f).is_none()
+            });
+            if let Some(e) = sent.iter().find_map(|f| eapol_of(f)) {
+                first_m2 = Some(e);
+                break;
+            }
+            t += 10;
+        }
+        let first_m2 = first_m2.expect("message 2");
+        let snonce = |air: &mut Air| -> Vec<u8> {
+            let e = air
+                .to_ap
+                .drain(..)
+                .find_map(|f| eapol_of(&f))
+                .expect("message 2");
+            e[17..49].to_vec()
+        };
+        // Message 1 again (higher counter, same ANonce): the same SNonce.
+        ap.replay += 1;
+        let m1 = pairwise_m1(&mut ap);
+        feed(&mut sta, &mut air, &m1, t);
+        assert_eq!(snonce(&mut air), first_m2[17..49]);
+        // Another ANonce: a fresh SNonce; back to the real one: fresh again.
+        let real = ap.anonce;
+        ap.anonce = [0x33; 32];
+        let other = pairwise_m1(&mut ap);
+        // (The harness generator has a period of 16 octets: without a new
+        // start every 32-octet draw would be the same.)
+        air.rnd = 0x55;
+        feed(&mut sta, &mut air, &other, t);
+        let sn_other = snonce(&mut air);
+        assert_ne!(sn_other, first_m2[17..49]);
+        ap.anonce = real;
+        let m1 = pairwise_m1(&mut ap);
+        air.rnd = 0x02;
+        feed(&mut sta, &mut air, &m1, t);
+        let sn = snonce(&mut air);
+        assert_ne!(sn, sn_other);
+        // A forged message 1 with the real ANonce and a huge counter.
+        let keep = ap.replay;
+        ap.replay = u64::MAX - 1;
+        let forged = pairwise_m1(&mut ap);
+        ap.replay = keep;
+        feed(&mut sta, &mut air, &forged, t);
+        let e = air
+            .to_ap
+            .drain(..)
+            .find_map(|f| eapol_of(&f))
+            .expect("message 2");
+        assert_eq!(e[17..49], sn[..], "still the same SNonce");
+        // The AP answers the message 2 before the forged one; its message 3
+        // carries the counter of its last message 1 (legal: message 1 has
+        // no MIC and binds no counter).
+        let mut m2 = e.clone();
+        m2[9..17].copy_from_slice(&keep.to_be_bytes());
+        let _ = m2;
+        let snb: [u8; 32] = sn.clone().try_into().unwrap();
+        let pmk = pmk_from_passphrase(PASSWORD, SSID).unwrap();
+        ap.ptk = Some(derive_ptk(&pmk, BSSID, STA, &ap.anonce, &snb));
+        let m3 = pairwise_m3(&mut ap);
+        feed(&mut sta, &mut air, &m3, t);
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(sta.status().stats.eapol_bad_mic, 0);
+        assert_eq!(
+            steps_text(sta.status().last_join),
+            "scan,auth,assoc,m1,m2,m3,m4,up"
+        );
+    }
+
+    /// C6.  Message 4 is lost: the AP sends message 3 again, in clear (it
+    /// installs its key only on message 4).  The station answers with
+    /// message 4 again - in clear, as the AP can read it - and installs
+    /// nothing a second time: its packet number goes on.
+    #[test]
+    fn lost_message_4_is_sent_again_without_reinstalling() {
+        let (mut sta, mut air, mut ap, t) = psk_connected(false, true);
+        let installs = air.key_installs;
+        assert!(installs >= 1);
+        let eth = {
+            let mut e = vec![0u8; 14 + 20];
+            e[..6].copy_from_slice(&BSSID);
+            e[6..12].copy_from_slice(&STA);
+            e[12..14].copy_from_slice(&[0x08, 0x00]);
+            e
+        };
+        let pn = |f: &[u8]| -> u64 {
+            let h = wf::parse_hdr(f).unwrap();
+            assert!(h.protected, "data is encrypted");
+            let c = &f[h.len..h.len + 8];
+            u64::from_le_bytes([c[0], c[1], c[4], c[5], c[6], c[7], 0, 0])
+        };
+        air.to_ap.clear();
+        assert!(sta.send_eth(&mut air, &eth));
+        let pn1 = pn(&air.to_ap.pop_front().unwrap());
+
+        // A replay of the message 3 already answered: nothing.
+        let old = pairwise_m3(&mut ap);
+        feed(&mut sta, &mut air, &old, t);
+        assert!(air.to_ap.is_empty(), "an old counter is not answered");
+        // In clear after the key: message 1 is refused.
+        ap.replay += 1;
+        let m1 = pairwise_m1(&mut ap);
+        feed(&mut sta, &mut air, &m1, t);
+        assert!(air.to_ap.is_empty(), "no message 2 in clear after the key");
+
+        // The AP's retransmission: a new counter, the same ANonce.
+        ap.replay += 1;
+        let m3 = pairwise_m3(&mut ap);
+        feed(&mut sta, &mut air, &m3, t);
+        let reply = air.to_ap.pop_front().expect("message 4 again");
+        let e = eapol_of(&reply).expect("in clear, as the AP can read it");
+        assert_eq!(key_msg(&e), 4);
+        // The AP takes it (MIC and counter are checked in `psk_handle`).
+        assert!(psk_handle(&mut ap, &reply, CH).is_empty());
+        assert!(ap.msg4_seen);
+        assert_eq!(air.key_installs, installs, "no key installed again");
+        assert_eq!(sta.state(), State::Connected);
+        assert!(sta.send_eth(&mut air, &eth));
+        let pn2 = pn(&air.to_ap.pop_front().unwrap());
+        assert_eq!(pn2, pn1 + 1, "the packet number goes on, never back");
+
+        // A message 3 with a bad MIC, in clear: not answered.
+        ap.replay += 1;
+        let mut bad = pairwise_m3(&mut ap);
+        let n = bad.len();
+        bad[n - 1] ^= 1;
+        feed(&mut sta, &mut air, &bad, t);
+        assert!(air.to_ap.is_empty());
+    }
+
+    /// C8.  2.4 GHz is joined at 20 MHz unless the operator allows 40 MHz,
+    /// and never wider than the AP's "STA Channel Width" bit says.
+    #[test]
+    fn forty_mhz_on_2g_needs_the_switch_and_the_ap_width_bit() {
+        use super::wifi_ht::{self as ht, Bw};
+        let run = |allow: bool, param: u8| -> (ht::OpChan, bool) {
+            let mut air = Air {
+                wide: true,
+                ..Air::default()
+            };
+            let mut sta = WifiSta::new(STA);
+            sta.set_channels(&[CH]);
+            sta.set_allow_2g_40mhz(allow);
+            let mut ap = ap(Akm::Psk, false);
+            assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+            let mut t = 0u64;
+            let mut wide_cap = false;
+            for _ in 0..200 {
+                sta.tick(&mut air, t);
+                while let Some(f) = air.to_ap.pop_front() {
+                    if is_mgmt(&f, wf::ST_ASSOC_REQ) {
+                        let c = ht::PeerCaps::parse(&f[28..]);
+                        wide_cap = c.ht_cap.unwrap().cap & ht::HT_CAP_SUP_WIDTH_20_40 != 0;
+                    }
+                    for r in psk_handle(&mut ap, &f, air.channel) {
+                        let r = if is_mgmt(&r, wf::ST_PROBE_RESP) {
+                            on_channel(r, CH, param)
+                        } else {
+                            r
+                        };
+                        feed(&mut sta, &mut air, &r, t);
+                    }
+                }
+                t += 10;
+                if sta.state() == State::Connected {
+                    break;
+                }
+            }
+            assert_eq!(sta.state(), State::Connected);
+            (*air.ops.last().unwrap(), wide_cap)
+        };
+        // Secondary channel above + any width.
+        let any = ht::HT_PARAM_CHA_SEC_ABOVE | ht::HT_PARAM_CHAN_WIDTH_ANY;
+        let (op, cap) = run(false, any);
+        assert_eq!((op.bw, op.center, cap), (Bw::B20, CH, false), "default");
+        let (op, cap) = run(true, any);
+        assert_eq!((op.bw, op.center, cap), (Bw::B40, CH + 2, true), "allowed");
+        // The AP fell back to 20 MHz: offset still there, width bit clear.
+        let (op, _) = run(true, ht::HT_PARAM_CHA_SEC_ABOVE);
+        assert_eq!(op.bw, Bw::B20, "the AP's width bit");
+        // 5 GHz is not touched by the switch.
+        let p = ht::PeerCaps::parse(&{
+            let mut v = vec![45, 26];
+            v.extend_from_slice(&ht::ht_cap_body(Bw::B40));
+            let mut o = [0u8; 22];
+            o[0] = 36;
+            o[1] = any;
+            v.extend_from_slice(&[61, 22]);
+            v.extend_from_slice(&o);
+            v
+        });
+        assert_eq!(ht::select_for(36, &p, false).bw, Bw::B40);
+    }
+
+    /// C9.  A reconnect looks on the channel the network was last seen on;
+    /// every third scan is a full one, and so is the next when the short
+    /// one finds nothing.
+    #[test]
+    fn reconnect_scans_the_known_channel_first() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, CH, 11]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        let mut probed: Vec<u8> = Vec::new();
+        let mut silent = false;
+        let mut not_found_at = None;
+        for _ in 0..4000 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                if is_mgmt(&f, wf::ST_PROBE_REQ) {
+                    probed.push(air.channel);
+                    if air.channel == CH && !silent {
+                        let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                        feed(&mut sta, &mut air, &r, t);
+                    }
+                }
+            }
+            // After the ninth probe the AP is gone.
+            if probed.len() == 9 {
+                silent = true;
+            }
+            if sta.status().stats.not_found == 1 && not_found_at.is_none() {
+                not_found_at = Some(probed.len());
+                break;
+            }
+            t += 10;
+        }
+        assert_eq!(
+            probed,
+            // full, short, short, full, short | AP gone: short, then full
+            [1, CH, 11, CH, CH, 1, CH, 11, CH, CH, 1, CH, 11],
+            "channels probed, in order"
+        );
+        assert_eq!(not_found_at, Some(13), "not found only after the full scan");
+    }
+
+    /// C10.  The association request's capability field and rates follow
+    /// the band (short slot time and short preamble on 2.4 GHz only, no
+    /// CCK rates on 5 GHz, no basic-rate bits), and so does the probe
+    /// request.
+    #[test]
+    fn requests_follow_the_band() {
+        use super::wifi_ht as ht;
+        let mut ap = ap(Akm::Psk, false);
+        let beacon = ap.beacon(wf::ST_BEACON, wf::BROADCAST);
+        let rates = |f: &[u8], from: usize| -> (Vec<u8>, Vec<u8>) {
+            let get = |id: u8| {
+                wf::ies(&f[from..])
+                    .find_map(|(i, v)| (i == id).then(|| v.to_vec()))
+                    .unwrap_or_default()
+            };
+            (get(wf::IE_RATES), get(wf::IE_EXT_RATES))
+        };
+        for (ch, cap_want) in [
+            (CH, 0x0001 | 0x0010 | 0x0020 | 0x0400u16),
+            (36, 0x0001 | 0x0010),
+        ] {
+            let bss = wf::parse_beacon(&on_channel(beacon.clone(), ch, 0), ch, -40).unwrap();
+            assert_eq!((bss.channel, bss.on_chan), (ch, true));
+            let (rsn, n) = wf::rsn_ie(2, false, false, None);
+            let op = ht::OpChan::bw20(ch, ht::PhyMode::Ht);
+            let mut out = [0u8; 512];
+            let len =
+                wf::build_assoc_req(&mut out, STA, &bss, Some(&rsn[..n]), &[], 1, &op).unwrap();
+            assert_eq!(
+                u16::from_le_bytes([out[24], out[25]]),
+                cap_want,
+                "channel {ch}"
+            );
+            let mut preq = [0u8; 256];
+            let pl = wf::build_probe_req(&mut preq, STA, SSID, ch, 1).unwrap();
+            for (r, x) in [rates(&out[..len], 28), rates(&preq[..pl], 24)] {
+                assert!(r.iter().chain(&x).all(|b| b & 0x80 == 0), "no basic bits");
+                if ch > 14 {
+                    assert_eq!(r, [0x0c, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6c]);
+                    assert!(x.is_empty(), "no CCK, no extended element on 5 GHz");
+                } else {
+                    assert_eq!(r, [0x02, 0x04, 0x0b, 0x16, 0x0c, 0x12, 0x18, 0x24]);
+                    assert_eq!(x, [0x30, 0x48, 0x60, 0x6c]);
+                }
+            }
+        }
+    }
+
+    /// C10.  No probe request on the DFS channels and on 12 / 13: the scan
+    /// only listens there.
+    #[test]
+    fn scan_is_passive_on_dfs_and_12_13() {
+        let mut air = Air {
+            all_channels: true,
+            ..Air::default()
+        };
+        let mut sta = WifiSta::new(STA);
+        let list = [11, 12, 13, 36, 52, 100, 144, 149];
+        sta.set_channels(&list);
+        assert!(sta.start_scan(&mut air, 0));
+        let mut t = 0u64;
+        let mut probed = Vec::new();
+        for _ in 0..400 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                assert!(is_mgmt(&f, wf::ST_PROBE_REQ));
+                probed.push(air.channel);
+            }
+            t += 10;
+            if sta.scan_done() {
+                break;
+            }
+        }
+        assert_eq!(probed, [11, 36, 149]);
+        let dwelt: Vec<u8> = sta.scan_survey().map(|(c, _)| c).collect();
+        assert_eq!(dwelt, list, "every channel is still listened on");
+    }
+
+    /// C10 (12.4.8.6.4 / .5).  Our own commit reflected, a confirm before
+    /// the AP's commit and a confirm that does not verify are discarded
+    /// silently: none of them ends the run, and the AP's real frames then
+    /// complete it.
+    #[test]
+    fn sae_reflection_and_early_confirm_are_discarded() {
+        use super::wifi_sae as sae;
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Sae, true);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let pwe = sae::pwe_hnp(STA, BSSID, PASSWORD).unwrap();
+        let mut ap_sae = sae::Sae::commit(pwe, [7; 32], [9; 32]).unwrap();
+        let mut t = 0u64;
+        let mut commit = None;
+        for _ in 0..200 {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                if is_mgmt(&f, wf::ST_PROBE_REQ) {
+                    let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                    feed(&mut sta, &mut air, &r, t);
+                } else if is_sae(&f, 1) {
+                    commit = Some(f);
+                }
+            }
+            t += 10;
+            if commit.is_some() {
+                break;
+            }
+        }
+        let commit = commit.expect("the station's commit");
+        ap_sae.process_peer(&commit[32..128]).unwrap();
+        // Reflection: the station's own commit body, from the AP's address.
+        let reflected = ap.mgmt(wf::ST_AUTH, STA, &commit[24..]);
+        feed(&mut sta, &mut air, &reflected, t);
+        // A confirm before any commit of the AP.
+        let early = sae_confirm_frame(&mut ap, &ap_sae, 1);
+        feed(&mut sta, &mut air, &early, t);
+        assert_eq!(sta.state(), State::Authenticating);
+        assert_eq!(sta.status().last_loss, None);
+        assert!(air.to_ap.is_empty(), "neither is answered");
+        // The AP's commit: our confirm follows.
+        let c = sae_commit_frame(&mut ap, &ap_sae);
+        feed(&mut sta, &mut air, &c, t);
+        assert!(air.to_ap.drain(..).any(|f| is_sae(&f, 2)));
+        // A confirm that does not verify (forged), then the real one.
+        let mut forged = sae_confirm_frame(&mut ap, &ap_sae, 1);
+        let n = forged.len();
+        forged[n - 1] ^= 1;
+        feed(&mut sta, &mut air, &forged, t);
+        assert_eq!(sta.state(), State::Authenticating);
+        assert_eq!(sta.status().last_loss, None);
+        let real = sae_confirm_frame(&mut ap, &ap_sae, 1);
+        feed(&mut sta, &mut air, &real, t);
+        assert_eq!(sta.state(), State::Associating);
+        assert!(sta.status().join.has(JoinSteps::AUTH));
+    }
+
+    /// C10.  A deauthentication from the BSS we are authenticating with
+    /// ends the attempt at once, with its reason code.
+    #[test]
+    fn deauth_while_authenticating_ends_the_attempt() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        for _ in 0..200 {
+            let sent = step(&mut sta, &mut air, &mut ap, t, &mut |f| {
+                !is_mgmt(f, wf::ST_AUTH)
+            });
+            if sent.iter().any(|f| is_mgmt(f, wf::ST_AUTH)) {
+                break;
+            }
+            t += 10;
+        }
+        assert_eq!(sta.state(), State::Authenticating);
+        let d = ap.mgmt(wf::ST_DEAUTH, STA, &6u16.to_le_bytes());
+        feed(&mut sta, &mut air, &d, t);
+        assert_eq!(sta.state(), State::Backoff);
+        assert_eq!(sta.status().last_loss, Some((Loss::Deauth, 6)));
+        assert_eq!(steps_text(sta.status().last_join), "scan");
+    }
+
+    /// C10.  An EAPOL-Key frame too long to read is named as such when the
+    /// handshake then fails - it is not a bad MIC.
+    #[test]
+    fn oversized_message_3_has_its_own_reason() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        let mut sent_big = false;
+        for _ in 0..1000 {
+            let sent = step(&mut sta, &mut air, &mut ap, t, &mut |f| {
+                eapol_of(f).is_none()
+            });
+            if !sent_big {
+                if let Some(e) = sent.iter().find_map(|f| eapol_of(f)) {
+                    // Message 3 with 600 octets of Key Data.
+                    take_m2(&mut ap, &e);
+                    ap.replay += 1;
+                    let ver = ap.akm.key_desc_version();
+                    let kck: [u8; 16] = ap.ptk.unwrap()[..16].try_into().unwrap();
+                    let an = ap.anonce;
+                    let big = ap.eapol_key(
+                        ver | KI_PAIRWISE | KI_ACK | KI_MIC | KI_INSTALL | KI_SECURE | KI_ENC,
+                        &an,
+                        &[0u8; 600],
+                        Some(kck),
+                    );
+                    let f = ap.data(&big);
+                    feed(&mut sta, &mut air, &f, t);
+                    sent_big = true;
+                }
+            }
+            t += 10;
+            if sta.status().last_loss.is_some() {
+                break;
+            }
+        }
+        let st = sta.status();
+        assert_eq!(st.last_loss, Some((Loss::Msg3TooLong, 0)));
+        assert_eq!(Loss::Msg3TooLong.as_str(), "handshake-msg3-too-long");
+        assert_eq!((st.stats.eapol_too_long, st.stats.eapol_bad_mic), (1, 0));
+        assert_eq!(steps_text(st.last_join), "scan,auth,assoc,m1,m2");
+    }
+
+    /// C10.  Leaving: the deauthentication frame is given time to leave
+    /// (`WifiHw::tx_flush`) BEFORE the keys and the role are taken down.
+    #[test]
+    fn deauth_leaves_before_the_role_goes() {
+        let (mut sta, mut air, _ap, _t) = psk_connected(false, false);
+        air.events.clear();
+        sta.disconnect(&mut air);
+        assert_eq!(air.events, ["deauth", "flush", "clear-keys", "disassoc"]);
+        assert_eq!(sta.state(), State::Idle);
+    }
+
+    /// S5.  With PMF the RSN element names the group management cipher
+    /// (PMKID count 0 + BIP-CMAC-128), and message 2 repeats the
+    /// association request's element byte for byte.
+    #[test]
+    fn rsn_element_names_bip_and_message_2_repeats_it() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, true);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        let mut t = 0u64;
+        let (mut assoc_rsn, mut m2_kd) = (None, None);
+        for _ in 0..300 {
+            let sent = step(&mut sta, &mut air, &mut ap, t, &mut |_| true);
+            for f in &sent {
+                if is_mgmt(f, wf::ST_ASSOC_REQ) {
+                    assoc_rsn = wf::ies(&f[28..]).find_map(|(id, v)| {
+                        (id == wf::IE_RSN).then(|| [&[id, v.len() as u8][..], v].concat())
+                    });
+                } else if let Some(e) = eapol_of(f).filter(|e| e[1] == 3 && key_msg(e) == 2) {
+                    let n = usize::from(u16::from_be_bytes([e[97], e[98]]));
+                    m2_kd = Some(e[99..99 + n].to_vec());
+                }
+            }
+            t += 10;
+            if sta.state() == State::Connected {
+                break;
+            }
+        }
+        assert_eq!(sta.state(), State::Connected);
+        assert!(sta.status().pmf);
+        let rsn = assoc_rsn.expect("RSN element");
+        assert_eq!(rsn[rsn.len() - 6..], [0, 0, 0x00, 0x0f, 0xac, 0x06]);
+        assert_eq!(m2_kd.expect("message 2"), rsn);
+    }
+
+    /// `wifi status` `last_join=`: the steps a failed attempt completed.
+    #[test]
+    fn join_report_names_the_completed_steps() {
+        let mut air = Air::default();
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH]);
+        let mut ap = ap(Akm::Psk, false);
+        assert!(sta.connect(&mut air, SSID, PASSWORD, 0));
+        assert_eq!(steps_text(sta.status().last_join), "-");
+        let mut t = 0u64;
+        for _ in 0..1000 {
+            // The AP never sends message 3.
+            step(&mut sta, &mut air, &mut ap, t, &mut |f| {
+                eapol_of(f).is_none()
+            });
+            t += 10;
+            if sta.status().last_loss.is_some() {
+                break;
+            }
+        }
+        let st = sta.status();
+        assert_eq!(st.last_loss, Some((Loss::NoMsg3, 0)));
+        assert_eq!(steps_text(st.last_join), "scan,auth,assoc,m1,m2");
+        let (sta, ..) = psk_connected(false, false);
+        assert_eq!(
+            steps_text(sta.status().last_join),
+            "scan,auth,assoc,m1,m2,m3,m4,up"
+        );
+    }
+
+    /// Capabilities the radio side does not implement are not claimed:
+    /// no beamformee (VHT and HE), no +HTC-HE, no buffer status reports,
+    /// no power save, no triggered beamforming feedback.  What rtw89
+    /// advertises and the chip does by itself stays.
+    #[test]
+    fn capabilities_claim_only_what_the_radio_does() {
+        use super::wifi_ht::*;
+        // An AP that is an SU and MU beamformer.
+        let ap_vht = VhtCap {
+            cap: VHT_CAP_SU_BEAMFORMER_CAPABLE | VHT_CAP_MU_BEAMFORMER_CAPABLE | (3 << 16),
+            rx_mcs: 0xfffa,
+            tx_mcs: 0xfffa,
+        };
+        let v = vht_cap_body(Some(&ap_vht));
+        let cap = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+        let bf = VHT_CAP_SU_BEAMFORMEE_CAPABLE
+            | VHT_CAP_MU_BEAMFORMEE_CAPABLE
+            | VHT_CAP_BEAMFORMEE_STS_MASK
+            | VHT_CAP_SU_BEAMFORMER_CAPABLE
+            | VHT_CAP_MU_BEAMFORMER_CAPABLE;
+        assert_eq!(cap & bf, 0);
+        assert_ne!(cap & VHT_CAP_RXLDPC, 0);
+        assert_ne!(cap & VHT_CAP_RXSTBC_1, 0);
+        for is_5g in [false, true] {
+            let h = he_cap_body(is_5g, Bw::B20, false);
+            let (mac, phy) = (&h[..6], &h[6..17]);
+            assert_eq!(mac[0] & HE_MAC_CAP0_HTC_HE, 0);
+            assert_eq!(mac[2] & HE_MAC_CAP2_BSR, 0);
+            assert_eq!(mac[4] & HE_MAC_CAP4_OPS, 0);
+            assert_eq!(mac[5] & HE_MAC_CAP5_HT_VHT_TRIG_FRAME_RX, 0);
+            assert_eq!(phy[2] & HE_PHY_CAP2_NDP_4X_LTF_AND_3_2US, 0);
+            assert_eq!((phy[4], phy[5]), (0, 0), "beamformee");
+            assert_eq!(
+                phy[6]
+                    & (HE_PHY_CAP6_CODEBOOK_SIZE_42_SU
+                        | HE_PHY_CAP6_CODEBOOK_SIZE_75_MU
+                        | HE_PHY_CAP6_TRIG_SU_BEAMFORMING_FB),
+                0
+            );
+            assert_eq!(phy[7] & HE_PHY_CAP7_MAX_NC_1, 0);
+            assert_ne!(phy[1] & HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD, 0);
+            assert_ne!(phy[2] & HE_PHY_CAP2_STBC_RX_UNDER_80MHZ, 0);
+            assert_eq!(mac[1], HE_MAC_CAP1_TF_MAC_PAD_DUR_16US);
+        }
+    }
+
+    /// Connection monitor: beacons stop but the AP still answers - the
+    /// station asks it with a unicast probe request and stays connected.
+    #[test]
+    fn ap_is_probed_before_the_link_is_given_up() {
+        let (mut sta, mut air, mut ap, mut t) = psk_connected(false, false);
+        air.to_ap.clear();
+        let start = t;
+        let mut probes = 0u32;
+        while t < start + 3 * BEACON_LOSS_MS {
+            sta.tick(&mut air, t);
+            while let Some(f) = air.to_ap.pop_front() {
+                if is_mgmt(&f, wf::ST_PROBE_REQ) {
+                    assert_eq!(f[4..10], BSSID, "to the AP alone");
+                    probes += 1;
+                    let r = ap.beacon(wf::ST_PROBE_RESP, STA);
+                    feed(&mut sta, &mut air, &r, t);
+                }
+            }
+            t += 10;
+        }
+        assert!(probes >= 2);
+        assert_eq!(sta.state(), State::Connected);
+        assert_eq!(sta.status().stats.beacon_losses, 0);
     }
 }

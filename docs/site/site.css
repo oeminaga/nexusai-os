@@ -354,3 +354,14 @@ section[id], details[id] { scroll-margin-top: 1rem; }
   .news article, .join a, .btn, .tabbar button, .vlist button, .chips > a, .toc a::after { transition: none; }
   .news article:hover, .join a:hover, .btn:hover, .tabbar button:hover, .chips > a:hover { transform: none; }
 }
+
+/* Live-video figure on the home page (2026-12-20): the AI path in a second
+   colour, and moving dashes that are decoration only. */
+.fig .box.ai, .fig .arrow.ai { stroke: var(--resp); }
+.fig .ah { fill: var(--teal); } .fig .ah.ai { fill: var(--resp); }
+.fig .nt { fill: var(--muted); font: 11px var(--sans); } .fig .nt.end { text-anchor: end; }
+.fig .ptick { fill: var(--teal); } .fig .aitick { fill: var(--resp); }
+@keyframes figflow { to { stroke-dashoffset: -12; } }
+.fig .flow { stroke-dasharray: 6 6; animation: figflow .5s linear infinite; }
+.fig .flow.slow { animation-duration: 2s; }
+@media (prefers-reduced-motion: reduce) { .fig .flow { animation: none; } }

@@ -5,12 +5,14 @@
 # the kernel shows by itself).  The models run in the kernel's detection
 # service; this script only READS their newest results ten times a second
 # and turns them into overlay shapes.  It cannot start or stop detection -
-# the operator does that at the console BEFORE starting this app:
+# the operator does that, with ONE command at the local console:
 #
-#   camera hdmi
-#   detect on model=/sandbox/hdmi-detect-gui/det_tiny.nxg source=view \
-#       run=core tasks=det,seg segmodel=/sandbox/hdmi-detect-gui/seg_tiny.nxg
-#   hdmi-detect-gui
+#   detect app hdmi-detect-gui
+#
+# which opens the input, starts the detector with the arguments in the
+# `detect.args` file beside this script, runs this app and stops the
+# detector when the app ends.  (By hand: `camera hdmi`, `detect on` with
+# those arguments, `hdmi-detect-gui`, `detect off`.)
 #
 # `source=view` = analyse the picture this app shows (the HDMI input has one
 # owner, so the detector takes the frames after the viewer).  `run=core` =

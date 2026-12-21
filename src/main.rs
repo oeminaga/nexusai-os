@@ -5651,7 +5651,7 @@ pub extern "C" fn kmain() -> ! {
         // A boot auto-loaded model warmed up before the workers existed, so
         // its load-time pool parity probe skipped; run it now that they are
         // online (2026-11-17; see `console_pool_parity_probe`).
-        kernel::cli::console_pool_parity_probe(&mut uart);
+        kernel::cli::console_pool_parity_probe();
         kernel::cli::console_prefill_pipeline_recheck(&mut uart);
     }
 
@@ -5771,6 +5771,23 @@ pub extern "C" fn kmain() -> ! {
                 now.wrapping_sub(phase_start),
             );
             phase_start = now;
+        }
+        // Wi-Fi scan / join (2026-12-19): the 20 Hz service task is too slow
+        // for the radio's RX ring while replies are awaited, so poll the
+        // network about every millisecond until the station is connected or
+        // has given up.  One atomic load otherwise.
+        #[cfg(feature = "wifi-rtl8852be")]
+        if drivers::wifi_net::join_active() {
+            static WIFI_NEXT_POLL: core::sync::atomic::AtomicU64 =
+                core::sync::atomic::AtomicU64::new(0);
+            let t = arch::aarch64::counter_value();
+            if t >= WIFI_NEXT_POLL.load(core::sync::atomic::Ordering::Relaxed) {
+                WIFI_NEXT_POLL.store(
+                    t + arch::aarch64::counter_frequency_hz() / 1000,
+                    core::sync::atomic::Ordering::Relaxed,
+                );
+                kernel::net::poll();
+            }
         }
         kernel::cli::poll();
         {

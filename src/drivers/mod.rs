@@ -342,6 +342,9 @@ pub mod wifi_sta;
 /// stays `kernel::tls_client`, TLS 1.3 + PQ).
 #[cfg(feature = "wifi-rtl8852be")]
 pub mod wifi_tls12;
+/// Join trace ring for `wifi trace` (pure leaf, 2026-12-19).
+#[cfg(feature = "wifi-rtl8852be")]
+pub mod wifi_trace;
 /// WPA2 software CCMP + EAPOL-Key MIC + AES key unwrap (pure).
 #[cfg(feature = "wifi-rtl8852be")]
 pub mod wpa2_ccmp;

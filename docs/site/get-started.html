@@ -10,7 +10,7 @@
 <meta property="og:title" content="Get started - NexusAI OS">
 <meta property="og:description" content="Build, image and boot NexusAI OS on a board or in QEMU.">
 <link rel="icon" href="logo-mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="site.css?v=245a85b9eb">
+<link rel="stylesheet" href="site.css?v=2a241cfa06">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -150,6 +150,14 @@ It builds the image, finds the card, shows the disk it chose and waits for your 
 </ol>
 <h3>What the full card holds</h3>
 <p>The same models at the same places as the Orange Pi 5B card: the Qwen2.5 1.5B console model, the 0.5B planner, the code model, the OLMoE packs, Whisper and the voice. The first full build needs the model packs on your machine and prepares the prompt seed, which takes about 25 minutes when it is missing or out of date. If you have built the Qwen3-4B pack (<code>make download-qwen3-4b pack-qwen3-4b</code>), the card carries it as model slot 5; pick it on the board with <code>llm model select 5</code> and <code>llm open selected</code>.</p>
+<h3 id="orangepi-5-plus-wifi">Connect to Wi-Fi</h3>
+<p>The board&rsquo;s own Wi-Fi card joins a network with a password, with WPA3 where the access point offers it. On the console:</p>
+<pre><code>wifi scan
+wifi connect &lt;network name&gt; &lt;password&gt;
+wifi status</code></pre>
+<p><code>wifi status</code> shows <code>state=connected</code> when the link is up, and <code>net status</code> shows the address the network gave the board. A network typed this way is gone after a reboot. To join at every boot, give the network to the flash command; the first line of the file is the password:</p>
+<pre><code>make flash BOARD=orangepi-5-plus WIFI_SSID=&lt;network name&gt; WIFI_PASSWORD_FILE=~/wifi-password.txt</code></pre>
+<p>The password is stored in the image on the card, so treat that card like the password itself. Joining a WPA3 network has run on the board; data transfer over the link is being verified. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/wifi-5-plus.md">Wi-Fi guide</a> has every command and what to check when a join does not work.</p>
 <h3>Choices you can bake into the card</h3>
 <div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
 <thead><tr><th>Add to <code>make flash</code></th><th>What it does</th></tr></thead>

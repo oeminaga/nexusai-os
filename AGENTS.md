@@ -264,7 +264,12 @@ Current release state: **release gate open**. See
     on|off` pins every fan-out serial, and the load-time
     `llm_engine::pool_parity_probe` on MoE-primary loads replays one short
     greedy generate pooled vs serial and latches the pool off on any bit
-    divergence, 2026-11-13 — the QEMU gates never exercise the pool, so the
+    divergence, 2026-11-13; since 2026-12-20 a load only REQUESTS it
+    (`pool_parity_request`): the console idle tick runs it after 3 s without
+    a key, a UART byte abandons the run, an inference that comes first runs
+    it whole (`pool_parity_settle` in `infer_with_progress_control_inner`;
+    direct warm verbs do not), verdict via `status_note` = log only, a
+    divergence still printed; board-unverified — the QEMU gates never exercise the pool, so the
     board self-checks), `llm_stage_pack.rs`
     (leaf module: Q4→int8 staging conversion — NEON, bit-exact vs its own
     scalar reference, driven in parallel from `llm_engine::stage_int8_parts`),
@@ -1208,6 +1213,10 @@ Current release state: **release gate open**. See
     leaves `det_*.rs` (tiles, pipeline slots, decode/NMS), glue `det_svc.rs`
     (pump-driven, results withdrawn after 500 ms = AI PAUSED) and the console
     verb `detect on|off|status|bench` (`det_cli.rs`, local console only).
+    `detect app <name>` (2026-12-19, same gate, audited `detect/app`): opens a
+    camera when none is, `detect on` with the one line in
+    `/sandbox/<name>/detect.args`, `app run <name>`, `detect off` (`cli.rs
+    detect_app`; the operator starts detection, a script still cannot).
     Python reads with `cv2.detections()` / `cv2.detect_status()` (`_img`
     natives in `img_ffi.rs`, `try_lock`, read-only: Python never starts or
     stops it).  A detection aid, never a diagnosis.  `make test-detect`.

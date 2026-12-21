@@ -294,6 +294,14 @@ impl Sae {
     }
 
     /// Process the peer's scalar | element and derive KCK, PMK, PMKID.
+    /// Whether `fields` (scalar + element) is the peer commit the keys
+    /// were derived from.
+    pub fn peer_is(&self, fields: &[u8]) -> bool {
+        fields.len() == 96
+            && fields[..32] == self.peer_scalar
+            && self.peer_element.is_some_and(|p| p.0[..] == fields[32..])
+    }
+
     pub fn process_peer(&mut self, fields: &[u8]) -> Result<(), SaeError> {
         if fields.len() != 96 {
             return Err(SaeError::BadCommit);

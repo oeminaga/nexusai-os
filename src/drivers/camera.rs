@@ -1449,6 +1449,58 @@ pub fn read_hdmi_slot() -> Option<HdmiSlot> {
     })
 }
 
+/// [`read_hdmi_slot`] that never waits: ONE status read of a stream that is
+/// already running, and the frame when that read hands one out
+/// (2026-12-20: the live picture is kept moving from the Python VM hook
+/// while an app's script runs, and a hook must not wait for a frame).
+/// `None` = no frame at this instant, or anything the waiting read would
+/// have to repair (no stream yet, another size, an error) - the next
+/// `read_hdmi_slot` does that.
+pub fn read_hdmi_slot_nowait() -> Option<HdmiSlot> {
+    #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
+    {
+        use crate::drivers::hdmi_rx_rk3588::HdmiRxState;
+        // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
+        let s = unsafe { CAMERA.state_mut() };
+        if !s.is_open || s.backend != CameraBackend::Rk3588HdmiRx {
+            return None;
+        }
+        let (w, h) = (s.src_w, s.src_h);
+        let rx = hdmi_rx();
+        if rx.state() != HdmiRxState::Capturing || !take_rk3588_hdmi(false) {
+            return None;
+        }
+        let fmt = rx.format();
+        let pitch = rx.pitch();
+        if fmt.width as usize != w || fmt.height as usize != h || pitch < w * 3 {
+            return None;
+        }
+        let (ring, _) = hdmi_ring(pitch * h)?;
+        let i = rx.stream_poll().ok()??;
+        let phys = *ring.get(i)?;
+        HDMI_FRAMES_OK.fetch_add(1, Ordering::Relaxed);
+        HDMI_LAST_READ_MS.store(crate::kernel::wallclock::monotonic_ms(), Ordering::Relaxed);
+        for (slot, v) in HDMI_LAST_FRAME.iter().zip([phys, pitch, w, h]) {
+            slot.store(v, Ordering::Relaxed);
+        }
+        s.frame_counter = s.frame_counter.wrapping_add(1);
+        s.frames_captured = s.frames_captured.saturating_add(1);
+        VIEW_PHYS.store(phys, Ordering::Relaxed);
+        VIEW_PITCH.store(pitch, Ordering::Relaxed);
+        VIEW_DIMS.store(((w as u64) << 32) | h as u64, Ordering::Relaxed);
+        VIEW_TICKS.store(crate::arch::aarch64::counter_value(), Ordering::Relaxed);
+        VIEW_SEQ.fetch_add(1, Ordering::Release);
+        Some(HdmiSlot {
+            phys,
+            pitch,
+            width: w,
+            height: h,
+        })
+    }
+    #[cfg(not(all(feature = "hdmi-rx", feature = "soc-rk3588")))]
+    None
+}
+
 // The frame `read_hdmi_slot` handed out last, for a second reader that
 // must not read the camera itself (2026-12-19: the detector's `source=view`
 // analyses the picture an app is already showing; the receiver has one

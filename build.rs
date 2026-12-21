@@ -1748,6 +1748,55 @@ fn main() {
     // kernel::netcfg applies this at boot when no saved config exists.  The
     // kernel parses and validates it — an address is configuration, not a
     // secret (SOC2 CC8.1: the value is part of the reviewed build inputs).
+    // Wi-Fi network baked into the image (2026-12-20, owner): `make flash
+    // WIFI_SSID=<name> WIFI_PASSWORD=<password>` (or WIFI_PASSWORD_FILE=<a
+    // file whose first line is the password>) -> drivers::wifi_net::baked,
+    // joined at boot.  The board images use a per-boot filesystem key, so
+    // nothing saved on the device survives a reboot; this does.
+    // SECURITY: the password is stored IN CLEAR in the kernel image on the
+    // boot medium (offline card read: out of scope in SECURITY.md, stated
+    // here all the same).  It goes into a file in OUT_DIR, never into a
+    // `cargo:rustc-env` line or a warning, so no build log carries it.
+    // Layout: [ssid_len u8][ssid][password]; an empty file = nothing baked.
+    for v in [
+        "NEXUSAI_WIFI_SSID",
+        "NEXUSAI_WIFI_PASSWORD",
+        "NEXUSAI_WIFI_PASSWORD_FILE",
+    ] {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
+    {
+        let ssid = std::env::var("NEXUSAI_WIFI_SSID").unwrap_or_default();
+        let mut pass = std::env::var("NEXUSAI_WIFI_PASSWORD").unwrap_or_default();
+        if let Ok(f) = std::env::var("NEXUSAI_WIFI_PASSWORD_FILE") {
+            if !f.is_empty() {
+                println!("cargo:rerun-if-changed={f}");
+                let t = std::fs::read_to_string(&f)
+                    .unwrap_or_else(|e| panic!("NEXUSAI_WIFI_PASSWORD_FILE {f}: {e}"));
+                pass = t.lines().next().unwrap_or("").to_string();
+            }
+        }
+        let mut blob = Vec::new();
+        if !ssid.is_empty() {
+            assert!(ssid.len() <= 32, "WIFI_SSID is longer than 32 bytes");
+            assert!(
+                pass.is_empty() || (8..=128).contains(&pass.len()),
+                "WIFI_PASSWORD must be 8-128 characters (empty = open network)"
+            );
+            blob.push(ssid.len() as u8);
+            blob.extend_from_slice(ssid.as_bytes());
+            blob.extend_from_slice(pass.as_bytes());
+            println!(
+                "cargo:warning=Wi-Fi network baked into the image: ssid={ssid:?}, {}. The image now holds a network credential in clear.",
+                if pass.is_empty() { "no password" } else { "with its password" }
+            );
+        } else {
+            assert!(pass.is_empty(), "WIFI_PASSWORD given without WIFI_SSID");
+        }
+        let out = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR"))
+            .join("wifi_baked.bin");
+        std::fs::write(&out, &blob).expect("write wifi_baked.bin");
+    }
     // Startup app baked into the image (2026-12-13): `make flash
     // STARTUP_APP=<name>` -> kernel::startup_cli::BAKED.  A name only (the
     // app-name rule), never a command line.
@@ -2491,7 +2540,8 @@ fn generate_example_apps(out_dir: &Path) {
     }
     // Data files an example ships next to its main.py (2026-12-19: the
     // stand-in models of hdmi-detect-gui).  Only `*.nxg`, small ones: they
-    // sit in the kernel image.
+    // sit in the kernel image.  And `detect.args`, the detector arguments
+    // the console verb `detect app <name>` starts the app with.
     generated.push_str("];\npub static PY_DATA: &[(&str, &str, &[u8])] = &[\n");
     for name in &names {
         let mut files: Vec<String> = Vec::new();
@@ -2502,7 +2552,7 @@ fn generate_example_apps(out_dir: &Path) {
                     .metadata()
                     .map(|m| m.len() <= 256 * 1024)
                     .unwrap_or(false);
-                if file.ends_with(".nxg") && file.len() <= 32 && small {
+                if (file.ends_with(".nxg") || file == "detect.args") && file.len() <= 32 && small {
                     files.push(file);
                 }
             }

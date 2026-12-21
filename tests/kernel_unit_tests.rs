@@ -86998,6 +86998,9 @@ pub mod wifi_sae;
 #[path = "../src/drivers/wifi_sta.rs"]
 pub mod wifi_sta;
 #[allow(dead_code)]
+#[path = "../src/drivers/wifi_trace.rs"]
+pub mod wifi_trace;
+#[allow(dead_code)]
 #[path = "../src/drivers/wpa2_ccmp.rs"]
 pub mod wpa2_ccmp;
 
@@ -88227,13 +88230,19 @@ mod wifi_sta_tests {
     /// that lists BIP-CMAC-128 (beacon vs message 3).
     #[test]
     fn rsn_group_mgmt_default_compares_equal() {
+        // Since 2026-12-20 `rsn_ie` lists the suite itself (PMKID count 0
+        // + BIP-CMAC-128) when PMF is on; the first 20 body octets are the
+        // form that omits it.
         let (ie, n) = wf::rsn_ie(8, true, true, None);
-        let mut explicit = ie[2..n].to_vec();
-        explicit.extend_from_slice(&[0, 0, 0x00, 0x0f, 0xac, 6]);
-        assert_eq!(wf::parse_rsn(&ie[2..n]), wf::parse_rsn(&explicit));
-        let mut other = ie[2..n].to_vec();
+        let explicit = ie[2..n].to_vec();
+        assert_eq!(explicit[20..], [0, 0, 0x00, 0x0f, 0xac, 6]);
+        let omitted = ie[2..22].to_vec();
+        assert_eq!(wf::parse_rsn(&omitted), wf::parse_rsn(&explicit));
+        let mut other = omitted.clone();
         other.extend_from_slice(&[0, 0, 0x00, 0x0f, 0xac, 11]);
-        assert_ne!(wf::parse_rsn(&ie[2..n]), wf::parse_rsn(&other));
+        assert_ne!(wf::parse_rsn(&omitted), wf::parse_rsn(&other));
+        // Without PMF nothing follows the capabilities.
+        assert_eq!(wf::rsn_ie(2, false, false, None).1, 22);
     }
 
     #[test]

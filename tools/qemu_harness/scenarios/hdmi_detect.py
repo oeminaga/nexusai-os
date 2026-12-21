@@ -137,6 +137,21 @@ def run(kernel, log, cpu_args):
                 need("detect: off" in out, "%s: off" % mode, out)
                 # The app closed the camera on its way out.
                 con.run("camera open", timeout=60)
+            # One command (`detect app <name>`): the detector is started
+            # with the app's own detect.args, the app runs, the detector
+            # is stopped when it ends.
+            con.run("mkdir /sandbox/hdt", timeout=30)
+            for cmd in _write_cmds("/sandbox/hdt/main.py", ["print('HDT-' + 'RAN')"]):
+                con.run(cmd, timeout=60)
+            args = "model=%s source=view run=core score=0.01" % DET
+            for cmd in _write_cmds("/sandbox/hdt/detect.args", [args]):
+                con.run(cmd, timeout=60)
+            out = con.run("detect app hdt", timeout=180)
+            need("detect app: detect on " + args in out, "detect app: says what it starts", out)
+            need("HDT-RAN" in out, "detect app: the app ran", out)
+            need("detect: off" in out, "detect app: detector stopped after the app", out)
+            out = con.run("detect app nosuchapp", timeout=60)
+            need("missing or not one line" in out, "detect app: no detect.args is refused", out)
         finally:
             qmp.close()
         alive = con.run("python -c print('HD-' + 'ALIVE')", timeout=120)

@@ -40,6 +40,7 @@
 
 use crate::arch::aarch64::{clean_data_cache_range, invalidate_data_cache_range};
 use crate::drivers::rtw8852b_fw as fwp;
+use crate::drivers::rtw89_sta as sta;
 use crate::drivers::wifi_rtl8852be::{delay_us, Mmio};
 use alloc::alloc::{alloc_zeroed, Layout};
 
@@ -236,9 +237,21 @@ fn set_diag(d: &Diag) {
 }
 
 const CH12_LEN: usize = 16;
-const ACH0_LEN: usize = 16;
+/// 64, not 16 (2026-12-20).  rtw89 keeps `RTW89_PCI_TXBD_NUM_MAX` BDs and
+/// `RTW89_PCI_TXWD_NUM_MAX` WD pages per data ring (256 / 512 from memory:
+/// pci.h is not in the reference copy); with 16 slots and one report per
+/// poll a burst filled the ring (`busy=`).  64 = the width of the `busy`
+/// word and a full A-MPDU window.  A WD page is now picked from the free
+/// ones (as rtw89's `txwd` pool), no longer tied to the BD index, so one
+/// frame whose report is late does not block the ring.
+const ACH0_LEN: usize = 64;
 const CH8_LEN: usize = 16;
-const RXQ_LEN: usize = 32;
+/// 128, not 32 (2026-12-19): the MAC adds one entry per PPDU it hears
+/// (status reports, 12-39 thousand against about a thousand frames on the
+/// board), so 32 entries filled between two polls on a busy channel and
+/// the chip dropped replies it had already acknowledged.  Linux: 512,
+/// drained by interrupt.
+const RXQ_LEN: usize = 128;
 const RPQ_LEN: usize = 16;
 /// `RTW89_PCI_RX_BUF_SIZE`.
 const RX_BUF: usize = 11454 + 40 + 4;
@@ -255,7 +268,7 @@ struct TxRing {
     buf: *mut u8,
     len: usize,
     wp: u16,
-    busy: u32,
+    busy: u64,
     idx_reg: usize,
 }
 
@@ -923,6 +936,11 @@ pub struct RxStats {
     pub ppdu_sts: u32,
     pub other: u32,
     pub seg_drop: u32,
+    /// Polls that found the hardware RX ring full (the chip had nowhere to
+    /// put the next entry: frames were lost before this driver saw them),
+    /// and the most entries one poll found waiting.
+    pub rx_ring_full: u32,
+    pub rx_ring_peak: u16,
     pub rpp: u32,
     pub rpp_fail: u32,
     /// Status of the last failed release report (rtw89
@@ -933,6 +951,8 @@ pub struct RxStats {
     /// could not be read whether message 2 ever left the chip).
     pub rpp_data: u32,
     pub rpp_data_fail: u32,
+    /// Data slots given back at link down without a release report.
+    pub tx_reclaimed: u32,
     /// Frames queued to ONE receiver (they need an ACK; broadcast probe
     /// requests do not), and received frames addressed to one receiver.
     /// Board 2026-12-19 (`sae-no-answer`): rpp_fail=36 could not be read
@@ -947,6 +967,25 @@ pub struct RxStats {
     /// and how many arrived (`rtw89_phy_c2h_ra_rpt`).
     pub ra_rpt: [u8; 16],
     pub ra_rpts: u32,
+    /// Release-report packets whose descriptor length disagrees with the
+    /// RXBD length (rtw89 walks by the RXBD length; so does this since
+    /// 2026-12-20), and reports that named a slot nobody waited for.
+    pub rpp_len_mismatch: u32,
+    pub rpp_stray: u32,
+    /// Reports with status `RTW89_TX_MACID_DROP` (after a packet drop H2C).
+    pub rpp_dropped: u32,
+    /// TX refused because the BD ring had no free entry (the chip had not
+    /// fetched the earlier ones) - apart from `tx_busy` (no free WD page).
+    pub tx_bd_full: u32,
+    /// Frames handed up with the PPDU status of their own PPDU, and
+    /// without one (status missing, late, or of another PPDU).
+    pub rx_paired: u32,
+    pub rx_unpaired: u32,
+    /// The last PPDU status parsed, whatever frame it described.
+    pub last_physts: Option<fwp::PhySts>,
+    /// `rtwsta_link->avg_rssi`: raw RSSI of PPDUs addressed to this
+    /// station (`rtw89_core_rx_process_phy_ppdu_iter`).
+    pub avg_rssi: sta::RssiEwma,
 }
 
 static mut STATS: RxStats = RxStats {
@@ -959,11 +998,14 @@ static mut STATS: RxStats = RxStats {
     ppdu_sts: 0,
     other: 0,
     seg_drop: 0,
+    rx_ring_full: 0,
+    rx_ring_peak: 0,
     rpp: 0,
     rpp_fail: 0,
     rpp_last_fail: 0,
     rpp_data: 0,
     rpp_data_fail: 0,
+    tx_reclaimed: 0,
     tx_uc: 0,
     rx_uc: 0,
     tx_mgmt: 0,
@@ -972,6 +1014,14 @@ static mut STATS: RxStats = RxStats {
     last_rssi: -100,
     ra_rpt: [0; 16],
     ra_rpts: 0,
+    rpp_len_mismatch: 0,
+    rpp_stray: 0,
+    rpp_dropped: 0,
+    tx_bd_full: 0,
+    rx_paired: 0,
+    rx_unpaired: 0,
+    last_physts: None,
+    avg_rssi: sta::RssiEwma::new(),
 };
 
 fn stats() -> &'static mut RxStats {
@@ -996,9 +1046,12 @@ pub struct RxMeta {
     /// The MAC reported an ICV error (hardware decryption; not used, the
     /// station layer decrypts in software).
     pub icv_err: bool,
-    /// dBm of the most recent PPDU status (rtw89 pairs status and frame by
-    /// ppdu_cnt; here the latest one is used - an approximation).
+    /// dBm: of the frame's own PPDU status when `phy` is `Some` (paired
+    /// by ppdu_cnt, rate, GI/LTF and bandwidth as `rtw89_core_rx_ppdu_
+    /// match`), else of the most recent PPDU status of any frame.
     pub rssi: i8,
+    /// The PPDU status of this frame's PPDU, when one was paired.
+    pub phy: Option<fwp::PhySts>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1007,7 +1060,8 @@ pub enum TxError {
     NotReady,
     /// Frame longer than a TX slot, or shorter than a 802.11 header.
     BadLength,
-    /// The ring slot still waits for its release report.
+    /// No free WD page (every one waits for its release report) or no
+    /// free BD entry.
     Busy,
 }
 
@@ -1025,27 +1079,191 @@ pub fn start_data_path() -> Result<(), TxError> {
     Ok(())
 }
 
-/// Queue a management frame on CH8 at the lowest rate of the band
-/// (`rtw89_core_tx_update_mgmt_info`; hardware sequence number).
-pub fn tx_mgmt(frame: &[u8], band_5g: bool) -> Result<(), TxError> {
-    tx(frame, true, band_5g, 0)
+/// What the TX descriptor takes from the station entry (rtw89 reads these
+/// from `rtwsta_link` / `link_sta` per frame; here the radio glue sets
+/// them at association and clears them at link down).
+#[derive(Clone, Copy, Debug)]
+pub struct TxCfg {
+    /// `rtw89_core_get_mgmt_rate` with a station link: band lowest rate +
+    /// lowest BASIC rate of the BSS.  `None` = the band's lowest rate.
+    pub mgmt_rate: Option<u16>,
+    /// `rtw89_core_get_data_rate`: band lowest + lowest SUPPORTED rate.
+    pub data_lowest: Option<u16>,
+    /// `rtwsta_link->ra.ldpc_cap` / `.stbc_cap`.
+    pub ldpc: bool,
+    pub stbc: bool,
+    /// `link_sta->ht_cap.ampdu_density` (A-MPDU parameters bits 4:2).
+    pub ampdu_density: u8,
+    /// EAPOL at the firmware's own rate, as rtw89 sends it.  Default
+    /// false: the fixed lowest rate (see `tx_data`, board 2026-12-19).
+    pub eapol_fw_rate: bool,
 }
 
-/// Queue a data frame on ACH0 (BE, TID 0; `rtw89_core_tx_update_data_info`
-/// with firmware rate adaptation, lowest retry rate of the band). The
-/// frame is sent as given: protection is the station layer's (software
-/// CCMP), no hardware key.
+impl TxCfg {
+    pub const NONE: TxCfg = TxCfg {
+        mgmt_rate: None,
+        data_lowest: None,
+        ldpc: false,
+        stbc: false,
+        ampdu_density: 0,
+        eapol_fw_rate: false,
+    };
+}
+
+static mut TXCFG: TxCfg = TxCfg::NONE;
+
+/// Set the per-station TX descriptor values (`TxCfg::NONE` at link down).
+pub fn set_tx_cfg(c: TxCfg) {
+    // Safety: single-threaded station-layer path.
+    unsafe { *core::ptr::addr_of_mut!(TXCFG) = c };
+}
+
+pub fn tx_cfg() -> TxCfg {
+    // Safety: single-threaded station-layer path.
+    unsafe { *core::ptr::addr_of!(TXCFG) }
+}
+
+/// Queue a management frame on CH8 at the lowest basic rate
+/// (`rtw89_core_tx_update_mgmt_info`; hardware sequence number).
+pub fn tx_mgmt(frame: &[u8], band_5g: bool) -> Result<(), TxError> {
+    tx(frame, true, band_5g, 0, true, None, false).map(|_| ())
+}
+
+/// Poll the release reports until the chosen rings have no frame in
+/// flight or `max_ms` passed (bounded).  Returns the frames still waiting.
+/// rtw89: `rtw89_ops_flush` -> `rtw89_hci_flush_queues` +
+/// `rtw89_mac_flush_txq`, which wait for the same reports by interrupt.
+pub fn tx_drain(max_ms: u32, data: bool, mgmt: bool) -> u32 {
+    let left = |h: &Hw| {
+        (if data {
+            h.dma.ach0.busy.count_ones()
+        } else {
+            0
+        }) + (if mgmt { h.dma.ch8.busy.count_ones() } else { 0 })
+    };
+    let mut n = 0;
+    for _ in 0..=max_ms.min(1000) * 10 {
+        let Some(h) = hw() else {
+            return 0;
+        };
+        let m = Mmio(h.bar);
+        rpq_poll(&m, &mut h.dma);
+        n = left(h);
+        if n == 0 {
+            break;
+        }
+        delay_us(100);
+    }
+    n
+}
+
+/// Station link down: give the data ring's unreleased slots back.  Board
+/// 2026-12-19: 16 data frames queued during failed joins never got a
+/// release report (`slots_busy=0xffff`), so the ring stayed full and every
+/// later data frame of the boot was refused as busy.  A late report for a
+/// reclaimed slot only clears a bit.  Returns how many were reclaimed.
+///
+/// Since 2026-12-20 the radio first sends the packet drop H2C
+/// (`rtw89_mac_pkt_drop_sta`) and waits with `tx_drain`, so what is left
+/// here is only what the firmware never reported at all.  A WD page given
+/// back this way may still be referenced by the chip; rtw89 only does this
+/// in `rtw89_pci_release_txwd_skb` at a reset.  Accepted: the alternative
+/// is a ring that stays full for the boot.
+pub fn tx_data_reclaim() -> u32 {
+    let Some(h) = hw() else {
+        return 0;
+    };
+    let m = Mmio(h.bar);
+    rpq_poll(&m, &mut h.dma);
+    let n = h.dma.ach0.busy.count_ones();
+    h.dma.ach0.busy = 0;
+    UC_DATA.store(0, core::sync::atomic::Ordering::Relaxed);
+    stats().tx_reclaimed += n;
+    n
+}
+
+/// Queue a data frame on ACH0 (BE queue; `rtw89_core_tx_update_data_info`
+/// with firmware rate adaptation and the station's lowest retry rate from
+/// `set_tx_cfg`). The frame is sent as given: protection is the station
+/// layer's (software CCMP), no hardware key.
 ///
 /// `agg_num` > 0: TID 0 has a TX Block Ack session with that buffer size,
 /// so a QoS data frame of TID 0 is sent as part of an A-MPDU (any other
 /// frame goes out alone).
 pub fn tx_data(frame: &[u8], band_5g: bool, agg_num: u16) -> Result<(), TxError> {
     // QoS data (FC type 2, subtype bit 3) with TID 0 in QoS control.
-    let qos_tid0 = frame.len() >= 26 && frame[0] & 0x8C == 0x88 && frame[24] & 0x0F == 0;
-    tx(frame, false, band_5g, if qos_tid0 { agg_num } else { 0 })
+    let qos = frame.len() >= 26 && frame[0] & 0x8C == 0x88;
+    let qos_tid0 = qos && frame[24] & 0x0F == 0;
+    // EAPOL in the clear (LLC/SNAP + EtherType 0x888E right after the
+    // header) goes out at the fixed lowest rate, like management frames.
+    // Board 2026-12-19: 703 management frames at the fixed rate were all
+    // acknowledged while 22 data frames at the firmware's own rate got no
+    // acknowledgement at all (6 reported failed, 16 never released), so
+    // message 2 of the four-way handshake never reached the access point.
+    // Why the firmware's rate fails is open (TSSI and DPK are not ported;
+    // the RA command is board-unverified).
+    //
+    // 2026-12-20: rtw89 itself sends EAPOL at the firmware's rate and only
+    // marks it (`desc_info->bk`, never aggregated).  The BK mark is set
+    // now; the fixed rate stays the default until a board run shows the
+    // firmware's rate acknowledged - `TxCfg::eapol_fw_rate` is the switch.
+    let llc = usize::from(fwp::hdr_len_80211(frame[0], frame[1]));
+    let eapol = frame[1] & 0x40 == 0
+        && frame.get(llc..llc + 8) == Some(&[0xAA, 0xAA, 0x03, 0, 0, 0, 0x88, 0x8E]);
+    tx(
+        frame,
+        false,
+        band_5g,
+        if qos_tid0 && !eapol { agg_num } else { 0 },
+        eapol && !tx_cfg().eapol_fw_rate,
+        None,
+        eapol,
+    )
+    .map(|_| ())
 }
 
-fn tx(frame: &[u8], mgmt: bool, band_5g: bool, agg_num: u16) -> Result<(), TxError> {
+/// Unicast frames in flight per ring (bit = WD page), and the release
+/// status of each management slot (0xFE = no report yet): `wifi trace`
+/// names the acknowledgement of every unicast frame, `wifi txtest` waits
+/// for one.
+static UC_MGMT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static UC_DATA: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static MGMT_SLOT_STATUS: [core::sync::atomic::AtomicU8; CH8_LEN] =
+    [const { core::sync::atomic::AtomicU8::new(0) }; CH8_LEN];
+
+/// `wifi txtest`: send one management frame at the given hardware rate
+/// (`RTW89_HW_RATE_*`) and wait up to 300 ms for its release report.
+/// `Ok(status)`: 0 = acknowledged, 1 = retry limit (no ACK), others as the
+/// firmware reports them; `Ok(0xFE)` = no report came.
+pub fn tx_test(frame: &[u8], rate: u16) -> Result<u8, TxError> {
+    use core::sync::atomic::Ordering;
+    let slot = tx(frame, true, false, 0, true, Some(rate), false)?;
+    for _ in 0..3000 {
+        let Some(h) = hw() else { break };
+        let m = Mmio(h.bar);
+        rpq_poll(&m, &mut h.dma);
+        if h.dma.ch8.busy & (1 << slot) == 0 {
+            return Ok(MGMT_SLOT_STATUS[slot].load(Ordering::Relaxed));
+        }
+        delay_us(100);
+    }
+    Ok(0xFE)
+}
+
+/// One frame to a TX ring; returns the WD page (= the sequence number its
+/// release report will name).  rtw89 `rtw89_pci_tx_write` ->
+/// `rtw89_pci_txwd_submit` + `rtw89_pci_txbd_submit`: a free WD page from
+/// the pool, the next BD entry if the chip has fetched the one before the
+/// host index wraps onto (`rtw89_pci_get_avail_txbd_num`).
+fn tx(
+    frame: &[u8],
+    mgmt: bool,
+    band_5g: bool,
+    agg_num: u16,
+    fixed_rate: bool,
+    rate: Option<u16>,
+    eapol: bool,
+) -> Result<usize, TxError> {
     let h = hw().ok_or(TxError::NotReady)?;
     if !h.data_on {
         return Err(TxError::NotReady);
@@ -1054,27 +1272,56 @@ fn tx(frame: &[u8], mgmt: bool, band_5g: bool, agg_num: u16) -> Result<(), TxErr
         return Err(TxError::BadLength);
     }
     let m = Mmio(h.bar);
-    let slot = {
+    let free = |h: &Hw| {
         let r = if mgmt { &h.dma.ch8 } else { &h.dma.ach0 };
-        r.wp as usize
+        let id = (!r.busy).trailing_zeros() as usize;
+        (id < r.len).then_some(id)
     };
-    let busy = |h: &Hw| {
-        let r = if mgmt { &h.dma.ch8 } else { &h.dma.ach0 };
-        r.busy & (1 << slot) != 0
-    };
-    if busy(h) {
-        rpq_poll(&m, &mut h.dma);
-        if busy(h) {
-            stats().tx_busy += 1;
-            return Err(TxError::Busy);
+    let slot = match free(h) {
+        Some(s) => s,
+        None => {
+            rpq_poll(&m, &mut h.dma);
+            match free(h) {
+                Some(s) => s,
+                None => {
+                    stats().tx_busy += 1;
+                    return Err(TxError::Busy);
+                }
+            }
         }
-    }
+    };
+    let cfg = tx_cfg();
+    let lowest = if band_5g {
+        fwp::HW_RATE_OFDM6
+    } else {
+        fwp::HW_RATE_CCK1
+    };
+    // Fixed rate: management and (by default) EAPOL at the lowest basic
+    // rate; otherwise `rate` is the lowest retry rate of the firmware's
+    // rate adaptation.
+    let fixed = mgmt || fixed_rate;
+    let the_rate = rate.unwrap_or(if fixed {
+        cfg.mgmt_rate.unwrap_or(lowest)
+    } else {
+        cfg.data_lowest.unwrap_or(lowest)
+    });
+    let is_bmc = frame[4] & 1 != 0;
+    let qos = !mgmt && frame.len() >= 26 && frame[0] & 0x8C == 0x88;
     let r = if mgmt {
         &mut h.dma.ch8
     } else {
         &mut h.dma.ach0
     };
-    // Safety: slot < r.len; buffers sized len * FRAME_BUF / TXWD_PAGE_LEN.
+    // The BD ring holds len - 1 entries (host index == hardware index is
+    // "empty"); the hardware index is IDX[27:16].
+    let bd = r.wp as usize;
+    let hw_idx = ((m.r32(r.idx_reg) >> 16) & 0xFFF) as usize;
+    if (bd + 1) % r.len == hw_idx {
+        stats().tx_bd_full += 1;
+        return Err(TxError::Busy);
+    }
+    // Safety: slot, bd < r.len; buffers sized len * FRAME_BUF /
+    // TXWD_PAGE_LEN / 8.
     unsafe {
         let buf = r.buf.add(slot * FRAME_BUF);
         core::ptr::copy_nonoverlapping(frame.as_ptr(), buf, frame.len());
@@ -1085,13 +1332,16 @@ fn tx(frame: &[u8], mgmt: bool, band_5g: bool, agg_num: u16) -> Result<(), TxErr
             seq: u16::from_le_bytes([frame[22], frame[23]]) >> 4,
             wd_seq: slot as u16,
             dma: buf as u32,
-            rate: if band_5g {
-                fwp::HW_RATE_OFDM6
-            } else {
-                fwp::HW_RATE_CCK1
-            },
-            is_bmc: frame[4] & 1 != 0,
-            agg_num: if frame[4] & 1 != 0 { 0 } else { agg_num },
+            rate: the_rate,
+            is_bmc,
+            agg_num: if is_bmc { 0 } else { agg_num },
+            fixed_rate,
+            hdr_len: fwp::hdr_len_80211(frame[0], frame[1]),
+            tid: if qos { frame[24] & 0x0F } else { 0 },
+            bk: eapol,
+            ldpc: cfg.ldpc && !is_bmc,
+            stbc: cfg.stbc && !is_bmc,
+            ampdu_density: cfg.ampdu_density,
         };
         let mut page = [0u8; fwp::TXWD_PAGE_LEN];
         let n = fwp::txwd_page(&d, &mut page);
@@ -1099,16 +1349,37 @@ fn tx(frame: &[u8], mgmt: bool, band_5g: bool, agg_num: u16) -> Result<(), TxErr
         core::ptr::copy_nonoverlapping(page.as_ptr(), wd, n);
         clean(wd, n);
         // rtw89_pci_txbd_submit: length = WD page, LS, dma = WD page.
-        let e = r.bd.add(slot * 8);
+        let e = r.bd.add(bd * 8);
         (e as *mut u16).write_volatile(n as u16);
         (e.add(2) as *mut u16).write_volatile(1 << 14);
         (e.add(4) as *mut u32).write_volatile(wd as u32);
         clean(e, 8);
     }
     r.busy |= 1 << slot;
-    r.wp = ((slot + 1) % r.len) as u16;
+    r.wp = ((bd + 1) % r.len) as u16;
     m.w16(r.idx_reg, r.wp);
-    if frame[4] & 1 == 0 {
+    {
+        use core::sync::atomic::Ordering;
+        let uc = if mgmt { &UC_MGMT } else { &UC_DATA };
+        if mgmt {
+            MGMT_SLOT_STATUS[slot].store(0xFE, Ordering::Relaxed);
+        }
+        if !is_bmc {
+            uc.fetch_or(1 << slot, Ordering::Relaxed);
+            super::wifi_trace::push(
+                "radio tx",
+                if mgmt { "mgmt queue" } else { "data queue" },
+                [
+                    ("slot", slot as u32),
+                    ("len", frame.len() as u32),
+                    (if fixed { "rate" } else { "fw_rate" }, u32::from(the_rate)),
+                ],
+            );
+        } else {
+            uc.fetch_and(!(1 << slot), Ordering::Relaxed);
+        }
+    }
+    if !is_bmc {
         stats().tx_uc += 1;
     }
     if mgmt {
@@ -1116,7 +1387,91 @@ fn tx(frame: &[u8], mgmt: bool, band_5g: bool, agg_num: u16) -> Result<(), TxErr
     } else {
         stats().tx_data += 1;
     }
-    Ok(())
+    Ok(slot)
+}
+
+/// One received frame waiting for the PPDU status of its PPDU
+/// (`rtw89_core_rx_to_mac80211` is deferred the same way: rtw89 queues the
+/// frames of the current ppdu_cnt in `ppdu_sts.rx_queue` and hands them up
+/// when the status arrives or a frame of another PPDU does,
+/// `rtw89_core_rx`).  ONE frame here: of an A-MPDU only the last subframe
+/// is paired, the earlier ones go up with the previous status - the same
+/// AP a few milliseconds earlier.
+const HOLD_MAX: usize = 2400;
+
+struct Hold {
+    buf: [u8; HOLD_MAX],
+    len: usize,
+    d: Option<fwp::RxDesc>,
+    /// Polls this frame has waited (bounded: handed up at the end of the
+    /// poll after the one that received it).
+    polls: u8,
+}
+
+static mut HOLD: Hold = Hold {
+    buf: [0; HOLD_MAX],
+    len: 0,
+    d: None,
+    polls: 0,
+};
+
+fn hold() -> &'static mut Hold {
+    // Safety: single-threaded station-layer path.
+    unsafe { &mut *core::ptr::addr_of_mut!(HOLD) }
+}
+
+fn hand_up(
+    deliver: &mut dyn FnMut(&[u8], &RxMeta),
+    body: &[u8],
+    d: &fwp::RxDesc,
+    phy: Option<fwp::PhySts>,
+) {
+    let st = stats();
+    if phy.is_some() {
+        st.rx_paired += 1;
+    } else {
+        st.rx_unpaired += 1;
+    }
+    deliver(
+        body,
+        &RxMeta {
+            rate: d.data_rate,
+            rssi: phy.map_or(st.last_rssi, |p| p.dbm()),
+            a1_match: d.a1_match,
+            icv_err: d.icv_err,
+            phy,
+        },
+    );
+}
+
+/// Hand the held frame up, with `phy` when its status came.
+fn hold_flush(deliver: &mut dyn FnMut(&[u8], &RxMeta), phy: Option<fwp::PhySts>) -> usize {
+    let h = hold();
+    let Some(d) = h.d.take() else {
+        return 0;
+    };
+    hand_up(deliver, &h.buf[..h.len], &d, phy);
+    1
+}
+
+/// The most recent PPDU status (of any frame heard), for `wifi hw` and the
+/// tracking hooks (CFO, DIG).  No MMIO.
+pub fn last_physts() -> Option<fwp::PhySts> {
+    stats().last_physts
+}
+
+/// `ewma_rssi_read(&rtwsta_link->avg_rssi)`: raw average RSSI (0.5 dB
+/// steps above -110 dBm) of the PPDUs addressed to this station since
+/// `avg_rssi_reset`; `None` before the first one.
+pub fn avg_rssi_raw() -> Option<u8> {
+    let a = stats().avg_rssi;
+    a.is_set().then(|| a.read())
+}
+
+/// A new station entry starts with an empty average (`rtw89_core_sta_link_
+/// add`: `ewma_rssi_init`).
+pub fn avg_rssi_reset() {
+    stats().avg_rssi.reset();
 }
 
 /// Poll both RX rings once: release reports free TX slots, C2H are
@@ -1131,6 +1486,15 @@ pub fn rx_poll(deliver: &mut dyn FnMut(&[u8], &RxMeta)) -> usize {
     let m = Mmio(h.bar);
     rpq_poll(&m, &mut h.dma);
     let mut n = 0;
+    let (waiting, cap) = rx_ring_waiting(&m, &h.dma.rxq);
+    if waiting > stats().rx_ring_peak {
+        stats().rx_ring_peak = waiting;
+    }
+    // The ring holds at most len - 1 entries (host index == hw index is
+    // "empty"), so len - 1 waiting means the chip was stopped.
+    if waiting + 1 >= cap {
+        stats().rx_ring_full += 1;
+    }
     rx_ring_poll(&m, &mut h.dma.rxq, &mut |b| {
         let Some(d) = fwp::parse_rxdesc(b) else {
             stats().other += 1;
@@ -1147,27 +1511,64 @@ pub fn rx_poll(deliver: &mut dyn FnMut(&[u8], &RxMeta)) -> usize {
                 if body.len() >= 10 && body[4] & 1 == 0 {
                     stats().rx_uc += 1;
                 }
-                n += 1;
-                deliver(
-                    body,
-                    &RxMeta {
-                        rate: d.data_rate,
-                        rssi: stats().last_rssi,
-                        a1_match: d.a1_match,
-                        icv_err: d.icv_err,
-                    },
-                );
+                // A frame of another PPDU (or a second one of the same)
+                // ends the wait of the held one: order is kept.
+                n += hold_flush(deliver, None);
+                // rtw89_core_rx: only frames with the long descriptor
+                // (management and data) are paired with a status.
+                let ctrl = body.first().is_some_and(|fc| fc & 0x0C == 0x04);
+                if d.long && !ctrl && body.len() <= HOLD_MAX {
+                    let h = hold();
+                    h.buf[..body.len()].copy_from_slice(body);
+                    h.len = body.len();
+                    h.d = Some(d);
+                    h.polls = 0;
+                } else {
+                    hand_up(deliver, body, &d, None);
+                    n += 1;
+                }
             }
             fwp::RX_TYPE_C2H => c2h(body),
             fwp::RX_TYPE_PPDU_STAT => {
                 stats().ppdu_sts += 1;
-                if let Some(r) = fwp::ppdu_rssi(body, d.mac_info_valid) {
-                    stats().last_rssi = r;
+                // `.to_self = desc_ppdu->addr1_match` (core.c:4055).
+                let Some(p) = fwp::parse_physts(body, d.mac_info_valid, d.data_rate, d.a1_match)
+                else {
+                    return;
+                };
+                let st = stats();
+                st.last_physts = Some(p);
+                st.last_rssi = p.dbm();
+                // rtw89_core_rx_process_phy_ppdu_iter (the macid of the
+                // one station is 0; a status of a frame to this address
+                // can only be the AP's while a link is up, and the radio
+                // resets the average at every association).
+                if d.a1_match {
+                    st.avg_rssi.add(p.rssi_avg);
+                }
+                // rtw89_core_rx_ppdu_match.
+                let same = hold().d.is_some_and(|f| {
+                    f.ppdu_cnt == d.ppdu_cnt
+                        && f.data_rate == d.data_rate
+                        && f.gi_ltf == d.gi_ltf
+                        && f.bw == d.bw
+                });
+                if same {
+                    n += hold_flush(deliver, Some(p));
                 }
             }
             _ => stats().other += 1,
         }
     });
+    // Bounded hold: a frame whose status did not come in the poll that
+    // received it nor in the next one goes up without it.
+    if hold().d.is_some() {
+        if hold().polls >= 1 {
+            n += hold_flush(deliver, None);
+        } else {
+            hold().polls += 1;
+        }
+    }
     n
 }
 
@@ -1198,34 +1599,67 @@ fn c2h(b: &[u8]) {
 
 /// RPQ: each buffer holds an RX descriptor of type TX_REL_HOST followed
 /// by 4-byte RPP entries (`rtw89_pci_release_tx_skbs`).
+///
+/// 2026-12-20, against pci.c:644-690: rtw89 walks from the end of the RX
+/// descriptor to the RXBD length (`offset + rpp_size <= rx_info->len`) and
+/// never reads the descriptor's `pkt_size`.  This walked to `pkt_size`;
+/// whether the two ever differ on this firmware is not known (a report
+/// beyond `pkt_size` would have been a slot that "never released", which
+/// the board showed) - `len_mismatch` in `wifi hw` counts it.  A report for a page nobody waits for is counted and
+/// otherwise ignored (rtw89 warns and drops it too:
+/// `rtw89_pci_release_rpp`, "page not transmitted").
 fn rpq_poll(m: &Mmio, dma: &mut Dma) {
     let (ach0, ch8) = (&mut dma.ach0, &mut dma.ch8);
     rx_ring_poll(m, &mut dma.rpq, &mut |b| {
-        let Some(d) = fwp::parse_rxdesc(b) else {
+        let Some(d) = fwp::parse_rxdesc_hdr(b) else {
             return;
         };
+        if d.payload + d.pkt_size != b.len() {
+            stats().rpp_len_mismatch += 1;
+        }
         let mut o = d.payload;
-        while o + 4 <= d.payload + d.pkt_size {
+        while o + 4 <= b.len() {
             let dw = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            o += 4;
             let (seq, status, qsel) = fwp::rpp(dw);
+            let mgmt = qsel == fwp::QSEL_B0_MGMT;
+            let r = if mgmt { &mut *ch8 } else { &mut *ach0 };
+            if usize::from(seq) >= r.len || r.busy & (1 << seq) == 0 {
+                stats().rpp_stray += 1;
+                continue;
+            }
             stats().rpp += 1;
             if status != 0 {
                 stats().rpp_fail += 1;
                 stats().rpp_last_fail = status;
             }
-            let r = if qsel == fwp::QSEL_B0_MGMT {
-                &mut *ch8
-            } else {
+            if status == fwp::TX_MACID_DROP {
+                stats().rpp_dropped += 1;
+            }
+            if !mgmt {
                 stats().rpp_data += 1;
                 if status != 0 {
                     stats().rpp_data_fail += 1;
                 }
-                &mut *ach0
-            };
-            if usize::from(seq) < r.len {
-                r.busy &= !(1 << seq);
             }
-            o += 4;
+            use core::sync::atomic::Ordering;
+            r.busy &= !(1 << seq);
+            if mgmt {
+                MGMT_SLOT_STATUS[usize::from(seq)].store(status, Ordering::Relaxed);
+            }
+            let uc = if mgmt { &UC_MGMT } else { &UC_DATA };
+            if uc.fetch_and(!(1 << seq), Ordering::Relaxed) & (1 << seq) != 0 {
+                super::wifi_trace::note2(
+                    if status == 0 {
+                        "radio ack"
+                    } else {
+                        "radio NO-ACK"
+                    },
+                    if mgmt { "mgmt queue" } else { "data queue" },
+                    ("slot", u32::from(seq)),
+                    ("status", u32::from(status)),
+                );
+            }
         }
     });
 }
@@ -1235,6 +1669,14 @@ fn rpq_poll(m: &Mmio, dma: &mut Dma) {
 /// rxbd_info) to `f`, then return the entries (host index = IDX[15:0]).
 /// Multi-segment frames cannot occur with an `RX_BUF` buffer for the
 /// sizes this MAC receives; they are dropped and counted if they do.
+/// Entries the chip has filled and this driver has not read, and the ring
+/// length.
+fn rx_ring_waiting(m: &Mmio, r: &RxRing) -> (u16, u16) {
+    let hw_idx = ((m.r32(r.idx_reg) >> 16) & 0xFFF) as u16;
+    let len = r.len as u16;
+    ((hw_idx + len - r.rp) % len, len)
+}
+
 fn rx_ring_poll(m: &Mmio, r: &mut RxRing, f: &mut dyn FnMut(&[u8])) {
     let hw_idx = ((m.r32(r.idx_reg) >> 16) & 0xFFF) as u16;
     let mut moved = false;
@@ -1244,8 +1686,16 @@ fn rx_ring_poll(m: &Mmio, r: &mut RxRing, f: &mut dyn FnMut(&[u8])) {
         // Safety: buf is RX_BUF bytes, just invalidated.
         let b = unsafe { core::slice::from_raw_parts(buf, RX_BUF) };
         let (fs, ls, len, _tag) = fwp::rxbd_info(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        if fs && ls && 4 + usize::from(len) <= RX_BUF {
-            f(&b[4..4 + usize::from(len)]);
+        // `rx_info->len` counts from the start of the buffer, the 4-byte
+        // rxbd_info included (rtw89_pci_rxbd_deliver_skbs copies
+        // `rx_info->len - offset` bytes from `data + offset`, where
+        // `offset` already holds those 4 bytes).  Until 2026-12-20 this
+        // passed 4 bytes beyond the write; harmless while every reader
+        // stopped at the descriptor's `pkt_size`, but the report ring now
+        // walks to the end of this slice as rtw89 does, where 4 bytes too
+        // many would be one stale report of an earlier packet.
+        if fs && ls && (4..=RX_BUF).contains(&usize::from(len)) {
+            f(&b[4..usize::from(len)]);
         } else {
             stats().seg_drop += 1;
         }
@@ -1323,7 +1773,7 @@ pub fn report(uart: &mut crate::drivers::uart::Uart) {
     s.clear();
     let _ = write!(
         s,
-        "wifi hw: rx c2h={} last=cat{}/class{}/func{}/len{} wifi={} unicast={} crc_err={} ppdu_sts={} other={} seg_drop={} | tx mgmt={} data={} unicast={} busy={} rpp={} rpp_fail={} last_fail_status={} data_path={}",
+        "wifi hw: rx c2h={} last=cat{}/class{}/func{}/len{} wifi={} unicast={} crc_err={} ppdu_sts={} other={} seg_drop={} ring_full={} ring_peak={}/{} | tx mgmt={} data={} unicast={} busy={} rpp={} rpp_fail={} last_fail_status={} data_path={}",
         st.c2h,
         st.c2h_last.0,
         st.c2h_last.1,
@@ -1335,6 +1785,9 @@ pub fn report(uart: &mut crate::drivers::uart::Uart) {
         st.ppdu_sts,
         st.other,
         st.seg_drop,
+        st.rx_ring_full,
+        st.rx_ring_peak,
+        RXQ_LEN,
         st.tx_mgmt,
         st.tx_data,
         st.tx_uc,
@@ -1352,9 +1805,10 @@ pub fn report(uart: &mut crate::drivers::uart::Uart) {
         s.clear();
         let _ = write!(
             s,
-            "wifi hw: tx data queue rpp={} rpp_fail={} slots_busy=0x{:04x} idx=0x{:08x} | mgmt slots_busy=0x{:04x} idx=0x{:08x} | ctn_txen=0x{:04x}",
+            "wifi hw: tx data queue rpp={} rpp_fail={} reclaimed={} slots_busy=0x{:016x} idx=0x{:08x} | mgmt slots_busy=0x{:04x} idx=0x{:08x} | ctn_txen=0x{:04x}",
             st.rpp_data,
             st.rpp_data_fail,
+            st.tx_reclaimed,
             h.dma.ach0.busy,
             m.r32(R_AX_ACH0_TXBD_IDX),
             h.dma.ch8.busy,
@@ -1363,6 +1817,37 @@ pub fn report(uart: &mut crate::drivers::uart::Uart) {
         );
         uart.write_line(&s);
     }
+    s.clear();
+    let _ = write!(
+        s,
+        "wifi hw: tx reports stray={} len_mismatch={} dropped={} bd_full={} | rx paired={} unpaired={} avg_rssi_raw={} last_ppdu=",
+        st.rpp_stray,
+        st.rpp_len_mismatch,
+        st.rpp_dropped,
+        st.tx_bd_full,
+        st.rx_paired,
+        st.rx_unpaired,
+        if st.avg_rssi.is_set() {
+            i32::from(st.avg_rssi.read())
+        } else {
+            -1
+        },
+    );
+    match st.last_physts {
+        Some(p) => {
+            let _ = write!(
+                s,
+                "{} dBm (A {} B {}) cfo={:?} ie_map={}",
+                p.dbm(),
+                p.path_dbm(0),
+                p.path_dbm(1),
+                p.cfo,
+                p.ie_map
+            );
+        }
+        None => s.push_str("none"),
+    }
+    uart.write_line(&s);
     if st.c2h_log_len > 0 {
         s.clear();
         s.push_str("wifi hw: fw log: ");

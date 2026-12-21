@@ -3824,7 +3824,11 @@ pub fn compose_blit_context_create(
         super::mmu::memattr(),
     )?;
     let gen = super::mmu::AS1_PROGRAM_GENERATION.load(core::sync::atomic::Ordering::Acquire);
-    uart.write_line("mali: compose-blit context created (src + dst set, one mapping)");
+    // Log, not console (owner 2026-12-20): a routine line that landed on the
+    // operator's prompt; `console notices on` shows it again.
+    crate::kernel::console_log::status_note(
+        "mali: compose-blit context created (src + dst set, one mapping)",
+    );
 
     Ok(ComposeBlitContext {
         base,

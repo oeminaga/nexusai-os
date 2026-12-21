@@ -2,7 +2,7 @@
 //!
 //! `detect on model=<path> [source=camera|hdmi|view|synth4k|synth1080] [run=inline|core] [tiles=K]
 //! [score=0.25] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status
-//! | bench [frames] | caption`
+//! | bench [frames] | caption | app <name>`
 //!
 //! `caption` prints the newest generated text (txt layer) on the LOCAL
 //! console only, through `Uart::write_echo` - the untee'd path, so the text
@@ -25,7 +25,61 @@ use super::det_decode::SCORE_MIN;
 use super::det_svc::{self, Config, Source, DEFAULT_TILES};
 use crate::drivers::uart::Uart;
 
-const USAGE: &str = "detect: usage detect on model=<path> [source=camera|hdmi|view|synth4k|synth1080] [run=inline|core] [tiles=1..16] [score=0..1] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status | bench [frames] | caption";
+const USAGE: &str = "detect: usage detect on model=<path> [source=camera|hdmi|view|synth4k|synth1080] [run=inline|core] [tiles=1..16] [score=0..1] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status | bench [frames] | caption | app <name>";
+
+/// `detect app <name>` (2026-12-19, owner: the AI example as ONE command):
+/// the gate and the arguments.  The app's own `/sandbox/<name>/detect.args`
+/// holds what would follow `detect on`; the caller (`cli.rs`, which can
+/// run commands) opens a camera, starts the detector with them, runs the
+/// app and stops the detector when the app ends.  It is the OPERATOR who
+/// starts detection here, with the same gate as `detect on` - a script
+/// still cannot.  `None` = refused (said and, for the gate, audited).
+pub fn app_args(
+    name: &str,
+    uart: &mut Uart,
+    local_console: bool,
+    principal: u32,
+) -> Option<alloc::string::String> {
+    let human = local_console
+        && !super::python::script_origin_is_agent()
+        && !crate::drivers::uart::is_intercept_active();
+    if !human {
+        audit_log(
+            principal,
+            AuditAction::Detect,
+            "detect/app",
+            AuditResult::Denied,
+            0,
+        );
+        uart.write_line("detect app: refused - local console only");
+        return None;
+    }
+    let ok_name = !name.is_empty()
+        && name.len() <= 24
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !ok_name {
+        uart.write_line("detect app: usage detect app <app name>");
+        return None;
+    }
+    let path = format!("/sandbox/{name}/detect.args");
+    let mut buf = [0u8; 512];
+    let text = match super::fs::read_file_path(&path, &mut buf) {
+        Ok(n) if n < buf.len() => core::str::from_utf8(&buf[..n]).ok(),
+        _ => None,
+    };
+    let line = text
+        .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
+        .filter(|l| l.bytes().all(|b| (0x20..0x7F).contains(&b) && b != b';'));
+    let Some(line) = line else {
+        uart.write_line(&format!(
+            "detect app: {path} missing or not one line of `detect on` arguments"
+        ));
+        return None;
+    };
+    Some(alloc::string::String::from(line))
+}
 
 pub fn handle(args: &str, uart: &mut Uart, local_console: bool, principal: u32) {
     let args = args.trim();

@@ -11,6 +11,9 @@ are not built. Status: tested on the host against OpenSSL only
 (`tests/wifi_eap_tests.rs`). It has not joined a real Enterprise network or
 run against FreeRADIUS or NPS, and it has not run on the board.
 
+For a network with only a password, and for joining at every boot, see
+[wifi-5-plus.md](wifi-5-plus.md).
+
 ## Before you start
 
 1. **Set the clock.** The RADIUS server's certificate is checked against the

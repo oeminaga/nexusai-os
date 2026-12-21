@@ -172,7 +172,7 @@ features = f"""
  ("Servers and clients", "HTTPS on 8443, gRPC client and server, HTTP/2, an HTTP/3 client, outbound HTTPS with certificate pinning, and cloud mounts for GCS, S3 and OneDrive.", "5b"),
  ("Redundancy group", "two or more devices on one Ethernet network elect one leader with a Raft-style protocol over authenticated messages; only the leader owns the service address, the medical listeners and the screen, and a standby takes over when the leader stops answering. Vendor boards with dual hardware can add a reset line and an alive line so the takeover does not wait for the old leader&rsquo;s lease. Two boards cannot be told apart if they start at the same instant with the same member number. See the " + L("docs/development/redundancy-group.md", "redundancy guide") + ".", "qemu"),
  ("Two 2.5 Gb Ethernet ports on the Orange Pi 5 Plus", "both RTL8125B ports are started and the link fails over from one to the other; <code>net status</code> shows both. Built into the 5 Plus image and not yet verified on the board.", "unv"),
- ("Wi-Fi on the Orange Pi 5 Plus", "a station driver for the board&rsquo;s RTL8852BE card with WPA3-Personal, Enhanced Open, protected management frames, downgrade protection and WPA2/3-Enterprise (EAP-TLS and PEAP). Tested on the host, including against <code>openssl s_server</code>; joining a network on the board is not verified yet. See the " + L("docs/development/wifi-enterprise.md", "enterprise Wi-Fi guide") + ".", "unv"),
+ ("Wi-Fi on the Orange Pi 5 Plus", "a station driver for the board&rsquo;s RTL8852BE card with WPA3-Personal, Enhanced Open, protected management frames, downgrade protection and WPA2/3-Enterprise (EAP-TLS and PEAP). It prefers a 5 GHz access point, and a network given to the flash command is joined at every boot. Joining a WPA3 network has run on the board; data transfer over the link and the Enterprise modes are not verified there yet. See the " + L("docs/development/wifi-5-plus.md", "Wi-Fi guide") + " and the " + L("docs/development/wifi-enterprise.md", "enterprise Wi-Fi guide") + ".", "unv"),
  ("Bluetooth Low Energy", "the device acts as a BLE central with a GATT client: scan, connect, pair with LE Secure Connections only, read, write and subscribe, from the <code>bt</code> command and the Python <code>bluetooth</code> module. Off at boot until an Admin switches it on; a script can never pair. Tested against a simulated controller; the USB transport for the 5 Plus is written and has not run on a board. See the " + L("docs/development/bluetooth.md", "Bluetooth guide") + ".", "qemu"),
  ("Cellular and eSIM", "drivers and register maps exist but there is no data path yet.", "scaf"),
 ])}
@@ -193,7 +193,7 @@ features = f"""
  ("Other NPUs", "Hailo, Ethos-U, NVIDIA and TI TIDL have register maps only.", "scaf"),
  ("Camera and capture", "USB cameras are supported: plug in a webcam or an HDMI capture dongle (USB Video Class) and <code>camera stream</code> shows the live picture. <code>camera modes</code> lists what the camera offers and <code>camera usb &lt;WxH&gt; [fps]</code> picks the resolution and frame rate. MJPEG frames are decoded by the RK3588 hardware JPEG decoder and scaled by RGA. Scripts read frames with <code>import camera</code>, and NXUI windows show them in the <code>camera</code> widget.", "5b"),
  ("HDMI input on the Orange Pi 5 Plus", "the board&rsquo;s HDMI input is a camera source up to 3840x2160 at 60 Hz: <code>camera hdmi</code> opens it and <code>camera stream</code> shows it on the HDMI output, and the screen follows the input&rsquo;s mode (<code>camera follow</code>). Python reads it with <code>import camera</code>.", "5b"),
- ("Drawing over the live picture", "an NXUI <code>camera src=live</code> widget or a whole-screen <code>gui.LiveView</code> shows the open camera, and a script draws rectangles, lines and text over it with <code>app.overlay()</code>. The <code>hdmi-overlay</code> and <code>hdmi-detect-gui</code> examples show it; <code>detect on source=view</code> analyses the frames the app is showing, with the models on a worker core. Checked under QEMU with a test pattern.", "qemu"),
+ ("Drawing over the live picture", "an NXUI <code>camera src=live</code> widget or a whole-screen <code>gui.LiveView</code> shows the open camera, and a script draws rectangles, lines and text over it with <code>app.overlay()</code>. The <code>hdmi-overlay</code> and <code>hdmi-detect-gui</code> examples show it; <code>detect on source=view</code> analyses the frames the app is showing, with the models on a worker core. Runs on RK3588 with a real HDMI input; the QEMU test uses a test pattern.", "5b"),
  ("Audio output", "a headphone-jack driver for the board's codec (ES8388 on the Orange Pi 5B, ES8316 on the other RK3588 boards); <code>say probe</code> checks the codec and <code>say tone</code> plays a 440 Hz test tone.", "impl"),
  ("Text-to-speech", "<code>say &lt;text&gt;</code> speaks through the headphone jack with an on-device neural voice (a Piper/VITS voice converted to an <code>.nxtts</code> pack), with no cloud call. The 5B full image stages the voice pack when one is built; board verification is pending.", "impl"),
  ("Speech-to-text and voice turns", "local Whisper-tiny English transcription with <code>listen</code> and <code>audio.listen()</code>; <code>audio.talk()</code> connects listening, the selected LLM and on-device speech. WAV and in-memory PCM are accepted, and remote model use requires an explicit opt-in. See the " + L("docs/python_api/audio.md", "audio API") + ". Board verification is pending.", "impl"),
@@ -295,7 +295,7 @@ roadmap = f"""
 <h2>Next: breadth and depth</h2>
 <ul>
 <li><strong>Board verification:</strong> much of the newest work has run only on a host or in QEMU. Each of these needs its board run: speech-to-text, text-to-speech and the microphone; signed loadable drivers and plug and play; the read-only USB drive and MTP export; signed agent packages and approvals; the client access policy from the signed certificate bundle; real-time detection and the live video pane; the redundancy group; signed management profiles; Python <code>asyncio</code> during a model answer.</li>
-<li><strong>Networking:</strong> IPv6; board verification of Wi-Fi and Bluetooth on the Orange Pi 5 Plus; a cellular data path; egress controls.</li>
+<li><strong>Networking:</strong> IPv6; data transfer over Wi-Fi and board verification of Bluetooth on the Orange Pi 5 Plus; a cellular data path; egress controls.</li>
 <li><strong>Storage:</strong> an integrity tag on file data, a board run of the filesystem checker, stronger audit-log durability.</li>
 <li><strong>Medical protocols:</strong> runs against external interoperability suites and real peer devices; HL7 forwarding to other systems; DICOM retrieval (C-MOVE, C-GET) and worklist procedure-step updates; 11073 over USB and Bluetooth.</li>
 <li><strong>Device management:</strong> a server and network check-in for management profiles, which today arrive as signed files.</li>
@@ -420,6 +420,7 @@ def news(title, body, k, href, cta, href2=None, cta2=None):
     return f'<article><h3>{title}</h3><p>{body}</p><p class="nfoot">{tag(k)} <a href="{href}">{cta}</a>{more}</p></article>'
 
 _NEWS = [
+ news("Wi-Fi joins a network on the Orange Pi 5 Plus", "The board&rsquo;s own Wi-Fi card found a WPA2/WPA3 network and completed a WPA3 join on hardware. Type <code>wifi connect</code> on the console, or give the network to the flash command and the board joins at every boot. Data transfer over the link is the next thing to verify.", "unv", "get-started.html#orangepi-5-plus-wifi", "Connect to Wi-Fi", R + "docs/development/wifi-5-plus.md", "Wi-Fi guide"),
  news("Runs on the Orange Pi 5 Plus", "NexusAI OS now boots on the Orange Pi 5 Plus from an SD card. The loader in the board&rsquo;s SPI flash starts it when the card is in, and the system on the eMMC starts when it is out. One command builds and writes the card, with the same models as the Orange Pi 5B.", "5b", "get-started.html#orangepi-5-plus", "Write the card"),
  news("HDMI input up to 4K60, with your drawing on top", "On the Orange Pi 5 Plus the HDMI input is a camera: <code>camera stream</code> shows a 3840x2160, 60 Hz source on the HDMI output and the screen follows the input&rsquo;s mode. An NXUI window or a Python app can draw boxes, lines and text over the live picture.", "5b", R + "docs/gui/nxui.md", "NXUI reference"),
  news("An agent that tries again", "After a failed step the agent can plan the rest again or go one step per model call, within budgets you set, and it holds a new changing step for a typed yes. It is off by default, and a bench measures it with a real model. Agents in a package can follow playbooks and pass messages over channels.", "qemu", R + "docs/development/agent-harness.md", "Agent harness guide"),
@@ -593,6 +594,40 @@ HOME_JS = r"""<script>
 })();
 </script>"""
 
+FIG_LIVE = """<figure class="fig">
+<svg viewBox="0 0 640 322" role="img" aria-labelledby="fl-t fl-d">
+<title id="fl-t">4K video with AI on top</title>
+<desc id="fl-d">Two paths. The picture path takes every frame from the HDMI input to the HDMI output. The AI path copies the same frames, runs a vision model on other processor cores and draws its results in a separate layer that the display hardware puts over the picture. The picture path never waits for the AI path.</desc>
+<defs>
+<marker id="fl-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker>
+<marker id="fl-b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path class="ah ai" d="M0 0L10 5L0 10z"/></marker>
+</defs>
+<rect class="layer" x="20" y="14" width="600" height="88" rx="8"/>
+<text class="lt" x="34" y="36">Picture path: every frame goes straight to the screen</text>
+<rect class="box" x="34" y="46" width="128" height="44" rx="5"/><text class="bt" x="98" y="65">HDMI input</text><text class="st" x="98" y="81">3840x2160, 60 Hz</text>
+<rect class="box" x="182" y="46" width="128" height="44" rx="5"/><text class="bt" x="246" y="65">Frame in memory</text><text class="st" x="246" y="81">captured once</text>
+<rect class="box" x="330" y="46" width="128" height="44" rx="5"/><text class="bt" x="394" y="65">Hardware copy</text><text class="st" x="394" y="81">then a page flip</text>
+<rect class="box" x="478" y="46" width="128" height="44" rx="5"/><text class="bt" x="542" y="65">HDMI output</text><text class="st" x="542" y="81">picture + drawing</text>
+<path class="arrow flow" marker-end="url(#fl-a)" d="M163 68h15"/><path class="arrow flow" marker-end="url(#fl-a)" d="M311 68h15"/><path class="arrow flow" marker-end="url(#fl-a)" d="M459 68h15"/>
+<path class="arrow ai flow slow" marker-end="url(#fl-b)" d="M246 91v77"/>
+<text class="nt" x="256" y="125">same frames, copied</text>
+<path class="arrow ai flow slow" marker-end="url(#fl-b)" d="M542 169v-77"/>
+<text class="nt end" x="532" y="125">laid over the picture</text>
+<rect class="layer" x="20" y="140" width="600" height="88" rx="8"/>
+<text class="lt" x="34" y="162">AI path: other processor cores, at its own pace</text>
+<rect class="box ai" x="182" y="172" width="128" height="44" rx="5"/><text class="bt" x="246" y="191">Small copy</text><text class="st" x="246" y="207">fits the model</text>
+<rect class="box ai" x="330" y="172" width="128" height="44" rx="5"/><text class="bt" x="394" y="191">Vision model</text><text class="st" x="394" y="207">boxes, masks</text>
+<rect class="box ai" x="478" y="172" width="128" height="44" rx="5"/><text class="bt" x="542" y="191">Drawing layer</text><text class="st" x="542" y="207">its own plane</text>
+<path class="arrow ai flow slow" marker-end="url(#fl-b)" d="M311 194h15"/><path class="arrow ai flow slow" marker-end="url(#fl-b)" d="M459 194h15"/>
+<rect class="layer l1" x="20" y="240" width="600" height="70" rx="8"/>
+<text class="lt" x="34" y="275">Picture frames</text>
+<rect class="ptick" x="150" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="165" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="180" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="195" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="210" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="225" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="240" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="255" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="270" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="285" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="300" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="315" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="330" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="345" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="360" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="375" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="390" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="405" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="420" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="435" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="450" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="465" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="480" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="495" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="510" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="525" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="540" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="555" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="570" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="585" y="266" width="7" height="10" rx="1.5"/><rect class="ptick" x="600" y="266" width="7" height="10" rx="1.5"/>
+<text class="lt" x="34" y="299">AI results</text>
+<rect class="aitick" x="165" y="290" width="46" height="10" rx="2"/><rect class="aitick" x="243" y="290" width="46" height="10" rx="2"/><rect class="aitick" x="321" y="290" width="46" height="10" rx="2"/><rect class="aitick" x="399" y="290" width="46" height="10" rx="2"/><rect class="aitick" x="477" y="290" width="46" height="10" rx="2"/><rect class="aitick" x="555" y="290" width="46" height="10" rx="2"/>
+</svg>
+<figcaption>Figure 2. The picture and the model run side by side. A slow model makes the drawing arrive later; it never slows the picture.</figcaption>
+</figure>"""
+
 index2 = f"""
 <section class="hero">
 <div>
@@ -605,7 +640,7 @@ index2 = f"""
 {DISPLAY}
 </section>
 
-<nav class="toc" aria-label="On this page"><a href="#inside">What is inside</a> <a href="#architecture">Architecture</a> <a href="#speed">Speed</a> <a href="#watch">Videos</a> <a href="#makers">Device makers</a> <a href="#patient-data">Patient data</a> <a href="#new">What&rsquo;s new</a> <a href="#boards">Boards</a> <a href="#open-source">Community</a> <a href="#join">Join</a></nav>
+<nav class="toc" aria-label="On this page"><a href="#inside">What is inside</a> <a href="#architecture">Architecture</a> <a href="#live-video">Live video</a> <a href="#speed">Speed</a> <a href="#watch">Videos</a> <a href="#makers">Device makers</a> <a href="#patient-data">Patient data</a> <a href="#new">What&rsquo;s new</a> <a href="#boards">Boards</a> <a href="#open-source">Community</a> <a href="#join">Join</a></nav>
 
 <ul class="stats" aria-label="NexusAI OS in numbers">
 <li><strong>1</strong> kernel binary: network stack, TLS, SSH and filesystem included</li>
@@ -633,6 +668,20 @@ index2 = f"""
 <p>The kernel, drivers, network stack and filesystem are one binary. The language and vision runtimes, the Python VM and the agent control plane sit on top, and the medical listeners and SSH are services over that stack. Details: <a href="{R}docs/architecture/system-overview.md">system overview</a>.</p>
 <p class="chips" aria-label="Hardware"><strong>Hardware</strong> <span>Rockchip RK3588 and RK3588S</span> <span>Orange Pi 5B</span> <span>Orange Pi 5 Plus</span> <span>Orange Pi 5 Ultra</span> <span>Orange Pi AI Station</span> <span>Raspberry Pi</span> <span>Arduino Ventuno Q</span> <span>TI AM62x</span> <span>QEMU <code>virt</code></span> <span>&hellip; more</span></p>
 <p class="fine">Boards are at different stages, from verified to pending, and more are welcome. <a href="#boards">See where each board stands</a>.</p>
+</section>
+
+<section id="live-video">
+<h2>4K video in, AI on top, and the picture never waits</h2>
+<p>On the Orange Pi 5 Plus the HDMI input is a camera. A 3840x2160, 60 Hz source is shown on the HDMI output while a vision model looks at the same frames and an app draws what it found over the picture.</p>
+{FIG_LIVE}
+<div class="spec">
+{row("The picture does not pass through the model", "Each frame is captured once and copied to the screen by the board&rsquo;s 2D hardware, followed by a page flip. The model gets its own small copy, so nothing on the picture path waits for an answer.")}
+{row("The model has its own cores", "Copying, scaling and the model run are posted to a worker core. The core that shows the picture only hands a frame over and collects the result when it is ready.")}
+{row("The drawing is a layer of its own", "Boxes, masks and text are painted into a separate display plane, and only when they change. The display hardware lays that plane over the live picture.")}
+{row("Old results leave the screen", "A result older than half a second is withdrawn and the screen says the AI is paused, so a box never stays on a picture it no longer belongs to.")}
+{row("A few lines of Python", "<code>gui.LiveView</code> shows the input on the whole screen, and <code>cv2.detections()</code> and <code>cv2.segmentation()</code> return the latest results to draw. The operator starts the model with <code>detect on source=view run=core</code>.", R + "examples/nxtools/hdmi-detect-gui", "The example app")}
+</div>
+<p class="fine">4K60 input and output run on the Orange Pi 5 Plus. Running the model on a worker core and the separate drawing plane are tested in QEMU with small stand-in models; their run on the board is next. Detection is an aid for the person watching the picture.</p>
 </section>
 
 <section id="speed">

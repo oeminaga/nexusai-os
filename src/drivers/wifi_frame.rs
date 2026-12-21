@@ -45,6 +45,42 @@ pub const LLC_SNAP: [u8; 6] = [0xAA, 0xAA, 0x03, 0x00, 0x00, 0x00];
 pub const RATES: [u8; 8] = [0x82, 0x84, 0x8B, 0x96, 0x0C, 0x12, 0x18, 0x24];
 pub const EXT_RATES: [u8; 4] = [0x30, 0x48, 0x60, 0x6C];
 
+/// The station's own rate set for the band of `channel`, as it goes into a
+/// probe request and an association request: (Supported Rates, Extended
+/// Supported Rates).  2026-12-20: 2.4 GHz = the eight 802.11b/g rates
+/// 1..18 Mb/s + 24..54 in the extended element; 5 GHz = the eight OFDM
+/// rates and NO extended element - until then the CCK rates went out on
+/// 5 GHz with their basic bits set, which a strict AP may refuse (status
+/// 18, basic rate set mismatch).  No basic-rate bit: the BSS's basic rate
+/// set is the AP's to state (9.4.2.3); mac80211 writes the request's rates
+/// without it (`ieee80211_assoc_add_rates`, from memory - no source on
+/// disk).  mac80211 also drops rates the AP does not list; this does not.
+pub fn sta_rates(channel: u8) -> (&'static [u8], &'static [u8]) {
+    const R24: [u8; 8] = [0x02, 0x04, 0x0B, 0x16, 0x0C, 0x12, 0x18, 0x24];
+    const R5: [u8; 8] = [0x0C, 0x12, 0x18, 0x24, 0x30, 0x48, 0x60, 0x6C];
+    if channel > 14 {
+        (&R5, &[])
+    } else {
+        (&R24, &EXT_RATES)
+    }
+}
+
+/// Channels the station only LISTENS on during a scan (no probe request):
+/// the 5 GHz DFS channels 52-144, where a client may not transmit before it
+/// has heard a master device (radar rules; mac80211 `IEEE80211_CHAN_NO_IR`
+/// / `IEEE80211_CHAN_RADAR`), and 2.4 GHz channels 12-14, which the world
+/// regulatory domain marks no-initiate-radiation - this kernel has no
+/// regulatory database, so "world" is always the case (2026-12-20).
+pub fn passive_scan(channel: u8) -> bool {
+    matches!(channel, 12..=14 | 52..=144)
+}
+
+/// Capability Information bits (9.4.1.4).
+pub const CAP_ESS: u16 = 0x0001;
+pub const CAP_PRIVACY: u16 = 0x0010;
+pub const CAP_SHORT_PREAMBLE: u16 = 0x0020;
+pub const CAP_SHORT_SLOT: u16 = 0x0400;
+
 /// Minimal HT capabilities (9.4.2.56): 20 MHz only, SGI-20, one spatial
 /// stream (MCS 0-7), A-MPDU factor 0, no TX beamforming.
 pub const HT_CAP: [u8; 26] = [
@@ -91,6 +127,9 @@ pub struct Hdr {
     pub to_ds: bool,
     pub from_ds: bool,
     pub protected: bool,
+    /// Retry bit (9.2.4.1.6): a retransmission; with the sequence control
+    /// it is what receive duplicate detection keys on (10.3.2.14).
+    pub retry: bool,
     pub addr1: [u8; 6],
     pub addr2: [u8; 6],
     pub addr3: [u8; 6],
@@ -157,6 +196,7 @@ pub fn parse_hdr(f: &[u8]) -> Option<Hdr> {
         to_ds,
         from_ds,
         protected: f[1] & 0x40 != 0,
+        retry: f[1] & 0x08 != 0,
         addr1: mac_at(f, 4),
         addr2: mac_at(f, 10),
         addr3: mac_at(f, 16),
@@ -395,10 +435,15 @@ pub fn find_owe_dh(body: &[u8]) -> Option<(u16, &[u8])> {
 
 /// Our RSN IE for an association / message 2 (9.4.2.24): version 1, group
 /// CCMP, pairwise CCMP, one AKM, capabilities with MFPC/MFPR, then (when
-/// `pmkid`) one PMKID.  BIP-CMAC-128 is the default group management
-/// cipher and is not listed.  Returns the element (id + len + body).
-pub fn rsn_ie(akm: u8, mfpc: bool, mfpr: bool, pmkid: Option<&[u8; 16]>) -> ([u8; 40], usize) {
-    let mut o = [0u8; 40];
+/// `pmkid`) one PMKID.  With `mfpc` the group management cipher suite
+/// BIP-CMAC-128 is listed explicitly behind a PMKID count (0 when there is
+/// no PMKID), as wpa_supplicant writes it (`wpa_gen_wpa_ie_rsn`, from
+/// memory - no source on disk): it is the default when absent, but an AP
+/// that compares the element literally, or that also offers another BIP
+/// suite, then has no room for a different reading (2026-12-20; until then
+/// the suite was left out).  Returns the element (id + len + body).
+pub fn rsn_ie(akm: u8, mfpc: bool, mfpr: bool, pmkid: Option<&[u8; 16]>) -> ([u8; 44], usize) {
+    let mut o = [0u8; 44];
     let body: [u8; 20] = [
         0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00,
         0x0F, 0xAC, akm, 0, 0,
@@ -412,6 +457,13 @@ pub fn rsn_ie(akm: u8, mfpc: bool, mfpr: bool, pmkid: Option<&[u8; 16]>) -> ([u8
         o[22..24].copy_from_slice(&1u16.to_le_bytes());
         o[24..40].copy_from_slice(id);
         n = 40;
+    } else if mfpc {
+        // PMKID Count 0 (the list is positional: it precedes the suite).
+        n = 24;
+    }
+    if mfpc {
+        o[n..n + 4].copy_from_slice(&[0x00, 0x0F, 0xAC, 0x06]);
+        n += 4;
     }
     o[1] = (n - 2) as u8;
     (o, n)
@@ -459,6 +511,15 @@ pub struct BssInfo {
     pub h2e: bool,
     /// OWE transition mode: the paired BSS.
     pub owe_trans: Option<OweTrans>,
+    /// Heard while the radio was tuned to the BSS's own channel (the DS
+    /// Parameter Set names the tuned channel, or there is none).  A
+    /// 2.4 GHz beacon is also received one to four channels off, weaker
+    /// and distorted: `rssi` of such a sighting says little, so an
+    /// on-channel sighting replaces it (`WifiSta::record_bss`).
+    pub on_chan: bool,
+    /// A probe response was seen (not only beacons): the BSS heard OUR
+    /// probe request and its answer reached us - the link works both ways.
+    pub probe_resp: bool,
 }
 
 impl BssInfo {
@@ -565,14 +626,20 @@ pub fn parse_beacon(f: &[u8], rx_channel: u8, rssi: i8) -> Option<BssInfo> {
         caps: super::wifi_ht::PeerCaps::parse(&body[12..]),
         h2e: false,
         owe_trans: None,
+        on_chan: true,
+        probe_resp: h.subtype == ST_PROBE_RESP,
     };
+    let mut ds = false;
     for (id, v) in ies(&body[12..]) {
         match id {
             IE_SSID if v.len() <= 32 => {
                 b.ssid[..v.len()].copy_from_slice(v);
                 b.ssid_len = v.len() as u8;
             }
-            IE_DS if v.len() == 1 => b.channel = v[0],
+            IE_DS if v.len() == 1 => {
+                b.channel = v[0];
+                ds = true;
+            }
             IE_HT_CAP => b.ht = true,
             IE_RSN => b.rsn = parse_rsn(v),
             IE_VENDOR if v.len() >= 4 && v[..4] == [0x00, 0x50, 0xF2, 0x02] => b.wmm = true,
@@ -583,6 +650,20 @@ pub fn parse_beacon(f: &[u8], rx_channel: u8, rssi: i8) -> Option<BssInfo> {
             _ => {}
         }
     }
+    // No DS Parameter Set (usual on 5 GHz): the HT Operation element's
+    // primary channel names the BSS's channel (mac80211
+    // `ieee80211_bss_info_update` reads it the same way, from memory).
+    // Only for a frame heard on a channel of the plan (checked first: the
+    // element is the sender's word, the receive channel is ours).
+    if !ds {
+        if !super::wifi_ht::chandef_ok(rx_channel, rx_channel, super::wifi_ht::Bw::B20) {
+            return None;
+        }
+        if let Some(o) = b.caps.ht_op {
+            b.channel = o.primary;
+        }
+    }
+    b.on_chan = b.channel == rx_channel;
     // The channel (DS Parameter Set, else the one it was heard on) must be
     // one the station tunes: an unauthenticated beacon naming any other
     // value is dropped (security review 2026-12-16).
@@ -625,8 +706,8 @@ pub fn mgmt_hdr(
     24
 }
 
-/// Probe request (9.3.3.10): SSID (empty = wildcard), rates, ext rates,
-/// DS parameter set, HT capabilities.
+/// Probe request (9.3.3.10): SSID (empty = wildcard), the band's rates
+/// (`sta_rates`), DS parameter set, HT capabilities.  Broadcast.
 pub fn build_probe_req(
     out: &mut [u8],
     sa: [u8; 6],
@@ -634,13 +715,29 @@ pub fn build_probe_req(
     channel: u8,
     seq: u16,
 ) -> Option<usize> {
+    build_probe_req_to(out, sa, BROADCAST, ssid, channel, seq)
+}
+
+/// Probe request to `da` (a unicast one, to the BSSID, asks one AP
+/// whether it is still there: `WifiSta` connection monitor).
+pub fn build_probe_req_to(
+    out: &mut [u8],
+    sa: [u8; 6],
+    da: [u8; 6],
+    ssid: &[u8],
+    channel: u8,
+    seq: u16,
+) -> Option<usize> {
     if out.len() < 24 || ssid.len() > 32 {
         return None;
     }
-    let mut p = mgmt_hdr(out, ST_PROBE_REQ, BROADCAST, sa, BROADCAST, seq);
+    let mut p = mgmt_hdr(out, ST_PROBE_REQ, da, sa, da, seq);
+    let (rates, ext) = sta_rates(channel);
     put_ie(out, &mut p, IE_SSID, ssid)?;
-    put_ie(out, &mut p, IE_RATES, &RATES)?;
-    put_ie(out, &mut p, IE_EXT_RATES, &EXT_RATES)?;
+    put_ie(out, &mut p, IE_RATES, rates)?;
+    if !ext.is_empty() {
+        put_ie(out, &mut p, IE_EXT_RATES, ext)?;
+    }
     put_ie(out, &mut p, IE_DS, &[channel])?;
     put_ie(out, &mut p, IE_HT_CAP, &HT_CAP)?;
     Some(p)
@@ -664,8 +761,9 @@ pub fn build_auth(
     Some(30)
 }
 
-/// Association request (9.3.3.6): capability (ESS, short preamble, privacy
-/// when `rsn`), listen interval 10, SSID, rates, ext rates, RSN IE, HT
+/// Association request (9.3.3.6): capability (ESS; on 2.4 GHz short
+/// preamble and short slot time; privacy when `rsn`), listen interval 10,
+/// SSID, the band's rates (`sta_rates`), RSN IE, HT
 /// capabilities when the AP is HT, WMM when the AP advertises it.  `rsn`
 /// = the RSN element to send (`rsn_ie`), `extra` = further elements in
 /// order (RSNXE, OWE DH parameter).
@@ -682,13 +780,28 @@ pub fn build_assoc_req(
         return None;
     }
     let mut p = mgmt_hdr(out, ST_ASSOC_REQ, bss.bssid, sa, bss.bssid, seq);
-    let cap: u16 = 0x0001 | 0x0020 | if rsn.is_some() { 0x0010 } else { 0 };
+    // 2026-12-20: Short Slot Time was missing on 2.4 GHz - an ERP AP whose
+    // every station supports it runs 9 us slots, and one that does not
+    // pulls the whole BSS back to 20 us (10.3.2.13 / 9.4.1.4) - and Short
+    // Preamble went out on 5 GHz, where the bit has no meaning.  mac80211
+    // sets both for the 2.4 GHz band only (`ieee80211_send_assoc`, from
+    // memory - no source on disk).
+    let cap: u16 = CAP_ESS
+        | if bss.channel <= 14 {
+            CAP_SHORT_PREAMBLE | CAP_SHORT_SLOT
+        } else {
+            0
+        }
+        | if rsn.is_some() { CAP_PRIVACY } else { 0 };
     out[24..26].copy_from_slice(&cap.to_le_bytes());
     out[26..28].copy_from_slice(&10u16.to_le_bytes());
     p += 4;
+    let (rates, ext) = sta_rates(bss.channel);
     put_ie(out, &mut p, IE_SSID, bss.ssid())?;
-    put_ie(out, &mut p, IE_RATES, &RATES)?;
-    put_ie(out, &mut p, IE_EXT_RATES, &EXT_RATES)?;
+    put_ie(out, &mut p, IE_RATES, rates)?;
+    if !ext.is_empty() {
+        put_ie(out, &mut p, IE_EXT_RATES, ext)?;
+    }
     if let Some(ie) = rsn {
         let d = out.get_mut(p..p + ie.len())?;
         d.copy_from_slice(ie);

@@ -241,7 +241,40 @@ fn track_5v() {}
 /// Throttled poller, called from `cli::poll()` on core 0. MMIO-only and cheap
 /// between events (one CMU status read per 200 ms); the heavy init + capture
 /// runs once per confirmed attach edge (plus the slow disconnected retry).
+///
+/// 2026-12-20 (owner: "show this only in logging"): everything this
+/// background path prints - attach / detach edges, the receiver's `locked`
+/// and `NO LOCK` lines, the screen-follow result - landed in the middle of
+/// the line the operator was typing. The run is captured with the UART
+/// intercept and handed to `console_log::status_note` line by line: the
+/// console log only, or the console too with `console notices on`. The
+/// operator's own verbs (`camera hdmi ...`, `camera hdmi hotplug show`) call
+/// `attach` directly and still print.
 pub fn poll(uart: &mut Uart, follow: bool) {
+    use crate::drivers::uart as u;
+    // Under somebody else's capture the single intercept buffer is theirs.
+    if u::is_intercept_active() {
+        poll_inner(uart, follow);
+        return;
+    }
+    u::intercept_begin();
+    poll_inner(uart, follow);
+    let overflowed = u::intercept_overflowed();
+    let out = u::intercept_end();
+    for line in out.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Ok(text) = core::str::from_utf8(line) {
+            if !text.is_empty() {
+                crate::kernel::console_log::status_note(text);
+            }
+        }
+    }
+    if overflowed {
+        crate::kernel::console_log::status_note("nexusai: hdmirx hotplug: (more lines not kept)");
+    }
+}
+
+fn poll_inner(uart: &mut Uart, follow: bool) {
     FOLLOW.store(follow, Ordering::Relaxed);
     if !enabled() {
         return;

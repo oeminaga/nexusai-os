@@ -33,17 +33,27 @@ use super::wifi_eap as eap;
 use super::wifi_frame as wf;
 use super::wifi_ht as ht;
 use super::wifi_sae as sae;
+use super::wifi_trace as trace;
 use super::wpa2_ccmp as ccmp;
 
 /// Radio backend contract.  The RTL8852BE driver (`wifi_rtl8852be`)
 /// implements this once its firmware download, DMA rings and PHY/MAC init
 /// exist; until then `wifi_net::probe()` returns `None`.
+/// A 5 GHz BSS at this level or better is preferred over 2.4 GHz
+/// (`WifiSta::better_bss`).
+pub const PREFER_5G_MIN_DBM: i8 = -70;
+
 pub trait WifiHw {
     /// Transmit a management frame (header + body, no FCS) at a basic rate.
     fn tx_mgmt(&mut self, frame: &[u8]);
     /// Transmit a data frame (header + body, no FCS).  With software crypto
     /// the frame is already CCMP-protected; when `install_keys` returned
     /// `true` it is plaintext and the hardware encrypts.
+    ///
+    /// Contract detail since 2026-12-20: under hardware crypto a frame the
+    /// station wants encrypted carries the Protected bit as a marker; one
+    /// WITHOUT it must leave in clear even though a key is installed (the
+    /// re-sent EAPOL message 4, `WifiSta::on_eapol`).
     fn tx_data(&mut self, frame: &[u8]);
     /// Tune to a channel (2.4 GHz 1-14, 5 GHz 36-165).  `false` = channel
     /// not supported (skipped by the scan).
@@ -68,9 +78,28 @@ pub trait WifiHw {
     }
     /// The association completed (before any 4-way handshake): firmware
     /// station setup (rtw89 `rtw89_core_sta_link_assoc`).
+    /// A join to this BSS starts now: the radio is on the BSS's channel
+    /// and the first authentication frame follows.  rtw89 programs the
+    /// BSSID into the address / BSSID CAM here (`BSS_CHANGED_BSSID`,
+    /// before authentication), not at association.  Default: nothing.
+    fn pre_auth(&mut self, _bssid: [u8; 6]) {}
+    /// Periodic radio upkeep (rtw89's 2 s track work: rate-adaptation
+    /// update, receive-threshold, frequency-offset and temperature
+    /// tracking).  Called on every poll; the radio paces itself.
+    fn track(&mut self, _now_ms: u64) {}
     fn on_assoc(&mut self, _info: &AssocInfo) {}
     /// The association ended.
     fn on_disassoc(&mut self) {}
+    /// Let the management frames handed to `tx_mgmt` so far leave the air
+    /// before the caller goes on, waiting at most `max_ms` (bounded; no
+    /// wait at all is a legal answer).  Called by `leave` between its
+    /// deauthentication frame and `on_disassoc` / `clear_keys`, which tear
+    /// down the role and CAM entries the queued frame needs - without it
+    /// the AP may never hear that we left and keeps the association
+    /// (2026-12-20).  mac80211 flushes the same way
+    /// (`ieee80211_set_disassoc` -> `ieee80211_flush_queues`, from memory).
+    /// Default: nothing (a radio whose `tx_mgmt` is synchronous).
+    fn tx_flush(&mut self, _max_ms: u32) {}
     /// RX Block Ack session for `tid` started (`Some((ssn, buf_size))`)
     /// or ended (`None`) — rtw89 `rtw89_fw_h2c_ba_cam`.
     fn rx_ba(&mut self, _tid: u8, _session: Option<(u16, u16)>) {}
@@ -140,6 +169,13 @@ pub enum State {
 }
 
 impl State {
+    /// A scan or a join step is waiting for frames from the air.
+    pub fn joining(self) -> bool {
+        matches!(
+            self,
+            State::Scanning | State::Authenticating | State::Associating | State::Handshake
+        )
+    }
     pub fn name(self) -> &'static str {
         match self {
             State::Idle => "idle",
@@ -191,12 +227,87 @@ pub enum Loss {
     NoMsg3,
     /// Message 3 contradicted the beacon (RSN / RSNXE / missing IGTK).
     Msg3Mismatch,
+    /// An EAPOL-Key frame (in practice message 3 with many KDEs) was
+    /// larger than `EAPOL_KEY_MAX` and could not be read, so the handshake
+    /// timed out (until 2026-12-20 this hid under `eapol_bad_mic`).
+    Msg3TooLong,
     /// Deauthentication or disassociation from the AP (`code` = reason).
     Deauth,
     /// Beacons stopped.
     NoBeacons,
     /// 802.1X failure (see `eap_fail`).
     Eap,
+}
+
+/// `wifi trace`: one management frame (never a beacon or probe response).
+/// Numbers only: subtype-specific fields, no addresses, no elements.
+fn trace_mgmt(dir: &'static str, f: &[u8]) {
+    let Some(st) = f.first().map(|b| b >> 4) else {
+        return;
+    };
+    let le = |o: usize| {
+        f.get(o..o + 2)
+            .map_or(0, |b| u32::from(u16::from_le_bytes([b[0], b[1]])))
+    };
+    // A protected frame's body is ciphertext: say so, print no fields.
+    if f.get(1).is_some_and(|b| b & 0x40 != 0) {
+        trace::note1(dir, "mgmt (protected)", ("subtype", u32::from(st)));
+        return;
+    }
+    match st {
+        wf::ST_AUTH => trace::push(
+            dir,
+            "auth",
+            [("alg", le(24)), ("trans", le(26)), ("status", le(28))],
+        ),
+        wf::ST_ASSOC_REQ => trace::note(dir, "assoc-req"),
+        wf::ST_ASSOC_RESP | wf::ST_REASSOC_RESP => trace::note2(
+            dir,
+            "assoc-resp",
+            ("status", le(26)),
+            ("aid", le(28) & 0x3FFF),
+        ),
+        wf::ST_DEAUTH => trace::note1(dir, "deauth", ("reason", le(24))),
+        wf::ST_DISASSOC => trace::note1(dir, "disassoc", ("reason", le(24))),
+        wf::ST_ACTION => trace::note2(
+            dir,
+            "action",
+            ("category", u32::from(f.get(24).copied().unwrap_or(0))),
+            ("code", u32::from(f.get(25).copied().unwrap_or(0))),
+        ),
+        // Broadcast probe requests of a scan would fill the ring.
+        wf::ST_PROBE_REQ => {}
+        _ => trace::note1(dir, "mgmt", ("subtype", u32::from(st))),
+    }
+}
+
+/// `wifi trace`: one EAPOL frame (type, and for a key frame its message
+/// number from the key information bits; no nonce, no MIC, no key data).
+fn trace_eapol(dir: &'static str, e: &[u8]) {
+    if e.len() < 4 {
+        return;
+    }
+    if e[1] != 3 || e.len() < 7 {
+        trace::note1(dir, "eapol", ("type", u32::from(e[1])));
+        return;
+    }
+    let info = u16::from_be_bytes([e[5], e[6]]);
+    // Pairwise 0x0008, Install 0x0040, Ack 0x0080, MIC 0x0100, Secure 0x0200.
+    let msg = match (
+        info & 0x0008 != 0,
+        info & 0x0080 != 0,
+        info & 0x0100 != 0,
+        info & 0x0200 != 0,
+    ) {
+        (true, true, false, _) => "eapol-key msg1",
+        (true, false, true, false) => "eapol-key msg2",
+        (true, true, true, _) => "eapol-key msg3",
+        (true, false, true, true) => "eapol-key msg4",
+        (false, true, _, _) => "eapol-key group1",
+        (false, false, _, _) => "eapol-key group2",
+        _ => "eapol-key",
+    };
+    trace::note1(dir, msg, ("info", u32::from(info)));
 }
 
 impl Loss {
@@ -216,6 +327,7 @@ impl Loss {
             Loss::NoMsg1 => "handshake-no-msg1",
             Loss::NoMsg3 => "handshake-no-msg3(wrong-password?)",
             Loss::Msg3Mismatch => "handshake-msg3-mismatch",
+            Loss::Msg3TooLong => "handshake-msg3-too-long",
             Loss::Deauth => "deauth",
             Loss::NoBeacons => "beacon-loss",
             Loss::Eap => "eap",
@@ -225,8 +337,10 @@ impl Loss {
 
 /// 2.4 GHz channels scanned by default.
 pub const CHANNELS_24: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
-/// 5 GHz channels (UNII-1..3, no DFS-only distinction: active probing on a
-/// DFS channel is the radio's regulatory responsibility).
+/// 5 GHz channels (UNII-1..3).  The scan sends no probe request on the DFS
+/// channels 52-144 nor on 2.4 GHz 12-13 (`wifi_frame::passive_scan`,
+/// 2026-12-20); until then "active probing on a DFS channel is the radio's
+/// regulatory responsibility" stood here and no radio took it.
 pub const CHANNELS_5: [u8; 25] = [
     36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
     149, 153, 157, 161, 165,
@@ -261,7 +375,29 @@ pub const TIE_ASSOC_COMEBACK: u8 = 3;
 pub const ASSOC_COMEBACKS: u8 = 3;
 pub const ASSOC_COMEBACK_MAX_MS: u64 = 10_000;
 pub const BACKOFF_MS: u64 = 2000;
-pub const MAX_BSS: usize = 32;
+/// BSS table size.  64 since 2026-12-20 (32 before): a `wifi scan` in a
+/// building hears more than 32 BSSs, and `record_bss` then also gives the
+/// weakest entry's slot to a stronger newcomer.  One `BssInfo` is about
+/// 180 bytes; the station lives in the NIC object of `kernel::net` (a
+/// static), which `wifi_net::probe` builds once at boot.
+pub const MAX_BSS: usize = 64;
+/// Remembered channels of the wanted network for the short reconnect scan
+/// (`begin_scan`), and how many short scans run between two full ones.
+pub const KNOWN_CH: usize = 4;
+pub const QUICK_SCANS: u8 = 2;
+/// BSSIDs whose last join attempt failed (`choose_bss` tries others of the
+/// same network first).
+pub const MAX_BLOCKED: usize = 8;
+/// Anti-clogging token requests honoured in one SAE run (each restarts the
+/// commit retry count); 5 = dot11RSNASAESync's default, borrowed as a
+/// bound - the standard sets none for token requests (from memory).
+pub const SAE_TOKEN_REQS: u8 = 5;
+/// Connection monitor: after this long without a beacon the AP is asked
+/// with a unicast probe request every `AP_PROBE_MS` until `BEACON_LOSS_MS`.
+pub const AP_PROBE_AFTER_MS: u64 = 2000;
+pub const AP_PROBE_MS: u64 = 500;
+/// `WifiHw::tx_flush` bound for the deauthentication frame of `leave`.
+pub const DEAUTH_FLUSH_MS: u32 = 50;
 const MAX_CH: usize = 48;
 const BUF: usize = 2400;
 /// Largest EAPOL PDU sent or received: an EAP-TLS fragment (1398 octets
@@ -269,6 +405,11 @@ const BUF: usize = 2400;
 /// and EAPOL headers.
 const EAPOL_MAX: usize = 2048;
 const EAPOL_KEY_MAX: usize = 512;
+/// Decrypted Key Data buffer: everything an EAPOL-Key frame of
+/// `EAPOL_KEY_MAX` can carry (512 - 99 header octets - 8 of key wrap), so
+/// "Key Data too long" can only mean "frame too long" (2026-12-20; 256
+/// before, and a longer message 3 counted as a bad MIC).
+const KD_MAX: usize = 408;
 const EAPOL_TYPE_EAP: u8 = 0;
 const EAPOL_TYPE_START: u8 = 1;
 
@@ -429,6 +570,83 @@ pub struct Stats {
     /// Protected management frames whose CCMP check failed (`mic_failures`
     /// counts data frames only since 2026-12-17).
     pub mgmt_mic_failures: u32,
+    /// Retransmissions of a frame already received, dropped by duplicate
+    /// detection (dot11FrameDuplicateCount).
+    pub rx_dups: u32,
+    /// EAPOL-Key frames larger than the station reads.
+    pub eapol_too_long: u32,
+}
+
+/// The steps of one join attempt that completed, for `wifi status`
+/// `last_join=` (2026-12-20): with `last_fail=` naming the step that did
+/// not, a failed join reads e.g. `scan,sae-commit,auth,assoc,m1,m2`.  Bits
+/// only; `write` gives the text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JoinSteps(pub u16);
+
+impl JoinSteps {
+    /// A usable BSS of the wanted network was found.
+    pub const SCAN: u16 = 1 << 0;
+    /// The AP's SAE commit arrived.
+    pub const SAE_COMMIT: u16 = 1 << 1;
+    /// Authentication done (open system answered, or SAE confirmed).
+    pub const AUTH: u16 = 1 << 2;
+    /// Association response with status 0.
+    pub const ASSOC: u16 = 1 << 3;
+    /// 802.1X: EAP ended in success.
+    pub const EAP: u16 = 1 << 4;
+    /// Message 1 received / 2 sent / 3 accepted / 4 sent.
+    pub const M1: u16 = 1 << 5;
+    pub const M2: u16 = 1 << 6;
+    pub const M3: u16 = 1 << 7;
+    pub const M4: u16 = 1 << 8;
+    /// Port open.
+    pub const UP: u16 = 1 << 9;
+    const NAMES: [&'static str; 10] = [
+        "scan",
+        "sae-commit",
+        "auth",
+        "assoc",
+        "eap",
+        "m1",
+        "m2",
+        "m3",
+        "m4",
+        "up",
+    ];
+
+    pub fn has(self, step: u16) -> bool {
+        self.0 & step != 0
+    }
+    /// The completed steps in order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| self.0 & (1 << i) != 0)
+            .map(|(_, n)| *n)
+    }
+    /// Comma-separated into `out` (56 bytes hold every step); returns the
+    /// length.  `-` when no step completed.
+    pub fn write(self, out: &mut [u8]) -> usize {
+        let mut n = 0;
+        for name in self.names() {
+            let sep = usize::from(n > 0);
+            if n + sep + name.len() > out.len() {
+                break;
+            }
+            if sep == 1 {
+                out[n] = b',';
+            }
+            out[n + sep..n + sep + name.len()].copy_from_slice(name.as_bytes());
+            n += sep + name.len();
+        }
+        if n == 0 && !out.is_empty() {
+            out[0] = b'-';
+            n = 1;
+        }
+        n
+    }
 }
 
 /// Status snapshot for the console.
@@ -462,6 +680,15 @@ pub struct Status {
     /// Why the last attempt ended, with the AP's status / reason code
     /// where it gave one (0 otherwise).
     pub last_loss: Option<(Loss, u16)>,
+    /// Steps of the join attempt in progress (or of the association).
+    pub join: JoinSteps,
+    /// Steps the last ENDED attempt completed (`last_join=`): the failed
+    /// one `last_loss` names, or the successful one.
+    pub last_join: JoinSteps,
+    /// 40 MHz channels allowed on 2.4 GHz (`set_allow_2g_40mhz`).
+    pub allow_2g_40: bool,
+    /// BSSIDs currently passed over after a failed join.
+    pub blocked: u8,
 }
 
 /// WFA WPA3 Transition Disable bits (KDE 50-6F-9A:0x20).
@@ -514,6 +741,11 @@ struct SaeRun {
     confirmed: bool,
     token: [u8; 128],
     token_len: usize,
+    /// Anti-clogging token requests answered (`SAE_TOKEN_REQS`).
+    token_reqs: u8,
+    /// A confirm that did not verify was discarded in this run: when the
+    /// run then times out, the reason is the wrong password, not silence.
+    bad_confirm: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -570,6 +802,19 @@ pub struct WifiSta {
     eap_ems: bool,
     /// `wifi status` `last_fail=` (kept across attempts until the next).
     last_loss: Option<(Loss, u16)>,
+    join: JoinSteps,
+    last_join: JoinSteps,
+    /// An EAPOL-Key frame of this association was too long to read.
+    eapol_too_long: bool,
+    /// `set_allow_2g_40mhz`.
+    allow_2g_40: bool,
+    /// (BSSID, failed joins) - RAM only; see `block`.
+    blocked: [([u8; 6], u8); MAX_BLOCKED],
+    /// Channels the wanted network was last seen on, and the short scans
+    /// since the last full one (`begin_scan`).
+    known_ch: [u8; KNOWN_CH],
+    known_n: usize,
+    quick_run: u8,
     /// EAPOL message 1 seen in this association (tells "no message 1"
     /// from "no message 3" when the handshake times out).
     m1_seen: bool,
@@ -580,6 +825,11 @@ pub struct WifiSta {
     // scan
     channels: [u8; MAX_CH],
     n_channels: usize,
+    /// The channels of the scan in progress / last run: all of `channels`,
+    /// or the short reconnect list.
+    scan_list: [u8; MAX_CH],
+    scan_n: usize,
+    scan_quick: bool,
     scan_idx: usize,
     scan_purpose: ScanPurpose,
     cur_channel: u8,
@@ -588,13 +838,32 @@ pub struct WifiSta {
     /// The dwell on the channel just tuned has not started yet: it starts
     /// at the first `tick` AFTER the retune returned (see `scan_channel`).
     dwell_pending: bool,
+    /// Time on each channel of the scan in progress (`SCAN_DWELL_MS`;
+    /// longer for `wifi survey`).
+    dwell_ms: u64,
+    /// Beacons / probe responses heard at each step of the last scan
+    /// (index = position in `channels`): `wifi scan` prints them, so a
+    /// channel the radio does not receive on shows as 0.
+    survey: [u16; MAX_CH],
     // current BSS
     target: Option<wf::BssInfo>,
     deadline: u64,
+    /// The timeout of the frame just sent has not started: it starts at
+    /// the first `tick` after the send returned, for this many ms (see
+    /// `arm_after_tx`).
+    arm_pending: Option<u64>,
     retries: u8,
     /// Association comebacks taken in this attempt (status 30).
     comebacks: u8,
     last_beacon: u64,
+    /// Next unicast probe request of the connection monitor.
+    ap_probe_at: u64,
+    /// Receive duplicate detection (10.3.2.14): last Sequence Control
+    /// accepted from the BSS in a unicast management frame, a unicast
+    /// non-QoS data frame, and a unicast QoS data frame per TID.
+    dup_mgmt: Option<u16>,
+    dup_data: Option<u16>,
+    dup_qos: [Option<u16>; 16],
     op: ht::OpChan,
     aid: u16,
     associated: bool,
@@ -607,7 +876,6 @@ pub struct WifiSta {
     // keys
     anonce: [u8; 32],
     snonce: [u8; 32],
-    msg1_replay: u64,
     replay: Option<u64>,
     ptk_pending: Option<[u8; 48]>,
     kck: [u8; 16],
@@ -655,22 +923,40 @@ impl WifiSta {
             eap_failures: 0,
             eap_ems: false,
             last_loss: None,
+            join: JoinSteps(0),
+            last_join: JoinSteps(0),
+            eapol_too_long: false,
+            allow_2g_40: false,
+            blocked: [([0; 6], 0); MAX_BLOCKED],
+            known_ch: [0; KNOWN_CH],
+            known_n: 0,
+            quick_run: 0,
             m1_seen: false,
             eapol_start: None,
             eap_hold: None,
             channels: [0; MAX_CH],
             n_channels: 0,
+            scan_list: [0; MAX_CH],
+            scan_n: 0,
+            scan_quick: false,
             scan_idx: 0,
             scan_purpose: ScanPurpose::List,
             cur_channel: 0,
             bss: [None; MAX_BSS],
             scan_done: false,
             dwell_pending: false,
+            dwell_ms: SCAN_DWELL_MS,
+            survey: [0; MAX_CH],
             target: None,
             deadline: 0,
+            arm_pending: None,
             retries: 0,
             comebacks: 0,
             last_beacon: 0,
+            ap_probe_at: 0,
+            dup_mgmt: None,
+            dup_data: None,
+            dup_qos: [None; 16],
             op: ht::OpChan::bw20(1, ht::PhyMode::Legacy),
             aid: 0,
             associated: false,
@@ -680,7 +966,6 @@ impl WifiSta {
             rx_seq: [None; 8],
             anonce: [0; 32],
             snonce: [0; 32],
-            msg1_replay: 0,
             replay: None,
             ptk_pending: None,
             kck: [0; 16],
@@ -729,12 +1014,95 @@ impl WifiSta {
             eap_ems: self.eap_ems,
             eap_failures: self.eap_failures,
             last_loss: self.last_loss,
+            join: self.join,
+            last_join: self.last_join,
+            allow_2g_40: self.allow_2g_40,
+            blocked: self.blocked.iter().filter(|b| b.1 > 0).count() as u8,
         }
     }
     /// True once a list scan has walked every channel.
     pub fn scan_done(&self) -> bool {
         self.scan_done
     }
+    /// (channel, beacons and probe responses heard while tuned to it) for
+    /// every step of the last scan that was reached.
+    pub fn scan_survey(&self) -> impl Iterator<Item = (u8, u16)> + '_ {
+        let reached = if self.scan_done {
+            self.scan_n
+        } else {
+            (self.scan_idx + 1).min(self.scan_n)
+        };
+        (0..reached).map(|i| (self.scan_list[i], self.survey[i]))
+    }
+
+    /// Allow a 40 MHz channel on 2.4 GHz (default `false`: 20 MHz there
+    /// whatever the AP offers - `wifi_ht::select_for` says why).  Takes
+    /// effect at the next join.  For a console verb / build switch; the
+    /// operator who sets it vouches for the neighbourhood.
+    pub fn set_allow_2g_40mhz(&mut self, on: bool) {
+        self.allow_2g_40 = on;
+    }
+    pub fn allow_2g_40mhz(&self) -> bool {
+        self.allow_2g_40
+    }
+
+    /// Forget which BSSIDs failed (`choose_bss` passes them over) and the
+    /// remembered channels: the next reconnect is a full scan with every
+    /// BSS equal again.
+    pub fn clear_join_history(&mut self) {
+        self.blocked = [([0; 6], 0); MAX_BLOCKED];
+        self.known_n = 0;
+        self.quick_run = 0;
+    }
+
+    /// A join to `bssid` failed: other BSSs of the same network (same
+    /// security rank) are tried first from now on, the one with the fewest
+    /// failures first - wpa_supplicant's blocklist idea (from memory),
+    /// reduced to an order: nothing is ever excluded, so a network with
+    /// one BSS is retried as before.  RAM only; cleared by a successful
+    /// join, `connect*` and `disconnect`.
+    fn block(&mut self, bssid: [u8; 6]) {
+        if let Some(e) = self.blocked.iter_mut().find(|e| e.1 > 0 && e.0 == bssid) {
+            e.1 = e.1.saturating_add(1);
+            return;
+        }
+        if self.blocked.iter().all(|e| e.1 > 0) {
+            // Full: start over rather than keep a stale order.
+            self.blocked = [([0; 6], 0); MAX_BLOCKED];
+        }
+        if let Some(e) = self.blocked.iter_mut().find(|e| e.1 == 0) {
+            *e = (bssid, 1);
+        }
+    }
+
+    fn block_count(&self, bssid: &[u8; 6]) -> u8 {
+        self.blocked
+            .iter()
+            .find(|e| e.1 > 0 && e.0 == *bssid)
+            .map_or(0, |e| e.1)
+    }
+
+    /// Timeout `ms` from `now`.
+    fn arm(&mut self, now: u64, ms: u64) {
+        self.deadline = now + ms;
+        self.arm_pending = None;
+    }
+
+    /// Timeout `ms` counted from the NEXT `tick` (2026-12-20).  `now` is
+    /// read by the caller before the work that precedes a send: the retune
+    /// of `start_auth` (about 300 ms on the RTL8852B - as long as the
+    /// whole open-system timeout, so a join timed out before the AP could
+    /// answer, and the retry retuned again exactly when it did), the SAE
+    /// element and key computations, the OWE key pair.  mac80211 arms its
+    /// authentication timer when the frame was handed to the driver, on a
+    /// channel it prepared beforehand; the scan's `dwell_pending` is the
+    /// same idea.  Until that tick the deadline is `now + ms`, so a caller
+    /// that never ticks in between loses nothing.
+    fn arm_after_tx(&mut self, now: u64, ms: u64) {
+        self.deadline = now + ms;
+        self.arm_pending = Some(ms);
+    }
+
     pub fn scan_results(&self) -> impl Iterator<Item = &wf::BssInfo> {
         self.bss.iter().flatten()
     }
@@ -763,6 +1131,20 @@ impl WifiSta {
             return false;
         }
         self.begin_scan(hw, ScanPurpose::List, now);
+        true
+    }
+
+    /// `wifi survey`: a listing scan that stays `dwell_ms` (clamped to
+    /// 120..=2000) on every channel, so a channel is judged on several
+    /// beacon intervals instead of one.
+    pub fn start_survey(&mut self, hw: &mut dyn WifiHw, now: u64, dwell_ms: u64) -> bool {
+        if !matches!(self.state, State::Idle | State::Backoff) || self.want {
+            return false;
+        }
+        self.begin_scan(hw, ScanPurpose::List, now);
+        // After `begin_scan`, which starts the first channel with the
+        // normal dwell; its `dwell_pending` re-arms from the next tick.
+        self.dwell_ms = dwell_ms.clamp(SCAN_DWELL_MS, 2000);
         true
     }
 
@@ -827,6 +1209,9 @@ impl WifiSta {
         self.eap_failures = 0;
         self.eap_ems = false;
         self.last_loss = None;
+        self.last_join = JoinSteps(0);
+        // A new configuration: no BSSID has failed it, no channel is known.
+        self.clear_join_history();
         self.want = true;
         self.begin_scan(hw, ScanPurpose::Connect, now);
     }
@@ -842,6 +1227,7 @@ impl WifiSta {
         self.pass_len = 0;
         self.eap = None;
         self.leave(hw, 3);
+        self.clear_join_history();
         self.state = State::Idle;
     }
 
@@ -890,19 +1276,46 @@ impl WifiSta {
 
     fn begin_scan(&mut self, hw: &mut dyn WifiHw, purpose: ScanPurpose, now: u64) {
         self.ensure_channels();
+        self.dwell_ms = SCAN_DWELL_MS;
         self.scan_purpose = purpose;
+        // Reconnect scan (2026-12-20).  Every retry used to walk all 38
+        // channels - about 5 s away from the AP that had just been heard.
+        // After a failed join or a lost link only the channels the wanted
+        // network was last seen on are scanned; every third scan is a full
+        // one, and so is the next when the short one finds nothing
+        // (`finish_scan`).  wpa_supplicant does the same with its
+        // per-network scan frequencies (from memory).
+        let quick =
+            purpose == ScanPurpose::Connect && self.known_n > 0 && self.quick_run < QUICK_SCANS;
+        if quick {
+            self.quick_run += 1;
+            self.scan_n = self.known_n;
+            self.scan_list[..self.known_n].copy_from_slice(&self.known_ch[..self.known_n]);
+        } else {
+            if purpose == ScanPurpose::Connect {
+                self.quick_run = 0;
+            }
+            self.scan_n = self.n_channels;
+            self.scan_list = self.channels;
+        }
+        self.scan_quick = quick;
+        if purpose == ScanPurpose::Connect {
+            self.join = JoinSteps(0);
+            trace::note1("scan", "connect", ("channels", self.scan_n as u32));
+        }
         self.scan_idx = 0;
         self.scan_done = false;
         self.bss = [None; MAX_BSS];
+        self.survey = [0; MAX_CH];
         self.state = State::Scanning;
         hw.scan_filter(true);
         self.scan_channel(hw, now);
     }
 
-    /// Tune to `channels[scan_idx]` (skipping unsupported ones) and probe.
+    /// Tune to `scan_list[scan_idx]` (skipping unsupported ones) and probe.
     fn scan_channel(&mut self, hw: &mut dyn WifiHw, now: u64) {
-        while self.scan_idx < self.n_channels {
-            let ch = self.channels[self.scan_idx];
+        while self.scan_idx < self.scan_n {
+            let ch = self.scan_list[self.scan_idx];
             if hw.set_channel(ch) {
                 self.cur_channel = ch;
                 let ssid_len = if self.scan_purpose == ScanPurpose::Connect {
@@ -910,12 +1323,17 @@ impl WifiSta {
                 } else {
                     0
                 };
-                let seq = self.seq.next();
-                let ssid = self.ssid;
-                if let Some(n) =
-                    wf::build_probe_req(&mut self.tx, self.mac, &ssid[..ssid_len], ch, seq)
-                {
-                    hw.tx_mgmt(&self.tx[..n]);
+                // Listen only where a client may not speak first
+                // (`wifi_frame::passive_scan`): the dwell is longer than
+                // a beacon interval of 100 TU, so beacons are heard.
+                if !wf::passive_scan(ch) {
+                    let seq = self.seq.next();
+                    let ssid = self.ssid;
+                    if let Some(n) =
+                        wf::build_probe_req(&mut self.tx, self.mac, &ssid[..ssid_len], ch, seq)
+                    {
+                        hw.tx_mgmt(&self.tx[..n]);
+                    }
                 }
                 // The dwell is counted from the next tick, not from `now`:
                 // `now` was read BEFORE `set_channel`, and a retune can
@@ -923,7 +1341,7 @@ impl WifiSta {
                 // every hop until 2026-12-17), which can leave no time on
                 // the channel at all - suspected (board-unverified) reason
                 // a `wifi scan` heard 4 of 38 channels and missed a network.
-                self.deadline = now + SCAN_DWELL_MS;
+                self.deadline = now + self.dwell_ms;
                 self.dwell_pending = true;
                 return;
             }
@@ -939,8 +1357,30 @@ impl WifiSta {
             self.state = State::Idle;
             return;
         }
+        // Where the wanted network is (its BSSs, usable or not, and the
+        // OWE partner of an open one): the next reconnect looks there
+        // first.  A scan that heard none keeps the old list.
+        let want = &self.ssid[..self.ssid_len];
+        let mut known = [0u8; KNOWN_CH];
+        let mut kn = 0;
+        for b in self.bss.iter().flatten() {
+            let partner = self
+                .bss
+                .iter()
+                .flatten()
+                .any(|o| o.ssid() == want && o.owe_trans.is_some_and(|t| t.bssid == b.bssid));
+            if (b.ssid() == want || partner) && !known[..kn].contains(&b.channel) && kn < KNOWN_CH {
+                known[kn] = b.channel;
+                kn += 1;
+            }
+        }
+        if kn > 0 {
+            self.known_ch = known;
+            self.known_n = kn;
+        }
         match self.choose_bss() {
             Some((b, akm)) => {
+                self.join.0 |= JoinSteps::SCAN;
                 self.target = Some(b);
                 self.akm = akm;
                 let r = b.rsn.unwrap_or_default();
@@ -957,6 +1397,12 @@ impl WifiSta {
                 self.retries = 0;
                 self.start_auth(hw, now);
             }
+            None if self.scan_quick => {
+                // Not on its last channels: look everywhere, now.
+                trace::note("scan", "short scan found nothing, full scan");
+                self.quick_run = QUICK_SCANS;
+                self.begin_scan(hw, ScanPurpose::Connect, now);
+            }
             None => {
                 self.stats.not_found += 1;
                 self.backoff(now);
@@ -964,16 +1410,63 @@ impl WifiSta {
         }
     }
 
-    /// The BSS and AKM to join (strongest signal within the best mode):
+    /// Order of two BSSs of the same security rank: `true` = `b` is the
+    /// better one to join.  In this order (2026-12-20):
+    ///  1. fewer failed joins (`block`) - after a failure the next-best
+    ///     BSSID of the network is tried before the same one again;
+    ///  2. signal, with 8 dB added for a BSS that answered our probe
+    ///     request (or sits on a channel we may not probe, where no BSS
+    ///     can): a probe response proves the link in both directions,
+    ///     which a beacon's level does not - and until the radio pairs the
+    ///     RSSI with the right frame the number alone is close to random
+    ///     (board 2026-12-19); an off-channel sighting is not trusted for
+    ///     more than a weak signal;
+    ///     BEFORE the signal since 2026-12-20 (owner, board: the join took
+    ///     2.4 GHz channel 6 at -46 dBm over the same network on channel
+    ///     44 at -54 dBm): a 5 GHz BSS heard on its own channel at
+    ///     `PREFER_5G_MIN_DBM` or better wins over any 2.4 GHz BSS - wider
+    ///     channel, less interference.  A weaker 5 GHz BSS competes by
+    ///     signal as before.  -70 dBm is a design value, the usual
+    ///     band-steering threshold (from memory);
+    ///  3. 5 GHz before 2.4 GHz at equal score;
+    ///  4. the lower BSSID - any fixed rule: equal BSSs were chosen by
+    ///     their order of arrival, so two scans could pick differently.
+    /// The 8 dB are a design value (wpa_supplicant also treats small
+    /// level differences as equal, from memory); the score is transitive.
+    fn better_bss(&self, b: &wf::BssInfo, cur: &wf::BssInfo) -> bool {
+        let score = |x: &wf::BssInfo| {
+            let level = if x.on_chan { i16::from(x.rssi) } else { -90 };
+            level
+                + if x.probe_resp || wf::passive_scan(x.channel) {
+                    8
+                } else {
+                    0
+                }
+        };
+        let key = |x: &wf::BssInfo| {
+            (
+                core::cmp::Reverse(self.block_count(&x.bssid)),
+                x.channel > 14 && x.on_chan && x.rssi >= PREFER_5G_MIN_DBM,
+                score(x),
+                x.channel > 14,
+                core::cmp::Reverse(x.bssid),
+            )
+        };
+        key(b) > key(cur)
+    }
+
+    /// The BSS and AKM to join (the best mode, then `better_bss`):
     /// with a password SAE, then PSK-SHA256, then PSK; without one OWE
     /// (also through an open BSS's OWE transition element), then open.
+    /// The security rank always decides first: a failed join never moves
+    /// the choice to a weaker mode.
     fn choose_bss(&self) -> Option<(wf::BssInfo, Option<Akm>)> {
         let ssid = &self.ssid[..self.ssid_len];
         let mut best: Option<(u8, wf::BssInfo, Option<Akm>)> = None;
         let mut consider = |rank: u8, b: wf::BssInfo, akm: Option<Akm>| {
             let better = match &best {
                 None => true,
-                Some((r, cur, _)) => rank > *r || (rank == *r && b.rssi > cur.rssi),
+                Some((r, cur, _)) => rank > *r || (rank == *r && self.better_bss(&b, cur)),
             };
             if better {
                 best = Some((rank, b, akm));
@@ -1045,12 +1538,17 @@ impl WifiSta {
         self.deadline = now + BACKOFF_MS;
     }
 
+    /// Begin the join to `target`: tune ONCE, then authenticate.  A
+    /// timeout re-sends the frame (`send_open_auth`, or the SAE frame) and
+    /// never comes back here - a retune costs about 300 ms on the board
+    /// and loses whatever the AP sends meanwhile.
     fn start_auth(&mut self, hw: &mut dyn WifiHw, now: u64) {
         let Some(b) = self.target else { return };
         // Widest chandef both sides support (mac80211
-        // ieee80211_determine_ap_chan); a radio that cannot tune it falls
-        // back to 20 MHz on the primary, same PHY mode.
-        let mut op = ht::select(b.channel, &b.caps);
+        // ieee80211_determine_ap_chan) under the station's 2.4 GHz policy;
+        // a radio that cannot tune it falls back to 20 MHz on the primary,
+        // same PHY mode.
+        let mut op = ht::select_for(b.channel, &b.caps, self.allow_2g_40);
         if !hw.set_chan(&op) {
             op = ht::OpChan::bw20(b.channel, op.mode);
             if !hw.set_chan(&op) && !hw.set_channel(b.channel) {
@@ -1060,17 +1558,33 @@ impl WifiSta {
         }
         self.op = op;
         self.cur_channel = b.channel;
+        hw.pre_auth(b.bssid);
         self.state = State::Authenticating;
-        self.deadline = now + MGMT_TIMEOUT_MS;
+        // A new peer state: nothing received from it yet.
+        self.dup_mgmt = None;
+        self.dup_data = None;
+        self.dup_qos = [None; 16];
+        self.eapol_too_long = false;
         if self.akm == Some(Akm::Sae) {
-            self.deadline = now + SAE_TIMEOUT_MS;
             if !self.sae_start(hw, &b) {
                 self.lose(hw, now, false, Loss::SaeStart, 0);
+                return;
             }
+            self.arm_after_tx(now, SAE_TIMEOUT_MS);
             return;
         }
+        self.send_open_auth(hw);
+        self.arm_after_tx(now, MGMT_TIMEOUT_MS);
+    }
+
+    /// Open System authentication, transaction 1 (also the re-send after a
+    /// timeout: a new frame with a new sequence number - retries with the
+    /// Retry bit are the MAC's, an MLME re-send is not one of them).
+    fn send_open_auth(&mut self, hw: &mut dyn WifiHw) {
+        let Some(b) = self.target else { return };
         let seq = self.seq.next();
         if let Some(n) = wf::build_auth(&mut self.tx, b.bssid, self.mac, b.bssid, seq, 1, 0) {
+            trace_mgmt("tx", &self.tx[..n]);
             hw.tx_mgmt(&self.tx[..n]);
         }
     }
@@ -1106,6 +1620,8 @@ impl WifiSta {
             confirmed: false,
             token: [0; 128],
             token_len: 0,
+            token_reqs: 0,
+            bad_confirm: false,
         });
         self.sae_send_commit(hw);
         true
@@ -1138,6 +1654,7 @@ impl WifiSta {
         if let Some(m) =
             wf::build_sae_auth(&mut self.tx, b.bssid, self.mac, seq, 1, status, &body[..n])
         {
+            trace_mgmt("tx", &self.tx[..m]);
             hw.tx_mgmt(&self.tx[..m]);
         }
     }
@@ -1153,6 +1670,7 @@ impl WifiSta {
         if let Some(m) =
             wf::build_sae_auth(&mut self.tx, b.bssid, self.mac, seq, 2, ST_SUCCESS, &body)
         {
+            trace_mgmt("tx", &self.tx[..m]);
             hw.tx_mgmt(&self.tx[..m]);
         }
     }
@@ -1182,12 +1700,25 @@ impl WifiSta {
                 let Some(tok) = tok.filter(|t| !t.is_empty() && t.len() <= 128) else {
                     return;
                 };
+                let mut fresh = false;
                 if let Some(r) = &mut self.sae {
+                    // 12.4.8.6.4 (Committed): only before the AP's commit.
+                    if r.confirmed {
+                        return;
+                    }
                     r.token[..tok.len()].copy_from_slice(tok);
                     r.token_len = tok.len();
+                    r.token_reqs = r.token_reqs.saturating_add(1);
+                    fresh = r.token_reqs <= SAE_TOKEN_REQS;
+                }
+                // The AP is there and asked for the commit again: the
+                // commit retries start over (bounded by `SAE_TOKEN_REQS`,
+                // or forged requests would hold the station here).
+                if fresh {
+                    self.retries = 0;
                 }
                 self.sae_send_commit(hw);
-                self.deadline = now + SAE_TIMEOUT_MS;
+                self.arm_after_tx(now, SAE_TIMEOUT_MS);
             }
             (1, ST_SUCCESS | ST_SAE_H2E) => {
                 // The AP's commit: same encoding as ours, group 19 only.
@@ -1199,23 +1730,68 @@ impl WifiSta {
                     return;
                 }
                 let Some(r) = &mut self.sae else { return };
-                if !r.confirmed {
-                    if r.sae.process_peer(&f[2..98]).is_err() {
-                        self.lose(hw, now, false, Loss::SaeBadCommit, status);
-                        return;
+                // A commit that is NOT the one the keys came from
+                // (2026-12-19, board `sae-refused code=1`): an AP that
+                // dropped its half-open state - its own retransmissions
+                // ran out on a lossy link, or it saw our deauth - answers
+                // our re-sent commit with a NEW scalar and element.  A
+                // confirm built from the old ones fails its check, which
+                // hostapd reports as status 1.  The keys follow the latest
+                // commit; our own commit is unchanged, as on a
+                // retransmission.  (My reading: 12.4.8.6.5 does not
+                // describe a changed peer commit in Confirmed state.)
+                if !r.confirmed || !r.sae.peer_is(&f[2..98]) {
+                    let first = !r.confirmed;
+                    match r.sae.process_peer(&f[2..98]) {
+                        Ok(()) => {}
+                        // Our own scalar and element coming back: a
+                        // reflection attack, "silently discarded"
+                        // (12.4.8.6.4).  Until 2026-12-20 it ended the
+                        // run, so one replayed frame denied the join.
+                        Err(sae::SaeError::Reflection) => {
+                            trace::note("sae", "reflected commit discarded");
+                            return;
+                        }
+                        // A changed commit that cannot be used leaves the
+                        // keys of the first one in place.
+                        Err(_) if !first => return,
+                        Err(_) => {
+                            self.lose(hw, now, false, Loss::SaeBadCommit, status);
+                            return;
+                        }
                     }
                     r.confirmed = true;
+                    if first {
+                        // Retries are counted per state (12.4.8.6.4 / .5,
+                        // the Sync counter is reset on the way to
+                        // Confirmed): commits that went unanswered must
+                        // not use up the confirm's tries.  Until
+                        // 2026-12-20 one budget covered both, so after two
+                        // lost commits a single lost confirm ended the run.
+                        self.retries = 0;
+                        self.join.0 |= JoinSteps::SAE_COMMIT;
+                    }
                 }
                 // (A retransmitted commit is answered with a new confirm.)
                 self.sae_send_confirm(hw);
-                self.deadline = now + SAE_TIMEOUT_MS;
+                self.arm_after_tx(now, SAE_TIMEOUT_MS);
             }
             (2, ST_SUCCESS) => {
-                let ok = self.sae.as_ref().is_some_and(|r| {
-                    r.confirmed && r.sae.verify_confirm(f.get(..34).unwrap_or(&[])).is_ok()
-                });
-                if !ok {
-                    self.lose(hw, now, false, Loss::SaeBadConfirm, 0);
+                // A confirm before the AP's commit (nothing to check it
+                // against) and one that does not verify are "silently
+                // discarded" (12.4.8.6.4 / 12.4.8.6.5): anyone can send
+                // one, and until 2026-12-20 either ended the run.  The AP's
+                // real confirm may still follow; if none does, the timeout
+                // reports a failed confirm (`bad_confirm`) as the wrong
+                // password it most likely is.
+                let Some(r) = self.sae.as_mut() else { return };
+                if !r.confirmed {
+                    trace::note("sae", "confirm before commit discarded");
+                    return;
+                }
+                if r.sae.verify_confirm(f.get(..34).unwrap_or(&[])).is_err() {
+                    r.bad_confirm = true;
+                    trace::note("sae", "bad confirm discarded");
                     return;
                 }
                 if let Some(r) = self.sae.take() {
@@ -1223,6 +1799,7 @@ impl WifiSta {
                     self.h2e_used = r.h2e;
                 }
                 self.retries = 0;
+                self.join.0 |= JoinSteps::AUTH;
                 self.start_assoc(hw, now);
             }
             // Group 19 refused: it is the only one offered.
@@ -1238,9 +1815,12 @@ impl WifiSta {
     fn start_assoc(&mut self, hw: &mut dyn WifiHw, now: u64) {
         let Some(b) = self.target else { return };
         self.state = State::Associating;
-        self.deadline = now + MGMT_TIMEOUT_MS;
+        self.arm_after_tx(now, MGMT_TIMEOUT_MS);
         // RSN element (+ RSNXE when SAE used hash-to-element); message 2
-        // repeats these bytes.
+        // repeats these bytes (it reads `assoc_ie`, never rebuilds them).
+        // A re-sent request (timeout, comeback) is a new frame with a new
+        // sequence number and no Retry bit: only the MAC's own
+        // retransmissions carry that bit (10.3.4.4).
         self.assoc_ie_len = 0;
         if let Some(a) = self.akm {
             let (ie, n) = wf::rsn_ie(a.suite(), self.pmf, self.pmf, None);
@@ -1285,6 +1865,7 @@ impl WifiSta {
         if let Some(n) =
             wf::build_assoc_req(&mut self.tx, self.mac, &b, rsn, &dh[..dh_len], seq, &op)
         {
+            trace_mgmt("tx", &self.tx[..n]);
             hw.tx_mgmt(&self.tx[..n]);
         }
     }
@@ -1308,6 +1889,10 @@ impl WifiSta {
                     reason,
                 ) {
                     self.send_mgmt(hw, n);
+                    // The frame must be on the air before the keys, the
+                    // role and the CAM entries it is sent with go away
+                    // below (`WifiHw::tx_flush`).
+                    hw.tx_flush(DEAUTH_FLUSH_MS);
                 }
             }
         }
@@ -1348,6 +1933,12 @@ impl WifiSta {
         self.sae = None;
         self.owe = None;
         self.m1_seen = false;
+        self.anonce = [0; 32];
+        self.snonce = [0; 32];
+        self.arm_pending = None;
+        self.dup_mgmt = None;
+        self.dup_data = None;
+        self.dup_qos = [None; 16];
         self.comebacks = 0;
         self.assoc_ie_len = 0;
         self.h2e_used = false;
@@ -1365,7 +1956,32 @@ impl WifiSta {
     /// `lost` with the reason kept for `wifi status`.
     fn lose(&mut self, hw: &mut dyn WifiHw, now: u64, send_deauth: bool, why: Loss, code: u16) {
         self.last_loss = Some((why, code));
+        self.last_join = self.join;
+        trace::note2(
+            "LOST",
+            why.as_str(),
+            ("code", u32::from(code)),
+            ("steps", u32::from(self.join.0)),
+        );
+        // A join that failed: try another BSSID of the network first.
+        if self.state != State::Connected {
+            if let Some(b) = self.target {
+                self.block(b.bssid);
+            }
+        }
         self.lost(hw, now, send_deauth);
+    }
+
+    /// The association is up (port open): the attempt succeeded.
+    fn joined(&mut self, now: u64) {
+        self.state = State::Connected;
+        self.last_beacon = now;
+        self.ap_probe_at = 0;
+        self.arm_pending = None;
+        self.join.0 |= JoinSteps::UP;
+        self.last_join = self.join;
+        self.blocked = [([0; 6], 0); MAX_BLOCKED];
+        self.quick_run = 0;
     }
 
     /// Lost the BSS (deauth, beacon loss, handshake failure): leave and
@@ -1401,7 +2017,7 @@ impl WifiSta {
             State::Scanning => {
                 if self.dwell_pending {
                     self.dwell_pending = false;
-                    self.deadline = now + SCAN_DWELL_MS;
+                    self.deadline = now + self.dwell_ms;
                 } else if now >= self.deadline {
                     self.scan_idx += 1;
                     self.scan_channel(hw, now);
@@ -1413,11 +2029,21 @@ impl WifiSta {
                 }
             }
             State::Authenticating | State::Associating => {
-                if now >= self.deadline {
+                if let Some(ms) = self.arm_pending.take() {
+                    // The frame left during the last call: its timeout
+                    // starts now (`arm_after_tx`).
+                    self.deadline = now + ms;
+                } else if now >= self.deadline {
                     self.retries += 1;
+                    trace::note1(
+                        "timeout",
+                        self.state.name(),
+                        ("try", u32::from(self.retries)),
+                    );
                     if self.retries >= MGMT_RETRIES {
                         let why = match (&self.sae, self.state) {
                             (_, State::Associating) => Loss::AssocNoAnswer,
+                            (Some(r), _) if r.bad_confirm => Loss::SaeBadConfirm,
                             (Some(r), _) if r.confirmed => Loss::SaeNoConfirm,
                             (Some(_), _) => Loss::SaeNoCommit,
                             (None, _) => Loss::AuthNoAnswer,
@@ -1435,13 +2061,29 @@ impl WifiSta {
                         // reason 6 = the AP never counted us
                         // authenticated).  wpa_supplicant / mac80211
                         // re-send the stored frame the same way.
-                        self.sae_send_commit(hw);
+                        //
+                        // Once the AP's commit is in (Confirmed state,
+                        // 12.4.8.6.5) ONLY the confirm is re-sent.  Until
+                        // 2026-12-19 the commit went out again too: an AP
+                        // that had already accepted our confirm takes a
+                        // new commit as a new authentication and forgets
+                        // the finished one, so its late confirm let us
+                        // associate with an AP that no longer counted us
+                        // authenticated (board: last_fail=deauth code=6).
                         if self.sae.as_ref().is_some_and(|r| r.confirmed) {
                             self.sae_send_confirm(hw);
+                        } else {
+                            self.sae_send_commit(hw);
                         }
-                        self.deadline = now + SAE_TIMEOUT_MS;
+                        self.arm_after_tx(now, SAE_TIMEOUT_MS);
                     } else if self.state == State::Authenticating {
-                        self.start_auth(hw, now);
+                        // The frame again, on the channel we are on.
+                        // Until 2026-12-20 this ran `start_auth`: another
+                        // retune + calibration exactly when the AP's
+                        // answer was due (open, WPA2-PSK, OWE and 802.1X
+                        // joins; SAE had its own path since 2026-12-18).
+                        self.send_open_auth(hw);
+                        self.arm_after_tx(now, MGMT_TIMEOUT_MS);
                     } else {
                         self.start_assoc(hw, now);
                     }
@@ -1454,7 +2096,9 @@ impl WifiSta {
                         // failed authentication: nothing was refused).
                         self.eap_fail = Some(eap::Fail::Timeout);
                     }
-                    let why = if self.akm.is_some_and(Akm::is_8021x) {
+                    let why = if self.eapol_too_long {
+                        Loss::Msg3TooLong
+                    } else if self.akm.is_some_and(Akm::is_8021x) {
                         Loss::Eap
                     } else if self.m1_seen {
                         Loss::NoMsg3
@@ -1479,6 +2123,33 @@ impl WifiSta {
                     // the rejoin is not refused with status 30.
                     self.lose(hw, now, true, Loss::NoBeacons, 0);
                     return;
+                }
+                // Connection monitor (2026-12-20): before the link is given
+                // up, ask the AP itself.  Beacons are sent once, at a low
+                // rate, to nobody in particular, and are the first thing a
+                // busy channel or a retuning radio loses; a unicast probe
+                // request is retried by the MAC and answered to us.  The
+                // probe response counts like a beacon (`on_mgmt_plain`).
+                // mac80211 probes the AP the same way before it reports a
+                // connection loss (`ieee80211_mgd_probe_ap`, from memory).
+                if now.saturating_sub(self.last_beacon) > AP_PROBE_AFTER_MS
+                    && now >= self.ap_probe_at
+                {
+                    self.ap_probe_at = now + AP_PROBE_MS;
+                    if let Some(b) = self.target {
+                        let seq = self.seq.next();
+                        if let Some(n) = wf::build_probe_req_to(
+                            &mut self.tx,
+                            self.mac,
+                            b.bssid,
+                            b.ssid(),
+                            b.channel,
+                            seq,
+                        ) {
+                            trace::note("tx", "probe-req to the AP (no beacons)");
+                            hw.tx_mgmt(&self.tx[..n]);
+                        }
+                    }
                 }
                 if let Some((id, d, tries)) = self.sa_query {
                     if now >= d {
@@ -1512,6 +2183,10 @@ impl WifiSta {
         eth_out: &mut [u8],
     ) -> Option<usize> {
         let h = wf::parse_hdr(frame)?;
+        if self.is_duplicate(&h, frame) {
+            self.stats.rx_dups += 1;
+            return None;
+        }
         match h.ftype {
             wf::FC_MGMT => {
                 self.on_mgmt(hw, &h, frame, rssi, now);
@@ -1520,6 +2195,54 @@ impl WifiSta {
             wf::FC_DATA => self.on_data(hw, &h, frame, now, eth_out),
             _ => None,
         }
+    }
+
+    /// Receive duplicate detection (10.3.2.14, 2026-12-20): a frame with
+    /// the Retry bit whose Sequence Control equals the last one accepted
+    /// from the same transmitter in the same cache - unicast management,
+    /// unicast non-QoS data, unicast QoS data per TID - is the
+    /// retransmission of a frame whose ACK the sender missed, and is
+    /// dropped.  Only the BSS of the join / association is tracked (one
+    /// transmitter), and only frames addressed to us: group-addressed
+    /// frames are not acknowledged, so not retried this way.  Null frames
+    /// carry nothing and are left out, as mac80211 does
+    /// (`ieee80211_rx_h_check_dup`, from memory - no source on disk).
+    ///
+    /// Without it a repeated message 1 or 3, authentication frame or
+    /// association response was processed twice (each EAPOL repeat cost an
+    /// extra reply the AP had to sort out), and a repeated plaintext data
+    /// frame of an open network was delivered twice; CCMP's replay check
+    /// only covers protected frames.
+    fn is_duplicate(&mut self, h: &wf::Hdr, f: &[u8]) -> bool {
+        let Some(b) = self.target else { return false };
+        if h.addr1 != self.mac || h.addr2 != b.bssid {
+            return false;
+        }
+        // Protected frames stay out of this cache (security review
+        // 2026-12-20): it is filled before any authentication, so a forged
+        // frame with the AP's address and a guessed sequence number could
+        // make the AP's real retransmission look like a duplicate.  CCMP's
+        // packet-number replay check, which runs after the MIC, already
+        // drops a repeated protected frame.  Frames before the keys cannot
+        // be authenticated by anyone; for them this is 802.11's own rule.
+        if h.protected {
+            return false;
+        }
+        let slot = match h.ftype {
+            wf::FC_MGMT => &mut self.dup_mgmt,
+            // "No data" subtypes (Null, QoS Null, CF-*): bit 2.
+            wf::FC_DATA if h.subtype & 0x4 != 0 => return false,
+            wf::FC_DATA => match wf::qos_ctl_at(f) {
+                Some(q) => &mut self.dup_qos[usize::from(f[q] & 0x0F)],
+                None => &mut self.dup_data,
+            },
+            _ => return false,
+        };
+        if h.retry && *slot == Some(h.seq) {
+            return true;
+        }
+        *slot = Some(h.seq);
+        false
     }
 
     fn from_bss(&self, h: &wf::Hdr) -> bool {
@@ -1566,6 +2289,7 @@ impl WifiSta {
     /// Send the management frame in `self.tx[..n]`; a unicast robust one is
     /// CCMP-protected once PMF is in force (12.6.18).
     fn send_mgmt(&mut self, hw: &mut dyn WifiHw, n: usize) {
+        trace_mgmt("tx", &self.tx[..n]);
         let robust = self.tx[4] & 1 == 0 && wc::is_robust_mgmt(self.tx[0] >> 4, &self.tx[24..n]);
         match self.tk {
             Some(tk) if self.pmf && robust && !self.hw_ptk => {
@@ -1641,9 +2365,15 @@ impl WifiSta {
                 return;
             }
         }
+        if !matches!(h.subtype, wf::ST_BEACON | wf::ST_PROBE_RESP) && f[4..10] == self.mac {
+            trace_mgmt("rx", f);
+        }
         match h.subtype {
             wf::ST_BEACON | wf::ST_PROBE_RESP => {
                 if self.state == State::Scanning {
+                    if let Some(n) = self.survey.get_mut(self.scan_idx) {
+                        *n = n.saturating_add(1);
+                    }
                     if let Some(b) = wf::parse_beacon(f, self.cur_channel, rssi) {
                         self.record_bss(b);
                     }
@@ -1667,6 +2397,7 @@ impl WifiSta {
                 {
                     if u16::from_le_bytes([body[4], body[5]]) == 0 {
                         self.retries = 0;
+                        self.join.0 |= JoinSteps::AUTH;
                         self.start_assoc(hw, now);
                     } else {
                         let st = u16::from_le_bytes([body[4], body[5]]);
@@ -1703,7 +2434,7 @@ impl WifiSta {
                     self.last_loss = Some((Loss::AssocRefused, st));
                     // The tick re-sends the request at the deadline.
                     self.retries = 0;
-                    self.deadline = now + ms;
+                    self.arm(now, ms);
                     return;
                 }
                 if st != 0 {
@@ -1711,6 +2442,7 @@ impl WifiSta {
                     return;
                 }
                 self.last_beacon = now;
+                self.join.0 |= JoinSteps::ASSOC;
                 // AID (9.4.1.8, two MSBs set) and the AP's capabilities as
                 // the association response states them (mac80211 builds the
                 // link station from these), falling back to the beacon's.
@@ -1757,20 +2489,34 @@ impl WifiSta {
                 }
                 if self.akm.is_some() {
                     self.state = State::Handshake;
-                    self.deadline = now + HANDSHAKE_TIMEOUT_MS;
+                    self.arm(now, HANDSHAKE_TIMEOUT_MS);
                     if self.akm.is_some_and(Akm::is_8021x) {
                         self.eap_begin(hw, now);
                     }
                 } else {
-                    self.state = State::Connected;
+                    self.joined(now);
                 }
             }
             wf::ST_DEAUTH | wf::ST_DISASSOC
                 if (h.addr1 == self.mac || h.addr1 == wf::BROADCAST) && self.from_bss(h) =>
             {
+                // Also while authenticating (2026-12-20; before, the frame
+                // was ignored there and the attempt ran into its timeouts,
+                // 6 s with SAE, to end as "no answer").  No key exists at
+                // that stage, so the frame cannot be told from a forged one
+                // - but neither can an authentication frame with a failure
+                // status, which already ends the attempt, so a forger gains
+                // nothing new.  The reason code is kept in `last_fail`.
+                // CHOICE: mac80211 acts on a deauthentication while
+                // associating and, as far as I remember, not while
+                // authenticating; this follows the audit's request.  Once
+                // the keys exist the PMF rules above decide (SA Query).
                 if matches!(
                     self.state,
-                    State::Associating | State::Handshake | State::Connected
+                    State::Authenticating
+                        | State::Associating
+                        | State::Handshake
+                        | State::Connected
                 ) {
                     self.stats.deauths += 1;
                     let reason = body
@@ -1918,6 +2664,19 @@ impl WifiSta {
             let keep_ssid = (slot.ssid, slot.ssid_len);
             let old = *slot;
             *slot = b;
+            // Signal of the strongest sighting on the BSS's own channel
+            // (2026-12-20; the last sighting won before).  A 2.4 GHz
+            // beacon is also heard on the neighbouring channels, weaker:
+            // when that was the last one, `choose_bss` and `wifi scan`
+            // ranked the BSS by it.  An on-channel sighting replaces any
+            // off-channel one; among equals the stronger stays.
+            slot.rssi = match (b.on_chan, old.on_chan) {
+                (true, false) => b.rssi,
+                (false, true) => old.rssi,
+                _ => b.rssi.max(old.rssi),
+            };
+            slot.on_chan = b.on_chan || old.on_chan;
+            slot.probe_resp = b.probe_resp || old.probe_resp;
             // Within one scan a BSSID's security never goes DOWN: a forged
             // beacon with the real AP's address and a weaker RSN (no SAE,
             // no OWE, no H2E, no PMF) would otherwise replace the real one
@@ -1948,6 +2707,46 @@ impl WifiSta {
         }
         if let Some(slot) = self.bss.iter_mut().find(|x| x.is_none()) {
             *slot = Some(b);
+            return;
+        }
+        // Full table (2026-12-19).  It was first-come and never gave a slot
+        // back, so where more than MAX_BSS networks are heard before the
+        // wanted one - every channel of a scan adds its neighbours - the
+        // wanted network's own beacon was thrown away and the join ended
+        // `not_found` (board: 14 in one session with the AP a metre away).
+        // A BSS of the wanted name takes the place of one that is not, and
+        // that no wanted BSS names as its OWE partner.
+        //
+        // 2026-12-20: the place given up is the WEAKEST such entry, and any
+        // newcomer stronger than it takes it too - so a `wifi scan` (which
+        // wants no name) lists the strongest MAX_BSS networks instead of
+        // the first MAX_BSS heard.
+        let connect = self.scan_purpose == ScanPurpose::Connect && self.ssid_len > 0;
+        let want = &self.ssid[..self.ssid_len];
+        let wanted = |x: &wf::BssInfo| connect && x.ssid() == want;
+        let mut partners = [[0u8; 6]; MAX_BSS];
+        let mut np = 0;
+        if connect {
+            for x in self.bss.iter().flatten() {
+                if x.ssid() == want {
+                    if let Some(t) = x.owe_trans {
+                        partners[np] = t.bssid;
+                        np += 1;
+                    }
+                }
+            }
+        }
+        // An off-channel sighting ranks below every on-channel one.
+        let level = |x: &wf::BssInfo| (x.on_chan, x.rssi);
+        let victim = self
+            .bss
+            .iter_mut()
+            .filter(|x| x.is_some_and(|x| !wanted(&x) && !partners[..np].contains(&x.bssid)))
+            .min_by_key(|x| x.map(|x| level(&x)));
+        if let Some(slot) = victim {
+            if wanted(&b) || slot.is_some_and(|x| level(&b) > level(&x)) {
+                *slot = Some(b);
+            }
         }
     }
 
@@ -1989,6 +2788,17 @@ impl WifiSta {
             self.stats.rx_dropped += 1;
             return None;
         }
+        // An A-MSDU (QoS Control bit 7): never negotiated - the ADDBA
+        // response and the capabilities say "no A-MSDU" - and not parsed;
+        // dropped instead of read as one MSDU (2026-12-20).  The bit is
+        // outside the CCMP AAD mask of a station without SPP A-MSDU, so an
+        // attacker can flip it (CVE-2020-24588); a frame that still parsed
+        // as LLC/SNAP would have been the unflipped frame's own payload,
+        // but there is no reason to look.
+        if wf::qos_ctl_at(f).is_some_and(|q| f[q] & 0x80 != 0) {
+            self.stats.rx_dropped += 1;
+            return None;
+        }
         self.work[..f.len()].copy_from_slice(f);
         let mut len = f.len();
         let protected = h.protected;
@@ -2014,6 +2824,11 @@ impl WifiSta {
                         self.rx_pn_gtk[key_id as usize] = Some(pn);
                     } else {
                         self.rx_pn_uc = Some(pn);
+                        // A frame only the AP can have made, to us alone:
+                        // the link is alive whatever the beacons do.
+                        if self.state == State::Connected {
+                            self.last_beacon = now;
+                        }
                     }
                 }
                 Err(ccmp::CcmpError::Replay) => {
@@ -2028,11 +2843,17 @@ impl WifiSta {
         }
         let et = wf::data_ethertype(&self.work[..len]);
         if et == Some(wf::ETHERTYPE_EAPOL) {
-            // EAPOL travels unprotected only before the PTK exists.
+            // EAPOL travels unprotected only before the PTK exists - with
+            // ONE exception since 2026-12-20: a unicast plaintext frame
+            // after the key is installed is handed on as `late_plain`, and
+            // `on_eapol` takes it only as the retransmission of the
+            // message 3 that installed the key (see there).
+            let late_plain = !protected && self.tk.is_some() && !multicast && !self.hw_ptk;
             if protected
                 || self.tk.is_none()
                 || (multicast && self.hw_gtk)
                 || (!multicast && self.hw_ptk)
+                || late_plain
             {
                 let hl = h.len;
                 // EAP-TLS fragments fill a whole frame.
@@ -2042,7 +2863,7 @@ impl WifiSta {
                     return None;
                 }
                 eapol[..body.len()].copy_from_slice(body);
-                self.on_eapol(hw, &eapol[..body.len()], now);
+                self.on_eapol(hw, &eapol[..body.len()], now, late_plain);
             }
             return None;
         }
@@ -2079,12 +2900,24 @@ impl WifiSta {
     }
 
     fn send_eth_inner(&mut self, hw: &mut dyn WifiHw, eth: &[u8]) -> bool {
+        self.send_eth_prot(hw, eth, true)
+    }
+
+    /// `protect` = encrypt when a pairwise key exists (every frame but the
+    /// re-sent EAPOL message 4, see `on_eapol`).
+    fn send_eth_prot(&mut self, hw: &mut dyn WifiHw, eth: &[u8], protect: bool) -> bool {
         let Some(b) = self.target else { return false };
         let seq = self.seq.next();
         let qos = if b.wmm || b.ht { Some(0) } else { None };
         let Some(n) = wf::eth_to_data(eth, b.bssid, seq, qos, &mut self.work) else {
             return false;
         };
+        if !protect {
+            // In clear; under hardware crypto the missing Protected bit
+            // tells the radio so (`WifiHw::tx_data`).
+            hw.tx_data(&self.work[..n]);
+            return true;
+        }
         match self.tk {
             Some(tk) if !self.hw_ptk => {
                 self.tx_pn += 1;
@@ -2171,6 +3004,7 @@ impl WifiSta {
                     self.eap_ems = ems;
                     self.eap_fail = None;
                     self.eap_failures = 0;
+                    self.join.0 |= JoinSteps::EAP;
                     // Message 1 of the 4-way handshake comes next.
                     if self.state == State::Handshake {
                         self.deadline = now + HANDSHAKE_TIMEOUT_MS;
@@ -2221,16 +3055,21 @@ impl WifiSta {
     }
 
     fn send_eapol(&mut self, hw: &mut dyn WifiHw, eapol: &[u8]) {
+        self.send_eapol_prot(hw, eapol, true);
+    }
+
+    fn send_eapol_prot(&mut self, hw: &mut dyn WifiHw, eapol: &[u8], protect: bool) {
         let Some(b) = self.target else { return };
         let mut eth = [0u8; 14 + EAPOL_MAX];
         if eapol.len() > EAPOL_MAX {
             return;
         }
+        trace_eapol("tx", eapol);
         eth[..6].copy_from_slice(&b.bssid);
         eth[6..12].copy_from_slice(&self.mac);
         eth[12..14].copy_from_slice(&wf::ETHERTYPE_EAPOL.to_be_bytes());
         eth[14..14 + eapol.len()].copy_from_slice(eapol);
-        self.send_eth_inner(hw, &eth[..14 + eapol.len()]);
+        self.send_eth_prot(hw, &eth[..14 + eapol.len()], protect);
     }
 
     /// Build an EAPOL-Key reply with MIC (msg 2 / msg 4 / group msg 2).
@@ -2275,7 +3114,7 @@ impl WifiSta {
         d == 0
     }
 
-    fn unwrap_key_data(kek: &[u8; 16], e: &[u8], out: &mut [u8; 256]) -> Option<usize> {
+    fn unwrap_key_data(kek: &[u8; 16], e: &[u8], out: &mut [u8; KD_MAX]) -> Option<usize> {
         let dl = u16::from_be_bytes([e[EK_DATA_LEN], e[EK_DATA_LEN + 1]]) as usize;
         let w = e.get(EK_DATA..EK_DATA + dl)?;
         if w.len() < 24 || w.len() % 8 != 0 || w.len() - 8 > out.len() {
@@ -2288,9 +3127,43 @@ impl WifiSta {
         Some(n)
     }
 
-    fn on_eapol(&mut self, hw: &mut dyn WifiHw, e: &[u8], now: u64) {
+    /// One received EAPOL PDU.  `late_plain` = it came in clear although
+    /// the pairwise key is installed.
+    ///
+    /// LOST MESSAGE 4 (2026-12-20).  After message 3 the station installs
+    /// the TK and is connected; if its message 4 is lost, the AP re-sends
+    /// message 3 - in clear, because an authenticator installs the key
+    /// only when message 4 arrives (hostapd; 12.7.6.5 lets it).  Until now
+    /// that frame was dropped as "plaintext after the key" and the AP
+    /// deauthenticated a few seconds later (reason 15).  Rule implemented:
+    ///  * a `late_plain` frame is accepted ONLY as a message 3 that
+    ///    belongs to the installed key (the PTK it authenticates is the
+    ///    one in use: same ANonce, same TK), with a valid MIC and a replay
+    ///    counter above the last accepted one - so it is the AP's own,
+    ///    fresh frame; anything else in clear (message 1, group message 1,
+    ///    EAP) stays refused;
+    ///  * it installs NOTHING again: the TK and its packet numbers, the
+    ///    GTK and IGTK receive counters are untouched (`tk != Some(tk)`,
+    ///    `set_gtk`, `set_igtk` all compare first) - the key
+    ///    reinstallation attack is exactly this frame replayed, and the
+    ///    2026-12-16 rule stands;
+    ///  * message 4 is sent again IN THE PROTECTION STATE OF THE MESSAGE 3
+    ///    IT ANSWERS: in clear for a clear one (an AP that still sends in
+    ///    clear has no key to decrypt with), encrypted for an encrypted
+    ///    one (a rekey, or an AP that installs early).  Message 4 holds no
+    ///    secret (replay counter + MIC), so the clear copy gives nothing
+    ///    away and uses no packet number.
+    /// From memory, no source on disk: wpa_supplicant also accepts the
+    /// retransmitted message 3 and answers without reinstalling; through
+    /// mac80211 its answer leaves encrypted once the key is set, which
+    /// hostapd can read only where the driver already holds the key - the
+    /// clear answer here is the form every authenticator can read.
+    fn on_eapol(&mut self, hw: &mut dyn WifiHw, e: &[u8], now: u64, late_plain: bool) {
+        trace_eapol("rx", e);
         if e.len() >= 4 && e[1] == EAPOL_TYPE_EAP {
-            self.on_eap(hw, e, now);
+            if !late_plain {
+                self.on_eap(hw, e, now);
+            }
             return;
         }
         let Some(pmk) = self.pmk else { return };
@@ -2304,7 +3177,15 @@ impl WifiSta {
         let Some(e) = e.get(..4 + blen) else { return };
         // `mic_ok` copies the frame into 512 octets; EAPOL-Key frames are
         // far smaller, and the receive buffer grew for EAP (2026-12-17).
-        if e.len() < EK_DATA || e.len() > EAPOL_KEY_MAX {
+        if e.len() > EAPOL_KEY_MAX {
+            // Its own reason (`Loss::Msg3TooLong` when the handshake then
+            // times out), not a silent drop.
+            self.stats.eapol_too_long += 1;
+            self.eapol_too_long = true;
+            trace::note1("eapol", "key frame too long", ("len", e.len() as u32));
+            return;
+        }
+        if e.len() < EK_DATA {
             return;
         }
         let dl = u16::from_be_bytes([e[EK_DATA_LEN], e[EK_DATA_LEN + 1]]) as usize;
@@ -2322,16 +3203,32 @@ impl WifiSta {
 
         if info & KI_PAIRWISE != 0 && info & KI_MIC == 0 {
             // Message 1: ANonce -> SNonce, PTK, message 2.
+            if late_plain {
+                self.stats.rx_dropped += 1;
+                return;
+            }
             if self.replay.is_some_and(|r| replay <= r) {
                 self.stats.replays += 1;
                 return;
             }
+            // A retransmitted message 1 (same ANonce: our message 2 was
+            // lost, or the AP was faster than our answer) keeps the SNonce
+            // (2026-12-20).  A new SNonce for each one gave a new PTK each
+            // time, so a message 3 the AP built from an EARLIER message 2
+            // - both were on the air - failed its MIC here and the
+            // handshake hung until the AP's next round.  wpa_supplicant
+            // keeps its SNonce for the handshake the same way (from
+            // memory).  A changed ANonce gets a fresh SNonce.
+            let same = self.m1_seen && e[EK_NONCE..EK_NONCE + 32] == self.anonce;
             self.anonce.copy_from_slice(&e[EK_NONCE..EK_NONCE + 32]);
             self.m1_seen = true;
-            let mut sn = [0u8; 32];
-            hw.fill_random(&mut sn);
-            self.snonce = sn;
-            self.msg1_replay = replay;
+            self.join.0 |= JoinSteps::M1;
+            if !same {
+                let mut fresh = [0u8; 32];
+                hw.fill_random(&mut fresh);
+                self.snonce = fresh;
+            }
+            let sn = self.snonce;
             let ptk = if akm.sha256_kdf() {
                 wc::derive_ptk_sha256(&pmk, b.bssid, self.mac, &self.anonce, &self.snonce)
             } else {
@@ -2353,6 +3250,7 @@ impl WifiSta {
                 &mut out,
             );
             self.send_eapol(hw, &out[..n]);
+            self.join.0 |= JoinSteps::M2;
             if self.state == State::Handshake {
                 self.deadline = now + HANDSHAKE_TIMEOUT_MS;
             }
@@ -2365,9 +3263,19 @@ impl WifiSta {
             if info & (KI_MIC | KI_INSTALL | KI_ENC) != KI_MIC | KI_INSTALL | KI_ENC {
                 return;
             }
-            if e[EK_NONCE..EK_NONCE + 32] != self.anonce
-                || replay < self.msg1_replay
-                || self.replay.is_some_and(|r| replay <= r)
+            // Replay counter (12.7.2): above every counter received in a
+            // frame whose MIC was valid - `self.replay`, set by message 3
+            // and the group handshake only.  Message 1 has no MIC, so its
+            // counter binds nothing ("the Supplicant never updates the Key
+            // Replay Counter for message 1", my memory of 12.7.2; a
+            // message 3 with message 1's counter is therefore legal, and
+            // wpa_supplicant takes it).  Until 2026-12-20 a message 3 was
+            // also compared with the last message 1's counter (`<`): that
+            // counter is the attacker's to choose, and a forged message 1
+            // with a huge one made the station drop the real message 3.
+            // What binds message 3 to this handshake is its ANonce and
+            // its MIC under the PTK both nonces made.
+            if e[EK_NONCE..EK_NONCE + 32] != self.anonce || self.replay.is_some_and(|r| replay <= r)
             {
                 self.stats.replays += 1;
                 return;
@@ -2378,11 +3286,16 @@ impl WifiSta {
             kck.copy_from_slice(&ptk[..16]);
             kek.copy_from_slice(&ptk[16..32]);
             tk.copy_from_slice(&ptk[32..48]);
+            // In clear after the key: only the installed key's message 3.
+            if late_plain && self.tk != Some(tk) {
+                self.stats.rx_dropped += 1;
+                return;
+            }
             if !Self::mic_ok(akm, &kck, e) {
                 self.stats.eapol_bad_mic += 1;
                 return;
             }
-            let mut kd = [0u8; 256];
+            let mut kd = [0u8; KD_MAX];
             let Some(kn) = Self::unwrap_key_data(&kek, e, &mut kd) else {
                 self.stats.eapol_bad_mic += 1;
                 return;
@@ -2417,6 +3330,7 @@ impl WifiSta {
                 _ => {}
             }
             self.replay = Some(replay);
+            self.join.0 |= JoinSteps::M3;
             let n = self.eapol_reply(
                 akm,
                 ver | KI_PAIRWISE | KI_MIC | KI_SECURE,
@@ -2426,7 +3340,14 @@ impl WifiSta {
                 &kck,
                 &mut out,
             );
-            self.send_eapol(hw, &out[..n]);
+            if late_plain {
+                trace::note("eapol", "msg3 again after the key: msg4 re-sent in clear");
+            }
+            // The first message 4 leaves before the key is installed (in
+            // clear, or under the old key in a rekey); a repeated one
+            // mirrors its message 3 (see the function's comment).
+            self.send_eapol_prot(hw, &out[..n], !late_plain);
+            self.join.0 |= JoinSteps::M4;
             // Install after message 4 left (12.7.6.5): msg4 goes out under
             // the old (or no) key.
             // A retransmitted message 3 (same ANonce, so the same PTK) is
@@ -2454,14 +3375,15 @@ impl WifiSta {
                 self.set_igtk(i);
             }
             if self.state == State::Handshake {
-                self.state = State::Connected;
-                self.last_beacon = now;
+                self.joined(now);
             }
             return;
         }
 
         // Group key message 1.
-        if self.tk.is_none() || info & (KI_MIC | KI_SECURE | KI_ENC) != KI_MIC | KI_SECURE | KI_ENC
+        if late_plain
+            || self.tk.is_none()
+            || info & (KI_MIC | KI_SECURE | KI_ENC) != KI_MIC | KI_SECURE | KI_ENC
         {
             return;
         }
@@ -2473,7 +3395,7 @@ impl WifiSta {
             self.stats.eapol_bad_mic += 1;
             return;
         }
-        let mut kd = [0u8; 256];
+        let mut kd = [0u8; KD_MAX];
         let kek = self.kek;
         let Some(kn) = Self::unwrap_key_data(&kek, e, &mut kd) else {
             return;

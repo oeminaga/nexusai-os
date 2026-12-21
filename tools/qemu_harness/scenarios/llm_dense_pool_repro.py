@@ -61,9 +61,10 @@ def run(kernel, log, cpu_args):
     )
     with QemuConsole(argv, log) as con:
         con.boot(timeout=900)
-        # The parity probe runs on core 0 right after the secondaries come
-        # online, AFTER the first prompt is drawn; the console does not
-        # answer until it returns, so wait for its verdict before typing.
+        # The parity probe runs from the console's idle tick (no key for 3 s
+        # at the prompt, 2026-12-20) and a typed byte abandons the run, so
+        # wait for its verdict before typing.  The line reaches the UART
+        # because this target builds with NEXUSAI_CONSOLE_NOTICES=1.
         con.wait_transcript(r"llm: (pool parity ok|POOL PARITY FAIL)", timeout=1800)
         out = con.run("npu pool", timeout=60)
         print(f"=== npu pool ===\n{out}")

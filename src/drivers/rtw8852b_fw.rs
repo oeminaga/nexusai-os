@@ -393,7 +393,37 @@ pub const QSEL_B0_MGMT: u8 = 0x12;
 pub const HW_RATE_CCK1: u16 = 0x0;
 pub const HW_RATE_OFDM6: u16 = 0x4;
 
-#[derive(Clone, Copy, Debug)]
+/// `RTW89_TX_QSEL_BK_0` / `_VI_0` / `_VO_0` (band 0, first queue of the AC).
+pub const QSEL_BK_0: u8 = 0x01;
+pub const QSEL_VI_0: u8 = 0x02;
+pub const QSEL_VO_0: u8 = 0x03;
+
+/// `rtw89_core_get_tid_indicate` (txrx.h): which of the two TIDs of an
+/// access category the frame carries (TIDs 2, 3, 5, 7 are the second one).
+pub const fn tid_indicate(tid: u8) -> bool {
+    matches!(tid, 2 | 3 | 5 | 7)
+}
+
+/// Length of an 802.11 MAC header (`ieee80211_hdrlen`) from its first two
+/// bytes: 24, +6 with ToDS and FromDS both set, +2 for a QoS data subtype,
+/// +4 when a QoS frame has the Order bit (HT Control).  Only called for
+/// data frames here.
+pub fn hdr_len_80211(fc0: u8, fc1: u8) -> u8 {
+    let mut n = 24u8;
+    if fc1 & 0x03 == 0x03 {
+        n += 6;
+    }
+    // type data (bits 3:2 = 2) and subtype bit 7 = QoS
+    if fc0 & 0x0C == 0x08 && fc0 & 0x80 != 0 {
+        n += 2;
+        if fc1 & 0x80 != 0 {
+            n += 4;
+        }
+    }
+    n
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub struct TxDesc {
     /// Management (CH8, fixed rate, hardware sequence) or data (ACH0, BE).
     pub mgmt: bool,
@@ -413,10 +443,46 @@ pub struct TxDesc {
     /// aggregation).  rtw89 `rtw89_core_tx_update_ampdu_info`: AGG_EN and
     /// MAX_AGGNUM = agg_num - 1 (2026-12-16, BOARD-UNVERIFIED).
     pub agg_num: u16,
+    /// Data frame sent like a management frame: the fixed lowest rate, no
+    /// fallback, no aggregation.  For EAPOL (2026-12-19, see
+    /// `wifi_rtl8852be_fwdl::tx_data`).
+    pub fixed_rate: bool,
+    /// Data frames: 802.11 header length in bytes.  rtw89
+    /// `rtw89_core_tx_update_llc_hdr` writes `hdr_len >> 1` into
+    /// HDR_LLC_LEN for every data frame (never for management); the MAC
+    /// uses it to find the LLC header.  Missing until 2026-12-20: the
+    /// field was 0 for every data frame.  0 = leave the field 0.
+    pub hdr_len: u8,
+    /// Data frames: the QoS TID (0 for a non-QoS frame).  Only TID_INDICATE
+    /// is derived from it; the queue stays BE (this port has one data
+    /// ring), see `txwd_page`.
+    pub tid: u8,
+    /// `desc_info->bk`: close the running aggregate before this frame.
+    /// rtw89 sets it for EAPOL and for a frame that cannot be aggregated.
+    pub bk: bool,
+    /// `rtwsta_link->ra.ldpc_cap` / `.stbc_cap` (`rtw89_core_tx_update_
+    /// data_info`): the peer receives LDPC / STBC, so the firmware's rate
+    /// may use it.  Never with a fixed legacy rate.
+    pub ldpc: bool,
+    pub stbc: bool,
+    /// `ht_cap.ampdu_density` of the peer (HT A-MPDU parameters bits 4:2),
+    /// written only with AGG_EN as rtw89 does.
+    pub ampdu_density: u8,
 }
 
 /// Build the TX WD page `[body 24][info 24][wp_info 8][addr_info 8]` the
 /// TXBD points at. Returns the page length (`txwd->len`).
+///
+/// Field by field against `rtw89_build_txwd_body0/2/3` and
+/// `rtw89_build_txwd_info0/1/2/4` (core.c:1488-1643), 2026-12-20.  What
+/// rtw89 sets and this does not:
+/// - QSEL by TID (`rtw89_core_get_qsel`): every data frame goes to the BE
+///   queue on ACH0, because this port has one data ring.  The station
+///   only sends TID 0 today, where both agree.
+/// - `A_CTRL_BSR` (HE QoS frames get an HT Control field built by
+///   `rtw89_core_tx_update_he_qos_htc`): the frames here carry no HTC.
+/// - security fields: CCMP is done in software, as `sec_en = 0`.
+/// - `SW_DEFINE` (tx-wait serial number): unused, 0.
 pub fn txwd_page(d: &TxDesc, out: &mut [u8; TXWD_PAGE_LEN]) -> usize {
     out.fill(0);
     let (ch, qsel) = if d.mgmt {
@@ -424,26 +490,40 @@ pub fn txwd_page(d: &TxDesc, out: &mut [u8; TXWD_PAGE_LEN]) -> usize {
     } else {
         (TXCH_ACH0, QSEL_BE_0)
     };
-    // body0: WD_INFO_EN 22, CHANNEL_DMA 19:16, WD_PAGE 7, HW_SSN_SEL 3:2,
-    // HW_SSN_MODE 1:0 (mgmt: RTW89_MGMT_HW_SSN_SEL 1, _SEQ_MODE 1).
+    // body0: WD_INFO_EN 22, CHANNEL_DMA 19:16, HDR_LLC_LEN 15:11, WD_PAGE 7,
+    // HW_SSN_SEL 3:2, HW_SSN_MODE 1:0 (mgmt: RTW89_MGMT_HW_SSN_SEL 1,
+    // _SEQ_MODE 1).
     let mut b0 = (1 << 22) | (u32::from(ch) << 16) | (1 << 7);
     if d.mgmt {
         b0 |= (1 << 2) | 1;
+    } else {
+        b0 |= (u32::from(d.hdr_len >> 1) & 0x1F) << 11;
     }
-    // body2: QSEL 22:17, TXPKT_SIZE 13:0, MACID 30:24 = 0, TID_IND 23 = 0.
-    let b2 = (u32::from(qsel) << 17) | (d.pkt_len as u32 & 0x3FFF);
-    // body3: SW_SEQ 11:0, AGG_EN 12 (RTW89_TXWD_BODY3_AGG_EN).
-    let agg = !d.mgmt && d.agg_num > 0;
-    let b3 = (u32::from(d.seq) & 0xFFF) | if agg { 1 << 12 } else { 0 };
-    // info0: USE_RATE 30, DATA_RATE 24:16, DISDATAFB 10 (mgmt only).
-    let i0 = if d.mgmt {
+    // body2: MACID 30:24 = 0, TID_INDICATE 23, QSEL 22:17, TXPKT_SIZE 13:0.
+    let mut b2 = (u32::from(qsel) << 17) | (d.pkt_len as u32 & 0x3FFF);
+    if !d.mgmt && tid_indicate(d.tid) {
+        b2 |= 1 << 23;
+    }
+    // body3: BK 13, AGG_EN 12 (RTW89_TXWD_BODY3_AGG_EN), SW_SEQ 11:0.
+    let fixed = d.mgmt || d.fixed_rate;
+    let agg = !fixed && d.agg_num > 0;
+    let b3 = (u32::from(d.seq) & 0xFFF)
+        | if agg { 1 << 12 } else { 0 }
+        | if !d.mgmt && d.bk { 1 << 13 } else { 0 };
+    // info0: USE_RATE 30, DATA_RATE 24:16, DISDATAFB 10 (fixed rate);
+    // DATA_STBC 12, DATA_LDPC 11 (rate left to the firmware);
+    // MULTIPORT_ID 6:4 = port 0.
+    let i0 = if fixed {
         (1 << 30) | ((u32::from(d.rate) & 0x1FF) << 16) | (1 << 10)
     } else {
-        0
+        (u32::from(d.stbc) << 12) | (u32::from(d.ldpc) << 11)
     };
     // info1: DATA_RTY_LOWEST_RATE 24:16 (data only).
     // MAX_AGGNUM 7:0 = ampdu_num (agg_num - 1, 8 bits).
-    let i1 = if d.mgmt {
+    // DATA_TXCNT_LMT_SEL 31 / DATA_TXCNT_LMT 30:25 stay 0: rtw89 only sets
+    // them for `tx_cnt_lmt_en` (TDLS / special frames), the retry limit is
+    // the MAC's own (R_AX_TXCNT, set in cmac init).
+    let i1 = if fixed {
         0
     } else {
         ((u32::from(d.rate) & 0x1FF) << 16)
@@ -452,6 +532,12 @@ pub fn txwd_page(d: &TxDesc, out: &mut [u8; TXWD_PAGE_LEN]) -> usize {
             } else {
                 0
             }
+    };
+    // info2: AMPDU_DENSITY 20:18 (rtw89_core_tx_update_ampdu_info).
+    let i2 = if agg {
+        (u32::from(d.ampdu_density) & 0x7) << 18
+    } else {
+        0
     };
     // info4: HW_RTS_EN 31, RTS_EN 27 = !is_bmc.
     let i4 = (1u32 << 31) | if d.is_bmc { 0 } else { 1 << 27 };
@@ -463,6 +549,7 @@ pub fn txwd_page(d: &TxDesc, out: &mut [u8; TXWD_PAGE_LEN]) -> usize {
     dw(out, 3, b3);
     dw(out, 6, i0);
     dw(out, 7, i1);
+    dw(out, 8, i2);
     dw(out, 10, i4);
     // wp_info: seq0 = wd seq | TXWP_VALID (bit 15).
     let wp = TXWD_BODY_LEN + TXWD_INFO_LEN;
@@ -502,13 +589,21 @@ pub struct RxDesc {
     pub a1_match: bool,
     pub mac_info_valid: bool,
     pub data_rate: u16,
+    /// `AX_RXD_PPDU_CNT` (dword1 6:4): the counter a received frame and the
+    /// PPDU status that describes it share (`rtw89_core_rx`).
+    pub ppdu_cnt: u8,
+    /// `AX_RXD_GI_LTF` (dword1 27:25) and `AX_RXD_BW` (31:30): the other
+    /// two values `rtw89_core_rx_ppdu_match` compares.
+    pub gi_ltf: u8,
+    pub bw: u8,
     /// Payload start, relative to the RX descriptor.
     pub payload: usize,
 }
 
-/// `rtw89_core_query_rxdesc` (AX). `shift` is not applied, exactly as
-/// rtw89 (it never reads AX_RXD_SHIFT into desc_info->shift).
-pub fn parse_rxdesc(b: &[u8]) -> Option<RxDesc> {
+/// `rtw89_core_query_rxdesc` (AX) without any check of the lengths against
+/// the buffer.  The release-report ring needs it: `rtw89_pci_release_tx`
+/// walks the reports by the RXBD length and never looks at `pkt_size`.
+pub fn parse_rxdesc_hdr(b: &[u8]) -> Option<RxDesc> {
     let rd = |i: usize| -> Option<u32> {
         Some(u32::from_le_bytes(
             b.get(i * 4..i * 4 + 4)?.try_into().ok()?,
@@ -520,7 +615,7 @@ pub fn parse_rxdesc(b: &[u8]) -> Option<RxDesc> {
     let long = d0 & (1 << 31) != 0;
     let rxd_len = if long { 32 } else { 16 };
     let drv = ((d0 >> 28) & 0x7) as usize * 8;
-    let r = RxDesc {
+    Some(RxDesc {
         pkt_size: (d0 & 0x3FFF) as usize,
         pkt_type: ((d0 >> 24) & 0xF) as u8,
         long,
@@ -529,8 +624,18 @@ pub fn parse_rxdesc(b: &[u8]) -> Option<RxDesc> {
         a1_match: d3 & 1 != 0,
         mac_info_valid: d0 & (1 << 23) != 0,
         data_rate: ((d1 >> 16) & 0x1FF) as u16,
+        ppdu_cnt: ((d1 >> 4) & 0x7) as u8,
+        gi_ltf: ((d1 >> 25) & 0x7) as u8,
+        bw: ((d1 >> 30) & 0x3) as u8,
         payload: drv + rxd_len,
-    };
+    })
+}
+
+/// `rtw89_core_query_rxdesc` (AX). `shift` is not applied, exactly as
+/// rtw89 (it never reads AX_RXD_SHIFT into desc_info->shift).  `None`
+/// when the descriptor's own lengths do not fit the buffer.
+pub fn parse_rxdesc(b: &[u8]) -> Option<RxDesc> {
+    let r = parse_rxdesc_hdr(b)?;
     if r.payload + r.pkt_size > b.len() {
         return None;
     }
@@ -574,11 +679,60 @@ pub fn h2c_hdr(
     o
 }
 
-/// RSSI in dBm from a PPDU status packet body
-/// (`rtw89_core_rx_process_mac_ppdu` offsets for AX, then the PHY status
-/// header `RSSI_AVG` through `RTW89_RSSI_RAW_TO_DBM`). `None` when the
-/// PHY status is absent, invalid or its length disagrees (as rtw89).
-pub fn ppdu_rssi(b: &[u8], mac_info_valid: bool) -> Option<i8> {
+/// `MAX_RSSI` / `RSSI_FACTOR` (core.h:59-60): a raw RSSI is in 0.5 dB
+/// steps above -110 dBm.
+pub const MAX_RSSI: i32 = 110;
+
+/// `RTW89_RSSI_RAW_TO_DBM` (core.h:61).
+pub const fn rssi_raw_to_dbm(raw: u8) -> i8 {
+    ((raw >> 1) as i32 - MAX_RSSI) as i8
+}
+
+/// What one PPDU status packet says about the reception it describes
+/// (`struct rtw89_rx_phy_ppdu`, the fields the 8852B fills).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PhySts {
+    /// `RTW89_PHY_STS_HDR_W0_RSSI_AVG`, raw (0.5 dB above -110 dBm).
+    pub rssi_avg: u8,
+    /// `RTW89_PHY_STS_HDR_W1_RSSI_A` / `_B`, raw, per RF path.  After
+    /// `__rtw8852bx_convert_rpl_to_rssi` when `rpl_avg` is known.
+    pub rssi: [u8; 2],
+    /// Received power level of the frame itself: IE00 `RPL >> 1` (CCK) or
+    /// IE01 `RSSI_AVG_FD` (OFDM and up, frames to us only).
+    pub rpl_avg: Option<u8>,
+    /// IE01 carrier frequency offset, S(12,2) = quarter units of the
+    /// 8852B's CFO report (`cfo_src_fd`: the frequency-domain value).
+    /// Only for OFDM and up and frames addressed to us, as rtw89.
+    pub cfo: Option<i16>,
+    /// IE01 `CH_IDX` (0 = not reported).
+    pub chan_idx: u8,
+    /// `RX_PATH_EN` from IE00 / IE01 (bit per path).
+    pub rx_path_en: u8,
+    /// `RTW89_PHY_STS_HDR_W0_IE_MAP`: the bitmap type of the report
+    /// (>= `RTW89_CCK_PKT` 2 is a frame report).
+    pub ie_map: u8,
+}
+
+impl PhySts {
+    /// `__rtw8852bx_query_ppdu`: the stronger path, in dBm.
+    pub fn dbm(&self) -> i8 {
+        rssi_raw_to_dbm(self.rssi[0].max(self.rssi[1]))
+    }
+    /// `status->chain_signal[path]`.
+    pub fn path_dbm(&self, path: usize) -> i8 {
+        rssi_raw_to_dbm(self.rssi[path & 1])
+    }
+}
+
+/// `rtw89_phy_gen_ax.physt_ie_len` (phy.c:9064); 0xff = `VAR_LEN`.
+const PHYST_IE_LEN: [u8; 32] = [
+    16, 32, 24, 24, 8, 8, 8, 8, 0xff, 8, 0xff, 176, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 16, 24,
+    0xff, 0xff, 0xff, 0, 24, 24, 24, 24, 32, 32, 32, 32,
+];
+
+/// Offset of the PHY status inside a PPDU status body
+/// (`rtw89_core_rx_process_mac_ppdu`, AX).
+fn ppdu_phy_offset(b: &[u8], mac_info_valid: bool) -> Option<usize> {
     let rd =
         |i: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?)) };
     let mut o = 0usize;
@@ -598,12 +752,102 @@ pub fn ppdu_rssi(b: &[u8], mac_info_valid: bool) -> Option<i8> {
         }
         o += (((w1 >> 16) & 0xFF) as usize) << 3;
     }
+    Some(o)
+}
+
+/// A PPDU status body to a `PhySts`: `rtw89_core_rx_process_mac_ppdu`
+/// offsets, `rtw89_core_rx_process_phy_ppdu` (valid bit, length),
+/// `rtw89_core_update_phy_ppdu` (header RSSIs), `rtw89_core_rx_parse_phy_
+/// sts` (IE walk: IE00 and IE01) and `__rtw8852bx_convert_rpl_to_rssi`.
+/// `rate` and `to_self` come from the status packet's own RX descriptor.
+///
+/// One difference from rtw89, on purpose: rtw89 applies `rpl_avg -
+/// rssi_avg` to the path values even when no IE gave an `rpl_avg` (an OFDM
+/// frame not addressed to us: the difference is then `-rssi_avg` and the
+/// path values collapse).  Here the header values are kept in that case.
+pub fn parse_physts(b: &[u8], mac_info_valid: bool, rate: u16, to_self: bool) -> Option<PhySts> {
+    let o = ppdu_phy_offset(b, mac_info_valid)?;
+    let rd =
+        |i: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?)) };
     let h = rd(o)?;
     if h & (1 << 7) == 0 || (((h >> 8) & 0xFF) as usize) << 3 != b.len() - o {
         return None;
     }
-    Some(((h >> 24) as u8 >> 1) as i8 - 110)
+    let w1 = rd(o + 4)?;
+    let mut p = PhySts {
+        rssi_avg: (h >> 24) as u8,
+        rssi: [w1 as u8, (w1 >> 8) as u8],
+        ie_map: (h & 0x1F) as u8,
+        ..PhySts::default()
+    };
+    let hdr2 = h & (1 << 5) != 0;
+    // The IE walk is best effort here: a report whose IEs do not parse
+    // still has a valid header (rtw89 then only clears `valid`, the header
+    // RSSIs are used all the same).
+    if p.ie_map >= 2 {
+        let mut pos = o + 8 + if hdr2 { 8 } else { 0 };
+        while pos + 4 <= b.len() {
+            let Some(w0) = rd(pos) else { break };
+            let ie = (w0 & 0x1F) as usize;
+            let len = match PHYST_IE_LEN[ie] {
+                0xff => (((w0 >> 5) & 0x7F) as usize) * 8,
+                n => n as usize,
+            };
+            if len == 0 || pos + len > b.len() {
+                break;
+            }
+            match ie {
+                0 => {
+                    p.rpl_avg = Some((((w0 >> 7) & 0x1FF) >> 1) as u8);
+                    if !hdr2 {
+                        p.rx_path_en = (rd(pos + 12).unwrap_or(0) >> 28) as u8;
+                    }
+                }
+                1 => {
+                    p.chan_idx = (w0 >> 16) as u8;
+                    if !hdr2 {
+                        p.rx_path_en = (w0 >> 28) as u8;
+                    }
+                    if rate >= HW_RATE_OFDM6 && to_self {
+                        p.rpl_avg = Some((w0 >> 8) as u8);
+                        // FD_CFO 19:8 of w1, sign_extend32(t, 11)
+                        let t = (rd(pos + 4).unwrap_or(0) >> 8) & 0xFFF;
+                        p.cfo = Some(((t as i16) << 4) >> 4);
+                    }
+                }
+                _ => {}
+            }
+            pos += len;
+        }
+    }
+    if let Some(rpl) = p.rpl_avg {
+        let delta = rpl.wrapping_sub(p.rssi_avg);
+        p.rssi[0] = p.rssi[0].wrapping_add(delta);
+        p.rssi[1] = p.rssi[1].wrapping_add(delta);
+        p.rssi_avg = rpl;
+    }
+    Some(p)
 }
+
+/// RSSI in dBm from a PPDU status packet body
+/// (`rtw89_core_rx_process_mac_ppdu` offsets for AX, then the PHY status
+/// header `RSSI_AVG` through `RTW89_RSSI_RAW_TO_DBM`). `None` when the
+/// PHY status is absent, invalid or its length disagrees (as rtw89).
+pub fn ppdu_rssi(b: &[u8], mac_info_valid: bool) -> Option<i8> {
+    let o = ppdu_phy_offset(b, mac_info_valid)?;
+    let h = u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?);
+    if h & (1 << 7) == 0 || (((h >> 8) & 0xFF) as usize) << 3 != b.len() - o {
+        return None;
+    }
+    Some(rssi_raw_to_dbm((h >> 24) as u8))
+}
+
+/// `RTW89_TX_DONE` .. `RTW89_TX_MACID_DROP`: the `tx_status` of a release
+/// report (`rtw89_pci_tx_status`).
+pub const TX_DONE: u8 = 0;
+pub const TX_RETRY_LIMIT: u8 = 1;
+pub const TX_LIFE_TIME: u8 = 2;
+pub const TX_MACID_DROP: u8 = 3;
 
 /// `rtw89_pci_parse_rpp` (v0): (wd seq, tx status, qsel).
 pub fn rpp(dw: u32) -> (u16, u8, u8) {
@@ -783,6 +1027,7 @@ mod tests {
             rate: HW_RATE_CCK1,
             is_bmc: true,
             agg_num: 64,
+            ..TxDesc::default()
         };
         assert_eq!(txwd_page(&d, &mut p), 64);
         let dw = |i: usize| u32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap());
@@ -812,6 +1057,171 @@ mod tests {
         txwd_page(&TxDesc { agg_num: 0, ..d }, &mut p);
         let dw = |i: usize| u32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap());
         assert_eq!((dw(3), dw(7)), (0x123, 4 << 16));
+        // EAPOL: a data frame on ACH0 at the fixed lowest rate, no
+        // fallback, no aggregation.
+        let e = TxDesc {
+            fixed_rate: true,
+            ..d
+        };
+        txwd_page(&e, &mut p);
+        let dw = |i: usize| u32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!(dw(0), (1 << 22) | (1 << 7));
+        assert_eq!(dw(6), (1 << 30) | (4 << 16) | (1 << 10));
+        assert_eq!((dw(3), dw(7)), (0x123, 0));
+    }
+
+    /// Expected words built from the txrx.h masks:
+    /// BODY0_HDR_LLC_LEN GENMASK(15,11), BODY2_TID_INDICATE BIT(23),
+    /// BODY3_BK BIT(13) / AGG_EN BIT(12), INFO0_DATA_STBC BIT(12) /
+    /// DATA_LDPC BIT(11), INFO1_DATA_RTY_LOWEST_RATE GENMASK(24,16) /
+    /// MAX_AGGNUM GENMASK(7,0), INFO2_AMPDU_DENSITY GENMASK(20,18).
+    #[test]
+    fn txwd_data_fields_follow_rtw89() {
+        let mut p = [0u8; TXWD_PAGE_LEN];
+        let d = TxDesc {
+            pkt_len: 200,
+            seq: 0x055,
+            wd_seq: 9,
+            dma: 0x1000,
+            rate: HW_RATE_OFDM6,
+            agg_num: 64,
+            hdr_len: 26,
+            tid: 0,
+            ldpc: true,
+            stbc: true,
+            ampdu_density: 5,
+            ..TxDesc::default()
+        };
+        txwd_page(&d, &mut p);
+        let dw = |p: &[u8; TXWD_PAGE_LEN], i: usize| {
+            u32::from_le_bytes(p[i * 4..i * 4 + 4].try_into().unwrap())
+        };
+        // QoS data, AP supports LDPC + STBC, BA session of 64
+        assert_eq!(dw(&p, 0), (1 << 22) | (13 << 11) | (1 << 7));
+        assert_eq!(dw(&p, 2), 200);
+        assert_eq!(dw(&p, 3), 0x055 | (1 << 12));
+        assert_eq!(dw(&p, 6), (1 << 12) | (1 << 11));
+        assert_eq!(dw(&p, 7), (4 << 16) | 63);
+        assert_eq!(dw(&p, 8), 5 << 18);
+        assert_eq!(dw(&p, 10), (1 << 31) | (1 << 27));
+        // non-QoS data (24-byte header), no session: no AGG, no density
+        let n = TxDesc {
+            hdr_len: 24,
+            agg_num: 0,
+            ..d
+        };
+        txwd_page(&n, &mut p);
+        assert_eq!(dw(&p, 0), (1 << 22) | (12 << 11) | (1 << 7));
+        assert_eq!((dw(&p, 3), dw(&p, 7), dw(&p, 8)), (0x055, 4 << 16, 0));
+        // EAPOL the rtw89 way: firmware rate, BK, never aggregated
+        let e = TxDesc {
+            bk: true,
+            agg_num: 0,
+            ..d
+        };
+        txwd_page(&e, &mut p);
+        assert_eq!(dw(&p, 3), 0x055 | (1 << 13));
+        assert_eq!(dw(&p, 6), (1 << 12) | (1 << 11));
+        // EAPOL the board way (fixed rate): BK kept, no LDPC/STBC with a
+        // legacy rate
+        txwd_page(
+            &TxDesc {
+                fixed_rate: true,
+                ..e
+            },
+            &mut p,
+        );
+        assert_eq!(dw(&p, 3), 0x055 | (1 << 13));
+        assert_eq!(dw(&p, 6), (1 << 30) | (4 << 16) | (1 << 10));
+        assert_eq!(dw(&p, 8), 0);
+        // broadcast data: no RTS_EN; second TID of an AC: TID_INDICATE
+        txwd_page(
+            &TxDesc {
+                is_bmc: true,
+                tid: 5,
+                ..n
+            },
+            &mut p,
+        );
+        assert_eq!(dw(&p, 2), (1 << 23) | 200);
+        assert_eq!(dw(&p, 10), 1 << 31);
+        // management: none of the data-only fields
+        let m = TxDesc {
+            mgmt: true,
+            bk: true,
+            tid: 5,
+            ..d
+        };
+        txwd_page(&m, &mut p);
+        assert_eq!(dw(&p, 0), (1 << 22) | (8 << 16) | (1 << 7) | 5);
+        assert_eq!(dw(&p, 2), (0x12 << 17) | 200);
+        assert_eq!(dw(&p, 3), 0x055);
+        assert_eq!(dw(&p, 6), (1 << 30) | (4 << 16) | (1 << 10));
+        assert_eq!((dw(&p, 7), dw(&p, 8)), (0, 0));
+        // header lengths and TID indicate
+        assert_eq!(hdr_len_80211(0x08, 0x01), 24);
+        assert_eq!(hdr_len_80211(0x88, 0x01), 26);
+        assert_eq!(hdr_len_80211(0x88, 0x81), 30);
+        assert_eq!(hdr_len_80211(0x08, 0x03), 30);
+        assert_eq!(hdr_len_80211(0x48, 0x01), 24); // null function
+        for (t, e) in [(0, false), (1, false), (2, true), (3, true), (4, false)] {
+            assert_eq!(tid_indicate(t), e);
+        }
+        assert!(tid_indicate(5) && !tid_indicate(6) && tid_indicate(7));
+    }
+
+    /// AX_RXD_PPDU_CNT GENMASK(6,4), AX_RXD_RX_DATARATE GENMASK(24,16),
+    /// AX_RXD_GI_LTF GENMASK(27,25), AX_RXD_BW GENMASK(31,30); PHY status
+    /// header and IE masks from txrx.h:465-487, 601, 629-632.
+    #[test]
+    fn rx_desc_ppdu_cnt_and_phy_status() {
+        let mut b = [0u8; 32];
+        let d1: u32 = (5 << 4) | (0x10B << 16) | (3 << 25) | (2 << 30);
+        b[4..8].copy_from_slice(&d1.to_le_bytes());
+        let r = parse_rxdesc_hdr(&b).unwrap();
+        assert_eq!((r.ppdu_cnt, r.data_rate, r.gi_ltf, r.bw), (5, 0x10B, 3, 2));
+        // header-only parse does not look at the lengths
+        let d0: u32 = 4000 | (7 << 24);
+        b[0..4].copy_from_slice(&d0.to_le_bytes());
+        assert!(parse_rxdesc(&b).is_none());
+        assert_eq!(parse_rxdesc_hdr(&b).unwrap().pkt_size, 4000);
+
+        assert_eq!(rssi_raw_to_dbm(120), -50);
+        assert_eq!(rssi_raw_to_dbm(0), -110);
+        // header (8) + IE01 (32): valid, len 5 * 8, ie_map 3, avg 100,
+        // paths 104 / 96
+        let mut s = [0u8; 40];
+        let h: u32 = 3 | (1 << 7) | (5 << 8) | (100 << 24);
+        s[0..4].copy_from_slice(&h.to_le_bytes());
+        s[4..8].copy_from_slice(&(104u32 | (96 << 8)).to_le_bytes());
+        // IE01: type 1, RSSI_AVG_FD 110, CH_IDX 36, RX_PATH_EN 3
+        let ie: u32 = 1 | (110 << 8) | (36 << 16) | (3 << 28);
+        s[8..12].copy_from_slice(&ie.to_le_bytes());
+        // FD_CFO = -5 as S(12)
+        let cfo: u32 = ((-5i32 as u32) & 0xFFF) << 8;
+        s[12..16].copy_from_slice(&cfo.to_le_bytes());
+        let p = parse_physts(&s, false, 0x80, true).unwrap();
+        assert_eq!(p.rpl_avg, Some(110));
+        assert_eq!(p.cfo, Some(-5));
+        assert_eq!((p.chan_idx, p.rx_path_en, p.ie_map), (36, 3, 3));
+        // convert_rpl_to_rssi: +10 on both paths
+        assert_eq!((p.rssi_avg, p.rssi), (110, [114, 106]));
+        assert_eq!((p.dbm(), p.path_dbm(1)), (-53, -57));
+        // not addressed to us: header values kept, no CFO
+        let p = parse_physts(&s, false, 0x80, false).unwrap();
+        assert_eq!((p.rpl_avg, p.cfo, p.rssi), (None, None, [104, 96]));
+        assert_eq!(p.dbm(), -58);
+        // CCK: IE00 RPL (9 bits at 15:7, halved)
+        let mut c = [0u8; 24];
+        let h: u32 = 2 | (1 << 7) | (3 << 8) | (90 << 24);
+        c[0..4].copy_from_slice(&h.to_le_bytes());
+        c[4..8].copy_from_slice(&(90u32 | (90 << 8)).to_le_bytes());
+        c[8..12].copy_from_slice(&(160u32 << 7).to_le_bytes());
+        let p = parse_physts(&c, false, 0, false).unwrap();
+        assert_eq!((p.rpl_avg, p.rssi), (Some(80), [80, 80]));
+        // wrong length or no valid bit: nothing
+        assert!(parse_physts(&c[..16], false, 0, false).is_none());
+        assert_eq!(ppdu_rssi(&c, false), Some(-65));
     }
 
     #[test]

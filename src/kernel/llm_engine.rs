@@ -24024,6 +24024,8 @@ where
     // and an open HDMI camera keeps its capture DMA writing every frame.
     // Stop it for the inference; the next camera read starts it again.
     crate::drivers::camera::release_idle_capture(0);
+    // A pool-parity probe still waiting for an idle console runs first.
+    pool_parity_settle(now_ticks);
     // The screen keeps its picture during an inference (owner 2026-12-18:
     // a black screen while the model answers is not acceptable; the idle
     // start screen gave its scanout to the decode for a few hours that day).
@@ -25038,6 +25040,9 @@ pub enum PoolParity {
     Cached,
     /// The two arms diverged; the pool is latched off for this boot.
     DivergedLatchedOff,
+    /// The caller's `cancel` answered true mid-run (a key arrived at the idle
+    /// console): no verdict, the pool is left as it was, probe again later.
+    Interrupted,
 }
 
 /// Load-time worker-pool parity probe (2026-11-13, DigiCyst MoE-primary
@@ -25120,6 +25125,72 @@ fn pool_parity_stamp_matches(identity: u32) -> bool {
 }
 
 pub fn pool_parity_probe(now_ticks: u64) -> PoolParity {
+    pool_parity_probe_ctl(now_ticks, &mut || false)
+}
+
+/// Probe requested and not yet run (2026-12-20, owner: "push it to
+/// background work and report it in logging so the UART does not get
+/// occupied").  The load / boot paths only SET this; the console's idle tick
+/// runs the probe when nobody is typing, and an inference that arrives first
+/// runs it before its own first token (`pool_parity_settle`), so no operator
+/// prompt is answered by an unchecked pool.
+static POOL_PARITY_PENDING: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Ask for the pool-parity probe on the live primary (cheap, no output).
+pub fn pool_parity_request() {
+    POOL_PARITY_PENDING.store(true, core::sync::atomic::Ordering::Release);
+}
+
+/// A requested probe has not run yet.
+pub fn pool_parity_pending() -> bool {
+    POOL_PARITY_PENDING.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Run a requested probe and REPORT IT IN THE LOG: the console sees a line
+/// only with `console notices on`, except a divergence, which latches the
+/// pool off and is always said aloud.  `cancel` is asked between forward
+/// steps; a true answer abandons the run and keeps the request.
+/// Returns whether the probe ran to a verdict (or had nothing to do).
+pub fn pool_parity_run_pending(now_ticks: u64, cancel: &mut dyn FnMut() -> bool) -> bool {
+    use core::sync::atomic::Ordering;
+    if !POOL_PARITY_PENDING.swap(false, Ordering::AcqRel) {
+        return true;
+    }
+    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let t0 = crate::kernel::metrics::uptime_ticks();
+    match pool_parity_probe_ctl(now_ticks, cancel) {
+        PoolParity::Matched => {
+            let secs = crate::kernel::metrics::uptime_ticks().saturating_sub(t0) / freq;
+            crate::kernel::console_log::status_note(&alloc::format!(
+                "llm: pool parity ok (pooled == serial, bitwise) in {secs}s"
+            ));
+        }
+        PoolParity::Cached => crate::kernel::console_log::status_note(
+            "llm: pool parity ok (already verified for this build, model and core count)",
+        ),
+        PoolParity::DivergedLatchedOff => crate::drivers::uart::Uart::new().write_line(
+            "llm: POOL PARITY FAIL — worker pool latched off for this boot (serial kernels; correct but slower). Run 'npu pool on' to re-arm after a fix.",
+        ),
+        PoolParity::Interrupted => {
+            POOL_PARITY_PENDING.store(true, Ordering::Release);
+            return false;
+        }
+        PoolParity::Skipped => {}
+    }
+    true
+}
+
+/// Before an inference: a probe still waiting for an idle moment runs now,
+/// whole, so the answer never comes from an unchecked pool.
+fn pool_parity_settle(now_ticks: u64) {
+    if pool_parity_pending() {
+        let _ = pool_parity_run_pending(now_ticks, &mut || false);
+    }
+}
+
+/// [`pool_parity_probe`] with a `cancel` asked between forward steps.
+pub fn pool_parity_probe_ctl(now_ticks: u64, cancel: &mut dyn FnMut() -> bool) -> PoolParity {
     if !ensure_engine_ready() {
         return PoolParity::Skipped;
     }
@@ -25187,7 +25258,14 @@ pub fn pool_parity_probe(now_ticks: u64) -> PoolParity {
         const PROBE_PROMPT: &str = "Hello world.";
         let mut pooled_out = alloc::vec![0u8; 256];
         let mut serial_out = alloc::vec![0u8; 256];
-        let mut noop_progress = |_: usize| Ok::<(), EngineErrorCode>(());
+        let mut interrupted = false;
+        let mut noop_progress = |_: usize| {
+            if cancel() {
+                interrupted = true;
+                return Err(EngineErrorCode::Cancelled);
+            }
+            Ok::<(), EngineErrorCode>(())
+        };
         let mut noop_token = |_: &[u8]| {};
         // Arm A: pool live (gate above guarantees workers + not disabled).
         model.kv_cached_tokens.clear();
@@ -25203,25 +25281,34 @@ pub fn pool_parity_probe(now_ticks: u64) -> PoolParity {
         );
         // Arm B: serial — every parallel_for/parallel_for_each caller falls
         // back to its sequential kernel on the disabled flag.
-        crate::kernel::llm_workers::set_parallel_disabled(true);
-        model.kv_cached_tokens.clear();
-        let arm_b = model.generate(
-            PROBE_PROMPT,
-            2,
-            &mut serial_out,
-            &mut offload,
-            &mut noop_progress,
-            &mut noop_token,
-            false,
-            None,
-        );
+        // (Not started when arm A did not finish: nothing to compare.)
+        let arm_b = if arm_a.is_ok() {
+            crate::kernel::llm_workers::set_parallel_disabled(true);
+            model.kv_cached_tokens.clear();
+            model.generate(
+                PROBE_PROMPT,
+                2,
+                &mut serial_out,
+                &mut offload,
+                &mut noop_progress,
+                &mut noop_token,
+                false,
+                None,
+            )
+        } else {
+            Err(EngineErrorCode::Cancelled)
+        };
         model.kv_cached_tokens.clear();
         set_npu_matvec_force_cpu(operator_force_cpu);
         let (Ok((len_a, produced_a, _)), Ok((len_b, produced_b, _))) = (arm_a, arm_b) else {
             // A probe that cannot run cleanly must never fail the load NOR
             // condemn the pool: restore and skip.
             crate::kernel::llm_workers::set_parallel_disabled(false);
-            return PoolParity::Skipped;
+            return if interrupted {
+                PoolParity::Interrupted
+            } else {
+                PoolParity::Skipped
+            };
         };
         let matched = len_a == len_b
             && produced_a == produced_b

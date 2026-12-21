@@ -6016,7 +6016,7 @@ fn warmup_npu_caches_inner(uart: &mut drivers::uart::Uart, tag: &[u8], now: u64,
     // latches the pool off engine-side; the line printed by the helper is
     // the operator-visible record.
     if !planner {
-        console_pool_parity_probe(uart);
+        console_pool_parity_probe();
     }
 }
 
@@ -6069,46 +6069,43 @@ pub fn console_prefill_pipeline_recheck(uart: &mut drivers::uart::Uart) {
     }
 }
 
-/// Run the worker-pool parity probe on the live primary model and print the
-/// operator-visible verdict.  Self-skips (silently) with no model, no
-/// workers, non-greedy sampling or a streamed pack.
+/// Ask for the worker-pool parity probe on the live primary model.  Nothing
+/// runs and nothing is printed here (2026-12-20, owner: the two silent
+/// generates took 15 s on the console and their lines landed on the prompt):
+/// the request is served by [`pool_parity_tick`] at an idle prompt, or by the
+/// first inference if that comes sooner, and the verdict goes to the log
+/// (`llm_engine::pool_parity_run_pending`).
 ///
-/// Called from two places since 2026-11-17: after every warmup, and once
-/// from `kmain` right after the secondaries are released.  The second call
-/// is the one that matters on a boot auto-load: the model loads and warms
-/// BEFORE `release_secondary_boot`, so `worker_count()` is still 0 at
-/// warmup time and the load-time call skips — found under TCG smp=8
-/// (`make test-llm-dense-pool`), where the boot-loaded model was never
-/// probed at all while `npu pool` reported four workers seconds later.
-/// The same ordering holds on an SMP board image.
-pub fn console_pool_parity_probe(uart: &mut drivers::uart::Uart) {
-    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
-    let now = crate::kernel::metrics::uptime_ticks();
-    // The probe is two silent generates (one single-core) — announce it,
-    // and report how long it took, so the wait is not read as a hang.
-    if kernel::llm_engine::pool_parity_probe_applies() {
-        uart.write_line(
-            "llm: checking the worker pool against the serial path (two short runs, no output until done) ...",
-        );
+/// Called after every primary warmup and once from `kmain` after the
+/// secondaries are released (a boot auto-loaded model warms BEFORE the
+/// workers exist, 2026-11-17).  The probe reads the worker count when it
+/// RUNS, so the order of those two no longer matters.
+pub fn console_pool_parity_probe() {
+    kernel::llm_engine::pool_parity_request();
+}
+
+/// Idle time at the prompt before a requested pool-parity probe starts.
+const POOL_PARITY_IDLE_MS: u64 = 3000;
+
+/// Serve a requested pool-parity probe from the idle prompt: empty input
+/// line, no key for [`POOL_PARITY_IDLE_MS`].  A byte arriving on the UART
+/// abandons the run (the byte stays in the FIFO for the normal read) and the
+/// request is kept for the next idle moment.
+fn pool_parity_tick(state: &CliState) {
+    if !kernel::llm_engine::pool_parity_pending() || state.len != 0 {
+        return;
     }
-    match kernel::llm_engine::pool_parity_probe(now) {
-        kernel::llm_engine::PoolParity::Matched => {
-            let secs = crate::kernel::metrics::uptime_ticks().saturating_sub(now) / freq;
-            write_bytes(uart, b"llm: pool parity ok (pooled == serial, bitwise) in ");
-            write_u64(uart, secs);
-            uart.write_line("s");
-        }
-        kernel::llm_engine::PoolParity::DivergedLatchedOff => {
-            uart.write_line(
-                "llm: POOL PARITY FAIL — worker pool latched off for this boot (serial kernels; correct but slower). Run 'npu pool on' to re-arm after a fix.",
-            );
-        }
-        kernel::llm_engine::PoolParity::Cached => {
-            uart.write_line(
-                "llm: pool parity ok (already verified for this build, model and core count)",
-            );
-        }
-        kernel::llm_engine::PoolParity::Skipped => {}
+    // The activity stamp is a raw counter value, not uptime.
+    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let window = freq.saturating_mul(POOL_PARITY_IDLE_MS) / 1000;
+    if kernel::screensaver::recently_active(crate::arch::aarch64::counter_value(), window) {
+        return;
+    }
+    let _busy = CliBusyGuard::enter();
+    let now = crate::kernel::metrics::uptime_ticks();
+    if !kernel::llm_engine::pool_parity_run_pending(now, &mut drivers::uart::rx_ready) {
+        // Count the interrupting key as activity so the retry waits again.
+        kernel::screensaver::record_activity();
     }
 }
 
@@ -56831,7 +56828,18 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
     use drivers::wifi_sta::State;
     let owned = matches!(
         subcmd,
-        b"" | b"status" | b"scan" | b"connect" | b"configure" | b"disconnect" | b"enterprise"
+        b"" | b"status"
+            | b"scan"
+            | b"connect"
+            | b"configure"
+            | b"disconnect"
+            | b"enterprise"
+            | b"survey"
+            | b"trace"
+            | b"txtest"
+            | b"xtal"
+            | b"phy"
+            | b"opt"
     );
     if !owned {
         return false;
@@ -56965,13 +56973,102 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                     write_u64(uart, u64::from(code));
                 }
             }
+            // The steps of the join in progress and of the last one that
+            // ended (2026-12-20): where a failed join stopped.
+            let mut steps = [0u8; 96];
+            let n = st.join.write(&mut steps);
+            write_bytes(uart, b" join=");
+            write_bytes(uart, &steps[..n]);
+            let n = st.last_join.write(&mut steps);
+            write_bytes(uart, b" last_join=");
+            write_bytes(uart, &steps[..n]);
+            write_bytes(uart, b" rx_dups=");
+            write_u64(uart, u64::from(st.stats.rx_dups));
+            write_bytes(uart, b" bssids_passed_over=");
+            write_u64(uart, u64::from(st.blocked));
             uart.write_line("");
         }
-        b"scan" => {
+        // `wifi phy` (2026-12-20): receive gain, Bluetooth-sharing bits,
+        // trackers and RF calibration results, read from the chip.
+        b"phy" => {
+            if kernel::net::with_wifi(|w, _| w.hw.phy_report(uart)).is_none() {
+                uart.write_line(missing());
+            }
+        }
+        // `wifi opt [<name> on|off]` (2026-12-20): RAM-only A/B switches
+        // for board runs.  Operator only (not in the agent allowlist).
+        b"opt" => {
+            use drivers::wifi_rtl8852be_radio as radio;
+            let mut it = trim_spaces(rest)
+                .split(|b| *b == b' ')
+                .filter(|t| !t.is_empty());
+            let (name, val) = (it.next(), it.next());
+            let on = match val {
+                Some(b"on") => Some(true),
+                Some(b"off") => Some(false),
+                _ => None,
+            };
+            let done = match (name, on) {
+                (None, _) => true,
+                (Some(b"track"), Some(v)) => {
+                    radio::set_track(v);
+                    true
+                }
+                (Some(b"cal-reuse"), Some(v)) => {
+                    radio::set_cal_reuse(v);
+                    true
+                }
+                (Some(b"eapol-fw-rate"), Some(v)) => {
+                    kernel::net::with_wifi(|w, _| w.hw.set_eapol_fw_rate(v)).is_some()
+                }
+                (Some(b"2g-40mhz"), Some(v)) => {
+                    kernel::net::with_wifi(|w, _| w.sta.set_allow_2g_40mhz(v)).is_some()
+                }
+                _ => false,
+            };
+            if !done {
+                uart.write_line("wifi opt: usage wifi opt [track|cal-reuse|eapol-fw-rate|2g-40mhz on|off] (RAM-only, until the next boot)");
+                return true;
+            }
+            let (track, reuse) = radio::opts();
+            let st = kernel::net::with_wifi(|w, _| w.sta.allow_2g_40mhz());
+            let mut l = alloc::string::String::new();
+            let _ = core::fmt::Write::write_fmt(
+                &mut l,
+                format_args!(
+                    "wifi opt: track={} (Linux: on) cal-reuse={} (Linux: off) eapol-fw-rate={} (Linux: on) 2g-40mhz={} (default off)",
+                    track,
+                    reuse,
+                    drivers::wifi_rtl8852be_fwdl::tx_cfg().eapol_fw_rate,
+                    st.unwrap_or(false)
+                ),
+            );
+            uart.write_line(&l);
+        }
+        // `wifi survey [ms]` (2026-12-20): the same listing as `wifi scan`
+        // with a long stay on every channel (default 500 ms, about five
+        // beacon intervals) and no 8 s cap, for "the network is on the air
+        // and not in the list".  Operator only (not in the agent allowlist).
+        b"scan" | b"survey" => {
+            let survey = subcmd == b"survey";
+            let dwell = core::str::from_utf8(trim_spaces(rest))
+                .ok()
+                .and_then(|t| t.parse::<u64>().ok())
+                .unwrap_or(500)
+                .clamp(120, 2000);
             let started = kernel::net::with_wifi(|w, now| {
                 let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
-                sta.start_scan(hw, now)
+                if survey {
+                    sta.start_survey(hw, now, dwell)
+                } else {
+                    sta.start_scan(hw, now)
+                }
             });
+            if survey && started == Some(true) {
+                uart.write_line("wifi survey: listening on every channel, about half a minute ...");
+            }
+            // 38 channels x (dwell + retune).
+            let limit_ms = if survey { 38 * (dwell + 400) } else { 8000 };
             match started {
                 None => {
                     uart.write_line(missing());
@@ -56984,7 +57081,7 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                     // 38 channels x 120 ms dwell; frames are processed by the
                     // net poll (DualNic::recv_frame drives the station).
                     let t0 = kernel::net::now_ms();
-                    while kernel::net::now_ms().saturating_sub(t0) < 8000 {
+                    while kernel::net::now_ms().saturating_sub(t0) < limit_ms {
                         kernel::net::poll();
                         if kernel::net::with_wifi(|w, _| w.sta.scan_done()) != Some(false) {
                             break;
@@ -57012,6 +57109,17 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             if n == 0 {
                 uart.write_line("wifi scan: no networks");
             }
+            // Per-channel count (2026-12-20): a channel with 0 is either
+            // empty or one the radio does not receive on - a network known
+            // to be on the air and missing here is then a radio problem,
+            // not a table or filter one.
+            let mut l = alloc::string::String::from("wifi scan: frames heard per channel:");
+            let _ = kernel::net::with_wifi(|w, _| {
+                for (ch, frames) in w.sta.scan_survey() {
+                    let _ = core::fmt::Write::write_fmt(&mut l, format_args!(" {}:{}", ch, frames));
+                }
+            });
+            uart.write_line(&l);
             // Say when the walk did not reach every channel (8 s cap):
             // a missing network may then be on a channel never visited.
             if kernel::net::with_wifi(|w, _| w.sta.scan_done()) == Some(false) {
@@ -57051,6 +57159,84 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             }
         }
         b"enterprise" => wifi_enterprise_command(rest, uart),
+        // Troubleshooting verbs (2026-12-19).  Operator only: the agent
+        // allowlist in `handle_wifi_command` passes status, scan and hw.
+        b"trace" => {
+            use alloc::string::String;
+            use drivers::wifi_trace as tr;
+            if trim_spaces(rest) == b"clear" {
+                tr::clear();
+                uart.write_line("wifi trace: cleared");
+                return true;
+            }
+            // Copy first: printing runs the UART (and its service pumps),
+            // which may add events.
+            let mut evs: alloc::vec::Vec<tr::Ev> = alloc::vec::Vec::new();
+            let lost = tr::for_each(|e| evs.push(*e));
+            if evs.is_empty() {
+                uart.write_line("wifi trace: empty (events are recorded from the next wifi connect; wifi trace clear empties it)");
+                return true;
+            }
+            let t0 = evs[0].t;
+            let mut line = String::new();
+            for e in &evs {
+                line.clear();
+                let _ = tr::line(e, t0, &mut line);
+                uart.write_line(&line);
+            }
+            line.clear();
+            let _ = core::fmt::Write::write_fmt(
+                &mut line,
+                format_args!(
+                    "wifi trace: {} events, {} older ones overwritten (radio tx / ack lines are unicast frames only; status 1 = retry limit, no ACK)",
+                    evs.len(),
+                    lost
+                ),
+            );
+            uart.write_line(&line);
+        }
+        b"xtal" => {
+            let arg = trim_spaces(rest);
+            let set = if arg.is_empty() {
+                None
+            } else {
+                let h = arg.strip_prefix(b"0x").unwrap_or(arg);
+                match core::str::from_utf8(h)
+                    .ok()
+                    .and_then(|t| u8::from_str_radix(t, 16).ok())
+                {
+                    Some(v) if v <= 0x7F => Some(v),
+                    _ => {
+                        uart.write_line("wifi xtal: usage wifi xtal [<hex 00..7f>] (no value = read; a value is written to XO and XI until the next radio bring-up, which applies the eFuse value again)");
+                        return true;
+                    }
+                }
+            };
+            match kernel::net::with_wifi(|w, _| w.hw.xtal(set)) {
+                None => uart.write_line(missing()),
+                Some(None) => {
+                    uart.write_line("wifi xtal: the crystal serial interface did not answer")
+                }
+                Some(Some((xo, xi))) => {
+                    let mut l = alloc::string::String::new();
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut l,
+                        format_args!(
+                            "wifi xtal: xo=0x{:02x} xi=0x{:02x}{}",
+                            xo,
+                            xi,
+                            if set.is_some() {
+                                " (written; RAM-only)"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
+                    uart.write_line(&l);
+                }
+            }
+        }
+        b"txtest" => wifi_txtest_command(rest, uart),
         _ => {
             let r = kernel::net::with_wifi(|w, _| {
                 let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
@@ -57065,6 +57251,121 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
         }
     }
     true
+}
+
+/// `wifi txtest <ssid> [frames]` (2026-12-19): does the access point hear
+/// this transmitter, and up to which modulation?
+///
+/// Sends unicast probe requests to the BSS of that name (from the last
+/// scan) at one fixed rate after another and counts the acknowledgements
+/// from the chip's release reports.  An AP's MAC acknowledges any frame
+/// addressed to it that it can decode, whatever the station's state, so
+/// this needs no join and no password.  20 MHz on the BSS's primary
+/// channel.  Reading: every rate fails = the AP does not hear us at all
+/// (channel, antenna, power, crystal); a cliff by modulation = signal
+/// quality (calibration); only HE fails = HE framing.
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+fn wifi_txtest_command(rest: &[u8], uart: &mut drivers::uart::Uart) {
+    use drivers::wifi_frame as wf;
+    use drivers::wifi_ht as ht;
+    use drivers::wifi_sta::{State, WifiHw};
+    let (ssid, n) = split_once_space(trim_spaces(rest));
+    let frames = core::str::from_utf8(trim_spaces(n))
+        .ok()
+        .and_then(|t| t.parse::<u32>().ok())
+        .unwrap_or(20)
+        .clamp(1, 100);
+    if ssid.is_empty() {
+        uart.write_line("wifi txtest: usage wifi txtest <ssid> [frames per rate, 1-100, default 20] (run wifi scan first; the station must be idle: wifi disconnect)");
+        return;
+    }
+    // (BSS, our MAC) with the radio tuned, or why not.
+    let prep = kernel::net::with_wifi(|w, _| {
+        let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
+        if sta.state() != State::Idle {
+            return Err("wifi txtest: the station is busy; wifi disconnect first");
+        }
+        let Some(b) = sta.scan_results().find(|b| b.ssid() == ssid).copied() else {
+            return Err("wifi txtest: that network is not in the last scan; run wifi scan first");
+        };
+        let mode = ht::select(b.channel, &b.caps).mode;
+        if !hw.set_chan(&ht::OpChan::bw20(b.channel, mode)) {
+            return Err("wifi txtest: the radio could not tune to the network's channel");
+        }
+        Ok((b, sta.mac()))
+    });
+    let (b, mac) = match prep {
+        None => {
+            uart.write_line("wifi txtest: no radio");
+            return;
+        }
+        Some(Err(e)) => {
+            uart.write_line(e);
+            return;
+        }
+        Some(Ok(v)) => v,
+    };
+    let mut l = alloc::string::String::new();
+    let _ = core::fmt::Write::write_fmt(
+        &mut l,
+        format_args!(
+            "wifi txtest: channel {} (20 MHz), {} unicast probe requests per rate to the access point",
+            b.channel, frames
+        ),
+    );
+    uart.write_line(&l);
+    // (RTW89_HW_RATE_*, name, band: 1 = 2.4 GHz only, 2 = 5 GHz only).
+    const RATES: [(u16, &str, u8); 13] = [
+        (0x000, "CCK 1 Mb/s", 1),
+        (0x003, "CCK 11 Mb/s", 1),
+        (0x004, "OFDM 6 Mb/s", 0),
+        (0x008, "OFDM 24 Mb/s", 0),
+        (0x00B, "OFDM 54 Mb/s", 0),
+        (0x080, "HT MCS 0 (1 stream)", 0),
+        (0x087, "HT MCS 7 (1 stream)", 0),
+        (0x088, "HT MCS 8 (2 streams)", 0),
+        (0x08F, "HT MCS 15 (2 streams)", 0),
+        (0x100, "VHT MCS 0 (1 stream)", 2),
+        (0x180, "HE MCS 0 (1 stream)", 0),
+        (0x187, "HE MCS 7 (1 stream)", 0),
+        (0x190, "HE MCS 0 (2 streams)", 0),
+    ];
+    let five = b.channel > 14;
+    let mut seq = 0u16;
+    for (rate, name, band) in RATES {
+        if (band == 1 && five) || (band == 2 && !five) {
+            continue;
+        }
+        let (mut acked, mut failed, mut silent, mut busy) = (0u32, 0u32, 0u32, 0u32);
+        for _ in 0..frames {
+            let mut f = [0u8; 256];
+            seq = seq.wrapping_add(1) & 0x0FFF;
+            let Some(len) = wf::build_probe_req(&mut f, mac, ssid, b.channel, seq) else {
+                break;
+            };
+            // Addressed to the AP (receiver and BSSID), so it is ACKed.
+            f[4..10].copy_from_slice(&b.bssid);
+            f[16..22].copy_from_slice(&b.bssid);
+            match drivers::wifi_rtl8852be_fwdl::tx_test(&f[..len], rate) {
+                Ok(0) => acked += 1,
+                Ok(0xFE) => silent += 1,
+                Ok(_) => failed += 1,
+                Err(_) => busy += 1,
+            }
+            // Keep the RX ring drained (the AP answers every probe).
+            kernel::net::poll();
+        }
+        l.clear();
+        let _ = core::fmt::Write::write_fmt(
+            &mut l,
+            format_args!(
+                "wifi txtest: {:<24} acked {:>3}/{}  no-ack {}  no-report {}  not-sent {}",
+                name, acked, frames, failed, silent, busy
+            ),
+        );
+        uart.write_line(&l);
+    }
+    uart.write_line("wifi txtest: done (wifi trace lists every frame; the radio stays on that channel until the next scan or connect)");
 }
 
 #[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
@@ -72271,6 +72572,42 @@ fn write_help(uart: &mut drivers::uart::Uart) {
 /// The master command table: one branch per command name, each delegating to a
 /// handler. Reached only after `execute_command` has decided the line really
 /// is a command.
+/// `detect app <name>`: camera, detector, app and detector off as ONE
+/// operator command (gate and arguments: `det_cli::app_args`).  A camera is
+/// opened only when none is (HDMI input first); the detector is stopped
+/// when the app ends, whatever way it ended.
+fn detect_app(name: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    let name = core::str::from_utf8(name).unwrap_or("");
+    let Some(on_args) =
+        kernel::det_cli::app_args(name, uart, state.local_console, state.audit_principal)
+    else {
+        return;
+    };
+    if kernel::det_svc::is_on() {
+        uart.write_line("detect app: detection is already on - detect off first");
+        return;
+    }
+    if drivers::camera::info().is_none() {
+        let open: &[u8] = if drivers::camera::hdmi_connected() {
+            b"camera hdmi"
+        } else {
+            b"camera open"
+        };
+        execute_command_impl(open, uart, state);
+    }
+    // What is started, in the operator's sight.
+    let on = alloc::format!("detect on {on_args}");
+    uart.write_line(&alloc::format!("detect app: {on}"));
+    execute_command_impl(on.as_bytes(), uart, state);
+    if !kernel::det_svc::is_on() {
+        uart.write_line("detect app: the detector did not start; the app is not run");
+        return;
+    }
+    let run = build_prefixed_command(b"app run", name.as_bytes());
+    execute_command_impl(&run, uart, state);
+    execute_command_impl(b"detect off", uart, state);
+}
+
 fn execute_command_impl(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
     state.command_depth = state.command_depth.saturating_add(1);
     // A command started from inside a chat turn is the agent's step.
@@ -74506,6 +74843,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         }
     } else if name == b"medstream" {
         handle_medstream_command(args, uart, state);
+    } else if name == b"detect" && args.trim_ascii().starts_with(b"app ") {
+        detect_app(args.trim_ascii()[4..].trim_ascii(), uart, state);
     } else if name == b"detect" {
         kernel::det_cli::handle(
             core::str::from_utf8(args).unwrap_or(""),
@@ -75575,7 +75914,15 @@ fn write_console_boot_banner(uart: &mut drivers::uart::Uart, state: &mut CliStat
     state.tx_counter_at_last_prompt = drivers::uart::tx_counter();
 }
 
+/// `init` has been entered.  Until then `poll` does nothing (2026-12-20):
+/// boot-time wait loops (`dns`, `weather`, ...) call `poll`, and its
+/// banner fallback then drew the banner and a prompt in the MIDDLE of boot -
+/// the remaining boot lines landed on that prompt, and a typed line would
+/// have run a command before the services were up (5 Plus, 2026-12-20).
+static CLI_INIT_ENTERED: AtomicBool = AtomicBool::new(false);
+
 pub fn init() {
+    CLI_INIT_ENTERED.store(true, AtomicOrdering::Release);
     let mut uart = drivers::uart::Uart::new();
     // Board autoload (2026-08-28): main.rs defers the board model load
     // "until console ready" and THIS is that consumer — without it the
@@ -76433,6 +76780,13 @@ fn poll_primary() {
     // block, so it is safe to force-clear the flag here.
     let _ = drivers::uart::reset_intercept_if_active();
 
+    // No console before `init` (see `CLI_INIT_ENTERED`).  A splash-only
+    // build never calls `init` and keeps the banner fallback below.
+    #[cfg(not(feature = "splash_screen_only"))]
+    if !CLI_INIT_ENTERED.load(AtomicOrdering::Acquire) {
+        return;
+    }
+
     let mut uart = drivers::uart::Uart::new();
 
     // A scheduled background job (cert check-in) is running: keep input,
@@ -76528,6 +76882,8 @@ fn poll_primary() {
     drivers::camera::release_idle_capture(drivers::camera::HDMI_IDLE_RELEASE_MS);
 
     CLI.with_mut(|state| {
+        // Requested worker-pool check, when nobody is typing (2026-12-20).
+        pool_parity_tick(state);
         // Device management (2026-12-13): a delivered profile is picked up
         // at the idle prompt of the local console.
         if state.local_console {

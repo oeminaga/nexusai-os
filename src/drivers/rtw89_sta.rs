@@ -19,13 +19,24 @@
 //! association response, else its beacon) — what mac80211 puts in
 //! `ieee80211_link_sta`.
 //!
-//! SIMPLIFIED (each marked at the site):
-//!  * no user rate mask (`use_cfg_mask` false -> `rtw89_phy_ra_mask_cfg`
-//!    returns all ones), no rate pattern, no ER, no CSI (beamformee report
-//!    control in the RA command is left off: `csi = false`).
-//!  * the RSSI used for the RA floor and the initial rate level is the
-//!    beacon RSSI in dBm converted to rtw89's 0..110 scale (`rssi + 110`),
-//!    not rtw89's EWMA of PPDU RSSI.
+//! SIMPLIFIED (each marked at the site; reviewed 2026-12-20):
+//!  * no user rate mask and no rate pattern.  Both come from
+//!    `ieee80211_ops::set_bitrate_mask` (an operator forcing rates through
+//!    nl80211); with none set `rtw89_phy_ra_mask_cfg` returns all ones and
+//!    `rate_pattern->enable` is false, which is what this computes.  Not a
+//!    difference in behaviour, only a missing knob.
+//!  * no ER (`rtwsta_link->er_cap`): rtw89 sets it only from a 6 GHz /
+//!    HE ER SU beacon report, a mode this station never joins in.
+//!  * CSI (beamformee report rate control): `ra_assoc` keeps `csi = false`
+//!    because a host test outside this file pins its bytes; `ra_assoc_csi`
+//!    is the full `rtw89_phy_ra_assoc` and is what the radio sends.
+//!  * RSSI: until 2026-12-20 the radio passed `rssi_scale` (dB above
+//!    -110 dBm) where rtw89 passes a RAW value (0.5 dB steps), so the RA
+//!    floor table and the initial rate level saw half the signal.  The
+//!    radio now passes `rssi_raw`, and keeps rtw89's EWMA (`RssiEwma`) of
+//!    the PHY status RSSI of frames addressed to it for the periodic
+//!    `ra_update`.  At association the EWMA is seeded from the beacon RSSI
+//!    the station logic supplies (rtw89 has PPDU samples by then).
 
 use super::wifi_ht::{self as ht, Bw, OpChan, PeerCaps, PhyMode};
 
@@ -113,6 +124,18 @@ pub struct RaInfo {
     pub fix_giltf_en: bool,
     pub fix_giltf: u8,
     pub partial_bw_er: bool,
+    /// `csi` argument of `rtw89_fw_h2c_ra` plus the fields
+    /// `rtw89_phy_ra_sta_update` fills for it (phy.c:494-502): the rate
+    /// the firmware sends beamforming reports at.  All zero = `csi` false.
+    pub csi: bool,
+    pub ra_csi_rate_en: bool,
+    pub fixed_csi_rate_en: bool,
+    pub cr_tbl_sel: bool,
+    pub band_num: u8,
+    pub csi_bw: u8,
+    pub csi_gi_ltf: u8,
+    pub csi_mcs_ss_idx: u8,
+    pub csi_mode: u8,
 }
 
 /// `get_mcs_ra_mask`.
@@ -185,10 +208,156 @@ pub fn supp_rates(rates: &[u8], is_2g: bool) -> u32 {
     m
 }
 
-/// Beacon RSSI (dBm) on rtw89's RSSI scale (`RTW89_RSSI_RAW_TO_DBM`
-/// inverse, 0..110).  SIMPLIFIED, see module doc.
+/// dB above -110 dBm (0..110).  NOT rtw89's raw RSSI: `ra_sta_update` /
+/// `ra_assoc` take the raw value (`rssi_raw`), and passing this one halves
+/// the signal they see (the bug of the first port).  Kept only because a
+/// host test outside this file (`tests/kernel_unit_tests.rs`,
+/// `rtw89_ra_mask_and_h2c`) calls it; the driver no longer does.
 pub fn rssi_scale(dbm: i8) -> u8 {
     (i16::from(dbm) + 110).clamp(0, 110) as u8
+}
+
+/// A signal in dBm as rtw89's raw RSSI: the inverse of
+/// `RTW89_RSSI_RAW_TO_DBM` (core.h:61, `(raw >> RSSI_FACTOR) - MAX_RSSI`
+/// with factor 1 and MAX_RSSI 110), i.e. 0.5 dB steps above -110 dBm.
+/// This is the scale of `ewma_rssi_read(&rtwsta_link->avg_rssi)` that
+/// `rtw89_phy_ra_sta_update` (phy.c:333) and `rtw89_phy_ra_assoc`
+/// (phy.c:736) read.
+pub fn rssi_raw(dbm: i8) -> u8 {
+    ((i16::from(dbm) + 110).clamp(0, 110) * 2) as u8
+}
+
+/// `DECLARE_EWMA(rssi, 10, 16)` (core.h:4649) over raw RSSI samples:
+/// 10 fractional bits, each new sample weighs 1/16.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RssiEwma {
+    internal: u32,
+}
+
+impl RssiEwma {
+    pub const fn new() -> Self {
+        RssiEwma { internal: 0 }
+    }
+    /// `ewma_rssi_add`: the first sample initialises the average.
+    pub fn add(&mut self, raw: u8) {
+        let v = u32::from(raw) << 10;
+        self.internal = if self.internal == 0 {
+            v
+        } else {
+            (self.internal * 15 + v) / 16
+        };
+    }
+    /// `ewma_rssi_read`.
+    pub fn read(&self) -> u8 {
+        (self.internal >> 10) as u8
+    }
+    pub fn is_set(&self) -> bool {
+        self.internal != 0
+    }
+    pub fn reset(&mut self) {
+        self.internal = 0;
+    }
+}
+
+/// `rtw89_core_get_mgmt_rate` (core.c): CCK 1 Mb/s on 2.4 GHz, OFDM 6 Mb/s
+/// on 5 GHz, plus the index of the lowest BASIC rate of the BSS once a
+/// station entry exists (`basic` = the peer's rate set with the basic bit,
+/// `None` before that).  rtw89's `IEEE80211_TX_CTL_NO_CCK_RATE` / P2P case
+/// does not occur here.
+pub fn mgmt_rate(is_2g: bool, basic: Option<&[u8]>) -> u16 {
+    let lowest = if is_2g { HW_RATE_CCK1 } else { HW_RATE_OFDM6 } as u16;
+    let Some(rates) = basic else {
+        return lowest;
+    };
+    let mut only_basic = [0u8; 16];
+    let mut n = 0;
+    for &r in rates {
+        if r & 0x80 != 0 && n < only_basic.len() {
+            only_basic[n] = r;
+            n += 1;
+        }
+    }
+    let m = supp_rates(&only_basic[..n], is_2g);
+    if m == 0 {
+        lowest
+    } else {
+        lowest + m.trailing_zeros() as u16
+    }
+}
+
+/// `rtw89_core_get_data_rate` (core.c): the lowest retry rate of a data
+/// frame = the band's lowest rate plus the index of the peer's lowest
+/// SUPPORTED rate.
+pub fn data_lowest_rate(is_2g: bool, rates: &[u8]) -> u16 {
+    let lowest = if is_2g { HW_RATE_CCK1 } else { HW_RATE_OFDM6 } as u16;
+    let m = supp_rates(rates, is_2g);
+    if m == 0 {
+        lowest
+    } else {
+        lowest + m.trailing_zeros() as u16
+    }
+}
+
+// ieee80211.h beamformer capability bits (the peer SENDS sounding frames).
+const VHT_CAP_SU_BEAMFORMER_CAPABLE: u32 = 0x0000_0800;
+const VHT_CAP_MU_BEAMFORMER_CAPABLE: u32 = 0x0008_0000;
+const VHT_CAP_SOUNDING_DIMENSIONS_MASK: u32 = 0x0007_0000;
+const HE_PHY_CAP3_SU_BEAMFORMER: u8 = 0x80;
+const HE_PHY_CAP4_MU_BEAMFORMER: u8 = 0x02;
+const HE_PHY_CAP5_NUM_SND_DIM_UNDER_80MHZ_MASK: u8 = 0x07;
+
+/// `rtw89_sta_has_beamformer_cap` (core.h:9251).
+pub fn has_beamformer_cap(peer: &PeerCaps) -> bool {
+    peer.vht_cap.is_some_and(|v| {
+        v.cap & (VHT_CAP_MU_BEAMFORMER_CAPABLE | VHT_CAP_SU_BEAMFORMER_CAPABLE) != 0
+    }) || peer.he_cap.is_some_and(|h| {
+        h.phy[3] & HE_PHY_CAP3_SU_BEAMFORMER != 0 || h.phy[4] & HE_PHY_CAP4_MU_BEAMFORMER != 0
+    })
+}
+
+/// What `rtw89_mac_set_csi_para_reg_ax` and `rtw89_mac_csi_rrsc_ax` read
+/// from the peer (mac.c): which PHY generations it has, and the LDPC /
+/// STBC / sounding-dimension limits of the CSI report this station sends
+/// back.  Plain values so `rtw8852b_mac` needs no element parser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BfPeer {
+    pub ht: bool,
+    pub vht: bool,
+    pub he: bool,
+    pub ldpc: bool,
+    pub stbc: bool,
+    pub sound_dim: u8,
+}
+
+/// `None` when the peer is no beamformer (rtw89 then leaves the beamformee
+/// side alone: `rtw89_mac_bf_assoc_ax`).
+pub fn bf_peer(peer: &PeerCaps) -> Option<BfPeer> {
+    if !has_beamformer_cap(peer) {
+        return None;
+    }
+    let (mut ldpc, mut stbc, mut dim) = (true, true, 3u8);
+    if let Some(h) = peer.he_cap {
+        if h.phy[3] & HE_PHY_CAP3_SU_BEAMFORMER != 0 || h.phy[4] & HE_PHY_CAP4_MU_BEAMFORMER != 0 {
+            ldpc &= h.phy[1] & ht::HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD != 0;
+            stbc &= h.phy[2] & ht::HE_PHY_CAP2_STBC_RX_UNDER_80MHZ != 0;
+            dim = dim.min(h.phy[5] & HE_PHY_CAP5_NUM_SND_DIM_UNDER_80MHZ_MASK);
+        }
+    }
+    if let Some(v) = peer.vht_cap {
+        if v.cap & (VHT_CAP_MU_BEAMFORMER_CAPABLE | VHT_CAP_SU_BEAMFORMER_CAPABLE) != 0 {
+            ldpc &= v.cap & ht::VHT_CAP_RXLDPC != 0;
+            stbc &= v.cap & ht::VHT_CAP_RXSTBC_MASK != 0;
+            dim = dim.min(((v.cap & VHT_CAP_SOUNDING_DIMENSIONS_MASK) >> 16) as u8);
+        }
+    }
+    Some(BfPeer {
+        ht: peer.ht_cap.is_some(),
+        vht: peer.vht_cap.is_some(),
+        he: peer.he_cap.is_some(),
+        ldpc,
+        stbc,
+        sound_dim: dim,
+    })
 }
 
 /// `rtw89_phy_ra_sta_update` (csi = false, no cfg mask, no rate pattern)
@@ -272,7 +441,8 @@ pub fn ra_sta_update(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInf
         ra_mask &= ra_mask_rssi(rssi, 0);
     }
     ra_mask = ra_mask_recover(ra_mask, bak);
-    // ra_mask &= rtw89_phy_ra_mask_cfg() = all ones (SIMPLIFIED: no cfg).
+    // ra_mask &= rtw89_phy_ra_mask_cfg() = all ones: no operator bitrate
+    // mask exists here (see the module doc, SIMPLIFIED).
     let sgi = match op.bw {
         Bw::B80 => peer
             .vht_cap
@@ -319,6 +489,43 @@ pub fn ra_assoc(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInfo {
     ra
 }
 
+/// The whole `rtw89_phy_ra_assoc`: `ra_assoc` plus the CSI block when the
+/// peer is a beamformer (`csi = rtw89_sta_has_beamformer_cap`, phy.c:743
+/// and :494-502).  `rssi` is raw (`rssi_raw` / `RssiEwma::read`).
+pub fn ra_assoc_csi(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInfo {
+    let mut ra = ra_assoc(peer, op, macid, rssi);
+    if has_beamformer_cap(peer) {
+        ra.csi = true;
+        ra.fixed_csi_rate_en = false;
+        ra.ra_csi_rate_en = true;
+        ra.cr_tbl_sel = false;
+        ra.band_num = 0; // rtwvif_link->phy_idx
+        ra.csi_bw = ra.bw_cap;
+        ra.csi_gi_ltf = GILTF_LGI_4XHE32;
+        ra.csi_mcs_ss_idx = 5;
+        ra.csi_mode = if ra.mode_ctrl & RA_MODE_HE != 0 {
+            RA_RPT_MODE_HE
+        } else if ra.mode_ctrl & RA_MODE_VHT != 0 {
+            RA_RPT_MODE_VHT
+        } else if ra.mode_ctrl & RA_MODE_HT != 0 {
+            RA_RPT_MODE_HT
+        } else {
+            RA_RPT_MODE_LEGACY
+        };
+    }
+    ra
+}
+
+/// `rtw89_phy_ra_update_sta_link` with `IEEE80211_RC_SUPP_RATES_CHANGED`,
+/// what the 2 s track work sends for every station (`rtw89_phy_ra_update`
+/// -> `rtw89_phy_ra_update_sta_iter`, phy.c:717): the mask recomputed
+/// against the current average RSSI, `upd_mask` set, no CSI.
+pub fn ra_update(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInfo {
+    let mut ra = ra_sta_update(peer, op, macid, rssi);
+    ra.upd_mask = true;
+    ra
+}
+
 fn fp(v: u32, mask: u32) -> u32 {
     (v << mask.trailing_zeros()) & mask
 }
@@ -340,8 +547,20 @@ pub fn h2c_ra(ra: &RaInfo) -> [u8; 16] {
         | fp(u32::from(ra.upd_bw_nss_mask), 1 << 30)
         | fp(u32::from(ra.upd_mask), 1 << 31);
     let w1 = ra.ra_mask as u32;
-    let w2 = ((ra.ra_mask >> 32) as u32) & 0x7fff_ffff;
-    let w3 = fp(u32::from(ra.fix_giltf_en), 1 << 11) | fp(u32::from(ra.fix_giltf), 0x7000);
+    let mut w2 = ((ra.ra_mask >> 32) as u32) & 0x7fff_ffff;
+    let mut w3 = fp(u32::from(ra.fix_giltf_en), 1 << 11) | fp(u32::from(ra.fix_giltf), 0x7000);
+    if ra.csi {
+        // fw.c:6005-6013, RTW89_H2C_RA_W2_BFEE_CSI_CTL and the W3 CSI fields
+        w2 |= 1 << 31;
+        w3 |= fp(u32::from(ra.band_num), 0xff)
+            | fp(u32::from(ra.ra_csi_rate_en), 1 << 8)
+            | fp(u32::from(ra.fixed_csi_rate_en), 1 << 9)
+            | fp(u32::from(ra.cr_tbl_sel), 1 << 10)
+            | fp(u32::from(ra.csi_mcs_ss_idx), 0xff_0000)
+            | fp(u32::from(ra.csi_mode), 0x300_0000)
+            | fp(u32::from(ra.csi_gi_ltf), 0x1c00_0000)
+            | fp(u32::from(ra.csi_bw), 0xe000_0000);
+    }
     let mut b = [0u8; 16];
     for (i, w) in [w0, w1, w2, w3].iter().enumerate() {
         b[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -565,5 +784,122 @@ impl TxRate {
             }
         };
         w.1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rssi_scales_and_ewma() {
+        // RTW89_RSSI_RAW_TO_DBM(raw) = (raw >> 1) - 110
+        assert_eq!(rssi_raw(-40), 140);
+        assert_eq!(rssi_raw(-110), 0);
+        assert_eq!(rssi_raw(-127), 0);
+        assert_eq!(rssi_raw(10), 220);
+        assert_eq!(i16::from(rssi_raw(-67) >> 1) - 110, -67);
+        // the old scale is half of it
+        assert_eq!(rssi_scale(-40), 70);
+        // rtw89_phy_ra_assoc thresholds on raw >> 1: -40 dBm -> 70 > 40
+        let mut e = RssiEwma::new();
+        assert!(!e.is_set());
+        e.add(140);
+        assert_eq!(e.read(), 140);
+        // weight 1/16: 140 -> 100 moves by 2.5 per sample
+        e.add(100);
+        assert_eq!(e.read(), 137);
+        for _ in 0..200 {
+            e.add(100);
+        }
+        assert_eq!(e.read(), 100);
+        e.reset();
+        assert!(!e.is_set());
+    }
+
+    #[test]
+    fn rssi_floor_uses_the_raw_scale() {
+        // rtw89_phy_ra_mask_rssi: raw >> 1 against {30,44,48,52,56,60,100}
+        // (+3 from ratr_state 0 up).  -40 dBm = raw 140 -> 70 -> level 6:
+        // only the top of the legacy set is masked off.
+        assert_eq!(ra_mask_rssi(rssi_raw(-40), 0), 0xffff_ffff_ffff_0f00);
+        // -85 dBm = raw 50 -> 25 < 33 -> level 0: nothing masked
+        assert_eq!(ra_mask_rssi(rssi_raw(-85), 0), u64::MAX);
+        // -70 dBm = raw 80 -> 40 < 47 -> level 1
+        assert_eq!(ra_mask_rssi(rssi_raw(-70), 0), 0xffff_ffff_ffff_fff0);
+    }
+
+    #[test]
+    fn lowest_rates_follow_rtw89() {
+        // 2.4 GHz AP, basic 1/2/5.5/11, plus 6..54
+        let r = [0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24];
+        assert_eq!(mgmt_rate(true, None), 0);
+        assert_eq!(mgmt_rate(true, Some(&r)), 0);
+        assert_eq!(data_lowest_rate(true, &r), 0);
+        // 11g-only AP: basic 6/12/24 -> OFDM6 = hw rate 4
+        let g = [0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+        assert_eq!(mgmt_rate(true, Some(&g)), 4);
+        assert_eq!(data_lowest_rate(true, &g), 4);
+        // 5 GHz, basic 12/24 only, supports from 6: mgmt at 12 Mb/s (hw 6),
+        // data retries down to 6 Mb/s (hw 4)
+        let a = [0x0c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c];
+        assert_eq!(mgmt_rate(false, Some(&a)), 6);
+        assert_eq!(mgmt_rate(false, None), 4);
+        assert_eq!(data_lowest_rate(false, &a), 4);
+        // no basic rate marked: the band's lowest
+        assert_eq!(mgmt_rate(false, Some(&[0x0c, 0x12])), 4);
+    }
+
+    #[test]
+    fn ra_csi_words() {
+        // RTW89_H2C_RA_W2_BFEE_CSI_CTL BIT(31); W3: BAND_NUM 7:0,
+        // RA_CSI_RATE_EN 8, FIXED_CSI_RATE_EN 9, CR_TBL_SEL 10,
+        // FIX_GILTF_EN 11, FIX_GILTF 14:12, FIXED_CSI_MCS_SS_IDX 23:16,
+        // FIXED_CSI_MODE 25:24, FIXED_CSI_GI_LTF 28:26, FIXED_CSI_BW 31:29
+        let ra = RaInfo {
+            fix_giltf_en: true,
+            fix_giltf: GILTF_2XHE08,
+            csi: true,
+            ra_csi_rate_en: true,
+            csi_bw: 2,
+            csi_mcs_ss_idx: 5,
+            csi_mode: RA_RPT_MODE_HE,
+            ..RaInfo::default()
+        };
+        let b = h2c_ra(&ra);
+        let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!(w(2), 1 << 31);
+        assert_eq!(
+            w(3),
+            (1 << 8) | (1 << 11) | (3 << 12) | (5 << 16) | (3 << 24) | (2 << 29)
+        );
+        // without csi the words are the old ones
+        let b = h2c_ra(&RaInfo { csi: false, ..ra });
+        let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        assert_eq!((w(2), w(3)), (0, (1 << 11) | (3 << 12)));
+    }
+
+    #[test]
+    fn beamformer_peer() {
+        let mut p = PeerCaps::default();
+        assert!(!has_beamformer_cap(&p) && bf_peer(&p).is_none());
+        // VHT SU beamformer, 2 sounding dimensions (field 1), RX LDPC, no STBC
+        p.vht_cap = Some(ht::VhtCap {
+            cap: VHT_CAP_SU_BEAMFORMER_CAPABLE | (1 << 16) | ht::VHT_CAP_RXLDPC,
+            rx_mcs: 0xfffa,
+            tx_mcs: 0xfffa,
+        });
+        let b = bf_peer(&p).unwrap();
+        assert_eq!(
+            b,
+            BfPeer {
+                ht: false,
+                vht: true,
+                he: false,
+                ldpc: true,
+                stbc: false,
+                sound_dim: 1
+            }
+        );
     }
 }
