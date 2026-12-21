@@ -471,6 +471,18 @@ pub fn ra_sta_update(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInf
     ra
 }
 
+/// Transmit on one spatial stream only (`wifi opt 1ss`, 2026-12-21): the
+/// rate mask keeps the legacy rates and the first stream's HT/VHT/HE
+/// rates (bits 0..24, `RA_MASK_*_1SS` = 12 bits from bit 12) and
+/// `ss_num` drops to 0.  Linux has no such limit; on by default here
+/// (`wifi opt 1ss`) because `wifi txtest` on the 5 Plus heard every one-stream rate and no
+/// two-stream MCS 15 frame, while the firmware started data at
+/// HE-MCS 9 NSS 2.
+pub fn limit_one_stream(ra: &mut RaInfo) {
+    ra.ra_mask &= (1u64 << 24) - 1;
+    ra.ss_num = 0;
+}
+
 /// `rtw89_phy_ra_assoc`: sta update + initial rate level from RSSI
 /// (`rssi_scaled >> RSSI_FACTOR`, factor 1) + update-all.
 pub fn ra_assoc(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInfo {

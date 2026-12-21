@@ -986,6 +986,10 @@ pub struct RxStats {
     /// `rtwsta_link->avg_rssi`: raw RSSI of PPDUs addressed to this
     /// station (`rtw89_core_rx_process_phy_ppdu_iter`).
     pub avg_rssi: sta::RssiEwma,
+    /// `rtwsta_link->rssi[RF_PATH_A/B]`: per-path raw averages of the
+    /// same PPDUs (`rtw89_core_rx_process_phy_ppdu_iter`), read by TX
+    /// path diversity (2026-12-21).
+    pub avg_rssi_path: [sta::RssiEwma; 2],
 }
 
 static mut STATS: RxStats = RxStats {
@@ -1022,6 +1026,7 @@ static mut STATS: RxStats = RxStats {
     rx_unpaired: 0,
     last_physts: None,
     avg_rssi: sta::RssiEwma::new(),
+    avg_rssi_path: [sta::RssiEwma::new(), sta::RssiEwma::new()],
 };
 
 fn stats() -> &'static mut RxStats {
@@ -1468,10 +1473,18 @@ pub fn avg_rssi_raw() -> Option<u8> {
     a.is_set().then(|| a.read())
 }
 
+/// Per-path averages (A, B) as `avg_rssi_raw`; `None` before the first.
+pub fn avg_rssi_path_raw() -> Option<(u8, u8)> {
+    let p = stats().avg_rssi_path;
+    (p[0].is_set() && p[1].is_set()).then(|| (p[0].read(), p[1].read()))
+}
+
 /// A new station entry starts with an empty average (`rtw89_core_sta_link_
 /// add`: `ewma_rssi_init`).
 pub fn avg_rssi_reset() {
     stats().avg_rssi.reset();
+    stats().avg_rssi_path[0].reset();
+    stats().avg_rssi_path[1].reset();
 }
 
 /// Poll both RX rings once: release reports free TX slots, C2H are
@@ -1507,6 +1520,12 @@ pub fn rx_poll(deliver: &mut dyn FnMut(&[u8], &RxMeta)) -> usize {
                     stats().crc_err += 1;
                     return;
                 }
+                // The chip appends the FCS; the layers above take frames
+                // without it (`fwp::wifi_frame`).
+                let Some(body) = fwp::wifi_frame(b, &d) else {
+                    stats().other += 1;
+                    return;
+                };
                 stats().wifi += 1;
                 if body.len() >= 10 && body[4] & 1 == 0 {
                     stats().rx_uc += 1;
@@ -1545,6 +1564,8 @@ pub fn rx_poll(deliver: &mut dyn FnMut(&[u8], &RxMeta)) -> usize {
                 // resets the average at every association).
                 if d.a1_match {
                     st.avg_rssi.add(p.rssi_avg);
+                    st.avg_rssi_path[0].add(p.rssi[0]);
+                    st.avg_rssi_path[1].add(p.rssi[1]);
                 }
                 // rtw89_core_rx_ppdu_match.
                 let same = hold().d.is_some_and(|f| {

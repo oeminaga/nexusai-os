@@ -5,11 +5,33 @@
 # Usage:
 #   import wlan
 #   wifi = wlan.WLAN()
-#   wifi.scan()
-#   wifi.connect('MySSID', 'password')
+#   for ssid, bssid, channel, rssi, sec in wifi.scan():
+#       print(ssid, channel, rssi)
+#   wifi.connect('MySSID', 'password')     # waits; raises wlan.JoinError
 #   print(wifi.ipconfig())
+#
+# On the Orange Pi 5 Plus this is the RTL8852BE station the console's
+# `wifi` verbs drive (2026-12-20, board-unverified).  A script acting for
+# the agent may read (scan, status, info) but never join or leave.
 
-import _wlan  # Native module (FFI to Rust drivers/wifi_rk3588.rs)
+import _wlan  # Native module (kernel/python.rs nexusai_wlan_*)
+
+
+class JoinError(OSError):
+    """connect() did not get the device online.  str(e) says why and what
+    to try; e.code is 1 (joined, no address), 2 (failed) or 3 (timed out)."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+# The kernel's native modes: 0 off, 1 station, 2 access point.
+_NATIVE_MODE = {0: 1, 1: 2}
+
+# Station phases of info()['phase'] (kernel wifi_ux::Phase::code).
+PHASES = ('idle', 'scanning', 'waiting to retry', 'checking the password',
+          'joining', 'exchanging keys', 'joined')
 
 # ── WiFi modes ────────────────────────────────────────────────────────────────
 
@@ -23,7 +45,10 @@ SEC_WEP = 1
 SEC_WPA = 2
 SEC_WPA2 = 3
 SEC_WPA3 = 4
-SEC_WPA_WPA2 = 5
+SEC_WPA_WPA2 = 5          # on the 5 Plus: WPA2/WPA3 (transition)
+SEC_WPA2_WPA3 = 5
+SEC_ENTERPRISE = 6        # 802.1X: join from the console (wifi enterprise)
+SEC_UNSUPPORTED = 7
 
 # ── WiFi status codes ────────────────────────────────────────────────────────
 
@@ -50,7 +75,9 @@ class WLAN:
         """
         self._mode = mode
         _wlan.init()
-        _wlan.set_mode(mode)
+        # IF_STA is 0, which the kernel reads as "off": until 2026-12-20
+        # creating the object switched the radio off.
+        _wlan.set_mode(_NATIVE_MODE.get(mode, 1))
 
     def active(self, is_active=None):
         """
@@ -63,12 +90,12 @@ class WLAN:
             Current active state if is_active is None
         """
         if is_active is None:
-            return _wlan.mode() != 0  # 0 = Off
+            return _wlan.status()['mode'] != 0  # 0 = Off
 
         if is_active:
-            _wlan.set_mode(self._mode)
+            _wlan.set_mode(_NATIVE_MODE.get(self._mode, 1))
         else:
-            _wlan.set_mode(0)  # Off
+            _wlan.set_mode(0)  # Off (on the 5 Plus: leaves the network)
 
     def scan(self):
         """
@@ -85,16 +112,25 @@ class WLAN:
         """
         return _wlan.scan()
 
-    def connect(self, ssid, password=None):
+    def connect(self, ssid, password=None, wait=True, timeout=30):
         """
-        Connect to an access point.
+        Join a network.
 
         Args:
-            ssid: SSID string or bytes
-            password: Password string or bytes (None for open networks)
+            ssid: network name (str or bytes)
+            password: str or bytes; None for an open network
+            wait: True (default) = return once the device is online, or
+                  raise JoinError saying why not.  False = only start the
+                  join; follow it with wait() or isconnected().
+            timeout: seconds to wait (60 at most)
 
         Returns:
-            True if connection initiated successfully
+            True once online (wait=True) or once started (wait=False)
+
+        Raises:
+            OSError: the join could not be started (no radio, a name or
+                     password of the wrong length, or not allowed)
+            JoinError: wait=True and the device did not get online
         """
         if isinstance(ssid, str):
             ssid = ssid.encode('utf-8')
@@ -104,7 +140,53 @@ class WLAN:
         elif isinstance(password, str):
             password = password.encode('utf-8')
 
-        return _wlan.connect(ssid, password)
+        _wlan.connect(ssid, password)
+        self._had_password = len(password) > 0
+        if wait:
+            self.wait(timeout)
+        return True
+
+    def wait(self, timeout=30):
+        """
+        Wait for the join connect(..., wait=False) started.  The kernel
+        runs the network while it waits - a loop of time.sleep() does not
+        get an address.
+
+        Returns:
+            True once online; also on a radio without this wait (older
+            boards), where isconnected() is the check.
+
+        Raises:
+            JoinError
+        """
+        code, message = _wlan.wait(int(timeout * 1000),
+                                   getattr(self, '_had_password', True))
+        if code > 0:
+            raise JoinError(code, message)
+        return True
+
+    def info(self):
+        """
+        The station now (Orange Pi 5 Plus), or None on other radios.
+
+        Returns:
+            dict: phase (text, see PHASES), online (joined and has an
+            address), and while joined: ssid, bssid, channel, rssi,
+            security
+        """
+        t = _wlan.info()
+        if t is None:
+            return None
+        phase, online, channel, rssi, bssid, ssid, security = t
+        d = {'phase': PHASES[phase] if phase < len(PHASES) else 'unknown',
+             'online': online}
+        if channel:
+            d['ssid'] = ssid.decode('utf-8', 'replace')
+            d['bssid'] = bssid
+            d['channel'] = channel
+            d['rssi'] = rssi
+            d['security'] = security
+        return d
 
     def disconnect(self):
         """Disconnect from current access point."""
@@ -124,9 +206,20 @@ class WLAN:
         Get current WiFi status.
 
         Returns:
-            Status code (STAT_IDLE, STAT_CONNECTING, STAT_GOT_IP, etc.)
+            Status code (STAT_IDLE, STAT_SCANNING, STAT_CONNECTING or
+            STAT_GOT_IP; why a join failed is in JoinError)
         """
-        return _wlan.status()
+        t = _wlan.info()
+        if t is not None:
+            phase, online = t[0], t[1]
+            if online:
+                return STAT_GOT_IP
+            if phase == 0:
+                return STAT_IDLE
+            if phase == 1:
+                return STAT_SCANNING
+            return STAT_CONNECTING
+        return STAT_GOT_IP if _wlan.status()['connected'] else STAT_IDLE
 
     def ipconfig(self, key='all'):
         """
@@ -182,17 +275,12 @@ class WLAN:
         Returns:
             Parameter value
         """
-        if param == 'ssid':
-            ssid = _wlan.connected_ssid()
-            return ssid.decode('utf-8') if ssid else None
-        elif param == 'mac':
+        if param == 'mac':
             return self.mac()
-        elif param == 'channel':
-            # TODO: Add channel getter in native module
-            return None
-        elif param == 'rssi':
-            # TODO: Add RSSI getter in native module
-            return None
+        elif param in ('ssid', 'channel', 'rssi'):
+            # None while not joined, and on radios without info().
+            i = self.info()
+            return i.get(param) if i else None
         else:
             raise ValueError(f"Unknown config param: {param}")
 

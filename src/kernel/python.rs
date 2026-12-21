@@ -5700,11 +5700,102 @@ pub(crate) mod mp_ffi {
         super::script_origin_is_agent()
     }
 
+    /// The 5 Plus station is joined AND the stack holds an address that
+    /// leaves the link - what MicroPython's `isconnected()` means.
+    #[cfg(feature = "wifi-rk3588")]
+    fn wlan_station_online() -> bool {
+        crate::kernel::wifi_svc::info()
+            .is_some_and(|i| i.phase == crate::kernel::wifi_ux::Phase::Connected)
+            && crate::kernel::wifi_svc::has_address()
+    }
+
+    /// `_wlan.info()` (2026-12-20): the 5 Plus station at this moment,
+    /// packed as phase(1) online(1) channel(1) rssi(1) bssid(6)
+    /// ssid_len(1) ssid sec_len(1) security.  Returns the length, or -1
+    /// without that station or with a short buffer.  Read-only: allowed
+    /// for agent origin like `wifi status`.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_wlan_info(buf: *mut u8, max_len: u32) -> i32 {
+        let Some(i) = crate::kernel::wifi_svc::info() else {
+            return -1;
+        };
+        let sec = i.security.as_bytes();
+        let ssid = i.ssid();
+        let need = 12 + ssid.len() + sec.len();
+        if buf.is_null() || need > max_len as usize || sec.len() > 255 {
+            return -1;
+        }
+        let out = slice::from_raw_parts_mut(buf, need);
+        let online = i.phase == crate::kernel::wifi_ux::Phase::Connected
+            && crate::kernel::wifi_svc::has_address();
+        out[0] = i.phase.code();
+        out[1] = u8::from(online);
+        out[2] = i.channel;
+        out[3] = i.rssi as u8;
+        out[4..10].copy_from_slice(&i.bssid);
+        out[10] = ssid.len() as u8;
+        out[11..11 + ssid.len()].copy_from_slice(ssid);
+        out[11 + ssid.len()] = sec.len() as u8;
+        out[12 + ssid.len()..].copy_from_slice(sec);
+        need as i32
+    }
+
+    /// `_wlan.wait(timeout_ms, had_password)` (2026-12-20): follow the join
+    /// `_wlan.connect` started until it is online, failed or `timeout_ms`
+    /// (60 s at most) passed.  Returns 0 online, 1 joined without an
+    /// address, 2 failed, 3 timed out, -1 without the 5 Plus station; for
+    /// 1..3 `msg` gets the console's sentence (NUL-terminated, never a
+    /// password).  Runs the net stack and the DHCP client itself - a
+    /// script that sleeps does not get an address (the nested pump never
+    /// runs the discover).  Starts nothing, so it needs no gate of its own.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_wlan_wait(
+        timeout_ms: u32,
+        had_password: u32,
+        msg: *mut u8,
+        max_len: u32,
+    ) -> i32 {
+        use crate::kernel::wifi_svc::{Outcome, Waiter};
+        let Some(mut w) = Waiter::new() else {
+            return -1;
+        };
+        let limit = u64::from(timeout_ms.min(60_000));
+        let outcome = loop {
+            if let (_, Some(o)) = w.pass() {
+                break o;
+            }
+            if w.elapsed_ms() >= limit {
+                break Outcome::TimedOut;
+            }
+        };
+        let (code, text) = match outcome {
+            Outcome::Online => (0, ""),
+            Outcome::NoAddress => (
+                1,
+                "joined, but the network gave no address (DHCP did not answer)",
+            ),
+            Outcome::Failed(key) => (2, crate::kernel::wifi_ux::why(key, had_password != 0)),
+            Outcome::TimedOut => (3, "still trying; the join goes on"),
+        };
+        if !msg.is_null() && max_len > 0 {
+            let n = text.len().min(max_len as usize - 1);
+            core::ptr::copy_nonoverlapping(text.as_ptr(), msg, n);
+            *msg.add(n) = 0;
+        }
+        code
+    }
+
     /// Initialize WiFi hardware and power on the device.
     /// Returns 0 on success, -1 on failure.
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_init() -> i32 {
+        // The 5 Plus station (2026-12-20) is brought up by the net stack at
+        // boot: nothing to power here, so an agent-origin script may still
+        // build the object it reads state through.
+        if crate::kernel::wifi_svc::info().is_some() {
+            return 0;
+        }
         if wlan_agent_refused() {
             return -1;
         }
@@ -5729,6 +5820,18 @@ pub(crate) mod mp_ffi {
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_set_mode(mode: u32) -> i32 {
         use crate::drivers::wifi_rk3588::WifiMode;
+        if crate::kernel::wifi_svc::info().is_some() {
+            // Station only: 1 = keep, 0 = leave the network (the
+            // operator's act, as `wifi disconnect`); no access point mode.
+            return match mode {
+                1 => 0,
+                0 if !wlan_agent_refused() => {
+                    let _ = crate::kernel::wifi_svc::disconnect();
+                    0
+                }
+                _ => -1,
+            };
+        }
         if wlan_agent_refused() {
             return -1;
         }
@@ -5759,9 +5862,33 @@ pub(crate) mod mp_ffi {
             return -1;
         }
 
-        let networks = crate::drivers::wifi_rk3588::scan_networks();
         let mut offset = 0usize;
         let mut written = 0u32;
+
+        // The 5 Plus station: same record layout, from the real scan.
+        let real = crate::kernel::wifi_svc::scan(&mut |n| {
+            let len = usize::from(n.ssid_len);
+            if offset + 1 + len + 9 > max_len as usize {
+                return;
+            }
+            // Safety: the bound above keeps every write inside `buf`.
+            unsafe {
+                *buf.add(offset) = n.ssid_len;
+                core::ptr::copy_nonoverlapping(n.ssid.as_ptr(), buf.add(offset + 1), len);
+                core::ptr::copy_nonoverlapping(n.bssid.as_ptr(), buf.add(offset + 1 + len), 6);
+                *buf.add(offset + len + 7) = n.channel;
+                *buf.add(offset + len + 8) = n.rssi as u8;
+                *buf.add(offset + len + 9) = n.security;
+            }
+            offset += len + 10;
+            written += 1;
+        });
+        if real.is_some() {
+            *count = written;
+            return 0;
+        }
+
+        let networks = crate::drivers::wifi_rk3588::scan_networks();
 
         for net in networks.iter() {
             let ssid_bytes = net.ssid.as_bytes();
@@ -5845,6 +5972,14 @@ pub(crate) mod mp_ffi {
             Some(n) => n,
             None => return -1, // No null terminator within PASS_MAX — reject
         };
+        // The 5 Plus station: start the join (`_wlan.wait` follows it).
+        // Same gates as above; the password goes to the station's RAM only.
+        match crate::kernel::wifi_svc::connect(&ssid_bytes[..ssid_nul], &pw_bytes[..pw_nul], false)
+        {
+            Some(true) => return 0,
+            Some(false) => return -1,
+            None => {}
+        }
         let ssid_str = core::str::from_utf8(&ssid_bytes[..ssid_nul]).unwrap_or("");
         let pw_str = core::str::from_utf8(&pw_bytes[..pw_nul]).unwrap_or("");
 
@@ -5867,6 +6002,9 @@ pub(crate) mod mp_ffi {
         if wlan_agent_refused() {
             return -1;
         }
+        if crate::kernel::wifi_svc::disconnect().is_some() {
+            return 0;
+        }
         crate::drivers::wifi_rk3588::disconnect();
         0
     }
@@ -5884,6 +6022,15 @@ pub(crate) mod mp_ffi {
     pub unsafe extern "C" fn nexusai_wlan_status(mode: *mut u32, connected: *mut u32) -> i32 {
         use crate::drivers::wifi_rk3588::{get_mode, is_connected, WifiMode};
 
+        if crate::kernel::wifi_svc::info().is_some() {
+            if !mode.is_null() {
+                *mode = 1;
+            }
+            if !connected.is_null() {
+                *connected = u32::from(wlan_station_online());
+            }
+            return 0;
+        }
         if !mode.is_null() {
             *mode = match get_mode() {
                 WifiMode::Off => 0,
@@ -5917,6 +6064,9 @@ pub(crate) mod mp_ffi {
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_is_connected() -> i32 {
+        if crate::kernel::wifi_svc::info().is_some() {
+            return i32::from(wlan_station_online());
+        }
         if crate::drivers::wifi_rk3588::is_connected() {
             1
         } else {
@@ -5944,6 +6094,15 @@ pub(crate) mod mp_ffi {
             return -1;
         }
 
+        if crate::kernel::wifi_svc::info().is_some() {
+            // The stack's own configuration (DHCP or static).
+            let c = crate::kernel::net::ipv4_config();
+            core::ptr::copy_nonoverlapping(c.addr.as_ptr(), ip, 4);
+            core::ptr::copy_nonoverlapping(c.gateway.unwrap_or([0; 4]).as_ptr(), gateway, 4);
+            core::ptr::copy_nonoverlapping(c.netmask.as_ptr(), netmask, 4);
+            core::ptr::copy_nonoverlapping(c.dns[0].unwrap_or([0; 4]).as_ptr(), dns, 4);
+            return 0;
+        }
         let config = crate::drivers::wifi_rk3588::get_network_config();
         core::ptr::copy_nonoverlapping(config.ip.as_ptr(), ip, 4);
         core::ptr::copy_nonoverlapping(config.gateway.as_ptr(), gateway, 4);
@@ -5971,6 +6130,10 @@ pub(crate) mod mp_ffi {
         if mac.is_null() {
             return -1;
         }
+        if let Some(i) = crate::kernel::wifi_svc::info() {
+            core::ptr::copy_nonoverlapping(i.mac.as_ptr(), mac, 6);
+            return 0;
+        }
         let mac_bytes = crate::drivers::wifi_rk3588::mac_address();
         core::ptr::copy_nonoverlapping(mac_bytes.as_ptr(), mac, 6);
         0
@@ -5991,7 +6154,11 @@ pub(crate) mod mp_ffi {
             return -1;
         }
 
-        let chipset_name = crate::drivers::wifi_rk3588::chipset_name();
+        let chipset_name = if crate::kernel::wifi_svc::info().is_some() {
+            "RTL8852BE"
+        } else {
+            crate::drivers::wifi_rk3588::chipset_name()
+        };
         let name_bytes = chipset_name.as_bytes();
         let copy = core::cmp::min(name_bytes.len(), (max_len - 1) as usize);
         core::ptr::copy_nonoverlapping(name_bytes.as_ptr(), name, copy);

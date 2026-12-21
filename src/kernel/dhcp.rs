@@ -35,7 +35,10 @@ fn broadcast_addrs(mac: [u8; 6]) -> wire::FrameAddrs {
 /// built or the TX ring refused it.
 fn send_message(msg: &wire::Message, addrs: &wire::FrameAddrs) -> bool {
     let mut payload = [0u8; wire::DHCP_PAYLOAD_LEN];
-    wire::encode_payload(msg, &mut payload);
+    // The router lists the device by its configured name (branding.yaml
+    // `device_name`), vendor class the same name.
+    let name = crate::kernel::branding::DEVICE_NAME;
+    wire::encode_payload_named(msg, name, name, &mut payload);
     let mut frame = [0u8; wire::DHCP_FRAME_LEN];
     match wire::encode_frame(addrs, &payload, &mut frame) {
         Some(len) => net::send_raw_ethernet_frame(&frame[..len]),

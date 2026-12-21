@@ -103,6 +103,11 @@ mod wpa2_ccmp_under_test;
 #[path = "../src/kernel/net_route.rs"]
 mod net_route;
 
+// What `wifi connect` says while a join runs (2026-12-20).
+#[allow(dead_code)]
+#[path = "../src/kernel/wifi_ux.rs"]
+mod wifi_ux;
+
 #[allow(dead_code)]
 #[path = "../src/kernel/net_conf.rs"]
 mod net_conf;
@@ -60911,7 +60916,7 @@ mod hdmi_rx_pure_tests {
                     name = Some(&d[5..18]);
                 }
             }
-            assert_eq!(name, Some(&b"NexusAI HDMI\n"[..]));
+            assert_eq!(name, Some(&b"DigiCyst\n    "[..]));
         }
     }
 
@@ -63329,6 +63334,62 @@ mod usb_xhci_stream_builders {
 mod net_route_tests {
     use super::net_route::*;
 
+    fn dhcp_frame(mac: [u8; 6], sp: u16, dp: u16) -> Vec<u8> {
+        let mut f = vec![0u8; 14 + 20 + 8 + 240];
+        f[12] = 0x08;
+        f[14] = 0x45;
+        f[23] = 17;
+        f[34..36].copy_from_slice(&sp.to_be_bytes());
+        f[36..38].copy_from_slice(&dp.to_be_bytes());
+        f[40] = 0xAB; // a UDP checksum
+        f[41] = 0xCD;
+        let d = 42;
+        f[d + 1] = 1;
+        f[d + 2] = 6;
+        f[d + 28..d + 34].copy_from_slice(&mac);
+        f[d + 236..d + 240].copy_from_slice(&[99, 130, 83, 99]);
+        f.extend_from_slice(&[53, 1, 1, 61, 7, 1]);
+        f.extend_from_slice(&mac);
+        f.push(255);
+        f
+    }
+
+    /// 5 Plus over Wi-Fi (2026-12-20): the DHCP message names the radio.
+    #[test]
+    fn dhcp_rewrite_names_the_radio_in_chaddr_and_client_id() {
+        let eth = [2, 0, 0, 0, 0, 1];
+        let wifi = [2, 0, 0, 0, 0, 9];
+        let mut f = dhcp_frame(eth, 68, 67);
+        assert!(dhcp_rewrite_mac(&mut f, eth, wifi));
+        assert_eq!(f[42 + 28..42 + 34], wifi);
+        let n = f.len();
+        assert_eq!(f[n - 7..n - 1], wifi);
+        assert_eq!(f[40..42], [0, 0]);
+        // The reply names the radio and is turned around for the stack.
+        let mut r = dhcp_frame(wifi, 67, 68);
+        assert!(dhcp_rewrite_mac(&mut r, wifi, eth));
+        assert_eq!(r[42 + 28..42 + 34], eth);
+    }
+
+    #[test]
+    fn dhcp_rewrite_leaves_other_frames_alone() {
+        let eth = [2, 0, 0, 0, 0, 1];
+        let wifi = [2, 0, 0, 0, 0, 9];
+        let mut f = dhcp_frame(eth, 68, 53);
+        let before = f.clone();
+        assert!(!dhcp_rewrite_mac(&mut f, eth, wifi));
+        assert_eq!(f, before);
+        let mut f = dhcp_frame([2, 0, 0, 0, 0, 5], 68, 67);
+        assert!(!dhcp_rewrite_mac(&mut f, eth, wifi));
+        // A cut option list: chaddr is still rewritten, nothing is read
+        // past the end.
+        let mut f = dhcp_frame(eth, 68, 67);
+        let n = f.len();
+        f.truncate(n - 4);
+        assert!(dhcp_rewrite_mac(&mut f, eth, wifi));
+        assert!(!dhcp_rewrite_mac(&mut [0u8; 60], eth, wifi));
+    }
+
     /// 2026-11-21: RFC 3927 candidates stay inside 169.254.1.0 –
     /// 169.254.254.255, validate as an interface config, are stable per MAC
     /// and move on a retry.
@@ -63599,6 +63660,30 @@ mod net_arp_tests {
         assert_eq!(c.on_arp(host, GW_MAC, T0 + 200), ArpUpdate::Learned);
         assert_eq!(c.lookup(host, T0 + 300), ArpLookup::Hit(GW_MAC));
         assert_eq!(c.peek(host, T0 + 300), Some(GW_MAC));
+    }
+
+    #[test]
+    fn waiting_caller_retries_a_failed_entry_at_once() {
+        let mut c = ArpCache::new();
+        c.pin(GW, T0);
+        let mut t = T0;
+        let mut failed = false;
+        for _ in 0..10 {
+            if c.lookup(GW, t) == ArpLookup::Failed {
+                failed = true;
+                break;
+            }
+            t += ARP_RETRY_MS;
+        }
+        assert!(failed);
+        // Within the hold a plain lookup still fails ...
+        assert_eq!(c.lookup(GW, t + 1), ArpLookup::Failed);
+        // ... a waiting caller probes again, and the answer is learned.
+        assert!(c.retry_failed(GW));
+        assert_eq!(c.lookup(GW, t + 2), ArpLookup::SendRequest);
+        assert_eq!(c.on_arp(GW, GW_MAC, t + 3), ArpUpdate::Learned);
+        assert_eq!(c.lookup(GW, t + 4), ArpLookup::Hit(GW_MAC));
+        assert!(!c.retry_failed(GW));
     }
 
     #[test]
@@ -64001,6 +64086,29 @@ mod net_arp_tests {
 
 mod dhcp_wire_tests {
     use super::kernel_dhcp_wire as w;
+
+    #[test]
+    fn discover_names_the_device() {
+        let m = w::discover(7, [2, 0, 0, 0, 0, 1]);
+        let mut p = [0u8; w::DHCP_PAYLOAD_LEN];
+        w::encode_payload_named(&m, "DigiCyst", "DigiCyst", &mut p);
+        assert_eq!(w::find_option(&p, 12), Some(&b"DigiCyst"[..]));
+        assert_eq!(w::find_option(&p, 60), Some(&b"DigiCyst"[..]));
+        assert_eq!(w::find_option(&p, 53), Some(&[w::DHCP_DISCOVER][..]));
+        // RELEASE carries neither.
+        let r = w::release(7, [2, 0, 0, 0, 0, 1], [10, 0, 0, 2], [10, 0, 0, 1]);
+        w::encode_payload_named(&r, "DigiCyst", "DigiCyst", &mut p);
+        assert_eq!(w::find_option(&p, 12), None);
+    }
+
+    #[test]
+    fn host_label_is_rfc1123() {
+        let (b, n) = w::host_label(" My_Device  #1 ");
+        assert_eq!(&b[..n], b"My-Device-1");
+        let long = "a".repeat(40);
+        assert_eq!(w::host_label(&long).1, w::NAME_MAX);
+        assert_eq!(w::host_label("***").1, 0);
+    }
 
     const MAC: [u8; 6] = [0x02, 0x4e, 0x58, 0x41, 0x49, 0x01];
     const XID: u32 = 0x1234_5678;
@@ -88779,6 +88887,16 @@ pub mod wifi_ht_tests {
     use super::rtw89_sta as rs;
     use super::wifi_ht::*;
     use std::vec::Vec;
+
+    #[test]
+    fn one_stream_limit_keeps_legacy_and_first_stream_rates() {
+        let mut ra = rs::RaInfo::default();
+        ra.ra_mask = rs::RA_MASK_HE_RATES[0] | rs::RA_MASK_HE_RATES[1] | rs::RA_MASK_OFDM_RATES;
+        ra.ss_num = 1;
+        rs::limit_one_stream(&mut ra);
+        assert_eq!(ra.ra_mask, rs::RA_MASK_HE_RATES[0] | rs::RA_MASK_OFDM_RATES);
+        assert_eq!(ra.ss_num, 0);
+    }
 
     fn ie(out: &mut Vec<u8>, id: u8, body: &[u8]) {
         out.push(id);

@@ -876,20 +876,54 @@ pub fn init<I: Io + ?Sized>(io: &mut I, st: &mut Track, cv: u8, xtal_cap: Option
 /// for that tick; here the no-link level (the most sensitive bound) is
 /// used until a frame was measured.
 pub fn track_2s<I: Io + ?Sized>(io: &mut I, st: &mut Track, scanning: bool) {
+    track_2s_sel(io, st, scanning, TRK_ALL);
+}
+
+/// One bit per tracker of `track_2s_sel` (and `TRK_RFK` for the thermal /
+/// DPK tracking the radio glue runs beside it): the bench switches of
+/// `wifi opt track-<name>`.
+pub const TRK_RFK: u8 = 1 << 0;
+pub const TRK_ENV: u8 = 1 << 1;
+pub const TRK_DIG: u8 = 1 << 2;
+pub const TRK_CFO: u8 = 1 << 3;
+pub const TRK_EDCCA: u8 = 1 << 4;
+pub const TRK_ALL: u8 = 0x1F;
+pub const TRK_NAMES: [(&str, u8); 5] = [
+    ("rfk", TRK_RFK),
+    ("env", TRK_ENV),
+    ("dig", TRK_DIG),
+    ("cfo", TRK_CFO),
+    ("edcca", TRK_EDCCA),
+];
+
+/// `track_2s` with only the trackers of `sel` (2026-12-20: with all of
+/// them on, the first board link lost its data path within seconds - TX
+/// rate from HE-MCS 9 2SS 80 MHz down to MCS 3 1SS 20 MHz, unicast data
+/// from the AP not received - and worked with all of them off; which one
+/// does it is what the bits are for).
+pub fn track_2s_sel<I: Io + ?Sized>(io: &mut I, st: &mut Track, scanning: bool, sel: u8) {
     if scanning {
         return;
     }
     st.ticks = st.ticks.wrapping_add(1);
-    env_monitor_track(io, &mut st.env);
+    if sel & TRK_ENV != 0 {
+        env_monitor_track(io, &mut st.env);
+    }
     let raw = st.rssi.read();
     let dbm = if raw == 0 {
         RSSI_NOLINK as i8 - 110
     } else {
         raw_to_dbm(raw)
     };
-    dig(io, st, dbm);
-    cfo_track(io, st);
-    edcca_track(io, st);
+    if sel & TRK_DIG != 0 {
+        dig(io, st, dbm);
+    }
+    if sel & TRK_CFO != 0 {
+        cfo_track(io, st);
+    }
+    if sel & TRK_EDCCA != 0 {
+        edcca_track(io, st);
+    }
 }
 
 #[cfg(test)]

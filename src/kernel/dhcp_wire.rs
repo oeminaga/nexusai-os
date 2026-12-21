@@ -27,7 +27,9 @@ pub const DHCP_NAK: u8 = 6;
 pub const DHCP_RELEASE: u8 = 7;
 
 pub const DHCP_COOKIE: [u8; 4] = [99, 130, 83, 99];
-pub const DHCP_PAYLOAD_LEN: usize = 300;
+/// 300 (the BOOTP minimum) until 2026-12-21; 348 makes room for the host
+/// name (option 12) and vendor class (option 60), up to 32 bytes each.
+pub const DHCP_PAYLOAD_LEN: usize = 348;
 pub const DHCP_FRAME_LEN: usize = ETH_HDR + IP_HDR + UDP_HDR + DHCP_PAYLOAD_LEN;
 pub const MAX_DNS: usize = 2;
 pub const MAX_NTP: usize = 2;
@@ -339,6 +341,78 @@ pub fn release(xid: u32, mac: [u8; 6], ip: [u8; 4], server: [u8; 4]) -> Message 
 
 /// Parameter request list: mask, router, DNS, NTP, lease, server id, T1, T2.
 const PARAM_REQUEST_LIST: [u8; 8] = [1, 3, 6, 42, 51, 54, 58, 59];
+
+/// Longest host name / vendor class sent (bytes).
+pub const NAME_MAX: usize = 32;
+
+/// RFC 1123 host name label from a configured device name: letters,
+/// digits and '-' kept, spaces and '_' turned into '-', everything else
+/// dropped, no leading or trailing '-', at most `NAME_MAX` bytes.  Empty
+/// when nothing usable is left (then option 12 is not sent).
+pub fn host_label(name: &str) -> ([u8; NAME_MAX], usize) {
+    let mut out = [0u8; NAME_MAX];
+    let mut n = 0;
+    for c in name.bytes() {
+        if n == NAME_MAX {
+            break;
+        }
+        let c = match c {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => c,
+            b' ' | b'_' => b'-',
+            _ => continue,
+        };
+        if c == b'-' && (n == 0 || out[n - 1] == b'-') {
+            continue;
+        }
+        out[n] = c;
+        n += 1;
+    }
+    while n > 0 && out[n - 1] == b'-' {
+        n -= 1;
+    }
+    (out, n)
+}
+
+/// `encode_payload` plus option 12 (host name, RFC 2132 3.14) and option
+/// 60 (vendor class identifier, 9.13) on DISCOVER and REQUEST, so a router
+/// lists the device by name (2026-12-21: the 5 Plus showed only the
+/// maker of its Wi-Fi card's MAC).  Empty strings are not sent; vendor
+/// is printable ASCII only, cut at `NAME_MAX`.
+pub fn encode_payload_named(
+    m: &Message,
+    host: &str,
+    vendor: &str,
+    out: &mut [u8; DHCP_PAYLOAD_LEN],
+) {
+    encode_payload(m, out);
+    if m.msg_type != DHCP_DISCOVER && m.msg_type != DHCP_REQUEST {
+        return;
+    }
+    let Some(mut i) = out[240..].iter().position(|b| *b == 255).map(|p| p + 240) else {
+        return;
+    };
+    let (h, hn) = host_label(host);
+    let mut v = [0u8; NAME_MAX];
+    let mut vn = 0;
+    for c in vendor
+        .bytes()
+        .filter(|c| (0x20..0x7f).contains(c))
+        .take(NAME_MAX)
+    {
+        v[vn] = c;
+        vn += 1;
+    }
+    for (code, val) in [(12u8, &h[..hn]), (60u8, &v[..vn])] {
+        if val.is_empty() || i + 2 + val.len() + 1 > out.len() {
+            continue;
+        }
+        out[i] = code;
+        out[i + 1] = val.len() as u8;
+        out[i + 2..i + 2 + val.len()].copy_from_slice(val);
+        i += 2 + val.len();
+    }
+    out[i] = 255;
+}
 
 pub fn encode_payload(m: &Message, out: &mut [u8; DHCP_PAYLOAD_LEN]) {
     out.fill(0);

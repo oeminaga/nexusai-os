@@ -447,6 +447,25 @@ impl ArpCache {
             .map_or(ArpState::Empty, |i| self.entries[i].state)
     }
 
+    /// A caller that waits for the answer (ping, DNS, a TCP connect) gives
+    /// a Failed entry a fresh round of probes instead of failing at once
+    /// for the rest of `ARP_FAILED_HOLD_MS` (2026-12-21: the first ping
+    /// after a Wi-Fi join failed at once, the next one answered).  The
+    /// hold still guards the background lookups.  True if it was Failed.
+    pub fn retry_failed(&mut self, ip: [u8; 4]) -> bool {
+        let Some(i) = self.find(ip) else {
+            return false;
+        };
+        let e = &mut self.entries[i];
+        if e.state != ArpState::Failed {
+            return false;
+        }
+        e.state = ArpState::Incomplete;
+        e.probes = 0;
+        e.last_request_ms = 0;
+        true
+    }
+
     /// Side-effect-free lookup (used by `net::cached_mac` / `gw_mac`).
     pub fn peek(&self, ip: [u8; 4], now_ms: u64) -> Option<[u8; 6]> {
         let e = &self.entries[self.find(ip)?];
@@ -865,4 +884,73 @@ impl PortFailover {
             switched,
         }
     }
+}
+
+/// Rewrite the client hardware address of a DHCP message inside an
+/// Ethernet II frame from `from` to `to`: the BOOTP `chaddr` field and a
+/// client identifier option (61) of the form hardware type 1 + address.
+/// `true` when something was rewritten; the UDP checksum is then cleared
+/// (0 = none, RFC 768), which every DHCP peer accepts.
+///
+/// For the 5 Plus NIC selector (2026-12-20): the stack keeps the Ethernet
+/// MAC, frames over Wi-Fi leave with the radio's MAC, and until this date
+/// the DHCP message inside still named the Ethernet one.  The server then
+/// bound the address to a MAC that is not on the air: a reply sent to
+/// `chaddr` never arrives, and an access point that answers or filters
+/// ARP from its DHCP table sees our ARP as a foreign station (board run of
+/// that day: lease bound after several tries, gateway never answered ARP -
+/// whether this mismatch was the cause there is UNVERIFIED).  Only a
+/// whole IPv4 UDP frame between ports 67 and 68 with the DHCP cookie is
+/// touched; anything shorter or odd is left alone.
+pub fn dhcp_rewrite_mac(f: &mut [u8], from: [u8; 6], to: [u8; 6]) -> bool {
+    if f.len() < 14 + 20 + 8 + 240 || f[12..14] != [0x08, 0x00] {
+        return false;
+    }
+    let ihl = usize::from(f[14] & 0x0F) * 4;
+    if f[14] >> 4 != 4 || ihl < 20 || f[23] != 17 {
+        return false;
+    }
+    let udp = 14 + ihl;
+    let Some(ports) = f.get(udp..udp + 4) else {
+        return false;
+    };
+    let sp = u16::from_be_bytes([ports[0], ports[1]]);
+    let dp = u16::from_be_bytes([ports[2], ports[3]]);
+    if !matches!((sp, dp), (68, 67) | (67, 68)) {
+        return false;
+    }
+    let d = udp + 8;
+    if f.len() < d + 240 || f[d + 236..d + 240] != [99, 130, 83, 99] {
+        return false;
+    }
+    let mut changed = false;
+    // htype 1 (Ethernet), hlen 6.
+    if f[d + 1] == 1 && f[d + 2] == 6 && f[d + 28..d + 34] == from {
+        f[d + 28..d + 34].copy_from_slice(&to);
+        changed = true;
+    }
+    let mut o = d + 240;
+    while o < f.len() {
+        match f[o] {
+            0 => o += 1,
+            255 => break,
+            code => {
+                let Some(&len) = f.get(o + 1) else { break };
+                let len = usize::from(len);
+                let Some(v) = f.get_mut(o + 2..o + 2 + len) else {
+                    break;
+                };
+                if code == 61 && len == 7 && v[0] == 1 && v[1..7] == from {
+                    v[1..7].copy_from_slice(&to);
+                    changed = true;
+                }
+                o += 2 + len;
+            }
+        }
+    }
+    if changed {
+        f[udp + 6] = 0;
+        f[udp + 7] = 0;
+    }
+    changed
 }

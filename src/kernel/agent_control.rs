@@ -1905,8 +1905,9 @@ fn queue_async_remediation(mode: AutonomyMode, auth_pressure: u32, security_pres
     if !AGENT_WORKER_ACTIVE.load(Ordering::Acquire) {
         static WARNED: AtomicBool = AtomicBool::new(false);
         if !WARNED.swap(true, Ordering::AcqRel) {
-            let mut uart = crate::drivers::uart::Uart::new();
-            uart.write_line(
+            // 2026-12-20 (owner): log only - it came up in the middle of
+            // the operator's line; `console notices on` shows it again.
+            crate::kernel::console_log::status_note(
                 "agent: auto-remediation skipped: this build starts no agent worker (smp-secondary-tasks off)",
             );
         }

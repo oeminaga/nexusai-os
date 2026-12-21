@@ -5692,6 +5692,55 @@ static mp_obj_t wlan_print_status_fn(void) {
 }
 MP_DEFINE_CONST_FUN_OBJ_0(wlan_print_status_obj, wlan_print_status_fn);
 
+/* _wlan.info() -> (phase, online, channel, rssi, bssid, ssid, security), or
+ * None without the Orange Pi 5 Plus station (2026-12-20). */
+extern int nexusai_wlan_info(unsigned char *buf, unsigned int max_len);
+static mp_obj_t wlan_info(void) {
+    unsigned char b[320];
+    int n = nexusai_wlan_info(b, sizeof(b));
+    if (n < 12) {
+        return mp_const_none;
+    }
+    unsigned int sl = b[10];
+    unsigned int cl = b[11 + sl];
+    if (12 + sl + cl > (unsigned int)n) {
+        return mp_const_none;
+    }
+    mp_obj_t items[7] = {
+        mp_obj_new_int(b[0]),
+        mp_obj_new_bool(b[1]),
+        mp_obj_new_int(b[2]),
+        mp_obj_new_int((int8_t)b[3]),
+        mp_obj_new_bytes(b + 4, 6),
+        mp_obj_new_bytes(b + 11, sl),
+        mp_obj_new_str((const char *)b + 12 + sl, cl),
+    };
+    return mp_obj_new_tuple(7, items);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(wlan_info_obj, wlan_info);
+
+/* _wlan.wait(timeout_ms, had_password) -> (code, message); code 0 online,
+ * 1 joined without an address, 2 failed, 3 timed out, -1 no such station.
+ * The kernel runs the network and the DHCP client while it waits. */
+extern int nexusai_wlan_wait(unsigned int timeout_ms, unsigned int had_password,
+                             unsigned char *msg, unsigned int max_len);
+static mp_obj_t wlan_wait(mp_obj_t timeout_obj, mp_obj_t had_pw_obj) {
+    unsigned char msg[256];
+    msg[0] = 0;
+    mp_int_t t = mp_obj_get_int(timeout_obj);
+    if (t < 0) {
+        t = 0;
+    }
+    int rc = nexusai_wlan_wait((unsigned int)t, mp_obj_is_true(had_pw_obj) ? 1 : 0,
+                               msg, sizeof(msg));
+    mp_obj_t items[2] = {
+        mp_obj_new_int(rc),
+        mp_obj_new_str((const char *)msg, strlen((const char *)msg)),
+    };
+    return mp_obj_new_tuple(2, items);
+}
+MP_DEFINE_CONST_FUN_OBJ_2(wlan_wait_obj, wlan_wait);
+
 static const mp_rom_map_elem_t wlan_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__),       MP_ROM_QSTR(MP_QSTR__wlan)          },
     { MP_ROM_QSTR(MP_QSTR_init),           MP_ROM_PTR(&wlan_init_obj)          },
@@ -5705,6 +5754,8 @@ static const mp_rom_map_elem_t wlan_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_mac_address),    MP_ROM_PTR(&wlan_mac_address_obj)   },
     { MP_ROM_QSTR(MP_QSTR_chipset),        MP_ROM_PTR(&wlan_chipset_obj)       },
     { MP_ROM_QSTR(MP_QSTR_print_status),   MP_ROM_PTR(&wlan_print_status_obj)  },
+    { MP_ROM_QSTR(MP_QSTR_info),           MP_ROM_PTR(&wlan_info_obj)          },
+    { MP_ROM_QSTR(MP_QSTR_wait),           MP_ROM_PTR(&wlan_wait_obj)          },
 };
 MP_DEFINE_CONST_DICT(wlan_module_globals, wlan_module_globals_table);
 

@@ -4276,14 +4276,15 @@ fn maybe_enable_flip_chain(state: &mut PerDisplayState) {
             FLIP_BAND_MAX[di][b] = mode_h;
         }
     }
-    let mut uart = crate::drivers::uart::Uart::new();
-    uart.write(b"nexusai: VGA: page-flip double buffering enabled, front=0x");
-    uart.write_hex_u64(front as u64);
-    uart.write(b" back=0x");
-    uart.write_hex_u64(back as u64);
-    uart.write(b" vp=");
-    uart.write_dec(u32::from(state.flip.vp));
-    uart.write_line("");
+    // 2026-12-20 (owner): log only - it came up in the operator's prompt
+    // after boot; `console notices on` shows it again. The two "declined"
+    // lines above stay on the console: they are failures.
+    crate::kernel::console_log::status_note(&alloc::format!(
+        "nexusai: VGA: page-flip double buffering enabled, front=0x{:016X} back=0x{:016X} vp={}",
+        front,
+        back,
+        state.flip.vp
+    ));
 }
 
 /// Present one frame through the flip chain (RK3588 native path):

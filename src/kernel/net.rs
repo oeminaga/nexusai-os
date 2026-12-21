@@ -178,6 +178,8 @@ pub(crate) mod dual_nic {
                     if is_arp(f) {
                         swap_mac(f, 22, self.mac, w.mac);
                     }
+                    // DHCP names the radio too (`dhcp_rewrite_mac`).
+                    crate::kernel::net_route::dhcp_rewrite_mac(f, self.mac, w.mac);
                     w.send_frame(f)
                 }
             }
@@ -198,6 +200,7 @@ pub(crate) mod dual_nic {
                     if is_arp(f) {
                         swap_mac(f, 32, wmac, self.mac);
                     }
+                    crate::kernel::net_route::dhcp_rewrite_mac(f, wmac, self.mac);
                     return Some(n);
                 }
             }
@@ -1011,6 +1014,11 @@ pub fn resolve_mac(next_hop_ip: [u8; 4]) -> Option<[u8; 6]> {
 pub fn resolve_dst_mac_blocking(dst: [u8; 4], timeout_ms: u64) -> Option<[u8; 6]> {
     let hop = next_hop(dst)?;
     let start = now_ms();
+    // A waiting caller gets fresh probes even when an earlier lookup
+    // gave up (`ArpCache::retry_failed`).
+    if let Some(n) = net_state() {
+        n.arp.retry_failed(hop);
+    }
     loop {
         if let Some(mac) = resolve_mac(hop) {
             return Some(mac);

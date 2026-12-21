@@ -5,9 +5,34 @@ office network with a password (WPA2, WPA3, or open). For a network that
 asks for a user name or a certificate, see
 [wifi-enterprise.md](wifi-enterprise.md).
 
-State on 2026-12-20: one board joined a WPA2/WPA3 network with WPA3 and
-the full handshake. Data transfer over that link, the 5 GHz preference and
-the join at boot have not been checked on a board yet.
+State on 2026-12-20: one board joined a WPA2/WPA3 network with WPA3 on
+5 GHz (channel 44, 80 MHz), got an address by DHCP and pinged its gateway
+in 13 to 28 ms. That run had the signal trackers switched off by hand
+(`wifi opt track off`); with them on, data stopped within seconds. They
+are off by default now, and which one causes it is not known yet. The
+Python module and the join at boot have not been checked on a board.
+
+2026-12-21: later runs joined and got an address but the gateway did not
+answer ARP. `wifi hw` showed 12 of 31 data frames unacknowledged at
+HE-MCS 9 on two streams, and `wifi txtest` heard every one-stream rate
+and no two-stream MCS 15 frame. The station now transmits on one spatial
+stream by default (`wifi opt 1ss off` goes back to two); whether that
+fixes the data path has not been checked on the board yet.
+
+Same day: the driver now asks the firmware for its PHY capability report
+at start-up, as Linux does, and follows it: how many streams the module
+may transmit, which antenna path sends, and (for a module with one
+transmitter and two antennas) switching to the stronger path every 2 s.
+`wifi hw` prints the report on its first line. Until this date the port
+never asked and always assumed two transmitters. Board-unverified.
+
+Board run after that (2026-12-21): the report says two transmitters and
+two antennas. On one stream the board pinged its gateway in 1 to 4 ms and
+1.1.1.1 in 13 to 24 ms; on two streams (`wifi opt 1ss off`) the gateway
+answered in 18 to 22 ms with no lost data frames. One stream stays the
+default. In both runs the first ping after the join failed at once and
+the next one answered; a ping or DNS lookup now probes again when an
+earlier lookup of the same neighbour gave up.
 
 ## Join from the console
 
@@ -19,10 +44,29 @@ wifi status
 
 - `wifi scan` lists the networks the board hears, with channel, signal and
   security.
-- `wifi connect` starts the join and returns at once. Leave the password
-  out for an open network. Add `--wpa3` before the name to refuse WPA2.
-- `wifi status` shows the progress. `state=connected` means the link is up.
+- `wifi connect` starts the join, then waits and tells you how it went:
+  one line per step, then the address, or one sentence saying why it did
+  not work and what to try. Leave the password out for an open network.
+  Add `--wpa3` before the name to refuse WPA2.
+- Any key ends the wait. The join itself goes on. `--no-wait` before the
+  name skips the wait.
+- `wifi status` shows the details. `state=connected` means the link is up.
 - `wifi disconnect` leaves the network.
+
+A join that works looks like this:
+
+```
+wifi connect: any key stops waiting (the join goes on)
+wifi connect: looking for the network ...
+wifi connect: found it, checking the password ...
+wifi connect: joining ...
+wifi connect: exchanging keys ...
+wifi connect: joined on channel 44 (5 GHz), signal excellent (-52 dBm), wpa3-sae; getting an address ...
+wifi connect: online - <address, gateway and name servers>
+```
+
+A wrong password ends with `not connected - the access point did not
+accept the password.` The board keeps trying until `wifi disconnect`.
 
 The line with the password is kept out of the command history. The
 password is held in memory only, so a typed `wifi connect` is gone after a
@@ -30,6 +74,27 @@ reboot.
 
 When the same network is on both bands, the board takes the 5 GHz access
 point if its signal is -70 dBm or better.
+
+## Join from a Python script
+
+```python
+import wlan
+
+wifi = wlan.WLAN()
+for ssid, bssid, channel, rssi, security in wifi.scan():
+    print(ssid, channel, rssi)
+
+try:
+    wifi.connect('<network name>', '<password>')   # waits up to 30 s
+    print(wifi.ipconfig())
+except wlan.JoinError as e:
+    print('not connected:', e)                     # the console's sentence
+```
+
+`wifi.info()` gives the state as a dictionary (phase, online, and while
+joined the name, channel, signal and security). A script that acts for the
+agent may scan and read, but not join or leave a network. Reference:
+[docs/python_api/wlan.md](../python_api/wlan.md).
 
 ## Join at every boot
 
@@ -88,8 +153,8 @@ Reading `last_join=`:
   for WPA2.
 - ends with `up`: the join worked.
 
-`wifi opt` shows four test switches (`track`, `cal-reuse`,
-`eapol-fw-rate`, `2g-40mhz`). They last until the next boot and are meant
+`wifi opt` shows its test switches (`track`, `track-idle`, `1ss`,
+`cal-reuse`, `eapol-fw-rate`, `2g-40mhz`, `5g`). They last until the next boot and are meant
 for fault finding, not for normal use.
 
 ## Limits

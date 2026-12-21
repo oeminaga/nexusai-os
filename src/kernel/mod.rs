@@ -594,6 +594,8 @@ pub mod wallclock;
 pub mod weather;
 pub mod web_search;
 pub mod webhook;
+pub mod wifi_svc;
+pub mod wifi_ux;
 pub mod wm;
 pub mod workflow_file;
 // Agent packages (2026-12-06): `nxpackage/1` manifest (pure) and the policy

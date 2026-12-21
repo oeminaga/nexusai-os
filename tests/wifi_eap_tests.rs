@@ -3024,6 +3024,25 @@ mod sta_e2e {
         }
     }
 
+    /// `wifi opt 5g off` (2026-12-20): the 2.4 GHz BSS is taken even
+    /// under a strong 5 GHz one.
+    #[test]
+    fn five_ghz_preference_can_be_switched_off() {
+        let (a, b) = ([0x02, 0x10, 0, 0, 0, 1], [0x02, 0x10, 0, 0, 0, 2]);
+        let mut ap = ap(Akm::Psk, false);
+        let resp = ap.beacon(wf::ST_PROBE_RESP, STA);
+        let mut air = Air::default();
+        air.all_channels = true;
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[CH, 44]);
+        sta.set_prefer_5g(false);
+        let set = [
+            (as_bssid(resp.clone(), a), -60),
+            (as_bssid(on_channel(resp.clone(), 44, 0), b), -40),
+        ];
+        assert_eq!(attempts(&mut sta, &mut air, &set, 1), [a]);
+    }
+
     /// C3.  After a failed join the next attempt goes to the next-best
     /// BSSID of the network before the first is tried again - and never to
     /// a weaker security mode (the WPA2-only BSS of the same name).

@@ -14,8 +14,10 @@ module exposes a `WLAN` class plus convenience functions for chipset
 identification and status printing. Per the kernel driver notes, WiFi support
 is chipset-dependent: detection covers PCIe-attached AP6275P and SDIO chipsets
 (rtl8852bs, ap6256, aic8800), with a `stub` fallback when no hardware is
-present. Two `config()` parameters (`channel`, `rssi`) are unimplemented and
-return `None` pending native getters.
+present. On the Orange Pi 5 Plus (2026-12-20) the same class drives the
+RTL8852BE station that the console's `wifi` verbs use: `connect()` waits and
+raises `JoinError` with a plain reason, and `info()` reports the state.
+`config('ssid'|'channel'|'rssi')` read it; they are `None` on other radios.
 
 ## Constants and module variables
 
@@ -28,7 +30,10 @@ return `None` pending native getters.
 | `SEC_WPA` | `2` (int) | WPA security |
 | `SEC_WPA2` | `3` (int) | WPA2 security |
 | `SEC_WPA3` | `4` (int) | WPA3 security |
-| `SEC_WPA_WPA2` | `5` (int) | WPA/WPA2 mixed mode |
+| `SEC_WPA_WPA2` / `SEC_WPA2_WPA3` | `5` (int) | Mixed mode (on the 5 Plus: WPA2/WPA3) |
+| `SEC_ENTERPRISE` | `6` (int) | 802.1X; join from the console (`wifi enterprise`) |
+| `SEC_UNSUPPORTED` | `7` (int) | A mode the station does not join |
+| `PHASES` | tuple of str | Station phases reported by `info()` |
 | `STAT_IDLE` | `0` (int) | Interface idle |
 | `STAT_SCANNING` | `1` (int) | Scanning for access points |
 | `STAT_CONNECTING` | `2` (int) | Association in progress |
@@ -96,19 +101,35 @@ WiFi interface for the RK3588 platform.
 - **Errors:** None raised in Python; an empty list means no APs found (or hardware absent).
 - Direct FFI passthrough to `_wlan.scan()`.
 
-#### `connect(ssid, password=None)`
+#### `connect(ssid, password=None, wait=True, timeout=30)`
 
-- **Signature:** `connect(ssid, password=None)`
+- **Signature:** `connect(ssid, password=None, wait=True, timeout=30)`
 - **Parameters:**
 
 | Name | Type | Default | Description |
 |------|------|---------|-------------|
-| `ssid` | str or bytes | (required) | Network SSID |
-| `password` | str or bytes or `None` | `None` | WPA/WEP passphrase; `None` or empty for open networks |
+| `ssid` | str or bytes | (required) | Network name |
+| `password` | str or bytes or `None` | `None` | Password; `None` or empty for an open network |
+| `wait` | bool | `True` | Return only once the device is online; `False` only starts the join |
+| `timeout` | number | `30` | Seconds to wait (60 at most) |
 
-- **Returns:** `bool` — `True` if connection was *initiated* successfully (not necessarily completed; poll `isconnected()` or `status()`).
-- **Errors:** None raised in Python.
-- `str` inputs are UTF-8 encoded to bytes before the FFI call; `None` password becomes `b''`.
+- **Returns:** `True` once online (`wait=True`) or once the join was started (`wait=False`).
+- **Errors:** `OSError` when the join cannot be started (no radio, a name or password of the wrong length, or the script is not allowed: joining needs the `RbacChange` capability and is refused for a script acting for the agent). `JoinError` when `wait=True` and the device did not get online.
+- On the Orange Pi 5 Plus this drives the RTL8852BE station (board-unverified). The password is kept in memory only.
+
+#### `wait(timeout=30)`
+
+- **Returns:** `True` once online. Raises `JoinError` otherwise.
+- Follows a join started with `connect(..., wait=False)`. The kernel runs the network and the DHCP client while it waits; a loop of `time.sleep()` does not get an address.
+
+#### `info()`
+
+- **Returns:** `dict` on the Orange Pi 5 Plus, `None` on other radios. Keys: `phase` (one of `wlan.PHASES`), `online` (joined and has an address), and while joined `ssid`, `bssid`, `channel`, `rssi`, `security`.
+- Read-only; allowed for a script acting for the agent.
+
+### `JoinError`
+
+Subclass of `OSError`. `str(e)` is a sentence saying why the join did not work and what to try (the same text the console prints). `e.code` is `1` (joined, no address), `2` (failed) or `3` (timed out).
 
 #### `disconnect()`
 

@@ -558,6 +558,27 @@ pub struct Stats {
     pub rx_data: u32,
     pub tx_data: u32,
     pub rx_dropped: u32,
+    /// Where received data frames end (2026-12-20, 5 Plus board run:
+    /// joined, DHCP bound, the gateway's ARP answer never reached the
+    /// stack and no counter said where it went).  `rx_uc`: data frames
+    /// addressed to this station alone that entered `on_data`;
+    /// `rx_amsdu` / `rx_frag`: dropped as an A-MSDU / a fragment;
+    /// `rx_no_llc`: decrypted, but not LLC/SNAP data (a null frame, or a
+    /// body this station does not read).
+    pub rx_uc: u32,
+    pub rx_amsdu: u32,
+    pub rx_frag: u32,
+    pub rx_no_llc: u32,
+    /// Second board run of that day (`rx_uc=10 rx_drop=9`, the three
+    /// above 0): the remaining drop sites by name.  `rx_plain`: a data
+    /// frame without the Protected bit on a secured link (or before the
+    /// port opened); `rx_no_key`: protected, no key for it; `rx_long`:
+    /// larger than the work buffer; `mgmt_plain`: a robust management
+    /// frame that came unprotected (or with a bad BIP tag) under PMF.
+    pub rx_plain: u32,
+    pub rx_no_key: u32,
+    pub rx_long: u32,
+    pub mgmt_plain: u32,
     pub mic_failures: u32,
     pub replays: u32,
     pub eapol_bad_mic: u32,
@@ -808,6 +829,10 @@ pub struct WifiSta {
     eapol_too_long: bool,
     /// `set_allow_2g_40mhz`.
     allow_2g_40: bool,
+    /// `set_prefer_5g` (default on).
+    prefer_5g: bool,
+    /// Accept the AP's ADDBA requests (`wifi opt ba-rx`, default on).
+    accept_ba_rx: bool,
     /// (BSSID, failed joins) - RAM only; see `block`.
     blocked: [([u8; 6], u8); MAX_BLOCKED],
     /// Channels the wanted network was last seen on, and the short scans
@@ -927,6 +952,8 @@ impl WifiSta {
             last_join: JoinSteps(0),
             eapol_too_long: false,
             allow_2g_40: false,
+            prefer_5g: true,
+            accept_ba_rx: true,
             blocked: [([0; 6], 0); MAX_BLOCKED],
             known_ch: [0; KNOWN_CH],
             known_n: 0,
@@ -1044,6 +1071,26 @@ impl WifiSta {
     }
     pub fn allow_2g_40mhz(&self) -> bool {
         self.allow_2g_40
+    }
+    /// The 5 GHz preference of `better_bss` (`PREFER_5G_MIN_DBM`).  Off =
+    /// a 2.4 GHz BSS of the network is taken whenever one is heard: the
+    /// bench switch for "does the link work on 20 MHz at 2.4 GHz"
+    /// (2026-12-20, `wifi opt 5g off`).  Applies to the next join.
+    /// `wifi opt ba-rx on|off` (2026-12-21, RAM-only): off answers every
+    /// ADDBA request of the AP with 37 (declined), so it sends single
+    /// MPDUs.  A board check: twice our frames stopped being acknowledged
+    /// 2-4 s after we accepted the AP's ADDBA.
+    pub fn set_accept_ba_rx(&mut self, on: bool) {
+        self.accept_ba_rx = on;
+    }
+    pub fn accept_ba_rx(&self) -> bool {
+        self.accept_ba_rx
+    }
+    pub fn set_prefer_5g(&mut self, on: bool) {
+        self.prefer_5g = on;
+    }
+    pub fn prefer_5g(&self) -> bool {
+        self.prefer_5g
     }
 
     /// Forget which BSSIDs failed (`choose_bss` passes them over) and the
@@ -1446,7 +1493,11 @@ impl WifiSta {
         let key = |x: &wf::BssInfo| {
             (
                 core::cmp::Reverse(self.block_count(&x.bssid)),
-                x.channel > 14 && x.on_chan && x.rssi >= PREFER_5G_MIN_DBM,
+                if self.prefer_5g {
+                    x.channel > 14 && x.on_chan && x.rssi >= PREFER_5G_MIN_DBM
+                } else {
+                    x.channel <= 14
+                },
                 score(x),
                 x.channel > 14,
                 core::cmp::Reverse(x.bssid),
@@ -2347,6 +2398,7 @@ impl WifiSta {
                     self.start_sa_query(hw, now);
                 }
                 self.stats.rx_dropped += 1;
+                self.stats.mgmt_plain += 1;
                 return;
             }
             let ok = matches!(h.subtype, wf::ST_DEAUTH | wf::ST_DISASSOC)
@@ -2362,6 +2414,7 @@ impl WifiSta {
                 };
             if !ok {
                 self.stats.rx_dropped += 1;
+                self.stats.mgmt_plain += 1;
                 return;
             }
         }
@@ -2569,7 +2622,8 @@ impl WifiSta {
             // a forged ADDBA must not move the window), and the starting
             // sequence number must lie near the last one received on the
             // TID.
-            let ok = self.op.mode >= ht::PhyMode::Ht
+            let ok = self.accept_ba_rx
+                && self.op.mode >= ht::PhyMode::Ht
                 && req.policy_immediate
                 && req.tid < 8
                 && self.rx_ba & (1 << req.tid) == 0
@@ -2774,6 +2828,9 @@ impl WifiSta {
         if multicast && h.addr3 == self.mac {
             return None;
         }
+        if !multicast {
+            self.stats.rx_uc += 1;
+        }
         // No defragmentation: a fragment (More Fragments set, or a fragment
         // number above 0) is dropped, never delivered as a whole frame.  A
         // non-first fragment whose payload begins with LLC/SNAP would
@@ -2782,10 +2839,12 @@ impl WifiSta {
         // only above their fragmentation threshold, off by default.
         if f[1] & 0x04 != 0 || h.seq & 0x0F != 0 {
             self.stats.rx_dropped += 1;
+            self.stats.rx_frag += 1;
             return None;
         }
         if f.len() > BUF {
             self.stats.rx_dropped += 1;
+            self.stats.rx_long += 1;
             return None;
         }
         // An A-MSDU (QoS Control bit 7): never negotiated - the ADDBA
@@ -2797,6 +2856,7 @@ impl WifiSta {
         // but there is no reason to look.
         if wf::qos_ctl_at(f).is_some_and(|q| f[q] & 0x80 != 0) {
             self.stats.rx_dropped += 1;
+            self.stats.rx_amsdu += 1;
             return None;
         }
         self.work[..f.len()].copy_from_slice(f);
@@ -2815,6 +2875,7 @@ impl WifiSta {
             };
             let Some(key) = key else {
                 self.stats.rx_dropped += 1;
+                self.stats.rx_no_key += 1;
                 return None;
             };
             match ccmp::decrypt(&key, last, &mut self.work[..len]) {
@@ -2872,6 +2933,7 @@ impl WifiSta {
         let hw_dec = if multicast { self.hw_gtk } else { self.hw_ptk };
         if self.state != State::Connected || (self.akm.is_some() && !protected && !hw_dec) {
             self.stats.rx_dropped += 1;
+            self.stats.rx_plain += 1;
             return None;
         }
         // QoS data: remember the sequence number per TID (ADDBA SSN check).
@@ -2881,7 +2943,10 @@ impl WifiSta {
                 self.rx_seq[tid] = Some(h.seq >> 4); // sequence control: number 15:4
             }
         }
-        let n = wf::data_to_eth(&self.work[..len], eth_out)?;
+        let Some(n) = wf::data_to_eth(&self.work[..len], eth_out) else {
+            self.stats.rx_no_llc += 1;
+            return None;
+        };
         self.stats.rx_data += 1;
         Some(n)
     }

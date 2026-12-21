@@ -285,15 +285,126 @@ const TRACK_PERIOD_MS: u64 = 2000;
 /// any reuse is this port's shortcut - one minute is a guess, unmeasured).
 const RECAL_MAX_MS: u64 = 60_000;
 
-/// RAM-only A/B switches for board runs (`wifi opt`).  Defaults are
-/// rtw89's behaviour: the 2 s trackers run, every join calibrates.
-static TRACK_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+/// RAM-only A/B switches for board runs (`wifi opt`).
+///
+/// The 2 s trackers are OFF by default since 2026-12-20 - not rtw89's
+/// behaviour, which runs them all.  First board link with them on: joined
+/// at HE-MCS 9 2SS 80 MHz, then no unicast data from the AP and a TX rate
+/// down at MCS 3 1SS 20 MHz within seconds; with `wifi opt track off` the
+/// same join pinged the gateway in 13-28 ms and kept its rate.  Which
+/// tracker does it is not known yet (`wifi opt track-<name> on`, one at a
+/// time); each goes back on when a board run shows it harmless.
+static TRACK_SEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// The trackers while NOT joined run as before (2026-12-21).  The image
+/// that switched them off altogether failed two joins in a row on the
+/// board ("no answer", then no SAE confirm) where every earlier image -
+/// trackers running from boot until the join - had joined each time; the
+/// one run with working data had them running until just before its
+/// join.  So: all of them while idle, none (`TRACK_SEL`) while joined.
+/// That the idle ticks are what the join needs is an inference from those
+/// runs, not a measurement; `wifi opt track-idle off` is the check.
+static TRACK_IDLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+/// `wifi opt track-idle on|off`.
+pub fn set_track_idle(on: bool) {
+    TRACK_IDLE.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+pub fn track_idle() -> bool {
+    TRACK_IDLE.load(core::sync::atomic::Ordering::Relaxed)
+}
+/// `wifi opt 1ss on|off` (2026-12-21, DEFAULT ON, RAM-only): the rate
+/// mask sent at the join and by every 2 s update keeps one spatial
+/// stream (`sta::limit_one_stream`).  Takes effect at the next join or
+/// 2 s update.  Default on because the board's own transmit test heard
+/// every one-stream rate and no two-stream MCS 15 frame, while `wifi hw`
+/// showed 12 of 31 data frames unacknowledged at HE-MCS 9 NSS 2 (ARP to
+/// the gateway unanswered).  Whether one stream fixes the data path is
+/// board-unverified; `wifi opt 1ss off` is the way back.
+static ONE_STREAM: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+pub fn set_one_stream(on: bool) {
+    ONE_STREAM.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+/// True when data must use one stream: the switch, or a firmware PHY
+/// capability report of one transmit stream (`hal->tx_nss` = 1, which
+/// Linux's rate mask and `ss_num` follow).
+pub fn one_stream() -> bool {
+    ONE_STREAM.load(core::sync::atomic::Ordering::Relaxed) || hw_tx_nss() == 1
+}
+
+/// The firmware's PHY capability report (2026-12-21): raw C2H words and
+/// whether it came, for `wifi hw`; the transmit streams it allows
+/// (`hal->tx_nss`, 2 until a report says otherwise) and Linux's TX path
+/// diversity flag (`hal->tx_path_diversity`, 1T2R modules).
+static PHYCAP_RAW: [core::sync::atomic::AtomicU32; 4] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 4];
+static PHYCAP_OK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static HW_TX_NSS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(2);
+static TX_DIV: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static TX_DIV_SWITCHES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+pub fn hw_tx_nss() -> u8 {
+    HW_TX_NSS.load(core::sync::atomic::Ordering::Relaxed)
+}
+/// `wifi hw`: (report came, decoded report, TX path diversity, current
+/// antenna_tx bits (0 = A+B), diversity switches).
+pub fn phycap_report() -> (bool, Option<mac::PhyCap>, bool, u8, u32) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let w = [0, 1, 2, 3].map(|i| PHYCAP_RAW[i].load(Relaxed));
+    let ok = PHYCAP_OK.load(Relaxed);
+    (
+        ok,
+        if ok { mac::parse_phycap(w) } else { None },
+        TX_DIV.load(Relaxed),
+        mac::antenna_tx(),
+        TX_DIV_SWITCHES.load(Relaxed),
+    )
+}
+
+/// `rtw89_mac_setup_phycap_part0`: ask the firmware, apply its answer.
+/// No answer = the chip's values (2 streams, both paths), as before.
+fn setup_phycap(bus: &mut Bus) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut ctr = (0u8, 0u8);
+    let Some(w) = mac::read_phycap(bus, &mut ctr) else {
+        return;
+    };
+    for (i, v) in w.iter().enumerate() {
+        PHYCAP_RAW[i].store(*v, Relaxed);
+    }
+    let Some(c) = mac::parse_phycap(w) else {
+        return;
+    };
+    PHYCAP_OK.store(true, Relaxed);
+    let (nss, ant, div) = mac::antenna_plan(&c);
+    HW_TX_NSS.store(nss, Relaxed);
+    mac::set_antenna_tx(ant);
+    TX_DIV.store(div, Relaxed);
+}
 static CAL_REUSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// `wifi opt track on|off`: DIG / CFO / EDCCA / thermal tracking (the
-/// rate-adaptation update always runs).
+/// `wifi opt track on|off`: every tracker (thermal / DPK, environment
+/// monitor, DIG, CFO, EDCCA).  The rate-adaptation update always runs.
 pub fn set_track(on: bool) {
-    TRACK_ON.store(on, core::sync::atomic::Ordering::Relaxed);
+    TRACK_SEL.store(
+        if on { track::TRK_ALL } else { 0 },
+        core::sync::atomic::Ordering::Relaxed,
+    );
+}
+/// `wifi opt track-<name> on|off`: one tracker (`track::TRK_NAMES`).
+/// `false` for an unknown name.
+pub fn set_track_one(name: &str, on: bool) -> bool {
+    let Some((_, bit)) = track::TRK_NAMES.iter().find(|(n, _)| *n == name) else {
+        return false;
+    };
+    let _ = TRACK_SEL.fetch_update(
+        core::sync::atomic::Ordering::Relaxed,
+        core::sync::atomic::Ordering::Relaxed,
+        |v| Some(if on { v | bit } else { v & !bit }),
+    );
+    true
+}
+/// The trackers that run (`track::TRK_*` bits).
+pub fn track_sel() -> u8 {
+    TRACK_SEL.load(core::sync::atomic::Ordering::Relaxed)
 }
 /// `wifi opt cal-reuse on|off`: a re-join to the channel calibrated less
 /// than a minute ago skips the RF calibrations (not rtw89's behaviour).
@@ -302,7 +413,7 @@ pub fn set_cal_reuse(on: bool) {
 }
 pub fn opts() -> (bool, bool) {
     (
-        TRACK_ON.load(core::sync::atomic::Ordering::Relaxed),
+        track_sel() != 0,
         CAL_REUSE.load(core::sync::atomic::Ordering::Relaxed),
     )
 }
@@ -413,6 +524,9 @@ fn bring_up_inner() -> Result<Radio, UpError> {
     let mac = info.mac.unwrap_or([0x02, 0, 0, 0x88, 0x52, 0xBE]);
     let mut bus = Bus { m: Mmio(info.bar) };
     let mut h2c = FwCmd;
+    // Linux reads the PHY capability report before the MAC init sends
+    // the default CMAC table (which carries the TX path).
+    setup_phycap(&mut bus);
     st.stage = Stage::MacInit;
     phy::mac_init(&mut bus, &mut h2c, &StaVif::new(mac)).map_err(UpError::Phy)?;
     st.stage = Stage::PhyInit;
@@ -720,7 +834,10 @@ impl WifiHw for Radio {
         // it was.
         fwdl::avg_rssi_reset();
         let rssi_raw = sta::rssi_raw(info.rssi);
-        let ra = sta::ra_assoc_csi(&info.peer, &info.op, MACID, rssi_raw);
+        let mut ra = sta::ra_assoc_csi(&info.peer, &info.op, MACID, rssi_raw);
+        if one_stream() {
+            sta::limit_one_stream(&mut ra);
+        }
         send_ra(&mut self.h2c, &ra);
         // rtw89_mac_bf_assoc: only when the AP can sound us.
         if let Some(b) = sta::bf_peer(&info.peer) {
@@ -982,17 +1099,55 @@ impl Radio {
         // checked in `rx_frame`), not `fwdl::avg_rssi_raw`, which counts
         // every status addressed to us whoever sent it.
         let avg = Some(self.ps.track.rssi.read()).filter(|r| *r != 0);
-        if opts().0 {
+        let sel = if self.link.is_some() {
+            track_sel()
+        } else if track_idle() {
+            track::TRK_ALL
+        } else {
+            0
+        };
+        if sel != 0 {
             // rtw89_phy_stat_thermal_update + rtw8852b_dpk_track.
-            rfk::rfk_track(&mut self.bus, &mut self.rfk);
-            track::track_2s(&mut self.bus, &mut self.ps.track, false);
+            if sel & track::TRK_RFK != 0 {
+                rfk::rfk_track(&mut self.bus, &mut self.rfk);
+            }
+            track::track_2s_sel(&mut self.bus, &mut self.ps.track, false, sel);
             up().track_runs += 1;
+        }
+        // rtw89_phy_tx_path_div_track (1T2R modules only): send on the
+        // path whose average is clearly stronger.
+        if self.link.is_some() && TX_DIV.load(core::sync::atomic::Ordering::Relaxed) {
+            if let Some(c) =
+                fwdl::avg_rssi_path_raw().and_then(|(a, b)| mac::tx_div_candidate(a, b))
+            {
+                if c != mac::antenna_tx() {
+                    mac::set_antenna_tx(c);
+                    let _ = mac::send_txpath_cmac(&mut self.h2c, u32::from(MACID), c);
+                    let (p0, p1) = if c == 1 { (0x12, 0x11) } else { (0x11, 0x12) };
+                    crate::drivers::rtw89_io::IoExt::phy_mask(
+                        &mut self.bus,
+                        crate::drivers::rtw89_reg::R_P0_RFMODE,
+                        crate::drivers::rtw89_reg::B_P0_RFMODE_MUX,
+                        p0,
+                    );
+                    crate::drivers::rtw89_io::IoExt::phy_mask(
+                        &mut self.bus,
+                        crate::drivers::rtw89_reg::R_P1_RFMODE,
+                        crate::drivers::rtw89_reg::B_P1_RFMODE_MUX,
+                        p1,
+                    );
+                    TX_DIV_SWITCHES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                }
+            }
         }
         // rtw89_phy_ra_update -> rtw89_phy_ra_update_sta_link: the rate
         // mask against the current average RSSI of the AP's frames.
         if let Some(l) = self.link {
             let rssi = avg.unwrap_or(l.rssi_raw);
-            let ra = sta::ra_update(&l.peer, &l.op, MACID, rssi);
+            let mut ra = sta::ra_update(&l.peer, &l.op, MACID, rssi);
+            if one_stream() {
+                sta::limit_one_stream(&mut ra);
+            }
             send_ra(&mut self.h2c, &ra);
             let st = up();
             st.ra_updates += 1;
@@ -1211,6 +1366,35 @@ pub fn report(uart: &mut crate::drivers::uart::Uart) {
     let st = *up();
     if st.stage == Stage::NotRun {
         return;
+    }
+    {
+        // The firmware's PHY capability report (2026-12-21).
+        let mut s = String::new();
+        let (ok, cap, div, ant, sw) = phycap_report();
+        let ant_s = match ant {
+            1 => "A",
+            2 => "B",
+            _ => "A+B",
+        };
+        match cap {
+            Some(c) => {
+                let _ = write!(
+                    s,
+                    "wifi hw: phycap tx_nss={} rx_nss={} tx_ant={} rx_ant={} -> tx path {} diversity={} switches={} data streams {}",
+                    c.tx_nss, c.rx_nss, c.tx_ant, c.rx_ant, ant_s, div, sw,
+                    if one_stream() { 1 } else { 2 }
+                );
+            }
+            None => {
+                let _ = write!(
+                    s,
+                    "wifi hw: phycap {} (chip values: 2 streams, tx path A+B) data streams {}",
+                    if ok { "unreadable" } else { "no answer" },
+                    if one_stream() { 1 } else { 2 }
+                );
+            }
+        }
+        uart.write_line(&s);
     }
     {
         let mut s = String::new();

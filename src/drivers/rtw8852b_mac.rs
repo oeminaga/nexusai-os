@@ -1203,8 +1203,34 @@ pub fn h2c_addr_cam(vif: &StaVif) -> [u8; 60] {
     b
 }
 
-/// `rtw89_fw_h2c_default_cmac_tbl` (AX, 8852B: 2 RF paths).
+/// `hal->antenna_tx` as `__rtw89_fw_h2c_set_tx_path` reads it: 0 = not
+/// set (RF_AB), else the RF path bits (1 = A, 2 = B, 3 = AB).  Set from
+/// the firmware's PHY capability report (`antenna_plan`) at bring-up;
+/// read by every default CMAC table sent afterwards.
+static ANTENNA_TX: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+pub fn set_antenna_tx(bits: u8) {
+    ANTENNA_TX.store(bits & 3, core::sync::atomic::Ordering::Relaxed);
+}
+pub fn antenna_tx() -> u8 {
+    ANTENNA_TX.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// `rtw89_fw_h2c_default_cmac_tbl` (AX, 8852B: 2 RF paths) with the
+/// current `antenna_tx`.
 pub fn h2c_default_cmac_tbl(macid: u32) -> [u8; 68] {
+    h2c_default_cmac_tbl_ntx(macid, antenna_tx())
+}
+
+/// `rtw89_fw_h2c_default_cmac_tbl`; `antenna_tx` as `hal->antenna_tx`
+/// (`__rtw89_fw_h2c_set_tx_path`: ntx = antenna_tx or RF_AB, PATH_MAP_B
+/// 1 only for RF_AB).
+pub fn h2c_default_cmac_tbl_ntx(macid: u32, antenna_tx: u8) -> [u8; 68] {
+    let ntx = if antenna_tx == 0 {
+        3
+    } else {
+        u32::from(antenna_tx & 3)
+    };
+    let map_b = u32::from(ntx == 3);
     let mut w = [0u32; 17];
     w[0] = field_prep(macid, 0x7f) | (1 << 7);
     // SET_CMC_TBL_*: value in u32 word k, all-ones field mask in word k + 8.
@@ -1214,9 +1240,9 @@ pub fn h2c_default_cmac_tbl(macid: u32) -> [u8; 68] {
     };
     f(1, 1 << 21, 0); // MGQ_RPT_EN (PCIe: tx_rpt_enabled false)
     f(5, 0xe00, 0); // TXPWR_MODE [11:9]
-    f(6, 0xf_0000, 3); // NTX_PATH_EN = RF_AB
+    f(6, 0xf_0000, ntx); // NTX_PATH_EN
     f(6, 0x30_0000, 0); // PATH_MAP_A
-    f(6, 0xc0_0000, 1); // PATH_MAP_B (ntx == RF_AB)
+    f(6, 0xc0_0000, map_b); // PATH_MAP_B (1 only when ntx == RF_AB)
     f(6, 0x300_0000, 0); // PATH_MAP_C
     f(6, 0xc00_0000, 0); // PATH_MAP_D
     f(6, 0xf000_0000, 0); // ANTSEL A/B/C/D
@@ -1227,6 +1253,165 @@ pub fn h2c_default_cmac_tbl(macid: u32) -> [u8; 68] {
         put(&mut b, i, *v);
     }
     b
+}
+
+/// `rtw89_fw_h2c_txpath_cmac_tbl`: CCTLINFO_UD with only the TX path
+/// fields of `__rtw89_fw_h2c_set_tx_path` (TX path diversity switch).
+pub fn h2c_txpath_cmac_tbl(macid: u32, antenna_tx: u8) -> [u8; 68] {
+    let ntx = if antenna_tx == 0 {
+        3
+    } else {
+        u32::from(antenna_tx & 3)
+    };
+    let mut w = [0u32; 17];
+    w[0] = field_prep(macid, 0x7f) | (1 << 7);
+    let mut f = |k: usize, mask: u32, v: u32| {
+        w[k] |= field_prep(v, mask);
+        w[k + 8] |= mask;
+    };
+    f(6, 0xf_0000, ntx);
+    f(6, 0x30_0000, 0);
+    f(6, 0xc0_0000, u32::from(ntx == 3));
+    f(6, 0x300_0000, 0);
+    f(6, 0xc00_0000, 0);
+    let mut b = [0u8; 68];
+    for (i, v) in w.iter().enumerate() {
+        put(&mut b, i, *v);
+    }
+    b
+}
+
+/// Send `h2c_txpath_cmac_tbl` (H2C_CAT_MAC, FR_EXCHG, CCTLINFO_UD).
+pub fn send_txpath_cmac<H: H2c + ?Sized>(
+    h: &mut H,
+    macid: u32,
+    antenna_tx: u8,
+) -> Result<(), MacError> {
+    h2c(
+        h,
+        H2C_CL_MAC_FR_EXCHG,
+        H2C_FUNC_MAC_CCTLINFO_UD,
+        false,
+        true,
+        &h2c_txpath_cmac_tbl(macid, antenna_tx),
+        "txpath_cmac",
+    )
+}
+
+/// `__rtw89_phy_tx_path_div_sta_iter`'s choice from the per-path raw
+/// averages (`RTW89_TX_DIV_RSSI_RAW_TH` = 2 << RSSI_FACTOR = 4): `Some`
+/// path bits when one path is that much stronger, else keep the current.
+pub fn tx_div_candidate(rssi_a: u8, rssi_b: u8) -> Option<u8> {
+    const TH: u8 = 4;
+    if rssi_a > rssi_b.saturating_add(TH) {
+        Some(1)
+    } else if rssi_b > rssi_a.saturating_add(TH) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// The firmware's PHY capability report (`RTW89_FWCMD_C2HREG_FUNC_PHY_CAP`
+/// answer to `GET_FEATURE` part 0), the fields `rtw89_mac_setup_phycap_
+/// part0` reads.  Added 2026-12-21: the port never asked, so it assumed
+/// a 2T2R module and transmitted on two streams; Linux takes `tx_nss`,
+/// `tx_ant` and `rx_ant` from this report and, for a 1T2R module, sends
+/// on path B with TX path diversity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhyCap {
+    pub rx_nss: u8,
+    pub tx_nss: u8,
+    pub tx_ant: u8,
+    pub rx_ant: u8,
+}
+
+pub const C2HREG_FUNC_PHY_CAP: u32 = 3;
+pub const H2CREG_FUNC_GET_FEATURE: u32 = 3;
+
+/// `rtw89_fw_write_h2c_reg` word 0 for `GET_FEATURE` part `part`
+/// (AX content_len 0: len = DIV_ROUND_UP(0 + 2, 4) = 1).
+pub fn get_feature_w0(part: u8) -> u32 {
+    (H2CREG_FUNC_GET_FEATURE & 0x7f) | (1 << 8) | (u32::from(part) << 16)
+}
+
+/// Decode the four C2H register words; `None` unless the answer is a PHY
+/// capability report.
+pub fn parse_phycap(w: [u32; 4]) -> Option<PhyCap> {
+    if w[0] & 0x7f != C2HREG_FUNC_PHY_CAP {
+        return None;
+    }
+    Some(PhyCap {
+        rx_nss: (w[0] >> 16) as u8,
+        tx_nss: w[1] as u8,
+        tx_ant: (w[3] >> 8) as u8,
+        rx_ant: (w[3] >> 16) as u8,
+    })
+}
+
+/// What `rtw89_mac_setup_phycap_part0` makes of a report (chip: 2 paths,
+/// 2 NSS): (tx_nss, antenna_tx bits (0 = RF_AB), TX path diversity).
+pub fn antenna_plan(c: &PhyCap) -> (u8, u8, bool) {
+    let tx_nss = if c.tx_nss == 0 { 2 } else { c.tx_nss.min(2) };
+    let mut ant = 0u8;
+    let mut div = false;
+    if c.tx_ant == 1 {
+        ant = 2; // RF_B
+    }
+    if c.tx_nss == 1 && c.tx_ant == 2 && c.rx_ant == 2 {
+        ant = 2; // RF_B
+        div = true;
+    }
+    (tx_nss, ant, div)
+}
+
+/// `rtw89_fw_msg_reg` for `GET_FEATURE` part 0 (`rtw89_mac_read_phycap`;
+/// `cnv_efuse_state` is a no-op on the 8852B).  `counter` is the driver's
+/// H2C register counter (`fw_info->h2c_counter`).
+pub fn read_phycap<I: Io + ?Sized>(io: &mut I, counter: &mut (u8, u8)) -> Option<[u32; 4]> {
+    // h2c_ctrl_reg idle: up to 5 ms in 1 ms steps.
+    let mut idle = false;
+    for _ in 0..6 {
+        if io.r8(R_AX_H2CREG_CTRL) == 0 {
+            idle = true;
+            break;
+        }
+        io.udelay(1000);
+    }
+    if !idle {
+        return None;
+    }
+    io.w32(R_AX_H2CREG_DATA0, get_feature_w0(0));
+    for i in 1..4 {
+        io.w32(R_AX_H2CREG_DATA0 + 4 * i, 0);
+    }
+    counter.0 = counter.0.wrapping_add(1);
+    let a = R_AX_UDM1 + 1;
+    let v = io.r8(a);
+    io.w8(a, (v & !0x0f) | (counter.0 & 0x0f));
+    io.w8(R_AX_H2CREG_CTRL, 1); // B_AX_H2CREG_TRIGGER
+                                // c2h_ctrl_reg set: up to 1 s (RTW89_C2H_TIMEOUT) in 1 us polls;
+                                // here 10 us steps.
+    let mut ready = false;
+    for _ in 0..100_000 {
+        if io.r8(R_AX_C2HREG_CTRL) != 0 {
+            ready = true;
+            break;
+        }
+        io.udelay(10);
+    }
+    if !ready {
+        return None;
+    }
+    let mut w = [0u32; 4];
+    for (i, x) in w.iter_mut().enumerate() {
+        *x = io.r32(R_AX_C2HREG_DATA0 + 4 * i as u32);
+    }
+    io.w8(R_AX_C2HREG_CTRL, 0);
+    counter.1 = counter.1.wrapping_add(1);
+    let v = io.r8(a);
+    io.w8(a, (v & !0xf0) | ((counter.1 & 0x0f) << 4));
+    Some(w)
 }
 
 fn h2c<H: H2c + ?Sized>(
@@ -1632,6 +1817,63 @@ mod tests {
         assert_eq!(w(9), 2 << 16);
         assert_eq!(w(12), 8 << 16);
         assert_eq!(w(13), 1 | (0x3f << 2) | (1 << 16) | (2 << 24));
+    }
+
+    #[test]
+    fn cmac_tbl_follows_antenna_tx() {
+        let w6 = |b: [u8; 68]| u32::from_le_bytes([b[24], b[25], b[26], b[27]]);
+        assert_eq!(w6(h2c_default_cmac_tbl_ntx(0, 0)), (3 << 16) | (1 << 22));
+        assert_eq!(w6(h2c_default_cmac_tbl_ntx(0, 3)), (3 << 16) | (1 << 22));
+        assert_eq!(w6(h2c_default_cmac_tbl_ntx(0, 2)), 2 << 16);
+        assert_eq!(w6(h2c_default_cmac_tbl_ntx(0, 1)), 1 << 16);
+    }
+
+    #[test]
+    fn txpath_cmac_and_diversity_choice() {
+        let b = h2c_txpath_cmac_tbl(0, 1);
+        let w = |i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+        assert_eq!(w(0), 0x80);
+        assert_eq!(w(6), 1 << 16);
+        assert_eq!(w(14), 0x0fff_0000);
+        assert_eq!(tx_div_candidate(100, 80), Some(1));
+        assert_eq!(tx_div_candidate(80, 100), Some(2));
+        assert_eq!(tx_div_candidate(100, 97), None);
+    }
+
+    #[test]
+    fn phycap_report_and_linux_antenna_plan() {
+        assert_eq!(get_feature_w0(0), 0x103);
+        // func 3, rx_nss 2; tx_nss 2; ant tx 2 rx 2.
+        let c = parse_phycap([3 | (2 << 16), 2, 0, (2 << 8) | (2 << 16)]).unwrap();
+        assert_eq!(
+            c,
+            PhyCap {
+                rx_nss: 2,
+                tx_nss: 2,
+                tx_ant: 2,
+                rx_ant: 2
+            }
+        );
+        assert_eq!(antenna_plan(&c), (2, 0, false));
+        // 1T2R: path B with diversity.
+        let c1 = PhyCap {
+            rx_nss: 2,
+            tx_nss: 1,
+            tx_ant: 2,
+            rx_ant: 2,
+        };
+        assert_eq!(antenna_plan(&c1), (1, 2, true));
+        // One transmit antenna: path B, no diversity.
+        let c2 = PhyCap {
+            rx_nss: 2,
+            tx_nss: 1,
+            tx_ant: 1,
+            rx_ant: 2,
+        };
+        assert_eq!(antenna_plan(&c2), (1, 2, false));
+        // Zero = "not said": chip values.
+        assert_eq!(antenna_plan(&PhyCap::default()), (2, 0, false));
+        assert!(parse_phycap([1, 0, 0, 0]).is_none());
     }
 
     #[test]

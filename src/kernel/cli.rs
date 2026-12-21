@@ -3891,6 +3891,14 @@ const WIFI_SUBCOMMANDS: &[&[u8]] = &[
     b"configure",
     b"enterprise",
     b"disconnect",
+    // 2026-12-21: the troubleshooting verbs were missing here, so the
+    // corrector turned `wifi phy` into `wifi hw` (board paste).
+    b"survey",
+    b"trace",
+    b"txtest",
+    b"xtal",
+    b"phy",
+    b"opt",
 ];
 
 // Safety: with_mut is the only accessor and the console CLI runs single-threaded.
@@ -4465,6 +4473,27 @@ fn write_waiting_animation_frame(
         uart.write(b"\r\x1b[K");
     }
 
+    // Keep the whole frame on ONE terminal row (2026-12-21).  The CR +
+    // erase-to-EOL repaint, and the erase before the first answer token,
+    // only clear the cursor's row: a frame wider than the terminal wraps,
+    // and its first row stayed on screen after the answer ("... prefill
+    // 40/53 tok [>=<   ]  (Ctrl" on an 80-column console - the prefill
+    // counter made the label 50 bytes, the frame 82).  The console width
+    // is unknown, so budget 79 columns: shorten the hint, then the label.
+    const ROW_BUDGET: usize = 79;
+    const DOTS_AND_BAR: usize = 3 + 9; // pulse dots + " [......]"
+    const HINT_LONG: &[u8] = b"  (Ctrl-C to cancel)";
+    const HINT_SHORT: &[u8] = b"  (^C)";
+    let hint: &[u8] = if !cancel_hint {
+        b""
+    } else if label.len() + DOTS_AND_BAR + HINT_LONG.len() <= ROW_BUDGET {
+        HINT_LONG
+    } else {
+        HINT_SHORT
+    };
+    let label_room = ROW_BUDGET.saturating_sub(DOTS_AND_BAR + hint.len());
+    let label = &label[..label.len().min(label_room)];
+
     // Label + animated dots: e.g. "console: thinking..."
     uart.write(label);
     uart.write(pulse_dots(frame_index));
@@ -4476,9 +4505,7 @@ fn write_waiting_animation_frame(
     }
     uart.write(b"]");
 
-    if cancel_hint {
-        uart.write(b"  (Ctrl-C to cancel)");
-    }
+    uart.write(hint);
 }
 
 /// Buffer-append helpers for composed one-line console renderers
@@ -43305,6 +43332,26 @@ fn handle_net_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         }
     }
 
+    // The 5 Plus station (2026-12-20): until this date the lines below
+    // read the older SDIO scaffold and said "wifi down" under a joined
+    // RTL8852BE (board paste of that day).
+    if let Some(i) = kernel::wifi_svc::info() {
+        let mut l = alloc::string::String::from("net link: wifi ");
+        if i.phase == kernel::wifi_ux::Phase::Connected {
+            let _ = core::fmt::Write::write_fmt(
+                &mut l,
+                format_args!(
+                    "up ch={} rssi={} ({})",
+                    i.channel,
+                    i.rssi,
+                    kernel::wifi_ux::signal(i.rssi)
+                ),
+            );
+        } else {
+            l.push_str("down (wifi status shows the station)");
+        }
+        uart.write_line(&l);
+    } else
     // Link / IP (WiFi is the primary interface on the target hardware).
     if drivers::wifi_rk3588::is_connected() {
         write_bytes(uart, b"net link: wifi up");
@@ -56821,6 +56868,77 @@ fn write_wifi_ssid(uart: &mut drivers::uart::Uart, ssid: &[u8]) {
     write_bytes(uart, b"\"");
 }
 
+/// The wait of `wifi connect` (2026-12-20): one line per step of the join,
+/// then the address, or a sentence saying why it did not work and what to
+/// try (`kernel::wifi_ux`).  Any key ends the wait, never the join; the
+/// station keeps retrying by itself until `wifi disconnect`.  No line holds
+/// the password.  BOARD-UNVERIFIED.
+#[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
+fn wifi_connect_wait(uart: &mut drivers::uart::Uart, had_password: bool) {
+    use kernel::wifi_svc::Outcome;
+    use kernel::wifi_ux;
+    let Some(mut w) = kernel::wifi_svc::Waiter::new() else {
+        return;
+    };
+    uart.write_line("wifi connect: any key stops waiting (the join goes on)");
+    let outcome = loop {
+        let (entered, out) = w.pass();
+        if let Some((phase, i)) = entered {
+            if let Some(text) = phase.line() {
+                let mut l = alloc::format!("wifi connect: {text}");
+                if phase == wifi_ux::Phase::Connected && i.channel != 0 {
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut l,
+                        format_args!(
+                            " on channel {} ({}), signal {} ({} dBm), {}; getting an address ...",
+                            i.channel,
+                            if i.channel > 14 { "5 GHz" } else { "2.4 GHz" },
+                            wifi_ux::signal(i.rssi),
+                            i.rssi,
+                            i.security
+                        ),
+                    );
+                }
+                uart.write_line(&l);
+            }
+        }
+        if let Some(o) = out {
+            break Some(o);
+        }
+        if uart.read_byte_nonblocking().is_some() {
+            break None;
+        }
+    };
+    match outcome {
+        None => uart.write_line(
+            "wifi connect: not waiting any longer; the join goes on (wifi status shows it, wifi disconnect ends it)",
+        ),
+        Some(Outcome::Online) => {
+            let l = alloc::format!(
+                "wifi connect: online - {}",
+                kernel::net_route::describe(
+                    &kernel::net::ipv4_config(),
+                    kernel::net::ipv4_config_source()
+                )
+            );
+            uart.write_line(&l);
+        }
+        Some(Outcome::NoAddress) => uart.write_line(
+            "wifi connect: joined, but the network gave no address (DHCP did not answer). `net dhcp` shows the client; `net config` sets a fixed address.",
+        ),
+        Some(Outcome::TimedOut) => uart.write_line(
+            "wifi connect: still trying after 30 s; `wifi status` shows the step, `wifi disconnect` ends it.",
+        ),
+        Some(Outcome::Failed(key)) => {
+            let l = alloc::format!(
+                "wifi connect: not connected - {} The radio keeps trying; `wifi disconnect` ends it.",
+                wifi_ux::why(key, had_password)
+            );
+            uart.write_line(&l);
+        }
+    }
+}
+
 /// Station verbs on the 5 Plus (`wifi_sta`).  Returns `false` for verbs it
 /// does not own (`hw`, `on`, `off` stay with the existing handler).
 #[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
@@ -56947,6 +57065,21 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             write_u64(uart, u64::from(st.stats.rx_data));
             write_bytes(uart, b" tx=");
             write_u64(uart, u64::from(st.stats.tx_data));
+            // Where received data frames end (2026-12-20).
+            for (name, v) in [
+                (&b" rx_uc="[..], st.stats.rx_uc),
+                (b" rx_drop=", st.stats.rx_dropped),
+                (b" rx_amsdu=", st.stats.rx_amsdu),
+                (b" rx_frag=", st.stats.rx_frag),
+                (b" rx_no_llc=", st.stats.rx_no_llc),
+                (b" rx_plain=", st.stats.rx_plain),
+                (b" rx_no_key=", st.stats.rx_no_key),
+                (b" rx_long=", st.stats.rx_long),
+                (b" mgmt_plain=", st.stats.mgmt_plain),
+            ] {
+                write_bytes(uart, name);
+                write_u64(uart, u64::from(v));
+            }
             write_bytes(uart, b" mic_fail=");
             write_u64(uart, u64::from(st.stats.mic_failures));
             write_bytes(uart, b" replays=");
@@ -57014,6 +57147,18 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                     radio::set_track(v);
                     true
                 }
+                (Some(b"track-idle"), Some(v)) => {
+                    radio::set_track_idle(v);
+                    true
+                }
+                (Some(b"1ss"), Some(v)) => {
+                    radio::set_one_stream(v);
+                    true
+                }
+                // One tracker (2026-12-20): track-rfk|env|dig|cfo|edcca.
+                (Some(n), Some(v)) if n.starts_with(b"track-") => {
+                    core::str::from_utf8(&n[6..]).is_ok_and(|t| radio::set_track_one(t, v))
+                }
                 (Some(b"cal-reuse"), Some(v)) => {
                     radio::set_cal_reuse(v);
                     true
@@ -57024,23 +57169,48 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 (Some(b"2g-40mhz"), Some(v)) => {
                     kernel::net::with_wifi(|w, _| w.sta.set_allow_2g_40mhz(v)).is_some()
                 }
+                (Some(b"5g"), Some(v)) => {
+                    kernel::net::with_wifi(|w, _| w.sta.set_prefer_5g(v)).is_some()
+                }
+                (Some(b"ba-rx"), Some(v)) => {
+                    kernel::net::with_wifi(|w, _| w.sta.set_accept_ba_rx(v)).is_some()
+                }
                 _ => false,
             };
             if !done {
-                uart.write_line("wifi opt: usage wifi opt [track|cal-reuse|eapol-fw-rate|2g-40mhz on|off] (RAM-only, until the next boot)");
+                uart.write_line("wifi opt: usage wifi opt [track|track-rfk|track-env|track-dig|track-cfo|track-edcca|track-idle|1ss|cal-reuse|eapol-fw-rate|2g-40mhz|5g|ba-rx on|off] (RAM-only, until the next boot; 5g off = join on 2.4 GHz when the network is there)");
                 return true;
             }
             let (track, reuse) = radio::opts();
             let st = kernel::net::with_wifi(|w, _| w.sta.allow_2g_40mhz());
+            let p5 = kernel::net::with_wifi(|w, _| w.sta.prefer_5g());
+            let barx = kernel::net::with_wifi(|w, _| w.sta.accept_ba_rx());
+            let mut trackers = alloc::string::String::new();
+            for (name, bit) in drivers::rtw8852b_phy::track::TRK_NAMES {
+                if radio::track_sel() & bit != 0 {
+                    if !trackers.is_empty() {
+                        trackers.push(',');
+                    }
+                    trackers.push_str(name);
+                }
+            }
+            if trackers.is_empty() {
+                trackers.push_str("none");
+            }
             let mut l = alloc::string::String::new();
             let _ = core::fmt::Write::write_fmt(
                 &mut l,
                 format_args!(
-                    "wifi opt: track={} (Linux: on) cal-reuse={} (Linux: off) eapol-fw-rate={} (Linux: on) 2g-40mhz={} (default off)",
+                    "wifi opt: track={} [{}] while joined (default off; Linux: all on) track-idle={} (default on) 1ss={} (default on) cal-reuse={} (Linux: off) eapol-fw-rate={} (Linux: on) 2g-40mhz={} (default off) 5g={} (default on) ba-rx={} (default on)",
                     track,
+                    trackers,
+                    radio::track_idle(),
+                    radio::one_stream(),
                     reuse,
                     drivers::wifi_rtl8852be_fwdl::tx_cfg().eapol_fw_rate,
-                    st.unwrap_or(false)
+                    st.unwrap_or(false),
+                    p5.unwrap_or(true),
+                    barx.unwrap_or(true)
                 ),
             );
             uart.write_line(&l);
@@ -57134,13 +57304,25 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             // WPA2-only beacon can still win the first join of a
             // transition-mode network - the downgrade lock starts at the
             // first WPA3 association).
-            let (first, after) = split_once_space(rest);
-            let wpa3_only = first == b"--wpa3";
-            let rest = if wpa3_only { trim_spaces(after) } else { rest };
+            // `--no-wait` (2026-12-20): start the join and return at once,
+            // as before that date; without it the console waits and says
+            // how the join went (`wifi_connect_wait`).
+            let mut rest = rest;
+            let mut wpa3_only = false;
+            let mut no_wait = false;
+            loop {
+                let (first, after) = split_once_space(rest);
+                match first {
+                    b"--wpa3" => wpa3_only = true,
+                    b"--no-wait" => no_wait = true,
+                    _ => break,
+                }
+                rest = trim_spaces(after);
+            }
             let (ssid, pass) = split_once_space(rest);
             let pass = trim_spaces(pass);
             if ssid.is_empty() {
-                uart.write_line("wifi connect: usage wifi connect [--wpa3] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only)");
+                uart.write_line("wifi connect: usage wifi connect [--wpa3] [--no-wait] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only; --no-wait = do not wait for the result)");
                 return true;
             }
             let r = kernel::net::with_wifi(|w, now| {
@@ -57154,8 +57336,9 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             match r {
                 None => uart.write_line(missing()),
                 Some(false) => uart.write_line("wifi connect: password must be 1-128 characters (WPA3) or 8-63 characters / 64 hex digits (WPA2); SSID 1-32 bytes"),
-                Some(true) if wpa3_only => uart.write_line("wifi connect: connecting, WPA3-SAE / Enhanced Open only (wifi status shows progress; credentials held in RAM only)"),
-                Some(true) => uart.write_line("wifi connect: connecting (wifi status shows progress; credentials held in RAM only)"),
+                Some(true) if no_wait && wpa3_only => uart.write_line("wifi connect: connecting, WPA3-SAE / Enhanced Open only (wifi status shows progress; credentials held in RAM only)"),
+                Some(true) if no_wait => uart.write_line("wifi connect: connecting (wifi status shows progress; credentials held in RAM only)"),
+                Some(true) => wifi_connect_wait(uart, !pass.is_empty()),
             }
         }
         b"enterprise" => wifi_enterprise_command(rest, uart),

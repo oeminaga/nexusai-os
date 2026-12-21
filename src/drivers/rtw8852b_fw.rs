@@ -642,6 +642,22 @@ pub fn parse_rxdesc(b: &[u8]) -> Option<RxDesc> {
     Some(r)
 }
 
+/// Length of the frame check sequence the chip leaves on a received frame.
+pub const FCS_LEN: usize = 4;
+
+/// The 802.11 frame of a `RX_TYPE_WIFI` buffer: header and body WITHOUT the
+/// frame check sequence.  `mac_init` sets `B_AX_APPEND_FCS`, as rtw89 does,
+/// so `pkt_size` counts four trailing FCS bytes (Linux: `RX_INCLUDES_FCS`,
+/// mac80211 trims them).  Until 2026-12-20 they were handed up as frame
+/// bytes: CCMP reads the message integrity code from the last eight bytes,
+/// so EVERY protected frame failed it (5 Plus board: joined, `rx=0`,
+/// `mic_fail=229`), while the unprotected EAPOL handshake, which carries its
+/// own lengths, went through.  `None` when the frame is shorter than an FCS.
+pub fn wifi_frame<'a>(b: &'a [u8], d: &RxDesc) -> Option<&'a [u8]> {
+    let n = d.pkt_size.checked_sub(FCS_LEN)?;
+    b.get(d.payload..d.payload + n)
+}
+
 /// C2H header (fw.h RTW89_C2H_HDR_*): (category, class, func, len).
 pub fn c2h_hdr(b: &[u8]) -> Option<(u8, u8, u8, usize)> {
     let w0 = u32::from_le_bytes(b.get(0..4)?.try_into().ok()?);
@@ -860,6 +876,25 @@ pub fn rpp(dw: u32) -> (u16, u8, u8) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_frame_drops_the_frame_check_sequence() {
+        // Short descriptor (16 bytes), pkt_size 30 = 26 frame bytes + FCS.
+        let mut b = [0u8; 16 + 30];
+        b[0..4].copy_from_slice(&30u32.to_le_bytes());
+        for (i, x) in b[16..].iter_mut().enumerate() {
+            *x = i as u8;
+        }
+        let d = super::parse_rxdesc(&b).unwrap();
+        assert_eq!(d.pkt_size, 30);
+        let f = super::wifi_frame(&b, &d).unwrap();
+        assert_eq!(f.len(), 26);
+        assert_eq!(f[25], 25);
+        // Shorter than an FCS: nothing to hand up.
+        b[0..4].copy_from_slice(&3u32.to_le_bytes());
+        let d = super::parse_rxdesc(&b).unwrap();
+        assert!(super::wifi_frame(&b, &d).is_none());
+    }
+
     use super::*;
 
     fn fw_image(sections: &[(u8, u32, bool)]) -> alloc_vec::Vec<u8> {
