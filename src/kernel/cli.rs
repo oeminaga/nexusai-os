@@ -30517,6 +30517,15 @@ enum PlanInferLeg {
     Synthesis,
 }
 
+/// Which local model serves `leg`.  Authoring goes to the planner slot when
+/// one is open (planner-slot spec M3).  The answer after the run goes to the
+/// primary whenever it is loaded (2026-12-22): on the board the 0.5B planner
+/// copied its prompt back instead of answering.
+fn plan_leg_uses_planner(leg: PlanInferLeg) -> bool {
+    kernel::llm_engine::planner_model_loaded()
+        && !(leg == PlanInferLeg::Synthesis && kernel::llm_engine::status().loaded)
+}
+
 /// Local inference for the plan-DAG glue with the interactive busy UI:
 /// waiting animation plus cancel polling, because a plan prompt prefills
 /// for minutes at board decode rates and an unanimated console reads as
@@ -30525,9 +30534,8 @@ enum PlanInferLeg {
 /// PRIMARY author (1.5B, cold cache) a silent console was worse than the
 /// spinner.  Thin wrapper over the shared `console_streaming_infer`
 /// scaffold; `display` picks the rendering — Raw for plan authoring and
-/// the bench (the reply streams live, newline-normalized), Markdown for
-/// report synthesis (streams live through the markdown renderer; the
-/// stream IS the answer, the caller prints nothing after).
+/// the bench (the reply streams live, newline-normalized), Hidden for the
+/// answer after the run (checked before it is printed, 2026-12-22).
 #[allow(clippy::too_many_arguments)]
 fn console_plan_infer_local(
     prompt: &str,
@@ -30548,7 +30556,7 @@ fn console_plan_infer_local(
     let _clear_route = ClearRouteOnDrop;
     // Author on the planner slot when one is open (planner-slot spec M3);
     // identical spinner/cancel semantics either way.
-    let use_planner = kernel::llm_engine::planner_model_loaded();
+    let use_planner = plan_leg_uses_planner(leg);
     // What is being sent, before it is sent — the prompt is the delay's
     // input side (~4 bytes/token estimator, same as `agent plan prompt`).
     // The banner names the leg (2026-10-27): the synthesis leg re-enters
@@ -30594,11 +30602,11 @@ fn console_plan_infer_local(
         state,
         &ConsoleStreamSpec {
             progress_line: b"",
-            spinner_label: match (display, use_planner) {
-                (ConsoleStreamDisplay::Markdown, true) => {
+            spinner_label: match (leg, use_planner) {
+                (PlanInferLeg::Synthesis, true) => {
                     b"console: summarizing with planner model".as_slice()
                 }
-                (ConsoleStreamDisplay::Markdown, false) => {
+                (PlanInferLeg::Synthesis, false) => {
                     b"console: summarizing with local llm".as_slice()
                 }
                 (_, true) => b"console: planning with planner model".as_slice(),
@@ -30847,7 +30855,7 @@ fn console_plan_infer(
         // makes instruct models emit a stop token first or drift — the
         // llm-infer "produced no output" bug class (2026-08-21).  The
         // remote leg is exempt: its API takes the system/user roles raw.
-        let (arch_kind, tokenizer_kind) = if kernel::llm_engine::planner_model_loaded() {
+        let (arch_kind, tokenizer_kind) = if plan_leg_uses_planner(leg) {
             kernel::llm_engine::planner_arch_kinds()
         } else {
             (
@@ -32458,11 +32466,11 @@ fn console_execute_plan_dag_rows(
     (run, records, outcomes)
 }
 
-/// The post-run summary of a plan (split out 2026-12-17 so the agent loop
-/// writes one summary after its last round): the model's reading of
-/// `outcomes`, or the deterministic listing when no model answers.  Sets
-/// `run.summary` / `run.summary_suspect`; prints exactly what the single
-/// plan turn always printed after its steps.
+/// The model's answer after a plan's steps (split out 2026-12-17 so the
+/// agent loop writes one after its last round).  Rules in
+/// `kernel::plan_summary` (2026-12-22): only a question gets one from the
+/// local model, and only a reply that passed the check is printed - so it is
+/// never streamed.  Sets `run.summary` / `run.summary_suspect`.
 fn console_plan_synthesize(
     prompt_str: &str,
     outcomes: &[PlanOutcomeRow],
@@ -32472,98 +32480,121 @@ fn console_plan_synthesize(
     now: u64,
 ) {
     use kernel::agent_plan::RunSummary;
+    use kernel::plan_summary;
 
-    let mut report_prompt = alloc::string::String::new();
-    kernel::agent_plan::build_report_prompt(prompt_str, outcomes, &mut report_prompt);
-
-    // `agent plan-synthesis off` skips the second infer entirely: on a
-    // local planner it is a full prefill + up-to-96-token decode for a
-    // cosmetic summary.  The deterministic listing is the same text the
-    // failure path prints, so the operator loses nothing structural.
-    // The checklist already is that listing, so it is not printed twice.
+    // `agent plan-synthesis off` skips the second infer entirely.  The
+    // checklist already is the outcome listing, so it is not printed twice.
     let compact = plan_turn_compact();
-    if !agent_plan_synthesis_enabled() {
+    let remote = console_remote_chat_enabled() && console_remote_first();
+    let unwanted = if !agent_plan_synthesis_enabled() {
+        Some(RunSummary::Off)
+    } else if !remote && !plan_summary::wants_answer(prompt_str) {
+        Some(RunSummary::NotNeeded)
+    } else {
+        None
+    };
+    if let Some(why) = unwanted {
         if !compact {
             console_plan_print_outcomes_fallback(uart, outcomes);
         }
-        run.summary = RunSummary::Off;
+        run.summary = why;
         return;
     }
-    if compact {
-        // The rows above are the record; this text is a small model's reading
-        // of them. Board 2026-11-02: it called a step that had passed
-        // "skipped". The operator has to be able to tell which is which.
-        uart.write_line("\x1b[2msummary (model-written; the checklist above is the record)\x1b[0m");
+
+    // Everything the model reads goes through the one neutralizing rule,
+    // line by line: it turns a newline into `?`.
+    let clean = |text: &str| {
+        let mut out = alloc::string::String::new();
+        for (i, line) in text.lines().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            kernel::agent_loop::neutralize(line, &mut out);
+        }
+        out
+    };
+    let texts: alloc::vec::Vec<(alloc::string::String, Option<alloc::string::String>)> = outcomes
+        .iter()
+        .map(|o| (clean(&o.1), o.4.as_deref().map(clean)))
+        .collect();
+    let steps: alloc::vec::Vec<plan_summary::Step<'_>> = outcomes
+        .iter()
+        .zip(&texts)
+        .map(|(o, (cmd, output))| plan_summary::Step {
+            cmd,
+            ok: o.2 == kernel::taskgraph::StepOutcome::Ok,
+            output: output.as_deref(),
+        })
+        .collect();
+    let request = clean(prompt_str);
+    if plan_summary::asks_about_unshown(&request, &steps) {
+        uart.write_line("\x1b[2mno answer: the output above does not name what was asked\x1b[0m");
+        if !compact {
+            console_plan_print_outcomes_fallback(uart, outcomes);
+        }
+        run.summary = RunSummary::Rejected;
+        return;
     }
+    let mut prompt = alloc::string::String::new();
+    plan_summary::build_prompt(&request, &steps, &mut prompt);
 
     let mut synth_out = [0u8; CLI_CHAT_LLM_OUTPUT_MAX];
-    // A cancelled or failed synthesis still gets the deterministic
-    // outcome listing below — the plan itself already ran to completion.
     let synth_timer = drivers::timer::Timer::new();
     let synth_start = synth_timer.ticks();
-    let synth_reply = match console_plan_infer(
-        report_prompt.as_str(),
+    let reply = match console_plan_infer(
+        prompt.as_str(),
         now,
         &mut synth_out,
         CONSOLE_PLAN_SYNTH_MAX_TOKENS,
         CONSOLE_PLAN_SYNTH_MAX_TOKENS,
         None,
         PlanInferLeg::Synthesis,
-        // Markdown: the local leg streams the report live through the
-        // markdown renderer (the stream IS the answer — no re-print
-        // after).  The remote leg never streams; it is printed once
-        // below.  History 2026-10-18: Raw streaming printed a
-        // stair-stepped duplicate of the styled re-print; the Silent
-        // interlude then hid a 30-60 s decode behind a bare spinner.
-        ConsoleStreamDisplay::Markdown,
+        ConsoleStreamDisplay::Hidden,
         uart,
         state,
     ) {
-        PlanInferOutcome::Reply(n, streamed) => core::str::from_utf8(&synth_out[..n])
-            .ok()
-            .map(|t| (t, streamed)),
+        PlanInferOutcome::Reply(n, _) => core::str::from_utf8(&synth_out[..n]).ok(),
         _ => None,
     };
-    let synth_elapsed_ms = synth_timer
-        .ticks()
-        .saturating_sub(synth_start)
-        .saturating_mul(1000)
-        / synth_timer.freq_hz().max(1);
     if agent_plan_verbose() {
-        uart.write_line(&alloc::format!(
-            "console: plan phase -> synthesis {synth_elapsed_ms} ms"
-        ));
+        let ms = synth_timer
+            .ticks()
+            .saturating_sub(synth_start)
+            .saturating_mul(1000)
+            / synth_timer.freq_hz().max(1);
+        uart.write_line(&alloc::format!("console: plan phase -> synthesis {ms} ms"));
     }
 
-    run.summary = RunSummary::Missing;
-    match synth_reply {
-        Some((text, streamed)) if !text.trim().is_empty() => {
-            // A locally-served synthesis already streamed live through
-            // the markdown renderer — printing it again would duplicate.
-            // A remote reply never streamed; print it once, styled.
-            if !streamed {
-                write_answer_body_paged(uart, text.as_bytes(), b"\x1b[96m");
-            }
-            let cut = kernel::console_view::reply_looks_cut(text);
-            if compact && cut {
-                uart.write_line("\x1b[2m… summary cut at the token limit\x1b[0m");
-            }
-            run.summary = if cut { RunSummary::Cut } else { RunSummary::Ok };
-            // Only a run whose steps all passed: after a real failure the
-            // summary is right to say so.
-            if run.failed == 0 && run.skipped == 0 {
-                // Same list the run's own excerpts gave before the split
-                // (an empty excerpt is `None` in the row).
-                let seen: alloc::vec::Vec<&str> = outcomes
-                    .iter()
-                    .map(|o| o.4.as_deref().unwrap_or(""))
-                    .collect();
-                run.summary_suspect =
-                    kernel::agent_plan::summary_claims_unseen_failure(text, &seen);
-            }
+    let Some(reply) = reply.filter(|t| !t.trim().is_empty()) else {
+        run.summary = RunSummary::Missing;
+        if compact {
+            uart.write_line("\x1b[2msummary unavailable\x1b[0m");
+        } else {
+            console_plan_print_outcomes_fallback(uart, outcomes);
         }
-        _ if compact => uart.write_line("\x1b[2msummary unavailable\x1b[0m"),
-        _ => console_plan_print_outcomes_fallback(uart, outcomes),
+        return;
+    };
+    let cut = kernel::console_view::reply_looks_cut(reply);
+    match plan_summary::check(reply, &request, &steps, cut) {
+        Ok(text) => {
+            // A small model's reading of the rows above, which stay the
+            // record (board 2026-11-02: it called a passed step "skipped").
+            uart.write_line(
+                "\x1b[2manswer (model-written; check it against the output above)\x1b[0m",
+            );
+            write_answer_body_paged(uart, text.as_bytes(), b"\x1b[96m");
+            run.summary = RunSummary::Ok;
+        }
+        Err(why) => {
+            uart.write_line(&alloc::format!(
+                "\x1b[2mno summary: the model's text was dropped ({}); the output above is the answer\x1b[0m",
+                why.label()
+            ));
+            if !compact {
+                console_plan_print_outcomes_fallback(uart, outcomes);
+            }
+            run.summary = RunSummary::Rejected;
+        }
     }
 }
 
@@ -55465,6 +55496,8 @@ fn handle_agent_plan_command(
                         match r.summary {
                             kernel::agent_plan::RunSummary::NotRequested => "not-requested",
                             kernel::agent_plan::RunSummary::Off => "off",
+                            kernel::agent_plan::RunSummary::NotNeeded => "not-needed",
+                            kernel::agent_plan::RunSummary::Rejected => "rejected",
                             kernel::agent_plan::RunSummary::Ok => "ok",
                             kernel::agent_plan::RunSummary::Cut => "cut",
                             kernel::agent_plan::RunSummary::Missing => "missing",

@@ -4,16 +4,16 @@
 also executes it through the live turn's executor and summary leg and scores
 the whole turn.  This QEMU image registers no model blob, so the requests
 are ones the router plans alone (`direct=on`): the steps must run, in the
-order asked, and the missing summary must be reported as missing rather than
-counted as a completed turn.  With `agent plan-synthesis off` the checklist
-is the report and the same turn is complete.
+order asked, and since 2026-12-22 a request that only asks to show or run
+something needs no model text (`plan_summary::wants_answer`): the checklist is
+the answer and the turn is complete, with `agent plan-synthesis` on or off.
 """
 from harness import BANNER, QemuConsole, qemu_virt_argv
 
 COMMANDS = [
     "agent autonomy staged",
     # Corpus 3: "run a threat scan then show agent status" -- a workflow step
-    # and a status read.  No model, so the summary is missing.
+    # and a status read.  A command, not a question: no model text wanted.
     "agent plan bench 3 run",
     "agent plan-synthesis off",
     "agent plan bench 3 run",
@@ -47,10 +47,10 @@ ASSERTIONS = [
     (r"agent: workflow scan finished", "workflow step ran in the turn"),
     (r"agent: agent-workflow-threat-scan \w+: dirs=\d+ files=\d+ [^\n]*findings=\d+",
      "workflow findings printed as the step output"),
-    (r"agent:   run -> summary-missing \(steps ok 2 failed 0 skipped 0, summary missing\)",
-     "steps ran; a missing summary is not a completed turn"),
-    (r"agent: plan bench run complete 0/1 [^\n]*summary-missing 1[^\n]*steps ok 2 failed 0 skipped 0",
-     "run tally reports the missing summary"),
+    (r"agent:   run -> ran \(steps ok 2 failed 0 skipped 0, summary not-needed\)",
+     "steps ran; a command needs no model-written summary"),
+    (r"agent: plan bench run complete 1/1 [^\n]*summary-missing 0[^\n]*steps ok 2 failed 0 skipped 0",
+     "run tally counts the turn without a summary"),
     (r"agent:   run -> ran \(steps ok 2 failed 0 skipped 0, summary off\)",
      "with synthesis off the checklist is the report"),
     (r"agent: plan bench run complete 1/1 ", "run tally counts the completed turn"),

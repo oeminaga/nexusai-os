@@ -1,0 +1,6 @@
+The device ran these commands and printed:
+
+{{outputs}}
+The operator asked: {{request}}
+
+Answer the operator in one or two short sentences of plain English. Use only words and numbers printed above. If a command failed, say that it failed.

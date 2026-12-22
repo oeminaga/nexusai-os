@@ -1313,6 +1313,9 @@ pub enum RunSummary {
     NotRequested,
     /// `agent plan-synthesis off`: the checklist is the report.
     Off,
+    /// The request only asked to show output, so the checklist is the answer
+    /// (`plan_summary::wants_answer`, 2026-12-22).
+    NotNeeded,
     /// A non-empty summary that ended on a sentence.
     Ok,
     /// A summary that stopped mid-sentence (`console_view::reply_looks_cut`).
@@ -1320,6 +1323,8 @@ pub enum RunSummary {
     /// No model reachable, the infer failed or was cancelled, or the reply
     /// was empty.
     Missing,
+    /// A reply came back and was not printed (`plan_summary::check`).
+    Rejected,
 }
 
 /// One plan taken through the whole turn: validated, executed in
@@ -1387,9 +1392,11 @@ impl PlanRun {
             return "step-failed";
         }
         match self.summary {
-            RunSummary::Missing => "summary-missing",
+            RunSummary::Missing | RunSummary::Rejected => "summary-missing",
             RunSummary::Cut => "summary-cut",
-            RunSummary::NotRequested | RunSummary::Off | RunSummary::Ok => "ran",
+            RunSummary::NotRequested | RunSummary::Off | RunSummary::NotNeeded | RunSummary::Ok => {
+                "ran"
+            }
         }
     }
 }
@@ -2251,16 +2258,10 @@ pub fn skill_catalog_line(s: &super::agent_manifest::SkillPackage) -> String {
     line
 }
 
-/// Once the accumulated report prompt reaches this many bytes, further
-/// step lines are dropped (whole-line truncation: no line, and no UTF-8
-/// boundary within one, is ever split).
-const REPORT_PROMPT_MAX_BYTES: usize = 4096;
-
 /// Per-step cap (bytes) on the captured console-output excerpt fed to the
 /// report-synthesis prompt (2026-10-27).  Plan steps are capped at 6
-/// (`CONSOLE_PLAN_MAX_STEPS` in cli.rs), so excerpts cost at most ~1.5 KiB
-/// of the `REPORT_PROMPT_MAX_BYTES` budget, leaving room for the header,
-/// the request and the step list on the small synthesis model's context.
+/// (`CONSOLE_PLAN_MAX_STEPS` in cli.rs), so one plan's excerpts cost at most
+/// ~1.5 KiB of the answer prompt (`plan_summary::build_prompt`).
 pub const STEP_OUTPUT_EXCERPT_MAX: usize = 256;
 
 /// Sanitize a DAG step's captured console output into a short excerpt for
@@ -2332,97 +2333,6 @@ fn sanitize_step_output(captured: &[u8], out: &mut String) {
     }
     let trimmed = out.trim_end_matches('\n').len();
     out.truncate(trimmed);
-}
-
-/// Build the run-report synthesis prompt: the original request plus
-/// `id [rendered command] -> ok|failed (attempts N)|skipped` for every
-/// step, asking for a short operator-facing answer that states failures
-/// plainly. Bounded so an oversized outcome list can't blow up the
-/// prompt. The rendered command rides along (2026-10-26, "check cpu"
-/// incident): with only step ids the synthesis model invented a command
-/// the device does not have (`top` for `htop`) and described CPU results
-/// for a step that had actually failed — the bracketed command anchors
-/// its wording, and the instruction below bars narrating a failed or
-/// skipped step's "results".
-///
-/// The 5th tuple field (2026-10-27) carries a sanitized excerpt of the
-/// step's ACTUAL captured console output (`step_output_excerpt`; `None`
-/// when nothing was captured — skipped step, or a command that printed
-/// nothing).  The prompt presents the excerpts as ground truth and bars
-/// inventing anything beyond them: without them the model hallucinated
-/// missing output for steps that had printed fine.
-pub fn build_report_prompt(
-    request: &str,
-    outcomes: &[(String, String, taskgraph::StepOutcome, u8, Option<String>)],
-    out: &mut String,
-) {
-    out.push_str(
-        "Answer the request from this task-DAG run in at most 3 sentences, \
-         quoting the figures it asks about and stating any failures plainly. \
-         Do not list the steps. A step marked ok ran successfully. Mention \
-         ONLY the steps listed — never claim a check that has no step below \
-         ran. A step marked failed or skipped produced NO output: say its check did not run, and never \
-         describe the results it would have produced. When you refer to a \
-         step, name the exact device command shown in [brackets]. The 'Step \
-         outputs' section is the steps' ACTUAL captured console output — \
-         treat it as ground truth: report only what those outputs show, and \
-         never invent values, readings, or output that does not appear \
-         there.\n\n",
-    );
-    out.push_str("Request:\n");
-    out.push_str(request);
-    out.push_str("\n\nSteps:\n");
-    for (id, cmd, outcome, attempts, _) in outcomes {
-        let mut line = String::new();
-        line.push_str(id);
-        line.push_str(" [");
-        line.push_str(cmd);
-        line.push_str("] -> ");
-        match outcome {
-            taskgraph::StepOutcome::Ok => {
-                line.push_str("ok (attempts ");
-                line.push_str(&attempts.to_string());
-                line.push(')');
-            }
-            taskgraph::StepOutcome::Failed => {
-                line.push_str("failed (attempts ");
-                line.push_str(&attempts.to_string());
-                line.push(')');
-            }
-            taskgraph::StepOutcome::Skipped => line.push_str("skipped"),
-        }
-        line.push('\n');
-        if out.len() + line.len() > REPORT_PROMPT_MAX_BYTES {
-            break;
-        }
-        out.push_str(&line);
-    }
-    // Captured-output excerpts, one block per step that produced any.
-    // Same whole-block budget rule as the step lines above: an excerpt
-    // that would cross REPORT_PROMPT_MAX_BYTES ends the section rather
-    // than splitting mid-line.
-    let mut section_open = false;
-    for (id, cmd, _, _, excerpt) in outcomes {
-        let Some(excerpt) = excerpt else { continue };
-        if excerpt.is_empty() {
-            continue;
-        }
-        let mut block = String::new();
-        if !section_open {
-            block.push_str("\nStep outputs (ground truth):\n");
-        }
-        block.push_str(id);
-        block.push_str(" [");
-        block.push_str(cmd);
-        block.push_str("]:\n");
-        block.push_str(excerpt);
-        block.push('\n');
-        if out.len() + block.len() > REPORT_PROMPT_MAX_BYTES {
-            break;
-        }
-        section_open = true;
-        out.push_str(&block);
-    }
 }
 
 /// Max `key=value` params one `skill NAME …` plan step may pass — the

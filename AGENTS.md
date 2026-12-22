@@ -524,6 +524,13 @@ Current release state: **release gate open**. See
     QEMU-tested without a model (executor per-step outcomes: QEMU only, no
     host test); with a remote author and on the board: untested.  Guide
     `docs/development/agent-harness.md`; part 3 planned.
+    Answer after the steps (2026-12-22): pure leaf `plan_summary.rs` + prompt
+    data `assets/agent/plan_summary.txt`.  The LOCAL model writes one only for
+    a question (`wants_answer`; a "show ..." request ends at the checklist),
+    on the primary when loaded, never the 0.5B planner; never streamed,
+    `check` drops echoes, unknown figures, invented or hidden failures, and
+    `asks_about_unshown` refuses a yes/no question no output names.  It
+    checks figures, not meaning.  QEMU-tested with the 1.5B, board-untested.
     Part 2, evaluation (2026-12-18): `agent plan bench` corpus lines take a
     TAIL after the LAST ` ;; ` (`fault=loop-step-fail-once|-always <tool>`,
     `check=<command> expect=<text>`; bad tail = `PB10`, the text never joins

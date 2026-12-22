@@ -537,12 +537,13 @@ agent: plan bench run complete C/T not-planned N aborted A step-failed F summary
 ```
 
 - `ran`: every step passed and the summary, when one is produced, ended on
-  a sentence. `agent plan-synthesis off` counts as `ran` (`summary off`).
+  a sentence. `agent plan-synthesis off` counts as `ran` (`summary off`),
+  and so does a request that is not a question (`summary not-needed`).
 - `step-failed`: a step failed, or was skipped because a step it `needs`
   failed. Typical cause: the tool's tier is above the autonomy mode
   (`sshd_status` is `full`, so corpus item 7 fails under `staged`).
-- `summary-missing` / `summary-cut`: no summary came back, or it stopped
-  mid-sentence at the token limit.
+- `summary-missing`: no summary came back, or its text was dropped
+  (`summary rejected`, rules in `plan_summary::check`).
 - `summary-suspect` is a note, not a verdict: all steps passed, yet the
   summary says `failed`, `skipped`, `did not run`, `not executed` or
   `no output` and no step output contains that word. Read the summary.

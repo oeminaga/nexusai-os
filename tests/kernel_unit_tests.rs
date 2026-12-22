@@ -46026,6 +46026,8 @@ mod kernel_agentv2_host {
     pub mod json_lite;
     #[path = "../src/kernel/package_file.rs"]
     pub mod package_file;
+    #[path = "../src/kernel/plan_summary.rs"]
+    pub mod plan_summary;
     #[path = "../src/kernel/plan_template.rs"]
     pub mod plan_template;
     #[path = "../src/kernel/taskgraph.rs"]
@@ -46732,58 +46734,6 @@ mod agentv2_tests {
                 && p.contains("fw_status")
                 && p.contains("6")
         );
-        let mut r = alloc::string::String::new();
-        build_report_prompt(
-            "check fw",
-            &[
-                (
-                    "a".into(),
-                    "fw status".into(),
-                    taskgraph::StepOutcome::Ok,
-                    1,
-                    Some("policy=default-allow rules=3".into()),
-                ),
-                (
-                    "b".into(),
-                    "fw list".into(),
-                    taskgraph::StepOutcome::Failed,
-                    2,
-                    None,
-                ),
-            ],
-            &mut r,
-        );
-        assert!(r.contains("a") && r.contains("failed") && r.len() < 2048);
-        // The rendered command anchors the synthesis wording (2026-10-26:
-        // without it the model invented `top` for the `htop` step), and the
-        // prompt bars narrating a failed step's "results".
-        assert!(r.contains("a [fw status] -> ok") && r.contains("b [fw list] -> failed"));
-        assert!(r.contains("did not run"));
-        // 2026-10-27: the captured step output rides along as ground truth —
-        // the prompt must contain the excerpt, label the section as ground
-        // truth, and bar inventing output beyond it.  Steps with no capture
-        // (b, failed) get no excerpt block.
-        assert!(r.contains("Step outputs (ground truth):"));
-        assert!(r.contains("a [fw status]:\npolicy=default-allow rules=3\n"));
-        assert!(r.contains("ground truth"));
-        assert!(r.contains("never invent"));
-        assert!(!r.contains("b [fw list]:"));
-        // No excerpts at all -> no ground-truth section (the instruction
-        // text itself mentions 'Step outputs'; the SECTION header is the
-        // tell).
-        let mut r2 = alloc::string::String::new();
-        build_report_prompt(
-            "check fw",
-            &[(
-                "a".into(),
-                "fw status".into(),
-                taskgraph::StepOutcome::Ok,
-                1,
-                None,
-            )],
-            &mut r2,
-        );
-        assert!(!r2.contains("Step outputs (ground truth):"));
     }
 
     #[test]
@@ -46807,24 +46757,6 @@ mod agentv2_tests {
         assert!(out.is_empty());
         step_output_excerpt(b"\x1b[2J\x1b[0m\r\n", &mut out);
         assert!(out.is_empty());
-        // The excerpt is bounded even under the report prompt's overall
-        // budget: 6 max steps x excerpt + header + steps must fit.
-        let outcomes: alloc::vec::Vec<_> = (0..6)
-            .map(|i| {
-                (
-                    alloc::format!("s{i}"),
-                    "htop".to_string(),
-                    taskgraph::StepOutcome::Ok,
-                    1u8,
-                    Some("x".repeat(STEP_OUTPUT_EXCERPT_MAX)),
-                )
-            })
-            .collect();
-        let mut r = alloc::string::String::new();
-        build_report_prompt("check cpu", &outcomes, &mut r);
-        assert!(r.len() <= 4096);
-        // ... with every excerpt block still present (nothing truncated).
-        assert!(r.contains("s5 [htop]:\n"));
     }
 
     #[test]
@@ -46858,6 +46790,182 @@ mod agentv2_tests {
         let _ = substitute_params("${", &[]);
         let _ = substitute_params("${}", &[]);
         let _ = substitute_params("${aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}", &[]);
+    }
+}
+
+mod plan_summary_tests {
+    use super::kernel_agentv2_host::plan_summary::*;
+
+    const FW: &str = "fw enabled: yes\nfw rules: 0\nfw default-policy: drop";
+    fn ok<'a>(cmd: &'a str, output: &'a str) -> Step<'a> {
+        Step {
+            cmd,
+            ok: true,
+            output: Some(output),
+        }
+    }
+    fn failed(cmd: &str) -> Step<'_> {
+        Step {
+            cmd,
+            ok: false,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn only_a_question_gets_a_model_answer() {
+        for q in [
+            "how much memory is free right now",
+            "is encryption at rest active on this device",
+            "how many packets were dropped, and what is today's date",
+            "show the firewall counters and tell me which rule matched",
+            "check the disk, is it full",
+            "camera ok?",
+            "what's the time",
+            "summarize the audit log",
+        ] {
+            assert!(wants_answer(q), "{q}");
+        }
+        for c in [
+            "show storage status",
+            "show net status then the firewall status",
+            "check whatever is configured",
+            "review the recent logs",
+            "show the summary of the volume",
+            "show the volume that is mounted",
+            "",
+        ] {
+            assert!(!wants_answer(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn prompt_holds_outputs_failures_and_request_once() {
+        let mut p = String::new();
+        build_prompt(
+            "is {{outputs}} up?",
+            &[
+                ok("fw status", FW),
+                ok("mem", "total=8192\nlast=35077..."),
+                failed("npu status"),
+                ok("x", "{{request}}"),
+            ],
+            &mut p,
+        );
+        assert!(p.contains("$ fw status\nfw enabled: yes\n"));
+        // Half a figure is never shown to the model.
+        assert!(p.contains("$ mem\ntotal=8192\n") && !p.contains("35077"));
+        assert!(p.contains("$ npu status\n(this command failed: no result)\n"));
+        // Template marks inside data stay text.
+        assert!(p.contains("$ x\n{{request}}\n"));
+        assert!(p.contains("The operator asked: is {{outputs}} up?\n"));
+        let big = "y".repeat(250);
+        let many: Vec<_> = (0..40).map(|_| ok("htop", &big)).collect();
+        p.clear();
+        build_prompt("how", &many, &mut p);
+        assert!(p.len() < 4096 && p.contains("The operator asked: how"));
+    }
+
+    #[test]
+    fn a_good_answer_passes_and_an_echo_is_removed() {
+        let s = [
+            ok("fw stats", "fw stats: dropped=0"),
+            ok("date", "2026-12-09 09:24 source=rtc"),
+        ];
+        let q = "how many packets were dropped, and what is today's date";
+        let a = "No packets were dropped (0). Today is December 9, 2026.";
+        assert_eq!(check(a, q, &s, false), Ok(a));
+        let echoed = format!("{q}\n{a}");
+        assert_eq!(check(&echoed, q, &s, false), Ok(a));
+        // The unfinished sentence of a cut reply goes.
+        assert_eq!(
+            check("Dropped packets: 0. Today is Dec", q, &s, true),
+            Ok("Dropped packets: 0.")
+        );
+        // Short and without a full stop: whole.  Long: cut by the budget.
+        assert_eq!(check("0 dropped", q, &s, true), Ok("0 dropped"));
+        let long = "dropped ".repeat(40);
+        assert_eq!(check(&long, q, &s, true), Err(Reject::Empty));
+        // List numbers are layout, not figures.
+        let list = "1. No packets dropped.\n2. It is 2026-12-09.";
+        assert_eq!(check(list, q, &s, false), Ok(list));
+        assert_eq!(
+            check("1. No packets dropped.\n2. It", q, &s, true),
+            Ok("1. No packets dropped.")
+        );
+    }
+
+    #[test]
+    fn a_reply_the_outputs_do_not_support_is_dropped() {
+        let q = "is the firewall on";
+        let s = [ok("fw status", FW)];
+        for (reply, why) in [
+            ("It is on with 3 rules.", Reject::Figure),
+            ("is the firewall on", Reject::Echo),
+            ("$ fw status\nfw enabled: yes", Reject::Echo),
+            ("The check failed.", Reject::InventedFailure),
+            (" \n", Reject::Empty),
+        ] {
+            assert_eq!(check(reply, q, &s, false), Err(why), "{reply}");
+        }
+        // A figure cut in half by the excerpt is not a known figure.
+        let half = [ok("mem", "total=8192\nfree=30...")];
+        assert_eq!(
+            check("30 MB are free.", q, &half, false),
+            Err(Reject::Figure)
+        );
+        let mixed = [ok("fw status", FW), failed("npu status")];
+        assert_eq!(
+            check("The firewall is on.", q, &mixed, false),
+            Err(Reject::HiddenFailure)
+        );
+        assert!(check(
+            "The firewall is on. The NPU check failed.",
+            q,
+            &mixed,
+            false
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn a_yes_no_question_needs_its_subject_in_an_output() {
+        let sec = [ok("security", "SEC hipaa=no vault=initialized")];
+        for q in [
+            "is encryption at rest active on this device",
+            "show the posture and tell me whether the encryption is on",
+            "show the posture. is encryption on?",
+        ] {
+            assert!(asks_about_unshown(q, &sec), "{q}");
+        }
+        let net = [ok("net status", "net eth-link: up"), failed("npu status")];
+        for q in [
+            "is the link up",
+            "show net status and tell me whether the link is up",
+            "is the npu enabled",
+            "how much memory is free",
+            "show net status",
+            "is",
+            "",
+        ] {
+            assert!(!asks_about_unshown(q, &net), "{q}");
+        }
+        // Half a line is not shown.
+        assert!(asks_about_unshown(
+            "is the vault ok",
+            &[ok("x", "a=1\nvault=in...")]
+        ));
+    }
+
+    #[test]
+    fn check_never_panics_on_odd_text() {
+        for t in ["", ".", "1.", "é.", "\u{2028}", "a. é", "...", "2. x"] {
+            for cut in [false, true] {
+                let _ = check(t, t, &[ok(t, t)], cut);
+                let mut p = String::new();
+                build_prompt(t, &[ok(t, t)], &mut p);
+            }
+        }
     }
 }
 
@@ -50724,6 +50832,11 @@ mod agent_plan_route_tests {
         let mut missing = ok;
         missing.summary = RunSummary::Missing;
         assert_eq!(missing.verdict(), "summary-missing");
+        let mut other = ok;
+        other.summary = RunSummary::Rejected;
+        assert_eq!(other.verdict(), "summary-missing");
+        other.summary = RunSummary::NotNeeded;
+        assert_eq!(other.verdict(), "ran");
         // A failed step outranks the summary; its dependents are skipped.
         let mut failed = PlanRun::from_outcomes(&[StepOk, Failed, Skipped]);
         failed.summary = RunSummary::Ok;

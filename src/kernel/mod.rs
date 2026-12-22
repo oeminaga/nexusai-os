@@ -9,6 +9,7 @@ pub mod agent_loop;
 pub mod agent_loop_svc;
 pub mod agent_manifest;
 pub mod agent_plan;
+// What a model may say after a plan turn (2026-12-22), pure.
 pub mod agent_registry;
 pub mod agent_router;
 pub mod agent_runtime;
@@ -67,6 +68,7 @@ pub mod det_decode;
 pub mod det_pipeline;
 pub mod det_seg;
 pub mod det_tiles;
+pub mod plan_summary;
 // Agent loop bench scoring (2026-12-18), pure; `agent loop bench` uses it.
 pub mod loop_bench;
 // One long job on an idle worker core, not waited for (2026-12-19).

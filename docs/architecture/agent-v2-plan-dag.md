@@ -77,7 +77,7 @@ the ReAct tool-call path, the plan-DAG path, and saved skills.
 `build_plan_prompt:149` (the protocol taught to the model),
 `extract_plan:112` (marker scan + balanced-brace span; *no JSON parsing* —
 `taskgraph::parse_manifest` stays the only parser),
-`manifest_tools_allowed:133`, `build_report_prompt:197`,
+`manifest_tools_allowed:133`, `plan_summary::build_prompt`,
 `substitute_params:268`.
 
 **(d) The routing gate** — `cli.rs::ConsoleChatIntents` /
@@ -189,7 +189,7 @@ Check these hold when reviewing any change to the subsystem:
    re-run the same strict gauntlet on the rewritten form.
 8. **Journal stays counts + labels.** No request text, no step text, no
    model output — only static reason strings (HIPAA posture).
-9. **Bounded prompts.** `render_catalog` and `build_report_prompt` append
+9. **Bounded prompts.** `render_catalog` and `plan_summary::build_prompt` append
    whole lines only, stopping before a byte cap; neither can be pushed
    past its bound by a large registry or a wide DAG. Because that
    truncation is silent, `agentv2_catalog_fits_prompt_budget` asserts the
@@ -362,8 +362,20 @@ plan check_cpu · 7 steps
       ...
       … 34 more lines: dag output 1
   done: 7 ok · 12.3s
-summary (model-written; the checklist above is the record)
+answer (model-written; check it against the output above)
 ```
+
+Since 2026-12-22 the last part is printed only for a question
+(`plan_summary::wants_answer`: "how much memory is free", "show the counters
+and tell me ..."). A request that only asks to show or run something ends at
+the checklist, which already holds the output. The primary model writes the
+answer when it is loaded (the 0.5B planner copied its prompt back), the prompt
+is `assets/agent/plan_summary.txt`, and `plan_summary::check` drops a reply
+that repeats the prompt, holds a figure no output shows, reports a failure
+that did not happen or leaves a real one out (`no summary: ...`). A yes/no
+question about something no output names gets no answer at all. The check
+does not prove meaning: a sentence without a wrong figure can still be wrong.
+With a remote model first, every request gets a summary, checked the same way.
 
 Rows are named by the rendered command, since step ids are often generated
 (`sk1s3`). A step that succeeds shows its first paragraph, at most five lines
@@ -376,9 +388,9 @@ bridge), and `dag run` and `agent skill run` keep their plain format.
 
 Operator knobs:
 
-- `agent plan-synthesis on|off|status` (default ON) — `off` replaces the
-  post-run LLM report (a second full infer: fresh prefill + up to 96
-  decode tokens) with the deterministic per-step outcome listing. The plan
+- `agent plan-synthesis on|off|status` (default ON) — `off` drops the
+  model-written answer to questions (a second infer: prefill + up to 160
+  decode tokens); the checklist stays. The plan
   itself is unaffected. This is the largest single latency saving on
   RK3588-class hardware (~30-60 s per plan run).
 - `agent plan-verbose on|off|status` (default OFF) — gates the per-turn
