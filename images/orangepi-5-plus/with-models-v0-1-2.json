@@ -1,0 +1,31 @@
+{
+  "name": "with-models-v0-1-2",
+  "board": "orangepi-5-plus",
+  "base_version": "v0.1.2-preview",
+  "tier": "official",
+  "author": {
+    "name": "Okyaz Eminaga",
+    "github": "oeminaga"
+  },
+  "description": "With AI models: Qwen2.5 (1.5B, 0.5B, Coder 1.5B), OLMoE and Qwen3-4B, and a medical Whisper fine-tune for speech-to-text. Join the parts first; needs a card of 32 GB or more. Each card creates its own file-system key at first boot. Not yet started on a board.",
+  "changes": "None: built unchanged from tag v0.1.2-preview by the maintainer, without NPU command files.",
+  "source_url": "https://github.com/oeminaga/nexusai-os/archive/refs/tags/v0.1.2-preview.tar.gz",
+  "build_recipe_url": "https://github.com/oeminaga/nexusai-os/blob/v0.1.2-preview/Makefile",
+  "download_url": "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-aa",
+  "size": 14734935444,
+  "sha256": "a373c7d1b0b86cddcb2697b6c106e8e7a924c0f160a4ff9bbb4296446f7d129c",
+  "signature_url": "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.SHA256SUMS.sig",
+  "license": "GPL-2.0-only",
+  "created": "2026-12-21",
+  "featured": false,
+  "parts": [
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-aa",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-ab",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-ac",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-ad",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-ae",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-af",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-ag",
+    "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2-preview/nexusai-orangepi-5-plus-full-v0.1.2-preview.img.xz.part-ah"
+  ]
+}

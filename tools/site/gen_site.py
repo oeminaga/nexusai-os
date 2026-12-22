@@ -402,7 +402,7 @@ python3 tools/install_dev_tools.py</code></pre>
 
 <section id="images">
 <h2>1. Pick your board</h2>
-<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-to-write images for the Orange Pi 5B and the Orange Pi 5 Plus are on the <a href="images.html">Images page</a>, with a SHA-256 checksum and a signature for every file. They hold no language-model packs; for the on-device models, build with <code>make flash</code>.</p>
+<p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-to-write images for the Orange Pi 5B and the Orange Pi 5 Plus are on the <a href="images.html">Images page</a>, with a SHA-256 checksum and a signature for every file. Each board has a small image without AI models and a large one with them. In both, models run on the CPU; <code>make flash</code> builds your own.</p>
 <table>
 <thead><tr><th>Board</th><th>Status</th><th>Build and write the card</th><th>Ready-made image</th></tr></thead>
 <tbody>
@@ -559,6 +559,13 @@ def _e(x):
     return _html.escape(str(x), quote=True)
 
 
+def _image_links(m):
+    """One link, or one per part for an image split at GitHub's file limit."""
+    if m.get("parts"):
+        return "<br>".join(f'<a href="{_e(u)}">Part {i}</a>' for i, u in enumerate(m["parts"], 1))
+    return f'<a href="{_e(m["download_url"])}">Image</a>'
+
+
 def images_body(manifests):
     intro = (
         '<h1>Images</h1>\n<p class="lead">Ready-to-write NexusAI OS images, by board. Official images are built by the project '
@@ -569,9 +576,13 @@ def images_body(manifests):
         '<p>Compare the result with the SHA-256 shown for the image.</p>\n</section>\n'
         '<section>\n<h2>Write the card</h2>\n<p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>\n'
         '<pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>\n'
+        '<p>An image with the AI models is too large for one file, so it comes in parts. Download every part into one folder and join them first:</p>\n'
+        '<pre><code>cat &lt;file&gt;.img.xz.part-* &gt; &lt;file&gt;.img.xz        # macOS, Linux\ncopy /b &lt;file&gt;.img.xz.part-* &lt;file&gt;.img.xz       # Windows Command Prompt</code></pre>\n'
+        '<p>The SHA-256 on this page is that of the joined <code>.img.xz</code> file.</p>\n'
+        '<p>The published images leave out the NPU command files, which the project does not distribute, so the AI models run on the CPU and answer more slowly than the figures on the home page.</p>\n'
         '<p>The published images carry no file-system key: each card creates its own at first boot and keeps it on the card. Writing an image again gives the card a new key, so what was stored on it can no longer be read. On the console, <code>fs key</code> shows the card\'s key status and <code>fs key reset CONFIRM</code> starts the card over with a new key at the next reboot, erasing what it stored.</p>\n</section>\n'
         '<section>\n<h2>Tiers</h2>\n<table>\n<thead><tr><th>Tier</th><th>Meaning</th></tr></thead>\n<tbody>\n'
-        '<tr><td>Official</td><td>Built by project CI from a release tag</td></tr>\n'
+        '<tr><td>Official</td><td>Built by the project from a release tag, by CI or by a maintainer</td></tr>\n'
         '<tr><td>Verified community</td><td>A maintainer rebuilt it from the author\'s recipe and the checksum matched, or the author has merged contributions to the project</td></tr>\n'
         '<tr><td>Unverified community</td><td>Passes the automated checks only</td></tr>\n</tbody>\n</table>\n</section>\n')
     if not manifests:
@@ -596,7 +607,7 @@ def images_body(manifests):
                 f'<td>{_e(m["base_version"])}</td>'
                 f'<td>{an} (<a href="https://github.com/{gh}">@{gh}</a>)</td>'
                 f'<td><code>{_e(m["sha256"])}</code></td>'
-                f'<td><a href="{_e(m["download_url"])}">Image</a><br><a href="{_e(m["source_url"])}">Source</a></td></tr>')
+                f'<td>{_image_links(m)}<br><a href="{_e(m["source_url"])}">Source</a></td></tr>')
         parts.append(f'<section id="{slug}">\n<h2>{_e(BOARD_NAMES[slug])}</h2>\n<p>Board status: {_e(BOARD_STATUS[slug])}.</p>\n<table>\n<thead><tr><th>Image</th><th>Tier</th><th>Version</th><th>Author</th><th>SHA-256</th><th>Download</th></tr></thead>\n<tbody>\n'
                      + "\n".join(rows) + '\n</tbody>\n</table>\n</section>\n')
     return "".join(parts)

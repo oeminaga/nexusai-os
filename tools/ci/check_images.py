@@ -108,6 +108,16 @@ def validate_manifest(data: dict, path: str) -> list[str]:
             and data["download_url"] == f"{COMMUNITY_HOSTED}{data['board']}-{data['name']}.img"
             and _under(data["download_url"], COMMUNITY_HOSTED)):
         errs.append(f"{path}: tier 'verified' requires the image to be hosted on the community-images release as <board>-<name>.img")
+    # A file larger than GitHub's 2 GiB asset limit is hosted as `parts`, in
+    # order; `size` and `sha256` describe the joined file (2026-12-21).
+    if "parts" in data:
+        parts_ = data["parts"]
+        if not (isinstance(parts_, list) and len(parts_) >= 2
+                and all(_under(u, PROJECT_RELEASES) for u in parts_)
+                and len(set(parts_)) == len(parts_)):
+            errs.append(f"{path}: 'parts' must list two or more distinct URLs on the project releases")
+        elif data["download_url"] != parts_[0]:
+            errs.append(f"{path}: 'download_url' must be the first of 'parts'")
     if "featured" in data:
         if not isinstance(data["featured"], bool):
             errs.append(f"{path}: 'featured' must be true or false")
