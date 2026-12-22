@@ -1,0 +1,62 @@
+[
+ {
+  "board": "orangepi-5-plus",
+  "tier": "official",
+  "models": true,
+  "version": "v0.1.2",
+  "created": "2026-12-21",
+  "size": 14734935444,
+  "sha256": "a373c7d1b0b86cddcb2697b6c106e8e7a924c0f160a4ff9bbb4296446f7d129c",
+  "urls": [
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-aa",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-ab",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-ac",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-ad",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-ae",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-af",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-ag",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-full-v0.1.2.img.xz.part-ah"
+  ]
+ },
+ {
+  "board": "orangepi-5-plus",
+  "tier": "official",
+  "models": false,
+  "version": "v0.1.2",
+  "created": "2026-12-21",
+  "size": 5090216,
+  "sha256": "1fbf3f563efd4e3f225c8c4bd503c986e80aa96e4d2dcaf3d41bebb5a3c4158a",
+  "urls": [
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5-plus-v0.1.2.img.xz"
+  ]
+ },
+ {
+  "board": "orangepi-5b",
+  "tier": "official",
+  "models": true,
+  "version": "v0.1.2",
+  "created": "2026-12-21",
+  "size": 11933298232,
+  "sha256": "d539aee6ba8d1acb3ad7bcf5db13b25ebbad914af210aa859f99a7e0de325c0d",
+  "urls": [
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-full-v0.1.2.img.xz.part-aa",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-full-v0.1.2.img.xz.part-ab",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-full-v0.1.2.img.xz.part-ac",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-full-v0.1.2.img.xz.part-ad",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-full-v0.1.2.img.xz.part-ae",
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-full-v0.1.2.img.xz.part-af"
+  ]
+ },
+ {
+  "board": "orangepi-5b",
+  "tier": "official",
+  "models": false,
+  "version": "v0.1.2",
+  "created": "2026-12-21",
+  "size": 3867364,
+  "sha256": "13bafd5643333c450dd59da732671e1f9dadbeb1eb67f20b8e6685161ab08ffd",
+  "urls": [
+   "https://github.com/oeminaga/nexusai-os/releases/download/v0.1.2/nexusai-orangepi-5b-v0.1.2.img.xz"
+  ]
+ }
+]

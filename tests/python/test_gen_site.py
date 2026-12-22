@@ -20,6 +20,8 @@ class GeneratorTests(unittest.TestCase):
             r = subprocess.run([sys.executable, str(GEN), "--out", td], capture_output=True, text=True, cwd=REPO)
             self.assertEqual(r.returncode, 0, r.stderr)
             made = {p.name: p.read_bytes() for p in pathlib.Path(td).glob("*.html")}
+            for name in ("images.json", "get_image.py"):
+                self.assertEqual((pathlib.Path(td) / name).read_bytes(), (SITE / name).read_bytes(), name)
         # drivers.html comes from tools/driver_catalog.py (its own check:
         # `driver_catalog.py check`), not from gen_site.py.
         committed = {p.name: p.read_bytes() for p in SITE.glob("*.html") if p.name != "drivers.html"}

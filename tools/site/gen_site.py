@@ -575,11 +575,14 @@ def images_body(manifests):
         'from a release tag. Community images are submitted by users and developers, and every entry names its author and links its source.</p>\n'
         '<p class="note"><strong>Community images are the responsibility of their authors.</strong> '
         'Check the tier of an image before you use it.</p>\n'
+        '<section id="download">\n<h2>Download with one command</h2>\n<p>The script needs Python 3 and nothing else. It fetches all parts into one file, continues after an interruption and checks the result:</p>\n'
+        '<pre><code>curl -O https://oeminaga.github.io/nexusai-os/get_image.py\npython3 get_image.py orangepi-5b --models        # or orangepi-5-plus; leave out --models for the small image</code></pre>\n'
+        '<p>On Windows, type <code>py</code> in place of <code>python3</code>. You can <a href="get_image.py">read the script</a> first.</p>\n</section>\n'
         '<section>\n<h2>Check what you download</h2>\n<pre><code>shasum -a 256 &lt;file&gt;</code></pre>\n'
         '<p>Compare the result with the SHA-256 shown for the image.</p>\n</section>\n'
         '<section>\n<h2>Write the card</h2>\n<p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>\n'
         '<pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>\n'
-        '<p>An image with the AI models is too large for one file, so it comes in parts. Download every part into one folder and join them first:</p>\n'
+        '<p>By hand: GitHub limits a file to 2 GiB, so an image with the AI models comes in parts. Download every part into one folder and join them first:</p>\n'
         '<pre><code>cat &lt;file&gt;.img.xz.part-* &gt; &lt;file&gt;.img.xz        # macOS, Linux\ncopy /b &lt;file&gt;.img.xz.part-* &lt;file&gt;.img.xz       # Windows Command Prompt</code></pre>\n'
         '<p>The SHA-256 on this page is that of the joined <code>.img.xz</code> file.</p>\n'
         '<p>The published images leave out the NPU command files, which the project does not distribute, so the AI models run on the CPU and answer more slowly than the figures on the home page.</p>\n'
@@ -711,4 +714,10 @@ pages = {
 }
 for f, (t, d, b) in pages.items():
     (OUT / f).write_text(tree_links(page(f, t, d, b)), encoding="utf-8")
+# What tools/get_image.py reads, and the script itself, served beside the page.
+(OUT / "images.json").write_text(_json.dumps([
+    {"board": m["board"], "tier": m["tier"], "models": bool(m.get("parts")), "version": m["base_version"],
+     "created": m["created"], "size": m["size"], "sha256": m["sha256"],
+     "urls": m.get("parts") or [m["download_url"]]} for m in _manifests], indent=1) + "\n", encoding="utf-8")
+(OUT / "get_image.py").write_bytes((HERE.parents[1] / "tools/get_image.py").read_bytes())
 print("wrote", len(pages))

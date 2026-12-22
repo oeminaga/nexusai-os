@@ -22,6 +22,13 @@
 <h1>Images</h1>
 <p class="lead">Ready-to-write NexusAI OS images, by board. Official images are built by the project from a release tag. Community images are submitted by users and developers, and every entry names its author and links its source.</p>
 <p class="note"><strong>Community images are the responsibility of their authors.</strong> Check the tier of an image before you use it.</p>
+<section id="download">
+<h2>Download with one command</h2>
+<p>The script needs Python 3 and nothing else. It fetches all parts into one file, continues after an interruption and checks the result:</p>
+<pre><code>curl -O https://oeminaga.github.io/nexusai-os/get_image.py
+python3 get_image.py orangepi-5b --models        # or orangepi-5-plus; leave out --models for the small image</code></pre>
+<p>On Windows, type <code>py</code> in place of <code>python3</code>. You can <a href="get_image.py">read the script</a> first.</p>
+</section>
 <section>
 <h2>Check what you download</h2>
 <pre><code>shasum -a 256 &lt;file&gt;</code></pre>
@@ -31,7 +38,7 @@
 <h2>Write the card</h2>
 <p>balenaEtcher and Raspberry Pi Imager take the <code>.img.xz</code> file as it is. On the command line:</p>
 <pre><code>xz -dc &lt;file&gt;.img.xz | sudo dd of=/dev/&lt;card&gt; bs=4M conv=fsync</code></pre>
-<p>An image with the AI models is too large for one file, so it comes in parts. Download every part into one folder and join them first:</p>
+<p>By hand: GitHub limits a file to 2 GiB, so an image with the AI models comes in parts. Download every part into one folder and join them first:</p>
 <pre><code>cat &lt;file&gt;.img.xz.part-* &gt; &lt;file&gt;.img.xz        # macOS, Linux
 copy /b &lt;file&gt;.img.xz.part-* &lt;file&gt;.img.xz       # Windows Command Prompt</code></pre>
 <p>The SHA-256 on this page is that of the joined <code>.img.xz</code> file.</p>
