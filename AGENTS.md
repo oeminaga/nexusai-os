@@ -973,7 +973,10 @@ Current release state: **release gate open**. See
     `new|prove|build-rattle-app`, skill `nexusai-rattle`.
     Examples `tally|speed|guess|notes|readings|peak` (`peak` has a contract and
     a proof; `make rattle-examples`), pushed
-    to a board with `nxdev app push`; they are not embedded in images.
+    to a board with `nxdev app push`; since 2026-12-22 images with
+    `example-apps` embed those found in `target/nxapps` (build.rs prints what
+    went in; `make flash` runs `rattle-examples-refresh` first), unsigned, so
+    `notes` and `readings` still need a manifest.
     `make rattle-build APP=examples/rattleapps/tally`, `make test-rattle-host`
     (no Docker), `make test-rattle-app` (Docker, not in test-qemu-ci); guide
     `docs/development/rattle-apps.md`.

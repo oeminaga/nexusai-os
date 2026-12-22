@@ -22,6 +22,36 @@ def _py_names():
     return sorted(n for n in os.listdir(root) if os.path.isfile(os.path.join(root, n, "main.py")))
 
 
+# Rattle example -> (arguments, what it prints).  `guess` waits for a key, so
+# it is only looked for in `app list`; `notes` and `readings` have no manifest
+# in the image, so their files stay closed to them.
+RATTLE = {
+    "tally": ("3 4 5", "sum of squares 50"),
+    "speed": ("", "answer 17984 correct"),
+    "peak": ("3 41 7", "app: peak exited 0"),
+    "guess": None,
+    "notes": ("list", "Operation not permitted"),
+    "readings": ("", "Operation not permitted"),
+}
+
+
+def _rattle(con):
+    """They need Docker to build, so the image holds those that were in
+    target/nxapps; say which ones this run covered."""
+    built = [n for n in RATTLE if os.path.isfile(os.path.join(REPO, "target", "nxapps", n + ".wasm"))]
+    print(f"example_apps: Rattle examples in this kernel: {' '.join(built) or 'none'}")
+    listed = con.run("app list", timeout=60)
+    for name in built:
+        assert name + "  " in listed, f"{name}.wasm not seeded: {listed[-600:]}"
+        if RATTLE[name]:
+            args, want = RATTLE[name]
+            out = con.run(f"app run {name} {args}".strip(), timeout=120)
+            assert want in out, f"seeded {name}: {out[-400:]}"
+    if "readings" in built:
+        out = con.run("cat /sandbox/readings/readings.csv", timeout=60)
+        assert "08:00" in out, f"readings.csv not seeded: {out[-300:]}"
+
+
 def run(kernel, log, cpu_args):
     names = _py_names()
     assert names, "no example apps in examples/nxtools"
@@ -50,6 +80,7 @@ def run(kernel, log, cpu_args):
         assert "hello" in out, f"hello.wasm not seeded: {out[-300:]}"
         out = con.run("app run hello", timeout=120)
         assert "hello from wasm" in out, f"seeded hello did not run: {out[-400:]}"
+        _rattle(con)
         # door-alert closes by itself after 3 seconds: a seeded Python app
         # runs to its end and the console answers again.
         out = con.run("app list", timeout=60)

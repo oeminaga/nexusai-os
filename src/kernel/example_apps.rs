@@ -2,8 +2,8 @@
 //!
 //! The RK3588 images stage no file tree and default to a per-boot FS key,
 //! so an app pushed with `nxdev` is not there after a flash.  build.rs
-//! embeds the Python apps of `examples/nxtools` and the Wasm `hello` app
-//! (`generate_example_apps`); this boot hook writes each one to the place
+//! embeds the Python apps of `examples/nxtools`, the Wasm `hello` app and the
+//! Rattle examples that were built (`generate_example_apps`); this boot hook writes each one to the place
 //! `nxdev` would have put it:
 //!
 //! - `/sandbox/<name>/main.py`  -> `python run /sandbox/<name>/main.py`
@@ -242,6 +242,24 @@ pub fn boot_seed() {
             tally(seed_file(
                 &path,
                 module,
+                &mut marks,
+                &mut dirty,
+                may_replace,
+            ));
+        }
+        // A file an example reads, in the app's own folder.
+        for (name, file, body) in WASM_DATA {
+            if !WASM_APPS.iter().any(|(n, _)| n == name) {
+                continue;
+            }
+            let dir = alloc::format!("/sandbox/{name}");
+            if !ensure_dir("/sandbox") || !ensure_dir(&dir) {
+                tally(None);
+                continue;
+            }
+            tally(seed_file(
+                &alloc::format!("{dir}/{file}"),
+                body,
                 &mut marks,
                 &mut dirty,
                 may_replace,

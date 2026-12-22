@@ -5066,6 +5066,18 @@ RATTLE_EXAMPLES := tally speed guess notes readings peak
 rattle-examples: ## EXPERIMENTAL: build every Rattle example (examples/rattleapps) into target/nxapps, ready for `nxdev app push` to a board (needs Docker)
 	@for a in $(RATTLE_EXAMPLES); do $(MAKE) --no-print-directory rattle-build APP=examples/rattleapps/$$a || exit 1; done
 
+# For image builds (2026-12-22): builds only what is missing or older than its
+# source, never starts the 1.1 GB tool download and never fails the image.
+.PHONY: rattle-examples-refresh
+rattle-examples-refresh:
+	@for a in $(RATTLE_EXAMPLES); do \
+		out=$(NXAPPS_OUT)/$$a.wasm; \
+		if [ -f $$out ] && [ -z "$$(find examples/rattleapps/$$a/src tools/rattle tools/rattle_app.py -type f -newer $$out)" ]; then continue; fi; \
+		if [ -d "$${NEXUSAI_RATTLE_CACHE:-.cache/rattle}/tools" ] && $(MAKE) --no-print-directory rattle-build APP=examples/rattleapps/$$a >/dev/null 2>&1; then echo "rattle: built $$a"; \
+		elif [ -f $$out ]; then echo "rattle: $$a not rebuilt, the image gets the earlier build (start Docker, then make rattle-examples)"; \
+		else echo "rattle: $$a not built, the image goes without it (start Docker, then make rattle-examples)"; fi; \
+	done
+
 test-rattle-host: ## host: tools/rattle_app.py import checks, pins and container flags (no Docker, no network)
 	@$(PYTHON) -m pytest -q tests/python/test_rattle_app.py
 
@@ -5083,8 +5095,9 @@ test-rattle-app: ## QEMU: a Rattle program in the Wasm app sandbox - arguments, 
 	@$(PYTHON) tools/qemu_harness/run_scenario.py rattle_examples --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/rattle-examples-serial.log
 
 .PHONY: test-example-apps
-test-example-apps: ## QEMU: example apps (example-apps) are in place after boot with nothing pushed — six Python apps + Wasm hello run; boot 2 keeps an operator's replaced copy; agent origin (fault as-agent) cannot write an app's main.py or move a folder into /sandbox; fault-injection build; not in test-qemu-ci
+test-example-apps: ## QEMU: example apps (example-apps) are in place after boot with nothing pushed — the Python apps, Wasm hello and the Rattle examples built on this machine run; boot 2 keeps an operator's replaced copy; agent origin (fault as-agent) cannot write an app's main.py or move a folder into /sandbox; fault-injection build; not in test-qemu-ci
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null
+	@$(MAKE) --no-print-directory rattle-examples-refresh
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
@@ -6828,6 +6841,7 @@ flash-config-clear: ## Remove the saved `make flash` defaults
 
 flash:
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null 2>&1 || echo "flash: hello.wasm not rebuilt (rustup target add wasm32-wasip1); the image embeds an earlier build if one exists"
+	@$(MAKE) --no-print-directory rattle-examples-refresh
 	@bash scripts/flash.sh \
 		$(if $(BOARD),--board $(BOARD),) \
 		$(if $(filter 0,$(MODELS)),--no-models,) \

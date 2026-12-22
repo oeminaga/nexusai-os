@@ -2511,10 +2511,11 @@ fn is_plain_file(path: &Path) -> bool {
 /// writes each one where it is absent.
 ///
 /// - Python apps: every `examples/nxtools/<name>/main.py` (tracked sources).
-/// - Wasm apps: `target/nxapps/hello.wasm` (`make app-build`), else the
-///   example crate's own build output.  That file is an untracked build
-///   product, so the build SAYS what it embedded (sha256) or that it found
-///   none - the same contract as the font packs (SOC 2 CC8.1).
+/// - Wasm apps: `target/nxapps/<name>.wasm` for a fixed list, the Rust
+///   `hello` (`make app-build`, else the crate's own build output) and the
+///   Rattle examples (`make rattle-examples`).  They are untracked build
+///   products, so the build SAYS what it embedded (sha256) and what it did
+///   not find - the same contract as the font packs (SOC 2 CC8.1).
 fn generate_example_apps(out_dir: &Path) {
     use sha2::Digest as _;
 
@@ -2597,27 +2598,51 @@ fn generate_example_apps(out_dir: &Path) {
         }
     }
     generated.push_str("];\npub static WASM_APPS: &[(&str, &[u8])] = &[\n");
-    let candidates = [
-        manifest_dir.join("target/nxapps/hello.wasm"),
-        manifest_dir.join("examples/nxapps/hello/target/wasm32-wasip1/release/hello.wasm"),
-    ];
-    let mut wasm_note = String::from("no hello.wasm found (run `make app-build`)");
-    for path in &candidates {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-    if enabled {
-        for path in &candidates {
-            if let Ok(bytes) = std::fs::read(path) {
-                let digest = sha2::Sha256::digest(&bytes);
-                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                wasm_note = format!("hello.wasm sha256 {hex}");
-                generated.push_str(&format!(
-                    "    (\"hello\", include_bytes!({:?})),\n",
-                    path.display().to_string()
-                ));
-                break;
-            }
+    // Fixed names, so nothing else that lies in target/nxapps gets in.  The
+    // Rattle examples (2026-12-22) need Docker to build: one that is not
+    // there is left out and named in the note.
+    let mut wasm_note: Vec<String> = Vec::new();
+    for name in [
+        "hello", "tally", "speed", "guess", "notes", "readings", "peak",
+    ] {
+        let mut candidates = vec![manifest_dir.join(format!("target/nxapps/{name}.wasm"))];
+        if name == "hello" {
+            candidates.push(
+                manifest_dir.join("examples/nxapps/hello/target/wasm32-wasip1/release/hello.wasm"),
+            );
         }
+        for path in &candidates {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+        if !enabled {
+            continue;
+        }
+        let found = candidates
+            .iter()
+            .filter(|p| is_plain_file(p))
+            .find_map(|p| std::fs::read(p).ok().map(|bytes| (p, bytes)));
+        let Some((path, bytes)) = found else {
+            wasm_note.push(format!("{name} not built"));
+            continue;
+        };
+        let digest = sha2::Sha256::digest(&bytes);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        wasm_note.push(format!("{name}.wasm sha256 {hex}"));
+        generated.push_str(&format!(
+            "    ({name:?}, include_bytes!({:?})),\n",
+            path.display().to_string()
+        ));
+    }
+    let wasm_note = wasm_note.join(", ");
+    // The table the Rattle example `readings` reads.
+    generated.push_str("];\npub static WASM_DATA: &[(&str, &str, &[u8])] = &[\n");
+    let table = manifest_dir.join("examples/rattleapps/readings/readings.csv");
+    println!("cargo:rerun-if-changed={}", table.display());
+    if enabled && is_plain_file(&table) {
+        generated.push_str(&format!(
+            "    (\"readings\", \"readings.csv\", include_bytes!({:?})),\n",
+            table.display().to_string()
+        ));
     }
     generated.push_str("];\n");
     std::fs::write(out_dir.join("example_apps.rs"), generated).expect("write example_apps.rs");

@@ -120,6 +120,12 @@ board's own console for `guess` and for the signing keys. The
 [examples](../../examples/rattleapps/README.md) have run in QEMU, not on a board
 yet: reports are welcome.
 
+**Already in your image?** `make flash` puts the examples you have built into
+the image, so after `make rattle-examples` and a flash they are there with
+nothing to push: type `app list` at the board's console, then
+`app run tally 3 4 5`. They are unsigned, so `notes` and `readings` still need
+steps 3 and 4. To add an app to a board without flashing it, start here:
+
 **1. Build them all on your PC.**
 
 ```bash
