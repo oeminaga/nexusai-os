@@ -5097,6 +5097,17 @@ test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (
 	$(MAKE) build DEV_FEATURE=example-apps,fault-injection,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py startup_app --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/startup-app-serial.log
 
+.PHONY: test-vendor-image
+test-vendor-image: ## QEMU: the example vendor file's name, embedded app and startup app; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import sys; sys.path.insert(0, 'tools'); import vendor_image as v; v.prepare(v.load(v.EXAMPLE / 'vendor.yaml'), v.ROOT / '.state/vendor/acme')"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_BRANDING_FILE=$(CURDIR)/.state/vendor/acme/branding.yaml \
+	NEXUSAI_VENDOR_APPS_DIR=$(CURDIR)/examples/vendor-image/apps NEXUSAI_STARTUP_APP=acme-welcome \
+	$(MAKE) build DEV_FEATURE=wasm-apps,example-apps DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py vendor_image --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/vendor-image-serial.log
+
 .PHONY: test-user-admin
 test-user-admin: ## QEMU: device users — bootstrap admin, TOTP confirm, --by add, refusals (bad creds, last admin, replay), no secret in console.log; boot 2: users persisted
 	@mkdir -p $(STATE_DIR)
@@ -7742,6 +7753,17 @@ NEXUSAI_5B_FULL_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5b-full.img
 # The single-core llm / moe recipes and the "-smp" / "-bl31" names were
 # removed the same day: `image-orangepi-5b` is the kernel-only image and
 # `image-orangepi-5b-llm` the dense-only one, both 8-core.
+# Vendor images (2026-12-21): one vendor.yaml (brand, logo, apps, startup app,
+# models, network) -> dist/vendor/<vendor>-<board>-<version>.img.  Runs the
+# image recipes below; guide docs/deployment/VENDOR_IMAGES.md.
+.PHONY: vendor-new vendor-check vendor-image
+vendor-new: ## Start a vendor image: copies the example to VENDOR=<new folder>
+	@$(PYTHON) tools/vendor_image.py new "$(VENDOR)"
+vendor-check: ## Check VENDOR=<vendor.yaml> without building
+	@$(PYTHON) tools/vendor_image.py check "$(VENDOR)"
+vendor-image: ## Build the branded board image described by VENDOR=<vendor.yaml>
+	@$(PYTHON) tools/vendor_image.py build "$(VENDOR)"
+
 .PHONY: image-orangepi-5b-full image-orangepi-5b-nomodels
 image-orangepi-5b-nomodels: image-orangepi-5b ## Orange Pi 5B kernel-only image (no model packs) for driver and board work
 

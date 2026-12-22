@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vendor images - NexusAI OS</title>
+<meta name="description" content="Build a NexusAI OS image with your own name, logo, app, models and network settings.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Vendor images - NexusAI OS">
+<meta property="og:description" content="Build a NexusAI OS image with your own name, logo, app, models and network settings.">
+<link rel="icon" href="logo-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css?v=2a241cfa06">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="wrap">
+<a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="28" height="28"> NexusAI OS</a>
+<nav aria-label="Main"><a href="features.html">Features</a><a href="kernel.html">Kernel</a><a href="get-started.html">Get started</a><a href="drivers.html">Drivers</a><a href="images.html">Images</a><a href="vendors.html" aria-current=page>Vendors</a><a href="medical.html">Medical protocols</a><a href="roadmap.html">Roadmap</a><a href="status.html">Status</a><a href="contribute.html">Community</a></nav>
+</div></header>
+<main class="wrap" id="main">
+
+<h1>Put your product on NexusAI OS</h1>
+<p class="lead">Your name, your logo, your app, your choice of AI models. One file describes the image; one command builds it for the Orange Pi 5B or the Orange Pi 5 Plus.</p>
+
+<section>
+<h2>What you can make your own</h2>
+<div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
+<thead><tr><th>Part</th><th>What you choose</th></tr></thead>
+<tbody>
+<tr><td>Name and logo</td><td>What people see at boot, in the console, over SSH and in the browser</td></tr>
+<tr><td>Startup app</td><td>Your own Python app, built into the image, opens by itself after boot</td></tr>
+<tr><td>AI models</td><td>None for a small image, the project's models, or your own model packs</td></tr>
+<tr><td>Network</td><td>Automatic or fixed address; Wi-Fi on the Orange Pi 5 Plus</td></tr>
+</tbody>
+</table></div>
+</section>
+
+<section>
+<h2>One file</h2>
+<pre><code>vendor: acme
+version: "1.0.0"
+board: orangepi-5b
+brand:
+  name: Acme Station
+  company: Acme GmbH
+  logo: logo.png
+apps: apps
+startup_app: acme-welcome
+models: [chat, planner, speech]
+network:
+  address: 192.168.50.2/24</code></pre>
+</section>
+
+<section>
+<h2>Two ways to get your image</h2>
+<h3>Build it yourself</h3>
+<pre><code>make vendor-new VENDOR=my-product                  # start from a working example
+make vendor-check VENDOR=my-product/vendor.yaml    # find mistakes before building
+make vendor-image VENDOR=my-product/vendor.yaml    # build the image</code></pre>
+<p>Set up the tools with <a href="get-started.html">Get started</a>, then follow the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/VENDOR_IMAGES.md">vendor image guide</a>. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/vendor-image/vendor.yaml">example file</a> explains every setting.</p>
+<h3>Ask us to build it</h3>
+<p>Prefer not to run a build? <a href="https://github.com/oeminaga/nexusai-os/issues/new?title=Vendor%20image%20request">Open a request</a> with your board and what you want to change, and we will discuss it with you. Requests are public: leave out passwords, private files and anything confidential.</p>
+</section>
+
+<section>
+<h2>Before you ship</h2>
+<ul>
+<li><strong>Try it on your board.</strong> The example has been built for the Orange Pi 5B and its settings checked in QEMU. No vendor image has been started on a board yet.</li>
+<li><strong>Every card makes its own file-system key</strong> at first boot. A Wi-Fi password you put in the file is readable in the image, so keep that image private.</li>
+<li><strong>Open source.</strong> NexusAI OS is GPL-2.0-only: when you pass on an image or a device, offer the matching source with it. Each build records the exact version it came from.</li>
+<li><strong>Your product, your approval.</strong> NexusAI OS is pre-production software and not a certified medical device. You are responsible for the safety and approval of what you build on it. See <a href="status.html">Release status</a>.</li>
+</ul>
+</section>
+
+</main>
+<footer><div class="wrap">
+<div class="fcols">
+<div class="fbrand"><a class="brand" href="index.html"><img src="logo-mark.svg" alt="" width="24" height="24"> NexusAI OS</a>
+<p>An open-source operating system for medical devices and edge AI.</p>
+<p><a href="https://github.com/oeminaga/nexusai-os">GitHub</a></p></div>
+<nav aria-label="Project"><h2>Project</h2><ul>
+<li><a href="features.html">Features</a></li>
+<li><a href="vendors.html">Vendor images</a></li>
+<li><a href="roadmap.html">Roadmap</a></li>
+<li><a href="status.html">Release status</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CHANGELOG.md">Changelog</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os">Source code</a></li>
+</ul></nav>
+<nav aria-label="Community"><h2>Community</h2><ul>
+<li><a href="contribute.html">Contribute</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/discussions">Discussions</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SUPPORT.md">Getting help</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/GOVERNANCE.md">Governance</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></li>
+</ul></nav>
+<nav aria-label="Legal"><h2>Legal</h2><ul>
+<li><a href="legal.html">Terms and notices</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/LICENSE">License (GPL-2.0-only)</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/NOTICE">Notice</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/THIRD_PARTY.md">Third-party licenses</a></li>
+<li><a href="https://github.com/oeminaga/nexusai-os/blob/main/SECURITY.md">Report a vulnerability</a></li>
+</ul></nav>
+</div>
+<p class="fine">Copyright (C) AI VOBIS LLC and Okyaz Eminaga. NexusAI OS is free software under GPL-2.0-only, provided without warranty. It is not certified as a medical device; integrators are responsible for the safety and regulatory status of products built on it. <a href="legal.html">Terms and notices</a>.</p>
+</div></footer>
+</body>
+</html>

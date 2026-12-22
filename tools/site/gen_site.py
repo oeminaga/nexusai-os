@@ -37,7 +37,7 @@ def tree_links(html):
         rel = m.group(1)
         return f'href="{RT}{rel}' if (REPO_DIR / rel.split("#")[0].rstrip("/")).is_dir() else m.group(0)
     return re.sub(r'href="' + re.escape(R) + r'([^"#?]*)', fix, html)
-NAV = [("features.html", "Features"), ("kernel.html", "Kernel"), ("get-started.html", "Get started"), ("drivers.html", "Drivers"), ("images.html", "Images"), ("medical.html", "Medical protocols"), ("roadmap.html", "Roadmap"), ("status.html", "Status"), ("contribute.html", "Community")]
+NAV = [("features.html", "Features"), ("kernel.html", "Kernel"), ("get-started.html", "Get started"), ("drivers.html", "Drivers"), ("images.html", "Images"), ("vendors.html", "Vendors"), ("medical.html", "Medical protocols"), ("roadmap.html", "Roadmap"), ("status.html", "Status"), ("contribute.html", "Community")]
 
 def wrap_tables(html):
     """A wide table scrolls inside its own focusable region.  The table itself
@@ -78,6 +78,7 @@ def page(fname, title, desc, body):
 <p><a href="{GH}">GitHub</a></p></div>
 <nav aria-label="Project"><h2>Project</h2><ul>
 <li><a href="features.html">Features</a></li>
+<li><a href="vendors.html">Vendor images</a></li>
 <li><a href="roadmap.html">Roadmap</a></li>
 <li><a href="status.html">Release status</a></li>
 <li><a href="{R}CHANGELOG.md">Changelog</a></li>
@@ -626,6 +627,61 @@ for _slug in {m["board"] for m in _manifests}:
     get_started = "\n".join(_lines)
 
 
+vendors = f"""
+<h1>Put your product on NexusAI OS</h1>
+<p class="lead">Your name, your logo, your app, your choice of AI models. One file describes the image; one command builds it for the Orange Pi 5B or the Orange Pi 5 Plus.</p>
+
+<section>
+<h2>What you can make your own</h2>
+<table>
+<thead><tr><th>Part</th><th>What you choose</th></tr></thead>
+<tbody>
+<tr><td>Name and logo</td><td>What people see at boot, in the console, over SSH and in the browser</td></tr>
+<tr><td>Startup app</td><td>Your own Python app, built into the image, opens by itself after boot</td></tr>
+<tr><td>AI models</td><td>None for a small image, the project's models, or your own model packs</td></tr>
+<tr><td>Network</td><td>Automatic or fixed address; Wi-Fi on the Orange Pi 5 Plus</td></tr>
+</tbody>
+</table>
+</section>
+
+<section>
+<h2>One file</h2>
+<pre><code>vendor: acme
+version: "1.0.0"
+board: orangepi-5b
+brand:
+  name: Acme Station
+  company: Acme GmbH
+  logo: logo.png
+apps: apps
+startup_app: acme-welcome
+models: [chat, planner, speech]
+network:
+  address: 192.168.50.2/24</code></pre>
+</section>
+
+<section>
+<h2>Two ways to get your image</h2>
+<h3>Build it yourself</h3>
+<pre><code>make vendor-new VENDOR=my-product                  # start from a working example
+make vendor-check VENDOR=my-product/vendor.yaml    # find mistakes before building
+make vendor-image VENDOR=my-product/vendor.yaml    # build the image</code></pre>
+<p>Set up the tools with <a href="get-started.html">Get started</a>, then follow the <a href="{R}docs/deployment/VENDOR_IMAGES.md">vendor image guide</a>. The <a href="{R}examples/vendor-image/vendor.yaml">example file</a> explains every setting.</p>
+<h3>Ask us to build it</h3>
+<p>Prefer not to run a build? <a href="https://github.com/oeminaga/nexusai-os/issues/new?title=Vendor%20image%20request">Open a request</a> with your board and what you want to change, and we will discuss it with you. Requests are public: leave out passwords, private files and anything confidential.</p>
+</section>
+
+<section>
+<h2>Before you ship</h2>
+<ul>
+<li><strong>Try it on your board.</strong> The example has been built for the Orange Pi 5B and its settings checked in QEMU. No vendor image has been started on a board yet.</li>
+<li><strong>Every card makes its own file-system key</strong> at first boot. A Wi-Fi password you put in the file is readable in the image, so keep that image private.</li>
+<li><strong>Open source.</strong> NexusAI OS is GPL-2.0-only: when you pass on an image or a device, offer the matching source with it. Each build records the exact version it came from.</li>
+<li><strong>Your product, your approval.</strong> NexusAI OS is pre-production software and not a certified medical device. You are responsible for the safety and approval of what you build on it. See <a href="status.html">Release status</a>.</li>
+</ul>
+</section>
+"""
+
 pages = {
  "index.html": ("NexusAI OS", "AI Operating System for Medical Devices and Edge AI. Open source.", index2),
  "features.html": ("Features - NexusAI OS", "Everything NexusAI OS does, with a maturity label on each feature.", features),
@@ -634,6 +690,7 @@ pages = {
  "medical.html": ("Medical protocols - NexusAI OS", "Security model, medical protocol listeners and their limits, compliance documentation.", medical),
  "roadmap.html": ("Roadmap - NexusAI OS", "What is still open, and how to request a feature.", roadmap),
  "images.html": ("Images - NexusAI OS", "NexusAI OS board images: official and community.", images),
+ "vendors.html": ("Vendor images - NexusAI OS", "Build a NexusAI OS image with your own name, logo, app, models and network settings.", vendors),
  "status.html": ("Release status - NexusAI OS", "What is verified and what remains before production deployments.", status),
  "contribute.html": ("Community - NexusAI OS", "How to contribute to NexusAI OS.", contribute),
  "legal.html": ("Terms and notices - NexusAI OS", "License, warranty, regulatory status, third-party terms and how to report a vulnerability.", legal),

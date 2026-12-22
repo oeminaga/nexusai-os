@@ -1,0 +1,30 @@
+# One file describes your image. Check it:  make vendor-check VENDOR=<this file>
+# Build it:                                 make vendor-image VENDOR=<this file>
+vendor: acme              # short name: a-z, 0-9, '-'; used in the file name and the prompt
+version: "1.0.0"          # the version of YOUR image
+board: orangepi-5b        # orangepi-5b or orangepi-5-plus
+
+brand:
+  name: Acme Station      # shown at boot, in the console, over SSH and in the browser
+  company: Acme GmbH      # the line below the name at boot
+  model: AS-1
+  logo: logo.png          # square picture, 128x128 or larger; leave out for the project logo
+
+apps: apps                # folder with one sub-folder per app, each with a main.py
+startup_app: acme-welcome # opens by itself after boot; any key in the first 5 s cancels
+
+# No models: the image stays small. To include some, name them:
+# models: [chat, planner, coder, speech, olmoe-2bit]
+# or give your own pack files:
+# models:
+#   chat: packs/my-model.nxllm
+#   planner: default
+
+# Without this block the device asks the network for an address (DHCP).
+# network:
+#   address: 192.168.50.2/24
+#   gateway: 192.168.50.1
+#   dns: 192.168.50.1
+#   wifi:                              # Orange Pi 5 Plus only
+#     ssid: AcmeShop
+#     password_file: wifi-password.txt # stored readable in the image: keep both private
