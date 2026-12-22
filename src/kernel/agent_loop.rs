@@ -265,7 +265,9 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
     let mut read_only = alloc::vec![false; n];
     // Made already, but before its needs had passed: not run again.
     let mut made = alloc::vec![false; n];
-    for r in records {
+    // Index of the record that did the step, to compare the order.
+    let mut at = alloc::vec![0usize; n];
+    for (t, r) in records.iter().enumerate() {
         let ran = r.end == StepEnd::Ok || is_failure(r.end);
         if !ran {
             continue;
@@ -276,9 +278,19 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
             if let Some(i) = step {
                 done[i] = true;
                 read_only[i] = !changing;
+                at[i] = t;
             } else if changing {
                 if let Some(i) = (0..n).find(|&i| !done[i] && !made[i] && r.cmd == proposed[i]) {
                     made[i] = true;
+                    at[i] = t;
+                }
+            }
+        } else if !changing {
+            // The newest result counts: a check that fails now takes back
+            // its earlier pass.
+            for k in 0..n {
+                if read_only[k] && proposed[k] == r.cmd {
+                    done[k] = false;
                 }
             }
         }
@@ -299,15 +311,27 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
     }
     // A change already made counts for the steps behind it only once its
     // own needs have passed; one pass per step covers the longest chain.
+    // Not when a change it waits for came after it: it was made without
+    // that change, so the steps behind it stay blocked.
     for _ in 0..n {
         for i in 0..n {
-            if made[i] && met(&done, i) {
+            let too_early = || {
+                let before = needed_by(needs, n, i);
+                (0..n).any(|k| before[k] && !read_only[k] && at[k] > at[i])
+            };
+            if made[i] && !done[i] && met(&done, i) && !too_early() {
                 done[i] = true;
             }
         }
     }
+    // Ready = everything it waits for, through the whole chain, holds NOW:
+    // a check behind a finished step can have become stale since.
+    let ready = |i: usize| {
+        let before = needed_by(needs, n, i);
+        met(&done, i) && (0..n).all(|k| !before[k] || done[k])
+    };
     (0..n)
-        .filter(|&i| !done[i] && !made[i] && !given_up(records, proposed[i]) && met(&done, i))
+        .filter(|&i| !done[i] && !made[i] && !given_up(records, proposed[i]) && ready(i))
         .collect()
 }
 

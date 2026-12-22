@@ -90199,6 +90199,51 @@ mod agent_loop_tests {
         assert_eq!(step_remaining(&recs, &plan, &needs), vec![2]);
     }
 
+    /// Security review of 43b640ed, 2026-12-21.
+    #[test]
+    fn readiness_reads_the_whole_chain_and_the_newest_result() {
+        let mk = |cmd: &str, tier: Tier, end: StepEnd, round: u8| {
+            let mut r = rec(cmd, end, round);
+            r.tier = tier;
+            r
+        };
+        let ro = |c: &str, e: StepEnd, n: u8| mk(c, Tier::Advisory, e, n);
+        let ch = |c: &str, n: u8| mk(c, Tier::Staged, StepEnd::Ok, n);
+        let none: &[u32] = &[];
+        // check -> prep -> commit; an unlisted change makes the check behind
+        // the finished prep stale, whichever way round the plan is listed.
+        let mut recs = vec![ro("check", StepEnd::Ok, 1), ch("prep", 2), ch("other", 3)];
+        let up = ["check", "prep", "commit"];
+        let down = ["commit", "prep", "check"];
+        let (un, dn): ([&[u32]; 3], [&[u32]; 3]) = ([none, &[0], &[1]], [&[1], &[2], none]);
+        assert_eq!(step_remaining(&recs, &up, &un), vec![0]);
+        assert_eq!(step_remaining(&recs, &down, &dn), vec![2]);
+        recs.push(ro("check", StepEnd::Failed, 4));
+        recs.push(ro("check", StepEnd::Failed, 5));
+        assert!(!step_remaining(&recs, &up, &un).contains(&2));
+        assert!(!step_remaining(&recs, &down, &dn).contains(&0));
+        // The newest result of a check counts.
+        let recs = vec![ro("check", StepEnd::Ok, 1), ro("check", StepEnd::Failed, 2)];
+        assert_eq!(
+            step_remaining(&recs, &["check", "commit"], &[none, &[0]]),
+            vec![0]
+        );
+        // commit was made before the change it should have waited for: not
+        // repeated, and push does not go out on it.
+        let recs = vec![ch("commit", 1), ch("prep", 2)];
+        assert_eq!(
+            step_remaining(&recs, &["prep", "commit", "push"], &[none, &[0], &[1]]),
+            Vec::<usize>::new()
+        );
+        // Two changes that declare the same check: the plan asks for one
+        // check, so the second does not wait for another.
+        let recs = vec![ro("check", StepEnd::Ok, 1), ch("change", 2)];
+        assert_eq!(
+            step_remaining(&recs, &["check", "change", "commit"], &[none, &[0], &[0]]),
+            vec![2]
+        );
+    }
+
     #[test]
     fn one_yes_covers_one_run_of_a_changing_step() {
         let mut s = st(Mode::Step, 2, vec![]);
