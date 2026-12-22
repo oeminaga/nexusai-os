@@ -19,7 +19,8 @@
 
 ## Apps, Workflows And Drivers
 - To create, change or deploy an app (`examples/nxtools/`, `examples/nxapps/`), read and follow `.agents/skills/nexusai-app/SKILL.md`.
-- Other guided tasks: `.agents/skills/nexusai-workflow/SKILL.md` (workflows, packages), `.agents/skills/nexusai-rattle/SKILL.md` (Rattle apps), `.agents/skills/nexusai-os-dev/SKILL.md` (kernel, drivers).
+- To create, build or deploy a loadable driver (`examples/nxdrivers/`), read and follow `.agents/skills/nexusai-driver/SKILL.md`.
+- Other guided tasks: `.agents/skills/nexusai-workflow/SKILL.md` (workflows, packages), `.agents/skills/nexusai-rattle/SKILL.md` (Rattle apps), `.agents/skills/nexusai-os-dev/SKILL.md` (kernel).
 
 ## Review Notes
 - `docs/CODE_REVIEW_REPORT.md` is a historical deep review. Verify each finding against current code before acting because several high-priority items have already been fixed.

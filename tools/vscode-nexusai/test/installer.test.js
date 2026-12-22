@@ -11,7 +11,7 @@ const ROOT = path.resolve(__dirname, '..', '..', '..');
 const INSTALLER = path.join(ROOT, 'tools', 'install_dev_tools.py');
 const SKILLS = path.join(ROOT, '.agents', 'skills');
 const NAMES = [
-  'nexusai-os-dev', 'nexusai-app', 'nexusai-rattle', 'nexusai-vision-gui', 'nexusai-workflow', 'nxss-sensor',
+  'nexusai-os-dev', 'nexusai-app', 'nexusai-driver', 'nexusai-rattle', 'nexusai-vision-gui', 'nexusai-workflow', 'nxss-sensor',
 ];
 
 function home(t) {

@@ -87,6 +87,7 @@ that counts visitors` in Claude Code or `$nexusai-app ...` in Codex:
 | Skill | Use it to |
 | --- | --- |
 | `nexusai-app` | create, change, check and deploy a MicroPython or Rust app |
+| `nexusai-driver` | create, build, sign and deploy a C or Rust driver |
 | `nexusai-vision-gui` | write a window with the detector's AI layers |
 | `nexusai-workflow` | write workflow files and agent packages |
 | `nexusai-rattle` | write and prove a Rattle app |

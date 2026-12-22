@@ -1638,7 +1638,7 @@ Current release state: **release gate open**. See
   validates and packs it (`make lint-agentic`); `build.rs` embeds the archive
   (pin with `AGENTIC_SEED_SHA256`). Names are capped at 24 chars (EFS2 32-byte
   path components). `.agents/skills/` next to it holds host-side developer
-  skills, not device data (apps: `nexusai-app`; each has a pointer in
+  skills, not device data (apps: `nexusai-app`, drivers: `nexusai-driver`; each has a pointer in
   `.claude/skills/`, and `tools/install_dev_tools.py` `SKILL_NAMES` installs
   them for Claude Code, Codex and Kimi).
 - `boot/rk3588-skeleton/` — **separate crate** (excluded from the workspace):

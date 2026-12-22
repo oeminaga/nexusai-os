@@ -54,78 +54,21 @@ OpenSSH. `nxdrv` packaging/signing needs Python `cryptography`; the repository
 5. Run the matching end-to-end QEMU target when available. Do not call a
    board path board-verified without actual board evidence.
 
-## Create an EL0 I2C driver
+## Loadable drivers
 
-Use this for a sandboxed one-shot probe whose I2C transfers are mediated and
-scope-checked by the kernel:
+To create, build, sign, deploy or debug a loadable driver (C or Rust,
+`examples/nxdrivers/`, `.nxdrv`), read and follow
+`.agents/skills/nexusai-driver/SKILL.md`. Native EL1 modules are
+fully privileged kernel code, not a sandbox.
 
-```bash
-node tools/vscode-nexusai/src/cli.js new-driver \
-  --name my-probe --kind el0-i2c --bus virtual0 --address 0x48 \
-  --script-id 40 --version 1
-```
+## Reach a device only with confirmation
 
-Use `virtual0` only for the QEMU fixture. For hardware, use the enabled bus
-and actual 7-bit address. Then edit `driver.c`: set the device-ID register and
-expected ID, and implement the required transactions. Keep
-`nexusai-driver.json` and the C binding synchronized.
-
-Build without deploying:
-
-```bash
-node tools/vscode-nexusai/src/cli.js build-driver --name my-probe
-```
-
-The CLI refuses invalid names, bus/address ranges, script IDs outside 32..63,
-and overwrites. Artifacts go to `target/nxdrivers/<project_directory>/`.
-
-## Create a native EL1 driver
-
-Native EL1 code is **fully privileged kernel code, not a sandbox**. It can
-corrupt memory, hang the device, and bypass process isolation. Create it only
-when the user requested native resident/IRQ behavior. State this risk and use
-the operator-reviewed driver-key process. Do not substitute an application
-signing key.
-
-```bash
-node tools/vscode-nexusai/src/cli.js new-driver \
-  --name my-native --kind native-el1 --bus gic --address 27 \
-  --script-id 45 --version 1 --resident --irq
-```
-
-`--resident` and `--irq` are independently selectable, but at least one is
-required. Build with `build-driver`. Remove a live native module before an
-upgrade; live replacement is refused.
-
-## Sign and deploy only with confirmation
-
-Local build and test commands are safe to run. Signing uses an operator-owned
-private-key **path**; never read, print, copy, or commit the key contents.
-
-```bash
-node tools/vscode-nexusai/src/cli.js sign-driver \
-  --name my-probe --key /path/to/operator-ed25519.pem
-```
-
-After every package change, sign again and increase the manifest version for
-an upgrade. Before any real device installation, confirm the target host and
-the exact package with the user. An explicit deployment command from the user
-is that confirmation; otherwise ask. Never enable `--insecure` except for an
-explicit isolated-lab request.
-
-Deploy through the authenticated, host-key-checked `nxdev` path, with global
-options before the subcommand:
-
-```bash
-python3 tools/nxdev.py --host 127.0.0.1 --port 2222 --user admin \
-  --identity /path/to/admin_key --known-hosts /path/to/known_hosts \
-  driver push my-probe target/nxdrivers/my_probe/my-probe.nxdrv \
-  --manifest target/nxdrivers/my_probe/my-probe.nsmf
-```
-
-For MicroPython, use `nxdev tool push <name> <file-or-directory> --run`.
-Uploads are read back and verified by default. Do not bypass signatures,
-`hw-bus` scope, enabled-bus ownership, filesystem ACLs, RBAC, or audit logging.
+Confirm the target host with the user before any change to a device; an
+explicit deployment command is that confirmation. Use the authenticated,
+host-key-checked `tools/nxdev.py`, never `--insecure` except for an explicit
+isolated-lab request, and never read, print, copy or commit a private key. Do
+not bypass signatures, `hw-bus` scope, enabled-bus ownership, filesystem ACLs,
+RBAC, or audit logging.
 
 ## Apps
 

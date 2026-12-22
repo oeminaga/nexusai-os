@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Drivers"
+  short_description: "Create, build, sign and deploy a loadable C or Rust driver for NexusAI OS."
+  default_prompt: "Create the requested NexusAI OS driver, build it with build-driver, and sign or deploy only after confirmation."
+policy:
+  allow_implicit_invocation: true

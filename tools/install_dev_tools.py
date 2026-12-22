@@ -21,6 +21,7 @@ SKILLS_ROOT = ROOT / ".agents" / "skills"
 SKILL_NAMES = (
     "nexusai-os-dev",
     "nexusai-app",
+    "nexusai-driver",
     "nexusai-rattle",
     "nexusai-vision-gui",
     "nexusai-workflow",

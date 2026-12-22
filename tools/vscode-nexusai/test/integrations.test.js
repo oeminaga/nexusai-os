@@ -124,10 +124,31 @@ test('the app skill reaches Codex, Kimi, Claude Code and Copilot with the same r
 });
 
 test('Claude Code has an entry for every device-development skill', () => {
-  for (const name of ['nexusai-app', 'nexusai-vision-gui', 'nxss-sensor']) {
+  for (const name of ['nexusai-app', 'nexusai-driver', 'nexusai-vision-gui', 'nxss-sensor']) {
     const claude = frontmatter(path.join(ROOT, '.claude', 'skills', name, 'SKILL.md'));
     assert.match(claude, new RegExp(`^name: ${name}$`, 'm'));
     assert.ok(claude.includes(`.agents/skills/${name}/SKILL.md`));
     assert.match(claude, /\$ARGUMENTS/);
   }
+});
+
+test('the driver skill reaches Codex, Kimi, Claude Code and Copilot with the same rules', () => {
+  const canonical = path.join(ROOT, '.agents', 'skills', 'nexusai-driver', 'SKILL.md');
+  const skill = frontmatter(canonical);
+  assert.match(skill, /^name: nexusai-driver$/m);
+  for (const command of ['new-driver', 'build-driver', 'sign-driver', 'driver push', 'make test-nxdrv']) {
+    assert.ok(skill.includes(command), command);
+  }
+  assert.match(skill, /fully privileged kernel code, not a sandbox/);
+  assert.match(skill, /Never guess them/);
+  assert.match(skill, /never read, print, copy or commit the key/);
+  assert.match(skill, /confirm the target host/);
+  assert.doesNotMatch(skill, /\$[0-9]/, 'Kimi expands $0..$9 inside skill bodies');
+  for (const [, file] of skill.matchAll(/`((?:docs|examples|include|src|\.agents)\/[^`<>\s]+)`/g)) {
+    assert.ok(fs.existsSync(path.join(ROOT, file)), file);
+  }
+  assert.ok(fs.existsSync(path.join(path.dirname(canonical), 'agents', 'openai.yaml')));
+  assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-driver\/SKILL\.md/);
+  assert.match(fs.readFileSync(path.join(ROOT, '.github', 'copilot-instructions.md'), 'utf8'), /nexusai-driver\/SKILL\.md/);
+  assert.match(fs.readFileSync(path.join(KIMI, 'commands', 'new-driver.md'), 'utf8'), /nexusai-driver\/SKILL\.md/);
 });

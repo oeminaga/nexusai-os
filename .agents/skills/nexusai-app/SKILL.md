@@ -17,7 +17,7 @@ checked on the host and pushed to a device over SSH. No OS rebuild is needed.
 | Contracts with machine-checked proofs | Rattle app | `.agents/skills/nexusai-rattle/SKILL.md` |
 | A list of existing device tools run in order, or a configured agent | Workflow or package | `.agents/skills/nexusai-workflow/SKILL.md` |
 | Detector boxes or masks over a picture | MicroPython app from `vision_overlay` | this file and `.agents/skills/nexusai-vision-gui/SKILL.md` |
-| A new bus device or an interrupt | Driver | `.agents/skills/nexusai-os-dev/SKILL.md` |
+| A new bus device or an interrupt | Driver | `.agents/skills/nexusai-driver/SKILL.md` |
 
 A Wasm app has no window, network or model access. If the request needs one of
 those, make a MicroPython app.
