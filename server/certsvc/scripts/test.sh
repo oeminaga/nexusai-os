@@ -15,7 +15,8 @@
 #     start ("over-privileged");
 #   - SIGTERM drains and exits 0 with `event=shutdown_complete abandoned=0`
 #     (graceful shutdown, CR-008).
-# Project certsvc-test only (ports 55442 / 58202 / 58082 / 58452), torn down with its
+# Project certsvc-test only (ports 25442 / 28202 / 28082 / 28452, below Linux's
+# outgoing-connection range 32768-60999, see test-hardened.sh), torn down with its
 # volumes on every exit.  Every credential here is test-only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,11 +26,11 @@ host_target=$(rustc -vV | sed -n 's/^host: //p')
 # Docker host).  scripts/ci-local.sh runs this script inside a container and
 # sets host.docker.internal.
 test_host=${CERTSVC_TEST_HOST:-127.0.0.1}
-postgres_port=${CERTSVC_TEST_POSTGRES_PORT:-55442}
-openbao_port=${CERTSVC_TEST_OPENBAO_PORT:-58202}
-http_port=${CERTSVC_TEST_HTTP_PORT:-58082}
+postgres_port=${CERTSVC_TEST_POSTGRES_PORT:-25442}
+openbao_port=${CERTSVC_TEST_OPENBAO_PORT:-28202}
+http_port=${CERTSVC_TEST_HTTP_PORT:-28082}
 # Not the dev default 58443: a dev or sibling stack holding it made `up` fail.
-board_port=${CERTSVC_TEST_BOARD_HTTPS_PORT:-58452}
+board_port=${CERTSVC_TEST_BOARD_HTTPS_PORT:-28452}
 
 export CERTSVC_POSTGRES_PASSWORD=certsvc-test-only
 export CERTSVC_SERVE_PASSWORD=certsvc-serve-test-only

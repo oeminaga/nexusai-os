@@ -42,7 +42,7 @@ services:
       POSTGRES_DB: certsvc
       CERTSVC_SERVE_PASSWORD: certsvc-serve-hardened-test-only
     ports:
-      - "127.0.0.1:${CERTSVC_HARDENED_POSTGRES_PORT:-55470}:5432"
+      - "127.0.0.1:${CERTSVC_HARDENED_POSTGRES_PORT:-25470}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./deploy/postgres/10-serve-role.sh:/docker-entrypoint-initdb.d/10-serve-role.sh:ro
@@ -90,7 +90,7 @@ services:
       BAO_ADDR: https://127.0.0.1:8200
       BAO_CACERT: /openbao/tls/ca.pem
     ports:
-      - "127.0.0.1:${CERTSVC_HARDENED_OPENBAO_PORT:-58230}:8200"
+      - "127.0.0.1:${CERTSVC_HARDENED_OPENBAO_PORT:-28230}:8200"
     volumes:
       - ./deploy/openbao/openbao.hcl:/openbao/hardened/openbao.hcl:ro
       - ${CERTSVC_HARDENED_TLS_DIR:?run scripts/test-hardened.sh}:/openbao/tls:ro
@@ -115,7 +115,7 @@ services:
       CERTSVC_BUNDLE_SIGNER: openbao
       CERTSVC_LISTEN_ADDR: 0.0.0.0:8080
     ports:
-      - "127.0.0.1:${CERTSVC_HARDENED_HTTP_PORT:-58110}:8080"
+      - "127.0.0.1:${CERTSVC_HARDENED_HTTP_PORT:-28110}:8080"
     volumes:
       - ${CERTSVC_HARDENED_TLS_DIR:?run scripts/test-hardened.sh}/ca.pem:/run/certsvc/tls/ca.pem:ro
       - ${CERTSVC_HARDENED_APPROLE_DIR:?run scripts/test-hardened.sh}:/run/certsvc/approle:ro

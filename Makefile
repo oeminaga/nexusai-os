@@ -4213,9 +4213,9 @@ test-efs2-migration: ## QEMU: an OTA probation boot keeps a v5 EFS2 volume v5, t
 # volumes always use the certsvc-test project and are removed on every exit.
 CERTSVC_DIR := server/certsvc
 CERTSVC_COMPOSE = docker compose --env-file $(CERTSVC_DIR)/.env.example -f $(CERTSVC_DIR)/docker-compose.yml
-CERTSVC_TEST_POSTGRES_PORT ?= 55442
-CERTSVC_TEST_OPENBAO_PORT ?= 58202
-CERTSVC_TEST_HTTP_PORT ?= 58082
+CERTSVC_TEST_POSTGRES_PORT ?= 25442
+CERTSVC_TEST_OPENBAO_PORT ?= 28202
+CERTSVC_TEST_HTTP_PORT ?= 28082
 
 .PHONY: certsvc-dev-up certsvc-dev-down test-certsvc test-certsvc-hardened certsvc-supply-chain
 certsvc-dev-up: ## Start the pinned PostgreSQL/OpenBao dev stack and build certsvc

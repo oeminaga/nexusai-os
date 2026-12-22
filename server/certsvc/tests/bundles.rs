@@ -727,7 +727,7 @@ fn file_backend_refused_outside_dev() {
 async fn openbao_transit_signs_real_bundle_and_stores_only_wrapped_seed() -> TestResult {
     with_scratch(|pool| async move {
         let address = env::var("CERTSVC_TEST_OPENBAO_ADDR")
-            .unwrap_or_else(|_| "http://127.0.0.1:58202".to_owned());
+            .unwrap_or_else(|_| "http://127.0.0.1:28202".to_owned());
         let token = env::var("CERTSVC_TEST_OPENBAO_TOKEN")
             .unwrap_or_else(|_| "certsvc-test-root-token".to_owned());
         let suffix = Uuid::new_v4().simple().to_string();
@@ -3169,7 +3169,7 @@ struct RealWorld {
 
 fn real_openbao() -> certsvc::openbao::OpenBaoClient {
     let address = env::var("CERTSVC_TEST_OPENBAO_ADDR")
-        .unwrap_or_else(|_| "http://127.0.0.1:58202".to_owned());
+        .unwrap_or_else(|_| "http://127.0.0.1:28202".to_owned());
     let token = env::var("CERTSVC_TEST_OPENBAO_TOKEN")
         .unwrap_or_else(|_| "certsvc-test-root-token".to_owned());
     certsvc::openbao::OpenBaoClient::new(&address, &token, Environment::Test)
@@ -3407,7 +3407,7 @@ async fn openbao_revocation_time(pool: &PgPool, tenant: Uuid, serial: &str) -> i
         .collect::<Vec<_>>()
         .join(":");
     let address = env::var("CERTSVC_TEST_OPENBAO_ADDR")
-        .unwrap_or_else(|_| "http://127.0.0.1:58202".to_owned());
+        .unwrap_or_else(|_| "http://127.0.0.1:28202".to_owned());
     let token = env::var("CERTSVC_TEST_OPENBAO_TOKEN")
         .unwrap_or_else(|_| "certsvc-test-root-token".to_owned());
     let response: serde_json::Value = {

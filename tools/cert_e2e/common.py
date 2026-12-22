@@ -65,7 +65,7 @@ PROJECT = "certsvc-e2e"
 
 # Host ports (all published on 127.0.0.1 only).  Chosen to avoid the
 # certsvc-dev project (55432/58200/58080/58443) and certsvc-test
-# (55442/58202/58082, and the base default 58443 for its board port).
+# (25442/28202/28082, and the base default 58443 for its board port).
 PORTS = {
     "postgres": int(os.environ.get("CERT_E2E_POSTGRES_PORT", "55452")),
     "openbao": int(os.environ.get("CERT_E2E_OPENBAO_PORT", "58212")),

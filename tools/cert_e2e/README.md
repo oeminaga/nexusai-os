@@ -47,7 +47,7 @@ the same user (a sign-in waits for the next 30 s step when needed).
 
 Override with `CERT_E2E_{POSTGRES,OPENBAO,HTTP,BOARD}_PORT` (then `down
 --purge` first).  The numbers avoid `certsvc-dev` (55432/58200/58080/58443)
-and `certsvc-test` (55442/58202/58082, board port left at the base default
+and `certsvc-test` (25442/28202/28082, board port left at the base default
 58443).
 
 Every port is published on 127.0.0.1 only (the base compose file already does

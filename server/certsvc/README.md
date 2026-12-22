@@ -1021,7 +1021,7 @@ Production checklist:
 
 Hardened test stack: `server/certsvc/scripts/test-hardened.sh` (Compose
 project `certsvc-hardened-test`, `docker-compose.hardened.yml`, loopback
-ports 55470 / 58230 / 58110, overridable with
+ports 25470 / 28230 / 28110, overridable with
 `CERTSVC_HARDENED_{POSTGRES,OPENBAO,HTTP}_PORT`). It generates a throwaway CA
 and server certificate with `cargo run --example gen_test_pki` (rcgen, no
 OpenSSL) into a temp directory, inits OpenBao with ONE unseal share (test

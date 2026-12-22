@@ -4,7 +4,7 @@
 # The base file publishes every port on 127.0.0.1 only and takes the port
 # numbers from the environment; stack.py sets its own (55452/58212/58092/58453)
 # so this project never collides with `certsvc-dev` (55432/58200/58080/58443)
-# or `certsvc-test` (55442/58202/58082 + base default 58443).
+# or `certsvc-test` (25442/28202/28082 + base default 58443).
 #
 # The only addition here is ONE per-run directory, `to-service/`, mounted at
 # /e2e: exactly what the service host is allowed to hold — the signer

@@ -19,8 +19,10 @@
 #     mount's roles/config (exactly 13 denials, counted);
 #   - plain http, a server certificate from another CA, a static token and
 #     the enforcement switch outside CERTSVC_ENV=test are refused.
-# Project certsvc-hardened-test only (ports 55470 / 58230 / 58110, override
-# with CERTSVC_HARDENED_{POSTGRES,OPENBAO,HTTP}_PORT), torn down with its
+# Project certsvc-hardened-test only (ports 25470 / 28230 / 28110, override
+# with CERTSVC_HARDENED_{POSTGRES,OPENBAO,HTTP}_PORT; below 32768 because Linux
+# hands 32768-60999 to outgoing connections, and one held 58230 when this stack
+# started: "address already in use", CI 2026-12-22), torn down with its
 # volumes on every exit.  At the end the OpenBao audit log must have recorded
 # the AppRole logins (the device is declared in deploy/openbao/openbao.hcl).
 #
@@ -39,9 +41,9 @@ host_target=$(rustc -vV | sed -n 's/^host: //p')
 # Where the Compose ports are reached from (127.0.0.1 of the Docker host;
 # scripts/ci-local.sh sets host.docker.internal, which the test PKI names).
 test_host=${CERTSVC_TEST_HOST:-127.0.0.1}
-export CERTSVC_HARDENED_POSTGRES_PORT=${CERTSVC_HARDENED_POSTGRES_PORT:-55470}
-export CERTSVC_HARDENED_OPENBAO_PORT=${CERTSVC_HARDENED_OPENBAO_PORT:-58230}
-export CERTSVC_HARDENED_HTTP_PORT=${CERTSVC_HARDENED_HTTP_PORT:-58110}
+export CERTSVC_HARDENED_POSTGRES_PORT=${CERTSVC_HARDENED_POSTGRES_PORT:-25470}
+export CERTSVC_HARDENED_OPENBAO_PORT=${CERTSVC_HARDENED_OPENBAO_PORT:-28230}
+export CERTSVC_HARDENED_HTTP_PORT=${CERTSVC_HARDENED_HTTP_PORT:-28110}
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/certsvc-hardened.XXXXXX")
 tls="$work/tls"

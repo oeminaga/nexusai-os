@@ -43,7 +43,7 @@ where
 
 fn client() -> OpenBaoClient {
     let address = env::var("CERTSVC_TEST_OPENBAO_ADDR")
-        .unwrap_or_else(|_| "http://127.0.0.1:58202".to_owned());
+        .unwrap_or_else(|_| "http://127.0.0.1:28202".to_owned());
     let token = env::var("CERTSVC_TEST_OPENBAO_TOKEN")
         .unwrap_or_else(|_| "certsvc-test-root-token".to_owned());
     OpenBaoClient::new(&address, &token, Environment::Test).expect("OpenBao test client")
