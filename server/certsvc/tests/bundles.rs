@@ -2701,7 +2701,11 @@ async fn board_listener_caches_trust_for_the_ttl_and_fails_closed_after_it() -> 
         assert!(
             // Each of the reload's two statements gets half the database
             // bound (scoped review m5); the first one waits for the lock.
-            waited >= certsvc::board_api::TRUST_RELOAD_DB_TIMEOUT / 2
+            // PostgreSQL times that wait on its own clock (a VM's, with
+            // Docker Desktop), which can differ slightly from ours: 1.242 s
+            // was measured for 1.25 s (2026-12-22), hence the 100 ms margin.
+            waited + std::time::Duration::from_millis(100)
+                >= certsvc::board_api::TRUST_RELOAD_DB_TIMEOUT / 2
                 && waited < certsvc::board_api::TRUST_RELOAD_TIMEOUT
                 && waited < certsvc::board_api::TRUST_RELOAD_TIMEOUT * 3,
             "reload bounded by TRUST_RELOAD_DB_TIMEOUT, waited {waited:?}"
