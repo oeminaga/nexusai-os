@@ -132,4 +132,8 @@ jobs:
           name: extension
           path: tools/vscode-nexusai
       # --trusted-publishing fails without an ID token instead of asking for one.
-      - run: npx --no-install ovsx publish extension.vsix --trusted-publishing
+      # The audience is fixed here: by default ovsx asks the registry for it, and
+      # a compromised registry could name the Marketplace's and replay the token.
+      - run: >-
+          npx --no-install ovsx publish extension.vsix --trusted-publishing
+          --oidcAudience https://open-vsx.org
