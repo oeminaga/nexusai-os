@@ -71,8 +71,9 @@ Press Ctrl+C in the terminal to stop.
 - **Medical protocol listeners.** FHIR, HL7 v2, DICOM and IEEE 11073 over
   mutual TLS, for building and testing integrations.
 - **Ways to extend it.** Python apps, sandboxed Rust apps (Wasm), signed
-  loadable drivers in C or Rust, workflow files, and a VS Code extension that
-  scaffolds and deploys them.
+  loadable drivers in C or Rust, workflow files, and a
+  [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev)
+  that scaffolds and deploys them.
 
 Each item, with how far it has been tested, is in the
 [reference](docs/REFERENCE.md#current-scope).

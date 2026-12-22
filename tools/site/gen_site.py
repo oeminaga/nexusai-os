@@ -25,9 +25,16 @@ _css = OUT / "site.css"
 if not _css.exists():  # --out to a scratch dir (tests): hash the committed stylesheet
     _css = HERE.parents[1] / "docs" / "site" / "site.css"
 CSS_VER = _hashlib.sha256(_css.read_bytes()).hexdigest()[:10] if _css.exists() else "0"
+<<<<<<< ours
 R = "https://github.com/oeminaga/nexusai-os/blob/main/"
 GH = "https://github.com/oeminaga/nexusai-os"
 RT = "https://github.com/oeminaga/nexusai-os/tree/main/"
+=======
+R = "https://github.com/oeminaga/OS/blob/main/"
+GH = "https://github.com/oeminaga/OS"
+RT = "https://github.com/oeminaga/OS/tree/main/"
+VSX = "https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev"
+>>>>>>> theirs
 
 
 def tree_links(html):
@@ -375,7 +382,12 @@ get_started = f"""
 
 <section id="dev-tools">
 <h2>Optional: set up your editor and AI assistants</h2>
-<p>The development installer sets up the VS Code extension and shared NexusAI skills for Claude Code, Codex and Kimi Code. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
+<h3 id="vscode">The VS Code extension</h3>
+<p>The extension is on the <a href="{VSX}">Visual Studio Marketplace</a>. Search for <strong>NexusAI OS</strong> in the Extensions view, or type:</p>
+<pre><code>code --install-extension nexusai.nexusai-os-dev</code></pre>
+<p>It builds and runs the OS, creates apps and drivers, and sends them to a device. It uses the tools in the repository, so clone that first and open its root folder in VS Code.</p>
+<h3>The extension and your AI assistants together</h3>
+<p>The development installer sets up the same extension and shared NexusAI skills for Claude Code, Codex and Kimi Code. Run it from the repository root. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
 <pre><code># Windows CMD
 tools\\install_dev_tools.cmd
 
