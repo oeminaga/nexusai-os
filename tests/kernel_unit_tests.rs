@@ -90039,6 +90039,91 @@ mod agent_loop_tests {
         assert_eq!(after_round(&s), None);
     }
 
+    /// 2026-12-21: a step that keeps failing ends plan mode, but step mode
+    /// gives it up and goes on with the steps it has not tried.
+    #[test]
+    fn step_mode_gives_up_one_step_not_the_loop() {
+        let recs = vec![rec("a", StepEnd::Failed, 1), rec("a", StepEnd::Failed, 2)];
+        let s = st(Mode::Step, 2, recs.clone());
+        assert_eq!(after_round(&s), None);
+        assert!(gave_up(&recs));
+        let none: &[u32] = &[];
+        assert_eq!(step_remaining(&recs, &["a", "b"], &[none, none]), vec![1]);
+        // One failure is retried; a later pass is not a give-up.
+        assert_eq!(
+            step_remaining(&recs[..1], &["a", "b"], &[none, none]),
+            vec![0, 1]
+        );
+        assert!(!gave_up(&recs[..1]));
+        let mut fixed = recs.clone();
+        fixed.push(rec("a", StepEnd::Ok, 3));
+        assert!(!gave_up(&fixed));
+        // Twice in ONE round is one attempt.
+        let same = vec![rec("a", StepEnd::Failed, 1), rec("a", StepEnd::Failed, 1)];
+        assert!(!gave_up(&same));
+        // The step budget still ends a loop that only fails.
+        let many = (1..=8)
+            .map(|i| rec(&format!("c{i}"), StepEnd::Failed, i))
+            .collect();
+        assert_eq!(
+            after_round(&st(Mode::Step, 8, many)),
+            Some(Stop::Budget(BudgetKind::Steps))
+        );
+    }
+
+    #[test]
+    fn a_step_that_needs_a_given_up_step_never_runs() {
+        let recs = vec![rec("a", StepEnd::Failed, 1), rec("a", StepEnd::Failed, 2)];
+        let none: &[u32] = &[];
+        // c needs b needs a (listed out of order on purpose), d is free.
+        assert_eq!(
+            step_remaining(&recs, &["c", "b", "a", "d"], &[&[1], &[2], none, none]),
+            vec![3]
+        );
+        // An index outside the plan blocks nothing and does not panic.
+        assert_eq!(step_remaining(&recs, &["d"], &[&[9]]), vec![0]);
+        assert_eq!(step_remaining(&recs, &["d"], &[]), vec![0]);
+    }
+
+    #[test]
+    fn a_read_only_question_is_answered_by_its_output() {
+        let ok = |t: Tier| {
+            let mut r = rec("mem", StepEnd::Ok, 1);
+            r.tier = t;
+            vec![r]
+        };
+        let ro = ok(Tier::Advisory);
+        for q in [
+            "how much memory is free right now",
+            "Is encryption at rest active on this device?",
+            "what's the uptime",
+        ] {
+            assert!(question_answered(q, 1, &ro), "{q}");
+        }
+        for q in [
+            "delete all logs",
+            "can you delete all logs",
+            "do the backup",
+            "when the link drops restart it",
+            "is the log full? delete it",
+            "what is wrong. fix it",
+            "",
+        ] {
+            assert!(!question_answered(q, 1, &ro), "{q}");
+        }
+        let q = "how much memory is free right now";
+        assert!(!question_answered(q, 2, &ro), "more than one part");
+        assert!(!question_answered(q, 1, &ok(Tier::Staged)), "changing step");
+        assert!(!question_answered(q, 1, &[]), "nothing ran");
+        let mut half = ro.clone();
+        for round in [2, 3] {
+            let mut r = rec("date", StepEnd::Failed, round);
+            r.tier = Tier::Advisory;
+            half.push(r);
+        }
+        assert!(!question_answered(q, 1, &half), "a step was given up");
+    }
+
     #[test]
     fn round_budget() {
         let s = st(Mode::Plan, 4, vec![rec("x", StepEnd::Failed, 4)]);
@@ -90279,11 +90364,11 @@ mod agent_loop_tests {
 
     // ── Final-review fix wave (2026-12-18) ──────────────────────────────
 
-    /// Item 3: the loop is OFF until a real-model run is recorded.
+    /// Owner decision 2026-12-21: step mode is the default.
     #[test]
-    fn default_mode_is_off() {
-        assert_eq!(Settings::DEFAULT.mode, Mode::Off);
-        assert!(serialize_settings(&Settings::DEFAULT).starts_with("mode=off\n"));
+    fn default_mode_is_step() {
+        assert_eq!(Settings::DEFAULT.mode, Mode::Step);
+        assert!(serialize_settings(&Settings::DEFAULT).starts_with("mode=step\n"));
     }
 
     /// Item 1: an approval / argument question re-runs the WHOLE request,

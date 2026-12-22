@@ -493,8 +493,14 @@ Current release state: **release gate open**. See
     Agent loop (2026-12-17, part 1 of the agent harness): after a failed
     step the agent re-plans the rest (plan mode) or works one step per model
     call (step mode); `auto` = step for a remote author, plan for the local
-    one, `off` = the old single turn and the DEFAULT (2026-12-18 ruling:
-    off until a real-model run is recorded; the owner decides on `auto`).
+    one, `off` = the old single turn.  `step` is the DEFAULT for every author
+    (owner, 2026-12-21; `off` before).  Step mode gives up a command that
+    failed in two rounds plus every step that needs it and goes on with the
+    rest (`agent_loop::step_remaining`; then never `answered` by itself),
+    and a ONE-part question answered by Advisory steps ends `answered`
+    (`question_answered`; commands and multi-part requests keep the strict
+    every-clause rule); when every clause is settled the loop ends without
+    another model call (`console_loop_absorb`), also past a budget.
     The direct route (one argument-free tool) never enters the loop.  Pure
     leaf `agent_loop.rs` (decisions, budgets 3 rounds / 8 steps / 180 s,
     stop labels, `neutralize` = the one rule for model- and console-bound
@@ -575,8 +581,7 @@ Current release state: **release gate open**. See
     the runner's settings read back live (two samples); the two oddities are definitions
     (`recovered` is per step, independent of `finished`; `rounds` = model
     calls incl. the last empty proposal, the rounds budget is plan-mode
-    only), tables in `docs/evidence/2026-12-18-agent-loop-eval.md`.  The default stays `off`
-    (owner).  The QEMU "pager" step is a restore-only check; the real
+    only), tables in `docs/evidence/2026-12-18-agent-loop-eval.md`.  The QEMU "pager" step is a restore-only check; the real
     run shows zero `--More--` with paging default-on (not read back), so it
     does not prove the guard either.  R-042 unchanged (the bench adds no
     authority).  Untested: board, remote author, state-changing tasks

@@ -34,9 +34,9 @@ COMMANDS = [
 ]
 
 ASSERTIONS = [
-    # Default OFF until a real-model run is recorded (2026-12-18, final
-    # review item 3); every loop case below sets its mode first.
-    (r"loop: mode=off rounds=3 steps=8 seconds=180", "defaults before any change"),
+    # Step mode is the default (owner decision 2026-12-21); every loop case
+    # below still sets its mode first.
+    (r"loop: mode=step rounds=3 steps=8 seconds=180", "defaults before any change"),
     (r"loop: no run yet", "status and trace before any run"),
     (r"agent: loop: mode step", "mode change is confirmed"),
     (r"agent: loop: budget: out of range", "an out-of-range budget is refused"),
@@ -312,7 +312,12 @@ def _loop_bench(con):
 
     out = con.run("agent loop bench lbtest step", timeout=600)
     _expect(out, LB_HEADER.format(k=4, m="step", c="off"), "step header")
-    _expect(out, _row(1, "step", r"stop="), "step rows")
+    _expect(out, _row(1, "step", r"stop=answered finished=1 steps=3 rounds=3 recovered=1 "),
+            "step mode recovers too")
+    # 2026-12-21: the first step always fails; step mode gives it up after
+    # two tries, still runs the healthy step, and never claims an answer.
+    _expect(out, _row(2, "step", r"stop=no-progress finished=1 steps=3 [^\n]* covered=1/2"),
+            "step mode goes on past a step that keeps failing")
     _expect(out, r"loop-bench pass: mode=step runs=3 ", "step pass line")
     _expect_not(out, r"loop-bench pass: mode=plan", "only the named mode ran")
 

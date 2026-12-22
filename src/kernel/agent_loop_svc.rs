@@ -4,7 +4,7 @@
 //! Settings (mode + budget) live in `/etc/agentic/loop.conf`, a kernel-only
 //! file (`fs_write_policy::KERNEL_ONLY_WRITE_FILES`).  They are loaded
 //! lazily on first use (2026-12-18, final review item 4, rules in
-//! `agent_loop::decide_load`): no file = the defaults (loop off); a file
+//! `agent_loop::decide_load`): no file = the defaults (step mode); a file
 //! that exists but is unreadable or invalid = loop OFF with one status
 //! note; a file system that is not ready = the defaults for that call
 //! only, read again next time.  Never fatal.  A change is a configuration

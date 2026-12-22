@@ -3,8 +3,8 @@
 Status 2026-12-17 (fix wave and evaluation 2026-12-18): QEMU-tested without a
 model; one real-model run on QEMU/HVF (Mac), recorded in
 `docs/evidence/2026-12-18-agent-loop-eval.md`. With a remote author and on
-the board it is untested. The loop stays OFF by default: the owner decides
-when that changes. Design:
+the board it is untested. Step mode is the DEFAULT since 2026-12-21 (owner
+decision; it was `off` before). Design:
 `docs/superpowers/specs/2026-12-17-agent-harness-design.md`.
 
 Before this change the on-device agent planned once and stopped at the first
@@ -27,13 +27,22 @@ that request, read again on the next.
 - `plan`: round 1 is the ordinary plan turn. A failed step starts another
   round whose prompt carries kernel-rendered evidence (`assets/agent/
   loop_replan.txt`). A command that already passed is not run again.
-- `step`: every round asks for ONE step (`assets/agent/loop_step.txt`, with
+- `step` (the DEFAULT, 2026-12-21): every round asks for ONE step (`assets/agent/loop_step.txt`, with
   the transcript so far). The transcript is compacted only when the next call
   would not fit the context.
 - `auto`: `step` when a remote model authors, `plan` for the local planner.
-- `off` (the DEFAULT, 2026-12-18): the old single plan turn, no `loop:`
-  lines. The owner decides when to switch the default to `auto`; the real-model
-  run in the evidence file draws no conclusion on it.
+  A command that failed in two rounds is GIVEN UP: it and every step that
+  needs it are left out, and the loop goes on with the other steps
+  (2026-12-21). The request then ends `no-progress`, never `answered`, unless
+  the model itself writes ANSWER.
+- `off`: the old single plan turn, no `loop:` lines.
+
+What the default means in use: below autonomy `full`, step mode holds EVERY
+state-changing step of a multi-step or model-planned request until you type
+`yes`; the old single turn ran them at once. Each step costs one model call
+when a model plans, so a request takes longer than in plan mode. `agent loop
+mode plan` or `agent loop mode off` goes back, and is saved. A device whose
+`loop.conf` already names a mode keeps it.
 
 A single-tool request (every word names one argument-free tool: the direct
 route, `console_try_direct_plan`, before the plan turn) runs as a one-step
@@ -72,9 +81,9 @@ prints `console: stopped: <label>`. The same label is in
 | Label | Meaning |
 |---|---|
 | `done` | every step passed |
-| `answered` | the author has nothing left to run (the router author, or a model that wrote ANSWER) |
+| `answered` | the author has nothing left to run (the router author, a model that wrote ANSWER, step mode as soon as a passed step settles every part of the request, or a model that proposes only finished work when every part of the request is settled, or when the request is a one-part question and only read-only steps ran) |
 | `budget-rounds` / `budget-steps` / `budget-wall` | a hard limit was reached |
-| `no-progress` | the same command did not succeed in two rounds, or a re-plan produced nothing usable |
+| `no-progress` | plan mode: the same command did not succeed in two rounds; step mode: nothing is left to try after a step was given up; either: a re-plan produced nothing usable |
 | `refused-tier` | the autonomy tier does not allow the step; never re-planned around |
 | `refused-policy` | a package policy refused it (also while the plan was authored) |
 | `refused-approval` | the tool needs `agent approve` |
@@ -95,6 +104,9 @@ an agent-origin `yes` is refused. A held-then-resumed run leaves TWO trace
 entries (the hold, then the end). With autonomy `full` nothing is held: the
 operator already gave the agent full autonomy. Risk R-042 in
 `docs/compliance/risks.yaml`.
+
+The `yes` is typed, never spoken: a `listen talk` conversation ends when a
+step is held and says so (2026-12-21, compiled only; QEMU has no microphone).
 
 Approval and missing argument: in round 1 (no step of this loop ran yet) a
 tool whose package policy wants a person's approval, or a tool argument the
@@ -231,6 +243,8 @@ Scores:
   (`agent_registry::settled_action_heads` + `loop_bench::every_action_settled`);
   a clause the router does not settle (weak top pick, off-device tool never
   run) makes the loop stop `no-progress` instead of claiming an answer.
+  Since 2026-12-21 a one-part question ("how much memory is free") whose
+  Advisory steps passed also ends `answered` (`agent_loop::question_answered`).
 - `covered=<k>/<n>` (2026-12-21, end of each row): `k` of the line's `n`
   expected tools have a step that passed. `check=` runs by itself after the
   loop, so it cannot see a step a multi-step plan left out; `covered` can. It
@@ -240,7 +254,8 @@ Scores:
   line that did not finish (a step recovered, the line's check or stop was
   still wrong). Do not read it as "ended well".
 - `rounds`: model calls, including the last (empty) proposal that ends the
-  loop, so a one-step answered line shows `rounds=2`. The rounds BUDGET
+  loop, so a one-step answered line could show `rounds=2`; since 2026-12-21
+  step mode makes no such extra call when every part is settled. The rounds BUDGET
   applies to plan mode only (round 1 is the first plan, so plan mode allows
   `1 + budget`); step mode is bounded by steps and wall time, which is why a
   step row can show more rounds than the budget number.
@@ -335,7 +350,7 @@ BEFORE the final-review fix wave (kernel `c503df16`). The run was repeated
 AFTER the fix wave at 7c5f5336 (clean tree) with the same counts in every
 pass, and with the runner's settings read back live from the device
 (autonomy full, plan-direct, loop budget 3/8/600); two runs are still two
-samples. The loop default stays `off`; these runs draw no conclusion on it.
+samples, and drew no conclusion on the default (then `off`).
 
 History: earlier on 2026-12-18 a hand-driven scratch driver (since deleted)
 ran the first ten `agent plan bench` requests in plan and step mode on the

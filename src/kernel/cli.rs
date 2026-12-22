@@ -31623,9 +31623,9 @@ fn console_plan_attempt(
     // Step cap (2026-12-17): a remote author is not held to the grammar's
     // cap, so the manifest is cut here, on its final (expanded) form - the
     // rewrites above re-parse from text, an earlier cut would be undone.
-    // Passed steps go first (2026-12-18, final review item 9), by the same
-    // rule the loop applies (`agent_loop::remaining` on the rendered
-    // command); when nothing would be left the manifest is kept whole and
+    // Passed and given-up steps go first (2026-12-18, final review item 9;
+    // 2026-12-21), by the same rule the loop applies
+    // (`agent_loop::step_remaining` on the rendered command); when nothing would be left the manifest is kept whole and
     // the loop's own `remaining` reads it as "nothing left to run".
     if trace.step_cap > 0 && !trace.loop_records.is_empty() {
         let rendered: alloc::vec::Vec<alloc::string::String> = manifest
@@ -31635,8 +31635,15 @@ fn console_plan_attempt(
             .collect();
         let cmds: alloc::vec::Vec<&str> =
             rendered.iter().map(alloc::string::String::as_str).collect();
-        let keep = kernel::agent_loop::remaining(&trace.loop_records, &cmds);
-        if !keep.is_empty() && keep.len() < manifest.steps.len() {
+        let needs: alloc::vec::Vec<&[u32]> =
+            manifest.steps.iter().map(|s| s.needs.as_slice()).collect();
+        let keep = kernel::agent_loop::step_remaining(&trace.loop_records, &cmds, &needs);
+        if keep.is_empty() {
+            // Not capped either (2026-12-21): a cut to the first step would
+            // hide from the loop which steps it gave up.
+            return PlanAttempt::Covered(manifest);
+        }
+        if keep.len() < manifest.steps.len() {
             manifest = loop_keep_steps(&manifest, &keep);
         }
     }
@@ -32923,8 +32930,10 @@ fn loop_rendered_step(cmd: &str) -> Option<alloc::string::String> {
 }
 
 /// The steps of `m` at `keep` (indices, in order).  `needs` are renumbered;
-/// an edge to a dropped step is dropped with it - a step is only dropped
-/// because it already passed, so the edge is satisfied.
+/// an edge to a dropped step is dropped with it - a step is dropped because
+/// it already passed (the edge is satisfied), or because step mode gave it
+/// up, and then every step that needs it is dropped too
+/// (`agent_loop::step_remaining`).
 fn loop_keep_steps(
     m: &kernel::taskgraph::DagManifest,
     keep: &[usize],
@@ -33136,10 +33145,15 @@ fn console_loop_rounds(
             .zip(&manifest.steps)
             .map(|(r, s)| r.as_deref().unwrap_or(s.cmd.as_str()))
             .collect();
-        let mut keep = al::remaining(&st.records, &cmds);
-        if st.mode == Mode::Step {
-            keep.truncate(1);
-        }
+        let keep = if st.mode == Mode::Step {
+            let needs: alloc::vec::Vec<&[u32]> =
+                manifest.steps.iter().map(|s| s.needs.as_slice()).collect();
+            let mut k = al::step_remaining(&st.records, &cmds, &needs);
+            k.truncate(1);
+            k
+        } else {
+            al::remaining(&st.records, &cmds)
+        };
         // A model author that proposes only finished work (2026-12-18,
         // real-model run): `manifest` is the model's steps plus every
         // request action the clause completion found missing, so an empty
@@ -33153,13 +33167,18 @@ fn console_loop_rounds(
         // then post it to the webhook" could end `answered` with the
         // webhook clause never run).  Every action clause must be SETTLED
         // by the router rule and by a passed step of this loop.
+        // 2026-12-21: a one-part question whose read-only steps passed is
+        // answered as well (`question_answered`), and a loop that gave a
+        // step up never ends `answered` through the router author.
         let finished = keep.is_empty()
-            && (trace.direct
-                || (al::last_round_clean(&st)
-                    && kernel::loop_bench::every_action_settled(
-                        &kernel::agent_registry::settled_action_heads(&request),
-                        &st.records,
-                    )));
+            && if trace.direct {
+                !al::gave_up(&st.records)
+            } else {
+                let heads = kernel::agent_registry::settled_action_heads(&request);
+                al::last_round_clean(&st)
+                    && (kernel::loop_bench::every_action_settled(&heads, &st.records)
+                        || al::question_answered(&request, heads.len(), &st.records))
+            };
         if let Some(stop) = al::after_proposal(&st, keep.len(), finished) {
             break stop;
         }
@@ -33229,7 +33248,23 @@ fn console_loop_absorb(
     if !ran {
         return Some(kernel::agent_loop::Stop::NoProgress);
     }
-    kernel::agent_loop::after_round(st)
+    let stop = kernel::agent_loop::after_round(st);
+    // Step mode (2026-12-21): with every part of the request settled by a
+    // passed step there is nothing to ask the author for.  The extra model
+    // call only cost time, and could end a finished request `budget-wall`
+    // (real-model run: five of five steps passed, then 221 s against 180).
+    // A refusal is never overruled.
+    if st.mode == kernel::agent_loop::Mode::Step
+        && matches!(stop, None | Some(kernel::agent_loop::Stop::Budget(_)))
+        && kernel::agent_loop::last_round_clean(st)
+        && kernel::loop_bench::every_action_settled(
+            &kernel::agent_registry::settled_action_heads(&st.request),
+            &st.records,
+        )
+    {
+        return Some(kernel::agent_loop::Stop::Answered);
+    }
+    stop
 }
 
 /// The round is held for the operator (one hold, spec 5.2: the world
@@ -72140,6 +72175,15 @@ fn listen_talk(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState
         ) {
             uart.write_line(
                 "listen: a sign-in or approval is pending - type it at the console; conversation ended",
+            );
+            break;
+        }
+        // A held step takes a typed `yes` only (2026-12-21: with step mode
+        // the default loop, a changing step a spoken request asked for is
+        // held here).
+        if state.world_pending.is_some() {
+            uart.write_line(
+                "listen: a step is waiting for your yes - type it at the console; conversation ended",
             );
             break;
         }

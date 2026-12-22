@@ -198,6 +198,86 @@ fn is_failure(e: StepEnd) -> bool {
     matches!(e, StepEnd::Failed | StepEnd::Unchecked)
 }
 
+/// Did `cmd` fail in two different rounds and never pass?  Step mode gives
+/// such a command up (2026-12-21) instead of ending the whole loop on it:
+/// a retry that changed nothing is not progress, but the request's other
+/// steps may still be able to run.
+fn given_up(records: &[StepRecord], cmd: &str) -> bool {
+    let mut first = None;
+    let mut twice = false;
+    for r in records.iter().filter(|r| r.cmd == cmd) {
+        if r.end == StepEnd::Ok {
+            return false;
+        }
+        if is_failure(r.end) {
+            twice |= first.is_some_and(|f| f != r.round);
+            first.get_or_insert(r.round);
+        }
+    }
+    twice
+}
+
+/// Was any command of this loop given up?  Then the request was not carried
+/// out whole, and the loop never ends `answered` by itself.
+#[must_use]
+pub fn gave_up(records: &[StepRecord]) -> bool {
+    records.iter().any(|r| given_up(records, &r.cmd))
+}
+
+/// Step mode's [`remaining`]: also leaves out a command that was given up
+/// and every step that needs one, directly or through another step
+/// (`needs[i]` = indices of `proposed` that step `i` depends on).
+#[must_use]
+pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]]) -> Vec<usize> {
+    let mut blocked: Vec<bool> = proposed.iter().map(|p| given_up(records, p)).collect();
+    // One pass per step is enough for the longest possible chain.
+    for _ in 0..proposed.len() {
+        for i in 0..blocked.len() {
+            let dep = needs.get(i).is_some_and(|n| {
+                n.iter()
+                    .any(|&d| blocked.get(d as usize).copied().unwrap_or(false))
+            });
+            blocked[i] |= dep;
+        }
+    }
+    let mut keep = remaining(records, proposed);
+    keep.retain(|&i| !blocked[i]);
+    keep
+}
+
+/// First words that open a question about the device's state.  Left out on
+/// purpose: `can` / `could` / `will` / `would` (polite commands), `do` and
+/// `have` (imperatives too), `when` (opens a condition).
+const QUESTION_LEADS: [&str; 9] = [
+    "how", "what", "which", "who", "where", "why", "is", "are", "does",
+];
+
+/// Has a one-part question been answered by read-only steps (2026-12-21)?
+/// The router settles a clause only when a tool holds every word of it, so
+/// "how much memory is free right now" ran `mem`, then ended `no-progress`
+/// when the model proposed `mem` again.  A question asks for output, and the
+/// output is on the screen.  A command ("delete all logs") and a request of
+/// more than one part keep the strict rule
+/// (`loop_bench::every_action_settled`), and so does a loop that ran
+/// anything but Advisory steps.
+#[must_use]
+pub fn question_answered(request: &str, clauses: usize, records: &[StepRecord]) -> bool {
+    let text = request.trim();
+    let body = text.trim_end_matches(['?', '.', '!', ' ']);
+    let lead = body
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or("");
+    clauses <= 1
+        && QUESTION_LEADS.iter().any(|q| lead.eq_ignore_ascii_case(q))
+        // A second sentence may be a command: "is the log full? delete it".
+        && !body.contains(['?', '!', '\n'])
+        && !body.contains(". ")
+        && records.iter().any(|r| r.end == StepEnd::Ok)
+        && records.iter().all(|r| r.tier == Tier::Advisory)
+        && !gave_up(records)
+}
+
 /// Decision after each executed round, rules in this order.  The rounds
 /// limit is plan-mode only (round 1 is the first plan, so the loop allows
 /// `1 + budget.rounds`); steps and wall apply to both modes.
@@ -215,9 +295,12 @@ pub fn after_round(st: &LoopState) -> Option<Stop> {
         return Some(Stop::Done);
     }
     // The same command failing in two different rounds: a retry that
-    // changed nothing is not progress.
+    // changed nothing is not progress.  Plan mode only (2026-12-21): a plan
+    // round has run every other step already, step mode has not - it gives
+    // the command up and goes on ([`step_remaining`]).
     for (i, a) in st.records.iter().enumerate() {
-        if is_failure(a.end)
+        if plan
+            && is_failure(a.end)
             && st.records[i + 1..]
                 .iter()
                 .any(|b| b.cmd == a.cmd && is_failure(b.end) && b.round != a.round)
@@ -458,12 +541,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `Off` (2026-12-18, final review item 3, controller ruling): the loop
-    /// stays off until a real-model run is recorded
-    /// (`docs/development/agent-harness.md`); the owner decides when `auto`
-    /// becomes the default.
+    /// `Step` (owner decision 2026-12-21; it was `Off` from 2026-12-18
+    /// while no real-model run was recorded).  `agent loop mode off` brings
+    /// the old single plan turn back.
     pub const DEFAULT: Settings = Settings {
-        mode: Mode::Off,
+        mode: Mode::Step,
         budget: Budget::DEFAULT,
     };
 }

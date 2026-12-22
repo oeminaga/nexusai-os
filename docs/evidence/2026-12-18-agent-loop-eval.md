@@ -267,3 +267,27 @@ board-verified.
 - The real Ctrl-C key at a UART has not been exercised against a device (the
   runner's live settings read-back was, in the second run).
 - No conclusion about the loop default is drawn here.
+
+## Addendum 2026-12-21: step mode fixes, step mode made the default
+
+Owner decision 2026-12-21: step mode is the default. Measured before (commit
+`970fe447`) and after (working tree on top of it), step mode only, on
+QEMU/HVF (Mac), NOT a board. Autonomy `staged`, budget 3/8/180, Qwen2.5-1.5B
+author, fault-injection build, plan synthesis off, one sample per cell. Up to
+three guests ran at once, so times compare only roughly. `finished` counts:
+
+| Lines | plan-direct on: before | after | plan-direct off: before | after |
+|---|---|---|---|---|
+| normal (12) | 11 | 11 | 10 | 11 |
+| comprehensive multi (5) | 5 | 5 | 4 | 5 |
+| comprehensive recover (4) | 4 | 4 | 3 | 3 |
+| comprehensive giveup (3) | 3 | 3 | 3 | 3 |
+| comprehensive wording (3) | 1 | 3 | 1 | 3 |
+| comprehensive hold, `confirm` (3) | 3 | 3 | 3 | 3 |
+
+- `giveup`: covered 0/2, 2/3, 0/2 before; 1/2, 2/3, 1/2 after, both settings.
+- Mean time of the normal lines, plan-direct off: 50.8 s before, 36.7 s after
+  (no model call once every part of the request is settled).
+- Every line still unfinished after the change stopped `needs-operator`: the
+  model proposed a state-changing step and the loop held it.
+- No wrong stop and no security failure in any pass.
