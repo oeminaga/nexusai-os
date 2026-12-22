@@ -261,10 +261,27 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
     // second, whichever way round the plan lists them (security review
     // 2026-12-21).
     let n = proposed.len();
+    // The newest run of `cmd` within `recs`, whichever step it was for,
+    // passed (true when it never ran: then `done` says what is missing).
+    let newest_ok = |recs: &[StepRecord], cmd: &str| {
+        recs.iter()
+            .rev()
+            .find(|r| r.cmd == cmd && (r.end == StepEnd::Ok || is_failure(r.end)))
+            .is_none_or(|r| r.end == StepEnd::Ok)
+    };
+    // Did a command step `i` waits for stand failed after `recs`?  Its own
+    // command is left out: that failure is the one being tried again.
+    let behind_failure = |recs: &[StepRecord], i: usize| {
+        let before = needed_by(needs, n, i);
+        (0..n).any(|k| before[k] && proposed[k] != proposed[i] && !newest_ok(recs, proposed[k]))
+    };
     let mut done = alloc::vec![false; n];
     let mut read_only = alloc::vec![false; n];
     // Made already, but before its needs had passed: not run again.
     let mut made = alloc::vec![false; n];
+    // Made while something it waits for stood failed: a later pass of that
+    // never makes it good (security review of 4a4c6110, 2026-12-21).
+    let mut unsafe_made = alloc::vec![false; n];
     // Index of the record that did the step, to compare the order.
     let mut at = alloc::vec![0usize; n];
     for (t, r) in records.iter().enumerate() {
@@ -275,7 +292,12 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
         let changing = r.tier != Tier::Advisory;
         // A step not made yet comes first, so two passes of a change listed
         // twice cover both.
-        let open = |i: &usize| !done[*i] && r.cmd == proposed[*i] && met(&done, *i);
+        let open = |i: &usize| {
+            !done[*i]
+                && r.cmd == proposed[*i]
+                && met(&done, *i)
+                && !behind_failure(&records[..t], *i)
+        };
         let step = (0..n)
             .find(|i| open(i) && !made[*i])
             .or_else(|| (0..n).find(open));
@@ -287,6 +309,7 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
             } else if changing {
                 if let Some(i) = (0..n).find(|&i| !done[i] && !made[i] && r.cmd == proposed[i]) {
                     made[i] = true;
+                    unsafe_made[i] = behind_failure(&records[..t], i);
                     at[i] = t;
                 }
             }
@@ -324,30 +347,18 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
                 let before = needed_by(needs, n, i);
                 (0..n).any(|k| before[k] && !read_only[k] && at[k] > at[i])
             };
-            if made[i] && !done[i] && met(&done, i) && !too_early() {
+            if made[i] && !unsafe_made[i] && !done[i] && met(&done, i) && !too_early() {
                 done[i] = true;
             }
         }
     }
-    // The newest run of a command, whichever step it was for, passed.
-    let newest_ok = |cmd: &str| {
-        records
-            .iter()
-            .rev()
-            .find(|r| r.cmd == cmd && (r.end == StepEnd::Ok || is_failure(r.end)))
-            .is_some_and(|r| r.end == StepEnd::Ok)
-    };
     // Ready = everything it waits for, through the whole chain, holds NOW:
     // a check behind a finished step can have become stale since, and a
     // command that passed and then failed opens no gate, however often the
-    // plan lists it.  Its own command is left out: that failure is the one
-    // being tried again.
+    // plan lists it.
     let ready = |i: usize| {
         let before = needed_by(needs, n, i);
-        met(&done, i)
-            && (0..n).all(|k| {
-                !before[k] || (done[k] && (proposed[k] == proposed[i] || newest_ok(proposed[k])))
-            })
+        met(&done, i) && (0..n).all(|k| !before[k] || done[k]) && !behind_failure(records, i)
     };
     // Whatever the order was: a change never passes more often than the plan
     // lists it.

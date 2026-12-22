@@ -90295,6 +90295,25 @@ mod agent_loop_tests {
         assert_eq!(step_remaining(&recs, &plan, &needs), vec![1]);
     }
 
+    /// Security review of 4a4c6110: a change made while its prerequisite
+    /// stood failed is not made good by a later pass of the prerequisite.
+    #[test]
+    fn a_change_made_behind_a_failure_opens_no_gate() {
+        let plan = ["prep", "commit", "push"];
+        let needs: [&[u32]; 3] = [&[], &[0], &[1]];
+        let mut recs = vec![
+            rec("prep", StepEnd::Ok, 1),
+            rec("prep", StepEnd::Failed, 2),
+            rec("commit", StepEnd::Ok, 3),
+            rec("prep", StepEnd::Ok, 4),
+        ];
+        assert_eq!(step_remaining(&recs, &plan, &needs), Vec::<usize>::new());
+        // Without the failure the same work leaves only `push`.
+        recs.remove(1);
+        recs.pop();
+        assert_eq!(step_remaining(&recs, &plan, &needs), vec![2]);
+    }
+
     /// The gate rules over random plans and histories (2026-12-21), written
     /// from the record list alone, not from the replay in `step_remaining`.
     #[test]
@@ -90396,6 +90415,17 @@ mod agent_loop_tests {
                                 .iter()
                                 .position(|r| r.cmd == plan[j] && r.end == StepEnd::Ok);
                             assert!(first.is_some_and(|f| f < ok), "made too early: {ctx}");
+                            // 5. ... at a moment when that change stood
+                            // passed, not failed.
+                            let sound = (0..=ok).any(|p| {
+                                recs[p].cmd == plan[k]
+                                    && recs[p].end == StepEnd::Ok
+                                    && recs[..p]
+                                        .iter()
+                                        .rfind(|r| r.cmd == plan[j])
+                                        .is_some_and(|r| r.end == StepEnd::Ok)
+                            });
+                            assert!(sound, "made behind a failure: {ctx}");
                         }
                     }
                 }
