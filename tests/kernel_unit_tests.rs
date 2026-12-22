@@ -46304,35 +46304,6 @@ mod agentv2_tests {
     use super::agent_registry_fixture::ensure_loaded;
     use super::kernel_agentv2_host::agent_registry::{tool_names, with};
 
-    /// 2026-12-17: a remote author ignores the grammar, so the cap is applied
-    /// after parsing; `needs` entries are step indices and drop past the cap.
-    #[test]
-    fn cap_steps_truncates_and_drops_dangling_needs() {
-        let step = |id: &str, needs: Vec<u32>| taskgraph::DagStep {
-            id: id.into(),
-            cmd: "fw status".into(),
-            retries: 0,
-            needs,
-            expect: None,
-        };
-        let mut m = taskgraph::DagManifest {
-            name: "p".into(),
-            steps: vec![step("a", vec![]), step("b", vec![0]), step("c", vec![0, 1])],
-        };
-        cap_steps(&mut m, 1);
-        assert_eq!(m.steps.len(), 1);
-        assert!(m.steps[0].needs.is_empty());
-        let mut m = taskgraph::DagManifest {
-            name: "p".into(),
-            steps: vec![step("a", vec![]), step("b", vec![0]), step("c", vec![0, 1])],
-        };
-        cap_steps(&mut m, 2);
-        assert_eq!(m.steps.len(), 2);
-        assert_eq!(m.steps[1].needs, vec![0]);
-        cap_steps(&mut m, 0);
-        assert_eq!(m.steps.len(), 2, "0 = no cap");
-    }
-
     #[test]
     fn agentv2_registry_lookup_and_render() {
         ensure_loaded();
@@ -90119,8 +90090,14 @@ mod agent_loop_tests {
         // Listed the other way round, the chain still guards `commit`.
         let cmds = ["commit", "check", "change", "check"];
         let needs: [&[u32]; 4] = [&[1], &[2], &[3], &[]];
-        let one = vec![rec("check", StepEnd::Ok, 1), rec("check", StepEnd::Ok, 2)];
-        assert_eq!(step_remaining(&one, &cmds, &needs), vec![2]);
+        let mut recs = vec![rec("check", StepEnd::Ok, 1)];
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![2]);
+        recs.push(rec("change", StepEnd::Ok, 2));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![1]);
+        recs.push(rec("check", StepEnd::Ok, 3));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![0]);
+        recs.push(rec("commit", StepEnd::Ok, 4));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), Vec::<usize>::new());
     }
 
     /// Security review 2026-12-21: an agent's `max_steps` bounds the loop.

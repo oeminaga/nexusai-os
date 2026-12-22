@@ -31117,15 +31117,10 @@ struct PlanTurnTrace {
     /// After the `Request:` line, so the cached planner prefix is untouched
     /// (no KV seed re-bake).  Kept across the per-attempt reset.
     loop_suffix: Option<alloc::string::String>,
-    /// In (2026-12-17): most steps the authored plan may hold, 0 = no cap.
+    /// In (2026-12-17): the plan GRAMMAR's step limit, 0 = none (a remote
+    /// author is not held to it; the loop runs one step either way).
     /// Step mode sets 1.  Kept across the per-attempt reset.
     step_cap: u8,
-    /// In (2026-12-18, final review item 9): the loop's records so far,
-    /// step mode only.  Steps that already passed are dropped from the
-    /// parsed manifest BEFORE the step cap: a remote author that restates
-    /// a passed step first had its new step cut away, and the loop stopped
-    /// `no-progress`.  Kept across the per-attempt reset.
-    loop_records: alloc::vec::Vec<kernel::agent_loop::StepRecord>,
     /// Out (2026-12-17): the router wrote the plan (`agent plan-direct`),
     /// no model ran.  The loop reads "nothing left to run" from this author
     /// as its answer - the router cannot write `ANSWER`.
@@ -31296,7 +31291,6 @@ fn console_plan_attempt(
         show_prompt: trace.show_prompt,
         loop_suffix: trace.loop_suffix.take(),
         step_cap: trace.step_cap,
-        loop_records: core::mem::take(&mut trace.loop_records),
         ..PlanTurnTrace::default()
     };
     let mut prompt = alloc::string::String::new();
@@ -31620,34 +31614,11 @@ fn console_plan_attempt(
             return malformed("skill-error");
         }
     }
-    // Step cap (2026-12-17): a remote author is not held to the grammar's
-    // cap, so the manifest is cut here, on its final (expanded) form - the
-    // rewrites above re-parse from text, an earlier cut would be undone.
-    // Passed, given-up and not yet ready steps go first, in round 1 too (2026-12-18, final review item 9;
-    // 2026-12-21), by the same rule the loop applies
-    // (`agent_loop::step_remaining` on the rendered command); when nothing would be left the manifest is kept whole and
-    // the loop's own `remaining` reads it as "nothing left to run".
-    if trace.step_cap > 0 {
-        let rendered: alloc::vec::Vec<alloc::string::String> = manifest
-            .steps
-            .iter()
-            .map(|s| loop_rendered_step(&s.cmd).unwrap_or_else(|| s.cmd.clone()))
-            .collect();
-        let cmds: alloc::vec::Vec<&str> =
-            rendered.iter().map(alloc::string::String::as_str).collect();
-        let needs: alloc::vec::Vec<&[u32]> =
-            manifest.steps.iter().map(|s| s.needs.as_slice()).collect();
-        let keep = kernel::agent_loop::step_remaining(&trace.loop_records, &cmds, &needs);
-        if keep.is_empty() {
-            // Not capped either (2026-12-21): a cut to the first step would
-            // hide from the loop which steps it gave up.
-            return PlanAttempt::Covered(manifest);
-        }
-        if keep.len() < manifest.steps.len() {
-            manifest = loop_keep_steps(&manifest, &keep);
-        }
-    }
-    kernel::agent_plan::cap_steps(&mut manifest, usize::from(trace.step_cap));
+    // The whole plan goes back, whatever the step cap (security review
+    // 2026-12-21): the loop picks the one ready step (`agent_loop::
+    // step_remaining`) and must judge readiness on the full plan.  A copy
+    // trimmed here lost its `needs` and its repeated commands, and clause
+    // completion took a step left out as not ready for a missing one.
     PlanAttempt::Covered(manifest)
 }
 
@@ -33033,7 +33004,6 @@ fn console_loop_rounds(
         match st.mode {
             Mode::Step => {
                 trace.step_cap = 1;
-                trace.loop_records = st.records.clone();
                 let mut transcript = alloc::string::String::new();
                 al::render_transcript(&st.records, obs, false, &mut transcript);
                 // Compaction happens only when the next call would not fit

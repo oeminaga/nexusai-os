@@ -678,21 +678,6 @@ fn emit_canonical_manifest(out: &mut String, name: &str, steps: &[EmitStep<'_>])
     out.push_str("]}");
 }
 
-/// Step ceiling for a plan the grammar did not constrain (2026-12-17, step
-/// mode): a remote author never sees `PlanShape::max_steps`, so the parsed
-/// manifest is cut to `n` steps and `needs` (step indices) pointing at a
-/// dropped step are removed.  `n == 0` = no cap.
-pub fn cap_steps(m: &mut taskgraph::DagManifest, n: usize) {
-    if n == 0 || m.steps.len() <= n {
-        return;
-    }
-    m.steps.truncate(n);
-    // `needs` holds step indices: anything at or past the new end dangles.
-    for s in &mut m.steps {
-        s.needs.retain(|&i| (i as usize) < n);
-    }
-}
-
 /// Over-plan truncation (added 2026-08-27): the Qwen2.5-1.5B planner
 /// authors structured plans but over-plans past the console's 6-step cap,
 /// and the strict path used to kill the whole turn with

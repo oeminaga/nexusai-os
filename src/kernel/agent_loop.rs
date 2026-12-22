@@ -233,37 +233,27 @@ pub fn gave_up(records: &[StepRecord]) -> bool {
 /// is an unmet need.
 #[must_use]
 pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]]) -> Vec<usize> {
-    // The k-th step with the same command is done by the k-th pass of it:
-    // in "check, change, check, commit" the first check must not stand in
-    // for the second (security review 2026-12-21).
-    let done: Vec<bool> = proposed
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let nth = proposed[..=i].iter().filter(|q| *q == p).count();
-            let passes = records
-                .iter()
-                .filter(|r| r.end == StepEnd::Ok && r.cmd == **p)
-                .count();
-            passes >= nth
-        })
-        .collect();
-    let met = |ok: &[bool], i: usize| {
+    let met = |done: &[bool], i: usize| {
         needs.get(i).is_none_or(|n| {
             n.iter()
-                .all(|&d| ok.get(d as usize).copied().unwrap_or(false))
+                .all(|&d| done.get(d as usize).copied().unwrap_or(false))
         })
     };
-    // Satisfied = done AND everything it needs is satisfied, through the
-    // whole chain; one pass per step covers the longest one.
-    let mut ok = done.clone();
-    for _ in 0..ok.len() {
-        for i in 0..ok.len() {
-            ok[i] = ok[i] && met(&ok, i);
+    // Replay the passes in the order they happened: each one is credited to
+    // ONE step with that command whose needs had passed by then.  So in
+    // "check, change, check, commit" the first check never stands in for the
+    // second, whichever way round the plan lists them (security review
+    // 2026-12-21).
+    let mut done = alloc::vec![false; proposed.len()];
+    for r in records.iter().filter(|r| r.end == StepEnd::Ok) {
+        if let Some(i) =
+            (0..proposed.len()).find(|&i| !done[i] && r.cmd == proposed[i] && met(&done, i))
+        {
+            done[i] = true;
         }
     }
     (0..proposed.len())
-        .filter(|&i| !done[i] && !given_up(records, proposed[i]) && met(&ok, i))
+        .filter(|&i| !done[i] && !given_up(records, proposed[i]) && met(&done, i))
         .collect()
 }
 
