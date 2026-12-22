@@ -346,11 +346,24 @@ def step_words(template: str, crate: str, extra: list[str]) -> list[str]:
     return words
 
 
-def contracts(source: str) -> list[str]:
-    """Names of the functions in one source file that state a result."""
-    source = re.sub(r"//[^\n]*", "", source)
-    return [m.group(1) for m in re.finditer(r"\bfn\s+(\w+)((?:(?!\bfn\s+\w).)*)", source, re.S)
-            if re.search(r"\bensures\b", m.group(2))]
+def contracts(out: str, crate: str) -> list[str] | None:
+    """The functions whose written `ensures` the checker recorded, or None when
+    its records are missing. Read from the theorem step's own files, never from
+    the source text: a comment or a file that no `mod` names can say `ensures`
+    too. Left out: `main`, which has a record even when it promises nothing,
+    and the records the compiler makes for dropping values."""
+    names, end = set(), b"-ensures-as-written"
+    for module in ("contracts", "crate-contracts"):  # public functions, private ones
+        try:
+            with open(os.path.join(out, f"{crate}.theorem.cache", f"Rattle-{crate}-{module}.oantt"), "rb") as fh:
+                data = fh.read()
+        except FileNotFoundError:
+            return None
+        for m in re.finditer(rb"pub ([\w-]+?)" + end, data):
+            # Each entry follows its length, so a longer name cannot match.
+            if m.start() and data[m.start() - 1] == len(m.group()) and not m.group(1).startswith(b"crate-std-"):
+                names.add(m.group(1).decode())
+    return sorted(n for n in names if n != "main" and not n.endswith("Drop-drop"))
 
 
 def prove(app: str) -> None:
@@ -362,7 +375,7 @@ def prove(app: str) -> None:
         # earlier text. So check a copy, and say which text it was.
         copy, out = os.path.join(work, "app"), os.path.join(work, "out")
         os.mkdir(out)
-        digest, stated = hashlib.sha256(), []
+        digest = hashlib.sha256()
         for folder in ("src", "specs", "lemmas", "proofs"):
             if os.path.isdir(os.path.join(app, folder)):
                 shutil.copytree(os.path.join(app, folder), os.path.join(copy, folder))
@@ -373,8 +386,6 @@ def prove(app: str) -> None:
                 with open(path, "rb") as fh:
                     text = fh.read()
                 digest.update(f"{os.path.relpath(path, copy)}\0{len(text)}\0".encode() + text)
-                if n.endswith(".rt"):
-                    stated += contracts(text.decode("utf-8"))
         script = f"cd /tools/{RATTLE}/toolchain/root\n"
         for step in ("bodies", "theorem", "verdict"):
             with open(os.path.join(steps, step + ".args"), encoding="utf-8") as fh:
@@ -394,12 +405,15 @@ def prove(app: str) -> None:
             raise BuildError(f"{name}: NOT PROVED: the checker wrote no verdict\n{said}")
         if said:
             print(said)
+        stated = contracts(out, crate)
     print(f"rattle-prove: {name}: source proofs checked (source sha256 {digest.hexdigest()[:16]})")
     if stated:
         print("  shown: no undefined behaviour, and the contracts of " + ", ".join(stated))
+    elif stated is None:
+        print("  shown: no undefined behaviour. The checker's list of contracts was not found, so none is named")
     else:
-        print("  shown: no undefined behaviour. No function states a result (`ensures`), so this says "
-              "nothing about whether the answers are right")
+        print("  shown: no undefined behaviour. No function besides `main` states a result (`ensures`), so this "
+              "says nothing about whether their answers are right")
     print("  not covered: the WebAssembly module that runs on the device")
 
 

@@ -111,17 +111,28 @@ def test_a_step_line_is_filled_in_and_limited_to_two_threads():
                      "--spec", "x", "/app/src/main.rt"]
 
 
-def test_contracts_names_only_functions_that_promise_something():
-    with open(os.path.join(PEAK, "src", "main.rt"), encoding="utf-8") as fh:
-        assert ra.contracts(fh.read()) == ["peak"]
-    assert ra.contracts("fn main() {}\n// ensures nothing\n") == []
+def _record(folder, module, *names):
+    cache = folder / "my_app.theorem.cache"
+    cache.mkdir(exist_ok=True)
+    entries = [f"pub {n}".encode() for n in names]
+    (cache / f"Rattle-my_app-{module}.oantt").write_bytes(b"\0" + b"".join(bytes([len(e)]) + e for e in entries))
+
+
+def test_contracts_come_from_the_checkers_records(tmp_path):
+    assert ra.contracts(str(tmp_path), "my_app") is None
+    _record(tmp_path, "contracts", "main-ensures-as-written", "inner-deep-ensures-as-written", "inner-deep-ensures")
+    assert ra.contracts(str(tmp_path), "my_app") is None
+    _record(tmp_path, "crate-contracts", "peak-ensures-as-written", "plain-ensures", "q-requires-as-written",
+            "crate-std-process-X-ensures-as-written", "ops-Drop-drop-ensures-as-written",
+            "other-ensures-as-written-more")
+    assert ra.contracts(str(tmp_path), "my_app") == ["inner-deep", "peak"]
 
 
 def test_a_new_app_has_a_contract_and_never_replaces_a_folder(tmp_path):
     app = tmp_path / "my-app"
     ra.new(str(app))
     source = (app / "src" / "main.rt").read_text(encoding="utf-8")
-    assert ra.contracts(source) == ["percent"]
+    assert "fn percent" in source and "ensures" in source
     assert "@" not in source and (app / "proofs" / "Lib.antt").is_file()
     with pytest.raises(ra.BuildError):
         ra.new(str(app))
@@ -165,3 +176,15 @@ def test_prover_refuses(tmp_path, path, old, new):
     (app / path).write_text(text.replace(old, new), encoding="utf-8")
     code, out = _prove(app)
     assert code != 0 and "NOT PROVED" in out and "source proofs checked" not in out, out
+
+
+@prover
+def test_prover_names_no_contract_that_it_did_not_check(tmp_path):
+    app = tmp_path / "peak"
+    shutil.copytree(PEAK, app)
+    lie = "fn {}() -> u32\n    ensures lie {{ result ≡ 7 }}\n{{ 8 }}\n"
+    (app / "src" / "unused.rt").write_text(lie.format("unused"), encoding="utf-8")
+    with open(app / "src" / "main.rt", "a", encoding="utf-8") as fh:
+        fh.write("/* outer /* nested */\n" + lie.format("commented") + "*/\n")
+    code, text = _prove(app)
+    assert code == 0 and "the contracts of peak\n" in text, text
