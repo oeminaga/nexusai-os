@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- The readme explains how to install from the Marketplace and that the extension
+  needs a clone of the NexusAI OS repository.
+
 ## 0.2.0
 
 First version prepared for the Visual Studio Marketplace.

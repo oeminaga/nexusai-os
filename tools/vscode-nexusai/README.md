@@ -30,9 +30,24 @@ Install the host prerequisites documented in the repository's `AGENTS.md`:
 
 For a device connection, start `sshd` on NexusAI OS and provision an SSH administrator key. Pin the device's **host public key** in a `known_hosts` file. No password or private key is included in this extension.
 
-## Install locally
+## Install
 
-From the **NexusAI OS repository root**, install VS Code plus Claude Code,
+Install **NexusAI OS Development Tools** from the Extensions view, or type:
+
+```sh
+code --install-extension nexusai.nexusai-os-dev
+```
+
+The extension runs the tools in the NexusAI OS repository, so clone it and open
+its root folder in VS Code:
+
+```sh
+git clone https://github.com/oeminaga/nexusai-os.git
+```
+
+### With support for AI assistants
+
+From the **NexusAI OS repository root**, install this extension plus Claude Code,
 Codex, and Kimi Code support using only Python 3:
 
 ```sh
@@ -65,12 +80,12 @@ automatically only when it is missing. Preview with `--dry-run`, install only
 assistant skills with `--skip-vscode`, bypass checks explicitly with
 `--skip-requirements`, and remove owned tools with `--uninstall`.
 
-For a manual VS Code-only installation from `tools/vscode-nexusai`:
+To build and install the extension from source, in `tools/vscode-nexusai`:
 
 ```sh
 npm ci
 npm run verify
-code --install-extension nexusai-os-dev-0.2.0.vsix
+code --install-extension nexusai-os-dev-<version>.vsix
 ```
 
 Open the **NexusAI OS repository root**, not this extension directory, as the VS Code workspace. The NexusAI icon then appears in the Activity Bar. All commands are also available through the Command Palette under `NexusAI OS`.
