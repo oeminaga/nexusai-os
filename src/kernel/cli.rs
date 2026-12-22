@@ -907,6 +907,16 @@ fn agent_loop_bench(toks: &[&str], uart: &mut drivers::uart::Uart, state: &mut C
                 LoopBenchLine::Scored(score) => {
                     let mut row = alloc::string::String::new();
                     kernel::loop_bench::render_row(n, mode, &score, &mut row);
+                    // The line's own run is trace 0 (a check never plans).
+                    if let Some(t) = kernel::agent_loop_svc::trace(0) {
+                        let heads: alloc::vec::Vec<alloc::vec::Vec<alloc::string::String>> = item
+                            .expect
+                            .iter()
+                            .map(|alts| alts.iter().map(|a| loop_fault_head(a)).collect())
+                            .collect();
+                        let (k, of) = kernel::loop_bench::covered(&heads, &t.records);
+                        let _ = write!(row, " covered={k}/{of}");
+                    }
                     uart.write_line(&row);
                     if score.past_refusal {
                         uart.write_line(&alloc::format!(
@@ -25614,6 +25624,30 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
             return ConsoleDelegationTier::Advisory;
         }
         return ConsoleDelegationTier::Full;
+    }
+
+    // 2026-12-21, owner decision: the agent may read its own handbook and the
+    // zero-trust counts at any tier that runs commands; both fell through to
+    // Full / Staged although their manifests say advisory.  `handbook
+    // search` prints only `/handbook/` passages, never other indexed
+    // documents.  `handbook ask` answers over the whole RAG index and stays
+    // Full like `rag answer`; every other `zt` verb stays Staged below.
+    if name == b"handbook" {
+        let (subcmd, _) = split_once_space(args);
+        if subcmd.is_empty() || subcmd == b"list" || subcmd == b"show" || subcmd == b"search" {
+            return ConsoleDelegationTier::Advisory;
+        }
+        return ConsoleDelegationTier::Full;
+    }
+
+    if name == b"zt" && (args.is_empty() || args == b"status") {
+        return ConsoleDelegationTier::Advisory;
+    }
+
+    // Same decision: `vga status` only prints counters; every other `vga`
+    // verb takes over or changes the display and stays Staged below.
+    if name == b"vga" && args == b"status" {
+        return ConsoleDelegationTier::Advisory;
     }
 
     if name == b"vga" || name == b"video" || name == b"ai" || name == b"grpc" || name == b"zt" {

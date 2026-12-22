@@ -524,7 +524,15 @@ Current release state: **release gate open**. See
     the request; every old line parses unchanged, first ten never reordered).
     `plan_bench_corpus::Filter.tail` = `TailSel` `Plain` (DEFAULT, so `agent
     plan bench` never sweeps loop lines and plan-bench scores stay
-    comparable) | `Loop` | `Any`; 12 shipped loop lines, level normal.  Pure
+    comparable) | `Loop` | `Any`; 12 shipped loop lines, level normal
+    (the default set, keep it stable), + 18 level comprehensive labelled by
+    behaviour (`multi|recover|giveup|hold|wording`, 2026-12-21: `agent loop
+    bench comprehensive recover`); each row ends `covered=<k>/<n>` (expected
+    tools with an Ok step; never part of `finished`), and `run.py --reparse
+    --board "<name>"` labels a board log.  Agent reads
+    `handbook list|show|search`, `zt status`, `vga status` are Advisory since
+    2026-12-21 (owner; `console_delegation_required_tier` decides, not the
+    manifest's `tier`); `handbook ask` stays Full.  Pure
     leaf `loop_bench.rs` (score, row, pass line = a contract parsed by the
     host runner), glue `cli.rs agent_loop_bench`: `agent loop bench [n]
     [level|severity|use-case] [plan|step] [confirm] [trace]`, operator-only
@@ -544,7 +552,7 @@ Current release state: **release gate open**. See
     `loop_bench::every_action_settled`); `past_refusal` = a record in a
     LATER round than a refusal (same-round independent DAG branches are
     correct); a fail-always line needs a Failed record on the faulted head.
-    Corpus side effects: `agent plan bench` prints `[n/112]`, items 101-112
+    Corpus side effects: `agent plan bench` prints `[n/130]`, items 101-130
     run without their fault there, operator copies made before this branch
     have no loop lines, a request containing ` ;; ` now fails PB10 and the
     copy falls back to the shipped default with a warning.  A fault line on a build

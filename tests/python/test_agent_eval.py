@@ -259,6 +259,50 @@ class ExitTests(unittest.TestCase):
             self.assertIn("Re-parsed from log", open(os.path.join(d, "agent-loop-2026-01-02-off-reparsed.md")).read())
 
 
+class EnvironmentTests(unittest.TestCase):
+    def report(self, source, suffix="", text=None, **kw):
+        import argparse
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            a = argparse.Namespace(out=d, budget_seconds=600, date="", **kw)
+            run.finish(a, "on", "e", text or HDR2 + good("plan") + good("step"), {}, [],
+                       source, suffix=suffix)
+            with open(os.path.join(d, f"agent-loop-e-on{suffix}.md")) as f:
+                return f.read()
+
+    def test_live_is_qemu(self):
+        self.assertIn("environment: QEMU/HVF", self.report("live run"))
+
+    def test_board_log_says_board(self):
+        md = self.report("re-parsed from x", board="Orange Pi 5 Plus", qemu=False)
+        self.assertIn("environment: BOARD: Orange Pi 5 Plus", md)
+        self.assertNotIn("QEMU", md)
+
+    def test_unlabelled_log_is_not_guessed(self):
+        self.assertIn("environment: NOT STATED", self.report("re-parsed from x"))
+        self.assertIn("environment: QEMU/HVF", self.report("re-parsed from x", qemu=True))
+
+    def test_board_reparse_file_name(self):
+        import argparse
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "x.log")
+            with open(log, "w") as f:
+                f.write("agent plan-direct: ON (x)\n" + HDR2 + good("plan") + good("step"))
+            a = argparse.Namespace(out=d, reparse=log, plan_direct="on", date="b",
+                                   board="B", qemu=False)
+            self.assertEqual(run.reparse(a), 0)
+            self.assertTrue(os.path.exists(os.path.join(d, "agent-loop-b-on-board-reparsed.md")))
+
+    def test_board_needs_reparse(self):
+        with self.assertRaises(SystemExit):
+            run.main(["--board", "B"])
+
+    def test_covered_is_reported_when_present(self):
+        row = ROW.format(n=1, m="plan").rstrip("\n") + " covered=2/3\n"
+        self.assertIn("| 2/3 |", self.report("live run", text=HDR2 + row))
+
+
 class FixRound2Tests(unittest.TestCase):
     def args(self, d):
         import argparse

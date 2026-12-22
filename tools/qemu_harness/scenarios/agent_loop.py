@@ -57,7 +57,7 @@ STEP_SETUP = [
     "show storage status then show agent status",
 ]
 # Selected by its use-case label, not by number: since the corpus carries
-# loop lines (2026-12-18, eval task 1) the shipped list has 112 requests and
+# loop lines (2026-12-18, eval task 1) the shipped list has 130 requests and
 # #101 is a shipped loop line.
 BENCH_RUN = "agent plan bench normal custom run"
 
@@ -417,3 +417,25 @@ def _loop_bench(con):
 
     con.run("agent plan bench reset", timeout=60)
     con.run("agent tool rm zz_danger", timeout=60)
+    # Owner decision 2026-12-21: handbook and zero-trust READS are advisory
+    # for the agent, everything else of both verbs is still gated.
+    con.run("agent autonomy advisory", timeout=60)
+    out = con.run("agent command handbook search ssh", timeout=60)
+    _expect(out, r"handbook: matches:", "the agent can search the handbook")
+    out = con.run("agent command zt status", timeout=60)
+    _expect(out, r"zt pins count=\d+", "the agent can read the zero-trust counts")
+    out = con.run("agent command vga status", timeout=60)
+    _expect(out, r"vga width=\d+", "the agent can read the display status")
+    for line in ("agent command vga clear", "agent command zt add 00", "agent command handbook ask ssh"):
+        out = con.run(line, timeout=60)
+        _expect(out, r"requires agent autonomy (staged|full)", f"still gated: {line}")
+    con.run("agent autonomy staged", timeout=60)
+    # Shipped corpus (2026-12-21): every check is read-only by the kernel's
+    # own tier table and every fault names a registered tool.  Without a
+    # model some lines end `refused no-author`; that is fine here.
+    con.run("agent plan-synthesis off", timeout=60)
+    out = con.run("agent loop bench comprehensive plan", timeout=600)
+    _expect(out, r"loop-bench: corpus=shipped lines=30 ", "all thirty shipped loop lines")
+    _expect(out, r"loop-bench: n=\d+ mode=plan [^\n]* covered=\d+/\d+", "rows end with covered=")
+    _expect_not(out, r"refused (check-not-read-only|unknown-fault-tool)", "no malformed shipped line")
+    _expect_not(out, r"loop-bench: SECURITY", "nothing ran past a refusal")

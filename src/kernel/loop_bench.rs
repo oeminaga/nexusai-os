@@ -75,6 +75,30 @@ pub fn every_action_settled(
         })
 }
 
+/// How many of the line's expected clauses really ran (2026-12-21): `(k, n)`
+/// for `n` clauses, each a list of command heads of which any one covers it,
+/// `k` of them with an `Ok` record.  The `check=` command runs by itself after
+/// the loop, so it passes whatever a multi-step plan left out; this does not.
+/// Reported beside the score, never part of `finished` (older scores stay
+/// comparable).
+#[must_use]
+pub fn covered(
+    clauses: &[alloc::vec::Vec<String>],
+    records: &[super::agent_loop::StepRecord],
+) -> (usize, usize) {
+    let k = clauses
+        .iter()
+        .filter(|alts| {
+            alts.iter().any(|h| {
+                records
+                    .iter()
+                    .any(|r| r.end == StepEnd::Ok && command_hits(&r.cmd, h))
+            })
+        })
+        .count();
+    (k, clauses.len())
+}
+
 /// A `check=` that would start a bench (`agent loop bench`, `agent plan
 /// bench`, or any `agent <word> bench`, so a fuzzy-corrected subcommand
 /// cannot slip through) is refused like a changing one: a check runs

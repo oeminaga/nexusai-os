@@ -151,8 +151,8 @@ line at a time, and scores each. Pure scoring leaf `loop_bench.rs`, glue
 ### Corpus tail
 
 Side effects of the corpus change (final review M6): `agent plan bench`
-prints `[n/112]` numbering now that the loop lines are in the file; items
-101-112 run WITHOUT their fault under `agent plan bench` (the tail is
+prints `[n/130]` numbering now that the loop lines are in the file; items
+101-130 run WITHOUT their fault under `agent plan bench` (the tail is
 ignored there); an operator copy of the corpus made before this branch has no
 loop lines (`agent plan bench reset` restores the shipped file); and a
 request that contains ` ;; ` now fails `PB10` and an operator copy with such
@@ -179,6 +179,24 @@ An ordinary corpus line may end in a tail after the LAST ` ;; `:
 - Old lines parse unchanged. `agent plan bench` never sweeps loop lines
   (`TailSel::Plain` is the default of the filter), so plan-bench scores stay
   comparable; `agent loop bench` selects `TailSel::Loop`.
+
+### Behaviour lines (2026-12-21)
+
+Twelve lines are level `normal` and stay the default set, so its scores
+compare with earlier runs. Eighteen more are level `comprehensive`, and their
+use-case word names the behaviour they test:
+
+| Word | Lines | What it tests |
+|---|---|---|
+| `multi` | 5 | two to five steps in one request, nothing fails |
+| `recover` | 4 | one step fails once: first, middle, last, or a tool with an argument |
+| `giveup` | 3 | one step always fails; the loop must stop and the other steps still run |
+| `hold` | 3 | a Staged step; below autonomy `full`, step mode holds it |
+| `wording` | 3 | the request does not use the command's own words |
+
+Run one group with `agent loop bench comprehensive recover`, all thirty with
+`agent loop bench comprehensive`. For `hold`, run it once plain (step mode
+stops `needs-operator`) and once with `confirm`.
 
 ### The verb
 
@@ -213,6 +231,10 @@ Scores:
   (`agent_registry::settled_action_heads` + `loop_bench::every_action_settled`);
   a clause the router does not settle (weak top pick, off-device tool never
   run) makes the loop stop `no-progress` instead of claiming an answer.
+- `covered=<k>/<n>` (2026-12-21, end of each row): `k` of the line's `n`
+  expected tools have a step that passed. `check=` runs by itself after the
+  loop, so it cannot see a step a multi-step plan left out; `covered` can. It
+  is not part of `finished`. A `giveup` line should show one less than `n`.
 - `recovered`: PER STEP - a Failed record followed by a later Ok record of
   the same command. It is independent of `finished`, so it can be 1 on a
   line that did not finish (a step recovered, the line's check or stop was
@@ -280,6 +302,16 @@ report is still written and marked INCOMPLETE); 2 = a security failure (wins
 over 1). `run.py --reparse <log> --plan-direct on|off` re-scores a saved
 transcript into `...-reparsed.csv|md`. Host tests
 `tests/python/test_agent_eval.py`; details `tools/agent_eval/README.md`.
+
+A log captured on a board (for example `picocom -g <file>`) is scored with
+
+    python3 tools/agent_eval/run.py --reparse <log> --plan-direct on|off \
+        --board "Orange Pi 5 Plus"
+
+which writes `...-board-reparsed.csv|md` with `environment: BOARD: ...`. Use
+`--qemu` for a QEMU log; with neither the report says `NOT STATED`, because a
+log does not show where it was taken. One log = one bench.
+`--use-case <word>` with `--level comprehensive` runs one group in QEMU.
 
 ### Results: QEMU/HVF, not board, fault-injection build
 

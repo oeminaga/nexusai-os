@@ -32985,6 +32985,38 @@ fn htop_snapshot_is_advisory_tier() {
     );
 }
 
+// 2026-12-21, owner decision: the agent reads the handbook and the zero-trust
+// counts at the advisory tier.  Source-level like the htop arm above.
+#[test]
+fn handbook_zt_and_vga_reads_are_advisory_and_the_rest_is_not() {
+    let cli = include_str!("../src/kernel/cli.rs");
+    let table = &cli[cli
+        .find("fn console_delegation_required_tier")
+        .expect("tier table")..];
+    let table = &table[..table.find("\n}\n").expect("end of table")];
+    let arm = &table[table
+        .find("if name == b\"handbook\" {")
+        .expect("handbook arm")..];
+    let arm = &arm[..arm.find("\n    }\n").expect("end of handbook arm")];
+    for verb in ["list", "show", "search"] {
+        assert!(arm.contains(&format!("b\"{verb}\"")), "{verb}");
+    }
+    assert!(!arm.contains("b\"ask\""), "ask reads the whole RAG index");
+    assert!(arm
+        .trim_end()
+        .ends_with("return ConsoleDelegationTier::Full;"));
+    // Exactly `zt` / `zt status`; the arm after it keeps the other verbs Staged.
+    let zt = table
+        .find("if name == b\"zt\" && (args.is_empty() || args == b\"status\") {")
+        .expect("zt status arm");
+    let rest = table.find("|| name == b\"zt\" {").expect("staged arm");
+    assert!(zt < rest);
+    let vga = table
+        .find("if name == b\"vga\" && args == b\"status\" {")
+        .expect("vga status arm");
+    assert!(vga < rest);
+}
+
 // Mirror of console_plan_is_read_only + the remote-first admission gate in
 // handle_console_chat.  Returns true when the deterministic plan should run
 // locally instead of deferring to the remote model.
@@ -50167,8 +50199,9 @@ mod planslot_tests {
         // was measured on, and they are the whole `essential` level.
         use crate::plan_bench_corpus as pb;
         let items = pb::default_items();
-        // 100 plain requests + the twelve loop lines appended 2026-12-18.
-        assert_eq!(items.len(), 112);
+        // 100 plain requests + twelve loop lines (2026-12-18) + eighteen by
+        // behaviour (2026-12-21).
+        assert_eq!(items.len(), 130);
         let essential = pb::Filter::default();
         let picked: Vec<usize> = (0..items.len())
             .filter(|&i| essential.selects(&items[i]))
@@ -85016,8 +85049,38 @@ mod plan_bench_corpus_tests {
         };
         let n = |f: &Filter| items.iter().filter(|i| f.selects(i)).count();
         assert_eq!(n(&at(TailSel::Plain)), 100);
-        assert_eq!(n(&at(TailSel::Loop)), 12);
-        assert_eq!(n(&at(TailSel::Any)), 112);
+        assert_eq!(n(&at(TailSel::Loop)), 30);
+        assert_eq!(n(&at(TailSel::Any)), 130);
+        // The default loop bench stays the twelve lines of 2026-12-18.
+        let normal = Filter {
+            level: Level::Normal,
+            ..at(TailSel::Loop)
+        };
+        assert_eq!(n(&normal), 12);
+        for (label, want) in [
+            ("multi", 5),
+            ("recover", 4),
+            ("giveup", 3),
+            ("hold", 3),
+            ("wording", 3),
+        ] {
+            let f = Filter {
+                use_case: Some(label.into()),
+                ..at(TailSel::Loop)
+            };
+            assert_eq!(n(&f), want, "{label}");
+        }
+        // A fault must hit a tool the line expects, or it never fires.
+        for i in items.iter().filter(|i| i.tail.is_some()) {
+            if let Some(f) = i.tail.as_ref().and_then(|t| t.fault.as_deref()) {
+                let (tool, _) = fault_tool(f).unwrap();
+                assert!(
+                    i.expect.iter().flatten().any(|e| e == tool),
+                    "{}",
+                    i.request
+                );
+            }
+        }
         assert_eq!(Filter::default().tail, TailSel::Plain);
         assert!(items
             .iter()
@@ -90461,6 +90524,30 @@ mod loop_bench_tests {
             records,
             stop,
         }
+    }
+
+    #[test]
+    fn covered_counts_clauses_with_an_ok_step() {
+        let c = |v: &[&[&str]]| -> Vec<Vec<String>> {
+            v.iter()
+                .map(|a| a.iter().map(|s| String::from(*s)).collect())
+                .collect()
+        };
+        let recs = [
+            rec("storage status", StepEnd::Ok),
+            rec("uname", StepEnd::Failed),
+            rec("handbook search ssh keys", StepEnd::Ok),
+        ];
+        let want = c(&[
+            &["storage status"],
+            &["uname"],
+            &["handbook search", "date"],
+        ]);
+        assert_eq!(covered(&want, &recs), (2, 3));
+        assert_eq!(covered(&want, &[]), (0, 3));
+        // A failed step that later passed is covered.
+        let recs = [rec("uname", StepEnd::Failed), rec("uname", StepEnd::Ok)];
+        assert_eq!(covered(&c(&[&["uname"]]), &recs), (1, 1));
     }
 
     #[test]

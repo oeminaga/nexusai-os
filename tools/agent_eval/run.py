@@ -11,7 +11,9 @@ tier at its most permissive, RAM-only on a throw-away snapshot), runs
     <out>/agent-loop-<date>-<direct>.csv   one row per bench run
     <out>/agent-loop-<date>-<direct>.md    header + pass table
 
-Results are "QEMU/HVF on the Mac, not the board"; one run is one sample.
+Live results are "QEMU/HVF on the Mac, not the board"; one run is one sample.
+A console log captured on a board is reported with `--reparse <log> --board
+"<name>"`; a re-parse without `--board` or `--qemu` says "not stated".
 Exit codes: 0 complete, 1 incomplete (timeout, boot failure, a setting that
 does not read back, early end, missing or cut lines), 2 security > 0 (always
 wins, also on a timeout and across --plan-direct both).
@@ -178,6 +180,8 @@ def bench_line(args):
         words.append(str(args.n))
     if args.level:
         words.append(args.level)
+    if args.use_case:
+        words.append(args.use_case)
     modes = [m for m in args.modes.split(",") if m]
     if len(modes) == 1:
         words.append(modes[0])  # no mode word = every mode, in order
@@ -312,7 +316,28 @@ def llm_lines(text):
 
 
 CSV_COLS = ["plan_direct", "n", "mode", "stop", "finished", "steps", "rounds",
-            "recovered", "wrong-stop", "wall-ms"]
+            "recovered", "wrong-stop", "wall-ms", "covered"]
+
+
+def environment(args, reparsed):
+    """Where the numbers come from.  Only a live run is known to be QEMU; a
+    log does not say, so a re-parse prints what the caller states."""
+    if not reparsed or getattr(args, "qemu", False):
+        return "QEMU/HVF on the Mac, not the board; one run is one sample"
+    board = " ".join((getattr(args, "board", "") or "").split())
+    if board:
+        return f"BOARD: {board} (stated with --board); one run is one sample"
+    return ("NOT STATED - re-parse with --board \"<name>\" for a board log or "
+            "--qemu for a QEMU log; one run is one sample")
+
+
+def build_kind(h):
+    fault = h.get("fault-build")
+    if fault == "1":
+        return "fault-injection (test kernel, never ship)"
+    if fault == "0":
+        return "no fault-injection (fault lines are skipped)"
+    return "unknown (no fault-build= in the bench header)"
 
 
 def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix=""):
@@ -323,7 +348,7 @@ def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix
         w = csv.writer(f)
         w.writerow(CSV_COLS)
         for r in rep.rows:
-            w.writerow([direct] + [r[c] for c in CSV_COLS[1:]])
+            w.writerow([direct] + [r.get(c, "") for c in CSV_COLS[1:]])
     h = rep.header
     reparsed = source != "live run"
     md = [f"# Agent loop bench - plan-direct {direct}", ""]
@@ -332,8 +357,8 @@ def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix
                "not read back by the runner.", ""]
     md += [f"- date: {stamp}",
            f"- git commit: {commit_id()}" + (" (of the re-parse, not necessarily of the run)" if reparsed else ""),
-           "- environment: QEMU/HVF on the Mac, not the board; one run is one sample",
-           "- build: fault-injection (test kernel, never an image)"]
+           f"- environment: {environment(args, reparsed)}",
+           f"- build: {build_kind(h)}"]
     if kernel:
         md.append(f"- kernel ELF sha256: {sha256_of(kernel)}")
     md.append(f"- budgets (rounds/steps/seconds) as the bench header printed: {h.get('budget', 'unknown')}")
@@ -371,11 +396,11 @@ def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix
     if not rep.passes:
         md.append("| (no pass line) | | | | | | | | |")
     md += ["", "## Runs", "",
-           "| n | mode | stop | finished | steps | rounds | recovered | wrong-stop | wall ms |",
-           "|---|---|---|---|---|---|---|---|---|"]
+           "| n | mode | stop | finished | steps | rounds | recovered | wrong-stop | wall ms | covered |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rep.rows:
         md.append(f"| {r['n']} | {r['mode']} | {r['stop']} | {r['finished']} | {r['steps']} | "
-                  f"{r['rounds']} | {r['recovered']} | {r['wrong-stop']} | {r['wall-ms']} |")
+                  f"{r['rounds']} | {r['recovered']} | {r['wrong-stop']} | {r['wall-ms']} | {r.get('covered', '-')} |")
     if rep.refused:
         md += ["", "Refused: " + ", ".join(f"n={n} {w}" for n, w in rep.refused)]
     if rep.skipped:
@@ -411,7 +436,7 @@ def reparse(args):
                      f"--plan-direct says {args.plan_direct}")
     return finish(args, args.plan_direct, stamp, text, got, extra,
                   source=f"re-parsed from {os.path.basename(args.reparse)}",
-                  suffix="-reparsed")
+                  suffix="-board-reparsed" if getattr(args, "board", "") else "-reparsed")
 
 
 def main(argv=None):
@@ -424,6 +449,8 @@ def main(argv=None):
     ap.add_argument("--modes", default="plan,step", help="plan, step or plan,step")
     ap.add_argument("--n", type=int, default=0, help="first N corpus lines only")
     ap.add_argument("--level", choices=["essential", "normal", "comprehensive"], default="")
+    ap.add_argument("--use-case", default="",
+                    help="only lines with this label, e.g. recover (with --level comprehensive)")
     ap.add_argument("--confirm", action="store_true", help="bench confirms listed holds")
     ap.add_argument("--out", default="reports", help="report directory (relative to the repo)")
     ap.add_argument("--kernel", default="", help="use this kernel ELF, skip the build")
@@ -435,10 +462,17 @@ def main(argv=None):
     ap.add_argument("--reparse", default="", metavar="LOG",
                     help="rebuild the CSV/md from a saved console log (marked re-parsed); "
                          "needs --plan-direct on|off; runs nothing")
+    where = ap.add_mutually_exclusive_group()
+    where.add_argument("--board", default="", metavar="NAME",
+                       help="--reparse only: the log was captured on this board")
+    where.add_argument("--qemu", action="store_true",
+                       help="--reparse only: the log is a QEMU/HVF log")
     ap.add_argument("--date", default="", help="date stamp for --reparse (default today)")
     ap.add_argument("--dry-run", action="store_true", help="print what would run and exit")
     args = ap.parse_args(argv)
 
+    if (args.board or args.qemu) and not args.reparse:
+        ap.error("--board and --qemu describe a --reparse log; a live run is always QEMU")
     if args.reparse:
         if args.plan_direct == "both":
             ap.error("--reparse needs --plan-direct on or off")

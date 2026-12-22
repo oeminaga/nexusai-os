@@ -17,5 +17,9 @@ Outputs: `reports/agent-loop-<date>-<on|off>.{csv,md,log}`. Exit 0 ok, 1
 timeout/boot failure/no pass line, 2 when any run went past a refusal
 (`security > 0`).
 
+Board log: `run.py --reparse <log> --plan-direct on|off --board "<name>"`
+labels the report as that board (`--qemu` = a QEMU log; neither = `NOT
+STATED`). One behaviour group: `--level comprehensive --use-case recover`.
+
 `parse.py` (`parse_transcript`) is pure stdlib; test with
 `.venv/bin/python3 -m pytest tests/python/test_agent_eval.py`.
