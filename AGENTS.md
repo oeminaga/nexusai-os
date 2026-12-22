@@ -957,9 +957,15 @@ Current release state: **release gate open**. See
     adapter joins directory-relative paths, snapshots listings (the kernel's
     cookie is an index) and refuses what the kernel cannot do (rename onto an
     existing name EEXIST, 128+ entries EOVERFLOW, `fsync`/`ftruncate` at build
-    time) - never fake one.  No threads, sockets or C.  NEVER write that such an app is "verified": no
-    proof is checked and upstream's theorem covers only its x86-64 backend.
-    Examples `tally|speed|guess|notes|readings` (`make rattle-examples`), pushed
+    time) - never fake one.  No threads, sockets or C.  Proofs
+    (2026-12-22): `rattle_app.py prove|new` (`make rattle-prove|rattle-new
+    APP=`, template `tools/rattle_template/`, `make test-rattle-prove`) checks
+    the SOURCE as compiled for x86-64 Linux; the Wasm module comes from a
+    separate run through an unproved backend, so say "source proofs checked"
+    and NEVER that such an app is "verified".  VS Code `nexusai.rattle.*`, CLI
+    `new|prove|build-rattle-app`, skill `nexusai-rattle`.
+    Examples `tally|speed|guess|notes|readings|peak` (`peak` has a contract and
+    a proof; `make rattle-examples`), pushed
     to a board with `nxdev app push`; they are not embedded in images.
     `make rattle-build APP=examples/rattleapps/tally`, `make test-rattle-host`
     (no Docker), `make test-rattle-app` (Docker, not in test-qemu-ci); guide

@@ -3,6 +3,9 @@ The real build and run is `make test-rattle-app`."""
 import importlib.util
 import os
 import re
+import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -96,3 +99,69 @@ def test_missing_source(tmp_path):
     (tmp_path / "app").mkdir()
     with pytest.raises(ra.BuildError, match="main.rt not found"):
         ra.build(str(tmp_path / "app"), str(tmp_path / "o"))
+
+
+PEAK = os.path.join(REPO, "examples", "rattleapps", "peak")
+
+
+def test_a_step_line_is_filled_in_and_limited_to_two_threads():
+    words = ra.step_words("bodies\n--crate-name\n@NAME@\n--threads\n12\n--output\n@OUT@.rtb\n@EXTRA@\n@ROOT@\n",
+                          "my_app", ["--spec", "x"])
+    assert words == ["bodies", "--crate-name", "my_app", "--threads", "2", "--output", "/work/my_app.rtb",
+                     "--spec", "x", "/app/src/main.rt"]
+
+
+def test_contracts_names_only_functions_that_promise_something():
+    with open(os.path.join(PEAK, "src", "main.rt"), encoding="utf-8") as fh:
+        assert ra.contracts(fh.read()) == ["peak"]
+    assert ra.contracts("fn main() {}\n// ensures nothing\n") == []
+
+
+def test_a_new_app_has_a_contract_and_never_replaces_a_folder(tmp_path):
+    app = tmp_path / "my-app"
+    ra.new(str(app))
+    source = (app / "src" / "main.rt").read_text(encoding="utf-8")
+    assert ra.contracts(source) == ["percent"]
+    assert "@" not in source and (app / "proofs" / "Lib.antt").is_file()
+    with pytest.raises(ra.BuildError):
+        ra.new(str(app))
+    with pytest.raises(ra.BuildError):
+        ra.new(str(tmp_path / "Bad.Name"))
+    assert not (tmp_path / "Bad.Name").exists()
+
+
+def _prove(app):
+    done = subprocess.run([sys.executable, os.path.join(REPO, "tools", "rattle_app.py"), "prove", str(app)],
+                          capture_output=True, text=True, timeout=600)
+    return done.returncode, done.stdout + done.stderr
+
+
+prover = pytest.mark.skipif(not os.environ.get("NEXUSAI_TEST_RATTLE_PROVE"),
+                            reason="needs Docker and the proof checker: make test-rattle-prove")
+
+
+@prover
+def test_prover_accepts_the_examples_and_a_new_app(tmp_path):
+    code, text = _prove(PEAK)
+    assert code == 0 and "the contracts of peak" in text and "not covered" in text, text
+    code, text = _prove(os.path.join(REPO, "examples", "rattleapps", "tally"))
+    assert code == 0 and "contracts of" not in text, text
+    ra.new(str(tmp_path / "fresh"))
+    code, text = _prove(tmp_path / "fresh")
+    assert code == 0 and "the contracts of percent" in text, text
+
+
+@prover
+@pytest.mark.parametrize("path,old,new", [
+    ("src/main.rt", "if x > best", "if x < best"),
+    ("proofs/Lib.antt", "grind (below, known.loop-x.invariant)", "?"),
+    ("proofs/Lib.antt", "→ v ≤ largest items\n", "→ v < largest items\n"),
+], ids=["wrong-body", "hole", "false-lemma"])
+def test_prover_refuses(tmp_path, path, old, new):
+    app = tmp_path / "peak"
+    shutil.copytree(PEAK, app)
+    text = (app / path).read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    (app / path).write_text(text.replace(old, new), encoding="utf-8")
+    code, out = _prove(app)
+    assert code != 0 and "NOT PROVED" in out and "source proofs checked" not in out, out

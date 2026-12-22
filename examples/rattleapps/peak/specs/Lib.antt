@@ -1,0 +1,8 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, max, refl, true, ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use elements, get_elem?
+
+abbrev pub largest : List ℕ → ℕ
+largest [] = 0
+largest (x ∷ rest) = max x (largest rest)

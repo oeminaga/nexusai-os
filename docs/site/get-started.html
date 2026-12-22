@@ -98,8 +98,12 @@ fn main() {
   app push myapp target/nxapps/myapp.wasm --run -- Ada</code></pre></li>
 <li><strong>Run it again.</strong> Type <code>app run myapp Ada</code> on the device&rsquo;s console.</li>
 </ol>
-<p><strong>Try the examples.</strong> <code>make rattle-examples</code> builds five: <code>tally</code> takes arguments, <code>speed</code> times three small jobs, <code>guess</code> is a console game, and <code>readings</code> and <code>notes</code> work with files. An app that uses files needs a signed manifest; the guide shows how to make one.</p>
-<p>The build does not check Rattle proofs, so the sandbox is what confines the app. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rattle-apps.md">Read the Rattle apps guide</a> or <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/rattleapps/README.md">browse the examples</a>.</p>
+<p><strong>Try the examples.</strong> <code>make rattle-examples</code> builds them: <code>tally</code> takes arguments, <code>speed</code> times three small jobs, <code>guess</code> is a console game, <code>peak</code> has a proved contract, and <code>readings</code> and <code>notes</code> work with files. An app that uses files needs a signed manifest; the guide shows how to make one.</p>
+<h3>State what your code must do, and check it</h3>
+<p>Rattle lets you write a contract on a function and have the compiler check a proof of it. Start an app that already has one, then change it:</p>
+<pre><code>make rattle-new APP=examples/rattleapps/myapp
+make rattle-prove APP=examples/rattleapps/myapp</code></pre>
+<p>The check needs 3 GB more disk and about 3 GB of memory in Docker. It covers your source code, not the module that runs on the device, where the sandbox confines the app. The VS Code extension has the same steps as commands, and the <code>nexusai-rattle</code> skill guides Claude Code, Codex and Kimi Code through them. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rattle-apps.md">Read the Rattle apps guide</a> or <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/rattleapps/README.md">browse the examples</a>.</p>
 </section>
 
 <section id="images">

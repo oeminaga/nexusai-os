@@ -16,7 +16,7 @@ from scenarios.wasm_app import REPO, _sign_fixtures
 
 
 def run(kernel, log, cpu_args):
-    apps = {name: _module(name) for name in ("speed", "guess", "readings")}
+    apps = {name: _module(name) for name in ("speed", "peak", "guess", "readings")}
     with open(os.path.join(REPO, "examples", "rattleapps", "readings", "readings.csv"), "rb") as fh:
         table = fh.read()
     with tempfile.TemporaryDirectory(prefix="rattle-examples-") as tmp:
@@ -38,6 +38,7 @@ def run(kernel, log, cpu_args):
             stage(con, "/sandbox/readings/readings.csv", table)
             _speed(con)
             _app(con, "readings.csv", "Operation not permitted", "app: readings exited 1", app="readings")
+            _app(con, "3 41 x 7", "not a number: x", "peak of 3 numbers: 41", "app: peak exited 0", app="peak")
             _guess(con)
             out = con.run("fs acl set rw /nexusai-ops", timeout=60)
             assert "fs acl: set" in out, out[-300:]

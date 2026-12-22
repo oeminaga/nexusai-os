@@ -5049,17 +5049,28 @@ test-wasm-app: ## QEMU: Wasm app sandbox — exit codes, traps, limits, Ctrl-C, 
 # Rattle apps (2026-12-21, EXPERIMENTAL): host tool + Wasm adapter, no kernel
 # change.  Needs Docker (the compiler is an x86-64 Linux program) and about
 # 1.2 GB of pinned downloads in .cache/rattle once.
-.PHONY: rattle-build rattle-examples test-rattle-app test-rattle-host
-rattle-build: ## EXPERIMENTAL: build a Rattle app for the Wasm sandbox: APP=<dir with src/main.rt> -> target/nxapps/<name>.wasm (needs Docker; no proof is checked)
+.PHONY: rattle-build rattle-prove rattle-new rattle-examples test-rattle-app test-rattle-host test-rattle-prove
+rattle-build: ## EXPERIMENTAL: build a Rattle app for the Wasm sandbox: APP=<dir with src/main.rt> -> target/nxapps/<name>.wasm (needs Docker; rattle-prove checks the proofs)
 	@test -n "$(APP)" || { echo "rattle-build: set APP=<dir>, e.g. APP=examples/rattleapps/tally"; exit 1; }
 	@$(PYTHON) tools/rattle_app.py build "$(APP)" --out "$(NXAPPS_OUT)/$$(basename "$(APP)").wasm"
 
-RATTLE_EXAMPLES := tally speed guess notes readings
+rattle-prove: ## EXPERIMENTAL: check the proofs of a Rattle app's source: APP=<dir> (needs Docker, 3 GB of memory and 4 GB of disk; says nothing about the Wasm module)
+	@test -n "$(APP)" || { echo "rattle-prove: set APP=<dir>, e.g. APP=examples/rattleapps/peak"; exit 1; }
+	@$(PYTHON) tools/rattle_app.py prove "$(APP)"
+
+rattle-new: ## EXPERIMENTAL: start a Rattle app with a proved contract: APP=<new dir>
+	@test -n "$(APP)" || { echo "rattle-new: set APP=<new dir>, e.g. APP=examples/rattleapps/myapp"; exit 1; }
+	@$(PYTHON) tools/rattle_app.py new "$(APP)"
+
+RATTLE_EXAMPLES := tally speed guess notes readings peak
 rattle-examples: ## EXPERIMENTAL: build every Rattle example (examples/rattleapps) into target/nxapps, ready for `nxdev app push` to a board (needs Docker)
 	@for a in $(RATTLE_EXAMPLES); do $(MAKE) --no-print-directory rattle-build APP=examples/rattleapps/$$a || exit 1; done
 
 test-rattle-host: ## host: tools/rattle_app.py import checks, pins and container flags (no Docker, no network)
 	@$(PYTHON) -m pytest -q tests/python/test_rattle_app.py
+
+test-rattle-prove: ## host: the example peak, tally and a new project get a verdict; a wrong body, a false lemma and a hole are refused (needs Docker)
+	@NEXUSAI_TEST_RATTLE_PROVE=1 $(PYTHON) -m pytest -q tests/python/test_rattle_app.py -k prover
 
 test-rattle-app: ## QEMU: a Rattle program in the Wasm app sandbox - arguments, exit status, panic, stack overflow, stdin, Ctrl-C, time limit; boot 2: signed manifest, files, changed module refused; needs Docker, not in test-qemu-ci
 	@$(MAKE) --no-print-directory rattle-examples

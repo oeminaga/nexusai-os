@@ -1,0 +1,24 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.peak.crate.needs use peak-returns-clause-bound-goal
+from Rattle.peak.specs use largest
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, false, length, max, refl, true, ℕ, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use elements, get_elem?
+
+pub ruleset default_tactic = (auto)
+
+-- No item is above `largest`: by induction on the list.
+pub bounded : (items : List ℕ) (i v : ℕ) → get_elem? items i ≡ Some v → v ≤ largest items
+bounded [] zero v found = grind (found)
+bounded [] (suc i) v found = grind (found)
+bounded (x ∷ rest) zero v found = grind (found)
+bounded (x ∷ rest) (suc i) v found = grind (found, bounded rest i v)
+
+pub peak-returns-clause-bound {𝓁} : peak-returns-clause-bound-goal {𝓁}
+peak-returns-clause-bound known i v found =
+    let below = bounded known.args.items.now i v found in
+    grind (below, known.loop-x.invariant)

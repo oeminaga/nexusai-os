@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Rattle Apps"
+  short_description: "Write, prove, build and deploy a Rattle app for a NexusAI device."
+  default_prompt: "Write the requested Rattle app, state its contracts, check them with prove-rattle-app, build it, and deploy only after confirmation."
+policy:
+  allow_implicit_invocation: true

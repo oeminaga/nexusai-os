@@ -9,9 +9,9 @@ with `app run` in the same sandbox as [Rust apps](rust-apps.md).
 
 - Upstream says Rattle is not security audited, not maintained, has known
   holes, and should not be used in production. Use this to try the language.
-- **An app built this way is not verified.** The build checks no proofs, and
-  upstream's end-to-end theorem covers only its own x86-64 Linux backend, not
-  the WebAssembly that runs here. What confines the app is the sandbox.
+- **An app built this way is not verified.** You can
+  [check the proofs of its source](#check-proofs), but that says nothing about
+  the WebAssembly module that runs here. What confines the app is the sandbox.
 - The compiler build and the WebAssembly backend
   ([rattle-wasm](https://github.com/mikamika06/rattle-wasm)) are unofficial
   binaries. They are pinned by sha256 and run only in a container without
@@ -50,6 +50,67 @@ manifest to the module's bytes, so sign again after each build.
 | 132 | panic (message printed first), or `rattle: stack`, `rattle: heap`, `rattle: limit` |
 | 133 | reached a construct the backend cannot compile; the build warned about it |
 
+## Check proofs
+
+In Rattle you can state what a function must do, and the compiler checks a proof
+of it. Start an app that has such a contract, and check it:
+
+```bash
+make rattle-new APP=examples/rattleapps/myapp
+make rattle-prove APP=examples/rattleapps/myapp
+```
+
+```text
+rattle-prove: myapp: source proofs checked (source sha256 ...)
+  shown: no undefined behaviour, and the contracts of percent
+  not covered: the WebAssembly module that runs on the device
+```
+
+The first check unpacks about 3 GB more and needs about 3 GB of memory in
+Docker. Later ones take around half a minute. If something does not hold, you
+get `NOT PROVED` and the goals that stayed open.
+
+The contract stands in the source, between a function's head and its body:
+
+```rust
+fn peak(items: &[u32]) -> u32
+    ensures same { result ≡ specs.largest items.now }
+```
+
+`specs/` holds definitions that contracts use, `proofs/` the loop invariants and
+proofs. [`peak`](../../examples/rattleapps/peak/) has all three, including a
+proof by induction. Rattle's own
+[skill files](https://github.com/anthropics/rattle/tree/main/skills) are the
+best introduction to writing them.
+
+**What a passing check tells you**
+
+- The source has no undefined behaviour, and every contract in it holds, for
+  the program as compiled for x86-64 Linux.
+- A program without contracts can pass too, as `tally` does. That is only the
+  first half: it may still panic, never end, or print a wrong answer.
+- `main` promises nothing here: `println!` needs `#[unconfined]`. Put the
+  contracts on the functions it calls.
+
+**What it does not tell you**
+
+- Anything about the module on the device. `rattle-build` compiles the same
+  source with the same compiler, but in a separate run and through an unproved
+  backend, and it does not run the check. The printed sha256 names the source
+  that was checked.
+- That the contract says what you meant. Read it, or have someone else do so.
+- That the checker is right. Upstream lists what it trusts, and the proofs of
+  Rattle's own library are taken as recorded, not checked again here.
+
+A program that uses parts of the library that have no proofs is refused.
+
+### In VS Code and with a coding assistant
+
+The [extension](../../tools/vscode-nexusai/README.md) has **New Rattle App**,
+**Check Rattle Proofs**, **Build Rattle App** and **Build, Deploy and Run Rattle
+App**. For Claude Code, Codex and Kimi Code, the skill `nexusai-rattle` covers
+the same steps; see [AI coding assistants](ai-coding-assistants.md).
+
 ## Run the examples on a board
 
 The Orange Pi 5B and 5 Plus images already contain the sandbox, so you do not
@@ -59,7 +120,7 @@ board's own console for `guess` and for the signing keys. The
 [examples](../../examples/rattleapps/README.md) have run in QEMU, not on a board
 yet: reports are welcome.
 
-**1. Build all five on your PC.**
+**1. Build them all on your PC.**
 
 ```bash
 make rattle-examples
@@ -73,6 +134,7 @@ NXDEV=(python3 tools/nxdev.py --host 192.168.1.50 --port 22 --user admin
 
 "${NXDEV[@]}" app push tally target/nxapps/tally.wasm --run -- 3 4 5
 "${NXDEV[@]}" app push speed target/nxapps/speed.wasm --run
+"${NXDEV[@]}" app push peak target/nxapps/peak.wasm --run -- 3 41 7
 "${NXDEV[@]}" app push guess target/nxapps/guess.wasm
 ```
 
@@ -209,7 +271,8 @@ Several source files work through `mod`; several crates do not.
 `tools/rattle_app.py` compiles the source to Rattle's MIR, `rattle-wasm` turns
 that into WebAssembly, and Binaryen merges in the adapter from `tools/rattle/`,
 which translates the backend's system calls into the WASI calls the kernel
-implements. The kernel itself knows nothing about Rattle. Design:
+implements. `prove` runs the compiler's own three steps instead (bodies, theorem,
+verdict) on a copy of the source. The kernel itself knows nothing about Rattle. Design:
 `docs/superpowers/specs/2026-12-21-rattle-apps-design.md`.
 
 The module contains parts of Rattle's library (Apache-2.0, Copyright 2026

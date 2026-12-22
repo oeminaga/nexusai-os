@@ -158,6 +158,12 @@ To write, check or deploy a workflow file for the on-device agent
 (`*.workflow.json` / `*.workflow.yaml`), read and follow
 `.agents/skills/nexusai-workflow/SKILL.md`.
 
+## Rattle apps
+
+To write, prove, build or deploy an app in Rattle (`.rt` and `.antt` files,
+`examples/rattleapps/`), read and follow
+`.agents/skills/nexusai-rattle/SKILL.md`.
+
 ## Finish with evidence
 
 Run the tests covering the actual change and inspect their output. For driver

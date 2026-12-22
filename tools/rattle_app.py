@@ -3,12 +3,15 @@
 
   rattle_app.py fetch                      download + check the pinned tools
   rattle_app.py build <app dir> --out F    <app dir>/src/main.rt -> Wasm app
+  rattle_app.py prove <app dir>            check the proofs of the same source
+  rattle_app.py new <app dir>              start an app with a proved contract
 
 Rattle is Anthropic's research-preview language; its own compiler targets only
 x86-64 Linux. The app goes through the community backend `rattle-wasm` and the
 adapter in tools/rattle/, which turns that backend's imports into the WASI
-calls `app run` implements. No proof is checked, and none would cover the
-module. Design: docs/superpowers/specs/2026-12-21-rattle-apps-design.md.
+calls `app run` implements. `prove` asks the compiler for a verdict on the
+source; it covers that source as compiled for x86-64 Linux, never the
+WebAssembly module, which another program makes. Design: docs/superpowers/specs/2026-12-21-rattle-apps-design.md.
 
 The third-party programs are unofficial binaries, so they only ever run in a
 container without network, capabilities or a writable root.
@@ -19,6 +22,7 @@ import argparse
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -50,6 +54,11 @@ DOWNLOADS = [
      [f"{BINARYEN}/bin/wasm-merge", f"{BINARYEN}/bin/wasm-metadce", f"{BINARYEN}/bin/wasm-opt",
       f"{BINARYEN}/lib/*"]),
 ]
+
+# What `prove` needs besides: the logic and the proved library (3 GB unpacked,
+# so only fetched into place on the first `prove`).
+PROVER = [(*DOWNLOADS[0][:3], [f"{RATTLE}/bin/rattle", f"{RATTLE}/toolchain/*", f"{RATTLE}/LICENSE",
+                               f"{RATTLE}/NOTICE"])]
 
 LIBRARY = ["core", "os", "access", "global", "alloc", "heap", "std"]
 WASI = "wasi_snapshot_preview1"
@@ -154,24 +163,25 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
-def _stamp() -> str:
-    return hashlib.sha256(repr(DOWNLOADS).encode()).hexdigest()
+def _stamp(downloads: list) -> str:
+    return hashlib.sha256(repr(downloads).encode()).hexdigest()
 
 
-def tools_ready() -> bool:
+def tools_ready(folder: str = "tools", downloads: list | None = None) -> bool:
     try:
-        with open(os.path.join(CACHE, "tools", "STAMP"), encoding="ascii") as fh:
-            return fh.read() == _stamp()
+        with open(os.path.join(CACHE, folder, "STAMP"), encoding="ascii") as fh:
+            return fh.read() == _stamp(DOWNLOADS if downloads is None else downloads)
     except OSError:
         return False
 
 
-def fetch() -> None:
-    if tools_ready():
+def fetch(folder: str = "tools", downloads: list | None = None) -> None:
+    downloads = DOWNLOADS if downloads is None else downloads
+    if tools_ready(folder, downloads):
         return
     dl = os.path.join(CACHE, "dl")
     os.makedirs(dl, exist_ok=True)
-    for name, url, want, _ in DOWNLOADS:
+    for name, url, want, _ in downloads:
         path = os.path.join(dl, name)
         if os.path.exists(path) and _sha256(path) == want:
             continue
@@ -186,12 +196,12 @@ def fetch() -> None:
         os.replace(part, path)
     fresh = tempfile.mkdtemp(prefix="tools-", dir=CACHE)
     try:
-        for name, _, _, members in DOWNLOADS:
+        for name, _, _, members in downloads:
             _unpack(os.path.join(dl, name), fresh, members)
         with open(os.path.join(fresh, "STAMP"), "w", encoding="ascii") as fh:
-            fh.write(_stamp())
+            fh.write(_stamp(downloads))
         os.chmod(fresh, 0o755)
-        final = os.path.join(CACHE, "tools")
+        final = os.path.join(CACHE, folder)
         shutil.rmtree(final, ignore_errors=True)
         os.rename(fresh, final)
     finally:
@@ -215,13 +225,13 @@ def _unpack(archive: str, into: str, members: list[str]) -> None:
 
 # --- build -----------------------------------------------------------------
 
-def container_argv(source: str, work: str, script: str) -> list[str]:
+def container_argv(source: str, work: str, script: str, tools: str = "tools") -> list[str]:
     def mount(path: str, at: str, ro: bool = True) -> list[str]:
         return ["--mount", f"type=bind,src={path},dst={at}" + (",readonly" if ro else "")]
     return ["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
             "--tmpfs", "/tmp", "--pids-limit", "256", "--user", f"{os.getuid()}:{os.getgid()}",
-            *mount(os.path.join(CACHE, "tools"), "/tools"), *mount(ADAPTER, "/adapter"),
+            *mount(os.path.join(CACHE, tools), "/tools"), *mount(ADAPTER, "/adapter"),
             *mount(source, "/app"), *mount(work, "/work", ro=False),
             IMAGE, "timeout", "600", "bash", "-euc", script]
 
@@ -256,18 +266,32 @@ def link_script(start: str) -> str:
             f"{b}/wasm-opt -Oz --strip-debug {FEATURES} /work/small.wasm -o /work/out.wasm\n")
 
 
-def build(app: str, out: str) -> None:
+def _app(app: str) -> tuple[str, str, str]:
+    """(folder, name, crate name) of an app folder."""
     app = os.path.realpath(app)
-    name = os.path.basename(app)
-    if not NAME_RE.fullmatch(name):
-        raise BuildError(f"app name {name!r}: 1 to 24 characters from [a-z0-9_-]")
+    name = _name(app)
     if not os.path.isfile(os.path.join(app, "src", "main.rt")):
         raise BuildError(f"{app}/src/main.rt not found")
     if "," in app:
         raise BuildError("the app's path may not contain a comma")
-    fetch()
+    return app, name, _crate(name)
+
+
+def _name(app: str) -> str:
+    name = os.path.basename(app)
+    if not NAME_RE.fullmatch(name):
+        raise BuildError(f"app name {name!r}: 1 to 24 characters from [a-z0-9_-]")
+    return name
+
+
+def _crate(name: str) -> str:
     crate = re.sub(r"[^a-z0-9_]", "_", name)
-    crate = crate if crate[0].isalpha() else "app_" + crate
+    return crate if crate[0].isalpha() and crate not in LIBRARY else "app_" + crate
+
+
+def build(app: str, out: str) -> None:
+    app, _, crate = _app(app)
+    fetch()
     with tempfile.TemporaryDirectory(prefix="work-", dir=CACHE) as work:
         report = _contained(app, work, compile_script(crate))
         with open(os.path.join(work, "app.wasm"), "rb") as fh:
@@ -288,7 +312,115 @@ def build(app: str, out: str) -> None:
         with open(out, "wb") as fh:
             fh.write(final)
     print(f"rattle-build: {out} ({len(final)} bytes, sha256 {hashlib.sha256(final).hexdigest()[:16]}) "
-          "- experimental, no proof checked")
+          "- experimental; `prove` checks the source's proofs")
+
+
+# --- prove -----------------------------------------------------------------
+
+def proof_files(app: str) -> list[str]:
+    """The options that hand specs/, lemmas/ and proofs/ to the theorem step."""
+    options = []
+    for option, folder, prefix in (("--antt", "proofs", ""), ("--spec", "specs", ""), ("--spec", "lemmas", "Lemmas/")):
+        found = []
+        for at, _, names in os.walk(os.path.join(app, folder)):
+            found += [os.path.relpath(os.path.join(at, n), os.path.join(app, folder))
+                      for n in names if n.endswith(".antt")]
+        for f in sorted(found):
+            options += [option, f"{prefix}{f}=/app/{folder}/{f}"]
+            if folder == "proofs" and (f == "Impls.antt" or f.startswith("Impls/")):
+                options += ["--spec", f"../proofs/{f}=/app/proofs/{f}"]
+    return options
+
+
+def step_words(template: str, crate: str, extra: list[str]) -> list[str]:
+    """One recorded command line of the toolchain with this app filled in."""
+    words: list[str] = []
+    for line in template.splitlines():
+        if line == "@EXTRA@":
+            words += extra
+        elif words and words[-1] == "--threads":
+            words.append("2")  # more threads need more memory than Docker Desktop's default
+        else:
+            words.append(line.replace("@NAME@", crate).replace("@OUT@", f"/work/{crate}")
+                         .replace("@ROOT@", "/app/src/main.rt"))
+    return words
+
+
+def contracts(source: str) -> list[str]:
+    """Names of the functions in one source file that state a result."""
+    source = re.sub(r"//[^\n]*", "", source)
+    return [m.group(1) for m in re.finditer(r"\bfn\s+(\w+)((?:(?!\bfn\s+\w).)*)", source, re.S)
+            if re.search(r"\bensures\b", m.group(2))]
+
+
+def prove(app: str) -> None:
+    app, name, crate = _app(app)
+    fetch("prover", PROVER)
+    steps = os.path.join(CACHE, "prover", RATTLE, "toolchain", "steps")
+    with tempfile.TemporaryDirectory(prefix="work-", dir=CACHE) as work:
+        # Upstream: a file saved during the check can give a verdict on its
+        # earlier text. So check a copy, and say which text it was.
+        copy, out = os.path.join(work, "app"), os.path.join(work, "out")
+        os.mkdir(out)
+        digest, stated = hashlib.sha256(), []
+        for folder in ("src", "specs", "lemmas", "proofs"):
+            if os.path.isdir(os.path.join(app, folder)):
+                shutil.copytree(os.path.join(app, folder), os.path.join(copy, folder))
+        for at, folders, names in os.walk(copy):
+            folders.sort()
+            for n in sorted(names):
+                path = os.path.join(at, n)
+                with open(path, "rb") as fh:
+                    text = fh.read()
+                digest.update(f"{os.path.relpath(path, copy)}\0{len(text)}\0".encode() + text)
+                if n.endswith(".rt"):
+                    stated += contracts(text.decode("utf-8"))
+        script = f"cd /tools/{RATTLE}/toolchain/root\n"
+        for step in ("bodies", "theorem", "verdict"):
+            with open(os.path.join(steps, step + ".args"), encoding="utf-8") as fh:
+                words = step_words(fh.read(), crate, proof_files(copy))
+            script += shlex.join([f"/tools/{RATTLE}/bin/rattle", *words]) + "\n"
+        try:
+            r = subprocess.run(container_argv(copy, out, script, "prover"), capture_output=True, text=True)
+        except FileNotFoundError as err:
+            raise BuildError("docker is needed: the Rattle compiler is an x86-64 Linux program") from err
+        said = (r.stdout + r.stderr).strip().replace("/app/", app + "/")
+        if r.returncode:
+            if r.returncode == 137:
+                said += "\nthe checker was killed; it needs about 3 GB of memory (Docker Desktop: Settings, Resources)"
+            raise BuildError(f"{name}: NOT PROVED\n{said}")
+        verdict = os.path.join(out, crate + ".verdict")
+        if not os.path.isfile(verdict) or not os.path.getsize(verdict):
+            raise BuildError(f"{name}: NOT PROVED: the checker wrote no verdict\n{said}")
+        if said:
+            print(said)
+    print(f"rattle-prove: {name}: source proofs checked (source sha256 {digest.hexdigest()[:16]})")
+    if stated:
+        print("  shown: no undefined behaviour, and the contracts of " + ", ".join(stated))
+    else:
+        print("  shown: no undefined behaviour. No function states a result (`ensures`), so this says "
+              "nothing about whether the answers are right")
+    print("  not covered: the WebAssembly module that runs on the device")
+
+
+# --- new -------------------------------------------------------------------
+
+def new(app: str) -> None:
+    app = os.path.abspath(app)
+    name = _name(app)
+    template = os.path.join(REPO, "tools", "rattle_template")
+    if os.path.exists(app):
+        raise BuildError(f"{app} already exists")
+    for at, _, names in os.walk(template):
+        for n in names:
+            source = os.path.join(at, n)
+            target = os.path.join(app, os.path.relpath(source, template))
+            with open(source, encoding="utf-8") as fh:
+                text = fh.read().replace("@NAME@", name).replace("@CRATE@", _crate(name))
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(text)
+    print(f"rattle-new: {app}: edit src/main.rt, then prove and build it. Nothing was deployed")
 
 
 def main(argv: list[str]) -> int:
@@ -298,9 +430,16 @@ def main(argv: list[str]) -> int:
     b = sub.add_parser("build")
     b.add_argument("app")
     b.add_argument("--out", required=True)
+    for verb in ("prove", "new"):
+        sub.add_parser(verb).add_argument("app")
     args = ap.parse_args(argv)
     try:
-        fetch() if args.verb == "fetch" else build(args.app, args.out)
+        if args.verb == "fetch":
+            fetch()
+        elif args.verb == "build":
+            build(args.app, args.out)
+        else:
+            (prove if args.verb == "prove" else new)(args.app)
     except (BuildError, OSError, subprocess.CalledProcessError) as err:
         print(f"rattle: {err}", file=sys.stderr)
         return 1

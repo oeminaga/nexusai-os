@@ -14,6 +14,7 @@ const {
   workspaceRoot,
 } = require('./config');
 const { APP_NAME, checkApp, discoverParts, scaffoldApp } = require('./app');
+const { RATTLE_NAME, discoverRattle, rattleArguments, rattleProject } = require('./rattle');
 const { discoverDrivers, makeArguments } = require('./projects');
 const { ProcessRunner } = require('./runner');
 const { parseInteger, scaffoldDriver } = require('./scaffold');
@@ -445,6 +446,103 @@ function activate(context) {
     vscode.window.showInformationMessage(`${name} passed the app check. It was not run on a device.`);
   }
 
+  async function runRattle(rootPath, verb, project, label) {
+    await runProcess(pythonExecutable(rootPath, settings(rootPath).pythonPath),
+      rattleArguments(rootPath, verb, project), { cwd: rootPath, label });
+  }
+
+  async function selectRattle(rootPath, title) {
+    const names = discoverRattle(rootPath);
+    if (names.length === 0) {
+      throw new Error('No Rattle app in examples/rattleapps. Create one with "New Rattle App".');
+    }
+    const active = vscode.window.activeTextEditor;
+    const open = active
+      ? path.relative(path.join(rootPath, 'examples', 'rattleapps'), active.document.uri.fsPath).split(path.sep)[0]
+      : '';
+    const name = names.includes(open) ? open : await vscode.window.showQuickPick(names, { title });
+    return name ? rattleProject(rootPath, name) : undefined;
+  }
+
+  async function newRattle() {
+    const rootPath = root();
+    const name = await vscode.window.showInputBox({
+      title: 'Rattle app name (experimental)',
+      prompt: 'Lowercase letters, digits, - and _ (the folder and the name on the device)',
+      validateInput: (value) => RATTLE_NAME.test(value) ? undefined : 'Must match [a-z0-9_-]{1,24}',
+    });
+    if (name === undefined) {
+      return;
+    }
+    const project = rattleProject(rootPath, name, false);
+    await runRattle(rootPath, 'new', project, `New Rattle app ${name}`);
+    const document = await vscode.workspace.openTextDocument(project.source);
+    await vscode.window.showTextDocument(document, { preview: false });
+  }
+
+  // The checker reads the files on disk, so unsaved edits would give an
+  // answer about older text.
+  async function saveRattle(project) {
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && document.uri.scheme === 'file'
+        && document.uri.fsPath.startsWith(project.path + path.sep) && !await document.save()) {
+        throw new Error(`Could not save ${document.uri.fsPath}.`);
+      }
+    }
+  }
+
+  async function proveRattle() {
+    const rootPath = root();
+    const project = await selectRattle(rootPath, 'Check the proofs of a Rattle app');
+    if (!project) {
+      return;
+    }
+    await saveRattle(project);
+    await runRattle(rootPath, 'prove', project, `Check Rattle proofs ${project.name}`);
+    output.show(true);
+    vscode.window.showInformationMessage(
+      `${project.name}: source proofs checked. The output lists what was shown; the module on the device is not covered.`,
+    );
+  }
+
+  async function buildRattle() {
+    const rootPath = root();
+    const project = await selectRattle(rootPath, 'Build a Rattle app');
+    if (!project) {
+      return;
+    }
+    await saveRattle(project);
+    await runRattle(rootPath, 'build', project, `Build Rattle app ${project.name}`);
+    vscode.window.showInformationMessage(`${project.name}: built ${path.relative(rootPath, project.module)}.`);
+  }
+
+  async function deployRattle() {
+    const rootPath = root();
+    const project = await selectRattle(rootPath, 'Build and deploy a Rattle app');
+    if (!project) {
+      return;
+    }
+    const target = deviceTarget(settings(rootPath).device);
+    const confirmation = await vscode.window.showWarningMessage(
+      `Build ${project.name} and run it on ${target.host}:${target.port}? Rattle apps are experimental.`,
+      { modal: true },
+      'Build and Deploy',
+    );
+    if (confirmation !== 'Build and Deploy') {
+      return;
+    }
+    await saveRattle(project);
+    await runRattle(rootPath, 'build', project, `Build Rattle app ${project.name}`);
+    await runNxdev(['app', 'push', project.name, project.module, '--run'], `Deploy Rattle app ${project.name}`);
+  }
+
+  async function openRattleGuide() {
+    const document = await vscode.workspace.openTextDocument(
+      path.join(root(), 'docs', 'development', 'rattle-apps.md'),
+    );
+    await vscode.window.showTextDocument(document, { preview: false });
+  }
+
   async function testHost() {
     const rootPath = root();
     const configuration = settings(rootPath);
@@ -820,6 +918,11 @@ function activate(context) {
     'nexusai.app.new': newApp,
     'nexusai.app.check': checkAppProject,
     'nexusai.python.deploy': deployPython,
+    'nexusai.rattle.new': newRattle,
+    'nexusai.rattle.prove': proveRattle,
+    'nexusai.rattle.build': buildRattle,
+    'nexusai.rattle.deploy': deployRattle,
+    'nexusai.docs.rattle': openRattleGuide,
     'nexusai.device.status': () => runNxdev(['status'], 'NexusAI device status'),
     'nexusai.device.console': () => openNxdevTerminal(['shell'], 'NexusAI Device Console'),
     'nexusai.device.exec': execDeviceCommand,
@@ -900,6 +1003,13 @@ class WorkflowProvider {
         action('Sign Package (no upload)', 'nexusai.package.sign', 'key'),
         action('Check and Upload Package', 'nexusai.package.deploy', 'cloud-upload'),
         action('Package Guide', 'nexusai.docs.packages', 'book'),
+      ]),
+      group('Rattle Apps (experimental)', [
+        action('New Rattle App', 'nexusai.rattle.new', 'new-file'),
+        action('Check Rattle Proofs', 'nexusai.rattle.prove', 'verified'),
+        action('Build Rattle App', 'nexusai.rattle.build', 'package'),
+        action('Build, Deploy and Run Rattle App', 'nexusai.rattle.deploy', 'cloud-upload'),
+        action('Rattle Guide', 'nexusai.docs.rattle', 'book'),
       ]),
       group('Device and Apps', [
         action('New App (template + libraries + skills)', 'nexusai.app.new', 'new-file'),

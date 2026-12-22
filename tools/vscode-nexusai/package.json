@@ -32,7 +32,7 @@
     "nexusai-os": "./src/cli.js"
   },
   "scripts": {
-    "lint": "node --check src/extension.js && node --check src/app.js && node --check src/cli.js && node --check src/config.js && node --check src/projects.js && node --check src/runner.js && node --check src/scaffold.js && node --check src/workflow.js",
+    "lint": "node --check src/extension.js && node --check src/app.js && node --check src/cli.js && node --check src/config.js && node --check src/projects.js && node --check src/rattle.js && node --check src/runner.js && node --check src/scaffold.js && node --check src/workflow.js",
     "test": "node --test test/*.test.js",
     "package": "vsce package --out nexusai-os-dev-$npm_package_version.vsix",
     "verify": "npm run lint && npm run test:toolchain && npm run package",
@@ -137,6 +137,36 @@
         "title": "Deploy and Run MicroPython Tool",
         "category": "NexusAI OS",
         "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.rattle.new",
+        "title": "New Rattle App (experimental)",
+        "category": "NexusAI OS",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.rattle.prove",
+        "title": "Check Rattle Proofs",
+        "category": "NexusAI OS",
+        "icon": "$(verified)"
+      },
+      {
+        "command": "nexusai.rattle.build",
+        "title": "Build Rattle App",
+        "category": "NexusAI OS",
+        "icon": "$(package)"
+      },
+      {
+        "command": "nexusai.rattle.deploy",
+        "title": "Build, Deploy and Run Rattle App",
+        "category": "NexusAI OS",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.docs.rattle",
+        "title": "Open Rattle Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
       },
       {
         "command": "nexusai.device.status",

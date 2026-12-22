@@ -44,7 +44,7 @@ test('Kimi plugin manifest and command prompts are present and grounded', () => 
   assert.equal(manifest.name, 'nexusai-os');
   assert.equal(manifest.commands, './commands/');
   frontmatter(path.join(KIMI, 'SKILL.md'));
-  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status'];
+  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle'];
   assert.deepEqual(fs.readdirSync(path.join(KIMI, 'commands')).filter((file) => file.endsWith('.md')).sort(),
     [...commands].sort().map((name) => `${name}.md`));
   for (const command of commands) {
@@ -83,4 +83,23 @@ test('the workflow skill reaches Codex, Kimi and Claude Code the same way', () =
   assert.match(claude, /\.agents\/skills\/nexusai-workflow\/SKILL\.md/);
   assert.match(claude, /\$ARGUMENTS/);
   assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-workflow\/SKILL\.md/);
+});
+
+test('the Rattle skill reaches Codex, Kimi and Claude Code with the same rules', () => {
+  const canonical = path.join(ROOT, '.agents', 'skills', 'nexusai-rattle', 'SKILL.md');
+  const skill = frontmatter(canonical);
+  assert.match(skill, /^name: nexusai-rattle$/m);
+  for (const command of ['new-rattle-app', 'prove-rattle-app', 'build-rattle-app']) {
+    assert.ok(skill.includes(command), command);
+  }
+  assert.match(skill, /Never weaken or remove a contract/);
+  assert.match(skill, /Never call the app, the module or the device\s+"verified"/);
+  assert.match(skill, /confirm the target host/);
+  assert.doesNotMatch(skill, /\$[0-9]/, 'Kimi expands $0..$9 inside skill bodies');
+  assert.ok(fs.existsSync(path.join(path.dirname(canonical), 'agents', 'openai.yaml')));
+  const claude = frontmatter(path.join(ROOT, '.claude', 'skills', 'nexusai-rattle', 'SKILL.md'));
+  assert.match(claude, /^name: nexusai-rattle$/m);
+  assert.match(claude, /\.agents\/skills\/nexusai-rattle\/SKILL\.md/);
+  assert.match(claude, /\$ARGUMENTS/);
+  assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-rattle\/SKILL\.md/);
 });

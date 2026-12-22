@@ -1,0 +1,28 @@
+//! @NAME@: a Rattle app for the NexusAI OS sandbox (EXPERIMENTAL).
+//! Check its proofs, then build it:
+//!   python3 tools/rattle_app.py prove <this folder>
+//!   make rattle-build APP=<this folder>
+
+#![targets("x86_64-linux")]
+
+/// Hold a percentage to at most 100. The two lines after the signature are
+/// the contract: the proof checker refuses the app when the body breaks them.
+#[total]
+fn percent(value: u32) -> u32
+    ensures bound { result ≤ 100 }
+    ensures kept { value ≤ 100 → result ≡ value }
+{
+    if value > 100 { 100 } else { value }
+}
+
+/// Reads the arguments and prints. `#[unconfined]` allows that, and means
+/// `main` itself promises nothing: put contracts on the functions it calls.
+#[unconfined]
+fn main() {
+    for arg in std::env::args().skip(1) {
+        match arg.parse::<u32>() {
+            Ok(value) => println!("{arg} -> {} %", percent(value)),
+            Err(_) => println!("{arg}: not a number"),
+        }
+    }
+}

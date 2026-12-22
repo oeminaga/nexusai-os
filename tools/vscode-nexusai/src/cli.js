@@ -8,6 +8,7 @@ const { parseArgs } = require('node:util');
 const { checkApp, discoverParts, scaffoldApp } = require('./app');
 const { expandHome, pythonExecutable, workspaceRoot } = require('./config');
 const { discoverDrivers, makeArguments } = require('./projects');
+const { rattleArguments, rattleProject } = require('./rattle');
 const { parseInteger, scaffoldDriver } = require('./scaffold');
 
 const USAGE = `NexusAI OS development workflow
@@ -28,6 +29,9 @@ Usage:
     [--lib <module> ...] [--skill <skill> ...]
     [--root <repository>]
   nexusai-os check-app --name <name> [--root <repository>]
+  nexusai-os new-rattle-app --name <name> [--root <repository>]
+  nexusai-os prove-rattle-app --name <name> [--root <repository>]
+  nexusai-os build-rattle-app --name <name> [--root <repository>]
   nexusai-os new-workflow --name <name> [--yaml] [--assistant] [--out <directory>]
   nexusai-os check-workflow --file <name.workflow.json|yaml> [--device]
   nexusai-os push-workflow --file <name.workflow.json|yaml> [device options]
@@ -52,6 +56,12 @@ choices) with a brief and rules for an AI coding agent; main.py starts as the
 template at its defaults. check-app refuses a leftover placeholder, a syntax
 error and an import the brief does not list. Neither touches a device: deploy
 with tools/nxdev.py tool push after the target was confirmed.
+
+Rattle apps (docs/development/rattle-apps.md) are experimental and live in
+examples/rattleapps/<name>/. prove-rattle-app checks the proofs of the source,
+not of the WebAssembly module build-rattle-app makes. Both need Docker and
+touch no device: deploy with tools/nxdev.py app push after the target was
+confirmed.
 
 A workflow file (docs/development/workflows.md) names tools already on the
 device. new-workflow and check-workflow touch no device unless --device is
@@ -323,6 +333,23 @@ function main(argv) {
         throw new Error(`${name}: ${problems.length} problem${problems.length === 1 ? '' : 's'} found.`);
       }
       console.log(`check-app: ${name} passed (placeholders, syntax, NXUI documents, imports). Not run on a device.`);
+      return;
+    }
+    case 'new-rattle-app':
+    case 'prove-rattle-app':
+    case 'build-rattle-app': {
+      const verb = command.split('-')[0];
+      const name = required(values.name, '--name');
+      const project = rattleProject(root, name, verb !== 'new');
+      const result = spawnSync(pythonExecutable(root, ''), rattleArguments(root, verb, project), {
+        cwd: root, shell: false, stdio: 'inherit',
+      });
+      if (result.error) {
+        throw result.error;
+      }
+      if (result.status !== 0) {
+        throw new Error(`${command} ${name} failed with exit status ${result.status}.`);
+      }
       return;
     }
     case 'new-workflow': {

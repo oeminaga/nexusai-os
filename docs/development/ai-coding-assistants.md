@@ -110,7 +110,9 @@ Private keys are passed by path and are never read by the CLI itself.
 Other local commands are `build-kernel` and `test-drivers`, plus the app,
 workflow and package commands (`new-app`, `check-app`, `new-workflow`,
 `check-workflow`, `new-package`, `check-package`, `sign-package` and the
-`push-` / `run-` ones, which reach a device through `nxdev`). Run the CLI
+`push-` / `run-` ones, which reach a device through `nxdev`), and
+`new-rattle-app`, `prove-rattle-app` and `build-rattle-app` for
+[Rattle apps](rattle-apps.md), with their own skill `nexusai-rattle`. Run the CLI
 with `--help` for the complete synopsis.
 
 ## Optional Kimi Code plugin commands
@@ -132,6 +134,7 @@ plugin source. The plugin adds:
 - `/nexusai-os:build` — build the kernel or an existing driver;
 - `/nexusai-os:test` — run the tests covering a request;
 - `/nexusai-os:deploy` — sign and deploy an explicitly confirmed package;
+- `/nexusai-os:rattle` — write, prove or build a Rattle app without deploying;
 - `/nexusai-os:status` — read device SSH/network status through `nxdev`.
 
 The plugin prompts still read the canonical project skill. Use it only in the

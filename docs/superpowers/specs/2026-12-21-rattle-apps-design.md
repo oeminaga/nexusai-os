@@ -77,3 +77,22 @@ unchanged.
   rename, listing 128 entries or more, `fsync`, `ftruncate`.
 
 `examples/rattleapps/notes` covers this in `make test-rattle-app`.
+
+## Addendum, 2026-12-22: checking proofs
+
+The owner asked for proofs. `tools/rattle_app.py prove` runs the pinned
+compiler's own steps (bodies, theorem, verdict) on a copy of the source, in the
+same container; `new` writes an app with one proved contract. No kernel change.
+
+- The anti-goal stands. The verdict is about the source as compiled for x86-64
+  Linux. `rattle-wasm` does not accept the output of the proving run, so nothing
+  ties the module to the proof except the same source and compiler, and the
+  backend is unproved. The tool prints this with every pass.
+- `build` does not run `prove`: it needs 3 GB more disk and as much memory, and
+  a build that says nothing about proofs is easier to describe correctly.
+- Library proofs are taken as recorded in the compiler's archive.
+- `make test-rattle-prove` includes a wrong body, a false lemma and a hole, all
+  of which must be refused.
+- The VS Code extension, its CLI and the skill `nexusai-rattle` (Claude Code,
+  Codex, Kimi Code) call the same tool. The skill forbids weakening a contract
+  to make a proof pass.

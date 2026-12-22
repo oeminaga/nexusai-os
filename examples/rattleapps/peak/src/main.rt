@@ -1,0 +1,35 @@
+//! Example Rattle app with a checked proof (EXPERIMENTAL): the largest of the
+//! numbers you give it. `make rattle-prove APP=examples/rattleapps/peak`
+//! checks that `peak` returns what its contract says; `main` only reads the
+//! arguments and prints, and promises nothing.
+
+#![targets("x86_64-linux")]
+
+ghost { from native.List use get_elem? as item_at };
+
+/// The largest of `items`, or 0 when there is none.
+#[total]
+fn peak(items: &[u32]) -> u32
+    ensures same { result ≡ specs.largest items.now }
+    ensures bound { (i v : ℕ) → item_at items.now i ≡ Some v → v ≤ result }
+{
+    let mut best = 0;
+    for &x in items {
+        if x > best {
+            best = x;
+        }
+    }
+    best
+}
+
+#[unconfined]
+fn main() {
+    let mut numbers = Vec::new();
+    for arg in std::env::args().skip(1) {
+        match arg.parse::<u32>() {
+            Ok(n) => numbers.push(n),
+            Err(_) => println!("not a number: {arg}"),
+        }
+    }
+    println!("peak of {} numbers: {}", numbers.len(), peak(&numbers));
+}

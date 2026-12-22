@@ -12,6 +12,7 @@ This extension exposes the repository's existing build, test, packaging, signing
 - Assemble a MicroPython app project from a GUI template, libraries and agent
   skills, with a brief for the AI coding agent that writes the code.
 - Deploy and run a MicroPython file or tool directory in its device sandbox.
+- Start, prove, build and deploy a [Rattle app](#rattle-apps-experimental) (experimental).
 - Show device status, list installed drivers, run one console command, or open an interactive SSH console.
 - Provide `nexusai` tasks for use from `tasks.json`, keybindings, or compound tasks.
 
@@ -143,6 +144,22 @@ node tools/vscode-nexusai/src/cli.js check-app --name car-count
 
 `make test-app-new` pushes scaffolded projects to QEMU and runs them.
 
+## Rattle apps (experimental)
+
+Rattle is Anthropic's Rust-like language with contracts and machine-checked
+proofs. Apps live in `examples/rattleapps/<name>/`. These commands need Docker:
+
+- **New Rattle App** writes a small app with a contract that already proves.
+- **Check Rattle Proofs** checks the source and lists what was shown. The
+  module that runs on the device is not covered.
+- **Build Rattle App** writes `target/nxapps/<name>.wasm`.
+- **Build, Deploy and Run Rattle App** asks first, then pushes over SSH. An app
+  that uses files also needs a signed manifest; push that one with `nxdev`.
+
+From a terminal or a coding agent, use `new-rattle-app`, `prove-rattle-app` and
+`build-rattle-app` with `--name <name>`. The guide is
+`docs/development/rattle-apps.md`.
+
 ## Agent workflow files
 
 A workflow file (`<name>.workflow.json` or `<name>.workflow.yaml`) lists steps for the on-device agent; each step calls a tool already on the device. The reference is `docs/development/workflows.md`.
@@ -199,6 +216,6 @@ The unit tests cover argument construction, safety validation, project discovery
 
 ## Claude Code, Codex, and Kimi Code
 
-The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-workflow` (same three hosts) covers writing, checking and deploying workflow files. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
+The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-workflow` (same three hosts) covers writing, checking and deploying workflow files, and `nexusai-rattle` covers Rattle apps and their proofs. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
 
 See `docs/development/ai-coding-assistants.md` in the OS repository for invocation, plugin installation, and safety rules.
