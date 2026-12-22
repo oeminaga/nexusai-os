@@ -17,10 +17,12 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive", "env"] }
 
 # X.509 certificate generation
-# `x509-parser` feature is required for `CertificateParams::from_ca_cert_pem` —
+# `x509-parser` feature is required for `Issuer::from_ca_cert_pem` —
 # we need that to reuse an existing CA cert byte-stably rather than re-issuing
 # a fresh self-signed CA on every device-provisioning invocation.
-rcgen        = { version = "0.12", features = ["pem", "x509-parser"] }
+rcgen        = { version = "0.14", features = ["pem", "x509-parser"] }
+# Same version rcgen uses: reads the serial number and validity of an existing CA.
+x509-parser  = "0.18"
 base64       = "0.22"
 time         = { version = "0.3", features = ["formatting"] }
 

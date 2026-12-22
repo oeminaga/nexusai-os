@@ -14,16 +14,16 @@
 //!
 //! CA stability
 //! ─────────────
-//! `load_ca` reuses an existing on-disk CA cert via `CertificateParams::from_ca_cert_pem`
+//! `load_ca` reuses an existing on-disk CA cert via `Issuer::from_ca_cert_pem`
 //! so every device in a fleet chains to the *same* CA bytes (matching SKI/AKI). The
 //! original PEM bytes from disk are returned verbatim — the in-memory rcgen
-//! `Certificate` is used only for signing.
+//! `Issuer` is used only for signing.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use rand::RngCore;
 use rcgen::{
-    BasicConstraints, Certificate, CertificateParams, DistinguishedName, DnType,
-    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, SanType, SerialNumber,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType, SerialNumber,
     PKCS_ECDSA_P256_SHA256,
 };
 use sha2::{Digest, Sha256};
@@ -34,11 +34,11 @@ use time::{Duration, OffsetDateTime};
 /// A generated CA certificate plus its PEM-encoded private key.
 ///
 /// When created via `load_ca`, `cert_pem` is the EXACT bytes read from disk —
-/// not a re-serialisation of `cert`. This is critical for fleet stability:
+/// not a re-serialisation. This is critical for fleet stability:
 /// every device must chain to the same CA DER bytes.
 pub struct CaCertificate {
-    /// rcgen internal cert object (needed to sign device certs).
-    pub cert: Certificate,
+    /// rcgen issuer: CA name, key identifier and signing key (signs device certs).
+    pub issuer: Issuer<'static, KeyPair>,
     /// PEM-encoded DER CA certificate (chain anchor).
     pub cert_pem: String,
     /// PEM-encoded PKCS#8 private key.  Keep offline after device provisioning.
@@ -88,22 +88,20 @@ pub fn create_ca(cn: &str, org: &str) -> Result<CaCertificate> {
     params.serial_number = Some(SerialNumber::from_slice(&serial_bytes));
 
     // Generate ECDSA P-256 key pair
-    let key_pair = KeyPair::generate(&PKCS_ECDSA_P256_SHA256)
+    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .context("CA key pair generation failed")?;
-    params.key_pair = Some(key_pair);
 
-    let cert = Certificate::from_params(params).context("CA certificate creation failed")?;
-
-    let cert_pem = cert
-        .serialize_pem()
-        .context("CA certificate PEM serialization failed")?;
-    let key_pem = cert.serialize_private_key_pem();
+    let cert_pem = params
+        .self_signed(&key_pair)
+        .context("CA certificate creation failed")?
+        .pem();
+    let key_pem = key_pair.serialize_pem();
 
     // Compute fingerprint for display
     let _fp = cert_fingerprint(&cert_pem)?;
 
     Ok(CaCertificate {
-        cert,
+        issuer: Issuer::new(params, key_pair),
         cert_pem,
         key_pem,
     })
@@ -111,12 +109,11 @@ pub fn create_ca(cn: &str, org: &str) -> Result<CaCertificate> {
 
 /// Load an existing CA from PEM files for offline signing.
 ///
-/// Parses the on-disk CA certificate via `CertificateParams::from_ca_cert_pem`
-/// so the in-memory rcgen `Certificate` reuses the **same** Subject DN, Serial,
-/// SKI (`KeyIdMethod::PreSpecified`), validity window, and key usages as the
-/// stored cert.  This means every device certificate signed during this tool's
-/// lifetime carries an AKI matching the on-disk CA's SKI — fleet trust chains
-/// remain stable across invocations.
+/// Parses the on-disk CA certificate via `Issuer::from_ca_cert_pem` so the
+/// in-memory rcgen `Issuer` reuses the **same** Subject DN, SKI
+/// (`KeyIdMethod::PreSpecified`) and key usages as the stored cert.  Every
+/// device certificate therefore names the on-disk CA as its issuer — fleet
+/// trust chains remain stable across invocations.
 ///
 /// The returned `CaCertificate.cert_pem` is the **exact PEM bytes read from
 /// disk**, not a re-serialisation.  Callers must NOT overwrite the on-disk
@@ -124,46 +121,29 @@ pub fn create_ca(cn: &str, org: &str) -> Result<CaCertificate> {
 /// invariant explicit: the source-of-truth bytes never round-trip through rcgen).
 ///
 /// # Limitations
-/// rcgen does NOT preserve every X.509 field bit-for-bit when serialising a
-/// freshly-built `Certificate` — extensions outside the recognised set are
-/// dropped, and the encoding can vary.  We therefore never re-serialise this
-/// CA cert, and we cross-check serial/SKI/not-before below to catch drift.
+/// rcgen's `Issuer` keeps only the fields needed to sign, so the CA cert is
+/// never re-serialised, and its serial number and validity are checked below
+/// on the certificate itself.
 pub fn load_ca(cert_pem: &str, key_pem: &str) -> Result<CaCertificate> {
     let key_pair = KeyPair::from_pem(key_pem).context("CA key PEM load failed")?;
 
-    // Parse on-disk CA into params (preserves DN, serial, SKI, validity, etc.)
-    let params = CertificateParams::from_ca_cert_pem(cert_pem, key_pair)
+    let issuer = Issuer::from_ca_cert_pem(cert_pem, key_pair)
         .context("CA cert PEM parse failed")?;
 
-    // Snapshot the fields we want to verify after rebuild.
-    let parsed_serial: Option<Vec<u8>> = params.serial_number.as_ref().map(|s| s.to_bytes());
-    let parsed_not_before = params.not_before;
-    let parsed_not_after = params.not_after;
-
-    let cert = Certificate::from_params(params)
-        .context("CA certificate rebuild from parsed params failed")?;
-
-    // Cross-check that the rebuilt in-memory cert matches the on-disk one for
-    // the fields the kernel uses to anchor trust (serial / SKI / not-before).
-    // If any mismatch, fail loudly — a silent drift here would issue device
-    // certs that chain to a CA whose SKI doesn't match the on-disk DER.
-    if let Some(expected_serial) = parsed_serial {
-        // We can't fetch the rebuilt cert's serial without re-serialising; the
-        // SerialNumber in params *is* the one rcgen will embed, so this check
-        // verifies the parser saw a non-empty serial in the on-disk cert.
-        if expected_serial.is_empty() {
-            bail!("on-disk CA cert has empty serial number — refusing to sign with it");
-        }
-    } else {
-        bail!("on-disk CA cert is missing a serial number — refusing to use it");
+    // Fail loudly on a CA certificate that cannot anchor trust.
+    let der = pem_to_der(cert_pem).context("CA cert PEM decode failed")?;
+    let (_, ca) = x509_parser::parse_x509_certificate(&der)
+        .map_err(|e| anyhow!("CA cert DER parse failed: {e}"))?;
+    if ca.raw_serial().is_empty() {
+        bail!("on-disk CA cert has empty serial number — refusing to sign with it");
     }
-
-    if parsed_not_before.unix_timestamp() == 0 || parsed_not_after.unix_timestamp() == 0 {
+    let validity = ca.validity();
+    if validity.not_before.timestamp() == 0 || validity.not_after.timestamp() == 0 {
         bail!("on-disk CA cert has zero not_before/not_after — refusing to use it");
     }
 
     Ok(CaCertificate {
-        cert,
+        issuer,
         // Return the original PEM verbatim — DO NOT round-trip through rcgen.
         cert_pem: cert_pem.to_owned(),
         key_pem: key_pem.to_owned(),
@@ -211,8 +191,16 @@ pub fn create_device_cert(
 
     // Subject Alternative Name: device URI so the platform can match by ID
     params.subject_alt_names = vec![
-            SanType::URI(format!("urn:miot:device:{device_id}")),
-        SanType::DnsName(format!("{device_name}.devices.miot.local")),
+        SanType::URI(
+            format!("urn:miot:device:{device_id}")
+                .try_into()
+                .context("device id is not valid in a URI SAN")?,
+        ),
+        SanType::DnsName(
+            format!("{device_name}.devices.miot.local")
+                .try_into()
+                .context("device name is not valid in a DNS SAN")?,
+        ),
     ];
 
     // Serial number per RFC 5280 §4.1.2.2: must be positive, ≤ 20 bytes,
@@ -226,16 +214,15 @@ pub fn create_device_cert(
     params.serial_number = Some(SerialNumber::from_slice(&serial_bytes));
 
     // Fresh ECDSA P-256 key pair per device (NEVER reuse CA key)
-    let key_pair = KeyPair::generate(&PKCS_ECDSA_P256_SHA256)
+    let key_pair = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
         .context("Device key pair generation failed")?;
-    params.key_pair = Some(key_pair);
 
     // Sign with CA
-    let cert = Certificate::from_params(params).context("Device certificate creation failed")?;
-    let cert_pem = cert
-        .serialize_pem_with_signer(&ca.cert)
-        .context("Device cert PEM signing failed")?;
-    let key_pem = cert.serialize_private_key_pem();
+    let cert_pem = params
+        .signed_by(&key_pair, &ca.issuer)
+        .context("Device certificate signing failed")?
+        .pem();
+    let key_pem = key_pair.serialize_pem();
     let fingerprint_hex = cert_fingerprint(&cert_pem)?;
 
     Ok(DeviceCertificate {
@@ -268,4 +255,42 @@ fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(&body)
         .context("base64 decode of PEM body failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn der(pem: &str) -> Vec<u8> {
+        pem_to_der(pem).unwrap()
+    }
+
+    /// The property a fleet depends on: a device certificate made with a CA
+    /// that was reloaded from disk verifies against the original CA bytes.
+    #[test]
+    fn device_cert_chains_to_a_reloaded_ca() {
+        let made = create_ca("Test CA", "Test Org").unwrap();
+        let ca = load_ca(&made.cert_pem, &made.key_pem).unwrap();
+        assert_eq!(ca.cert_pem, made.cert_pem);
+        let dev = create_device_cert("1234", "dev-1", "Test Org", &ca).unwrap();
+
+        let (ca_der, dev_der) = (der(&made.cert_pem), der(&dev.cert_pem));
+        let (_, ca_x) = x509_parser::parse_x509_certificate(&ca_der).unwrap();
+        let (_, dev_x) = x509_parser::parse_x509_certificate(&dev_der).unwrap();
+        assert_eq!(dev_x.issuer().as_raw(), ca_x.subject().as_raw());
+        dev_x.verify_signature(Some(ca_x.public_key())).unwrap();
+        assert!(ca_x.is_ca() && !dev_x.is_ca());
+
+        let other = create_ca("Test CA", "Test Org").unwrap();
+        let other_der = der(&other.cert_pem);
+        let (_, other_x) = x509_parser::parse_x509_certificate(&other_der).unwrap();
+        assert!(dev_x.verify_signature(Some(other_x.public_key())).is_err());
+    }
+
+    #[test]
+    fn a_damaged_ca_is_refused() {
+        let made = create_ca("Test CA", "Test Org").unwrap();
+        assert!(load_ca("not a certificate", &made.key_pem).is_err());
+        assert!(load_ca(&made.cert_pem, "not a key").is_err());
+    }
 }
