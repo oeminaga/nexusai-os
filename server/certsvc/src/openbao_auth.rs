@@ -683,7 +683,7 @@ pub async fn refuse_root(client: &OpenBaoClient) -> Result<(), OpenBaoError> {
 
 #[cfg(test)]
 #[path = "../tests/support/stub_openbao.rs"]
-mod stub;
+pub(crate) mod stub;
 
 #[cfg(test)]
 mod tests {

@@ -3,6 +3,8 @@ use std::{
     fmt, fs,
     io::Read,
     path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -26,6 +28,9 @@ use crate::{
 
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CIPHERTEXT_BYTES: usize = 4096;
+/// How long provisioning waits for a new KV v2 store (`stored_ciphertext_when_ready`).
+const KV_READY_LIMIT: Duration = Duration::from_secs(10);
+const KV_READY_PAUSE: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignerError {
@@ -569,8 +574,28 @@ impl OpenBaoBundleSigner {
         }
     }
 
+    /// Provisioning only.  OpenBao answers `sys/mounts` before a new KV v2
+    /// store is usable: until its background upgrade ends, every request gets
+    /// `400` "Upgrading from non-versioned to versioned data".  Measured
+    /// 2026-12-21 on OpenBao 2.4.0 with raft storage: 26 of 200 new stores on
+    /// a slow CPU, 95 ms at most (never seen on the in-memory dev server).
+    /// It failed `openbao-provision` on a loaded machine.  Only this read is
+    /// repeated: it changes nothing, and once it answers, the seed is
+    /// encrypted and stored exactly once.  A `400` that lasts is reported.
+    fn stored_ciphertext_when_ready(&self, limit: Duration) -> Result<Option<String>, SignerError> {
+        let started = Instant::now();
+        loop {
+            match self.stored_ciphertext() {
+                Err(SignerError::HttpStatus(400)) if started.elapsed() < limit => {
+                    thread::sleep(KV_READY_PAUSE);
+                }
+                other => return other,
+            }
+        }
+    }
+
     fn ensure_wrapped_seed(&self) -> Result<(), SignerError> {
-        if self.stored_ciphertext()?.is_some() {
+        if self.stored_ciphertext_when_ready(KV_READY_LIMIT)?.is_some() {
             return Ok(());
         }
         let mut seed = Zeroizing::new([0_u8; 32]);
@@ -762,5 +787,105 @@ struct ZeroizingBody(Zeroizing<Vec<u8>>);
 impl AsRef<[u8]> for ZeroizingBody {
     fn as_ref(&self) -> &[u8] {
         self.0.as_slice()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::openbao_auth::stub::Stub;
+
+    /// A fresh OpenBao whose KV store answers `400` to the first `upgrading`
+    /// reads, as a new KV v2 mount does.
+    fn fresh_openbao(mut upgrading: usize) -> Stub {
+        Stub::start(
+            move |request| match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "sys/mounts") => (200, "{}".into()),
+                ("GET", "kv/data/certsvc/seed") if upgrading > 0 => {
+                    upgrading -= 1;
+                    (
+                        400,
+                        r#"{"errors":["Upgrading from non-versioned to versioned data."]}"#.into(),
+                    )
+                }
+                ("GET", _) => (404, r#"{"errors":[]}"#.into()),
+                ("POST", "transit/encrypt/wrap") => {
+                    (200, r#"{"data":{"ciphertext":"vault:v1:AAAA"}}"#.into())
+                }
+                _ => (200, "{}".into()),
+            },
+        )
+    }
+
+    fn config(stub: &Stub) -> OpenBaoSignerConfig {
+        OpenBaoSignerConfig {
+            address: stub.url(),
+            credential: Credential::Static("test-token".into()),
+            ca_file: None,
+            environment: Environment::Test,
+            transit_mount: "transit".into(),
+            ed25519_key: "sign".into(),
+            wrapping_key: "wrap".into(),
+            kv_mount: "kv".into(),
+            kv_path: "certsvc/seed".into(),
+        }
+    }
+
+    #[test]
+    fn provisioning_waits_for_a_new_kv_store_and_stores_one_seed() {
+        let stub = fresh_openbao(3);
+        OpenBaoBundleSigner::initialize(config(&stub), InitMode::Provision).unwrap();
+        let sent = |method: &str, path: &str| {
+            stub.requests()
+                .iter()
+                .filter(|request| request.method == method && request.path == path)
+                .count()
+        };
+        assert_eq!(sent("GET", "kv/data/certsvc/seed"), 4);
+        assert_eq!(sent("POST", "transit/encrypt/wrap"), 1);
+        assert_eq!(sent("POST", "kv/data/certsvc/seed"), 1);
+    }
+
+    #[test]
+    fn a_lasting_400_is_reported_and_nothing_is_stored() {
+        let stub = fresh_openbao(0);
+        let signer = OpenBaoBundleSigner::initialize(config(&stub), InitMode::Provision).unwrap();
+        let broken = fresh_openbao(usize::MAX);
+        let signer = OpenBaoBundleSigner {
+            address: broken.url(),
+            ..signer
+        };
+        assert_eq!(
+            signer.stored_ciphertext_when_ready(Duration::from_millis(120)),
+            Err(SignerError::HttpStatus(400))
+        );
+        assert!(broken.count("kv/data/certsvc/seed") >= 2);
+        assert_eq!(broken.count("transit/encrypt/wrap"), 0);
+    }
+
+    #[test]
+    fn a_serving_start_reports_a_400_at_once() {
+        let public = STANDARD.encode(
+            EdSigningKey::from_bytes(&[7; 32])
+                .verifying_key()
+                .as_bytes(),
+        );
+        let stub = Stub::start(move |request| match request.path.as_str() {
+            "transit/keys/sign" => (
+                200,
+                json!({ "data": { "type": "ed25519", "latest_version": 1,
+                    "keys": { "1": { "public_key": public } } } })
+                .to_string(),
+            ),
+            _ => (400, "{}".into()),
+        });
+        let error = OpenBaoBundleSigner::initialize(config(&stub), InitMode::VerifyOnly)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error,
+            SignerError::NotProvisioned { status: 400, .. }
+        ));
+        assert_eq!(stub.count("kv/data/certsvc/seed"), 1);
     }
 }
