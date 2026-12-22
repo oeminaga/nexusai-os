@@ -90100,6 +90100,51 @@ mod agent_loop_tests {
         assert_eq!(step_remaining(&recs, &cmds, &needs), Vec::<usize>::new());
     }
 
+    /// Security review 2026-12-21: the author may write a different plan
+    /// each round.
+    #[test]
+    fn a_new_plan_neither_repeats_a_change_nor_trusts_a_stale_check() {
+        let mk = |cmd: &str, tier: Tier, round: u8| {
+            let mut r = rec(cmd, StepEnd::Ok, round);
+            r.tier = tier;
+            r
+        };
+        let none: &[u32] = &[];
+        // commit ran, then a plan puts check in front of it: not run again.
+        let recs = vec![
+            mk("commit", Tier::Staged, 1),
+            mk("check", Tier::Advisory, 2),
+        ];
+        assert_eq!(
+            step_remaining(&recs, &["check", "commit"], &[none, &[0]]),
+            Vec::<usize>::new()
+        );
+        // A change since the check: commit waits for a fresh check.
+        let mut recs = vec![
+            mk("check", Tier::Advisory, 1),
+            mk("change", Tier::Staged, 2),
+        ];
+        let plan = ["check", "commit"];
+        assert_eq!(step_remaining(&recs, &plan, &[none, &[0]]), vec![0]);
+        recs.push(mk("check", Tier::Advisory, 3));
+        assert_eq!(step_remaining(&recs, &plan, &[none, &[0]]), vec![1]);
+        // Nothing relies on the check: it is not repeated.
+        assert_eq!(step_remaining(&recs[..2], &plan, &[none, none]), vec![1]);
+    }
+
+    #[test]
+    fn one_yes_covers_one_run_of_a_changing_step() {
+        let mut s = st(Mode::Step, 2, vec![]);
+        mark_seen(&mut s, &["restart"]);
+        let step = [("restart", Tier::Staged)];
+        assert!(confirm_reasons(&mut s, &step, false).is_empty());
+        let mut r = rec("restart", StepEnd::Ok, 1);
+        r.tier = Tier::Staged;
+        s.records.push(r);
+        assert_eq!(confirm_reasons(&mut s, &step, false).len(), 1);
+        assert!(confirm_reasons(&mut s, &step, true).is_empty());
+    }
+
     /// Security review 2026-12-21: an agent's `max_steps` bounds the loop.
     #[test]
     fn agent_max_steps_bounds_the_whole_loop() {

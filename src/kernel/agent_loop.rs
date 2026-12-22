@@ -245,10 +245,34 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
     // second, whichever way round the plan lists them (security review
     // 2026-12-21).
     let mut done = alloc::vec![false; proposed.len()];
+    let mut read_only = alloc::vec![false; proposed.len()];
+    let mut spare: Vec<&StepRecord> = Vec::new();
     for r in records.iter().filter(|r| r.end == StepEnd::Ok) {
+        let changing = r.tier != Tier::Advisory;
         if let Some(i) =
             (0..proposed.len()).find(|&i| !done[i] && r.cmd == proposed[i] && met(&done, i))
         {
+            done[i] = true;
+            read_only[i] = !changing;
+        } else if changing {
+            spare.push(r);
+        }
+        // A change this plan does not list (the author wrote a new plan)
+        // makes an earlier read-only result stale where another step relies
+        // on it: that one is read again.
+        if changing && !proposed.contains(&r.cmd.as_str()) {
+            for i in 0..proposed.len() {
+                let needed = needs.iter().any(|n| n.iter().any(|&d| d as usize == i));
+                if read_only[i] && needed {
+                    done[i] = false;
+                }
+            }
+        }
+    }
+    // A change that was made is never made again because a new plan puts a
+    // step in front of it.
+    for r in spare {
+        if let Some(i) = (0..proposed.len()).find(|&i| !done[i] && r.cmd == proposed[i]) {
             done[i] = true;
         }
     }
@@ -410,11 +434,18 @@ pub fn confirm_reasons(
     let mut out = Vec::new();
     let first_plan = st.mode == Mode::Plan && st.round == 1;
     for (cmd, tier) in proposed {
-        let known = st.seen.iter().any(|s| s == cmd);
+        // One `yes` covers one run (security review 2026-12-21): a changing
+        // command that already passed is asked about again.
+        let ran = *tier != Tier::Advisory
+            && st
+                .records
+                .iter()
+                .any(|r| r.end == StepEnd::Ok && r.cmd == *cmd);
+        let known = !ran && st.seen.iter().any(|s| s == cmd);
         if !first_plan && !full_tier && !known && *tier != Tier::Advisory {
             out.push(alloc::format!("new changing step: {cmd}"));
         }
-        if !known && (first_plan || full_tier || *tier == Tier::Advisory) {
+        if !known && !ran && (first_plan || full_tier || *tier == Tier::Advisory) {
             st.seen.push(String::from(*cmd));
         }
     }
