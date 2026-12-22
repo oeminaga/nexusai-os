@@ -9,7 +9,12 @@
 # + the environment below (Trusted Publishing policy on the publisher page), so
 # renaming the file or the environment breaks publishing until the policy is
 # changed too.  Only the publish job can ask for that credential, and it uploads
-# the exact package the test job built.  All `uses:` are SHA-pinned
+# the exact package the package job built, which installs no Python packages.
+#
+# The tag checks below catch mistakes, not an attacker: a tag runs the copy of
+# this file in the tagged commit.  The real gate is in the repository settings:
+# a required reviewer on the `vscode-marketplace` environment and a ruleset on
+# `extension-v*` tags.  All `uses:` are SHA-pinned
 # (tools/ci/check_workflow_policy.py; SOC2 CC8.1).
 name: publish-extension
 
@@ -30,6 +35,23 @@ defaults:
     working-directory: tools/vscode-nexusai
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - run: |
+          pip install --require-hashes --only-binary=:all: -r ../ci/requirements-extension.txt
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      # Without the cross-toolchain driver build, which `npm run verify` covers.
+      - run: npm test
+
   package:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -38,8 +60,6 @@ jobs:
         with: { fetch-depth: 0, persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 24 }
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with: { python-version: "3.12" }
       - name: The tag is on main and names this version, with a changelog entry
         if: github.event_name == 'push'
         run: |
@@ -53,11 +73,7 @@ jobs:
           if ! grep -qxF "## $version" CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no '## $version' section"; exit 1
           fi
-      - run: pip install cryptography pyyaml
       - run: npm ci --ignore-scripts
-      - run: npm run lint
-      # Without the cross-toolchain driver build, which `npm run verify` covers.
-      - run: npm test
       - run: npx --no-install vsce package --out extension.vsix
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -66,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: package
+    needs: [test, package]
     if: github.event_name == 'push' && github.repository == 'oeminaga/nexusai-os'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
