@@ -8,7 +8,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["docs/site/**", "tools/ci/check_site.py", ".github/workflows/pages.yml"]
+    paths: ["docs/site/**", "tools/site/**", "tools/ci/check_site.py", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,9 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # The line counts on the pages come from the source as it is now; the
+      # committed pages may hold older ones (test_gen_site.py ignores them).
+      - run: python3 tools/site/gen_site.py
       - run: python3 tools/ci/check_site.py
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3

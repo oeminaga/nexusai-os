@@ -66,7 +66,8 @@ cargo fmt --check
 ```
 
 Commit the regenerated HTML together with the generator change, or
-`test_gen_site` fails in CI. Pre-commit hooks: if "trim trailing whitespace" fails,
+`test_gen_site` fails in CI. The source line counts are the exception: the pages
+workflow regenerates the site at deploy, so nobody has to refresh them. Pre-commit hooks: if "trim trailing whitespace" fails,
 re-stage and commit again; `detect-private-key` flags literal key headers in text;
 `check-added-large-files` caps files at 2 MB.
 

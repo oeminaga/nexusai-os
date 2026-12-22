@@ -4,6 +4,7 @@ Host-only (HOST_ONLY_TESTS)."""
 from __future__ import annotations
 
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,9 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[2]
 GEN = REPO / "tools" / "site" / "gen_site.py"
 SITE = REPO / "docs" / "site"
+# Source line counts move with every kernel commit: the pages workflow
+# regenerates the site at deploy, so the committed ones may be older.
+LINE_COUNT = re.compile(rb"(?:<strong>[\d,]+k</strong>|\b\d[\d,]*) lines of ")
 
 
 class GeneratorTests(unittest.TestCase):
@@ -27,7 +31,14 @@ class GeneratorTests(unittest.TestCase):
         committed = {p.name: p.read_bytes() for p in SITE.glob("*.html") if p.name != "drivers.html"}
         self.assertEqual(sorted(made), sorted(committed))
         for name in committed:
-            self.assertEqual(made[name], committed[name], f"{name} differs from the generator output")
+            self.assertEqual(LINE_COUNT.sub(b"N lines of ", made[name]), LINE_COUNT.sub(b"N lines of ", committed[name]),
+                             f"{name} differs from the generator output")
+
+    def test_the_deploy_generates_the_pages_first(self) -> None:
+        flow = (REPO / ".github" / "workflows" / "pages.yml").read_text()
+        steps = [flow.index(s) for s in ("run: python3 tools/site/gen_site.py", "run: python3 tools/ci/check_site.py",
+                                         "uses: actions/upload-pages-artifact")]
+        self.assertEqual(steps, sorted(steps))
 
 
 import json
