@@ -1,4 +1,6 @@
 """Tests for tools/ci/lint_ratchet.py (CI gap plan Task 20)."""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -39,10 +41,23 @@ class LintRatchetTests(unittest.TestCase):
             base = os.path.join(d, "b.json")
             with open(base, "w") as fh:
                 json.dump({"counts": {"clippy::needless_return": 1}}, fh)
-            self.assertEqual(lr.main(["--clippy-json", clippy, "--baseline", base]), 1)
-            self.assertEqual(lr.main(["--clippy-json", clippy, "--baseline", base, "--update"]), 1)
-            self.assertEqual(lr.main(["--clippy-json", clippy, "--baseline", base, "--update", "--allow-increase"]), 0)
-            self.assertEqual(lr.main(["--clippy-json", clippy, "--baseline", base]), 0)
+            # Captured, not printed (2026-12-22): GitHub turns every "::error::"
+            # line of a job into an annotation, so these made-up warnings were
+            # shown as new clippy debt on every run.
+            def run(*extra):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = lr.main(["--clippy-json", clippy, "--baseline", base, *extra])
+                return code, out.getvalue()
+
+            code, out = run()
+            self.assertEqual(code, 1)
+            self.assertIn("::error::new clippy warnings — clippy::needless_return: 1 -> 2", out)
+            self.assertEqual(run("--update")[0], 1)
+            self.assertEqual(run("--update", "--allow-increase")[0], 0)
+            code, out = run()
+            self.assertEqual(code, 0)
+            self.assertNotIn("::error::", out)
 
 
 if __name__ == "__main__":
