@@ -1,0 +1,87 @@
+# Publishes tools/vscode-nexusai to the Visual Studio Marketplace.
+#
+# Release: raise "version" in package.json, add a CHANGELOG.md section, merge to
+# main, then push the tag `extension-v<version>`.  Never name the tag `v...`:
+# release.yml treats every `v*` tag as an OS release.
+# Run by hand (workflow_dispatch) it tests and packages only, never publishes.
+#
+# No secret is stored: the Marketplace trusts this repository + this file name
+# + the environment below (Trusted Publishing policy on the publisher page), so
+# renaming the file or the environment breaks publishing until the policy is
+# changed too.  Only the publish job can ask for that credential, and it uploads
+# the exact package the test job built.  All `uses:` are SHA-pinned
+# (tools/ci/check_workflow_policy.py; SOC2 CC8.1).
+name: publish-extension
+
+on:
+  push:
+    tags: ["extension-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-extension
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: tools/vscode-nexusai
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - name: The tag is on main and names this version, with a changelog entry
+        if: github.event_name == 'push'
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "extension-v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"; exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main"; exit 1
+          fi
+          if ! grep -qxF "## $version" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## $version' section"; exit 1
+          fi
+      - run: pip install cryptography pyyaml
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      # Without the cross-toolchain driver build, which `npm run verify` covers.
+      - run: npm test
+      - run: npx --no-install vsce package --out extension.vsix
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension
+          path: tools/vscode-nexusai/extension.vsix
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.repository == 'oeminaga/nexusai-os'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: extension
+          path: tools/vscode-nexusai
+      - run: npx --no-install vsce publish --oidc --packagePath extension.vsix

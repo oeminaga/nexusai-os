@@ -77,6 +77,16 @@ Open the **NexusAI OS repository root**, not this extension directory, as the VS
 
 To load the unpacked development version instead, use VS Code's extension-development host with this directory as the extension, while opening the OS repository in the development-host window.
 
+## Publish a new version
+
+For maintainers. Raise `version` in `package.json` (and in `package-lock.json`,
+with `npm install --package-lock-only`), add a `## <version>` section to
+`CHANGELOG.md`, and merge to `main` of the public repository. Then push the tag
+`extension-v<version>` there: `.github/workflows/publish-extension.yml` tests,
+packages and publishes it. A tag starting with `v` would start an OS release
+instead. The workflow stores no token; it needs a Trusted Publishing policy on
+the Marketplace publisher page.
+
 ## Device configuration
 
 Set these in user or workspace settings:
