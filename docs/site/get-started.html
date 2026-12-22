@@ -78,6 +78,30 @@ python3 tools/install_dev_tools.py</code></pre>
 <p>The device address comes from the extension settings; the defaults point at QEMU on <code>127.0.0.1</code>, port 2222. Templates live in <code>assets/gui_templates/</code>, library reference pages in <code>docs/python_api/</code> and skills in <code>.agents/nexusai/skills/</code>. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/tools/vscode-nexusai/README.md">Read the extension guide</a>.</p>
 </section>
 
+<section id="rattle">
+<h2>Write an app in Rattle</h2>
+<p>Rattle is Anthropic&rsquo;s new Rust-like language with dependent types, released as a research preview. You can compile a Rattle program on your PC and run it on the device in the same sandbox as Rust apps. This is an experiment, tested under QEMU; if you try it on a board, tell us how it went.</p>
+<p>You need Docker, <code>zstd</code> and about 1.5 GB of disk. The first build downloads the compiler, about 1.1 GB; later builds take seconds.</p>
+<ol>
+<li><strong>Write it.</strong> An app is a folder with <code>src/main.rt</code>, and the folder&rsquo;s name is the app&rsquo;s name. Save this as <code>myapp/src/main.rt</code>:
+<pre><code>#![dialect(Rust)]
+
+fn main() {
+    let name = std::env::args().nth(1).unwrap_or(String::from("world"));
+    println!("Hello, {name}, from Rattle");
+}</code></pre></li>
+<li><strong>Build it.</strong> The result is <code>target/nxapps/myapp.wasm</code>.
+<pre><code>make rattle-build APP=myapp</code></pre></li>
+<li><strong>Send it to the device and run it.</strong> The current Orange Pi 5B and 5 Plus images already contain the sandbox. Do the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/remote-developer-tool.md">one-time SSH key setup</a>, then use your board&rsquo;s address:
+<pre><code>python3 tools/nxdev.py --host 192.168.1.50 --port 22 --user admin \
+  --identity ~/.ssh/nexusai_admin --known-hosts ~/.ssh/nexusai_known_hosts \
+  app push myapp target/nxapps/myapp.wasm --run -- Ada</code></pre></li>
+<li><strong>Run it again.</strong> Type <code>app run myapp Ada</code> on the device&rsquo;s console.</li>
+</ol>
+<p><strong>Try the examples.</strong> <code>make rattle-examples</code> builds five: <code>tally</code> takes arguments, <code>speed</code> times three small jobs, <code>guess</code> is a console game, and <code>readings</code> and <code>notes</code> work with files. An app that uses files needs a signed manifest; the guide shows how to make one.</p>
+<p>The build does not check Rattle proofs, so the sandbox is what confines the app. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rattle-apps.md">Read the Rattle apps guide</a> or <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/rattleapps/README.md">browse the examples</a>.</p>
+</section>
+
 <section id="images">
 <h2>1. Pick your board</h2>
 <p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-to-write images for the Orange Pi 5B and the Orange Pi 5 Plus are on the <a href="images.html">Images page</a>, with a SHA-256 checksum and a signature for every file. Each board has a small image without AI models and a large one with them. In both, models run on the CPU; <code>make flash</code> builds your own.</p>

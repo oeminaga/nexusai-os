@@ -402,6 +402,8 @@ python3 tools/install_dev_tools.py</code></pre>
 
 {NEW_APP}
 
+{RATTLE}
+
 <section id="images">
 <h2>1. Pick your board</h2>
 <p>One command builds the image for your board and writes it to an SD card: <code>make flash</code>. Step 2 explains its options. Ready-to-write images for the Orange Pi 5B and the Orange Pi 5 Plus are on the <a href="images.html">Images page</a>, with a SHA-256 checksum and a signature for every file. Each board has a small image without AI models and a large one with them. In both, models run on the CPU; <code>make flash</code> builds your own.</p>
