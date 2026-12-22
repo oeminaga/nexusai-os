@@ -9,7 +9,10 @@ const test = require('node:test');
 
 const ROOT = path.resolve(__dirname, '..', '..', '..');
 const INSTALLER = path.join(ROOT, 'tools', 'install_dev_tools.py');
-const SKILL = path.join(ROOT, '.agents', 'skills', 'nexusai-os-dev');
+const SKILLS = path.join(ROOT, '.agents', 'skills');
+const NAMES = [
+  'nexusai-os-dev', 'nexusai-app', 'nexusai-rattle', 'nexusai-vision-gui', 'nexusai-workflow', 'nxss-sensor',
+];
 
 function home(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nexusai-install-'));
@@ -26,19 +29,16 @@ function run(directory, args, environment = {}) {
 }
 
 function destinations(directory) {
-  return [
-    path.join(directory, '.claude', 'skills', 'nexusai-os-dev'),
-    path.join(directory, '.agents', 'skills', 'nexusai-os-dev'),
-    path.join(directory, '.kimi-code', 'skills', 'nexusai-os-dev'),
-  ];
+  return ['.claude', '.agents', '.kimi-code']
+    .flatMap((host) => NAMES.map((name) => path.join(directory, host, 'skills', name)));
 }
 
-test('one command installs and removes linked skills for all three assistants', (t) => {
+test('one command installs and removes every linked skill for all three assistants', (t) => {
   const directory = home(t);
   const first = run(directory, ['--skip-vscode']);
   assert.equal(first.status, 0, first.stderr);
   for (const destination of destinations(directory)) {
-    assert.equal(fs.realpathSync(destination), fs.realpathSync(SKILL));
+    assert.equal(fs.realpathSync(destination), fs.realpathSync(path.join(SKILLS, path.basename(destination))));
     assert.ok(fs.lstatSync(destination).isSymbolicLink());
   }
   const second = run(directory, ['--skip-vscode']);

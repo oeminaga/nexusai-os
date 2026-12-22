@@ -1638,7 +1638,9 @@ Current release state: **release gate open**. See
   validates and packs it (`make lint-agentic`); `build.rs` embeds the archive
   (pin with `AGENTIC_SEED_SHA256`). Names are capped at 24 chars (EFS2 32-byte
   path components). `.agents/skills/` next to it holds host-side developer
-  skills, not device data.
+  skills, not device data (apps: `nexusai-app`; each has a pointer in
+  `.claude/skills/`, and `tools/install_dev_tools.py` `SKILL_NAMES` installs
+  them for Claude Code, Codex and Kimi).
 - `boot/rk3588-skeleton/` — **separate crate** (excluded from the workspace):
   minimal EL3 skeleton bootloader for RK3588 that can chainload TF-A BL31 and
   ERET into the kernel at `0x00480000`. It runs MMU-off and deliberately

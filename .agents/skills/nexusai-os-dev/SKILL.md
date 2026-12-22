@@ -127,30 +127,11 @@ For MicroPython, use `nxdev tool push <name> <file-or-directory> --run`.
 Uploads are read back and verified by default. Do not bypass signatures,
 `hw-bus` scope, enabled-bus ownership, filesystem ACLs, RBAC, or audit logging.
 
-## Create a MicroPython app from a template
+## Apps
 
-An app is assembled from parts the repository ships: a GUI template, Python
-libraries and agent skills. List them, then create the project:
-
-```bash
-node tools/vscode-nexusai/src/cli.js list-app-parts
-node tools/vscode-nexusai/src/cli.js new-app --name car-count \
-  --task "count cars passing by" --template counter --lib ui --skill daily-check
-```
-
-This writes `examples/nxtools/<name>/`. Read its `AGENTS.md` and
-`APP_BRIEF.md`, then change `main.py` to do the task. `main.py` starts as the
-template at the device's own defaults; use only the modules the brief lists
-and read their page under `docs/python_api/` first. After every edit run:
-
-```bash
-node tools/vscode-nexusai/src/cli.js check-app --name car-count
-```
-
-It refuses a leftover placeholder, a syntax error and an unlisted import. It
-does not run the app. Deploy with `python3 tools/nxdev.py ... tool push <name>
-examples/nxtools/<name>/ --run` only after the user confirmed the target, as
-for a driver.
+To create, change, check or deploy an app (MicroPython in
+`examples/nxtools/`, Rust/WebAssembly in `examples/nxapps/`), read and follow
+`.agents/skills/nexusai-app/SKILL.md`.
 
 ## Agent workflow files
 

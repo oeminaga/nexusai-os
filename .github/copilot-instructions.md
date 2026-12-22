@@ -17,6 +17,10 @@
 - Treat raw pointers, MMIO, trap frames, and process address-space transitions as safety-sensitive. Add or preserve concise `Safety:` comments around unsafe blocks.
 - Avoid large formatting-only churn. This tree has historical formatting drift, so combine formatter cleanup with functional work only when the scope is intentionally broad.
 
+## Apps, Workflows And Drivers
+- To create, change or deploy an app (`examples/nxtools/`, `examples/nxapps/`), read and follow `.agents/skills/nexusai-app/SKILL.md`.
+- Other guided tasks: `.agents/skills/nexusai-workflow/SKILL.md` (workflows, packages), `.agents/skills/nexusai-rattle/SKILL.md` (Rattle apps), `.agents/skills/nexusai-os-dev/SKILL.md` (kernel, drivers).
+
 ## Review Notes
 - `docs/CODE_REVIEW_REPORT.md` is a historical deep review. Verify each finding against current code before acting because several high-priority items have already been fixed.
 - Current CI Clippy with `-D warnings` still reports repository-wide pre-existing lints; do not assume a new patch introduced all Clippy failures without checking the touched paths.

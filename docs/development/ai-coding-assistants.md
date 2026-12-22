@@ -45,7 +45,7 @@ python3 tools/check_dev_requirements.py
 When Make is available, `make install-dev-tools` and `make check-dev-tools`
 are optional wrappers; the installer never delegates its preflight to Make.
 
-Installation registers the shared skill for Claude Code, Codex, and Kimi Code
+Installation registers the shared skills for Claude Code, Codex, and Kimi Code
 in your user skill directories and installs the packaged VS Code extension
 when a VS Code command-line launcher is available. It is safe to rerun after
 an update. Linked skills immediately follow this checkout; use `--copy` for
@@ -81,8 +81,22 @@ Claude Code's `.claude/skills/nexusai-os-dev/SKILL.md` delegates to that same
 canonical file, so workflow and safety updates have one source. Codex metadata
 is in the skill's `agents/openai.yaml`.
 
-The skill can guide kernel feature development, host and QEMU tests, EL0 I2C
-and native EL1 driver generation, signing, MicroPython deployment, and NXDRV
+Focused skills are invoked the same way, for example `/nexusai-app make an app
+that counts visitors` in Claude Code or `$nexusai-app ...` in Codex:
+
+| Skill | Use it to |
+| --- | --- |
+| `nexusai-app` | create, change, check and deploy a MicroPython or Rust app |
+| `nexusai-vision-gui` | write a window with the detector's AI layers |
+| `nexusai-workflow` | write workflow files and agent packages |
+| `nexusai-rattle` | write and prove a Rattle app |
+| `nxss-sensor` | make a sensor plug and play |
+
+GitHub Copilot is pointed to the same files by
+`.github/copilot-instructions.md`.
+
+The `nexusai-os-dev` skill can guide kernel feature development, host and QEMU tests, EL0 I2C
+and native EL1 driver generation, signing, and NXDRV
 installation. It preserves strict host-key checking, deployment confirmation,
 driver-scope enforcement, and the native EL1 full-privilege warning.
 
@@ -131,6 +145,7 @@ plugin source. The plugin adds:
 
 - `/nexusai-os:doctor` — check host prerequisites without changing them;
 - `/nexusai-os:new-driver` — generate a driver without deploying;
+- `/nexusai-os:new-app` — create or change an app and check it, without deploying;
 - `/nexusai-os:build` — build the kernel or an existing driver;
 - `/nexusai-os:test` — run the tests covering a request;
 - `/nexusai-os:deploy` — sign and deploy an explicitly confirmed package;

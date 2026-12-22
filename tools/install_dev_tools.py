@@ -15,8 +15,17 @@ import sys
 from check_dev_requirements import code_executable, check_requirements, native_command, report
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_NAME = "nexusai-os-dev"
-SKILL_SOURCE = ROOT / ".agents" / "skills" / SKILL_NAME
+SKILLS_ROOT = ROOT / ".agents" / "skills"
+# The skills for developing on NexusAI OS.  The other directories next to them
+# (site, security, SonarQube) are for maintaining this repository.
+SKILL_NAMES = (
+    "nexusai-os-dev",
+    "nexusai-app",
+    "nexusai-rattle",
+    "nexusai-vision-gui",
+    "nexusai-workflow",
+    "nxss-sensor",
+)
 EXTENSION_ROOT = ROOT / "tools" / "vscode-nexusai"
 KIMI_PLUGIN = ROOT / "integrations" / "kimi-code" / "nexusai-os"
 EXTENSION_ID = "nexusai.nexusai-os-dev"
@@ -59,7 +68,7 @@ def ensure_extension(requested: Path | None, dry_run: bool) -> Path | None:
     return package
 
 
-def owned_copy(destination: Path) -> bool:
+def owned_copy(source_directory: Path, destination: Path) -> bool:
     marker = destination / COPY_MARKER
     if not marker.is_file():
         return False
@@ -67,27 +76,27 @@ def owned_copy(destination: Path) -> bool:
         source = json.loads(marker.read_text(encoding="utf-8"))["source"]
     except (OSError, KeyError, ValueError):
         return False
-    return Path(source).resolve() == SKILL_SOURCE.resolve()
+    return Path(source).resolve() == source_directory.resolve()
 
 
-def copy_skill(destination: Path) -> None:
-    shutil.copytree(SKILL_SOURCE, destination)
+def copy_skill(source: Path, destination: Path) -> None:
+    shutil.copytree(source, destination)
     (destination / COPY_MARKER).write_text(
-        json.dumps({"source": str(SKILL_SOURCE.resolve())}, indent=2) + "\n",
+        json.dumps({"source": str(source.resolve())}, indent=2) + "\n",
         encoding="utf-8",
     )
 
 
-def install_skill(label: str, destination: Path, *, dry_run: bool, copy: bool) -> None:
+def install_skill(label: str, source: Path, destination: Path, *, dry_run: bool, copy: bool) -> None:
     if destination.is_symlink():
-        if destination.resolve() == SKILL_SOURCE.resolve():
+        if destination.resolve() == source.resolve():
             print(f"[current] {label}: {destination}")
             return
         raise RuntimeError(
             f"{label} already has a different linked skill at {destination}; "
             "move it aside before installing this one."
         )
-    previous_copy = destination.is_dir() and owned_copy(destination)
+    previous_copy = destination.is_dir() and owned_copy(source, destination)
     if destination.exists() and not previous_copy:
         raise RuntimeError(
             f"{label} already has an unrelated skill at {destination}; "
@@ -101,29 +110,29 @@ def install_skill(label: str, destination: Path, *, dry_run: bool, copy: bool) -
     if previous_copy:
         shutil.rmtree(destination)
     if copy or previous_copy:
-        copy_skill(destination)
-        print(f"[installed] {label}: copied {SKILL_NAME} to {destination}")
+        copy_skill(source, destination)
+        print(f"[installed] {label}: copied {source.name} to {destination}")
         return
     try:
-        destination.symlink_to(SKILL_SOURCE, target_is_directory=True)
-        print(f"[installed] {label}: linked {SKILL_NAME} to {destination}")
+        destination.symlink_to(source, target_is_directory=True)
+        print(f"[installed] {label}: linked {source.name} to {destination}")
     except OSError as error:
         if destination.exists() or destination.is_symlink():
             raise
         print(f"[info] {label}: directory link unavailable ({error}); copying instead")
-        copy_skill(destination)
-        print(f"[installed] {label}: copied {SKILL_NAME} to {destination}")
+        copy_skill(source, destination)
+        print(f"[installed] {label}: copied {source.name} to {destination}")
 
 
-def uninstall_skill(label: str, destination: Path, *, dry_run: bool) -> None:
-    if destination.is_symlink() and destination.resolve() == SKILL_SOURCE.resolve():
+def uninstall_skill(label: str, source: Path, destination: Path, *, dry_run: bool) -> None:
+    if destination.is_symlink() and destination.resolve() == source.resolve():
         if dry_run:
             print(f"[dry-run] unlink {label} skill at {destination}")
         else:
             destination.unlink()
             print(f"[removed] {label}: {destination}")
         return
-    if destination.is_dir() and owned_copy(destination):
+    if destination.is_dir() and owned_copy(source, destination):
         if dry_run:
             print(f"[dry-run] remove owned {label} skill copy at {destination}")
         else:
@@ -195,9 +204,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.check and (args.uninstall or args.skip_requirements):
         print("error: --check cannot be combined with --uninstall or --skip-requirements", file=sys.stderr)
         return 2
-    if not SKILL_SOURCE.is_dir():
-        print(f"error: shared skill is missing: {SKILL_SOURCE}", file=sys.stderr)
-        return 1
+    for name in SKILL_NAMES:
+        if not (SKILLS_ROOT / name / "SKILL.md").is_file():
+            print(f"error: shared skill is missing: {SKILLS_ROOT / name}", file=sys.stderr)
+            return 1
     if not args.uninstall and not args.skip_requirements:
         checks = check_requirements(
             ROOT,
@@ -223,18 +233,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.home or not os.environ.get("KIMI_CODE_HOME")
         else Path(os.environ["KIMI_CODE_HOME"]).expanduser().resolve()
     )
-    destinations = (
-        ("Claude Code", home / ".claude" / "skills" / SKILL_NAME),
-        ("Codex", home / ".agents" / "skills" / SKILL_NAME),
-        ("Kimi Code", kimi_home / "skills" / SKILL_NAME),
+    hosts = (
+        ("Claude Code", home / ".claude" / "skills"),
+        ("Codex", home / ".agents" / "skills"),
+        ("Kimi Code", kimi_home / "skills"),
     )
+    installs = [
+        (label, SKILLS_ROOT / name, directory / name)
+        for label, directory in hosts
+        for name in SKILL_NAMES
+    ]
     errors: list[str] = []
-    for label, destination in destinations:
+    for label, source, destination in installs:
         try:
             if args.uninstall:
-                uninstall_skill(label, destination, dry_run=args.dry_run)
+                uninstall_skill(label, source, destination, dry_run=args.dry_run)
             else:
-                install_skill(label, destination, dry_run=args.dry_run, copy=args.copy)
+                install_skill(label, source, destination, dry_run=args.dry_run, copy=args.copy)
         except (OSError, RuntimeError) as error:
             errors.append(str(error))
     if not args.skip_vscode:

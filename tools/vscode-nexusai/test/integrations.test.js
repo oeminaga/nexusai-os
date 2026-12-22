@@ -44,7 +44,7 @@ test('Kimi plugin manifest and command prompts are present and grounded', () => 
   assert.equal(manifest.name, 'nexusai-os');
   assert.equal(manifest.commands, './commands/');
   frontmatter(path.join(KIMI, 'SKILL.md'));
-  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle'];
+  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle', 'new-app'];
   assert.deepEqual(fs.readdirSync(path.join(KIMI, 'commands')).filter((file) => file.endsWith('.md')).sort(),
     [...commands].sort().map((name) => `${name}.md`));
   for (const command of commands) {
@@ -102,4 +102,32 @@ test('the Rattle skill reaches Codex, Kimi and Claude Code with the same rules',
   assert.match(claude, /\.agents\/skills\/nexusai-rattle\/SKILL\.md/);
   assert.match(claude, /\$ARGUMENTS/);
   assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-rattle\/SKILL\.md/);
+});
+
+test('the app skill reaches Codex, Kimi, Claude Code and Copilot with the same rules', () => {
+  const canonical = path.join(ROOT, '.agents', 'skills', 'nexusai-app', 'SKILL.md');
+  const skill = frontmatter(canonical);
+  assert.match(skill, /^name: nexusai-app$/m);
+  for (const command of ['list-app-parts', 'new-app', 'check-app', 'tool push', 'make app-build']) {
+    assert.ok(skill.includes(command), command);
+  }
+  assert.match(skill, /Never invent a module, function, widget or attribute/);
+  assert.match(skill, /confirm the target\s+host/);
+  assert.doesNotMatch(skill, /\$[0-9]/, 'Kimi expands $0..$9 inside skill bodies');
+  // Every repository file the skill sends an assistant to must exist.
+  for (const [, file] of skill.matchAll(/`((?:docs|examples|\.agents|micropython_port)\/[^`<>\s]+)`/g)) {
+    assert.ok(fs.existsSync(path.join(ROOT, file)), file);
+  }
+  assert.ok(fs.existsSync(path.join(path.dirname(canonical), 'agents', 'openai.yaml')));
+  assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-app\/SKILL\.md/);
+  assert.match(fs.readFileSync(path.join(ROOT, '.github', 'copilot-instructions.md'), 'utf8'), /nexusai-app\/SKILL\.md/);
+});
+
+test('Claude Code has an entry for every device-development skill', () => {
+  for (const name of ['nexusai-app', 'nexusai-vision-gui', 'nxss-sensor']) {
+    const claude = frontmatter(path.join(ROOT, '.claude', 'skills', name, 'SKILL.md'));
+    assert.match(claude, new RegExp(`^name: ${name}$`, 'm'));
+    assert.ok(claude.includes(`.agents/skills/${name}/SKILL.md`));
+    assert.match(claude, /\$ARGUMENTS/);
+  }
 });

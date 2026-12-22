@@ -241,6 +241,6 @@ The unit tests cover argument construction, safety validation, project discovery
 
 ## Claude Code, Codex, and Kimi Code
 
-The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-workflow` (same three hosts) covers writing, checking and deploying workflow files, and `nexusai-rattle` covers Rattle apps and their proofs. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
+The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-app` (same three hosts) covers creating, checking and deploying apps, `nexusai-workflow` covers writing, checking and deploying workflow files, and `nexusai-rattle` covers Rattle apps and their proofs. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
 
 See `docs/development/ai-coding-assistants.md` in the OS repository for invocation, plugin installation, and safety rules.

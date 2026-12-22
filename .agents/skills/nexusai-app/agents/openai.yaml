@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Apps"
+  short_description: "Create, check and deploy a MicroPython or Rust app for NexusAI OS."
+  default_prompt: "Create the requested NexusAI OS app from the closest template, check it with check-app, and deploy only after confirmation."
+policy:
+  allow_implicit_invocation: true
