@@ -48,6 +48,7 @@ attributed here because `NOTICE` names only AI VOBIS LLC and Okyaz Eminaga.
 
 | Path | What | Terms |
 |---|---|---|
+| `assets/agent` | Prompt texts for the agent loop and the playbook author | Project-owned |
 | `assets/answer_policy.conf` | Answer-policy thresholds (uncalibrated design values) | Project-owned |
 | `assets/answer_policy_words.txt` | Clinical word list for the console did-you-mean | Shipped with the project; no separate license file |
 | `assets/boards` | Mainline Linux device-tree blobs for the Orange Pi 5 / 5B / 5 Plus / 5 Ultra (Armbian 7.0.7-edge build, sha256 in `assets/boards/SOURCES.md`) and `supplements.json`; input to `tools/gen_board_desc.py`, never loaded by the kernel | (GPL-2.0+ OR MIT), the SPDX identifier of the upstream `.dts` sources; see `assets/boards/SOURCES.md` |

@@ -153,6 +153,9 @@ def main():
         nxg_path = os.path.join(a.out, name + ".nxg")
         onnx.save(m, onnx_path)
         print(f"{name}: {params / 1e6:.1f} M parameters (random, seed fixed)")
+        # Fixed argument list, no shell; the only outside value is the output folder
+        # the developer names on their own command line.
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
         subprocess.run([sys.executable, os.path.join(HERE, "onnx_to_nxgraph.py"),
                         onnx_path, nxg_path, "--name", name, "--random-input", "7"],
                        check=True)

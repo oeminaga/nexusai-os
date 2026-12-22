@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # arm64, like ci.yml: MicroPython's name scan runs the host `cc` with the
+    # AArch64 flags, which an x86-64 `cc` refuses (release v0.1.2, 2026-12-21).
+    runs-on: ubuntu-24.04-arm
     outputs:
       digest: ${{ steps.hash.outputs.digest }}
       base64-subjects: ${{ steps.hash.outputs.base64-subjects }}

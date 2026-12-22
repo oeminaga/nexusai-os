@@ -263,6 +263,7 @@ mod kernel {
     /// image does.  Values are CI-only.
     pub mod branding {
         pub const FS_KEY_PROVISIONING_SEED: Option<&[u8]> = Some(&[0x5A; 32]);
+        pub const FS_KEY_PERSISTENCE_STRATEGY: &str = "provisioned-hmac";
         pub const DEVICE_ID: &str = "ci-host-device";
         pub const SERIAL_NUMBER: &str = "CI-0001";
         pub const MANUFACTURER: &str = "NexusAI CI";
