@@ -7314,14 +7314,14 @@ mod persistence_policy_tests {
         let look = cli.split("fn loop_rendered_step(").nth(1).unwrap();
         assert!(look[..look.find("\n}").unwrap()].contains("agent_tools::render_command("));
         // Its callers are pinned too (2026-12-18, final review item 14): the
-        // loop round (compare with records / read the tier), the held-plan
-        // resume (the commands the operator confirmed) and the step-mode
-        // drop before the step cap.  None runs what it renders; a NEW
-        // caller must be reviewed for that and counted here.
+        // loop round (compare with records / read the tier) and the held-plan
+        // resume (the commands the operator confirmed).  The step-mode drop
+        // before the step cap went away on 2026-12-21.  Neither runs what it
+        // renders; a NEW caller must be reviewed for that and counted here.
         assert_eq!(
             cli.matches("loop_rendered_step(").count()
                 - cli.matches("fn loop_rendered_step(").count(),
-            3,
+            2,
             "loop_rendered_step has a new caller"
         );
         let f = cli.split("fn map_tool_name_to_command(").nth(1).unwrap();
