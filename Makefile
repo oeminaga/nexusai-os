@@ -5046,6 +5046,26 @@ test-wasm-app: ## QEMU: Wasm app sandbox — exit codes, traps, limits, Ctrl-C, 
 	@mkdir -p $(STATE_DIR)
 	@NEXUSAI_TEST_WASM=$(NXAPPS_OUT)/hello.wasm $(PYTHON) tools/qemu_harness/run_scenario.py wasm_app --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/wasm-app-serial.log
 
+# Rattle apps (2026-12-21, EXPERIMENTAL): host tool + Wasm adapter, no kernel
+# change.  Needs Docker (the compiler is an x86-64 Linux program) and about
+# 1.2 GB of pinned downloads in .cache/rattle once.
+.PHONY: rattle-build test-rattle-app test-rattle-host
+rattle-build: ## EXPERIMENTAL: build a Rattle app for the Wasm sandbox: APP=<dir with src/main.rt> -> target/nxapps/<name>.wasm (needs Docker; no proof is checked)
+	@test -n "$(APP)" || { echo "rattle-build: set APP=<dir>, e.g. APP=examples/rattleapps/tally"; exit 1; }
+	@$(PYTHON) tools/rattle_app.py build "$(APP)" --out "$(NXAPPS_OUT)/$$(basename "$(APP)").wasm"
+
+test-rattle-host: ## host: tools/rattle_app.py import checks, pins and container flags (no Docker, no network)
+	@$(PYTHON) -m pytest -q tests/python/test_rattle_app.py
+
+test-rattle-app: ## QEMU: a Rattle program in the Wasm app sandbox - arguments, exit status, panic, stack overflow, stdin, Ctrl-C, time limit; boot 2: signed manifest, changed module refused; needs Docker, not in test-qemu-ci
+	@$(MAKE) --no-print-directory rattle-build APP=examples/rattleapps/tally
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build DEV_FEATURE=wasm-apps DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py rattle_app --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/rattle-app-serial.log
+
 .PHONY: test-example-apps
 test-example-apps: ## QEMU: example apps (example-apps) are in place after boot with nothing pushed — six Python apps + Wasm hello run; boot 2 keeps an operator's replaced copy; agent origin (fault as-agent) cannot write an app's main.py or move a folder into /sandbox; fault-injection build; not in test-qemu-ci
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null

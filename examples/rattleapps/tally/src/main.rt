@@ -1,0 +1,63 @@
+//! Example Rattle app for the NexusAI OS sandbox (EXPERIMENTAL).
+//! `make rattle-build APP=examples/rattleapps/tally`, then on the device:
+//! `app run tally 3 4 5`, or one of the switches below.
+
+#![dialect(Rust)]
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+fn deep(n: u64) -> u64 {
+    let block = [n; 64];
+    if n == 0 { 0 } else { deep(n - 1) + block[(n % 64) as usize] }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() > 0 {
+        let first = args[0].as_str();
+        if first == "--exit" {
+            return ExitCode::from(7);
+        }
+        if first == "--panic" {
+            panic!("asked to");
+        }
+        if first == "--deep" {
+            println!("deep: {}", deep(10_000_000));
+            return ExitCode::SUCCESS;
+        }
+        if first == "--rem" {
+            println!("rem: {} {}", 1e300f64 % 7.0f64, -7.5f64 % 2.0f64);
+            return ExitCode::SUCCESS;
+        }
+        if first == "--sleep" {
+            let start = Instant::now();
+            std::thread::sleep(Duration::from_millis(50));
+            println!("slept: {}", start.elapsed() >= Duration::from_millis(50));
+            return ExitCode::SUCCESS;
+        }
+        if first == "--echo" {
+            let mut buffer = [0u8; 80];
+            let mut input = io::stdin();
+            if let Ok(n) = input.read(&mut buffer) {
+                let mut out = io::stdout();
+                let _ = out.write_all(b"echo: ");
+                let _ = out.write_all(&buffer[..n]);
+            }
+            return ExitCode::SUCCESS;
+        }
+    }
+    let mut total: u64 = 0;
+    for a in args.iter() {
+        match a.parse::<u64>() {
+            Ok(n) => total += n * n,
+            Err(_) => {
+                println!("tally: not a number: {}", a);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    println!("rattle on NexusAI: {} numbers, sum of squares {}", args.len(), total);
+    ExitCode::SUCCESS
+}

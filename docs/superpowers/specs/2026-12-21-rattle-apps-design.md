@@ -1,0 +1,60 @@
+# Rattle apps in the Wasm sandbox - design
+
+Status: approved 2026-12-21. Size: small project. EXPERIMENTAL.
+
+## Intent
+
+Let a developer write a NexusAI OS app in Rattle, Anthropic's Rust-like,
+dependently typed language (research preview, released 2026-12-17,
+<https://github.com/anthropics/rattle>), and run it with the existing
+`app run` sandbox.
+
+## Constraints found
+
+- Upstream compiles only to x86-64 Linux. This OS is AArch64 without Linux.
+- Upstream states Rattle is not security audited, is not maintained and has
+  known holes. It must not be used for deployment.
+- Upstream's end-to-end theorem covers its x86-64 backend only. A Wasm module
+  made by another backend is not covered by it, whether or not the source's
+  proofs were checked.
+
+## Approaches
+
+1. **Wasm app (chosen).** Community backend `rattle-wasm` compiles Rattle MIR
+   to WebAssembly; a small adapter turns its imports into WASI. Keeps the
+   sandbox, signing and audit unchanged. Depends on an unofficial tool.
+2. Native AArch64. The community port targets Linux and covers a small subset;
+   every app would also get native execution. Rejected.
+3. Kernel code in Rattle. Needs a freestanding target that does not exist.
+   Rejected.
+
+For route 1 the adapter could have lived in the kernel (link `sys.*` and
+`rattle.*` in `wasm_app.rs`). It lives on the HOST instead: the kernel gains no
+attack surface and no dependency on an ABI that is days old.
+
+## Design
+
+- `tools/rattle/*.wat`: the adapter, merged into the app with Binaryen.
+  `sys.wat` = Linux-shaped system calls over WASI, `rattle.wat` = abort, trap
+  and float remainder, `start*.wat` = entry point, exit status and arguments.
+  Scratch memory is the first 64 KiB page, which the backend leaves unused.
+- `tools/rattle_app.py`: `fetch` (three pinned, sha256-checked downloads into
+  `.cache/rattle/`) and `build <app dir>`. The third-party programs run only
+  in a container: image pinned by digest, no network, no capabilities,
+  read-only root and inputs, one writable output folder.
+- An import that the adapter does not provide fails the build and is named.
+  The finished module may import only calls the kernel implements.
+- `make rattle-build APP=<dir>` writes `target/nxapps/<name>.wasm`; signing is
+  the existing `make app-sign`.
+- `examples/rattleapps/tally/`, `make test-rattle-app` (QEMU, two boots, the
+  second signed), `tests/python/test_rattle_app.py`,
+  `docs/development/rattle-apps.md`.
+
+## Non-goals
+
+Files, threads, networking, C calls, fused multiply-add, proof checking,
+running the compiler on the device, any kernel or board image change.
+
+## Anti-goal
+
+Nothing may say or imply that a Rattle app on this device is verified.

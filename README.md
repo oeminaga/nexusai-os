@@ -118,6 +118,7 @@ on the console shows it). Details are in the
 | --- | --- |
 | Write a Python or GUI app | [App development](docs/development/APP_DEVELOPMENT.md), [NXUI](docs/gui/nxui.md), [Python API](docs/python_api/README.md) |
 | Write a Rust app | [Rust apps](docs/development/rust-apps.md) |
+| Try a Rattle app (experimental) | [Rattle apps](docs/development/rattle-apps.md) |
 | Add a driver | [Loadable drivers](docs/development/loadable-drivers.md) |
 | Give the agent a workflow | [Workflows](docs/development/workflows.md), [Packages](docs/development/packages.md) |
 | Connect a sensor | [Sensor developer framework](docs/development/sensor-developer-framework.md) |

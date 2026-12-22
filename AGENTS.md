@@ -946,6 +946,18 @@ Current release state: **release gate open**. See
     from the workspace), `make app-build|app-sign`, signer
     `tools/sign_sandbox_manifest.py`.  Guide `docs/development/rust-apps.md`;
     spec `docs/superpowers/specs/2026-11-04-wasm-rust-apps-design.md`.
+  - Rattle apps (2026-12-21, EXPERIMENTAL, QEMU-tested, board-untested): apps
+    written in Anthropic's Rattle (research preview) run in the UNCHANGED Wasm
+    sandbox.  Host only: `tools/rattle_app.py` (three sha256-pinned unofficial
+    downloads in `.cache/rattle/`, run only in a digest-pinned container with
+    no network) + adapter `tools/rattle/*.wat` (`sys.*` / `rattle.*` -> the
+    WASI calls in `wasm_app.rs` `IMPLEMENTED`; the export names of `sys.wat`
+    ARE the supported list, anything else fails the build by name).  No files,
+    threads, sockets or C.  NEVER write that such an app is "verified": no
+    proof is checked and upstream's theorem covers only its x86-64 backend.
+    `make rattle-build APP=examples/rattleapps/tally`, `make test-rattle-host`
+    (no Docker), `make test-rattle-app` (Docker, not in test-qemu-ci); guide
+    `docs/development/rattle-apps.md`.
   - Workflow files (2026-12-06): a developer deploys an agent workflow as
     ONE JSON file (`nxworkflow/1`; YAML is host-only, converted by `nxdev`).
     Pure leaf `workflow_file.rs` (parser, refusal codes `WF01`..`WF12`,
