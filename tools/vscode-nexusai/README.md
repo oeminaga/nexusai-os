@@ -120,6 +120,33 @@ packages and publishes it. A tag starting with `v` would start an OS release
 instead. The workflow stores no token; it needs a Trusted Publishing policy on
 the Marketplace publisher page.
 
+The same workflow publishes to [Open VSX](https://open-vsx.org), the registry
+the Antigravity IDE searches, once this has been done one time:
+
+1. Create an [eclipse.org account](https://accounts.eclipse.org/user/register)
+   with your GitHub user name in it. Sign in to open-vsx.org with GitHub, connect
+   the Eclipse account under **Settings**, and sign the Publisher Agreement.
+2. Generate an access token under **Settings > Access Tokens**. In
+   `tools/vscode-nexusai`, create the namespace and upload the first version by
+   hand; each command asks for the token:
+
+   ```sh
+   npm ci
+   npm run package
+   npx ovsx create-namespace nexusai
+   npx ovsx publish nexusai-os-dev-<version>.vsix
+   ```
+
+3. [Claim the namespace](https://github.com/EclipseFdn/open-vsx.org/issues/new/choose)
+   and wait until you are its owner.
+4. Under **Settings > Trusted Publishers**, register GitHub Actions with owner
+   `oeminaga`, repository `nexusai-os`, workflow `publish-extension.yml` and
+   environment `vscode-marketplace`.
+5. Set the repository variable `OPEN_VSX_PUBLISH` to `true`, then delete the
+   access token on open-vsx.org.
+
+Until step 5 the Open VSX job is skipped and the Marketplace job runs alone.
+
 ## Device configuration
 
 Set these in user or workspace settings:

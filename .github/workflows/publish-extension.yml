@@ -1,4 +1,6 @@
-# Publishes tools/vscode-nexusai to the Visual Studio Marketplace.
+# Publishes tools/vscode-nexusai to the Visual Studio Marketplace and to Open VSX
+# (open-vsx.org, the registry of the Antigravity IDE and other VS Code-based
+# editors).
 #
 # Release: raise "version" in package.json, add a CHANGELOG.md section, merge to
 # main, then push the tag `extension-v<version>`.  Never name the tag `v...`:
@@ -8,8 +10,16 @@
 # No secret is stored: the Marketplace trusts this repository + this file name
 # + the environment below (Trusted Publishing policy on the publisher page), so
 # renaming the file or the environment breaks publishing until the policy is
-# changed too.  Only the publish job can ask for that credential, and it uploads
-# the exact package the package job built, which installs no Python packages.
+# changed too.  Open VSX trusts the same three things through a trusted publisher
+# registered at https://open-vsx.org/user-settings/trusted-publishers.  Only the
+# two publish jobs can ask for these credentials, and both upload the exact
+# package the package job built, which installs no Python packages.
+#
+# Open VSX accepts a trusted publisher only for an extension that already exists,
+# so its job is skipped until the repository variable OPEN_VSX_PUBLISH is `true`
+# (first-time steps: tools/vscode-nexusai/README.md).  Both jobs share one
+# environment on purpose: GitHub creates an unknown environment WITHOUT a
+# reviewer, so a new name here would publish unreviewed.
 #
 # The tag checks below catch mistakes, not an attacker: a tag runs the copy of
 # this file in the tagged commit.  The real gate is in the repository settings:
@@ -101,3 +111,25 @@ jobs:
           name: extension
           path: tools/vscode-nexusai
       - run: npx --no-install vsce publish --oidc --packagePath extension.vsix
+
+  publish-open-vsx:
+    needs: [test, package]
+    if: github.event_name == 'push' && github.repository == 'oeminaga/nexusai-os' && vars.OPEN_VSX_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: extension
+          path: tools/vscode-nexusai
+      # --trusted-publishing fails without an ID token instead of asking for one.
+      - run: npx --no-install ovsx publish extension.vsix --trusted-publishing
