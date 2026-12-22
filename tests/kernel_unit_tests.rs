@@ -90132,6 +90132,73 @@ mod agent_loop_tests {
         assert_eq!(step_remaining(&recs[..2], &plan, &[none, none]), vec![1]);
     }
 
+    /// Security review of 8878ec3e, 2026-12-21.
+    #[test]
+    fn any_change_makes_an_unrelated_check_stale() {
+        let mk = |cmd: &str, tier: Tier, end: StepEnd, round: u8| {
+            let mut r = rec(cmd, end, round);
+            r.tier = tier;
+            r
+        };
+        let ro = |c: &str, n: u8| mk(c, Tier::Advisory, StepEnd::Ok, n);
+        let ch = |c: &str, e: StepEnd, n: u8| mk(c, Tier::Staged, e, n);
+        let none: &[u32] = &[];
+        let two = ["check", "commit"];
+        // An unlisted change that FAILED may have changed something too.
+        for end in [StepEnd::Ok, StepEnd::Failed, StepEnd::Unchecked] {
+            let recs = vec![ro("check", 1), ch("change", end, 2)];
+            assert_eq!(step_remaining(&recs, &two, &[none, &[0]]), vec![0]);
+        }
+        // A refused step never ran.
+        let recs = vec![
+            ro("check", 1),
+            ch("change", StepEnd::Refused(Refusal::Tier), 2),
+        ];
+        assert_eq!(step_remaining(&recs, &two, &[none, &[0]]), vec![1]);
+        // A listed change that did not wait for the check.
+        let three = ["check", "change", "commit"];
+        let needs: [&[u32]; 3] = [none, none, &[0]];
+        let mut recs = vec![ro("check", 1), ch("change", StepEnd::Ok, 2)];
+        assert_eq!(step_remaining(&recs, &three, &needs), vec![0]);
+        recs.push(ro("check", 3));
+        assert_eq!(step_remaining(&recs, &three, &needs), vec![2]);
+        // A change made twice, listed once.
+        let recs = vec![
+            ch("change", StepEnd::Ok, 1),
+            ro("check", 2),
+            ch("change", StepEnd::Ok, 3),
+        ];
+        assert_eq!(step_remaining(&recs, &three, &needs), vec![0]);
+        // A failed step that waited for the check is simply retried.
+        let recs = vec![ro("check", 1), ch("commit", StepEnd::Failed, 2)];
+        assert_eq!(step_remaining(&recs, &two, &[none, &[0]]), vec![1]);
+    }
+
+    /// Security review of 8878ec3e: "not run again" is not "its needs are
+    /// met" - the step behind it still waits.
+    #[test]
+    fn a_change_already_made_does_not_open_the_gate_behind_it() {
+        let mut made = rec("commit", StepEnd::Ok, 1);
+        made.tier = Tier::Staged;
+        let plan = ["check", "commit", "push"];
+        let none: &[u32] = &[];
+        let needs: [&[u32]; 3] = [none, &[0], &[1]];
+        let check = |end: StepEnd, n: u8| {
+            let mut r = rec("check", end, n);
+            r.tier = Tier::Advisory;
+            r
+        };
+        let recs = vec![
+            made.clone(),
+            check(StepEnd::Failed, 2),
+            check(StepEnd::Failed, 3),
+        ];
+        assert_eq!(step_remaining(&recs, &plan, &needs), Vec::<usize>::new());
+        assert_eq!(step_remaining(&recs[..1], &plan, &needs), vec![0]);
+        let recs = vec![made, check(StepEnd::Ok, 2)];
+        assert_eq!(step_remaining(&recs, &plan, &needs), vec![2]);
+    }
+
     #[test]
     fn one_yes_covers_one_run_of_a_changing_step() {
         let mut s = st(Mode::Step, 2, vec![]);

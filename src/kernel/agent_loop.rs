@@ -224,6 +224,22 @@ pub fn gave_up(records: &[StepRecord]) -> bool {
     records.iter().any(|r| given_up(records, &r.cmd))
 }
 
+/// Which of `n` steps does step `i` wait for, directly or through others?
+fn needed_by(needs: &[&[u32]], n: usize, i: usize) -> Vec<bool> {
+    let mut out = alloc::vec![false; n];
+    let mut todo = alloc::vec![i];
+    while let Some(k) = todo.pop() {
+        for &d in needs.get(k).copied().unwrap_or(&[]) {
+            let d = d as usize;
+            if d < n && !out[d] {
+                out[d] = true;
+                todo.push(d);
+            }
+        }
+    }
+    out
+}
+
 /// Step mode's [`remaining`]: only the steps that are READY.  A command that
 /// was given up is left out, and so is a step whose needs have not all
 /// passed (`needs[i]` = indices of `proposed` that step `i` depends on), so
@@ -244,40 +260,54 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
     // "check, change, check, commit" the first check never stands in for the
     // second, whichever way round the plan lists them (security review
     // 2026-12-21).
-    let mut done = alloc::vec![false; proposed.len()];
-    let mut read_only = alloc::vec![false; proposed.len()];
-    let mut spare: Vec<&StepRecord> = Vec::new();
-    for r in records.iter().filter(|r| r.end == StepEnd::Ok) {
-        let changing = r.tier != Tier::Advisory;
-        if let Some(i) =
-            (0..proposed.len()).find(|&i| !done[i] && r.cmd == proposed[i] && met(&done, i))
-        {
-            done[i] = true;
-            read_only[i] = !changing;
-        } else if changing {
-            spare.push(r);
+    let n = proposed.len();
+    let mut done = alloc::vec![false; n];
+    let mut read_only = alloc::vec![false; n];
+    // Made already, but before its needs had passed: not run again.
+    let mut made = alloc::vec![false; n];
+    for r in records {
+        let ran = r.end == StepEnd::Ok || is_failure(r.end);
+        if !ran {
+            continue;
         }
-        // A change this plan does not list (the author wrote a new plan)
+        let changing = r.tier != Tier::Advisory;
+        let step = (0..n).find(|&i| !done[i] && r.cmd == proposed[i] && met(&done, i));
+        if r.end == StepEnd::Ok {
+            if let Some(i) = step {
+                done[i] = true;
+                read_only[i] = !changing;
+            } else if changing {
+                if let Some(i) = (0..n).find(|&i| !done[i] && !made[i] && r.cmd == proposed[i]) {
+                    made[i] = true;
+                }
+            }
+        }
+        // Anything that may have changed the device (a failed change too)
         // makes an earlier read-only result stale where another step relies
-        // on it: that one is read again.
-        if changing && !proposed.contains(&r.cmd.as_str()) {
-            for i in 0..proposed.len() {
-                let needed = needs.iter().any(|n| n.iter().any(|&d| d as usize == i));
-                if read_only[i] && needed {
-                    done[i] = false;
+        // on it, so that one is read again - unless the change is itself a
+        // step that waited for that result.
+        if changing {
+            let before = step.map(|i| needed_by(needs, n, i));
+            for k in 0..n {
+                let relied_on = needs.iter().any(|d| d.iter().any(|&d| d as usize == k));
+                let own = before.as_ref().is_some_and(|b| b[k]);
+                if read_only[k] && relied_on && !own {
+                    done[k] = false;
                 }
             }
         }
     }
-    // A change that was made is never made again because a new plan puts a
-    // step in front of it.
-    for r in spare {
-        if let Some(i) = (0..proposed.len()).find(|&i| !done[i] && r.cmd == proposed[i]) {
-            done[i] = true;
+    // A change already made counts for the steps behind it only once its
+    // own needs have passed; one pass per step covers the longest chain.
+    for _ in 0..n {
+        for i in 0..n {
+            if made[i] && met(&done, i) {
+                done[i] = true;
+            }
         }
     }
-    (0..proposed.len())
-        .filter(|&i| !done[i] && !given_up(records, proposed[i]) && met(&done, i))
+    (0..n)
+        .filter(|&i| !done[i] && !made[i] && !given_up(records, proposed[i]) && met(&done, i))
         .collect()
 }
 
