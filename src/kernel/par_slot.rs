@@ -114,8 +114,13 @@ impl ParSlotSync {
     /// job boundaries) ⇒ refuse to touch tiles.  On `false` the caller MUST
     /// immediately `leave()` to balance the `in_flight` increment.
     pub fn enter(&self, ptr: *mut (), gen: usize) -> bool {
-        self.in_flight.fetch_add(1, Ordering::AcqRel);
-        self.active.load(Ordering::Acquire) == ptr && self.generation.load(Ordering::Acquire) == gen
+        // SeqCst, with `withdraw` and `in_flight` (2026-12-21): the primary
+        // clears `active` then reads `in_flight`, a worker raises `in_flight`
+        // then reads `active`.  Acquire/Release lets BOTH read the old value
+        // (store buffering; LDAPR on RCpc cores), and the late worker then
+        // eats a tile of the next job: the join never completes.
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        self.active.load(Ordering::SeqCst) == ptr && self.generation.load(Ordering::Acquire) == gen
     }
 
     /// Claim one tile of the job validated by `enter`.  Returns the
@@ -163,7 +168,7 @@ impl ParSlotSync {
 
     /// `in_flight` snapshot for the bounded drain loops.
     pub fn in_flight(&self) -> usize {
-        self.in_flight.load(Ordering::Acquire)
+        self.in_flight.load(Ordering::SeqCst)
     }
 
     /// True once every straggler of the previous job has left.
@@ -212,7 +217,7 @@ impl ParSlotSync {
     /// back to WFE; late `observe`s return `None`; in-flight workers are
     /// awaited via `drained()` by the caller.
     pub fn withdraw(&self) {
-        self.active.store(core::ptr::null_mut(), Ordering::Release);
+        self.active.store(core::ptr::null_mut(), Ordering::SeqCst);
     }
 
     /// Whether a `claim` ever observed a generation change post-`enter`
