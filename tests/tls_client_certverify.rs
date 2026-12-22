@@ -1559,7 +1559,7 @@ fn quic_session_never_offers_client_auth() {
 
 // ── Interop: the REAL client against OpenSSL `s_server` (independent stack) ──
 //
-// Opt-in: runs only when `TLS_MTLS_INTEROP_OPENSSL=<path to openssl 3+>` is
+// Opt-in: runs only when `TLS_MTLS_INTEROP_OPENSSL=<path to openssl 3.5+>` is
 // set (the ordinary host-test run stays offline and tool-free, as
 // quic_interop.rs does with QUIC_INTEROP).  The client is driven over a real
 // loopback TCP socket; OpenSSL REQUIRES a client certificate
@@ -1567,6 +1567,9 @@ fn quic_session_never_offers_client_auth() {
 // fixture client certificates (converted to a PEM `-CAfile` by openssl at
 // run time — `*.pem` is gitignored), so a wrong transcript, signature
 // context or Finished MAC fails the handshake on OpenSSL's side.
+
+#[path = "support/server_port.rs"]
+mod server_port;
 
 fn interop_openssl() -> Option<String> {
     std::env::var("TLS_MTLS_INTEROP_OPENSSL").ok()
@@ -1598,7 +1601,7 @@ fn start_s_server(openssl: &str, tag: &str, extra: &[&str]) -> SServer {
     std::fs::create_dir_all(&dir).unwrap();
     // Unarmored PKCS#8 ML-DSA-65 (RFC 9881), public test seed only.
     let mut key = vec![
-        0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03,
+        0x30, 0x34, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03,
         0x04, 0x03, 0x12, 0x04, 0x22, 0x80, 0x20,
     ];
     key.extend_from_slice(&scripted::SERVER_SEED);
@@ -1625,15 +1628,8 @@ fn start_s_server(openssl: &str, tag: &str, extra: &[&str]) -> SServer {
     let ca_path = dir.join("client_ca.pem");
     std::fs::write(&ca_path, &ca_pem).unwrap();
     let ca = ca_path.to_str().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut args: Vec<String> = [
         "s_server",
-        "-accept",
-        &format!("127.0.0.1:{port}"),
         "-tls1_3",
         "-cert",
         dir.join("server.der").to_str().unwrap(),
@@ -1654,26 +1650,41 @@ fn start_s_server(openssl: &str, tag: &str, extra: &[&str]) -> SServer {
     .map(|s| s.to_string())
     .collect();
     args.extend(extra.iter().map(|s| s.to_string()));
-    let child = Command::new(openssl)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(dir.join("stderr.log")).unwrap())
-        .spawn()
-        .expect("spawn openssl s_server");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "s_server did not listen"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    // Wait for OpenSSL's own "ACCEPT" line: a successful connect would also
+    // be answered by another program that took the port first.  In that case
+    // s_server exits, and the next port is tried.
+    for _ in 0..5 {
+        let port = server_port::server_port();
+        let mut child = Command::new(openssl)
+            .args(&args)
+            .args(["-accept", &format!("127.0.0.1:{port}")])
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(dir.join("stdout.log")).unwrap())
+            .stderr(std::fs::File::create(dir.join("stderr.log")).unwrap())
+            .spawn()
+            .expect("spawn openssl s_server");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            let said = std::fs::read(dir.join("stdout.log")).unwrap();
+            if said.windows(6).any(|w| w == b"ACCEPT") {
+                return SServer {
+                    child,
+                    port,
+                    _dir: dir,
+                };
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("s_server did not listen");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
-    SServer {
-        child,
-        port,
-        _dir: dir,
-    }
+    panic!(
+        "s_server did not start: {}",
+        std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default()
+    );
 }
 
 /// Run one HTTPS GET with the real client; returns (reached Established,
@@ -1728,7 +1739,7 @@ fn drive_https(mut tls: TlsClientSession, port: u16) -> (bool, Vec<u8>) {
 #[test]
 fn openssl_s_server_mtls_interop() {
     let Some(openssl) = interop_openssl() else {
-        eprintln!("skipped: set TLS_MTLS_INTEROP_OPENSSL=<openssl 3+> to run");
+        eprintln!("skipped: set TLS_MTLS_INTEROP_OPENSSL=<openssl 3.5+> to run");
         return;
     };
     const REFUSED: &str = "peer did not return a certificate";
