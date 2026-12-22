@@ -31623,11 +31623,11 @@ fn console_plan_attempt(
     // Step cap (2026-12-17): a remote author is not held to the grammar's
     // cap, so the manifest is cut here, on its final (expanded) form - the
     // rewrites above re-parse from text, an earlier cut would be undone.
-    // Passed and given-up steps go first (2026-12-18, final review item 9;
+    // Passed, given-up and not yet ready steps go first, in round 1 too (2026-12-18, final review item 9;
     // 2026-12-21), by the same rule the loop applies
     // (`agent_loop::step_remaining` on the rendered command); when nothing would be left the manifest is kept whole and
     // the loop's own `remaining` reads it as "nothing left to run".
-    if trace.step_cap > 0 && !trace.loop_records.is_empty() {
+    if trace.step_cap > 0 {
         let rendered: alloc::vec::Vec<alloc::string::String> = manifest
             .steps
             .iter()
@@ -32978,7 +32978,9 @@ fn console_loop_turn(
 ) -> kernel::agent_loop::Stop {
     let s = kernel::agent_loop_svc::settings();
     let mode = kernel::agent_loop::resolve(s.mode, console_loop_remote_author());
-    let st = kernel::agent_loop::LoopState::new(request, mode, s.budget);
+    let agent_max = kernel::agent_registry::active_agent().map(|a| a.3);
+    let budget = kernel::agent_loop::limit_steps(s.budget, agent_max);
+    let st = kernel::agent_loop::LoopState::new(request, mode, budget);
     console_loop_rounds(st, alloc::vec::Vec::new(), uart, state, now)
 }
 
@@ -33172,7 +33174,7 @@ fn console_loop_rounds(
         // step up never ends `answered` through the router author.
         let finished = keep.is_empty()
             && if trace.direct {
-                !al::gave_up(&st.records)
+                al::remaining(&st.records, &cmds).is_empty()
             } else {
                 let heads = kernel::agent_registry::settled_action_heads(&request);
                 al::last_round_clean(&st)
@@ -33195,6 +33197,17 @@ fn console_loop_rounds(
             console_current_autonomy_mode() == kernel::agent_control::AutonomyMode::Full;
         let reasons = al::confirm_reasons(&mut st, &proposed, full_tier);
         let kept = loop_keep_steps(&manifest, &keep);
+        // A re-plan must not carry a packaged agent past its `max_steps`
+        // over the whole loop (2026-12-21); round 1 is the executor's check.
+        if let Some((agent, _, _, max)) = kernel::agent_registry::active_agent() {
+            if !first && usize::from(st.steps_run()) + kept.steps.len() > max {
+                uart.write_line(&alloc::format!(
+                    "agent: {} steps already ran, agent {agent} allows {max} per request",
+                    st.steps_run()
+                ));
+                break Stop::Refused(al::Refusal::Policy);
+            }
+        }
         if st.mode == Mode::Step {
             uart.write_line(&alloc::format!(
                 "console: step {}/{}",

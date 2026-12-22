@@ -224,25 +224,58 @@ pub fn gave_up(records: &[StepRecord]) -> bool {
     records.iter().any(|r| given_up(records, &r.cmd))
 }
 
-/// Step mode's [`remaining`]: also leaves out a command that was given up
-/// and every step that needs one, directly or through another step
-/// (`needs[i]` = indices of `proposed` that step `i` depends on).
+/// Step mode's [`remaining`]: only the steps that are READY.  A command that
+/// was given up is left out, and so is a step whose needs have not all
+/// passed (`needs[i]` = indices of `proposed` that step `i` depends on), so
+/// a step listed before the one it needs waits for it and a step behind a
+/// given-up one never runs (security review 2026-12-21: the first listed
+/// step was taken and its unmet edge dropped).  An index outside the plan
+/// is an unmet need.
 #[must_use]
 pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]]) -> Vec<usize> {
-    let mut blocked: Vec<bool> = proposed.iter().map(|p| given_up(records, p)).collect();
-    // One pass per step is enough for the longest possible chain.
-    for _ in 0..proposed.len() {
-        for i in 0..blocked.len() {
-            let dep = needs.get(i).is_some_and(|n| {
-                n.iter()
-                    .any(|&d| blocked.get(d as usize).copied().unwrap_or(false))
-            });
-            blocked[i] |= dep;
+    // The k-th step with the same command is done by the k-th pass of it:
+    // in "check, change, check, commit" the first check must not stand in
+    // for the second (security review 2026-12-21).
+    let done: Vec<bool> = proposed
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let nth = proposed[..=i].iter().filter(|q| *q == p).count();
+            let passes = records
+                .iter()
+                .filter(|r| r.end == StepEnd::Ok && r.cmd == **p)
+                .count();
+            passes >= nth
+        })
+        .collect();
+    let met = |ok: &[bool], i: usize| {
+        needs.get(i).is_none_or(|n| {
+            n.iter()
+                .all(|&d| ok.get(d as usize).copied().unwrap_or(false))
+        })
+    };
+    // Satisfied = done AND everything it needs is satisfied, through the
+    // whole chain; one pass per step covers the longest one.
+    let mut ok = done.clone();
+    for _ in 0..ok.len() {
+        for i in 0..ok.len() {
+            ok[i] = ok[i] && met(&ok, i);
         }
     }
-    let mut keep = remaining(records, proposed);
-    keep.retain(|&i| !blocked[i]);
-    keep
+    (0..proposed.len())
+        .filter(|&i| !done[i] && !given_up(records, proposed[i]) && met(&ok, i))
+        .collect()
+}
+
+/// The loop's step budget under a selected agent's `max_steps`: the limit
+/// covers the WHOLE loop (security review 2026-12-21; the executor checks
+/// one round's plan, and a step-mode round is always one step).
+#[must_use]
+pub fn limit_steps(mut budget: Budget, agent_max: Option<usize>) -> Budget {
+    if let Some(max) = agent_max {
+        budget.steps = budget.steps.min(u8::try_from(max).unwrap_or(u8::MAX));
+    }
+    budget
 }
 
 /// First words that open a question about the device's state.  Left out on

@@ -90080,9 +90080,57 @@ mod agent_loop_tests {
             step_remaining(&recs, &["c", "b", "a", "d"], &[&[1], &[2], none, none]),
             vec![3]
         );
-        // An index outside the plan blocks nothing and does not panic.
-        assert_eq!(step_remaining(&recs, &["d"], &[&[9]]), vec![0]);
+        // An index outside the plan is an unmet need.
+        assert_eq!(step_remaining(&recs, &["d"], &[&[9]]), Vec::<usize>::new());
         assert_eq!(step_remaining(&recs, &["d"], &[]), vec![0]);
+    }
+
+    /// Security review 2026-12-21: a step listed before its prerequisite
+    /// waits for it, from the first round on.
+    #[test]
+    fn step_mode_runs_a_prerequisite_first() {
+        let none: &[u32] = &[];
+        let (cmds, needs): (_, [&[u32]; 3]) = (["c", "b", "a"], [&[1], &[2], none]);
+        assert_eq!(step_remaining(&[], &cmds, &needs), vec![2]);
+        let mut recs = vec![rec("a", StepEnd::Failed, 1)];
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![2]);
+        recs.push(rec("a", StepEnd::Ok, 2));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![1]);
+        recs.push(rec("b", StepEnd::Ok, 3));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![0]);
+    }
+
+    /// Security review 2026-12-21: an earlier `check` never satisfies a
+    /// later one, so `commit` cannot run past a `change` that failed.
+    #[test]
+    fn a_repeated_command_does_not_satisfy_a_later_step() {
+        let cmds = ["check", "change", "check", "commit"];
+        let needs: [&[u32]; 4] = [&[], &[0], &[1], &[2]];
+        let mut recs = vec![rec("check", StepEnd::Ok, 1)];
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![1]);
+        let mut failed = recs.clone();
+        failed.push(rec("change", StepEnd::Failed, 2));
+        failed.push(rec("change", StepEnd::Failed, 3));
+        assert_eq!(step_remaining(&failed, &cmds, &needs), Vec::<usize>::new());
+        recs.push(rec("change", StepEnd::Ok, 2));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![2]);
+        recs.push(rec("check", StepEnd::Ok, 3));
+        assert_eq!(step_remaining(&recs, &cmds, &needs), vec![3]);
+        // Listed the other way round, the chain still guards `commit`.
+        let cmds = ["commit", "check", "change", "check"];
+        let needs: [&[u32]; 4] = [&[1], &[2], &[3], &[]];
+        let one = vec![rec("check", StepEnd::Ok, 1), rec("check", StepEnd::Ok, 2)];
+        assert_eq!(step_remaining(&one, &cmds, &needs), vec![2]);
+    }
+
+    /// Security review 2026-12-21: an agent's `max_steps` bounds the loop.
+    #[test]
+    fn agent_max_steps_bounds_the_whole_loop() {
+        assert_eq!(limit_steps(Budget::DEFAULT, None), Budget::DEFAULT);
+        assert_eq!(limit_steps(Budget::DEFAULT, Some(64)).steps, 8);
+        let mut s = st(Mode::Step, 1, vec![rec("a", StepEnd::Ok, 1)]);
+        s.budget = limit_steps(Budget::DEFAULT, Some(1));
+        assert_eq!(after_round(&s), Some(Stop::Budget(BudgetKind::Steps)));
     }
 
     #[test]

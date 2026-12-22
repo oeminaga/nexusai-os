@@ -72,6 +72,11 @@ is only the loop's own upper bound. `agent loop status` prints
 `loop: mode=... rounds=... steps=... seconds=...` and, after a run,
 `loop: last stop=... rounds=... steps=<steps that ran>`.
 
+A selected agent's `max_steps` (package file) also bounds the whole loop,
+retries included, not one round (2026-12-21): step mode stops
+`budget-steps`, a re-plan that would pass it stops `refused-policy`.
+Step mode runs a step only after every step it needs has passed.
+
 ## Stop labels
 
 A loop that ends `done` or `answered` prints nothing extra; any other end
