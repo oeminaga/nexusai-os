@@ -90244,6 +90244,45 @@ mod agent_loop_tests {
         );
     }
 
+    /// Security review of d6167b25, 2026-12-21.
+    #[test]
+    fn a_change_whose_newest_run_failed_opens_no_gate() {
+        let ch = |c: &str, e: StepEnd, n: u8| {
+            let mut r = rec(c, e, n);
+            r.tier = Tier::Staged;
+            r
+        };
+        let none: &[u32] = &[];
+        let plan = ["prep", "commit"];
+        let needs: [&[u32]; 2] = [none, &[0]];
+        for end in [StepEnd::Failed, StepEnd::Unchecked] {
+            let mut recs = vec![ch("prep", StepEnd::Ok, 1), ch("prep", end, 2)];
+            assert_eq!(step_remaining(&recs, &plan, &needs), Vec::<usize>::new());
+            // A later pass of it opens the gate again.
+            recs.push(ch("prep", StepEnd::Ok, 3));
+            assert_eq!(step_remaining(&recs, &plan, &needs), vec![1]);
+        }
+        // Listed twice, the failure belongs to the second one, which is
+        // still open: it is tried again and commit waits for it.
+        let recs = vec![ch("prep", StepEnd::Ok, 1), ch("prep", StepEnd::Failed, 2)];
+        assert_eq!(
+            step_remaining(&recs, &["prep", "prep", "commit"], &[none, &[0], &[1]]),
+            vec![1]
+        );
+        // Made before its need passed, then failed: still closed.
+        let mut check = rec("check", StepEnd::Ok, 2);
+        check.tier = Tier::Advisory;
+        let recs = vec![
+            ch("prep", StepEnd::Ok, 1),
+            check,
+            ch("prep", StepEnd::Failed, 3),
+        ];
+        assert_eq!(
+            step_remaining(&recs, &["check", "prep", "commit"], &[none, &[0], &[1]]),
+            Vec::<usize>::new()
+        );
+    }
+
     #[test]
     fn one_yes_covers_one_run_of_a_changing_step() {
         let mut s = st(Mode::Step, 2, vec![]);

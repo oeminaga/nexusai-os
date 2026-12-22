@@ -265,6 +265,8 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
     let mut read_only = alloc::vec![false; n];
     // Made already, but before its needs had passed: not run again.
     let mut made = alloc::vec![false; n];
+    // Made, but its newest run failed: not run again and opens no gate.
+    let mut broken = alloc::vec![false; n];
     // Index of the record that did the step, to compare the order.
     let mut at = alloc::vec![0usize; n];
     for (t, r) in records.iter().enumerate() {
@@ -293,6 +295,17 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
                     done[k] = false;
                 }
             }
+        } else if !(0..n).any(|i| !done[i] && !made[i] && proposed[i] == r.cmd) {
+            // The same for a change (security review of d6167b25), when no
+            // open step claims the failure.  It was made once, so it is not
+            // repeated either.
+            for k in 0..n {
+                if proposed[k] == r.cmd {
+                    done[k] = false;
+                    made[k] = true;
+                    broken[k] = true;
+                }
+            }
         }
         // Anything that may have changed the device (a failed change too)
         // makes an earlier read-only result stale where another step relies
@@ -319,7 +332,7 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
                 let before = needed_by(needs, n, i);
                 (0..n).any(|k| before[k] && !read_only[k] && at[k] > at[i])
             };
-            if made[i] && !done[i] && met(&done, i) && !too_early() {
+            if made[i] && !broken[i] && !done[i] && met(&done, i) && !too_early() {
                 done[i] = true;
             }
         }
