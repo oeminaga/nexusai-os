@@ -660,6 +660,18 @@ network:
   address: 192.168.50.2/24</code></pre>
 </section>
 
+<section id="your-app">
+<h2>Develop your own app</h2>
+<p>Your app is a Python file, <code>main.py</code>, with its own window, buttons, forms and files. Write it by hand or with an AI coding assistant, try it without a board, then build it into your image.</p>
+<ol>
+<li><strong>Start.</strong> In VS Code, <a href="get-started.html#new-app">New App</a> creates a project from a screen template, with a brief for your coding assistant. Or edit the <a href="{R}examples/vendor-image/apps/acme-welcome/main.py">example app</a>.</li>
+<li><strong>Try it.</strong> <code>make run</code> starts NexusAI OS in QEMU on your computer. Send the app to it, or to a board, without building an image:
+<pre><code>python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run</code></pre></li>
+<li><strong>Ship it.</strong> Keep the app in your <code>apps</code> folder, name it as <code>startup_app</code> and build the image.</li>
+</ol>
+<p>Apps run in a sandbox and keep their files in their own folder. The <a href="{R}docs/development/APP_DEVELOPMENT.md">app guide</a> covers the available modules, and the <a href="{R}docs/python_api/README.md">Python reference</a> every function. Your app's source stays in your own folder; you do not have to add it to this project.</p>
+</section>
+
 <section>
 <h2>Two ways to get your image</h2>
 <h3>Build it yourself</h3>

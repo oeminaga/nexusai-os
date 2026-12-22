@@ -36,6 +36,26 @@ your computer into the image.
 
 An unknown setting is refused, so a typing mistake cannot be missed.
 
+## Develop your own app
+
+An app is a folder with a `main.py`. Start from `apps/acme-welcome` in the example, or
+from the editor's New App command, which creates `examples/nxtools/<name>/` with a brief
+for a coding assistant. When it is ready, **move** that folder into your `apps` folder: a
+name that also exists under `examples/nxtools` is refused.
+
+Try it before building an image. `make run` starts the system in QEMU; then:
+
+```bash
+python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run
+```
+
+The same command sends it to a board, see
+[remote-developer-tool.md](../development/remote-developer-tool.md) for the connection.
+`make vendor-check` finds syntax errors, but it does not run the app. Modules, sandbox rules and
+file access: [APP_DEVELOPMENT.md](../development/APP_DEVELOPMENT.md). Only Python apps are
+built into a vendor image; Rust (Wasm) apps are installed on the device afterwards, see
+[rust-apps.md](../development/rust-apps.md).
+
 ## Good to know
 
 - **Keys.** Each card makes its own file-system key at first boot. The image carries none.
