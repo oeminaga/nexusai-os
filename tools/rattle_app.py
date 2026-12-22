@@ -392,6 +392,9 @@ def prove(app: str) -> None:
                 words = step_words(fh.read(), crate, proof_files(copy))
             script += shlex.join([f"/tools/{RATTLE}/bin/rattle", *words]) + "\n"
         try:
+            # An argument list, no host shell; `script` runs in the container and
+            # every name in it went through shlex.join.
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
             r = subprocess.run(container_argv(copy, out, script, "prover"), capture_output=True, text=True)
         except FileNotFoundError as err:
             raise BuildError("docker is needed: the Rattle compiler is an x86-64 Linux program") from err
