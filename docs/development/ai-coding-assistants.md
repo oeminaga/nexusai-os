@@ -121,8 +121,9 @@ antigravity-ide --install-extension nexusai-os-dev-<version>.vsix
 ```
 
 You can also choose **Install from VSIX...** in the `...` menu of the IDE's
-Extensions view. The installer is tested with a stand-in launcher; the extension
-has not yet been run inside the Antigravity IDE.
+Extensions view. Tested on macOS in Antigravity IDE 2.10 (2026-12-22): the package
+installs, all its commands register, and **Test Driver Toolchain** runs. The
+commands that reach a device, and Windows and Linux, were not tried there.
 
 ### Use NexusAI in the Antigravity IDE
 

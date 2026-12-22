@@ -365,3 +365,17 @@ section[id], details[id] { scroll-margin-top: 1rem; }
 .fig .flow { stroke-dasharray: 6 6; animation: figflow .5s linear infinite; }
 .fig .flow.slow { animation-duration: 2s; }
 @media (prefers-reduced-motion: reduce) { .fig .flow { animation: none; } }
+
+/* Start in five minutes: each step beside the command it needs. */
+ol.steps.start li { max-width: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem 2rem; padding-bottom: 1.6rem; }
+ol.steps.start li:last-child { padding-bottom: 0; }
+ol.steps.start h3, ol.steps.start p { margin: 0; }
+ol.steps.start p { color: var(--muted); }
+ol.steps.start pre { margin: 0; align-self: start; }
+@media (min-width: 52rem) { ol.steps.start li { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+.pick { margin: 2.5rem 0 0; }
+.tabs .panel > :last-child { margin-bottom: 0; }
+.tabs .panel li pre { margin: .6rem 0 .2rem; }
+.tabs .panel li { min-width: 0; }
+.tabs .panel pre { white-space: pre-wrap; }
+@media (max-width: 51.99rem) { .tabs .panel ul { grid-template-columns: minmax(0, 1fr); } }

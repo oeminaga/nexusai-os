@@ -55,8 +55,8 @@ antigravity-ide --install-extension nexusai-os-dev-<version>.vsix
 ```
 
 The separate Antigravity app and the `agy` CLI cannot load extensions; the
-installer gives them the shared skills. The extension has not yet been run
-inside the Antigravity IDE.
+installer gives them the shared skills. Tested on macOS in Antigravity IDE 2.10;
+the commands that reach a device were not tried there.
 
 Then open the NexusAI OS repository root in the IDE and use the NexusAI OS icon
 or the Command Palette, as in VS Code. The [assistant

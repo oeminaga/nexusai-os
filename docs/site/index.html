@@ -10,7 +10,7 @@
 <meta property="og:title" content="NexusAI OS">
 <meta property="og:description" content="AI Operating System for Medical Devices and Edge AI. Open source.">
 <link rel="icon" href="logo-mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="site.css?v=2a241cfa06">
+<link rel="stylesheet" href="site.css?v=013ec25b04">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -279,20 +279,46 @@
 <div class="row"><div>Vision models</div><div><p>Compile your own ViT or CNN with NXGraph and share how it runs.</p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/npu/nxgraph.md">Read the NXGraph specification</a></div></div>
 <div class="row"><div>Kernel and networking</div><div><p>Drivers, memory protections, IPv6, a cellular data path, and Bluetooth on a board.</p><a class="more" href="kernel.html">Read about the kernel</a></div></div>
 </div>
-<h3 id="dev-tools">Start in five minutes</h3>
+</section>
+
+<section id="dev-tools">
+<h2>Start in five minutes</h2>
+<p>You need no board to begin. <a href="get-started.html">Get started</a> has the steps for Windows, macOS and Linux.</p>
+<ol class="steps start">
+<li><div><h3>Get the source</h3><p>Clone the repository and go into it.</p></div>
 <pre><code>git clone https://github.com/oeminaga/nexusai-os.git
-cd OS
-make run-8s     # boot the kernel in QEMU
-make flash BOARD=orangepi-5-plus DEV=1     # or write a card for a board
-python3 tools/install_dev_tools.py     # editor extension and assistant skill</code></pre>
-<p>One installer sets up the VS Code extension and the NexusAI development skill for your coding assistant on Windows, macOS and Linux. The extension alone is on the <a href="https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev">Visual Studio Marketplace</a>. <a href="get-started.html">Get started</a> has the steps for each platform, and <a href="get-started.html#new-app">how to build an app with your AI coder</a>.</p>
-<h3 id="antigravity">Use it with Google Antigravity</h3>
-<ol>
-<li><strong>Install.</strong> Run <code>python3 tools/install_dev_tools.py</code> in your clone. It adds the NexusAI skills to Antigravity, and the extension to the Antigravity IDE when that is installed.</li>
-<li><strong>Open the repository&rsquo;s root folder</strong> in the Antigravity app or IDE, or start <code>agy</code> in it.</li>
-<li><strong>Ask for what you want.</strong> In the app or the CLI, type <code>/nexusai-app make an app that counts visitors</code>. In the IDE, describe the task to the agent.</li>
+cd nexusai-os</code></pre></li>
+<li><div><h3>Boot it</h3><p>Build the kernel and run it in QEMU for eight seconds.</p></div>
+<pre><code>make run-8s</code></pre></li>
+<li><div><h3>Set up your editor and AI coder</h3><p>One installer adds the extension and the NexusAI skills to the tools below.</p></div>
+<pre><code>python3 tools/install_dev_tools.py</code></pre></li>
+<li><div><h3>Write a card for a board</h3><p>When you have an Orange Pi 5 Plus at hand. This erases the SD card.</p></div>
+<pre><code>make flash BOARD=orangepi-5-plus DEV=1</code></pre></li>
 </ol>
-<p>Extensions load only in the Antigravity IDE, not in the Antigravity app. The extension is new there and has not been tried in the IDE yet, so tell us how it goes. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md#the-extension-in-antigravity">Read the Antigravity steps</a></p>
+<h3 class="pick">Then open the repository in the tool you use</h3>
+<div class="tabs" data-tabs="Editors and AI coders">
+<div class="panel" data-panel="VS Code" id="use-vscode"><h3>VS Code</h3>
+<p>Select the NexusAI OS icon in the Activity Bar to build, run, and create apps and drivers. The extension is also on the <a href="https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev">Visual Studio Marketplace</a>.</p>
+<p><a class="more" href="get-started.html#new-app">Build an app with your AI coder</a></p></div>
+<div class="panel" data-panel="Antigravity" id="antigravity"><h3>Google Antigravity</h3>
+<ul>
+<li><strong>In the Antigravity IDE</strong>, the extension works as in VS Code: select the NexusAI OS icon in the Activity Bar. Describe a task to the agent and it picks the skill.</li>
+<li><strong>In the Antigravity app or <code>agy</code></strong>, which take skills but no extensions, type a request:<pre><code>/nexusai-app make an app that counts visitors</code></pre></li>
+</ul>
+<p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md#the-extension-in-antigravity">Read the Antigravity steps</a></p></div>
+<div class="panel" data-panel="Claude Code" id="use-claude-code"><h3>Claude Code</h3>
+<p>Type a request with the skill&rsquo;s name:</p>
+<pre><code>/nexusai-app make an app that counts visitors</code></pre>
+<p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md#invoke-the-project-skill">See all the skills</a></p></div>
+<div class="panel" data-panel="Codex" id="use-codex"><h3>Codex</h3>
+<p>Type a request with the skill&rsquo;s name, or choose one through <code>/skills</code>:</p>
+<pre><code>$nexusai-app make an app that counts visitors</code></pre>
+<p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md#invoke-the-project-skill">See all the skills</a></p></div>
+<div class="panel" data-panel="Kimi Code" id="use-kimi-code"><h3>Kimi Code</h3>
+<p>Type a request with the skill&rsquo;s name:</p>
+<pre><code>/skill:nexusai-app make an app that counts visitors</code></pre>
+<p><a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md#invoke-the-project-skill">See all the skills</a></p></div>
+</div>
 </section>
 
 <section id="join" class="joinband">
@@ -330,6 +356,9 @@ python3 tools/install_dev_tools.py     # editor extension and assistant skill</c
       btns.push(b); bar.appendChild(b);
     });
     box.insertBefore(bar, box.firstChild); show(0);
+    /* a link to a panel (#antigravity) opens it */
+    function open() { each(panels, function (p, i) { if (p.id && '#' + p.id === location.hash) { show(i); box.scrollIntoView(); } }); }
+    window.addEventListener('hashchange', open); open();
   });
   var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if ('IntersectionObserver' in window && !calm) {
