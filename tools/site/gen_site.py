@@ -25,16 +25,10 @@ _css = OUT / "site.css"
 if not _css.exists():  # --out to a scratch dir (tests): hash the committed stylesheet
     _css = HERE.parents[1] / "docs" / "site" / "site.css"
 CSS_VER = _hashlib.sha256(_css.read_bytes()).hexdigest()[:10] if _css.exists() else "0"
-<<<<<<< ours
 R = "https://github.com/oeminaga/nexusai-os/blob/main/"
 GH = "https://github.com/oeminaga/nexusai-os"
 RT = "https://github.com/oeminaga/nexusai-os/tree/main/"
-=======
-R = "https://github.com/oeminaga/OS/blob/main/"
-GH = "https://github.com/oeminaga/OS"
-RT = "https://github.com/oeminaga/OS/tree/main/"
 VSX = "https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev"
->>>>>>> theirs
 
 
 def tree_links(html):

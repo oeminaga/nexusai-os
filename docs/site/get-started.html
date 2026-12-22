@@ -37,7 +37,12 @@
 
 <section id="dev-tools">
 <h2>Optional: set up your editor and AI assistants</h2>
-<p>The development installer sets up the VS Code extension and shared NexusAI skills for Claude Code, Codex and Kimi Code. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
+<h3 id="vscode">The VS Code extension</h3>
+<p>The extension is on the <a href="https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev">Visual Studio Marketplace</a>. Search for <strong>NexusAI OS</strong> in the Extensions view, or type:</p>
+<pre><code>code --install-extension nexusai.nexusai-os-dev</code></pre>
+<p>It builds and runs the OS, creates apps and drivers, and sends them to a device. It uses the tools in the repository, so clone that first and open its root folder in VS Code.</p>
+<h3>The extension and your AI assistants together</h3>
+<p>The development installer sets up the same extension and shared NexusAI skills for Claude Code, Codex and Kimi Code. Run it from the repository root. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
 <pre><code># Windows CMD
 tools\install_dev_tools.cmd
 
@@ -64,7 +69,7 @@ python3 tools/install_dev_tools.py</code></pre>
 
 <section id="new-app">
 <h2>Build an app with your AI coder</h2>
-<p>The VS Code extension can assemble an app from a GUI template, Python libraries and agent skills, and hand it to the coding agent in your editor. The agent writes the code; you review it and deploy it.</p>
+<p>The <a href="#vscode">VS Code extension</a> can assemble an app from a GUI template, Python libraries and agent skills, and hand it to the coding agent in your editor. The agent writes the code; you review it and deploy it.</p>
 <ol>
 <li>Open the NexusAI OS repository root in VS Code and select the <strong>NexusAI OS</strong> icon in the Activity Bar. Under <strong>Device and Apps</strong>, choose <strong>New App (template + libraries + skills)</strong>. The same command is in the Command Palette as <code>NexusAI OS: New App from Template, Libraries and Skills</code>.</li>
 <li>Answer five questions: a name, what the app should do, the GUI template to start from (or none), the Python libraries the app may import, and the agent skills to check the device with.</li>
