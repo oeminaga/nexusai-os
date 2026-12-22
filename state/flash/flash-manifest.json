@@ -1,0 +1,53 @@
+[
+  {
+    "bytes_written": 17985175552,
+    "completed_at_utc": "2026-12-21T17:10:37.679381+00:00",
+    "detail": "ok",
+    "device_path": "/dev/disk30",
+    "device_size_bytes": 127831375872,
+    "identity_bundle_path": null,
+    "identity_bundle_sha256": null,
+    "image_path": "nexusai-5plus-full.img",
+    "image_sha256": "59545be405cd14c75aad4f7e8912990ae43ecabd38a3333ff0743e6574463baa",
+    "operator": "root",
+    "serial": null,
+    "started_at_utc": "2026-12-21T17:00:53.460206+00:00",
+    "success": true,
+    "verify_match": true,
+    "verify_sha256": "59545be405cd14c75aad4f7e8912990ae43ecabd38a3333ff0743e6574463baa"
+  },
+  {
+    "bytes_written": 17985175552,
+    "completed_at_utc": "2026-12-21T17:36:36.438946+00:00",
+    "detail": "ok",
+    "device_path": "/dev/disk30",
+    "device_size_bytes": 127831375872,
+    "identity_bundle_path": null,
+    "identity_bundle_sha256": null,
+    "image_path": "nexusai-5plus-full.img",
+    "image_sha256": "4a31819f4e57581c935c738f9bced68f4855d04d0f7157100bcbcdffaa53fb6a",
+    "operator": "root",
+    "serial": null,
+    "started_at_utc": "2026-12-21T17:26:54.176687+00:00",
+    "success": true,
+    "verify_match": true,
+    "verify_sha256": "4a31819f4e57581c935c738f9bced68f4855d04d0f7157100bcbcdffaa53fb6a"
+  },
+  {
+    "bytes_written": 17985175552,
+    "completed_at_utc": "2026-12-21T20:25:27.257974+00:00",
+    "detail": "ok",
+    "device_path": "/dev/disk30",
+    "device_size_bytes": 127831375872,
+    "identity_bundle_path": null,
+    "identity_bundle_sha256": null,
+    "image_path": "nexusai-5plus-full.img",
+    "image_sha256": "54e93a61465e4cf43404935b55002a044ef35eff54cee1268f7c7ae68ac7be38",
+    "operator": "root",
+    "serial": null,
+    "started_at_utc": "2026-12-21T20:15:37.645257+00:00",
+    "success": true,
+    "verify_match": true,
+    "verify_sha256": "54e93a61465e4cf43404935b55002a044ef35eff54cee1268f7c7ae68ac7be38"
+  }
+]
