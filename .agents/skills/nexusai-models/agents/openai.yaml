@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Models"
+  short_description: "List, load, switch and diagnose the models on a NexusAI OS device or image."
+  default_prompt: "Manage the models on the NexusAI OS device or image as requested; confirm before changing a device."
+policy:
+  allow_implicit_invocation: true

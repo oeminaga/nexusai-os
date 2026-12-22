@@ -76,6 +76,12 @@ To create, change, check or deploy an app (MicroPython in
 `examples/nxtools/`, Rust/WebAssembly in `examples/nxapps/`), read and follow
 `.agents/skills/nexusai-app/SKILL.md`.
 
+## Models and AI functions
+
+- Load, switch, stage or diagnose models: `.agents/skills/nexusai-models/SKILL.md`.
+- Convert, quantize or train a model: `.agents/skills/nexusai-model-dev/SKILL.md`.
+- Call a model from an app: `.agents/skills/nexusai-ai/SKILL.md`.
+
 ## Agent workflow files
 
 To write, check or deploy a workflow file for the on-device agent

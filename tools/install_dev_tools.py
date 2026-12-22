@@ -20,8 +20,11 @@ SKILLS_ROOT = ROOT / ".agents" / "skills"
 # (site, security, SonarQube) are for maintaining this repository.
 SKILL_NAMES = (
     "nexusai-os-dev",
+    "nexusai-ai",
     "nexusai-app",
     "nexusai-driver",
+    "nexusai-model-dev",
+    "nexusai-models",
     "nexusai-rattle",
     "nexusai-vision-gui",
     "nexusai-workflow",

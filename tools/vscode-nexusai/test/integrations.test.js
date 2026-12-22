@@ -44,7 +44,7 @@ test('Kimi plugin manifest and command prompts are present and grounded', () => 
   assert.equal(manifest.name, 'nexusai-os');
   assert.equal(manifest.commands, './commands/');
   frontmatter(path.join(KIMI, 'SKILL.md'));
-  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle', 'new-app'];
+  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle', 'new-app', 'models'];
   assert.deepEqual(fs.readdirSync(path.join(KIMI, 'commands')).filter((file) => file.endsWith('.md')).sort(),
     [...commands].sort().map((name) => `${name}.md`));
   for (const command of commands) {
@@ -124,7 +124,8 @@ test('the app skill reaches Codex, Kimi, Claude Code and Copilot with the same r
 });
 
 test('Claude Code has an entry for every device-development skill', () => {
-  for (const name of ['nexusai-app', 'nexusai-driver', 'nexusai-vision-gui', 'nxss-sensor']) {
+  for (const name of ['nexusai-ai', 'nexusai-app', 'nexusai-driver', 'nexusai-model-dev', 'nexusai-models',
+    'nexusai-vision-gui', 'nxss-sensor']) {
     const claude = frontmatter(path.join(ROOT, '.claude', 'skills', name, 'SKILL.md'));
     assert.match(claude, new RegExp(`^name: ${name}$`, 'm'));
     assert.ok(claude.includes(`.agents/skills/${name}/SKILL.md`));
@@ -151,4 +152,35 @@ test('the driver skill reaches Codex, Kimi, Claude Code and Copilot with the sam
   assert.match(fs.readFileSync(CANONICAL, 'utf8'), /nexusai-driver\/SKILL\.md/);
   assert.match(fs.readFileSync(path.join(ROOT, '.github', 'copilot-instructions.md'), 'utf8'), /nexusai-driver\/SKILL\.md/);
   assert.match(fs.readFileSync(path.join(KIMI, 'commands', 'new-driver.md'), 'utf8'), /nexusai-driver\/SKILL\.md/);
+});
+
+test('the model and AI skills reach every assistant and name only things that exist', () => {
+  const makefile = fs.readFileSync(path.join(ROOT, 'Makefile'), 'utf8');
+  const copilot = fs.readFileSync(path.join(ROOT, '.github', 'copilot-instructions.md'), 'utf8');
+  const kernelSkill = fs.readFileSync(CANONICAL, 'utf8');
+  const rules = {
+    'nexusai-models': [/Unload before opening another model/, /Never ask for a key/, /remote-first/],
+    'nexusai-model-dev': [/can run code\s+when loaded/, /SELF-CHECK PASS/, /held-out/, /never read or print them/],
+    'nexusai-ai': [/Treat an answer as untrusted text/, /Handle no model/, /text can leave the device/],
+  };
+  for (const [name, patterns] of Object.entries(rules)) {
+    const canonical = path.join(ROOT, '.agents', 'skills', name, 'SKILL.md');
+    const skill = frontmatter(canonical);
+    assert.match(skill, new RegExp(`^name: ${name}$`, 'm'));
+    for (const pattern of patterns) {
+      assert.match(skill, pattern);
+    }
+    assert.doesNotMatch(skill, /\$[0-9]/, 'Kimi expands $0..$9 inside skill bodies');
+    for (const [, file] of skill.matchAll(/`((?:docs|tools|examples|\.agents)\/[^`<>\s]+)`/g)) {
+      assert.ok(fs.existsSync(path.join(ROOT, file)), `${name}: ${file}`);
+    }
+    for (const [, targets] of skill.matchAll(/(?:^|`)make ((?:[a-z][a-z0-9-]+ ?)+)(?=$|`| [A-Z])/gm)) {
+      for (const target of targets.trim().split(' ').filter((word) => word !== 'help')) {
+        assert.match(makefile, new RegExp(`^${target}:`, 'm'), `${name}: make ${target}`);
+      }
+    }
+    assert.ok(fs.existsSync(path.join(path.dirname(canonical), 'agents', 'openai.yaml')));
+    assert.ok(copilot.includes(`${name}/SKILL.md`));
+    assert.ok(kernelSkill.includes(`${name}/SKILL.md`));
+  }
 });

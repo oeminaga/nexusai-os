@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Model Development"
+  short_description: "Convert, quantize, check and sign a model for NexusAI OS."
+  default_prompt: "Convert the requested model for NexusAI OS, compare it with the original on real data, and deploy only after confirmation."
+policy:
+  allow_implicit_invocation: true

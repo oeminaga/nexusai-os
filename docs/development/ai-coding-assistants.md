@@ -87,6 +87,9 @@ that counts visitors` in Claude Code or `$nexusai-app ...` in Codex:
 | Skill | Use it to |
 | --- | --- |
 | `nexusai-app` | create, change, check and deploy a MicroPython or Rust app |
+| `nexusai-ai` | add chat, document answers, voice or vision to an app |
+| `nexusai-models` | load, switch, stage and diagnose models |
+| `nexusai-model-dev` | convert, quantize, check and sign a model |
 | `nexusai-driver` | create, build, sign and deploy a C or Rust driver |
 | `nexusai-vision-gui` | write a window with the detector's AI layers |
 | `nexusai-workflow` | write workflow files and agent packages |
@@ -147,6 +150,7 @@ plugin source. The plugin adds:
 - `/nexusai-os:doctor` — check host prerequisites without changing them;
 - `/nexusai-os:new-driver` — generate a driver without deploying;
 - `/nexusai-os:new-app` — create or change an app and check it, without deploying;
+- `/nexusai-os:models` — manage, convert or use a model, without deploying;
 - `/nexusai-os:build` — build the kernel or an existing driver;
 - `/nexusai-os:test` — run the tests covering a request;
 - `/nexusai-os:deploy` — sign and deploy an explicitly confirmed package;

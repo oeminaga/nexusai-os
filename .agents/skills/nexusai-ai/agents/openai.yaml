@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI AI Functions"
+  short_description: "Add chat, document answers, voice, vision or ML models to a NexusAI OS app."
+  default_prompt: "Add the requested AI function to the NexusAI OS app with documented calls only, and handle a missing model."
+policy:
+  allow_implicit_invocation: true
