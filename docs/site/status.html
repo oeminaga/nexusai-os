@@ -26,8 +26,9 @@
 <section>
 <h2>What works today</h2>
 <ul>
-<li><strong>One board boots on real hardware:</strong> the Orange Pi 5B. On it, a language model answers at about 19 tokens per second using the board's own chip.</li>
-<li><strong>Everything else is verified on a host or in QEMU:</strong> the network stack, TLS 1.3 and SSH with post-quantum key exchange, the encrypted filesystem, signed updates with rollback guard and replay protection, the four medical listeners over mutual TLS, the GUI and the Python environment.</li>
+<li><strong>Two boards boot on real hardware:</strong> the Orange Pi 5B, and the Orange Pi 5 Plus from an SD card. On the 5B, a language model answers at about 19 tokens per second using the board's own chip.</li>
+<li><strong>On the Orange Pi 5 Plus:</strong> Wi-Fi, real-time streaming of the HDMI input, and AI screening of the live frames.</li>
+<li><strong>Verified on a host or in QEMU:</strong> the network stack, TLS 1.3 and SSH with post-quantum key exchange, the encrypted filesystem, signed updates with rollback guard and replay protection, the four medical listeners over mutual TLS, the GUI and the Python environment.</li>
 <li><strong>Tests run in public:</strong> host tests, QEMU scenarios, a feature-build matrix, dependency and secret scanning on every commit, fuzzing nightly, and SBOM generation.</li>
 </ul>
 </section>
@@ -43,7 +44,7 @@
 <li><strong>Storage:</strong> file encryption protects confidentiality only (file data carries no integrity tag), and the default key is new at every boot.</li>
 <li><strong>Outbound TLS:</strong> server certificates are validated only for hosts the operator configured; there is no built-in CA list and no CRL or OCSP lookup. Not yet tested on a board.</li>
 <li><strong>Medical protocols:</strong> a deliberately narrow surface, not validated against external interoperability suites or real peer devices.</li>
-<li><strong>Networking:</strong> IPv4 only; Wi-Fi and Bluetooth have not yet run on a board, and cellular has no data path yet.</li>
+<li><strong>Networking:</strong> IPv4 only; cellular has no data path yet, and Bluetooth and enterprise Wi-Fi have not run on a board.</li>
 <li><strong>Release process:</strong> no signed release or ready-made image has been published yet.</li>
 </ul>
 </section>

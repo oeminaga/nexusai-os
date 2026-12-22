@@ -228,7 +228,7 @@ Implemented: the service pump keeps SSH and the four medical listeners serviced 
 
 13. Real-LAN networking
 
-Implemented: routing by the DHCP lease or a static configuration instead of QEMU's 10.0.2.2 (QEMU-verified; board verification pending). Open: IPv4 only; Wi-Fi and cellular have no data path; Bluetooth LE (central) runs against a simulated controller in QEMU only - the 5 Plus USB transport (hub + controller on xHCI) is written but has never run on a board, nothing is board-verified or SIG-qualified (docs/development/bluetooth.md) (NET, NETSTK).
+Implemented: routing by the DHCP lease or a static configuration instead of QEMU's 10.0.2.2 (QEMU-verified; board verification pending). Wi-Fi on the Orange Pi 5 Plus joins a network and transfers data on the board (owner-reported 2026-12-21; WPA2/3-Enterprise is host-tested only). Open: IPv4 only; cellular has no data path; Bluetooth LE (central) runs against a simulated controller in QEMU only - the 5 Plus USB transport (hub + controller on xHCI) is written but has never run on a board, nothing is board-verified or SIG-qualified (docs/development/bluetooth.md) (NET, NETSTK).
 
 14. Key roles and entropy
 

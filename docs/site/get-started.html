@@ -158,7 +158,7 @@ wifi connect &lt;network name&gt; &lt;password&gt;
 wifi status</code></pre>
 <p><code>wifi status</code> shows <code>state=connected</code> when the link is up, and <code>net status</code> shows the address the network gave the board. A network typed this way is gone after a reboot. To join at every boot, give the network to the flash command; the first line of the file is the password:</p>
 <pre><code>make flash BOARD=orangepi-5-plus WIFI_SSID=&lt;network name&gt; WIFI_PASSWORD_FILE=~/wifi-password.txt</code></pre>
-<p>The password is stored in the image on the card, so treat that card like the password itself. Joining a WPA3 network has run on the board; data transfer over the link is being verified. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/wifi-5-plus.md">Wi-Fi guide</a> has every command and what to check when a join does not work.</p>
+<p>The password is stored in the image on the card, so treat that card like the password itself. Joining a network and transferring data over it have run on the board. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/wifi-5-plus.md">Wi-Fi guide</a> has every command and what to check when a join does not work.</p>
 <h3>Choices you can bake into the card</h3>
 <div class="tscroll" role="region" aria-label="Table" tabindex="0"><table>
 <thead><tr><th>Add to <code>make flash</code></th><th>What it does</th></tr></thead>
@@ -177,6 +177,7 @@ wifi status</code></pre>
 <pre><code>hdmi status            # the screen mode in use
 camera hdmi            # open the HDMI input as a camera
 camera stream          # show the input on the HDMI output
+detect status          # whether a vision model is screening the frames
 llm status             # the loaded models
 net status             # both Ethernet ports</code></pre>
 <p>This card is a development image: <code>DEV=1</code> only, with no verified boot and no A/B update slots on this boot path. What has run on the 5 Plus and what has not is on the <a href="features.html#boards">Features</a> page; the build details are in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/deployment/FLASHING.md">the flashing runbook</a>.</p>

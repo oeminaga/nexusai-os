@@ -108,7 +108,7 @@ on the console shows it). Details are in the
 | --- | --- |
 | QEMU `virt` | Reference platform; most tests run here |
 | Orange Pi 5B | Boots and runs on hardware |
-| Orange Pi 5 Plus | Boots on hardware from the SD card; HDMI input and camera streaming work |
+| Orange Pi 5 Plus | Boots on hardware from the SD card; Wi-Fi, HDMI input, real-time video streaming and AI screening of the live frames work |
 | Orange Pi 5 Ultra, AI Station | Board profiles, not yet run on hardware |
 | Raspberry Pi, Arduino Ventuno Q, TI AM62x | Early scaffolds |
 

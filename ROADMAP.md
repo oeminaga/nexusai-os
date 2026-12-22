@@ -20,7 +20,7 @@ The same plan is shown on the site's Roadmap page.
 ## Next: breadth and depth
 
 - **Board verification:** much of the newest work has run only on a host or in QEMU. Each of these needs its board run: speech-to-text, text-to-speech and the microphone; signed loadable drivers and plug and play; the read-only USB drive and MTP export; signed agent packages and approvals; the client access policy from the signed certificate bundle; real-time detection and the live video pane; the redundancy group; signed management profiles; Python `asyncio` during a model answer.
-- **Networking:** IPv6; Wi-Fi, cellular and Bluetooth data paths; egress controls.
+- **Networking:** IPv6; board verification of Bluetooth and enterprise Wi-Fi on the Orange Pi 5 Plus; a cellular data path; egress controls.
 - **Storage:** an integrity tag on file data, a filesystem checker, stronger audit-log durability.
 - **Medical protocols:** runs against external interoperability suites and real peer devices; HL7 forwarding to other systems; DICOM retrieval (C-MOVE, C-GET) and worklist procedure-step updates; 11073 over USB and Bluetooth.
 - **Device management:** a server and network check-in for management profiles, which today arrive as signed files.

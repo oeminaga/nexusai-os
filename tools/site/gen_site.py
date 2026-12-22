@@ -249,8 +249,9 @@ status = f"""
 <section>
 <h2>What works today</h2>
 <ul>
-<li><strong>One board boots on real hardware:</strong> the Orange Pi 5B. On it, a language model answers at about 19 tokens per second using the board's own chip.</li>
-<li><strong>Everything else is verified on a host or in QEMU:</strong> the network stack, TLS 1.3 and SSH with post-quantum key exchange, the encrypted filesystem, signed updates with rollback guard and replay protection, the four medical listeners over mutual TLS, the GUI and the Python environment.</li>
+<li><strong>Two boards boot on real hardware:</strong> the Orange Pi 5B, and the Orange Pi 5 Plus from an SD card. On the 5B, a language model answers at about 19 tokens per second using the board's own chip.</li>
+<li><strong>On the Orange Pi 5 Plus:</strong> Wi-Fi, real-time streaming of the HDMI input, and AI screening of the live frames.</li>
+<li><strong>Verified on a host or in QEMU:</strong> the network stack, TLS 1.3 and SSH with post-quantum key exchange, the encrypted filesystem, signed updates with rollback guard and replay protection, the four medical listeners over mutual TLS, the GUI and the Python environment.</li>
 <li><strong>Tests run in public:</strong> host tests, QEMU scenarios, a feature-build matrix, dependency and secret scanning on every commit, fuzzing nightly, and SBOM generation.</li>
 </ul>
 </section>
@@ -266,7 +267,7 @@ status = f"""
 <li><strong>Storage:</strong> file encryption protects confidentiality only (file data carries no integrity tag), and the default key is new at every boot.</li>
 <li><strong>Outbound TLS:</strong> server certificates are validated only for hosts the operator configured; there is no built-in CA list and no CRL or OCSP lookup. Not yet tested on a board.</li>
 <li><strong>Medical protocols:</strong> a deliberately narrow surface, not validated against external interoperability suites or real peer devices.</li>
-<li><strong>Networking:</strong> IPv4 only; Wi-Fi and Bluetooth have not yet run on a board, and cellular has no data path yet.</li>
+<li><strong>Networking:</strong> IPv4 only; cellular has no data path yet, and Bluetooth and enterprise Wi-Fi have not run on a board.</li>
 <li><strong>Release process:</strong> no signed release or ready-made image has been published yet.</li>
 </ul>
 </section>
@@ -481,7 +482,7 @@ wifi connect &lt;network name&gt; &lt;password&gt;
 wifi status</code></pre>
 <p><code>wifi status</code> shows <code>state=connected</code> when the link is up, and <code>net status</code> shows the address the network gave the board. A network typed this way is gone after a reboot. To join at every boot, give the network to the flash command; the first line of the file is the password:</p>
 <pre><code>make flash BOARD=orangepi-5-plus WIFI_SSID=&lt;network name&gt; WIFI_PASSWORD_FILE=~/wifi-password.txt</code></pre>
-<p>The password is stored in the image on the card, so treat that card like the password itself. Joining a WPA3 network has run on the board; data transfer over the link is being verified. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/wifi-5-plus.md">Wi-Fi guide</a> has every command and what to check when a join does not work.</p>
+<p>The password is stored in the image on the card, so treat that card like the password itself. Joining a network and transferring data over it have run on the board. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/wifi-5-plus.md">Wi-Fi guide</a> has every command and what to check when a join does not work.</p>
 <h3>Choices you can bake into the card</h3>
 <table>
 <thead><tr><th>Add to <code>make flash</code></th><th>What it does</th></tr></thead>
@@ -500,6 +501,7 @@ wifi status</code></pre>
 <pre><code>hdmi status            # the screen mode in use
 camera hdmi            # open the HDMI input as a camera
 camera stream          # show the input on the HDMI output
+detect status          # whether a vision model is screening the frames
 llm status             # the loaded models
 net status             # both Ethernet ports</code></pre>
 <p>This card is a development image: <code>DEV=1</code> only, with no verified boot and no A/B update slots on this boot path. What has run on the 5 Plus and what has not is on the <a href="features.html#boards">Features</a> page; the build details are in <a href="{R}docs/deployment/FLASHING.md">the flashing runbook</a>.</p>
