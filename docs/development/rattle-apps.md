@@ -50,18 +50,53 @@ manifest to the module's bytes, so sign again after each build.
 | 132 | panic (message printed first), or `rattle: stack`, `rattle: heap`, `rattle: limit` |
 | 133 | reached a construct the backend cannot compile; the build warned about it |
 
+## Files
+
+`std::fs` works on the app's own folder, `/sandbox/<name>/` on the device. The
+program sees it as both `/` and the current directory, and nothing outside it.
+The app needs a [signed manifest](rust-apps.md) that grants `fs-read`,
+`fs-write` or both; without one, every file call fails with "Operation not
+permitted". `examples/rattleapps/notes` is a small app that keeps a file:
+
+```text
+app run notes add buy milk
+app run notes list
+1: buy milk
+1 notes
+```
+
+Reading, writing, appending, seeking, metadata, renaming, listing, and
+creating and removing files and folders are supported. Differences from Linux:
+
+- **Call `file.close()?` after writing.** The device stores a file when it is
+  closed, and Rattle, like Rust, ignores errors when a file is merely dropped.
+  `fs::write` drops its file too. Whatever fails to be stored is still counted
+  in the line `app run` prints at the end.
+- `fs::rename` onto an existing name fails with "File exists" instead of
+  replacing it.
+- A folder with 128 entries or more cannot be listed: the kernel returns at
+  most 128, so the call fails rather than leave some out.
+- At most 10 folders can be read at the same time, which also bounds how deep
+  `fs::remove_dir_all` goes.
+- File times read as 1970; permissions and inode numbers mean nothing.
+- `sync_all`, `sync_data`, `set_len`, `read_at`, `write_at`, links and changing
+  the current directory are missing: a program that uses them does not build.
+  So is `fs::copy`; use `fs::write(to, fs::read(from)?)`.
+
+Size and name limits are those of [Rust apps](rust-apps.md#limits).
+
 ## Limits
 
 Available: console input and output, arguments, clocks, sleeping, random
-bytes, exit status. The environment is empty. Sandbox limits (64 MiB of
+bytes, exit status, and [files](#files). The environment is empty. Sandbox limits (64 MiB of
 memory, 60 s by default) are those of [Rust apps](rust-apps.md#limits); the
 program's own stack takes 8 MiB of the memory.
 
-Not available: files, threads, sockets, C functions and fused multiply-add.
+Not available: threads, sockets, C functions and fused multiply-add.
 A program that needs one fails to build, with the missing call named:
 
 ```text
-rattle: the program needs what the sandbox adapter does not provide: sys.openat
+rattle: the program needs what the sandbox adapter does not provide: sys.fsync
 ```
 
 Several source files work through `mod`; several crates do not.

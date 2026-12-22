@@ -5057,8 +5057,9 @@ rattle-build: ## EXPERIMENTAL: build a Rattle app for the Wasm sandbox: APP=<dir
 test-rattle-host: ## host: tools/rattle_app.py import checks, pins and container flags (no Docker, no network)
 	@$(PYTHON) -m pytest -q tests/python/test_rattle_app.py
 
-test-rattle-app: ## QEMU: a Rattle program in the Wasm app sandbox - arguments, exit status, panic, stack overflow, stdin, Ctrl-C, time limit; boot 2: signed manifest, changed module refused; needs Docker, not in test-qemu-ci
+test-rattle-app: ## QEMU: a Rattle program in the Wasm app sandbox - arguments, exit status, panic, stack overflow, stdin, Ctrl-C, time limit; boot 2: signed manifest, files, changed module refused; needs Docker, not in test-qemu-ci
 	@$(MAKE) --no-print-directory rattle-build APP=examples/rattleapps/tally
+	@$(MAKE) --no-print-directory rattle-build APP=examples/rattleapps/notes
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \

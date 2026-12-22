@@ -952,8 +952,12 @@ Current release state: **release gate open**. See
     downloads in `.cache/rattle/`, run only in a digest-pinned container with
     no network) + adapter `tools/rattle/*.wat` (`sys.*` / `rattle.*` -> the
     WASI calls in `wasm_app.rs` `IMPLEMENTED`; the export names of `sys.wat`
-    ARE the supported list, anything else fails the build by name).  No files,
-    threads, sockets or C.  NEVER write that such an app is "verified": no
+    ARE the supported list, anything else fails the build by name).  Files
+    (same day, `std::fs` on the app's own folder, signed manifest needed): the
+    adapter joins directory-relative paths, snapshots listings (the kernel's
+    cookie is an index) and refuses what the kernel cannot do (rename onto an
+    existing name EEXIST, 128+ entries EOVERFLOW, `fsync`/`ftruncate` at build
+    time) - never fake one.  No threads, sockets or C.  NEVER write that such an app is "verified": no
     proof is checked and upstream's theorem covers only its x86-64 backend.
     `make rattle-build APP=examples/rattleapps/tally`, `make test-rattle-host`
     (no Docker), `make test-rattle-app` (Docker, not in test-qemu-ci); guide

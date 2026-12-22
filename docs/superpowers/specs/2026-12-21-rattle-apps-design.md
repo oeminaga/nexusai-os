@@ -52,9 +52,28 @@ attack surface and no dependency on an ABI that is days old.
 
 ## Non-goals
 
-Files, threads, networking, C calls, fused multiply-add, proof checking,
+Files (added the same day, see the addendum), threads, networking, C calls, fused multiply-add, proof checking,
 running the compiler on the device, any kernel or board image change.
 
 ## Anti-goal
 
 Nothing may say or imply that a Rattle app on this device is verified.
+
+## Addendum, same day: files
+
+The owner asked for file support. Still no kernel change: `tools/rattle/sys.wat`
+now translates the 12 file calls `std::fs` makes (open, close, seek, stat in
+four forms, list, make, remove, rename) to the WASI calls the kernel already
+had, so the manifest grants, the operator FS ACL and the folder limit apply
+unchanged.
+
+- The kernel opens paths relative to the app's folder only. The adapter
+  remembers each descriptor's path and joins it, which `remove_dir_all` needs.
+- The kernel's position in a listing is an index, so entries removed during a
+  listing would hide others. The adapter reads the folder whole and serves the
+  program from that copy: 10 listings at once, in the first memory page, which
+  `rattle-wasm` leaves unused.
+- What the kernel cannot do is refused, not imitated: replacing a file by
+  rename, listing 128 entries or more, `fsync`, `ftruncate`.
+
+`examples/rattleapps/notes` covers this in `make test-rattle-app`.

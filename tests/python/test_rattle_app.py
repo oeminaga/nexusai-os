@@ -41,8 +41,8 @@ def test_module_without_imports_and_damaged_modules():
 
 
 def test_unsupported_import_is_refused_by_name():
-    ra.check_app_imports([("sys", "write"), ("sys", "exit_group"), ("rattle", "remainder")])
-    for bad in (("sys", "openat"), ("sys", "socket"), ("rattle", "spawn"), ("rattle", "fused"), ("env", "memory")):
+    ra.check_app_imports([("sys", "write"), ("sys", "openat"), ("sys", "exit_group"), ("rattle", "remainder")])
+    for bad in (("sys", "ftruncate"), ("sys", "fsync"), ("sys", "socket"), ("rattle", "spawn"), ("rattle", "fused"), ("env", "memory")):
         with pytest.raises(ra.BuildError, match=re.escape(".".join(bad))):
             ra.check_app_imports([("sys", "write"), bad])
 

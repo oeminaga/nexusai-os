@@ -1,0 +1,119 @@
+//! Example Rattle app that keeps files (EXPERIMENTAL). Its folder on the
+//! device is `/sandbox/notes/`; the manifest must grant fs-read and fs-write.
+//! `app run notes add buy milk`, `app run notes list`, `app run notes clear`;
+//! `check` exercises every file call and cleans up after itself.
+
+#![dialect(Rust)]
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::process::ExitCode;
+
+fn add(text: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().create(true).append(true).open("notes.txt")?;
+    file.write_all(text.as_bytes())?;
+    file.write_all(b"\n")?;
+    // The device stores the file when it is closed; a drop would hide a failure.
+    file.close()?;
+    Ok(())
+}
+
+fn list() -> io::Result<()> {
+    let text = match fs::read_to_string("notes.txt") {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    let mut count = 0;
+    for line in text.lines() {
+        count += 1;
+        println!("{}: {}", count, line);
+    }
+    println!("{} notes", count);
+    Ok(())
+}
+
+fn code<T>(result: io::Result<T>) -> i32 {
+    match result {
+        Ok(_) => 0,
+        Err(error) => error.raw_os_error().unwrap_or(-1),
+    }
+}
+
+fn check() -> io::Result<()> {
+    fs::create_dir("check")?;
+    fs::write("check/a", b"0123456789")?;
+    let mut file = OpenOptions::new().read(true).write(true).open("check/a")?;
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(b"XY")?;
+    let end = file.seek(SeekFrom::End(0))?;
+    file.seek(SeekFrom::Start(3))?;
+    let mut part = [0u8; 4];
+    file.read_exact(&mut part)?;
+    println!("seek: {} {}", end, part == *b"3XY6");
+    println!("open file: {} bytes, file {}", file.metadata()?.len(), file.metadata()?.is_file());
+    file.close()?;
+
+    let large: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fs::write("check/large", &large)?;
+    println!("large: {}", fs::read("check/large")? == large);
+
+    fs::create_dir_all("check/one/two")?;
+    fs::rename("check/a", "check/one/two/b")?;
+    println!("moved: {} {}", code(fs::metadata("check/a")), fs::metadata("check/one/two/b")?.len());
+    println!("folder: {}", fs::metadata("check/one")?.is_dir());
+
+    // More entries than one read of the folder holds, some removed meanwhile.
+    fs::create_dir("check/many")?;
+    for i in 0..100 {
+        fs::write(format!("check/many/a-rather-long-file-name-{}", i), b"x")?;
+    }
+    let (mut seen, mut files) = (0, 0);
+    for entry in fs::read_dir("check/many")? {
+        let entry = entry?;
+        seen += 1;
+        if entry.file_type()?.is_file() && entry.metadata()?.len() == 1 {
+            files += 1;
+        }
+        fs::remove_file(entry.path())?;
+    }
+    println!("listed while removing: {} {}", seen, files);
+    fs::remove_dir("check/many")?;
+
+    fs::write("check/c", b"kept")?;
+    println!("errors: missing {} taken {} not-empty {} is-folder {} new {} outside {}",
+        code(File::open("check/none")),
+        code(fs::rename("check/c", "check/large")),
+        code(fs::remove_dir("check/one")),
+        code(File::create("check/one")),
+        code(File::create_new("check/c")),
+        code(File::open("../tally/x")));
+    println!("kept: {}", fs::read("check/c")? == *b"kept");
+    fs::remove_dir_all("check")?;
+    println!("removed: {}", code(fs::metadata("check")));
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let verb = if args.len() > 0 { args[0].as_str() } else { "list" };
+    let result = if verb == "add" && args.len() > 1 {
+        add(&args[1..].join(" "))
+    } else if verb == "list" {
+        list()
+    } else if verb == "clear" {
+        fs::remove_file("notes.txt")
+    } else if verb == "check" {
+        check()
+    } else {
+        println!("usage: notes [list | add <text> | clear | check]");
+        return ExitCode::from(2);
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            println!("notes: {}", error);
+            ExitCode::FAILURE
+        }
+    }
+}

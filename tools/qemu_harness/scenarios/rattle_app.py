@@ -4,8 +4,9 @@ EXPERIMENTAL (spec 2026-12-21-rattle-apps-design.md).  The kernel is the
 ordinary `wasm-apps` build: what is tested is that the module the host tool
 makes (rattle-wasm + tools/rattle adapter) runs in it.  Boot 1: arguments,
 exit status, panic, stack overflow, float remainder, sleep, stdin, Ctrl-C and
-the time limit while it waits.  Boot 2 (same disk): the same module with a
-signed manifest runs, and is refused once its bytes change.
+the time limit while it waits, and an unsigned app gets no files.  Boot 2 (same
+disk): the same module with a signed manifest runs, and is refused once its
+bytes change; `notes`, signed for its folder, uses every file call.
 """
 import os
 import re
@@ -15,15 +16,31 @@ import time
 from harness import PROMPT, QemuConsole, qemu_virt_argv
 from stage_file import stage
 
-from scenarios.wasm_app import REPO, _alive, _sign_fixtures
+from scenarios.wasm_app import REPO, _alive, _sign_fixtures, _tool
 
 APP = "/opt/nxapps/tally"
+NOTES = "/opt/nxapps/notes"
+
+
+def _module(variable, name):
+    with open(os.environ.get(variable) or os.path.join(REPO, "target", "nxapps", name), "rb") as fh:
+        return fh.read()
+
+
+def _sign_notes(tmp, module):
+    """Manifest for notes (id 42) by the trust anchor _sign_fixtures made."""
+    at = lambda name: os.path.join(tmp, name)
+    with open(at("notes.wasm"), "wb") as fh:
+        fh.write(module)
+    _tool("sign", "--priv", at("a.priv"), "--mldsa-key", at("pq.pem"), "--script-id", "42", "--version", "1",
+          "--caps", "fs-read,fs-write", "--module", at("notes.wasm"), "--out", at("notes.nsmf"))
+    with open(at("notes.nsmf"), "rb") as fh:
+        return fh.read()
 
 
 def run(kernel, log, cpu_args):
-    path = os.environ.get("NEXUSAI_TEST_RATTLE") or os.path.join(REPO, "target", "nxapps", "tally.wasm")
-    with open(path, "rb") as fh:
-        module = fh.read()
+    module = _module("NEXUSAI_TEST_RATTLE", "tally.wasm")
+    notes = _module("NEXUSAI_TEST_RATTLE_NOTES", "notes.wasm")
     with tempfile.TemporaryDirectory(prefix="rattle-app-") as tmp:
         disk = os.path.join(tmp, "disk.img")
         with open(disk, "wb") as fh:
@@ -34,9 +51,11 @@ def run(kernel, log, cpu_args):
             "-device", "virtio-blk-pci,drive=vdisk0",
         ])
         signed = _sign_fixtures(tmp, module)
+        notes_manifest = _sign_notes(tmp, notes)
         with QemuConsole(argv, log) as con:
             con.boot(timeout=120)
             stage(con, APP + ".wasm", module)
+            stage(con, NOTES + ".wasm", notes)
             _unsigned(con)
             out = con.run("fs acl set rw /nexusai-ops", timeout=60)
             assert "fs acl: set" in out, out[-300:]
@@ -45,15 +64,17 @@ def run(kernel, log, cpu_args):
             stage(con, "/nexusai-ops/keys/sandbox.pub.raw", signed["pub"])
             stage(con, "/nexusai-ops/keys/sandbox_mldsa65.pub", signed["pq_pub"])
             stage(con, APP + ".nsmf", signed["hello.nsmf"])
+            stage(con, NOTES + ".nsmf", notes_manifest)
         with QemuConsole(argv, log + ".boot2") as con:
             con.boot(timeout=120)
             _signed(con)
+            _files(con)
 
 
-def _app(con, args, *wanted, timeout=120):
-    out = con.run(f"app run tally {args}".strip(), timeout=timeout)
+def _app(con, args, *wanted, timeout=120, app="tally"):
+    out = con.run(f"app run {app} {args}".strip(), timeout=timeout)
     for text in wanted:
-        assert text in out, f"app run tally {args}: no {text!r} in {out[-500:]}"
+        assert text in out, f"app run {app} {args}: no {text!r} in {out[-900:]}"
     return out
 
 
@@ -67,6 +88,7 @@ def _unsigned(con):
     _app(con, "--panic", "asked to", "app: tally exited 132")
     _app(con, "--rem", "rem: 1 -1.5", "app: tally exited 0")
     _app(con, "--sleep", "slept: true", "app: tally exited 0")
+    _app(con, "add x", "notes: Operation not permitted", "app: notes exited 1", app="notes")
     # The app's own stack check or the interpreter's limit, whichever is
     # first: the guest ends, the kernel does not.
     out = _app(con, "--deep", "app: tally ")
@@ -103,3 +125,20 @@ def _signed(con):
     assert "appendhex:" not in out and "writehex:" not in out, out[-300:]
     _app(con, "6", "app: tally refused: module hash does not match its manifest")
     con.assert_not_transcript(r"watchdog (reset|expired|bite)", "a guest tripped the watchdog")
+
+
+def _files(con):
+    _app(con, "list", "0 notes", "app: notes exited 0", app="notes")
+    _app(con, "add buy milk", "app: notes exited 0", app="notes")
+    _app(con, "add call back", "app: notes exited 0", app="notes")
+    _app(con, "list", "1: buy milk", "2: call back", "2 notes", app="notes")
+    assert "buy milk" in con.run("cat /sandbox/notes/notes.txt", timeout=60)
+    _app(con, "check", "seek: 10 true", "open file: 10 bytes, file true", "large: true", "moved: 2 10",
+         "folder: true", "listed while removing: 100 100",
+         "errors: missing 2 taken 17 not-empty 39 is-folder 21 new 17 outside 1",
+         "kept: true", "removed: 2", "app: notes exited 0", timeout=240, app="notes")
+    _app(con, "clear", "app: notes exited 0", app="notes")
+    _app(con, "list", "0 notes", app="notes")
+    out = con.run("ls /sandbox/notes", timeout=60)
+    assert "notes.txt" not in out and "check" not in out, out[-300:]
+    _alive(con)
