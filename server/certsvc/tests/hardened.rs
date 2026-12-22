@@ -15,7 +15,12 @@ mod common;
 #[path = "support/stub_openbao.rs"]
 mod stub;
 
-use std::{env, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    env,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use certsvc::{
     config::Environment,
@@ -34,6 +39,23 @@ use stub::Stub;
 use uuid::Uuid;
 
 const STATIC_TOKEN: &str = "static-token-test-only";
+
+/// How long the computer slept, from the two clocks: `Instant` stands still
+/// during a system sleep, the wall clock (which OpenBao's token TTLs follow)
+/// does not.  Differences up to 5 s are clock corrections, not a sleep.
+fn slept(awake: Duration, wall: Duration) -> Option<Duration> {
+    wall.checked_sub(awake)
+        .filter(|gap| *gap > Duration::from_secs(5))
+}
+
+#[test]
+fn a_sleep_is_told_from_a_clock_correction() {
+    let secs = Duration::from_secs;
+    assert_eq!(slept(secs(46), secs(46)), None);
+    assert_eq!(slept(secs(46), secs(49)), None);
+    assert_eq!(slept(secs(46), secs(40)), None);
+    assert_eq!(slept(secs(46), secs(525)), Some(secs(479)));
+}
 
 fn signer_config(address: String, credential: Credential) -> OpenBaoSignerConfig {
     OpenBaoSignerConfig {
@@ -682,7 +704,8 @@ async fn hardened_issue_renew_revoke_and_sign_across_token_expiry() -> TestResul
         let client = hardened.client();
         refuse_root(&client).await?;
         // The client's first AppRole login happened just now.
-        let logged_in = std::time::Instant::now();
+        let logged_in = Instant::now();
+        let logged_in_wall = SystemTime::now();
         insert_tenant(&pool, tenant).await;
         let scope = TenantScope::new(tenant);
         let registered = openbao::register_issuer(&pool, &client, scope, "shared", "cli").await?;
@@ -724,6 +747,17 @@ async fn hardened_issue_renew_revoke_and_sign_across_token_expiry() -> TestResul
         tokio::time::sleep(renew_at - elapsed).await;
         eprintln!("hardened: request at ~46 s of the 60 s token TTL (renew-self)");
         refuse_root(&client).await?;
+        // A sleep in between expires the token on OpenBao's clock: certsvc
+        // logs in again and the script would report a missing renewal
+        // (2026-12-21: a Mac slept 8 minutes here).
+        let wall = logged_in_wall.elapsed().unwrap_or_default();
+        if let Some(gap) = slept(logged_in.elapsed(), wall) {
+            panic!(
+                "the computer slept for about {} s during this test, so the 60 s token \
+                 expired before it could be renewed; keep it awake and run the test again",
+                gap.as_secs()
+            );
+        }
 
         eprintln!("hardened: waiting 65 s for the 60 s AppRole token TTL to run out");
         tokio::time::sleep(Duration::from_secs(65)).await;

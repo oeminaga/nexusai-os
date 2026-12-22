@@ -37,6 +37,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Keep a Mac awake until this script ends: the token renewal check fails when
+# the computer sleeps past the 60 s token TTL (2026-12-21).  -s only works on
+# mains power, and closing the lid can still force a sleep; tests/hardened.rs
+# then says that the computer slept.
+if [ "$(uname -s)" = Darwin ] && command -v caffeinate >/dev/null; then
+  caffeinate -is -w $$ >/dev/null 2>&1 &
+fi
+
 host_target=$(rustc -vV | sed -n 's/^host: //p')
 # Where the Compose ports are reached from (127.0.0.1 of the Docker host;
 # scripts/ci-local.sh sets host.docker.internal, which the test PKI names).
