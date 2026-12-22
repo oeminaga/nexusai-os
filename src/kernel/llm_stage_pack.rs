@@ -170,7 +170,7 @@ pub fn pack_q4_row_native_bytes_smooth_scalar(
 }
 
 /// Format-agnostic row packer: dequantized f32 row → native TILED int8
-/// scatter + per-row scale (2026-11-09, MoE Q2S expert staging).  Same
+/// scatter + per-row scale (2026-11-09, `MoE` Q2S expert staging).  Same
 /// two-pass semantics as `pack_q4_row_native_bytes_smooth_scalar`
 /// (absmax/127 symmetric scale, `round_clamp_i8` quantize, `tile_index`
 /// scatter) so the staged bytes are interchangeable with the Q4 path's —

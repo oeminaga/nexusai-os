@@ -20,8 +20,8 @@
 //! were `-184` px wide: clipped to the screen edge on draw, and unclickable
 //! once the text templates got mouse hit-tests (test-barcode form check).
 //!
-//! Pointer and clicks (2026-11-04): the text-input templates (text_logger,
-//! echo_panel, text_editor, form, badge) register hit-tests - click a field
+//! Pointer and clicks (2026-11-04): the text-input templates (`text_logger`,
+//! `echo_panel`, `text_editor`, form, badge) register hit-tests - click a field
 //! to focus it, Save / Show / Show code / New buttons - like the counter and
 //! calculator always did; the pointer itself is drawn natively for every
 //! `_gui` script (`python.rs` automatic pointer), not by the skeletons.
@@ -762,7 +762,7 @@ pub fn request_is_unclear(task: &[u8]) -> bool {
         && match_request_confident(task).is_none()
 }
 
-/// The names the clarify question offers, numbered: "1 text_logger, 2 ...".
+/// The names the clarify question offers, numbered: "1 `text_logger`, 2 ...".
 #[must_use]
 pub fn clarify_names() -> alloc::string::String {
     let mut out = alloc::string::String::new();
@@ -920,7 +920,7 @@ pub fn match_request_confident(task: &[u8]) -> Option<(TemplateId, Params)> {
 }
 
 /// Barcode/QR wording (2026-11-04 board: "2x text fields to capture first
-/// name and last name ... then generate barcode on gui" got text_logger via
+/// name and last name ... then generate barcode on gui" got `text_logger` via
 /// the "text"/"name" fallback - one line of text, no barcode).  Only `badge`
 /// draws a code, so such a task is `badge`'s or the model's (NXUI `barcode`
 /// widget), never another template's.
@@ -1799,8 +1799,8 @@ fn task_subject(task: &[u8]) -> Option<Vec<u8>> {
     validate_value(SlotKind::UiText, 24, &subject).then_some(subject)
 }
 
-/// Last step of a text_logger match, after the gate's values (2026-12-05
-/// board DigiCyst: with no cached gate prefix, "gui takes visitor and add
+/// Last step of a `text_logger` match, after the gate's values (2026-12-05
+/// board `DigiCyst`: with no cached gate prefix, "gui takes visitor and add
 /// into a file" rendered the anonymous "Text Log" window writing
 /// `/var/text_log.txt`).  The subject the task names fills the title, hint
 /// and file name nobody else gave; quoted text, a path in the task and the

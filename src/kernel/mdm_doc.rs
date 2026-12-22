@@ -24,7 +24,7 @@
 //! refusal, not a shorter profile.  An unknown line refuses the WHOLE
 //! profile: a device never applies the half it understood.  Authenticity is
 //! not decided here - the glue (`mdm_svc.rs`) only parses a body the NXSC
-//! ConfigVerify signature check accepted.
+//! `ConfigVerify` signature check accepted.
 //!
 //! Commands are deliberately few.  `lock` and `wipe` are NOT in this
 //! version: on a device that may be showing a patient they need an owner

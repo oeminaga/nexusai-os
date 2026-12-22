@@ -47,7 +47,7 @@ pub const VALUE_OFFSET: usize = MINCODE_OFFSET + 320; // MPP_ALIGN(288, 64)
 pub const VALUE_BYTES: usize = 16 * 12 * 3;
 pub const TABLE_BYTES: usize = VALUE_OFFSET + VALUE_BYTES;
 
-/// `jpeg_mode` (reg4), `hal_jpegd_vpu7xx_com.h` YUV_MODE_*.
+/// `jpeg_mode` (reg4), `hal_jpegd_vpu7xx_com.h` `YUV_MODE`_*.
 pub const MODE_420: u8 = 2;
 pub const MODE_422: u8 = 3;
 pub const MODE_440: u8 = 4;
@@ -250,7 +250,11 @@ pub fn parse(d: &[u8]) -> Result<Header, Refuse> {
                     (4, 1) => MODE_411,
                     _ => return Err(Refuse::Sampling),
                 };
-                if h.width == 0 || h.height == 0 || h.width % 16 != 0 || h.height % 8 != 0 {
+                if h.width == 0
+                    || h.height == 0
+                    || !h.width.is_multiple_of(16)
+                    || !h.height.is_multiple_of(8)
+                {
                     return Err(Refuse::Geometry);
                 }
                 sof = true;
@@ -342,7 +346,7 @@ pub fn parse(d: &[u8]) -> Result<Header, Refuse> {
 }
 
 /// `jpegd_vpu7xx_write_htbl`'s min-code / accumulated-address pass for one
-/// table: returns (min_code[16], acc_addr[16]).
+/// table: returns (`min_code`[16], `acc_addr`[16]).
 fn mincode(bits: &[u8; 16]) -> ([u16; 16], [u16; 16]) {
     let mut min = [0u16; 16];
     let mut acc = [0u16; 16];

@@ -1,4 +1,4 @@
-//! Q2S — 2-bit superblock weight format for MoE expert stacks (2026-11-07).
+//! Q2S — 2-bit superblock weight format for `MoE` expert stacks (2026-11-07).
 //!
 //! Pure leaf: layout math + scalar reference decode + scalar matvec,
 //! host-testable via `#[path]` mount.  Wire layout, quantizer and rationale
@@ -19,9 +19,9 @@
 //!
 //! Per-sub-block min offsets are load-bearing: a superblock-wide min
 //! quantizes top-side sub-blocks against the whole superblock range
-//! (0.47 rel_rms on N(0,1) — unusable).  With min offsets and the
+//! (0.47 `rel_rms` on N(0,1) — unusable).  With min offsets and the
 //! packer's least-squares delta refit the format sits at the 2-bit
-//! scalar-quantization floor (~0.36 rel_rms; Max-Lloyd ≈ 0.34).
+//! scalar-quantization floor (~0.36 `rel_rms`; Max-Lloyd ≈ 0.34).
 
 extern crate alloc;
 
@@ -35,7 +35,7 @@ pub const Q2S_SUPERBLOCK_BYTES: usize = 78;
 /// Row byte count for a `cols`-wide tensor, or `None` when the width is not
 /// a whole number of superblocks (the packer rejects those; so do we).
 pub fn row_bytes(cols: usize) -> Option<usize> {
-    if cols == 0 || cols % Q2S_SUPERBLOCK != 0 {
+    if cols == 0 || !cols.is_multiple_of(Q2S_SUPERBLOCK) {
         return None;
     }
     Some(cols / Q2S_SUPERBLOCK * Q2S_SUPERBLOCK_BYTES)
@@ -45,9 +45,9 @@ pub fn row_bytes(cols: usize) -> Option<usize> {
 /// `llm_gguf_pack::f16_to_f32` (do NOT import — leaf rule: this module must
 /// stay mountable without the engine).
 fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) & 0x1) as u32;
-    let exp = ((bits >> 10) & 0x1F) as u32;
-    let mant = (bits & 0x3FF) as u32;
+    let sign = u32::from((bits >> 15) & 0x1);
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x3FF);
     let f32_bits: u32 = if exp == 0 {
         if mant == 0 {
             sign << 31
@@ -74,7 +74,7 @@ fn f16_to_f32(bits: u16) -> f32 {
 #[inline]
 fn nibble(byte: u8, index: usize) -> u32 {
     // Even sub-block index → low nibble.
-    ((byte >> ((index & 1) * 4)) & 0xF) as u32
+    u32::from((byte >> ((index & 1) * 4)) & 0xF)
 }
 
 /// Scalar reference decode of one Q2S row into `out` (len `cols`).
@@ -100,7 +100,7 @@ pub fn dequant_row(row: &[u8], cols: usize, out: &mut [f32]) -> bool {
             let scale = d * sc;
             let codes = &base[s * 8..s * 8 + 8];
             for j in 0..32 {
-                let code = ((codes[j / 4] >> ((j % 4) * 2)) & 3) as f32;
+                let code = f32::from((codes[j / 4] >> ((j % 4) * 2)) & 3);
                 out[sb * Q2S_SUPERBLOCK + s * 32 + j] = scale * code + offset;
             }
         }
@@ -154,7 +154,7 @@ pub fn matvec_rows(
                 let codes = &base[s * 8..s * 8 + 8];
                 let sub = &xs[s * 32..s * 32 + 32];
                 for j in 0..32 {
-                    let code = ((codes[j / 4] >> ((j % 4) * 2)) & 3) as f32;
+                    let code = f32::from((codes[j / 4] >> ((j % 4) * 2)) & 3);
                     acc += (scale * code + offset) * sub[j];
                 }
             }
@@ -335,7 +335,7 @@ pub fn deinterleave4(q: &[i8], planes: &mut [i8]) -> bool {
 /// Scalar reference for the fused int8 row dot.  `q` is the int8-quantized
 /// input (len `cols`), `a_scales` the PER-SUB-BLOCK scales (len `cols/32`)
 /// from [`quantize_input_blocks`] — per-32 granularity because a per-tensor
-/// scale lets one outlier channel crush the rest to zero (llama.cpp's Q2_K
+/// scale lets one outlier channel crush the rest to zero (llama.cpp's `Q2_K`
 /// makes the same choice); the combine folds the superblock min term into
 /// the sub-block term so the per-sub-block work is unchanged.
 pub fn dot_row_int8_scalar(row: &[u8], cols: usize, q: &[i8], a_scales: &[f32]) -> Option<f32> {
@@ -357,9 +357,9 @@ pub fn dot_row_int8_scalar(row: &[u8], cols: usize, q: &[i8], a_scales: &[f32]) 
             let codes = &base[s * 8..s * 8 + 8];
             let qs = &q[sb * Q2S_SUPERBLOCK + s * 32..sb * Q2S_SUPERBLOCK + s * 32 + 32];
             for (j, &qv) in qs.iter().enumerate() {
-                let code = ((codes[j / 4] >> ((j % 4) * 2)) & 3) as i32;
-                cdot += qv as i32 * code;
-                qsum += qv as i32;
+                let code = i32::from((codes[j / 4] >> ((j % 4) * 2)) & 3);
+                cdot += i32::from(qv) * code;
+                qsum += i32::from(qv);
             }
             let sc = nibble(base[64 + s / 2], s) as f32;
             let mn = nibble(base[68 + s / 2], s) as f32;
@@ -418,7 +418,7 @@ pub fn quantize_input_blocks_scalar(x: &[f32], q: &mut [i8], a_scales: &mut [f32
 /// vmaxq/vabsq, quantize via the same copysign(0.5)+FCVTZS+clamp chain as
 /// `npu::int8_quant`'s NEON path — bit-exact with the scalar reference).
 /// The scalar per-block original paid a branch-per-value rounding tax on
-/// MoE decode (2026-11-11).
+/// `MoE` decode (2026-11-11).
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 unsafe fn quantize_input_blocks_neon(x: &[f32], q: &mut [i8], a_scales: &mut [f32]) -> bool {
@@ -645,7 +645,7 @@ pub unsafe fn dot_row_int8_sdot(
 // bit for bit (`fast_sdot_matches_reference` in the host tests).
 
 /// Four binary16 values to binary32 in one instruction (FCVTL, base
-/// AdvSIMD -- no FEAT_FP16 needed).  The conversion is exact, so for every
+/// `AdvSIMD` -- no `FEAT_FP16` needed).  The conversion is exact, so for every
 /// non-NaN input the bits equal [`f16_to_f32`]; a signalling NaN comes out
 /// quieted here and unchanged there (the packer writes finite values only).
 /// [`f16_hw_matches_sw`] checks all 65,536 inputs.
@@ -688,7 +688,7 @@ pub fn f16_hw_matches_sw() -> bool {
     true
 }
 
-/// Widest input the fast kernel prepares on the stack (OLMoE: 2048, 1024).
+/// Widest input the fast kernel prepares on the stack (`OLMoE`: 2048, 1024).
 pub const Q2S_FAST_MAX_COLS: usize = 4096;
 
 /// Per-call input preparation for [`dot_row_int8_sdot_fast`]: `grouped`
@@ -831,7 +831,7 @@ pub fn set_fast_kernel_enabled(on: bool) {
 /// [`deinterleave4`] form).  `use_sdot` comes from the engine's
 /// `cpufeatures::has_dotprod()`; without it the scalar int8 reference runs
 /// (still correct, just slower — the engine falls back to the f32 NEON path
-/// instead of ever calling this with use_sdot=false on aarch64).
+/// instead of ever calling this with `use_sdot=false` on aarch64).
 #[allow(clippy::too_many_arguments)]
 pub fn matvec_rows_int8(
     data: &[u8],
@@ -1124,7 +1124,7 @@ pub unsafe fn gemm_rows_int8_sdot(
 /// the local core and compares.  The buffer is generated in-code (LCG), so
 /// no pack or disk is involved — a mismatch localises the A76 NEON kernel;
 /// a pass exonerates it and points the hunt at attention/KV/classifier.
-/// Returns (max_abs_diff, passed).
+/// Returns (`max_abs_diff`, passed).
 pub fn q2s_selftest() -> (f32, bool) {
     // Deterministic pseudo-random weights/input (xorshift), quantized with
     // the same scalar math the packer's shape implies: we build the Q2S

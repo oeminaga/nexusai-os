@@ -202,7 +202,7 @@ pub fn parse_ed25519_spki(cert_der: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// Extract the raw 1952-byte ML-DSA-65 public key from a leaf certificate.
-/// RFC 9881 requires the AlgorithmIdentifier to contain only id-ML-DSA-65.
+/// RFC 9881 requires the `AlgorithmIdentifier` to contain only id-ML-DSA-65.
 pub fn parse_mldsa65_spki(cert_der: &[u8]) -> Option<[u8; 1952]> {
     let spki_at = locate_spki(cert_der)?;
     let (alg, bs) = split_spki(spki_at)?;

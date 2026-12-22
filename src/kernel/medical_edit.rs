@@ -13,7 +13,7 @@
 //! required readings, alarm bar) is `medical_policy`'s job downstream, so an
 //! op that would weaken safety applies here and is refused there.
 //!
-//! Pure alloc-only leaf; host-tested in tests/medical_gui_tests.rs.
+//! Pure alloc-only leaf; host-tested in `tests/medical_gui_tests.rs`.
 #![allow(dead_code)]
 
 use super::ui_markup::{self, Doc, Kind, Node};

@@ -190,7 +190,7 @@ impl FrameJob {
                     sink(&self.out)?;
                     self.out.clear();
                 }
-                if self.row % 16 == 0 && now_ms() >= deadline {
+                if self.row.is_multiple_of(16) && now_ms() >= deadline {
                     return Ok(false);
                 }
             }
@@ -226,7 +226,7 @@ impl FrameJob {
                 sink(&self.out)?;
                 self.out.clear();
             }
-            if self.row % 16 == 0 && now_ms() >= deadline {
+            if self.row.is_multiple_of(16) && now_ms() >= deadline {
                 return Ok(false);
             }
         }

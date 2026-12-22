@@ -454,19 +454,19 @@ pub enum FsMigrationGate {
 /// | #  | BCB (kernel read) | pending / tries | handoff                     | gate |
 /// |----|-------------------|-----------------|-----------------------------|------|
 /// | 1  | none              | -               | none (QEMU, no skeleton)    | Allow |
-/// | 2  | none              | -               | v2, `bcb_invalid` set       | DeferUnknown (the skeleton booted its slot-A default) |
-/// | 3  | none              | -               | v2, `bcb_invalid` clear     | DeferUnknown |
-/// | 4  | none              | -               | v1                          | DeferUnknown |
+/// | 2  | none              | -               | v2, `bcb_invalid` set       | `DeferUnknown` (the skeleton booted its slot-A default) |
+/// | 3  | none              | -               | v2, `bcb_invalid` clear     | `DeferUnknown` |
+/// | 4  | none              | -               | v1                          | `DeferUnknown` |
 /// | 5  | read              | nothing         | none                        | Allow |
-/// | 6  | read              | nothing         | v1 / v2                     | booted == active: Allow; else DeferUnknown |
+/// | 6  | read              | nothing         | v1 / v2                     | booted == active: Allow; else `DeferUnknown` |
 /// | 7  | read              | pending, 3      | none                        | Allow (no `choose()` ran; needs a failed skeleton writeback AND a lost handoff to be wrong) |
-/// | 8  | read              | pending, 3      | v1                          | booted == pending: DeferProbation; booted == active: Allow; else DeferUnknown |
-/// | 9  | read              | pending, 3      | v2, booted != pending       | booted == active: Allow; else DeferUnknown |
-/// | 10 | read              | pending, 3      | v2, booted == pending       | DeferProbation |
-/// | 11 | read              | pending, 2 / 1  | any                         | DeferProbation |
-/// | 12 | read              | pending, 0      | v1 / v2, booted == pending  | DeferProbation (last try) |
-/// | 13 | read              | pending, 0      | none / booted != pending    | DeferProbation (rollback whose writeback has not landed: safe direction) |
-/// | 14 | read              | pending, > 3    | none / booted != pending    | DeferUnknown (corrupt); booted == pending: DeferProbation |
+/// | 8  | read              | pending, 3      | v1                          | booted == pending: `DeferProbation`; booted == active: Allow; else `DeferUnknown` |
+/// | 9  | read              | pending, 3      | v2, booted != pending       | booted == active: Allow; else `DeferUnknown` |
+/// | 10 | read              | pending, 3      | v2, booted == pending       | `DeferProbation` |
+/// | 11 | read              | pending, 2 / 1  | any                         | `DeferProbation` |
+/// | 12 | read              | pending, 0      | v1 / v2, booted == pending  | `DeferProbation` (last try) |
+/// | 13 | read              | pending, 0      | none / booted != pending    | `DeferProbation` (rollback whose writeback has not landed: safe direction) |
+/// | 14 | read              | pending, > 3    | none / booted != pending    | `DeferUnknown` (corrupt); booted == pending: `DeferProbation` |
 ///
 /// Deferral is the safe direction for the R1 hazard (a fallback to a
 /// pre-c5acdf3f kernel formats v6): the volume stays a valid v5 volume every

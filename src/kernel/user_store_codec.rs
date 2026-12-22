@@ -39,7 +39,7 @@ pub const MAX_USERS: usize = 32;
 /// Longest username (bytes).
 pub const MAX_NAME: usize = 32;
 /// Highest assignable user id.  0 is the system principal and `u32::MAX`
-/// is the "unknown user" sentinel (timing-equalisation, fs_acl rows).
+/// is the "unknown user" sentinel (timing-equalisation, `fs_acl` rows).
 pub const MAX_USER_ID: u32 = 0x7FFF_FFFF;
 /// `rbac::Role::Admin` discriminant.
 pub const ROLE_ADMIN: u8 = 0;

@@ -249,7 +249,7 @@ pub static LAST_MMU_PAGING_MASK: core::sync::atomic::AtomicU32 =
 /// `0xFDAB_9000`/… are ASSUMED to be a separate block with their own DT reset
 /// line, so the bypass state survives.  That assumption is UNVERIFIED on
 /// silicon (2026-11-01 IOMMU review): it is a board-checklist item (read
-/// STATUS/DTE_ADDR on every bank after a per-matvec reset); under isolation
+/// `STATUS/DTE_ADDR` on every bank after a per-matvec reset); under isolation
 /// `rknpu::isolation`'s all-bank state-loss guard re-arms and reports it if it
 /// is wrong.  The status register is still READ every submit:
 /// if paging is ever observed re-enabled (unexpected state loss), the full

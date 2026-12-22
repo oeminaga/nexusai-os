@@ -17,7 +17,7 @@
 //! what it does, as for any command output.
 //!
 //! Pure leaf: no I/O, no clock (callers pass `at_ms`).  Host tests
-//! `agent_channel_tests` in tests/kernel_unit_tests.rs.
+//! `agent_channel_tests` in `tests/kernel_unit_tests.rs`.
 
 use alloc::collections::VecDeque;
 use alloc::string::String;

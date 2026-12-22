@@ -577,7 +577,7 @@ pub const SELFCHECK_H: usize = 64;
 /// back: a thread that escapes the right edge of the last row lands here.
 pub const SELFCHECK_SPILL: usize = 8;
 
-/// Word 0 of the shade program's SHADER_PROGRAM descriptor: the blit's
+/// Word 0 of the shade program's `SHADER_PROGRAM` descriptor: the blit's
 /// (type and stage bits) with register allocation 0 = 64 PER THREAD.  The
 /// blit declares 2 = 32 per thread, which is r0-r15 and r48-r63 only; the
 /// shade shader uses r16-r47 (review 2026-12-13 - `fb_blit4_cs` named r16+

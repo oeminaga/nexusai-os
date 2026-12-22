@@ -19,7 +19,7 @@
 //! Output layout of `outlines` (fixed buffer of `OUTLINE_CAP` = 512 points):
 //! each region is `start, corner_1, ..., corner_k (== start), BREAK`, i.e.
 //! the first point is repeated at the end (explicit closure) and
-//! `Point::BREAK` (u16::MAX, u16::MAX) ends the polygon.  Regions come in
+//! `Point::BREAK` (`u16::MAX`, `u16::MAX`) ends the polygon.  Regions come in
 //! raster order of their top-left pixel.  Holes are not emitted (the outer
 //! boundary is the outline).
 //!
@@ -47,7 +47,7 @@
 
 use super::det_decode::Letterbox;
 
-/// Class-map size (the MaskSet resolution).
+/// Class-map size (the `MaskSet` resolution).
 pub const MAP_W: usize = 160;
 pub const MAP_H: usize = 90;
 pub const MAP_LEN: usize = MAP_W * MAP_H;
@@ -107,7 +107,7 @@ pub struct MaskSet {
     /// detections).
     pub seq: u64,
     pub t_ms: u64,
-    /// Class-map size (MAP_W x MAP_H).
+    /// Class-map size (`MAP_W` x `MAP_H`).
     pub w: u16,
     pub h: u16,
     /// Number of classes the model outputs.
@@ -295,7 +295,7 @@ pub fn outlines(set: &MaskSet, class: u8, out: &mut [Point; OUTLINE_CAP]) -> Out
             trace(set, class, x, y, &mut scratch, &mut |cx, cy| {
                 idx += 1;
                 // The last corner is the start vertex: always kept.
-                if idx % stride == 0 || idx == k {
+                if idx.is_multiple_of(stride) || idx == k {
                     out[n] = Point {
                         x: cx as u16,
                         y: cy as u16,

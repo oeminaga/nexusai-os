@@ -7,7 +7,7 @@
 //! (`quantize_q8_rows`); this module is the kernel-side decode contract,
 //! bit-exact with the packer's `dequantize_q8_rows`.
 //!
-//! Numerics are llama.cpp Q8_0: per 32-weight block one scale
+//! Numerics are llama.cpp `Q8_0`: per 32-weight block one scale
 //! (`max|w| / 127`) and 32 int8 codes, `w = scale * code`.  The ROW layout
 //! differs from GGUF's interleaved 34-byte blocks — scales first, then the
 //! whole row's codes contiguously:
@@ -22,7 +22,7 @@
 //! same contract the Q2S/Q3S fused kernels use), then every row is exact
 //! int32 SDOTs per block combined as
 //!
-//!   dot = SUM_b  (sum_i w_code[b,i] * x_code[b,i]) * (w_scale[b] * a_scale[b])
+//!   dot = `SUM_b`  (`sum_i` `w_code`[b,i] * `x_code`[b,i]) * (`w_scale`[b] * `a_scale`[b])
 //!
 //! in a fixed 4-lane order shared by the scalar and NEON kernels, so they
 //! are bit-identical.

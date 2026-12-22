@@ -429,13 +429,13 @@ impl LinkedListAllocator {
     /// Takes the allocator spin-lock (IRQ-masked) — model-load admission
     /// only, never a hot path.  Used by `resource::try_admit` to measure
     /// the pool a big allocation will ACTUALLY come from (board 2026-11-10:
-    /// a 2158 MiB MoE pack was refused on the low-DRAM frame allocator's
-    /// 601 MiB contig while the high-DRAM MODEL_HEAP had 3.6 GiB free).
+    /// a 2158 MiB `MoE` pack was refused on the low-DRAM frame allocator's
+    /// 601 MiB contig while the high-DRAM `MODEL_HEAP` had 3.6 GiB free).
     pub fn largest_allocatable(&self) -> usize {
         self.alloc_survey().0
     }
 
-    /// (largest_satisfiable, bump_tail, largest_free_list_block, free-list
+    /// (`largest_satisfiable`, `bump_tail`, `largest_free_list_block`, free-list
     /// nodes walked).  The split exists for alloc-failure forensics: a null
     /// alloc with a big number here means the survey and the real walk
     /// disagree — i.e. free-list corruption or a tail-accounting bug
@@ -482,8 +482,8 @@ impl LinkedListAllocator {
     /// a run that reaches the bump pointer rejoins the tail, and freeing
     /// the LAST live block resets the whole window to pristine.
     ///
-    /// Exists for model-switch admission (board 2026-11-13: a 2.86 GiB MoE
-    /// pack was refused a contiguous block in the 4 GiB MODEL_HEAP because
+    /// Exists for model-switch admission (board 2026-11-13: a 2.86 GiB `MoE`
+    /// pack was refused a contiguous block in the 4 GiB `MODEL_HEAP` because
     /// the parked planner sat between two freed holes).  The loader asks
     /// "does evicting the planner PROVABLY produce the block?" before it
     /// evicts — an eviction that cannot help is never taken.  Takes the

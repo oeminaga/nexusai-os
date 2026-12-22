@@ -2,7 +2,7 @@
 //! leaf, host-tested: the per-board bus table, ownership / pin-conflict
 //! rules, delegation tiers, the agent-origin decision and the persisted
 //! `/etc/agentic/hw_bus.conf` text format.  No MMIO and no crate-internal
-//! imports, so tests/kernel_unit_tests.rs mounts the real file via `#[path]`.
+//! imports, so `tests/kernel_unit_tests.rs` mounts the real file via `#[path]`.
 //!
 //! Kernel-owned buses (I2C0/I2C2/I2C6/SPI2) are refused by EVERY new path,
 //! scan and read included: a quick-write scan can clear-on-read PMIC /
@@ -529,7 +529,7 @@ pub fn parse_hex_bytes(s: &str) -> Result<Vec<u8>, &'static str> {
 }
 
 /// i2cdetect-style grid for a 0x08..=0x77 probe: header plus one row per
-/// 16 addresses; ACKing addresses print in hex, silent ones `--`, addresses
+/// 16 addresses; `ACKing` addresses print in hex, silent ones `--`, addresses
 /// outside the probed range blank.
 pub fn scan_grid(found: &[u8]) -> Vec<String> {
     let mut rows = Vec::new();

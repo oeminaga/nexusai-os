@@ -18,7 +18,7 @@ use crate::kernel::llm_engine;
 /// ceiling, not an allocation; small-RAM targets lower it via
 /// `llm budget <mb>`.
 ///
-/// Build-time override `NEXUSAI_LLM_BUDGET_MB` (2026-11-08): the MoE images
+/// Build-time override `NEXUSAI_LLM_BUDGET_MB` (2026-11-08): the `MoE` images
 /// bake 4400 so the 2158 MiB Q2S pack clears the budget/2 residency rule
 /// (2 × 2158 = 4316) with dense primary + planner still resident.
 pub const DEFAULT_MEMORY_BUDGET_BYTES: u64 = default_memory_budget_bytes();

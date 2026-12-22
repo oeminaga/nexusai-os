@@ -1,7 +1,7 @@
 //! INT8 M>1 regcmd synthesis and prefill geometry for RKNPU2.
 //!
 //! Derived from the ISC-licensed oRKLLM/ork-driver INT8 implementation:
-//! https://github.com/oRKLLM/ork-driver/tree/main/src/npu/i8
+//! <https://github.com/oRKLLM/ork-driver/tree/main/src/npu/i8>
 //!
 //! Copyright (c) 2025-2026 Michael Fischer / oRKLLM
 //!
@@ -32,8 +32,8 @@ pub const REGCFG_ENTRIES: usize = REGCMD_WORDS / 2 - 4;
 /// This template is the same 896 bytes but carries 108 register entries and
 /// NO padding, so its own length programs `PC_DATA_AMOUNT` = 53 and the PC
 /// unit stops four entries short - it never fetches the op-enable entry and
-/// the job never reaches DPU-done (board 2026-12-05, DigiCyst: all three
-/// `npu int8-batched-selftest 8` forms timed out, dispatch_err=1, 6.0 s =
+/// the job never reaches DPU-done (board 2026-12-05, `DigiCyst`: all three
+/// `npu int8-batched-selftest 8` forms timed out, `dispatch_err=1`, 6.0 s =
 /// grouped 3 s + sequential 3 s).  Four zero entries of padding restore the
 /// convention: amount 55 = 112 fetched entries.
 pub const SUBMIT_BYTES: usize = REGCMD_BYTES + 32;

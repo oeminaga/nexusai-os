@@ -9,11 +9,11 @@
 //! When the policy check fails, the ops whose removal fixes the document are
 //! refused one at a time and reported with the failure's code — the rest of
 //! the customisation still lands (e.g. `remove spo2` on `anesthesia_or` is
-//! refused `required-missing` and the window opens with SpO₂ intact, review
+//! refused `required-missing` and the window opens with `SpO₂` intact, review
 //! focus 2).  If no single-op refusal repairs the document, the whole
 //! customisation fails and the caller falls back to the unedited preset.
 //!
-//! Pure alloc-only leaf; host-tested in tests/medical_gui_tests.rs.
+//! Pure alloc-only leaf; host-tested in `tests/medical_gui_tests.rs`.
 #![allow(dead_code)]
 
 use super::medical_catalog::Catalog;

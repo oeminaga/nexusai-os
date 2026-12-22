@@ -50,11 +50,11 @@ pub const RAG_KG_PATH: &str = "/etc/agentic/rag-kg.bin";
 /// chunk, so 1280 ≈ 576 KiB of BSS (+~116 KiB), trivial against QEMU's
 /// default 4 GiB and the multi-GiB RK3588 boards.
 /// Raised to 1536 on 2026-11-17, same ruling: HANDBOOK.md reached ~88 KiB
-/// (users, USB export, medical demos, MoE streaming) and the real chunker
+/// (users, USB export, medical demos, `MoE` streaming) and the real chunker
 /// output hit 699 chunks, past half of 1280 (the 208-byte estimate in the
 /// host test said 678 — the chunker breaks at line boundaries, so it
 /// undercounts).  1536 ≈ 691 KiB of BSS (+~115 KiB).  The saved-index
-/// format is unchanged (u16 count, clamped to MAX_CHUNKS on load).
+/// format is unchanged (u16 count, clamped to `MAX_CHUNKS` on load).
 pub const MAX_CHUNKS: usize = 1536;
 /// Maximum results returned by a single query.
 pub const MAX_TOP_K: usize = 6;

@@ -5,7 +5,7 @@
 //! then grew `#[cfg(feature = "board-...")]` exceptions for every other
 //! board.  All of the Orange Pi 5 Plus bring-up faults of 2026-12-16 came
 //! from that: the 5B's I2C6-M3 mux stole the 5 Plus USB-C VBUS enable
-//! (GPIO4_B0) and HDMI0 tx_on (GPIO4_B1), the codec sat on another bus and
+//! (`GPIO4_B0`) and HDMI0 `tx_on` (`GPIO4_B1`), the codec sat on another bus and
 //! address, and the HDMI-RX pinmux was written to a wrong block.  Owner
 //! decision the same day: the board facts come from ONE place, the board's
 //! mainline Linux device tree, read on the HOST by
@@ -38,10 +38,10 @@ pub mod orangepi_5_ultra;
 pub mod orangepi_5b;
 pub mod orangepi_ai_station;
 
-/// IOC register block (PMU1_IOC at +0x0000, PMU2_IOC at +0x4000, BUS_IOC at
+/// IOC register block (`PMU1_IOC` at +0x0000, `PMU2_IOC` at +0x4000, `BUS_IOC` at
 /// +0x8000; mainline `rk3588-base.dtsi` `ioc: syscon@fd5f0000`).
 pub const IOC_BASE: usize = 0xFD5F_0000;
-/// BUS_IOC offset within the IOC block (GPIO1..GPIO4 iomux).
+/// `BUS_IOC` offset within the IOC block (GPIO1..GPIO4 iomux).
 pub const BUS_IOC: usize = 0x8000;
 
 /// One pad and the iomux function the board's pinctrl gives it.
@@ -59,7 +59,7 @@ impl Pad {
         Self { bank, pin, func }
     }
 
-    /// The one BUS_IOC write that muxes this pad (banks 1-4), see
+    /// The one `BUS_IOC` write that muxes this pad (banks 1-4), see
     /// [`bus_ioc_iomux`].  `None` for GPIO0.
     pub const fn bus_ioc(self) -> Option<(usize, u32)> {
         bus_ioc_iomux(self.bank, self.pin, self.func)
@@ -145,17 +145,17 @@ pub struct HdmiTx {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HdmiRx {
     pub pads: &'static [Pad],
-    /// `hpd-gpios`: the source's +5 V detect (mainline snps_hdmirx
+    /// `hpd-gpios`: the source's +5 V detect (mainline `snps_hdmirx`
     /// `detect_5v_gpio`); logical 1 = +5 V present.
     pub det_5v: Option<Gpio>,
 }
 
-/// RK3588 PCIe controllers, keyed by their `apb` register block.
+/// RK3588 `PCIe` controllers, keyed by their `apb` register block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PcieCtl {
-    /// pcie@fe150000, 4 lanes, PCIe 3.0 PHY.
+    /// pcie@fe150000, 4 lanes, `PCIe` 3.0 PHY.
     Pcie3x4,
-    /// pcie@fe160000, 2 lanes, PCIe 3.0 PHY.
+    /// pcie@fe160000, 2 lanes, `PCIe` 3.0 PHY.
     Pcie3x2,
     /// pcie@fe170000, 1 lane, combo PHY.
     Pcie2x1l0,
@@ -165,21 +165,21 @@ pub enum PcieCtl {
     Pcie2x1l2,
 }
 
-/// The PHY a PCIe controller's `phys` names.
+/// The PHY a `PCIe` controller's `phys` names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PciePhy {
     /// Naneng combo PHY N (phy@fee00000 = 0, fee10000 = 1, fee20000 = 2).
     Combo(u8),
-    /// The Synopsys PCIe 3.0 PHY at phy@fee80000.
+    /// The Synopsys `PCIe` 3.0 PHY at phy@fee80000.
     Pcie30,
 }
 
-/// One enabled PCIe controller.
+/// One enabled `PCIe` controller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pcie {
     pub ctl: PcieCtl,
     pub phy: PciePhy,
-    /// `reset-gpios` (PERST#).  Rockchip DTs flag it ACTIVE_HIGH and
+    /// `reset-gpios` (PERST#).  Rockchip DTs flag it `ACTIVE_HIGH` and
     /// pcie-dw-rockchip.c drives logical 0 = held in reset, 1 = released.
     pub perst: Option<Gpio>,
     /// `vpcie3v3-supply` when it is a GPIO-switched regulator-fixed.
@@ -218,7 +218,7 @@ pub enum CodecKind {
 /// `SND_SOC_DAIFMT_CBC_CFC`), i.e. the CPU is the master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockMaster {
-    /// The SoC's I2S controller drives BCLK/LRCK (`I2S_CKR_MSS_MASTER`).
+    /// The `SoC`'s I2S controller drives BCLK/LRCK (`I2S_CKR_MSS_MASTER`).
     Cpu,
     /// The codec drives them; the I2S controller runs as slave.
     Codec,
@@ -226,14 +226,14 @@ pub enum ClockMaster {
 
 /// `rockchip,trcm-sync-tx-only` / `-rx-only` on the I2S node (binding
 /// rockchip,i2s-tdm.yaml): RX and TX share one clock pair.  Mainline
-/// rockchip_i2s_tdm.c programs it into `I2S_CKR` TRCM [29:28] at probe.
+/// `rockchip_i2s_tdm.c` programs it into `I2S_CKR` TRCM [29:28] at probe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trcm {
-    /// Neither property: TX and RX have their own clocks (TRCM_TXRX = 0).
+    /// Neither property: TX and RX have their own clocks (`TRCM_TXRX` = 0).
     Independent,
-    /// `rockchip,trcm-sync-tx-only` (TRCM_TXONLY = 1).
+    /// `rockchip,trcm-sync-tx-only` (`TRCM_TXONLY` = 1).
     TxOnly,
-    /// `rockchip,trcm-sync-rx-only` (TRCM_RXONLY = 2).
+    /// `rockchip,trcm-sync-rx-only` (`TRCM_RXONLY` = 2).
     RxOnly,
 }
 
@@ -256,7 +256,7 @@ pub struct I2sLink {
 }
 
 impl I2sLink {
-    /// GIC interrupt id of the controller (SPI n = id 32 + n, GICv3).
+    /// GIC interrupt id of the controller (SPI n = id 32 + n, `GICv3`).
     pub const fn gic_irq(&self) -> Option<u32> {
         match self.irq_spi {
             Some(n) => Some(32 + n as u32),
@@ -328,7 +328,7 @@ pub struct Gmac {
 pub enum Ethernet {
     /// On-SoC GMAC + external PHY.
     Gmac(Gmac),
-    /// No GMAC; PCIe controllers are enabled.  A NIC on them is found by
+    /// No GMAC; `PCIe` controllers are enabled.  A NIC on them is found by
     /// enumeration - the DT names none (5 Plus / 5 Ultra RTL8125).
     PcieOnly,
     None,
@@ -399,15 +399,15 @@ impl Board {
 /// `rk3588_set_mux`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IocDomain {
-    /// GPIO0_A0..GPIO0_B3: PMU1_IOC (+0x0000).  No driver here maps it:
+    /// `GPIO0_A0..GPIO0_B3`: `PMU1_IOC` (+0x0000).  No driver here maps it:
     /// a table pad in this range is REFUSED by the iomux helpers.
     Pmu1,
-    /// GPIO0_B4..GPIO0_D7: PMU2_IOC (+0x4000 - 0xC), and for func >= 8 a
-    /// route value 8 there plus the function in BUS_IOC.  Implemented by
+    /// `GPIO0_B4..GPIO0_D7`: `PMU2_IOC` (+0x4000 - 0xC), and for func >= 8 a
+    /// route value 8 there plus the function in `BUS_IOC`.  Implemented by
     /// `drivers/iomux_rk3588.rs`; board-proven only for the i2c0m2 and
     /// i2c2m0 pads (2026-07 / 2026-11), so other GPIO0 pads are unverified.
     Pmu2,
-    /// GPIO1..GPIO4: BUS_IOC only.
+    /// GPIO1..GPIO4: `BUS_IOC` only.
     Bus,
 }
 
@@ -419,10 +419,10 @@ pub const fn ioc_domain(bank: u8, pin: u8) -> IocDomain {
     }
 }
 
-/// BUS_IOC iomux write for a GPIO1..GPIO4 pad: offset from [`IOC_BASE`]
+/// `BUS_IOC` iomux write for a GPIO1..GPIO4 pad: offset from [`IOC_BASE`]
 /// `0x8000 + bank*0x20 + port*8 + (pin%8 >= 4 ? 4 : 0)` (port = pin/8; the
 /// same as `(pin/4)*4`), 4-bit field at `(pin%4)*4`, hiword write-enable at
-/// field+16 (mainline `rk3588_set_mux`: `reg += 0x8000`, IOMUX_WIDTH_4BIT).
+/// field+16 (mainline `rk3588_set_mux`: `reg += 0x8000`, `IOMUX_WIDTH_4BIT`).
 /// `None` for GPIO0 (PMU IOC, see [`IocDomain`]) and out-of-range input.
 pub const fn bus_ioc_iomux(bank: u8, pin: u8, func: u8) -> Option<(usize, u32)> {
     if bank == 0 || bank > 4 || pin > 31 || func > 15 {

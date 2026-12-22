@@ -2,7 +2,7 @@
 //! docs/superpowers/specs/2026-12-09-realtime-4k-detection-design.md): the
 //! glue that drives the pure leaves `det_pipeline` (frame slots),
 //! `det_tiles` (tile grid + scheduler) and `det_decode` (YOLO decode, NMS)
-//! with a frame source, a scaler and an NXGraph detector.
+//! with a frame source, a scaler and an `NXGraph` detector.
 //!
 //! Pump-driven, never blocking:
 //!  * `tick(origin)` is called from `svc::service_pump`.  It takes the state
@@ -18,7 +18,7 @@
 //!    refuses the geometry); on QEMU `img_ops::crop_rows` / `resize_rows` do
 //!    it on the CPU.
 //!  * Detection work runs only from the main loop, the GUI event loop and the
-//!    MicroPython VM hook - never inside an LLM per-layer callback (the NPU
+//!    `MicroPython` VM hook - never inside an LLM per-layer callback (the NPU
 //!    is not re-entrant) or a client wait.
 //!
 //! Per frame: one COARSE whole-frame pass plus K full-resolution tiles
@@ -38,10 +38,10 @@
 //! Memory: every buffer (three frame slots, the scaler staging, the crop
 //! buffer, the model input) is taken at `detect on` and given back at
 //! `detect off`; the per-frame path allocates nothing in this module.
-//! (The NXGraph executor's own per-op scratch is outside this module: see
+//! (The `NXGraph` executor's own per-op scratch is outside this module: see
 //! the M1 report's concerns.)
 //!
-//! Segmentation (`tasks=det,seg`, M1 Task 8): a second NXGraph model
+//! Segmentation (`tasks=det,seg`, M1 Task 8): a second `NXGraph` model
 //! (`segmodel=`) runs once per frame on the COARSE whole-frame input (never
 //! per tile; CPU letterbox + nearest resize from the frame slot) as the last
 //! job of the frame, its logits `[1, C, 90, 160]` reduced by
@@ -323,7 +323,7 @@ pub struct TxtStats {
 struct TxtRun {
     backend: HBox<dyn CaptionBackend + Send>,
     every: u64,
-    /// Copy of a coarse det input (in_w x in_h XRGB).
+    /// Copy of a coarse det input (`in_w` x `in_h` XRGB).
     input: Vec<u8>,
     /// Frame (seq, capture time) the copy in `input` belongs to.
     in_frame: Option<(u64, u64)>,
@@ -395,7 +395,7 @@ struct Run {
     /// pane shows exactly the picture the boxes describe.  Allocated at `on`.
     preview: Vec<u8>,
     /// Source-delivered frames, counted at capture BEFORE the slot logic
-    /// (`detect status` src_fps=, 2026-12-10 live pane).
+    /// (`detect status` `src_fps`=, 2026-12-10 live pane).
     src_rate: RateMeter,
     /// Live pane colour copy (2026-12-10): XRGB, made at publish from the
     /// published frame's own slot; `live` names the frame it holds.
@@ -537,10 +537,10 @@ impl BgWork {
 /// by `Run::post` on core 0, which then leaves it and every buffer it names
 /// alone until `bg_job::poll_done`.  Nothing here touches a driver, the file
 /// system, the console or the NPU (`bg_job` rules): CPU copies, the CPU
-/// scaler, and the NXGraph executor with the CPU int8 backend.
+/// scaler, and the `NXGraph` executor with the CPU int8 backend.
 unsafe fn bg_entry(ctx: *mut ()) {
     // SAFETY: see above.
-    let w = unsafe { &mut *(ctx as *mut BgWork) };
+    let w = unsafe { &mut *ctx.cast::<BgWork>() };
     let t0 = now_ms();
     w.ok = false;
     match w.kind {
@@ -1107,7 +1107,7 @@ pub fn exec_state() -> Option<(Exec, Exec)> {
     g.as_ref().map(|r| (r.exec_asked, r.exec))
 }
 
-/// Read and parse an NXGraph model file (fs_acl read gate).
+/// Read and parse an `NXGraph` model file (`fs_acl` read gate).
 fn load_model(path: &str) -> Result<(NxModel, [u8; 32]), OnError> {
     if !super::fs_acl::read_allowed(path) {
         return Err(OnError::Denied);
@@ -1560,7 +1560,7 @@ pub fn latest() -> Option<Detections> {
     latest_or_reason().ok()
 }
 
-/// Copy the newest published class map into `out` (try_lock, no heap) and
+/// Copy the newest published class map into `out` (`try_lock`, no heap) and
 /// return its age in ms.  Err: "busy" (contended - the caller may serve its
 /// own fresh copy of the same session), "off", "no seg" (`tasks=det`), "no
 /// result yet", or withdrawn (older than `STALE_MS`).
@@ -1609,7 +1609,7 @@ pub fn caption_latest() -> Result<(Caption, u64, u64), &'static str> {
     Ok((t.published, age, limit))
 }
 
-/// Picture AND result of the newest publish, under ONE try_lock (Task 11
+/// Picture AND result of the newest publish, under ONE `try_lock` (Task 11
 /// fix round 2): the boxes always describe the picture returned.  The luma
 /// preview (`PREVIEW_W` x `PREVIEW_H`) is copied into `out` only when its
 /// seq differs from `held_seq` (`out` keeps its capacity: no per-frame
@@ -1652,7 +1652,7 @@ pub struct LivePair {
     pub new: bool,
 }
 
-/// Newest COMPLETE pair under ONE try_lock.  Records `pane_w` x `pane_h`
+/// Newest COMPLETE pair under ONE `try_lock`.  Records `pane_w` x `pane_h`
 /// (capped 3840x2160) as the size later copies are made at.  When the newest
 /// result's copy was skipped the PREVIOUS complete pair is returned: a
 /// result is never returned with another frame's picture.  `out` is
@@ -1714,7 +1714,7 @@ pub fn live_meta() -> Result<(Option<u64>, bool), ()> {
 }
 
 /// No live pane has asked for 2 s (`live_pane_svc::pump`): stop making
-/// colour copies and give the copy buffer back.  try_lock only; a buffer
+/// colour copies and give the copy buffer back.  `try_lock` only; a buffer
 /// RGA2 may still write (`live.in_use()`) is kept until a later call.
 /// True when nothing is held any more (or detection is off).
 pub fn live_release() -> bool {
@@ -1734,7 +1734,7 @@ pub fn live_release() -> bool {
     true
 }
 
-/// Source-frame size the detections are in (try_lock; None when off or
+/// Source-frame size the detections are in (`try_lock`; None when off or
 /// contended).  The NXUI overlay maps boxes with it.
 pub fn frame_size() -> Option<(u32, u32)> {
     let g = RUN.try_lock()?;

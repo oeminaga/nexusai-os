@@ -1,4 +1,4 @@
-//! Batched Q4_0 × int8 GEMM for CPU prefill (2026-10-31).
+//! Batched `Q4_0` × int8 GEMM for CPU prefill (2026-10-31).
 //!
 //! Pure leaf (`core` only) so the host test crates can `#[path]`-mount the
 //! REAL kernels and pin them against each other.
@@ -8,7 +8,7 @@
 //! from DRAM, feeds one dot product and is discarded, so a 1.5B prefill
 //! costs ~335 ms/token on the board (`docs/npu/BATCHED_PREFILL_GEMM.md`).
 //! The NPU route to M>1 is a dead end until a vendor capture exists, so
-//! this module is the standard CPU answer (llama.cpp-style Q4_0 × Q8_0
+//! this module is the standard CPU answer (llama.cpp-style `Q4_0` × `Q8_0`
 //! tiled GEMM): quantize the M activation vectors ONCE, then for each weight
 //! row decode every 32-weight block ONCE and SDOT it against all M tokens.
 //! Weight traffic drops M× and the decode/unpack cost is amortised; row
@@ -32,8 +32,8 @@
 
 pub const BLOCK: usize = 32;
 pub const BLOCK_BYTES: usize = 20;
-/// Largest tile width the stack accumulators support.  64 (2026-11-12, MoE
-/// routed prefill tiles): the MoE tile is capped by
+/// Largest tile width the stack accumulators support.  64 (2026-11-12, `MoE`
+/// routed prefill tiles): the `MoE` tile is capped by
 /// `min(llm_q2s::GEMM_INT8_MAX_M, MAX_M)` — at 16 the expert weight unpack
 /// was shared by only ~2 routed tokens per expert and the pooled-dispatch
 /// overhead ate the win (QEMU A/B: 1.06×); at 64 a full tile shares each
@@ -229,7 +229,7 @@ unsafe fn sdot(
 /// `m` tokens.
 ///
 /// # Safety
-/// The CPU must implement FEAT_DotProd (`cpufeatures::has_dotprod()`).
+/// The CPU must implement `FEAT_DotProd` (`cpufeatures::has_dotprod()`).
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 pub unsafe fn gemm_rows_sdot(

@@ -27,7 +27,7 @@ use super::ui_markup::{parse, Doc, Handler};
 /// `ui.load(...)` instead of re-reading the file with `ui.load_file`, so
 /// nothing can swap the file between the check and the run.  Backslash and
 /// quote are escaped, `\n`/`\r`/`\t` spelled out, any other control byte
-/// `\xNN`; non-ASCII text passes through (MicroPython source is UTF-8).
+/// `\xNN`; non-ASCII text passes through (`MicroPython` source is UTF-8).
 pub fn py_str_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
@@ -207,7 +207,7 @@ pub fn nxui_script_problem(body: &[u8]) -> Option<String> {
 /// Desktop-Python modules the model reaches for, with the device feature that
 /// does the job instead (2026-11-04 host eval, qwen2.5-1.5b: a visitor-badge
 /// window imported `barcode.writer` and `PIL` inside a try/except, passed the
-/// gate, and would have shown an ImportError string instead of a barcode).
+/// gate, and would have shown an `ImportError` string instead of a barcode).
 /// A denylist, not an allowlist: device modules are loaded on demand by
 /// `nexusai_mp.c` and `pip install`, so no fixed list knows them all, while
 /// these names are certain to be absent.  The bare `barcode` shim exists

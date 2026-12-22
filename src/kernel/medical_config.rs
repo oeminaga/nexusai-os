@@ -281,8 +281,7 @@ pub fn show_lines(out: &mut Vec<String>) -> Result<(), &'static str> {
             .strip_prefix("limit.")
             .and_then(|r| r.split('.').next())
             .and_then(|s| cat.get(s))
-            .map(|s| s.unit.as_str())
-            .unwrap_or("");
+            .map_or("", |s| s.unit.as_str());
         out.push(alloc::format!("{k} = {v} {unit} (tightened)"));
         any = true;
     }

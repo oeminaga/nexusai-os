@@ -2576,10 +2576,7 @@ fn generate_example_apps(out_dir: &Path) {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let file = entry.file_name().to_string_lossy().into_owned();
-                let small = entry
-                    .metadata()
-                    .map(|m| m.len() <= 256 * 1024)
-                    .unwrap_or(false);
+                let small = entry.metadata().is_ok_and(|m| m.len() <= 256 * 1024);
                 if (file.ends_with(".nxg") || file == "detect.args")
                     && file.len() <= 32
                     && small
@@ -2640,12 +2637,12 @@ fn generate_example_apps(out_dir: &Path) {
 /// The default font family ships INSIDE the kernel image (see the
 /// `fonts-embedded` note in Cargo.toml): the board images stage no file tree.
 /// The packs are host-built data (`make font-packs` -> .state/fonts, or
-/// $NEXUSAI_FONT_PACK_DIR), not tracked sources, so an absent file is not an
+/// $`NEXUSAI_FONT_PACK_DIR`), not tracked sources, so an absent file is not an
 /// error — the table is then empty and the GUI keeps the builtin font.  The
 /// kernel validates each embedded pack at boot (`font_lib::init`).
 ///
 /// Provenance (final review 2026-11-28; SOC 2 CC8.1, SBOM): the packs are
-/// untracked build inputs whose bytes depend on the host FreeType, so the
+/// untracked build inputs whose bytes depend on the host `FreeType`, so the
 /// build SAYS what it embedded — one `cargo:warning` with the SHA-256 over
 /// the embedded packs, or that nothing was embedded — and a release build
 /// pins it with `NEXUSAI_FONT_PACKS_SHA256` (mismatch fails the build), the

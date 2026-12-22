@@ -174,7 +174,7 @@ pub fn parse(image: &[u8], resident: bool, irq: bool) -> Result<El1Metadata, &'s
         let section_size = u64_at(image, offset + 32)? as usize;
         let entsize = u64_at(image, offset + 56)? as usize;
         let strings_index = u32_at(image, offset + 40)? as usize;
-        if entsize != 24 || section_size % 24 != 0 || strings_index >= shnum {
+        if entsize != 24 || !section_size.is_multiple_of(24) || strings_index >= shnum {
             return Err("el1: invalid symbol table");
         }
         range(section_offset, section_size, image.len())?;

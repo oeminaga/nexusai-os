@@ -82,7 +82,7 @@ pub const OP_MATMUL_DYN: u32 = 23;
 /// token and a position embedding enter the graph, so Add/Concat stay
 /// activation-only.
 pub const OP_CONST: u32 = 24;
-/// Exact GELU, `0.5·x·(1 + erf(x/√2))` (timm / DINOv2 ViTs).  Its OWN
+/// Exact GELU, `0.5·x·(1 + erf(x/√2))` (timm / `DINOv2` `ViTs`).  Its OWN
 /// opcode, not an attr on `OP_GELU`: kernels before 2026-11-15 ignore
 /// `OP_GELU`'s attrs and would silently run the tanh form — a mis-run the
 /// format forbids — whereas an unknown opcode is rejected with `BadOp`.
@@ -97,7 +97,7 @@ pub const OP_RESIZE_BILINEAR: u32 = 26;
 /// `x[1,Cin,H,W] -> [1,Cout,H·kh,W·kw]`.  Each input pixel is one token row
 /// of a matmul against a kind-1 weight with `orig_rows = Cout·kh·kw` (row
 /// order co, a, b) and K = Cin, so it rides the batched int8 path.
-/// `attrs[0..2]` = kh, kw; `attrs[2]` = bias weight_idx (Cout) or NO_WEIGHT.
+/// `attrs[0..2]` = kh, kw; `attrs[2]` = bias `weight_idx` (Cout) or `NO_WEIGHT`.
 pub const OP_CONV_TRANSPOSE2D: u32 = 27;
 /// Nearest-neighbour resize of the last two dims (2026-12-09, detector
 /// upsampling: YOLO-style necks export `Resize mode=nearest`).  Source index
@@ -112,7 +112,7 @@ pub const OP_RESIZE_NEAREST: u32 = 28;
 /// every int8 path (`gemm_int8_rowmajor`, `int8_gemm.rs`, the NPU
 /// emulation) — a panic on an overflow-checked build, a wrong sign on a
 /// release one (final review 2026-11-15, I1).  Real models are two orders
-/// of magnitude below it (ViT-g/14 SwiGLU: K = 4096).
+/// of magnitude below it (ViT-g/14 `SwiGLU`: K = 4096).
 pub const MAX_INT8_COLS: u32 = 133_144;
 
 const KIND_F32: u32 = 0;
@@ -490,7 +490,7 @@ impl NxModel {
     /// Arena spans are assigned with liveness reuse (2026-11-15): a tensor
     /// only holds memory from the op that writes it to the last op that
     /// reads it, so `MAX_ARENA_F32` bounds the PEAK, not the sum of every
-    /// tensor.  A 12-block ViT has hundreds of token-matrix tensors but
+    /// tensor.  A 12-block `ViT` has hundreds of token-matrix tensors but
     /// only a handful alive at once.
     pub fn parse(bytes: &[u8]) -> Result<NxModel, NxError> {
         Self::parse_inner(bytes, true)
@@ -1344,7 +1344,7 @@ fn run_matvec(w: &NxWeight, x: &[f32], out: &mut [f32], backend: &mut dyn NxBack
     }
 }
 
-/// `(K, M)` of a MatMul activation: K is the last dim, M the product of the
+/// `(K, M)` of a `MatMul` activation: K is the last dim, M the product of the
 /// leading dims.  M == 1 is the original single-vector case, where the whole
 /// span is one vector of `len` elements.
 fn matmul_k_m(x: &NxTensor) -> (usize, usize) {
@@ -1392,7 +1392,7 @@ fn gelu_scalar(x: f32) -> f32 {
     0.5 * x * (1.0 + libm::tanhf(C * (x + 0.044_715 * x3)))
 }
 
-/// Exact GELU, `0.5·x·(1 + erf(x/√2))` — what timm/DINOv2 ViTs are trained
+/// Exact GELU, `0.5·x·(1 + erf(x/√2))` — what timm/DINOv2 `ViTs` are trained
 /// with.  The tanh form above drifts ~1e-3 from it, which compounds over
 /// dozens of blocks.
 fn gelu_erf_scalar(x: f32) -> f32 {

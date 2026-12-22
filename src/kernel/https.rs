@@ -621,7 +621,7 @@ pub fn poll() {
                 && tls_session.client_cert_verified
             {
                 // 2026-12-01: legacy revoke table + trust-bundle client policy.
-                if tls::session_is_revoked(&tls_session) {
+                if tls::session_is_revoked(tls_session) {
                     net::tcp_close(&mut s.server, tcp_idx);
                     s.conns[https_idx].reset();
                     logging::log_security(

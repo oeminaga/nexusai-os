@@ -313,7 +313,7 @@ impl NxBackend for NxNpuBackend {
     /// Token-batched matmul (M > 1, 2026-11-15 real-ViT support).
     ///
     /// NEVER dispatched to the NPU: the M > 1 GEMM blob is a board-proven
-    /// dead end without a vendor capture (docs/npu/BATCHED_PREFILL_GEMM.md,
+    /// dead end without a vendor capture (`docs/npu/BATCHED_PREFILL_GEMM.md`,
     /// 2026-10-07), and M single-row submits per matmul (197 for a ViT-B,
     /// 257 for a ViT-g/14 tile) would spend the frame on submit overhead.
     /// Instead it runs the CPU twin of the NPU arithmetic, `int8_gemm.rs`,
@@ -579,7 +579,7 @@ fn quantizers_agree(xs: &[f32]) -> bool {
     check(xs) && xs.chunks(64).all(&mut check) && check(&[0.0; 16])
 }
 
-/// Run the embedded true ViT (`vit_real_tiny`) through `NxNpuBackend` and
+/// Run the embedded true `ViT` (`vit_real_tiny`) through `NxNpuBackend` and
 /// compare with the baked float golden.
 pub fn run_selftest_vit() -> Result<NxVitSelftestResult, nxgraph::NxError> {
     let input = f32le_vec(VIT_SELFTEST_INPUT);

@@ -260,7 +260,7 @@ const NON_TERMINAL_ABBREVIATIONS: &[&[u8]] = &[
 /// complete, and always for `limit == 0`.
 ///
 /// This is the decode-side enforcement of an "answer in N sentences" system
-/// instruction (2026-11-14): OLMoE Q3S obeyed the instruction's format but
+/// instruction (2026-11-14): `OLMoE` Q3S obeyed the instruction's format but
 /// ran to a third sentence on 2 of 6 knowledge questions, and the reply was
 /// then cut mid-word by the token cap.  Waiting for the next sentence's
 /// first byte is what makes the cut safe under streaming: decimals ("3.5"),

@@ -2,7 +2,7 @@
 //!
 //! Host-testable (`core` only, no kernel-internal imports) so the host test
 //! crate can `#[path]`-mount the REAL table logic.  The driver layer owns the
-//! registers (DTE_ADDR, ZAP_CACHE, paging enable) and supplies table pages
+//! registers (`DTE_ADDR`, `ZAP_CACHE`, paging enable) and supplies table pages
 //! through [`PageAlloc`]; this module only builds and walks the two-level
 //! tables that the RK3588 NPU IOMMU hardware walks, and decides what a DMA
 //! master may reach.  Isolation rationale: IEC 81001-5-1 / HIPAA §164.312(a)
@@ -130,7 +130,7 @@ fn pt_idx(iova: u32) -> usize {
 
 impl Domain {
     /// Allocate the (empty) DT.  `window` is `[start, end)` in IOVA space;
-    /// `end` is exclusive, so the last page 0xFFFF_F000 can never be inside a
+    /// `end` is exclusive, so the last page `0xFFFF_F000` can never be inside a
     /// window and is unreachable by design.
     pub fn new<A: PageAlloc>(
         fmt: Format,
@@ -154,7 +154,7 @@ impl Domain {
         })
     }
 
-    /// Physical address to program into the IOMMU's DTE_ADDR register.
+    /// Physical address to program into the IOMMU's `DTE_ADDR` register.
     #[must_use]
     pub fn dte_base(&self) -> u64 {
         self.dt
@@ -414,7 +414,7 @@ impl<const WORDS: usize> IovaPool<WORDS> {
         if g == 0 {
             return usize::MAX;
         }
-        len / g + usize::from(len % g != 0)
+        len / g + usize::from(!len.is_multiple_of(g))
     }
 
     /// Allocate the lowest free run covering `len` bytes; returns its IOVA.
@@ -457,7 +457,7 @@ impl<const WORDS: usize> IovaPool<WORDS> {
         }
         let rel = (iova - self.base) as usize;
         let g = self.granule as usize;
-        if rel % g != 0 {
+        if !rel.is_multiple_of(g) {
             return;
         }
         let start = rel / g;

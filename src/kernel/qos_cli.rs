@@ -3,7 +3,7 @@
 //! `qos [status]` shows, per bus master this kernel powers, the five raw
 //! words and the value held for a local inference.  `qos set` writes a
 //! priority word until reboot, `qos llm` holds one only while a local
-//! inference runs, `qos npu-wqos` sets the NPU cores' write QoS, `qos reset`
+//! inference runs, `qos npu-wqos` sets the NPU cores' write `QoS`, `qos reset`
 //! goes back to what the boot firmware left.  All RAM-only A/B switches like
 //! `hdmi reclaim`; everything but `status` is refused for agent origin.
 //!

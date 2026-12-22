@@ -10,7 +10,7 @@
 //! Scope (HTTP/3 client, 2026-11-16): QUIC version 1 only.  Initial packets
 //! always use AES-128-GCM (RFC 9001 §5.2); Handshake and 1-RTT packets use
 //! whatever the TLS handshake negotiated, which for this client is
-//! TLS_AES_128_GCM_SHA256 or TLS_CHACHA20_POLY1305_SHA256.  Both hash with
+//! `TLS_AES_128_GCM_SHA256` or `TLS_CHACHA20_POLY1305_SHA256`.  Both hash with
 //! SHA-256, so every secret here is 32 bytes.
 
 use alloc::vec::Vec;
@@ -219,9 +219,9 @@ pub fn initial_secrets(dcid: &[u8]) -> ([u8; 32], [u8; 32]) {
 /// The AEAD protecting a packet-number space.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Suite {
-    /// TLS_AES_128_GCM_SHA256 (always used for Initial packets).
+    /// `TLS_AES_128_GCM_SHA256` (always used for Initial packets).
     Aes128Gcm,
-    /// TLS_CHACHA20_POLY1305_SHA256.
+    /// `TLS_CHACHA20_POLY1305_SHA256`.
     ChaCha20Poly1305,
 }
 
@@ -559,7 +559,7 @@ pub const fn reserved_bits_set(first: u8) -> bool {
 }
 
 /// Pad `payload` with PADDING frames so the header-protection sample exists
-/// (RFC 9001 §5.4.2: pn_len + payload_len >= 4).
+/// (RFC 9001 §5.4.2: `pn_len` + `payload_len` >= 4).
 fn pad_for_sample(payload: &mut Vec<u8>, pnl: usize) {
     while payload.len() + pnl < 4 {
         payload.push(0x00);

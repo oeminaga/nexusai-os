@@ -3,8 +3,8 @@
 //!
 //! Layout (little-endian): 20-byte header `NXSR0001`, u32 width, u32
 //! height, u16 nominal fps, u16 flags (`FLAG_*`; was reserved = 0
-//! before 2026-12-10, so old files read as flags 0); then records of u32 t_ms
-//! (since start), u32 png_len, png bytes.  Records are appended whole, so a
+//! before 2026-12-10, so old files read as flags 0); then records of u32 `t_ms`
+//! (since start), u32 `png_len`, png bytes.  Records are appended whole, so a
 //! recording cut short by power loss or a full volume is still readable up
 //! to its last complete frame — the reader stops quietly at a truncated
 //! tail instead of failing the whole file.  `tools/nxsr_to_mp4.py` turns
@@ -38,7 +38,7 @@ pub const SOURCE_SHA_KEY: &str = "SourceSHA256";
 pub const SOURCE_SEQ_KEY: &str = "SourceSeq";
 pub const SOURCE_BACKEND_KEY: &str = "SourceBackend";
 /// Hash chain over the recording (2026-12-10): `SourceChain` of frame k =
-/// sha256(chain of frame k-1 || seq u64 LE || t_ms u32 LE || frame sha256),
+/// sha256(chain of frame k-1 || seq u64 LE || `t_ms` u32 LE || frame sha256),
 /// starting from `chain_start()`.  A dropped, reordered or swapped frame
 /// breaks every later link; the `.chain` sidecar written at stop holds the
 /// frame count and the last link, so a cut-off tail shows too.  Not a

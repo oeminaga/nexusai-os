@@ -573,8 +573,8 @@ enum Rule {
     /// 1..=6 comma-separated `Signal`s, no blanks (2026-11-04, phase 2a): a
     /// trend table's columns or a fluid balance's outputs.  Shape only.
     SignalList,
-    /// 1..=12 comma-separated `Signal`s (phase 3): a wave_stack montage or a
-    /// twelve_lead's leads.
+    /// 1..=12 comma-separated `Signal`s (phase 3): a `wave_stack` montage or a
+    /// `twelve_lead`'s leads.
     SignalListWide,
     /// `video ai=`: `off`, `on` (scripted demo overlay) or a comma list of
     /// distinct `det`, `seg`, `txt` layers (2026-12-09).  Error `ai-task`.
@@ -1670,7 +1670,7 @@ pub fn ai_class_entry(e: &str) -> Option<(&str, u32, u32)> {
     let raw = u32::from_str_radix(hex, 16).ok()?;
     let rgb = if hex.len() == 3 {
         let (r, g, b) = ((raw >> 8) & 0xF, (raw >> 4) & 0xF, raw & 0xF);
-        (r * 17) << 16 | (g * 17) << 8 | b * 17
+        (r * 17) << 16 | (g * 17) << 8 | (b * 17)
     } else {
         raw
     };

@@ -68,22 +68,22 @@ pub const USB3_WRITES: [PhyWrite; 7] = [
 ];
 
 /// Extra steps for a 24 MHz reference (`case REF_CLOCK_24MHz`, USB3/SATA):
-/// ssc_cnt[9:0] = 0101111101, 31.5 kHz.
+/// `ssc_cnt`[9:0] = 0101111101, 31.5 kHz.
 pub const USB3_WRITES_24M: [PhyWrite; 2] =
     [upd(PHYREG15, 0xC0, 1 << 6), upd(PHYREG16, u32::MAX, 0x5F)];
 
 /// Rockchip BSP (develop-5.10) USB3 step mainline lacks (2026-12-10):
 /// "Set Rx squelch input filler bandwidth", `writel(0x0d, mmio + (0x14 << 2))`.
-/// The squelch filter gates LFPS reception - the SuperSpeed link's first
+/// The squelch filter gates LFPS reception - the `SuperSpeed` link's first
 /// handshake after receiver detection.
 pub const PHYREG21: usize = 0x50;
 pub const USB3_WRITES_BSP: [PhyWrite; 1] = [upd(PHYREG21, u32::MAX, 0x0D)];
 
-/// `php_grf` PCIESEL_CON (0x100) bit 1: the BSP device tree writes it to 0
+/// `php_grf` `PCIESEL_CON` (0x100) bit 1: the BSP device tree writes it to 0
 /// for combphy2 in EVERY mode (`rockchip,pcie1ln-sel-bits = <0x100 1 1 0>`,
 /// applied in `rockchip_combphy_parse_dt`); mainline writes it only for
-/// PCIe.  Board 2026-12-10 read 3 there (bit 1 set) with the blue port's
-/// SuperSpeed side stuck in RxDetect, so we follow the BSP.  HIWORD form.
+/// `PCIe`.  Board 2026-12-10 read 3 there (bit 1 set) with the blue port's
+/// `SuperSpeed` side stuck in `RxDetect`, so we follow the BSP.  HIWORD form.
 pub const PHP_GRF_PCIESEL: usize = 0x100;
 pub const PHP_GRF_PCIESEL_BSP: u32 = 1 << (1 + 16);
 
@@ -157,12 +157,12 @@ pub fn ref_plan(pll_locked: bool, pll_hz: Option<u64>) -> RefClk {
     }
 }
 
-/// DWC3 GUSB3PIPECTL for a controller whose SuperSpeed PHY is a Naneng
+/// DWC3 GUSB3PIPECTL for a controller whose `SuperSpeed` PHY is a Naneng
 /// combphy (2026-12-07). Mainline `usb_host2_xhci` carries
 /// `snps,dis_rxdet_inp3_quirk` and `snps,dis-del-phy-power-chg-quirk`
 /// (rk3588-base.dtsi); `dwc3_phy_setup` turns them into: DISRXDETINP3 (bit
 /// 28) set - this PHY cannot run receiver detection in P3, so without it the
-/// port never notices a SuperSpeed device and the device falls back to its
+/// port never notices a `SuperSpeed` device and the device falls back to its
 /// USB 2 pins (the board symptom: the camera in the blue port enumerated on
 /// OHCI) - and DEPOCHANGE (bit 18) clear. SUSPHY (bit 17) is left clear as
 /// `dwc3_phy_setup` does during bring-up; we never set it again (costs idle

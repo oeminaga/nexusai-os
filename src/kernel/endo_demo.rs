@@ -614,8 +614,8 @@ fn scene_px(
         ((x + f * 2 + sub.part) / 2) as u32,
         ((y + f) / 2) as u32,
         seed ^ 0x5a,
-    ) % 900
-        == 0
+    )
+    .is_multiple_of(900)
     {
         v += 45;
     }

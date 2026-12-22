@@ -63,7 +63,7 @@ fn log_audit(result: AuditResult, what: &str) {
 }
 
 /// Agent-origin refusal of `agent loop mode|budget` (2026-12-18, final
-/// review item 5): a Denied ConfigChange row, the same shape `startup_cli`
+/// review item 5): a Denied `ConfigChange` row, the same shape `startup_cli`
 /// writes for an agent.
 pub fn audit_denied(what: &str) {
     log_audit(AuditResult::Denied, what);

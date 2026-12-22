@@ -149,8 +149,8 @@ pub enum AuditAction {
     /// USB recording export (2026-11-16, feature `usb-mtp`; spec
     /// docs/superpowers/specs/2026-11-15-usb-mtp-recording-export-design.md
     /// §7, HIPAA §164.312(b)): `resource` = `usb_export/<event>` for export,
-    /// unexport, settings, session_start, session_denied, object_read
-    /// (one per object per session, before its first byte) and session_end;
+    /// unexport, settings, `session_start`, `session_denied`, `object_read`
+    /// (one per object per session, before its first byte) and `session_end`;
     /// `data_hash` = CRC32 of the event detail, which also goes to
     /// /var/log/audit.log.  Append-only value.
     UsbExport = 35,
@@ -686,7 +686,7 @@ pub const PENDING_CAP: usize = 32;
 
 /// Queue depth at which the persist queue is drained regardless of the
 /// idle / typing gates (2026-11-04): those gates kept the drainer away for a
-/// whole console burst, so more than PENDING_CAP audited events dropped rows
+/// whole console burst, so more than `PENDING_CAP` audited events dropped rows
 /// from the persisted trail — a gap `audit verify` then reported as a
 /// MISMATCH (HIPAA §164.312(b): the trail must be complete).  Audit
 /// integrity outranks a few milliseconds of keystroke latency.

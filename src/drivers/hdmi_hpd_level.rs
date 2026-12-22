@@ -47,9 +47,9 @@ pub enum ReprobePlan {
 /// 2026-11-03 (operator report: solid BLUE screen after re-plugging HDMI):
 /// re-probe used to run the full modeset unconditionally. On an inherited
 /// scanout the VP0 timing read-back is 0/stale, so it took the "mode changed"
-/// branch and `set_mode` re-routed every window to VP0 (OVL_PORT_SEL 0x7887,
+/// branch and `set_mode` re-routed every window to VP0 (`OVL_PORT_SEL` 0x7887,
 /// the inherited port switched off) and painted VP0's EL1 diagnostic
-/// background blue (`vop2_rk3588::set_mode`, DSP_BG) — with the Esmart0
+/// background blue (`vop2_rk3588::set_mode`, `DSP_BG`) — with the Esmart0
 /// window not compositing, only that blue reached the panel, while the
 /// latch check passed and the console said "link up".
 pub fn reprobe_plan(committed_pix_khz: u32, committed_w: u32) -> ReprobePlan {
@@ -64,7 +64,7 @@ pub fn reprobe_plan(committed_pix_khz: u32, committed_w: u32) -> ReprobePlan {
 /// (HDMI 2.0, > 340 MHz). On an inherited link this is the only trustworthy
 /// record of whether the first stage drove an HDMI 2.0 rate, so the sink's
 /// SCDC must be re-programmed to match it after an HPD cycle (sinks reset
-/// Scrambling_Enable / TMDS_Bit_Clock_Ratio on unplug → black at 4K60).
+/// `Scrambling_Enable` / `TMDS_Bit_Clock_Ratio` on unplug → black at 4K60).
 pub fn link_scrambled(scramb_config0: u32) -> bool {
     scramb_config0 & 1 != 0
 }

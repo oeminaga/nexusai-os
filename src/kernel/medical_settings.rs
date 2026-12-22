@@ -273,7 +273,7 @@ fn parse_x10(s: &str) -> Option<i32> {
 fn x10_text(v: i32) -> String {
     let a = v.unsigned_abs();
     let sign = if v < 0 { "-" } else { "" };
-    if a % 10 == 0 {
+    if a.is_multiple_of(10) {
         alloc::format!("{sign}{}", a / 10)
     } else {
         alloc::format!("{sign}{}.{}", a / 10, a % 10)

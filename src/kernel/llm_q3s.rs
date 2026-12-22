@@ -1,4 +1,4 @@
-//! Q3S — 3-bit superblock weight format for MoE expert stacks (2026-11-11).
+//! Q3S — 3-bit superblock weight format for `MoE` expert stacks (2026-11-11).
 //!
 //! Pure leaf: layout math + scalar reference decode + fused int8 matvec,
 //! host-testable via `#[path]` mount.  Wire layout, quantizer and rationale
@@ -23,8 +23,8 @@
 //!
 //!   code = lo2 | hi<<2;   w = d * sc[s] * code + m + dmin * mn[s]
 //!
-//! Quality (packer measured, N(0,1) rows with an outlier): rel_rms 0.19 vs
-//! 0.41 for Q2S — and the OLMoE pack lands ~3.1 GiB, RESIDENT in the 4 GiB
+//! Quality (packer measured, N(0,1) rows with an outlier): `rel_rms` 0.19 vs
+//! 0.41 for Q2S — and the `OLMoE` pack lands ~3.1 GiB, RESIDENT in the 4 GiB
 //! model-heap window where the 4.33 GiB Q4 pack could not live.
 
 extern crate alloc;
@@ -39,7 +39,7 @@ pub const Q3S_SUPERBLOCK_BYTES: usize = 110;
 /// Row byte count for a `cols`-wide tensor, or `None` when the width is not
 /// a whole number of superblocks (the packer rejects those; so do we).
 pub fn row_bytes(cols: usize) -> Option<usize> {
-    if cols == 0 || cols % Q3S_SUPERBLOCK != 0 {
+    if cols == 0 || !cols.is_multiple_of(Q3S_SUPERBLOCK) {
         return None;
     }
     Some(cols / Q3S_SUPERBLOCK * Q3S_SUPERBLOCK_BYTES)
@@ -48,9 +48,9 @@ pub fn row_bytes(cols: usize) -> Option<usize> {
 /// FP16 → FP32 (IEEE 754 binary16 → binary32).  Copied from `llm_q2s` (do
 /// NOT import — leaf rule: this module must stay mountable alone).
 fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) & 0x1) as u32;
-    let exp = ((bits >> 10) & 0x1F) as u32;
-    let mant = (bits & 0x3FF) as u32;
+    let sign = u32::from((bits >> 15) & 0x1);
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x3FF);
     let f32_bits: u32 = if exp == 0 {
         if mant == 0 {
             sign << 31
@@ -76,7 +76,7 @@ fn f16_to_f32(bits: u16) -> f32 {
 /// Nibble `index` of `byte` (low nibble for even indices) — the sc/mn
 /// packing contract, same as Q2S.
 fn nibble(byte: u8, index: usize) -> u32 {
-    if index % 2 == 0 {
+    if index.is_multiple_of(2) {
         u32::from(byte & 0x0F)
     } else {
         u32::from(byte >> 4)
@@ -200,8 +200,8 @@ pub fn dot_row_int8_scalar(row: &[u8], cols: usize, q: &[i8], a_scales: &[f32]) 
             let mut qsum = 0i32;
             let qs = &q[sb * Q3S_SUPERBLOCK + s * 32..sb * Q3S_SUPERBLOCK + s * 32 + 32];
             for (j, &qv) in qs.iter().enumerate() {
-                cdot += qv as i32 * code_at(base, s, j) as i32;
-                qsum += qv as i32;
+                cdot += i32::from(qv) * code_at(base, s, j) as i32;
+                qsum += i32::from(qv);
             }
             let sc = nibble(base[96 + s / 2], s) as f32;
             let mn = nibble(base[100 + s / 2], s) as f32;
@@ -376,7 +376,7 @@ pub unsafe fn dot_row_int8_sdot(
 // `dot_row_int8_sdot` bit for bit (`fast_sdot_matches_reference` host test).
 // Helpers are duplicated from `llm_q2s` on purpose (leaf rule).
 
-/// Widest input the fast kernel prepares on the stack (OLMoE: 2048, 1024).
+/// Widest input the fast kernel prepares on the stack (`OLMoE`: 2048, 1024).
 pub const Q3S_FAST_MAX_COLS: usize = 4096;
 
 /// Per-call input preparation, same layout as `llm_q2s::FastInput`.
@@ -413,7 +413,7 @@ impl FastInput {
     }
 }
 
-/// Four binary16 values to binary32 (FCVTL, base AdvSIMD).  Exact, so the
+/// Four binary16 values to binary32 (FCVTL, base `AdvSIMD`).  Exact, so the
 /// bits equal [`f16_to_f32`] for every non-NaN input; see
 /// `llm_q2s::f16_hw_matches_sw`.
 #[cfg(target_arch = "aarch64")]
@@ -833,7 +833,7 @@ pub unsafe fn gemm_rows_int8_sdot(
 /// On-device Q3S compute selftest: synthetic buffer (LCG) through the
 /// scalar reference and the fused int8 scalar path — same construction as
 /// `llm_q2s::q2s_selftest` but self-contained here (the engine's q2s
-/// selftest predates Q3S).  Returns (max_abs_diff vs the f32 scalar matvec,
+/// selftest predates Q3S).  Returns (`max_abs_diff` vs the f32 scalar matvec,
 /// passed).  The int8-input path differs from the f32 reference by the
 /// input quantization — compared against a per-sub-block-quantized f32
 /// reference (quantize → dequantize → f32 dot), so the tolerance is the
@@ -894,7 +894,7 @@ pub fn q3s_selftest() -> (f32, bool) {
     // THAT: the int8 kernel should then match within f32 noise.
     let mut xq = alloc::vec![0.0f32; COLS];
     for (i, &qv) in q.iter().enumerate() {
-        xq[i] = a_scales[i / 32] * qv as f32;
+        xq[i] = a_scales[i / 32] * f32::from(qv);
     }
     let mut max_diff = 0.0f32;
     for r in 0..ROWS {

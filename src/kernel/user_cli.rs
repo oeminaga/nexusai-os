@@ -111,7 +111,7 @@ fn report(uart: &mut Uart, r: Result<String, UserError>) {
 }
 
 /// Who is calling.  An agent-driven line runs on the console's `CliState`
-/// (local_console = true), so the agent-origin flag is checked first
+/// (`local_console` = true), so the agent-origin flag is checked first
 /// (review 2026-11-16 #2).
 pub(crate) fn caller(local_console: bool) -> Caller {
     if crate::kernel::python::script_origin_is_agent() {

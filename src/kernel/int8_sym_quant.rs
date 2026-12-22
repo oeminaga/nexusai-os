@@ -1,5 +1,5 @@
 //! Symmetric per-tensor int8 activation quantiser — pure scalar leaf
-//! (2026-11-15, NXGraph real-ViT support).
+//! (2026-11-15, `NXGraph` real-ViT support).
 //!
 //! PURE (`core` only, no unsafe) so the host test crate can mount the REAL
 //! code beside `nxgraph.rs`.  It exists because the board's quantiser,

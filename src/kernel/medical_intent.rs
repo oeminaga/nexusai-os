@@ -1,7 +1,7 @@
 //! Words → edit ops (2026-11-05, medical GUI phase 2b, Task 3).
 //!
 //! Turns a clinician's change request ("add cvp, drop bis, ECG lead V5,
-//! bigger SpO2") into the deterministic op list `medical_edit` applies.
+//! bigger `SpO2`") into the deterministic op list `medical_edit` applies.
 //! Every synonym, verb and ambiguity ruling is DATA in
 //! `.agents/nexusai/medical/edit_lexicon.json` — this module parses and
 //! applies it but authors none of it (AGENTS.md data-not-code rule).
@@ -10,7 +10,7 @@
 //! the gate's `monitor` template both land here.  A clause that matches
 //! nothing becomes an `ignored:` note, never a guess (review focus 3).
 //!
-//! Pure alloc-only leaf; host-tested in tests/medical_gui_tests.rs.
+//! Pure alloc-only leaf; host-tested in `tests/medical_gui_tests.rs`.
 #![allow(dead_code)]
 
 use super::json_lite::{self, Value};
@@ -291,11 +291,11 @@ pub fn intent_ops(
                     notes.push(format!("{sig}: required on this preset, kept"));
                     continue;
                 }
-                let mut ids = bound_ids(&doc, &sig);
+                let mut ids = bound_ids(doc, &sig);
                 // The companion wave goes with its numeric (`drop spo2`
                 // drops the pleth too), and says so.
                 if let Some((_, wave)) = lex.wave_for.iter().find(|(s, _)| *s == sig) {
-                    let wids = bound_ids(&doc, wave);
+                    let wids = bound_ids(doc, wave);
                     if !wids.is_empty() {
                         notes.push(format!("{sig}: also removing {wave}"));
                         ids.extend(wids);
@@ -309,7 +309,7 @@ pub fn intent_ops(
                 }
             }
             "bigger" => {
-                for id in bound_ids(&doc, &sig) {
+                for id in bound_ids(doc, &sig) {
                     ops.push(Op::Size {
                         id,
                         size: String::from("l"),
@@ -317,7 +317,7 @@ pub fn intent_ops(
                 }
             }
             "smaller" => {
-                for id in bound_ids(&doc, &sig) {
+                for id in bound_ids(doc, &sig) {
                     ops.push(Op::Size {
                         id,
                         size: String::from("s"),
@@ -325,7 +325,7 @@ pub fn intent_ops(
                 }
             }
             "top" => {
-                for id in bound_ids(&doc, &sig) {
+                for id in bound_ids(doc, &sig) {
                     ops.push(Op::Move {
                         id,
                         place: super::medical_edit::Place::Top,

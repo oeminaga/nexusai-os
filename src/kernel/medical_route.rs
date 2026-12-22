@@ -7,7 +7,7 @@
 //! preset by name alone — a hallucinated name falls back to this router
 //! (review focus 5).
 //!
-//! Pure alloc-only leaf; host-tested in tests/medical_gui_tests.rs.
+//! Pure alloc-only leaf; host-tested in `tests/medical_gui_tests.rs`.
 //!
 //! Tokenisation: `agent_router::tokenize` is NOT reachable from a pure leaf
 //! (it sits next to `spin::Mutex` glue and the manifest machinery), so this

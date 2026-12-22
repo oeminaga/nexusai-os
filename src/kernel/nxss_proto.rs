@@ -1,9 +1,9 @@
-//! NXSS - the NexusAI sensor stream protocol (2026-11-30, sensor sources).
+//! NXSS - the `NexusAI` sensor stream protocol (2026-11-30, sensor sources).
 //!
 //! The wire format of the universal sensor driver: a sensor with its own
 //! microcontroller describes itself (`DESCRIPTOR`) and streams values
 //! (`DATA`, `STATUS`) over a byte stream (UART header, USB CDC-ACM), so a
-//! product needs a data profile and no NexusAI driver.  Vendor-facing
+//! product needs a data profile and no `NexusAI` driver.  Vendor-facing
 //! reference: `docs/development/sensor-developer-framework.md` section 4.
 //!
 //! Pure leaf: `alloc` + `medical_catalog` only, no I/O, no clock, so

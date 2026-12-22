@@ -700,7 +700,7 @@ impl BackupStatus {
 /// The two raw regions (`interaction_backup.rs` is the layout of both).
 /// BACKUP: the small fixed ring on the boot medium.  COLLECTOR: the
 /// vendor-sized ring on vendor-designated storage (owner decision
-/// 2026-12-09): the boot medium, an eMMC or an NVMe SSD, found by the
+/// 2026-12-09): the boot medium, an eMMC or an `NVMe` SSD, found by the
 /// collector marker the vendor wrote (`io_collector_pick`, devices in
 /// `io_store_dev`); nothing is written to an unmarked device.  Several
 /// marked devices = one active, the rest standby (failover).

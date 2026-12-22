@@ -9,7 +9,7 @@
 //! Pure leaf: no I/O.  The glue that knows which policy is in force is
 //! `agent_registry` (active agent, running package item) and the one call
 //! site is `cli.rs map_tool_name_to_command`.  Host tests:
-//! `agent_policy_tests` in tests/kernel_unit_tests.rs.
+//! `agent_policy_tests` in `tests/kernel_unit_tests.rs`.
 
 use alloc::string::String;
 use alloc::vec::Vec;

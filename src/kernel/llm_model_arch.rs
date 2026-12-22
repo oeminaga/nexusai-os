@@ -32,14 +32,14 @@ pub enum ArchKind {
     /// LOCAL theta, and the kernel substitutes 1M for global layers
     /// (encoded as the SWA-OFF positions in `swa_pattern`).
     Gemma3 = 5,
-    /// OLMoE (allenai/OLMoE-1B-7B-0924): Mixtral-style block-sparse MoE —
+    /// `OLMoE` (allenai/OLMoE-1B-7B-0924): Mixtral-style block-sparse `MoE` —
     /// every FFN is replaced by a softmax router (`ffn_gate_inp`,
-    /// dim → `expert_count`) plus `expert_count` SwiGLU experts, of which
+    /// dim → `expert_count`) plus `expert_count` `SwiGLU` experts, of which
     /// the top `expert_used` run per token.  Differs from Llama in:
     /// full-dim QK `RmsNorm` on the whole Q/K projection (NOT Gemma 3's
-    /// per-head norm — llama.cpp applies it to the [n_embd] vector before
-    /// the head reshape), and the MoE FFN.  Expert geometry travels in the
-    /// pack v4 MoE block (`llm_pack_header::MoeHeader`), not here — the 16
+    /// per-head norm — llama.cpp applies it to the [`n_embd`] vector before
+    /// the head reshape), and the `MoE` FFN.  Expert geometry travels in the
+    /// pack v4 `MoE` block (`llm_pack_header::MoeHeader`), not here — the 16
     /// `ModelArch` words are all spoken for.  `hidden_dim` in the v1 header
     /// is the PER-EXPERT FFN size (1024 for OLMoE-1B-7B).
     Olmoe = 6,

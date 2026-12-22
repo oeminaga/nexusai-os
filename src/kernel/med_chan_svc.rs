@@ -229,7 +229,7 @@ static FHIR_READ: AtomicBool = AtomicBool::new(false);
 /// The vendor's signed permission for the agent to change the saved
 /// switches (with an Admin sign-in).  A file the device cannot make and an
 /// operator cannot forge: its detached NXSC signature must verify against
-/// the device's ConfigVerify key and is bound to this path.  Read once at
+/// the device's `ConfigVerify` key and is bound to this path.  Read once at
 /// boot; missing, unsigned, wrongly signed or any other body = no
 /// permission.  There is no console verb that sets it.
 pub const AGENT_CONF_PATH: &str = "/etc/agentic/medical/medstream_agent.conf";

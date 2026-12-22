@@ -5,7 +5,7 @@
 //! (`efs2_siv_params`), host-tested from this real module.
 //!
 //! # Why (P-1, efs2-review.md)
-//! Format v5 XORed every metadata sector with raw ChaCha20 under ONE constant
+//! Format v5 `XORed` every metadata sector with raw `ChaCha20` under ONE constant
 //! nonce (`EFS2Meta`) and a POSITIONAL block counter `(first_index + sector) *
 //! 8 + block`, where the superblock used `first_index = 0` and log slot `s`
 //! used `first_index = 1 + s` although a record is 8 sectors.  So slot `s`
@@ -18,11 +18,11 @@
 //!
 //! # v6 derivation: SIV (synthetic IV — the generic Rogaway-Shrimpton 2006
 //! DAE composition of a PRF-derived IV and a stream cipher, here
-//! HMAC-SHA256 + ChaCha20; NOT RFC 5297, which is S2V/AES-CMAC + AES-CTR),
+//! HMAC-SHA256 + `ChaCha20`; NOT RFC 5297, which is S2V/AES-CMAC + AES-CTR),
 //! not positional counters
 //! Every metadata write (superblock sector 0, one 4 KiB log record) is
 //! `tag = HMAC-SHA256(hmac_key, label || plaintext)` stored IN CLEAR in front
-//! of the ciphertext, and the plaintext is encrypted with ChaCha20 under
+//! of the ciphertext, and the plaintext is encrypted with `ChaCha20` under
 //!
 //! ```text
 //! nonce   = domain << 56 | le_u64(tag[0..8])  & (2^56 - 1)     (64-bit word 14..15)
@@ -30,7 +30,7 @@
 //! block   = 0 .. 63   (a stream is at most 64 x 64 B = 4 KiB)
 //! ```
 //!
-//! * The HMAC key and the ChaCha key are different keys (labels
+//! * The HMAC key and the `ChaCha` key are different keys (labels
 //!   `nexusai-efs2-hmac-v1` / `nexusai-efs2-key-v1`), and HMAC-SHA256 is a
 //!   PRF, so the 114-bit IV is a pseudo-random function of the plaintext —
 //!   which includes the record's generation, seq and slot-determining fields
@@ -62,7 +62,7 @@
 //!   (padding included) and compares in constant time.  A changed tag gives a
 //!   different keystream and fails the HMAC.
 //!
-//! Nothing here touches the disk or a key: the caller supplies the ChaCha20
+//! Nothing here touches the disk or a key: the caller supplies the `ChaCha20`
 //! block function.
 
 /// Top nonce byte of a log record's stream.
@@ -76,7 +76,7 @@ pub const MAC_LABEL_SUPERBLOCK: &[u8] = b"EFS2-SB6";
 /// Low IV bits carried in the nonce word / the counter word.
 pub const IV_NONCE_BITS: u32 = 56;
 pub const IV_COUNTER_BITS: u32 = 58;
-/// 64-byte ChaCha blocks per stream (4 KiB).
+/// 64-byte `ChaCha` blocks per stream (4 KiB).
 pub const BLOCKS_PER_STREAM: u64 = 64;
 
 /// `(nonce, first counter)` of the stream for `tag` in `domain`.
@@ -92,7 +92,7 @@ pub fn stream_params(domain: u8, tag: &[u8; 32]) -> (u64, u64) {
 }
 
 /// XOR `buf` (at most `BLOCKS_PER_STREAM * 64` bytes) with the stream for
-/// `tag` in `domain`.  `block(counter, nonce)` returns one ChaCha20 block.
+/// `tag` in `domain`.  `block(counter, nonce)` returns one `ChaCha20` block.
 /// Self-inverse.  Returns false (buf untouched) when `buf` is too long.
 pub fn xor_stream(
     domain: u8,
@@ -103,7 +103,7 @@ pub fn xor_stream(
     xor_meta(MetaStream::V6 { domain, tag }, buf, block)
 }
 
-/// The v5 (flawed) ChaCha block counter of byte `byte_off` of a metadata
+/// The v5 (flawed) `ChaCha` block counter of byte `byte_off` of a metadata
 /// write at `first_index` (superblock 0, log slot `s` -> `1 + s`).  Used to
 /// read v5 (the migration source), to WRITE v5 while the migration is
 /// deferred by OTA probation (see [`MetaStream`]), and by the tests that
@@ -112,7 +112,7 @@ pub const fn v5_counter(first_index: u64, byte_off: usize) -> u64 {
     (first_index + (byte_off / 512) as u64) * 8 + ((byte_off % 512) / 64) as u64
 }
 
-/// The single v5 metadata nonce ("EFS2Meta", top byte 0x45) — v5's only
+/// The single v5 metadata nonce ("`EFS2Meta`", top byte 0x45) — v5's only
 /// nonce for the superblock and every log record.
 pub const V5_META_NONCE: u64 = 0x4546_5332_4D65_7461;
 
@@ -136,7 +136,7 @@ pub enum MetaStream<'a> {
 
 /// XOR `buf` (at most 4 KiB — one superblock or one log record) with the
 /// metadata keystream `stream`.  `block(counter, nonce)` returns one
-/// ChaCha20 block.  Self-inverse.  Returns false (buf untouched) when `buf`
+/// `ChaCha20` block.  Self-inverse.  Returns false (buf untouched) when `buf`
 /// is too long.  For V5 this is byte-identical to `fs.rs`'s
 /// `crypt_sectors(META_NONCE, first_index, buf)` on whole sectors (the
 /// pre-v6 writer), and also defined on a partial sector (the 8-byte

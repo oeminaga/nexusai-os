@@ -122,7 +122,7 @@ impl HpkeSenderContext {
 }
 
 /// Encapsulate to an ML-KEM-768 recipient public key with deterministic
-/// coins, then run the HPKE KEM-internal ExtractAndExpand.
+/// coins, then run the HPKE KEM-internal `ExtractAndExpand`.
 pub fn dhkem_encap_with(m: &[u8; 32], pk_r: &[u8; 1184]) -> ([u8; 1088], [u8; 32]) {
     let (enc, ss) = crate::kernel::tls_pqc::encapsulate_mlkem768(pk_r, m)
         .expect("ML-KEM public key must pass the FIPS 203 key check");

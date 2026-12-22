@@ -56,12 +56,12 @@ pub const WORDS: [usize; 5] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Domain {
     Gpu,
-    /// RGA2 sits in PD_VDPU.
+    /// RGA2 sits in `PD_VDPU`.
     Vdpu,
     NpuTop,
     Npu1,
     Npu2,
-    /// HDMI input sits in PD_VO1.
+    /// HDMI input sits in `PD_VO1`.
     Vo1,
     Vop,
 }
@@ -69,8 +69,8 @@ pub enum Domain {
 /// PMU words the up-check reads: `repair` = PMU 0x290 (1 = on), `pwr` =
 /// PMU 0x180 `pwr_gate_sts` (1 = down).  Bits as already used by the
 /// bring-up code in `cru_rk3588.rs` (mainline `rk3588_pm_domains`):
-/// GPU r_status bit 1, VDPU bit 9, NPUTOP bit 2, NPU1 bit 3, NPU2 bit 4,
-/// VO1 bit 18; PD_VOP has no repair bit and is read from `pwr` bit 17.
+/// GPU `r_status` bit 1, VDPU bit 9, NPUTOP bit 2, NPU1 bit 3, NPU2 bit 4,
+/// VO1 bit 18; `PD_VOP` has no repair bit and is read from `pwr` bit 17.
 pub fn domain_up(d: Domain, repair: u32, pwr: u32) -> bool {
     match d {
         Domain::Gpu => repair & (1 << 1) != 0,

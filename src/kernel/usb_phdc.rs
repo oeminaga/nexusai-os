@@ -26,7 +26,7 @@ const DESC_INTERFACE: u8 = 0x04;
 const DESC_ENDPOINT: u8 = 0x05;
 /// PHDC class function descriptor.
 const DESC_PHDC_FUNCTION: u8 = 0x20;
-/// PHDC QoS descriptor (follows the endpoint it describes).
+/// PHDC `QoS` descriptor (follows the endpoint it describes).
 const DESC_PHDC_QOS: u8 = 0x21;
 /// PHDC metadata descriptor (opaque; counted, never interpreted).
 const DESC_PHDC_METADATA: u8 = 0x22;
@@ -52,7 +52,7 @@ pub struct Pipe {
     /// Endpoint address (bit 7 set = IN).
     pub addr: u8,
     pub mps: u16,
-    /// `bmLatencyReliability` from the endpoint's QoS descriptor, 0 when
+    /// `bmLatencyReliability` from the endpoint's `QoS` descriptor, 0 when
     /// the device gave none.
     pub qos: u8,
 }
@@ -114,7 +114,7 @@ pub fn specialization_name(code: u16) -> &'static str {
     }
 }
 
-/// Which endpoint the next QoS descriptor belongs to.
+/// Which endpoint the next `QoS` descriptor belongs to.
 #[derive(Clone, Copy, PartialEq)]
 enum Last {
     None,
@@ -291,10 +291,10 @@ impl Work {
 pub type Setup = [u8; 8];
 
 const QOS_ENCODING_VERSION: u8 = 0x01;
-/// Feature selector FEATURE_PHDC_METADATA.
+/// Feature selector `FEATURE_PHDC_METADATA`.
 const FEATURE_PHDC_METADATA: u8 = 0x01;
 
-/// SET_FEATURE(FEATURE_PHDC_METADATA): ask the device to send the metadata
+/// `SET_FEATURE(FEATURE_PHDC_METADATA)`: ask the device to send the metadata
 /// message preamble.  Only legal when `PhdcInfo::metadata_preamble`.
 pub fn set_metadata_feature(iface: u8) -> Setup {
     [
@@ -309,7 +309,7 @@ pub fn set_metadata_feature(iface: u8) -> Setup {
     ]
 }
 
-/// CLEAR_FEATURE(FEATURE_PHDC_METADATA).
+/// `CLEAR_FEATURE(FEATURE_PHDC_METADATA)`.
 pub fn clear_metadata_feature(iface: u8) -> Setup {
     [
         0x21,
@@ -323,7 +323,7 @@ pub fn clear_metadata_feature(iface: u8) -> Setup {
     ]
 }
 
-/// GET_STATUS (class, interface): two bytes, a bitmap of the endpoints that
+/// `GET_STATUS` (class, interface): two bytes, a bitmap of the endpoints that
 /// hold data.
 pub fn get_status(iface: u8) -> Setup {
     [0xA1, 0x00, 0, 0, iface, 0, 2, 0]
@@ -354,8 +354,8 @@ pub struct Preamble<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameError {
-    /// A preamble with a QoS encoding version other than 1, zero transfers,
-    /// or more than one QoS bit.
+    /// A preamble with a `QoS` encoding version other than 1, zero transfers,
+    /// or more than one `QoS` bit.
     BadPreamble,
     /// The bytes are not a 20601 APDU (unknown choice tag).
     NotApdu,

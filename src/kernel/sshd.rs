@@ -162,7 +162,7 @@ struct Session {
     sftp_mode: bool,
     sftp_packet_buf: alloc::vec::Vec<u8>,
     /// Length-prefixed SFTP responses awaiting channel window/output space.
-    /// write_channel may consume less than a complete response; retaining the
+    /// `write_channel` may consume less than a complete response; retaining the
     /// remainder is required to keep the SFTP byte stream framed correctly.
     sftp_tx_buf: alloc::vec::Vec<u8>,
     /// Auth-level peer binding derived from the verified Ed25519 pubkey

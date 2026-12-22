@@ -2,7 +2,7 @@
 //!
 //! Camera frames reach device Python as packed bytes (RGB888, 3 bytes per
 //! pixel, or 1-byte grey). A 1080p frame is 6 MB; a Python loop over it is
-//! seconds per frame, and MicroPython has no threads. So the operations live
+//! seconds per frame, and `MicroPython` has no threads. So the operations live
 //! here and the glue (`img_ffi.rs`) splits each one into row bands over the
 //! `llm_workers` pool: one Python call, every core.
 //!
@@ -21,7 +21,7 @@ pub const BAND_BYTES: usize = 96 * 1024;
 /// Largest box-blur window (odd).
 pub const BLUR_MAX: usize = 31;
 
-/// `threshold` kinds; numbers follow OpenCV's `THRESH_*`.
+/// `threshold` kinds; numbers follow `OpenCV`'s `THRESH_*`.
 pub const THRESH_BINARY: u32 = 0;
 pub const THRESH_BINARY_INV: u32 = 1;
 pub const THRESH_TRUNC: u32 = 2;
@@ -176,7 +176,7 @@ pub fn orient_rows(
 ///
 /// `bilinear` false = nearest (`sx = x * w / dw`). True = bilinear with
 /// pixel centres aligned, `sx = (x + 0.5) * w / dw - 0.5`, in 16.16 fixed
-/// point with the edges clamped - the mapping OpenCV's `INTER_LINEAR` uses,
+/// point with the edges clamped - the mapping `OpenCV`'s `INTER_LINEAR` uses,
 /// though not its exact rounding. Shrinking by more than 2x with either
 /// skips source pixels (no area averaging): blur first if that matters.
 #[allow(clippy::too_many_arguments)]

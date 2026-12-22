@@ -15,7 +15,7 @@
 //! a policy is `agent_policy::Policy`.
 //!
 //! Pure leaf: no I/O.  Host tests `package_file_tests` in
-//! tests/kernel_unit_tests.rs over tests/fixtures/package/, the fixtures
+//! `tests/kernel_unit_tests.rs` over tests/fixtures/package/, the fixtures
 //! tools/nxpackage.py is held to — change a rule here and there together.
 
 use alloc::format;
@@ -529,7 +529,7 @@ fn parse_agent(av: &Value) -> Result<AgentSpec, PackageError> {
     }
     let max_steps = match av.get("max_steps") {
         None => workflow_file::MAX_STEPS,
-        Some(Value::Num(n)) if *n >= 1.0 && *n <= 64.0 && *n == (*n as u8) as f32 => *n as usize,
+        Some(Value::Num(n)) if *n >= 1.0 && *n <= 64.0 && *n == f32::from(*n as u8) => *n as usize,
         Some(_) => return err("PK13", "max_steps must be 1 to 64"),
     };
     // Plans are decoded greedily on this device; a package cannot ask for
@@ -973,11 +973,11 @@ pub fn parse(json: &str) -> Result<Package, PackageError> {
             .get("description")
             .and_then(Value::as_str)
             .is_some_and(|d| line_ok(d, MAX_DESCRIPTION))
-            && tv.get("examples").map_or(true, |e| {
+            && tv.get("examples").is_none_or(|e| {
                 e.str_array()
                     .is_some_and(|l| l.len() <= MAX_ITEMS && l.iter().all(|x| line_ok(x, 160)))
             })
-            && tv.get("tags").map_or(true, |e| {
+            && tv.get("tags").is_none_or(|e| {
                 e.str_array()
                     .is_some_and(|l| l.len() <= MAX_ITEMS && l.iter().all(|x| valid_name(x)))
             });

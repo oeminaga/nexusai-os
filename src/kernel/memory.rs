@@ -125,8 +125,8 @@ pub const ENABLE_TF_SDMMC: bool = cfg!(feature = "blk-tf-sdmmc");
 // feature flags — never probed at runtime on QEMU.
 /// SPI0 master controller — NOR Flash ROM (16 MB W25Q128 / GD25Q128).
 ///
-/// 2026-11-04: was 0xFE8A_0000, which is not an SPI block in the mainline
-/// DTS; rk3588-base.dtsi:2119 puts `spi0` at 0xFEB0_0000.
+/// 2026-11-04: was `0xFE8A_0000`, which is not an SPI block in the mainline
+/// DTS; rk3588-base.dtsi:2119 puts `spi0` at `0xFEB0_0000`.
 pub const RK3588S_SPI0_BASE: usize = 0xFEB0_0000;
 /// SPI4 master controller (rk3588-base.dtsi:2687, `spi@fecb0000`).
 pub const RK3588_SPI4_BASE: usize = 0xFECB_0000;
@@ -343,7 +343,7 @@ pub const RK3588_USB2_HOST1_OHCI_BASE: usize = 0xFC8C_0000;
 /// Keyboards/mice/HS devices (incl. MS2109 UVC dongles) must use the black
 /// USB2 ports or the Type-C port.
 ///
-/// 2026-12-07: SuperSpeed devices were not seen either — combphy2 was never
+/// 2026-12-07: `SuperSpeed` devices were not seen either — combphy2 was never
 /// initialised. `drivers/combphy_rk3588.rs` now brings it up at boot on the
 /// 5B (BOARD-UNVERIFIED).
 pub const RK3588_USB_HOST2_XHCI_BASE: usize = 0xFCD0_0000;

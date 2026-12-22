@@ -22,7 +22,7 @@
 //! * only ACTIVE users are in `rbac::USER_REGISTRY`: a pending user (never
 //!   confirmed, or mid `reset-mfa`) cannot authenticate by password through
 //!   any path, including `nexusai_authenticate` (#8).  Pending users keep a
-//!   step_up enrolment so `confirm` can check their first code.
+//!   `step_up` enrolment so `confirm` can check their first code.
 //!
 //! TOTP secrets are stored only as `keystore::wrap` blobs whose purpose binds
 //! the user's id and name, so a blob cannot be moved onto another record.
@@ -198,7 +198,7 @@ fn rbac_uninstall(id: u32) {
     rbac::with_user_registry_mut(|reg| reg.remove(id));
 }
 
-/// Install one record: step_up always (pending users need it for their
+/// Install one record: `step_up` always (pending users need it for their
 /// first code), rbac only when active.
 fn apply(r: &UserRecord) -> bool {
     let Some(mut secret) = unwrap_secret(r) else {
@@ -271,7 +271,7 @@ pub fn load() -> Result<LoadOutcome, UserError> {
     Ok(LoadOutcome::Loaded(count))
 }
 
-/// Password, then TOTP (replay-protected by step_up), for an ACTIVE user.
+/// Password, then TOTP (replay-protected by `step_up`), for an ACTIVE user.
 /// The password is checked first so a wrong password never consumes a code.
 pub fn verify_credentials(
     name: &str,

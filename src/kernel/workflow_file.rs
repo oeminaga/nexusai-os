@@ -13,9 +13,9 @@
 //!
 //! Pure leaf: no I/O, no registry access.  Whether a step's tool exists is
 //! `agent_registry`'s question, not this module's.  Host tests:
-//! `workflow_file_tests` in tests/kernel_unit_tests.rs over
+//! `workflow_file_tests` in `tests/kernel_unit_tests.rs` over
 //! tests/fixtures/workflow/, the same fixtures tools/nxworkflow.py is held
-//! to (tests/python/test_nxworkflow.py) — change a rule here and there
+//! to (`tests/python/test_nxworkflow.py`) — change a rule here and there
 //! together.
 //!
 //! Why the text rules (`WF11`) exist: the `frontmatter` subset splits inline

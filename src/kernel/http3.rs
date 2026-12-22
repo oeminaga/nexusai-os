@@ -11,7 +11,7 @@
 //!     can only use static references and literals, so a response can
 //!     never wait on the encoder stream.  We send static references and
 //!     raw (non-Huffman) literals; responses may use Huffman.
-//!   - No server push (we never send MAX_PUSH_ID), no extended CONNECT,
+//!   - No server push (we never send `MAX_PUSH_ID`), no extended CONNECT,
 //!     no datagrams.
 //!   - Only our control stream is opened; QPACK encoder/decoder streams are
 //!     optional with a zero-capacity table (RFC 9204 §4.2).
@@ -261,7 +261,7 @@ const MAX_FIELDS: usize = 128;
 pub type Fields = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// Decode a field section.  Any dynamic-table reference is
-/// QPACK_DECOMPRESSION_FAILED: we advertise a zero-capacity table, so a
+/// `QPACK_DECOMPRESSION_FAILED`: we advertise a zero-capacity table, so a
 /// conforming encoder never emits one.
 pub fn decode_field_section(buf: &[u8]) -> Result<Fields, u64> {
     const E: u64 = QPACK_DECOMPRESSION_FAILED;
@@ -321,7 +321,7 @@ const FRAME_MAX_PUSH_ID: u64 = 0x0d;
 const STREAM_CONTROL: u64 = 0x00;
 const STREAM_PUSH: u64 = 0x01;
 
-/// SETTINGS_MAX_FIELD_SECTION_SIZE (RFC 9114 §7.2.4.1).
+/// `SETTINGS_MAX_FIELD_SECTION_SIZE` (RFC 9114 §7.2.4.1).
 const SETTING_MAX_FIELD_SECTION: u64 = 0x06;
 /// Our limit on a response field section.
 const MAX_FIELD_SECTION: u64 = 64 * 1024;
@@ -799,7 +799,7 @@ impl<H: Handshake> H3Client<H> {
         self.reqs.remove(&id);
     }
 
-    /// Graceful close (H3_NO_ERROR).
+    /// Graceful close (`H3_NO_ERROR`).
     pub fn close(&mut self) {
         self.conn.close(H3_NO_ERROR);
     }

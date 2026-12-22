@@ -273,7 +273,7 @@ impl HoldSlot {
 
 /// Bytes one TLS application-data record costs beyond its plaintext, with
 /// margin: 5 (header) + 1 (inner content type) + 16 (AEAD tag) = 22, and
-/// `tls::send_app_data` may queue a KeyUpdate record (27 bytes) first.
+/// `tls::send_app_data` may queue a `KeyUpdate` record (27 bytes) first.
 /// `tls::queue_record_bytes` FAILS THE SESSION CLOSED when a record does not
 /// fit `tx_buf`, so the drain must never offer a chunk larger than
 /// `tx_space() - TLS_RECORD_OVERHEAD`.
@@ -529,7 +529,7 @@ pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool)> {
 ///
 /// A person: the local console, not a captured line.  The agent: NEVER,
 /// unless BOTH hold - the device carries the vendor's SIGNED permission
-/// (`medstream_agent.conf` + `.sig`, ConfigVerify key, read at boot) and an
+/// (`medstream_agent.conf` + `.sig`, `ConfigVerify` key, read at boot) and an
 /// Admin of the site allowed it on this device (`medstream agent allow`).
 /// Two parties, so neither the key holder nor a local Admin alone opens
 /// the path.  Since 2026-12-13 `Agent` does not mean "the agent signs in":

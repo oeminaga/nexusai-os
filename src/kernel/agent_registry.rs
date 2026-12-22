@@ -1872,7 +1872,7 @@ pub enum InstallError {
 /// Install (or upgrade) a deployed `nxworkflow/1` file: parse, render to
 /// `SKILL.md`, check it against the live catalog, persist, audit, register
 /// — one step under the registry lock, like `write_skill`.  The audit row
-/// is the ordinary `agentic/skills` CONFIG_CHANGE over the stored text.
+/// is the ordinary `agentic/skills` `CONFIG_CHANGE` over the stored text.
 /// Requires a loaded registry: there is no repair path for third-party
 /// files (a broken catalog is fixed first, then the workflow installed).
 pub fn install_workflow(json: &str) -> Result<InstallOutcome, InstallError> {

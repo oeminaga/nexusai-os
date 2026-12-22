@@ -24,7 +24,7 @@ use ml_kem::kem::{Decapsulate, DecapsulationKey, EncapsulationKey};
 use ml_kem::{EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem768, MlKem768Params, B32};
 use zeroize::{Zeroize, Zeroizing};
 
-/// RFC 10024 NamedGroup value for X25519MLKEM768.
+/// RFC 10024 `NamedGroup` value for X25519MLKEM768.
 pub const NAMED_GROUP_X25519MLKEM768: u16 = 0x11EC;
 /// ML-KEM-768 encapsulation key (FIPS 203 Table 3).
 pub const EK_LEN: usize = 1184;
@@ -106,7 +106,7 @@ fn x25519_contributory(secret: &[u8; 32], peer: &[u8; 32]) -> Result<[u8; 32], P
     Ok(*ss.as_bytes())
 }
 
-/// Client key_exchange value: ek ‖ X25519 pk.
+/// Client `key_exchange` value: ek ‖ X25519 pk.
 pub fn client_share(ek: &[u8; EK_LEN], x_pub: &[u8; 32]) -> [u8; CLIENT_SHARE_LEN] {
     let mut out = [0u8; CLIENT_SHARE_LEN];
     out[..EK_LEN].copy_from_slice(ek);
@@ -132,7 +132,7 @@ pub fn encapsulate_mlkem768(ek: &[u8; EK_LEN], m: &[u8; 32]) -> Option<([u8; CT_
 
 /// Server side of one handshake.
 pub struct ServerResponse {
-    /// ct ‖ X25519 pk — the ServerHello key_exchange value.
+    /// ct ‖ X25519 pk — the `ServerHello` `key_exchange` value.
     pub share: [u8; SERVER_SHARE_LEN],
     /// ML-KEM ss ‖ X25519 ss — the HKDF-Extract IKM.
     pub secret: Zeroizing<[u8; SECRET_LEN]>,
@@ -151,8 +151,8 @@ impl fmt::Debug for ServerResponse {
 
 /// Validate the client's share (length, FIPS 203 §7.2), encapsulate with
 /// coins `m`, run X25519 with the server's ephemeral `x_secret`, and build
-/// the ServerHello share plus the 64-byte secret.  Nothing is written to a
-/// transcript here; the caller decides on failure before any ServerHello
+/// the `ServerHello` share plus the 64-byte secret.  Nothing is written to a
+/// transcript here; the caller decides on failure before any `ServerHello`
 /// byte exists.
 pub fn server_respond(
     client_share: &[u8],
@@ -185,7 +185,7 @@ pub fn server_respond(
 }
 
 /// Client side of one handshake: holds the ML-KEM decapsulation key between
-/// ClientHello and ServerHello.  The X25519 secret stays in the caller
+/// `ClientHello` and `ServerHello`.  The X25519 secret stays in the caller
 /// (`tls_client.rs` already owns it) and is passed to `finish`.
 pub struct ClientKem {
     dk: Dk,
@@ -206,7 +206,7 @@ impl ClientKem {
         &self.ek
     }
 
-    /// Validate the server share length (RFC 10024 §3.1 → illegal_parameter),
+    /// Validate the server share length (RFC 10024 §3.1 → `illegal_parameter`),
     /// decapsulate, X25519 with the all-zero check, return ML-KEM ss ‖ X25519 ss.
     pub fn finish(
         self,

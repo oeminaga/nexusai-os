@@ -5,14 +5,14 @@
 //! (`fhir.py`, `hl7.py`, `dicom.py`, `ieee11073.py`) reach the SAME parsers
 //! and checkers the listeners use instead of re-implementing them:
 //!
-//!   1 FHIR_PROFILE   the device's DeviceDefinition profile (JSON)
-//!   2 FHIR_VALIDATE  body -> OperationOutcome (JSON), as `$validate`
-//!   3 HL7_PARSE      one HL7 v2 message -> typed records
-//!   4 DICOM_INFO     a Part 10 file -> file meta + query attributes
-//!   5 PHD_DECODE     config id (2 bytes BE) + one PRST APDU -> observations
-//!   6 HL7_KEPT       view (1 byte) -> the listener's kept census/orders/results
-//!   7 PHD_KEPT       the 11073 manager's kept measurements
-//!   8 DICOM_KEPT     the DICOM listener's stored objects: path + attributes
+//!   1 `FHIR_PROFILE`   the device's `DeviceDefinition` profile (JSON)
+//!   2 `FHIR_VALIDATE`  body -> `OperationOutcome` (JSON), as `$validate`
+//!   3 `HL7_PARSE`      one HL7 v2 message -> typed records
+//!   4 `DICOM_INFO`     a Part 10 file -> file meta + query attributes
+//!   5 `PHD_DECODE`     config id (2 bytes BE) + one PRST APDU -> observations
+//!   6 `HL7_KEPT`       view (1 byte) -> the listener's kept census/orders/results
+//!   7 `PHD_KEPT`       the 11073 manager's kept measurements
+//!   8 `DICOM_KEPT`     the DICOM listener's stored objects: path + attributes
 //!
 //! 1..5 are pure transforms of bytes the script already holds: no gate.
 //! 6, 7 and 8 hand out PATIENT DATA other peers sent, so they take the script
@@ -22,7 +22,7 @@
 //! row count.  Nothing here is logged or teed: values go to the script only.
 //!
 //! Replies 3..7 use the flat record format of `rec_fmt`.  A parse refusal is
-//! a single record `t=error` with a fixed reason; the shims raise ValueError
+//! a single record `t=error` with a fixed reason; the shims raise `ValueError`
 //! with it.  An operation whose listener feature is not in the image
 //! answers ENODEV.
 

@@ -1,4 +1,4 @@
-//! MoE router top-k selection — pure leaf module with zero kernel
+//! `MoE` router top-k selection — pure leaf module with zero kernel
 //! dependencies (host-testable via `#[path]` mount in
 //! `tests/kernel_unit_tests.rs`, same discipline as `llm_model_arch`).
 //!
@@ -12,7 +12,7 @@
 //!    index for determinism.
 //! 3. The selected experts' softmax probabilities become their weights.
 //!    When `norm_topk_prob` is set (Qwen-MoE style) the weights are
-//!    renormalized to sum to 1; when clear (OLMoE, Mixtral — llama.cpp
+//!    renormalized to sum to 1; when clear (`OLMoE`, Mixtral — llama.cpp
 //!    `norm_w=false`) they are used raw.
 
 /// One selected expert: index into the layer's expert stack plus its

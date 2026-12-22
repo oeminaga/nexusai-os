@@ -8,7 +8,7 @@
 //! progressive mode the monitor names - the four block-0 descriptors, the
 //! CEA-861 extension's own descriptors, its Short Video Descriptors (VIC
 //! codes, timings from the CEA-861-F table below) and the HDMI 1.4 VSDB's
-//! HDMI_VIC list - drops what this output cannot drive, and picks one by
+//! `HDMI_VIC` list - drops what this output cannot drive, and picks one by
 //! [`Policy`]:
 //!   * `Preferred` = the old behaviour, unchanged (the default);
 //!   * `Max` = most pixels, then highest refresh;
@@ -17,7 +17,7 @@
 //! What "cannot drive" means here: interlaced (VOP2 is driven progressive),
 //! wider/taller than the 3840x2160 the compositor buffers are sized for
 //! (`vga::VGA_MAX_WIDTH/HEIGHT`), and a pixel clock over the LINK limit -
-//! the sink's own Max_TMDS_Clock from its HDMI VSDB / HF-VSDB, never above
+//! the sink's own `Max_TMDS_Clock` from its HDMI VSDB / HF-VSDB, never above
 //! 340 MHz unless it advertises SCDC (scrambling), never above the 600 MHz
 //! the HDPTX ROPLL path supports. YCbCr-4:2:0-only modes (Y420VDB) are not
 //! listed at all: we only send RGB. Timings are 8 bpc (TMDS = pixel clock).
@@ -48,13 +48,13 @@ pub struct Mode {
 }
 
 impl Mode {
-    /// Refresh in milli-Hz (59_940 for 59.94 Hz), 0 for a degenerate total.
+    /// Refresh in milli-Hz (`59_940` for 59.94 Hz), 0 for a degenerate total.
     pub fn refresh_mhz(&self) -> u32 {
-        let denom = self.htotal as u64 * self.vtotal as u64;
+        let denom = u64::from(self.htotal) * u64::from(self.vtotal);
         if denom == 0 {
             return 0;
         }
-        ((self.pixclk_khz as u64 * 1_000_000 + denom / 2) / denom) as u32
+        ((u64::from(self.pixclk_khz) * 1_000_000 + denom / 2) / denom) as u32
     }
 
     /// Refresh rounded to whole Hz (59.94 -> 60).
@@ -186,7 +186,7 @@ pub fn cea_mode(vic: u8) -> Option<Mode> {
     })
 }
 
-/// HDMI 1.4 VSDB HDMI_VIC -> CEA VIC of the same timing (HDMI 1.4b §8.2.3).
+/// HDMI 1.4 VSDB `HDMI_VIC` -> CEA VIC of the same timing (HDMI 1.4b §8.2.3).
 fn hdmi_vic_to_cea(hdmi_vic: u8) -> Option<u8> {
     match hdmi_vic {
         1 => Some(95), // 3840x2160 @ 30
@@ -203,22 +203,22 @@ pub fn parse_dtd(d: &[u8]) -> Option<Mode> {
     if d.len() < 18 {
         return None;
     }
-    let pclk10 = d[0] as u32 | (d[1] as u32) << 8;
+    let pclk10 = u32::from(d[0]) | u32::from(d[1]) << 8;
     if pclk10 == 0 {
         return None;
     }
-    let flags = d[17] as u32;
+    let flags = u32::from(d[17]);
     if flags & 0x80 != 0 {
         return None; // interlaced
     }
-    let hact = d[2] as u32 | ((d[4] as u32) >> 4) << 8;
-    let hblank = d[3] as u32 | ((d[4] as u32) & 0xf) << 8;
-    let vact = d[5] as u32 | ((d[7] as u32) >> 4) << 8;
-    let vblank = d[6] as u32 | ((d[7] as u32) & 0xf) << 8;
-    let hfp = d[8] as u32 | ((d[11] as u32) >> 6) << 8;
-    let hsw = d[9] as u32 | (((d[11] as u32) >> 4) & 0x3) << 8;
-    let vfp = ((d[10] as u32) >> 4) | (((d[11] as u32) >> 2) & 0x3) << 4;
-    let vsw = ((d[10] as u32) & 0xf) | ((d[11] as u32) & 0x3) << 4;
+    let hact = u32::from(d[2]) | (u32::from(d[4]) >> 4) << 8;
+    let hblank = u32::from(d[3]) | (u32::from(d[4]) & 0xf) << 8;
+    let vact = u32::from(d[5]) | (u32::from(d[7]) >> 4) << 8;
+    let vblank = u32::from(d[6]) | (u32::from(d[7]) & 0xf) << 8;
+    let hfp = u32::from(d[8]) | (u32::from(d[11]) >> 6) << 8;
+    let hsw = u32::from(d[9]) | ((u32::from(d[11]) >> 4) & 0x3) << 8;
+    let vfp = (u32::from(d[10]) >> 4) | ((u32::from(d[11]) >> 2) & 0x3) << 4;
+    let vsw = (u32::from(d[10]) & 0xf) | (u32::from(d[11]) & 0x3) << 4;
     // Same polarity rule as `dw_hdmi_qp_rk3588::edid_preferred_dtd`.
     let (hsync_pos, vsync_pos) = if (flags >> 3) & 0x3 == 0x3 {
         ((flags >> 1) & 1 == 1, (flags >> 2) & 1 == 1)
@@ -533,12 +533,12 @@ pub fn policy_text(p: Policy, out: &mut [u8; 24]) -> usize {
         Policy::Preferred => put(out, &mut n, b"preferred"),
         Policy::Max => put(out, &mut n, b"max"),
         Policy::Exact { w, h, hz } => {
-            put_num(out, &mut n, w as u32);
+            put_num(out, &mut n, u32::from(w));
             put(out, &mut n, b"x");
-            put_num(out, &mut n, h as u32);
+            put_num(out, &mut n, u32::from(h));
             if hz != 0 {
                 put(out, &mut n, b"@");
-                put_num(out, &mut n, hz as u32);
+                put_num(out, &mut n, u32::from(hz));
             }
         }
     }
@@ -623,8 +623,8 @@ pub fn choose(list: &[Mode], lim: &Limits, policy: Policy) -> Choice {
         Policy::Exact { w, h, hz } => list
             .iter()
             .filter(|m| check(m, lim).is_ok())
-            .filter(|m| m.hact == w as u32 && m.vact == h as u32)
-            .filter(|m| hz == 0 || m.refresh_hz() == hz as u32)
+            .filter(|m| m.hact == u32::from(w) && m.vact == u32::from(h))
+            .filter(|m| hz == 0 || m.refresh_hz() == u32::from(hz))
             .fold(None::<Mode>, |best, m| match best {
                 Some(b) if !better(m, &b) => Some(b),
                 _ => Some(*m),
@@ -672,15 +672,15 @@ pub struct SinkCaps {
 
 /// Walk the CTA Data Block Collection for the HDMI blocks:
 ///   * HDMI LLC VSDB (tag 3, OUI 00-0C-03): HDMI 1.4; body[6] =
-///     Max_TMDS_Clock / 5 MHz.
+///     `Max_TMDS_Clock` / 5 MHz.
 ///   * HDMI Forum HF-VSDB (tag 3, OUI C4-5D-D8) - or the HF-SCDB (tag 7,
 ///     extended tag 0x79, CTA-861-H / HDMI 2.1), which carries the SAME
 ///     payload with the OUI's three bytes replaced by the extended tag and
-///     two reserved bytes: body[3] version, body[4] Max_TMDS_Character_Rate
-///     / 5 MHz (0 = at most 340 MHz), body[5] bit 7 SCDC_Present.
+///     two reserved bytes: body[3] version, body[4] `Max_TMDS_Character_Rate`
+///     / 5 MHz (0 = at most 340 MHz), body[5] bit 7 `SCDC_Present`.
 ///
 /// 2026-12-17 (5 Plus bench, owner: "we have HDMI 2.0"): the boot log read
-/// "sink HDMI: 1.4 (<=340MHz) max_tmds_khz=300000 scdc=no" - the parser
+/// "sink HDMI: 1.4 (<=340MHz) `max_tmds_khz=300000` scdc=no" - the parser
 /// knew only the HF-VSDB, so a monitor that states HDMI 2.0 in an HF-SCDB
 /// was driven as HDMI 1.4 (no 4K60). A zero-length block (a bare header)
 /// ended the walk too; it is now skipped.

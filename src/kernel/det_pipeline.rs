@@ -8,8 +8,8 @@
 //! than a skipped frame.  So the pipeline is a small set of frame slots
 //! (triple buffering at N = 3) with newest-wins semantics:
 //!
-//!   Free -> (on_capture) Writing -> (capture_done) Ready(seq)
-//!        -> (take_for_detect) Detecting -> (detect_done) Free
+//!   Free -> (`on_capture`) Writing -> (`capture_done`) Ready(seq)
+//!        -> (`take_for_detect`) Detecting -> (`detect_done`) Free
 //!
 //! * `on_capture` reclaims a Writing slot whose `capture_done` never came
 //!   (counted dropped) and hands back a Free slot.  `capture_done(slot, seq)`
@@ -185,7 +185,7 @@ impl<const N: usize> Slots<N> {
         let mut best: Option<(usize, u64)> = None;
         for (i, s) in self.state.iter().enumerate() {
             if let SlotState::Ready(q) = *s {
-                if best.map_or(true, |(_, b)| q > b) {
+                if best.is_none_or(|(_, b)| q > b) {
                     best = Some((i, q));
                 }
             }
@@ -311,7 +311,7 @@ pub fn overlay_period_ms(source_period_ms: Option<u64>) -> u64 {
 }
 
 /// Next known source period (fix round 2): a contended read (`Err`) KEEPS
-/// the last known period (a try_lock miss must not loosen dashing to the
+/// the last known period (a `try_lock` miss must not loosen dashing to the
 /// 33 ms fallback's 66 ms); `Ok(None)` = the source has none; `Ok(Some)` =
 /// the period now.
 pub fn overlay_period_update(last: Option<u64>, read: Result<Option<u64>, ()>) -> Option<u64> {

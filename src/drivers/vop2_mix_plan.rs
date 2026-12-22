@@ -21,12 +21,12 @@
 //! left exactly as found. No MMIO here: the glue is
 //! `vop2_rk3588::hdmi1_clone_on/off`; host tests in `tests/kernel_unit_tests.rs`.
 
-/// PORTn_MUX value meaning "this VP owns no layer".
+/// `PORTn_MUX` value meaning "this VP owns no layer".
 pub const PORT_IDLE: u32 = 8;
 
-/// SEL_PORT field shift (in OVL_PORT_SEL) of a window, by its RK3588 mainline
+/// `SEL_PORT` field shift (in `OVL_PORT_SEL`) of a window, by its RK3588 mainline
 /// `layer_sel_id` (`rk3588_vop_win_data[]`): Cluster0..1 = 0..1, Esmart0..1 =
-/// 2..3, Cluster2..3 = 4..5, Esmart2..3 = 6..7; SEL_PORT fields are laid out
+/// 2..3, Cluster2..3 = 4..5, Esmart2..3 = 6..7; `SEL_PORT` fields are laid out
 /// Cluster0..3 at 16/18/20/22, Esmart0..3 at 24/26/28/30
 /// (`RK3568_OVL_PORT_SEL__*`).
 pub const fn sel_port_shift(layer_id: u32) -> u32 {
@@ -60,7 +60,7 @@ pub fn vp_spans(port_sel: u32) -> [(u32, u32); 4] {
     out
 }
 
-/// New `(layer_sel, port_sel)` with window `win` (its layer_sel_id, 0..7) moved
+/// New `(layer_sel, port_sel)` with window `win` (its `layer_sel_id`, 0..7) moved
 /// to be the ONLY layer of video port `target`, or removed from every span when
 /// `target` is `None`. Returns `None` when `target` already owns another window
 /// (we never steal a port that is in use) or `target > 3`.

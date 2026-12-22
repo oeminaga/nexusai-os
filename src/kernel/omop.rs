@@ -2073,7 +2073,7 @@ pub fn derive_drug_eras(
                 if gap <= persistence_window_days {
                     let exp_end_jdn = iso_date_to_jdn(exp_end_str).unwrap_or(exp_start_jdn);
                     if exp_end_jdn > era_end_jdn {
-                        era_end_str.clone_from(&exp_end_str);
+                        era_end_str.clone_from(exp_end_str);
                     }
                     if gap > 0 {
                         *gap_total = gap_total.saturating_add(gap as i32);

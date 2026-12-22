@@ -600,7 +600,7 @@ pub fn audio_read_samples(buf: &mut [u8]) -> usize {
     AUDIO.dev_ref().read_samples(buf)
 }
 
-/// Byte-returning capture entry point for the MicroPython buffer protocol.
+/// Byte-returning capture entry point for the `MicroPython` buffer protocol.
 /// The driver reports whole frames; converting here uses the configured
 /// channel count and sample width instead of assuming stereo 16-bit audio.
 pub fn audio_read_sample_bytes(buf: &mut [u8]) -> usize {

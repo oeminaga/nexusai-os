@@ -409,8 +409,8 @@ fn parse_one<'a>(r: &mut Reader<'a>) -> Option<Frame<'a>> {
 }
 
 /// Parse every frame in a decrypted packet payload.  A packet with no
-/// frames is a PROTOCOL_VIOLATION (RFC 9000 §12.4); any malformed frame is
-/// a FRAME_ENCODING_ERROR.
+/// frames is a `PROTOCOL_VIOLATION` (RFC 9000 §12.4); any malformed frame is
+/// a `FRAME_ENCODING_ERROR`.
 pub fn parse_frames(payload: &[u8]) -> Result<Vec<Frame<'_>>, u64> {
     let mut r = Reader::new(payload);
     let mut frames = Vec::new();

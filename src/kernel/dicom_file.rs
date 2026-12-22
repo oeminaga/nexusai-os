@@ -1744,7 +1744,7 @@ fn join_fragments(file: &[u8], off: u64) -> Result<Vec<u8>, DecodeError> {
 /// Decode one RLE frame into `segments` byte planes of `n_pixels` bytes
 /// each, concatenated in segment order.  The header is 16 little-endian
 /// u32: the segment count, then 15 offsets from the start of the frame.
-/// Each segment is PackBits: a control byte `n` of 0..=127 copies the next
+/// Each segment is `PackBits`: a control byte `n` of 0..=127 copies the next
 /// `n + 1` bytes, 129..=255 repeats the next byte `257 - n` times, 128 does
 /// nothing.  A segment that ends short, or a count that is not the one the
 /// image attributes call for, is a refusal - a short plane would be a
@@ -2096,7 +2096,7 @@ fn lossless_jpeg(stream: &[u8], want: (usize, usize, usize)) -> Option<LosslessF
 }
 
 /// The JPEG Baseline arm of [`decode_image_with`].  8 bits, one frame;
-/// MONOCHROME1/2 with one sample, YBR_FULL / YBR_FULL_422 with three (the
+/// MONOCHROME1/2 with one sample, `YBR_FULL` / `YBR_FULL_422` with three (the
 /// decoder converts YCbCr to RGB, so an RGB-in-JPEG stream, which has no
 /// colour transform, is refused rather than shown with wrong colours).
 /// The result is 8-bit gray or interleaved RGB - lossy, as the sender

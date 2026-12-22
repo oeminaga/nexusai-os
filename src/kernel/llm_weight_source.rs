@@ -56,7 +56,7 @@ pub enum ResidentAllocFailure {
 /// own allocation-failure path already shrinks the window to the default.
 /// Asking "did the shrink do anything?" afterwards answered `false` and the
 /// load died with `memory-budget-exceeded` instead of streaming (board
-/// 2026-11-13, OLMoE Q3S 2.86 GiB into a fragmented 4 GiB high-DRAM
+/// 2026-11-13, `OLMoE` Q3S 2.86 GiB into a fragmented 4 GiB high-DRAM
 /// window; the QEMU stream gates never reached this branch because their
 /// packs exceed budget/2 and choose streaming up front).
 pub fn resident_alloc_failure_action(

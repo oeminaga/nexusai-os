@@ -272,7 +272,7 @@ impl<'a> Surface<'a> {
         if sw
             .checked_mul(sh)
             .and_then(|n| n.checked_mul(fmt.bytes()))
-            .map_or(true, |n| data.len() < n)
+            .is_none_or(|n| data.len() < n)
         {
             return false;
         }

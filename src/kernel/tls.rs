@@ -65,7 +65,7 @@ const NAMED_GROUP_X25519: [u8; 2] = [0x00, 0x1D];
 pub const RX_HARD_CAP: usize = 4 * 16_384;
 const ALERT_CLOSE_NOTIFY: u8 = 0;
 const ALERT_RECORD_OVERFLOW: u8 = 22;
-/// Largest ClientHello collected across records (finding 9).
+/// Largest `ClientHello` collected across records (finding 9).
 const MAX_CLIENT_HELLO: usize = 64 * 1024;
 const ALERT_UNEXPECTED_MSG: u8 = 10;
 const ALERT_BAD_RECORD_MAC: u8 = 20;
@@ -766,11 +766,11 @@ pub struct TlsSession {
     /// Leaf notBefore/notAfter for the bundle policy's `cert-expired` check.
     client_validity: Option<(u64, u64)>,
     client_cert_seen: bool,
-    /// Client flight order after our CertificateRequest (internal pre-audit
-    /// 2026-12-12, finding 3): 0 = Certificate next, 1 = CertificateVerify
+    /// Client flight order after our `CertificateRequest` (internal pre-audit
+    /// 2026-12-12, finding 3): 0 = Certificate next, 1 = `CertificateVerify`
     /// next (the Certificate carried a certificate), 2 = Finished next.
     flight_step: u8,
-    /// ClientHello bytes collected across records (finding 9).
+    /// `ClientHello` bytes collected across records (finding 9).
     hello_buf: Vec<u8>,
     client_cert_allowed: bool,
     /// Leaf public key of the presented client certificate, used to verify
@@ -1044,7 +1044,7 @@ impl TlsSession {
 
     // ── Client Hello Processing ─────────────────────────────────────────────
 
-    /// Collect the ClientHello until its declared length is in hand, across
+    /// Collect the `ClientHello` until its declared length is in hand, across
     /// records if need be (internal pre-audit 2026-12-12, finding 9: the
     /// declared length was ignored, so trailing bytes were hashed and parsed
     /// as part of the hello and a hello split across records was refused).

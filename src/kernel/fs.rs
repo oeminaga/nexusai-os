@@ -341,7 +341,7 @@ fn crypt_sectors(nonce: u64, first_index: u64, buf: &mut [u8]) {
     crate::kernel::cpufeatures::disable_dit();
 }
 
-/// One ChaCha20 block of the FS key (`counter`, `nonce`), as bytes.
+/// One `ChaCha20` block of the FS key (`counter`, `nonce`), as bytes.
 fn chacha_block_bytes(counter: u64, nonce: u64) -> [u8; 64] {
     // Safety: FS key cell is read-only after init_encryption(); runs inside the serialized FS singleton path.
     let key = unsafe { &*FS_CRYPTO.key.get() };
@@ -381,7 +381,7 @@ fn v5_crypt(first_index: u64, buf: &mut [u8]) {
     meta_crypt(efs2_siv::MetaStream::V5 { first_index }, buf);
 }
 
-/// The v5 keystream bytes 0..8 (META_NONCE, counter 0) that both formats
+/// The v5 keystream bytes 0..8 (`META_NONCE`, counter 0) that both formats
 /// put over the superblock's magic + version (see the v6 layout note).
 fn v5_prefix_keystream() -> [u8; 8] {
     let mut out = [0u8; 8];
@@ -389,7 +389,7 @@ fn v5_prefix_keystream() -> [u8; 8] {
     out
 }
 
-/// v6 SIV tag: HMAC(hmac_key, label || a || b).  The assembled input holds
+/// v6 SIV tag: `HMAC(hmac_key`, label || a || b).  The assembled input holds
 /// plaintext metadata (names, inline file bytes): zeroized before it is
 /// freed (crypto review M-6, 2026-11-27).
 fn mac6(label: &[u8], a: &[u8], b: &[u8]) -> [u8; 32] {
@@ -1338,7 +1338,7 @@ const SB6_B_FLAGS: usize = 16;
 const SB6_B_CKPT: usize = 20;
 const SB6_B_SCRATCH: usize = 24;
 /// Volume id (2026-11-27, crypto review I-2): 16 random bytes, inside the
-/// SIV-encrypted and MACed body.  v6 had not shipped, so the layout changed
+/// SIV-encrypted and `MACed` body.  v6 had not shipped, so the layout changed
 /// without a version bump; an all-zero id is a pre-binding dev volume
 /// (`MountStage::UnboundV6`).
 const SB6_B_VOLID: usize = 32;
@@ -5838,7 +5838,7 @@ impl FileSystem {
 
     fn check_slot(&self, slot: u32) -> check_rules::SlotRead {
         #[cfg(not(test))]
-        if slot % 256 == 0 {
+        if slot.is_multiple_of(256) {
             crate::kernel::fault::pet_tick();
         }
         match self.read_record(slot) {
@@ -5990,7 +5990,7 @@ impl FileSystem {
         let n = self.log_records;
         let full = n != 0
             && self.next_seq != 0
-            && self.next_seq % u64::from(n) == 0
+            && self.next_seq.is_multiple_of(u64::from(n))
             && (matches!(self.read_record(0), Ok(Some(_)))
                 || matches!(self.read_record(n - 1), Ok(Some(_))));
         let expected = check_rules::committed_records(self.next_seq, n, full);

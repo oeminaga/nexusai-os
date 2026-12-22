@@ -2999,7 +2999,7 @@ pub fn play_boot_logo_animation() {
 /// `animate_boot_logo_software`, through the same pixel-buffer path, without
 /// the 8-frame fade.  For agent panels that close back to the logo (Refine
 /// picker, forms, "GUI ready" chooser): they used to paint their own
-/// "NexusAI OS" text splash, which was not the start logo screen the rest of
+/// "`NexusAI` OS" text splash, which was not the start logo screen the rest of
 /// the OS returns to (operator, board 2026-11-04).
 pub fn show_boot_logo_still() {
     note_gui_plane_write();
@@ -6188,6 +6188,7 @@ pub fn draw_rgb_frame_fit(data: &[u8], w: usize, h: usize, r: &crate::kernel::im
         }
         state.frames_rendered = state.frames_rendered.saturating_add(1);
         state.last_flush_ok = true;
+        // Safety: single-threaded cooperative kernel — display state statics are only touched from the GUI/draw path on the primary core.
         let defer = unsafe { DEFER_SCANOUT_FLUSH };
         if hidden.is_some() {
             // The flush must precede the flip (never under `defer`: the

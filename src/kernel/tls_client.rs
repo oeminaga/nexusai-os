@@ -356,13 +356,13 @@ const ALERT_UNEXPECTED_MESSAGE: u8 = 10;
 const ALERT_RECORD_OVERFLOW: u8 = 22;
 const HS_NEW_SESSION_TICKET: u8 = 0x04;
 const HS_KEY_UPDATE: u8 = 0x18;
-/// RFC 8446 §5.4: TLSInnerPlaintext (content + type + padding) <= 2^14 + 1.
+/// RFC 8446 §5.4: `TLSInnerPlaintext` (content + type + padding) <= 2^14 + 1.
 const MAX_INNER_PLAINTEXT: usize = 16384 + 1;
 /// Most handshake bytes held while a message spans records (finding 4).
 /// Bounds a peer that announces a huge message and never finishes it.
 const MAX_HS_REASM: usize = 64 * 1024;
 /// Records per traffic key before the session fails closed (finding 12),
-/// the same cap as the server (`tls.rs` TLS_SEQ_LIMIT): a wrapped sequence
+/// the same cap as the server (`tls.rs` `TLS_SEQ_LIMIT)`: a wrapped sequence
 /// number would reuse an AEAD nonce.
 const TLS_SEQ_LIMIT: u64 = 1 << 24;
 /// Cap on one reassembled handshake message (a certificate chain).
@@ -572,7 +572,7 @@ impl TlsClientSession {
     }
 
     /// A session for QUIC (RFC 9001).  `transport_params` is this client's
-    /// encoded quic_transport_parameters extension body.
+    /// encoded `quic_transport_parameters` extension body.
     pub fn new_quic(transport_params: Vec<u8>) -> Self {
         let mut s = Self::new();
         s.quic = Some(alloc::boxed::Box::new(QuicTls {
@@ -634,12 +634,12 @@ impl TlsClientSession {
         self.quic.as_mut()?.app_secrets.take()
     }
 
-    /// QUIC: the server's quic_transport_parameters body (after EncryptedExtensions).
+    /// QUIC: the server's `quic_transport_parameters` body (after `EncryptedExtensions`).
     pub fn quic_peer_params(&self) -> Option<&[u8]> {
         self.quic.as_ref()?.peer_params.as_deref()
     }
 
-    /// QUIC: the TLS alert that ended the handshake, for CONNECTION_CLOSE
+    /// QUIC: the TLS alert that ended the handshake, for `CONNECTION_CLOSE`
     /// error 0x0100 + alert (RFC 9001 §4.8).  Internal error when the
     /// session failed without naming one.
     pub fn quic_alert(&self) -> Option<u8> {
@@ -720,7 +720,7 @@ impl TlsClientSession {
         }
     }
 
-    /// QUIC: EncryptedExtensions must select ALPN "h3" and carry the
+    /// QUIC: `EncryptedExtensions` must select ALPN "h3" and carry the
     /// server's transport parameters.
     fn quic_check_encrypted_extensions(&mut self, body: &[u8]) {
         if body.len() < 2 {
@@ -1316,9 +1316,9 @@ impl TlsClientSession {
     }
 
     /// Post-handshake messages (TCP, finding 5, 2026-12-12).
-    /// NewSessionTicket: no resumption, read and discarded.  KeyUpdate:
+    /// `NewSessionTicket`: no resumption, read and discarded.  `KeyUpdate`:
     /// rotate the read key and answer `update_requested` (RFC 8446 §4.6.3).
-    /// Anything else (a post-handshake CertificateRequest included - we
+    /// Anything else (a post-handshake `CertificateRequest` included - we
     /// never offer `post_handshake_auth`) is `unexpected_message`.
     fn process_post_handshake(&mut self, batch: &[u8]) {
         let mut pos = 0usize;
@@ -1371,7 +1371,7 @@ impl TlsClientSession {
         self.app_keys.read_seq = 0;
     }
 
-    /// Answer a KeyUpdate(update_requested): send KeyUpdate(update_not_requested)
+    /// Answer a `KeyUpdate(update_requested)`: send `KeyUpdate(update_not_requested)`
     /// under the CURRENT write key, then rotate it (RFC 8446 §4.6.3).
     fn send_key_update(&mut self) -> bool {
         let msg = [HS_KEY_UPDATE, 0, 0, 1, 0];
@@ -3344,12 +3344,12 @@ impl TlsClientSession {
     pub(crate) fn test_mark_enc_ext_seen(&mut self) {
         self.seen_enc_ext = true;
     }
-    /// `traffic upd` of a secret (RFC 8446 §7.2), for the KeyUpdate test.
+    /// `traffic upd` of a secret (RFC 8446 §7.2), for the `KeyUpdate` test.
     #[allow(dead_code)]
     pub(crate) fn test_next_secret(ts: &[u8; 32]) -> [u8; 32] {
         hkdf_expand_label(ts, b"traffic upd", b"", 32)
     }
-    /// The server Finished verify_data this session expects after
+    /// The server Finished `verify_data` this session expects after
     /// `tail_len` bytes (the Finished message) are in the transcript.
     #[allow(dead_code)]
     pub(crate) fn test_expected_server_finished(&self, tail_len: usize) -> [u8; 32] {

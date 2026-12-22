@@ -671,7 +671,7 @@ pub fn form(title: &str, fields: &[FieldSpec]) -> Option<alloc::vec::Vec<String>
 
 /// Return the display to the start logo screen when an on-screen agent panel
 /// (Refine picker, form, chooser) closes, rather than a stale panel frame.
-/// 2026-11-04 (operator): this used to draw its own "NexusAI OS" text splash
+/// 2026-11-04 (operator): this used to draw its own "`NexusAI` OS" text splash
 /// ("GUI session closed"), which is not the start logo screen the boot and
 /// every GUI-exit path show; it now draws that logo
 /// (`vga::show_boot_logo_still`, the last frame of the boot animation).

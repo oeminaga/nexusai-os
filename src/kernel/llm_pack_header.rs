@@ -18,10 +18,10 @@
 //!   v3 (variable): v2 header followed by a hash-verified model-card name
 //!   section.
 //!
-//!   v4 (variable): v3 header followed by a 16-byte MoE block (see
+//!   v4 (variable): v3 header followed by a 16-byte `MoE` block (see
 //!   [`MoeHeader`]).  `expert_count == 0` keeps the pack dense; a nonzero
 //!   count turns the FFN sections after the norms into router + per-expert
-//!   tensors (`parse_pack` consumes them only for MoE archs).
+//!   tensors (`parse_pack` consumes them only for `MoE` archs).
 //!
 //! v1 packs continue to load — the parser synthesises a default Llama
 //! `ModelArch` so downstream code (Task 4+) can treat v1 and v2 uniformly.
@@ -45,28 +45,28 @@ pub const PACK_VERSION_V2: u32 = 2;
 /// crc32(name); v3 packs are verified against it at parse time so the
 /// label can never desync from what the packer hashed.
 pub const PACK_VERSION_V3: u32 = 3;
-/// v4 (2026-11-06): a 16-byte MoE block ([`MoeHeader`], 4 × u32) follows the
+/// v4 (2026-11-06): a 16-byte `MoE` block ([`MoeHeader`], 4 × u32) follows the
 /// v3 model-card name section.  `expert_count == 0` is a dense pack; nonzero
-/// declares a block-sparse MoE (first arch: OLMoE-1B-7B) whose FFN weight
+/// declares a block-sparse `MoE` (first arch: OLMoE-1B-7B) whose FFN weight
 /// sections are router + stacked per-expert tensors instead of dense w1/w2/w3.
 pub const PACK_VERSION_V4: u32 = 4;
 pub const PACK_VERSION_MAX: u32 = PACK_VERSION_V4;
 pub const MODEL_CARD_NAME_MAX: usize = 64;
 pub const ARCH_LLAMA: u32 = 1;
 pub const QUANT_Q4_ROW32: u32 = 1;
-/// MoE mixed pack (2026-11-07): every dense section is Q4_0 row-32; the MoE
+/// `MoE` mixed pack (2026-11-07): every dense section is `Q4_0` row-32; the `MoE`
 /// expert stacks (gate/down/up) are Q2S 2-bit superblocks (`llm_q2s`).
-/// Valid only on pack v4 with a MoE header — the engine's `parse_pack`
+/// Valid only on pack v4 with a `MoE` header — the engine's `parse_pack`
 /// rejects the combination otherwise.
 pub const QUANT_MOE_Q2S: u32 = 2;
-/// MoE mixed pack (2026-11-11): expert stacks are Q3S 3-bit superblocks
+/// `MoE` mixed pack (2026-11-11): expert stacks are Q3S 3-bit superblocks
 /// (`llm_q3s`) — half the Q2S quant error, still RAM-resident on the 8 GB
 /// board (pack ~3.1 GiB).  Same v4 + MoE-header restriction.
 pub const QUANT_MOE_Q3S: u32 = 3;
 /// Dense Q8 pack (2026-11-15): every dense body tensor (wq/wk/wv/wo,
 /// w1/w2/w3, an untied classifier) is 8-bit with one f32 scale per 32
 /// weights (`llm_q8`); the embedding follows `ModelArch.reserved` (2 = Q8).
-/// Dense models only — refused on a pack that carries a MoE header.
+/// Dense models only — refused on a pack that carries a `MoE` header.
 pub const QUANT_DENSE_Q8: u32 = 4;
 /// Identity of a pack for everything cached ACROSS loads — KV snapshots, KV
 /// prefix blocks, the prompt cache.  It is the model-card hash, with the
@@ -77,7 +77,7 @@ pub const QUANT_DENSE_Q8: u32 = 4;
 /// `general.name`, a name truncated at 64 bytes).  Cached K/V rows from one
 /// encoding must never be adopted by the other.
 ///
-/// Every pack that existed before Q8 (dense Q4 / MoE, embedding Q4 or F16)
+/// Every pack that existed before Q8 (dense Q4 / `MoE`, embedding Q4 or F16)
 /// keeps `model_card_hash` unchanged, so persisted snapshots and host-baked
 /// KV seeds stay valid.
 pub fn pack_identity_hash(model_card_hash: u32, quant: u32, embed_format: u32) -> u32 {
@@ -96,9 +96,9 @@ pub const HEADER_U32_COUNT: usize = 20;
 pub const HEADER_BYTES_V1: usize = PACK_MAGIC.len() + HEADER_U32_COUNT * 4; // 88
 pub const HEADER_BYTES_V2: usize = HEADER_BYTES_V1 + MODEL_ARCH_U32_COUNT * 4; // 152
 
-/// Number of `u32` words in the v4 MoE block.
+/// Number of `u32` words in the v4 `MoE` block.
 pub const MOE_HEADER_U32_COUNT: usize = 4;
-/// v4 MoE block size in bytes.
+/// v4 `MoE` block size in bytes.
 pub const MOE_HEADER_BYTES: usize = MOE_HEADER_U32_COUNT * 4; // 16
 
 // Compile-time guards against accidental constant drift.
@@ -106,7 +106,7 @@ const _: () = assert!(HEADER_BYTES_V1 == 88, "v1 header size mismatch");
 const _: () = assert!(HEADER_BYTES_V2 == 152, "v2 header size mismatch");
 const _: () = assert!(MOE_HEADER_BYTES == 16, "MoE block size mismatch");
 
-/// v4 MoE block — Mixtral-style block-sparse routing parameters.
+/// v4 `MoE` block — Mixtral-style block-sparse routing parameters.
 ///
 /// Wire layout (16 bytes, immediately after the v3 model-card name section):
 /// `[expert_count u32][expert_used u32][flags u32][reserved u32]`.
@@ -117,7 +117,7 @@ const _: () = assert!(MOE_HEADER_BYTES == 16, "MoE block size mismatch");
 /// `norm_w=false`).  A dense pack carries all zeros.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct MoeHeader {
-    /// Total experts per MoE layer (OLMoE-1B-7B: 64).  0 = dense model.
+    /// Total experts per `MoE` layer (OLMoE-1B-7B: 64).  0 = dense model.
     pub expert_count: u32,
     /// Experts run per token (OLMoE-1B-7B: 8).
     pub expert_used: u32,
@@ -203,7 +203,7 @@ pub struct PackHeader {
     /// v3 model-card name (family label), hash-verified; empty for v1/v2.
     pub family_name: [u8; MODEL_CARD_NAME_MAX],
     pub family_name_len: u8,
-    /// v4 MoE block; `MoeHeader::DENSE` (all zero) for v1..v3 packs.
+    /// v4 `MoE` block; `MoeHeader::DENSE` (all zero) for v1..v3 packs.
     pub moe: MoeHeader,
 }
 
@@ -250,7 +250,7 @@ pub enum HeaderParseError {
     /// v3 model-card name section malformed, or its crc32 does not match
     /// `model_card_hash` (label/hash desync — refuse rather than mislabel).
     BadModelCard,
-    /// v4 MoE block failed `MoeHeader::validate` (dense-but-nonzero,
+    /// v4 `MoE` block failed `MoeHeader::validate` (dense-but-nonzero,
     /// `expert_used` out of range, or reserved/unknown flag bits set).
     InvalidMoeHeader,
 }

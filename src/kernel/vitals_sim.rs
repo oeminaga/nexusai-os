@@ -13,9 +13,9 @@
 //!
 //! Which signals are produced (Review Focus 3): numerics/groups only if the
 //! scenario names them; a wave only if its driver is present (ECG/pleth <-
-//! `hr` or `pr`, abp_wave <- `abp`, co2/resp <- `rr`, EEG <- `bis`, EMG <-
+//! `hr` or `pr`, `abp_wave` <- `abp`, co2/resp <- `rr`, EEG <- `bis`, EMG <-
 //! `tof_ratio`).  Everything else is never published and reads Disconnected,
-//! never 0.  Catalog index == bus slot index (Bus::new keeps catalog order).
+//! never 0.  Catalog index == bus slot index (`Bus::new` keeps catalog order).
 //!
 //! Time: `advance` integrates `now_ms.wrapping_sub(prev)` into a u64 elapsed
 //! counter, so the u32 monotonic wrap (~49.7 days) cannot rewind a scenario.
@@ -82,7 +82,7 @@ pub struct Scenario {
     /// Rows are (analyte, value, flag).
     pub tables: Vec<(String, Vec<Vec<String>>)>,
     /// Frame sources (phase 4): signal id -> style ("us" ultrasound sector,
-    /// "photo" test card; 2026-11-07: "endo_gi" / "endo_uro" scripted scope
+    /// "photo" test card; 2026-11-07: "`endo_gi`" / "`endo_uro`" scripted scope
     /// video).  The sim generates them at 5 fps (scope video: 10 fps, 320x240).
     pub frames: Vec<(String, String)>,
     /// Demo video stream (2026-11-21): `"stream": {"id": <frame id>, "res":
@@ -474,7 +474,7 @@ fn tri(p: i64, c: i64, w: i64, amp: i64) -> i64 {
 }
 
 fn permille(phase: u32) -> i64 {
-    (u64::from(phase) * 1000 >> 32) as i64
+    ((u64::from(phase) * 1000) >> 32) as i64
 }
 
 // ---- wave shapes (value in display units x1000) --------------------------
@@ -650,7 +650,7 @@ struct WaveGen {
     lp: i64,
     /// ECG: this lead's wave amplitudes (uV); unused by the other styles.
     lead: LeadAmp,
-    /// Scenario indices of the signals that drive it (usize::MAX = none).
+    /// Scenario indices of the signals that drive it (`usize::MAX` = none).
     rate_src: usize,
     amp_src: usize,
 }
@@ -1207,7 +1207,7 @@ impl Sim {
                 let rr = sys.max(200);
                 // ms into the cycle, then ms from this cycle's R peak; the
                 // 250 ms before the peak belong to this beat (its P wave).
-                let u = (u64::from(g.phase) * rr as u64 >> 32) as i64;
+                let u = ((u64::from(g.phase) * rr as u64) >> 32) as i64;
                 let d = (u - (rr - PULSE_DELAY_MS) + 250).rem_euclid(rr) - 250;
                 // What a real lead adds to the template: the QRS swings a few
                 // percent with breathing and the baseline wanders with it
@@ -1290,7 +1290,7 @@ impl Sim {
 
 /// One 160x120 grayscale frame.  `us`: a sector scan (fan of rays from top
 /// center, depth-attenuated speckle, a pulsating "vessel" disk).  `photo`: a
-/// test card (bars + a moving block).  Deterministic from (seed, frame_no).
+/// test card (bars + a moving block).  Deterministic from (seed, `frame_no`).
 fn synth_frame(buf: &mut [u8], us: bool, frame_no: u32, seed: u32) {
     let (w, h) = (160usize, 120usize);
     // Speckle hash: position + frame (speckle moves slowly).
@@ -1306,7 +1306,7 @@ fn synth_frame(buf: &mut [u8], us: bool, frame_no: u32, seed: u32) {
         (v >> 8) & 0x3f
     };
     // Vessel pulse: ~72 bpm at 5 fps -> period ~4 frames.
-    let pulse = ((frame_no % 5) as i64 * 1000 / 5) as i64;
+    let pulse = (i64::from(frame_no % 5) * 1000 / 5) as i64;
     let vessel_r2 = (400 + hump(pulse, 200, 300, 200)) as usize;
     for y in 0..h {
         for x in 0..w {

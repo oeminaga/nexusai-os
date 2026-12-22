@@ -104,15 +104,15 @@ pub const BOARD_PLANNER_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_PLANNER_BLOB_LBA"
 pub const BOARD_PLANNER_BLOB_PATH: &str =
     concat!("disk-blob:", env!("NEXUSAI_LLM_PLANNER_BLOB_LBA"));
 
-/// Optional MoE slot (2026-11-06, unified image): when the image build bakes
+/// Optional `MoE` slot (2026-11-06, unified image): when the image build bakes
 /// `NEXUSAI_LLM_MOE_BLOB_LBA` (image-orangepi-5b-moe), the board boot
-/// registers the MoE pack as slot 2 — REGISTERED, never auto-selected; the
+/// registers the `MoE` pack as slot 2 — REGISTERED, never auto-selected; the
 /// operator picks it explicitly (`llm model select 2`).  Empty string on
-/// every image that carries no MoE pack.
+/// every image that carries no `MoE` pack.
 pub const BOARD_MOE_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_MOE_BLOB_LBA");
 pub const BOARD_MOE_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_MOE_BLOB_LBA"));
 
-/// Optional second/third MoE slots (2026-11-11): the moe image variants
+/// Optional second/third `MoE` slots (2026-11-11): the moe image variants
 /// stage the Q3S pack as slot 3 and the Q4 pack as slot 4 alongside the
 /// Q2S slot-2 default — all REGISTERED, none auto-selected.
 /// Optional CODER slot (2026-11-29): when the image build bakes
@@ -2033,10 +2033,10 @@ const PIECE_FLAG_SPECIAL: u16 = 0x0001;
 enum TensorFormat {
     Q4_0 = 0,
     F16 = 1,
-    /// 2-bit superblock (MoE expert stacks only; `llm_q2s`, pack quant
+    /// 2-bit superblock (`MoE` expert stacks only; `llm_q2s`, pack quant
     /// field `QUANT_MOE_Q2S`, 2026-11-07).
     Q2S = 2,
-    /// 3-bit superblock (MoE expert stacks only; `llm_q3s`, pack quant
+    /// 3-bit superblock (`MoE` expert stacks only; `llm_q3s`, pack quant
     /// field `QUANT_MOE_Q3S`, 2026-11-11).
     Q3S = 3,
     /// 8-bit dense rows (`llm_q8`, pack quant field `QUANT_DENSE_Q8`,
@@ -2092,7 +2092,7 @@ struct LlamaConfig {
     /// `scale = max_pos / orig_max_pos`.  Multiplied into (cos, sin)
     /// inside `apply_rope`.  Defaults to 1.0 (no scaling) for non-Phi.
     rope_attn_factor: f32,
-    /// Pack v4 MoE routing parameters (`MoeHeader::DENSE` for every dense
+    /// Pack v4 `MoE` routing parameters (`MoeHeader::DENSE` for every dense
     /// pack).  When `moe.is_moe()` the per-layer FFN is router + top-k
     /// experts and `hidden_dim` is the PER-EXPERT FFN width; the dense
     /// `w1/w2/w3` tensors are absent from the pack.
@@ -2190,7 +2190,7 @@ struct Workspace {
     /// closure at the parse-workspace site.
     key_cache: Vec<f32>,
     value_cache: Vec<f32>,
-    /// MoE scratch (pack v4 / OLMoE; empty on dense packs): router logit row
+    /// `MoE` scratch (pack v4 / `OLMoE`; empty on dense packs): router logit row
     /// (`expert_count`), the selected top-k routes (`expert_used`), and the
     /// per-expert down-projection output (`dim`) that gets weight-accumulated
     /// into `xb2`.  Kept out of `hb`/`hb2` so the dense FFN buffers stay
@@ -2198,13 +2198,13 @@ struct Workspace {
     moe_router_logits: Vec<f32>,
     moe_routes: Vec<crate::kernel::llm_moe::MoeRoute>,
     moe_expert_out: Vec<f32>,
-    /// Fused [gate | up] output (`2 * hidden_dim`, MoE only) — see the
+    /// Fused [gate | up] output (`2 * hidden_dim`, `MoE` only) — see the
     /// construction-site note.
     moe_gateup_out: Vec<f32>,
 }
 
-/// MoE routed-FFN prefill tile workspace (2026-11-12, see `moe_ffn_tile`).
-/// Lazily allocated on the first MoE tile; every allocation is fallible and
+/// `MoE` routed-FFN prefill tile workspace (2026-11-12, see `moe_ffn_tile`).
+/// Lazily allocated on the first `MoE` tile; every allocation is fallible and
 /// any failure just keeps the serial GEMV prefill (slower, never wrong).
 struct MoeTileWorkspace {
     m: usize,
@@ -2488,9 +2488,9 @@ struct LlamaWeights {
 }
 
 /// Zero-row `QuantTensor` placeholder for tensor slots a pack does not
-/// carry (dense w1/w2/w3 on MoE packs, the MoE tensors on dense packs).
+/// carry (dense w1/w2/w3 on `MoE` packs, the `MoE` tensors on dense packs).
 /// `cpu_prefill_m` / `cpu_prefill_plan` reject `cols == 0`, which is what
-/// keeps the dense-only batched prefill off MoE models.
+/// keeps the dense-only batched prefill off `MoE` models.
 const EMPTY_TENSOR: QuantTensor = QuantTensor {
     rows: 0,
     cols: 0,
@@ -2514,7 +2514,7 @@ struct LoadedModel {
     /// allocation failure leaves it `None` and the tile falls back to the
     /// M=1 GEMV loop (no partial state — the fallback is byte-identical).
     batched_ws: Option<Box<BatchedTileWorkspace>>,
-    /// MoE routed-FFN tile workspace (2026-11-12, `moe_ffn_tile`) — same
+    /// `MoE` routed-FFN tile workspace (2026-11-12, `moe_ffn_tile`) — same
     /// lazy/fallible discipline as `batched_ws`.
     moe_ws: Option<Box<MoeTileWorkspace>>,
     /// KV-cache prompt prefix: the token ids whose KV rows (positions
@@ -2980,12 +2980,12 @@ impl DiskBlobWeightSource {
     }
 
     /// Pre-fill the resident-if-fits window in 4-MiB slices, emitting
-    /// True when the pack header declares a block-sparse MoE model.  Used by
-    /// the residency carve-out (2026-11-06): a MoE pack is the ONLY class
+    /// True when the pack header declares a block-sparse `MoE` model.  Used by
+    /// the residency carve-out (2026-11-06): a `MoE` pack is the ONLY class
     /// allowed to page under the require-resident policy — the 2026-08-23
     /// incident was a DENSE pack that fit but silently paged at 0.14 tok/s,
     /// while OLMoE-1B-7B (4.03 GiB) can NEVER be resident on an 8 GB board's
-    /// 4.00 GiB high-DRAM window, so refusal would make MoE unloadable
+    /// 4.00 GiB high-DRAM window, so refusal would make `MoE` unloadable
     /// rather than protected.  The console notice stays loud either way.
     fn header_is_moe(&mut self) -> bool {
         match parse_pack_header_from_source(self) {
@@ -3302,13 +3302,13 @@ impl DiskBlobWeightSource {
     }
 }
 
-/// Staged int8 weights for ONE MoE expert slice (pack v4, 2026-11-06).
+/// Staged int8 weights for ONE `MoE` expert slice (pack v4, 2026-11-06).
 /// Unlike `Int8WeightEntry` (uncapped, dense-model-convergent), these live
 /// under the `ExpertStageLru` byte budget: the LRU admits/evicts and the
 /// kernel drops the evicted entry — its staged `Vec` frees back to the
-/// MODEL_HEAP on removal.
+/// `MODEL_HEAP` on removal.
 ///
-/// 2026-11-09: the staged bytes moved OFF the DMA buffer into a MODEL_HEAP
+/// 2026-11-09: the staged bytes moved OFF the DMA buffer into a `MODEL_HEAP`
 /// `Vec` (`moe_q4_slice_alloc`).  Board find: the per-token expert working
 /// set is ~800 MiB but the low bump heap (never shrinks) can't hold the
 /// staging — the 256 MiB LRU thrashed to ~0% hits and every slice re-staged
@@ -3322,7 +3322,7 @@ struct MoeExpertInt8Entry {
     rows: usize,
     cols: usize,
     /// Native TILED int8 weights in the high heap (genuinely freed on
-    /// eviction, unlike a bump-heap DmaBuffer).
+    /// eviction, unlike a bump-heap `DmaBuffer`).
     bytes: Vec<u8>,
     w_scale: Vec<f32>, // per-row scale, len = rows
     /// Zero-copy NPU-domain map of `bytes` (2026-11-09, see
@@ -3339,7 +3339,7 @@ fn moe_expert_unmap(e: &MoeExpertInt8Entry) {
     }
 }
 
-/// Stage/serve failure triage for the MoE expert int8 path (2026-11-10).
+/// Stage/serve failure triage for the `MoE` expert int8 path (2026-11-10).
 /// Board symptom that justified them: `npu moe-experts` showed misses ≫
 /// resident entries with zero evictions — slices staged-or-failed silently
 /// and the failure class was invisible.  Counted here, printed by
@@ -3384,7 +3384,7 @@ fn moe_stage_note_alloc_fail(need: usize) {
     }
 }
 
-/// The single reused low-heap bounce buffer for MoE expert dispatch
+/// The single reused low-heap bounce buffer for `MoE` expert dispatch
 /// (2026-11-09): grow-only, one per boot; each dispatch copies the staged
 /// slice in and `sync_to_device()`s.  Dispatch is synchronous, so one buffer
 /// serialises fine.
@@ -3394,7 +3394,7 @@ static MOE_NPU_BOUNCE: spin::Mutex<Option<crate::drivers::rknpu::mem::DmaBuffer>
 /// Copy staged high-heap int8 bytes into the low-heap bounce DMA buffer,
 /// growing it when a bigger slice arrives (the old buffer leaks into the
 /// bump heap — acceptable: grow-only converges after the first up/down
-/// slice, ~2 MiB on OLMoE).  Returns the `(iova, payload_len)` pair for the
+/// slice, ~2 MiB on `OLMoE`).  Returns the `(iova, payload_len)` pair for the
 /// dispatch's `weights_dma`.  None on alloc failure — the caller falls back
 /// to CPU for this call without latching the NPU path.
 fn moe_npu_bounce_load(bytes: &[u8]) -> Option<(u32, usize)> {
@@ -3412,15 +3412,15 @@ fn moe_npu_bounce_load(bytes: &[u8]) -> Option<(u32, usize)> {
     Some((bounce.iova(), need))
 }
 
-/// Raw Q4 pack bytes for ONE MoE expert slice (streamed-residency cache,
-/// 2026-11-07).  Motivation, board-measured on DigiCyst (OLMoE-1B-7B,
+/// Raw Q4 pack bytes for ONE `MoE` expert slice (streamed-residency cache,
+/// 2026-11-07).  Motivation, board-measured on `DigiCyst` (OLMoE-1B-7B,
 /// 4.03 GiB pack, 8 GiB board): a streamed pack makes `as_full_slice()`
 /// return None, so every expert matvec fell to `dot_q4_row` — scalar,
 /// no SIMD, no worker fan-out, one 256 KiB window refill per ~248 rows —
 /// at 14.4 s/token.  The whole pack can never be resident (it exceeds the
 /// 4.00 GiB high-DRAM window), but the EXPERT WORKING SET can: slices are
 /// ~1 MiB of Q4 and routing reuses them, so a budget-bounded LRU in the
-/// high MODEL_HEAP serves repeats from RAM through the fast parallel SDOT
+/// high `MODEL_HEAP` serves repeats from RAM through the fast parallel SDOT
 /// kernels.  Keys are absolute pack byte offsets; the cache is live-slot
 /// only (the planner is dense) and cleared on model unload so keys can
 /// never alias across models.  Unlike the int8 staging cache these entries
@@ -3431,7 +3431,7 @@ struct MoeQ4SliceEntry {
     bytes: Vec<u8>,
 }
 
-/// Allocate one Q4 slice buffer from the high MODEL_HEAP (genuinely freed
+/// Allocate one Q4 slice buffer from the high `MODEL_HEAP` (genuinely freed
 /// on eviction) when it is initialized — RK3588 board images with the
 /// `npu-high-dram-model-heap` feature.  Falls back to the global heap
 /// (QEMU virt, host tests) where no high window exists.
@@ -3476,7 +3476,7 @@ fn moe_int8_stage_alloc(len: usize) -> Option<Vec<u8>> {
 /// The page-aligned base inside a [`moe_int8_stage_alloc`] allocation (the
 /// slack guarantees at least `len` bytes from here).  The NPU-domain
 /// zero-copy map then dispatches at page offset 0 — the same base
-/// alignment the dense staged DmaBuffers always had.
+/// alignment the dense staged `DmaBuffers` always had.
 fn page_aligned_ptr(v: &[u8]) -> *mut u8 {
     let p = v.as_ptr() as usize;
     ((p + 0xFFF) & !0xFFF) as *mut u8
@@ -3653,7 +3653,7 @@ static NPU_INT8_SMOOTH: core::sync::atomic::AtomicBool = core::sync::atomic::Ato
 /// every dense int8 consumer of a staged entry: the decode dispatches
 /// (single matvec, fused QKV, fused FFN gate/up) and the prefill tiles
 /// (batched NPU GEMM and the CPU int8 twin, `apply_tile_residuals`).
-/// Ignored while SmoothQuant is on (its weight fold changes what an
+/// Ignored while `SmoothQuant` is on (its weight fold changes what an
 /// outlier is).
 static NPU_INT8_OUTLIER: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
@@ -3664,7 +3664,7 @@ static OUTLIER_RESIDUALS_STAGED: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
 /// CPU batched prefill (2026-10-31): `llm prefill-cpu on|off`.  DEFAULT ON (2026-11-01).  When ON and
-/// the pack is fully resident Q4_0, prompt prefill runs in tiles of
+/// the pack is fully resident `Q4_0`, prompt prefill runs in tiles of
 /// `CPU_PREFILL_TILE` tokens through `q4_gemm` (weights decoded once per
 /// tile, row tiles fanned across the `llm_workers` pool) instead of the
 /// token-serial M=1 GEMV loop.  The numeric path differs from the NPU W8A8
@@ -3699,18 +3699,18 @@ static OUTLIER_RESIDUALS_STAGED: core::sync::atomic::AtomicU64 =
 static CPU_PREFILL_BATCH: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(true);
 
-/// MoE prefill attention in the NPU decode family (2026-11-15):
-/// `llm prefill-cpu moe-twin on|off`, DEFAULT ON (board 2026-11-15, below).  A MoE prompt is
+/// `MoE` prefill attention in the NPU decode family (2026-11-15):
+/// `llm prefill-cpu moe-twin on|off`, DEFAULT ON (board 2026-11-15, below).  A `MoE` prompt is
 /// prefilled by the routed CPU tile whose attention GEMMs read the 4-bit
 /// pack (`TileMode::CpuQ4`), while the decode runs attention on the NPU in
 /// W8A8 — the family split that cost the dense models answer quality until
-/// the int8 twin (2026-11-01).  ON: the MoE tile takes `CpuInt8Twin` for its
+/// the int8 twin (2026-11-01).  ON: the `MoE` tile takes `CpuInt8Twin` for its
 /// fused-QKV and wo GEMMs (the staged int8 caches the decode dispatches)
 /// and keeps `moe_ffn_tile` for the experts.  Only when the decode attention
 /// really is on the NPU and every layer's entries are staged in the exact
 /// layout (`moe_tile_twin_ready`); otherwise the Q4 tile, as before.
 /// QEMU has no NPU, so this is board-verified only.  Board 2026-11-15
-/// (Orange Pi 5B, OLMoE Q2S, one run per mode): the twin engaged, a
+/// (Orange Pi 5B, `OLMoE` Q2S, one run per mode): the twin engaged, a
 /// 46-token prefill went 3078 -> 2783 ms and the decoded text was unchanged;
 /// default flipped ON by operator decision on that evidence.  Kill switch:
 /// `llm prefill-cpu moe-twin off`.
@@ -3720,7 +3720,7 @@ pub fn moe_tile_twin_enabled() -> bool {
     MOE_TILE_TWIN.load(Ordering::Relaxed)
 }
 
-/// Flip the MoE tile attention family.  Rows prefilled under one family
+/// Flip the `MoE` tile attention family.  Rows prefilled under one family
 /// must not be reused under the other: drops the KV prefix stores, the live
 /// KV prefix and the prompt cache.  False when an inference is running.
 pub fn set_moe_tile_twin(enabled: bool) -> bool {
@@ -3779,7 +3779,7 @@ enum TileMode {
     /// native int8 weights + per-tensor activation quant + exact i32 dot +
     /// dispatcher dequant order the RKNPU2 W8A8 decode uses, so prefill K/V
     /// and decode queries share ONE numeric family on the board.  Board
-    /// 2026-10-31: mixing CpuQ4 prefill with NPU decode cost the 0.5B
+    /// 2026-10-31: mixing `CpuQ4` prefill with NPU decode cost the 0.5B
     /// planner 2 of 6 bench passes; this mode is the fix.  Gate:
     /// `llm prefill-cpu selftest` (bitwise K/V vs the NPU M=1 path).
     CpuInt8Twin,
@@ -3861,7 +3861,7 @@ const CPU_INT8_TILE_ROWS: usize = 128;
 const TILE_ATTN_SUB_BATCH: usize = 32;
 
 /// Tokens per attention pool job of a tile (`npu prefill-batch attn <n>`,
-/// RAM-only, 1..=TILE_ATTN_SUB_BATCH).  2026-12-05: with the scratch sized
+/// RAM-only, `1..=TILE_ATTN_SUB_BATCH`).  2026-12-05: with the scratch sized
 /// for 8 tokens a 93-token NPU tile published 12 attention jobs per layer;
 /// 32 makes that 3.  The per-token scratch is sized for the maximum, so any
 /// value in range is legal; results are bit-identical (units are independent).
@@ -3878,7 +3878,7 @@ pub fn set_tile_attn_sub_batch(n: usize) {
 }
 
 /// Tokens that share one K/V position block inside a tile's attention pool
-/// job (`npu prefill-batch attn-block <n>`, RAM-only, 0..=TILE_ATTN_TOK_BLOCK_MAX;
+/// job (`npu prefill-batch attn-block <n>`, RAM-only, `0..=TILE_ATTN_TOK_BLOCK_MAX`;
 /// 0 or 1 = the previous one-token-per-job units).
 ///
 /// Board 2026-12-05 (5B, Qwen2.5-1.5B, batched NPU prefill): attention was
@@ -3888,7 +3888,7 @@ pub fn set_tile_attn_sub_batch(n: usize) {
 /// its whole V prefix by itself (355 KiB each at position 694), so a tile
 /// pulled the same rows out of L2/L3 once per token.  With a token block the
 /// job walks the positions in `ATTN_TOK_BLOCK_POS` blocks (32 KiB of K or V
-/// at head_size 128) and runs every token of the block over each one while
+/// at `head_size` 128) and runs every token of the block over each one while
 /// it is L1-resident.  Loop interchange only - see `tile_attn_block_unit`
 /// for the bit-identity argument.  Default 4, UNMEASURED on silicon.
 static TILE_ATTN_TOK_BLOCK: core::sync::atomic::AtomicUsize =
@@ -4074,7 +4074,7 @@ fn cpu_batched_gemm(
     !ctx.failed.load(core::sync::atomic::Ordering::Acquire)
 }
 
-/// Pooled row fan-out for the MoE expert Q2S/Q3S fused GEMM (2026-11-12):
+/// Pooled row fan-out for the `MoE` expert Q2S/Q3S fused GEMM (2026-11-12):
 /// `moe_ffn_tile` otherwise ran every expert's gate/up/down GEMM on ONE
 /// core while the serial path fans each matvec across the worker pool —
 /// the QEMU A/B measured the single-core tile SLOWER than serial prefill.
@@ -4149,7 +4149,7 @@ unsafe fn moe_qs_gemm_tile_kernel(ctx: *const (), start: usize, end: usize) {
     }
 }
 
-/// One MoE expert projection GEMM for a prefill tile: `out[t*row_count + r]
+/// One `MoE` expert projection GEMM for a prefill tile: `out[t*row_count + r]
 /// = W[r] · x_t` for the `m` gathered tokens, pooled over rows.  Falls back
 /// to this core when the pool declines.  Returns false on any geometry miss
 /// (caller aborts the tile into the serial GEMV redo).
@@ -4354,7 +4354,7 @@ pub fn npu_int8_outlier_enabled() -> bool {
 }
 
 /// The operator's `llm quant outlier` setting (may be on but ineffective
-/// while SmoothQuant is on).
+/// while `SmoothQuant` is on).
 pub fn npu_int8_outlier_setting() -> bool {
     NPU_INT8_OUTLIER.load(Ordering::Relaxed)
 }
@@ -5031,7 +5031,7 @@ struct PlannerPark {
     fused_gate_up_int8_weight_cache: Vec<FusedGateUpInt8WeightEntry>,
     int4_weight_cache: Vec<Int4WeightEntry>,
     int4_native_weight_cache: Vec<Int4WeightEntry>,
-    /// MoE expert-slice staging (pack v4): parks with the slot so cache keys
+    /// `MoE` expert-slice staging (pack v4): parks with the slot so cache keys
     /// (pack byte offsets) can never alias across primary/planner models.
     moe_expert_int8_cache: Vec<MoeExpertInt8Entry>,
     moe_expert_lru: crate::kernel::llm_moe_cache::ExpertStageLru,
@@ -5301,12 +5301,12 @@ struct EngineState {
     int4_native_weight_cache: Vec<Int4WeightEntry>,
     /// Scratch for the W4A4 path's linear-k packed INT4 activations (cols/2).
     int4_input_packed: Vec<u8>,
-    /// MoE expert-slice int8 staging under the LRU byte budget (pack v4).
+    /// `MoE` expert-slice int8 staging under the LRU byte budget (pack v4).
     moe_expert_int8_cache: Vec<MoeExpertInt8Entry>,
     moe_expert_lru: crate::kernel::llm_moe_cache::ExpertStageLru,
-    /// MoE raw-Q4 expert-slice RAM cache (2026-11-07, see `MoeQ4SliceEntry`).
+    /// `MoE` raw-Q4 expert-slice RAM cache (2026-11-07, see `MoeQ4SliceEntry`).
     /// Live-slot only — NOT parked: the planner is dense and never runs the
-    /// MoE FFN, and keeping the primary's hot experts resident across a
+    /// `MoE` FFN, and keeping the primary's hot experts resident across a
     /// planner round-trip is exactly what the cache is for.  Cleared on
     /// model unload so absolute-offset keys never alias across models.
     moe_q4_slice_cache: Vec<MoeQ4SliceEntry>,
@@ -5759,7 +5759,7 @@ fn f16_tensor_view(
     Ok(tensor)
 }
 
-/// Reserve storage for a Q2S 2-bit superblock tensor (MoE expert stacks,
+/// Reserve storage for a Q2S 2-bit superblock tensor (`MoE` expert stacks,
 /// `QUANT_MOE_Q2S` packs, 2026-11-07).  Same reservation arithmetic as
 /// `q4_tensor_view`; the width must be a whole number of 256-value
 /// superblocks (`llm_q2s::row_bytes` refuses otherwise).
@@ -7197,7 +7197,7 @@ unsafe fn matvec_q4_sdot_direct(
 
 /// 4-row SDOT Q4 matvec (2026-11-17, decode-speed plan phase 5 step 1).
 ///
-/// Board 2026-11-17 (Orange Pi 5B, after the sclk_dsu fix): CPU-only decode
+/// Board 2026-11-17 (Orange Pi 5B, after the `sclk_dsu` fix): CPU-only decode
 /// spent 91% of each token in the Q4 matvecs and pulled 11.4 GB/s of weights
 /// against a 22.5 GB/s DRAM ceiling, i.e. the reference kernel was
 /// compute-bound at about 1.6 weight bytes per cycle per A76.  Its cost per
@@ -7218,7 +7218,7 @@ unsafe fn matvec_q4_sdot_direct(
 ///
 /// Bit-exactness: the integer block total is exact in both kernels, and the
 /// float steps are the same three IEEE operations per block in the same
-/// order per row -- (total as f32) * weight_scale, * input_scale, then
+/// order per row -- (total as f32) * `weight_scale`, * `input_scale`, then
 /// added to the row accumulator.  So every output equals the reference
 /// kernel's bit for bit; `sdot_kernel_selftest` checks exactly that and the
 /// pool parity probe stays meaningful.  Rows left over after the groups of
@@ -7354,7 +7354,7 @@ unsafe fn matvec_q4_sdot_x4(
 /// Bit-compare the 4-row kernel against the reference on synthetic packs
 /// (no model needed): several widths, a row count that leaves a tail, and
 /// a non-zero row start.  Returns `(outputs compared, mismatches)`, or
-/// `None` when the CPU has no FEAT_DotProd or the scratch allocation fails.
+/// `None` when the CPU has no `FEAT_DotProd` or the scratch allocation fails.
 pub fn sdot_kernel_selftest() -> Option<(usize, usize)> {
     #[cfg(target_arch = "aarch64")]
     {
@@ -8243,7 +8243,7 @@ pub fn set_moe_cpu_batch(on: bool) {
     }
 }
 
-/// MoE prefill-tile layers whose routed experts ran as two pooled
+/// `MoE` prefill-tile layers whose routed experts ran as two pooled
 /// dispatches (`moe_tile_batch_experts`) since boot.
 static MOE_TILE_BATCH_LAYERS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
@@ -8361,7 +8361,7 @@ fn moe_tile_batch_run(ctx: &MoeTileBatchCtx, total: usize) -> bool {
 
 /// Buffers for one batched prefill-tile layer, indexed by (token, expert)
 /// PAIR in expert order: at most `m * k` pairs (512 for a 64-token tile of
-/// an 8-routed model, about 10 MiB for OLMoE).  One global set — inference
+/// an 8-routed model, about 10 MiB for `OLMoE`).  One global set — inference
 /// is serialized by `InferGuard`; released with the tile workspace.
 struct MoeTileBatchScratch {
     pair_tok: Vec<u16>,
@@ -8419,7 +8419,7 @@ fn moe_tile_grow<T: Clone>(v: &mut Vec<T>, n: usize, fill: T) -> bool {
     true
 }
 
-/// Geometry of one MoE layer's expert stacks for `moe_tile_batch_experts`.
+/// Geometry of one `MoE` layer's expert stacks for `moe_tile_batch_experts`.
 #[derive(Copy, Clone)]
 struct MoeTileBatchGeom {
     m: usize,
@@ -8667,7 +8667,7 @@ fn moe_tile_batch_experts(
     true
 }
 
-/// MoE layers served by the batched CPU expert path since boot.
+/// `MoE` layers served by the batched CPU expert path since boot.
 pub fn moe_cpu_batch_layers() -> u64 {
     MOE_CPU_BATCH_LAYERS.load(Ordering::Relaxed)
 }
@@ -8804,7 +8804,7 @@ static MOE_CPU_BATCH_SCRATCH: spin::Mutex<(
     Vec::new(),
 ));
 
-/// One MoE layer's routed-expert FFN on the CPU as two pooled dispatches.
+/// One `MoE` layer's routed-expert FFN on the CPU as two pooled dispatches.
 /// Adds `route.weight * expert_out` into `acc[..dim]` and returns true; on
 /// ANY decline (knob off, no dotprod, pack not resident, expert stacks not
 /// Q2S/Q3S, geometry) returns false with `acc` untouched and the caller
@@ -9436,9 +9436,9 @@ pub const PHASE_FWD: usize = 9;
 pub const PHASE_MV: usize = 10;
 pub const PHASE_ACT: usize = 11;
 pub const PHASE_PROG: usize = 12;
-/// `moe` (2026-11-18) = the batched CPU expert FFN of a MoE layer
-/// (`moe_layer_cpu_batch`: input quantize, two pooled jobs, SwiGLU, the
-/// weighted sum).  Board that day: OLMoE Q2S spent 82% of a token outside
+/// `moe` (2026-11-18) = the batched CPU expert FFN of a `MoE` layer
+/// (`moe_layer_cpu_batch`: input quantize, two pooled jobs, `SwiGLU`, the
+/// weighted sum).  Board that day: `OLMoE` Q2S spent 82% of a token outside
 /// every other bucket, all of it here.
 pub const PHASE_MOE: usize = 13;
 pub const PHASE_COUNT: usize = 14;
@@ -9966,7 +9966,7 @@ pub fn attn_force_serial() -> bool {
     ATTN_FORCE_SERIAL.load(core::sync::atomic::Ordering::Acquire)
 }
 
-/// MoE expert-FFN routing mode (pack v4 / `OLMoE`, 2026-11-06).  DEFAULT OFF
+/// `MoE` expert-FFN routing mode (pack v4 / `OLMoE`, 2026-11-06).  DEFAULT OFF
 /// — the CPU SDOT path streams only the active experts per token and is the
 /// measured sane default.  Mode 1 (`npu moe-experts on`) dispatches expert
 /// gate/up/down matvecs on the NPU from the staged int8 LRU (bouncing each
@@ -9974,7 +9974,7 @@ pub fn attn_force_serial() -> bool {
 /// copy tax).  Mode 2 (`npu moe-experts cpu`, 2026-11-09) serves the SAME
 /// staged int8 slices with the parallel CPU SDOT GEMV
 /// (`int8_gemm::gemm_native_sdot`, bit-exact twin of the NPU M=1 result)
-/// straight from the MODEL_HEAP — no copy, no dispatch, and it runs where
+/// straight from the `MODEL_HEAP` — no copy, no dispatch, and it runs where
 /// no NPU exists (QEMU).  The cache is BOUNDED by
 /// `MOE_EXPERT_STAGE_BUDGET_BYTES` with LRU eviction (`llm_moe_cache`),
 /// because routing visits layers×experts×3 slices (3072 on OLMoE-1B-7B ≈
@@ -10133,7 +10133,7 @@ pub fn moe_q4_slice_budget_bytes() -> usize {
 }
 
 /// `llm moe-cache <mb>`: resize the live slot's Q4 slice LRU, evicting
-/// LRU-first (eviction drops the MODEL_HEAP buffer, which genuinely frees).
+/// LRU-first (eviction drops the `MODEL_HEAP` buffer, which genuinely frees).
 /// SOC 2 CC8.1 `ConfigChange` audit row, matching the other cache knobs.
 pub fn set_moe_q4_slice_budget_mb(mb: u32) -> bool {
     let Ok(_guard) = InferGuard::acquire() else {
@@ -11331,7 +11331,7 @@ fn tile_head_ctx(ctx: &TileAttnCtx, mi: usize) -> AttnHeadCtx {
 /// `[lower, pos]` (legal for any range, see that fn), softmax runs only
 /// after the token's whole row is written, and the output accumulates
 /// through `attn_group_axpy_range` over the same ascending ranges.  Tokens
-/// never share an att / q_scaled / xb row (per-token stride).
+/// never share an att / `q_scaled` / xb row (per-token stride).
 /// Host test `tok_block_matches_per_token` mirrors this walk.
 fn tile_attn_block_unit(ctx: &TileAttnCtx, unit: usize) {
     let blk = unit / ctx.units_per_tok;
@@ -11473,7 +11473,7 @@ fn tile_act_quant_row(ctx: &TileActQuantCtx, mi: usize) -> bool {
 }
 
 /// Per-token step of a batched tile between the QKV GEMM and attention:
-/// biases, QK-norm, RoPE, the K/V cache write and the attention-output zero.
+/// biases, QK-norm, `RoPE`, the K/V cache write and the attention-output zero.
 /// The body is the former inline loop of `forward_tile_batched`, moved here
 /// unchanged so the rows can fan over the worker pool (2026-12-05: 25 ms of a
 /// 414 ms 92-token NPU-tile prefill ran this serially on the dispatching
@@ -12824,13 +12824,13 @@ struct MatvecOffload<'a> {
     int4_weight_cache: &'a mut Vec<Int4WeightEntry>,
     int4_native_weight_cache: &'a mut Vec<Int4WeightEntry>,
     int4_input_packed: &'a mut Vec<u8>,
-    /// MoE expert-slice staging under the LRU byte budget (pack v4,
+    /// `MoE` expert-slice staging under the LRU byte budget (pack v4,
     /// 2026-11-06).  Parks/swaps with the slot like the dense caches.
     moe_expert_int8_cache: &'a mut Vec<MoeExpertInt8Entry>,
     moe_expert_lru: &'a mut crate::kernel::llm_moe_cache::ExpertStageLru,
-    /// MoE raw-Q4 expert-slice RAM cache (2026-11-07, see
+    /// `MoE` raw-Q4 expert-slice RAM cache (2026-11-07, see
     /// `MoeQ4SliceEntry`): streamed-MoE decode serves repeat expert slices
-    /// from MODEL_HEAP through the fast SDOT kernels.  Live-slot only.
+    /// from `MODEL_HEAP` through the fast SDOT kernels.  Live-slot only.
     moe_q4_slice_cache: &'a mut Vec<MoeQ4SliceEntry>,
     moe_q4_slice_lru: &'a mut crate::kernel::llm_moe_cache::ExpertStageLru,
 }
@@ -14377,12 +14377,12 @@ impl MatvecOffload<'_> {
         }
     }
 
-    /// MoE expert-slice INT8 NPU offload (pack v4, 2026-11-06).  Same
+    /// `MoE` expert-slice INT8 NPU offload (pack v4, 2026-11-06).  Same
     /// stage-then-dispatch flow as `run_int8`, but the weight cache is the
-    /// per-slot `ExpertStageLru` — BOUNDED, with LRU eviction — because MoE
+    /// per-slot `ExpertStageLru` — BOUNDED, with LRU eviction — because `MoE`
     /// routing visits layers×experts×3 slices (3072 on OLMoE-1B-7B ≈ 6 GiB
     /// int8) and the dense caches' unbounded growth is fatal there.  No
-    /// SmoothQuant on this path: calibration assumes a stable per-slice
+    /// `SmoothQuant` on this path: calibration assumes a stable per-slice
     /// activation stream, which top-k routing deliberately violates.
     ///
     /// Returns true iff the staged int8 path produced the matvec (NPU in
@@ -14598,10 +14598,10 @@ impl MatvecOffload<'_> {
         Some((iova0 + off, len))
     }
 
-    /// One MoE layer's routed-expert FFN as TWO stacked NPU calls
+    /// One `MoE` layer's routed-expert FFN as TWO stacked NPU calls
     /// (`npu moe-experts stack`, mode 3, 2026-11-15): every routed expert's
     /// fused gate+up slice against the shared activation `x`, then every
-    /// expert's down slice against its own SwiGLU output.  Adds
+    /// expert's down slice against its own `SwiGLU` output.  Adds
     /// `route.weight * expert_out` into `acc[..dim]`.
     ///
     /// Numerics are the single-task NPU path's (mode 1), bit for bit: same
@@ -14805,7 +14805,7 @@ impl MatvecOffload<'_> {
     /// (2026-11-09): mode 1 bounces the bytes into the single low-heap DMA
     /// buffer and dispatches on the NPU; mode 2 runs the bit-exact CPU twin
     /// GEMV (`int8_gemm::gemm_native_sdot` via `cpu_int8_twin_gemm`,
-    /// worker-pool parallel) straight from the MODEL_HEAP bytes — no copy,
+    /// worker-pool parallel) straight from the `MODEL_HEAP` bytes — no copy,
     /// no dispatch, no hardware requirement.  False = caller's CPU fallback.
     fn moe_expert_serve_staged(&mut self, idx: usize, input: &[f32], out: &mut [f32]) -> bool {
         let (rows, cols) = {
@@ -14904,10 +14904,10 @@ impl MatvecOffload<'_> {
         }
     }
 
-    /// Fused gate+up MoE expert slice (2026-11-09): stages BOTH projections
+    /// Fused gate+up `MoE` expert slice (2026-11-09): stages BOTH projections
     /// of one expert as a single 2*proj-row int8 entry and serves it with
     /// ONE call.  The per-call fixed cost (NPU dispatch programming or the
-    /// worker-pool round-trip, ~0.8 ms measured on the board) is the MoE
+    /// worker-pool round-trip, ~0.8 ms measured on the board) is the `MoE`
     /// decode wall at 384 calls/token; fusing cuts it to 256.
     ///
     /// The fused entry keys on the gate slice's pack offset with bit 63 set
@@ -15111,11 +15111,11 @@ impl MatvecOffload<'_> {
         }
     }
 
-    /// CPU matvec for one MoE expert slice through the raw-Q4 slice cache
+    /// CPU matvec for one `MoE` expert slice through the raw-Q4 slice cache
     /// (2026-11-07, see `MoeQ4SliceEntry`).  On a streamed pack the plain
     /// `matvec_q4` falls to scalar `dot_q4_row` per row — the 14.4 s/token
     /// board measurement.  Here the slice's Q4 bytes are cached in the
-    /// MODEL_HEAP under the LRU byte budget and served through a fully
+    /// `MODEL_HEAP` under the LRU byte budget and served through a fully
     /// resident `SliceWeightSource`, so hits (and the just-filled miss) run
     /// the parallel/direct SDOT kernels.  On any cache ineligibility
     /// (disabled budget, oversized slice, alloc/read failure, resident pack)
@@ -15775,7 +15775,7 @@ pub fn answer_confidence_take() -> crate::kernel::answer_policy::ConfidenceStats
 
 /// Every whole-word piece of the loaded primary's vocabulary as
 /// `(token id, word bytes without the word-start marker)`, in id order.
-/// HF-BPE marks a word start with `Ġ` (U+0120), SentencePiece with `▁`
+/// HF-BPE marks a word start with `Ġ` (U+0120), `SentencePiece` with `▁`
 /// (U+2581); pieces without the marker are word fragments and are skipped.
 /// Returns false when no model is loaded.
 pub fn for_each_vocab_word(mut f: impl FnMut(u32, &[u8])) -> bool {
@@ -16207,7 +16207,9 @@ fn parse_pack_from_source_with_progress(
         // contraction dims must be Q4-block aligned so every expert's row
         // base stays 32-row aligned — the SDOT/NPU matvec gates require it
         // (`run_int8` accepts only 32-multiple row_start/row_count).
-        if config.dim % Q4_BLOCK_SIZE != 0 || config.hidden_dim % Q4_BLOCK_SIZE != 0 {
+        if !config.dim.is_multiple_of(Q4_BLOCK_SIZE)
+            || !config.hidden_dim.is_multiple_of(Q4_BLOCK_SIZE)
+        {
             return Err(EngineErrorCode::PackInvalid);
         }
         let experts = config.moe.expert_count as usize;
@@ -17703,9 +17705,9 @@ impl LoadedModel {
     }
 
     /// Tile width for the CPU batched prefill (`llm prefill-cpu on`), or
-    /// `None` when any gate fails: toggle off, no FEAT_DotProd/aarch64
+    /// `None` when any gate fails: toggle off, no `FEAT_DotProd/aarch64`
     /// kernel (the scalar kernel is a test oracle, far too slow to ship),
-    /// pack not fully resident, any projection not Q4_0 with `cols % 32 == 0`
+    /// pack not fully resident, any projection not `Q4_0` with `cols % 32 == 0`
     /// and `cols <= SDOT_MAX_INPUT`.  Decided once per `generate()`.
     fn cpu_prefill_m(&self) -> Option<usize> {
         if !cpu_prefill_batch_enabled() {
@@ -17763,7 +17765,7 @@ impl LoadedModel {
     /// True when this model's whole int8 NPU staging (one byte per weight of
     /// every projection and the classifier) cannot fit the low DMA heap:
     /// it then stages partially (see `npu_staging_alloc`).  Dense models
-    /// only; a MoE pack has its own LRU-bounded expert staging.
+    /// only; a `MoE` pack has its own LRU-bounded expert staging.
     fn staging_exceeds_low_heap(&self) -> bool {
         let c = &self.config;
         if c.moe.is_moe() {
@@ -17836,7 +17838,7 @@ impl LoadedModel {
         self.cpu_prefill_m().map(|m| (TileMode::CpuQ4, m))
     }
 
-    /// Whether a MoE tile may run its attention GEMMs on the int8 twin
+    /// Whether a `MoE` tile may run its attention GEMMs on the int8 twin
     /// (`llm prefill-cpu moe-twin on`): the decode attention must be on the
     /// NPU in plain W8A8 (same gates as the dense twin, plus `llm moe-npu`),
     /// and EVERY layer's fused-QKV entry (exact layout) and wo entry must
@@ -18809,7 +18811,7 @@ impl LoadedModel {
                 // down-input quantisation per row and fan rows over the pool
                 // (2026-10-31); everything else keeps the serial loop and the
                 // down GEMM quantises for itself.
-                let down_prequantized = mode == TileMode::CpuQ4 && hidden % 32 == 0;
+                let down_prequantized = mode == TileMode::CpuQ4 && hidden.is_multiple_of(32);
                 {
                     let ws = self.batched_ws.as_mut().expect("ws");
                     if down_prequantized {
@@ -19034,11 +19036,11 @@ impl LoadedModel {
         Ok(true)
     }
 
-    /// One-shot MoE tile abort diagnostic (2026-11-12, bring-up): the first
-    /// `Ok(false)` reason in the MoE tile path is latched and printed so a
-    /// silent serial fallback (tiles_done=0) says WHY.  Codes: 1 ws alloc,
-    /// 2 qkv quantize, 3 qkv gemm, 4 wo quantize, 5 wo gemm, 6 moe_ffn
-    /// ineligible (no dotprod/resident/xb), 7 moe_ws alloc, 8 router
+    /// One-shot `MoE` tile abort diagnostic (2026-11-12, bring-up): the first
+    /// `Ok(false)` reason in the `MoE` tile path is latched and printed so a
+    /// silent serial fallback (`tiles_done=0`) says WHY.  Codes: 1 ws alloc,
+    /// 2 qkv quantize, 3 qkv gemm, 4 wo quantize, 5 wo gemm, 6 `moe_ffn`
+    /// ineligible (no dotprod/resident/xb), 7 `moe_ws` alloc, 8 router
     /// degenerate, 9 input quantize, 10 deinterleave, 11 pack bounds,
     /// 12 gate gemm, 13 up gemm, 14 down quantize, 15 down gemm.
     fn moe_tile_abort(code: u32) {
@@ -19054,7 +19056,7 @@ impl LoadedModel {
         }
     }
 
-    /// MoE routed FFN for one prefill tile (2026-11-12): the serial GEMV
+    /// `MoE` routed FFN for one prefill tile (2026-11-12): the serial GEMV
     /// prefill re-reads every routed expert slice per TOKEN (~13 GB of pack
     /// reads for a 65-token prompt); here each visited expert's slice is read
     /// once per TILE and its GEMM covers all tokens routed to it (the Q2S/Q3S
@@ -23348,10 +23350,10 @@ pub fn planner_model_loaded() -> bool {
     ENGINE.with_ref(|state| state.planner_park.model.is_some() && !state.planner_active)
 }
 
-/// True when the LIVE model is a block-sparse MoE pack (2026-11-06).
-/// `warmup_npu_caches_inner` skips the warmup forward for a STREAMED MoE
+/// True when the LIVE model is a block-sparse `MoE` pack (2026-11-06).
+/// `warmup_npu_caches_inner` skips the warmup forward for a STREAMED `MoE`
 /// model: the warmup exists to pre-stage NPU weight caches inside the
-/// open/boot window (the 2026-09-21 cold-first-token fix), but MoE expert
+/// open/boot window (the 2026-09-21 cold-first-token fix), but `MoE` expert
 /// weights never pre-stage (they route through the on-demand LRU), and a
 /// streamed warmup forward reads the whole model through the SD window —
 /// minutes at open for zero staging benefit.
@@ -23362,12 +23364,12 @@ pub fn live_model_is_moe() -> bool {
 /// UPDATE 2026-11-14: the static default stays OFF, but `moe_npu_auto_arm`
 /// turns the routes on at load when the per-shape validation passes.
 ///
-/// NPU matvec routing for MoE models (2026-11-08, DigiCyst): DEFAULT OFF —
-/// the int8 fused-QKV/classifier dispatch on MoE geometries (fused QKV
+/// NPU matvec routing for `MoE` models (2026-11-08, DigiCyst): DEFAULT OFF —
+/// the int8 fused-QKV/classifier dispatch on `MoE` geometries (fused QKV
 /// 6144×2048 has no exact bundled blob → chunked/generated routes) produced
 /// deterministic garbage decode on the board with a byte-verified pack
 /// (NPU-off was clean, NPU-on garbage, pack CRC clean throughout).  CPU
-/// SDOT/par_sdot serves MoE attention until each MoE shape is
+/// `SDOT/par_sdot` serves `MoE` attention until each `MoE` shape is
 /// board-validated; `llm moe-npu on` re-arms for that validation.  The dense
 /// models' proven shapes are unaffected (gate reads the LIVE model; the
 /// parked planner is dense → its NPU path stays on).
@@ -24903,7 +24905,7 @@ pub fn prewarm_planner_kv_with_prompt_progress(
 }
 
 /// `(dim, hidden_dim)` of the live dense model when its body is int8-stageable
-/// - the geometry `npu::npu_int8_prefill_self_arm` verifies.  None for MoE,
+/// - the geometry `npu::npu_int8_prefill_self_arm` verifies.  None for `MoE`,
 /// a non-stageable body or no model.
 pub fn prefill_self_arm_dims() -> Option<(usize, usize)> {
     if npu_matvec_force_cpu() {
@@ -25030,7 +25032,7 @@ pub fn warmup_with_progress(
 /// Pool-parity probe verdict (2026-11-13) — see [`pool_parity_probe`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PoolParity {
-    /// Probe did not run: no MoE model resident, no worker cores online,
+    /// Probe did not run: no `MoE` model resident, no worker cores online,
     /// pool already latched off, non-greedy sampling, or engine busy.
     Skipped,
     /// Pooled and serial forwards produced bit-identical output.
@@ -25045,12 +25047,12 @@ pub enum PoolParity {
     Interrupted,
 }
 
-/// Load-time worker-pool parity probe (2026-11-13, DigiCyst MoE-primary
+/// Load-time worker-pool parity probe (2026-11-13, `DigiCyst` MoE-primary
 /// card): `llm infer 10 hello!` prefilled fine, then argmax'd the stop token
 /// at decode position 0 while `llm npu-validate` passed every shape and the
-/// same tree passed the QEMU MoE gate — which never runs the pool (no
+/// same tree passed the QEMU `MoE` gate — which never runs the pool (no
 /// secondary cores come up under that QEMU/HVF config), leaving the pooled
-/// fan-out (the 2026-11-10..12 Q2S/Q3S expert kernels + the MoE prefill
+/// fan-out (the 2026-11-10..12 Q2S/Q3S expert kernels + the `MoE` prefill
 /// tile's pooled GEMM) as the board-only, gate-invisible suspect.  Same
 /// symptom class as the 2026-10-06 dense board conviction
 /// (`DEQUANT_PAR_DISABLED` comment): pool corruption on `llm infer 10 hello`.
@@ -25725,7 +25727,7 @@ pub fn selftest_npu(now_ticks: u64) -> Result<NpuSelfTestStatus, EngineErrorCode
 // force-armed for the probe duration (saved/restored).
 
 /// Rel-error ceiling: |npu-cpu|/(|cpu|+1) — int8 dispatch noise is ≤ ~0.07 on
-/// the selftest vectors; the convicted MoE corruption produced garbage (≫1).
+/// the selftest vectors; the convicted `MoE` corruption produced garbage (≫1).
 pub const NPU_VALIDATE_MAX_REL: f32 = 0.5;
 
 #[derive(Copy, Clone)]
@@ -25912,7 +25914,7 @@ fn npu_validate_probe_finish(
 /// Outcome of [`moe_npu_auto_arm`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MoeNpuAutoArm {
-    /// Not a resident MoE model, or no shape is NPU-served (QEMU, stub).
+    /// Not a resident `MoE` model, or no shape is NPU-served (QEMU, stub).
     NotApplicable,
     /// Every NPU-served shape matched the CPU reference; routes are on.
     /// Carries the number of shapes that were NPU-served.
@@ -25921,10 +25923,10 @@ pub enum MoeNpuAutoArm {
     Refused,
 }
 
-/// Load-time policy for the MoE NPU routes (2026-11-14): run the per-shape
+/// Load-time policy for the `MoE` NPU routes (2026-11-14): run the per-shape
 /// NPU-vs-CPU validation on the live model and enable the attention /
 /// classifier NPU routes ONLY when every NPU-served shape passes.  Board
-/// 2026-11-14 (OLMoE Q3S, all 8 shapes OK, 15-122 permille): 262 -> 215
+/// 2026-11-14 (`OLMoE` Q3S, all 8 shapes OK, 15-122 permille): 262 -> 215
 /// ms/token with the routes on.  The gate stays the single switch — a
 /// refusal leaves it off, and `llm moe-npu on|off` overrides either way
 /// until the next load.  Call BEFORE the warmup forward so the caches stage

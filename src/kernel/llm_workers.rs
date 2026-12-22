@@ -163,7 +163,7 @@ pub fn set_parallel_disabled(disabled: bool) {
 /// core that runs it changes.  Runtime-only, never persisted.
 ///
 /// Default since the board run of 2026-11-17 (Orange Pi 5B, Qwen2.5-1.5B,
-/// after the sclk_dsu fix): OFF on RK3588, ON everywhere else.  CPU-only
+/// after the `sclk_dsu` fix): OFF on RK3588, ON everywhere else.  CPU-only
 /// decode 7.31 -> 10.52 tok/s with the A55 kept out, NPU-path decode
 /// unchanged (7.66 vs 7.67), text identical in both.  Other targets keep
 /// the primary in: on a homogeneous machine (QEMU) it is simply one more

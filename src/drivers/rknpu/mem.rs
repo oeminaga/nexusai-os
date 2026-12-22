@@ -36,7 +36,7 @@ pub struct DmaBuffer {
     /// In the NPU IOMMU domain; `Drop` unmaps before freeing.
     mapped: bool,
     /// `Some(map_len)` for a buffer from [`alloc_coherent_high`]: its pages
-    /// are in the high-DRAM MODEL_HEAP (PA >= 4 GiB) and the NPU reaches
+    /// are in the high-DRAM `MODEL_HEAP` (PA >= 4 GiB) and the NPU reaches
     /// them ONLY through the IOMMU, at an aperture IOVA.  `pa` is 0 for
     /// such a buffer: it has no 32-bit physical address.
     high: Option<usize>,
@@ -153,19 +153,19 @@ fn alloc_inner(bytes: usize, npu_visible: bool) -> Option<DmaBuffer> {
     })
 }
 
-/// A DMA buffer whose pages come from the high-DRAM MODEL_HEAP (2026-12-19).
+/// A DMA buffer whose pages come from the high-DRAM `MODEL_HEAP` (2026-12-19).
 ///
 /// The low heap that [`alloc_coherent`] draws from ends at
 /// `memory::RK3588_HEAP_CEILING` and cannot grow: DRAM below 4 GiB stops at
 /// the peripheral window.  A model larger than that heap (Qwen3-4B stages
 /// ~3.8 GiB of int8 weights) gets more NPU-visible memory this way: pages
 /// above 4 GiB, mapped by the NPU IOMMU into the IOVA aperture
-/// (`isolation::map_high_buffer`, 768 MiB, shared with the MoE expert
+/// (`isolation::map_high_buffer`, 768 MiB, shared with the `MoE` expert
 /// maps).  The V2 page-table entry holds a 40-bit PA; only the IOVA is
 /// 32-bit.
 ///
 /// `None` when no NPU IOMMU bank translates (bypass: the NPU would read the
-/// IOVA as a physical address), the MODEL_HEAP is not online or is full, or
+/// IOVA as a physical address), the `MODEL_HEAP` is not online or is full, or
 /// the aperture is full.  WEIGHTS ONLY: a buffer the NPU writes must stay
 /// low, because a dispatch after `iommu off` treats this buffer's IOVA as a
 /// PA (see [`DmaBuffer::npu_reachable`], which callers check).

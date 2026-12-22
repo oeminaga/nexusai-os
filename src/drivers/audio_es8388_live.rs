@@ -58,7 +58,7 @@ fn live_reg_read(off: usize) -> u32 {
 }
 
 /// May `live_stop` touch the controller?  I2S1 (5B, always-on PMU domain):
-/// always, as before 2026-12-16.  I2S0 (PD_AUDIO): only after a successful
+/// always, as before 2026-12-16.  I2S0 (`PD_AUDIO)`: only after a successful
 /// `init` powered the domain and opened its clocks - `speech_turn` calls
 /// `live_stop` before every capture, also before any audio init, and an
 /// access to a powered-down domain can stall the bus.

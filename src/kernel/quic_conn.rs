@@ -12,7 +12,7 @@
 //!   - one path, no migration, no 0-RTT, no session resumption;
 //!   - we never initiate key updates, but follow a peer-initiated one;
 //!   - datagrams never exceed 1200 bytes, so no path MTU discovery;
-//!   - NewReno congestion control, RFC 9002 loss detection and PTO;
+//!   - `NewReno` congestion control, RFC 9002 loss detection and PTO;
 //!   - the server's extra connection IDs are accepted and not used.
 //!
 //! Anything outside that scope closes the connection with an error, and the
@@ -52,7 +52,7 @@ pub enum Level {
 /// What the connection needs from a TLS 1.3 client running in QUIC mode.
 /// The kernel implements it for `tls_client::TlsClientSession`.
 pub trait Handshake {
-    /// Write the ClientHello into the Initial output.
+    /// Write the `ClientHello` into the Initial output.
     fn start(&mut self);
     /// In-order CRYPTO bytes received at `level`.
     fn feed(&mut self, level: Level, data: &[u8]);
@@ -62,7 +62,7 @@ pub trait Handshake {
     fn take_handshake_secrets(&mut self) -> Option<(Suite, [u8; 32], [u8; 32])>;
     /// (suite, client secret, server secret) once application keys exist.
     fn take_app_secrets(&mut self) -> Option<(Suite, [u8; 32], [u8; 32])>;
-    /// The server's transport parameters (after EncryptedExtensions).
+    /// The server's transport parameters (after `EncryptedExtensions`).
     fn peer_params(&self) -> Option<Vec<u8>>;
     /// TLS finished and the server was authenticated.
     fn is_complete(&self) -> bool;
@@ -76,7 +76,7 @@ pub trait Handshake {
 pub enum ConnError {
     /// We closed the connection with this transport error code.
     Transport { code: u64, reason: &'static str },
-    /// TLS failed with this alert (sent as CRYPTO_ERROR 0x0100 + alert).
+    /// TLS failed with this alert (sent as `CRYPTO_ERROR` 0x0100 + alert).
     Tls(u8),
     /// The peer closed the connection.
     PeerClosed { app: bool, code: u64 },
@@ -361,7 +361,7 @@ impl Rtt {
     }
 }
 
-/// NewReno (RFC 9002 §7, Appendix B).
+/// `NewReno` (RFC 9002 §7, Appendix B).
 struct Cc {
     window: u64,
     ssthresh: u64,

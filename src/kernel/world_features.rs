@@ -3,7 +3,7 @@
 //! Pure leaf over `world_fact`; host tests in `tests/world_model_tests.rs`,
 //! host mirror `tools/world_features.py`, held together by
 //! `tests/fixtures/world/features/`.  Plan Task 6 (the dataset for the
-//! learned layer and the NexusWM training track).
+//! learned layer and the `NexusWM` training track).
 //!
 //! ## Transition row (one text line, `W1`)
 //!

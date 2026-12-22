@@ -3,7 +3,7 @@
 //! A `video src=live` pane shows ONLY analysed frames, each with its own
 //! results (owner correction 2026-12-10: "frame + boxes same"): the colour
 //! copy `det_svc` makes of a published frame and that frame's detections,
-//! read together under one try_lock (`det_svc::live_pair_into`).  A frame
+//! read together under one `try_lock` (`det_svc::live_pair_into`).  A frame
 //! the detector skipped is never shown, so the displayed rate is the
 //! detection rate and the picture is late by the analysis; the engine says
 //! so in a warning bar (`live_pane::warning`) whenever AI is on.
@@ -152,7 +152,7 @@ fn path_of(c: u8) -> Path {
 }
 
 /// `detect status` `live=`: the path the live pane draws with, `none`
-/// when no pane is open.  Atomics only (called under det_svc's RUN lock).
+/// when no pane is open.  Atomics only (called under `det_svc`'s RUN lock).
 #[must_use]
 pub fn path_label() -> &'static str {
     path_of(PATH.load(Ordering::Acquire)).label()
@@ -225,7 +225,7 @@ pub struct LiveView {
     /// full-pane CPU blit per poll stole core 0 from the detector).
     need_full: bool,
     /// Draw scratch kept for the pane's life (fix round 1: no per-draw
-    /// heap; reserved with try_reserve, never an aborting allocation).
+    /// heap; reserved with `try_reserve`, never an aborting allocation).
     band: Vec<u32>,
     col: Vec<usize>,
     /// The last draw could not get its scratch: the pane says so.
@@ -274,7 +274,7 @@ pub fn out_of_memory(v: &LiveView) -> bool {
     v.no_mem
 }
 
-/// Grow `v` to `n` elements within a try_reserve; false on failure.
+/// Grow `v` to `n` elements within a `try_reserve`; false on failure.
 fn ensure<T: Copy + Default>(v: &mut Vec<T>, n: usize) -> bool {
     if v.len() < n {
         if v.try_reserve_exact(n - v.len()).is_err() {
@@ -294,7 +294,7 @@ pub enum Change {
     Withdraw,
 }
 
-/// Read the newest complete pair (try_lock inside det_svc).  Returns
+/// Read the newest complete pair (`try_lock` inside `det_svc`).  Returns
 /// whether the pane must be redrawn and what happened to the pair.
 pub fn refresh(v: &mut LiveView) -> (bool, Change) {
     let now = ds::clock_ms();

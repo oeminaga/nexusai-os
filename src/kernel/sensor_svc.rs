@@ -535,7 +535,7 @@ pub fn emu_contact(on: bool) -> Result<(), &'static str> {
     }
 }
 
-/// Emulated SpO2 value (test equipment): proves a low value raises no alarm.
+/// Emulated `SpO2` value (test equipment): proves a low value raises no alarm.
 #[cfg(not(feature = "soc-rk3588"))]
 pub fn emu_spo2(v: i16) -> Result<(), &'static str> {
     match &mut SVC.lock().as_mut().ok_or("no-source")?.link {

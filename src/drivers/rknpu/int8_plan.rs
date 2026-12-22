@@ -663,7 +663,7 @@ pub const fn prefill_tile_split(remaining: usize, m: usize) -> (usize, usize) {
 // the down projections (one activation per expert).
 // ---------------------------------------------------------------------------
 
-/// Most tasks one stacked call may carry (OLMoE routes 8 experts per layer;
+/// Most tasks one stacked call may carry (`OLMoE` routes 8 experts per layer;
 /// the bound keeps the per-call bookkeeping on the stack).
 pub const INT8_STACK_MAX_TASKS: usize = 16;
 

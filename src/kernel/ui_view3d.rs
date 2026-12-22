@@ -272,11 +272,11 @@ fn noise3(p: [i32; 3], cell: i32, seed: u32) -> i32 {
         base[a] = p[a].div_euclid(cell);
         // Position inside the cell in Q8, then smoothstep 3t^2 - 2t^3.
         let t = p[a].rem_euclid(cell) * 256 / cell;
-        frac[a] = t * t * (768 - 2 * t) >> 16;
+        frac[a] = (t * t * (768 - 2 * t)) >> 16;
     }
     let corner =
         |dx: i32, dy: i32, dz: i32| lattice(base[0] + dx, base[1] + dy, base[2] + dz, seed);
-    let mix = |a: i32, b: i32, t: i32| a + ((b - a) * t >> 8);
+    let mix = |a: i32, b: i32, t: i32| a + (((b - a) * t) >> 8);
     let x00 = mix(corner(0, 0, 0), corner(1, 0, 0), frac[0]);
     let x10 = mix(corner(0, 1, 0), corner(1, 1, 0), frac[0]);
     let x01 = mix(corner(0, 0, 1), corner(1, 0, 1), frac[0]);
@@ -472,7 +472,7 @@ fn mucosa_rgb(
     let grain = noise3(p, 46, 13) - 128;
     let mut rgb = [0i32; 3];
     for c in 0..3 {
-        rgb[c] = pale[c] + ((deep[c] - pale[c]) * slow >> 8) + grain * 10 / 128;
+        rgb[c] = pale[c] + (((deep[c] - pale[c]) * slow) >> 8) + grain * 10 / 128;
     }
     // Vessels: the level lines of a warped noise are thin curves.  Two
     // families of them cross and so branch like a network; a slow mask per
@@ -494,7 +494,7 @@ fn mucosa_rgb(
         }
     }
     for c in 0..3 {
-        rgb[c] += (blood[c] - rgb[c]) * vessel >> 8;
+        rgb[c] += ((blood[c] - rgb[c]) * vessel) >> 8;
     }
     let ch = |v: i32| u32::try_from(v.clamp(0, 255)).unwrap_or(0);
     (ch(rgb[0]) << 16) | (ch(rgb[1]) << 8) | ch(rgb[2])

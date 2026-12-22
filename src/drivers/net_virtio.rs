@@ -35,7 +35,7 @@ const REG_CONFIG: usize = 0x100;
 const VIRTIO_MAGIC: u32 = 0x7472_6976;
 const VIRTIO_NET_DEVICE_ID: u32 = 1;
 const VIRTIO_NET_F_MAC: u32 = 1 << 5;
-/// `status` field in device config (2026-12-02): bit 0 = LINK_UP.  Lets QEMU's
+/// `status` field in device config (2026-12-02): bit 0 = `LINK_UP`.  Lets QEMU's
 /// `set_link` (QMP) reach `net.link` - the agent world-model corpus and any
 /// link-down test need it.  Negotiated only when the device offers it.
 const VIRTIO_NET_F_STATUS: u32 = 1 << 16;

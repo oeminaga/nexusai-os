@@ -213,7 +213,7 @@ unsafe fn sdot(
 /// and dotted against all `m` tokens.
 ///
 /// # Safety
-/// The CPU must implement FEAT_DotProd (`cpufeatures::has_dotprod()`).
+/// The CPU must implement `FEAT_DotProd` (`cpufeatures::has_dotprod()`).
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 pub unsafe fn gemm_native_sdot(
@@ -295,7 +295,7 @@ const MK_T: usize = 4;
 /// `t0..t0+4`, over all `k_tiles`.  Returns `[row][token]`.
 ///
 /// # Safety
-/// FEAT_DotProd; `r % 32 + 4 <= 32`; the native buffer holds row `r+3`;
+/// `FEAT_DotProd`; `r % 32 + 4 <= 32`; the native buffer holds row `r+3`;
 /// `q` holds tokens `t0..t0+4` of `cols` bytes each.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
@@ -347,7 +347,7 @@ unsafe fn mk4x4(
 /// `c0+t_from..c0+t_to`.
 ///
 /// # Safety
-/// FEAT_DotProd; `shape_ok` held; `ri < row_count`; `c0 + t_to <= m`.
+/// `FEAT_DotProd`; `shape_ok` held; `ri < row_count`; `c0 + t_to <= m`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
 #[allow(clippy::too_many_arguments)]

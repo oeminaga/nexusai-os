@@ -292,7 +292,7 @@ pub enum DenyReason {
     /// so operator revocations never lapse silently.
     RestrictionsUnreadable,
     /// 2026-12-01 fix round 1: a v2 bundle was accepted once (stored
-    /// min_version V2) but no valid bundle is installed now; the legacy pins
+    /// `min_version` V2) but no valid bundle is installed now; the legacy pins
     /// must not take over again, so every client is refused.
     NoValidBundle,
     /// 2026-12-01 fix round 1: the granted leaf is outside its

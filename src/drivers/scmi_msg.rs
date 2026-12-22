@@ -20,7 +20,7 @@
 
 #![allow(dead_code)]
 
-/// Rockchip SiP function id that makes BL31 process SCMI agent 0's shared
+/// Rockchip `SiP` function id that makes BL31 process SCMI agent 0's shared
 /// memory channel (`rockchip_sip_svc.h` `RK_SIP_SCMI_AGENT0`; Linux
 /// rk3588-base.dtsi `arm,smc-id = <0x82000010>`).
 pub const RK_SIP_SCMI_AGENT0: u32 = 0x8200_0010;
@@ -81,7 +81,7 @@ pub enum CclkParent {
 /// project's 2x convention) — so `sd_math::cclk_policy_hz` stays the true
 /// card base clock afterwards.
 ///
-/// TF-A's set_rate takes the 24 MHz branch when `24 MHz % rate == 0`, the
+/// TF-A's `set_rate` takes the 24 MHz branch when `24 MHz % rate == 0`, the
 /// SPLL branch when `702 MHz % rate == 0`, else GPLL with `div =
 /// ceil(1188 MHz / rate)`.  Asking for exactly `1188 MHz / n` gives `div =
 /// n`; the two divisibility traps only bite for n >= 50 (rate <= 24 MHz) or
@@ -93,7 +93,7 @@ pub fn cclk_sd_request_hz(gpll_half_hz: u64) -> Option<u64> {
     }
     let n = gpll_half_hz.div_ceil(150_000_000).clamp(1, 64);
     let rate = TFA_GPLL_HZ / n;
-    if rate == 0 || TFA_OSC_HZ % rate == 0 || TFA_SPLL_HZ % rate == 0 {
+    if rate == 0 || TFA_OSC_HZ.is_multiple_of(rate) || TFA_SPLL_HZ.is_multiple_of(rate) {
         return None;
     }
     // TF-A divides back: the request must land on exactly `n`.
@@ -103,7 +103,7 @@ pub fn cclk_sd_request_hz(gpll_half_hz: u64) -> Option<u64> {
     Some(rate)
 }
 
-/// Undo TF-A's get_rate (`parent_const / (field + 1)`) into the register
+/// Undo TF-A's `get_rate` (`parent_const / (field + 1)`) into the register
 /// state it read: the parent and the divider `field + 1`.  GPLL is tried
 /// first (it is what every loader programs); a rate that is an exact
 /// quotient of none of the three constants is `None`.
@@ -127,7 +127,7 @@ pub fn decode_cclk_sd_rate(rate: u64) -> Option<(CclkParent, u64)> {
 }
 
 /// Card base clock (CLKDIV = 0) for a decoded `cclk_sd`: the RK3288-style
-/// dw_mmc glue halves the CIU input (`RK3288_CLKGEN_DIV` = 2).  For a GPLL
+/// `dw_mmc` glue halves the CIU input (`RK3288_CLKGEN_DIV` = 2).  For a GPLL
 /// parent the TRUE GPLL is used (`2 * gpll_half_hz`, the project's
 /// convention), not TF-A's constant; SPLL/OSC are TF-A's constants (SPLL is
 /// fixed by the DDR/secure firmware, OSC is the crystal).

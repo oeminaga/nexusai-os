@@ -1819,7 +1819,7 @@ const PY_STATEMENT_WORDS: &[&[u8]] = &[
 
 /// True when a logical line (strings and comments already blanked) cannot be
 /// Python because it opens with two bare words and the first is no keyword:
-/// `This script prompts ...`, `The `input()` function ...`.  A syntactic
+/// `This script prompts ...`, `The ``input()`` function ...`.  A syntactic
 /// fact, not a guess — NAME NAME never starts a Python statement.
 fn py_line_is_prose(blank_line: &[u8]) -> bool {
     let line = blank_line.trim_ascii_start();
@@ -1837,7 +1837,7 @@ fn py_line_is_prose(blank_line: &[u8]) -> bool {
 
 /// Drop the explanation a chat model writes around its code (2026-12-08,
 /// board: the coder slot answered "write a good script" with three correct
-/// lines and then `This script will prompt the user ...` — a SyntaxError on
+/// lines and then `This script will prompt the user ...` — a `SyntaxError` on
 /// every one of the three attempts, because nothing removed the sentence and
 /// the review has no parser).  Leading prose lines are skipped; the first
 /// prose line after code ends the script.  Lines inside brackets, strings and

@@ -21,12 +21,12 @@
 //! then pushed into the sink.  A full sink (100) replaces its weakest box only
 //! for a stronger one, so merging several tiles never loses the best boxes.
 //! Duplicates never consume sink slots: `push_best` is greedy NMS at insert
-//! (a same-class box already in the sink with IoU >= `iou` and a higher score
+//! (a same-class box already in the sink with `IoU` >= `iou` and a higher score
 //! drops the newcomer; a weaker one is replaced by it), so a seam object seen
 //! by 2-3 tiles cannot evict a distinct detection from a full sink.
-//! Boxes with zero width or height are dropped.  IoU is computed on the
+//! Boxes with zero width or height are dropped.  `IoU` is computed on the
 //! rounded integer frame-pixel boxes: for boxes around 16 px a one-pixel
-//! rounding step moves the IoU by a few percent, so a pair sitting right on
+//! rounding step moves the `IoU` by a few percent, so a pair sitting right on
 //! the threshold may fall either side of a float-IoU reference.
 //! `nms` is class-wise, score-descending, and is run on the merged sink so an
 //! object seen by two overlapping tiles is reported once.
@@ -37,7 +37,7 @@ use super::det_tiles::Rect;
 /// Candidates kept per decode call before NMS.
 pub const TOP_CANDIDATES: usize = 300;
 
-/// The ONE IoU threshold used both by `decode_yolo`'s insert-time NMS and the
+/// The ONE `IoU` threshold used both by `decode_yolo`'s insert-time NMS and the
 /// final `nms` over the merged frame (a mismatch would let a pair survive one
 /// pass and die in the other).
 pub const IOU_MAX: f32 = 0.45;
@@ -61,11 +61,11 @@ pub fn letterbox(src: Rect, in_w: u32, in_h: u32) -> Letterbox {
             pad_y: 0,
         };
     }
-    let sx = in_w as u64 * 1000 / src.w as u64;
-    let sy = in_h as u64 * 1000 / src.h as u64;
+    let sx = u64::from(in_w) * 1000 / u64::from(src.w);
+    let sy = u64::from(in_h) * 1000 / u64::from(src.h);
     let s = sx.min(sy).min(1000).max(1) as u32;
-    let sw = (src.w as u64 * s as u64 / 1000) as u32;
-    let sh = (src.h as u64 * s as u64 / 1000) as u32;
+    let sw = (u64::from(src.w) * u64::from(s) / 1000) as u32;
+    let sh = (u64::from(src.h) * u64::from(s) / 1000) as u32;
     Letterbox {
         scale_x1000: s,
         pad_x: in_w.saturating_sub(sw) / 2,
@@ -174,10 +174,10 @@ pub fn decode_yolo(
         let fx1 = round_half_up(x1 + origin.x as f32);
         let fy1 = round_half_up(y1 + origin.y as f32);
         let b = DBox {
-            x: fx0.clamp(0, u16::MAX as i64) as u16,
-            y: fy0.clamp(0, u16::MAX as i64) as u16,
-            w: (fx1 - fx0).clamp(0, u16::MAX as i64) as u16,
-            h: (fy1 - fy0).clamp(0, u16::MAX as i64) as u16,
+            x: fx0.clamp(0, i64::from(u16::MAX)) as u16,
+            y: fy0.clamp(0, i64::from(u16::MAX)) as u16,
+            w: (fx1 - fx0).clamp(0, i64::from(u16::MAX)) as u16,
+            h: (fy1 - fy0).clamp(0, i64::from(u16::MAX)) as u16,
             class: c.class as u16,
             score_x1000: round_half_up(c.score * 1000.0).clamp(0, 1000) as u16,
         };
@@ -214,12 +214,22 @@ fn push_best(d: &mut Detections, b: DBox, iou_max: f32) {
 }
 
 fn iou(a: &DBox, b: &DBox) -> f32 {
-    let (ax1, ay1) = (a.x as u32 + a.w as u32, a.y as u32 + a.h as u32);
-    let (bx1, by1) = (b.x as u32 + b.w as u32, b.y as u32 + b.h as u32);
-    let iw = ax1.min(bx1).saturating_sub((a.x as u32).max(b.x as u32));
-    let ih = ay1.min(by1).saturating_sub((a.y as u32).max(b.y as u32));
+    let (ax1, ay1) = (
+        u32::from(a.x) + u32::from(a.w),
+        u32::from(a.y) + u32::from(a.h),
+    );
+    let (bx1, by1) = (
+        u32::from(b.x) + u32::from(b.w),
+        u32::from(b.y) + u32::from(b.h),
+    );
+    let iw = ax1
+        .min(bx1)
+        .saturating_sub(u32::from(a.x).max(u32::from(b.x)));
+    let ih = ay1
+        .min(by1)
+        .saturating_sub(u32::from(a.y).max(u32::from(b.y)));
     let inter = iw as f32 * ih as f32;
-    let union = a.w as f32 * a.h as f32 + b.w as f32 * b.h as f32 - inter;
+    let union = f32::from(a.w) * f32::from(a.h) + f32::from(b.w) * f32::from(b.h) - inter;
     if union > 0.0 {
         inter / union
     } else {

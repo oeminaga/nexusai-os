@@ -14,7 +14,7 @@
 //! not idempotent (POST) is never replayed over TCP once HTTP/3 sent it.
 //!
 //! Security posture is unchanged from the TCP path: the same TLS 1.3 client
-//! (pinning, CertificateVerify, X25519MLKEM768), the same NET-001 hostname
+//! (pinning, `CertificateVerify`, X25519MLKEM768), the same NET-001 hostname
 //! and IP allow-list (checked by the caller before we run), and HTTP/3 is
 //! skipped whenever a CONNECT proxy or ECH is configured, because neither
 //! is implemented over QUIC and silently dropping them would break the
@@ -542,7 +542,7 @@ fn run<'s>(
 /// One GET over HTTP/3 only — no TCP fallback — for operators checking
 /// whether a destination (and the network path) supports it.  The host is
 /// operator-named, so like `web-search configure` and `llm remote` it is
-/// added to the NetPolicy allow-list (host + resolved /32); the TLS leaf
+/// added to the `NetPolicy` allow-list (host + resolved /32); the TLS leaf
 /// pin still applies, so `server-pin strict on` needs `server-pin add`.
 pub fn probe(target: &str, path: &str) -> Result<String, &'static str> {
     if !net::is_up() {

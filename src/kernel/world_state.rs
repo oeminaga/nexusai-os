@@ -33,7 +33,7 @@ pub const FACTS_PATH: &str = "world/facts.json";
 pub const THRESHOLDS_PATH: &str = "world/thresholds.json";
 
 /// This boot's tool outcomes (learned layer v1, plan Task 8).  RAM-only:
-/// on-device evidence is capped and never persisted (world_stats.rs).
+/// on-device evidence is capped and never persisted (`world_stats.rs`).
 static DEVICE_COUNTS: spin::Mutex<Option<super::world_stats::DeviceCounts>> =
     spin::Mutex::new(None);
 
@@ -571,7 +571,7 @@ pub fn command_tool(cmd: &str) -> Option<(String, String)> {
                 }
             };
             if let Some((len, arg)) = hit {
-                if best.map_or(true, |(b, _, _)| len > b) {
+                if best.is_none_or(|(b, _, _)| len > b) {
                     best = Some((len, t.name.as_str(), arg));
                 }
             }

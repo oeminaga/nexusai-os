@@ -47,7 +47,7 @@ pub struct Req {
     pub len: u16,
 }
 
-/// GET_DESCRIPTOR(hub): class request to the device, descriptor type 0x29.
+/// `GET_DESCRIPTOR(hub)`: class request to the device, descriptor type 0x29.
 pub const fn get_hub_descriptor(len: u16) -> Req {
     Req {
         bm: 0xA0,
@@ -58,7 +58,7 @@ pub const fn get_hub_descriptor(len: u16) -> Req {
     }
 }
 
-/// SET_FEATURE on a port (1-based).
+/// `SET_FEATURE` on a port (1-based).
 pub const fn set_port_feature(port: u8, feature: u16) -> Req {
     Req {
         bm: 0x23,
@@ -69,7 +69,7 @@ pub const fn set_port_feature(port: u8, feature: u16) -> Req {
     }
 }
 
-/// CLEAR_FEATURE on a port (1-based).
+/// `CLEAR_FEATURE` on a port (1-based).
 pub const fn clear_port_feature(port: u8, feature: u16) -> Req {
     Req {
         bm: 0x23,
@@ -80,7 +80,7 @@ pub const fn clear_port_feature(port: u8, feature: u16) -> Req {
     }
 }
 
-/// GET_STATUS of a port: four bytes, `wPortStatus` then `wPortChange`.
+/// `GET_STATUS` of a port: four bytes, `wPortStatus` then `wPortChange`.
 pub const fn get_port_status(port: u8) -> Req {
     Req {
         bm: 0xA3,
@@ -123,7 +123,7 @@ pub fn parse_hub_descriptor(d: &[u8]) -> Option<HubDesc> {
     })
 }
 
-/// A decoded GET_STATUS(port) answer.
+/// A decoded `GET_STATUS(port)` answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct PortStatus {
     pub connected: bool,
@@ -233,7 +233,7 @@ pub fn with_context_entries(mut slot: [u32; 8], entries: u8) -> [u32; 8] {
     slot
 }
 
-/// Bulk OUT endpoint context (xHCI 6.2.3): EP type 2, CErr 3, max packet
+/// Bulk OUT endpoint context (xHCI 6.2.3): EP type 2, `CErr` 3, max packet
 /// size, dequeue pointer with the cycle bit, average TRB length.
 pub fn bulk_out_context(tr_dequeue_phys: u64, max_packet: u16, cycle: bool) -> [u32; 8] {
     let mut w = [0u32; 8];

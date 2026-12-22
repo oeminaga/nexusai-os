@@ -8,10 +8,10 @@
 ///
 ///   * 5B: I2S1 (`i2s@fe480000`), the ES8388 is the clock master, MCLK from
 ///     the PMU1CRU I2S1 chain - the path described below, unchanged.
-///   * 5 Plus / 5 Ultra: I2S0 (`i2s@fe470000`, PD_AUDIO, main CRU), the SoC
+///   * 5 Plus / 5 Ultra: I2S0 (`i2s@fe470000`, `PD_AUDIO`, main CRU), the `SoC`
 ///     is the clock master (`simple-audio-card,bitclock-master = <&daicpu>`,
 ///     rk3588-orangepi-5.dtsi), so I2S0 runs as MASTER (CKR/CLKDIV as
-///     mainline rockchip_i2s_tdm.c `rockchip_i2s_tdm_hw_params` computes
+///     mainline `rockchip_i2s_tdm.c` `rockchip_i2s_tdm_hw_params` computes
 ///     them) and the codec as SLAVE (MASTERMODE.MSC = 0, es8328.c), MCLK from
 ///     `cru_audio_rk3588::enable_i2s0_mclkout`.  BOARD-UNVERIFIED.
 ///
@@ -85,7 +85,7 @@ const LINK: Option<crate::boards::I2sLink> = match CODEC {
 };
 
 /// MMIO base of that controller (0 = none; nothing touches MMIO then:
-/// `init` refuses first).  5B: 0xFE48_0000 = `memory::RK3588_I2S1_BASE`,
+/// `init` refuses first).  5B: `0xFE48_0000` = `memory::RK3588_I2S1_BASE`,
 /// the base this driver hard-coded before 2026-12-16.
 pub const fn i2s_base() -> usize {
     match LINK {
@@ -95,8 +95,8 @@ pub const fn i2s_base() -> usize {
 }
 
 /// GIC interrupt id of that controller (its DT `interrupts`): 5B I2S1
-/// GIC_SPI 181 = 213 (the former `I2S1_IRQ_ID`), 5 Plus / 5 Ultra I2S0
-/// GIC_SPI 180 = 212.  `None`: live playback is unavailable.
+/// `GIC_SPI` 181 = 213 (the former `I2S1_IRQ_ID`), 5 Plus / 5 Ultra I2S0
+/// `GIC_SPI` 180 = 212.  `None`: live playback is unavailable.
 pub const I2S_IRQ_ID: Option<u32> = match LINK {
     Some(l) => l.gic_irq(),
     None => None,
@@ -105,7 +105,7 @@ pub const I2S_IRQ_ID: Option<u32> = match LINK {
 /// The two RK3588 8-channel I2S/TDM controllers this driver can clock.
 /// Bases: rk3588-base.dtsi `i2s0_8ch: i2s@fe470000`,
 /// `i2s1_8ch: i2s@fe480000`.  Their MCLK chains differ (I2S0: main CRU +
-/// PD_AUDIO; I2S1: PMU1CRU), so any other controller is refused.
+/// `PD_AUDIO`; I2S1: PMU1CRU), so any other controller is refused.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum I2sCtl {
     I2s0,
@@ -139,7 +139,7 @@ mod i2s_reg {
     pub const CKR: usize = 0x0008;
     pub const TXFIFOLR: usize = 0x000C;
     /// KNOWN WRONG, kept on purpose (2026-12-16): mainline
-    /// rockchip_i2s_tdm.h has `I2S_DMACR 0x0010` and `I2S_INTCR 0x0014`
+    /// `rockchip_i2s_tdm.h` has `I2S_DMACR 0x0010` and `I2S_INTCR 0x0014`
     /// (INTSR 0x0018), so the live-playback interrupt arm in
     /// `audio_es8388_live.rs` writes DMACR and the TX interrupt is never
     /// enabled (live playback then latches off and the polled path plays).
@@ -176,20 +176,20 @@ const CKR_MSS_MASTER: u32 = 0 << 27; // I2S_CKR_MSS_MASTER
 const CKR_CKP_NORMAL: u32 = 0 << 26; // I2S_CKR_CKP_NORMAL (TLP/RLP normal = 0)
 /// `rockchip,trcm-sync-tx-only` (5B DTS 2428; rk3588-orangepi-5.dtsi
 /// `&i2s0_8ch`): RX runs on the TX LRCK/BCLK.
-/// rockchip_i2s_tdm.h: I2S_CKR_TRCM_TXONLY = 1 << 28.
+/// `rockchip_i2s_tdm.h`: `I2S_CKR_TRCM_TXONLY` = 1 << 28.
 const CKR_TRCM_TXONLY: u32 = 1 << 28;
-/// I2S_CKR_TSD(x) = (x - 1) << 0, I2S_CKR_RSD(x) = (x - 1) << 8: BCLKs per
+/// `I2S_CKR_TSD(x)` = (x - 1) << 0, `I2S_CKR_RSD(x)` = (x - 1) << 8: BCLKs per
 /// LRCK frame in master mode.
 const CKR_TSD_SHIFT: u32 = 0;
 const CKR_RSD_SHIFT: u32 = 8;
-/// I2S_CLKDIV_TXM(x) = (x - 1) << 0, I2S_CLKDIV_RXM(x) = (x - 1) << 8:
+/// `I2S_CLKDIV_TXM(x)` = (x - 1) << 0, `I2S_CLKDIV_RXM(x)` = (x - 1) << 8:
 /// MCLK per BCLK in master mode.
 const CLKDIV_TXM_SHIFT: u32 = 0;
 const CLKDIV_RXM_SHIFT: u32 = 8;
 
 /// Master-mode frame (2026-12-16, 5 Plus / 5 Ultra): the numbers mainline
 /// `rockchip_i2s_tdm_hw_params` computes for 48 kHz S16 stereo on these
-/// boards - `frame_width = 64` (rockchip_i2s_tdm.c probe; simple-card sets
+/// boards - `frame_width = 64` (`rockchip_i2s_tdm.c` probe; simple-card sets
 /// no TDM slots here), MCLK = `simple-audio-card,mclk-fs = <256>` x 48 kHz =
 /// 12.288 MHz (the rate `cru_audio_rk3588::enable_i2s0_mclkout` programs),
 /// `div_bclk = DIV_ROUND_CLOSEST(mclk, frame_width * rate)` = 4,
@@ -260,7 +260,7 @@ const fn txcr_route(route: [u8; 4]) -> u32 {
 }
 
 /// RX path routing, e.g. the 5B's `rockchip,i2s-rx-route = <1 3 2 0>` (DTS
-/// 2433).  rockchip_i2s_tdm.h: I2S_RXCR_PATH(x, v) = v << (17 + 2x).  Same
+/// 2433).  `rockchip_i2s_tdm.h`: `I2S_RXCR_PATH(x`, v) = v << (17 + 2x).  Same
 /// best-effort confidence as the TX route above; `audio rec-probe` style
 /// board checks (RX FIFO level rising, non-zero RMS) falsify it.
 const I2S_RXCR_PATH_SHIFT: u32 = 17;
@@ -283,7 +283,7 @@ const fn path_route(route: [u8; 4], shift: u32) -> u32 {
 /// exactly the word this driver wrote before (no TSD/RSD: unused in slave
 /// mode).  CPU master (5 Plus / 5 Ultra): MASTER | trcm tx-only | TSD(64) |
 /// RSD(64), the bits mainline `rockchip_i2s_tdm_set_fmt` (MSS, CKP/TLP/RLP
-/// normal for "i2s" NB_NF) and `rockchip_i2s_trcm_mode` set.  `None` for a
+/// normal for "i2s" `NB_NF`) and `rockchip_i2s_trcm_mode` set.  `None` for a
 /// trcm mode other than tx-only: the XFER start rules below (capture starts
 /// TXS | RXS; TX keeps running while recording) and the codec's shared-LRCK
 /// write (DACCONTROL21) are written for one LRCK driven by TX, and no board
@@ -307,9 +307,9 @@ pub const fn ckr_value(master: ClockMaster, trcm: Trcm) -> Option<u32> {
 
 /// CLKDIV for the link (2026-12-16).  Codec master (5B): the nominal
 /// divider this driver always wrote, `max(1, 12.288 MHz / (rate * 256))`
-/// (unused in slave mode).  CPU master: TXM(div_bclk) | RXM(div_bclk) with
-/// div_bclk = DIV_ROUND_CLOSEST(MASTER_MCLK_HZ, MASTER_FRAME_WIDTH *
-/// MASTER_RATE_HZ) = 4, i.e. 0x0303 (see [`MASTER_MCLK_HZ`]).
+/// (unused in slave mode).  CPU master: `TXM(div_bclk)` | `RXM(div_bclk)` with
+/// `div_bclk` = `DIV_ROUND_CLOSEST(MASTER_MCLK_HZ`, `MASTER_FRAME_WIDTH` *
+/// `MASTER_RATE_HZ`) = 4, i.e. 0x0303 (see [`MASTER_MCLK_HZ`]).
 pub const fn clkdiv_value(master: ClockMaster, sample_rate: u32) -> u32 {
     match master {
         ClockMaster::Codec => {
@@ -443,11 +443,11 @@ pub const ES8388_CAPTURE_OFF: &[InitStep] = &[step(es8388::ADCPOWER, 0xFF, "adc-
 /// The value a sequence step writes on this link (2026-12-16).  The tables
 /// above are the 5B's: the ES8388 is the clock master (MASTERMODE.MSC = 1)
 /// and divides its 12.288 MHz MCLK by 256 (DACCONTROL2 / ADCCONTROL5 ratio
-/// 0x02).  With the SoC as master (5 Plus / 5 Ultra) the codec is a
+/// 0x02).  With the `SoC` as master (5 Plus / 5 Ultra) the codec is a
 /// consumer, and mainline es8328.c programs it so: `es8328_set_dai_fmt`
-/// CBC_CFC clears ES8328_MASTERMODE_MSC (bit 7), `es8328_hw_params` with
-/// `!provider` writes `mclkdiv2 = 0` (ES8328_MASTERMODE_MCLKDIV2, bit 6) and
-/// `ratio = 0` into ES8328_RATEMASK (bits [4:0]) of DACCONTROL2 (playback)
+/// `CBC_CFC` clears `ES8328_MASTERMODE_MSC` (bit 7), `es8328_hw_params` with
+/// `!provider` writes `mclkdiv2 = 0` (`ES8328_MASTERMODE_MCLKDIV2`, bit 6) and
+/// `ratio = 0` into `ES8328_RATEMASK` (bits [4:0]) of DACCONTROL2 (playback)
 /// and ADCCONTROL5 (capture) - es8328.h.  Every other step is the same on
 /// both, and a codec-master link gets every value unchanged.
 pub const fn codec_step_value(master: ClockMaster, reg: u8, val: u8) -> u8 {

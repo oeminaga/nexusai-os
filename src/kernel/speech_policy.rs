@@ -158,7 +158,7 @@ fn actor() -> alloc::string::String {
 ///   verb, GUI button), so push-to-talk holds by construction.
 ///
 /// A refusal writes a `CapabilityDeny` audit row and a Denied event; an
-/// allowed start writes a `DataRead` row, a "mic_on" event, the always-on
+/// allowed start writes a `DataRead` row, a "`mic_on`" event, the always-on
 /// console line and the taskbar MIC pill.  Nothing carries audio or words.
 pub fn allow_capture(
     capability: bool,

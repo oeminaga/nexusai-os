@@ -156,7 +156,7 @@ fn runs(row: &[u8]) -> (Vec<u32>, bool) {
 }
 
 fn is_dark(idx: usize, first_dark: bool) -> bool {
-    first_dark == (idx % 2 == 0)
+    first_dark == idx.is_multiple_of(2)
 }
 
 fn decode_runs(w: &[u32], first_dark: bool) -> Option<Scan> {
@@ -328,7 +328,7 @@ fn bit_runs(bits: u8) -> [u8; 4] {
     out
 }
 
-/// (digit, is_g) for four quantised runs of the LEFT half, or the digit for
+/// (digit, `is_g`) for four quantised runs of the LEFT half, or the digit for
 /// the right half when `right`.
 fn ean_digit(q: &[u8; 4], right: bool) -> Option<(usize, bool)> {
     for d in 0..10 {

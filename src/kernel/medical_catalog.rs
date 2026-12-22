@@ -40,7 +40,7 @@ pub enum SignalKind {
     Group,
     Wave,
     /// Categorical (phase 3, 2026-11-05): a numeric code on the bus plus a
-    /// `map` of code → label (vent_mode, sleep_stage, posture, pump_state).
+    /// `map` of code → label (`vent_mode`, `sleep_stage`, posture, `pump_state`).
     State,
     /// A point-of-care style results table (phase 3): rows of
     /// (analyte, value, flag), published whole.  Never live — each row
@@ -424,7 +424,7 @@ fn parse_signal(v: &Value) -> Result<Signal, CatalogError> {
     let stale_ms = match v.get("stale_ms") {
         None => DEFAULT_STALE_MS,
         Some(s) => match int(s) {
-            Some(n) if n > 0 && n <= u32::MAX as i64 => n as u32,
+            Some(n) if n > 0 && n <= i64::from(u32::MAX) => n as u32,
             _ => {
                 return err(
                     "bad-stale",

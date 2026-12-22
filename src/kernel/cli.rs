@@ -218,7 +218,7 @@ use core::cell::UnsafeCell;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 /// Display copy of an RGB888 frame in `camera orient` mode: banded on the
-/// worker pool with MicroPython's image FFI built, serial otherwise.
+/// worker pool with `MicroPython`'s image FFI built, serial otherwise.
 fn camera_orient_into(src: &[u8], w: usize, h: usize, mode: u8, out: &mut [u8]) -> bool {
     #[cfg(feature = "micropython")]
     {
@@ -1227,7 +1227,7 @@ static AGENT_PLAN_VERBOSE: core::sync::atomic::AtomicBool =
 /// actions a multi-action request names.  Costs one planning call per
 /// clause; `agent plan bench` measures either mode.
 ///
-/// Measured and rejected (2026-11-23, tools/plan_bench_mac.sh on the 1.5B
+/// Measured and rejected (2026-11-23, `tools/plan_bench_mac.sh` on the 1.5B
 /// primary, author-only): 5/10 vs 7/10 single-call on the same corpus, with
 /// clause-assisted 4 and tools-denied 1.  The small per-clause contexts
 /// made the model invent tool/skill names (`skill threat- sweep`,
@@ -1541,8 +1541,8 @@ fn cli_chat_local_context_limit() -> usize {
 /// first attempt is judged low-quality) uses `CLI_CHAT_LLM_RETRY_MAX_TOKENS`
 /// independently — this knob controls only the primary attempt.
 ///
-/// Sizing (2026-11-14): 128.  The old 48 was sized for TinyLlama's short
-/// sentences; OLMoE Q3S writes a compliant two-sentence answer in 45-70
+/// Sizing (2026-11-14): 128.  The old 48 was sized for `TinyLlama`'s short
+/// sentences; `OLMoE` Q3S writes a compliant two-sentence answer in 45-70
 /// tokens, so 48 cut 4 of 6 knowledge answers mid-word (board: "...pain,
 /// or bone").  The cap is a runaway bound, not the length control: the
 /// model's own stop token and the sentence-limit stop
@@ -22203,7 +22203,7 @@ fn gate_probe_failure_detail(
 /// and `agent synth warm`: (chat head + system slot opener, user-turn header,
 /// assistant-turn tail).  One table so a warm prompt can never drift from the
 /// bytes a real attempt sends -- a drifted prefix hashes differently and the
-/// warm is silently wasted.  Gemma note: HF's chat_template prepends `<bos>`,
+/// warm is silently wasted.  Gemma note: HF's `chat_template` prepends `<bos>`,
 /// but `generate()` already inserts `config.bos_token`, so the scaffold must
 /// NOT include one (double BOS).
 fn chat_scaffold(
@@ -32551,7 +32551,7 @@ fn console_plan_synthesize(
             }
         }
         _ if compact => uart.write_line("\x1b[2msummary unavailable\x1b[0m"),
-        _ => console_plan_print_outcomes_fallback(uart, &outcomes),
+        _ => console_plan_print_outcomes_fallback(uart, outcomes),
     }
 }
 
@@ -39268,7 +39268,7 @@ fn handle_cpu_clk_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 
 /// `membench diag [MiB]` -- one-flash discriminator for the shared CPU
 /// bandwidth ceiling (board 2026-11-17: ~4.7 GB/s read however many cores
-/// stream, low heap and MODEL_HEAP alike).  Everything here is trap-free,
+/// stream, low heap and `MODEL_HEAP` alike).  Everything here is trap-free,
 /// so it always runs to the end; the two reads that CAN trap live in their
 /// own verbs (`membench ddrclk`, `membench ectlr`) and go last.
 ///
@@ -39431,7 +39431,7 @@ fn handle_membench_diag(args: &[u8], uart: &mut drivers::uart::Uart) {
     uart.write_line("membench diag: done");
 }
 
-/// Buffer for the `membench par|diag` streams: MODEL_HEAP when it exists
+/// Buffer for the `membench par|diag` streams: `MODEL_HEAP` when it exists
 /// (so the bench sees the memory the weights live in), else the global
 /// heap capped at 128 MiB.  Returns `(buffer, MiB, from_model_heap)`.
 fn membench_alloc(want_mib: usize) -> Option<(alloc::vec::Vec<u8>, usize, bool)> {
@@ -39465,9 +39465,9 @@ fn membench_alloc(want_mib: usize) -> Option<(alloc::vec::Vec<u8>, usize, bool)>
 /// (HIPAA posture: no console path to RAM or key material): the address
 /// must fall inside one of the RK3588 windows below, all TF-A
 /// `rk3588_def.h` / `pm_pd_regs.c` bases -- the GRF group
-/// (0xFD58_0000..0xFD60_0000), the CRU group incl. the DDR-channel and
-/// big-core CRUs (0xFD7C_0000..0xFD82_0000), the four DDR PHYs
-/// (0xFE0C_0000..0xFE10_0000), the DDR controllers, the bus QoS generators
+/// (`0xFD58_0000..0xFD60_0000`), the CRU group incl. the DDR-channel and
+/// big-core CRUs (`0xFD7C_0000..0xFD82_0000`), the four DDR PHYs
+/// (`0xFE0C_0000..0xFE10_0000`), the DDR controllers, the bus `QoS` generators
 /// and the memory schedulers.  At most 64 words.  A read of a
 /// firmware-protected or unmapped register traps and resets the board.
 fn handle_membench_peek(args: &[u8], uart: &mut drivers::uart::Uart) {
@@ -39541,14 +39541,14 @@ fn handle_membench_peek(args: &[u8], uart: &mut drivers::uart::Uart) {
 }
 
 /// `membench qos [npu]` / `membench qos set <name> <reg> <hex>` -- the bus
-/// QoS generators that decide how much DRAM traffic each master may issue.
+/// `QoS` generators that decide how much DRAM traffic each master may issue.
 /// Board 2026-11-17: the CPU cores share one ~4.7 GB/s ceiling while the
 /// NPU appears to pull about twice that from the same DRAM -- the signature
 /// of a rate-limited or low-priority CPU port, not of slow memory.
 ///
 /// Addresses are TF-A `plat/rockchip/rk3588/drivers/pmu/pm_pd_regs.c`
-/// `qos_reg_rgns` (the DSU ports are the CPU's: M0 0xFE00_8000, M1
-/// 0xFE00_8800, MP 0xFDF3_4200).  Register layout is the Arteris NoC QoS
+/// `qos_reg_rgns` (the DSU ports are the CPU's: M0 `0xFE00_8000`, M1
+/// `0xFE00_8800`, MP `0xFDF3_4200`).  Register layout is the Arteris `NoC` `QoS`
 /// generator as named by Linux `pmdomain/rockchip/pm-domains.c`:
 /// +0x08 priority, +0x0C mode (0 fixed, 1 limiter, 2 bypass, 3 regulator),
 /// +0x10 bandwidth, +0x14 saturation, +0x18 extcontrol.
@@ -39732,7 +39732,7 @@ fn handle_membench_poke(args: &[u8], uart: &mut drivers::uart::Uart) {
 }
 
 /// `membench ectlr` -- print the calling core's `CPUECTLR_EL1`
-/// (S3_0_C15_C1_4 on Cortex-A55/A76: the prefetcher controls).  The read
+/// (`S3_0_C15_C1_4` on Cortex-A55/A76: the prefetcher controls).  The read
 /// is only legal at EL1/EL2 when the firmware set the ACTLR enable bits;
 /// otherwise it TRAPS and the board resets or hangs, which is itself the
 /// answer (no access).  Primary core only -- a trap on a worker would take
@@ -39763,7 +39763,7 @@ fn handle_membench_ectlr(uart: &mut drivers::uart::Uart) {
 /// clock can be decoded from the console (board 2026-11-17: CPU bandwidth
 /// tops out at ~4.7 GB/s no matter how many cores read, and the DDR clock
 /// is the first suspect).  The base addresses are TF-A `rk3588_def.h`
-/// `DDR0CRU_BASE`..`DDR3CRU_BASE` (0xFD80_0000 + n * 0x4000).  The register
+/// `DDR0CRU_BASE`..`DDR3CRU_BASE` (`0xFD80_0000` + n * 0x4000).  The register
 /// layout inside is NOT sourced: the dump prints the first 0xC0 bytes plus
 /// the mode register at +0x280, and for each 0x20 block the rate the common
 /// RK3588 PLL formula would give IF that block is a PLL (m = CON0[9:0],
@@ -45665,13 +45665,13 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             write_bytes(uart, b" ");
             write_u64(uart, expert as u64);
             write_bytes(uart, b" ");
-            write_u64(uart, count as u64);
+            write_u64(uart, u64::from(count));
             write_bytes(uart, b"\r\n");
             cells += 1;
-            total += count as u64;
+            total += u64::from(count);
         });
         write_bytes(uart, b"llm moe-routes: cells=");
-        write_u64(uart, cells as u64);
+        write_u64(uart, u64::from(cells));
         write_bytes(uart, b" total=");
         write_u64(uart, total);
         write_bytes(uart, b"\r\n");
@@ -45698,7 +45698,7 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
         };
         kernel::llm_engine::set_trace_pos(pos as usize);
         write_bytes(uart, b"llm tracepos: tracing pos ");
-        write_u64(uart, pos as u64);
+        write_u64(uart, u64::from(pos));
         write_bytes(uart, b"\r\n");
         return;
     }
@@ -45803,13 +45803,13 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
                         write_bytes(uart, b"  ");
                         write_bytes(uart, &p.label[..p.label_len as usize]);
                         write_bytes(uart, b" ");
-                        write_u64(uart, p.rows as u64);
+                        write_u64(uart, u64::from(p.rows));
                         write_bytes(uart, b"x");
-                        write_u64(uart, p.cols as u64);
+                        write_u64(uart, u64::from(p.cols));
                         write_bytes(uart, b" rel_permille=");
-                        write_u64(uart, p.rel_permille as u64);
+                        write_u64(uart, u64::from(p.rel_permille));
                         write_bytes(uart, b" l2_permille=");
-                        write_u64(uart, p.l2_permille as u64);
+                        write_u64(uart, u64::from(p.l2_permille));
                         write_bytes(
                             uart,
                             if !p.npu_served {
@@ -52149,8 +52149,8 @@ fn handle_agent_package_command(
     }
 }
 
-/// `agent playbook ...` (2026-12-17).  Read: `list`, `show <playbook|agent>`
-/// - the named playbooks of installed packages (playbook libraries), the
+/// `agent playbook ...` (2026-12-17).  Read: `list`, `show <playbook|agent>`:
+/// the named playbooks of installed packages (playbook libraries), the
 /// local playbooks, or the plays one agent follows.  Write: the AGENT
 /// drafts a playbook from an operator's instruction (`create [--name <n>]
 /// <instruction>`, or `create --from-json <json>` written by hand), and a
@@ -63318,7 +63318,7 @@ fn handle_barcode_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 
 /// Split a trailing ` bed=N` off a `vitals` argument (phase 2a Task 3,
 /// 2026-11-04).  No token = the local bed (0); `Err` for a bed outside
-/// 0..MAX_BEDS or a non-number, so `bed=9` is refused, never clamped.
+/// `0..MAX_BEDS` or a non-number, so `bed=9` is refused, never clamped.
 fn vitals_bed_arg(args: &str) -> Result<(&str, usize), ()> {
     let args = args.trim();
     let (head, last) = match args.rsplit_once(' ') {
@@ -64018,8 +64018,7 @@ fn handle_monitor_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
             let d = docs
                 .iter()
                 .find(|(p, _)| p.id == id)
-                .map(|(_, d)| *d)
-                .unwrap_or(MONITOR_PRESET_DIRS[0]);
+                .map_or(MONITOR_PRESET_DIRS[0], |(_, d)| *d);
             uart.write_line(&alloc::format!("monitor: chose {id} ({score:.2})"));
             name = id;
             dir = d;
@@ -64064,13 +64063,13 @@ fn monitor_open_preset(
         // Customise: intent → ops → pipeline (parse/apply/render/re-parse/
         // policy/layout).  A refused edit falls back to the unedited preset
         // with the reason shown (spec §6.5).
-        match monitor_customise(&name, &src, &manifest, changes, uart) {
+        match monitor_customise(name, &src, &manifest, changes, uart) {
             Some(custom) => src = custom,
             None => {}
         }
     }
     let settings_ok = kernel::medical_settings::settings_window_allowed(dir, !changes.is_empty());
-    monitor_open(&name, &src, &manifest, demo, settings_ok, uart, state);
+    monitor_open(name, &src, &manifest, demo, settings_ok, uart, state);
 }
 
 const MONITOR_VIDEO_USAGE: &str =
@@ -64107,7 +64106,7 @@ fn monitor_video_figures(
 /// `monitor video ...` - the demo video stream (spec
 /// docs/superpowers/specs/2026-11-21-demo-video-stream-design.md).  Live
 /// switches only: nothing is persisted and no file is written, so neither
-/// the FS ACL nor a CONFIG_CHANGE audit row applies.
+/// the FS ACL nor a `CONFIG_CHANGE` audit row applies.
 ///
 /// A monitor window opened from this console blocks it until ESC, so the
 /// format is normally chosen BEFORE the preset is opened (it then overrides
@@ -64297,8 +64296,7 @@ fn monitor_from_gate(
             let d = docs
                 .iter()
                 .find(|(p, _)| p.id == id)
-                .map(|(_, d)| *d)
-                .unwrap_or(MONITOR_PRESET_DIRS[0]);
+                .map_or(MONITOR_PRESET_DIRS[0], |(_, d)| *d);
             (id, d)
         }
     };
@@ -64308,7 +64306,7 @@ fn monitor_from_gate(
     monitor_open_preset(&name, dir, &changes, false, uart, state);
 }
 
-/// (PresetDoc for routing, the directory the preset lives in).
+/// (`PresetDoc` for routing, the directory the preset lives in).
 /// `monitor list`: the preset names an agent (or operator) can open, one line
 /// of at most ~100 bytes per chunk.  The settings window is not offered.
 fn monitor_list(uart: &mut drivers::uart::Uart) {
@@ -64715,7 +64713,7 @@ fn monitor_open(
                 .unwrap_or_default();
             let scenario = kernel::medical_settings::demo_scenario_choice(
                 &setting,
-                &manifest_demo_scenario(&manifest),
+                &manifest_demo_scenario(manifest),
             );
             if let Err(e) = kernel::vitals::demo_start(&scenario) {
                 uart.write_line(&alloc::format!("monitor: demo {scenario}: {e}"));
@@ -64733,7 +64731,7 @@ fn monitor_open(
     // the multi-bed presets.  A bed that already has a sim is left alone and,
     // like the local bed above, not stopped on close.
     if demo {
-        for (i, scenario) in manifest_demo_beds(&manifest).iter().enumerate() {
+        for (i, scenario) in manifest_demo_beds(manifest).iter().enumerate() {
             let bed = i + 1;
             if scenario.is_empty() || kernel::vitals::sim_name_bed(bed).is_some() {
                 continue;
@@ -69674,12 +69672,12 @@ fn hw_write_dump(uart: &mut drivers::uart::Uart, data: &[u8]) {
 /// listeners (`med_chan_svc`).  `status` is free.  Changing the switch
 /// follows `zt unrestrict`: a person at the local console (not SSH, not a
 /// captured line, never an agent) who signs in as Admin with
-/// `--by <user> <password> <code>`.  One audited `medstream` ConfigChange
+/// `--by <user> <password> <code>`.  One audited `medstream` `ConfigChange`
 /// row per change (SOC 2 CC6.1 / CC8.1, HIPAA 164.312(a)(1), UCF AC-014);
 /// the row carries the CRC of `actor verb listener`, never a credential.
 /// The agent is refused for its origin unless the device holds the
 /// vendor's signed permission (`med_chan_svc::agent_may_switch`,
-/// ConfigVerify signature; `med_chan::switch_origin`); even then
+/// `ConfigVerify` signature; `med_chan::switch_origin`); even then
 /// the Admin sign-in is required and the row says `origin=agent`.
 /// `fhir` (2026-12-12) is the fourth name: not a script channel but the
 /// switch for remote reads of kept patient data over the FHIR routes

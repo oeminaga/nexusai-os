@@ -2419,7 +2419,7 @@ impl NpuBackend {
     }
 
     /// Stacked INT8 offload: N same-geometry matvecs against N staged
-    /// weight buffers in waves of three cores (2026-11-15, MoE experts).
+    /// weight buffers in waves of three cores (2026-11-15, `MoE` experts).
     /// Only the RKNPU2 silicon variants execute it; every other backend
     /// returns Err so the caller keeps its per-task path.
     pub fn llm_int8_stack(
@@ -4184,7 +4184,7 @@ fn dispatch_int8_chunks_multicore(
 /// A stack of same-geometry int8 matvecs, each against its OWN pre-staged
 /// weight buffer, dispatched as waves of up to three jobs (one per NPU core)
 /// under a single scratch lease, input copy, reset and readback (2026-11-15,
-/// MoE experts — see `int8_plan::plan_int8_stack`).
+/// `MoE` experts — see `int8_plan::plan_int8_stack`).
 pub struct LlmInt8StackRequest<'a> {
     pub rows: usize,
     pub cols: usize,
@@ -4802,7 +4802,7 @@ static RKNPU2_INT8_QKV_BALANCED_SPLIT: core::sync::atomic::AtomicBool =
 /// 2026-11-18 clearance (`DigiCyst`, branch feat/decode-phase0-bench):
 /// `npu int8-group-sweep` -- the mixed-geometry caller-planned sweep asked
 /// for above -- routes 9/9 PASS, xroute 3/3 PASS (grouped bit-identical to
-/// single on the 0.5B, 1.5B and TinyLlama QKV shapes), `patch_rejects`=0;
+/// single on the 0.5B, 1.5B and `TinyLlama` QKV shapes), `patch_rejects`=0;
 /// decode with the group on gave coherent text in every run that day and
 /// 2048x1536 went 357 -> 295 us per call.  Default ENABLED on this branch
 /// at the operator's request; `npu qkv-3core off` restores the single task.

@@ -148,7 +148,7 @@ pub const RUN_BUDGET_MS: u64 = 15;
 /// Outcome of one caption run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RunOutcome {
-    /// Published-ready caption (seq / t_ms set by the caller).
+    /// Published-ready caption (seq / `t_ms` set by the caller).
     Ok,
     /// Backend error or empty text: nothing published.
     Failed,

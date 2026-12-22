@@ -127,11 +127,11 @@ pub fn layer_sel(order: &[WinId]) -> u32 {
 //   `max_downscale_factor` = 8 (Cluster windows only do 4, which is why the
 //   video overlay is an Esmart window: a 4K stream into a 480x270 pane is 8x).
 
-/// `enum scale_mode` (rockchip_drm_drv.h): none / up / down.
+/// `enum scale_mode` (`rockchip_drm_drv.h)`: none / up / down.
 const SCALE_NONE: u32 = 0;
 const SCALE_UP: u32 = 1;
 const SCALE_DOWN: u32 = 2;
-/// `enum vop2_scale_up_mode` / `vop2_scale_down_mode` (rockchip_drm_vop2.h).
+/// `enum vop2_scale_up_mode` / `vop2_scale_down_mode` (`rockchip_drm_vop2.h`).
 const VOP2_SCALE_UP_BIL: u32 = 1;
 const VOP2_SCALE_UP_BIC: u32 = 2;
 const VOP2_SCALE_DOWN_BIL: u32 = 1;

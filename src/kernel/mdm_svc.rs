@@ -5,7 +5,7 @@
 //!
 //! - `/var/nxmdm/incoming/profile.conf` + `.sig`: what a management server
 //!   or `nxdev push` delivers.  Read only through `signed_conf` with the
-//!   ConfigVerify key, so the SIGNATURE is the authority - there is no
+//!   `ConfigVerify` key, so the SIGNATURE is the authority - there is no
 //!   sign-in on this path, by design: a profile is applied unattended.
 //! - `/etc/agentic/mdm.state` (kernel-written only): the last sequence
 //!   number and the last command id.  It is written BEFORE any command runs;

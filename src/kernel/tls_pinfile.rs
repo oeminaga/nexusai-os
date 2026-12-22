@@ -10,8 +10,8 @@
 //! FDA premarket §VI.D, NIST SP 800-57.
 //!
 //! Wire format (little-endian):
-//!   0  magic (b"ZTPN" or b"ZTRV") | 4 format_version = 1 or 2 | 5..8 zero
-//!   8  monotonic_counter u64 | 16 count u32 (≤ MAX_ENTRIES) | 20 32-byte entries
+//!   0  magic (b"ZTPN" or b"ZTRV") | 4 `format_version` = 1 or 2 | 5..8 zero
+//!   8  `monotonic_counter` u64 | 16 count u32 (≤ `MAX_ENTRIES`) | 20 32-byte entries
 //!   tail: v1 = 64-byte Ed25519 signature; v2 = 64 + 3309-byte hybrid block
 
 use core::sync::atomic::{AtomicU64, Ordering};

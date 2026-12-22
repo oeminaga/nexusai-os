@@ -1,4 +1,4 @@
-//! Bounded LRU policy for per-expert NPU weight staging (pack v4 MoE).
+//! Bounded LRU policy for per-expert NPU weight staging (pack v4 `MoE`).
 //!
 //! Pure leaf — zero kernel dependencies, host-testable via `#[path]` mount
 //! (see `tests/kernel_unit_tests.rs`).  The kernel keeps the DMA buffers;
@@ -8,11 +8,11 @@
 //!
 //! Why this exists (2026-11-06): the dense-model staging caches
 //! (`int8_weight_cache` etc.) are uncapped Vecs — sound when the resident
-//! set converges to a dense model's fixed per-layer slices.  Under top-k MoE
+//! set converges to a dense model's fixed per-layer slices.  Under top-k `MoE`
 //! routing the slice set is `layers × experts × projections` (3072 for
 //! OLMoE-1B-7B, ≈ 6 GiB as int8), so expert staging MUST be budget-bounded
 //! with eviction, and eviction must not strand memory: the kernel drops the
-//! evicted entry's staged buffer via the `evict` callback (a MODEL_HEAP
+//! evicted entry's staged buffer via the `evict` callback (a `MODEL_HEAP`
 //! `Vec` since 2026-11-09 — see `MoeExpertInt8Entry`).
 
 extern crate alloc;
@@ -28,7 +28,7 @@ struct LruEntry {
     last_used: u64,
 }
 
-/// Default staging budget: 256 MiB.  Sized to hold ~85 OLMoE expert
+/// Default staging budget: 256 MiB.  Sized to hold ~85 `OLMoE` expert
 /// gate+up+down int8 stagings (~3 MB each) — over 8% of the 3072-slice
 /// space, enough for the hot set of a bursty conversation without
 /// threatening the low-heap staging headroom the 2026-10-02 OOM came from.
@@ -40,7 +40,7 @@ pub const DEFAULT_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 /// (16 layers × 8 experts × 3 slices × ~2 MiB), so the 256 MiB default
 /// re-staged ~2/3 of every token's slices — 26 s/tok measured with
 /// `npu moe-experts on`, all staging, no reuse.  1 GiB holds one token's
-/// full route set plus churn margin and fits the ~1.4 GiB the MODEL_HEAP
+/// full route set plus churn margin and fits the ~1.4 GiB the `MODEL_HEAP`
 /// has free after the resident Q2S pack + parked planner; admission
 /// failure degrades to the CPU slice path, never an error.
 pub const HIGH_HEAP_BUDGET_BYTES: usize = 1024 * 1024 * 1024;

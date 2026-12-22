@@ -311,8 +311,8 @@ pub fn unmap_buffer(iova: u32, len: usize) {
     }
 }
 
-/// Map a MODEL_HEAP range (identity-mapped, PA ≥ 4 GiB) into the NPU domain
-/// at an aperture IOVA, for zero-copy MoE expert-slice dispatch
+/// Map a `MODEL_HEAP` range (identity-mapped, PA ≥ 4 GiB) into the NPU domain
+/// at an aperture IOVA, for zero-copy `MoE` expert-slice dispatch
 /// (2026-11-09).  Returns `(aligned_iova, data_page_offset, mapped_len)`;
 /// None when no bank translates (bypass: the NPU reads PAs directly and a
 /// >4 GiB PA is unreachable), the range is outside the MODEL_HEAP window,

@@ -1,6 +1,6 @@
 //! Signed EL0 driver-package descriptor and fixed-capacity registry.
 //!
-//! The 64-byte trailer follows the static AArch64 ELF. NSMF signs the whole
+//! The 64-byte trailer follows the static `AArch64` ELF. NSMF signs the whole
 //! package, so routing metadata cannot be changed independently of the code.
 //! Compliance: SOC 2 CC6.1/CC8.1, IEC 62304 §5.5.2, UCF SBX-001.
 

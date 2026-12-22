@@ -108,8 +108,8 @@ pub fn alloc_zeroed_f32_from<A: core::alloc::GlobalAlloc>(
     Some(unsafe { alloc::vec::Vec::from_raw_parts(ptr.cast::<f32>(), len, len) })
 }
 
-/// Byte-buffer twin of [`alloc_zeroed_f32_from`] (2026-11-07): the MoE Q4
-/// expert-slice cache stages ~1 MiB raw pack slices — far under the DualHeap
+/// Byte-buffer twin of [`alloc_zeroed_f32_from`] (2026-11-07): the `MoE` Q4
+/// expert-slice cache stages ~1 MiB raw pack slices — far under the `DualHeap`
 /// router's 128 MiB `MODEL_REGION_MIN_BYTES` threshold, so a plain `Vec<u8>`
 /// would land in the LOW heap (bump, never frees) where every LRU eviction
 /// would leak until reboot.  Pinning to `&allocator::MODEL_HEAP` keeps the
@@ -212,7 +212,7 @@ pub fn heap_range_for_ram(ram_bytes: usize) -> Option<(usize, usize)> {
 /// Fitted DDR decoded at boot (GiB); 0 = not detected yet.
 static FITTED_GIB: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// Record the fitted size read from the DDR blob's sys_reg words.  Called by
+/// Record the fitted size read from the DDR blob's `sys_reg` words.  Called by
 /// `vm::bootstrap_identity_map` before the high-DRAM map is built.
 pub fn set_fitted_gib(gib: usize) {
     FITTED_GIB.store(gib, core::sync::atomic::Ordering::Relaxed);
