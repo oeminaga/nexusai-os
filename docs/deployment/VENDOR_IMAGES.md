@@ -30,6 +30,10 @@ hash of your vendor file, the models and the apps.
 | `models` | A list of names, or `name: path` for your own pack. Names: `chat`, `planner`, `coder`, `speech`, `olmoe-2bit`, `olmoe-3bit`, `olmoe-4bit`, `qwen3-4b` (5 Plus). `chat` is needed as soon as any other model is included |
 | `network` | `address` with prefix, `gateway`, `dns`; without them the device uses DHCP. `wifi` (5 Plus only): `ssid` and `password_file` |
 
+Every file you name must be inside the folder of `vendor.yaml`: absolute paths, `..`
+and links are refused, so building from a folder someone sent you cannot copy files of
+your computer into the image.
+
 An unknown setting is refused, so a typing mistake cannot be missed.
 
 ## Good to know

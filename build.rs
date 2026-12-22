@@ -2499,6 +2499,11 @@ fn emit_rerun_if_changed_files(dir: &Path) {
     }
 }
 
+/// A regular file that is not reached through a symbolic link.
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
 /// Example apps ship INSIDE the kernel image (feature `example-apps`,
 /// 2026-12-12; owner: "implement in place"): the board images stage no file
 /// tree and default to a per-boot FS key, so nothing pushed to `/sandbox` or
@@ -2542,7 +2547,8 @@ fn generate_example_apps(out_dir: &Path) {
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if ok && entry.path().join("main.py").is_file() {
+            // A link would embed a file from elsewhere on the build machine.
+            if ok && !entry.path().is_symlink() && is_plain_file(&entry.path().join("main.py")) {
                 assert!(
                     names.iter().all(|(n, _)| *n != name),
                     "vendor app {name} has the name of an example app"
@@ -2574,7 +2580,11 @@ fn generate_example_apps(out_dir: &Path) {
                     .metadata()
                     .map(|m| m.len() <= 256 * 1024)
                     .unwrap_or(false);
-                if (file.ends_with(".nxg") || file == "detect.args") && file.len() <= 32 && small {
+                if (file.ends_with(".nxg") || file == "detect.args")
+                    && file.len() <= 32
+                    && small
+                    && is_plain_file(&entry.path())
+                {
                     files.push(file);
                 }
             }

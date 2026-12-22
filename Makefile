@@ -5104,7 +5104,7 @@ test-vendor-image: ## QEMU: the example vendor file's name, embedded app and sta
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_BRANDING_FILE=$(CURDIR)/.state/vendor/acme/branding.yaml \
-	NEXUSAI_VENDOR_APPS_DIR=$(CURDIR)/examples/vendor-image/apps NEXUSAI_STARTUP_APP=acme-welcome \
+	NEXUSAI_VENDOR_APPS_DIR=$(CURDIR)/.state/vendor/acme/apps NEXUSAI_STARTUP_APP=acme-welcome \
 	$(MAKE) build DEV_FEATURE=wasm-apps,example-apps DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py vendor_image --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/vendor-image-serial.log
 

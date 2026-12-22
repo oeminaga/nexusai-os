@@ -84,6 +84,27 @@ class VendorImageTests(unittest.TestCase):
         for k in ("NEXUSAI_WIFI_SSID", "NEXUSAI_STARTUP_APP", "NET_STATIC"):
             self.assertEqual(env[k], "")
 
+    def test_nothing_outside_the_vendor_folder_is_read(self):
+        secret = self.tmp / "secret"
+        secret.write_text("print('secret')")
+        inside = "must be inside the vendor folder"
+        for path in ("../secret", str(secret)):
+            self.refused(inside, brand={"name": "a", "company": "c", "logo": path})
+            self.refused(inside, models={"chat": path})
+            self.refused(inside, board="orangepi-5-plus", network={"wifi": {"ssid": "x", "password_file": path}})
+        self.refused(inside, apps="..", startup_app=None)
+        (self.dir / "l.nxllm").symlink_to(secret)
+        self.refused(inside, models={"chat": "l.nxllm"})
+        (self.dir / "apps/acme-welcome/x.nxg").symlink_to(secret)
+        self.refused("links are not allowed")
+
+    def test_the_build_gets_only_the_files_it_embeds(self):
+        (self.dir / "apps/acme-welcome/notes.txt").write_text("private")
+        spec = self.load()
+        vi.prepare(spec, self.tmp / "w")
+        self.assertEqual([f.name for f in (self.tmp / "w/apps/acme-welcome").iterdir()], ["main.py"])
+        self.assertEqual(vi.plan(spec, self.tmp / "w")[1]["NEXUSAI_VENDOR_APPS_DIR"], str(self.tmp / "w/apps"))
+
     def test_refusals(self):
         self.refused("unknown setting 'fetures'", fetures=1)
         self.refused("vendor:", vendor="../x")

@@ -98,6 +98,19 @@ def _keys(errs, where, value, allowed):
     return value
 
 
+def _inside(errs, where: str, base: Path, value) -> Path:
+    """A path from the vendor file, held inside the vendor's own folder.
+
+    The project may build from a folder somebody sent in: an absolute path,
+    `..` or a link would put a file of the build machine into the image.
+    """
+    p = (base / str(value)).resolve()
+    if not p.is_relative_to(base):
+        errs.append(f"{where}: {value} must be inside the vendor folder")
+        return base / ".refused"  # never opened: nothing outside is read
+    return p
+
+
 def load(path: Path, root: Path = ROOT) -> dict:
     """Parse and check a vendor file; raises Refused with every mistake."""
     errs: list[str] = []
@@ -127,7 +140,7 @@ def load(path: Path, root: Path = ROOT) -> dict:
              "model": _text(errs, "brand.model", b.get("model"), 24, required=False)}
     logo = None
     if b.get("logo"):
-        logo = base / str(b["logo"])
+        logo = _inside(errs, "brand.logo", base, b["logo"])
         try:
             from PIL import Image
             with Image.open(logo) as im:
@@ -142,12 +155,14 @@ def load(path: Path, root: Path = ROOT) -> dict:
     examples = {p.parent.name for p in (root / "examples/nxtools").glob("*/main.py")}
     apps, apps_dir = [], None
     if data.get("apps"):
-        apps_dir = base / str(data["apps"])
+        apps_dir = _inside(errs, "apps", base, data["apps"])
         if not apps_dir.is_dir():
             errs.append(f"apps: no folder {data['apps']}")
         else:
             for d in sorted(p for p in apps_dir.iterdir() if p.is_dir() and not p.name.startswith((".", "__"))):
-                if not APP_NAME.match(d.name):
+                if d.is_symlink() or any(f.is_symlink() for f in d.iterdir()):
+                    errs.append(f"apps: {d.name}: links are not allowed, put the files themselves there")
+                elif not APP_NAME.match(d.name):
                     errs.append(f"apps: folder '{d.name}' needs a name of a-z, 0-9 and '-', up to 24 characters")
                 elif not (d / "main.py").is_file():
                     errs.append(f"apps: {d.name} has no main.py")
@@ -176,7 +191,7 @@ def load(path: Path, root: Path = ROOT) -> dict:
         default = pack in (None, "default", True)
         if pack is False:
             continue
-        file = root / ".state" / MODELS[name][0] if default else base / str(pack)
+        file = root / ".state" / MODELS[name][0] if default else _inside(errs, f"models.{name}", base, pack)
         if name == "speech" and default:  # same choice as the Makefile
             med = root / ".state/whisper-base-en-medical.nxstt"
             file = med if med.is_file() else file
@@ -216,7 +231,7 @@ def load(path: Path, root: Path = ROOT) -> dict:
         ssid = w.get("ssid")
         if not isinstance(ssid, str) or not 1 <= len(ssid.encode()) <= 32:
             errs.append("network.wifi.ssid: 1 to 32 bytes")
-        pw = base / str(w["password_file"]) if w.get("password_file") else None
+        pw = _inside(errs, "network.wifi.password_file", base, w["password_file"]) if w.get("password_file") else None
         if pw is not None and not pw.is_file():
             errs.append(f"network.wifi.password_file: no file {w['password_file']}")
         wifi = {"ssid": ssid, "password_file": str(pw) if pw else ""}
@@ -259,7 +274,7 @@ def plan(spec: dict, work: Path) -> tuple[list[str], dict[str, str], str]:
         # The kernel-only 5B recipe has no app runner of its own.
         args.append("DEV_FEATURE=wasm-apps,example-apps")
     env = {"NEXUSAI_BRANDING_FILE": str(work / "branding.yaml"),
-           "NEXUSAI_VENDOR_APPS_DIR": spec["apps_dir"] or "",
+           "NEXUSAI_VENDOR_APPS_DIR": str(work / "apps") if spec["apps"] else "",
            "NEXUSAI_STARTUP_APP": spec["startup"] or "", "NET_STATIC": spec["static"],
            "NEXUSAI_WIFI_SSID": "", "NEXUSAI_WIFI_PASSWORD": "", "NEXUSAI_WIFI_PASSWORD_FILE": ""}
     if spec["wifi"]:
@@ -270,6 +285,16 @@ def plan(spec: dict, work: Path) -> tuple[list[str], dict[str, str], str]:
 
 def prepare(spec: dict, work: Path) -> None:
     work.mkdir(parents=True, exist_ok=True)
+    # The build sees a copy of the checked apps: only the files it embeds,
+    # and never through a link (`load` refused those).
+    shutil.rmtree(work / "apps", ignore_errors=True)
+    for name in spec["apps"]:
+        (work / "apps" / name).mkdir(parents=True)
+        for f in (Path(spec["apps_dir"]) / name).iterdir():
+            if f.is_symlink():
+                raise Refused(f"apps: {name}/{f.name} is a link")
+            if f.is_file() and (f.name in ("main.py", "detect.args") or f.suffix == ".nxg"):
+                shutil.copyfile(f, work / "apps" / name / f.name, follow_symlinks=False)
     bmp = "assets/boot_logo.bmp"
     if spec["logo"]:
         from PIL import Image
