@@ -145,7 +145,7 @@ commands that reach a device, and Windows and Linux, were not tried there.
 1. Run `python3 tools/install_dev_tools.py --skip-vscode` to install only the
    skills. Inside this repository they are found even without this step.
 2. Open the repository root as the project, or start `agy` in it.
-3. Type `/nexusai-app make an app that counts visitors`, or any other skill from
+3. Type `/nexusai-app build an app that counts visitors`, or any other skill from
    the table above. In the CLI, `/skills reload` picks up edited skills.
 4. Build, test and deploy with the [shared command-line
    interface](#shared-command-line-interface); the agent can run it for you.
