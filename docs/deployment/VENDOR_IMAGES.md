@@ -43,14 +43,16 @@ from the editor's New App command, which creates `examples/nxtools/<name>/` with
 for a coding assistant. When it is ready, **move** that folder into your `apps` folder: a
 name that also exists under `examples/nxtools` is refused.
 
-Try it before building an image. `make run` starts the system in QEMU; then:
+Try it before building an image. `make run` starts the system in QEMU. Set up the SSH
+connection once (`sshd start` on the device, your admin key, the device's host key), as
+described in [remote-developer-tool.md](../development/remote-developer-tool.md). Then:
 
 ```bash
 python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run
 ```
 
-The same command sends it to a board, see
-[remote-developer-tool.md](../development/remote-developer-tool.md) for the connection.
+The same command sends it to a board. Put the connection options from that guide
+(`--host`, `--port`, `--identity`, `--known-hosts`) before `tool push`.
 `make vendor-check` finds syntax errors, but it does not run the app. Modules, sandbox rules and
 file access: [APP_DEVELOPMENT.md](../development/APP_DEVELOPMENT.md). Only Python apps are
 built into a vendor image; Rust (Wasm) apps are installed on the device afterwards, see

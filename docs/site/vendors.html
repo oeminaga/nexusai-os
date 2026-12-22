@@ -57,7 +57,7 @@ network:
 <p>Your app is a Python file, <code>main.py</code>, with its own window, buttons, forms and files. Write it by hand or with an AI coding assistant, try it without a board, then build it into your image.</p>
 <ol>
 <li><strong>Start.</strong> In VS Code, <a href="get-started.html#new-app">New App</a> creates a project from a screen template, with a brief for your coding assistant. Or edit the <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/vendor-image/apps/acme-welcome/main.py">example app</a>.</li>
-<li><strong>Try it.</strong> <code>make run</code> starts NexusAI OS in QEMU on your computer. Send the app to it, or to a board, without building an image:
+<li><strong>Try it.</strong> <code>make run</code> starts NexusAI OS in QEMU on your computer. After a <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/remote-developer-tool.md">one-time SSH key setup</a>, send the app to it, or to a board, without building an image:
 <pre><code>python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run</code></pre></li>
 <li><strong>Ship it.</strong> Keep the app in your <code>apps</code> folder, name it as <code>startup_app</code> and build the image.</li>
 </ol>
