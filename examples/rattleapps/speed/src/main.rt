@@ -1,0 +1,89 @@
+//! Example Rattle app for a board (EXPERIMENTAL): times three small jobs in
+//! the sandbox and checks their answers. Needs no manifest.
+//! `app run speed`, or `app run speed 4` for four times the work.
+
+#![dialect(Rust)]
+
+use std::process::ExitCode;
+use std::time::Instant;
+
+/// Primes below `limit`, by crossing out multiples.
+fn primes(limit: usize) -> u64 {
+    let mut crossed = vec![false; limit];
+    let mut count = 0;
+    let mut n = 2;
+    while n < limit {
+        if !crossed[n] {
+            count += 1;
+            let mut multiple = n * n;
+            while multiple < limit {
+                crossed[multiple] = true;
+                multiple += n;
+            }
+        }
+        n += 1;
+    }
+    count
+}
+
+/// Sort pseudo-random numbers; the answer is how many are in order after it.
+fn sorted(length: usize) -> u64 {
+    let mut state: u32 = 1;
+    let mut numbers = Vec::new();
+    for _ in 0..length {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        numbers.push(state);
+    }
+    numbers.sort();
+    let mut ordered = 1;
+    for i in 1..numbers.len() {
+        if numbers[i - 1] <= numbers[i] {
+            ordered += 1;
+        }
+    }
+    ordered
+}
+
+/// Pi by the midpoint rule, in millionths. The terms go through a buffer: the
+/// build moves arithmetic that touches no memory out of the timed part.
+fn pi(steps: usize) -> u64 {
+    let width = 1.0 / steps as f64;
+    let mut terms = vec![0.0f64; steps];
+    for i in 0..steps {
+        let x = (i as f64 + 0.5) * width;
+        terms[i] = 4.0 / (1.0 + x * x);
+    }
+    let mut sum = 0.0;
+    for i in 0..steps {
+        sum += terms[i];
+    }
+    (sum * width * 1_000_000.0 + 0.5) as u64
+}
+
+fn report(name: &str, start: Instant, answer: u64, expected: u64) -> bool {
+    let time = start.elapsed().as_millis();
+    let verdict = if answer == expected { "correct" } else { "WRONG" };
+    println!("{}: {} ms, answer {} {}", name, time, answer, verdict);
+    answer == expected
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let rounds = if args.len() > 0 { args[0].parse::<u32>().unwrap_or(0) } else { 1 };
+    if rounds == 0 || rounds > 100 {
+        println!("usage: speed [1 to 100]");
+        return ExitCode::from(2);
+    }
+    let mut good = true;
+    for _ in 0..rounds {
+        let start = Instant::now();
+        good = report("primes", start, primes(200_000), 17_984) && good;
+        let start = Instant::now();
+        good = report("sort", start, sorted(20_000), 20_000) && good;
+        let start = Instant::now();
+        good = report("pi", start, pi(200_000), 3_141_593) && good;
+    }
+    if good { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

@@ -959,6 +959,8 @@ Current release state: **release gate open**. See
     existing name EEXIST, 128+ entries EOVERFLOW, `fsync`/`ftruncate` at build
     time) - never fake one.  No threads, sockets or C.  NEVER write that such an app is "verified": no
     proof is checked and upstream's theorem covers only its x86-64 backend.
+    Examples `tally|speed|guess|notes|readings` (`make rattle-examples`), pushed
+    to a board with `nxdev app push`; they are not embedded in images.
     `make rattle-build APP=examples/rattleapps/tally`, `make test-rattle-host`
     (no Docker), `make test-rattle-app` (Docker, not in test-qemu-ci); guide
     `docs/development/rattle-apps.md`.

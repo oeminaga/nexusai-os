@@ -22,25 +22,26 @@ APP = "/opt/nxapps/tally"
 NOTES = "/opt/nxapps/notes"
 
 
-def _module(variable, name):
-    with open(os.environ.get(variable) or os.path.join(REPO, "target", "nxapps", name), "rb") as fh:
+def _module(name):
+    with open(os.path.join(os.environ.get("NEXUSAI_TEST_RATTLE_DIR") or os.path.join(REPO, "target", "nxapps"),
+                           name + ".wasm"), "rb") as fh:
         return fh.read()
 
 
-def _sign_notes(tmp, module):
-    """Manifest for notes (id 42) by the trust anchor _sign_fixtures made."""
-    at = lambda name: os.path.join(tmp, name)
-    with open(at("notes.wasm"), "wb") as fh:
+def _sign(tmp, name, module, script_id, caps):
+    """Manifest for one more app by the trust anchor _sign_fixtures made."""
+    at = lambda f: os.path.join(tmp, f)
+    with open(at(name + ".wasm"), "wb") as fh:
         fh.write(module)
-    _tool("sign", "--priv", at("a.priv"), "--mldsa-key", at("pq.pem"), "--script-id", "42", "--version", "1",
-          "--caps", "fs-read,fs-write", "--module", at("notes.wasm"), "--out", at("notes.nsmf"))
-    with open(at("notes.nsmf"), "rb") as fh:
+    _tool("sign", "--priv", at("a.priv"), "--mldsa-key", at("pq.pem"), "--script-id", str(script_id),
+          "--version", "1", "--caps", caps, "--module", at(name + ".wasm"), "--out", at(name + ".nsmf"))
+    with open(at(name + ".nsmf"), "rb") as fh:
         return fh.read()
 
 
 def run(kernel, log, cpu_args):
-    module = _module("NEXUSAI_TEST_RATTLE", "tally.wasm")
-    notes = _module("NEXUSAI_TEST_RATTLE_NOTES", "notes.wasm")
+    module = _module("tally")
+    notes = _module("notes")
     with tempfile.TemporaryDirectory(prefix="rattle-app-") as tmp:
         disk = os.path.join(tmp, "disk.img")
         with open(disk, "wb") as fh:
@@ -51,7 +52,7 @@ def run(kernel, log, cpu_args):
             "-device", "virtio-blk-pci,drive=vdisk0",
         ])
         signed = _sign_fixtures(tmp, module)
-        notes_manifest = _sign_notes(tmp, notes)
+        notes_manifest = _sign(tmp, "notes", notes, 42, "fs-read,fs-write")
         with QemuConsole(argv, log) as con:
             con.boot(timeout=120)
             stage(con, APP + ".wasm", module)

@@ -1,0 +1,70 @@
+//! Example Rattle app for a board (EXPERIMENTAL): sums up a file you push to
+//! it. The file has one `label,value` per line; the manifest needs fs-read
+//! only, so the app cannot change it. `app run readings readings.csv`
+
+#![dialect(Rust)]
+
+use std::fs;
+use std::process::ExitCode;
+
+struct Reading {
+    label: String,
+    value: f64,
+}
+
+fn parse(text: &str) -> (Vec<Reading>, u32) {
+    let mut readings = Vec::new();
+    let mut skipped = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("#") {
+            continue;
+        }
+        let value = match line.split_once(',') {
+            Some((label, value)) => match value.trim().parse::<f64>() {
+                Ok(value) if value.is_finite() => Some((label, value)),
+                _ => None,
+            },
+            None => None,
+        };
+        match value {
+            Some((label, value)) => readings.push(Reading { label: String::from(label.trim()), value }),
+            None => skipped += 1,
+        }
+    }
+    (readings, skipped)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let name = if args.len() > 0 { args[0].as_str() } else { "readings.csv" };
+    let text = match fs::read_to_string(name) {
+        Ok(text) => text,
+        Err(error) => {
+            println!("readings: {}: {}", name, error);
+            return ExitCode::FAILURE;
+        }
+    };
+    let (readings, skipped) = parse(&text);
+    if readings.is_empty() {
+        println!("readings: no `label,value` line in {}", name);
+        return ExitCode::FAILURE;
+    }
+    let (mut low, mut high, mut sum) = (readings[0].value, readings[0].value, 0.0);
+    for reading in readings.iter() {
+        if reading.value < low { low = reading.value; }
+        if reading.value > high { high = reading.value; }
+        sum += reading.value;
+    }
+    for reading in readings.iter() {
+        let share = if high > low { (reading.value - low) / (high - low) } else { 1.0 };
+        let bar = "#".repeat(1 + (share * 29.0) as usize);
+        println!("{:<8} {:>8.1} {}", reading.label, reading.value, bar);
+    }
+    println!("{} readings: lowest {:.1}, highest {:.1}, mean {:.2}",
+        readings.len(), low, high, sum / readings.len() as f64);
+    if skipped > 0 {
+        println!("{} lines skipped", skipped);
+    }
+    ExitCode::SUCCESS
+}

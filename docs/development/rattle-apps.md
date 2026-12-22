@@ -50,6 +50,109 @@ manifest to the module's bytes, so sign again after each build.
 | 132 | panic (message printed first), or `rattle: stack`, `rattle: heap`, `rattle: limit` |
 | 133 | reached a construct the backend cannot compile; the build warned about it |
 
+## Run the examples on a board
+
+The Orange Pi 5B and 5 Plus images already contain the sandbox, so you do not
+build or flash anything for this. You need the board on your network, SSH set
+up as in [Remote development with `nxdev`](remote-developer-tool.md), and the
+board's own console for `guess` and for the signing keys. The
+[examples](../../examples/rattleapps/README.md) have run in QEMU, not on a board
+yet: reports are welcome.
+
+**1. Build all five on your PC.**
+
+```bash
+make rattle-examples
+```
+
+**2. Push and run the ones that need no permission.** Use your board's address:
+
+```bash
+NXDEV=(python3 tools/nxdev.py --host 192.168.1.50 --port 22 --user admin
+  --identity ~/.ssh/nexusai_admin --known-hosts ~/.ssh/nexusai_known_hosts)
+
+"${NXDEV[@]}" app push tally target/nxapps/tally.wasm --run -- 3 4 5
+"${NXDEV[@]}" app push speed target/nxapps/speed.wasm --run
+"${NXDEV[@]}" app push guess target/nxapps/guess.wasm
+```
+
+`speed` prints a time for each job and checks the answers:
+
+```text
+primes: <time> ms, answer 17984 correct
+sort: <time> ms, answer 20000 correct
+pi: <time> ms, answer 3141593 correct
+app: speed exited 0
+```
+
+`guess` reads the keyboard, so start it at the board's console:
+`app run --time 600 guess`.
+
+**3. Let `readings` and `notes` use files.** They need a manifest signed with a
+key the board trusts. If your board already has sandbox keys, sign with those
+and go to step 4. Otherwise make a pair for your lab, once:
+
+```bash
+mkdir -p .state/lab-keys
+python3 tools/sign_sandbox_manifest.py keygen \
+  --priv-out .state/lab-keys/sandbox.pem --pub-out .state/lab-keys/sandbox.pub.raw
+python3 tools/sign_ota_manifest.py keygen --algorithm ml-dsa-65 \
+  --out .state/lab-keys/sandbox_mldsa65.pem
+
+"${NXDEV[@]}" push .state/lab-keys/sandbox.pub.raw /var/sandbox.pub.raw
+"${NXDEV[@]}" push .state/lab-keys/sandbox_mldsa65.pub /var/sandbox_mldsa65.pub
+```
+
+Then at the board's console. **This decides whose apps get permissions on the
+board**, so look first: if `ls /nexusai-ops/keys` lists `sandbox.pub.raw`, stop
+and use the key that belongs to it.
+
+```text
+ls /nexusai-ops/keys
+fs acl set rw /nexusai-ops
+mkdir /nexusai-ops
+mkdir /nexusai-ops/keys
+cp /var/sandbox.pub.raw /nexusai-ops/keys/sandbox.pub.raw
+cp /var/sandbox_mldsa65.pub /nexusai-ops/keys/sandbox_mldsa65.pub
+fs acl remove /nexusai-ops
+```
+
+Restart the board: it reads the keys at boot.
+
+**4. Sign, push and run them.**
+
+```bash
+KEYS=(KEY=.state/lab-keys/sandbox.pem PQ_KEY=.state/lab-keys/sandbox_mldsa65.pem)
+make app-sign APP=notes "${KEYS[@]}" SCRIPT_ID=42 VERSION=1 CAPS=fs-read,fs-write
+make app-sign APP=readings "${KEYS[@]}" SCRIPT_ID=43 VERSION=1 CAPS=fs-read
+
+"${NXDEV[@]}" app push notes target/nxapps/notes.wasm \
+  --manifest target/nxapps/notes.nsmf --run -- add buy milk
+"${NXDEV[@]}" push examples/rattleapps/readings/readings.csv /sandbox/readings/readings.csv
+"${NXDEV[@]}" app push readings target/nxapps/readings.wasm \
+  --manifest target/nxapps/readings.nsmf --run
+```
+
+```text
+08:00        20.5 #
+09:00        21.0 #####
+...
+7 readings: lowest 20.5, highest 24.0, mean 22.40
+1 lines skipped
+app: readings exited 0
+```
+
+`app run notes check` tries every file call on the board's own storage and
+cleans up after itself.
+
+| You see | Do this |
+|---|---|
+| `app: not in this image` | the image lacks the sandbox; flash a current 5B or 5 Plus image |
+| `Operation not permitted` | the app has no manifest: step 3 |
+| `refused: module hash does not match its manifest` | you rebuilt the app: sign it again with a higher `VERSION` |
+| `refused:` with another reason | the board does not trust the key, or was not restarted after step 3 |
+| `timed out after 60 s` | give it longer: `app run --time 600 <name>` |
+
 ## Files
 
 `std::fs` works on the app's own folder, `/sandbox/<name>/` on the device. The

@@ -1,0 +1,56 @@
+//! Example Rattle app for a board (EXPERIMENTAL): a guessing game that reads
+//! the console. Needs no manifest. `app run --time 600 guess` at the board's
+//! own console; Ctrl-C or an empty line ends it.
+
+#![dialect(Rust)]
+
+use std::io::{self, Read, Write};
+use std::process::ExitCode;
+use std::time::Instant;
+
+/// A number from 1 to 100 out of the moment the player pressed Enter. (The
+/// time of day would not do: a board has none until its clock is set.)
+fn secret(start: Instant) -> u32 {
+    let mut mixed = start.elapsed().as_nanos() as u64;
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((mixed ^ (mixed >> 31)) % 100) as u32 + 1
+}
+
+/// The console gives one line for each read.
+fn ask(question: &str) -> Option<String> {
+    print!("{}", question);
+    let _ = io::stdout().flush();
+    let mut line = [0u8; 40];
+    let length = io::stdin().read(&mut line).ok()?;
+    let text = std::str::from_utf8(&line[..length]).ok()?;
+    let text = text.trim();
+    if text.is_empty() { None } else { Some(String::from(text)) }
+}
+
+fn main() -> ExitCode {
+    let start = Instant::now();
+    let _ = ask("Press Enter and I pick a number from 1 to 100.");
+    let number = secret(start);
+    let mut tries = 0;
+    while let Some(text) = ask("your guess: ") {
+        let guess = match text.parse::<u32>() {
+            Ok(guess) => guess,
+            Err(_) => {
+                println!("a number, please");
+                continue;
+            }
+        };
+        tries += 1;
+        if guess < number {
+            println!("higher");
+        } else if guess > number {
+            println!("lower");
+        } else {
+            println!("yes, {} - you needed {} tries", number, tries);
+            return ExitCode::SUCCESS;
+        }
+    }
+    println!("it was {}", number);
+    ExitCode::SUCCESS
+}
