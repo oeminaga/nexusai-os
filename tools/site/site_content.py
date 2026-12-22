@@ -526,6 +526,7 @@ HOME_JS = r"""<script>
     var panels = box.querySelectorAll('[data-panel]'), btns = [];
     var bar = document.createElement('div');
     bar.className = 'tabbar'; bar.setAttribute('role', 'tablist'); bar.setAttribute('aria-label', box.getAttribute('data-tabs'));
+    if (/\bside\b/.test(box.className)) bar.setAttribute('aria-orientation', 'vertical');
     function show(i, focus) {
       each(panels, function (p, j) { p.hidden = j !== i; btns[j].setAttribute('aria-selected', j === i ? 'true' : 'false'); btns[j].tabIndex = j === i ? 0 : -1; });
       if (focus) btns[i].focus();
@@ -533,15 +534,16 @@ HOME_JS = r"""<script>
     each(panels, function (p, i) {
       var b = document.createElement('button');
       b.type = 'button'; b.id = 'tab-' + n + '-' + i; b.setAttribute('role', 'tab'); b.textContent = p.getAttribute('data-panel');
-      p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', b.id);
+      if (!p.id) p.id = 'panel-' + n + '-' + i;
+      p.setAttribute('role', 'tabpanel'); p.setAttribute('aria-labelledby', b.id); b.setAttribute('aria-controls', p.id);
       b.addEventListener('click', function () { show(i); });
       b.addEventListener('keydown', function (e) {
-        var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-        if (d) { e.preventDefault(); show((i + d + panels.length) % panels.length, true); }
+        var k = panels.length, to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: k - 1 }[e.key];
+        if (to !== undefined) { e.preventDefault(); show((to + k) % k, true); }
       });
       btns.push(b); bar.appendChild(b);
     });
-    box.insertBefore(bar, box.firstChild); show(0);
+    box.insertBefore(bar, box.firstChild); box.className += ' on'; show(0);
     /* a link to a panel (#antigravity) opens it */
     function open() { each(panels, function (p, i) { if (p.id && '#' + p.id === location.hash) { show(i); box.scrollIntoView(); } }); }
     window.addEventListener('hashchange', open); open();
@@ -692,44 +694,62 @@ index2 = f"""
 <section id="inside">
 <h2>What is inside</h2>
 <p>Six parts of one product, each built into the same kernel. The full list is on the <a href="features.html">Features</a> page.</p>
-<div class="tabs" data-tabs="What is inside">
+<div class="tabs side" data-tabs="What is inside">
 {INSIDE}
 </div>
 </section>
 
 <section id="architecture">
 <h2>How it fits together</h2>
+<div class="tabs" data-tabs="How it fits together">
+<div class="panel" data-panel="Software layers" id="layers">
 {FIG_ARCH}
 <p>The kernel, drivers, network stack and filesystem are one binary. The language and vision runtimes, the Python VM and the agent control plane sit on top, and the medical listeners and SSH are services over that stack. Details: <a href="{R}docs/architecture/system-overview.md">system overview</a>.</p>
-<p class="chips" aria-label="Hardware"><strong>Hardware</strong> <span>Rockchip RK3588 and RK3588S</span> <span>Orange Pi 5B</span> <span>Orange Pi 5 Plus</span> <span>Orange Pi 5 Ultra</span> <span>Orange Pi AI Station</span> <span>Raspberry Pi</span> <span>Arduino Ventuno Q</span> <span>TI AM62x</span> <span>QEMU <code>virt</code></span> <span>&hellip; more</span></p>
+</div>
+<div class="panel" data-panel="Hardware" id="hardware"><h3>Hardware</h3>
+<p class="chips" aria-label="Hardware"><span>Rockchip RK3588 and RK3588S</span> <span>Orange Pi 5B</span> <span>Orange Pi 5 Plus</span> <span>Orange Pi 5 Ultra</span> <span>Orange Pi AI Station</span> <span>Raspberry Pi</span> <span>Arduino Ventuno Q</span> <span>TI AM62x</span> <span>QEMU <code>virt</code></span> <span>&hellip; more</span></p>
 <p class="fine">Boards are at different stages, from verified to pending, and more are welcome. <a href="#boards">See where each board stands</a>.</p>
+</div>
+</div>
 </section>
 
 <section id="live-video">
 <h2>4K video in, AI on top, and the picture never waits</h2>
 <p>On the Orange Pi 5 Plus the HDMI input is a camera. A 3840x2160, 60 Hz source is shown on the HDMI output while a vision model looks at the same frames and an app draws what it found over the picture.</p>
 {FIG_LIVE}
-<div class="spec">
-{row("The picture does not pass through the model", "Each frame is captured once and copied to the screen by the board&rsquo;s 2D hardware, followed by a page flip. The model gets its own small copy, so nothing on the picture path waits for an answer.")}
-{row("The model has its own cores", "Copying, scaling and the model run are posted to a worker core. The core that shows the picture only hands a frame over and collects the result when it is ready.")}
-{row("The drawing is a layer of its own", "Boxes, masks and text are painted into a separate display plane, and only when they change. The display hardware lays that plane over the live picture.")}
-{row("Old results leave the screen", "A result older than half a second is withdrawn and the screen says the AI is paused, so a box never stays on a picture it no longer belongs to.")}
-{row("A few lines of Python", "<code>gui.LiveView</code> shows the input on the whole screen, and <code>cv2.detections()</code> and <code>cv2.segmentation()</code> return the latest results to draw. The operator starts the model with <code>detect on source=view run=core</code>.", R + "examples/nxtools/hdmi-detect-gui", "The example app")}
+<div class="tabs side" data-tabs="How live video and AI run side by side">
+<div class="panel" data-panel="Picture"><h3>The picture does not pass through the model</h3>
+<p>Each frame is captured once and copied to the screen by the board&rsquo;s 2D hardware, followed by a page flip. The model gets its own small copy, so nothing on the picture path waits for an answer.</p></div>
+<div class="panel" data-panel="Model"><h3>The model has its own cores</h3>
+<p>Copying, scaling and the model run are posted to a worker core. The core that shows the picture only hands a frame over and collects the result when it is ready.</p></div>
+<div class="panel" data-panel="Drawing"><h3>The drawing is a layer of its own</h3>
+<p>Boxes, masks and text are painted into a separate display plane, and only when they change. The display hardware lays that plane over the live picture.</p></div>
+<div class="panel" data-panel="Old results"><h3>Old results leave the screen</h3>
+<p>A result older than half a second is withdrawn and the screen says the AI is paused, so a box never stays on a picture it no longer belongs to.</p></div>
+<div class="panel" data-panel="Python"><h3>A few lines of Python</h3>
+<p><code>gui.LiveView</code> shows the input on the whole screen, and <code>cv2.detections()</code> and <code>cv2.segmentation()</code> return the latest results to draw. The operator starts the model with <code>detect on source=view run=core</code>.</p>
+<p><a class="more" href="{R}examples/nxtools/hdmi-detect-gui">The example app</a></p></div>
 </div>
 <p class="fine">{tag("5b")} Real-time streaming and AI screening of the live frames have run on the Orange Pi 5 Plus. The example app includes small stand-in models, ready to be replaced with yours. Detection is an aid for the person watching the picture.</p>
 </section>
 
 <section id="speed">
 <h2>How fast is the AI on the device?</h2>
+<div class="tabs even" data-tabs="How fast is the AI on the device?">
+<div class="panel" data-panel="Next to other AI software">
 <p>Same AI model (Qwen2.5 1.5B), same chip family (Rockchip RK3588 and RK3588S: the same processor cores and AI accelerator). A longer bar means faster answers.</p>
 <figure class="speedfig">
 <svg class="spsvg" viewBox="0 0 560 202" role="img" aria-label="Tokens per second for Qwen2.5 1.5B on the RK3588: NexusAI OS 19.2, Rockchip RKLLM 16.7, llama.cpp 22.6 with a 4-bit model" style="width:100%;height:auto;display:block;font-family:var(--sans,system-ui,sans-serif)"><g><title>NexusAI OS: 19.2 tokens per second, measured on an RK3588 board, 2026-12-01</title><text x="0" y="28" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">NexusAI OS</text><text x="0" y="48" font-size="14" style="fill:var(--muted,#51646c)">8-bit model</text><rect x="215" y="14" width="229.4" height="30" rx="4" style="fill:var(--teal,#0e7c86);fill-opacity:1"/><text x="454.4" y="35" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">19.2</text></g><g><title>Rockchip RKLLM 1.3.0: 16.69 tokens per second, Rockchip&#8217;s published figure</title><text x="0" y="84" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">Rockchip&#8217;s own software</text><text x="0" y="104" font-size="14" style="fill:var(--muted,#51646c)">8-bit model (RKLLM)</text><rect x="215" y="70" width="199.5" height="30" rx="4" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="424.5" y="91" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">16.7</text></g><g><title>llama.cpp: 22.57 tokens per second with a 4-bit (Q4_K_M) model, published by Turing Pi</title><text x="0" y="140" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">llama.cpp / Ollama</text><text x="0" y="160" font-size="14" style="fill:var(--muted,#51646c)">smaller 4-bit model</text><rect x="215" y="126" width="270.0" height="30" rx="4" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="495.0" y="147" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">22.6</text></g><line x1="215" y1="4" x2="215" y2="172" style="stroke:var(--line,#d3ddda);stroke-width:1"/><text x="215" y="194" font-size="14" style="fill:var(--muted,#51646c)">tokens per second  (1 token &#8776; &#190; of a word)</text></svg>
-<figcaption><strong>With the same 8-bit model, NexusAI OS writes about 15% faster than Rockchip&rsquo;s own software.</strong> llama.cpp (the engine inside Ollama) is faster because it uses a smaller 4-bit model.<br><small>NexusAI OS measured on an RK3588 board; the other two are published figures. The bars show writing speed. Reading the prompt is much faster, as the next chart shows.</small></figcaption>
+<figcaption><strong>With the same 8-bit model, NexusAI OS writes about 15% faster than Rockchip&rsquo;s own software.</strong> llama.cpp (the engine inside Ollama) is faster because it uses a smaller 4-bit model.<br><small>NexusAI OS measured on an RK3588 board; the other two are published figures. The bars show writing speed. Reading the prompt is much faster, as the comparison with a person shows.</small></figcaption>
 </figure>
+</div>
+<div class="panel" data-panel="Next to a person">
 <figure class="speedfig">
 <svg class="spsvg" viewBox="0 0 560 258" role="img" aria-label="Words per second on the RK3588: NexusAI OS reads a prompt at about 215 and writes the answer at about 14; a person reads about 4 and types about 0.7" style="width:100%;height:auto;display:block;font-family:var(--sans,system-ui,sans-serif)"><g><title>About 215 words per second: 287.5 tokens per second at 92 tokens and 292.8 at 178, measured on an RK3588 board, 2026-12-05</title><text x="0" y="28" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">NexusAI OS reads</text><text x="0" y="48" font-size="14" style="fill:var(--muted,#51646c)">your prompt</text><rect x="215" y="14" width="270.0" height="30" rx="4" style="fill:var(--teal,#0e7c86);fill-opacity:1"/><text x="495.0" y="35" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">&#8776; 215</text></g><g><title>About 14 words per second (19.2 tokens), measured on an RK3588 board, 2026-12-01</title><text x="0" y="84" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">NexusAI OS writes</text><text x="0" y="104" font-size="14" style="fill:var(--muted,#51646c)">the answer</text><rect x="215" y="70" width="17.4" height="30" rx="4" style="fill:var(--teal,#0e7c86);fill-opacity:1"/><text x="242.4" y="91" font-size="18" font-weight="700" style="fill:var(--ink,#12232b)">&#8776; 14</text></g><g><title>About 4 words per second (about 240 words per minute)</title><text x="0" y="140" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">A person reads</text><text x="0" y="160" font-size="14" style="fill:var(--muted,#51646c)">typical silent reading</text><rect x="215" y="126" width="5.0" height="30" rx="4" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="230.0" y="147" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">&#8776; 4</text></g><g><title>About 0.7 words per second (about 40 words per minute, a typical typing speed)</title><text x="0" y="196" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">A person writes</text><text x="0" y="216" font-size="14" style="fill:var(--muted,#51646c)">typical typing</text><rect x="215" y="182" width="3.0" height="30" rx="1.5" style="fill:var(--muted,#51646c);fill-opacity:0.35"/><text x="228.0" y="203" font-size="18" font-weight="400" style="fill:var(--ink,#12232b)">&#8776; 0.7</text></g><line x1="215" y1="4" x2="215" y2="228" style="stroke:var(--line,#d3ddda);stroke-width:1"/><text x="215" y="250" font-size="14" style="fill:var(--muted,#51646c)">words per second</text></svg>
 <figcaption><strong>The device reads your prompt at about 290 tokens per second</strong> (roughly 215 words), so a 100-word question is taken in within about half a second. It then writes the answer about three times faster than most people read and about twenty times faster than most people type, with no internet connection.<br><small>Qwen2.5 1.5B on an RK3588 board. Reading: 288 tokens per second at 92 tokens and 293 at 178, with the AI accelerator taking the prompt in batches; very long prompts are slower (218 at 694 tokens). Writing: 19.2 tokens per second. People: about 240 words per minute reading and about 40 typing.</small></figcaption>
 </figure>
+</div>
+</div>
 </section>
 
 <section id="watch">

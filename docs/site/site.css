@@ -379,3 +379,35 @@ ol.steps.start pre { margin: 0; align-self: start; }
 .tabs .panel li { min-width: 0; }
 .tabs .panel pre { white-space: pre-wrap; }
 @media (max-width: 51.99rem) { .tabs .panel ul { grid-template-columns: minmax(0, 1fr); } }
+
+/* Tab sets with scripts on (2026-12-22): one card, the tabs joined to the
+   panel. `side` = tabs down the left on wide screens; `even` and `side` keep
+   the height of the tallest panel, so the page does not jump. */
+.tabs.on { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 1.25rem 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); }
+.tabs.on > .tabbar { margin: 0; gap: 0; background: var(--code); border-bottom: 1px solid var(--line); }
+.tabs.on > .tabbar button { border: 0; border-radius: 0; background: none; color: var(--muted); min-height: 3rem; padding: .5rem 1.2rem; text-align: left; line-height: 1.25; box-shadow: none; }
+.tabs.on > .tabbar button:hover { color: var(--ink); transform: none; }
+.tabs.on > .tabbar button:active { transform: none; }
+.tabs.on > .tabbar button[aria-selected="true"] { background: var(--panel); color: var(--teal-ink); box-shadow: inset 0 3px 0 var(--teal); }
+.tabs.on > .tabbar button:focus-visible { outline-offset: -3px; }
+.tabs.on > .panel { min-width: 0; margin: 0; border: 0; border-radius: 0; background: none; padding: 1.5rem 1.6rem; }
+.tabs.on > .panel > :first-child { margin-top: 0; }
+.tabs .speedfig { margin: 0; padding: 0; border: 0; background: none; }
+.tabs .panel > p.chips { margin: .8rem 0; }
+@media (min-width: 52rem) {
+  .tabs.side.on { grid-template-columns: 16rem minmax(0, 1fr); }
+  .tabs.side.on > .tabbar { grid-area: 1 / 1; flex-flow: column; border-bottom: 0; border-right: 1px solid var(--line); }
+  .tabs.side.on > .tabbar button { min-height: 3.25rem; }
+  .tabs.side.on > .tabbar button[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--teal); }
+  .tabs.side.on > .panel { grid-area: 1 / 2; }
+  .tabs.even.on > .panel { grid-area: 2 / 1; }
+  .tabs.side.on > .panel[hidden], .tabs.even.on > .panel[hidden] { display: block; visibility: hidden; }
+}
+@media (max-width: 51.99rem) {
+  .tabs.on > .tabbar { display: grid; grid-template-columns: 1fr 1fr; }
+  .tabs.on > .tabbar button { padding: .5rem .9rem; }
+  .tabs.on > .panel { padding: 1.1rem 1rem; }
+}
+/* a link to a panel must not scroll its tabs (and the sticky header) away */
+.tabs.on > .panel { scroll-margin-top: 9rem; }
+@media print { .tabs.on > .tabbar { display: none; } .tabs.on > .panel, .tabs.on > .panel[hidden] { display: block; visibility: visible; grid-area: auto; } }
