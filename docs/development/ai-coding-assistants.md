@@ -1,7 +1,7 @@
-# NexusAI development in Claude Code, Codex, and Kimi Code
+# NexusAI development in Claude Code, Codex, Kimi Code, and Antigravity
 
 The repository exposes the same OS and driver workflows to Visual Studio Code,
-Claude Code, Codex, and Kimi Code. All four use the existing Makefile,
+Claude Code, Codex, Kimi Code, and Google Antigravity. All of them use the existing Makefile,
 `tools/nxdrv.py`, `tools/nxdev.py`, and the shared dependency-free CLI at
 `tools/vscode-nexusai/src/cli.js`. The assistants do not need a separate MCP
 server, device agent, API key, or assistant-specific Python package.
@@ -45,9 +45,10 @@ python3 tools/check_dev_requirements.py
 When Make is available, `make install-dev-tools` and `make check-dev-tools`
 are optional wrappers; the installer never delegates its preflight to Make.
 
-Installation registers the shared skills for Claude Code, Codex, and Kimi Code
-in your user skill directories and installs the packaged VS Code extension
-when a VS Code command-line launcher is available. It is safe to rerun after
+Installation registers the shared skills for Claude Code, Codex, Kimi Code, and
+Antigravity in your user skill directories and installs the packaged extension
+in VS Code and in the Antigravity IDE when their command-line launchers are
+available. It is safe to rerun after
 an update. Linked skills immediately follow this checkout; use `--copy` for
 standalone copies instead. Normal installation needs no npm build step because
 it uses the existing VSIX (Node.js remains required by the shared CLI). If the
@@ -63,7 +64,7 @@ python3 tools/install_dev_tools.py --uninstall
 ```
 
 Existing unrelated skills are never overwritten. Use `--skip-vscode` to
-install only assistant skills, or `--home <temporary-directory>` for an
+install only assistant skills (no extension in either editor), or `--home <temporary-directory>` for an
 isolated installation test. After installation, restart an assistant that was
 already running if it does not auto-discover new skills.
 
@@ -75,8 +76,11 @@ Open the NexusAI OS repository root in the assistant and use:
 - **Codex:** `$nexusai-os-dev <request>` (or select it through `/skills`)
 - **Kimi Code:** `/skill:nexusai-os-dev <request>`; the shorthand
   `/nexusai-os-dev` also works when no system command has that name
+- **Antigravity app and CLI:** `/nexusai-os-dev <request>`
+- **Antigravity IDE:** describe the task and the agent picks the skill; the
+  Customizations menu of the agent panel lists the active ones
 
-Codex and Kimi discover `.agents/skills/nexusai-os-dev/SKILL.md` directly.
+Codex, Kimi, and Antigravity discover `.agents/skills/nexusai-os-dev/SKILL.md` directly.
 Claude Code's `.claude/skills/nexusai-os-dev/SKILL.md` delegates to that same
 canonical file, so workflow and safety updates have one source. Codex metadata
 is in the skill's `agents/openai.yaml`.
@@ -103,6 +107,48 @@ The `nexusai-os-dev` skill can guide kernel feature development, host and QEMU t
 and native EL1 driver generation, signing, and NXDRV
 installation. It preserves strict host-key checking, deployment confirmation,
 driver-scope enforcement, and the native EL1 full-privilege warning.
+
+## The extension in Antigravity
+
+Google ships two desktop programs. Extensions run in the **Antigravity IDE**.
+The **Antigravity** app and the `agy` CLI cannot load them; there, use the
+skills. The IDE takes the same VSIX as VS Code. The installer above finds the
+`antigravity-ide` launcher (set `NEXUSAI_ANTIGRAVITY_CMD` for another path), or
+install the package by hand from `tools/vscode-nexusai`:
+
+```bash
+antigravity-ide --install-extension nexusai-os-dev-<version>.vsix
+```
+
+You can also choose **Install from VSIX...** in the `...` menu of the IDE's
+Extensions view. The installer is tested with a stand-in launcher; the extension
+has not yet been run inside the Antigravity IDE.
+
+### Use NexusAI in the Antigravity IDE
+
+1. Install the IDE (macOS: `brew install --cask antigravity-ide`), then run
+   `python3 tools/install_dev_tools.py` from the repository root. Restart the IDE
+   if it was open.
+2. Open the **NexusAI OS repository root** as the folder, not a subfolder. The
+   agent then reads `AGENTS.md` and the skills in `.agents/skills/`.
+3. Select the **NexusAI OS** icon in the Activity Bar, or open the Command
+   Palette and type `NexusAI OS`, to build, run, and create apps and drivers.
+4. For a device, set `nexusai.device.host` and the other `nexusai.device.*`
+   settings from the [extension readme](../../tools/vscode-nexusai/README.md#device-configuration).
+5. In the agent panel, describe the task, for example "Make a NexusAI app that
+   counts visitors". Naming the skill (`nexusai-app`) in the request helps the
+   agent choose it.
+
+### Use NexusAI in the Antigravity app or CLI
+
+1. Run `python3 tools/install_dev_tools.py --skip-vscode` to install only the
+   skills. Inside this repository they are found even without this step.
+2. Open the repository root as the project, or start `agy` in it.
+3. Type `/nexusai-app make an app that counts visitors`, or any other skill from
+   the table above. In the CLI, `/skills reload` picks up edited skills.
+4. Build, test and deploy with the [shared command-line
+   interface](#shared-command-line-interface); the agent can run it for you.
+   Read what a deploy command will send, and to which device, before you approve it.
 
 ## Shared command-line interface
 
@@ -180,4 +226,5 @@ Assistant invocation syntax follows the
 [Codex skills](https://developers.openai.com/codex/build-skills), and
 [Kimi Code skills](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills.html)
 and [Kimi plugin](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins.html)
+and [Antigravity skills](https://antigravity.google/docs/skills)
 documentation.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install NexusAI development tools for VS Code, Claude Code, Codex, and Kimi."""
+"""Install NexusAI development tools for VS Code, Antigravity, Claude Code, Codex, and Kimi."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ import shutil
 import subprocess
 import sys
 
-from check_dev_requirements import code_executable, check_requirements, native_command, report
+from check_dev_requirements import (
+    antigravity_executable,
+    check_requirements,
+    code_executable,
+    native_command,
+    report,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS_ROOT = ROOT / ".agents" / "skills"
@@ -149,21 +155,27 @@ def uninstall_skill(label: str, source: Path, destination: Path, *, dry_run: boo
         print(f"[current] {label}: not installed")
 
 
-def install_vscode(
-    *, extension: Path | None, dry_run: bool, uninstall: bool, isolated_home: Path | None
+def install_editor(
+    label: str,
+    code: str | None,
+    data_directory: str,
+    *,
+    extension: Path | None,
+    dry_run: bool,
+    uninstall: bool,
+    isolated_home: Path | None,
 ) -> None:
-    code = code_executable()
     if not code:
-        print("[skip] VS Code: command-line launcher not found; skills are still installed")
+        print(f"[skip] {label}: command-line launcher not found; skills are still installed")
         return
     prefix = [code]
     if isolated_home:
         prefix.extend(
             [
                 "--extensions-dir",
-                str(isolated_home / ".vscode" / "extensions"),
+                str(isolated_home / data_directory / "extensions"),
                 "--user-data-dir",
-                str(isolated_home / ".vscode" / "user"),
+                str(isolated_home / data_directory / "user"),
             ]
         )
     if uninstall:
@@ -190,7 +202,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--home", type=Path, help="alternate home directory (for isolated testing)")
     result.add_argument("--extension", type=Path, help="use a specific VSIX instead of the packaged version")
-    result.add_argument("--skip-vscode", action="store_true", help="install only the assistant skills")
+    result.add_argument("--skip-vscode", action="store_true", help="install only the assistant skills, no editor extension")
     result.add_argument("--copy", action="store_true", help="copy skills instead of linking them to this checkout")
     result.add_argument("--dry-run", action="store_true", help="print actions without changing files or editor state")
     result.add_argument("--uninstall", action="store_true", help="remove only tools owned by this installer")
@@ -241,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
         ("Claude Code", home / ".claude" / "skills"),
         ("Codex", home / ".agents" / "skills"),
         ("Kimi Code", kimi_home / "skills"),
+        # Read by the Antigravity app, CLI and IDE; the IDE does not read ~/.agents/skills.
+        ("Antigravity", home / ".gemini" / "config" / "skills"),
     )
     installs = [
         (label, SKILLS_ROOT / name, directory / name)
@@ -256,16 +270,23 @@ def main(argv: list[str] | None = None) -> int:
                 install_skill(label, source, destination, dry_run=args.dry_run, copy=args.copy)
         except (OSError, RuntimeError) as error:
             errors.append(str(error))
-    if not args.skip_vscode:
+    editors = () if args.skip_vscode else (
+        ("VS Code", code_executable(), ".vscode"),
+        ("Antigravity IDE", antigravity_executable(), ".antigravity-ide"),
+    )
+    for label, launcher, data_directory in editors:
         try:
-            install_vscode(
+            install_editor(
+                label,
+                launcher,
+                data_directory,
                 extension=args.extension,
                 dry_run=args.dry_run,
                 uninstall=args.uninstall,
                 isolated_home=home if args.home else None,
             )
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
-            errors.append(f"VS Code: {error}")
+            errors.append(f"{label}: {error}")
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:

@@ -80,6 +80,11 @@ assert installer.code_executable is requirements.code_executable
 os.environ['LOCALAPPDATA'] = sys.argv[1]
 os.environ['PATH'] = ''
 os.environ.pop('NEXUSAI_CODE_CMD', None)
+os.environ.pop('NEXUSAI_ANTIGRAVITY_CMD', None)
+antigravity = pathlib.Path(sys.argv[1]) / 'Programs' / 'Antigravity IDE' / 'bin' / 'antigravity-ide.cmd'
+antigravity.parent.mkdir(parents=True)
+antigravity.write_text('')
+assert requirements.antigravity_executable() == str(antigravity)
 expected_code = str(pathlib.Path(sys.argv[1]) / 'Programs' / 'Microsoft VS Code' / 'bin' / 'code.cmd')
 assert requirements.code_executable() == expected_code
 command = requirements.native_command([expected_code, '--install-extension', 'two words'], platform='nt')

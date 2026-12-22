@@ -45,10 +45,28 @@ its root folder in VS Code:
 git clone https://github.com/oeminaga/nexusai-os.git
 ```
 
+### In the Antigravity IDE
+
+The Antigravity IDE takes the same package. Use the installer below, or build
+the VSIX from source and run:
+
+```sh
+antigravity-ide --install-extension nexusai-os-dev-<version>.vsix
+```
+
+The separate Antigravity app and the `agy` CLI cannot load extensions; the
+installer gives them the shared skills. The extension has not yet been run
+inside the Antigravity IDE.
+
+Then open the NexusAI OS repository root in the IDE and use the NexusAI OS icon
+or the Command Palette, as in VS Code. The [assistant
+guide](https://github.com/oeminaga/nexusai-os/blob/main/docs/development/ai-coding-assistants.md#use-nexusai-in-the-antigravity-ide)
+has the steps for the IDE's agent, the app and the CLI.
+
 ### With support for AI assistants
 
 From the **NexusAI OS repository root**, install this extension plus Claude Code,
-Codex, and Kimi Code support using only Python 3:
+Codex, Kimi Code, and Antigravity support using only Python 3:
 
 ```sh
 python3 tools/install_dev_tools.py

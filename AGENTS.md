@@ -1641,7 +1641,8 @@ Current release state: **release gate open**. See
   skills, not device data (apps: `nexusai-app`, drivers: `nexusai-driver`, models:
   `nexusai-models|model-dev`, AI calls in apps: `nexusai-ai`; each has a pointer in
   `.claude/skills/`, and `tools/install_dev_tools.py` `SKILL_NAMES` installs
-  them for Claude Code, Codex and Kimi).
+  them for Claude Code, Codex, Kimi and Antigravity = `~/.gemini/config/skills`; the VSIX
+  goes into VS Code and the Antigravity IDE, not the Antigravity app).
 - `boot/rk3588-skeleton/` — **separate crate** (excluded from the workspace):
   minimal EL3 skeleton bootloader for RK3588 that can chainload TF-A BL31 and
   ERET into the kernel at `0x00480000`. It runs MMU-off and deliberately

@@ -104,6 +104,34 @@ def code_executable() -> str | None:
     return None
 
 
+def antigravity_executable() -> str | None:
+    """Launcher of the Antigravity IDE, the editor that runs VS Code extensions.
+
+    Not `agy` or Antigravity.app: those are the agent CLI and the agent app,
+    and neither has an extension host.
+    """
+    configured = os.environ.get("NEXUSAI_ANTIGRAVITY_CMD")
+    if configured:
+        return configured
+    for name in ("antigravity-ide", "agy-ide"):
+        found = shutil.which(name)
+        if found:
+            return found
+    home = Path.home()
+    local_app_data = Path(
+        os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    )
+    bundle = Path("Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide")
+    for candidate in (
+        local_app_data / "Programs" / "Antigravity IDE" / "bin" / "antigravity-ide.cmd",
+        Path("/Applications") / bundle,
+        home / "Applications" / bundle,
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def preferred_python(root: Path) -> str:
     for relative in ((".venv", "Scripts", "python.exe"), (".venv", "bin", "python3")):
         candidate = root.joinpath(*relative)
@@ -277,6 +305,16 @@ def check_requirements(
             include_vscode and code is not None,
             code_lines[0] if code_lines else "VS Code launcher unavailable or did not report a version; assistant skills can still be installed",
             "Install or upgrade VS Code, or rerun with --skip-vscode.",
+        )
+    )
+    antigravity = antigravity_executable()
+    checks.append(
+        Check(
+            "Antigravity IDE (optional)",
+            antigravity is not None,
+            False,
+            antigravity or "Antigravity IDE launcher not found; assistant skills can still be installed",
+            "Install the Antigravity IDE to use the extension there; the Antigravity app and CLI need only the skills.",
         )
     )
     return checks

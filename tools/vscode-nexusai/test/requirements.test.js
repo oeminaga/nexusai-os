@@ -71,6 +71,7 @@ test('failed preflight stops installation before creating any assistant files', 
   assert.equal(fs.existsSync(path.join(directory, '.claude')), false);
   assert.equal(fs.existsSync(path.join(directory, '.agents')), false);
   assert.equal(fs.existsSync(path.join(directory, '.kimi-code')), false);
+  assert.equal(fs.existsSync(path.join(directory, '.gemini')), false);
   assert.equal(fs.existsSync(path.join(directory, '.vscode')), false);
 });
 
@@ -89,6 +90,7 @@ test('requirements-only mode and invalid option combinations never install', (t)
   assert.equal(fs.existsSync(path.join(directory, '.claude')), false);
   assert.equal(fs.existsSync(path.join(directory, '.agents')), false);
   assert.equal(fs.existsSync(path.join(directory, '.kimi-code')), false);
+  assert.equal(fs.existsSync(path.join(directory, '.gemini')), false);
 });
 
 test('installation works without Make while the standalone checker can still require it', (t) => {
@@ -114,7 +116,7 @@ def checks_without_make(*args, **kwargs):
 installer.check_requirements = checks_without_make
 status = installer.main(['--home', sys.argv[1], '--skip-vscode'])
 assert status == 0
-for relative in ('.claude', '.agents', '.kimi-code'):
+for relative in ('.claude', '.agents', '.kimi-code', '.gemini/config'):
     skill = pathlib.Path(sys.argv[1]) / relative / 'skills' / 'nexusai-os-dev'
     assert skill.exists(), skill
 `;

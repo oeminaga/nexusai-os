@@ -381,7 +381,7 @@ get_started = f"""
 <pre><code>code --install-extension nexusai.nexusai-os-dev</code></pre>
 <p>It builds and runs the OS, creates apps and drivers, and sends them to a device. It uses the tools in the repository, so clone that first and open its root folder in VS Code.</p>
 <h3>The extension and your AI assistants together</h3>
-<p>The development installer sets up the same extension and shared NexusAI skills for Claude Code, Codex and Kimi Code. Run it from the repository root. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
+<p>The development installer sets up the same extension and shared NexusAI skills for Claude Code, Codex, Kimi Code and Google Antigravity. Run it from the repository root. Its built-in preflight reports missing requirements before changing files. Make is optional for installation, although OS builds still use the repository's documented toolchain.</p>
 <pre><code># Windows CMD
 tools\\install_dev_tools.cmd
 
@@ -403,6 +403,7 @@ python3 tools/install_dev_tools.py</code></pre>
 <li><strong>Claude Code:</strong> <code>/nexusai-os-dev &lt;request&gt;</code></li>
 <li><strong>Codex:</strong> <code>$nexusai-os-dev &lt;request&gt;</code> or select the skill through <code>/skills</code>.</li>
 <li><strong>Kimi Code:</strong> <code>/skill:nexusai-os-dev &lt;request&gt;</code>; optional plugin commands begin with <code>/nexusai-os:</code>.</li>
+<li><strong>Antigravity app and CLI:</strong> <code>/nexusai-os-dev &lt;request&gt;</code>. In the Antigravity IDE, describe the task and the agent picks the skill. <a href="index.html#antigravity">Antigravity steps</a>.</li>
 </ul>
 </section>
 

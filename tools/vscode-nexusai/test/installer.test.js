@@ -30,11 +30,11 @@ function run(directory, args, environment = {}) {
 }
 
 function destinations(directory) {
-  return ['.claude', '.agents', '.kimi-code']
+  return ['.claude', '.agents', '.kimi-code', path.join('.gemini', 'config')]
     .flatMap((host) => NAMES.map((name) => path.join(directory, host, 'skills', name)));
 }
 
-test('one command installs and removes every linked skill for all three assistants', (t) => {
+test('one command installs and removes every linked skill for all four assistants', (t) => {
   const directory = home(t);
   const first = run(directory, ['--skip-vscode']);
   assert.equal(first.status, 0, first.stderr);
@@ -61,6 +61,7 @@ test('dry-run makes no filesystem or editor changes', (t) => {
     assert.equal(fs.existsSync(destination), false);
   }
   assert.equal(fs.existsSync(path.join(directory, '.vscode')), false);
+  assert.equal(fs.existsSync(path.join(directory, '.antigravity-ide')), false);
 });
 
 test('copied installations update only copies owned by this installer', (t) => {
@@ -95,7 +96,10 @@ test('an unrelated existing skill is never overwritten', (t) => {
   assert.equal(fs.readFileSync(preserved, 'utf8'), 'user work');
 });
 
-test('VS Code installation and removal use the detected launcher with a real argument array', (t) => {
+for (const [label, variable, other, data] of [
+  ['VS Code', 'NEXUSAI_CODE_CMD', 'NEXUSAI_ANTIGRAVITY_CMD', '.vscode'],
+  ['Antigravity IDE', 'NEXUSAI_ANTIGRAVITY_CMD', 'NEXUSAI_CODE_CMD', '.antigravity-ide'],
+]) test(`${label} installation and removal use its launcher with a real argument array`, (t) => {
   const directory = home(t);
   const launcher = path.join(directory, 'code');
   const log = path.join(directory, 'code-args.txt');
@@ -103,13 +107,13 @@ test('VS Code installation and removal use the detected launcher with a real arg
   fs.chmodSync(launcher, 0o755);
   const extension = path.join(directory, 'fixture.vsix');
   fs.writeFileSync(extension, 'fixture');
-  const environment = { NEXUSAI_CODE_CMD: launcher, CODE_LOG: log };
+  const environment = { [variable]: launcher, [other]: '/usr/bin/true', CODE_LOG: log };
   const installed = run(directory, ['--extension', extension], environment);
   assert.equal(installed.status, 0, installed.stderr);
   const isolated = fs.realpathSync(directory);
   const prefix = [
-    '--extensions-dir', path.join(isolated, '.vscode', 'extensions'),
-    '--user-data-dir', path.join(isolated, '.vscode', 'user'),
+    '--extensions-dir', path.join(isolated, data, 'extensions'),
+    '--user-data-dir', path.join(isolated, data, 'user'),
   ];
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
     ...prefix, '--install-extension', fs.realpathSync(extension), '--force',
@@ -119,4 +123,20 @@ test('VS Code installation and removal use the detected launcher with a real arg
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
     ...prefix, '--uninstall-extension', 'nexusai.nexusai-os-dev',
   ]);
+});
+
+test('a failing VS Code launcher is reported and does not stop the Antigravity IDE', (t) => {
+  const directory = home(t);
+  const launcher = path.join(directory, 'antigravity-ide');
+  const log = path.join(directory, 'args.txt');
+  fs.writeFileSync(launcher, '#!/bin/sh\nprintf "%s\\n" "$@" > "$CODE_LOG"\n');
+  fs.chmodSync(launcher, 0o755);
+  const extension = path.join(directory, 'fixture.vsix');
+  fs.writeFileSync(extension, 'fixture');
+  const result = run(directory, ['--extension', extension], {
+    NEXUSAI_CODE_CMD: '/usr/bin/false', NEXUSAI_ANTIGRAVITY_CMD: launcher, CODE_LOG: log,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /error: VS Code:/);
+  assert.match(fs.readFileSync(log, 'utf8'), /--install-extension/);
 });

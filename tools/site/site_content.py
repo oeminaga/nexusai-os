@@ -260,7 +260,7 @@ features = f"""
  ("Management profiles", "one signed text file (<code>nxmdm 1</code>) sets the startup app, lists the apps a device must have and carries one-time commands (<code>reboot</code>, <code>run-app</code>). The device finds the file by itself and applies it on the signature alone, only when its sequence number is higher than the one applied, and writes a report. <code>tools/nxmdm.py</code> writes, checks and signs profiles on a PC. There is no server, no network check-in and no enrollment in a third-party MDM. See the " + L("docs/development/mdm.md", "management profile guide") + ".", "qemu"),
  ("Mac recordings app", "a native macOS app that copies recordings released over USB and unlocks them on the Mac.", "impl"),
  ("Model packers", "host tools that convert GGUF and Llama weights and ONNX graphs to the on-device formats.", "impl"),
- ("Developer tools", "a VS Code extension on the <a href=\"" + VSX + "\">Visual Studio Marketplace</a>, and one installer that sets up the extension and a shared development skill for Claude Code, Codex and Kimi Code, with a preflight that checks the toolchain first; <code>nxdev</code> pushes apps and signed drivers to a running device. See the " + L("docs/development/ai-coding-assistants.md", "development-environment guide") + ".", "impl"),
+ ("Developer tools", "a VS Code extension on the <a href=\"" + VSX + "\">Visual Studio Marketplace</a>, and one installer that sets up the extension and a shared development skill for Claude Code, Codex, Kimi Code and Antigravity, with a preflight that checks the toolchain first; <code>nxdev</code> pushes apps and signed drivers to a running device. See the " + L("docs/development/ai-coding-assistants.md", "development-environment guide") + ".", "impl"),
  ("Apps written by your AI coder", "the VS Code extension has a <strong>New App</strong> command: say what the app should do, pick a GUI template, the Python libraries it may import and the agent skills to check the device with, and it creates a project with a brief and rules for Claude Code or another coding agent, which then writes the code. The parts are read from the repository, so a new template, library or skill is offered without an extension update. See " + LL("get-started.html#new-app", "how to use it") + " and the " + L("tools/vscode-nexusai/README.md", "extension guide") + ".", "impl"),
  ("Test suites", "host unit tests, QEMU scenario suites and fuzzers for the DICOM, DICOM-file, FHIR, HL7, webhook, MTP, safety-link, certificate-bundle, X.509, font-pack, redundancy-group frame and TLS hello-extension parsers.", "impl"),
 ])}
@@ -852,6 +852,13 @@ make run-8s     # boot the kernel in QEMU
 make flash BOARD=orangepi-5-plus DEV=1     # or write a card for a board
 python3 tools/install_dev_tools.py     # editor extension and assistant skill</code></pre>
 <p>One installer sets up the VS Code extension and the NexusAI development skill for your coding assistant on Windows, macOS and Linux. The extension alone is on the <a href="{VSX}">Visual Studio Marketplace</a>. <a href="get-started.html">Get started</a> has the steps for each platform, and <a href="get-started.html#new-app">how to build an app with your AI coder</a>.</p>
+<h3 id="antigravity">Use it with Google Antigravity</h3>
+<ol>
+<li><strong>Install.</strong> Run <code>python3 tools/install_dev_tools.py</code> in your clone. It adds the NexusAI skills to Antigravity, and the extension to the Antigravity IDE when that is installed.</li>
+<li><strong>Open the repository&rsquo;s root folder</strong> in the Antigravity app or IDE, or start <code>agy</code> in it.</li>
+<li><strong>Ask for what you want.</strong> In the app or the CLI, type <code>/nexusai-app make an app that counts visitors</code>. In the IDE, describe the task to the agent.</li>
+</ol>
+<p>Extensions load only in the Antigravity IDE, not in the Antigravity app. The extension is new there and has not been tried in the IDE yet, so tell us how it goes. <a class="more" href="{R}docs/development/ai-coding-assistants.md#the-extension-in-antigravity">Read the Antigravity steps</a></p>
 </section>
 
 <section id="join" class="joinband">
