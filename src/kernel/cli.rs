@@ -13718,6 +13718,12 @@ fn write_workflow_findings_since(uart: &mut drivers::uart::Uart, journal_before:
         write_bytes(uart, entry.outcome.as_bytes());
         write_bytes(uart, b": ");
         write_line_bytes(uart, entry.reason.as_bytes());
+        if entry.action == "agent-workflow-error-triage" {
+            for line in kernel::console_view::triage_findings(entry.reason).unwrap_or_default() {
+                write_bytes(uart, b"triage: ");
+                write_line_bytes(uart, line.as_bytes());
+            }
+        }
     }
 }
 
@@ -27139,30 +27145,22 @@ fn build_console_chat_plan(prompt: &[u8]) -> ConsoleChatPlan {
             console_plan_push(&mut plan, b"agent status");
         }
     }
+    // No `agent status` after a workflow (2026-12-22): it was there to show
+    // the queued job, and a chat step now runs the workflow and prints what
+    // it found.
     if wants_log_review {
         console_plan_push(&mut plan, b"agent workflow run log");
-        if !mentions_llm {
-            console_plan_push(&mut plan, b"agent status");
-        }
     }
     if wants_firewall_audit {
         console_plan_push(&mut plan, b"agent workflow run firewall");
-        if !mentions_llm {
-            console_plan_push(&mut plan, b"agent status");
-        }
     }
     if wants_scan {
         console_plan_push(&mut plan, b"agent workflow run scan");
-        if !mentions_llm {
-            console_plan_push(&mut plan, b"agent status");
-        }
     }
     if wants_triage {
         console_plan_push(&mut plan, b"agent workflow run triage");
         if mentions_llm {
             console_plan_push(&mut plan, b"llm status");
-        } else {
-            console_plan_push(&mut plan, b"agent status");
         }
     }
     if wants_journal {
@@ -54323,12 +54321,15 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
             None
         };
 
-        // Inside a plan or `dag` run the step IS the workflow (2026-11-21):
+        // Inside a plan, a `dag` run or a chat turn's keyword plan (added
+        // 2026-12-22: "how to fix the errors" was answered with "queued")
+        // the step IS the workflow (2026-11-21):
         // run it now and print what it found, so the next step and the
         // summary have the findings.  Queueing it for an idle console left
         // the step marked done with nothing run.  A step that could not run
         // fails, which skips the steps that need it.
-        if let (Some(workflow_name), true) = (workflow_name, state.dag_run_active) {
+        let run_now = state.dag_run_active || state.chat_depth > 0;
+        if let (Some(workflow_name), true) = (workflow_name, run_now) {
             use kernel::agent_control::ForegroundWorkflowResult as Fg;
             let journal_before = kernel::fs::stat_path(kernel::agent_control::ACTION_JOURNAL_PATH)
                 .map_or(0, |(_, size)| usize::try_from(size).unwrap_or(usize::MAX));

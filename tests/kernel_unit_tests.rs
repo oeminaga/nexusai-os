@@ -79471,8 +79471,40 @@ mod console_view_tests {
     use super::kernel_console_view::{
         format_age, format_elapsed_ms, indent_block, is_routine_tick, parse_journal_entries,
         render_journal, render_run_summary, render_step_preview, render_step_row, reply_looks_cut,
-        write_pct_or_na, StepMark,
+        triage_findings, write_pct_or_na, StepMark,
     };
+
+    #[test]
+    fn triage_reason_becomes_findings_with_a_next_command() {
+        // Every counter at zero: says what was not looked at.
+        let clean = triage_findings(
+            "solution=observe-steady-state auth_pressure=0 security_pressure=0 findings=0 storage_warning=0 llm_error=none",
+        )
+        .unwrap();
+        assert_eq!(clean.len(), 2);
+        assert!(clean[0].starts_with("nothing to fix in "), "{clean:?}");
+        assert!(clean[1].contains("logs were not read"), "{clean:?}");
+
+        // Each signal gets its own line, not only the one triage chose.
+        let all = triage_findings(
+            "solution=audit-credentials-and-auth-rate auth_pressure=3 security_pressure=4 findings=2 storage_warning=1 llm_error=timed-out",
+        )
+        .unwrap();
+        assert_eq!(all.len(), 5, "{all:?}");
+        assert!(all.iter().all(|l| l.contains(" -> ")), "{all:?}");
+        assert!(all[4].contains("timed-out"), "{all:?}");
+
+        // A disabled firewall shows only in the chosen solution.
+        let fw = triage_findings(
+            "solution=inspect-firewall-policy-and-rule-state auth_pressure=0 security_pressure=0 findings=0 storage_warning=0 llm_error=none",
+        )
+        .unwrap();
+        assert_eq!(fw.len(), 1);
+        assert_eq!(fw[0], "firewall: turned off -> fw status");
+
+        assert!(triage_findings("dirs=4 files=31 findings=0").is_none());
+        assert!(triage_findings("").is_none());
+    }
 
     #[test]
     fn cut_reply_is_recognised() {

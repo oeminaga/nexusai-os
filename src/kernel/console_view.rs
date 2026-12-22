@@ -73,6 +73,72 @@ pub fn parse_journal_entries(text: &str) -> Vec<JournalEntry<'_>> {
     out
 }
 
+/// The error-triage journal reason (`solution=... auth_pressure=N ...`,
+/// written by `agent_control::execute_error_triage`) in plain words: what was
+/// found and the command to type next.  Board 2026-12-22: "how to fix the
+/// errors in the operating system" got counters and no answer.  Triage reads
+/// five counters and no log, so a clean result says so instead of claiming
+/// the system has no errors.  `None` when `reason` is not a triage reason.
+pub fn triage_findings(reason: &str) -> Option<Vec<String>> {
+    let field = |key: &str| {
+        reason
+            .split_whitespace()
+            .find_map(|t| t.strip_prefix(key)?.strip_prefix('='))
+    };
+    let count = |key: &str| field(key).and_then(|v| v.parse::<u32>().ok());
+    let solution = field("solution")?;
+    let auth = count("auth_pressure")?;
+    let security = count("security_pressure")?;
+    let threats = count("findings")?;
+    let storage = count("storage_warning")?;
+    let llm = field("llm_error")?;
+
+    let mut out = Vec::new();
+    let mut add = |found: core::fmt::Arguments<'_>| {
+        let mut line = String::new();
+        let _ = line.write_fmt(found);
+        out.push(line);
+    };
+    if auth > 0 {
+        add(format_args!(
+            "failed sign-ins: {auth} counted -> agent journal, then log show event"
+        ));
+    }
+    // The reason has no firewall field: "off" is only visible through the
+    // chosen solution, and with events counted the two cannot be told apart.
+    let inspect = solution.starts_with("inspect-firewall");
+    match (security, inspect) {
+        (0, true) => add(format_args!("firewall: turned off -> fw status")),
+        (0, false) => {}
+        (n, true) => add(format_args!(
+            "security events: {n} counted, and the firewall may be off -> fw status"
+        )),
+        (n, false) => add(format_args!("security events: {n} counted -> fw status")),
+    }
+    if threats > 0 {
+        add(format_args!(
+            "threat scan: {threats} suspicious file(s) -> agent workflow run scan"
+        ));
+    }
+    if storage > 0 {
+        add(format_args!("storage: more than 80 % used -> fs status"));
+    }
+    if llm != "none" {
+        add(format_args!(
+            "language model: last error {llm} -> llm status"
+        ));
+    }
+    if out.is_empty() {
+        out.push(String::from(
+            "nothing to fix in sign-ins, firewall, threat scan, storage space or language model",
+        ));
+        out.push(String::from(
+            "the logs were not read -> log show event, storage events",
+        ));
+    }
+    Some(out)
+}
+
 /// A routine entry is a periodic autonomous workflow heartbeat that
 /// succeeded: `agent-workflow-log-review` / `-firewall-audit` / … fire on a
 /// timer whether or not anything happened, and dominated the board's

@@ -58,6 +58,14 @@ def run(kernel, log, cpu_args):
     with QemuConsole(argv, log) as con:
         con.boot(timeout=300)
         con.run("agent enable", timeout=60)
+        # Board 2026-12-22: this question was answered with "queued" and an
+        # `agent status` dump.  A chat turn runs the workflow and prints what
+        # it found; a TYPED `agent workflow run` (below) still queues.
+        out = con.run("how to fix the errors in the operating system", timeout=120)
+        for want in ("agent: workflow triage finished", "triage: ", " -> "):
+            assert want in out, f"chat triage: {want!r} missing in {out!r}"
+        for bad in ("queued background workflow", "AGENT available="):
+            assert bad not in out, f"chat triage: {bad!r} in {out!r}"
         queue_workflow(con, "log")
         queue_workflow(con, "firewall")
         # Job completion adds the routine heartbeat entries; it depends on
