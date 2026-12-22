@@ -90283,6 +90283,180 @@ mod agent_loop_tests {
         );
     }
 
+    /// Security review of 24c51aaf, 2026-12-21.
+    #[test]
+    fn a_failed_change_listed_again_later_opens_no_gate() {
+        let mut recs = vec![rec("prep", StepEnd::Ok, 1), rec("prep", StepEnd::Failed, 2)];
+        let none: &[u32] = &[];
+        let plan = ["prep", "commit", "prep"];
+        let needs: [&[u32]; 3] = [none, &[0], &[1]];
+        assert_eq!(step_remaining(&recs, &plan, &needs), Vec::<usize>::new());
+        recs.pop();
+        assert_eq!(step_remaining(&recs, &plan, &needs), vec![1]);
+    }
+
+    /// The gate rules over random plans and histories (2026-12-21), written
+    /// from the record list alone, not from the replay in `step_remaining`.
+    #[test]
+    fn step_gate_rules_hold_for_random_plans_and_histories() {
+        // `r*` = read-only commands, `c*` = changing ones.
+        const CMDS: [&str; 5] = ["r1", "r2", "c1", "c2", "c3"];
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            usize::try_from(x >> 33).unwrap() % n
+        };
+        let mut gated = 0u32;
+        for case in 0..400_000 {
+            let n = 1 + rnd(5);
+            let plan: Vec<&str> = (0..n).map(|_| CMDS[rnd(5)]).collect();
+            // Acyclic needs, listed in any order: rank decides direction.
+            let mut rank: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                rank.swap(i, rnd(i + 1));
+            }
+            let mut needs: Vec<Vec<u32>> = vec![vec![]; n];
+            for i in 0..n {
+                for k in 0..n {
+                    if rank[k] < rank[i] && rnd(3) == 0 {
+                        needs[i].push(u32::try_from(k).unwrap());
+                    }
+                }
+            }
+            let recs: Vec<StepRecord> = (0..rnd(7))
+                .map(|round| {
+                    let c = CMDS[rnd(5)];
+                    let end = [
+                        StepEnd::Ok,
+                        StepEnd::Ok,
+                        StepEnd::Failed,
+                        StepEnd::Unchecked,
+                    ];
+                    let mut r = rec(c, end[rnd(4)], u8::try_from(round + 1).unwrap());
+                    if c.starts_with('r') {
+                        r.tier = Tier::Advisory;
+                    }
+                    r
+                })
+                .collect();
+            let refs: Vec<&[u32]> = needs.iter().map(Vec::as_slice).collect();
+            let closure = |i: usize| {
+                let mut out: Vec<usize> = vec![];
+                let mut todo = vec![i];
+                while let Some(k) = todo.pop() {
+                    for &d in &needs[k] {
+                        if !out.contains(&(d as usize)) {
+                            out.push(d as usize);
+                            todo.push(d as usize);
+                        }
+                    }
+                }
+                out
+            };
+            let last_ok = |c: &str| {
+                recs.iter()
+                    .rposition(|r| r.cmd == c && r.end == StepEnd::Ok)
+            };
+            for i in step_remaining(&recs, &plan, &refs) {
+                let ctx = format!("case {case}: step {i} of {plan:?} {needs:?} after {recs:?}");
+                // 1. A change never passes more often than the plan lists it.
+                if plan[i].starts_with('c') {
+                    let passed = recs
+                        .iter()
+                        .filter(|r| r.cmd == plan[i] && r.end == StepEnd::Ok)
+                        .count();
+                    assert!(
+                        passed < plan.iter().filter(|c| **c == plan[i]).count(),
+                        "{ctx}"
+                    );
+                }
+                for k in closure(i) {
+                    gated += 1;
+                    let ok = last_ok(plan[k]).unwrap_or_else(|| panic!("never passed: {ctx}"));
+                    // 2. The newest run of everything it waits for passed.
+                    if plan[k] != plan[i] {
+                        let newest = recs.iter().rposition(|r| r.cmd == plan[k]);
+                        assert_eq!(newest, Some(ok), "newest run failed: {ctx}");
+                    }
+                    // 3. A check it waits for is newer than every change,
+                    // except changes that waited for that check themselves.
+                    if plan[k].starts_with('r') {
+                        for r in recs[ok + 1..].iter().filter(|r| r.cmd.starts_with('c')) {
+                            let waited =
+                                (0..n).any(|s| plan[s] == r.cmd && closure(s).contains(&k));
+                            assert!(waited, "stale check: {ctx}");
+                        }
+                    }
+                    // 4. It passed after the changes it waits for itself.
+                    for j in closure(k) {
+                        if plan[j].starts_with('c') && plan[j] != plan[k] {
+                            let first = recs
+                                .iter()
+                                .position(|r| r.cmd == plan[j] && r.end == StepEnd::Ok);
+                            assert!(first.is_some_and(|f| f < ok), "made too early: {ctx}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(gated > 1000, "the rules were hardly exercised: {gated}");
+    }
+
+    /// The gate never leaves a healthy request stuck: when every step
+    /// passes, any plan runs to its end, each change as often as listed.
+    #[test]
+    fn step_gate_lets_every_healthy_plan_finish() {
+        const CMDS: [&str; 5] = ["r1", "r2", "c1", "c2", "c3"];
+        let mut x: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut rnd = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            usize::try_from(x >> 33).unwrap() % n
+        };
+        for case in 0..50_000 {
+            let n = 1 + rnd(5);
+            let plan: Vec<&str> = (0..n).map(|_| CMDS[rnd(5)]).collect();
+            let mut rank: Vec<usize> = (0..n).collect();
+            for i in (1..n).rev() {
+                rank.swap(i, rnd(i + 1));
+            }
+            let mut needs: Vec<Vec<u32>> = vec![vec![]; n];
+            for i in 0..n {
+                for k in 0..n {
+                    if rank[k] < rank[i] && rnd(3) == 0 {
+                        needs[i].push(u32::try_from(k).unwrap());
+                    }
+                }
+            }
+            let refs: Vec<&[u32]> = needs.iter().map(Vec::as_slice).collect();
+            let mut recs: Vec<StepRecord> = vec![];
+            while let Some(&i) = step_remaining(&recs, &plan, &refs).first() {
+                assert!(
+                    recs.len() < 40,
+                    "never ends: case {case} {plan:?} {needs:?}"
+                );
+                let mut r = rec(plan[i], StepEnd::Ok, u8::try_from(recs.len() + 1).unwrap());
+                if plan[i].starts_with('r') {
+                    r.tier = Tier::Advisory;
+                }
+                recs.push(r);
+            }
+            for c in &plan {
+                let ran = recs.iter().filter(|r| r.cmd == *c).count();
+                let listed = plan.iter().filter(|p| *p == c).count();
+                let ok = if c.starts_with('c') {
+                    ran == listed
+                } else {
+                    ran >= listed
+                };
+                assert!(ok, "stuck: case {case} {plan:?} {needs:?} after {recs:?}");
+            }
+        }
+    }
+
     #[test]
     fn one_yes_covers_one_run_of_a_changing_step() {
         let mut s = st(Mode::Step, 2, vec![]);
