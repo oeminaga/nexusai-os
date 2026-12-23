@@ -285,6 +285,9 @@ mod kernel_llm_q3s;
 #[allow(dead_code)]
 #[path = "../src/kernel/llm_q8.rs"]
 mod kernel_llm_q8;
+#[allow(dead_code)]
+#[path = "../src/kernel/llm_ternary.rs"]
+mod kernel_llm_ternary;
 
 #[allow(dead_code)]
 #[path = "../src/kernel/llm_classifier_fit.rs"]
@@ -1330,6 +1333,14 @@ mod hl7_store;
 #[allow(dead_code)]
 #[path = "../src/kernel/fhir_uscore.rs"]
 mod fhir_uscore;
+
+// 2026-12-23: what may be read from a remote FHIR / HL7 server; reaches the
+// JSON reader as `super::json_lite`, tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/med_remote.rs"]
+mod med_remote;
+#[allow(unused_imports)]
+use kernel_json_lite as json_lite;
 
 // 2026-12-13: DICOM worklist items from the kept HL7 orders; reaches the
 // two HL7 modules above as `super::`, tests inline.
@@ -2709,6 +2720,64 @@ mod fhir_gap_tests {
         assert!(s.contains("\"name\":\"validate\""));
         assert!(v.get("format").unwrap().as_arr().is_some());
         assert!(v.get("implementation").is_some());
+    }
+
+    /// 2026-12-23: the statement names the hospital's SMART server only while
+    /// the device checks its tokens, and never calls the device one.
+    #[test]
+    fn smart_capability_text() {
+        let extra = br#"{"type":"Patient"}"#;
+        let off = String::from_utf8(capability_statement(extra, None)).unwrap();
+        assert!(off.contains(
+            "Access is by mutual TLS with a client certificate that holds the \
+             patient-read permission. SMART App Launch is not offered."
+        ));
+        assert!(!off.contains("oauth-uris") && !off.contains("SMART-on-FHIR"));
+
+        let token = "https://sso.example.org/token".to_string();
+        let authorize = "https://sso.example.org/authorize".to_string();
+        for with_authorize in [true, false] {
+            let addresses = (with_authorize.then(|| authorize.clone()), token.clone());
+            let on = String::from_utf8(capability_statement(extra, Some(&addresses))).unwrap();
+            let v = super::kernel_json_lite::parse(&on).unwrap();
+            let rest = &v.get("rest").unwrap().as_arr().unwrap()[0];
+            let security = rest.get("security").unwrap();
+            let service = &security.get("service").unwrap().as_arr().unwrap()[0];
+            let coding = &service.get("coding").unwrap().as_arr().unwrap()[0];
+            assert_eq!(coding.get("code").unwrap().as_str(), Some("SMART-on-FHIR"));
+            let ext = &security.get("extension").unwrap().as_arr().unwrap()[0];
+            assert_eq!(
+                ext.get("url").unwrap().as_str(),
+                Some("http://fhir-registry.smarthealthit.org/StructureDefinition/oauth-uris")
+            );
+            let uris: Vec<(&str, &str)> = ext
+                .get("extension")
+                .unwrap()
+                .as_arr()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    (
+                        e.get("url").unwrap().as_str().unwrap(),
+                        e.get("valueUri").unwrap().as_str().unwrap(),
+                    )
+                })
+                .collect();
+            let mut want = vec![("token", token.as_str())];
+            if with_authorize {
+                want.insert(0, ("authorize", authorize.as_str()));
+            }
+            assert_eq!(uris, want);
+            assert!(!on.contains("not offered"));
+            assert!(on.contains("SMART App Launch itself is a service of the hospital's server"));
+        }
+
+        // One TLS record holds the whole reply, with the longest addresses
+        // the settings file allows (256).
+        let long = format!("https://{}", "a".repeat(248));
+        let all = super::fhir_uscore::capability_resources();
+        let full = capability_statement(&all, Some(&(Some(long.clone()), long)));
+        assert!(full.len() < 14_800, "{}", full.len());
     }
 
     #[test]
@@ -12536,6 +12605,11 @@ mod pack_header_v4_moe_tests {
         // Deterministic and a function of the card hash.
         assert_eq!(q8, pack_identity_hash(card, QUANT_DENSE_Q8, 2));
         assert_ne!(q8, pack_identity_hash(card ^ 1, QUANT_DENSE_Q8, 2));
+        // Ternary packs (2026-12-23) are apart from all of them.
+        for embed in 0..=2 {
+            let t2 = pack_identity_hash(card, super::kernel_llm_pack_header::QUANT_DENSE_T2, embed);
+            assert!(![card, q8, q8_f16, q4_q8embed].contains(&t2));
+        }
     }
 
     /// Dense Q8 (2026-11-15): quant 4 is a dense-only pack type.
@@ -12585,12 +12659,41 @@ mod pack_header_v4_moe_tests {
             Some(HeaderParseError::InvalidMoeHeader)
         );
 
-        // The next unassigned value is still refused.
+        // Ternary (2026-12-23) is dense-only too.
         p[16..20].copy_from_slice(&5u32.to_le_bytes());
         assert_eq!(
             parse_pack_header(&p).err(),
-            Some(HeaderParseError::UnsupportedQuant(5))
+            Some(HeaderParseError::InvalidMoeHeader)
         );
+
+        // The next unassigned value is still refused.
+        p[16..20].copy_from_slice(&6u32.to_le_bytes());
+        assert_eq!(
+            parse_pack_header(&p).err(),
+            Some(HeaderParseError::UnsupportedQuant(6))
+        );
+    }
+
+    /// `BitNet` 2B4T geometry (2026-12-23): arch 8, squared `ReLU`, quant 5.
+    #[test]
+    fn bitnet_ternary_header_is_accepted() {
+        use super::kernel_llm_pack_header::QUANT_DENSE_T2;
+        let mut arch = olmoe_arch(b"bitnet");
+        arch.arch_kind = ArchKind::BitNet as u32;
+        arch.act_fn = super::kernel_llm_model_arch::ActFn::Relu2 as u32;
+        arch.tokenizer_kind = TokenizerKind::HfBpeLlama3 as u32;
+        arch.head_dim = 128;
+        arch.vocab_size = 128_256;
+        arch.reserved = 2;
+        let mut p = Vec::new();
+        let dense = &MoeHeader::DENSE;
+        write_minimal_v4_header(
+            &mut p, 2560, 6912, 30, 20, 5, 128_256, 4096, 0, &arch, "bitnet", dense,
+        );
+        p[16..20].copy_from_slice(&5u32.to_le_bytes());
+        let h = parse_pack_header(&p).expect("ternary header parses");
+        assert_eq!(h.quant, QUANT_DENSE_T2);
+        assert_eq!((h.model_arch.arch_kind, h.model_arch.act_fn), (8, 3));
     }
 
     #[test]
@@ -13403,6 +13506,176 @@ mod llm_q2s_tests {
             });
         }
         assert_eq!(chunked, sdot_out);
+    }
+}
+
+mod llm_ternary_tests {
+    //! Ternary leaf (`llm_ternary.rs`) against fixtures written by the packer
+    //! (`tests/python/test_pack_bitnet.py::test_fixtures_match_the_packer`):
+    //! 3 rows x 192 cols, scales 1.25 / 0.5 / 3.0, row 1 all zero weights.
+    use super::kernel_llm_numerics::relu2_mul_in_place;
+    use super::kernel_llm_ternary as t2;
+
+    const GOLDEN: &[u8] = include_bytes!("fixtures/ternary/golden_rows.t2");
+    const DEQUANT: &[u8] = include_bytes!("fixtures/ternary/golden_dequant.f32le");
+    const INPUT: &[u8] = include_bytes!("fixtures/ternary/golden_input.f32le");
+    const QUANT_INPUT: &[u8] = include_bytes!("fixtures/ternary/golden_input_q.i8");
+    const OUT: &[u8] = include_bytes!("fixtures/ternary/golden_out.f32le");
+    const ROWS: usize = 3;
+    const COLS: usize = 192;
+    const RB: usize = 52;
+
+    fn f32s(b: &[u8]) -> Vec<f32> {
+        b.chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    }
+
+    fn matvec(use_sdot: bool) -> Vec<f32> {
+        let mut q = vec![0i8; COLS];
+        let (a_scale, q_sum) = t2::quantize_input(&f32s(INPUT), &mut q).expect("quantize");
+        let input = t2::Input {
+            q: &q,
+            a_scale,
+            q_sum,
+        };
+        let mut out = vec![0.0f32; ROWS];
+        assert!(t2::matvec_rows(
+            GOLDEN, COLS, 0, ROWS, input, use_sdot, &mut out
+        ));
+        out
+    }
+
+    #[test]
+    fn layout_and_dequant_match_the_packer() {
+        assert_eq!(t2::row_bytes(2560), Some(644));
+        assert_eq!(t2::row_bytes(6912), Some(1732));
+        for bad in [0, 32, 63, 96, usize::MAX & !63] {
+            assert_eq!(t2::row_bytes(bad), None, "{bad}");
+        }
+        assert_eq!(GOLDEN.len(), ROWS * RB);
+        let want = f32s(DEQUANT);
+        for r in 0..ROWS {
+            let mut out = vec![9.0f32; COLS];
+            assert!(t2::dequant_row(
+                &GOLDEN[r * RB..(r + 1) * RB],
+                COLS,
+                &mut out
+            ));
+            assert_eq!(out, want[r * COLS..(r + 1) * COLS], "row {r}");
+        }
+    }
+
+    #[test]
+    fn activation_quantizer_matches_the_reference() {
+        let mut q = vec![0i8; COLS];
+        let (scale, sum) = t2::quantize_input(&f32s(INPUT), &mut q).expect("quantize");
+        let want: Vec<i8> = QUANT_INPUT.iter().map(|b| *b as i8).collect();
+        assert_eq!(q, want);
+        assert_eq!(sum, want.iter().map(|v| i32::from(*v)).sum::<i32>());
+        assert!(scale > 0.0);
+        // Exact ties go to even, like torch.round.
+        let mut q = [0i8; 4];
+        t2::quantize_input(&[127.0, 0.5, 1.5, -2.5], &mut q).expect("quantize");
+        assert_eq!(q, [127, 0, 2, -2]);
+        // Silence stays silence, and NaN never escapes the int8 range.
+        assert_eq!(t2::quantize_input(&[0.0; 4], &mut q).map(|r| r.1), Some(0));
+        assert!(t2::quantize_input(&[f32::NAN, 1.0, 0.0, 0.0], &mut q).is_some());
+        assert!(t2::quantize_input(&[1.0], &mut q).is_none());
+    }
+
+    #[test]
+    fn matvec_matches_the_reference_and_sdot_is_bit_identical() {
+        let scalar = matvec(false);
+        for (r, (got, want)) in scalar.iter().zip(f32s(OUT)).enumerate() {
+            assert!(
+                (got - want).abs() <= 1e-5 * (1.0 + want.abs()),
+                "{r}: {got} {want}"
+            );
+        }
+        assert_eq!(scalar[1], 0.0);
+        #[cfg(target_arch = "aarch64")]
+        {
+            // aarch64 hosts running this suite have dotprod.
+            let sdot = matvec(true);
+            for (a, b) in scalar.iter().zip(&sdot) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+            assert!(t2::ternary_selftest(true).1);
+        }
+        assert!(t2::ternary_selftest(false).1);
+    }
+
+    #[test]
+    fn extreme_row_does_not_overflow_the_kernel() {
+        // FFN width of the 2B model, every code 2 (or 0) and every q +-127.
+        const C: usize = 6912;
+        for (fill, want) in [(0xAAu8, 1.0f32), (0x00, -1.0)] {
+            let mut row = vec![fill; 4 + C / 4];
+            row[..4].copy_from_slice(&1.0f32.to_le_bytes());
+            for sign in [1i32, -1] {
+                let q = vec![(127 * sign) as i8; C];
+                let input = t2::Input {
+                    q: &q,
+                    a_scale: 1.0,
+                    q_sum: 127 * sign * C as i32,
+                };
+                for sdot in [false, cfg!(target_arch = "aarch64")] {
+                    let mut out = [0.0f32];
+                    assert!(t2::matvec_rows(&row, C, 0, 1, input, sdot, &mut out));
+                    assert_eq!(out[0], want * (127 * sign * C as i32) as f32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn row_ranges_tile_and_bad_geometry_is_refused() {
+        let q = vec![3i8; COLS];
+        let input = t2::Input {
+            q: &q,
+            a_scale: 1.0,
+            q_sum: 3 * COLS as i32,
+        };
+        let mut whole = [0.0f32; ROWS];
+        assert!(t2::matvec_rows(
+            GOLDEN, COLS, 0, ROWS, input, false, &mut whole
+        ));
+        for r in 0..ROWS {
+            let mut one = [0.0f32];
+            assert!(t2::matvec_rows(GOLDEN, COLS, r, 1, input, false, &mut one));
+            assert_eq!(one[0].to_bits(), whole[r].to_bits());
+        }
+        let mut out = [7.0f32; ROWS + 1];
+        for (cols, start, count) in [
+            (COLS, 0, ROWS + 1),
+            (COLS, ROWS, 1),
+            (COLS, usize::MAX, 1),
+            (COLS, 0, usize::MAX),
+            (128, 0, 1),
+            (100, 0, 1),
+        ] {
+            assert!(!t2::matvec_rows(
+                GOLDEN, cols, start, count, input, false, &mut out
+            ));
+        }
+        assert!(!t2::matvec_rows(
+            GOLDEN,
+            COLS,
+            0,
+            ROWS,
+            input,
+            false,
+            &mut out[..2]
+        ));
+        assert_eq!(out, [7.0; ROWS + 1]);
+    }
+
+    #[test]
+    fn relu2_gate_squares_only_the_positive_part() {
+        let mut x = [2.0f32, -3.0, 0.0, 0.5, f32::NAN];
+        relu2_mul_in_place(&mut x, &[1.0, 5.0, 5.0, -4.0, 1.0]);
+        assert_eq!(x, [4.0, 0.0, 0.0, -1.0, 0.0]);
     }
 }
 
@@ -33176,6 +33449,13 @@ fn handbook_zt_and_vga_reads_are_advisory_and_the_rest_is_not() {
         .find("if name == b\"vga\" && args == b\"status\" {")
         .expect("vga status arm");
     assert!(vga < rest);
+    // 2026-12-22, owner: exactly `sshd status`; the other verbs stay Full.
+    let ssh = table
+        .find("if name == b\"sshd\" && args == b\"status\" {")
+        .expect("sshd status arm");
+    let others = table.find("|| name == b\"sshd\"\n").expect("sshd full arm");
+    assert!(ssh < others);
+    assert_eq!(table.matches("b\"sshd\"").count(), 2);
 }
 
 // Mirror of console_plan_is_read_only + the remote-first admission gate in
@@ -46227,7 +46507,7 @@ mod agent_registry_fixture {
             let counts = load_from_entries(&seed_entries()).unwrap_or_else(|e| {
                 panic!("seed registry load failed: {e} ({:?})", last_load_error())
             });
-            assert_eq!(counts, (70, 53), "seed tool/skill counts");
+            assert_eq!(counts, (76, 54), "seed tool/skill counts");
         });
     }
 }
@@ -46957,6 +47237,60 @@ mod agentv2_tests {
 mod plan_summary_tests {
     use super::kernel_agentv2_host::plan_summary::*;
 
+    /// Board 2026-12-22: no clock, and the build time was given as the date.
+    #[test]
+    fn a_value_that_is_not_set_is_the_whole_result() {
+        let out = "time: not set (source=unset); run 'time sync' or 'time set <UTC> CONFIRM'\n  \
+                   floor: 2026-12-22T22:36:42Z (build 2026-12-22T22:36:42Z, persisted 202...";
+        let steps = [Step {
+            cmd: "date",
+            ok: true,
+            output: Some(out),
+        }];
+        let ask = "what is today's date";
+        assert_eq!(
+            check("2026-12-22T22:36:42Z", ask, &steps, false),
+            Err(Reject::Figure)
+        );
+        assert!(check("The time is not set.", ask, &steps, false).is_ok());
+        let mut prompt = String::new();
+        build_prompt(ask, &steps, &mut prompt);
+        assert!(prompt.contains("not set (source=unset)"));
+        assert!(!prompt.contains("2026"), "{prompt}");
+        // A clock that is set keeps every line.
+        let set = [Step {
+            cmd: "date",
+            ok: true,
+            output: Some("time: 2026-12-22T19:29:40Z source=rtc\n  ntp: not set"),
+        }];
+        assert!(check("It is 2026-12-22.", ask, &set, false).is_ok());
+    }
+
+    /// Board 2026-12-22: the 0.5B copied the prompt's words after ANSWER.
+    #[test]
+    fn a_copied_answer_form_is_no_answer() {
+        use super::kernel_agentv2_host::agent_plan::strip_answer_form;
+        let prompt = concat!(
+            include_str!("../.agents/nexusai/prompts/planner/system.md"),
+            "\nRequest: is it a dog\n",
+            include_str!("../assets/agent/loop_step.txt")
+        );
+        for copy in [
+            "followed by the answer text.",
+            "Followed by the answer text",
+            " followed by the answer text.\n",
+        ] {
+            assert_eq!(strip_answer_form(copy, prompt), "", "{copy:?}");
+        }
+        assert_eq!(
+            strip_answer_form("followed by the answer text.\nParis.", prompt),
+            "Paris."
+        );
+        for real in ["Paris.", "is it a dog", "PLAN", "The answer text follows."] {
+            assert_eq!(strip_answer_form(real, prompt), real);
+        }
+    }
+
     const FW: &str = "fw enabled: yes\nfw rules: 0\nfw default-policy: drop";
     fn ok<'a>(cmd: &'a str, output: &'a str) -> Step<'a> {
         Step {
@@ -47087,6 +47421,52 @@ mod plan_summary_tests {
             false
         )
         .is_ok());
+    }
+
+    #[test]
+    fn every_question_part_is_answered_from_its_own_command() {
+        use super::kernel_agentv2_host::agent_router::split_clauses;
+        let parts = |r: &str| {
+            question_parts(&split_clauses(r))
+                .map(|p| p.into_iter().map(String::from).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            parts("how many packets were dropped, and what is today's date").unwrap(),
+            ["how many packets were dropped", "what is today's date"]
+        );
+        // A command before the question needs no answer of its own.
+        assert_eq!(
+            parts("show ram use and tell me how much is free").unwrap(),
+            ["tell me how much is free"]
+        );
+        for whole in [
+            "how much memory is free",
+            "how much ram, and storage is free",
+            "is the disk full and why",
+            "show ram use then show the date",
+            "what is a b, what is c d, what is e f, what is g h, what is i j",
+            "",
+        ] {
+            assert_eq!(parts(whole), None, "{whole}");
+        }
+
+        let steps = [
+            failed("fw stats"),
+            ok("date", "2026"),
+            ok("fw stats", "dropped=0"),
+            ok("fw stats x", "1"),
+        ];
+        let l = latest(&steps);
+        assert_eq!(
+            l.iter().map(|s| (s.cmd, s.ok)).collect::<Vec<_>>(),
+            [("date", true), ("fw stats", true), ("fw stats x", true)]
+        );
+        let cmds = |h| steps_for(h, &l).iter().map(|s| s.cmd).collect::<Vec<_>>();
+        assert_eq!(cmds(Some("date")), ["date"]);
+        assert_eq!(cmds(Some("fw stats")), ["fw stats", "fw stats x"]);
+        // No such step, or part of a word: every output is offered.
+        assert_eq!(cmds(Some("dat")).len(), 3);
+        assert_eq!(cmds(None).len(), 3);
     }
 
     #[test]
@@ -47852,10 +48232,10 @@ mod agent_router_golden {
         (tools, skills, cfg)
     }
     #[test]
-    fn nexusai_tree_validates_and_has_70_tools() {
+    fn nexusai_tree_validates_and_has_76_tools() {
         let (t, s, _) = load_tree();
-        assert_eq!(t.len(), 70);
-        assert_eq!(s.len(), 53);
+        assert_eq!(t.len(), 76);
+        assert_eq!(s.len(), 54);
     }
     #[test]
     fn direct_route_on_the_seeded_catalog() {
@@ -48373,7 +48753,7 @@ mod agent_registry_tests {
     fn registry_loads_the_compiled_in_seed() {
         let entries = super::agent_registry_fixture::seed_entries();
         let r = Registry::from_entries(&entries).expect("seed loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (70, 53));
+        assert_eq!((r.tools.len(), r.skills.len()), (76, 54));
         assert!(r.tools.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         assert!(r.skills.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         // Every alias the seed declares resolves to its own tool.
@@ -48404,7 +48784,7 @@ mod agent_registry_tests {
         entries.push(("skills/old.dag.json", &b"{}"[..]));
         entries.push(("skills/notes.txt", &b"hi"[..]));
         let r = Registry::from_entries(&entries).expect("loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (70, 53));
+        assert_eq!((r.tools.len(), r.skills.len()), (76, 54));
     }
 
     fn reason(entries: &[(&str, &[u8])]) -> (&'static str, String) {
@@ -48494,7 +48874,7 @@ mod agent_registry_tests {
         let heap: &[u8] = br#"{"name":"heap","description":"Kernel heap status","cli_template":"free","tier":"advisory","examples":["how much heap is free"]}"#;
         entries.push(("tools/heap.json", heap));
         let r = Registry::from_entries(&entries).unwrap();
-        assert_eq!(r.tools.len(), 71);
+        assert_eq!(r.tools.len(), 77);
         assert_eq!(r.find("heap").unwrap().cli_template, "free");
         let rs = r.index.as_ref().unwrap().route("how much heap is free", 8);
         assert!(rs.tools.iter().any(|&i| r.tools[i as usize].name == "heap"));
@@ -48515,13 +48895,13 @@ mod agent_registry_tests {
         assert!(find_tool("frobnicate").is_none());
         let plan = tool_names(true);
         let all = tool_names(false);
-        assert_eq!(all.len(), 70);
+        assert_eq!(all.len(), 76);
         for dag in ["dag_status", "dag_check"] {
             assert!(all.iter().any(|n| n == dag), "{dag} registered");
             assert!(!plan.iter().any(|n| n == dag), "{dag} is not a plan step");
         }
         assert_eq!(plan.len(), all.len() - 2);
-        assert_eq!(skill_names().len(), 53, "seeded skills library");
+        assert_eq!(skill_names().len(), 54, "seeded skills library");
         for n in ["net-check", "security-check", "system-health", "triage"] {
             assert!(
                 skill_names().iter().any(|s| s == n),
@@ -49262,6 +49642,7 @@ mod planslot_tests {
                 "logs-review",
                 "maint-snapshot",
                 "medical-monitor",
+                "medical-peers",
                 "medical-readiness",
                 "model-inventory",
                 "net-check",
@@ -49617,6 +49998,138 @@ mod planslot_tests {
                 }
             }
         }
+    }
+
+    /// 2026-12-22: which command answers a one-part request.
+    #[test]
+    fn request_match_needs_half_the_words_and_says_when_it_is_strong() {
+        use super::agent_registry_fixture::ensure_loaded;
+        use super::kernel_agentv2_host::agent_registry::request_match;
+        ensure_loaded();
+        let head = |q: &str| request_match(q).map(|(h, strong)| (h, strong));
+        let want = |h: &str, strong| Some((String::from(h), strong));
+        assert_eq!(
+            head("is encryption at rest active on this device"),
+            want("security", true)
+        );
+        assert_eq!(head("how much memory is free right now"), want("mem", true));
+        // Few words: first, but the model may still add to it.
+        assert_eq!(head("is the wifi connected"), want("wifi status", false));
+        assert!(!head("which model is loaded").is_some_and(|m| m.1));
+        assert!(!head("how many tasks are running").is_some_and(|m| m.1));
+        // Wordings added to the manifests the same day.
+        for (q, h) in [
+            ("what did the agent do today", "agent journal"),
+            ("is the disk encrypted", "fs"),
+        ] {
+            assert_eq!(head(q).map(|m| m.0).as_deref(), Some(h), "{q}");
+        }
+        // One word of three is no match; neither is a skill, or two parts.
+        for q in [
+            "who logged in last",
+            "how many packets were dropped, and what is today's date",
+        ] {
+            assert_eq!(head(q), None, "{q}");
+        }
+    }
+
+    /// 2026-12-22: `ls -a` gives the detailed view, an unknown flag is named.
+    #[test]
+    fn ls_flags_are_understood_or_refused() {
+        use super::kernel_console_predicates::ls_flags;
+        assert_eq!(ls_flags(b""), Ok((false, &b""[..])));
+        assert_eq!(ls_flags(b" /var "), Ok((false, &b"/var"[..])));
+        for f in ["-l", "-a", "-la", "-al", "-l -a"] {
+            assert_eq!(
+                ls_flags(format!("{f} /var").as_bytes()),
+                Ok((true, &b"/var"[..])),
+                "{f}"
+            );
+            assert_eq!(ls_flags(f.as_bytes()), Ok((true, &b""[..])), "{f}");
+        }
+        assert_eq!(ls_flags(b"-- -odd"), Ok((false, &b"-odd"[..])));
+        assert_eq!(ls_flags(b"-lh /var"), Err(&b"-lh"[..]));
+        assert_eq!(ls_flags(b"-l --all"), Err(&b"--all"[..]));
+        assert_eq!(ls_flags(b"-"), Err(&b"-"[..]));
+    }
+
+    /// 2026-12-22: a typed question about this device runs the tool that
+    /// knows; a general question never starts a command.
+    #[test]
+    fn device_questions_run_their_tools_and_general_ones_none() {
+        use super::agent_registry_fixture::ensure_loaded;
+        use super::kernel_agentv2_host::agent_registry::question_tools;
+        use super::kernel_console_predicates::device_question;
+        ensure_loaded();
+        let tools = |q: &str| {
+            device_question(q.as_bytes())
+                .then(|| question_tools(q))
+                .flatten()
+                .unwrap_or_default()
+        };
+        for (q, want) in [
+            (
+                "is encryption at rest active on this device",
+                &["posture"][..],
+            ),
+            ("Is the wifi connected?", &["wifi_status"]),
+            ("is the filesystem encrypted", &["fs_status"]),
+            ("is the firewall on", &["fw_status"]),
+            ("how much memory is free right now", &["mem"]),
+            ("how many packets were dropped", &["fw_stats"]),
+            ("is the planner model loaded", &["planner_status"]),
+            ("is the disk encrypted", &["fs_status"]),
+            ("is my data encrypted", &["fs_status"]),
+            ("what did the agent do today", &["agent_journal"]),
+            ("did the agent run anything today", &["agent_journal"]),
+            // Known, but the console asks the delegation table first.
+            ("is ssh running", &["sshd_status"]),
+            (
+                "is the wifi connected and is the firewall on",
+                &["wifi_status", "fw_status"],
+            ),
+        ] {
+            assert_eq!(tools(q), want, "{q}");
+        }
+        for q in [
+            // About the world, not this device.
+            "what is wifi",
+            "is encryption at rest required by hipaa",
+            "is encryption used in hospitals",
+            "is memory loss common in dementia",
+            "is prostate cancer active surveillance effective",
+            "is status epilepticus an emergency",
+            "does a firewall use memory",
+            "should the firewall be on",
+            "what did hippocrates do",
+            "what did the patient eat today",
+            "is my patient data encrypted by law",
+            // The nearest tool would answer something else.
+            "how much storage is free",
+            "how many usb devices are connected",
+            "is a model loaded",
+            "are any alarms active",
+            "is the wifi connected and is the sky blue",
+            // Not a question.
+            "turn the wifi on",
+            "wifi",
+            "",
+        ] {
+            assert!(tools(q).is_empty(), "{q}: {:?}", tools(q));
+        }
+    }
+
+    #[test]
+    fn here_and_now_is_cut_from_the_end_only() {
+        use super::kernel_agentv2_host::agent_router::without_here_and_now as cut;
+        assert_eq!(cut("is wifi on on this device right now?"), "is wifi on");
+        assert_eq!(
+            cut("is this device now online"),
+            "is this device now online"
+        );
+        assert_eq!(cut("now"), "now");
+        assert_eq!(cut("is it snow"), "is it snow");
+        assert_eq!(cut("caf\u{e9} now"), "caf\u{e9}");
     }
 
     /// 2026-11-19: the orchestrated turn's merge keeps clause order,
@@ -50440,8 +50953,8 @@ mod planslot_tests {
         use crate::plan_bench_corpus as pb;
         let items = pb::default_items();
         // 100 plain requests + twelve loop lines (2026-12-18) + eighteen by
-        // behaviour (2026-12-21).
-        assert_eq!(items.len(), 130);
+        // behaviour (2026-12-21) + eight medical + nine devices (2026-12-22).
+        assert_eq!(items.len(), 147);
         let essential = pb::Filter::default();
         let picked: Vec<usize> = (0..items.len())
             .filter(|&i| essential.selects(&items[i]))
@@ -51115,6 +51628,7 @@ mod llm_budget_tests {
         vocab_size: 151936,
         seq_len: 2048,
         head_dim: 128,
+        layers_on_cpu: false,
     };
     const QWEN_0_5B: ModelGeometry = ModelGeometry {
         dim: 896,
@@ -51125,6 +51639,7 @@ mod llm_budget_tests {
         vocab_size: 151936,
         seq_len: 2048,
         head_dim: 64,
+        layers_on_cpu: false,
     };
 
     /// The 5B's 2.81 GiB BOOT_ALLOCATOR span (the binding low heap).
@@ -51216,7 +51731,20 @@ mod llm_budget_tests {
             vocab_size: 32000,
             seq_len: 128,
             head_dim: 64,
+            layers_on_cpu: false,
         };
+        // Ternary packs stage no layer weights, only the classifier.
+        let ternary = ModelGeometry {
+            layers_on_cpu: true,
+            ..tiny
+        };
+        let any = params(&[], true, true, LOW_HEAP_5B);
+        assert_eq!(budget::staging_estimate_bytes(&ternary, false, &any), 0);
+        assert_eq!(
+            budget::staging_estimate_bytes(&ternary, true, &any),
+            budget::staging_estimate_bytes(&tiny, true, &any)
+                - budget::staging_estimate_bytes(&tiny, false, &any)
+        );
         let padded = params(&blobs[..], true, true, LOW_HEAP_5B);
         let unpadded = params(&[], true, true, LOW_HEAP_5B);
         let with_pad = budget::staging_estimate_bytes(&tiny, true, &padded);
@@ -52859,11 +53387,94 @@ mod kernel_fs_backend_tests {
         assert_eq!(read_all_path("/rw.bin", content.len()), content);
     }
 
+    fn mtime_of(path: &str) -> u32 {
+        let (dir, name) = path.rsplit_once('/').unwrap();
+        let dir = if dir.is_empty() { "/" } else { dir };
+        let ino = ok(fsr::resolve_path(dir)).expect("parent");
+        let mut list = std::vec![fsr::DirListEntry::empty(); 64];
+        let n = ok(fsr::list_dir(ino, &mut list));
+        list[..n]
+            .iter()
+            .find(|e| &e.name[..usize::from(e.name_len)] == name.as_bytes())
+            .expect("listed")
+            .mtime_unix
+    }
+
+    /// 2026-12-22: the date of the last content change is saved with the
+    /// file.  It survives a reboot and a log wrap, a rename keeps it, and a
+    /// write without a set clock leaves NO date rather than an old one.
+    #[test]
+    fn fs_dates_are_saved_with_the_file() {
+        use std::sync::atomic::Ordering::Relaxed;
+        const T: u64 = 1_797_000_000;
+        // Zeroes the clock (and the log size) again even when an assert fails.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                fsr::TEST_UNIX_SECS.store(0, Relaxed);
+                fsr::test_set_log_sectors_override(0);
+            }
+        }
+        let _g = FS_TEST_LOCK.lock().unwrap();
+        let _reset = Reset;
+        let at = |t: u64| fsr::TEST_UNIX_SECS.store(t, Relaxed);
+        let t = |d: u64| u32::try_from(T + d).unwrap();
+        fsr::test_set_log_sectors_override(128);
+        mount_fresh_virtio();
+
+        at(0);
+        ok(fsr::create_file_path("/undated", b"u"));
+        at(T);
+        ok(fsr::create_dir_path("/d"));
+        ok(fsr::create_file_path("/d/inline", b"i"));
+        ok(fsr::create_file_path("/moved", b"m"));
+        ok(fsr::create_file_path("/cleared", b"c"));
+        // Around the old and new inline caps the date must have room.
+        for n in [3988usize, 3989, 3990, 3993, 3994] {
+            ok(fsr::create_file_path(&format!("/n{n}"), &pattern(n, 3)));
+        }
+        ok(fsr::create_file_path("/big", &pattern(200_000, 4)));
+        at(T + 10);
+        ok(fsr::append_file_path("/big", b"more"));
+        at(T + 20);
+        ok(fsr::upsert_file_path("/d/inline", b"i2"));
+        at(T + 30);
+        ok(fsr::rename_path("/moved", "/kept"));
+        at(0);
+        ok(fsr::upsert_file_path("/cleared", b"c2"));
+
+        let check = |when: &str| {
+            assert_eq!(mtime_of("/undated"), 0, "{when}");
+            assert_eq!(mtime_of("/cleared"), 0, "{when}");
+            assert_eq!(mtime_of("/d"), t(0), "{when}");
+            assert_eq!(mtime_of("/kept"), t(0), "{when}");
+            assert_eq!(mtime_of("/big"), t(10), "{when}");
+            assert_eq!(mtime_of("/d/inline"), t(20), "{when}");
+            for n in [3988usize, 3989, 3990, 3993, 3994] {
+                let p = format!("/n{n}");
+                assert_eq!(mtime_of(&p), t(0), "{p} {when}");
+                assert_eq!(read_all_path(&p, n), pattern(n, 3), "{p} {when}");
+            }
+        };
+        check("live");
+        remount_virtio();
+        check("after a reboot");
+        let (start, recs) = fsr::test_log_position();
+        for _ in 0..=recs {
+            ok(fsr::upsert_file_path("/filler", b"f"));
+        }
+        assert!(fsr::test_log_position().0 > start + u64::from(recs));
+        check("after a log wrap");
+        remount_virtio();
+        check("after a wrap and a reboot");
+    }
+
     #[test]
     fn fs_inline_to_extent_promotion() {
         let _g = FS_TEST_LOCK.lock().unwrap();
         mount_fresh_virtio();
-        // INLINE_MAX = 3993: stay inline at the cap, promote above it.
+        // 3993 = the largest inline file an older kernel wrote (this one stops
+        // at 3989 to keep room for the date): same content either way.
         let small = pattern(3993, 8);
         ok(fsr::create_file_path("/small.bin", &small));
         assert_eq!(read_all_path("/small.bin", small.len()), small);
@@ -53602,7 +54213,7 @@ mod kernel_fs_backend_tests {
                     name: [0; 32],
                     mode: 0,
                     size: 0,
-                    mtime_secs: 0,
+                    mtime_unix: 0,
                 };
                 512
             ];
@@ -53644,7 +54255,7 @@ mod kernel_fs_backend_tests {
                     name: [0; 32],
                     mode: 0,
                     size: 0,
-                    mtime_secs: 0,
+                    mtime_unix: 0,
                 };
                 512
             ];
@@ -57340,6 +57951,37 @@ mod handbook_route_witness_tests {
         }
     }
 
+    /// 2026-12-22: a question about what is connected is answered; it never
+    /// opens a connect dialogue.
+    #[test]
+    fn state_questions_are_told_from_requests_to_connect() {
+        for p in [
+            "are any medical devices connected",
+            "is a sensor connected?",
+            "Is the FHIR server up",
+            "did the scanner send any dicom images",
+            "how many lab results came in over hl7",
+            "which medical message channels are on",
+            "show the dicom status",
+        ] {
+            assert!(state_question(p.as_bytes()), "{p}");
+            assert!(!sensor_connect_request(p.as_bytes()), "{p}");
+        }
+        for p in [
+            "how to connect sensors to monitor",
+            "connect to a fhir server",
+            "send the results to the pacs",
+            "can you connect a medical device",
+            "which sensors can be connected",
+            "what is dicom",
+            "is hl7 encrypted",
+            "I have a sensor connected, set it up",
+            "",
+        ] {
+            assert!(!state_question(p.as_bytes()), "{p}");
+        }
+    }
+
     /// 2026-12-17: "create a playbook ..." drafts one with the model.
     #[test]
     fn playbook_create_requests_are_told_from_playbook_questions() {
@@ -60265,6 +60907,10 @@ fn key_char_rejects_multi_byte_vt100_escape_sequences() {
     assert_eq!(printable(&[0x1b, b'[', b'3', b'~'], 4), None); // Delete
     assert_eq!(printable(b"", 0), None);
 }
+
+// ESC / ENTER carried over from the screen before (2026-12-22); inline tests.
+#[path = "../src/drivers/carried_keys.rs"]
+mod carried_keys;
 
 // ── Software key auto-repeat (src/drivers/key_repeat.rs) ────────────────────
 //
@@ -85372,8 +86018,8 @@ mod plan_bench_corpus_tests {
         };
         let n = |f: &Filter| items.iter().filter(|i| f.selects(i)).count();
         assert_eq!(n(&at(TailSel::Plain)), 100);
-        assert_eq!(n(&at(TailSel::Loop)), 30);
-        assert_eq!(n(&at(TailSel::Any)), 130);
+        assert_eq!(n(&at(TailSel::Loop)), 47);
+        assert_eq!(n(&at(TailSel::Any)), 147);
         // The default loop bench stays the twelve lines of 2026-12-18.
         let normal = Filter {
             level: Level::Normal,
@@ -85386,6 +86032,10 @@ mod plan_bench_corpus_tests {
             ("giveup", 3),
             ("hold", 3),
             ("wording", 3),
+            // 2026-12-22: the patient simulator through the loop.
+            ("medical", 8),
+            // FHIR, HL7, DICOM, IEEE 11073 and a sensor, status only.
+            ("devices", 9),
         ] {
             let f = Filter {
                 use_case: Some(label.into()),
@@ -90786,6 +91436,103 @@ mod agent_loop_tests {
         assert!(gated > 1000, "the rules were hardly exercised: {gated}");
     }
 
+    /// QEMU 2026-12-22: `vga status` ran for the encryption question.
+    #[test]
+    fn the_matched_step_runs_first_and_can_end_the_loop() {
+        let rec = |cmd: &str, tier, end| StepRecord {
+            cmd: cmd.into(),
+            tier,
+            end,
+            excerpt: String::new(),
+            round: 1,
+        };
+        let cmds = ["vga status", "securityx", "security"];
+        let mut ready = vec![0, 1, 2];
+        match_first(&mut ready, &cmds, &[], "security");
+        assert_eq!(ready, [2, 0, 1]);
+        // Not ready (it waits for another step), or already ran: as it was.
+        let mut ready = vec![0, 1];
+        match_first(&mut ready, &cmds, &[], "security");
+        assert_eq!(ready, [0, 1]);
+        let ran = [rec("security", Tier::Advisory, StepEnd::Failed)];
+        let mut ready = vec![0, 2];
+        match_first(&mut ready, &cmds, &ran, "security");
+        assert_eq!(ready, [0, 2]);
+
+        let ask = "is encryption at rest active on this device";
+        let ok = [rec("security", Tier::Advisory, StepEnd::Ok)];
+        assert!(match_answered(ask, &ok, "security"));
+        assert!(!match_answered(ask, &ran, "security"));
+        assert!(!match_answered(ask, &[], "security"));
+        let other = [rec("vga status", Tier::Advisory, StepEnd::Ok)];
+        assert!(!match_answered(ask, &other, "security"));
+        // A command is not a question; a changing step is not read-only.
+        assert!(!match_answered("check encryption", &ok, "security"));
+        let changed = [ok[0].clone(), rec("fw reset", Tier::Staged, StepEnd::Ok)];
+        assert!(!match_answered(ask, &changed, "security"));
+    }
+
+    #[test]
+    fn step_reason_says_only_what_the_records_show() {
+        let rec = |cmd: &str, tier, end, round| StepRecord {
+            cmd: cmd.into(),
+            tier,
+            end,
+            excerpt: String::new(),
+            round,
+        };
+        let adv = Tier::Advisory;
+        let two = [Some("fw stats".to_string()), Some("date".to_string())];
+        let cmds = ["fw stats", "date"];
+        let none: [&[u32]; 2] = [&[], &[]];
+        let why = |r: &[StepRecord], i| step_reason(r, &cmds, &none, i, &two, false);
+        assert_eq!(why(&[], 0), "part 1 of 2 of your request");
+        assert_eq!(why(&[], 1), "part 2 of 2 of your request");
+        assert_eq!(
+            step_reason(&[], &["mem"], &[&[]], 0, &[Some("mem".into())], true),
+            "you asked for it"
+        );
+        // Not named by the request: say who chose it.  "me" is not "mem".
+        assert_eq!(
+            step_reason(&[], &["mem"], &[&[]], 0, &[Some("me".into())], true),
+            "chosen by the model, your request does not name it directly"
+        );
+        assert_eq!(
+            step_reason(&[], &["mem"], &[&[]], 0, &[None], false),
+            "best match for your request"
+        );
+
+        let once = [rec("fw stats", adv, StepEnd::Failed, 1)];
+        assert_eq!(why(&once, 0), "it failed before, trying it once more");
+        let twice = [once[0].clone(), rec("fw stats", adv, StepEnd::Failed, 2)];
+        assert_eq!(
+            why(&twice, 1),
+            "part 2 of 2 of your request; fw stats failed twice and is left out"
+        );
+        // A step that was only skipped never ran.
+        assert_eq!(
+            why(&[rec("date", adv, StepEnd::Skipped, 1)], 1),
+            "part 2 of 2 of your request"
+        );
+
+        let needs: [&[u32]; 2] = [&[], &[0]];
+        let ok = [rec("fw stats", adv, StepEnd::Ok, 1)];
+        assert_eq!(
+            step_reason(&ok, &cmds, &needs, 1, &two, true),
+            "part 2 of 2 of your request; it waited for fw stats, done now"
+        );
+        let stale = [ok[0].clone(), rec("fw reset", Tier::Staged, StepEnd::Ok, 2)];
+        assert_eq!(
+            why(&stale, 0),
+            "it passed before, but a later step may have changed the result"
+        );
+        assert_eq!(why(&ok, 0), "the plan lists it more than once");
+        // One line, whatever a command holds; an index outside is empty.
+        let odd = step_reason(&ok, &["a\nb", "x"], &[&[], &[0]], 1, &[], true);
+        assert!(!odd.contains('\n'), "{odd}");
+        assert_eq!(why(&ok, 9), "");
+    }
+
     /// The gate never leaves a healthy request stuck: when every step
     /// passes, any plan runs to its end, each change as often as listed.
     #[test]
@@ -91422,6 +92169,9 @@ mod loop_bench_tests {
         assert!(score(&t, Check::None, None, 0).finished);
         let t = trace(vec![rec("a", StepEnd::Ok)], Stop::NoProgress);
         assert!(!score(&t, Check::None, None, 0).finished);
+        // Answered without looking at the device (board 2026-12-22).
+        let t = trace(vec![], Stop::Answered);
+        assert!(!score(&t, Check::Passed, None, 0).finished);
     }
 
     /// The faulted tool's command head (the glue passes it, from the

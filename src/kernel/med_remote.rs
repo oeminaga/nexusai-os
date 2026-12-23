@@ -1,0 +1,1518 @@
+//! Reading from a hospital's FHIR or HL7 server (2026-12-23): the rules.
+//!
+//! Pure leaf: server entries, what may be asked, and what an answer must look
+//! like before a person or a script sees it.  Network, keys, switches and
+//! audit are in `med_remote_svc`.  Read-only by construction: this file can
+//! build a GET, the token request's scope and one HL7 query, nothing else.
+//!
+//! The FHIR side follows SMART Backend Services (discovery, `system/` read
+//! scopes) and FHIR R4 search; the HL7 side IHE PDQ (QBP^Q22 / RSP^K22).
+//! Both are the project's reading of those texts: checked against this
+//! repository's own test servers, never against a hospital system.
+
+use super::json_lite::{self, Value};
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write as _;
+
+pub const MAX_SERVERS: usize = 8;
+/// Saved file: at most this long.
+pub const CONF_MAX: usize = 8 * 1024;
+const NAME_MAX: usize = 24;
+const TEXT_MAX: usize = 200;
+/// Longest search value.
+const VALUE_MAX: usize = 128;
+/// `_count` when the caller names none.
+const DEFAULT_COUNT: &str = "20";
+/// Longest bearer token put into a header.
+const TOKEN_MAX: usize = 4096;
+
+// ── What may be read ────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rt {
+    Patient,
+    Encounter,
+    Observation,
+    ServiceRequest,
+}
+
+impl Rt {
+    pub const ALL: [Self; 4] = [
+        Self::Patient,
+        Self::Encounter,
+        Self::Observation,
+        Self::ServiceRequest,
+    ];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Patient => "Patient",
+            Self::Encounter => "Encounter",
+            Self::Observation => "Observation",
+            Self::ServiceRequest => "ServiceRequest",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.name() == s)
+    }
+
+    /// Search parameters taken.  Anything else is refused here, before a
+    /// server could ignore it and answer with more than was asked for.
+    fn params(self) -> &'static [&'static str] {
+        match self {
+            Self::Patient => &[
+                "_id",
+                "identifier",
+                "family",
+                "given",
+                "name",
+                "birthdate",
+                "gender",
+            ],
+            Self::Encounter => &["patient", "_id", "status", "date", "class", "identifier"],
+            Self::Observation => &[
+                "patient", "category", "code", "date", "_id", "status", "_sort",
+            ],
+            Self::ServiceRequest => &[
+                "patient", "_id", "status", "intent", "code", "authored", "category",
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    Name,
+    Url,
+    Host,
+    Port,
+    Client,
+    Trust,
+    Scope,
+    Option,
+    TooMany,
+    Conf,
+    ResourceType,
+    Id,
+    Param,
+    ParamValue,
+    TooBroad,
+    Token,
+    Discovery,
+    TokenElsewhere,
+    Answer,
+    WrongPatient,
+    WrongResource,
+    NextLink,
+}
+
+impl Refused {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "server name: 1-24 letters, digits, - or _",
+            Self::Url => "address must be https://host[:port]/path",
+            Self::Host => "bad host name",
+            Self::Port => "bad port",
+            Self::Client => "client=<id> is required (printable, no spaces)",
+            Self::Trust => "give ca=<sha256> or leaf=<sha256> (64 hex digits), exactly one",
+            Self::Scope => "scope= takes system/<type> read scopes only (.read, .r, .s, .rs)",
+            Self::Option => "unknown, repeated or empty option",
+            Self::TooMany => "no room for another server (8)",
+            Self::Conf => "saved servers unreadable",
+            Self::ResourceType => "type must be Patient, Encounter, Observation or ServiceRequest",
+            Self::Id => "bad id",
+            Self::Param => "search parameter not supported for this type",
+            Self::ParamValue => "bad search value",
+            Self::TooBroad => "narrow the search: a patient detail, patient=<id> or _id=<id>",
+            Self::Token => "the server's sign-in answer is not usable",
+            Self::Discovery => "the server does not describe its SMART sign-in",
+            Self::TokenElsewhere => {
+                "the server's sign-in address is another machine; an Admin must give it with token="
+            }
+            Self::Answer => "the answer is not what was asked for (malformed)",
+            Self::WrongPatient => "the answer holds another patient's record; nothing shown",
+            Self::WrongResource => "the answer holds another record; nothing shown",
+            Self::NextLink => "the server's next-page link leaves the server; not followed",
+        }
+    }
+}
+
+// ── Servers ─────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Url {
+    pub host: String,
+    pub port: u16,
+    /// Starts with `/`, no query.  A FHIR base has no trailing `/` except for
+    /// the root; a sign-in address keeps its own.
+    pub path: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust {
+    Ca([u8; 32]),
+    Leaf([u8; 32]),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Peer {
+    Fhir {
+        base: Url,
+        client: String,
+        /// Space separated, as the token request sends it.
+        scope: String,
+        /// The Admin's own token address; without it the server is asked.
+        token: Option<Url>,
+    },
+    Hl7 {
+        host: String,
+        port: u16,
+        app: String,
+        facility: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Server {
+    pub name: String,
+    pub trust: Trust,
+    pub peer: Peer,
+}
+
+impl Server {
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self.peer {
+            Peer::Fhir { .. } => "fhir",
+            Peer::Hl7 { .. } => "hl7",
+        }
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> (&str, u16) {
+        match &self.peer {
+            Peer::Fhir { base, .. } => (&base.host, base.port),
+            Peer::Hl7 { host, port, .. } => (host, *port),
+        }
+    }
+}
+
+fn host_ok(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 128
+        && h.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && h.split('.')
+            .all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-'))
+}
+
+fn host_port(s: &str, default: Option<u16>) -> Result<(String, u16), Refused> {
+    let (h, p) = match s.split_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| Refused::Port)?),
+        None => (s, default.ok_or(Refused::Port)?),
+    };
+    if p == 0 {
+        return Err(Refused::Port);
+    }
+    if !host_ok(h) {
+        return Err(Refused::Host);
+    }
+    Ok((h.to_ascii_lowercase(), p))
+}
+
+/// Path bytes that need no thought in a request line or a saved token.
+fn path_ok(p: &str) -> bool {
+    p.len() <= TEXT_MAX
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/-._~%:@!$'()*+,;=".contains(&b))
+        // `a/../b` would make a prefix check on the base meaningless.
+        && !p.split('/').any(|s| s == ".." || s == ".")
+}
+
+pub fn parse_url(s: &str) -> Result<Url, Refused> {
+    let mut u = parse_exact_url(s)?;
+    let cut = u.path.trim_end_matches('/').len().max(1);
+    u.path.truncate(cut);
+    Ok(u)
+}
+
+/// The path as given: a sign-in address with a `/` at its end is another
+/// address without it.
+fn parse_exact_url(s: &str) -> Result<Url, Refused> {
+    let rest = s.strip_prefix("https://").ok_or(Refused::Url)?;
+    let (auth, path) = match rest.find('/') {
+        Some(i) => rest.split_at(i),
+        None => (rest, "/"),
+    };
+    let (host, port) = host_port(auth, Some(443))?;
+    if !path_ok(path) {
+        return Err(Refused::Url);
+    }
+    Ok(Url {
+        host,
+        port,
+        path: path.into(),
+    })
+}
+
+/// Port 443 is left out: the server compares the sign-in address in the
+/// device's proof (`aud`) with its own spelling.
+#[must_use]
+pub fn show_url(u: &Url) -> String {
+    if u.port == 443 {
+        alloc::format!("https://{}{}", u.host, u.path)
+    } else {
+        alloc::format!("https://{}:{}{}", u.host, u.port, u.path)
+    }
+}
+
+fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (o, pair) in out.iter_mut().zip(b.chunks_exact(2)) {
+        let hi = char::from(*pair.first()?).to_digit(16)?;
+        let lo = char::from(*pair.get(1)?).to_digit(16)?;
+        *o = u8::try_from(hi * 16 + lo).ok()?;
+    }
+    Some(out)
+}
+
+#[must_use]
+pub fn hex(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        let _ = write!(s, "{x:02x}");
+    }
+    s
+}
+
+/// Only `system/<type>` read scopes for the four types; a `*`, a write or a
+/// create letter never gets into a token request.
+fn scope_ok(s: &str) -> bool {
+    s.strip_prefix("system/")
+        .and_then(|r| r.split_once('.'))
+        .is_some_and(|(t, v)| Rt::from_name(t).is_some() && matches!(v, "read" | "r" | "s" | "rs"))
+}
+
+fn printable(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The words after `medical remote add`; also one saved line.
+pub fn parse_server(words: &[&str]) -> Result<Server, Refused> {
+    let [kind, name, addr, opts @ ..] = words else {
+        return Err(Refused::Option);
+    };
+    if name.is_empty()
+        || name.len() > NAME_MAX
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Refused::Name);
+    }
+    let mut trust = None;
+    let (mut client, mut scope, mut token, mut app, mut facility) = (None, None, None, None, None);
+    for o in opts {
+        let (k, v) = o.split_once('=').ok_or(Refused::Option)?;
+        if v.is_empty() {
+            return Err(Refused::Option);
+        }
+        let slot = match k {
+            "ca" | "leaf" => {
+                if trust.is_some() {
+                    return Err(Refused::Trust);
+                }
+                let fp = parse_hex32(v).ok_or(Refused::Trust)?;
+                trust = Some(if k == "ca" {
+                    Trust::Ca(fp)
+                } else {
+                    Trust::Leaf(fp)
+                });
+                continue;
+            }
+            "client" if *kind == "fhir" => &mut client,
+            "scope" if *kind == "fhir" => &mut scope,
+            "token" if *kind == "fhir" => &mut token,
+            "app" if *kind == "hl7" => &mut app,
+            "facility" if *kind == "hl7" => &mut facility,
+            _ => return Err(Refused::Option),
+        };
+        if slot.replace(v).is_some() {
+            return Err(Refused::Option);
+        }
+    }
+    let trust = trust.ok_or(Refused::Trust)?;
+    let peer = match *kind {
+        "fhir" => {
+            let client = client.ok_or(Refused::Client)?;
+            // Into a JSON string and a saved line: no quote, no backslash.
+            if !printable(client, TEXT_MAX) || client.contains(['"', '\\']) {
+                return Err(Refused::Client);
+            }
+            let mut out = String::new();
+            let wanted: Vec<String> = match scope {
+                Some(s) => s.split(',').map(String::from).collect(),
+                None => Rt::ALL
+                    .iter()
+                    .map(|r| alloc::format!("system/{}.read", r.name()))
+                    .collect(),
+            };
+            for s in wanted {
+                if !scope_ok(&s) || out.len() > TEXT_MAX {
+                    return Err(Refused::Scope);
+                }
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&s);
+            }
+            Peer::Fhir {
+                base: parse_url(addr)?,
+                client: client.into(),
+                scope: out,
+                token: token.map(parse_exact_url).transpose()?,
+            }
+        }
+        "hl7" => {
+            let (host, port) = host_port(addr, None)?;
+            let named = |v: Option<&str>, or: &str| {
+                let v = v.unwrap_or(or);
+                if printable(v, 64) {
+                    Ok(String::from(v))
+                } else {
+                    Err(Refused::Option)
+                }
+            };
+            Peer::Hl7 {
+                host,
+                port,
+                app: named(app, "PDQ")?,
+                facility: named(facility, "HOSPITAL")?,
+            }
+        }
+        _ => return Err(Refused::Option),
+    };
+    Ok(Server {
+        name: (*name).into(),
+        trust,
+        peer,
+    })
+}
+
+/// The words [`parse_server`] reads back.
+#[must_use]
+pub fn render_server(s: &Server) -> String {
+    let trust = match s.trust {
+        Trust::Ca(f) => alloc::format!("ca={}", hex(&f)),
+        Trust::Leaf(f) => alloc::format!("leaf={}", hex(&f)),
+    };
+    match &s.peer {
+        Peer::Fhir {
+            base,
+            client,
+            scope,
+            token,
+        } => {
+            let mut o = alloc::format!(
+                "fhir {} {} {trust} client={client} scope={}",
+                s.name,
+                show_url(base),
+                scope.replace(' ', ",")
+            );
+            if let Some(t) = token {
+                let _ = write!(o, " token={}", show_url(t));
+            }
+            o
+        }
+        Peer::Hl7 {
+            host,
+            port,
+            app,
+            facility,
+        } => alloc::format!(
+            "hl7 {} {host}:{port} {trust} app={app} facility={facility}",
+            s.name
+        ),
+    }
+}
+
+#[must_use]
+pub fn conf_render(on: bool, servers: &[Server]) -> String {
+    let mut o = alloc::format!("nxremote 1\non={}\n", u8::from(on));
+    for s in servers {
+        o.push_str(&render_server(s));
+        o.push('\n');
+    }
+    o.push_str("end\n");
+    o
+}
+
+/// A file cut short, or one line that does not read, is no file at all.
+pub fn conf_parse(text: &str) -> Result<(bool, Vec<Server>), Refused> {
+    let mut lines = text.lines();
+    if lines.next() != Some("nxremote 1") {
+        return Err(Refused::Conf);
+    }
+    let on = match lines.next() {
+        Some("on=1") => true,
+        Some("on=0") => false,
+        _ => return Err(Refused::Conf),
+    };
+    let mut out: Vec<Server> = Vec::new();
+    for l in lines {
+        if l == "end" {
+            return Ok((on, out));
+        }
+        let words: Vec<&str> = l.split(' ').collect();
+        let s = parse_server(&words).map_err(|_| Refused::Conf)?;
+        if out.len() >= MAX_SERVERS || out.iter().any(|o| o.name == s.name) {
+            return Err(Refused::Conf);
+        }
+        out.push(s);
+    }
+    Err(Refused::Conf)
+}
+
+// ── Sign-in ─────────────────────────────────────────────────────────────────
+
+fn under(base: &Url, tail: &str) -> String {
+    alloc::format!("{}/{tail}", base.path.trim_end_matches('/'))
+}
+
+#[must_use]
+pub fn discovery_path(base: &Url) -> String {
+    under(base, ".well-known/smart-configuration")
+}
+
+/// `token_endpoint` of the server's SMART configuration.  Only on the FHIR
+/// server's own host and port: the answer must not send the device's signed
+/// proof somewhere an Admin never named.
+pub fn token_url(body: &str, base: &Url) -> Result<Url, Refused> {
+    let v = parse_json(body).map_err(|_| Refused::Discovery)?;
+    let u = v
+        .get("token_endpoint")
+        .and_then(Value::as_str)
+        .and_then(|s| parse_exact_url(s).ok())
+        .ok_or(Refused::Discovery)?;
+    if u.host != base.host || u.port != base.port {
+        return Err(Refused::TokenElsewhere);
+    }
+    Ok(u)
+}
+
+/// `(access token, seconds it is good for)`.  The token goes into a header
+/// line, so only printable ASCII is taken.
+pub fn parse_token(body: &str) -> Result<(String, u64), Refused> {
+    let v = parse_json(body).map_err(|_| Refused::Token)?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str);
+    let tok = s("access_token").ok_or(Refused::Token)?;
+    if !printable(tok, TOKEN_MAX)
+        || !s("token_type").is_some_and(|t| t.eq_ignore_ascii_case("bearer"))
+    {
+        return Err(Refused::Token);
+    }
+    let secs = s("expires_in")
+        .and_then(|t| t.parse::<u64>().ok())
+        .unwrap_or(300);
+    Ok((tok.into(), secs.min(3600)))
+}
+
+// ── FHIR requests ───────────────────────────────────────────────────────────
+
+#[must_use]
+pub fn id_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        && s != "."
+        && s != ".."
+}
+
+fn percent(out: &mut String, s: &str) {
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+}
+
+/// What an answer has to match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub rt: Rt,
+    /// `_id=` or a read's id.
+    pub id: Option<String>,
+    /// `patient=`.
+    pub patient: Option<String>,
+    /// Patient search terms one record can be held against.
+    pub same: Vec<(&'static str, String)>,
+    pub read: bool,
+}
+
+pub fn read_path(base: &Url, rt: Rt, id: &str) -> Result<(String, Asked), Refused> {
+    if !id_ok(id) {
+        return Err(Refused::Id);
+    }
+    Ok((
+        under(base, &alloc::format!("{}/{id}", rt.name())),
+        Asked {
+            rt,
+            id: Some(id.into()),
+            patient: None,
+            same: Vec::new(),
+            read: true,
+        },
+    ))
+}
+
+/// A server may ignore a parameter in spite of `handling=strict` and answer
+/// with other patients.  These three can be checked on the record itself; a
+/// comma asks for one of several and `ge`, `lt`... for a range.
+fn comparable(k: &str, v: &str) -> Option<(&'static str, String)> {
+    if v.contains(',') {
+        return None;
+    }
+    let (k, v) = match k {
+        "birthdate" => {
+            let day = v.strip_prefix("eq").unwrap_or(v);
+            let whole = day.len() == 10 && day.starts_with(|c: char| c.is_ascii_digit());
+            ("birthDate", whole.then_some(day)?)
+        }
+        "gender" => ("gender", v),
+        // `system|value`, `|value` or the value alone.
+        "identifier" => (
+            "identifier",
+            v.rsplit('|').next().filter(|v| !v.is_empty())?,
+        ),
+        _ => return None,
+    };
+    Some((k, v.into()))
+}
+
+pub fn search_path(
+    base: &Url,
+    rt: Rt,
+    params: &[(&str, &str)],
+) -> Result<(String, Asked), Refused> {
+    let mut q = String::new();
+    let mut asked = Asked {
+        rt,
+        id: None,
+        patient: None,
+        same: Vec::new(),
+        read: false,
+    };
+    let mut count = None;
+    for (i, &(k, v)) in params.iter().enumerate() {
+        if v.is_empty() || v.len() > VALUE_MAX || v.chars().any(char::is_control) {
+            return Err(Refused::ParamValue);
+        }
+        // Only a date may come twice (from, to).
+        let dates = matches!(k, "date" | "authored" | "birthdate");
+        let before = params
+            .iter()
+            .take(i)
+            .filter(|&&(other, _)| other == k)
+            .count();
+        if before > usize::from(dates) {
+            return Err(Refused::Param);
+        }
+        if k == "_count" {
+            count = match v.parse::<u32>() {
+                Ok(1..=100) => Some(v),
+                _ => return Err(Refused::ParamValue),
+            };
+            continue;
+        }
+        if !rt.params().contains(&k) {
+            return Err(Refused::Param);
+        }
+        if k == "_id" || k == "patient" {
+            // `Patient/p1` is the same reference; a comma would ask for two.
+            let id = v.strip_prefix("Patient/").unwrap_or(v);
+            if !id_ok(id) || (k == "_id" && id != v) {
+                return Err(Refused::ParamValue);
+            }
+            if k == "_id" {
+                asked.id = Some(id.into());
+            } else {
+                asked.patient = Some(id.into());
+            }
+        }
+        if let Some(s) = comparable(k, v) {
+            asked.same.push(s);
+        }
+        if !q.is_empty() {
+            q.push('&');
+        }
+        q.push_str(k);
+        q.push('=');
+        percent(&mut q, v);
+    }
+    let narrow = match rt {
+        // A sex alone is half the hospital.
+        Rt::Patient => params
+            .iter()
+            .any(|&(k, _)| !matches!(k, "_count" | "gender")),
+        _ => asked.id.is_some() || asked.patient.is_some(),
+    };
+    if !narrow {
+        return Err(Refused::TooBroad);
+    }
+    let _ = write!(q, "&_count={}", count.unwrap_or(DEFAULT_COUNT));
+    Ok((under(base, &alloc::format!("{}?{q}", rt.name())), asked))
+}
+
+// ── FHIR answers ────────────────────────────────────────────────────────────
+
+/// `json_lite` keeps numbers as `f32`, which would show a potassium of 4.10
+/// as 4.1 and a long identifier rounded.  Every number becomes a string of
+/// the characters the server sent.
+///
+/// A script gets the same text: device Python has 32-bit floats too.
+#[must_use]
+pub fn quote_numbers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / 8);
+    let (mut in_str, mut esc, mut in_num) = (false, false, false);
+    for c in s.chars() {
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        let num = if in_num {
+            c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')
+        } else {
+            c.is_ascii_digit() || c == '-'
+        };
+        if num != in_num {
+            out.push('"');
+            in_num = num;
+        }
+        if c == '"' {
+            in_str = true;
+        }
+        out.push(c);
+    }
+    if in_num {
+        out.push('"');
+    }
+    out
+}
+
+fn parse_json(s: &str) -> Result<Value, Refused> {
+    json_lite::parse(&quote_numbers(s)).map_err(|_| Refused::Answer)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// One line per record, no control characters.
+    pub lines: Vec<String>,
+    /// Path and query of the next page, on the same server.
+    pub next: Option<String>,
+}
+
+fn text<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    let mut v = v;
+    for k in path {
+        v = match v {
+            Value::Arr(a) => a.first()?.get(k)?,
+            _ => v.get(k)?,
+        };
+    }
+    match v {
+        Value::Str(s) => Some(s),
+        Value::Arr(a) => a.first().and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// Longest text shown for one element.
+const SHOWN_MAX: usize = 400;
+
+/// A text that does not fit says so: a finding may end in "cannot be
+/// excluded".
+fn clean(out: &mut String, s: &str) {
+    let mut chars = s.chars();
+    for c in chars.by_ref().take(SHOWN_MAX) {
+        out.push(if c.is_control() { '?' } else { c });
+    }
+    if chars.next().is_some() {
+        out.push_str(" [CUT]");
+    }
+}
+
+fn put(out: &mut String, label: &str, v: Option<&str>) {
+    if let Some(v) = v.filter(|v| !v.is_empty()) {
+        begin(out, label);
+        clean(out, v);
+    }
+}
+
+fn begin(out: &mut String, label: &str) {
+    if !out.is_empty() {
+        out.push_str("  ");
+    }
+    if !label.is_empty() {
+        out.push_str(label);
+        out.push('=');
+    }
+}
+
+/// `observed` is clean already; cutting it again could take the unit.
+fn put_value(out: &mut String, v: &Value) {
+    if let Some(o) = observed(v) {
+        begin(out, "value");
+        out.push_str(&o);
+    }
+}
+
+/// CodeableConcept: its text, else the first coding.
+fn concept<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    text(v, &[key, "text"])
+        .or_else(|| text(v, &[key, "coding", "display"]))
+        .or_else(|| text(v, &[key, "coding", "code"]))
+}
+
+/// The value[x] of an Observation or of one component, unit included.
+fn observed(v: &Value) -> Option<String> {
+    let mut o = String::new();
+    if let Some(n) = text(v, &["valueQuantity", "value"]) {
+        // `<` and friends change the meaning: never drop the comparator.
+        clean(
+            &mut o,
+            text(v, &["valueQuantity", "comparator"]).unwrap_or(""),
+        );
+        clean(&mut o, n);
+        let unit = text(v, &["valueQuantity", "unit"]).or(text(v, &["valueQuantity", "code"]));
+        if let Some(u) = unit {
+            o.push(' ');
+            clean(&mut o, u);
+        }
+        return Some(o);
+    }
+    let plain = text(v, &["valueString"])
+        .or_else(|| concept(v, "valueCodeableConcept"))
+        .or_else(|| text(v, &["valueInteger"]))
+        .or_else(|| text(v, &["valueDateTime"]))
+        .or_else(|| text(v, &["valueTime"]));
+    if let Some(p) = plain {
+        clean(&mut o, p);
+        return Some(o);
+    }
+    if let Some(b) = v.get("valueBoolean").and_then(Value::as_bool) {
+        return Some(String::from(if b { "true" } else { "false" }));
+    }
+    if let Some(why) = concept(v, "dataAbsentReason") {
+        put(&mut o, "absent", Some(why));
+        return Some(o);
+    }
+    // Some other value type: say so instead of showing a record with none.
+    v.as_obj()?
+        .iter()
+        .any(|(k, _)| k.starts_with("value"))
+        .then(|| String::from("(value of another type)"))
+}
+
+fn summary(rt: Rt, r: &Value) -> String {
+    let mut o = String::new();
+    put(&mut o, "id", text(r, &["id"]));
+    if rt != Rt::Patient {
+        // A record asked for by its id says whose it is, or that it does not.
+        let whose = text(r, &["subject", "reference"])
+            .or_else(|| text(r, &["subject", "display"]))
+            .filter(|s| !s.is_empty());
+        put(&mut o, "patient", Some(whose.unwrap_or("NOT STATED")));
+    }
+    match rt {
+        Rt::Patient => {
+            put(&mut o, "family", text(r, &["name", "family"]));
+            put(&mut o, "given", text(r, &["name", "given"]));
+            if text(r, &["name", "family"]).is_none() {
+                put(&mut o, "name", text(r, &["name", "text"]));
+            }
+            put(&mut o, "birth", text(r, &["birthDate"]));
+            put(&mut o, "gender", text(r, &["gender"]));
+            put(&mut o, "identifier", text(r, &["identifier", "value"]));
+            if r.get("active").and_then(Value::as_bool) == Some(false) {
+                o.push_str("  NOT ACTIVE");
+            }
+        }
+        Rt::Encounter => {
+            put(&mut o, "status", text(r, &["status"]));
+            put(&mut o, "class", text(r, &["class", "code"]));
+            put(&mut o, "from", text(r, &["period", "start"]));
+            put(&mut o, "to", text(r, &["period", "end"]));
+            put(
+                &mut o,
+                "location",
+                text(r, &["location", "location", "display"]),
+            );
+            put(&mut o, "reason", concept(r, "reasonCode"));
+        }
+        Rt::Observation => {
+            put(&mut o, "status", text(r, &["status"]));
+            put(&mut o, "", concept(r, "code"));
+            put_value(&mut o, r);
+            for c in r.get("component").and_then(Value::as_arr).unwrap_or(&[]) {
+                put(&mut o, "", concept(c, "code"));
+                put_value(&mut o, c);
+            }
+            put(&mut o, "flag", concept(r, "interpretation"));
+            let when = text(r, &["effectiveDateTime"])
+                .or_else(|| text(r, &["effectiveInstant"]))
+                .or_else(|| text(r, &["effectivePeriod", "start"]));
+            put(&mut o, "time", when);
+        }
+        Rt::ServiceRequest => {
+            put(&mut o, "status", text(r, &["status"]));
+            put(&mut o, "intent", text(r, &["intent"]));
+            if r.get("doNotPerform").and_then(Value::as_bool) == Some(true) {
+                o.push_str("  DO NOT PERFORM");
+            }
+            put(&mut o, "", concept(r, "code"));
+            put(&mut o, "priority", text(r, &["priority"]));
+            put(&mut o, "authored", text(r, &["authoredOn"]));
+        }
+    }
+    o
+}
+
+/// Does `reference` name patient `id` (`Patient/x`, absolute, versioned)?
+fn names_patient(reference: &str, id: &str) -> bool {
+    let r = reference.split("/_history/").next().unwrap_or(reference);
+    r.strip_suffix(id)
+        .and_then(|h| h.strip_suffix("Patient/"))
+        .is_some_and(|h| h.is_empty() || h.ends_with('/'))
+}
+
+fn check_record(asked: &Asked, r: &Value) -> Result<(), Refused> {
+    if text(r, &["resourceType"]) != Some(asked.rt.name()) {
+        return Err(Refused::WrongResource);
+    }
+    let id = text(r, &["id"]).ok_or(Refused::Answer)?;
+    if asked.id.as_deref().is_some_and(|want| want != id) {
+        return Err(Refused::WrongResource);
+    }
+    if let Some(p) = &asked.patient {
+        let ok = r
+            .get("subject")
+            .and_then(|s| s.get("reference"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| names_patient(s, p));
+        if !ok {
+            return Err(Refused::WrongPatient);
+        }
+    }
+    for (k, want) in &asked.same {
+        let ok = if *k == "identifier" {
+            r.get(k)
+                .and_then(Value::as_arr)
+                .unwrap_or(&[])
+                .iter()
+                .any(|i| text(i, &["value"]).is_some_and(|v| v.eq_ignore_ascii_case(want)))
+        } else {
+            // Not stated is not different.
+            text(r, &[*k]).is_none_or(|v| v == want)
+        };
+        if !ok {
+            return Err(Refused::WrongPatient);
+        }
+    }
+    Ok(())
+}
+
+/// The next-page link when it stays under the server's own base address.
+fn next_link(bundle: &Value, base: &Url) -> Result<Option<String>, Refused> {
+    let Some(url) = bundle
+        .get("link")
+        .and_then(Value::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .find(|l| text(l, &["relation"]) == Some("next"))
+        .and_then(|l| text(l, &["url"]))
+    else {
+        return Ok(None);
+    };
+    let (addr, query) = url.split_once('?').unwrap_or((url, ""));
+    let u = parse_url(addr).map_err(|_| Refused::NextLink)?;
+    let root = base.path.trim_end_matches('/');
+    let inside = u.path == base.path
+        || u.path
+            .strip_prefix(root)
+            .is_some_and(|t| t.starts_with('/'));
+    let query_ok = query.len() <= 2048
+        && query
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"\"<>\\^`{}#".contains(&b));
+    if u.host != base.host || u.port != base.port || !inside || !query_ok {
+        return Err(Refused::NextLink);
+    }
+    Ok(Some(if query.is_empty() {
+        u.path
+    } else {
+        alloc::format!("{}?{query}", u.path)
+    }))
+}
+
+/// Check one answer against what was asked.  One wrong record refuses the
+/// whole page: a server that mixes patients is not to be shown in part.
+pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refused> {
+    let v = parse_json(body)?;
+    if asked.read {
+        check_record(asked, &v)?;
+        return Ok(Page {
+            lines: alloc::vec![summary(asked.rt, &v)],
+            next: None,
+        });
+    }
+    if text(&v, &["resourceType"]) != Some("Bundle") || text(&v, &["type"]) != Some("searchset") {
+        return Err(Refused::Answer);
+    }
+    let mut lines = Vec::new();
+    for e in v.get("entry").and_then(Value::as_arr).unwrap_or(&[]) {
+        let r = e.get("resource").ok_or(Refused::Answer)?;
+        // A remark of the server, not a record.
+        if text(r, &["resourceType"]) == Some("OperationOutcome") {
+            continue;
+        }
+        check_record(asked, r)?;
+        lines.push(summary(asked.rt, r));
+    }
+    Ok(Page {
+        lines,
+        next: next_link(&v, base)?,
+    })
+}
+
+// ── HL7 patient query (IHE PDQ, ITI-21) ─────────────────────────────────────
+
+/// What a patient query may name: console word -> PID component.
+const PDQ: [(&str, &str); 5] = [
+    ("id", "@PID.3.1"),
+    ("family", "@PID.5.1.1"),
+    ("given", "@PID.5.2"),
+    ("birth", "@PID.7"),
+    ("sex", "@PID.8"),
+];
+
+fn hl7_escape(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '|' => out.push_str("\\F\\"),
+            '^' => out.push_str("\\S\\"),
+            '&' => out.push_str("\\T\\"),
+            '~' => out.push_str("\\R\\"),
+            '\\' => out.push_str("\\E\\"),
+            c => out.push(c),
+        }
+    }
+}
+
+/// `control` is MSH-10 and also the query tag; `dtm` is MSH-7.
+pub fn pdq_query(
+    app: &str,
+    facility: &str,
+    params: &[(&str, &str)],
+    control: &str,
+    dtm: &str,
+) -> Result<String, Refused> {
+    let mut q = String::new();
+    for (i, &(k, v)) in params.iter().enumerate() {
+        let field = PDQ.iter().find(|(n, _)| *n == k).ok_or(Refused::Param)?.1;
+        if params.iter().take(i).any(|&(o, _)| o == k) {
+            return Err(Refused::Param);
+        }
+        let ok = match k {
+            "birth" => v.len() == 8 && v.bytes().all(|b| b.is_ascii_digit()),
+            "sex" => matches!(v, "M" | "F" | "O" | "U"),
+            _ => !v.is_empty() && v.len() <= VALUE_MAX && !v.chars().any(char::is_control),
+        };
+        if !ok {
+            return Err(Refused::ParamValue);
+        }
+        if !q.is_empty() {
+            q.push('~');
+        }
+        q.push_str(field);
+        q.push('^');
+        hl7_escape(&mut q, v);
+    }
+    if !params.iter().any(|(k, _)| matches!(*k, "id" | "family")) {
+        return Err(Refused::TooBroad);
+    }
+    let (mut a, mut f) = (String::new(), String::new());
+    hl7_escape(&mut a, app);
+    hl7_escape(&mut f, facility);
+    // MSH-18: the names are UTF-8.
+    Ok(alloc::format!(
+        "MSH|^~\\&|NEXUSAI|DEVICE|{a}|{f}|{dtm}||QBP^Q22^QBP_Q21|{control}|P|2.5||||||UNICODE UTF-8\r\
+         QPD|IHE PDQ Query|{control}|{q}\rRCP|I|10^RD\r"
+    ))
+}
+
+// ── The device's TLS client certificate ─────────────────────────────────────
+
+fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let n: usize = parts.iter().map(|p| p.len()).sum();
+    let mut o = alloc::vec![tag];
+    // Nothing here reaches 64 KiB.
+    let be = u16::try_from(n).unwrap_or(u16::MAX).to_be_bytes();
+    match n {
+        0..=127 => o.push(be[1]),
+        128..=255 => o.extend_from_slice(&[0x81, be[1]]),
+        _ => o.extend_from_slice(&[0x82, be[0], be[1]]),
+    }
+    for p in parts {
+        o.extend_from_slice(p);
+    }
+    o
+}
+
+fn der_time(unix: u64) -> Vec<u8> {
+    let c = crate::kernel::time_civil::civil_from_unix(unix);
+    let rest = alloc::format!(
+        "{:02}{:02}{:02}{:02}{:02}Z",
+        c.month,
+        c.day,
+        c.hour,
+        c.minute,
+        c.second
+    );
+    // RFC 5280: UTCTime until 2049, GeneralizedTime from 2050.
+    if c.year < 2050 {
+        der(
+            0x17,
+            &[alloc::format!("{:02}{rest}", c.year % 100).as_bytes()],
+        )
+    } else {
+        der(0x18, &[alloc::format!("{:04}{rest}", c.year).as_bytes()])
+    }
+}
+
+/// Self-signed P-256 certificate for TLS client use only (EKU clientAuth).
+/// The name says nothing about the device or its site: a hospital knows it
+/// by the certificate it registered.
+#[must_use]
+pub fn client_cert(
+    scalar: &[u8; 32],
+    serial: &[u8; 16],
+    not_before: u64,
+    not_after: u64,
+) -> Option<Vec<u8>> {
+    use p256::ecdsa::signature::Signer;
+    const ECDSA_SHA256: &[u8] = &[0x06, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 4, 3, 2];
+    const EC_KEY: &[u8] = &[0x06, 7, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 2, 1];
+    const P256: &[u8] = &[0x06, 8, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 3, 1, 7];
+    const COMMON_NAME: &[u8] = &[0x06, 3, 0x55, 4, 3];
+    const EKU: &[u8] = &[0x06, 3, 0x55, 0x1D, 0x25];
+    const CLIENT_AUTH: &[u8] = &[0x06, 8, 0x2B, 6, 1, 5, 5, 7, 3, 2];
+
+    let sk = p256::ecdsa::SigningKey::from_slice(scalar).ok()?;
+    let point = p256::elliptic_curve::sec1::ToSec1Point::to_sec1_point(
+        sk.verifying_key().as_affine(),
+        false,
+    );
+    // Positive, not zero, never with a leading zero byte.
+    let mut serial = *serial;
+    serial[0] = (serial[0] & 0x3F) | 0x40;
+
+    let alg = der(0x30, &[ECDSA_SHA256]);
+    let cn = der(0x0C, &[b"nexusai-device"]);
+    let name = der(0x30, &[&der(0x31, &[&der(0x30, &[COMMON_NAME, &cn])])]);
+    let validity = der(0x30, &[&der_time(not_before), &der_time(not_after)]);
+    let spki = der(
+        0x30,
+        &[
+            &der(0x30, &[EC_KEY, P256]),
+            &der(0x03, &[&[0], point.as_bytes()]),
+        ],
+    );
+    let eku = der(0x04, &[&der(0x30, &[CLIENT_AUTH])]);
+    let exts = der(0xA3, &[&der(0x30, &[&der(0x30, &[EKU, &eku])])]);
+    let tbs = der(
+        0x30,
+        &[
+            &[0xA0, 3, 2, 1, 2],
+            &der(0x02, &[&serial]),
+            &alg,
+            &name,
+            &validity,
+            &name,
+            &spki,
+            &exts,
+        ],
+    );
+    let sig: p256::ecdsa::Signature = sk.sign(&tbs);
+    let sig = der(0x03, &[&[0], sig.to_der().as_bytes()]);
+    Some(der(0x30, &[&tbs, &alg, &sig]))
+}
+
+// ── Tests (host-target only; mounted by tests/kernel_unit_tests.rs) ─────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FP: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    fn add(line: &str) -> Result<Server, Refused> {
+        let line = line.replace("FP", FP);
+        let w: Vec<&str> = line.split(' ').collect();
+        parse_server(&w)
+    }
+
+    fn base() -> Url {
+        parse_url("https://ehr.example:8443/fhir/r4/").unwrap()
+    }
+
+    #[test]
+    fn servers_survive_the_saved_file_and_a_cut_file_is_none() {
+        let a = add("fhir ehr https://EHR.example/fhir/r4/ client=nx-1 ca=FP").unwrap();
+        let b = add("fhir two https://10.0.2.2:9443 client=c leaf=FP scope=system/Patient.rs,system/Observation.read token=https://login.example/t").unwrap();
+        let c = add("hl7 pdq pdq.example:2576 ca=FP app=MPI facility=H1").unwrap();
+        let Peer::Fhir { base, scope, .. } = &a.peer else {
+            panic!()
+        };
+        assert_eq!((base.host.as_str(), base.port), ("ehr.example", 443));
+        assert_eq!(base.path, "/fhir/r4");
+        assert_eq!(scope.split(' ').count(), 4);
+        let all = alloc::vec![a, b, c];
+        let text = conf_render(true, &all);
+        assert_eq!(conf_parse(&text), Ok((true, all)));
+        for cut in 0..text.len() - 1 {
+            assert!(conf_parse(&text[..cut]).is_err(), "cut at {cut}");
+        }
+        let twice = text.replace("fhir two", "fhir ehr");
+        assert_eq!(conf_parse(&twice), Err(Refused::Conf));
+    }
+
+    #[test]
+    fn a_server_entry_is_refused_for_the_right_reason() {
+        for (line, why) in [
+            ("fhir e http://h/f client=c ca=FP", Refused::Url),
+            ("fhir e https://h/f?x=1 client=c ca=FP", Refused::Url),
+            ("fhir e https://h/a/../b client=c ca=FP", Refused::Url),
+            ("fhir e https://a@h/f client=c ca=FP", Refused::Host),
+            ("fhir e https://h:0/f client=c ca=FP", Refused::Port),
+            ("fhir e https://h/f ca=FP", Refused::Client),
+            ("fhir e https://h/f client=a\"b ca=FP", Refused::Client),
+            ("fhir e https://h/f client=c", Refused::Trust),
+            ("fhir e https://h/f client=c ca=FP leaf=FP", Refused::Trust),
+            ("fhir e https://h/f client=c ca=12", Refused::Trust),
+            (
+                "fhir e https://h/f client=c ca=FP scope=system/*.read",
+                Refused::Scope,
+            ),
+            (
+                "fhir e https://h/f client=c ca=FP scope=system/Patient.cruds",
+                Refused::Scope,
+            ),
+            (
+                "fhir e https://h/f client=c ca=FP scope=user/Patient.read",
+                Refused::Scope,
+            ),
+            (
+                "fhir e https://h/f client=c ca=FP client=d",
+                Refused::Option,
+            ),
+            ("fhir e https://h/f client=c ca=FP app=X", Refused::Option),
+            ("hl7 e h ca=FP", Refused::Port),
+            ("hl7 e/x h:1 ca=FP", Refused::Name),
+        ] {
+            assert_eq!(add(line), Err(why), "{line}");
+        }
+    }
+
+    #[test]
+    fn sign_in_stays_on_the_server_and_the_token_fits_a_header() {
+        let b = base();
+        assert_eq!(
+            discovery_path(&b),
+            "/fhir/r4/.well-known/smart-configuration"
+        );
+        let ok = token_url(
+            r#"{"token_endpoint":"https://ehr.example:8443/auth/token"}"#,
+            &b,
+        );
+        assert_eq!(ok.unwrap().path, "/auth/token");
+        for other in ["https://evil.example:8443/t", "https://ehr.example/t"] {
+            let body = alloc::format!("{{\"token_endpoint\":\"{other}\"}}");
+            assert_eq!(token_url(&body, &b), Err(Refused::TokenElsewhere));
+        }
+        assert_eq!(token_url("{}", &b), Err(Refused::Discovery));
+        assert_eq!(
+            parse_token(r#"{"access_token":"abc.d","token_type":"Bearer","expires_in":90}"#),
+            Ok(("abc.d".into(), 90))
+        );
+        for bad in [
+            r#"{"access_token":"a\r\nX: y","token_type":"bearer"}"#,
+            r#"{"access_token":"a b","token_type":"bearer"}"#,
+            r#"{"access_token":"ab","token_type":"mac"}"#,
+            r#"{"access_token":"","token_type":"bearer"}"#,
+        ] {
+            assert_eq!(parse_token(bad), Err(Refused::Token), "{bad}");
+        }
+    }
+
+    #[test]
+    fn searches_are_narrow_encoded_and_from_the_list() {
+        let b = base();
+        let (p, a) = search_path(
+            &b,
+            Rt::Patient,
+            &[("family", "O'Neil&x=1"), ("_count", "5")],
+        )
+        .unwrap();
+        assert_eq!(p, "/fhir/r4/Patient?family=O%27Neil%26x%3D1&_count=5");
+        assert_eq!(a.patient, None);
+        let (p, a) = search_path(
+            &b,
+            Rt::Observation,
+            &[
+                ("patient", "Patient/p1"),
+                ("date", "ge2026-01-01"),
+                ("date", "lt2026-02-01"),
+            ],
+        )
+        .unwrap();
+        assert!(p.ends_with("&_count=20"));
+        assert_eq!(a.patient.as_deref(), Some("p1"));
+        for (rt, q, why) in [
+            (Rt::Patient, &[][..], Refused::TooBroad),
+            (Rt::Patient, &[("gender", "female")], Refused::TooBroad),
+            (Rt::Observation, &[("code", "8867-4")], Refused::TooBroad),
+            (Rt::Observation, &[("patient", "a,b")], Refused::ParamValue),
+            (Rt::Observation, &[("patient", "")], Refused::ParamValue),
+            (Rt::Patient, &[("family:exact", "A")], Refused::Param),
+            (Rt::Patient, &[("_revinclude", "x")], Refused::Param),
+            (
+                Rt::Patient,
+                &[("family", "A"), ("family", "B")],
+                Refused::Param,
+            ),
+            (Rt::Patient, &[("family", "a\r\nb")], Refused::ParamValue),
+            (
+                Rt::Patient,
+                &[("family", "a"), ("_count", "101")],
+                Refused::ParamValue,
+            ),
+        ] {
+            assert_eq!(search_path(&b, rt, q).unwrap_err(), why, "{q:?}");
+        }
+        assert_eq!(read_path(&b, Rt::Patient, "a/b").unwrap_err(), Refused::Id);
+        assert_eq!(read_path(&b, Rt::Patient, "..").unwrap_err(), Refused::Id);
+        assert_eq!(
+            read_path(&b, Rt::Patient, "p1").unwrap().0,
+            "/fhir/r4/Patient/p1"
+        );
+    }
+
+    fn obs(patient: &str) -> String {
+        alloc::format!(
+            r#"{{"resourceType":"Observation","id":"o1","status":"final","code":{{"text":"Potassium"}},"subject":{{"reference":"{patient}"}},"valueQuantity":{{"value":4.10,"comparator":"<","unit":"mmol/L"}},"effectiveDateTime":"2026-12-01"}}"#
+        )
+    }
+
+    fn bundle(entry: &str, link: &str) -> String {
+        alloc::format!(
+            r#"{{"resourceType":"Bundle","type":"searchset","total":1,"link":[{link}],"entry":[{{"resource":{entry}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn answers_keep_the_figures_and_refuse_another_patient() {
+        let b = base();
+        let (_, a) = search_path(&b, Rt::Observation, &[("patient", "p1")]).unwrap();
+        for r in [
+            "Patient/p1",
+            "https://ehr.example/fhir/Patient/p1",
+            "Patient/p1/_history/3",
+        ] {
+            let page = check_answer(&bundle(&obs(r), ""), &a, &b).unwrap();
+            assert_eq!(
+                page.lines,
+                [alloc::format!(
+                    "id=o1  patient={r}  status=final  Potassium  value=<4.10 mmol/L  time=2026-12-01"
+                )]
+            );
+        }
+        // Asked for by id there is nothing to compare: the line says whose.
+        let (_, rd) = read_path(&b, Rt::Observation, "o1").unwrap();
+        let nobody = obs("x").replace(r#""subject":{"reference":"x"},"#, "");
+        let line = &check_answer(&nobody, &rd, &b).unwrap().lines[0];
+        assert!(line.starts_with("id=o1  patient=NOT STATED  "), "{line}");
+        for r in ["Patient/p2", "Patient/xp1", "Group/p1", "XPatient/p1", "p1"] {
+            assert_eq!(
+                check_answer(&bundle(&obs(r), ""), &a, &b),
+                Err(Refused::WrongPatient),
+                "{r}"
+            );
+        }
+        let (_, pat) = search_path(&b, Rt::Patient, &[("family", "A")]).unwrap();
+        assert_eq!(
+            check_answer(&bundle(&obs("Patient/p1"), ""), &pat, &b),
+            Err(Refused::WrongResource)
+        );
+        let (_, rd) = read_path(&b, Rt::Observation, "o2").unwrap();
+        assert_eq!(
+            check_answer(&obs("Patient/p1"), &rd, &b),
+            Err(Refused::WrongResource)
+        );
+        assert_eq!(check_answer("{}", &a, &b), Err(Refused::Answer));
+        assert_eq!(check_answer("<html>", &a, &b), Err(Refused::Answer));
+        let empty = r#"{"resourceType":"Bundle","type":"searchset","total":0}"#;
+        assert_eq!(check_answer(empty, &a, &b), Ok(Page::default()));
+    }
+
+    #[test]
+    fn a_search_term_the_server_ignored_refuses_the_answer() {
+        let b = base();
+        let ann = r#"{"resourceType":"Patient","id":"p1","birthDate":"1980-01-01","gender":"female","identifier":[{"value":"X"},{"system":"urn:h","value":"MRN-7"}]}"#;
+        let ask = |q: &[(&str, &str)]| {
+            let (_, a) = search_path(&b, Rt::Patient, q).unwrap();
+            check_answer(&bundle(ann, ""), &a, &b).map(|p| p.lines.len())
+        };
+        for q in [
+            ("birthdate", "1980-01-01"),
+            ("birthdate", "eq1980-01-01"),
+            ("birthdate", "ge1970-01-01"),
+            ("birthdate", "1980"),
+            ("identifier", "MRN-7"),
+            ("identifier", "urn:h|MRN-7"),
+            ("identifier", "A,B"),
+        ] {
+            assert_eq!(ask(&[q]), Ok(1), "{q:?}");
+        }
+        for q in [("birthdate", "1980-01-02"), ("identifier", "urn:h|MRN-8")] {
+            assert_eq!(ask(&[q]), Err(Refused::WrongPatient), "{q:?}");
+        }
+        assert_eq!(
+            ask(&[("family", "A"), ("gender", "male")]),
+            Err(Refused::WrongPatient)
+        );
+    }
+
+    #[test]
+    fn a_long_text_says_it_was_cut_and_a_unit_is_never_lost() {
+        let b = base();
+        let (_, a) = read_path(&b, Rt::Observation, "o1").unwrap();
+        let long = "x".repeat(SHOWN_MAX);
+        let line = |value: &str| {
+            let body = obs("Patient/p1").replace(
+                r#""valueQuantity":{"value":4.10,"comparator":"<","unit":"mmol/L"}"#,
+                value,
+            );
+            check_answer(&body, &a, &b).unwrap().lines[0].clone()
+        };
+        let fits = line(&alloc::format!(r#""valueString":"{long}""#));
+        assert!(fits.contains(&long) && !fits.contains("[CUT]"));
+        let cut = line(&alloc::format!(r#""valueString":"{long}y""#));
+        assert!(cut.contains("x [CUT]  time="), "{cut}");
+        let unit = line(&alloc::format!(
+            r#""valueQuantity":{{"value":1,"unit":"{long}"}}"#
+        ));
+        assert!(unit.contains(&long) && !unit.contains("[CUT]"));
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let b = base();
+        let (_, a) = read_path(&b, Rt::Patient, "p1").unwrap();
+        let body = r#"{"resourceType":"Patient","id":"p1","name":[{"family":"A\u001b[2J\u009b","given":["B","C"]}],"active":false}"#;
+        let line = &check_answer(body, &a, &b).unwrap().lines[0];
+        assert_eq!(line, "id=p1  family=A?[2J?  given=B  NOT ACTIVE");
+    }
+
+    #[test]
+    fn the_next_page_stays_on_the_server() {
+        let b = base();
+        let (_, a) = search_path(&b, Rt::Observation, &[("patient", "p1")]).unwrap();
+        let at = |url: &str| {
+            let link = alloc::format!(r#"{{"relation":"next","url":"{url}"}}"#);
+            check_answer(&bundle(&obs("Patient/p1"), &link), &a, &b).map(|p| p.next)
+        };
+        assert_eq!(
+            at("https://ehr.example:8443/fhir/r4?_getpages=ab&_count=5"),
+            Ok(Some("/fhir/r4?_getpages=ab&_count=5".into()))
+        );
+        for bad in [
+            "https://evil.example:8443/fhir/r4?x=1",
+            "https://ehr.example/fhir/r4?x=1",
+            "https://ehr.example:8443/fhir/r4x?x=1",
+            "https://ehr.example:8443/admin",
+            "https://ehr.example:8443/fhir/r4/../../admin",
+            "https://ehr.example:8443/fhir/r4?a b",
+        ] {
+            assert_eq!(at(bad), Err(Refused::NextLink), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_patient_query_escapes_delimiters_and_needs_a_name_or_an_id() {
+        let q = pdq_query(
+            "MPI",
+            "H1",
+            &[("family", "O|N^&~\\"), ("birth", "19800101")],
+            "C1",
+            "20261223100000",
+        )
+        .unwrap();
+        assert!(q.contains("|QBP^Q22^QBP_Q21|C1|P|2.5||||||UNICODE UTF-8\r"));
+        assert!(q.contains(
+            "QPD|IHE PDQ Query|C1|@PID.5.1.1^O\\F\\N\\S\\\\T\\\\R\\\\E\\~@PID.7^19800101\r"
+        ));
+        assert!(q.ends_with("RCP|I|10^RD\r"));
+        let e = |p: &[(&str, &str)]| pdq_query("A", "F", p, "C", "D").unwrap_err();
+        assert_eq!(e(&[("birth", "19800101")]), Refused::TooBroad);
+        assert_eq!(
+            e(&[("family", "A"), ("birth", "1980")]),
+            Refused::ParamValue
+        );
+        assert_eq!(e(&[("family", "A\rPID|1")]), Refused::ParamValue);
+        assert_eq!(e(&[("phone", "1")]), Refused::Param);
+        assert_eq!(e(&[("id", "1"), ("id", "2")]), Refused::Param);
+    }
+
+    /// Times and shape; the signature is checked by OpenSSL in the QEMU run.
+    #[test]
+    fn client_certificate_is_der_with_the_times_given() {
+        // 2026-12-23T00:00:00Z and 2050-01-01T00:00:00Z.
+        let c = client_cert(&[7; 32], &[0xFF; 16], 1_797_984_000, 2_524_608_000).unwrap();
+        let has = |n: &[u8]| c.windows(n.len()).any(|w| w == n);
+        assert!(has(b"\x17\x0D261223000000Z"));
+        assert!(has(b"\x18\x0F20500101000000Z"));
+        assert_eq!(&c[..2], &[0x30, 0x82]);
+        let len = usize::from(u16::from_be_bytes([c[2], c[3]]));
+        assert_eq!(c.len(), len + 4);
+        if let Ok(dir) = std::env::var("NEXUSAI_DUMP_CLIENT_CERT") {
+            std::fs::write(dir, &c).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_sign_in_address_keeps_its_own_spelling() {
+        let b = parse_url("https://ehr.example/fhir/").unwrap();
+        assert_eq!(show_url(&b), "https://ehr.example/fhir");
+        let t = token_url(r#"{"token_endpoint":"https://ehr.example/token/"}"#, &b).unwrap();
+        assert_eq!(show_url(&t), "https://ehr.example/token/");
+    }
+}

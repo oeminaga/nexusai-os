@@ -100,12 +100,22 @@ SRC_C += $(TOP)/shared/runtime/gchelper_generic.c
 # NXSK model persistence: this minimal port does not inherit the full extmod
 # object list, so the enabled stock JSON module must be linked explicitly.
 SRC_C += $(TOP)/extmod/modjson.c
+# Standard modules (2026-12-22).  nx_modre.c is the port's own `re`.
+STDLIB_C  = nx_modre.c
+STDLIB_C += $(TOP)/extmod/modrandom.c
+STDLIB_C += $(TOP)/extmod/modbinascii.c
+SRC_C += $(STDLIB_C)
+# Only the float functions Rust's compiler_builtins does NOT export.  Adding
+# the rest of lib/libm would put strong expf/sinf/... symbols over the weak
+# ones the kernel's own Rust code uses and change model arithmetic.
+SRC_C += $(addprefix $(TOP)/lib/libm/, acoshf.c asinhf.c atanhf.c \
+	sf_modf.c sf_frexp.c kf_sin.c kf_cos.c erf_lgamma.c wf_lgamma.c)
 
 ifneq ($(FROZEN_MANIFEST),)
 SRC_C += $(BUILD)/frozen_content.c
 endif
 
-SRC_QSTR += mphalport.c nexusai_mp.c $(TOP)/extmod/modjson.c
+SRC_QSTR += mphalport.c nexusai_mp.c $(TOP)/extmod/modjson.c $(STDLIB_C)
 
 # Step 5.5: Embed numpy.py / pandas.py as C byte-arrays so the kernel can
 # serve them via mp_import_stat + mp_lexer_new_from_file at runtime.

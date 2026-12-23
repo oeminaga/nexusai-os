@@ -41,6 +41,23 @@ kernel that has the key can read the version byte, so a v5 kernel sees "6"
 and refuses the volume.  Sector 1 holds the clear scrub marker (below),
 sectors 2-7 are zero.
 
+## File dates (2026-12-22)
+
+The last 4 bytes of a record body (offset 4060, `fs.rs` `R_MTIME`) hold the
+time of the write as Unix seconds, u32 LE; 0 = no date.  They were zero
+padding under the MAC before and no reader looked at them, so the version
+stays 6: an older volume reads as "no date", and an older v6 kernel (A/B
+fallback) still mounts a volume written here (its own log-wrap checkpoint
+then drops the dates).
+
+- Only CREATE, WRITE_INLINE, EXTEND and TRUNCATE set a file's date.  Rename,
+  link and chmod do not.  A directory keeps its creation date.
+- The clock not set at the write = no date, also for a file that had one.
+- New inline files stop at 3989 bytes and new extent lists at 498 entries per
+  record, so the date has room.  The read limits stay 3993 and 499; such an
+  older record copied by a checkpoint keeps no date if it leaves no room.
+- v5 records (migration deferred) and staged images carry no date.
+
 ## Record binding (2026-11-27, crypto review I-2)
 
 v6 had not shipped, so this changed without a new version number.

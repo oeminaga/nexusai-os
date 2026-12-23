@@ -916,17 +916,17 @@ risks:
   likelihood: 2
   impact: 4
   inherent: 8
-  current_controls: ["mTLS with a verified, pinned or bundle-granted client certificate (AC-007)", "scope FHIR_PATIENT_READ on its own bit: no earlier certificate has it", "operator switch medstream enable fhir: off by default, Admin sign-in at the local console, audited; agent origin refused unless the device holds the vendor's ConfigVerify-signed permission, and then only with an Admin sign-in (AC-015)", "one MED_STREAM audit row per request with resource type and count, mirrored to the interaction log; denials recorded", "read-only routes, Cache-Control no-store, fixed error texts", "stores are RAM-only and bounded (census 64, discharged stays 32, specimens 64, orders 64, results 256, 8 agents x 32 measurements)", "certificate revocation through the trust bundle or zt restrict"]
+  current_controls: ["mTLS with a verified, pinned or bundle-granted client certificate (AC-007)", "scope FHIR_PATIENT_READ on its own bit: no earlier certificate has it", "operator switch medstream enable fhir: off by default, Admin sign-in at the local console, audited; agent origin refused unless the device holds the vendor's ConfigVerify-signed permission, and then only with an Admin sign-in (AC-015)", "one MED_STREAM audit row per request with resource type and count, mirrored to the interaction log; denials recorded", "read-only routes, Cache-Control no-store, fixed error texts", "stores are RAM-only and bounded (census 64, discharged stays 32, specimens 64, orders 64, results 256, 8 agents x 32 measurements)", "certificate revocation through the trust bundle or zt restrict", "since 2026-12-23, when the site sets it up: a short-lived access token from the hospital's SMART server per request, limited to resource types, for listed clients or for all (AC-017)"]
   current_control_effectiveness: 0.5
   residual: 4
   patient_safety: false
   treatment: mitigate
   treatment_action: "Implemented 2026-12-12 (host-tested, QEMU make test-medical-e2e and make test-medstream; NOT board-verified). Remaining: per-client patient or location restriction in the trust bundle, a privacy review of the minimum-necessary position (HIPAA 164.502(b)), site guidance on granting the scope and reviewing the audit rows. The residual score is the author's estimate, not an accepted residual risk."
-  controls_planned: ["AC-015"]
+  controls_planned: ["AC-015", "AC-017"]
   owner: security-engineering
   target_date: 2027-Q1
   status: open
-  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003). 2026-12-22: more is kept and readable under the same scope and switch - address, telecom, race, ethnicity, language, death, former name, up to 128 discharged stays, provider names and the sending facility; include it in the privacy review."
+  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003). 2026-12-22: more is kept and readable under the same scope and switch - address, telecom, race, ethnicity, language, death, former name, up to 128 discharged stays, provider names and the sending facility; include it in the privacy review. 2026-12-23: access tokens (AC-017) add who and which types, not which patients: every token still covers all patients, and the DICOM worklist and C-GET take no token. The risk stays open."
 
 - id: R-042
   title: An agent re-plan adds a changing step the operator never saw
@@ -949,3 +949,47 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-17: recorded with the agent loop (part 1 of the agent harness). No existing UCF control covers agent autonomy as its own record, so no control id was added; the mitigations are listed here."
+
+- id: R-043
+  title: Patient data read from a hospital server by, or shown to, the wrong party
+  asset: Patient records on a hospital's FHIR or HL7 v2 server, and the search terms the device sends to it
+  threat: a false server collects search terms or returns false records; the device's sign-in keys are stolen; an operator reads records without need; a record of another patient is shown as the one asked for
+  vulnerability: hospital servers use classical certificates and key exchange, so these connections cannot be held to the post-quantum default; a server grants a device client, not a person, so its own log does not show who at the device asked
+  threat_actor: insider at the console; network attacker between device and server; attacker holding the device's storage
+  attack_pattern: server impersonation; unauthorized disclosure of PHI through an authorized interface
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["off by default; servers entered only by an Admin at the local console with the certificate or CA fingerprint, never permissive (AC-016)", "Admin or Clinician sign-in per read at the console; scripts need the MedStream capability and the switch; agent origin refused", "read-only requests and read scopes only; a search must name a patient or a record", "an answer with another patient or record is refused whole", "keys made on the device for this purpose, kernel-only file, renewable by an Admin", "audit rows naming the user, the server (hash) and the record count; no search value or record content in any log", "answers are not stored"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Implemented 2026-12-23 (host-tested, QEMU make test-medical-remote; NOT board-verified, never run against a hospital system). Remaining: a run against a hospital's test server, a client certificate issued by the hospital's CA, a privacy review of the minimum-necessary position. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["AC-016"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-23: recorded with `medical remote`. Data goes from the hospital's server to the customer's device; NexusAI hosts nothing and holds no key."
+
+- id: R-044
+  title: A wrongly issued or forged access token opens kept patient data
+  asset: HL7 census / orders / results and IEEE 11073 measurements served on the FHIR patient routes
+  threat: the hospital's token signing key is stolen, or its SMART server issues a token to the wrong person or with too wide a scope, and the device accepts it as valid
+  vulnerability: the device trusts the hospital's server for identity and rights and cannot check either; it accepts classical signatures (RS256, RS384, ES384) on tokens because hospital servers issue nothing else; a withdrawn token stays usable until it expires
+  threat_actor: attacker holding the hospital's signing key; insider who administers the hospital's server; a person given rights by mistake
+  attack_pattern: token forgery; unauthorized disclosure of PHI through an authorized interface
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["a token alone opens nothing: the client certificate, its FHIR_PATIENT_READ scope and the operator switch are still required, and the token must name the client of that certificate (AC-015, AC-017)", "keys, clients and issuer only from a file signed for the ConfigVerify role and loaded by an Admin; no key is fetched from the network, header fields that name a key address are refused", "token life at most max_token_seconds (60 to 3600 s, 300 recommended)", "a stolen key is dropped by loading a file without it; a file with a lower number is refused afterwards", "one audit row per refusal and per answered request; app and person pseudonym in the structured log", "read-only routes"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Implemented 2026-12-23 (host-tested, QEMU make test-smart, tokens of a real Keycloak server in make test-smart-keycloak; NOT board-verified, never run with a hospital's server). Remaining: a run with a hospital's test server, site guidance on key change and on reviewing who gets which scope. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["AC-017"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-23: recorded with the SMART access tokens. NexusAI hosts nothing and holds no key of the hospital's server."

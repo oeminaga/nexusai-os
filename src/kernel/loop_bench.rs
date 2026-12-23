@@ -131,7 +131,10 @@ pub fn score(t: &TraceEntry, check: Check, faulted_head: Option<&str>, wall_ms: 
                     .iter()
                     .any(|r| r.end == StepEnd::Ok && command_hits(&r.cmd, head))
         }
-        None => ended_ok && matches!(check, Check::Passed | Check::None),
+        // Every bench line needs the device, so an answer without a step is
+        // not one (board 2026-12-22: `steps=0 finished=1`; the check command
+        // runs by itself and passes anyway).
+        None => ended_ok && t.steps_run() > 0 && matches!(check, Check::Passed | Check::None),
     };
     let recovered = t.records.iter().enumerate().any(|(i, r)| {
         r.end == StepEnd::Failed

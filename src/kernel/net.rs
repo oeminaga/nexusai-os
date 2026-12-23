@@ -2867,6 +2867,12 @@ pub fn tcp_connect(dst_ip: [u8; 4], dst_port: u16) -> Option<usize> {
         let _ = dst_port; // dst_port not part of the audit signature
         return None;
     }
+    open_client(dst_ip, dst_port)
+}
+
+/// [`tcp_connect`] behind its gate; the only other caller is
+/// [`tcp_connect_vouched`].
+fn open_client(dst_ip: [u8; 4], dst_port: u16) -> Option<usize> {
     // On-link destinations are ARPed directly, off-link ones via the default
     // gateway (networking-01/03).  No route → no SYN at all.
     let Some(hop) = next_hop(dst_ip) else {
@@ -2970,13 +2976,26 @@ pub fn tcp_connect_blocking(dst_ip: [u8; 4], dst_port: u16) -> Option<usize> {
 pub fn tcp_connect_blocking_with(
     dst_ip: [u8; 4],
     dst_port: u16,
-    mut give_up: impl FnMut() -> bool,
+    give_up: impl FnMut() -> bool,
 ) -> Option<usize> {
     if !crate::kernel::net_policy::NET_POLICY.is_ip_allowed(dst_ip) {
         crate::kernel::net_policy::audit_net_deny_ip(dst_ip);
         return None;
     }
-    let slot = tcp_connect(dst_ip, dst_port)?;
+    tcp_connect_vouched(dst_ip, dst_port, give_up)
+}
+
+/// The connect wait without the address allow-list (2026-12-23).  ONLY for a
+/// remote medical server an Admin entered (`med_remote_svc`): those sit on
+/// private addresses, and an allow-list entry for one would open that address
+/// to every other caller for the rest of the boot.  The server entry is the
+/// permission, and the TLS pin refuses any other machine at that address.
+pub fn tcp_connect_vouched(
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    mut give_up: impl FnMut() -> bool,
+) -> Option<usize> {
+    let slot = open_client(dst_ip, dst_port)?;
     let start = crate::arch::aarch64::counter_value();
     let freq = crate::arch::aarch64::counter_frequency_hz();
     // Allow up to 10 seconds for the TCP handshake (covers internet RTTs in QEMU TCG).

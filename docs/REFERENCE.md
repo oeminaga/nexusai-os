@@ -81,10 +81,14 @@ For command-by-command usage of loadable drivers/PnP, EL0 RTOS, speech-to-text, 
 - OTA persisted-state confidentiality (encrypted metadata payload + HMAC integrity)
 - OTA persisted-state key rotation support (key-ID hint, legacy verify fallback, migration re-seal)
 - Architecture monotonic-counter abstraction for replay-resistant OTA sequence policy
+- Ternary (-1/0/+1) models, BitNet b1.58 2B4T first (2026-12-23): `make download-bitnet-2b pack-bitnet-2b`, check with `llm ternary-selftest`; CPU only, prefill token by token, in no board image; host and QEMU tested (`make test-llm-bitnet`), board-untested; `docs/architecture/llm-runtime.md`
 - NPU backends: RKNPU2 on RK3588 **[5B]**; Hailo, Ethos-U, NVIDIA and TI TIDL are **[scaffold]** MMIO maps whose LLM matvec returns `Err` (`src/drivers/npu.rs`), plus the vendor-firmware path
 - SSH channel manager with ACL + required-key policy and filesystem-backed policy persistence
 - SFTP file transfer protocol (RFC draft-ietf-secsh-filexfer-02) for standard file operations via `sftp`, `scp`, and GUI clients
 - Medical device protocol listeners (features `mllp`, `dicom`, `ieee-11073`, `fhir-r4`; bundle `medical-device`): HL7 v2 over MLLP/TLS on port 2575 (typed ADT, order and result messages kept as an in-memory census and recent lists; AA/AE/AR replies), DICOM TLS SCP on port 11112 (C-ECHO, C-STORE of 81 classes - images such as CT, MR and ultrasound, reports, waveforms, radiotherapy - as Part 10 files in `/rec/dicom/`, Study Root C-FIND, C-GET behind a switch of its own, and, behind the same operator switch as the FHIR patient reads, a Modality Worklist answered from the kept HL7 orders; exam reports (MPPS) are shown next to the order and, behind a switch that is off by default, take a completed one off the worklist), ISO/IEEE 11073-20601 manager over TLS on port 11073 (association, configuration and event reports, decoded recent measurements), FHIR R4 routes on the HTTPS server (8443: device profile, `$validate`, and patient-data reads behind an operator switch) — all TLS 1.3 with mandatory mTLS, live state via `medical status`; QEMU and host tested, no external interoperability suite, board-untested; details in `docs/development/medical-listeners.md`
+- FHIR change notices for an app on the device (2026-12-23): `fhir.open()` says which kept records were created, updated or removed, `fhir.kept()` reads one; needs `medstream enable mllp` or `ieee11073`; remote clients get no notices; QEMU-tested, board-untested; `docs/python_api/fhir.md`
+- Access tokens on the FHIR patient reads (feature `smart-on-fhir`, in `medical-device`, 2026-12-23): the device accepts access tokens from the hospital's SMART authorization server and checks them on every request together with the client certificate; off until an Admin loads a signed settings file, console `medstream smart load|remove` and `medstream enable|disable smart|smart-only`; it signs nobody in and issues no tokens; QEMU-tested, tokens of a real Keycloak server checked on the host, never used with a hospital's server, board-untested; guide `docs/development/medical-listeners.md`
+- Reading from a hospital's servers (feature `medical-remote`, in `medical-device`, 2026-12-23): a FHIR R4 client with SMART Backend Services sign-in and an HL7 v2 patient query (IHE PDQ) over mutual TLS, read-only, off until an Admin enters each server with its certificate or CA fingerprint; console `medical remote`, Python `fhir.remote_read|remote_search|remote_next` and `hl7.remote_patients`; QEMU and host tested against this project's own servers, never against a hospital's system, board-untested; guide `docs/development/medical-remote.md`
 - Zero-trust client policy from the trust bundle (feature `cert-bundle`; QEMU/host tested, board-unverified): when the active NXCB v2 bundle carries client grants or revoked fingerprints, only those clients connect. Console: `zt status|list|rev-list|scope-list` (read only), `zt rev-add <64hex>` and `zt scope-drop <64hex> <mask>` (local tighten only), `zt unrestrict <64hex> --by <user> <pw> <code>` and `zt restrict-reset --by <user> <pw> <code>` (Admin sign-in, local console); guide `docs/security/ZERO_TRUST_USAGE.md`
 - Plug-and-play storage manager (MVP) for attach/detach/mount/unmount lifecycle
 - PCI storage inventory for real devices/controllers (virtio-blk, NVMe, SATA/AHCI, IDE, SCSI/SAS, RAID, xHCI controller detection)
@@ -261,7 +265,8 @@ status
 
 `security` reports whether the secure vault is initialized, whether the device
 root came from a provisioned seed or an ephemeral fallback, and the exact HIPAA
-validation failure reason when compliance is `no`. `status` includes the same
+validation failure reason when compliance is `no`. It also says whether file
+system encryption at rest is active and what kind of key it uses. `status` includes the same
 security lines alongside the filesystem, OTA, and LLM runtime state.
 
 Runtime CLI flow inside NexusAI OS:
@@ -582,7 +587,7 @@ QEMU regression for the data-driven tool/skill registry and router:
 ```bash
 make test-agent-route
 ```
-This boots the `agentic-os` build and checks that the agentic seed installs (`failed=0`) and loads 70 tools and 53 skills. It then checks that `agent route` ranks `fw_status` and `rag_query` for a firewall/RAG request without widening, that a tool added with `agent tool add` is scored and routable immediately, and that `llm prompt set planner.rules` with a placeholder that template does not allow is rejected. It is part of `make test-qemu-ci`.
+This boots the `agentic-os` build and checks that the agentic seed installs (`failed=0`) and loads 76 tools and 54 skills. It then checks that `agent route` ranks `fw_status` and `rag_query` for a firewall/RAG request without widening, that a tool added with `agent tool add` is scored and routable immediately, and that `llm prompt set planner.rules` with a placeholder that template does not allow is rejected. It is part of `make test-qemu-ci`.
 
 QEMU regression for bounded LLM fault remediation:
 ```bash

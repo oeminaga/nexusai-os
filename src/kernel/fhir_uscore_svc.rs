@@ -20,6 +20,13 @@
 //! behind the switch: it reads no kept record, it judges the posted body
 //! and drops it.
 //!
+//! THE HOSPITAL'S TOKENS (2026-12-23, feature `smart-on-fhir`, off by
+//! default).  With `medstream enable smart` a client the installed settings
+//! file names must also present an access token from the hospital's server,
+//! and the token's scopes must cover every type the request would return.
+//! `smart_rs_svc::admit` decides before a store is read, so a refusal is the
+//! same for a patient who is here and one who is not.
+//!
 //! WHAT IS RECORDED.  One `MED_STREAM` audit row per answered request:
 //! which resource type and how many resources left the device.  Never an
 //! identifier, a search value or the path's query string (a query string
@@ -120,6 +127,7 @@ fn device_observations() -> Vec<DeviceObs> {
 /// network, so neither the certificate scope nor the remote-read switch
 /// applies; the kept-record gate does.  Each source counts only while its
 /// own `medstream` switch is on.  `Err` = errno.
+#[cfg(feature = "medical-remote")]
 pub fn for_script(target: &[u8]) -> Result<Reply, i32> {
     use super::med_chan_svc::{self as svc, Kind};
     svc::kept_read_allowed(Kind::Fhir)?;
@@ -169,6 +177,51 @@ fn get(rt: Rt, req: &https::HttpRequest) -> https::HttpResponse {
     answer(rt, req, req.path)
 }
 
+/// The reply to a request `smart_rs_svc::admit` refused.  One text per
+/// status: it never says which check failed (the audit row does).
+#[cfg(feature = "smart-on-fhir")]
+fn smart_refusal(reason: super::smart_rs::Reason) -> https::HttpResponse {
+    let (status, code, text) = match reason.status() {
+        403 => (
+            https::HttpStatus::Forbidden,
+            "forbidden",
+            "This client may not read this.",
+        ),
+        503 => (
+            https::HttpStatus::ServiceUnavailable,
+            "transient",
+            "Access tokens cannot be checked on this device now.",
+        ),
+        _ => (
+            https::HttpStatus::Unauthorized,
+            "login",
+            "A valid access token is required.",
+        ),
+    };
+    let r = respond(status, core_::outcome("error", code, text));
+    match reason.challenge() {
+        Some(c) => r.with_header("WWW-Authenticate", String::from(c)),
+        None => r,
+    }
+}
+
+/// `GET /fhir/.well-known/smart-configuration`: where the hospital's server
+/// is.  Public by the SMART specification, read before a client has
+/// anything to show; it holds addresses from the settings file and no
+/// patient data.
+#[cfg(feature = "smart-on-fhir")]
+fn smart_configuration(_req: &https::HttpRequest) -> https::HttpResponse {
+    match super::smart_rs_svc::discovery() {
+        Some(body) => https::HttpResponse::new(https::HttpStatus::Ok)
+            .with_header("Content-Type", String::from("application/json"))
+            .with_body(body),
+        None => respond(
+            https::HttpStatus::NotFound,
+            core_::outcome("error", "not-found", "No such resource."),
+        ),
+    }
+}
+
 fn answer(rt: Rt, req: &https::HttpRequest, target: &[u8]) -> https::HttpResponse {
     if !super::med_chan_svc::fhir_read_enabled() {
         // Before the stores are touched.  Denied, with the count 0: a
@@ -197,6 +250,17 @@ fn answer(rt: Rt, req: &https::HttpRequest, target: &[u8]) -> https::HttpRespons
                 "Remote reads of patient data are switched off on this device.",
             ),
         );
+    }
+    #[cfg(feature = "smart-on-fhir")]
+    {
+        let needs: Option<Vec<(&'static str, bool)>> = core_::needs(target).map(|n| {
+            n.into_iter()
+                .map(|(t, search)| (t.name(), search))
+                .collect()
+        });
+        if let Err(reason) = super::smart_rs_svc::admit(req, needs.as_deref(), type_path(rt)) {
+            return smart_refusal(reason);
+        }
     }
     // Observation is the only type the 11073 store feeds.
     let dev = if rt == Rt::Observation {
@@ -411,6 +475,18 @@ pub fn register() -> Result<(), &'static str> {
             search_service_request,
         ),
     ];
+    #[cfg(feature = "smart-on-fhir")]
+    {
+        static SOURCE: fhir::SmartSource = super::smart_rs_svc::oauth_addresses;
+        fhir::set_smart_source(&SOURCE);
+        https::register_route_scoped(
+            b"GET",
+            b"/fhir/.well-known/smart-configuration",
+            smart_configuration,
+            /*require_mtls=*/ false,
+            0,
+        )?;
+    }
     for (path, get_fn, validate_path, validate_fn, search_path, search_fn) in routes {
         // `$validate` reads a posted resource and stores nothing, but its
         // verdict tells a caller what the device's patient resources look

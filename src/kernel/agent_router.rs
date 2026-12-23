@@ -410,16 +410,20 @@ impl Index {
     /// actions a small planner's plan never covered. Registry tool indices,
     /// in clause order, deduplicated.
     pub fn clause_tools(&self, request: &str) -> Vec<u16> {
-        self.clause_tools_text(request)
-            .into_iter()
-            .map(|(i, _)| i)
-            .collect()
+        let mut out: Vec<u16> = Vec::new();
+        for (i, _) in self.clause_tools_text(request) {
+            if !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        out
     }
 
-    /// [`Self::clause_tools`] with the clause each tool was chosen for (the
-    /// first one, when two clauses pick the same tool) -- 2026-11-19, so a
-    /// tool whose manifest sets `clause_arg` can be completed with the
-    /// operator's own words as its argument.
+    /// [`Self::clause_tools`] with the clause each tool was chosen for --
+    /// 2026-11-19, so a tool whose manifest sets `clause_arg` can be
+    /// completed with the operator's own words as its argument.  A tool two
+    /// clauses pick is listed twice (2026-12-22): "show the heart rate and
+    /// show the blood pressure" are two readings, not one.
     pub fn clause_tools_text<'a>(&self, request: &'a str) -> Vec<(u16, &'a str)> {
         let mut out: Vec<(u16, &'a str)> = Vec::new();
         for clause in split_clauses(request) {
@@ -431,7 +435,7 @@ impl Index {
                 _ => None,
             };
             if let Some(i) = best {
-                if !out.iter().any(|&(t, _)| t == i) {
+                if !out.contains(&(i, clause)) {
                     out.push((i, clause));
                 }
             }
@@ -452,7 +456,7 @@ impl Index {
     /// appends exactly these per-clause tools to every model-written plan.
     /// Board and Mac plan bench that day: the local models' unaided misses
     /// were dropped or reordered actions the clause ranking had right.
-    /// Each tool appears once, with the first clause that chose it.
+    /// Each clause keeps the tool it chose; the caller drops repeats.
     /// How well the top candidate for `clause` is supported: `(candidate,
     /// score, clause terms found in its indexed text, clause terms)`.
     /// `None` for a clause with no terms or no candidates.
@@ -509,7 +513,9 @@ impl Index {
             }
             match self.clause_support(clause) {
                 Some((id, s, found, total)) if s >= self.cfg.score_floor => {
-                    if !out.iter().any(|&(t, ..)| t == id) {
+                    // The caller drops repeated COMMANDS; a tool with an
+                    // argument may answer two clauses (2026-12-22).
+                    if !out.iter().any(|&(t, c, ..)| t == id && c == clause) {
                         out.push((id, clause, found, total));
                     }
                 }
@@ -681,6 +687,30 @@ impl Index {
             out
         }
     }
+}
+
+/// `clause` without the words that only say "on this device, right now".
+pub fn without_here_and_now(clause: &str) -> alloc::string::String {
+    const TAILS: &[&str] = &[
+        "on this device",
+        "on the device",
+        "of this device",
+        "on this board",
+        "on this system",
+        "right now",
+        "at the moment",
+        "currently",
+        "now",
+    ];
+    let mut text = clause.trim().trim_end_matches(['?', '.', '!']).trim_end();
+    while let Some(cut) = TAILS.iter().find_map(|t| {
+        let at = text.len().checked_sub(t.len())?;
+        (text.get(at..)?.eq_ignore_ascii_case(t) && text.get(..at)?.ends_with(' '))
+            .then(|| text[..at].trim_end())
+    }) {
+        text = cut;
+    }
+    alloc::string::String::from(text)
 }
 
 /// Split a request into action clauses at ` then `, ` and `, commas and

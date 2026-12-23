@@ -15,8 +15,14 @@ Feature-gated; the `medical-device` build bundle pulls in
 - Default port 8443 (HTTPS — TLS 1.3 only).
 - `medical fhir ping https://<host>[/base-path]` checks connectivity;
   `medical fhir ping-ip <ipv4> https://<host>[/base-path]` skips DNS.
-- SMART on FHIR: JWT client assertion (RFC 7523; ML-DSA-65, ES256
-  only in classical builds).
+- SMART: JWT client assertion; hospital access tokens on reads:
+  `medstream smart load`, `enable smart`.
+- `medical remote`: read-only look-ups on a hospital's FHIR or HL7 server
+  an Admin added; off by default. `medical remote help` lists the commands;
+  the operator handbook has the setup steps.
+- Change notices: `fhir.open()` tells a Python app which kept records
+  changed, `fhir.kept()` reads them; needs `medstream enable mllp` or
+  `ieee11073`.
 
 ## HL7 v2 + MLLP
 
@@ -29,13 +35,15 @@ Feature-gated; the `medical-device` build bundle pulls in
 - Codec: C-ECHO/C-STORE/C-FIND request builders (SCU).
 - The SCP (11112, TLS) serves C-ECHO, C-STORE (Part 10 files)
   and Study Root C-FIND; `medstream enable`: C-GET `dicom-get`, worklist `fhir`;
-  no C-MOVE. `medstream enable hide-done-exams` (off by default) takes orders
-  whose exam was reported completed off the worklist.
+  no C-MOVE.
+- Exam reports (MPPS) from an imaging device show as `exam=` at the end of
+  each order in `medical hl7 orders`. `medstream enable hide-done-exams`
+  (off by default) also takes completed ones off the worklist.
 
 ## IEEE 11073
 
 - ISO/IEEE 11073 PHD personal health device exchange (AARQ, AARE, RLRQ,
-  RLRE, PRST).
+  RLRE, PRST); manager on port 11073, TLS.
 
 ## Monitoring screens
 

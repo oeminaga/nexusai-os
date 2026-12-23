@@ -530,7 +530,7 @@ _REGISTRY = Registry()
 
 # ─── Dedup (keyword-overlap Jaccard score) ─────────────────────────────────
 
-# A plain set, not frozenset: the port builds MICROPY_PY_BUILTINS_FROZENSET=0,
+# A plain set, not frozenset: the port was built with MICROPY_PY_BUILTINS_FROZENSET=0,
 # so frozenset() was a module-level NameError that made agent_os unimportable
 # (hidden until 2026-11-03 behind its missing mp_import_stat entry).
 _STOPWORDS = set((
@@ -734,8 +734,8 @@ class ToolHandle:
     def __init__(self, entry, source):
         self.entry = entry
         self.source = source
-        # Plain attributes, not @property: the port builds
-        # MICROPY_PY_BUILTINS_PROPERTY=0, so the decorator was a NameError at
+        # Plain attributes, not @property: the port was built with
+        # MICROPY_PY_BUILTINS_PROPERTY=0 until 2026-12-22, so the decorator was a NameError at
         # class-definition time (agent_os unimportable; found 2026-11-03).
         self.name = entry["name"]
         self.description = entry.get("intent", "")

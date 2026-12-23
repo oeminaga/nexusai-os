@@ -113,7 +113,7 @@ def open():
 def kept(resource_type, resource_id=None, query=""):
     """One kept resource (dict; None when there is none), or without an id a
     searchset Bundle, e.g. kept("Observation", query="code=8867-4").
-    Numbers are str: a device float would round a value."""
+    Numbers are str, as in remote_read()."""
     import json
     import medchan
     path = "/fhir/" + resource_type
@@ -128,3 +128,48 @@ def kept(resource_type, resource_id=None, query=""):
         medchan.records(raw)
         raise ValueError("unreadable answer")
     return json.loads(str(raw, "utf-8"))
+
+
+# ── A hospital's FHIR server (2026-12-23) ───────────────────────────────────
+#
+# Read-only.  An administrator enters the server (`medical remote add fhir`)
+# and switches remote reading on; an agent-started script is always refused
+# (OSError EPERM).  The kernel signs in, checks the server's certificate and
+# refuses an answer about another patient.  Failures raise ValueError(reason).
+#
+# Every number in an answer is a str with the characters the server sent
+# ("4.10"): a device float has about seven digits.  Use float() to compute.
+
+def _remote(server, words, params):
+    import json
+    import medchan
+    raw = medchan.proto_remote(medchan.REMOTE_FHIR, server, words, params)
+    if not raw:
+        return None
+    if raw[:1] != b"{":
+        medchan.records(raw)
+        raise ValueError("unreadable answer")
+    return json.loads(str(raw, "utf-8"))
+
+
+def remote_read(server, resource_type, resource_id):
+    """One Patient, Encounter, Observation or ServiceRequest (dict)."""
+    return _remote(server, ["read", resource_type, resource_id], {})
+
+
+def remote_search(server, resource_type, params):
+    """One page of a search: the searchset Bundle (dict).
+
+    params -- dict, e.g. {"patient": "p1", "code": "8867-4"}; a list value
+              repeats a date parameter (["ge2026-01-01", "le2026-01-31"]).
+              Everything but Patient needs "patient" or "_id".
+    """
+    return _remote(server, ["search", resource_type], params)
+
+
+def remote_next(server):
+    """The next page of the last search a script made there, or None.
+
+    None too after a search that failed: ask again, do not go on.
+    """
+    return _remote(server, ["next"], {})

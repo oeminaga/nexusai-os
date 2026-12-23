@@ -21,7 +21,7 @@ try:
 except ImportError:
     print("pip install gguf"); sys.exit(1)
 
-GGUF_PATH = pathlib.Path("/path/to/nexusai-os/.state/models/gemma-2-2b-it-Q4_K_M.gguf")
+GGUF_PATH = pathlib.Path(__file__).resolve().parents[1] / ".state/models/gemma-2-2b-it-Q4_K_M.gguf"
 
 EPS = 1e-6
 ATTN_SOFTCAP = 50.0

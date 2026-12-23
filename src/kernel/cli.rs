@@ -1008,8 +1008,7 @@ fn loop_bench_line(
     // has no author for a request the router cannot plan alone (and once
     // hung the console past Ctrl-C).
     if plan_author_now() == PlanAuthorNow::Router
-        && kernel::agent_registry::direct_plan_manifest(request, CONSOLE_PLAN_EXPANDED_MAX_STEPS)
-            .is_none()
+        && console_direct_plan(request, CONSOLE_PLAN_EXPANDED_MAX_STEPS).is_none()
     {
         return LoopBenchLine::Refused("no-author");
     }
@@ -3765,6 +3764,7 @@ const LLM_SUBCOMMANDS: &[&[u8]] = &[
     b"q2s-selftest",
     b"q3s-selftest",
     b"q8-selftest",
+    b"ternary-selftest",
     // 2026-11-08: MoE-model NPU routing gate (default off — unvalidated
     // MoE shapes produced garbage on the board).
     b"moe-npu",
@@ -8628,25 +8628,8 @@ fn log_show_tail(uart: &mut drivers::uart::Uart, path: &str, max_lines: usize) {
         uart.write_line("log: read failed");
         return;
     };
-    // Collect line start offsets, then print the last `max_lines`.
-    let mut starts = [0usize; 256];
-    let mut count = 0usize;
-    let mut i = 0usize;
-    while i < n && count < starts.len() {
-        starts[count] = i;
-        count += 1;
-        while i < n && buf[i] != b'\n' {
-            i += 1;
-        }
-        i += 1; // past '\n'
-    }
-    let skip = count.saturating_sub(max_lines);
-    for &start in starts.iter().skip(skip).take(max_lines) {
-        let mut end = start;
-        while end < n && buf[end] != b'\n' {
-            end += 1;
-        }
-        let line = &buf[start..end];
+    let start = kernel::console_line::tail_offset(&buf[..n], max_lines);
+    for line in buf[start..n].split(|&b| b == b'\n') {
         if !line.is_empty() {
             write_line_bytes(uart, line);
         }
@@ -12453,11 +12436,20 @@ fn spell_corrections(prompt: &[u8]) -> alloc::vec::Vec<kernel::answer_policy::Co
     if guard.as_ref().map(|(k, _)| *k) != Some(key) {
         let mut words: alloc::vec::Vec<(u32, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
         kernel::llm_engine::for_each_vocab_word(|id, w| words.push((id, w.to_vec())));
+        // Signal names too: `nibp` was offered as "nib" (2026-12-22).
+        let _ = kernel::vitals::ensure_lexicon();
+        let medical =
+            kernel::vitals::with_lexicon(kernel::medical_intent::known_words).unwrap_or_default();
         let lex = kernel::answer_policy::Lexicon::build(
             words.iter().map(|(id, w)| (*id, w.as_slice())).chain(
                 kernel::answer_policy::supplement_words(include_str!(
                     "../../assets/answer_policy_words.txt"
-                )),
+                ))
+                .chain(
+                    medical
+                        .iter()
+                        .map(|w| (kernel::answer_policy::SUPPLEMENT_RANK, w.as_bytes())),
+                ),
             ),
         );
         *guard = Some((key, lex));
@@ -12713,6 +12705,17 @@ fn append_chat_turn(
                 out.push_str("<|assistant|>");
             }
         }
+        // BitNet b1.58 2B4T (arch 8, 2026-12-23): bare role names, every
+        // turn closed by `<|eot_id|>`, the generation prompt ends in a space.
+        8 => {
+            out.push_str("User: ");
+            out.push_str(user.trim());
+            out.push_str("<|eot_id|>Assistant: ");
+            if let Some(reply) = assistant {
+                out.push_str(reply.trim());
+                out.push_str("<|eot_id|>");
+            }
+        }
         // Llama 3.x (HF-BPE tokenizer disambiguates from TinyLlama)
         1 if tokenizer_kind == 4 => {
             out.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
@@ -12768,6 +12771,12 @@ fn append_chat_system(
             out.push_str("<|im_start|>system\n");
             out.push_str(sys);
             out.push_str("<|im_end|>\n");
+        }
+        // BitNet b1.58 (arch 8); `generate()` inserts the BOS.
+        8 => {
+            out.push_str("System: ");
+            out.push_str(sys);
+            out.push_str("<|eot_id|>");
         }
         // Llama 3.x
         1 if tokenizer_kind == 4 => {
@@ -15332,7 +15341,11 @@ fn classify_console_input(input: &[u8]) -> ConsoleDispatch<'_> {
         return ConsoleDispatch::Chat(trimmed);
     }
 
-    if !is_known_command_name(name) && guided_workflow_request_kind(trimmed).is_some() {
+    if !is_known_command_name(name)
+        && (guided_workflow_request_kind(trimmed).is_some()
+            || (kernel::console_predicates::state_question(trimmed)
+                && kernel::console_predicates::mentions_medical_link(trimmed)))
+    {
         return ConsoleDispatch::Chat(trimmed);
     }
 
@@ -16794,35 +16807,21 @@ fn guided_workflow_request_kind(prompt: &[u8]) -> Option<GuidedToolKind> {
     if guided_monitoring_request(prompt) {
         return Some(GuidedToolKind::Monitoring);
     }
-    if prompt_has_any(
-        prompt,
-        &[
-            b"fhir",
-            b"hl7",
-            b"mllp",
-            b"dicom",
-            b"ieee11073",
-            b"ieee 11073",
-            b"medical device",
-            b"smart on fhir",
-            b"clinical",
-            b"pacs",
-            b"adt",
-            b"oru",
-        ],
-    ) && (guided_configure_intent(prompt)
-        || prompt_has_any(
-            prompt,
-            &[
-                b"connect",
-                b"send",
-                b"post",
-                b"receive",
-                b"query",
-                b"transmit",
-                b"relay",
-            ],
-        ))
+    if kernel::console_predicates::mentions_medical_link(prompt)
+        && !kernel::console_predicates::state_question(prompt)
+        && (guided_configure_intent(prompt)
+            || prompt_has_any(
+                prompt,
+                &[
+                    b"connect",
+                    b"send",
+                    b"post",
+                    b"receive",
+                    b"query",
+                    b"transmit",
+                    b"relay",
+                ],
+            ))
     {
         return Some(GuidedToolKind::MedicalDevice);
     }
@@ -22239,6 +22238,7 @@ fn chat_scaffold(
             "<|im_end|>\n<|im_start|>user\n",
             "<|im_end|>\n<|im_start|>assistant\n",
         ),
+        8 => ("System: ", "<|eot_id|>User: ", "<|eot_id|>Assistant: "),
         1 if tokenizer_kind == 4 => (
             "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n",
             "<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n",
@@ -25361,6 +25361,13 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         return ConsoleDelegationTier::Staged;
     }
 
+    // Owner decision 2026-12-22: the agent may read the SSH server's state
+    // (running, port, session count, password on/off - no user, no address).
+    // Every other `sshd` verb stays Full below.
+    if name == b"sshd" && args == b"status" {
+        return ConsoleDelegationTier::Advisory;
+    }
+
     if name == b"watch"
         || name == b"reboot"
         || name == b"shutdown"
@@ -25392,6 +25399,7 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
             || subcmd == b"q2s-selftest"
             || subcmd == b"q3s-selftest"
             || subcmd == b"q8-selftest"
+            || subcmd == b"ternary-selftest"
             || subcmd == b"npu-validate"
         {
             return ConsoleDelegationTier::Advisory;
@@ -27349,6 +27357,13 @@ fn handle_console_chat_turn(prompt: &[u8], uart: &mut drivers::uart::Uart, state
         return;
     }
 
+    if let Ok(p) = core::str::from_utf8(prompt) {
+        if console_try_medical_question(p, uart, state)
+            || console_try_device_question(p, uart, state)
+        {
+            return;
+        }
+    }
     if kernel::console_predicates::sensor_connect_request(prompt) {
         uart.write_line("console: connecting a sensor -> starting the sensor wizard");
         note_agent_action(now, "console-chat", true, "sensor-wizard");
@@ -28741,6 +28756,11 @@ fn handle_console_chat_turn(prompt: &[u8], uart: &mut drivers::uart::Uart, state
     // is pure byte-scanning) before any engine-lock state checks; a
     // selected-but-unloaded model counts as reachable because the plan
     // glue lazy-loads it (`console_plan_local_ready`).
+    if let Ok(prompt_str) = core::str::from_utf8(prompt) {
+        if console_try_vitals_request(prompt_str, uart, state, now) {
+            return;
+        }
+    }
     if console_plan_dag_candidate(prompt) {
         if let Ok(prompt_str) = core::str::from_utf8(prompt) {
             if console_try_direct_plan(prompt_str, uart, state, now) {
@@ -30155,9 +30175,7 @@ fn build_routed_plan_prompt(
     // step per request clause that names a tool, the same clause ranking
     // the completion uses.  Set AFTER `set_current`, which is what clears it.
     if agent_plan_minsteps() {
-        kernel::agent_router::set_plan_min_steps(
-            kernel::agent_registry::clause_steps(request).len(),
-        );
+        kernel::agent_router::set_plan_min_steps(console_clause_steps(request).len());
     }
     // Per-step tool pins (`agent plan-constrain pin`, 2026-12-18): the
     // actions the router settled, aligned with the numbered action list the
@@ -31426,6 +31444,12 @@ fn console_plan_attempt(
     let mut span = match console_plan_decision(reply, &mut repair_buf, &mut deep_buf) {
         (kernel::agent_plan::PlanDecision::Malformed, _) => return malformed("malformed"),
         (kernel::agent_plan::PlanDecision::Answer(text), _) => {
+            // A copied form is no answer: `malformed` lets the request's own
+            // clauses plan the step (`console_plan_clause_complete`).
+            let text = kernel::agent_plan::strip_answer_form(text, &prompt);
+            if text.is_empty() {
+                return malformed("malformed");
+            }
             return PlanAttempt::Done(PlanTurn::Answer(text.into()));
         }
         (kernel::agent_plan::PlanDecision::Plan(span), repaired) => {
@@ -31675,7 +31699,7 @@ fn console_plan_turn(
         // in with its own vetted steps (2026-11-20), so a complex request a
         // skill covers is planned by that skill, not by a model.
         if let Some((manifest, labels)) =
-            kernel::agent_registry::direct_plan_manifest(request, CONSOLE_PLAN_EXPANDED_MAX_STEPS)
+            console_direct_plan(request, CONSOLE_PLAN_EXPANDED_MAX_STEPS)
         {
             let mut line =
                 alloc::string::String::from("console: planned from the request (no model):");
@@ -31861,6 +31885,94 @@ fn console_plan_turn_single(
     console_plan_clause_complete(request, turn, uart)
 }
 
+/// The vitals tools whose argument may be the operator's own clause.
+fn vitals_takes_words(name: &str) -> bool {
+    matches!(name, "vitals_sim" | "vitals_show")
+}
+
+/// A vitals step in its short form (`vitals_show show the heart rate` ->
+/// `vitals_show hr`), `None` when its argument is not understood whole
+/// (2026-12-22).  Every other step comes back as written.
+fn vitals_short_cmd(cmd: &str) -> Option<alloc::string::String> {
+    let (head, arg) = cmd.split_once(' ').unwrap_or((cmd, ""));
+    if !vitals_takes_words(head) {
+        return Some(alloc::string::String::from(cmd));
+    }
+    if kernel::vitals::ensure_lexicon().is_err() {
+        return None;
+    }
+    let names = kernel::vitals::scenario_names();
+    let arg = kernel::vitals::with_lexicon(|lex, cat| {
+        if head == "vitals_sim" {
+            kernel::medical_intent::sim_request(arg, &names, lex)
+        } else {
+            kernel::medical_intent::resolve_signal(arg, lex, cat)
+        }
+    })
+    .flatten()?;
+    Some(alloc::format!("{head} {arg}"))
+}
+
+/// `agent_registry::clause_steps` without the vitals steps the console would
+/// not understand: a question about the simulator never becomes a command.
+fn console_clause_steps(
+    request: &str,
+) -> alloc::vec::Vec<(alloc::string::String, alloc::string::String)> {
+    kernel::agent_registry::clause_steps(request)
+        .into_iter()
+        .filter_map(|(name, cmd)| Some((name, vitals_short_cmd(&cmd)?)))
+        .collect()
+}
+
+/// `agent_registry::direct_plan_manifest` under the same rule: one vitals
+/// clause that is not understood sends the whole request to the model.
+fn console_direct_plan(
+    request: &str,
+    max_steps: usize,
+) -> Option<(
+    kernel::taskgraph::DagManifest,
+    alloc::vec::Vec<alloc::string::String>,
+)> {
+    let (mut manifest, labels) = kernel::agent_registry::direct_plan_manifest(request, max_steps)?;
+    for step in &mut manifest.steps {
+        step.cmd = vitals_short_cmd(&step.cmd)?;
+    }
+    Some((manifest, labels))
+}
+
+/// Name of a plan made from the request's clauses because the model's reply
+/// was unusable: no model chose its steps.
+const CLAUSE_PLAN_NAME: &str = "clause-plan";
+
+/// A garbled vitals argument in a model's plan is replaced by the operator's
+/// own clause for that tool, or left to be refused.
+fn repair_vitals_steps(
+    request: &str,
+    manifest: &mut kernel::taskgraph::DagManifest,
+    uart: &mut drivers::uart::Uart,
+) {
+    let mut at = alloc::vec::Vec::new();
+    let mut plan = alloc::vec::Vec::new();
+    for (i, s) in manifest.steps.iter().enumerate() {
+        let (head, arg) = s.cmd.split_once(' ').unwrap_or((s.cmd.as_str(), ""));
+        let head = head.replace('-', "_");
+        if vitals_takes_words(&head) {
+            let short = vitals_short_cmd(&alloc::format!("{head} {arg}"));
+            at.push(i);
+            plan.push((head, short));
+        }
+    }
+    for (k, cmd) in
+        kernel::medical_intent::repair_from_request(&plan, &console_clause_steps(request))
+    {
+        PLAN_CLAUSE_ASSISTED.store(true, AtomicOrdering::Relaxed);
+        uart.write_line(&alloc::format!(
+            "console: plan step not understood; from the request instead: {cmd}"
+        ));
+        manifest.steps[at[k]].cmd = cmd;
+    }
+}
+
 /// Clause-router completion (2026-10-16, board `agent plan bench` 5/10): a
 /// small planner often plans only some of the actions a multi-action request
 /// names ("X then Y"), or emits an unusable envelope.  Each request clause
@@ -31877,9 +31989,7 @@ fn console_plan_clause_complete(
     turn: PlanTurn,
     uart: &mut drivers::uart::Uart,
 ) -> PlanTurn {
-    let norm = |s: &str| -> alloc::string::String {
-        s.chars().map(|c| if c == '-' { '_' } else { c }).collect()
-    };
+    let norm = |s: &str| s.replace('-', "_");
     match turn {
         PlanTurn::Plan {
             mut manifest,
@@ -31891,20 +32001,40 @@ fn console_plan_clause_complete(
                 .iter()
                 .map(|s| norm(s.cmd.split_whitespace().next().unwrap_or("")))
                 .collect();
+            repair_vitals_steps(request, &mut manifest, uart);
+            // The vitals steps of the plan in their short form, `None` for one
+            // whose argument is not understood: a second reading is added
+            // only when it is certain the plan does not have it.
+            let vitals: alloc::vec::Vec<Option<alloc::string::String>> = manifest
+                .steps
+                .iter()
+                .filter(|s| vitals_takes_words(&norm(s.cmd.split(' ').next().unwrap_or(""))))
+                .map(|s| vitals_short_cmd(&s.cmd))
+                .collect();
             let mut added = alloc::string::String::new();
             // 2026-11-19: `clause_steps` also yields `"<tool> <clause>"` for
             // a tool whose manifest sets `clause_arg` (search-style tools),
             // so an omitted RAG or handbook query is completed with the
             // operator's own words instead of being dropped.
-            for (name, cmd) in kernel::agent_registry::clause_steps(request) {
+            for (name, cmd) in console_clause_steps(request) {
                 if manifest.steps.len() >= CONSOLE_PLAN_MAX_STEPS {
                     break;
                 }
-                if have.contains(&name) {
+                if have.contains(&name)
+                    && (!vitals_takes_words(&name)
+                        || vitals
+                            .iter()
+                            .any(|v| v.as_deref().is_none_or(|v| v == cmd.as_str())))
+                {
                     continue;
                 }
+                let n = manifest.steps.len();
+                let mut id = alloc::format!("run_{name}");
+                if manifest.steps.iter().any(|s| s.id == id) {
+                    id = alloc::format!("run_{name}_{n}");
+                }
                 manifest.steps.push(kernel::taskgraph::DagStep {
-                    id: alloc::format!("run_{name}"),
+                    id,
                     cmd,
                     retries: 0,
                     needs: alloc::vec::Vec::new(),
@@ -31935,16 +32065,21 @@ fn console_plan_clause_complete(
                 "malformed" | "parse-error" | "plan-error" | "skill-error"
             ) =>
         {
-            let names = kernel::agent_registry::clause_tool_names(request);
-            if names.is_empty() {
+            // With arguments since 2026-12-22: a reply lost to `skill-error`
+            // for "start the hypotension patient simulator then show the
+            // nibp signal" had nothing to fall back to.
+            let steps = console_clause_steps(request);
+            if steps.is_empty() {
                 return PlanTurn::Malformed(reason);
             }
-            let steps: alloc::vec::Vec<kernel::taskgraph::DagStep> = names
+            let names: alloc::vec::Vec<&str> = steps.iter().map(|(n, _)| n.as_str()).collect();
+            let steps: alloc::vec::Vec<kernel::taskgraph::DagStep> = steps
                 .iter()
                 .take(CONSOLE_PLAN_MAX_STEPS)
-                .map(|n| kernel::taskgraph::DagStep {
-                    id: alloc::format!("run_{n}"),
-                    cmd: n.clone(),
+                .enumerate()
+                .map(|(i, (n, cmd))| kernel::taskgraph::DagStep {
+                    id: alloc::format!("run_{n}_{}", i + 1),
+                    cmd: cmd.clone(),
                     retries: 0,
                     needs: alloc::vec::Vec::new(),
                     expect: None,
@@ -31957,7 +32092,7 @@ fn console_plan_clause_complete(
             ));
             PlanTurn::Plan {
                 manifest: kernel::taskgraph::DagManifest {
-                    name: alloc::string::String::from("clause-plan"),
+                    name: alloc::string::String::from(CLAUSE_PLAN_NAME),
                     steps,
                 },
                 route: kernel::agent_router::RouteSet::default(),
@@ -32525,18 +32660,85 @@ fn console_plan_synthesize(
             output: output.as_deref(),
         })
         .collect();
+    let steps = plan_summary::latest(&steps);
     let request = clean(prompt_str);
-    if plan_summary::asks_about_unshown(&request, &steps) {
-        uart.write_line("\x1b[2mno answer: the output above does not name what was asked\x1b[0m");
-        if !compact {
-            console_plan_print_outcomes_fallback(uart, outcomes);
+
+    // One model call per question part, each over its own command's output.
+    let clauses = kernel::agent_router::split_clauses(&request);
+    let parts = plan_summary::question_parts(&clauses).unwrap_or_else(|| alloc::vec![&request]);
+    let mut labelled = false;
+    let mut unanswered = None;
+    for part in parts {
+        let own = if part == request {
+            steps.clone()
+        } else {
+            let head = kernel::agent_registry::clause_command_head(part);
+            plan_summary::steps_for(head.as_deref(), &steps)
+        };
+        match console_plan_answer(part, &own, uart, state, now) {
+            PlanAnswer::Text(text) => {
+                if !labelled {
+                    // A small model's reading of the rows above, which stay
+                    // the record (board 2026-11-02: it called a passed step
+                    // "skipped").
+                    uart.write_line(
+                        "\x1b[2manswer (model-written; check it against the output above)\x1b[0m",
+                    );
+                    labelled = true;
+                }
+                write_answer_body_paged(uart, text.as_bytes(), b"\x1b[96m");
+            }
+            PlanAnswer::Dropped(why) => {
+                // Named by command, not by the request's words.
+                let from = own
+                    .iter()
+                    .map(|s| s.cmd)
+                    .collect::<alloc::vec::Vec<_>>()
+                    .join(", ");
+                uart.write_line(&alloc::format!(
+                    "\x1b[2mno answer from {from}: {why}; the output above is the answer\x1b[0m"
+                ));
+                unanswered.get_or_insert(RunSummary::Rejected);
+            }
+            PlanAnswer::NoModel => {
+                if compact {
+                    uart.write_line("\x1b[2msummary unavailable\x1b[0m");
+                }
+                unanswered = Some(RunSummary::Missing);
+                break;
+            }
         }
-        run.summary = RunSummary::Rejected;
-        return;
+    }
+    if unanswered.is_some() && !compact {
+        console_plan_print_outcomes_fallback(uart, outcomes);
+    }
+    run.summary = unanswered.unwrap_or(RunSummary::Ok);
+}
+
+/// What came of one question part.
+enum PlanAnswer {
+    Text(alloc::string::String),
+    /// The reply, or the question itself, did not pass `plan_summary`.
+    Dropped(&'static str),
+    /// No model reachable, a failed or cancelled infer, or an empty reply.
+    NoModel,
+}
+
+/// One model call for `question` over `steps`, checked, nothing printed.
+fn console_plan_answer(
+    question: &str,
+    steps: &[kernel::plan_summary::Step<'_>],
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> PlanAnswer {
+    use kernel::plan_summary;
+
+    if plan_summary::asks_about_unshown(question, steps) {
+        return PlanAnswer::Dropped("it does not name what was asked");
     }
     let mut prompt = alloc::string::String::new();
-    plan_summary::build_prompt(&request, &steps, &mut prompt);
-
+    plan_summary::build_prompt(question, steps, &mut prompt);
     let mut synth_out = [0u8; CLI_CHAT_LLM_OUTPUT_MAX];
     let synth_timer = drivers::timer::Timer::new();
     let synth_start = synth_timer.ticks();
@@ -32563,37 +32765,13 @@ fn console_plan_synthesize(
             / synth_timer.freq_hz().max(1);
         uart.write_line(&alloc::format!("console: plan phase -> synthesis {ms} ms"));
     }
-
     let Some(reply) = reply.filter(|t| !t.trim().is_empty()) else {
-        run.summary = RunSummary::Missing;
-        if compact {
-            uart.write_line("\x1b[2msummary unavailable\x1b[0m");
-        } else {
-            console_plan_print_outcomes_fallback(uart, outcomes);
-        }
-        return;
+        return PlanAnswer::NoModel;
     };
     let cut = kernel::console_view::reply_looks_cut(reply);
-    match plan_summary::check(reply, &request, &steps, cut) {
-        Ok(text) => {
-            // A small model's reading of the rows above, which stay the
-            // record (board 2026-11-02: it called a passed step "skipped").
-            uart.write_line(
-                "\x1b[2manswer (model-written; check it against the output above)\x1b[0m",
-            );
-            write_answer_body_paged(uart, text.as_bytes(), b"\x1b[96m");
-            run.summary = RunSummary::Ok;
-        }
-        Err(why) => {
-            uart.write_line(&alloc::format!(
-                "\x1b[2mno summary: the model's text was dropped ({}); the output above is the answer\x1b[0m",
-                why.label()
-            ));
-            if !compact {
-                console_plan_print_outcomes_fallback(uart, outcomes);
-            }
-            run.summary = RunSummary::Rejected;
-        }
+    match plan_summary::check(reply, question, steps, cut) {
+        Ok(text) => PlanAnswer::Text(text.into()),
+        Err(why) => PlanAnswer::Dropped(why.label()),
     }
 }
 
@@ -32636,6 +32814,137 @@ fn console_try_direct_plan(
     }
     note_agent_action(now, "agent-plan", true, "direct-route");
     console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, false)
+}
+
+/// Vitals in the operator's own words (2026-12-22): "what is the heart rate
+/// of the patient right now" was answered by plain chat ("I don't have
+/// access"), and "stop the patient simulator" was acknowledged without
+/// stopping anything, because the plan gate knows neither.  Every clause must
+/// be wholly a vitals request (`medical_intent::vitals_clause`); the steps
+/// take the plan path's render and per-step authorization.  No model.
+fn console_try_vitals_request(
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    now: u64,
+) -> bool {
+    if state.dag_run_active || kernel::vitals::ensure_lexicon().is_err() {
+        return false;
+    }
+    let names = kernel::vitals::scenario_names();
+    let cmds: Option<alloc::vec::Vec<alloc::string::String>> =
+        kernel::vitals::with_lexicon(|lex, cat| {
+            kernel::agent_router::split_clauses(prompt_str)
+                .into_iter()
+                .map(|c| kernel::medical_intent::vitals_clause(c, &names, lex, cat))
+                .collect()
+        })
+        .flatten();
+    let Some(cmds) = cmds.filter(|c| (1..=CONSOLE_PLAN_MAX_STEPS).contains(&c.len())) else {
+        return false;
+    };
+    // In the order asked, and none after a failed one: a reading behind a
+    // refused simulator start is not the one that was asked for.
+    let steps = cmds
+        .into_iter()
+        .enumerate()
+        .map(|(i, cmd)| kernel::taskgraph::DagStep {
+            id: alloc::format!("v{}", i + 1),
+            cmd,
+            retries: 0,
+            needs: if i == 0 {
+                alloc::vec::Vec::new()
+            } else {
+                alloc::vec![(i - 1) as u32]
+            },
+            expect: None,
+        })
+        .collect();
+    let manifest = kernel::taskgraph::DagManifest {
+        name: alloc::string::String::from("vitals"),
+        steps,
+    };
+    note_agent_action(now, "agent-plan", true, "vitals-route");
+    console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, false)
+}
+
+/// "are any medical devices connected", "did the scanner send any dicom
+/// images" (2026-12-22): a state question whose every step the router knows
+/// (`console_direct_plan`) and which only reads medical state, by tool
+/// data: tag `medical`, tier advisory.  Answered from the device, never from
+/// a model's guess, and before the connect-a-device dialogues.
+fn console_try_medical_question(
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) -> bool {
+    if state.dag_run_active || !kernel::console_predicates::state_question(prompt_str.as_bytes()) {
+        return false;
+    }
+    let Some((manifest, _)) = console_direct_plan(prompt_str, CONSOLE_PLAN_MAX_STEPS) else {
+        return false;
+    };
+    let reads_medical_state = manifest.steps.iter().all(|s| {
+        let name = s.cmd.split_whitespace().next().unwrap_or("");
+        // `vitals_short_cmd` writes the short form of the vitals tools.
+        kernel::agent_registry::find_tool(name).is_some_and(|t| {
+            t.tier == kernel::agent_manifest::ToolTier::Advisory
+                && t.tags.iter().any(|g| g == "medical")
+        })
+    });
+    if !reads_medical_state {
+        return false;
+    }
+    let now = crate::arch::aarch64::counter_value();
+    note_agent_action(now, "agent-plan", true, "medical-question");
+    console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, false)
+}
+
+/// "is the wifi connected", "is encryption at rest active on this device"
+/// (2026-12-22): a typed question about this device went to the handbook or
+/// to a model that cannot see the device, because the plan gate wants a verb
+/// or two topics.  When read-only tools certainly answer every part
+/// (`agent_registry::question_tools`), they run as one plan without a
+/// planner; the checked answer follows when a model is loaded.
+fn console_try_device_question(
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) -> bool {
+    if state.dag_run_active || !kernel::console_predicates::device_question(prompt_str.as_bytes()) {
+        return false;
+    }
+    let Some(tools) = kernel::agent_registry::question_tools(prompt_str)
+        .filter(|t| t.len() <= CONSOLE_PLAN_MAX_STEPS)
+    else {
+        return false;
+    };
+    // The delegation table decides, not the manifest's own tier.
+    if tools.iter().any(|t| {
+        loop_rendered_step(t)
+            .is_none_or(|cmd| loop_step_tier(cmd.as_bytes()) != kernel::agent_loop::Tier::Advisory)
+    }) {
+        return false;
+    }
+    let steps = tools
+        .into_iter()
+        .map(|t| kernel::taskgraph::DagStep {
+            id: t.clone(),
+            cmd: t,
+            retries: 0,
+            needs: alloc::vec::Vec::new(),
+            expect: None,
+        })
+        .collect();
+    let manifest = kernel::taskgraph::DagManifest {
+        name: alloc::string::String::from("question"),
+        steps,
+    };
+    let now = crate::arch::aarch64::counter_value();
+    note_agent_action(now, "agent-plan", true, "device-question");
+    let done = console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, true);
+    kernel::screensaver::record_activity();
+    done
 }
 
 /// Entry point for the plan-DAG glue: runs the routed plan turn
@@ -33101,7 +33410,14 @@ fn console_loop_rounds(
                 retried,
             } => (manifest, route, retried),
             PlanTurn::Answer(text) => {
-                console_plan_turn_report(PlanTurn::Answer(text), &request, uart, state, now);
+                // After steps ran, the answer is the checked one written
+                // from their output at the end (`console_plan_synthesize`);
+                // the author's own text is unchecked (QEMU 2026-12-22:
+                // "Follow the steps to determine if encryption at rest is
+                // active").  With that answer switched off it is all there is.
+                if st.steps_run() == 0 || !agent_plan_synthesis_enabled() {
+                    console_plan_turn_report(PlanTurn::Answer(text), &request, uart, state, now);
+                }
                 match al::after_proposal(&st, 0, true) {
                     Some(stop) => break stop,
                     None => continue,
@@ -33147,10 +33463,18 @@ fn console_loop_rounds(
             .zip(&manifest.steps)
             .map(|(r, s)| r.as_deref().unwrap_or(s.cmd.as_str()))
             .collect();
+        // The router's read-only pick for a one-part request runs before
+        // the model's (2026-12-22, `agent_registry::request_match`).
+        let matched = kernel::agent_registry::request_match(&request)
+            .map(|(head, _)| head)
+            .filter(|head| loop_step_tier(head.as_bytes()) == Tier::Advisory);
         let keep = if st.mode == Mode::Step {
             let needs: alloc::vec::Vec<&[u32]> =
                 manifest.steps.iter().map(|s| s.needs.as_slice()).collect();
             let mut k = al::step_remaining(&st.records, &cmds, &needs);
+            if let Some(head) = &matched {
+                al::match_first(&mut k, &cmds, &st.records, head);
+            }
             k.truncate(1);
             k
         } else {
@@ -33214,6 +33538,22 @@ fn console_loop_rounds(
                 u16::from(st.steps_run()) + 1,
                 st.budget.steps
             ));
+            // Before the step runs, and before a hold asks for its `yes`.
+            let needs: alloc::vec::Vec<&[u32]> =
+                manifest.steps.iter().map(|s| s.needs.as_slice()).collect();
+            let why = al::step_reason(
+                &st.records,
+                &cmds,
+                &needs,
+                keep[0],
+                &kernel::agent_registry::settled_action_heads(&request),
+                !trace.direct
+                    && manifest.name != CLAUSE_PLAN_NAME
+                    && !matched
+                        .as_deref()
+                        .is_some_and(|h| kernel::loop_bench::command_hits(cmds[keep[0]], h)),
+            );
+            uart.write_line(&alloc::format!("console: why: {why}"));
         }
         console_plan_turn_banner(&kept, &route, retried, &trace, uart, now);
         let rerun_hold = al::may_hold_rerun(&st);
@@ -33270,10 +33610,14 @@ fn console_loop_absorb(
     if st.mode == kernel::agent_loop::Mode::Step
         && matches!(stop, None | Some(kernel::agent_loop::Stop::Budget(_)))
         && kernel::agent_loop::last_round_clean(st)
-        && kernel::loop_bench::every_action_settled(
+        && (kernel::loop_bench::every_action_settled(
             &kernel::agent_registry::settled_action_heads(&st.request),
             &st.records,
-        )
+        ) || kernel::agent_registry::request_match(&st.request).is_some_and(
+            |(head, strong)| {
+                strong && kernel::agent_loop::match_answered(&st.request, &st.records, &head)
+            },
+        ))
     {
         return Some(kernel::agent_loop::Stop::Answered);
     }
@@ -34315,10 +34659,10 @@ fn print_fs_name(uart: &mut drivers::uart::Uart, entry: &kernel::fs::DirListEntr
     write_line_bytes(uart, &entry.name[..name_len]);
 }
 
-/// Unix `ls -l` line: `drwxr-xr-x  1 root root      4096  03:22  name`.
+/// Unix `ls -l` line: `drwxr-xr-x  1 root root  4096 2026-12-22 16:03 name`.
 /// Owner/group are "root" — the OS is single-user; the medical device
-/// identity is device-level, not per-file. Time is uptime-based (files
-/// touched since boot); replayed files show `--:--` (no RTC — see fs).
+/// identity is device-level, not per-file.  The date is UTC, saved with the
+/// file at its last content change; `-` when the clock was not set then.
 fn print_fs_entry_long(uart: &mut drivers::uart::Uart, entry: &kernel::fs::DirListEntry) {
     const BITS: [(usize, u16); 9] = [
         (1, 0o400),
@@ -34361,35 +34705,13 @@ fn print_fs_entry_long(uart: &mut drivers::uart::Uart, entry: &kernel::fs::DirLi
     }
     write_u64(uart, size);
     uart.write_byte(b' ');
-    // mtime: uptime-based; `--:--` when unknown (replayed/pre-tracking).
-    let m = entry.mtime_secs;
-    if m == 0 {
-        uart.write(b" --:-- ");
+    if entry.mtime_unix == 0 {
+        uart.write(b"               - ");
     } else {
-        let hh = (m / 3600) % 24;
-        let mm = (m / 60) % 60;
-        let days = m / 86_400;
-        let mut tb = [0u8; 16];
-        let day_prefix: &[u8] = if days > 0 {
-            tb[0] = b'+';
-            let mut n = days;
-            let mut i = 1;
-            while n > 0 {
-                tb[i] = b'0' + (n % 10) as u8;
-                n /= 10;
-                i += 1;
-            }
-            tb[i] = b'd';
-            &tb[..=i]
-        } else {
-            b""
-        };
-        uart.write(day_prefix);
-        uart.write_byte(b'0' + (hh / 10) as u8);
-        uart.write_byte(b'0' + (hh % 10) as u8);
-        uart.write_byte(b':');
-        uart.write_byte(b'0' + (mm / 10) as u8);
-        uart.write_byte(b'0' + (mm % 10) as u8);
+        let iso = kernel::time_civil::iso8601_utc(u64::from(entry.mtime_unix));
+        uart.write(&iso[..10]);
+        uart.write_byte(b' ');
+        uart.write(&iso[11..16]);
         uart.write_byte(b' ');
     }
     let name_len = entry.name_len as usize;
@@ -45839,6 +46161,22 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
         return;
     }
 
+    if subcmd == b"ternary-selftest" {
+        // Ternary kernels (2026-12-23): the kernel this CPU uses against the
+        // scalar reference bit for bit, and against an f32 dot.
+        #[cfg(target_arch = "aarch64")]
+        let use_sdot = kernel::cpufeatures::has_dotprod();
+        #[cfg(not(target_arch = "aarch64"))]
+        let use_sdot = false;
+        let (micros, passed) = kernel::llm_ternary::ternary_selftest(use_sdot);
+        write_bytes(uart, b"llm ternary-selftest: kernel=");
+        write_bytes(uart, if use_sdot { b"sdot" } else { b"scalar" });
+        write_bytes(uart, b" max_rel_diff=");
+        write_fixed_decimal(uart, micros / 1_000_000, micros % 1_000_000, 6);
+        uart.write_line(if passed { " PASS" } else { " FAIL" });
+        return;
+    }
+
     if subcmd == b"moe-kernel" {
         // `llm moe-kernel [fast|ref]` (2026-11-18, RAM-only): which SDOT row
         // kernel the Q2S / Q3S expert matvecs use.  Same bits either way
@@ -50681,11 +51019,35 @@ fn medical_config_session_note(uart: &mut drivers::uart::Uart) {
     }
 }
 
+/// Live state of the listener that serves the FHIR routes, and whether the
+/// operator allows remote reads of kept patient data.  State only, no content.
+fn fhir_listener_line(lead: &str) -> alloc::string::String {
+    let s = kernel::https::status();
+    alloc::format!(
+        "{lead}listener: {} port={} active_conns={} patient-data-reads={}",
+        if s.running { "running" } else { "stopped" },
+        s.port,
+        s.active_count,
+        if kernel::med_chan_svc::fhir_read_enabled() {
+            "on"
+        } else {
+            "off"
+        },
+    )
+}
+
 fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
     let (subcmd, rest) = split_once_space(trim_spaces(args));
     let now = crate::arch::aarch64::counter_value();
     if subcmd == b"config" {
         handle_medical_config(rest, uart, state);
+        return;
+    }
+    if subcmd == b"remote" {
+        #[cfg(feature = "medical-remote")]
+        kernel::med_remote_cli::handle(trim_spaces(rest), uart, state.local_console);
+        #[cfg(not(feature = "medical-remote"))]
+        uart.write_line("medical remote: not in this build");
         return;
     }
 
@@ -50696,6 +51058,7 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
             uart.write_line(
                 "  fhir-r4     FHIR R4 builders (observations, bundles, patients, devices)",
             );
+            uart.write_line(&fhir_listener_line("  fhir        "));
         }
         if cfg!(feature = "hl7-v2") {
             uart.write_line("  hl7-v2      HL7 v2.5.1 ORU^R01, ADT^A01/A03");
@@ -50775,7 +51138,12 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
     if subcmd == b"fhir" {
         let (action, action_rest) = split_once_space(trim_spaces(rest));
         if action.is_empty() || action == b"status" {
+            if !cfg!(feature = "fhir-r4") {
+                uart.write_line("medical fhir: not in this build");
+                return;
+            }
             uart.write_line("medical fhir: FHIR R4 module active");
+            uart.write_line(&fhir_listener_line("  "));
             uart.write_line("  builders: build_observation, build_bundle, build_patient, build_device, build_device_metric");
             uart.write_line(
                 "  parser:   FhirParser::resource_type(), find_str(), find_str_field()",
@@ -50982,10 +51350,27 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
     if subcmd == b"hl7" {
         let (action, action_rest) = split_once_space(trim_spaces(rest));
         if action.is_empty() || action == b"status" {
+            if !cfg!(any(feature = "hl7-v2", feature = "mllp")) {
+                uart.write_line("medical hl7: not in this build");
+                return;
+            }
             uart.write_line("medical hl7: HL7 v2.5.1 / MLLP module active");
-            uart.write_line("  builders: build_oru_r01, build_adt_a01, build_adt_a03");
-            uart.write_line("  framing:  mllp_wrap, mllp_unwrap, build_ack");
-            uart.write_line("  default port: 2575 (MLLP over TLS 1.3, mTLS required)");
+            #[cfg(feature = "mllp")]
+            uart.write_line(&alloc::format!(
+                "  listener: {} port={} active_conns={}",
+                if kernel::mllpd::is_running() {
+                    "running"
+                } else {
+                    "stopped"
+                },
+                kernel::mllpd::port(),
+                kernel::mllpd::active_conn_count(),
+            ));
+            #[cfg(feature = "mllp")]
+            uart.write_line(&alloc::format!(
+                "  received: {}",
+                kernel::mllpd::received_status_line()
+            ));
             // 2026-12-12: what the listener kept of typed messages — counts
             // only on this line (it is teed to the console log).
             #[cfg(feature = "mllp")]
@@ -50993,6 +51378,9 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
                 "  kept (RAM only): {}",
                 kernel::mllpd::records_status_line()
             ));
+            uart.write_line("  builders: build_oru_r01, build_adt_a01, build_adt_a03");
+            uart.write_line("  framing:  mllp_wrap, mllp_unwrap, build_ack");
+            uart.write_line("  default port: 2575 (MLLP over TLS 1.3, mTLS required)");
         } else if action == b"census"
             || action == b"orders"
             || action == b"results"
@@ -51058,10 +51446,11 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
     if subcmd == b"dicom" {
         let (action, action_rest) = split_once_space(trim_spaces(rest));
         if action.is_empty() || action == b"status" {
+            if !cfg!(feature = "dicom") {
+                uart.write_line("medical dicom: not in this build");
+                return;
+            }
             uart.write_line("medical dicom: DICOM DIMSE module active");
-            uart.write_line("  PDUs: A-ASSOCIATE-RQ/AC, A-RELEASE-RQ/RP, P-DATA-TF");
-            uart.write_line("  DIMSE codec: C-ECHO, C-STORE, C-FIND request builders (SCU only)");
-            uart.write_line("  SCU default port: 104 (DICOM standard)");
             #[cfg(feature = "dicom")]
             {
                 // Live SCP listener state (TLS-only, mTLS required, port 11112).
@@ -51090,6 +51479,9 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
                 );
                 uart.write_line(totals.as_str());
             }
+            uart.write_line("  PDUs: A-ASSOCIATE-RQ/AC, A-RELEASE-RQ/RP, P-DATA-TF");
+            uart.write_line("  DIMSE codec: C-ECHO, C-STORE, C-FIND request builders (SCU only)");
+            uart.write_line("  SCU default port: 104 (DICOM standard)");
         } else if action == b"ping" {
             let host = trim_spaces(action_rest);
             let ep = if host.is_empty() {
@@ -51130,10 +51522,11 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
     if subcmd == b"ieee11073" || subcmd == b"ieee" {
         let (action, action_rest) = split_once_space(trim_spaces(rest));
         if action.is_empty() || action == b"status" {
+            if !cfg!(feature = "ieee-11073") {
+                uart.write_line("medical ieee11073: not in this build");
+                return;
+            }
             uart.write_line("medical ieee11073: ISO/IEEE 11073 PHD module active");
-            uart.write_line("  APDUs: AARQ, AARE, RLRQ, RLRE, PRST measurements");
-            uart.write_line("  specializations: pulse-ox, blood-pressure, glucose, weight, ecg, temperature, respiration");
-            uart.write_line("  default port: 11073");
             #[cfg(feature = "ieee-11073")]
             {
                 // Live manager listener state (TLS-only, mTLS required, port 11073).
@@ -51155,13 +51548,16 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
                 let mut totals = alloc::string::String::new();
                 let _ = write!(
                     totals,
-                    "  manager totals:   associations_accepted={} event_reports={} observations={} (metadata only; values never logged)",
-                    kernel::ieee11073d::total_associations(),
+                    "  manager totals:   event_reports={} observations={} associations_accepted={} (metadata only; values never logged)",
                     kernel::ieee11073d::total_event_reports(),
                     kernel::ieee11073d::total_observations(),
+                    kernel::ieee11073d::total_associations(),
                 );
                 uart.write_line(totals.as_str());
             }
+            uart.write_line("  APDUs: AARQ, AARE, RLRQ, RLRE, PRST measurements");
+            uart.write_line("  specializations: pulse-ox, blood-pressure, glucose, weight, ecg, temperature, respiration");
+            uart.write_line("  default port: 11073");
         } else if action == b"connect" {
             let host = trim_spaces(action_rest);
             let ep = if host.is_empty() {
@@ -53105,11 +53501,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
             if request.is_empty() {
                 uart.write_line("world: usage agent world run <request>");
             } else if !has_author
-                && kernel::agent_registry::direct_plan_manifest(
-                    request,
-                    CONSOLE_PLAN_EXPANDED_MAX_STEPS,
-                )
-                .is_none()
+                && console_direct_plan(request, CONSOLE_PLAN_EXPANDED_MAX_STEPS).is_none()
             {
                 // Without a model the plan turn has no author for a request
                 // the router cannot plan alone, and it then hung the console
@@ -62353,6 +62745,7 @@ fn write_llm_arch_label(uart: &mut drivers::uart::Uart, kind: u32) {
         5 => b"gemma3",
         6 => b"olmoe",
         7 => b"qwen3",
+        8 => b"bitnet",
         _ => b"unknown",
     };
     write_bytes(uart, label);
@@ -63515,26 +63908,64 @@ fn handle_vitals_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     } else if sub == b"sim" {
         let (action, tail) = split_once_space(rest);
         let tail = core::str::from_utf8(trim_spaces(tail)).unwrap_or("");
-        let Ok((name, bed)) = vitals_bed_arg(tail) else {
+        let Some((name, bed)) = kernel::medical_intent::split_bed(tail)
+            .map(|(name, bed)| (name, bed.unwrap_or(0)))
+            .filter(|(_, bed)| *bed < kernel::vitals::MAX_BEDS)
+        else {
+            mark_command_failed();
             uart.write_line("vitals: bed must be 0..8");
             return;
         };
         let at = bed_label(bed);
+        let _ = kernel::vitals::ensure_lexicon();
+        let word = core::str::from_utf8(action).unwrap_or("");
+        let action = match kernel::vitals::with_lexicon(|lex, _| {
+            kernel::medical_intent::sim_action(word, Some(lex))
+        })
+        .unwrap_or_else(|| kernel::medical_intent::sim_action(word, None))
+        {
+            Some(true) => &b"start"[..],
+            Some(false) => &b"stop"[..],
+            None => action,
+        };
+        // Everyday words (2026-12-22): "the icu patient" is `icu`, "stop the
+        // patient simulator" is a stop.  Whole argument or nothing; the
+        // words are lexicon data and the reply names what was run.
+        let names = if action == b"start" && !name.is_empty() {
+            kernel::vitals::scenario_names()
+        } else {
+            alloc::vec::Vec::new()
+        };
+        let name = kernel::vitals::with_lexicon(|lex, _| {
+            if kernel::medical_intent::only_filler(&name, lex) {
+                alloc::string::String::new()
+            } else {
+                kernel::medical_intent::resolve_scenario(&name, &names, lex)
+                    .unwrap_or_else(|| name.clone())
+            }
+        })
+        .unwrap_or(name);
         // `sim.scenario` (per-device setting) fills in a missing name.
         let chosen = if action == b"start" {
             let setting = kernel::medical_config::snapshot()
                 .map(|(s, sc)| s.get("sim.scenario", &sc))
                 .unwrap_or_default();
-            kernel::medical_settings::sim_scenario_choice(name, &setting)
+            kernel::medical_settings::sim_scenario_choice(&name, &setting)
         } else {
-            alloc::string::String::from(name)
+            name
         };
         let name = chosen.as_str();
         if action == b"start" && !name.is_empty() {
             match kernel::vitals::sim_start_bed(bed, name) {
                 Ok(()) => uart.write_line(&alloc::format!("vitals:{at} sim {name} started")),
+                // Marked failed (2026-12-22, medical loop lines): the agent
+                // loop scored a refused start as a passed step.
                 Err("no-such-scenario") => {
-                    uart.write_line(&alloc::format!("vitals: no such scenario {name}"));
+                    mark_command_failed();
+                    uart.write_line(&alloc::format!(
+                        "vitals: no such scenario {name}; use one of: {}",
+                        names.join(" ")
+                    ));
                 }
                 Err(e) => {
                     mark_command_failed();
@@ -63551,29 +63982,41 @@ fn handle_vitals_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     } else if sub == b"event" && !rest.is_empty() {
         let tail = core::str::from_utf8(rest).unwrap_or("");
         let Ok((label, bed)) = vitals_bed_arg(tail) else {
+            mark_command_failed();
             uart.write_line("vitals: bed must be 0..8");
             return;
         };
         let at = bed_label(bed);
         match kernel::vitals::push_event(bed, label) {
             Ok(()) => uart.write_line(&alloc::format!("vitals:{at} event {label}")),
-            Err("bad-label") => uart.write_line("vitals: event label must be 1-24 printable chars"),
+            Err("bad-label") => {
+                mark_command_failed();
+                uart.write_line("vitals: event label must be 1-24 printable chars");
+            }
             Err("bed-not-running") => {
+                mark_command_failed();
                 uart.write_line(&alloc::format!(
                     "vitals:{at} no source (vitals sim start <scenario> bed={bed})"
                 ));
             }
-            Err(e) => uart.write_line(&alloc::format!("vitals: event: {e}")),
+            Err(e) => {
+                mark_command_failed();
+                uart.write_line(&alloc::format!("vitals: event: {e}"));
+            }
         }
     } else if sub == b"export" && !rest.is_empty() {
         let tail = core::str::from_utf8(rest).unwrap_or("");
         let Ok((case, bed)) = vitals_bed_arg(tail) else {
+            mark_command_failed();
             uart.write_line("vitals: bed must be 0..8");
             return;
         };
         match kernel::vitals::export(bed, case) {
             Ok(path) => uart.write_line(&alloc::format!("vitals: exported {path}")),
-            Err(e) => uart.write_line(&vitals_export_error(e)),
+            Err(e) => {
+                mark_command_failed();
+                uart.write_line(&vitals_export_error(e));
+            }
         }
     } else if sub == b"status" || sub.is_empty() {
         let mut lines = alloc::vec::Vec::new();
@@ -63582,12 +64025,24 @@ fn handle_vitals_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             uart.write_line(l);
         }
     } else if sub == b"show" && !rest.is_empty() {
-        let id = core::str::from_utf8(rest).unwrap_or("");
-        match kernel::vitals::show_line(id) {
+        let asked = core::str::from_utf8(rest).unwrap_or("");
+        let _ = kernel::vitals::ensure_lexicon();
+        let id = kernel::vitals::with_lexicon(|lex, cat| {
+            kernel::medical_intent::resolve_signal(asked, lex, cat)
+        })
+        .flatten()
+        .unwrap_or_else(|| alloc::string::String::from(asked));
+        match kernel::vitals::show_line(&id) {
             Some(line) => uart.write_line(&line),
             None => {
                 mark_command_failed();
-                uart.write_line(&alloc::format!("vitals: no such signal {id}"));
+                let known = kernel::vitals::with_lexicon(|lex, cat| {
+                    kernel::medical_intent::common_signals(lex, cat).join(" ")
+                })
+                .unwrap_or_default();
+                uart.write_line(&alloc::format!(
+                    "vitals: no such signal {asked}; common ones: {known}"
+                ));
             }
         }
     } else {
@@ -69801,12 +70256,18 @@ fn handle_medstream_command(args: &[u8], uart: &mut drivers::uart::Uart, state: 
     use kernel::med_chan::SwitchOrigin;
     use kernel::med_chan_svc::{self, Kind};
     const USAGE: &str =
-        "medstream: usage medstream status | enable|disable <mllp|ieee11073|dicom|fhir|dicom-get|hide-done-exams> --by <user> <password> <code> | agent allow|deny --by <user> <password> <code>";
+        "medstream: usage medstream status | enable|disable <mllp|ieee11073|dicom|fhir|dicom-get|hide-done-exams|smart|smart-only> --by <user> <password> <code> | smart load|remove --by <user> <password> <code> | agent allow|deny --by <user> <password> <code>";
     let local_console = state.local_console;
     let text = core::str::from_utf8(trim_spaces(args)).unwrap_or("");
     let toks: alloc::vec::Vec<&str> = text.split_whitespace().collect();
     let verb = toks.first().copied().unwrap_or("status");
     match verb {
+        #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+        "smart" => medstream_smart(&toks, uart, local_console, USAGE),
+        #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+        "enable" | "disable" if matches!(toks.get(1), Some(&("smart" | "smart-only"))) => {
+            medstream_smart(&toks, uart, local_console, USAGE);
+        }
         "status" => {
             for l in med_chan_svc::status_lines() {
                 uart.write_line(&l);
@@ -69982,6 +70443,103 @@ fn handle_medstream_command(args: &[u8], uart: &mut drivers::uart::Uart, state: 
         }
         _ => uart.write_line(USAGE),
     }
+}
+
+/// `medstream smart load|remove` and `medstream enable|disable
+/// smart|smart-only` (2026-12-23): access tokens from the hospital's SMART
+/// server in front of the FHIR patient-data routes (`smart_rs_svc`).
+/// A person at the local console with an Admin sign-in, always.  The agent
+/// is refused before the sign-in is read and gets no question to hold, even
+/// where the vendor and the site allow it the other switches: `remove` and
+/// `disable smart-only` widen who may read patient data.
+#[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+fn medstream_smart(
+    toks: &[&str],
+    uart: &mut drivers::uart::Uart,
+    local_console: bool,
+    usage: &str,
+) {
+    use kernel::smart_rs_svc;
+    let (pos, by) = kernel::user_cli::split_by(toks);
+    let what = match pos {
+        ["smart", v @ ("load" | "remove")] => alloc::format!("smart {v}"),
+        [v @ ("enable" | "disable"), n @ ("smart" | "smart-only")] => alloc::format!("{v} {n}"),
+        _ => {
+            uart.write_line(usage);
+            return;
+        }
+    };
+    if let Err(why) = kernel::med_chan::switch_origin(
+        local_console,
+        kernel::python::script_origin_is_agent(),
+        drivers::uart::is_intercept_active(),
+        false,
+        false,
+    ) {
+        uart.write_line(&alloc::format!("medstream {what}: {why}"));
+        return;
+    }
+    if by.is_none() {
+        uart.write_line(&alloc::format!(
+            "medstream {what}: sign-in required: --by <user> <password> <code>"
+        ));
+        return;
+    }
+    let user = match kernel::user_cli::admin_sign_in(by) {
+        Ok(v) => v.name,
+        Err(e) => {
+            uart.write_line(&alloc::format!("medstream {what}: {}", e.message()));
+            return;
+        }
+    };
+    let (done, ok) = match what.as_str() {
+        "smart load" => match smart_rs_svc::load() {
+            Ok(seq) => (true, alloc::format!("ok (seq={seq})")),
+            Err(e) => (false, alloc::format!("refused - {e}")),
+        },
+        "smart remove" => match smart_rs_svc::remove() {
+            Ok(()) => (
+                true,
+                kernel::smart_rs::removed_text(kernel::med_chan_svc::smart_switches().0).into(),
+            ),
+            Err(e) => (false, alloc::format!("refused - {e}")),
+        },
+        // A switch takes effect in RAM even when it could not be saved.
+        _ => {
+            let on = what.starts_with("enable");
+            let only = what.ends_with("only");
+            let saved = kernel::med_chan_svc::set_smart_switch(only, on);
+            let mut t = alloc::string::String::from("ok");
+            if let Err(e) = saved {
+                t.push_str(", but ");
+                t.push_str(e);
+            }
+            let smart_on = kernel::med_chan_svc::smart_switches().0;
+            if !only && !on && smart_rs_svc::file_installed() {
+                t.push_str(" - the clients in the settings file stay refused; smart-only has no effect while SMART is off");
+            } else if !only && on && !smart_rs_svc::file_installed() {
+                t.push_str(
+                    " - no settings file: every remote patient read is refused until one is loaded",
+                );
+            } else if only && on && !smart_on {
+                t.push_str(" - no effect while SMART is off");
+            }
+            (true, t)
+        }
+    };
+    let label = alloc::format!("actor={user} verb={what}");
+    kernel::audit::audit_log(
+        u32::MAX,
+        kernel::audit::AuditAction::ConfigChange,
+        "medstream",
+        if done {
+            kernel::audit::AuditResult::Success
+        } else {
+            kernel::audit::AuditResult::Failure
+        },
+        kernel::crypto::crc32(label.as_bytes()),
+    );
+    uart.write_line(&alloc::format!("medstream {what}: {ok}"));
 }
 
 /// Put a held sign-in question to the operator, once the line that caused
@@ -70531,7 +71089,9 @@ fn write_fs_status(uart: &mut drivers::uart::Uart) {
     write_human_bytes(uart, bytes_total as u64);
     write_byte_char(uart, b' ');
     write_usage_bar(uart, bytes_used as u64, bytes_total as u64);
-    write_bytes(uart, b" encryption=");
+    // Its own line (2026-12-22): at the end of the usage line the agent's
+    // compact view cut it off, so "is the disk encrypted" showed no answer.
+    write_bytes(uart, b"\r\nFS encryption=");
     write_bytes(
         uart,
         if kernel::fs::is_encrypted() {
@@ -71192,6 +71752,18 @@ fn write_security_status(uart: &mut drivers::uart::Uart) {
         uart.write_byte(b'\r');
         uart.write_byte(b'\n');
     }
+
+    // The file system only: raw regions (model packs, KV snapshots) are not
+    // under this key, so the line must not claim the whole medium.
+    uart.write_line(&alloc::format!(
+        "SEC encryption at rest: {} (file system, key {})",
+        if kernel::fs::is_encrypted() {
+            "active"
+        } else {
+            "not active"
+        },
+        kernel::fs::key_persistence_mode_label()
+    ));
 }
 
 fn write_supervisor_state_label(
@@ -72778,7 +73350,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "safety", " safety status — link to the safety MCU (ICU monitor): state, MCU firmware, frame counters, the MCU's alarm list. Read-only: alarms are paused and settings confirmed on the MCU's own keys");
     #[cfg(feature = "redundancy-group")]
     write_help_family(uart, "group", " group status|log — redundancy group: this device's member number, role (leader or standby), whether it owns the outputs, the other members. group step-down|takeover --by <admin> <pw> <code> moves the outputs (local console only)");
-    write_help_family(uart, "medical", " medical config show | set <key> <value> | reset [<key>] — per-device settings: units (units.pressure|co2|temperature|glucose), display.*, sim.scenario, demo.scenario, tighten-only limit.<signal>[.<part>].lo|hi; also medical status");
+    write_help_family(uart, "medical", " medical config show | set <key> <value> | reset [<key>] — per-device settings: units (units.pressure|co2|temperature|glucose), display.*, sim.scenario, demo.scenario, tighten-only limit.<signal>[.<part>].lo|hi; also medical status and medical remote help (read from a hospital's FHIR/HL7 server)");
     write_help_family(uart, "monitor", " monitor <preset> [demo] [changes…] — monitoring window (demo: runs the preset's demo scenario while it is open, labelled DEMO); monitor <words…> routes to a preset; monitor list; monitor last [demo]; monitor save <name>. Presets from /etc/agentic/medical/presets or /var/medical/presets (policy-checked, display only; ESC closes)");
     // Demo tour in `help` (2026-11-07): each preset names its own demo
     // scenario; the full table is docs/medical-gui.md section 2a.
@@ -74601,13 +75173,16 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             Err(_) => uart.write_line("cd: invalid path"),
         }
     } else if name == b"ls" || name == b"dir" {
-        let mut ls_args = trim_spaces(args);
-        let mut long_fmt = false;
-        if ls_args.starts_with(b"-") {
-            let (flag, rest) = split_once_space(ls_args);
-            long_fmt = flag == b"-l" || flag == b"-la" || flag == b"-al";
-            ls_args = trim_spaces(rest);
-        }
+        let (long_fmt, ls_args) = match kernel::console_predicates::ls_flags(args) {
+            Ok(v) => v,
+            Err(flag) => {
+                mark_command_failed();
+                uart.write(b"ls: unknown option ");
+                write_line_bytes(uart, flag);
+                uart.write_line("ls: usage ls [-l|-a] [path]");
+                return;
+            }
+        };
 
         let mut path_buf = [0u8; CLI_PATH_MAX];
         let Ok(path_str) = resolve_cli_path(state, ls_args, &mut path_buf) else {

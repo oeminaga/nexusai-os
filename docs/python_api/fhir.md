@@ -122,7 +122,38 @@ A `Changes` reader; one at a time (`OSError` EBUSY). Works with `with`.
 One resource (dict), or `None` when there is none with that id. Without an
 id, a searchset Bundle: `kept("Observation", query="code=8867-4")`, with the
 search parameters of the FHIR endpoint; a refused query is a `ValueError`.
-Every number is a string with the characters the record holds.
-`OSError` ENODEV on an image without `fhir-r4` or `mllp`.
+Every number is a string, as in `remote_read()`. `OSError` ENODEV on an image
+without `medical-remote`.
+
+## A hospital's FHIR server (2026-12-23)
+
+Read-only. An administrator first enters the server and switches remote
+reading on (`docs/development/medical-remote.md`). Without that, and always
+for an agent-started script, these raise `OSError` (EPERM). Every other
+failure is `ValueError(reason)`: no connection, a certificate that does not
+match, an HTTP error, or an answer about another patient. On an image without
+`medical-remote` they raise `OSError` (ENODEV).
+
+Every number in these answers is a string with the characters the server
+sent, such as `"4.10"`: a device float keeps only about seven digits. Use
+`float()` to compute with one.
+
+### `remote_read(server, resource_type, resource_id)`
+
+One `Patient`, `Encounter`, `Observation` or `ServiceRequest` as a dict.
+
+### `remote_search(server, resource_type, params)`
+
+- **params:** dict of search parameters, for example
+  `{"patient": "p1", "code": "8867-4", "_count": "50"}`. A list repeats a
+  date: `{"patient": "p1", "date": ["ge2026-01-01", "le2026-01-31"]}`.
+  Everything but `Patient` needs `patient` or `_id`; a parameter the device
+  does not know is refused before anything is sent.
+- **Returns:** one page, the server's searchset Bundle (dict).
+
+### `remote_next(server)`
+
+The next page of the last search a script made on that server, or `None`.
+Also `None` after a search that failed: ask again.
 
 Guide with runnable examples: `docs/development/medical-listeners.md`.

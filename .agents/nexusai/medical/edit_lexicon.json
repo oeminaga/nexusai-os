@@ -53,5 +53,11 @@
   },
   "lead_words": ["lead"],
   "generic": ["monitor", "screen", "gui", "display", "show", "view", "window", "patient", "the", "a", "an", "me", "my", "of", "to", "for", "and", "with", "please", "all", "this", "that", "on", "in"],
+  "arg_words": ["signal", "reading", "value", "current", "currently", "right", "now", "is", "what", "live", "latest", "simulator", "simulators", "simulation", "simulated", "sim", "scenario", "running", "s", "read", "tell", "give", "check"],
+  "sim_words": ["simulator", "simulators", "simulation", "simulated", "sim", "scenario"],
+  "live_words": ["the", "patient", "current", "currently", "now", "live", "latest", "my", "reading", "value"],
+  "screen_words": ["monitor", "screen", "gui", "display", "view", "window"],
+  "start_words": ["start", "run", "begin", "launch", "switch"],
+  "stop_words": ["stop", "end", "halt"],
   "route_words": ["monitor", "vitals", "ecg", "ekg", "anesthesia", "icu", "pacu", "spo2", "telemetry", "bedside", "ward", "transport", "recovery"]
 }

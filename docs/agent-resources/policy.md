@@ -38,9 +38,9 @@ user_id, issuing an OTA update, provisioning a device key — must be
 primitives are AGENT workstream work.
 
 Agent tool runs are audited by the kernel. A script may add an entry with
-`_audit.log(action, resource, ok)`, where `action` is one of `agent_request`,
+`audit.log(action, resource, ok)`, where `action` is one of `agent_request`,
 `agent_tool_created`, `agent_tool_reused`, `agent_tool_rejected…`,
-`agent_tool_run`, `agent_tool_removed`; other names are ignored.
+`agent_tool_run`, `agent_tool_removed`; other names raise `ValueError`.
 
 ## Capability gates
 

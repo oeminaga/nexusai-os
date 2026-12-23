@@ -381,7 +381,7 @@ with what each shows: [docs/demos.md](docs/demos.md).
 | Command | What it shows |
 |---|---|
 | `help` | List of available top-level commands |
-| `security` | HIPAA gate status + reason (if blocked) |
+| `security` | HIPAA gate + reason, encryption at rest |
 | `hipaa status` | HIPAA bits + `validate_hipaa()` verdict |
 | `npu` | NPU subsystem status (if applicable) |
 | `iommu [status\|off\|on]` | NPU DMA isolation (RK3588 IOMMU): `mode=isolated` or `mode=bypass reason=<why>` (QEMU: `NoHardware`), quarantine, faults.  `off`/`on` = audited kill switch, applied at the next NPU job; a fault quarantine lasts until reboot.  Board verification pending |
@@ -462,6 +462,61 @@ or `machine.I2C` / `machine.SPI` from Python. Kernel buses (PMIC, NPU rail,
 codec/RTC) are always refused. Agents need Staged to read, Full to write or
 enable. Pin mapping to the physical header is unconfirmed (board-verify). See
 [docs/python_api/machine.md](docs/python_api/machine.md).
+
+### File system check and repair
+
+| Command | Effect |
+|---|---|
+| `fs check` | Read the metadata back, authenticate it and compare the live tables with each other. Reads only; prints counts and inode ids, never a name |
+| `fs check data` | Also read every extent of every file once (minutes). Finds sectors that cannot be read; file data carries no integrity tag, so wrong bytes that read without an error are not found |
+| `fs repair CONFIRM` | Correct what `fs check` calls correctable and rewrite the metadata log from the live state. Local console only, audited. A nameless file goes to `/lost+found/inode.<id>`; no file is deleted |
+
+`fs repair` never writes to a volume that did not mount; there, use `fs
+salvage`. If `fs check` on a storage-off boot says the superblock reads now,
+restart the device and do not format it. Do not cut the power during a
+repair. Tested in QEMU, not on a board. Details:
+`docs/architecture/efs2-format-v6.md`.
+
+### Screen and console capture
+
+| Command | Effect |
+|---|---|
+| `shot screen [path]` | Save the screen as a PNG file |
+| `shot console [lines] [png] [path]` | Save the last console lines as text or as a picture |
+| `rec screen start [auto\|1-10] [<n>s\|<n>m\|<n>h]` | Record the screen in the background. `auto`, the default, stores only frames that changed; a time ends the recording by itself |
+| `rec screen stop` / `rec screen status` | End the recording, or show its state |
+| `rec console start` / `rec console stop` | Record console lines, after secrets are removed |
+
+Files are written to `/rec`. On a PC, `tools/nxsr_to_mp4.py` turns a screen
+recording into a video. A screen that shows patient data makes a recording
+that holds patient data.
+
+`screensaver status|timeout <secs>|style <name>|reset` sets the screensaver
+of the idle start screen until the next restart. It never covers an open app
+or a patient monitor.
+
+### Speech
+
+| Command | Effect |
+|---|---|
+| `say <text>` | Speak a text |
+| `listen <file.wav>` | Print what is said in a recording (English, first 30 seconds) |
+| `speech ambient on` / `off` | Microphone switch, off by default. Off means nobody can record |
+| `listen mic [secs]` | Record from the microphone into RAM and print the text; nothing is saved |
+| `listen talk [chat] [turns]` | Spoken conversation with the local model. A request to do something is read back and runs only after a spoken yes; `chat` gives answers only |
+
+Spoken words are not written to the audit log or the console log. The
+microphone path has no working board test yet. Python: `docs/python_api/voice.md`.
+
+### Real-time detection
+
+`detect on model=<path>` runs a detection model on camera frames; `source=`
+takes `camera`, `hdmi` or `view` (the picture another app already shows), and
+`run=core` moves the model to a worker core. `detect status` shows rates,
+`detect off` ends it, `detect app <name>` starts an app together with the
+detection it needs. Local console only. A result older than 500 ms is taken
+off the screen (`AI PAUSED`). This is a detection aid, never a diagnosis.
+Tested in QEMU, not on a board.
 
 ### Audit-log inspection
 
@@ -576,7 +631,7 @@ on any of these ports. Bundle-managed client policy: `docs/security/ZERO_TRUST_U
 |---|---|---|---|
 | **FHIR R4 over HTTPS** | [src/kernel/fhir.rs](src/kernel/fhir.rs) | 8443 | `/fhir/metadata`, `/fhir/DeviceDefinition` (+ `$validate`), `/fhir/$graphql`; read-only |
 | **HL7 v2 over MLLP/TLS** | [src/kernel/mllpd.rs](src/kernel/mllpd.rs) | 2575 | MLLP-framed HL7 v2 messages; ACK `AA`/`AE`/`AR` returned (texts are fixed strings, never parser detail). Typed rows stay in RAM. Per-IP connection cap. |
-| **DICOM SCP over TLS** | [src/kernel/dicom_scp.rs](src/kernel/dicom_scp.rs) | 11112 (IANA `dicom`; TLS-only here — IANA `dicom-tls` is 2762) | C-ECHO, C-STORE (images, reports, waveforms, radiotherapy) and Study Root C-FIND (needs the DICOM query scope); C-GET also `medstream enable dicom-get`. `medstream enable hide-done-exams` (off by default) takes orders whose exam was reported completed off the worklist; a wrong report can then hide an open order. Part 10 files in `/rec/dicom/`. No C-MOVE. |
+| **DICOM SCP over TLS** | [src/kernel/dicom_scp.rs](src/kernel/dicom_scp.rs) | 11112 (IANA `dicom`; TLS-only here — IANA `dicom-tls` is 2762) | C-ECHO, C-STORE (images, reports, waveforms, radiotherapy) and Study Root C-FIND (needs the DICOM query scope); C-GET also `medstream enable dicom-get`. Part 10 files in `/rec/dicom/`. Takes exam reports (MPPS). No C-MOVE. |
 | **ISO/IEEE 11073-20601 manager** | [src/kernel/ieee11073d.rs](src/kernel/ieee11073d.rs) | 11073 (NexusAI binding — no IANA port; no Bluetooth HDP / USB PHDC transport in-repo) | 20601 AARQ→AARE association (data-proto 0x5079 required), PRST event reports (confirmed reports get RORS), RLRQ→RLRE release. |
 
 Audit is PHI-safe on all four: metadata only (peer, message type,
@@ -592,6 +647,188 @@ e.g. `fw add tcp * * dport 2575 allow` (repeat for 8443, 11112,
 **Status:** `medical status` shows live rows for each listener
 (`running`, bound port, active connections, association counts)
 alongside the compiled-in protocol list.
+
+#### Switches for received patient data
+
+Handing received patient data on is off by default. An Admin turns each path
+on at the local console; the saved choice needs a file system that survives a
+restart.
+
+| Command | What it allows |
+|---|---|
+| `medstream status` | Show every switch; changes nothing |
+| `medstream enable mllp --by <admin> <password> <code>` | Python apps receive HL7 messages and read the kept lists (likewise `ieee11073`, `dicom`) |
+| `medstream enable fhir --by ...` | Remote FHIR clients read kept patients, stays, orders and results; DICOM clients get the worklist |
+| `medstream enable dicom-get --by ...` | DICOM clients fetch stored objects with C-GET |
+| `medstream enable hide-done-exams --by ...` | The DICOM worklist leaves out orders whose exam was reported completed; a wrong report can then hide an open order |
+| `medstream enable smart --by ...` | Nothing more: apps named in the settings file must also bring a sign-in token (see the SMART section below) |
+| `medstream disable <name> --by ...` | Turn one path off again |
+
+For a remote client the switch alone is not enough: its certificate must also
+carry the matching scopes ([docs/security/ZERO_TRUST_USAGE.md](docs/security/ZERO_TRUST_USAGE.md)).
+Each read is audited with a count, never with a name or a value.
+
+To read what the device received, sign in as Admin or Clinician at the local
+console: `medical hl7 census|orders|results --by ...` and `medical ieee11073
+measurements --by ...`. These lists live in RAM and are gone after a restart.
+Guide: [docs/development/medical-listeners.md](docs/development/medical-listeners.md).
+
+#### Exam reports from an imaging device (DICOM MPPS)
+
+An imaging device can report that an exam has started, was completed or was
+discontinued. `medical hl7 orders --by <user> <password> <code>` shows this
+at the end of the order:
+
+| At the end of the line | Meaning |
+|---|---|
+| `exam=-` | No report for this order |
+| `exam=in-progress`, `completed` or `discontinued` | What the imaging device said last; `exam_age=` is the time since then |
+| `exams=2` | More than one exam for the order; the state is that of the one started last |
+| `exam=conflicting` | Two clients report different states for the order: ask the department |
+| `order=none` (listed after the orders) | An exam that fits no order, or more than one |
+
+The report is only shown. It does not change the order or the worklist, and
+nothing is passed on. No switch and no scope is needed to send one; only the
+client certificate that started an exam can update it. The device keeps 256
+exams in RAM for all clients together. When the list is full, the client with
+the most exams loses one, an ended exam first. An order that showed
+`conflicting` may then show only the report that is left. `exams_dropped=` in
+`medical status` counts the dropped exams, and `medical hl7 clear` forgets
+them all. Tested in QEMU with the pynetdicom toolkit, not with a real imaging device or on a
+board. Details:
+[docs/development/medical-listeners.md](docs/development/medical-listeners.md).
+
+#### SMART App Launch: apps that sign in at the hospital's server
+
+With SMART App Launch, a person signs in at the hospital's own SMART server
+and the app gets a token that says what it may read. The device does not
+provide the launch itself: it has no login page and issues no tokens. It
+checks the token on every FHIR patient read, in addition to the app's client
+certificate. This works for an app a person opens, for an app a record system
+opens, and for a program without a person (SMART Backend Services).
+
+To set it up:
+
+1. Write the settings file `smart.conf`: this device's FHIR address, the
+   hospital's server and its public keys, and each app with the fingerprint
+   of its certificate. The guide below has an example.
+2. Sign it on a PC with the device's config key: `python3
+   tools/sign_config.py sign --key KEY.pem --mldsa-key PQ.pem --file
+   smart.conf --device-path /var/nxsmart/incoming/smart.conf --role config`.
+3. Upload `smart.conf` and `smart.conf.sig` to `/var/nxsmart/incoming/`.
+4. At the local console, as an Admin:
+
+```
+medstream smart load --by <admin> <password> <code>
+medstream enable smart --by <admin> <password> <code>
+medstream enable fhir --by <admin> <password> <code>
+medstream status
+```
+
+| Command | Effect |
+|---|---|
+| `medstream smart load --by ...` | Check the uploaded file and keep a copy. A refused file changes nothing; the console names the rule (`SM01` to `SM10`) |
+| `medstream enable smart --by ...` | Apps named in the file need a token. Other clients still read with their certificate alone |
+| `medstream enable smart-only --by ...` | Also refuse the clients the file does not name |
+| `medstream smart remove --by ...` | Take the settings away. With SMART off, the apps it named can then read with their certificate alone |
+
+What to know:
+
+- **While SMART is off**, the apps named in a loaded file are refused.
+- **DICOM takes no token.** The worklist and C-GET need only the certificate
+  and their switches, also under `smart-only`. Grant `DICOM_QUERY` only where
+  it is needed.
+- **A token is not limited to one patient.** It covers every patient the
+  device holds, for the record types it names; `patient/` scopes grant
+  nothing. The app looks its patient up by hospital number and must check
+  that exactly one came back.
+- **A withdrawn token works until it expires.** To stop an app at once,
+  revoke its certificate.
+- **Restarts.** On images with a per-boot file key the settings and switches
+  are gone after a restart, and remote reads are off with them.
+- The agent can never change these settings.
+
+| Reply to the app | What to do |
+|---|---|
+| 401 | Get a new token. If it repeats, `medstream status` shows the reason as `last-refusal=` |
+| 403 | The token does not cover this record type (`insufficient_scope`), or this client may not read here |
+| 503 | Set the clock (`time status`), or load the settings again: they are missing, damaged or cannot be read. If the volume did not mount, run `fs check` |
+
+Tested in QEMU, and with tokens from a Keycloak server on a development
+computer. Not tested with a record system, a hospital's own server or on a
+board. Guide:
+[docs/development/medical-listeners.md](docs/development/medical-listeners.md),
+section "Access tokens from the hospital's SMART server".
+
+#### FHIR change notices for an app on the device
+
+A Python app can be told which records changed instead of reading them all
+again. A notice names the event (`created`, `updated`, `removed`), the
+resource type and the id, never a value. The app then reads the record:
+
+```python
+import fhir
+with fhir.open() as ch:
+    while True:
+        for c in ch.recv():
+            if c['event'] != 'removed':
+                record = fhir.kept(c['resourceType'], c['id'])
+```
+
+- `medstream enable mllp` gives an app the HL7 records, `medstream enable
+  ieee11073` the device measurements. The `fhir` switch is for remote clients
+  and is not needed here.
+- One app at a time, and never one the agent started.
+- Up to 16 notices wait. When `ch.status()['dropped']` is above 0, some were
+  lost: read the records again.
+- `fhir.kept()` returns `None` when the record is no longer kept.
+- There is no notice for rows that leave a full list, for measurements that
+  expire, or for `medical hl7 clear`, and none about HL7 while another app
+  holds `mllp.open()`.
+
+Remote FHIR clients get no notices; they have to ask again. Tested in QEMU,
+not on a board. Python reference:
+[docs/python_api/fhir.md](docs/python_api/fhir.md).
+
+#### Reading from a hospital's own servers
+
+`medical remote` looks records up on a hospital's FHIR server (SMART Backend
+Services sign-in) or HL7 v2 patient-query server. It only reads, it is off
+until an Admin sets it up, the agent cannot use it, and answers are not
+stored on the device.
+
+1. `medical remote key --by <admin> <password> <code>` makes the device's
+   keys. Give the public halves to the hospital.
+2. `medical remote add fhir ehr https://ehr.example/fhir client=<id>
+   ca=<sha256> --by ...` enters a FHIR server; `medical remote add hl7 mpi
+   mpi.example:2576 leaf=<sha256> --by ...` enters an HL7 server.
+3. `medical remote on --by ...`, then `medical remote test ehr --by ...`.
+
+An Admin or a Clinician then reads:
+
+```
+medical remote read ehr Patient family=SMITH birthdate=1980-01-01 --by ...
+medical remote read ehr Observation patient=<id> code=8867-4 --by ...
+medical remote next ehr --by ...
+medical remote patient mpi family=SMITH birth=19800101 --by ...
+```
+
+Check who was found: servers match names in their own way. An answer that
+holds another patient's record is refused whole. The clock must be set, and
+the server must speak TLS 1.3. Tested in QEMU against our own test servers,
+not against a hospital's system. Guide:
+[docs/development/medical-remote.md](docs/development/medical-remote.md).
+
+#### Connecting a sensor to a monitor screen
+
+`vitals source wizard` asks for the port and the product and connects the
+sensor only after a typed yes. By hand: `vitals source add [port]`, then
+`vitals source confirm`; `vitals source list` shows the state, `vitals source
+remove` forgets it. `monitor <template> sources` lists what a screen needs
+and what feeds each input. Sensor readings are shown as `UNVERIFIED SOURCE`
+and never raise an alarm. The header UART of the Orange Pi 5B is not yet
+verified on a board. For sensor makers:
+[docs/development/sensor-developer-framework.md](docs/development/sensor-developer-framework.md).
 
 #### Medical monitoring screens (simulated data)
 
@@ -726,7 +963,7 @@ with an `<observation>` block for interpretation.
 
 Tools, skills, planner templates and `router.json` are data seeded into
 `/etc/agentic` at boot (`nexusai: agentic seed ...`, `nexusai: agent
-registry 70 tools 53 skills`); a BM25 router picks the `k` (8) the local
+registry 76 tools 54 skills`); a BM25 router picks the `k` (8) the local
 planner sees per request.  Formats, overlay and release pinning:
 `docs/architecture/agent-skills-and-routing.md`.  No rebuild needed:
 
@@ -769,6 +1006,46 @@ planner sees per request.  Formats, overlay and release pinning:
   summary.
 - `agent chat reset` clears console conversation memory.  Every tool,
   skill and template change is audited (`CONFIG_CHANGE`, `agentic/*`).
+
+### The agent loop: what happens after a failed step
+
+The agent works through a request one step per model call, and after a failure
+it looks for another way instead of stopping. Before each step it prints why
+the step runs (`console: why: ...`). It stops after 3 rounds (plan mode), 8
+steps or 180 seconds, and names the reason.
+
+| Command | Effect |
+|---|---|
+| `agent loop status` | Mode and limits |
+| `agent loop mode step\|plan\|auto\|off` | `step` (default) asks for one step at a time, `plan` plans the whole request and re-plans the rest after a failure, `off` is a single plan turn |
+| `agent loop budget rounds\|steps\|seconds <n>` | Change a limit |
+| `agent loop trace [n]` | What the last requests did, step by step |
+| `agent loop bench` | Score the agent on test requests. Not read-only: at autonomy `full` steps that change the device run |
+
+Unless autonomy is `full`, a new step that changes the device waits for a
+typed `yes`. Only the operator can change the mode or the limits. Guide:
+[docs/development/agent-harness.md](docs/development/agent-harness.md).
+
+### Workflows, packages, playbooks and channels
+
+These add agent items from a file, without a new OS image. None of them gives
+the agent more rights: autonomy, tool tiers and policies still apply. All
+changes are the operator's and are audited.
+
+| Item | What it is | Commands |
+|---|---|---|
+| Workflow | One JSON file with a list of steps | `agent workflow install <file>`, `list`, `show`, `run <name> [k=v]`, `remove` |
+| Package | Tools, skills, workflows, prompts, policies and agents in one file, installed and removed whole | `agent package install <file> [yes --by <admin> <password> <code>]`, `list`, `show`, `remove`, `models` |
+| Agent | A configuration from a package, with its own tools and policy | `agent use <name>`, `agent use default` (not saved over a restart) |
+| Playbook | Which item to use first in which situation | `agent playbook create <instruction>`, `save <name> <fingerprint>`, `discard`, `list`, `show`, `remove` |
+| Channel | Messages between agents, in RAM | `agent channel list`, `send <channel> <text>`, `read`, `show` |
+
+A package with more than skills and workflows needs a signature by the
+device's config key and an Admin sign-in. A policy can only add limits; when
+it asks for approval, the console asks you, or you type `agent approve
+<tool>` for one call. A workflow's publisher name is not verified. Guides:
+[docs/development/workflows.md](docs/development/workflows.md),
+[docs/development/packages.md](docs/development/packages.md).
 
 ### Autonomous operation (board)
 
@@ -1066,6 +1343,33 @@ console commands or admin-gated FFI.
 | `/etc/agentic/hipaa-mode-override` | `hipaa_mode=off` | dev-config-overrides builds only |
 | `/etc/agentic/agent.conf` | `key=value` | Agent autonomy + planning budget |
 
+### Startup app
+
+`startup set <app> --by <admin> <password> <code>` starts an installed app at
+every boot; `startup off`, `startup clear` and `startup status` go with it.
+The console waits 5 seconds first: press any key to cancel, which is the way
+back in when an app misbehaves. `make flash STARTUP_APP=<name>` builds the
+choice into the image, for devices whose files do not survive a restart.
+
+### Management profiles
+
+A management profile is one signed text file that sets the startup app, lists
+the apps that must be installed and carries one-time commands (`reboot`,
+`run-app <name>`). Put `profile.conf` and `profile.conf.sig` into
+`/var/nxmdm/incoming/`; an idle device looks every 5 seconds and at boot.
+
+| Command | Effect |
+|---|---|
+| `mdm status` | Device id, applied sequence number, last command, compliance |
+| `mdm report` | The report, also written to `/var/nxmdm/report.txt` |
+| `mdm apply` | Look at the delivered profile now |
+
+A profile is applied on its signature alone, without a sign-in on the device,
+so whoever holds the signing key can restart it: keep that key offline. There
+is no lock, no wipe and no management server. `make flash DEVICE_ID=<id>`
+gives a device its name. Tested in QEMU, not on a board. Guide:
+[docs/development/mdm.md](docs/development/mdm.md).
+
 ### Build-time toggles (Cargo features)
 
 | Feature | Default | Effect |
@@ -1307,6 +1611,28 @@ encryption at rest + login-attempt cap).
 See [docs/security/AUDIT_TOOLING.md](docs/security/AUDIT_TOOLING.md)
 for the complete audit-resource taxonomy.
 
+### Interaction log
+
+`/var/log/interaction.log` answers one question: what did this device
+exchange, with whom, when, how much, and how did it end? One row is written
+for each model call, network connection, USB device, console command and agent
+step. Rows hold no prompt, answer, payload or file name.
+
+| Command | Effect |
+|---|---|
+| `log io [n]` | The last rows (20 by default) |
+| `log io dir=out outcome=fail` | Filter; also `chan=`, `actor=`, `peer=`, `what=`, `note=`, `boot=`, `org=` |
+| `log io req=<n>` | Everything one typed line caused |
+| `log io stats` | Rows written, waiting and lost, and the state of the stores |
+| `log io verify` | Check that no row was changed or removed |
+| `log io config` | Level, channels and how long rows are kept |
+
+A device maker can also have the text of exchanges kept (level 3), sealed to
+the maker's key. It is off unless the image carries that key and the level is
+set. Such text may hold patient data; settle the agreements first. Not yet
+run on a board. Guide:
+[docs/security/INTERACTION_LOG.md](docs/security/INTERACTION_LOG.md).
+
 ---
 
 ## 7. Networking
@@ -1388,6 +1714,22 @@ my-account.openai.azure.com 1 deadbeef...
 ```
 
 In strict mode (the default), an unpinned host fails closed.
+
+| Choice | Command | When the server renews its certificate |
+|---|---|---|
+| Pin the server's own certificate | `server-pin add <host> <sha256>` | Needs a new pin |
+| Trust the CA that issued it | `server-pin add-ca <host> <sha256>` | Nothing to do while the CA stays |
+
+With a CA the device checks the whole chain: signatures, host name, validity
+and usage. The clock must be set. Get a fingerprint with `openssl x509 -in
+cert.pem -outform DER | openssl dgst -sha256`. `server-pin remove` and
+`server-pin remove-ca` undo an entry, `server-pin status` counts them, and
+`server-pin revoke-cert <sha256>` refuses a certificate even where it is
+pinned or its chain is valid. There is no CRL or OCSP check. Entries typed at
+the console are lost at restart on images with a per-boot file key; `make
+flash SERVER_ANCHORS="<host>" SERVER_PINS="<host>=<sha256>"` builds them in.
+Guide: [docs/security/OUTBOUND_TLS_SERVER_AUTH.md](docs/security/OUTBOUND_TLS_SERVER_AUTH.md).
+
 Run `make audit-run-llm-azure` ([§8](#8-llm-integration)) to populate
 pins automatically.
 
@@ -1411,6 +1753,57 @@ server the device will relinquish the address. See
 `time status|sync|set`; an unset clock blocks HL7, cloud, MFA. See
 `docs/architecture/time-service.md`.
 
+### 7.8 Wi-Fi with a company login (802.1X)
+
+On the Orange Pi 5 Plus: `wifi enterprise [--wpa3] <ssid> peap
+identity=<user> ca=</path/ca.pem> server=<radius name> password=<password>`,
+or `... tls identity=<id> cert=<path> key=<path> ca=<path> server=<name>`.
+`ca=` and `server=` are required, the clock must be set, and `password=`
+comes last. Sign-in data stays in RAM and out of the history. After three
+refused passwords the device stops trying. Tested on a development computer
+only; it has not joined a real network of this kind. Guide:
+[docs/development/wifi-enterprise.md](docs/development/wifi-enterprise.md).
+
+### 7.9 Bluetooth Low Energy
+
+The device can scan, connect to peripherals and read or write their values.
+It is off until an Admin types `bt on --by <admin> <password> <code>`.
+
+| Command | Effect |
+|---|---|
+| `bt status`, `bt devices`, `bt bonds` | State, found devices, saved pairings |
+| `bt scan 5`, `bt connect #1` | Look for 5 seconds, connect to the first result |
+| `bt services 0`, `bt chars 0`, `bt read 0 3` | List and read values on connection 0 |
+| `bt pair 0 --by ...`, `bt confirm 0 yes` | Pair, then confirm that both devices show the same digits |
+| `bt forget <address> --by ...` | Delete a pairing; a saved pairing is never replaced by itself |
+
+A pairing without a code encrypts the link but does not prove which device is
+at the other end. Bluetooth values never reach the monitor screens or an
+alarm. Only a simulated radio has been tested, and most images leave
+Bluetooth out. Guide:
+[docs/development/bluetooth.md](docs/development/bluetooth.md).
+
+### 7.10 Redundancy group
+
+Two to seven devices on one Ethernet can agree on one leader, which alone
+answers on the service address and the medical listener ports. If it stops,
+another member takes over and starts the work again; files and sessions are
+not copied. The group is described in a file at build time (`make flash
+REDUNDANCY=<file.json>`) and is in no standard image.
+
+| Command | Effect |
+|---|---|
+| `group status` | Role, leader, members, and who owns the outputs |
+| `group log` | Changes of leader |
+| `group key <64 hex digits> --by ...` | Set the shared key, the same on every member |
+| `group step-down --by ...` | The leader lets go now |
+| `group takeover --by ...` | Take over here. First make sure the old leader is really off, or two devices may own the outputs |
+
+With two members and no witness, takeover is by hand only. A group tolerates
+one fault of the kinds `tools/nxgroup.py report` lists for its layout; the
+same software fault can stop all members. Tested in QEMU, not on boards.
+Guide: [docs/development/redundancy-group.md](docs/development/redundancy-group.md).
+
 ## 8. LLM integration
 
 ### 8.1 Local LLM (Qwen2.5 packs by default)
@@ -1423,6 +1816,11 @@ make run-llm                # boot with the local model
 Board images take the pack named by `LLM_REAL_FLAT_PACK`; `make
 pack-tinyllama` stages a small demo pack. Prompts route through
 `llm_engine::infer_local`; the model loads from EFS2 or a raw disk LBA.
+
+Images for the Orange Pi 5B can hold a second model that only writes scripts
+and screens, while chat stays on the main one. `llm coder status` shows it,
+`llm coder open` loads it, `llm coder unload` frees its memory, and `llm
+route` shows which model writes what.
 
 ### 8.1a Loading raw GGUF files directly
 
@@ -1966,6 +2364,13 @@ exact stage and stderr/stdout for triage.  Fix → rerun `make audit-ready`.
 | `/etc/zt_cert_scopes.bin` | Zero-trust scope rules |
 | `/var/log/audit.chain` | Hash-chained audit trail (`.prev` after rotation) |
 | `/var/log/agent-actions.log` | Per-agent action log |
+| `/var/log/interaction.log` | Interaction log (`log io`) |
+| `/etc/agentic/loop.conf` | Agent loop mode and limits |
+| `/etc/agentic/startup.conf` | Startup app |
+| `/etc/agentic/medical/medstream.conf` | Switches for received patient data |
+| `/var/nxsmart/incoming/` | Where the SMART settings file is uploaded |
+| `/var/nxmdm/incoming/` | Where a management profile is delivered |
+| `/rec/`, `/rec/dicom/` | Recordings and captures; received DICOM images |
 
 ### 14.2 Make targets quick reference
 
@@ -2024,6 +2429,8 @@ exact stage and stderr/stdout for triage.  Fix → rerun `make audit-ready`.
 - [docs/security/ZERO_TRUST_USAGE.md](docs/security/ZERO_TRUST_USAGE.md) — zero-trust scope policy
 - [docs/aarch64-kvm.md](docs/aarch64-kvm.md) — KVM-accelerated dev host
 - [docs/medical-protocols.md](docs/medical-protocols.md) — FHIR / HL7 / DICOM / IEEE 11073 codecs + listeners
+- [docs/development/medical-listeners.md](docs/development/medical-listeners.md) — trying the medical listeners, and who may do what
+- [docs/development/feature-usage.md](docs/development/feature-usage.md) — drivers, real-time tasks, speech, 3D views and scikit-learn, command by command
 - [docs/medical-gui.md](docs/medical-gui.md) — monitoring / ultrasound / form screens: commands, simulator, safety checks, record export
 - [docs/MGMT_CHANNELS.md](docs/MGMT_CHANNELS.md) — management channels overview
 - [SECURITY.md](SECURITY.md) — vulnerability disclosure

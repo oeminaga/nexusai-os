@@ -10,6 +10,7 @@
   "cli_template": "vitals show {arg}",
   "tier": "advisory",
   "plan_step": true,
+  "clause_arg": true,
   "examples": [
     "what is the heart rate reading",
     "show the spo2 value",

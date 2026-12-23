@@ -7769,6 +7769,11 @@ class App:
     def _prepare_loop(self):
         if self._loop_prepared:
             return
+        # An ESC / ENTER still held from the window before must not close or
+        # press this one (2026-12-22).
+        keys_at_open = getattr(_native_gui, 'keys_at_open', None)
+        if keys_at_open is not None:
+            keys_at_open()
         _gpu_3d_startup_status_once()
         self._running = True
         self._sync_display_metrics()

@@ -34,7 +34,7 @@ const TASK_MAX = 600;
 const VISION_TEMPLATE = 'vision_overlay';
 const VISION_LAYERS = ['det', 'seg', 'txt'];
 const VISION_SKILL = path.join('.agents', 'skills', 'nexusai-vision-gui', 'SKILL.md');
-const NOT_LIBRARIES = new Set(['README', 'examples_demos']);
+const NOT_LIBRARIES = new Set(['README', 'examples_demos', 'stdlib']);
 
 function listing(directory) {
   try {
@@ -283,9 +283,9 @@ function appAgentRules(app) {
     '- The device runs MicroPython, not CPython. Use only the modules listed in\n' +
     '  the brief and read their reference page under `docs/python_api/` before\n' +
     '  calling them. Never invent a function or a widget.\n' +
-    '- Built-in types are smaller too: `str.partition` and the `math` module\n' +
-    '  are not there. The host check cannot see a missing method; only a run\n' +
-    '  on the device can, so run the app before you call it done.\n' +
+    '- The built-in modules hold less than in CPython; `docs/python_api/stdlib.md`\n' +
+    '  lists what is there. The host check cannot see a missing function; only a\n' +
+    '  run on the device can, so run the app before you call it done.\n' +
     '- A window is an NXUI document; the reference is `docs/gui/nxui.md`. Keep\n' +
     '  the structure of the template unless the task needs something else.\n' +
     '- `main.py` must not contain a `{{slot}}` placeholder when you are done.\n' +
@@ -385,7 +385,9 @@ function scaffoldApp(root, parts, input) {
 }
 
 // Modules the device interpreter has without a reference page of their own.
-const BUILTIN_MODULES = new Set(['_os', '_gui', 'gc', 'io', 'json', 'struct', 'sys']);
+const BUILTIN_MODULES = new Set([
+  '_os', '_gui', 'array', 'binascii', 'collections', 'gc', 'io', 'json', 'math', 'random', 're', 'struct', 'sys',
+]);
 
 function importedModules(source) {
   const modules = [];

@@ -7,7 +7,9 @@
   "plan_step": true,
   "examples": [
     "journal anything suspicious",
-    "write a journal note"
+    "write a journal note",
+    "what did the agent do today",
+    "did the agent run anything"
   ],
   "tags": [
     "agent",

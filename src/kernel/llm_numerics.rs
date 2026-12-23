@@ -398,6 +398,17 @@ pub fn silu_mul_in_place(out: &mut [f32], gate: &[f32]) {
     }
 }
 
+/// Fused `out[i] = max(out[i], 0)^2 * gate[i]` (`BitNet` b1.58 FFN gate,
+/// 2026-12-23).  Plain arithmetic, so the compiler vectorizes it; the
+/// explicit comparison turns a NaN into 0 exactly as `f32::max` would.
+#[inline]
+pub fn relu2_mul_in_place(out: &mut [f32], gate: &[f32]) {
+    for (x, &g) in out.iter_mut().zip(gate) {
+        let r = if *x > 0.0 { *x } else { 0.0 };
+        *x = r * r * g;
+    }
+}
+
 /// Fused `out[i] = gelu_tanh(out[i]) * gate[i]` over a pair of equal-
 /// length slices.  This is the `GeGLU` activation Gemma 2 uses on the
 /// FFN gate path; the previous implementation was a scalar `for` loop

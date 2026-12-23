@@ -10,6 +10,7 @@
   "cli_template": "vitals sim {arg}",
   "tier": "staged",
   "plan_step": true,
+  "clause_arg": true,
   "examples": [
     "start a simulated patient",
     "stop the patient simulator",

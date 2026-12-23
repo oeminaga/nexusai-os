@@ -1,0 +1,18 @@
+{
+  "name": "fhir_status",
+  "description": "FHIR listener state, counts only.",
+  "parameters": {},
+  "cli_template": "medical fhir status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show the fhir status",
+    "is the fhir server running",
+    "is the fhir listener up"
+  ],
+  "tags": [
+    "medical",
+    "fhir"
+  ],
+  "aliases": []
+}

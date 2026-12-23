@@ -58,7 +58,7 @@ The following algorithms are explicitly **not used** by NexusAI OS:
 - **SHA-1** — collision-broken; not in codebase. (Some legacy interop targets may compute SHA-1 fingerprints for X.509 certificate display only; never for security decisions.)
 - **DES / 3DES** — disallowed by NIST SP 800-131A; not in codebase.
 - **RC4** — disallowed; not in codebase.
-- **RSA signing / RSA key transport** — not used. RSA *verification* is used in exactly one place: the outbound TLS 1.3 client verifies a server's RSA-PSS-SHA256 CertificateVerify (`src/kernel/tls_client.rs`, crate `rsa` 0.9) and refuses moduli below 2048 bits (`x509_spki::MIN_RSA_MOD_BITS`, the size public endpoints present; NIST SP 800-131A Rev. 2 permits 2048-bit verification through 2030). RSASSA-PKCS1-v1_5 is refused in CertificateVerify (RFC 8446 §4.4.3). Any RSA *signing* key introduced later shall be ≥ 3072 bits per NIST SP 800-57 Part 1 Rev. 5.
+- **RSA signing / RSA key transport** — not used. RSA *verification* is used by the outbound TLS client and by the scoped exceptions below. The outbound TLS 1.3 client verifies a server's RSA-PSS-SHA256 CertificateVerify (`src/kernel/tls_client.rs`, crate `rsa` 0.9) and refuses moduli below 2048 bits (`x509_spki::MIN_RSA_MOD_BITS`, the size public endpoints present; NIST SP 800-131A Rev. 2 permits 2048-bit verification through 2030). RSASSA-PKCS1-v1_5 is refused in CertificateVerify (RFC 8446 §4.4.3). Any RSA *signing* key introduced later shall be ≥ 3072 bits per NIST SP 800-57 Part 1 Rev. 5.
 - **CBC-mode AES without an authenticated MAC** — not used; AES-GCM (AEAD) is used everywhere.
 
 **Scoped exception — Wi-Fi 802.1X on the Orange Pi 5 Plus (2026-12-17, owner decision).** WPA2/WPA3-Enterprise needs what the network's RADIUS server speaks, so the `wifi-rtl8852be` station (Orange Pi 5 Plus images only) carries, for the 802.1X exchange and nothing else:
@@ -68,6 +68,21 @@ The following algorithms are explicitly **not used** by NexusAI OS:
 - **MD4, single DES and SHA-1 inside EAP-MSCHAPv2** (`src/drivers/wifi_mschapv2.rs`), the inner method of PEAPv0, exactly as RFC 2759 / RFC 3079 fix them; they run only inside the server-authenticated TLS tunnel. EAP-TLS needs none of them.
 
 Host-tested against OpenSSL (`tests/wifi_eap_tests.rs`); never run against a production RADIUS server or on the board.
+
+**Scoped exception — remote medical servers (2026-12-23, owner decision).** Hospital FHIR and HL7 v2 servers present RSA or ECDSA certificates and most know no hybrid key exchange. A connection to a server an Admin entered with `medical remote add` (`src/kernel/med_remote_svc.rs`), and no other, therefore also offers:
+
+- **X25519 and P-256 key exchange**, after X25519MLKEM768, which stays first and is used when the server knows it;
+- **ECDSA and RSA-PSS server signatures**, and classical signatures in a certificate chain that ends at the CA the Admin named. The certificate or CA fingerprint is required; there is no permissive mode;
+- an **ECDSA P-256 client certificate** and an **ES384 signature** (P-384, `p384` crate) on the SMART Backend Services assertion, with keys made on the device for this purpose only.
+
+It is TLS 1.3 in every case. The build-wide `ALLOW_CLASSICAL` is not touched: a host test (`tests/tls_client_certverify.rs`) checks that a session without this policy still offers ML-KEM and ML-DSA only. QEMU-tested against OpenSSL on the host; never run on the board or against a hospital's server.
+
+**Scoped exception — access tokens from a hospital's SMART server (2026-12-23, owner decision).** Hospital authorization servers sign access tokens with RSA or ECDSA. The FHIR patient routes therefore verify, on such a token and nothing else (`src/kernel/smart_sig.rs`):
+
+- **RS256 and RS384** (RSASSA-PKCS1-v1_5 with SHA-256 / SHA-384, 2048–4096-bit keys, crate `rsa`), **ES384** (ECDSA P-384 with SHA-384, crate `p384`) and **ML-DSA-65**;
+- only under public keys from a settings file that carries the default hybrid Ed25519 + ML-DSA-65 signature of the ConfigVerify role. The token cannot choose its algorithm: each key has one.
+
+Verification only; the device signs no token. The connection itself stays TLS 1.3 with the default hybrid key exchange and mutual authentication, so a forged classical signature alone opens nothing. Tested on the host against the Python `cryptography` package and a Keycloak server, and in QEMU; never on the board.
 
 ---
 
@@ -125,7 +140,7 @@ A backend seam of that shape is the architectural lever that makes both this mig
 | Key agreement (classical) | X25519 (RFC 7748) | Classical half of default SSH/TLS hybrids; standalone X25519 and the MIoT envelope are migration-only or refused. Quantum-vulnerable on its own (§8 phase 3). |
 | Key agreement (post-quantum hybrid) | ML-KEM-768 + X25519 (SSH `mlkem768x25519-sha256`; TLS 1.3 `X25519MLKEM768`) | SSH (PQC-1) and TLS (PQC-3), both 2026-10-10. ML-KEM-768 is NIST security category 3; SSH hashes both halves, TLS feeds their concatenation to HKDF-Extract, so breaking the exchange requires breaking both. |
 | Asymmetric signature (smartcard / PIV) | ECDSA P-256 (FIPS 186-4 / 186-5) | 256-bit. |
-| RSA (verify only) | RSA-PSS-SHA256 (`rsa` 0.9) | Outbound TLS server CertificateVerify only; modulus ≥ 2048 bits; PKCS#1 v1.5 refused in CertificateVerify. Any RSA signing key: ≥ 3072 bits. |
+| RSA (verify only) | RSA-PSS-SHA256 (`rsa` 0.9) | Outbound TLS server CertificateVerify; modulus ≥ 2048 bits; PKCS#1 v1.5 refused in CertificateVerify. RSASSA-PKCS1-v1_5 with SHA-256/384 only for SMART access tokens (section 2.2). Any RSA signing key: ≥ 3072 bits. |
 | SHA-1, MD5 | **not used** | Forbidden. |
 
 All symmetric algorithms use 256-bit keys for a 128-bit post-quantum security margin (Grover's algorithm halves symmetric strength).

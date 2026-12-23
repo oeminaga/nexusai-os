@@ -327,6 +327,16 @@ pub fn resolve(hostname: &str) -> Option<[u8; 4]> {
         crate::drivers::uart::Uart::new().write_line("dns: drop net-policy-deny");
         return None;
     }
+    resolve_vouched(hostname)
+}
+
+/// [`resolve`] without the allow-list (2026-12-23).  ONLY for the host name
+/// of a remote medical server an Admin entered (`med_remote_svc`): the entry
+/// is the permission, and it must not open the name to every other caller.
+pub fn resolve_vouched(hostname: &str) -> Option<[u8; 4]> {
+    if !is_valid_hostname(hostname) {
+        return None;
+    }
 
     // Ensure the resolver is initialised.
     if state().is_none() {

@@ -152,6 +152,33 @@ pub fn extract_plan(reply: &str) -> PlanDecision<'_> {
     }
 }
 
+/// `answer` without a copy of the prompt's own description of the ANSWER
+/// form in front ("" when nothing else is left).  Board 2026-12-22: the 0.5B
+/// planner answered "how much memory is free" with "followed by the answer
+/// text.", the words that stand after `ANSWER` in the prompt, and they were
+/// printed as the answer.  Read from the prompt, not repeated here: the
+/// prompt text is data and may change.
+#[must_use]
+pub fn strip_answer_form<'a>(answer: &'a str, prompt: &str) -> &'a str {
+    let bare = |s: &str| {
+        s.trim()
+            .trim_end_matches(['.', ':', '!'])
+            .trim_end()
+            .to_ascii_lowercase()
+    };
+    let (head, tail) = answer.trim().split_once('\n').unwrap_or((answer, ""));
+    let head = bare(head);
+    let mut after_marker = false;
+    for line in prompt.lines() {
+        let same_line = line.split("ANSWER ").skip(1).any(|rest| bare(rest) == head);
+        if !head.is_empty() && (same_line || (after_marker && bare(line) == head)) {
+            return tail.trim();
+        }
+        after_marker = line.trim() == "ANSWER";
+    }
+    answer
+}
+
 /// Repair a manifest the model left UNCLOSED and write it to `out`.
 ///
 /// Board bench 2026-08-24 request 4: the model emitted a fully correct

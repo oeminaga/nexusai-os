@@ -167,6 +167,8 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
     // Bluetooth bonds (2026-12-19): long-term link keys.  A reader of this
     // file can decrypt and impersonate every paired device.
     "/etc/agentic/bt/bonds.db",
+    // Keys the device signs in with at a hospital's servers (2026-12-23).
+    "/etc/agentic/medical/remote_key.bin",
 ];
 
 /// Files only the kernel writes (reads stay open).  `/etc/agentic/iolog.conf`
@@ -177,6 +179,9 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
 pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     "/etc/agentic/iolog.conf",
     "/etc/agentic/startup.conf",
+    // Remote medical servers (2026-12-23): an entry is the permission to
+    // connect and holds the certificate pin; only `medical remote` writes it.
+    "/etc/agentic/medical/remote.conf",
     // Agent loop settings (2026-12-17): mode and budgets change what an
     // agent may do unattended; only `agent loop mode|budget` writes them.
     "/etc/agentic/loop.conf",
@@ -202,6 +207,11 @@ pub const KERNEL_ONLY_WRITE_DIRS: &[&str] = &[
     // Bluetooth switch and bonds (2026-12-19): written only by `bt on|off`
     // (Admin) and by a pairing the Admin started.
     "/etc/agentic/bt",
+    // SMART settings (2026-12-23): `medstream smart load` checked the
+    // signature and an Admin sign-in before it wrote the file here, and the
+    // boot trusts it for that reason.  Deleting it would reopen
+    // certificate-only reads for the clients it names.
+    "/etc/agentic/medical/smart",
 ];
 
 /// `//` collapsed, trailing `/` dropped (root stays `/`).
@@ -264,7 +274,9 @@ fn kernel_only_write_target(path: &str) -> bool {
 /// - `/opt/nxapps` and everything in it (modules and `.nsmf` manifests);
 /// - `/` and `/opt` (a rename of an ancestor carries the store away);
 /// - `/var/nxmdm` and everything in it, and `/var` itself (not a program,
-///   but a signed management profile is acted on like one).
+///   but a signed management profile is acted on like one);
+/// - `/var/nxsmart` (2026-12-23): the signed SMART settings an Admin is about
+///   to install.
 ///
 /// An app's DATA files (`/sandbox/<name>/notes.txt`) are not matched: an
 /// agent-run script may still write those.  The suffix is compared without
@@ -281,7 +293,7 @@ pub fn app_program_target(path: &str) -> bool {
         // and WHEN is the one thing left to control: never the agent, which
         // could otherwise hold back or re-deliver an operator's signed
         // profile (a reboot command at a moment of its choosing).
-        Some("var") => matches!(parts.next(), None | Some("nxmdm")),
+        Some("var") => matches!(parts.next(), None | Some("nxmdm" | "nxsmart")),
         Some("sandbox") => parts.last().is_none_or(|last| {
             let lower = last.to_ascii_lowercase();
             lower.ends_with(".py") || lower.ends_with(".mpy")

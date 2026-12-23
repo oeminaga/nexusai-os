@@ -208,6 +208,24 @@ pub fn with_lexicon<R>(f: impl FnOnce(&Lexicon, &Catalog) -> R) -> Option<R> {
     Some(f(lex, &st.cat))
 }
 
+/// Names of the installed simulator scenarios, sorted.
+pub fn scenario_names() -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(Some(inode)) = super::fs::resolve_path(SCENARIO_DIR) else {
+        return names;
+    };
+    let mut entries = alloc::vec![super::fs::DirListEntry::empty(); 128];
+    let count = super::fs::list_dir(inode, &mut entries).unwrap_or(0);
+    for e in entries.iter().take(count) {
+        let name = core::str::from_utf8(&e.name[..usize::from(e.name_len)]).unwrap_or("");
+        if let Some(n) = name.strip_suffix(".json") {
+            names.push(String::from(n));
+        }
+    }
+    names.sort();
+    names
+}
+
 /// Phase 2b Task 6: true when any word of `text` is a monitoring route word
 /// (lexicon `route_words`, data).  The chat-routing heuristic uses it to
 /// keep "monitor the cpu load" on the chat path while "monitor recovery
@@ -851,7 +869,18 @@ pub fn show_line(id: &str) -> Option<String> {
     let now = now_ms();
     advance(now);
     let du = display_units();
-    with_bus(|bus, cat| line_at(bus, cat, bus.index(id)?, now, &du)).flatten()
+    with_bus(|bus, cat| {
+        let i = bus.index(id)?;
+        let line = line_at(bus, cat, i, now, &du)?;
+        // Where the value comes from, as in `vitals status` (2026-12-22): a
+        // plain question about "the patient" gets this line, and a simulated
+        // number must never read as a measured one.
+        Some(match bus.origin(i) {
+            Some(o) => alloc::format!("{line} {}", origin_name(o)),
+            None => line,
+        })
+    })
+    .flatten()
 }
 
 /// `vitals status`: a header with the simulator state, then one line per

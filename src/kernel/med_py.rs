@@ -13,6 +13,9 @@
 //!   6 `HL7_KEPT`       view (1 byte) -> the listener's kept census/orders/results
 //!   7 `PHD_KEPT`       the 11073 manager's kept measurements
 //!   8 `DICOM_KEPT`     the DICOM listener's stored objects: path + attributes
+//!   9 `REMOTE_FHIR`    server, `read|search|next`, type, then id or `k=v`s
+//!                      (0x1F between) -> the server's checked JSON (2026-12-23)
+//!  10 `REMOTE_HL7`     server, `k=v`s -> patients found on that server
 //!  11 `FHIR_KEPT`      `/fhir/<Type>[/<id>|?query]` -> the kept records as the
 //!                      FHIR endpoint gives them, numbers as text (2026-12-23)
 //!
@@ -21,7 +24,8 @@
 //! rules of the message channels (`med_chan_svc::kept_read_allowed`: never
 //! an agent-origin script, `Capability::MedStream`, and the operator's
 //! `medstream enable <listener>` switch) and write one audit row with the
-//! row count.  Nothing here is logged or teed: values go to the script only.
+//! row count.  9 and 10 ask a hospital's server an Admin entered; their gate
+//! and audit are `med_remote_svc`'s.  Nothing here is logged or teed: values go to the script only.
 //!
 //! Replies 3..7 use the flat record format of `rec_fmt`.  A parse refusal is
 //! a single record `t=error` with a fixed reason; the shims raise `ValueError`
@@ -41,6 +45,9 @@ pub const OP_PHD_DECODE: u32 = 5;
 pub const OP_HL7_KEPT: u32 = 6;
 pub const OP_PHD_KEPT: u32 = 7;
 pub const OP_DICOM_KEPT: u32 = 8;
+
+pub const OP_REMOTE_FHIR: u32 = 9;
+pub const OP_REMOTE_HL7: u32 = 10;
 pub const OP_FHIR_KEPT: u32 = 11;
 
 /// Largest input a script may hand in (a stored DICOM object can be large,
@@ -68,9 +75,91 @@ pub fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
         OP_HL7_KEPT => hl7_kept(data),
         OP_PHD_KEPT => phd_kept(),
         OP_DICOM_KEPT => dicom_kept(),
+        OP_REMOTE_FHIR => remote_fhir(data),
+        OP_REMOTE_HL7 => remote_hl7(data),
         OP_FHIR_KEPT => fhir_kept(data),
         _ => Err(EINVAL),
     }
+}
+
+// ── A hospital's own server (2026-12-23) ────────────────────────────────────
+
+#[cfg(feature = "medical-remote")]
+fn remote_words(data: &[u8]) -> Result<Vec<&str>, i32> {
+    if data.len() > 4096 {
+        return Err(EINVAL);
+    }
+    let text = core::str::from_utf8(data).map_err(|_| EINVAL)?;
+    Ok(text.split('\u{1f}').collect())
+}
+
+#[cfg(feature = "medical-remote")]
+fn remote_pairs<'a>(words: &[&'a str]) -> Result<Vec<(&'a str, &'a str)>, i32> {
+    words
+        .iter()
+        .map(|w| w.split_once('=').ok_or(EINVAL))
+        .collect()
+}
+
+/// Empty = no further page.
+#[cfg(feature = "medical-remote")]
+fn remote_fhir(data: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::med_remote::Rt;
+    use super::med_remote_svc::{fhir, script_allowed, Fail, Want, Who};
+    script_allowed()?;
+    let words = remote_words(data)?;
+    let got = match words.as_slice() {
+        [server, "next"] => fhir(server, &Want::Next, Who::Script),
+        [server, "read", rt, id] => {
+            let rt = Rt::from_name(rt).ok_or(EINVAL)?;
+            fhir(server, &Want::Read(rt, id), Who::Script)
+        }
+        [server, "search", rt, params @ ..] => {
+            let rt = Rt::from_name(rt).ok_or(EINVAL)?;
+            let params = remote_pairs(params)?;
+            fhir(server, &Want::Search(rt, &params), Who::Script)
+        }
+        _ => return Err(EINVAL),
+    };
+    Ok(match got {
+        Ok(a) => super::med_remote::quote_numbers(&a.body).into_bytes(),
+        Err(Fail::NoMore) => Vec::new(),
+        Err(e) => error(&e.message()),
+    })
+}
+
+#[cfg(feature = "medical-remote")]
+fn remote_hl7(data: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::med_remote_svc::{patients, script_allowed, Who};
+    script_allowed()?;
+    let words = remote_words(data)?;
+    let [server, params @ ..] = words.as_slice() else {
+        return Err(EINVAL);
+    };
+    Ok(
+        match patients(server, &remote_pairs(params)?, Who::Script) {
+            Ok(found) => {
+                let mut out = Vec::new();
+                begin(&mut out, "found");
+                field_num(&mut out, "more", i64::from(found.more));
+                for p in &found.patients {
+                    hl7_out::patient(&mut out, p);
+                }
+                out
+            }
+            Err(e) => error(&e.message()),
+        },
+    )
+}
+
+#[cfg(not(feature = "medical-remote"))]
+fn remote_fhir(_: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
+}
+
+#[cfg(not(feature = "medical-remote"))]
+fn remote_hl7(_: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
 }
 
 // ── FHIR ────────────────────────────────────────────────────────────────────
@@ -89,23 +178,23 @@ fn fhir_validate(body: &[u8]) -> Result<Vec<u8>, i32> {
     })
 }
 
-/// Empty = no such resource.  Numbers go out as text: a device float would
-/// round a value.
-#[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+/// Empty = no such resource.  `medical-remote` only for `quote_numbers`:
+/// a device float would round a value.
+#[cfg(all(feature = "fhir-r4", feature = "mllp", feature = "medical-remote"))]
 fn fhir_kept(target: &[u8]) -> Result<Vec<u8>, i32> {
     use super::fhir_uscore::Status;
     let reply = super::fhir_uscore_svc::for_script(target)?;
     Ok(match reply.status {
         Status::Ok => {
             let text = core::str::from_utf8(&reply.body).map_err(|_| EINVAL)?;
-            super::fhir_uscore::quote_numbers(text).into_bytes()
+            super::med_remote::quote_numbers(text).into_bytes()
         }
         Status::NotFound => Vec::new(),
         Status::BadRequest => error("request-refused"),
     })
 }
 
-#[cfg(not(all(feature = "fhir-r4", feature = "mllp")))]
+#[cfg(not(all(feature = "fhir-r4", feature = "mllp", feature = "medical-remote")))]
 fn fhir_kept(_: &[u8]) -> Result<Vec<u8>, i32> {
     Err(ENODEV)
 }

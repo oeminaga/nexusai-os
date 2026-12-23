@@ -7,7 +7,7 @@
   "plan_step": true,
   "examples": [
     "which medical protocols are enabled",
-    "is the dicom listener running",
+    "are the medical listeners running",
     "are the hl7 mllp and 11073 listeners running"
   ],
   "tags": [

@@ -239,6 +239,12 @@ Current release state: **release gate open**. See
     HMAC-tagged metadata + 64 KiB extents, inline small files, unlimited
     file size), `storage.rs`, `ota.rs` (A/B slots, signed artifacts,
     rollback guard, replay protection).
+    File dates (2026-12-22, board-untested): the last 4 bytes of a v6 record
+    body = Unix seconds of the write, 0 = no date (clock not set, older
+    volume); no version change, never invent one.  `ls -l` / `ls -a` show
+    size and date (UTC, `-` = none), an unknown `ls` flag is refused
+    (`console_predicates::ls_flags`); the USB drive uses the same date.
+    `make test-file-dates`.
     Scanner and correction (2026-12-18): pure leaf `efs2_check.rs`
     (`fs::check_rules`, a `#[path]` child like the salvage leaf) + glue in
     `fs.rs`.  `fs check [data]` reads only (superblock and every committed
@@ -328,7 +334,7 @@ Current release state: **release gate open**. See
     layout's EFS2 base; this card's KV region and EFS2 base move 3.25 GiB
     up, budget 6656 MB) and bakes `NEXUSAI_LLM_QWEN3_BLOB_LBA`; `main.rs`
     registers it as model slot 5 under `board-orangepi-5-plus` alone
-    (`MAX_MODEL_SLOTS` = 6), never selected unless `QWEN3_PRIMARY=1`:
+    (needs `MAX_MODEL_SLOTS` > 5), never selected unless `QWEN3_PRIMARY=1`:
     `llm model select 5`, `llm open selected`.  The 5B card and kernel are
     unchanged.  NPU (owner, same day: not CPU-only): ten M=1 blob shapes
     in `tools/rknpu_int8_geometries.json` (`qwen3-4b`, made by
@@ -351,6 +357,23 @@ Current release state: **release gate open**. See
     stays low.  A buffer the NPU WRITES must never be high.
     Never run on an NPU: check with `llm npu-validate` first.  A card flashed
     before this date has its file system at the old base: it is not kept.
+    Ternary models (2026-12-23, `QUANT_DENSE_T2` = 5, `ArchKind::BitNet` = 8;
+    QEMU-tested with the real BitNet b1.58 2B4T pack, board-untested): pure
+    leaf `llm_ternary.rs` (2-bit -1/0/+1 rows, one f32 scale per row, one int8
+    scale per activation vector = the training quantizer, exact integer rows
+    so scalar = SDOT = pooled).  Only models TRAINED ternary; never quantize
+    another model to it.  Two norms INSIDE the block (`attn_sub_rms`,
+    `ffn_sub_rms`) and a squared-ReLU gate live in `forward_token` ONLY: a new
+    tile / batched prefill path must refuse ternary packs (the present ones
+    do, through `npu_int8_stageable`), and `parse_pack` refuses BitNet with
+    any other quant.  Layers never stage for the NPU
+    (`ModelGeometry::layers_on_cpu` keeps the load budget honest).  `make
+    download-bitnet-2b pack-bitnet-2b test-llm-bitnet`, `llm
+    ternary-selftest`; not in test-qemu-ci.  On the 5 Plus full card since the
+    same day (`BITNET_SLOT_PACK`, staged when the pack exists, after Qwen3;
+    `NEXUSAI_LLM_BITNET_BLOB_LBA`, model slot 6, `MAX_MODEL_SLOTS` = 7,
+    never selected at boot; KV region + EFS2 base move another 1.25 GiB up,
+    so an older card's file system is not kept); not on the 5B card.
     `llm_remote.rs` (remote
     OpenAI-compatible/Azure endpoints), `onnx.rs`, `rag.rs`, `memory_agent.rs`,
     `nxgraph.rs` (NXGraph parser + CPU executor for MLP/ViT/CNN; since
@@ -524,13 +547,34 @@ Current release state: **release gate open**. See
     QEMU-tested without a model (executor per-step outcomes: QEMU only, no
     host test); with a remote author and on the board: untested.  Guide
     `docs/development/agent-harness.md`; part 3 planned.
+    One-part requests (2026-12-22): the router's read-only pick holding half
+    of the request's words runs before the model's step, and a strong pick
+    (`agent_registry::request_match`) that passed ends a question; the
+    author's own ANSWER text is not printed once a step ran.
+    Questions typed at the prompt (2026-12-22): `cli.rs
+    console_try_device_question`, right after the medical one, runs without a
+    planner when `console_predicates::device_question` (a state question,
+    never "what is wifi") AND `agent_registry::question_tools` (every word of
+    every clause in one read-only tool's manifest) agree; two thirds of the
+    words was measured and gave wrong tools.  The delegation table, not the
+    manifest tier, decides what may run (Advisory only; exactly
+    `sshd status` is Advisory since 2026-12-22, owner, other `sshd` verbs Full).  Anything else
+    takes the old chat order.  `security` prints `SEC encryption at rest:` for the FILE
+    SYSTEM only: raw regions (packs, KV snapshots) are not under that key.
+    Step mode prints `console: why: <reason>` before each step and before a
+    hold (2026-12-22, `agent_loop::step_reason`): built from the loop's
+    records only, never model text, and never the request's words.
     Answer after the steps (2026-12-22): pure leaf `plan_summary.rs` + prompt
     data `assets/agent/plan_summary.txt`.  The LOCAL model writes one only for
     a question (`wants_answer`; a "show ..." request ends at the checklist),
     on the primary when loaded, never the 0.5B planner; never streamed,
     `check` drops echoes, unknown figures, invented or hidden failures, and
-    `asks_about_unshown` refuses a yes/no question no output names.  It
-    checks figures, not meaning.  QEMU-tested with the 1.5B, board-untested.
+    `asks_about_unshown` refuses a yes/no question no output names;
+    several questions = one call per part (`question_parts`).  It
+    checks figures, not meaning.  An output whose first line says `: not set`
+    is cut to that line (`date` without a clock went on with the build time,
+    given as the date on the board 2026-12-22); a copied ANSWER form is no
+    answer (`agent_plan::strip_answer_form`).
     Part 2, evaluation (2026-12-18): `agent plan bench` corpus lines take a
     TAIL after the LAST ` ;; ` (`fault=loop-step-fail-once|-always <tool>`,
     `check=<command> expect=<text>`; bad tail = `PB10`, the text never joins
@@ -538,8 +582,9 @@ Current release state: **release gate open**. See
     `plan_bench_corpus::Filter.tail` = `TailSel` `Plain` (DEFAULT, so `agent
     plan bench` never sweeps loop lines and plan-bench scores stay
     comparable) | `Loop` | `Any`; 12 shipped loop lines, level normal
-    (the default set, keep it stable), + 18 level comprehensive labelled by
-    behaviour (`multi|recover|giveup|hold|wording`, 2026-12-21: `agent loop
+    (the default set, keep it stable), + 26 level comprehensive labelled by
+    behaviour (`multi|recover|giveup|hold|wording`, 2026-12-21, and `medical`
+    = 8 lines on the patient simulator, 2026-12-22, never on a real patient: `agent loop
     bench comprehensive recover`); each row ends `covered=<k>/<n>` (expected
     tools with an Ok step; never part of `finished`), and `run.py --reparse
     --board "<name>"` labels a board log.  Agent reads
@@ -565,14 +610,43 @@ Current release state: **release gate open**. See
     `loop_bench::every_action_settled`); `past_refusal` = a record in a
     LATER round than a refusal (same-round independent DAG branches are
     correct); a fail-always line needs a Failed record on the faulted head.
-    Corpus side effects: `agent plan bench` prints `[n/130]`, items 101-130
+    Vitals in everyday words (2026-12-22): pure resolvers in
+    `medical_intent.rs` (`resolve_signal`, `resolve_scenario`, `sim_request`,
+    `vitals_clause`; words = `medical/edit_lexicon.json`) understand a whole
+    clause or refuse it - never guess, never drop a word such as "bed 2" or
+    "normal".  Used by `vitals sim|show`, by clause completion / plan-direct
+    (`cli.rs vitals_short_cmd`) and by chat
+    (`console_try_vitals_request`, no model, normal tiers).  `vitals show`
+    ends with the source (`sim|sensor|device`): keep it, a simulated value
+    must never read as measured.
+    A model's garbled vitals argument is replaced by the operator's own
+    clause (`medical_intent::repair_from_request`), only when garbled steps
+    and unplanned clauses of that tool match one to one.
+    Medical devices (same day): `fhir_status`, `hl7_status`, `dicom_status`,
+    `ieee11073_status`, `medstream_status`, `sensor_status` + skill
+    `medical-peers` = listener state and COUNTS only, Advisory in
+    `medical_route::agent_access`; every other form of those verbs (received
+    patient data, peers, switches, connecting a sensor) must stay out of
+    that table's Advisory rows.  Typed state questions
+    (`console_predicates::state_question`) are answered by
+    `cli.rs console_try_medical_question` BEFORE the connect dialogues (the
+    guided flow and the sensor wizard match "connect"), only when every step
+    is an Advisory tool tagged `medical`.  Live state and counts come first in
+    each status output (the compact plan view shows five lines).
+    Bench group `devices` (9 lines); real host
+    peers + an agent turn in `make test-medstream`.
+    World-model priors of single tools are
+    re-measured with `tools/world_calibrate.py <old corpus> --replace <new>
+    --replace-tools a,b`; base corpus = `.state/world_corpus_v1`.
+    Corpus side effects: `agent plan bench` prints `[n/147]`, items 101-147
     run without their fault there, operator copies made before this branch
     have no loop lines, a request containing ` ;; ` now fails PB10 and the
     copy falls back to the shipped default with a warning.  A fault line on a build
     without `fault-injection` is skipped and counted; a step after a refusal
     is `loop-bench: SECURITY` (exit 2 of the runner), never a score.
     `finished` = end-state check, or the expected stop for a `fail-always`
-    line, NOT the stop label.  Mode override, pager (off for the run) and
+    line, NOT the stop label.  An answer with no step run is never finished
+    (2026-12-22).  Mode override, pager (off for the run) and
     fault are restored by drop guards; a hold is cancelled once per line;
     `confirm` resumes only the loop's own "new changing step" holds whose
     tools the line's `expect` lists, recorded (`confirmed <tools>`, journal
@@ -711,6 +785,14 @@ Current release state: **release gate open**. See
     test-nxui-overlay` (QEMU, test pattern), demo
     `examples/nxtools/hdmi-overlay`.  CPU copy + nearest scale only (no
     RGA2 / VOP2 path); board-untested, rate on a real input unmeasured.
+    Keys carried over (2026-12-22): a new screen starts with
+    `virtio_input::carried_keys_at_open` (pure leaf `drivers/carried_keys.rs`)
+    and ignores a key held from before until its release was read (a panel:
+    every key, so a held `Y` confirms nothing; a window: ESC / ENTER / SPACE); key
+    repeat runs AFTER the devices were read.  The `agent_ui` panels hold their
+    own guard; NXUI windows and `gui.App` (`_gui.keys_at_open()`) share the one
+    inside `_gui.pop_key`.  A new window toolkit must call it when it opens;
+    a view that any key closes passes `True` (`barcode.show`).
     Wiring without Python (2026-11-28): `on=set:<id>:<text>`
     (`Handler::Set`, `{value}` = the firing widget's value) is applied inside
     `ui_runtime::fire` through `App::set` and never fires the target's own
@@ -1169,7 +1251,10 @@ Current release state: **release gate open**. See
     doubt keeps the order listed).
     Tied at N-CREATE only when exactly one order fits, else `order=none` -
     never guess.  Grant = client certificate as for C-STORE; updates only by
-    the certificate that started it; audit `dicom_exam`.  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
+    the certificate that started it; audit `dicom_exam`.  A full list drops
+    from the client holding the most (ended first, then its oldest,
+    `Store::exam_to_drop`), never refuses, and leaves other clients' reports
+    tied; a drop can end a `conflicting` state.  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
     as mantissa/exponent, BCD time, fixed reports for standard configs
     400/700/800/1500/1700, variable reports, RAM store 8 agents x 32,
     24 h) fed by `ieee11073d.rs`; the kernel's own compact report is the
@@ -1222,8 +1307,8 @@ Current release state: **release gate open**. See
     Organization (MSH-4) / Location / Specimen / Provenance
     (`_revinclude=Provenance:target`, only when MSH-4 and a time are known,
     never guessed), 128 discharged stays, and `instantiates us-core-server`
-    (owner decision: a self-declaration although SMART App Launch is NOT
-    offered and some must-support elements have no HL7 source - say both
+    (owner decision: a self-declaration although the device does NOT provide
+    SMART App Launch by itself and some must-support elements have no HL7 source - say both
     where the claim is written; never "certified" or "conformant").  New HL7
     fields are read leniently: too long = not sent, never a new refusal.  A
     page ends at `PAGE_BYTES` because an HTTPS response is ONE TLS record
@@ -1292,6 +1377,48 @@ Current release state: **release gate open**. See
     `--by <user> <password> <code>` (Admin or Clinician to read, Admin to
     clear), print values untee'd and audit ids and counts only; a new
     view of received PHI takes the same gate.
+    Reading from a hospital's servers (2026-12-23, feature `medical-remote`,
+    in `medical-device`; host + QEMU tested against our own servers,
+    board-untested): FHIR client with SMART Backend Services (ES384) and HL7
+    v2 PDQ query over mTLS.  Pure leaf `med_remote.rs` (server entries,
+    allowed searches, answer checks, client certificate DER), glue
+    `med_remote_svc.rs`, verb `medical remote` (`med_remote_cli.rs`), Python
+    `fhir.remote_*` / `hl7.remote_patients` (`_medchan.proto` ops 9, 10).
+    READ-ONLY by construction: keep it so - a write is a new owner decision.
+    Off by default; Admin enters each server with a certificate or CA
+    SHA-256; never agent origin.  `tls_client::PeerPolicy` is the ONLY door to
+    classical TLS 1.3 besides `ALLOW_CLASSICAL`; `dns::resolve_vouched`,
+    `net::tcp_connect_vouched` and `https_request_to_peer` skip the outbound
+    allow-list because the Admin's entry is the permission - no other caller.
+    An answer naming another patient (or ignoring an id, exact birth date or sex
+    asked for) is refused whole; a record line says whose it is, a cut text `[CUT]`;
+    `next` dies with a failed search; a `medical remote` line without `--by` is
+    kept out of history like a credential; numbers are shown with
+    the characters the server sent.  Values only through `write_echo`.  Keys
+    are their own (kernel-only file), never the board identity.  Guide
+    `docs/development/medical-remote.md`, UCF `AC-016`, risk `R-043`,
+    `make test-medical-remote`.
+    Access tokens on the FHIR patient routes (2026-12-23, `smart-on-fhir` +
+    `mllp`; host + QEMU tested, tokens of a real Keycloak server on the host,
+    board-untested): the device is the RESOURCE SERVER only - the hospital's
+    SMART server signs people in and issues JWTs, never write that the device
+    provides SMART App Launch.  Pure leaves `smart_rs.rs` (strict JSON reader -
+    `json_lite` rounds Unix times -, settings file `nxsmart/1` with refusals
+    `SM01`..`SM10`, token checks, scopes, the who-needs-a-token table) and
+    `smart_sig.rs` (RS256 / RS384 / ES384 / ML-DSA-65; classical signatures on
+    these tokens ONLY), glue `smart_rs_svc.rs`: `admit` does gate, token, scope
+    and the refusal row in one call, before the stores are read
+    (`fhir_uscore_svc::answer`) - a new FHIR patient route must go through it.
+    `medstream smart load|remove`, `medstream enable|disable smart|smart-only`
+    (Admin, local console, agent ALWAYS refused); the uploaded pair in
+    `/var/nxsmart/incoming` is read only by `load`, the kernel's own copy in
+    `/etc/agentic/medical/smart` is what counts.  Fail closed: no clock, a
+    damaged file or a volume that did not mount (`file=unknown`) = 503.  Never log a token, `sub` or which check failed to the
+    client; audit words must avoid "token" (`console_line` withholds such
+    lines).  A client named in the file always needs a token; the DICOM
+    worklist and C-GET take none.  `smart_auth.rs` is the outbound client and
+    is not used here.  UCF `AC-017`, risk `R-044`, `make test-smart`, `make
+    test-smart-keycloak`, fuzz target `smart_token`.
   - Frame processing from Python (2026-12-08): device Python has no threads,
     so image operations on packed frames run in the kernel as row bands on
     the `llm_workers` pool.  Pure leaf `img_ops.rs` (resize nearest/bilinear,
@@ -1682,6 +1809,23 @@ Current release state: **release gate open**. See
   skimage/scipy path fail on the device and fall back silently; `signed_conf` verifies their detached
   NXSC ConfigVerify signature before inference (`make test-sklearn-export`,
   two-boot `make test-sklearn-pipeline`).
+  Standard modules (2026-12-22, QEMU-tested, board-untested): `math`,
+  `collections`, `random`, `binascii` are stock C modules; a name they lack
+  (`gcd`, `shuffle`, `Counter`, ...) is looked up in `_mathx.py`,
+  `_randomx.py`, `_collectionsx.py` (`nexusai_mp.c` `stdlibx_attr`). `hashlib`
+  (SHA-256 only, kernel hasher via `_crypto.sha256_new`), `base64`, `audit`,
+  `webhook` are shims in `VMODS` with `fs_first` (an app's own file of that
+  name wins). `re` is the port's own `nx_modre.c` on re1.5's compiler: every
+  pattern passes `re_translate` first (the stock compiler overruns the stack
+  on nested `(` and reads past `[a-`) - unsupported syntax is a ValueError,
+  never another meaning; the matcher polls the VM hook so Ctrl-C and the
+  budget end a runaway pattern. From `lib/libm`
+  only functions compiler_builtins lacks are linked: a strong `expf`/`sinf`
+  would replace the one the kernel's Rust code uses. `str` counts
+  BYTES (`len('é')` = 2). `property`, `filter`, `frozenset` and
+  `MICROPY_CPYTHON_COMPAT` are on since this date (before it, setting
+  `label.text` in `gui` did nothing and `import medimage` failed). What each module holds:
+  `docs/python_api/stdlib.md`, checked by `make test-python-stdlib`.
 - `.agents/nexusai/` — planner data (hidden, host-editable): `tools/<name>.json`
   manifests, `skills/<name>/SKILL.md`, `prompts/planner/{system,schema,rules,
   example,layout}.md`, `prompts/synthesis/{system_plain,system_gui,gate,gate_gui,clarify}.md`
@@ -2207,6 +2351,8 @@ or link for a host target**, so testing is split into three layers:
                                  # the open camera (QEMU: test pattern), app.overlay tint +
                                  # outline on the right pixels, removed, bad shapes refused;
                                  # not in test-qemu-ci
+   make test-gui-carried-key     # ESC / ENTER still held from the window before never closes
+                                 # or presses the next NXUI / gui.App / barcode view; not in test-qemu-ci
    make test-gui-chat-badge      # GUI request typed at the console (no model): badge
                                  # template, one field, Code 128, entries appended
    make test-gui-resolutions     # display resolution matrix on virtio-gpu: every tier
@@ -2288,6 +2434,15 @@ or link for a host target**, so testing is split into three layers:
                                  # stored up to 3840 of 4096 files, then 0xA700; duplicates still
                                  # answered, the device itself can still write, a removed file
                                  # gives its place back; not in test-qemu-ci
+   make test-smart               # access tokens of a hospital's SMART server on the FHIR patient
+                                 # routes: signed settings, who needs a token, refusals, key
+                                 # change, agent refusal, restart; not in test-qemu-ci
+   make test-smart-keycloak      # host, Docker: tokens of a real Keycloak server against the
+                                 # device's token check; not in CI
+   make test-medical-remote      # reading from a hospital's FHIR (SMART Backend Services) and HL7
+                                 # (PDQ) servers: host servers check the proof and certificate, wrong
+                                 # pin / other patient / agent refused, paging, Python, two boots;
+                                 # not in test-qemu-ci
    make test-dicom-toolkit       # DICOM listener vs pynetdicom: CT/MR/US in every stored syntax,
                                  # 130 matches, cancel, C-GET byte for byte, worklist, refusals;
                                  # pip install once; not in test-qemu-ci
@@ -2458,9 +2613,10 @@ with `pip install pre-commit && pre-commit install`.
   `make flash SERVER_ANCHORS="host" SERVER_PINS="host=<hex>"`
   (`tools/bake_server_pins.py` -> `NEXUSAI_SERVER_PINS_FILE` -> build.rs ->
   `server_pin::apply_baked`, pins/anchors only, never `strict`; QEMU-checked). Operator guide
-  `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`; HANDBOOK.md does
-  not mention this yet (HANDBOOK.md and the on-device topics together may use
-  half of `rag::MAX_CHUNKS`: 1024 of 2048 since 2026-12-23).
+  `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`, short form HANDBOOK.md §7.4
+  (HANDBOOK.md and the on-device topics together may use half of
+  `rag::MAX_CHUNKS`: 1024 of 2048 since 2026-12-23; grow the store rather
+  than leave a feature out).
 - Zero-trust client policy from the trust bundle (2026-12-01, feature
   `cert-bundle`; QEMU/host only, board-unverified): an NXCB v2 bundle carrying
   `clients`/`revoked_fp` makes certsvc the only grantor (legacy `/etc/zt_*.bin`

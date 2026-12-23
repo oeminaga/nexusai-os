@@ -1885,8 +1885,6 @@ fn released_view(
 /// path checked with `rules::home_path_allowed` (exactly the string later
 /// read) and `fs_acl::read_allowed`.  Content is read live.
 fn home_view(live: &mut Live) -> Vec<exfat_view::Entry> {
-    let wall = crate::kernel::wallclock::now_unix_secs();
-    let fs_now = u64::from(fs::clock_now());
     let fallback = fallback_unix(live);
     let mut list = vec![fs::DirListEntry::empty(); HOME_LIST_MAX];
     let mut stack: Vec<String> = rules::HOME_ROOTS
@@ -1918,11 +1916,11 @@ fn home_view(live: &mut Live) -> Vec<exfat_view::Entry> {
             match d.node_type {
                 fs::NodeType::Directory => subdirs.push(path),
                 fs::NodeType::File => {
-                    // spec "Volume layout": EFS2 mtime mapped to wall time
-                    // when the board has a clock.
-                    let mtime_unix = match wall {
-                        Some(w) => w.saturating_sub(fs_now.saturating_sub(u64::from(d.mtime_secs))),
-                        None => fallback,
+                    // The date saved with the file (2026-12-22); a file with
+                    // none gets the session's start, not an invented age.
+                    let mtime_unix = match d.mtime_unix {
+                        0 => fallback,
+                        t => u64::from(t),
                     };
                     let id = home_id(live, &path);
                     out.push(exfat_view::Entry {

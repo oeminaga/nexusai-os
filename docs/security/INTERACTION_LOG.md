@@ -11,8 +11,8 @@ network payload or a file name, because any of those may carry patient
 information. This is the same rule the audit chain follows ("hash, never
 data").
 
-`HANDBOOK.md` does not describe this log: its on-device index has no spare
-room. This file is the operator reference.
+`HANDBOOK.md` has a short section on it; this file is the full operator
+reference.
 
 ## What gets a row
 

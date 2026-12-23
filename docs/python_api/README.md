@@ -94,6 +94,7 @@ Each module file uses the same layout:
 | [requests](requests.md) | HTTP client API surface — offline/mocking stub |
 | [server](server.md) | Minimal HTTP/1.0 server and response parser |
 | [grpc](grpc.md) | gRPC client/server API shim (unary-unary live via kernel CLI bridge; server stubbed) |
+| [webhook](webhook.md) | Signed webhook events: register an endpoint, send, sign |
 | [cloud](cloud.md) | Cloud storage (GCS / S3 / OneDrive) object bindings |
 | [kubernetes](kubernetes.md) | Kubernetes API object model / manifest builder (no cluster connectivity) |
 | [botocore](botocore.md) | Offline botocore/boto3 API-surface stub for AWS-style client code |
@@ -102,10 +103,10 @@ Each module file uses the same layout:
 
 | Module | Purpose |
 |--------|---------|
-| [fhir](fhir.md) | FHIR R4 resource builders (Observation, Bundle) |
-| [hl7](hl7.md) | HL7 v2.5.1 ORU^R01 message builder |
+| [fhir](fhir.md) | FHIR R4 resource builders, checks against the device's profile, read-only look-ups on a hospital's FHIR server |
+| [hl7](hl7.md) | HL7 v2 message builder and parser, the listener's kept census, orders and results, patient look-ups on a hospital's HL7 server |
 | [mllp](mllp.md) | MLLP framing + HL7 ACK construction |
-| [dicom](dicom.md) | DICOM PDU builders (A-ASSOCIATE-RQ / C-ECHO-RQ) |
+| [dicom](dicom.md) | Stored DICOM objects: list, find, read, load the image; association and C-ECHO request builders |
 | [ieee11073](ieee11073.md) | IEEE 11073-20601 PHD message builder (AARQ / PRST / RLRQ) |
 | [smart_auth](smart_auth.md) | SMART on FHIR Backend Services authorization (JWT client assertions) |
 | [medimage](medimage.md) | Medical image processing (grayscale, blur, Sobel edges, DICOM import) — **not in the device image** (host-side shim; push the file and `pip install /path/<name>.py`) |
@@ -153,6 +154,10 @@ Each module file uses the same layout:
 | Module | Purpose |
 |--------|---------|
 | [machine](machine.md) | `I2C` / `SPI` on the Orange Pi 5B header buses (operator-enabled, tier-gated) |
+| [stdlib](stdlib.md) | Built-in MicroPython modules: `array`, `binascii`, `collections`, `gc`, `io`, `json`, `math`, `random`, `re`, `struct`, `sys` |
+| [hashlib](hashlib.md) | SHA-256, whole or piece by piece |
+| [base64](base64.md) | base64 encode and decode |
+| [audit](audit.md) | Audit log: count, export, agent actions |
 | [os](os.md) | POSIX-style filesystem/environment shim |
 | [utime](utime.md) | MicroPython-compatible time and ticks |
 | [nexusdoc](nexusdoc.md) | On-device instructions: RAG-backed lookup of the compiled-in handbook (`help("wlan")`) |
@@ -167,7 +172,11 @@ Each module file uses the same layout:
 
 ## Guidelines for agents writing device-side Python
 
-1. **Import only documented modules.** The shims above plus the MicroPython core modules compiled into this port (`gc`, `sys`) are the full surface. `json`, `struct`, `re`, `math`, `random`, `hashlib`, `base64`/`binascii`, `io` and `collections` are **not** compiled in (`micropython_port/mpconfigport.h` disables MATH/IO/STRUCT/COLLECTIONS and the ROM level stays CORE); importing them raises ImportError. Anything else is not on the image. On-device, `nexusdoc.help("<module>")` prints a shim's
+1. **Import only documented modules.** The shims above plus the built-in
+   modules in [stdlib](stdlib.md) are the full surface; anything else, such as
+   `datetime` or `threading`, raises ImportError. Import the name without the
+   underscore: `_os`, `_gui` and the like are the internal layer below the
+   shims. On-device, `nexusdoc.help("<module>")` prints a shim's
    instructions; Tab completes names/attributes in the REPL.
 2. **Check the STUB markers first.** Several shims (`requests`, `botocore`,
    `kubernetes`, `elevenlabs`, parts of `tokenizers`/`grpc`, the `asyncio` streams) are
@@ -177,7 +186,7 @@ Each module file uses the same layout:
    than raising; check return values instead of wrapping everything in
    `try/except`.
 4. **Match MicroPython constraints.** No f-string internals beyond literal
-   replacement in template shims, no `property` in most modules, small heap —
+   replacement in template shims, no `datetime` or `itertools`, small heap —
    build large GUI trees via the `prebuild()`/`run_prebuilt()` GC-lock
    pattern shown in `text_echo`/`text_save`.
 5. **File paths are EFS2 paths** seen by the console too; sandbox apps are

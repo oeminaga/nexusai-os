@@ -14,8 +14,9 @@ host-side at `docs/python_api/`.
 - Medical shims need the matching Cargo feature in the image
   (`medical-device` bundle and friends); without it the FFI returns an
   error sentinel.
-- MicroPython, not CPython: no `property`, `dataclasses`. Core modules:
-  `gc sys json struct array io`; no `re math random hashlib base64`.
+- MicroPython, not CPython: no `dataclasses`. Core modules:
+  `gc sys json struct array io math re random collections binascii`, plus
+  `hashlib` (sha256) and `base64`. No `datetime`, `threading`.
 - Files are EFS2 paths (same tree the console sees). Sandbox apps are
   confined to `/sandbox/<app-id>/`.
 
@@ -23,7 +24,7 @@ host-side at `docs/python_api/`.
 
 - OS control: `agent_os` (agent control plane, RAG), `time` (wall clock)
 - GUI: `gui` (widgets + App loop), `gui_illustration`, `ui` (NXUI), `barcode`
-- Networking: `wlan`, `socket`, `server`, `cloud`, `grpc`,
+- Networking: `wlan`, `socket`, `server`, `webhook`, `cloud`, `grpc`,
   `requests`, `kubernetes`, `botocore` (stubs)
 - Medical (feature-gated): `fhir`, `hl7`, `mllp`, `dicom`, `ieee11073`,
   `smart_auth`, `medimage`, `medchan`
@@ -32,12 +33,11 @@ host-side at `docs/python_api/`.
   (ONNX/NPU inference)
 - Data: `pandas`, `lxml`
 - Multimedia: `camera`, `cv2`, `gl` (GLES), `audio`, `voice`, `elevenlabs` (stub)
-- System: `os`, `utime`, `machine`, `asyncio` (sync-only surface), `pip`
+- System: `os`, `utime`, `machine`, `asyncio`, `audit`, `pip`
 
 **Stubbed offline surfaces (raise `NotImplementedError`):** all of
 `requests`/`botocore`/`kubernetes`/`elevenlabs` send paths, `grpc` server
-and streaming RPCs, `asyncio` coroutine driving (use the `_nowait`/polling
-members), `signal.butter/sosfilt/spectrogram/welch`,
+and streaming RPCs, `signal.butter/sosfilt/spectrogram/welch`,
 `interpolate.griddata`, `tokenizers` save/load/train, `medimage.encrypt`/
 `get_hash`. Read the repo doc before calling an unfamiliar member.
 
@@ -59,8 +59,8 @@ Console: `python <code>` / `python -c <code>` / `python run <path>` /
 `listdir(path='.')`, `getcwd()`, `chdir(path)`, `mkdir(path, mode=0o777)`,
 `makedirs(name, mode=0o777, exist_ok=False)`, `rename(src, dst)`,
 `remove(p)`, `rmdir(p)`, `copy(src, dst)`, `os.path` (`.exists/.isdir/
-.isfile/.join/.basename/.dirname/.split/.splitext/.isabs/.abspath`). Note: `urandom(n)`
-is a placeholder (fixed bytes) — use `_crypto` for real randomness.
+.isfile/.join/.basename/.dirname/.split/.splitext/.isabs/.abspath`). For keys use
+`urandom(n)` (OSError without entropy), never `random`.
 
 ### time / utime
 

@@ -128,12 +128,14 @@ PHD_DECODE = 5
 HL7_KEPT = 6
 PHD_KEPT = 7
 DICOM_KEPT = 8
+REMOTE_FHIR = 9
+REMOTE_HL7 = 10
 FHIR_KEPT = 11
 
 _INT_KEYS = (
     "ids_sent", "has_obr", "value_omitted", "value_len", "value_more", "age_s",
     "dataset_offset", "person", "handle", "code", "unit", "mantissa", "exponent",
-    "event_type", "invoke_id", "confirmed", "skipped", "config",
+    "event_type", "invoke_id", "confirmed", "skipped", "config", "more",
 )
 
 
@@ -142,6 +144,20 @@ def proto(op, data=b""):
     if not isinstance(data, (bytes, bytearray)):
         data = bytes(str(data), "utf-8")
     return _medchan.proto(op, bytes(data))
+
+
+def proto_remote(op, server, words, params):
+    """Ask a hospital's server (2026-12-23); used by fhir.py and hl7.py."""
+    parts = [server] + words
+    for k in params:
+        v = params[k]
+        # A date range is two values of the same parameter.
+        for one in (v if isinstance(v, (list, tuple)) else (v,)):
+            parts.append("%s=%s" % (k, one))
+    for p in parts:
+        if "\x1f" in p:
+            raise ValueError("control character in a search")
+    return proto(op, "\x1f".join(parts))
 
 
 def records(raw):

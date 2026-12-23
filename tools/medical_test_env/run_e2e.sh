@@ -99,7 +99,10 @@ if [ "${E2E_LIVENESS:-0}" = "1" ]; then FEATURES="medical-device,agent-control";
 # channels.  lab-no-mfa = the Admin sign-in of `medstream enable` without a
 # TOTP secret; fault-injection = the `fault as-agent` test verb.  Neither is
 # ever in a shipped image.
-if [ "${E2E_MEDSTREAM:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa,fault-injection"; fi
+if [ "${E2E_MEDSTREAM:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa,fault-injection,agentic-os"; fi
+# E2E_SMART=1 (`make test-smart`, 2026-12-23): access tokens from a hospital's
+# SMART server; the same test-only features for the same reasons.
+if [ "${E2E_SMART:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa,fault-injection,agentic-os"; fi
 # E2E_RECORD=1 (`make record-medical-listeners`, 2026-12-12): the site
 # videos of the four listeners.  lab-no-mfa for the sign-in of the console
 # views of received records; never in a shipped image, and every frame of
@@ -176,7 +179,7 @@ QEMU_LOG="$LOG_DIR/qemu.log"
 SERIAL_ARG="file:$SERIAL_LOG"
 HOSTFWD="hostfwd=tcp::$FHIR_PORT-:8443,hostfwd=tcp::$MLLP_PORT-:2575,hostfwd=tcp::$DICOM_PORT-:11112,hostfwd=tcp::$PHD_PORT-:11073,hostfwd=tcp::$GRPC_PORT-:50051"
 CAT_PID=""
-if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ] || [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
+if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_SMART:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ] || [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
     FIFO="$STATE_DIR/serial-fifo"
     rm -f "$FIFO.in" "$FIFO.out"
     mkfifo "$FIFO.in" "$FIFO.out"
@@ -382,6 +385,14 @@ elif [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
         --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/dicom-file-limit.log"
     CLIENT_RC=${PIPESTATUS[0]}
     set -e
+elif [ "${E2E_SMART:-0}" = "1" ]; then
+    set +e
+    "$PYTHON" tools/medical_test_env/smart_e2e.py \
+        --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" \
+        --fhir-port "$FHIR_PORT" --mllp-port "$MLLP_PORT" \
+        --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/smart.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
 elif [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
     set +e
     "$TOOLKIT_VENV/bin/python" tools/medical_test_env/dicom_toolkit_e2e.py \
@@ -395,6 +406,7 @@ elif [ "${E2E_MEDSTREAM:-0}" = "1" ]; then
     "$PYTHON" tools/medical_test_env/medstream_e2e.py \
         --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" \
         --mllp-port "$MLLP_PORT" --phd-port "$PHD_PORT" --fhir-port "$FHIR_PORT" \
+        --dicom-port "$DICOM_PORT" \
         --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/medstream.log"
     CLIENT_RC=${PIPESTATUS[0]}
     set -e

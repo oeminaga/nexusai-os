@@ -387,7 +387,8 @@ Read this first:
   `COMPLETED` or `DISCONTINUED` from the same client certificate. Send back
   the patient ID, Study Instance UID, accession number and step ID you got
   from the worklist, or the device cannot tie the exam to its order. No scope
-  is needed (`docs/development/medical-listeners.md`, "Exam reports from a
+  is needed. An N-SET for an exam the device had to drop (it keeps 256 for all
+  clients) is refused as unknown (`docs/development/medical-listeners.md`, "Exam reports from a
   modality (MPPS)").
 - **A response can be late.** While the device runs a model inference a
   store or a query waits until it ends. Set the client's DIMSE timeout

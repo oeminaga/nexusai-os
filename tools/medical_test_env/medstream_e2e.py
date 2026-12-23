@@ -26,6 +26,8 @@ What it proves (design: docs/superpowers/specs/
      report each give one notice (types and ids, no value) and fhir.kept()
      reads what they name, with REMOTE FHIR reads switched off
   8. DICOM: open() attaches, nothing to read, send is refused
+  8b. with a DICOM, an HL7 and an 11073 peer, the agent reports connections and
+     counts; received patient data is refused to it
   9. an agent-origin script (test verb `fault as-agent`) is refused
  10. the PHI marker in the HL7 payload never appears on the console
 
@@ -39,8 +41,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import re
 import pathlib
+import re
 import ssl
 import struct
 import sys
@@ -58,6 +60,12 @@ HOST_HL7 = (
     # 2026-12-12: with no reader attached the listener now reads ORU^R01 as a
     # result message, and one without an OBR is AE "Required segment missing".
     "OBR|1|||T^test\r"
+).encode()
+LAB_HL7 = (
+    "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206120500||ORU^R01|C77|P|2.5\r"
+    f"PID|1||{MARKER}\r"
+    "OBR|1|||T^test\r"
+    f"OBX|1|ST|T^test||{MARKER}|||||F\r"
 ).encode()
 ADMIT_HL7 = (
     "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206121000||ADT^A01|F1|P|2.5\r"
@@ -303,6 +311,7 @@ def main() -> int:
     ap.add_argument("--serial-log", required=True)
     ap.add_argument("--mllp-port", type=int, required=True)
     ap.add_argument("--phd-port", type=int, required=True)
+    ap.add_argument("--dicom-port", type=int, required=True)
     ap.add_argument("--fhir-port", type=int, default=0)
     ap.add_argument("--state-dir", required=True)
     ap.add_argument("--server-cert", required=True)
@@ -560,6 +569,42 @@ def main() -> int:
         suite.check("dicom.open() attaches, nothing waiting, send refused",
                     "MS dicom ready" in out and "MS dicom got=0" in out and "MS dicom send errno=1" in out, out[-300:])
 
+        print("== medstream: 8b the agent reports connected devices ==")
+        # 2026-12-22: real peers, then the agent.  It may say that a device is
+        # connected and how much arrived, never what arrived.
+        # The DICOM reader script has ended, so a store is kept by the listener.
+        sop = clients.E2E_SOP_SHORT
+        obj = clients.build_sc_object(sop, clients.E2E_STUDY_2, clients.E2E_SERIES_2,
+                                      f"{MARKER}^IMAGE", MARKER, "20250620", 1)
+        with clients.connect(host, args.dicom_port, clients.make_ctx(cert, key)) as tls:
+            tls.sendall(clients.build_associate_rq_store_find())
+            pdu, _ = clients.read_pdu(tls)
+            _, status = clients.dicom_cstore(tls, clients.DimseReader(tls), 1, sop, obj)
+            suite.check("a scanner stores an image", pdu == clients.PDU_A_ASSOCIATE_AC and status == 0, f"{pdu} {status}")
+        with mllp_conn() as tls:
+            tls.sendall(framed(LAB_HL7))
+            ack = read_frame(tls, 15)
+        suite.check("a lab system sends a result", b"MSA|AA" in ack, repr(ack[:120]))
+        with clients.connect(host, args.phd_port, clients.make_ctx(cert, key)) as tls:
+            tls.sendall(clients.build_aarq())
+            choice, _ = clients.read_apdu(tls)
+            suite.check("a health device is connected", choice == clients.APDU_AARE, hex(choice))
+            # Typed as a request, planned without a model, run at agent origin.
+            m = g.mark()
+            g.send("are any medical devices connected")
+            out = re.sub(r"\x1b\[[0-9;]*[mK]", "", g.wait("done\x1b[0m: ", 60, m))
+            suite.check("typed question: every step ran", "done: 5 ok" in out, out[-400:])
+            suite.check("the connected health device is reported",
+                        re.search(r"manager listener: running port=11073 active_conns=[1-9]", out) is not None, out[-900:])
+            suite.check("its readings are counted", re.search(r" observations=[1-9]", out) is not None, out[-900:])
+            suite.check("HL7 messages and results are counted", re.search(r"received: [^\n]*result_msgs=[1-9]", out) is not None and re.search(r"kept \(RAM only\): [^\n]* results=[1-9]", out) is not None, out[-900:])
+            suite.check("the stored image is counted", re.search(r"stores_ok=[1-9]", out) is not None, out[-900:])
+            suite.check("the FHIR listener is live", re.search(r"listener: running port=8443", out) is not None, out[-900:])
+        for line in ("medical hl7 census", "medical hl7 results", "medical ieee11073 measurements"):
+            out = g.run(f"fault as-agent {line} --by lab {PW} 000000", "medical ", 15)
+            time.sleep(1)
+            suite.check(f"agent is refused the patient data: {line}", "refused" in out or "denied" in out, out[-300:])
+
         print("== medstream: 9 agent origin ==")
         out = g.run("fault as-agent python run /var/ms_open.py", "MS open", 60)
         suite.check("agent-origin script is refused with the switch ON", "MS open refused" in out, out[-200:])
@@ -676,7 +721,7 @@ def main() -> int:
                     and "MS store open refused" in out and "STOREMARK77" not in out, out[-300:])
         out = g.run("python run /var/ms_store.py", "MS store open", 60)
         suite.check("operator script with the switch on reads it",
-                    "MS store list 1" in out and "MS store open ok" in out, out[-300:])
+                    "MS store list 2" in out and "MS store open ok" in out, out[-300:])
         out = agent_lines()
         m = g.mark()
         g.send("cat /var/ms_copy")

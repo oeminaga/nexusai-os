@@ -51,6 +51,7 @@ fn derive_model_family(arch_kind: u32, dim: usize, layers: usize, vocab: usize) 
         (2, 2560, 34, 262_208 | 256_000) => Some("medgemma-4b-it-q4"),
         (1, 3072, 28, 128_256) => Some("llama-3.2-3b-instruct-q4"),
         (6, 2048, 16, 50304) => Some("olmoe-1b-7b-q4"),
+        (8, 2560, 30, 128_256) => Some("bitnet-b1.58-2b-4t"),
         _ => None,
     };
     if let Some(label) = named {
@@ -64,6 +65,7 @@ fn derive_model_family(arch_kind: u32, dim: usize, layers: usize, vocab: usize) 
             5 => "llama3",
             6 => "olmoe",
             7 => "qwen3",
+            8 => "bitnet",
             _ => "arch?",
         };
         let mut out = String::new();
@@ -128,6 +130,10 @@ pub const BOARD_CODER_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_
 /// auto-selected unless the build bakes `NEXUSAI_LLM_PRIMARY_SLOT=5`.
 pub const BOARD_QWEN3_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_QWEN3_BLOB_LBA");
 pub const BOARD_QWEN3_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_QWEN3_BLOB_LBA"));
+/// Optional `BitNet` 2B slot (2026-12-23): same contract as the Qwen3 slot,
+/// slot 6 on `board-orangepi-5-plus` builds.  REGISTERED, never auto-selected.
+pub const BOARD_BITNET_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_BITNET_BLOB_LBA");
+pub const BOARD_BITNET_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_BITNET_BLOB_LBA"));
 pub const BOARD_MOE2_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_MOE2_BLOB_LBA");
 pub const BOARD_MOE2_BLOB_PATH: &str = concat!("disk-blob:", env!("NEXUSAI_LLM_MOE2_BLOB_LBA"));
 pub const BOARD_MOE3_BLOB_LBA_STR: &str = env!("NEXUSAI_LLM_MOE3_BLOB_LBA");
@@ -1947,7 +1953,7 @@ pub fn llm_kvmemo_set_budget_mb(mb: u32) -> bool {
 pub use crate::kernel::llm_pack_header::{
     parse_pack_header, HeaderParseError, MoeHeader, PackHeader, ARCH_LLAMA, HEADER_BYTES_V1,
     HEADER_BYTES_V2, HEADER_U32_COUNT, PACK_MAGIC, PACK_VERSION_MAX, PACK_VERSION_V1,
-    PACK_VERSION_V2, QUANT_DENSE_Q8, QUANT_MOE_Q2S, QUANT_MOE_Q3S, QUANT_Q4_ROW32,
+    PACK_VERSION_V2, QUANT_DENSE_Q8, QUANT_DENSE_T2, QUANT_MOE_Q2S, QUANT_MOE_Q3S, QUANT_Q4_ROW32,
 };
 
 #[derive(Copy, Clone)]
@@ -2043,6 +2049,11 @@ enum TensorFormat {
     /// 2026-11-15): `[f32 scale x cols/32][int8 x cols]`.  Body tensors of
     /// a dense Q8 pack, and its embedding when `ModelArch.reserved == 2`.
     Q8_0 = 4,
+    /// Ternary dense rows (`llm_ternary`, pack quant field
+    /// `QUANT_DENSE_T2`, 2026-12-23): `[f32 scale][2-bit codes x cols]`.
+    /// Body tensors only.  CPU only: the RKNPU has no 2-bit weight mode,
+    /// and expanding to int8 would give back the memory the format saves.
+    T2 = 5,
 }
 
 #[derive(Copy, Clone)]
@@ -2075,6 +2086,9 @@ struct LlamaConfig {
     /// absent.  All forward-pass kernels must use this rather than
     /// recomputing as `dim / heads`.
     head_dim: usize,
+    /// Ternary pack: the layer weights are never staged for the NPU, so the
+    /// load admission must not charge staging for them.
+    layers_on_cpu: bool,
     /// `RoPE` positional encoding base theta.  `TinyLlama` / Gemma 2 / Phi-3
     /// use 10,000 (legacy Llama default); Qwen 2.5 uses 1,000,000;
     /// Llama 3.2 uses 500,000.  Wrong theta → frequencies misaligned
@@ -2445,6 +2459,14 @@ struct LlamaWeights {
     /// — `self.q_norm(query_states)` / `self.k_norm(key_states)`.
     qk_norm_q: Box<[f32]>,
     qk_norm_k: Box<[f32]>,
+    /// `BitNet` sub-layer norms (2026-12-23), empty for every other pack:
+    /// `attn_sub_rms` (`layers * q_dim`) norms the attention output before
+    /// `wo`, `ffn_sub_rms` (`layers * hidden_dim`) the gated FFN product
+    /// before `w2`.  Unlike Gemma's post-norms they sit INSIDE the block:
+    /// they hold the range of the vector each ternary matvec quantizes.
+    /// Reference: `transformers/models/bitnet/modeling_bitnet.py`.
+    attn_sub_rms: Box<[f32]>,
+    ffn_sub_rms: Box<[f32]>,
     /// Phi-3.5 `LongRope` per-pair frequency scaling factors.  Each array
     /// has length `head_dim / 2` and is divided into the standard `RoPE`
     /// `inv_freq[pair]` before computing `pos * inv_freq`.
@@ -5711,19 +5733,46 @@ fn q8_tensor_view(
     Ok(tensor)
 }
 
-/// Body-tensor view for a dense pack: Q8 when the pack-wide quant says so,
-/// otherwise the historic Q4 row-32 layout.
-fn dense_tensor_view(
-    q8: bool,
+/// Reserve storage for a ternary tensor (`QUANT_DENSE_T2`, 2026-12-23).
+/// Same arithmetic as `q8_tensor_view`; the width must be a whole number of
+/// 64-weight groups.
+fn t2_tensor_view(
     data_len: usize,
     offset: &mut usize,
     rows: usize,
     cols: usize,
 ) -> Result<QuantTensor, EngineErrorCode> {
-    if q8 {
-        q8_tensor_view(data_len, offset, rows, cols)
-    } else {
-        q4_tensor_view(data_len, offset, rows, cols)
+    let row_bytes =
+        crate::kernel::llm_ternary::row_bytes(cols).ok_or(EngineErrorCode::PackInvalid)?;
+    let end = row_bytes
+        .checked_mul(rows)
+        .and_then(|bytes| offset.checked_add(bytes))
+        .filter(|end| *end <= data_len)
+        .ok_or(EngineErrorCode::PackInvalid)?;
+    let tensor = QuantTensor {
+        rows,
+        cols,
+        offset: *offset,
+        row_bytes,
+        format: TensorFormat::T2,
+    };
+    *offset = end;
+    Ok(tensor)
+}
+
+/// Body-tensor view for a dense pack: Q8 or ternary when the pack-wide
+/// quant (`header.quant`) says so, otherwise the historic Q4 row-32 layout.
+fn dense_tensor_view(
+    quant: u32,
+    data_len: usize,
+    offset: &mut usize,
+    rows: usize,
+    cols: usize,
+) -> Result<QuantTensor, EngineErrorCode> {
+    match quant {
+        QUANT_DENSE_Q8 => q8_tensor_view(data_len, offset, rows, cols),
+        QUANT_DENSE_T2 => t2_tensor_view(data_len, offset, rows, cols),
+        _ => q4_tensor_view(data_len, offset, rows, cols),
     }
 }
 
@@ -5830,6 +5879,7 @@ fn budget_geometry(config: &LlamaConfig) -> crate::kernel::llm_budget::ModelGeom
         vocab_size: config.vocab_size,
         seq_len: config.seq_len,
         head_dim: config.head_dim,
+        layers_on_cpu: config.layers_on_cpu,
     }
 }
 
@@ -9199,6 +9249,151 @@ fn matvec_q8_cpu(
     }
 }
 
+// ── Ternary CPU matvec (2026-12-23) ────────────────────────────────────────
+// Same shape as the Q8 path above with ONE int8 scale for the whole
+// activation (the quantizer these models are trained with).  Every row is one
+// exact integer sum, so pooled, serial, NEON and scalar are bit-identical.
+
+struct MatvecT2Ctx<'a> {
+    data: &'a [u8],
+    cols: usize,
+    input: crate::kernel::llm_ternary::Input<'a>,
+    use_sdot: bool,
+    out_ptr: *mut f32,
+    failed: core::sync::atomic::AtomicBool,
+}
+
+/// SAFETY: everything but `out_ptr` is shared read-only or atomic; out tiles
+/// are pairwise disjoint, and the caller's slices outlive the blocking
+/// `parallel_for`.
+unsafe impl Sync for MatvecT2Ctx<'_> {}
+
+unsafe fn matvec_t2_tile(ctx: *const (), start: usize, end: usize) {
+    if end <= start {
+        return;
+    }
+    // Safety: parallel_for hands each worker the shared ctx (valid for the
+    // dispatch lifetime) and a non-overlapping [start..end) row range of out.
+    let (ctx, out_tile) = unsafe {
+        let ctx = &*ctx.cast::<MatvecT2Ctx<'_>>();
+        let out = core::slice::from_raw_parts_mut(ctx.out_ptr.add(start), end - start);
+        (ctx, out)
+    };
+    if !crate::kernel::llm_ternary::matvec_rows(
+        ctx.data,
+        ctx.cols,
+        start,
+        end - start,
+        ctx.input,
+        ctx.use_sdot,
+        out_tile,
+    ) {
+        ctx.failed
+            .store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// CPU matvec for a ternary tensor slice `[row_start, row_start+row_count)`:
+/// pooled, else serial, else (windowed weights) one row at a time.
+fn matvec_t2_cpu(
+    source: &mut dyn WeightSource,
+    tensor: QuantTensor,
+    row_start: usize,
+    row_count: usize,
+    input: &[f32],
+    out: &mut [f32],
+) -> Result<(), EngineErrorCode> {
+    use crate::kernel::llm_ternary as t2;
+    use core::sync::atomic::Ordering::Relaxed;
+    let cols = tensor.cols;
+    let rb = t2::row_bytes(cols).ok_or(EngineErrorCode::PackInvalid)?;
+    if tensor.format != TensorFormat::T2
+        || tensor.row_bytes != rb
+        || input.len() < cols
+        || out.len() < row_count
+        || row_start
+            .checked_add(row_count)
+            .is_none_or(|e| e > tensor.rows)
+    {
+        return Err(EngineErrorCode::PackInvalid);
+    }
+    if row_count == 0 {
+        return Ok(());
+    }
+    // In range: the view was reserved inside the pack with this row size.
+    let (start, len) = (tensor.offset + row_start * rb, row_count * rb);
+
+    #[cfg(target_arch = "aarch64")]
+    let mut scratch = Q2S_INT8_SCRATCH.lock();
+    #[cfg(target_arch = "aarch64")]
+    let q = {
+        resize_overwrite(&mut scratch.0, cols);
+        &mut scratch.0[..cols]
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let mut q_vec = alloc::vec![0i8; cols];
+    #[cfg(not(target_arch = "aarch64"))]
+    let q = q_vec.as_mut_slice();
+
+    let (a_scale, q_sum) =
+        t2::quantize_input(&input[..cols], q).ok_or(EngineErrorCode::PackInvalid)?;
+    let input = t2::Input { q, a_scale, q_sum };
+    #[cfg(target_arch = "aarch64")]
+    let use_sdot = crate::kernel::cpufeatures::has_dotprod();
+    #[cfg(not(target_arch = "aarch64"))]
+    let use_sdot = false;
+
+    if let Ok(data) = source.cached_slice(start, len) {
+        let ctx = MatvecT2Ctx {
+            data,
+            cols,
+            input,
+            use_sdot,
+            out_ptr: out.as_mut_ptr(),
+            failed: core::sync::atomic::AtomicBool::new(false),
+        };
+        // Safety: see MatvecT2Ctx's Sync note; `out` holds `row_count` slots
+        // and parallel_for blocks until every tile finished.
+        let pooled = unsafe {
+            crate::kernel::llm_workers::parallel_for(
+                row_count,
+                MATVEC_SDOT_TILE_ROWS,
+                MATVEC_SDOT_MIN_PARALLEL_ROWS,
+                (&raw const ctx).cast::<()>(),
+                matvec_t2_tile,
+            )
+        }
+        .is_ok()
+            && !ctx.failed.load(core::sync::atomic::Ordering::Acquire);
+        if pooled {
+            MATVEC_PATH_PAR_SDOT.fetch_add(1, Relaxed);
+            return Ok(());
+        }
+        if t2::matvec_rows(data, cols, 0, row_count, input, use_sdot, out) {
+            MATVEC_PATH_SDOT.fetch_add(1, Relaxed);
+            return Ok(());
+        }
+        return Err(EngineErrorCode::PackInvalid);
+    }
+    // Slow, and counted with the scalar path so `llm status` shows it.
+    MATVEC_PATH_SCALAR.fetch_add(1, Relaxed);
+    for (r, slot) in out.iter_mut().enumerate().take(row_count) {
+        let row = source.cached_slice(start + r * rb, rb)?;
+        if !t2::matvec_rows(
+            row,
+            cols,
+            0,
+            1,
+            input,
+            use_sdot,
+            core::slice::from_mut(slot),
+        ) {
+            return Err(EngineErrorCode::PackInvalid);
+        }
+    }
+    Ok(())
+}
+
 /// Per-path matvec counters — which kernel actually served each call this
 /// boot.  A single `llm status` read then localises a slow token: mostly
 /// `npu` = accelerated; mostly `par_sdot`/`sdot` = CPU SIMD (needs NPU or
@@ -10346,6 +10541,10 @@ fn matvec_q4(
             return Ok(());
         }
         return Err(EngineErrorCode::PackInvalid);
+    }
+    if tensor.format == TensorFormat::T2 {
+        // Ternary rows have no NPU route (see `TensorFormat::T2`).
+        return matvec_t2_cpu(source, tensor, row_start, row_count, input, out);
     }
     if !npu_int8_stageable(tensor.format) {
         // F16 is routed by `matvec`; nothing else is a dense row.
@@ -11854,7 +12053,10 @@ fn dequantize_row(
         TensorFormat::Q8_0 => dequantize_q8_row(source, tensor, row_index, out),
         // Q2S/Q3S rows only ever appear in MoE expert stacks, which matvec
         // through `llm_q2s`/`llm_q3s` — never through row dequant.
-        TensorFormat::Q2S | TensorFormat::Q3S => Err(EngineErrorCode::PackInvalid),
+        // Ternary rows are body tensors, likewise.
+        TensorFormat::Q2S | TensorFormat::Q3S | TensorFormat::T2 => {
+            Err(EngineErrorCode::PackInvalid)
+        }
     }
 }
 
@@ -11911,19 +12113,21 @@ fn matvec(
     cpu_only: bool,
 ) -> Result<(), EngineErrorCode> {
     match tensor.format {
-        TensorFormat::Q4_0 | TensorFormat::Q2S | TensorFormat::Q3S | TensorFormat::Q8_0 => {
-            matvec_q4(
-                source,
-                tensor,
-                row_start,
-                row_count,
-                input,
-                out,
-                offload,
-                int4_eligible,
-                cpu_only,
-            )
-        }
+        TensorFormat::Q4_0
+        | TensorFormat::Q2S
+        | TensorFormat::Q3S
+        | TensorFormat::Q8_0
+        | TensorFormat::T2 => matvec_q4(
+            source,
+            tensor,
+            row_start,
+            row_count,
+            input,
+            out,
+            offload,
+            int4_eligible,
+            cpu_only,
+        ),
         TensorFormat::F16 => {
             // NPU offload only handles Q4_0; F16 stays on the CPU.
             for (row, item) in out.iter_mut().enumerate().take(row_count) {
@@ -16173,6 +16377,7 @@ fn parse_pack_from_source_with_progress(
         unk_token: header.unk_token,
         shared_classifier: header.shared_classifier != 0,
         head_dim: head_dim_resolved,
+        layers_on_cpu: header.quant == QUANT_DENSE_T2,
         // RoPE theta comes from the v2 ModelArch block as
         // `rope_theta_x1000` (integer scaled by 1000 for wire stability).
         // Fall back to 10,000 (legacy Llama default) if missing or zero.
@@ -16506,6 +16711,20 @@ fn parse_pack_from_source_with_progress(
         (Box::new([]) as Box<[f32]>, Box::new([]) as Box<[f32]>)
     };
 
+    // BitNet sub-layer norms (see `LlamaWeights::attn_sub_rms`).
+    let is_bitnet = arch.arch_kind == crate::kernel::llm_model_arch::ArchKind::BitNet as u32;
+    let (attn_sub_rms, ffn_sub_rms): (Box<[f32]>, Box<[f32]>) = if is_bitnet {
+        let attn = read_f32_box_source(&mut weight_source, &mut offset, config.layers * q_dim)?;
+        let ffn = read_f32_box_source(
+            &mut weight_source,
+            &mut offset,
+            config.layers * config.hidden_dim,
+        )?;
+        (attn, ffn)
+    } else {
+        (Box::new([]) as Box<[f32]>, Box::new([]) as Box<[f32]>)
+    };
+
     // Phi-3.5 LongRope (`rope_scaling_kind == LongRope`): a fixed-size
     // metadata header (u32 orig_max_pos + f32 attn_factor) followed by
     // two `head_dim/2`-length f32 arrays (short_factor, long_factor).
@@ -16533,11 +16752,18 @@ fn parse_pack_from_source_with_progress(
     // Gemma 2 layers.  Section size differs accordingly: F16 is
     // `vocab * dim * 2` raw bytes; Q4_0 is the row-32 block layout.
     // Dense Q8 pack (2026-11-15): every dense body tensor below is Q8.
-    // The header parser already refuses quant 4 on a MoE pack; the check
+    // Dense ternary pack (2026-12-23): likewise, except the classifier.
+    // The header parser already refuses both on a MoE pack; the check
     // here keeps `parse_pack` safe against a caller that built a
     // `PackHeader` by hand.
-    let dense_q8 = header.quant == QUANT_DENSE_Q8;
-    if dense_q8 && config.moe.is_moe() {
+    let quant = header.quant;
+    if matches!(quant, QUANT_DENSE_Q8 | QUANT_DENSE_T2) && config.moe.is_moe() {
+        return Err(EngineErrorCode::PackInvalid);
+    }
+    // The tiled prefill paths know neither `BitNet`'s sub-layer norms nor the
+    // squared-`ReLU` gate; ternary rows keep a pack off them.  The packer
+    // writes no other combination - refuse one rather than prefill it wrong.
+    if (is_bitnet || arch.act_fn == ActFn::Relu2 as u32) && quant != QUANT_DENSE_T2 {
         return Err(EngineErrorCode::PackInvalid);
     }
     let token_embedding = match arch.reserved {
@@ -16546,28 +16772,28 @@ fn parse_pack_from_source_with_progress(
         _ => q4_tensor_view(data_len, &mut offset, config.vocab_size, config.dim)?,
     };
     let wq = dense_tensor_view(
-        dense_q8,
+        quant,
         data_len,
         &mut offset,
         config.layers * q_dim,
         config.dim,
     )?;
     let wk = dense_tensor_view(
-        dense_q8,
+        quant,
         data_len,
         &mut offset,
         config.layers * kv_dim,
         config.dim,
     )?;
     let wv = dense_tensor_view(
-        dense_q8,
+        quant,
         data_len,
         &mut offset,
         config.layers * kv_dim,
         config.dim,
     )?;
     let wo = dense_tensor_view(
-        dense_q8,
+        quant,
         data_len,
         &mut offset,
         config.layers * config.dim,
@@ -16669,21 +16895,21 @@ fn parse_pack_from_source_with_progress(
         )
     } else {
         let w1 = dense_tensor_view(
-            dense_q8,
+            quant,
             data_len,
             &mut offset,
             config.layers * config.hidden_dim,
             config.dim,
         )?;
         let w2 = dense_tensor_view(
-            dense_q8,
+            quant,
             data_len,
             &mut offset,
             config.layers * config.dim,
             config.hidden_dim,
         )?;
         let w3 = dense_tensor_view(
-            dense_q8,
+            quant,
             data_len,
             &mut offset,
             config.layers * config.hidden_dim,
@@ -16721,8 +16947,14 @@ fn parse_pack_from_source_with_progress(
     let classifier = if tie_embeds {
         None
     } else {
+        // A ternary model's lm_head is a full-precision matrix: Q8.
+        let head_quant = if quant == QUANT_DENSE_T2 {
+            QUANT_DENSE_Q8
+        } else {
+            quant
+        };
         Some(dense_tensor_view(
-            dense_q8,
+            head_quant,
             data_len,
             &mut offset,
             config.vocab_size,
@@ -16927,6 +17159,8 @@ fn parse_pack_from_source_with_progress(
             post_ffn_rms,
             qk_norm_q,
             qk_norm_k,
+            attn_sub_rms,
+            ffn_sub_rms,
             rope_short_factor,
             rope_long_factor,
             rope_table,
@@ -17768,7 +18002,8 @@ impl LoadedModel {
     /// only; a `MoE` pack has its own LRU-bounded expert staging.
     fn staging_exceeds_low_heap(&self) -> bool {
         let c = &self.config;
-        if c.moe.is_moe() {
+        // Ternary layers are never staged, whatever their size.
+        if c.moe.is_moe() || !npu_int8_stageable(self.weights.wq.format) {
             return false;
         }
         let head_size = if c.head_dim > 0 {
@@ -17827,6 +18062,11 @@ impl LoadedModel {
                 // fused Q2S/Q3S expert GEMM's `GEMM_INT8_MAX_M`.
                 crate::kernel::llm_q2s::GEMM_INT8_MAX_M.min(crate::kernel::q4_gemm::MAX_M),
             ));
+        }
+        // No tile kernel for ternary rows, nor for BitNet's sub-layer norms:
+        // prefill goes token by token through `forward_token`.
+        if !npu_int8_stageable(self.weights.wq.format) {
+            return None;
         }
         if cpu_prefill_mode_for(offload.backend_is_hardware_accelerated()).0 == "int8-twin" {
             let w = &self.weights;
@@ -19616,6 +19856,7 @@ impl LoadedModel {
         let attn_logit_softcap = arch.attn_logit_softcap_x1000 as f32 / 1000.0;
         let final_logit_softcap = arch.final_logit_softcap_x1000 as f32 / 1000.0;
         let use_gelu_tanh = arch.act_fn == ActFn::GeluTanh as u32;
+        let use_relu2 = arch.act_fn == ActFn::Relu2 as u32;
         if token as usize >= config.vocab_size || pos >= config.seq_len {
             return Err(EngineErrorCode::DecodeFailed);
         }
@@ -20116,6 +20357,12 @@ impl LoadedModel {
             if trace_pos_hit(pos) && layer == 0 {
                 trace_f32("L0 attention-output xb[0..8]", attn_out, 8);
             }
+            // BitNet `attn_sub_norm`: on the attention output, before `wo`.
+            if !self.weights.attn_sub_rms.is_empty() {
+                let q_dim = weights.wo.cols;
+                let norm = &self.weights.attn_sub_rms[layer * q_dim..(layer + 1) * q_dim];
+                rmsnorm_in_place(&mut attn_out[..q_dim], norm, NormKind::Rmsnorm);
+            }
             let pt_mv = phase_start();
             matvec_q4(
                 weight_source,
@@ -20423,8 +20670,19 @@ impl LoadedModel {
                         &mut hb[..config.hidden_dim],
                         &hb2[..config.hidden_dim],
                     );
+                } else if use_relu2 {
+                    crate::kernel::llm_numerics::relu2_mul_in_place(
+                        &mut hb[..config.hidden_dim],
+                        &hb2[..config.hidden_dim],
+                    );
                 } else {
                     silu_mul_pooled(&mut hb[..config.hidden_dim], &hb2[..config.hidden_dim]);
+                }
+                // BitNet `ffn_sub_norm`: on the gated product, before `w2`.
+                if !self.weights.ffn_sub_rms.is_empty() {
+                    let hidden = config.hidden_dim;
+                    let norm = &self.weights.ffn_sub_rms[layer * hidden..(layer + 1) * hidden];
+                    rmsnorm_in_place(&mut hb[..hidden], norm, NormKind::Rmsnorm);
                 }
                 phase_add(PHASE_ACT, pt_act);
                 if trace_pos_hit(pos) && layer == 0 {
@@ -20727,10 +20985,10 @@ impl LoadedModel {
     /// (`llm_pack_header::pack_identity_hash`).  Use this — never the raw
     /// card hash — for anything persisted or cached across loads.
     fn pack_identity(&self) -> u32 {
-        let quant = if self.weights.wq.format == TensorFormat::Q8_0 {
-            QUANT_DENSE_Q8
-        } else {
-            QUANT_Q4_ROW32
+        let quant = match self.weights.wq.format {
+            TensorFormat::Q8_0 => QUANT_DENSE_Q8,
+            TensorFormat::T2 => QUANT_DENSE_T2,
+            _ => QUANT_Q4_ROW32,
         };
         crate::kernel::llm_pack_header::pack_identity_hash(
             self.arch.model_card_hash,
@@ -22316,6 +22574,13 @@ pub fn format_chat_prompt(system: &str, user: &str) -> String {
             prompt.push_str("<|im_end|>\n<|im_start|>user\n");
             prompt.push_str(user);
             prompt.push_str("<|im_end|>\n<|im_start|>assistant\n");
+        }
+        8 => {
+            prompt.push_str("System: ");
+            prompt.push_str(system);
+            prompt.push_str("<|eot_id|>User: ");
+            prompt.push_str(user);
+            prompt.push_str("<|eot_id|>Assistant: ");
         }
         1 if tokenizer_kind == 4 => {
             prompt.push_str("<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n");

@@ -119,48 +119,6 @@ fn scancode_char(code: u16, shift: bool) -> Option<char> {
     Some(shifted)
 }
 
-/// The keys that close a window and also end a panel.
-const CARRIED: [u16; 2] = [KEY_ESC, KEY_ENTER];
-
-/// Keys still down from whatever was on screen before a panel opened
-/// (2026-11-28, QEMU-diagnosed on the Refine picker).  A generated window
-/// closes on the PRESS of ESC (or ENTER on its Close button); the panel that
-/// follows opened before the release was processed, so the queued or
-/// auto-repeated press of that same key ended the panel at once - Refine
-/// was cancelled (ESC) or "Done" was picked (ENTER) with nobody choosing.
-/// A panel therefore starts with an empty key queue and ignores ESC / ENTER
-/// until that key has been seen released.
-struct CarriedKeys {
-    held: [bool; 2],
-}
-
-impl CarriedKeys {
-    fn at_open() -> Self {
-        // Process what is already queued (the release, when it arrived).
-        virtio_input::poll_all_foreground_gui();
-        while virtio_input::pop_key_event().is_some() {}
-        Self {
-            held: CARRIED.map(virtio_input::is_key_down),
-        }
-    }
-
-    /// Call after each input poll: a key that is up again counts from now on.
-    fn refresh(&mut self) {
-        for (held, &code) in self.held.iter_mut().zip(CARRIED.iter()) {
-            if *held && !virtio_input::is_key_down(code) {
-                *held = false;
-            }
-        }
-    }
-
-    fn swallows(&self, code: u16) -> bool {
-        CARRIED
-            .iter()
-            .zip(self.held.iter())
-            .any(|(&c, &held)| held && c == code)
-    }
-}
-
 fn shift_held() -> bool {
     virtio_input::is_key_down(KEY_LSHIFT) || virtio_input::is_key_down(KEY_RSHIFT)
 }
@@ -274,16 +232,15 @@ pub fn show_text_panel(title: &str, body: &str, uart: &mut Uart) {
     let mut top = 0usize;
     let total = render(top);
     let deadline = now_ticks().saturating_add(timeout_ticks(120));
-    let mut carried = CarriedKeys::at_open();
+    let mut carried = virtio_input::carried_keys_at_open(false);
     loop {
         // 2026-09-29 (SVC / python-runtime-gui-02): a focused GUI used to take
         // SSH and every medical listener offline for its whole lifetime.
         crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::GuiEventLoop);
         virtio_input::poll_all_foreground_gui();
-        carried.refresh();
         let mut dirty = false;
         while let Some(ev) = virtio_input::pop_key_event() {
-            if !ev.pressed || carried.swallows(ev.code) {
+            if carried.swallows(ev.code, ev.pressed) || !ev.pressed {
                 continue;
             }
             match ev.code {
@@ -302,6 +259,7 @@ pub fn show_text_panel(title: &str, body: &str, uart: &mut Uart) {
                 _ => {}
             }
         }
+        carried.queue_empty(virtio_input::is_key_down);
         if dirty {
             render(top);
         }
@@ -357,17 +315,16 @@ pub fn ask_gui(prompt: &str) -> Option<String> {
     let mut console = crate::drivers::uart::Uart::new();
     let mut esc: u8 = 0;
     let mut deadline = now_ticks().saturating_add(timeout_ticks(120));
-    let mut carried = CarriedKeys::at_open();
+    let mut carried = virtio_input::carried_keys_at_open(false);
     loop {
         // 2026-09-29 (SVC / python-runtime-gui-02): a focused GUI used to take
         // SSH and every medical listener offline for its whole lifetime.
         crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::GuiEventLoop);
         virtio_input::poll_all_foreground_gui();
-        carried.refresh();
         let mut dirty = false;
         let mut got_input = false;
         while let Some(ev) = virtio_input::pop_key_event() {
-            if !ev.pressed || carried.swallows(ev.code) {
+            if carried.swallows(ev.code, ev.pressed) || !ev.pressed {
                 continue;
             }
             got_input = true;
@@ -386,6 +343,7 @@ pub fn ask_gui(prompt: &str) -> Option<String> {
                 }
             }
         }
+        carried.queue_empty(virtio_input::is_key_down);
         // Serial console text input (printable + backspace + ENTER + Ctrl-C).
         while let Some(b) = console.read_byte_nonblocking() {
             got_input = true;
@@ -466,21 +424,21 @@ pub fn confirm(title: &str, body: &str) -> bool {
     vga::end_frame();
 
     let deadline = now_ticks().saturating_add(timeout_ticks(120));
-    let mut carried = CarriedKeys::at_open();
+    let mut carried = virtio_input::carried_keys_at_open(false);
     loop {
         // 2026-09-29 (SVC / python-runtime-gui-02): a focused GUI used to take
         // SSH and every medical listener offline for its whole lifetime.
         crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::GuiEventLoop);
         virtio_input::poll_all_foreground_gui();
-        carried.refresh();
         while let Some(ev) = virtio_input::pop_key_event() {
-            if !ev.pressed || carried.swallows(ev.code) {
+            if carried.swallows(ev.code, ev.pressed) || !ev.pressed {
                 continue;
             }
             if let Some(outcome) = confirm_key_outcome(ev.code) {
                 return outcome;
             }
         }
+        carried.queue_empty(virtio_input::is_key_down);
         if now_ticks() >= deadline {
             return false;
         }
@@ -543,16 +501,15 @@ pub fn select(title: &str, options: &[&str]) -> Option<usize> {
     let mut console = crate::drivers::uart::Uart::new();
     let mut esc: u8 = 0; // 0 none, 1 saw ESC, 2 saw ESC[
     let deadline = now_ticks().saturating_add(timeout_ticks(120));
-    let mut carried = CarriedKeys::at_open();
+    let mut carried = virtio_input::carried_keys_at_open(false);
     loop {
         // 2026-09-29 (SVC / python-runtime-gui-02): a focused GUI used to take
         // SSH and every medical listener offline for its whole lifetime.
         crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::GuiEventLoop);
         // Display keyboard.
         virtio_input::poll_all_foreground_gui();
-        carried.refresh();
         while let Some(ev) = virtio_input::pop_key_event() {
-            if !ev.pressed || carried.swallows(ev.code) {
+            if carried.swallows(ev.code, ev.pressed) || !ev.pressed {
                 continue;
             }
             let (next, outcome) = select_step(cursor, options.len(), ev.code);
@@ -564,6 +521,7 @@ pub fn select(title: &str, options: &[&str]) -> Option<usize> {
                 return result;
             }
         }
+        carried.queue_empty(virtio_input::is_key_down);
         // Serial console: number = direct pick, arrows / j,k = move, ENTER =
         // select, q / Ctrl-C = cancel.
         while let Some(b) = console.read_byte_nonblocking() {

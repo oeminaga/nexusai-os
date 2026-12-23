@@ -23,10 +23,11 @@ repos:
       # excluded for this path to avoid silently corrupting fixture bytes.
       # Vendored upstream patches are sha256-pinned (tools/third_party/
       # micropython.pin, CI gap plan Task 3) and `git am` needs them byte-exact.
+      # fuzz/corpus seeds are byte-exact too: HL7 ends segments with a bare CR.
       - id: trailing-whitespace
-        exclude: ^(tests/fixtures/.*\.(bin|f32le)|tools/third_party/patches/.*\.patch)$
+        exclude: ^(tests/fixtures/.*\.(bin|f32le)|fuzz/corpus/.*\.bin|tools/third_party/patches/.*\.patch)$
       - id: end-of-file-fixer
-        exclude: ^(tests/fixtures/.*\.(bin|f32le)|tools/third_party/patches/.*\.patch)$
+        exclude: ^(tests/fixtures/.*\.(bin|f32le)|fuzz/corpus/.*\.bin|tools/third_party/patches/.*\.patch)$
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: check-toml
@@ -36,7 +37,7 @@ repos:
       - id: detect-private-key   # defense-in-depth alongside gitleaks private-key rule
       - id: mixed-line-ending
         args: [--fix=lf]
-        exclude: ^(tests/fixtures/.*\.(bin|f32le)|tools/third_party/patches/.*\.patch)$
+        exclude: ^(tests/fixtures/.*\.(bin|f32le)|fuzz/corpus/.*\.bin|tools/third_party/patches/.*\.patch)$
 
   # Rust hooks: use local 'system' invocation rather than the unmaintained
   # doublify/pre-commit-rust@v1.0 (2018, has known PATH issues with rustup).

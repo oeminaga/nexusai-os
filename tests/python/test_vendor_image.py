@@ -54,13 +54,14 @@ class VendorImageTests(unittest.TestCase):
         spec = self.load(models={"chat": "chat.nxllm"})
         args, _, _ = vi.plan(spec, self.tmp)
         self.assertEqual(args[0], "image-orangepi-5b-full")
-        for want in ("MOE_SLOTS=0", "MOE_PLANNER=0", "CODER_SLOT_PACK=", "STT_IMAGE=0", "QWEN3_SLOT_PACK="):
+        for want in ("MOE_SLOTS=0", "MOE_PLANNER=0", "CODER_SLOT_PACK=", "STT_IMAGE=0", "QWEN3_SLOT_PACK=", "BITNET_SLOT_PACK="):
             self.assertIn(want, args)
 
     def test_model_rules(self):
         self.refused("'chat' is needed", models={"planner": "p.nxllm"})
         self.refused("no pack at", models={"chat": "missing.nxllm"})
         self.refused("5-plus only", models={"chat": "chat.nxllm", "qwen3-4b": "p.nxllm"})
+        self.refused("5-plus only", models={"chat": "chat.nxllm", "bitnet-2b": "p.nxllm"})
         self.refused("need olmoe-2bit", models={"chat": "chat.nxllm", "olmoe-3bit": "p.nxllm"})
         (self.dir / "a;b.nxllm").write_bytes(b"x")
         self.refused("may hold only", models={"chat": "a;b.nxllm"})

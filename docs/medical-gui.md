@@ -258,7 +258,7 @@ procedure.
 vitals sim start <scenario> [bed=N]     # N = 0..8; 0 (default) is the local bed
 vitals sim stop [bed=N]
 vitals status                           # running beds and scenarios
-vitals show <id>                        # e.g. "hr 72 bpm ok", "ecg_ii --- mV lead_off"
+vitals show <id>                        # e.g. "hr 72 bpm ok sim" (sim, sensor or device = the source)
 vitals event <label> [bed=N]            # timestamped marker, 1-24 printable characters
 ```
 
@@ -524,6 +524,17 @@ The on-device agent reaches these screens through data under
 | `monitor_open <preset> [changes]` | `monitor <preset> …` | staged |
 | `vitals_sim start <scenario>` / `stop` | `vitals sim …` | staged |
 | `vitals_export <case>` | `vitals export <case>` | staged |
+
+Everyday words work, typed as a command, as chat or by the model
+(2026-12-22): "start the icu patient simulator", "what is the heart rate of
+the patient right now", "stop the patient simulator". The words are the lists
+in `.agents/nexusai/medical/edit_lexicon.json` (`signals`, `arg_words`,
+`start_words`, `stop_words`, `sim_words`, `live_words`, `screen_words`). A
+request is understood whole or not at all: "the normal heart rate", "heart
+rate of bed 2" and "start the patient monitor" are not turned into a vitals
+command, and a refusal lists the valid names. Chat takes this route without a
+model, one step after the other, through the same autonomy tiers. Every value
+`vitals show` prints ends with its source (`sim`, `sensor`, `device`).
 
 The skill `medical-monitor` tells the planner how to combine them. Chat GUI
 requests ("anesthesia monitor with cvp") also reach `monitor` through the GUI

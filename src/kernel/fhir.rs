@@ -118,6 +118,30 @@ fn extra_resources() -> &'static [u8] {
     unsafe { p.as_ref() }.map_or(&[], Vec::as_slice)
 }
 
+/// The hospital's OAuth addresses (authorize, token) while the device checks
+/// its access tokens, else `None`.
+pub type SmartSource = fn() -> Option<(Option<String>, String)>;
+
+/// Set once at boot by `fhir_uscore_svc::register`; the same kind of pointer
+/// as [`EXTRA_RESOURCES`], for the same reason.  A function, because the
+/// answer changes when an Admin loads a file or uses the switch.
+static SMART_SOURCE: core::sync::atomic::AtomicPtr<SmartSource> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+pub fn set_smart_source(source: &'static SmartSource) {
+    SMART_SOURCE.store(
+        core::ptr::from_ref(source).cast_mut(),
+        core::sync::atomic::Ordering::Release,
+    );
+}
+
+fn smart_addresses() -> Option<(Option<String>, String)> {
+    let p = SMART_SOURCE.load(core::sync::atomic::Ordering::Acquire);
+    // Safety: null, or a `&'static` stored by `set_smart_source`; nothing
+    // ever writes through the pointer.
+    unsafe { p.as_ref() }.and_then(|source| source())
+}
+
 // ─── Content format ────────────────────────────────────────────────────────────
 
 // `ContentFormat` (webhook payload MIME taxonomy) moved to `kernel::webhook`
@@ -741,6 +765,14 @@ pub fn build_device_definition_profiled(
 /// list) and, as `kind = instance`, lacked the `implementation` element
 /// the base specification requires for an instance statement.
 pub fn build_capability_statement() -> Vec<u8> {
+    capability_statement(extra_resources(), smart_addresses().as_ref())
+}
+
+/// [`build_capability_statement`] over what other modules registered:
+/// `extra` = `rest.resource` entries, `smart` = the hospital's OAuth
+/// addresses.
+#[must_use]
+pub fn capability_statement(extra: &[u8], smart: Option<&(Option<String>, String)>) -> Vec<u8> {
     let mut w = JsonWriter::new();
     w.obj_start();
     w.field_str("resourceType", "CapabilityStatement");
@@ -748,7 +780,6 @@ pub fn build_capability_statement() -> Vec<u8> {
     w.field_str("date", "2026-12-22");
     w.field_str("kind", "instance");
 
-    let extra = extra_resources();
     if !extra.is_empty() {
         // The US Core server claim (owner decision 2026-12-22): made by a
         // build that serves the patient-data types, a self-declaration.
@@ -789,11 +820,58 @@ pub fn build_capability_statement() -> Vec<u8> {
         );
         w.key("security");
         w.obj_start();
-        w.field_str(
-            "description",
-            "Access is by mutual TLS with a client certificate that holds the \
-             patient-read permission. SMART App Launch is not offered.",
-        );
+        match smart {
+            None => w.field_str(
+                "description",
+                "Access is by mutual TLS with a client certificate that holds the \
+                 patient-read permission. SMART App Launch is not offered.",
+            ),
+            // 2026-12-23.  The device only checks the hospital's tokens: say
+            // whose server the sign-in and the launch are.
+            Some((authorize, token)) => {
+                w.key("extension");
+                w.arr_start();
+                w.obj_start();
+                w.field_str(
+                    "url",
+                    "http://fhir-registry.smarthealthit.org/StructureDefinition/oauth-uris",
+                );
+                w.key("extension");
+                w.arr_start();
+                let authorize = authorize.as_ref().map(|a| ("authorize", a));
+                for (name, uri) in authorize.into_iter().chain([("token", token)]) {
+                    w.obj_start();
+                    w.field_str("url", name);
+                    w.field_str("valueUri", uri);
+                    w.obj_end();
+                }
+                w.arr_end();
+                w.obj_end();
+                w.arr_end();
+                w.key("service");
+                w.arr_start();
+                w.obj_start();
+                w.key("coding");
+                w.arr_start();
+                w.obj_start();
+                w.field_str(
+                    "system",
+                    "http://terminology.hl7.org/CodeSystem/restful-security-service",
+                );
+                w.field_str("code", "SMART-on-FHIR");
+                w.obj_end();
+                w.arr_end();
+                w.obj_end();
+                w.arr_end();
+                w.field_str(
+                    "description",
+                    "Access is by mutual TLS with a client certificate that holds the \
+                     patient-read permission. The clients the hospital names also present an \
+                     access token from its authorization server. SMART App Launch itself is a \
+                     service of the hospital's server.",
+                );
+            }
+        }
         w.obj_end();
     }
 

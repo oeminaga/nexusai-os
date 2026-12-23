@@ -293,7 +293,7 @@ const GUI_FUNCTIONS: &[&[u8]] = &[
     b"close_window", b"content_padding", b"cursor_overlay_clear", b"cursor_overlay_move",
     b"cursor_overlay_reset", b"cycle_theme", b"deactivate_custom_theme", b"display_refresh_hz",
     b"do_not_interrupt",
-    b"drag_delta", b"draw_barcode", b"draw_live", b"live_run", b"draw_button", b"draw_button2", b"draw_check", b"draw_hline",
+    b"drag_delta", b"draw_barcode", b"draw_live", b"live_run", b"keys_at_open", b"draw_button", b"draw_button2", b"draw_check", b"draw_hline",
     b"draw_log_card", b"draw_metric_card", b"draw_progress", b"draw_raised", b"draw_rgb",
     b"draw_rows_card", b"draw_shadow", b"draw_sunken", b"draw_text", b"draw_text_font", b"draw_vline",
     b"end_frame", b"fill_gradient_v", b"fill_rect", b"fill_rounded_rect", b"focus_window", b"fonts",

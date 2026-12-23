@@ -1343,6 +1343,14 @@ pub fn with_records_mut<R>(f: impl FnOnce(&mut hl7_store::Store) -> R) -> Option
 }
 
 /// Counts only — no patient data; safe for `status` and the console log.
+pub fn received_status_line() -> String {
+    match RECORDS.try_lock() {
+        Some(r) => r.received_line(),
+        None => String::from("busy"),
+    }
+}
+
+/// Lists kept and what was dropped, counts only.
 pub fn records_status_line() -> String {
     match RECORDS.try_lock() {
         Some(r) => r.status_line(),

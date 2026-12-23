@@ -3,7 +3,7 @@
 
 set -e
 
-cd /path/to/nexusai-os
+cd "$(dirname "$0")/../.."
 
 echo "=== Building EdgeOS ==="
 cargo build 2>&1 | grep -E "Finished|error" || true

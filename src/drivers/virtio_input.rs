@@ -12,6 +12,8 @@ extern crate alloc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 
+use crate::drivers::carried_keys::{window_guards, CarriedKeys, CLOSING};
+
 /// Full system data-synchronization barrier.
 /// Unlike `fence(SeqCst)` which maps to `DMB ISH` (inner-shareable),
 /// `DSB SY` ensures all prior stores are committed to the point of
@@ -379,7 +381,7 @@ static mut KEY_STATE: [u8; 32] = [0u8; 32]; // 256 bits
 /// keystroke, and QEMU's virtio-keyboard never emits `EV_KEY` value=2 repeat
 /// events either -- repeat is always the guest's job.  Every real event is
 /// fed through `key_repeat::KeyRepeat`, and `service_key_repeat` (called from
-/// `poll_internal`) pushes synthesized repeat presses onto the ring, so all
+/// `poll_key_repeat`) pushes synthesized repeat presses onto the ring, so all
 /// consumers (console, editor, pager, wm, `agent_ui`, `_gui`) get repeat.
 /// The cadence is converted from `CNTFRQ_EL0` lazily on the first event.
 static mut KEY_REPEAT: crate::drivers::key_repeat::KeyRepeat =
@@ -541,7 +543,7 @@ fn push_key_event(code: u16, pressed: bool) {
 }
 
 /// Emit one synthesized repeat press when the tracked held key is due.
-/// Called from `poll_internal` so every poll path (console task, GUI loops,
+/// Called from `poll_key_repeat` so every poll path (console task, GUI loops,
 /// editor/pager pumps) services typematic repeat.  The repeat is a plain
 /// *press* event, byte-identical to a real press for all consumers.
 fn service_key_repeat() {
@@ -677,6 +679,55 @@ pub fn requeue_key_event(ev: KeyEvent) {
             KEY_RING_HEAD = next_head;
         }
     }
+}
+
+/// Start a new screen: guard against keys still held from the one before, and
+/// drop what was queued for it.  `keep_typed` = an app window: it guards the
+/// keys that act on it and keeps the rest, in order, for its text fields.  A
+/// panel that asks a question passes `false`: no key pressed before it
+/// opened can answer it.
+pub fn carried_keys_at_open(keep_typed: bool) -> CarriedKeys {
+    // Read what already arrived, the release included.
+    poll_all_foreground_gui();
+    let carried = CarriedKeys::new(|c| !keep_typed || window_guards(c), is_key_down);
+    let queued = {
+        let _guard = KEY_INPUT_LOCK.lock();
+        // Safety: KEY_INPUT_LOCK is held (guard above).
+        unsafe { (KEY_RING_HEAD + KEY_RING_SIZE - KEY_RING_TAIL) % KEY_RING_SIZE }
+    };
+    for _ in 0..queued {
+        let Some(ev) = pop_key_event() else { break };
+        if keep_typed && !CLOSING.contains(&ev.code) && !carried.holds(ev.code) {
+            requeue_key_event(ev);
+        }
+    }
+    carried
+}
+
+/// The guard of the app window in front (NXUI or the Python `gui` toolkit).
+/// Both read keys through `_gui.pop_key`, so there is one, not one each.
+static WINDOW_KEYS: Mutex<Option<CarriedKeys>> = Mutex::new(None);
+
+/// An app window opens: see [`carried_keys_at_open`].  `any_key` = a view that
+/// any key closes, guarded like a panel.
+pub fn window_keys_at_open(any_key: bool) {
+    let carried = carried_keys_at_open(!any_key);
+    *WINDOW_KEYS.lock() = Some(carried);
+}
+
+/// [`pop_key_event`] for app windows: without the keys carried over.
+pub fn pop_window_key_event() -> Option<KeyEvent> {
+    let mut keys = WINDOW_KEYS.lock();
+    let Some(keys) = keys.as_mut() else {
+        return pop_key_event();
+    };
+    while let Some(ev) = pop_key_event() {
+        if !keys.swallows(ev.code, ev.pressed) {
+            return Some(ev);
+        }
+    }
+    keys.queue_empty(is_key_down);
+    None
 }
 
 /// Pop the next key event from the ring buffer.
@@ -992,6 +1043,7 @@ pub fn key_event_pending() -> bool {
 /// Call this periodically (e.g., in the GUI event loop).
 pub fn poll() {
     poll_internal(false);
+    poll_key_repeat();
 }
 
 /// Poll input devices from the foreground GUI path.
@@ -1000,6 +1052,7 @@ pub fn poll() {
 /// background polling so widget loops can consume pointer/key events directly.
 pub fn poll_foreground_gui() {
     poll_internal(true);
+    poll_key_repeat();
 }
 
 /// Poll EVERY input source: the virtio queues (QEMU) and, when a USB-HID
@@ -1012,15 +1065,17 @@ pub fn poll_foreground_gui() {
 /// On real RK3588 hardware there is no virtio-input, making the USB poll the
 /// sole source of mouse/keyboard events.
 pub fn poll_all() {
-    poll();
+    poll_internal(false);
     poll_usb_hid();
+    poll_key_repeat();
 }
 
 /// Foreground-GUI variant of [`poll_all`] (bypasses the foreground-session
 /// guard, like [`poll_foreground_gui`]).
 pub fn poll_all_foreground_gui() {
-    poll_foreground_gui();
+    poll_internal(true);
     poll_usb_hid();
+    poll_key_repeat();
 }
 
 #[inline]
@@ -1059,6 +1114,23 @@ impl Drop for PollGuard {
     }
 }
 
+/// Typematic repeat is serviced by the poll paths rather than by consumers so
+/// each of them (background console task, foreground GUI loops, editor/pager
+/// pumps) generates held-key repeats, also when the foreground-session guard
+/// in `poll_internal` skipped the device rings.
+///
+/// Always AFTER the devices were read (2026-12-22): it ran first before, so
+/// after a stretch with no poll a release still waiting in the device queue
+/// counted as "held for over 500 ms" and one press nobody made was added.
+fn poll_key_repeat() {
+    let Some(_poll_guard) = PollGuard::try_acquire() else {
+        return;
+    };
+    if crate::arch::aarch64::get_core_id() == 0 {
+        service_key_repeat();
+    }
+}
+
 fn poll_internal(allow_foreground: bool) {
     // Never allow nested/re-entrant ring walking. If a caller re-enters while
     // polling is active, skip this pass and let the active walker complete.
@@ -1071,12 +1143,6 @@ fn poll_internal(allow_foreground: bool) {
     if crate::arch::aarch64::get_core_id() != 0 {
         return;
     }
-
-    // Typematic repeat is serviced here rather than in consumers so every
-    // poll path (background console task, foreground GUI loops, editor/pager
-    // pumps) generates held-key repeats.  Independent of device ring walking,
-    // so it runs even when the foreground-session guard below skips polling.
-    service_key_repeat();
 
     // Foreground GUI sessions process input directly through GUI bindings.
     // Skipping background virtio polling here prevents concurrent consumers

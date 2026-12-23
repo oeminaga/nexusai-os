@@ -1,6 +1,15 @@
 #pragma once
-/* Minimal math.h — MICROPY_PY_MATH=0 so MicroPython never calls these.
- * Declarations are provided to satisfy any includes. */
+/* Minimal math.h.  The `math` module (2026-12-22) calls the float functions;
+ * they come from Rust's compiler_builtins, the rest from lib/libm (see the
+ * port Makefile). */
+
+typedef float  float_t;
+typedef double double_t;
+
+/* newlib names used by MicroPython's lib/libm (fdlibm.h). */
+typedef unsigned char __uint8_t;
+typedef int           __int32_t;
+typedef unsigned int  __uint32_t;
 
 double sqrt(double x);
 double fabs(double x);
@@ -65,6 +74,22 @@ double nan(const char *tagp);
 float  nearbyintf(float x);
 double nearbyint(double x);
 float  truncf(float x);
+float  log10f(float x);
+float  log1pf(float x);
+float  expm1f(float x);
+float  sinhf(float x);
+float  coshf(float x);
+float  tanhf(float x);
+float  asinhf(float x);
+float  acoshf(float x);
+float  atanhf(float x);
+float  erff(float x);
+float  erfcf(float x);
+float  tgammaf(float x);
+float  lgammaf(float x);
+float  frexpf(float x, int *exp);
+float  ldexpf(float x, int exp);
+float  modff(float x, float *iptr);
 double trunc(double x);
 
 #define INFINITY  (1.0f / 0.0f)

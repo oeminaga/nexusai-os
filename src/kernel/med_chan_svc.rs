@@ -362,18 +362,44 @@ pub fn set_dicom_get_enabled(on: bool) -> Result<(), &'static str> {
     save_switches()
 }
 
+/// Access tokens from the hospital's SMART server (2026-12-23), and whether
+/// clients the settings file does not name are refused.  Kept here, not in
+/// `smart_rs_svc`, so a build without that feature still writes the two
+/// lines back as it read them.
+static SMART_ON: AtomicBool = AtomicBool::new(false);
+static SMART_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// (SMART on, only named clients).
+#[must_use]
+pub fn smart_switches() -> (bool, bool) {
+    (
+        SMART_ON.load(Ordering::Relaxed),
+        SMART_ONLY.load(Ordering::Relaxed),
+    )
+}
+
+/// Console only (`medstream enable|disable smart|smart-only`, a person's
+/// Admin sign-in; never the agent, whatever the vendor signed: switching
+/// `smart-only` off widens who may read).
+pub fn set_smart_switch(only: bool, on: bool) -> Result<(), &'static str> {
+    if only { &SMART_ONLY } else { &SMART_ON }.store(on, Ordering::Relaxed);
+    save_switches()
+}
+
 fn save_switches() -> Result<(), &'static str> {
     let text = {
         let c = CHANS.lock();
-        med_chan::conf_render(
-            c[0].enabled,
-            c[1].enabled,
-            c[2].enabled,
-            FHIR_READ.load(Ordering::Relaxed),
-            AGENT_SITE_ALLOWS.load(Ordering::Relaxed),
-            DICOM_GET.load(Ordering::Relaxed),
-            HIDE_DONE_EXAMS.load(Ordering::Relaxed),
-        )
+        med_chan::conf_render(med_chan::Switches {
+            mllp: c[0].enabled,
+            ieee11073: c[1].enabled,
+            dicom: c[2].enabled,
+            fhir: FHIR_READ.load(Ordering::Relaxed),
+            dicom_get: DICOM_GET.load(Ordering::Relaxed),
+            agent: AGENT_SITE_ALLOWS.load(Ordering::Relaxed),
+            smart: SMART_ON.load(Ordering::Relaxed),
+            smart_only: SMART_ONLY.load(Ordering::Relaxed),
+            hide_done_exams: HIDE_DONE_EXAMS.load(Ordering::Relaxed),
+        })
     };
     let _ = super::fs::create_dir_path("/etc");
     let _ = super::fs::create_dir_path("/etc/agentic");
@@ -412,22 +438,26 @@ pub fn set_fhir_read_enabled(on: bool) -> Result<(), &'static str> {
 
 /// Boot: the saved switch.  Missing, unreadable or cut short = all off.
 pub fn boot_restore() {
-    // The longest file `conf_render` writes is 90 bytes.
+    // The longest file `conf_render` writes is 115 bytes.
     let mut buf = [0u8; 160];
     let saved = super::fs::read_file_path(CONF_PATH, &mut buf)
         .ok()
         .and_then(|n| core::str::from_utf8(&buf[..n]).ok().map(String::from))
         .and_then(|t| med_chan::conf_parse(&t));
     load_agent_permission();
-    let (m, p, d, f, a, g, h) = saved.unwrap_or((false, false, false, false, false, false, false));
-    HIDE_DONE_EXAMS.store(h, Ordering::Relaxed);
-    DICOM_GET.store(g, Ordering::Relaxed);
-    FHIR_READ.store(f, Ordering::Relaxed);
-    AGENT_SITE_ALLOWS.store(a, Ordering::Relaxed);
+    let s = saved.unwrap_or_default();
+    FHIR_READ.store(s.fhir, Ordering::Relaxed);
+    DICOM_GET.store(s.dicom_get, Ordering::Relaxed);
+    AGENT_SITE_ALLOWS.store(s.agent, Ordering::Relaxed);
+    SMART_ON.store(s.smart, Ordering::Relaxed);
+    SMART_ONLY.store(s.smart_only, Ordering::Relaxed);
+    HIDE_DONE_EXAMS.store(s.hide_done_exams, Ordering::Relaxed);
+    #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+    super::smart_rs_svc::boot_restore();
     let mut c = CHANS.lock();
-    c[0].enabled = m;
-    c[1].enabled = p;
-    c[2].enabled = d;
+    c[0].enabled = s.mllp;
+    c[1].enabled = s.ieee11073;
+    c[2].enabled = s.dicom;
 }
 
 /// One line per listener for `medstream status`.
@@ -471,6 +501,8 @@ pub fn status_lines() -> Vec<String> {
         "fhir",
         if fhir_read_enabled() { "on " } else { "off" }
     ));
+    #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+    out.extend(super::smart_rs_svc::status_lines());
     out.push(alloc::format!(
         "{:<10} {} stored objects sent to remote clients (DICOM C-GET 11112, scopes DICOM_QUERY + FHIR_PATIENT_READ)",
         "dicom-get",

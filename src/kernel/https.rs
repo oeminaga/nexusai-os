@@ -34,7 +34,7 @@
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG};
 use crate::kernel::crypto::crc32;
-use crate::kernel::{logging, metrics, net, session, tls};
+use crate::kernel::{logging, metrics, net, req_buf, session, tls};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -124,6 +124,10 @@ pub struct HttpRequest<'a> {
     pub path: &'a [u8],
     pub headers: Vec<(&'a [u8], &'a [u8])>,
     pub body: &'a [u8],
+    /// SHA-256 of the client certificate (the value `x5t#S256` uses).
+    /// Set by the dispatcher, and only after it verified the certificate
+    /// and the session binding for this route; never by the parser.
+    pub client_fp: Option<[u8; 32]>,
 }
 
 pub struct HttpResponse {
@@ -375,10 +379,9 @@ impl HttpsConn {
     }
 
     /// Release the first `n` bytes of the request buffer, keep the rest.
+    /// The released bytes are wiped (an access token may be among them).
     fn consume_request(&mut self, n: usize) {
-        let n = n.min(self.request_len);
-        self.request_buf.copy_within(n..self.request_len, 0);
-        self.request_len -= n;
+        self.request_len = req_buf::release_front(&mut self.request_buf, self.request_len, n);
         self.more_buffered = self.request_len > 0;
     }
 }
@@ -862,10 +865,8 @@ unsafe fn process_http_request(https_idx: usize) {
         blank += 2;
     }
     if blank > 0 {
-        https_conn
-            .request_buf
-            .copy_within(blank..https_conn.request_len, 0);
-        https_conn.request_len -= blank;
+        https_conn.request_len =
+            req_buf::release_front(&mut https_conn.request_buf, https_conn.request_len, blank);
     }
 
     // Check for complete request (look for \r\n\r\n)
@@ -935,12 +936,13 @@ unsafe fn process_http_request(https_idx: usize) {
 
     // Re-borrow `request` with the body trimmed to the declared length so
     // handlers see exactly the bytes the client framed.
-    let request = if let Some(n) = declared_len {
+    let mut request = if let Some(n) = declared_len {
         HttpRequest {
             method: request.method,
             path: request.path,
             headers: request.headers,
             body: &https_conn.request_buf[body_start..body_start + n],
+            client_fp: None,
         }
     } else {
         HttpRequest {
@@ -1098,6 +1100,8 @@ unsafe fn process_http_request(https_idx: usize) {
                             break;
                         }
                     }
+                    // Every identity check above passed for this request.
+                    request.client_fp = peer_id.try_into().ok();
                 }
 
                 response = Some((route.handler)(&request));
@@ -1303,6 +1307,7 @@ fn parse_http_request(data: &[u8], header_end: usize) -> Option<HttpRequest<'_>>
         path,
         headers,
         body,
+        client_fp: None,
     })
 }
 

@@ -17,12 +17,13 @@ COMMANDS = [
     "agent plan bench 3 run",
     "agent plan-synthesis off",
     "agent plan bench 3 run",
-    # Corpus 7: "show storage status then check sshd status".  `sshd status`
-    # needs autonomy full, so under staged the plan passes and the run fails.
-    "agent plan bench 7 run",
+    # Corpus 43: "diagnose server protocol connectivity then check the sshd
+    # status".  `servers diagnose` needs autonomy full, so under staged the plan
+    # passes and the run fails; `sshd status` runs (Advisory, 2026-12-22).
+    "agent plan bench 43 run",
     # 2026-12-06: the corpus is data (levels, severity, use case) and is
-    # edited on the device.  Shipped default: 130 requests (100 plan bench
-    # requests + 30 agent-loop-bench lines), ten essential.
+    # edited on the device.  Shipped default: 147 requests (100 plan bench
+    # requests + 47 agent-loop-bench lines), ten essential.
     "agent plan bench list essential",
     "agent plan bench list critical incident",
     # Refusals write nothing: bad level word, then an unregistered tool.
@@ -32,9 +33,15 @@ COMMANDS = [
     "agent plan bench list custom",
     # A sweep narrowed to the new label runs that one request (router-only).
     "agent plan bench comprehensive custom",
-    "agent plan bench remove 131",
+    "agent plan bench remove 148",
     "agent plan bench reset",
     "agent plan bench list custom",
+    # Questions typed at the prompt run the tool that knows (2026-12-22).
+    "is encryption at rest active on this device",
+    "is the wifi connected",
+    "is the disk encrypted",
+    "is ssh running",
+    "what did the agent do today",
     "log show event 200",
 ]
 
@@ -58,32 +65,41 @@ ASSERTIONS = [
      "a plan that passes the plan bench can still fail when run"),
     (r"agent: plan bench run complete 0/1 [^\n]*step-failed 1",
      "run tally reports the failed step"),
-    (r"agent: plan bench corpus=default: 10 of 130 requests shown",
-     "shipped corpus: ten essential requests of 130"),
+    (r"agent: plan bench corpus=default: 10 of 147 requests shown",
+     "shipped corpus: ten essential requests of 147"),
     (r" 10\. essential critical incident agent_workflow_triage run the error triage workflow",
      "list prints the corpus line format, narrowed by severity and use case"),
     (r"agent: plan bench add: PB02 ", "a bad level word is refused with its code"),
     (r"agent: plan bench: refused - expect names 'no_such_tool'",
      "an unregistered expected tool is refused"),
-    (r"agent: plan bench: added request 131; corpus now 131 requests \(operator copy\)",
+    (r"agent: plan bench: added request 148; corpus now 148 requests \(operator copy\)",
      "the first edit copies the default and appends"),
-    (r"131\. normal critical custom fw_status,sshd_status show the firewall status then check sshd status",
+    (r"148\. normal critical custom fw_status,sshd_status show the firewall status then check sshd status",
      "the added request is listed under its own use case"),
-    (r"agent: plan bench corpus=operator: 1 of 131 requests shown",
+    (r"agent: plan bench corpus=operator: 1 of 148 requests shown",
      "list reads the operator copy"),
     (r"level=comprehensive use-case=custom corpus=operator",
      "bench header names the filter and the corpus source"),
-    (r"agent: \[1/1\] #131 show the firewall status then check sshd status",
+    (r"agent: \[1/1\] #148 show the firewall status then check sshd status",
      "a narrowed sweep shows the corpus number"),
     (r"agent: plan bench by use-case custom:1/1", "score per use case"),
     (r"agent: plan bench by severity critical:1/1", "score per severity"),
     (r"filtered run, no gate verdict", "a narrowed sweep is not the author gate"),
-    (r"agent: plan bench: removed request 131; corpus now 130 requests",
+    (r"agent: plan bench: removed request 148; corpus now 147 requests",
      "remove drops the request"),
     (r"agent: plan bench: operator copy removed; the shipped default corpus is active",
      "reset restores the default"),
-    (r"agent: plan bench corpus=default: 0 of 130 requests shown",
+    (r"agent: plan bench corpus=default: 0 of 147 requests shown",
      "after reset the added label is gone"),
+    (r"is encryption at rest active on this device[^$]*?SEC encryption at rest: active \(file system, key [a-z-]+\)",
+     "a typed encryption question runs `security`"),
+    (r"is the wifi connected[^$]*?wifi mode=\w+ status=",
+     "a typed Wi-Fi question runs `wifi status`, not the handbook"),
+    (r"is the disk encrypted[^$]*?encryption=", "a typed disk question runs `fs`"),
+    (r"is ssh running[^$]*?sshd: (running|stopped)  listening=",
+     "a typed SSH question runs `sshd status`"),
+    (r"what did the agent do today[^$]*?agent journal",
+     "a typed question about the agent runs its journal"),
     (r"target=agentic/plan_bench outcome=\w+",
      "benchmark edits are audited as configuration changes"),
 ]

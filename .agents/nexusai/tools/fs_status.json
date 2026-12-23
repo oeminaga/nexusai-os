@@ -8,6 +8,8 @@
   "examples": [
     "filesystem volume summary",
     "is the volume mounted and encrypted",
+    "is the disk encrypted",
+    "is the data on this device encrypted",
     "efs2 usage"
   ],
   "tags": [

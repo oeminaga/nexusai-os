@@ -2319,6 +2319,28 @@ pub fn parse_target(path: &[u8]) -> Result<Target, ReqError> {
     }
 }
 
+/// What a request asks for: each type, and whether by search.  An access
+/// token's scopes are held against this BEFORE a store is read, so a token
+/// without the right cannot find out which patients exist (2026-12-23).
+/// Reads the same `parse_target` as [`answer`], so the two cannot disagree.
+/// `None` = a target `answer` refuses without reading a store.
+#[must_use]
+pub fn needs(target: &[u8]) -> Option<Vec<(Rt, bool)>> {
+    match parse_target(target).ok()? {
+        Target::Read(rt, _) => Some(alloc::vec![(rt, false)]),
+        Target::Search(rt, p) => {
+            let mut out = alloc::vec![(rt, true)];
+            if p.include_patient {
+                out.push((Rt::Patient, false));
+            }
+            if p.revinclude {
+                out.push((Rt::Provenance, false));
+            }
+            Some(out)
+        }
+    }
+}
+
 // ── Collecting what matches ─────────────────────────────────────────────────
 
 fn token_matches_coded(t: &Token, c: &Coded) -> bool {
@@ -2884,44 +2906,6 @@ pub fn device_changes(agent: u64, total: u32, count: u32) -> Option<Vec<u8>> {
         .map(|id| ("created", Rt::Observation, id.as_str()))
         .collect();
     notice(&out)
-}
-
-/// Every number in a JSON text as a string of the same characters, for device
-/// Python: its 32-bit floats would show 4.10 as 4.1 and round a long value.
-#[must_use]
-pub fn quote_numbers(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + s.len() / 8);
-    let (mut in_str, mut esc, mut in_num) = (false, false, false);
-    for c in s.chars() {
-        if in_str {
-            out.push(c);
-            if esc {
-                esc = false;
-            } else if c == '\\' {
-                esc = true;
-            } else if c == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        let num = if in_num {
-            c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')
-        } else {
-            c.is_ascii_digit() || c == '-'
-        };
-        if num != in_num {
-            out.push('"');
-            in_num = num;
-        }
-        if c == '"' {
-            in_str = true;
-        }
-        out.push(c);
-    }
-    if in_num {
-        out.push('"');
-    }
-    out
 }
 
 /// Answer `GET <path>` from what the stores hold.  `base` = [`base_url`].
@@ -3802,14 +3786,6 @@ mod tests {
             format!("created Observation {}", device_obs_id(&d[0]))
         );
         assert!(device_changes(0xABCD, 8, 0).is_none());
-    }
-
-    #[test]
-    fn numbers_reach_a_script_as_sent() {
-        assert_eq!(
-            quote_numbers(r#"{"value":4.10,"n":[-1,2e-3],"s":"a 5 \" 6"}"#),
-            r#"{"value":"4.10","n":["-1","2e-3"],"s":"a 5 \" 6"}"#
-        );
     }
 
     fn dev() -> Vec<DeviceObs> {

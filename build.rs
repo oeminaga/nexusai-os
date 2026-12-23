@@ -2071,6 +2071,8 @@ fn main() {
         "NEXUSAI_LLM_CODER_BLOB_LBA",
         // Qwen3-4B slot (2026-12-19): Orange Pi 5 Plus full image only.
         "NEXUSAI_LLM_QWEN3_BLOB_LBA",
+        // BitNet 2B slot (2026-12-23): Orange Pi 5 Plus full image only.
+        "NEXUSAI_LLM_BITNET_BLOB_LBA",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
         let v = std::env::var(name).unwrap_or_default();
@@ -2628,10 +2630,13 @@ fn generate_example_apps(out_dir: &Path) {
         let digest = sha2::Sha256::digest(&bytes);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         wasm_note.push(format!("{name}.wasm sha256 {hex}"));
-        generated.push_str(&format!(
-            "    ({name:?}, include_bytes!({:?})),\n",
-            path.display().to_string()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut generated,
+            format_args!(
+                "    ({name:?}, include_bytes!({:?})),\n",
+                path.display().to_string()
+            ),
+        );
     }
     let wasm_note = wasm_note.join(", ");
     // The table the Rattle example `readings` reads.

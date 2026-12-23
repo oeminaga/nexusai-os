@@ -50,6 +50,7 @@ MODELS = {
     "olmoe-3bit": ("olmoe-q3s.nxllm", "MOE2_SLOT_PACK"),
     "olmoe-4bit": ("olmoe.nxllm", "MOE3_SLOT_PACK"),
     "qwen3-4b": ("qwen3-4b.nxllm", "QWEN3_SLOT_PACK"),
+    "bitnet-2b": ("bitnet-2b-t2.nxllm", "BITNET_SLOT_PACK"),
 }
 TOP = {"vendor", "version", "board", "brand", "apps", "startup_app", "models", "network"}
 BRAND = {"name", "company", "model", "logo"}
@@ -206,8 +207,9 @@ def load(path: Path, root: Path = ROOT) -> dict:
         errs.append("models: olmoe-3bit and olmoe-4bit need olmoe-2bit as well")
     if "olmoe-4bit" in models and "olmoe-3bit" not in models:
         errs.append("models: olmoe-4bit needs olmoe-3bit as well")
-    if "qwen3-4b" in models and board != "orangepi-5-plus":
-        errs.append("models: qwen3-4b is for the orangepi-5-plus only")
+    for m in ("qwen3-4b", "bitnet-2b"):
+        if m in models and board != "orangepi-5-plus":
+            errs.append(f"models: {m} is for the orangepi-5-plus only")
 
     n = _keys(errs, "network", data.get("network"), NETWORK)
     static, wifi = "", None
@@ -267,7 +269,7 @@ def plan(spec: dict, work: Path) -> tuple[list[str], dict[str, str], str]:
         args.append("TTS_IMAGE=0")
         args += [f"{MODELS[m][1]}={p}" for m, p in models.items()]
         args += [f"MOE_PLANNER={int('planner' in models)}", f"STT_IMAGE={int('speech' in models)}"]
-        args += [f"{MODELS[m][1]}=" for m in ("coder", "olmoe-3bit", "olmoe-4bit", "qwen3-4b") if m not in models]
+        args += [f"{MODELS[m][1]}=" for m in ("coder", "olmoe-3bit", "olmoe-4bit", "qwen3-4b", "bitnet-2b") if m not in models]
         if "olmoe-2bit" not in models:
             args.append("MOE_SLOTS=0")
     elif spec["board"] == "orangepi-5b":

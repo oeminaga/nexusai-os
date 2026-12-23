@@ -1,0 +1,20 @@
+{
+  "name": "ieee11073_status",
+  "description": "11073 devices, reading counts.",
+  "parameters": {},
+  "cli_template": "medical ieee11073 status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show the ieee 11073 status",
+    "are any 11073 health devices connected",
+    "how many personal health devices are connected",
+    "did a pulse oximeter send readings over 11073"
+  ],
+  "tags": [
+    "medical",
+    "ieee",
+    "11073"
+  ],
+  "aliases": []
+}

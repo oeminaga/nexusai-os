@@ -2303,6 +2303,169 @@ mod intent {
     }
 
     #[test]
+    fn arguments_in_everyday_words_resolve_whole_or_not_at_all() {
+        use super::medical_intent::{
+            common_signals, known_words, only_filler, resolve_scenario, resolve_signal, split_bed,
+            vitals_clause,
+        };
+        let (cat, lex) = lexicon();
+        for (say, id) in [
+            ("hr", "hr"),
+            ("heart rate", "hr"),
+            ("the patient's heart rate", "hr"),
+            ("Heart Rate signal", "hr"),
+            ("SpO2", "spo2"),
+            ("oxygen saturation", "spo2"),
+            ("blood pressure", "nibp"),
+            ("core temperature", "temp_core"),
+            ("skin temperature", "temp_skin"),
+            ("temp core", "temp_core"),
+            // Never the shorter name inside a longer one.
+            ("heart rate variability", "hrv_rmssd"),
+            ("pulse rate", "pr"),
+        ] {
+            assert_eq!(
+                resolve_signal(say, &lex, &cat).as_deref(),
+                Some(id),
+                "{say}"
+            );
+        }
+        for say in [
+            "",
+            "patient",
+            "hr and spo2",
+            "heart rate alarm limit",
+            "not heart rate",
+            "heart",
+            "/var/log/audit.log",
+        ] {
+            assert_eq!(resolve_signal(say, &lex, &cat), None, "{say}");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".agents/nexusai/medical/scenarios"),
+        )
+        .unwrap()
+        .map(|e| {
+            e.unwrap()
+                .path()
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+        names.sort();
+        // Every shipped scenario, bare and in a sentence.
+        for n in &names {
+            let say = format!("the {} patient simulator", n.replace('_', " "));
+            assert_eq!(resolve_scenario(n, &names, &lex).as_ref(), Some(n));
+            assert_eq!(
+                resolve_scenario(&say, &names, &lex).as_ref(),
+                Some(n),
+                "{say}"
+            );
+        }
+        for say in [
+            "",
+            "the patient",
+            "icu without spo2",
+            "icu hypotension",
+            "<scenario>",
+            "../icu",
+        ] {
+            let got = resolve_scenario(say, &names, &lex);
+            // Path characters are separators, so "../icu" can only ever
+            // yield an installed name.
+            assert!(
+                got.is_none() || (say == "../icu" && got.as_deref() == Some("icu")),
+                "{say}"
+            );
+        }
+        // A whole clause, as the planner and the console hand it over.
+        for (say, want) in [
+            ("start the icu patient simulator", "vitals_sim start icu"),
+            ("start a patient simulator", "vitals_sim start"),
+            (
+                "run the icu simulation on bed 2",
+                "vitals_sim start icu bed=2",
+            ),
+            (
+                "switch the patient simulator to hypotension",
+                "vitals_sim start hypotension",
+            ),
+            (
+                "start the lead_off patient simulator",
+                "vitals_sim start lead_off",
+            ),
+            ("Stop the patient simulator", "vitals_sim stop"),
+            ("stop the simulator on bed 2", "vitals_sim stop bed=2"),
+            ("show the nibp signal", "vitals_show nibp"),
+            (
+                "what is the heart rate of the patient right now",
+                "vitals_show hr",
+            ),
+            ("what is the current spo2", "vitals_show spo2"),
+            ("read the core temperature", "vitals_show temp_core"),
+        ] {
+            assert_eq!(
+                vitals_clause(say, &names, &lex, &cat).as_deref(),
+                Some(want),
+                "{say}"
+            );
+        }
+        for say in [
+            "",
+            "start",
+            "stop",
+            "stop the patient",
+            "start the patient monitor",
+            "what is a patient simulator",
+            "how does the icu simulation work",
+            "do not start the icu simulator",
+            "start the icu simulator without spo2",
+            "start the unicorn simulator",
+            "what is heart rate",
+            "what is the normal heart rate",
+            "show the heart rate of bed 2",
+            "show me the ecg monitor",
+            "show the spo2 screen",
+            "set the heart rate alarm limit to 120",
+            "show the patient vitals",
+        ] {
+            assert_eq!(vitals_clause(say, &names, &lex, &cat), None, "{say}");
+        }
+        let words = known_words(&lex, &cat);
+        for w in ["nibp", "cvp", "saturation"] {
+            assert!(words.iter().any(|x| x == w), "{w}");
+        }
+        assert!(only_filler("the patient simulator", &lex));
+        assert!(only_filler("", &lex));
+        assert!(!only_filler("icu", &lex));
+        assert!(!only_filler("the alarm", &lex));
+        for (say, want) in [
+            ("icu", Some(("icu", None))),
+            ("icu bed=2", Some(("icu", Some(2)))),
+            ("icu on bed 2", Some(("icu", Some(2)))),
+            ("icu bed2", Some(("icu", Some(2)))),
+            ("icu [bed=N]", Some(("icu", None))),
+            ("bed=3", Some(("", Some(3)))),
+            ("", Some(("", None))),
+            ("icu bed=x", None),
+            ("icu bed=", None),
+        ] {
+            let got = split_bed(say);
+            assert_eq!(got.as_ref().map(|(s, b)| (s.as_str(), *b)), want, "{say}");
+        }
+        let known = common_signals(&lex, &cat).join(" ");
+        assert!(known.starts_with("hr spo2 "), "{known}");
+        assert!(
+            known.len() < 200,
+            "a refusal must fit the loop's excerpt: {known}"
+        );
+    }
+
+    #[test]
     fn lexicon_rejects_unknown_signal() {
         let cat =
             Catalog::parse(include_bytes!("../.agents/nexusai/medical/signals.json")).unwrap();
@@ -4482,6 +4645,40 @@ mod agent_access_tests {
             ("monitor", "medical_settings"),
         ] {
             assert_eq!(agent_access(v, a), A::Never, "{v} {a}");
+        }
+    }
+
+    #[test]
+    fn device_protocols_are_readable_as_status_only() {
+        for p in ["fhir", "hl7", "dicom", "ieee11073", "ieee"] {
+            assert_eq!(agent_access("medical", p), A::Advisory, "{p}");
+            assert_eq!(agent_access("medical", &format!("{p} status")), A::Advisory);
+        }
+        assert_eq!(agent_access("medstream", "status"), A::Advisory);
+        assert_eq!(agent_access("vitals", "source list"), A::Advisory);
+        // Received patient data, peers and switches never read as status.
+        for (v, a) in [
+            ("medical", "hl7 census"),
+            ("medical", "hl7 orders"),
+            ("medical", "hl7 results 5"),
+            ("medical", "hl7 clear"),
+            ("medical", "hl7 sample"),
+            ("medical", "ieee11073 measurements"),
+            ("medical", "ieee measurements clear"),
+            ("medical", "ieee11073 connect host"),
+            ("medical", "dicom ping host"),
+            ("medical", "fhir ping https://host"),
+            ("medical", "fhir observe"),
+            ("medstream", "enable fhir"),
+            ("medstream", "disable mllp"),
+            ("medstream", "agent allow"),
+            ("vitals", "source add"),
+            ("vitals", "source confirm"),
+            ("vitals", "source remove"),
+            ("vitals", "source watch on"),
+            ("vitals", "source"),
+        ] {
+            assert_eq!(agent_access(v, a), A::Unclassified, "{v} {a}");
         }
     }
 
@@ -7748,46 +7945,77 @@ mod med_chan_tests {
 
     #[test]
     fn medstream_conf_round_trip() {
+        let all = Switches {
+            mllp: true,
+            ieee11073: true,
+            dicom: true,
+            fhir: true,
+            dicom_get: true,
+            agent: true,
+            smart: true,
+            smart_only: true,
+            hide_done_exams: true,
+        };
+        let some = Switches {
+            mllp: true,
+            dicom: true,
+            smart: true,
+            ..Switches::default()
+        };
         assert_eq!(
-            conf_render(true, false, true, false, false, false, false),
-            "mllp=on\nieee11073=off\ndicom=on\nfhir=off\ndicom-get=off\nagent=off\nhide-done-exams=off\nend\n"
+            conf_render(some),
+            "mllp=on\nieee11073=off\ndicom=on\nfhir=off\ndicom-get=off\nagent=off\nsmart=on\nsmart_only=off\nhide-done-exams=off\nend\n"
         );
-        assert_eq!(
-            conf_parse(&conf_render(true, false, true, true, true, true, true)),
-            Some((true, false, true, true, true, true, true))
-        );
+        for s in [all, some, Switches::default()] {
+            assert_eq!(conf_parse(&conf_render(s)), Some(s));
+        }
         assert_eq!(conf_parse("mllp=on\n"), None); // cut short: no `end`
         assert_eq!(conf_parse("mllp=maybe\nend\n"), None);
         assert_eq!(conf_parse("bogus=on\nend\n"), None);
+        // Cut at any byte: nothing may be half-applied.
+        let text = conf_render(all);
+        for n in 0..text.len() - 1 {
+            assert_eq!(conf_parse(&text[..n]), None, "{n}");
+        }
         // A switch the file does not name stays off.
+        let off = Switches::default();
         assert_eq!(
             conf_parse("dicom=on\nend\n"),
-            Some((false, false, true, false, false, false, false))
+            Some(Switches { dicom: true, ..off })
         );
         // A file saved before the `fhir` switch existed keeps its listeners
         // and leaves remote FHIR reads off.
         assert_eq!(
             conf_parse("mllp=on\nieee11073=on\ndicom=on\nend\n"),
-            Some((true, true, true, false, false, false, false))
+            Some(Switches {
+                mllp: true,
+                ieee11073: true,
+                dicom: true,
+                ..off
+            })
         );
         // One saved before the site's `agent` switch leaves the agent off.
         assert_eq!(
             conf_parse("fhir=on\nend\n"),
-            Some((false, false, false, true, false, false, false))
+            Some(Switches { fhir: true, ..off })
         );
+        // One saved before SMART (2026-12-23): five lines, SMART off.
         assert_eq!(
-            conf_parse("agent=on\nend\n"),
-            Some((false, false, false, false, true, false, false))
+            conf_parse("mllp=off\nieee11073=off\ndicom=off\nfhir=on\nagent=on\nend\n"),
+            Some(Switches {
+                fhir: true,
+                agent: true,
+                ..off
+            })
         );
         // Remote FHIR reads allowed earlier do not release images, and the
         // other way round.
         assert_eq!(
             conf_parse("dicom-get=on\nend\n"),
-            Some((false, false, false, false, false, true, false))
-        );
-        assert_eq!(
-            conf_parse("hide-done-exams=on\nend\n"),
-            Some((false, false, false, false, false, false, true))
+            Some(Switches {
+                dicom_get: true,
+                ..off
+            })
         );
         assert_eq!(conf_parse("fhir=on\n"), None);
         assert_eq!(conf_parse(""), None);
@@ -8230,5 +8458,49 @@ mod live_pane_tests {
         assert!(!dst_ok(Rect { y: 49, ..d }, pane, 1920, 1080));
         assert!(!dst_ok(Rect { h: 316, ..d }, pane, 1920, 1080));
         assert!(dst_ok(pane, pane, 1920, 1080));
+    }
+}
+
+mod plan_repair_tests {
+    //! 2026-12-22: a garbled vitals step takes the operator's own clause.
+    use crate::medical_intent::repair_from_request;
+
+    fn run(plan: &[(&str, Option<&str>)], asked: &[(&str, &str)]) -> Vec<(usize, String)> {
+        let plan: Vec<_> = plan
+            .iter()
+            .map(|(t, c)| (t.to_string(), c.map(str::to_string)))
+            .collect();
+        let asked: Vec<_> = asked
+            .iter()
+            .map(|(t, c)| (t.to_string(), c.to_string()))
+            .collect();
+        repair_from_request(&plan, &asked)
+    }
+
+    #[test]
+    fn a_garbled_step_takes_the_clause_the_plan_lacks() {
+        let sim = ("vitals_sim", "vitals_sim start hypotension");
+        let nibp = ("vitals_show", "vitals_show nibp");
+        let hr = ("vitals_show", "vitals_show hr");
+        assert_eq!(
+            run(&[(sim.0, Some(sim.1)), ("vitals_show", None)], &[sim, nibp]),
+            [(1, nibp.1.to_string())]
+        );
+        // One reading is right, the other garbled: only the missing one.
+        assert_eq!(
+            run(&[("vitals_show", None), (hr.0, Some(hr.1))], &[hr, nibp]),
+            [(0, nibp.1.to_string())]
+        );
+    }
+
+    #[test]
+    fn nothing_is_guessed_when_the_counts_differ() {
+        let nibp = ("vitals_show", "vitals_show nibp");
+        let hr = ("vitals_show", "vitals_show hr");
+        assert!(run(&[("vitals_show", None)], &[hr, nibp]).is_empty());
+        assert!(run(&[("vitals_show", None), ("vitals_show", None)], &[hr]).is_empty());
+        // Not asked for: a garbled simulator step stays garbled.
+        assert!(run(&[("vitals_sim", None)], &[nibp]).is_empty());
+        assert!(run(&[(nibp.0, Some(nibp.1)), ("vitals_show", None)], &[nibp]).is_empty());
     }
 }

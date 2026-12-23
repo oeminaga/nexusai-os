@@ -17,9 +17,9 @@ def main() -> int:
         return 2
 
     ref_xz = Path(sys.argv[1])
-    nx = Path("/path/to/nexusai-os/.state/board-images/orangepi-5b/disk.img")
-    idb = Path("/path/to/nexusai-os/.state/rockchip-bootloader/orangepi5b-edge/idbloader.img")
-    itb = Path("/path/to/nexusai-os/.state/rockchip-bootloader/orangepi5b-edge/u-boot.itb")
+    nx = Path(__file__).resolve().parents[1] / ".state/board-images/orangepi-5b/disk.img"
+    idb = Path(__file__).resolve().parents[1] / ".state/rockchip-bootloader/orangepi5b-edge/idbloader.img"
+    itb = Path(__file__).resolve().parents[1] / ".state/rockchip-bootloader/orangepi5b-edge/u-boot.itb"
 
     if not ref_xz.is_file():
         print(f"missing reference image: {ref_xz}")

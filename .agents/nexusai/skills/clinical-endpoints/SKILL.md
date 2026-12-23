@@ -12,8 +12,8 @@ tier: full
 cost_tokens: 131
 ---
 Medical tools: they report endpoint and listener configuration, never
-patient records, and no step may carry a patient identifier. MLLP, DICOM
-and IEEE 11073 have no listed tool, so use need_tool: for those.
+patient records, and no step may carry a patient identifier. For one
+protocol use hl7_status, dicom_status, ieee11073_status or fhir_status.
 
 ```json
 {"name":"clinical-endpoints","steps":[{"id":"list_servers","cmd":"servers"},{"id":"fhir_routes","cmd":"fhir_endpoints","needs":["list_servers"]},{"id":"omop_setup","cmd":"omop_status","needs":["list_servers"]}]}

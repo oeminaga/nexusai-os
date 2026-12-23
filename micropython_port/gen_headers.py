@@ -64,6 +64,13 @@ MODULES = [
     ('gl.py',               'gl_src'),
     ('agent_os.py',          'agent_os_src'),
     ('nexusdoc.py',          'nexusdoc_src'),
+    ('hashlib.py', 'hashlib_src'),
+    ('base64.py', 'base64_src'),
+    ('audit.py', 'audit_src'),
+    ('webhook.py', 'webhook_src'),
+    ('_mathx.py', '_mathx_src'),
+    ('_randomx.py', '_randomx_src'),
+    ('_collectionsx.py', '_collectionsx_src'),
 ]
 
 for fname, var in MODULES:

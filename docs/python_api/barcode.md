@@ -39,8 +39,9 @@ different product is worse than no label.
 ### `show(fmt, data, caption=None, wait=True)`
 Clear the screen to white, draw the symbol as large as it fits (2D: square;
 linear: three quarters of the width), an optional `caption` above it, and
-"ESC to close" below.  With `wait=True` it blocks until a key is pressed.  The
-caller redraws its own screen afterwards.
+"ESC to close" below.  With `wait=True` it blocks until a key is pressed; a key
+already held when it opens does not count until it is pressed again.  The caller
+redraws its own screen afterwards.
 
 ### `draw(fmt, data, x, y, w, h)`
 Draw centred in the box.  Paints a light ground under the symbol and its quiet

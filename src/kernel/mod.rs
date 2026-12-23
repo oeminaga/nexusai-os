@@ -322,6 +322,7 @@ pub mod llm_remote;
 pub mod llm_runtime;
 pub mod llm_sample;
 pub mod llm_stage_pack;
+pub mod llm_ternary;
 pub mod llm_tokenizer;
 pub mod llm_vision;
 pub mod llm_weight_source;
@@ -407,6 +408,14 @@ pub mod int8_sym_quant;
 pub mod med_chan;
 pub mod med_chan_svc;
 pub mod med_py;
+/// Read-only access to a hospital's FHIR / HL7 servers (2026-12-23): rules,
+/// network + keys + switch, console verb.
+#[cfg(feature = "medical-remote")]
+pub mod med_remote;
+#[cfg(feature = "medical-remote")]
+pub mod med_remote_cli;
+#[cfg(feature = "medical-remote")]
+pub mod med_remote_svc;
 pub mod metrics;
 pub mod mgmt_api;
 pub mod miot;
@@ -515,6 +524,7 @@ pub mod rbac;
 pub mod recovery_engine;
 pub mod render3d;
 pub mod repl_block;
+pub mod req_buf;
 pub mod resource;
 pub mod rng;
 pub mod rtos;
@@ -538,6 +548,20 @@ pub mod signed_conf_format;
 pub mod skaccel;
 #[cfg(feature = "smart-on-fhir")]
 pub mod smart_auth;
+/// Access tokens from the hospital's SMART authorization server
+/// (2026-12-23): strict JSON reader with exact integers.
+#[cfg(feature = "smart-on-fhir")]
+pub mod smart_json;
+/// The rules: settings file, who needs a token, claims, scopes (pure).
+#[cfg(feature = "smart-on-fhir")]
+pub mod smart_rs;
+/// Installed settings file, clock, audit rows and the one check the FHIR
+/// routes call.  Needs the routes (`fhir_uscore_svc`), so the same features.
+#[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+pub mod smart_rs_svc;
+/// The signature on an access token, over a pinned key (pure).
+#[cfg(feature = "smart-on-fhir")]
+pub mod smart_sig;
 pub mod smp;
 pub mod speech_endpoint;
 pub mod speech_gate;

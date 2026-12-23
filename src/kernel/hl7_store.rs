@@ -993,6 +993,19 @@ impl Store {
 
     /// One line of counts.  No patient data: fit for `status` and the log.
     #[must_use]
+    /// Messages taken since boot, by kind.  Counts only.
+    pub fn received_line(&self) -> String {
+        let c = self.counters;
+        alloc::format!(
+            "adt_msgs={} order_msgs={} result_msgs={} not_processed={} duplicates={}",
+            c.adt,
+            c.order_msgs,
+            c.result_msgs,
+            c.not_processed,
+            c.duplicates
+        )
+    }
+
     pub fn status_line(&self) -> String {
         let c = self.counters;
         let (beds, orders, results) = self.sizes();
@@ -1405,6 +1418,10 @@ mod tests {
             "{line}"
         );
         assert!(!line.contains("SECRET"));
+        assert_eq!(
+            s.received_line(),
+            "adt_msgs=1 order_msgs=0 result_msgs=1 not_processed=0 duplicates=0"
+        );
         assert!(!format!("{:?}", s.census()).contains("SECRET"));
         assert_eq!(s.clear(), 2);
         assert_eq!(s.sizes(), (0, 0, 0));

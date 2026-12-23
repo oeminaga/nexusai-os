@@ -54,7 +54,7 @@ None.
   | `assertion` | str / bytes / bytearray | — | The JWT from `build_jwt_assertion`. Coerced to UTF-8 bytes. |
   | `scope` | str / bytes / bytearray | — | SMART scope string, e.g. `"system/Observation.read"`; percent-encoded (slashes, dots escaped) into the body. Coerced to UTF-8 bytes. |
 
-- **Returns:** `bytes` — an `application/x-www-form-urlencoded` body with fixed `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`, `client_assertion=<assertion>`, and `scope=<scope>`.
+- **Returns:** `bytes` — an `application/x-www-form-urlencoded` body with fixed `grant_type=client_credentials`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`, `client_assertion=<assertion>`, and `scope=<scope>`.
 - **Errors:** no exception on FFI failure; returns `None` if the kernel call fails (e.g. non-UTF-8 input or a non-`smart-on-fhir` image).
 - Note: FFI bridge; body construction is pure kernel-side string assembly.
 

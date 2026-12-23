@@ -140,25 +140,42 @@ def ece(model, rows, bins: int = 10) -> float:
                for b in buckets.values())
 
 
+def split(eps: list[list[dict]], seed: int) -> tuple[list[dict], list[dict], list[dict]]:
+    """Train / calibration / test rows, 60 / 20 / 20 by episode."""
+    eps = list(eps)
+    random.Random(seed).shuffle(eps)
+    a, b = int(0.6 * len(eps)), int(0.8 * len(eps))
+    return tuple([r for e in part for r in e] for part in (eps[:a], eps[a:b], eps[b:]))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("logs", nargs="+")
     ap.add_argument("--alpha", type=float, default=0.10, help="target failure rate among steps acted on")
     ap.add_argument("--delta", type=float, default=0.10, help="1 - confidence of the risk bound")
+    ap.add_argument("--replace", default="", help="corpus that supplies the --replace-tools rows")
+    ap.add_argument("--replace-tools", default="", help="the tools (comma list) --replace takes over")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--write", action="store_true", help=f"write {os.path.relpath(OUT, ROOT)}")
     a = ap.parse_args()
 
     eps = episodes(a.logs)
+    new: list[list[dict]] = []
+    if a.replace:
+        # Rows of the named tools come from the new corpus only (2026-12-22:
+        # the old ones ran the vitals tools with junk arguments).
+        new = episodes([a.replace])
+        redone = set(a.replace_tools.split(",")) & {r["tool"] for e in new for r in e}
+        new = [[r for r in e if r["tool"] in redone] for e in new]
+        eps = [[r for r in e if r["tool"] not in redone] for e in eps]
+        print("world-calibrate: rows replaced for " + " ".join(sorted(redone)))
     if len(eps) < 5:
         print("world-calibrate: need at least 5 episodes", file=sys.stderr)
         return 1
-    rng = random.Random(a.seed)
-    rng.shuffle(eps)
-    n = len(eps)
-    train = [r for e in eps[: int(0.6 * n)] for r in e]
-    cal = [r for e in eps[int(0.6 * n): int(0.8 * n)] for r in e]
-    test = [r for e in eps[int(0.8 * n):] for r in e]
+    # Each corpus is split on its own, so replacing one tool's rows never
+    # reshuffles the episodes the other tools' priors come from.
+    n = len(eps) + len(new)
+    train, cal, test = (x + y for x, y in zip(split(eps, a.seed), split(new, a.seed)))
 
     model = fit(train)
     t, cal_info = choose_threshold(model, cal, a.alpha, a.delta)

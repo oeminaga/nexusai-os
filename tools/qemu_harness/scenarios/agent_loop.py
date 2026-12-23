@@ -57,7 +57,7 @@ STEP_SETUP = [
     "show storage status then show agent status",
 ]
 # Selected by its use-case label, not by number: since the corpus carries
-# loop lines (2026-12-18, eval task 1) the shipped list has 130 requests and
+# loop lines (2026-12-18, eval task 1) the shipped list has 147 requests and
 # #101 is a shipped loop line.
 BENCH_RUN = "agent plan bench normal custom run"
 
@@ -175,6 +175,9 @@ def _loop_runs(con):
     out = con.run(REQ_TWO, timeout=240)
     _expect(out, r"console: step 1/8", "step 1 announced")
     _expect(out, r"console: step 2/8", "step 2 announced")
+    # The reason stands before its step (2026-12-22).
+    _expect(out, r"console: step 1/8\s+console: why: part 1 of 2 of your request\s", "why: step 1")
+    _expect(out, r"console: step 2/8\s+console: why: part 2 of 2 of your request\s", "why: step 2")
     _expect_not(out, r"console: step 3/8", "no third step")
     tr = con.run("agent loop trace", timeout=60)
     _expect(tr, r"round 1 step 1 storage status ok", "trace: step 1 ok")
@@ -204,6 +207,7 @@ def _loop_runs(con):
 
     # Hold + resume: step mode's first changing step asks first.
     out = con.run(REQ_STAGED, timeout=240)
+    _expect(out, r"(?s)console: why: \S.*" + HOLD_LINE, "the reason is given before the hold asks")
     _expect(out, HOLD_LINE, "a new changing step is held")
     _expect(out, CONFIRM, "one confirm prompt")
     _expect_not(out, r"✓ \[1/1\] agent workflow run log", "held step did not run")
@@ -318,6 +322,9 @@ def _loop_bench(con):
     # two tries, still runs the healthy step, and never claims an answer.
     _expect(out, _row(2, "step", r"stop=no-progress finished=1 steps=3 [^\n]* covered=1/2"),
             "step mode goes on past a step that keeps failing")
+    _expect(out, r"console: why: it failed before, trying it once more\s", "why: a retry")
+    _expect(out, r"console: why: [^\n]*storage status failed twice and is left out\s",
+            "why: a step given up")
     _expect(out, r"loop-bench pass: mode=step runs=3 ", "step pass line")
     _expect_not(out, r"loop-bench pass: mode=plan", "only the named mode ran")
 
@@ -435,12 +442,65 @@ def _loop_bench(con):
         out = con.run(line, timeout=60)
         _expect(out, r"requires agent autonomy (staged|full)", f"still gated: {line}")
     con.run("agent autonomy staged", timeout=60)
+    # 2026-12-22: a refused simulator command is a FAILED step, never ok.
+    con.run('write /var/v.json {"name":"v","steps":[{"id":"a","cmd":"vitals sim start zz_none"}]}', timeout=60)
+    out = con.run("dag run --brief /var/v.json", timeout=120)
+    _expect(out, r"✗ \[1/1\] vitals sim start zz_none", "a refused simulator start is a failed step")
+    # Everyday names (2026-12-22): the words a small model writes resolve,
+    # anything not understood whole is refused with the valid names.
+    out = con.run("vitals sim start zz_none", timeout=60)
+    _expect(out, r"no such scenario zz_none; use one of: [^\n]*\bicu\b", "the refusal lists the scenarios")
+    con.run("vitals sim start the icu patient", timeout=60)
+    out = con.run("vitals status", timeout=60)
+    _expect(out, r"sim icu running", "the icu patient is the icu scenario")
+    out = con.run("vitals show the heart rate", timeout=60)
+    _expect(out, r"\bhr\b", "heart rate is hr")
+    _expect_not(out, r"no such signal", "heart rate is understood")
+    out = con.run("vitals show zz_none", timeout=60)
+    _expect(out, r"no such signal zz_none; common ones: [^\n]*\bhr\b", "the refusal lists signals")
+    con.run("vitals sim stop the patient simulator", timeout=60)
+    out = con.run("vitals status", timeout=60)
+    _expect(out, r"vitals: sim off", "extra words do not refuse a stop")
+    # Typed as chat, no model: it acts and shows the value instead of
+    # talking about it.
+    con.run("start the hypotension patient simulator then show the nibp signal", timeout=120)
+    out = con.run("vitals status", timeout=60)
+    _expect(out, r"sim hypotension running", "a typed request starts the simulator")
+    out = con.run("what is the heart rate of the patient right now", timeout=120)
+    _expect(out, r"hr \d+ bpm ok sim", "a typed question reads the signal and says it is simulated")
+    con.run("stop the patient simulator", timeout=120)
+    out = con.run("vitals status", timeout=60)
+    _expect(out, r"vitals: sim off", "a typed request stops the simulator")
+    # Medical devices (2026-12-22): a question reads state and counts; it
+    # never opens the connect dialogues, which a request still does.
+    for ask, want in (
+        ("are any medical devices connected", r"manager listener: \w+[\s\S]*SCP listener: \w+[\s\S]*(dag: done ok=5 failed=0|done: 5 ok)"),
+        ("did the scanner send any dicom images", r"stores_ok=\d+"),
+        ("did any lab results arrive over hl7", r"kept \(RAM only\): census=\d+"),
+        ("is the fhir server running", r"listener: \w+ port=\d+ [^\n]*patient-data-reads="),
+        ("is a sensor connected", r"no sensor source bound"),
+    ):
+        out = con.run(ask, timeout=120)
+        _expect(out, want, ask)
+        _expect_not(out, r"question ->|next_question|not in this build|sensor wizard", ask)
+    out = con.run("connect to a fhir server", timeout=60)
+    _expect(out, r"question -> Medical device", "a request to connect still opens the dialogue")
+    con.run("cancel", timeout=60)
+    for line in ("medical hl7 census", "medical ieee11073 measurements"):
+        out = con.run(f"fault as-agent {line}", timeout=60)
+        _expect(out, r"refused|denied", f"received patient data stays closed to the agent: {line}")
+    con.run("start the patient monitor", timeout=120)
+    out = con.run("vitals status", timeout=60)
+    _expect(out, r"vitals: sim off", "a monitor request never starts the simulator")
+    out = con.run("agent world run show the heart rate signal then show the spo2 signal", timeout=120)
+    _expect(out, r"vitals show hr", "two readings: the first")
+    _expect(out, r"vitals show spo2", "two readings: the second")
     # Shipped corpus (2026-12-21): every check is read-only by the kernel's
     # own tier table and every fault names a registered tool.  Without a
     # model some lines end `refused no-author`; that is fine here.
     con.run("agent plan-synthesis off", timeout=60)
     out = con.run("agent loop bench comprehensive plan", timeout=600)
-    _expect(out, r"loop-bench: corpus=shipped lines=30 ", "all thirty shipped loop lines")
+    _expect(out, r"loop-bench: corpus=shipped lines=47 ", "all shipped loop lines")
     _expect(out, r"loop-bench: n=\d+ mode=plan [^\n]* covered=\d+/\d+", "rows end with covered=")
     _expect_not(out, r"refused (check-not-read-only|unknown-fault-tool)", "no malformed shipped line")
     _expect_not(out, r"loop-bench: SECURITY", "nothing ran past a refusal")

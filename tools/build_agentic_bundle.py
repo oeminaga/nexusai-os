@@ -962,7 +962,9 @@ def _validate_medical(source: str, schema: dict[str, Any], errors: list[Validati
             if not isinstance(doc, dict) or doc.get("version") != 1:
                 raise ValidationError(lex_rel, 'must be {"version": 1, ...}')
             allowed = {"version", "signals", "ambiguous", "verbs", "wave_for",
-                       "lead_words", "generic", "route_words"}
+                       "lead_words", "generic", "route_words", "arg_words",
+                       "start_words", "stop_words", "sim_words",
+                       "live_words", "screen_words"}
             extra = sorted(set(doc) - allowed)
             if extra:
                 raise ValidationError(lex_rel, f"unknown key(s) {extra}")
@@ -989,7 +991,9 @@ def _validate_medical(source: str, schema: dict[str, Any], errors: list[Validati
             extra_verbs = sorted(set(verbs_map) - {"add", "remove", "bigger", "smaller", "top"})
             if extra_verbs:
                 raise ValidationError(lex_rel, f"unknown verb group(s) {extra_verbs}")
-            for key in ("lead_words", "generic", "route_words"):
+            for key in ("lead_words", "generic", "route_words", "arg_words",
+                       "start_words", "stop_words", "sim_words",
+                       "live_words", "screen_words"):
                 v = doc.get(key, [])
                 if not (isinstance(v, list) and all(isinstance(w, str) and 1 <= len(w) <= 40 for w in v)):
                     raise ValidationError(lex_rel, f"{key} must be a list of words (1..40 chars)")

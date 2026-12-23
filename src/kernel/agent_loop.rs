@@ -10,6 +10,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 /// Loop mode as the operator sets it; `Auto` is resolved by the author.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +379,116 @@ pub fn step_remaining(records: &[StepRecord], proposed: &[&str], needs: &[&[u32]
                 && ready(i)
         })
         .collect()
+}
+
+fn has_head(cmd: &str, head: &str) -> bool {
+    cmd.strip_prefix(head)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// Step mode: put the step the router matched to a one-part request
+/// (`agent_registry::request_match`) before the model's, unless that command
+/// already ran.  `ready` = [`step_remaining`], so a step still waiting for
+/// another is never pulled forward.  The caller passes a read-only match
+/// only.
+pub fn match_first(ready: &mut [usize], proposed: &[&str], records: &[StepRecord], head: &str) {
+    if records.iter().any(|r| has_head(&r.cmd, head)) {
+        return;
+    }
+    if let Some(at) = ready.iter().position(|&i| has_head(proposed[i], head)) {
+        ready[..=at].rotate_right(1);
+    }
+}
+
+/// Is a one-part question answered because its strongly matched command
+/// passed?  Asking the author again only added steps nobody asked for.
+#[must_use]
+pub fn match_answered(request: &str, records: &[StepRecord], head: &str) -> bool {
+    question_answered(request, 1, records)
+        && records
+            .iter()
+            .any(|r| r.end == StepEnd::Ok && has_head(&r.cmd, head))
+}
+
+/// Why step `i` of `proposed` runs now, in one line (owner request
+/// 2026-12-22).  Built from the loop's own records, never from model text,
+/// so it cannot claim something that did not happen.  `asked` = the request's
+/// action clauses as `agent_registry::settled_action_heads` settles them;
+/// `by_model` = a model authored this round.  The request's words are left
+/// out (they may carry PHI): a part is named by its number.
+#[must_use]
+pub fn step_reason(
+    records: &[StepRecord],
+    proposed: &[&str],
+    needs: &[&[u32]],
+    i: usize,
+    asked: &[Option<String>],
+    by_model: bool,
+) -> String {
+    let Some(&cmd) = proposed.get(i) else {
+        return String::new();
+    };
+    let ran = |r: &&StepRecord| r.end == StepEnd::Ok || is_failure(r.end);
+    let part = asked.iter().position(|h| {
+        h.as_deref()
+            .and_then(|h| cmd.strip_prefix(h))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    });
+    let mut out = String::new();
+    let newest = records.iter().rposition(|r| r.cmd == cmd && ran(&r));
+    match newest.map(|t| (t, records[t].end)) {
+        Some((_, StepEnd::Ok)) => {
+            let changed = newest.is_some_and(|t| {
+                records[t + 1..]
+                    .iter()
+                    .any(|r| ran(&r) && r.tier != Tier::Advisory)
+            });
+            out.push_str(if changed {
+                "it passed before, but a later step may have changed the result"
+            } else {
+                "the plan lists it more than once"
+            });
+        }
+        Some(_) => out.push_str("it failed before, trying it once more"),
+        None => match part {
+            Some(_) if asked.len() == 1 => out.push_str("you asked for it"),
+            Some(p) => {
+                let _ = write!(out, "part {} of {} of your request", p + 1, asked.len());
+            }
+            None if by_model => {
+                out.push_str("chosen by the model, your request does not name it directly");
+            }
+            None => out.push_str("best match for your request"),
+        },
+    }
+    // The commands it waited for (they passed, or it would not be ready).
+    let mut waited: Vec<&str> = Vec::new();
+    for &d in needs.get(i).copied().unwrap_or(&[]) {
+        if let Some(&c) = proposed.get(d as usize) {
+            if c != cmd && !waited.contains(&c) {
+                waited.push(c);
+            }
+        }
+    }
+    if !waited.is_empty() {
+        out.push_str("; it waited for ");
+        for (k, c) in waited.iter().enumerate() {
+            if k > 0 {
+                out.push_str(", ");
+            }
+            neutralize(c, &mut out);
+        }
+        out.push_str(", done now");
+    }
+    // Said once, by the step right after the second failure.
+    if let Some(last) = records.iter().rfind(ran) {
+        if last.cmd != cmd && given_up(records, &last.cmd) {
+            out.push_str("; ");
+            neutralize(&last.cmd, &mut out);
+            out.push_str(" failed twice and is left out");
+        }
+    }
+    out
 }
 
 /// The loop's step budget under a selected agent's `max_steps`: the limit

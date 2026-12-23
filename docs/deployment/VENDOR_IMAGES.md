@@ -27,7 +27,7 @@ hash of your vendor file, the models and the apps.
 | `brand.logo` | Square picture, 128x128 or larger; scaled to 128x128 on black |
 | `apps` | A folder with one sub-folder per app, each with a `main.py` (small `.nxg` files beside it are included) |
 | `startup_app` | One of your apps, or an example app. Opens after boot; any key in the first 5 seconds cancels it |
-| `models` | A list of names, or `name: path` for your own pack. Names: `chat`, `planner`, `coder`, `speech`, `olmoe-2bit`, `olmoe-3bit`, `olmoe-4bit`, `qwen3-4b` (5 Plus). `chat` is needed as soon as any other model is included |
+| `models` | A list of names, or `name: path` for your own pack. Names: `chat`, `planner`, `coder`, `speech`, `olmoe-2bit`, `olmoe-3bit`, `olmoe-4bit`, `qwen3-4b` and `bitnet-2b` (both 5 Plus). `chat` is needed as soon as any other model is included |
 | `network` | `address` with prefix, `gateway`, `dns`; without them the device uses DHCP. `wifi` (5 Plus only): `ssid` and `password_file` |
 
 Every file you name must be inside the folder of `vendor.yaml`: absolute paths, `..`

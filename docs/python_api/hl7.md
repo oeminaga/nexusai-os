@@ -114,4 +114,20 @@ otherwise, and always for an agent-started script, they raise `OSError`
 (EPERM). Each read writes one audit row with the row count. On an image
 without `mllp` they raise `OSError` (ENODEV).
 
+### `remote_patients(server, **query)` (2026-12-23)
+
+Asks a hospital's HL7 v2 server for patients (IHE PDQ query, mutual TLS).
+
+- **query:** `id`, `family`, `given`, `birth` (YYYYMMDD), `sex` (`M`, `F`,
+  `O`, `U`); `id` or `family` is needed.
+- An answer with a patient whose `id`, `birth` or `sex` is not the one asked
+  for is refused whole. Names are not compared: check them yourself.
+- **Returns** `(patients, more)`: a list of dicts like `parse()["patient"]`
+  (16 at most), and `True` when the server has more.
+- **Raises** `OSError` (EPERM) when remote reading is off and always for an
+  agent-started script, `OSError` (ENODEV) on an image without
+  `medical-remote`, `ValueError(reason)` otherwise.
+
+Setting up the server: `docs/development/medical-remote.md`.
+
 Guide with runnable examples: `docs/development/medical-listeners.md`.

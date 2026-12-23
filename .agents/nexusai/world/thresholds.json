@@ -4,24 +4,24 @@
  "min_n": 10,
  "ask_below_milli": 12,
  "calibration": {
-  "episodes": 182,
+  "episodes": 194,
   "rows": {
    "train": 5679,
-   "cal": 1872,
-   "test": 1931
+   "cal": 1877,
+   "test": 1971
   },
   "alpha": 0.1,
   "delta": 0.1,
   "ask_below": 0.0119,
   "cal": {
-   "acted": 1783,
-   "fails": 157,
-   "ucb": 0.0973
+   "acted": 1813,
+   "fails": 139,
+   "ucb": 0.0853
   },
   "test": {
-   "coverage": 0.9575,
-   "risk": 0.0957,
-   "ece": 0.0106,
+   "coverage": 0.9716,
+   "risk": 0.0867,
+   "ece": 0.012,
    "insufficient_share": 0.0
   }
  },
@@ -369,22 +369,22 @@
    "dur_p90_ms": 3
   },
   "vitals_export": {
-   "ok": 114,
-   "n": 114,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 39
+   "ok": 85,
+   "n": 130,
+   "dur_p50_ms": 3,
+   "dur_p90_ms": 5
   },
   "vitals_show": {
-   "ok": 0,
-   "n": 118,
+   "ok": 101,
+   "n": 111,
    "dur_p50_ms": 2,
-   "dur_p90_ms": 74
+   "dur_p90_ms": 6
   },
   "vitals_sim": {
-   "ok": 3,
-   "n": 123,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 29
+   "ok": 108,
+   "n": 119,
+   "dur_p50_ms": 5,
+   "dur_p90_ms": 10
   },
   "vitals_status": {
    "ok": 95,

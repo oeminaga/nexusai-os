@@ -933,8 +933,11 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         36 => Some(("safety-link", Dir::In)),
         // Patient data read by a remote FHIR client (`fhir_uscore_svc`):
         // it LEAVES the device, unlike a script taking a received message.
-        37 if has(&["fhir/patient-data"]) => Some(("fhir-read", Dir::Out)),
+        // `fhir/smart/<reason>` = such a read refused (`smart_rs_svc`).
+        37 if has(&["fhir/patient-data", "fhir/smart"]) => Some(("fhir-read", Dir::Out)),
         37 if has(&["dicom/worklist"]) => Some(("dicom-worklist", Dir::Out)),
+        // Asked of a hospital's server (`med_remote_svc`): the search leaves.
+        37 if has(&["remote/"]) => Some(("remote-read", Dir::Out)),
         37 if has(&["dicom/retrieve"]) => Some(("dicom-retrieve", Dir::Out)),
         37 => Some(("medstream", Dir::In)),
         // Redundancy group (39): leader changes, fences and peers lost or

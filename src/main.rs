@@ -4153,6 +4153,12 @@ pub extern "C" fn kmain() -> ! {
     // Medical message channels (2026-12-06): the operator's saved per-listener
     // switch; missing or cut short = all off.
     kernel::med_chan_svc::boot_restore();
+    // Remote medical servers (2026-12-23): servers, switch and keys; a file
+    // that does not read = switched off.
+    #[cfg(feature = "medical-remote")]
+    if let Some(note) = kernel::med_remote_svc::boot_restore() {
+        kernel::console_log::status_note(note);
+    }
     boot_module_step(&mut uart, "nexusai: loading module config", 75);
 
     if kernel::fs::create_dir_path("/models").is_ok() {
@@ -4388,6 +4394,23 @@ pub extern "C" fn kmain() -> ! {
                 );
                 if !ok {
                     uart.write_line("nexusai: board llm qwen3 slot seed failed (slot 5)");
+                }
+            }
+            // BitNet 2B (ternary weights) at slot 6 (2026-12-23, Orange Pi 5
+            // Plus full card).  Its layers run on the CPU.  Registered, not
+            // selected: `llm model select 6 && llm open selected`.
+            #[cfg(feature = "board-orangepi-5-plus")]
+            if !kernel::llm_engine::BOARD_BITNET_BLOB_LBA_STR.is_empty() {
+                const _: () = assert!(kernel::llm_runtime::MAX_MODEL_SLOTS > 6);
+                let ok = kernel::llm_runtime::register_model_volatile(
+                    6,
+                    kernel::llm_engine::BOARD_BITNET_BLOB_PATH,
+                    kernel::llm_runtime::ModelProfile::Small,
+                    4096,
+                    now_ticks,
+                );
+                if !ok {
+                    uart.write_line("nexusai: board llm bitnet slot seed failed (slot 6)");
                 }
             }
             let selected = kernel::llm_runtime::select_model_volatile(primary_slot, now_ticks);

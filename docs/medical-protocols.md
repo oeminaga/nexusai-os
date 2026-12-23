@@ -1,6 +1,6 @@
 # NexusAI OS — Medical Protocol Integration Guide
 
-NexusAI OS implements six interoperable layers for medical-device connectivity,
+NexusAI OS implements several interoperable layers for medical-device connectivity,
 all in `no_std + alloc` Rust with no external network dependencies beyond the
 existing TLS 1.3 stack.
 
@@ -11,7 +11,9 @@ existing TLS 1.3 stack.
 | `kernel::hl7` | HL7 v2.5.1 | Legacy ADT events, lab results |
 | `kernel::mllp` | IHE ITI TF-2 §C.2 | TCP framing for HL7 v2 |
 | `kernel::ieee11073` | ISO/IEEE 11073-20601 | Bedside / wearable PHD devices |
-| `kernel::dicom` | DICOM PS3.7/PS3.8 | PACS image exchange (DIMSE) |
+| `kernel::dicom` | DICOM PS3.7/PS3.8 | Request builders (DIMSE) |
+| `kernel::dicom_scp` | DICOM PS3.4 | Listener: receives images, answers queries, returns images (C-GET), worklist (§7) |
+| `kernel::med_remote` | SMART Backend Services, IHE PDQ | Reads from a hospital's FHIR and HL7 servers (§10) |
 
 ---
 
@@ -196,6 +198,9 @@ It signs ES256 with a P-256 key, as the text and the JWKS example below
 describe, only in a build made with `NEXUSAI_ALLOW_CLASSICAL=1`. A token
 server must accept the algorithm the build uses; most SMART servers today
 expect ES256 or RS384. Host-tested only; not run against a SMART server.
+
+The remote FHIR client (§10) does not use this builder. It signs ES384 with a
+key id, which SMART servers must accept, in every build.
 
 ### 2.1 Full authorization flow
 
@@ -1319,7 +1324,8 @@ next to the HL7 order in `medical hl7 orders` and in Python
 completed exam takes its order off the worklist only while an Admin has
 `medstream enable hide-done-exams` on (off by default). The verified client certificate is the grant, as for C-STORE; only
 the certificate that started an exam can update it. Reports are kept in
-memory only. The rule that ties an exam to an order, the status codes and
+memory only, 256 for all clients together; when that is full the client
+holding the most makes room, an ended exam first, then its oldest. The rule that ties an exam to an order, the status codes and
 the limits are in `docs/development/medical-listeners.md`, "Exam reports
 from a modality (MPPS)".
 
@@ -1446,8 +1452,9 @@ hl7-v2        = []   # HL7 v2.5.1 ORU^R01, ADT^A01/A03
 ieee-11073    = []   # ISO/IEEE 11073-20601 PHD codec (+ TLS manager listener on 11073)
 dicom         = []   # DICOM PS3.7/8 DIMSE PDUs (+ TLS SCP listener on 11112)
 mllp          = []   # MLLP TCP framing for HL7 v2 (+ TLS listener on 2575)
-smart-on-fhir = ["fhir-r4"]   # SMART Backend Services OAuth 2.0
-medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir"]
+smart-on-fhir = ["fhir-r4"]   # SMART Backend Services client; access tokens on the FHIR patient routes
+medical-remote = ["smart-on-fhir", "mllp"]   # read-only look-ups on a hospital's FHIR / HL7 servers (§10)
+medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir", "medical-remote"]
 ```
 
 The three listeners (`mllpd`, `dicom_scp`, `ieee11073d`) are TLS 1.3-only
@@ -1524,7 +1531,37 @@ let framed = mllp_wrap(&oru);
 
 ---
 
-## 10. Security notes
+## 10. Reading from a hospital's servers (`kernel::med_remote`)
+
+Everything above about FHIR, HL7 v2 and DICOM as listeners lets other systems
+talk to the device. Since 2026-12-23 the device can also ask (feature
+`medical-remote`, part of `medical-device`):
+
+| Server | What is asked | Sign-in |
+|---|---|---|
+| FHIR R4 | read, search and next page of `Patient`, `Encounter`, `Observation`, `ServiceRequest` | SMART Backend Services, ES384 key made on the device |
+| HL7 v2 | patient lookup, IHE PDQ (QBP^Q22 / RSP^K22) | mutual TLS |
+
+- Off by default. An administrator enters each server at the local console
+  with the SHA-256 of its certificate or its CA. The agent has no access.
+- Read-only: the code can build a GET, the token request and the one HL7
+  query, nothing else.
+- TLS 1.3 only. The post-quantum key exchange is offered first; classical
+  certificates and key exchange are accepted on these connections alone.
+- An answer that contains another patient is refused whole.
+- Console `medical remote`; Python `fhir.remote_read`, `remote_search`,
+  `remote_next` and `hl7.remote_patients`.
+- Not built: writing to a server, SMART App Launch, an outbound DICOM client,
+  a client certificate issued by the hospital's CA, TLS 1.2.
+- Tested on the host and in QEMU (`make test-medical-remote`) against test
+  servers from this repository. Never run against a hospital system or on a
+  board.
+
+Setup and use: `docs/development/medical-remote.md`.
+
+---
+
+## 11. Security notes
 
 - **Key storage:** Device P-256 and Ed25519 private key material is managed by
   `kernel::encrypted_store`.  Never log or transmit raw key bytes.

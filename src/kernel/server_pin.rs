@@ -545,6 +545,54 @@ pub fn verify_handshake(host: &str, chain: &[&[u8]], now_unix: Option<u64>) -> P
     }
 }
 
+/// The one certificate a remote medical server is recognised by
+/// (2026-12-23): its own, or the CA that must have issued it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerTrust {
+    Leaf([u8; 32]),
+    Ca([u8; 32]),
+}
+
+/// Server authentication for one connection against ONE trust entry instead
+/// of the registry.  Always strict, whatever `server-pin strict` says: it
+/// never returns `AllowUnpinnedPermissive`.  The operator's revocation list
+/// still comes first.  Classical chain signatures are accepted here (see
+/// `tls_client::PeerPolicy`).
+pub fn verify_peer(
+    host: &str,
+    chain: &[&[u8]],
+    trust: PeerTrust,
+    now_unix: Option<u64>,
+) -> PinDecision {
+    use crate::kernel::x509_chain;
+    use sha2::{Digest, Sha256};
+    let Some(leaf) = chain.first().copied() else {
+        return PinDecision::DenyMismatch;
+    };
+    if x509_chain::revoked_position(chain, |f| SERVER_PIN_REGISTRY.is_revoked(f)).is_some() {
+        return PinDecision::DenyRevoked;
+    }
+    match trust {
+        PeerTrust::Leaf(pin) => {
+            let hash: [u8; 32] = Sha256::digest(leaf).into();
+            if hash == pin {
+                PinDecision::Allow
+            } else {
+                PinDecision::DenyMismatch
+            }
+        }
+        PeerTrust::Ca(anchor) => {
+            let Some(now) = now_unix else {
+                return PinDecision::DenyChain("no-trusted-time");
+            };
+            match x509_chain::validate_server_chain(chain, host, now, true, &|f| *f == anchor) {
+                Ok(_) => PinDecision::AllowChain,
+                Err(e) => PinDecision::DenyChain(e.as_str()),
+            }
+        }
+    }
+}
+
 /// Format a 32-byte hash as lowercase hex for audit-log output.  Kept
 /// here so the TLS client doesn't have to thread a hex-formatter into
 /// every alert path.

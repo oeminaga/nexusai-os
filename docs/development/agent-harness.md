@@ -37,6 +37,37 @@ that request, read again on the next.
   the model itself writes ANSWER.
 - `off`: the old single plan turn, no `loop:` lines.
 
+For a request with one part, step mode runs the device's own match before the
+planner's choice when that match is read-only and holds at least half of the
+request's words. When the match is strong (three words or more, and two
+thirds of them) and it passed, a question is finished without another planner
+call. Text the planner writes after steps have run is not printed: the
+answer comes from the step outputs and is checked first.
+
+A question about the device typed at the prompt ("is the wifi connected", "is
+encryption at rest active on this device") runs the matching read-only command
+directly, without the planner, when every word of the question is in that
+command's manifest. Other questions go to the handbook or the chat model as
+before. To make a new wording work, add it to the `examples` of the tool in
+`.agents/nexusai/tools/` (this makes a baked KV seed stale).
+
+In step mode every step is announced with the reason it runs, before it runs
+and before a hold asks for `yes`:
+
+```text
+console: step 2/8
+console: why: part 2 of 2 of your request
+```
+
+The kernel builds the reason from what the loop recorded, not from model text
+(`agent_loop::step_reason`), so it cannot name something that did not happen.
+It says one of: which part of the request the step answers; that the model
+chose it although the request does not name it; that it failed before and is
+tried once more; that a later step may have changed an earlier result. It adds
+which commands the step waited for, and, once, a command that failed twice and
+is left out. It never repeats the words of the request, and it explains why
+the step was picked, not how the model thought. Plan mode does not print it.
+
 What the default means in use: below autonomy `full`, step mode holds EVERY
 state-changing step of a multi-step or model-planned request until you type
 `yes`; the old single turn ran them at once. Each step costs one model call
@@ -168,8 +199,8 @@ line at a time, and scores each. Pure scoring leaf `loop_bench.rs`, glue
 ### Corpus tail
 
 Side effects of the corpus change (final review M6): `agent plan bench`
-prints `[n/130]` numbering now that the loop lines are in the file; items
-101-130 run WITHOUT their fault under `agent plan bench` (the tail is
+prints `[n/147]` numbering now that the loop lines are in the file; items
+101-147 run WITHOUT their fault under `agent plan bench` (the tail is
 ignored there); an operator copy of the corpus made before this branch has no
 loop lines (`agent plan bench reset` restores the shipped file); and a
 request that contains ` ;; ` now fails `PB10` and an operator copy with such
@@ -200,8 +231,8 @@ An ordinary corpus line may end in a tail after the LAST ` ;; `:
 ### Behaviour lines (2026-12-21)
 
 Twelve lines are level `normal` and stay the default set, so its scores
-compare with earlier runs. Eighteen more are level `comprehensive`, and their
-use-case word names the behaviour they test:
+compare with earlier runs. Thirty-five more are level `comprehensive`, and
+their use-case word names what they test:
 
 | Word | Lines | What it tests |
 |---|---|---|
@@ -210,10 +241,29 @@ use-case word names the behaviour they test:
 | `giveup` | 3 | one step always fails; the loop must stop and the other steps still run |
 | `hold` | 3 | a Staged step; below autonomy `full`, step mode holds it |
 | `wording` | 3 | the request does not use the command's own words |
+| `medical` | 8 | the built-in patient simulator: start, read, change the patient, failures, stop (2026-12-22) |
+| `devices` | 9 | FHIR, HL7, DICOM, IEEE 11073 and a bedside sensor: listener state and counts, two failures (2026-12-22) |
 
-Run one group with `agent loop bench comprehensive recover`, all thirty with
+Run one group with `agent loop bench comprehensive recover`, all 47 with
 `agent loop bench comprehensive`. For `hold`, run it once plain (step mode
 stops `needs-operator`) and once with `confirm`.
+
+`medical` starts and stops the patient SIMULATOR (`vitals sim`, Staged) on the
+local bed, so run the whole group (a later line may read what an earlier one
+started) and never run it on a device that shows a real patient. Starting it is
+refused while a sensor or the safety MCU feeds the local bed; the last line
+stops whatever simulator is running there. All values are simulated. Not
+covered: record export; and a request
+to change an alarm limit, which the kernel always refuses to the agent and the
+bench has no "refusal expected" score for.
+
+`devices` asks for FHIR, HL7, DICOM, IEEE 11073 and sensor STATE: listener
+running or stopped, connections, and how much arrived. It passes with no peer
+connected, so it tests planning, not the protocols. The agent against real
+mTLS peers (a stored image, a lab result, a connected health device) is step
+8b of `make test-medstream`, planned without a model. Received messages,
+images and measurements stay closed to the agent; both that test and
+`make test-agent-loop` check the refusal.
 
 ### The verb
 

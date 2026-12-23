@@ -493,7 +493,10 @@ mllp = ["hl7-v2"]
 # SMART on FHIR Backend Services (RFC 7523 JWT client authentication)
 smart-on-fhir = ["fhir-r4"]
 # Medical device integration bundle: all medical protocols
-medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir"]
+# Read-only access to a hospital's FHIR (SMART Backend Services) and HL7 v2
+# (patient query) servers an Admin entered; off until switched on (2026-12-23).
+medical-remote = ["smart-on-fhir", "mllp"]
+medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir", "medical-remote"]
 
 [profile.dev]
 panic = "abort"
@@ -626,6 +629,14 @@ des = { version = "0.8", default-features = false }
 [[test]]
 name = "x509_chain_tests"
 path = "tests/x509_chain_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
+# 2026-12-23: access tokens from a hospital's SMART authorization server -
+# strict JSON, settings file, claims, scopes, signature (src/kernel/smart_*.rs).
+[[test]]
+name = "smart_rs_tests"
+path = "tests/smart_rs_tests.rs"
 harness = true
 required-features = ["host-unit-tests"]
 

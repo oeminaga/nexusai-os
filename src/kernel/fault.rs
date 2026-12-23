@@ -683,6 +683,25 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::det_svc::fault_fail_txt(false);
             uart.write_line("fault: caption runs work again");
         }
+        // The refusal without a clock (`make test-smart`).
+        #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+        b"smart-no-clock" => {
+            crate::kernel::smart_rs_svc::fault_no_clock(true);
+            uart.write_line("fault: SMART token checks see no clock");
+        }
+        #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+        b"smart-clock-ok" => {
+            crate::kernel::smart_rs_svc::fault_no_clock(false);
+            uart.write_line("fault: SMART token checks see the clock again");
+        }
+        #[cfg(all(feature = "smart-on-fhir", feature = "mllp"))]
+        b"smart-seq-damage" => {
+            uart.write_line(if crate::kernel::smart_rs_svc::fault_damage_seq() {
+                "fault: the first copy of the SMART file number is damaged"
+            } else {
+                "fault: the SMART file number could not be damaged"
+            });
+        }
         // Raw regions fail too: with the file failing as well, no store
         // works and the flag must rise (`make test-interaction-backup`).
         b"io-log-store-fail" => {

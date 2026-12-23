@@ -1,0 +1,18 @@
+{
+  "name": "sensor_status",
+  "description": "Connected bedside sensor.",
+  "parameters": {},
+  "cli_template": "vitals source list",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is a sensor connected",
+    "which bedside sensor is connected",
+    "show the sensor status"
+  ],
+  "tags": [
+    "medical",
+    "sensor"
+  ],
+  "aliases": []
+}

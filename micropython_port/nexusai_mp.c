@@ -79,6 +79,13 @@
 #include "gl_src.h"
 #include "agent_os_src.h"
 #include "nexusdoc_src.h"
+#include "hashlib_src.h"
+#include "base64_src.h"
+#include "audit_src.h"
+#include "webhook_src.h"
+#include "_mathx_src.h"
+#include "_randomx_src.h"
+#include "_collectionsx_src.h"
 
 extern char __text_start;
 extern char __text_end;
@@ -932,9 +939,12 @@ typedef struct {
     const char *name;
     const char *src;
     unsigned int len;
+    bool fs_first; // an app's own file of the same name wins
 } vmod_entry_t;
 
-#define VMOD(n, s) { n, s, (unsigned int)(sizeof(s) - 1) }
+#define VMOD(n, s) { n, s, (unsigned int)(sizeof(s) - 1), false }
+// Names an existing app may already use for a file of its own (2026-12-22).
+#define VMOD_FS_FIRST(n, s) { n, s, (unsigned int)(sizeof(s) - 1), true }
 static const vmod_entry_t VMODS[] = {
     VMOD("gui",                    gui_src),
     VMOD("gui_demo",               gui_demo_src),
@@ -997,14 +1007,41 @@ static const vmod_entry_t VMODS[] = {
     VMOD("gl",                     gl_src),
     VMOD("agent_os",               agent_os_src),
     VMOD("nexusdoc",               nexusdoc_src),
+    VMOD_FS_FIRST("hashlib",    hashlib_src),
+    VMOD_FS_FIRST("base64",     base64_src),
+    VMOD_FS_FIRST("audit",      audit_src),
+    VMOD_FS_FIRST("webhook",    webhook_src),
+    VMOD("_mathx",                 _mathx_src),
+    VMOD("_randomx",               _randomx_src),
+    VMOD("_collectionsx",          _collectionsx_src),
 };
 #undef VMOD
+#undef VMOD_FS_FIRST
 
 static const vmod_entry_t *vmod_lookup(const char *base) {
     for (size_t i = 0; i < sizeof(VMODS) / sizeof(VMODS[0]); i++) {
         if (strcmp(base, VMODS[i].name) == 0) return &VMODS[i];
     }
     return NULL;
+}
+
+// The embedded module for `base`, or NULL when `path` is an operator's own
+// file that goes first.  Both halves of an import ask here.
+static const vmod_entry_t *vmod_select(const char *base, const char *path) {
+    const vmod_entry_t *vm = vmod_lookup(base);
+    if (vm == NULL || !vm->fs_first) return vm;
+    char file[256], resolved[256];
+    size_t n = strlen(path);
+    bool has_ext = n > 3 && strcmp(path + n - 3, ".py") == 0;
+    if (n + 4 > sizeof(file)) return vm;
+    memcpy(file, path, n);
+    memcpy(file + n, has_ext ? "" : ".py", has_ext ? 1 : 4);
+    bool is_dir = false;
+    unsigned int size = 0;
+    if (fs_resolve_import_path(file, resolved, sizeof(resolved), &is_dir, &size) && !is_dir) {
+        return NULL;
+    }
+    return vm;
 }
 
 // Called by MicroPython's import system to check if a module exists.
@@ -1018,7 +1055,7 @@ mp_import_stat_t mp_import_stat(const char *path) {
     if (!base) return MP_IMPORT_STAT_NO_EXIST;
     // Embedded modules (VMODS; the GUI bootstrap trio sits first so widget
     // startup walks the fewest strcmp calls), then the filesystem.
-    if (vmod_lookup(base)) return MP_IMPORT_STAT_FILE;
+    if (vmod_select(base, path)) return MP_IMPORT_STAT_FILE;
 
     char resolved[256];
     bool is_dir = false;
@@ -1054,7 +1091,7 @@ mp_lexer_t *mp_lexer_new_from_file(qstr filename) {
     char _name_buf[64];
     const char *base = vmod_name_r(filename_str, _name_buf, sizeof(_name_buf));
     if (!base) return mp_lexer_new_from_str_len(filename, "", 0, 0);
-    const vmod_entry_t *vm = vmod_lookup(base);
+    const vmod_entry_t *vm = vmod_select(base, filename_str);
     if (vm) return mp_lexer_new_from_str_len(filename, vm->src, vm->len, 0);
 
     char resolved[256];
@@ -6237,9 +6274,91 @@ static mp_obj_t crypto_sha256_fn(mp_obj_t data_obj) {
 }
 MP_DEFINE_CONST_FUN_OBJ_1(crypto_sha256_fn_obj, crypto_sha256_fn);
 
+/* _crypto.sha256_new() -> object with update(buf), digest() -> bytes, copy().
+ * The running state of the kernel's own hasher (2026-12-22, for hashlib): a
+ * file is hashed piece by piece instead of being held in memory.  The state is
+ * opaque here; Rust asserts at compile time that it fits and owns nothing. */
+extern void nexusai_sha256_init(unsigned long long *state);
+extern int  nexusai_sha256_update(unsigned long long *state, const unsigned char *data, size_t len);
+extern void nexusai_sha256_digest(const unsigned long long *state, unsigned char *out);
+
+typedef struct {
+    mp_obj_base_t base;
+    unsigned long long state[16];
+} crypto_sha256_obj_t;
+static const mp_obj_type_t crypto_sha256_type;
+
+static mp_obj_t crypto_sha256_new(void) {
+    crypto_sha256_obj_t *o = mp_obj_malloc(crypto_sha256_obj_t, &crypto_sha256_type);
+    nexusai_sha256_init(o->state);
+    return MP_OBJ_FROM_PTR(o);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(crypto_sha256_new_obj, crypto_sha256_new);
+
+static mp_obj_t crypto_sha256_update(mp_obj_t self_in, mp_obj_t data_obj) {
+    crypto_sha256_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    mp_buffer_info_t buf;
+    mp_get_buffer_raise(data_obj, &buf, MP_BUFFER_READ);
+    if (buf.len != 0 && nexusai_sha256_update(self->state, buf.buf, buf.len) != 0) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("sha256: invalid input"));
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(crypto_sha256_update_obj, crypto_sha256_update);
+
+static mp_obj_t crypto_sha256_digest(mp_obj_t self_in) {
+    crypto_sha256_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    unsigned char out[32];
+    nexusai_sha256_digest(self->state, out);
+    return mp_obj_new_bytes(out, 32);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(crypto_sha256_digest_obj, crypto_sha256_digest);
+
+static mp_obj_t crypto_sha256_copy(mp_obj_t self_in) {
+    crypto_sha256_obj_t *self = MP_OBJ_TO_PTR(self_in);
+    crypto_sha256_obj_t *o = mp_obj_malloc(crypto_sha256_obj_t, &crypto_sha256_type);
+    memcpy(o->state, self->state, sizeof(o->state));
+    return MP_OBJ_FROM_PTR(o);
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(crypto_sha256_copy_obj, crypto_sha256_copy);
+
+static const mp_rom_map_elem_t crypto_sha256_locals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_update), MP_ROM_PTR(&crypto_sha256_update_obj) },
+    { MP_ROM_QSTR(MP_QSTR_digest), MP_ROM_PTR(&crypto_sha256_digest_obj) },
+    { MP_ROM_QSTR(MP_QSTR_copy),   MP_ROM_PTR(&crypto_sha256_copy_obj)   },
+};
+static MP_DEFINE_CONST_DICT(crypto_sha256_locals, crypto_sha256_locals_table);
+static MP_DEFINE_CONST_OBJ_TYPE(
+    crypto_sha256_type, MP_QSTR_sha256, MP_TYPE_FLAG_NONE,
+    locals_dict, &crypto_sha256_locals);
+
+/* _crypto.random_bytes(n) -> bytes from the kernel's generator (os.urandom).
+ * Raises OSError when the entropy source is not healthy: never weak bytes. */
+extern int nexusai_random_bytes(unsigned char *out, size_t len);
+static mp_obj_t crypto_random_bytes(mp_obj_t n_obj) {
+    mp_int_t n = mp_obj_get_int(n_obj);
+    if (n < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("negative argument not allowed"));
+    }
+    vstr_t vstr;
+    vstr_init_len(&vstr, (size_t)n);
+    /* Pieces: the generator's lock is not held for a whole large request. */
+    for (size_t done = 0; done < (size_t)n;) {
+        size_t part = MIN((size_t)n - done, (size_t)4096);
+        if (nexusai_random_bytes((unsigned char *)vstr.buf + done, part) != 0) {
+            mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("no healthy entropy source"));
+        }
+        done += part;
+    }
+    return mp_obj_new_bytes_from_vstr(&vstr);
+}
+MP_DEFINE_CONST_FUN_OBJ_1(crypto_random_bytes_obj, crypto_random_bytes);
+
 static const mp_rom_map_elem_t crypto_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__crypto)        },
     { MP_ROM_QSTR(MP_QSTR_sha256),   MP_ROM_PTR(&crypto_sha256_fn_obj)   },
+    { MP_ROM_QSTR(MP_QSTR_sha256_new), MP_ROM_PTR(&crypto_sha256_new_obj) },
+    { MP_ROM_QSTR(MP_QSTR_random_bytes), MP_ROM_PTR(&crypto_random_bytes_obj) },
 };
 MP_DEFINE_CONST_DICT(crypto_module_globals, crypto_module_globals_table);
 
@@ -6800,6 +6919,16 @@ static mp_obj_t gui_pop_key(void) {
     return mp_obj_new_tuple(2, items);
 }
 MP_DEFINE_CONST_FUN_OBJ_0(gui_pop_key_obj, gui_pop_key);
+
+/* _gui.keys_at_open(any_key=False): a new window ignores ESC / ENTER / SPACE
+ * still held from the window before, until that key's release was read.
+ * any_key: every key, for a view that any key closes. */
+extern void nexusai_gui_keys_at_open(int any_key);
+static mp_obj_t gui_keys_at_open(size_t n_args, const mp_obj_t *args) {
+    nexusai_gui_keys_at_open(n_args > 0 && mp_obj_is_true(args[0]));
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(gui_keys_at_open_obj, 0, 1, gui_keys_at_open);
 
 /* _gui.is_key_down(code) -> bool */
 static mp_obj_t gui_is_key_down(mp_obj_t code_obj) {
@@ -7836,6 +7965,7 @@ static const mp_rom_map_elem_t gui_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_draw_hline),        MP_ROM_PTR(&gui_draw_hline_obj)        },
     { MP_ROM_QSTR(MP_QSTR_draw_vline),        MP_ROM_PTR(&gui_draw_vline_obj)        },
     { MP_ROM_QSTR(MP_QSTR_pop_key),           MP_ROM_PTR(&gui_pop_key_obj)           },
+    { MP_ROM_QSTR(MP_QSTR_keys_at_open),      MP_ROM_PTR(&gui_keys_at_open_obj)      },
     { MP_ROM_QSTR(MP_QSTR_is_key_down),       MP_ROM_PTR(&gui_is_key_down_obj)       },
     { MP_ROM_QSTR(MP_QSTR_key_char),          MP_ROM_PTR(&gui_key_char_obj)          },
     { MP_ROM_QSTR(MP_QSTR_screen_w),          MP_ROM_PTR(&gui_screen_w_obj)          },
@@ -8583,6 +8713,9 @@ extern int nexusai_medproto_call(unsigned int op, const unsigned char *data,
 extern void nexusai_fhir_free_buffer(unsigned char *ptr, unsigned int len);
 
 static mp_obj_t medchan_proto(mp_obj_t op_obj, mp_obj_t data_obj) {
+    // 9 and up wait on the network with the console and the service pump
+    // running (2026-12-23): not from inside a running model / voice call.
+    if (mp_obj_get_int(op_obj) >= 9) audio_tick_refuse();
     mp_buffer_info_t data;
     mp_get_buffer_raise(data_obj, &data, MP_BUFFER_READ);
     unsigned char *out = NULL;
@@ -9376,6 +9509,62 @@ const mp_obj_module_t mp_module__genesis = {
     .globals = (mp_obj_dict_t *)&genesis_module_globals,
 };
 MP_REGISTER_MODULE(MP_QSTR__genesis, mp_module__genesis);
+
+// ─── Names the stock C modules do not have (2026-12-22) ──────────────────────
+//
+// `math.gcd`, `random.shuffle`, `collections.Counter`, ...: the VM asks here
+// when a name is not in the module.  They live in small Python files, loaded
+// at the first use, so an app that never needs them pays nothing.
+static void stdlibx_attr(qstr module, qstr attr, mp_obj_t *dest) {
+    const char *name = qstr_str(attr);
+    if (dest[0] != MP_OBJ_NULL || name[0] == '_') {
+        return; // a store or delete stays refused; the files' own _names stay hidden
+    }
+    mp_obj_t x = mp_import_name(module, mp_const_none, MP_OBJ_NEW_SMALL_INT(0));
+    mp_load_method_maybe(x, attr, dest);
+}
+
+// Not static: the table that calls these is generated into py/objmodule.c.
+void nexusai_math_attr(mp_obj_t self, qstr attr, mp_obj_t *dest) {
+    (void)self;
+    stdlibx_attr(MP_QSTR__mathx, attr, dest);
+}
+void nexusai_random_attr(mp_obj_t self, qstr attr, mp_obj_t *dest) {
+    (void)self;
+    stdlibx_attr(MP_QSTR__randomx, attr, dest);
+}
+void nexusai_collections_attr(mp_obj_t self, qstr attr, mp_obj_t *dest) {
+    (void)self;
+    stdlibx_attr(MP_QSTR__collectionsx, attr, dest);
+}
+
+// binascii.crc32(data, value=0): upstream exports its own only with `deflate`.
+static mp_obj_t binascii_crc32(size_t n_args, const mp_obj_t *args) {
+    mp_buffer_info_t buf;
+    mp_get_buffer_raise(args[0], &buf, MP_BUFFER_READ);
+    uint32_t crc = ~(uint32_t)(n_args > 1 ? mp_obj_get_int_truncated(args[1]) : 0);
+    const unsigned char *p = buf.buf;
+    for (size_t i = 0; i < buf.len; i++) {
+        crc ^= p[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return mp_obj_new_int_from_uint((uint32_t)~crc);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(binascii_crc32_obj, 1, 2, binascii_crc32);
+
+void nexusai_binascii_attr(mp_obj_t self, qstr attr, mp_obj_t *dest) {
+    (void)self;
+    if (dest[0] == MP_OBJ_NULL && attr == MP_QSTR_crc32) {
+        dest[0] = MP_OBJ_FROM_PTR(&binascii_crc32_obj);
+    }
+}
+
+MP_REGISTER_MODULE_DELEGATION(mp_module_math, nexusai_math_attr);
+MP_REGISTER_MODULE_DELEGATION(mp_module_random, nexusai_random_attr);
+MP_REGISTER_MODULE_DELEGATION(mp_module_collections, nexusai_collections_attr);
+MP_REGISTER_MODULE_DELEGATION(mp_module_binascii, nexusai_binascii_attr);
 
 // mp_initialized is defined earlier in this file (ahead of nexusai_gc_info).
 

@@ -74,8 +74,31 @@
 #define MICROPY_PY_ASYNC_AWAIT              (1)
 // Disable language features we don't need
 #define MICROPY_PY_ATTRTUPLE                (0)
-#define MICROPY_PY_COLLECTIONS              (0)
-#define MICROPY_PY_MATH                     (0)
+// Standard modules (2026-12-22, operator request): math, collections, re,
+// random and binascii are the stock MicroPython ones (re is nx_modre.c); `hashlib` and `base64`
+// are Python files on top of `_crypto` and binascii.  The stock hashlib stays
+// OFF: it would bring a second SHA-256 next to the kernel's.  Floats are
+// single precision, so math carries about 7 digits.
+#define MICROPY_PY_COLLECTIONS              (1)
+#define MICROPY_PY_COLLECTIONS_DEQUE        (1)
+#define MICROPY_PY_COLLECTIONS_ORDEREDDICT  (1)
+#define MICROPY_PY_MATH                     (1)
+#define MICROPY_PY_MATH_CONSTANTS           (1)
+#define MICROPY_PY_MATH_SPECIAL_FUNCTIONS   (1)
+#define MICROPY_PY_MATH_FACTORIAL           (1)
+#define MICROPY_PY_MATH_ISCLOSE             (1)
+#define MICROPY_PY_RE                       (1)   // the port's own nx_modre.c
+#define MICROPY_PY_BINASCII                 (1)
+#define MICROPY_PY_BINASCII_CRC32           (0)   // upstream exports it only with `deflate`
+#define MICROPY_PY_BUILTINS_BYTES_HEX       (1)   // binascii.hexlify / unhexlify
+#define MICROPY_PY_HASHLIB                  (0)
+// `random` is seeded from the kernel at import (BUILTIN_INIT calls the
+// module's __init__).  It is a small predictable generator: never for keys.
+#define MICROPY_PY_RANDOM                   (1)
+#define MICROPY_PY_RANDOM_EXTRA_FUNCS       (1)
+#define MICROPY_MODULE_BUILTIN_INIT         (1)
+extern unsigned int nexusai_random_seed(void);
+#define MICROPY_PY_RANDOM_SEED_INIT_FUNC    (nexusai_random_seed())
 #define MICROPY_PY_CMATH                    (0)
 // JSON requires the stock StringIO type. Keep every open() spelling routed to
 // the port's audited whole-file object, never an extmod/VFS implementation.
@@ -128,18 +151,29 @@ extern const struct _mp_obj_fun_builtin_var_t nexusai_open_obj;
 #define MICROPY_PY_BUILTINS_BYTEARRAY       (1)
 #define MICROPY_PY_BUILTINS_MEMORYVIEW      (1)  // 2026-11-04, see MICROPY_PY_STRUCT
 #define MICROPY_PY_BUILTINS_ENUMERATE       (1)
-#define MICROPY_PY_BUILTINS_FILTER          (0)
-#define MICROPY_PY_BUILTINS_FROZENSET       (0)
+#define MICROPY_PY_BUILTINS_FILTER          (1)
+#define MICROPY_PY_BUILTINS_FROZENSET       (1)
+#define MICROPY_PY_BUILTINS_STR_PARTITION   (1)
+#define MICROPY_PY_BUILTINS_STR_CENTER      (1)
+#define MICROPY_PY_BUILTINS_STR_SPLITLINES  (1)
 #define MICROPY_PY_BUILTINS_REVERSED        (1)
 #define MICROPY_PY_BUILTINS_SET             (1)
 #define MICROPY_PY_BUILTINS_SLICE           (1)
-#define MICROPY_PY_BUILTINS_PROPERTY        (0)
+// 2026-12-22: on.  Without it gui.py used a stand-in class that this VM never
+// calls (`label.text = "x"` changed nothing on screen) and `import medimage`
+// died with a NameError.
+#define MICROPY_PY_BUILTINS_PROPERTY        (1)
 #define MICROPY_PY_BUILTINS_MIN_MAX         (1)
 #define MICROPY_PY_BUILTINS_COMPLEX         (0)
 #define MICROPY_PY_BUILTINS_INPUT           (1)
 #define MICROPY_PY___FILE__                 (0)
 #define MICROPY_MODULE_WEAK_LINKS           (0)
-#define MICROPY_CPYTHON_COMPAT              (0)
+// 2026-12-22: on (the upstream default): str.encode, bytes.decode,
+// namedtuple('P', 'x y'), StringIO as a context manager, str % checks.
+#define MICROPY_CPYTHON_COMPAT              (1)
+// math, random, collections and binascii hand a name they do not have to
+// _mathx.py, _randomx.py, _collectionsx.py (nexusai_mp.c, stdlibx_attr).
+#define MICROPY_MODULE_ATTR_DELEGATION      (1)
 #define MICROPY_STREAMS_NON_BLOCK           (0)
 #define MICROPY_CAN_OVERRIDE_LOCALE         (0)
 #define MICROPY_PY_STR_BYTES_CMP_WARN       (0)

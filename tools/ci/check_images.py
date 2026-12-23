@@ -31,7 +31,7 @@ BOARDS = ("orangepi-5b", "orangepi-5-plus", "orangepi-ai-station", "orangepi-5-u
 TIERS = ("official", "verified", "unverified")
 # Hosting by the project (edit these if the repository moves).  `official` images
 # live on a version release; `verified` ones on the community-images release.
-PROJECT_RELEASES = "https://github.com/oeminaga/nexusai-os/releases/download/"
+PROJECT_RELEASES = "https://github.com/oeminaga/nexusai-os/releases/download/"  # images are hosted on the public repository
 COMMUNITY_HOSTED = PROJECT_RELEASES + "community-images/"
 REQUIRED = ("name", "board", "base_version", "tier", "author", "description", "changes", "source_url",
             "build_recipe_url", "download_url", "size", "sha256", "signature_url", "license", "created")

@@ -30,6 +30,7 @@ pub mod rtl_bt_blob {
     include!(concat!(env!("OUT_DIR"), "/rtl_bt_blob.rs"));
 }
 pub mod camera;
+pub mod carried_keys;
 pub mod cellular_modem;
 /// Combo PHY 2 in USB3 mode: the blue USB 3.0 port of the Orange Pi 5/5B.
 pub mod combphy_rk3588;

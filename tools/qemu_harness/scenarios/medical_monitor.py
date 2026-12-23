@@ -715,7 +715,7 @@ def run(kernel, log, cpu_args):
             # names, not the count)
             listed = set(out.split())
             missing = sorted(shipped - listed)
-            assert len(shipped) == 100 and not missing, (len(shipped), missing, out)
+            assert len(shipped) == 101 and not missing, (len(shipped), missing, out)
             # 19. Screen fill (2026-11-07): `monitor anesthesia_or demo` spreads
             # over the whole height above the footer.  The natural layout ends
             # ~640 px down a 800 px screen; the band just above the footer was

@@ -129,6 +129,43 @@ Key files for the dispatch path:
   fixtures committed under `tests/fixtures/llm/<family>/model.nxllm`,
   exercised by `tests/python/test_family_fixtures.py`.
 
+### Ternary packs (2026-12-23)
+
+Models **trained** with weights of -1, 0 and +1 ("1.58-bit") run from packs
+that keep those weights as they are, 2 bits each. The first one is Microsoft's
+BitNet b1.58 2B4T (MIT):
+
+```bash
+make download-bitnet-2b   # 1.2 GB, pinned by sha256
+make pack-bitnet-2b       # .state/bitnet-2b-t2.nxllm, 860 MiB
+make test-llm-bitnet      # QEMU: real pack, compared with the reference text
+```
+
+An ordinary model cannot be converted: forcing its weights to three values
+destroys it, and the packer refuses to.
+
+- **Format.** Pack v3, `quant` = 5 (`QUANT_DENSE_T2`), dense only. A body row
+  is `[f32 LE scale][cols/4 code bytes]` with `w = scale * (code - 1)`. 64
+  weights share 16 bytes: weight `i` of the group is in byte `i % 16`, bits
+  `2 * (i / 16)`. Row widths must be a multiple of 64. The embedding (tied
+  classifier) is Q8. Kernel leaf: `src/kernel/llm_ternary.rs`.
+- **Arithmetic.** Each activation vector gets one int8 scale, the quantizer
+  the model was trained with. A row is one exact integer sum, so the SDOT,
+  scalar and multi-core paths give identical bits (`llm ternary-selftest`).
+- **Architecture.** `ArchKind::BitNet` = 8 is the Llama block plus a norm
+  before `o_proj` and one before `down_proj` (two f32 sections after
+  `final_rms`: `layers*q_dim`, `layers*hidden_dim`) and a squared-ReLU gate
+  (`ActFn::Relu2` = 3). Chat turns are `User: ...<|eot_id|>Assistant: `.
+- **Limits.** Layer weights run on the CPU only; the NPU has no 2-bit weight
+  mode. Prefill is token by token, so long prompts are slow to start. GGUF
+  files of these models are not read. Tested on the host and in QEMU, not
+  on a board.
+- **On a card.** `image-orangepi-5-plus-full` carries the pack as model slot 6
+  when it exists (`BITNET_SLOT_PACK=` leaves it out). It is not the boot
+  model: `llm unload`, `llm model select 6`, `llm open selected`. It moves the
+  card's file system 1.25 GiB up, so a card flashed without the pack does not
+  keep its files. The 5B card does not carry it.
+
 ## Runtime Shape
 
 The LLM loader and inference path are written from scratch for this codebase. The runtime does not delegate decode, tokenization, or model execution to the generic ONNX path or to an external inference library inside the kernel.

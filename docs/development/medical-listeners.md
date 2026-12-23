@@ -93,6 +93,14 @@ listeners run").
   administrator runs `medstream enable <listener>`; an agent-started script
   is always refused (section 5).
 
+- **The agent.** It may read the state: is a listener running, how many
+  peers are connected, how many messages, images and readings arrived
+  (`medical <fhir|hl7|dicom|ieee11073> status`, `medstream status`,
+  `vitals source list`). It never sees what arrived. Typed questions such as
+  "are any medical devices connected" or "did the scanner send any dicom
+  images" are answered from these commands, without a model. A request to
+  connect ("connect to a fhir server") still opens the guided dialogue.
+
 ## 4. On the device console
 
 ```text
@@ -105,6 +113,8 @@ medical ieee11073 measurements         --by <user> <password> <code>
 medical ieee11073 measurements clear   --by <user> <password> <code>
 medstream status
 medstream enable|disable mllp|ieee11073|dicom|fhir --by <user> <password> <code>
+medstream enable|disable smart|smart-only --by <user> <password> <code>
+medstream smart load|remove --by <user> <password> <code>
 ls /rec/dicom
 ```
 
@@ -264,6 +274,7 @@ keep records of its own. See the module pages in `docs/python_api/`.
 | HL7 typed parser, store, duplicates per certificate | `kernel_unit_tests` (`hl7`) | every processed type, AE, AR, unprocessed types and full lists in `test-medical-e2e` (suite `hl7types`); repeat and the views in the recording |
 | DICOM Part 10, C-FIND matching, image decode | `dicom_file_tests` | C-STORE, C-FIND and the 0124H refusal in `test-medical-e2e` |
 | DICOM with an independent toolkit: storage classes and compressed formats, 130 matches, cancel, C-GET, worklist, exam reports | `kernel_unit_tests` (`dicom_mwl`, `dicom_mpps`) | `test-dicom-toolkit` (pynetdicom) |
+| Access tokens from a SMART server | `smart_rs_tests` | `test-smart`; `test-smart-keycloak` (host, real Keycloak tokens) |
 | 11073 decode and store | `kernel_unit_tests` (`ieee11073_obs`) | compact report in `test-medical-e2e`; the view in the recording |
 | Python functions of section 5 | record format only (`rec_fmt`) | the recording (`make record-medical-listeners`) |
 | Script channels (`open()`) | `medical_gui_tests` (`med_chan`) | `test-medstream` |
@@ -272,13 +283,15 @@ keep records of its own. See the module pages in `docs/python_api/`.
 Not tested anywhere on a kernel: standard-format (non-compact) 11073 reports, image
 decode from Python, and everything on a board.
 
+The other direction, reading from a hospital's own servers, is in
+`docs/development/medical-remote.md`.
+
 ## 7. Open decisions
 
 These need the product owner, not more code: a real canonical URL for the
 FHIR profile (it is a URN today),
 whether C-MOVE is wanted (it sends patient data to a third system and needs
-a list of allowed destinations), and
-checking the 11073 codes marked unverified in the source against the
+a list of allowed destinations), and checking the 11073 codes marked unverified in the source against the
 standard text.
 
 Decided by the owner on 2026-12-23 for HL7 over MLLP: kept records stay in
@@ -317,9 +330,12 @@ the command fails on any other one, and on a listed one that starts to pass:
 **The US Core server claim.** Since 2026-12-22 the CapabilityStatement
 names the US Core 6.1.0 server statement in `instantiates` (owner decision).
 It is the manufacturer's own declaration, not a certification, and it has two
-known limits: the elements listed above are not served, and there is **no
-SMART App Launch**, which the US Core security page asks of every server.
-Access is by mutual TLS only, and the CapabilityStatement says so.
+known limits: the elements listed above are not served, and the device does
+not provide **SMART App Launch** by itself, which the US Core security page
+asks of every server. It can accept access tokens from the hospital's SMART
+authorization server (section "Access tokens from the hospital's SMART
+server"); while that is off, access is by mutual TLS only and the
+CapabilityStatement says so.
 
 What the HL7 listener keeps is readable over the FHIR endpoint by a client
 whose certificate holds the scope `FHIR_PATIENT_READ` (bit 20, mask
@@ -470,7 +486,190 @@ Paging, sorting and `_include` have host tests only (not in
 `_revinclude`; timestamps the
 sender gave without a zone are cut to the date; identifier and local code
 systems are `urn:nexusai:hl7v2:...` URNs built from the sender's short
-names; no SMART app launch.
+names.
+
+## Access tokens from the hospital's SMART server
+
+Added 2026-12-23, tested in QEMU, not on a board and not with a hospital's
+own server. The device can require a second proof besides the client
+certificate: an access token issued by the hospital's SMART authorization
+server. The hospital's server signs people in and decides what an app may
+read; the device checks the token on every request. The device has no login
+page and issues no tokens. It is off until an Admin installs a signed
+settings file and switches it on. Control `AC-017`, risk `R-044`.
+
+It covers these ways of starting an app:
+
+1. A person opens the app, signs in at the hospital's server, and the app
+   gets a token for `user/` scopes.
+2. A record system opens the app for a patient. The app still finds that
+   patient on the device itself, see "Finding the patient" below.
+3. A program with no person in front of it gets a token for `system/`
+   scopes (SMART Backend Services).
+
+**What it does not cover.** The tokens protect the FHIR patient routes
+only. The DICOM worklist (switch `fhir`) and C-GET (switch `dicom-get`) take
+no token: a client whose certificate holds `DICOM_QUERY`
+and `FHIR_PATIENT_READ` still reads orders, and images where C-GET is on, with the certificate
+alone, also under `smart-only`. Grant `DICOM_QUERY` only where it is needed.
+
+### 1. Write the settings file
+
+```json
+{
+  "format": "nxsmart/1",
+  "seq": 1,
+  "base_url": "https://monitor-12.hospital.example:8443/fhir",
+  "issuer": "https://login.hospital.example/realms/clinical",
+  "authorization_endpoint": "https://login.hospital.example/authorize",
+  "token_endpoint": "https://login.hospital.example/token",
+  "capabilities": ["launch-standalone", "client-confidential-asymmetric",
+                   "permission-user", "permission-v2"],
+  "grants": ["authorization_code", "client_credentials"],
+  "max_token_seconds": 300,
+  "keys": [{"kid": "2026-12", "alg": "ES384", "x": "...", "y": "..."}],
+  "clients": [{"id": "rounds-app", "certs": ["<SHA-256 of the certificate, hex>"]}]
+}
+```
+
+- `base_url` is the audience (`aud`) the hospital's server must put into
+  tokens for this device. It has no `/` at the end.
+- `issuer` must equal the token's `iss` character for character.
+- `keys`: 1 to 4 public keys of the hospital's server. RS256 and RS384 take
+  `n` and `e` (2048 to 4096 bits), ES384 takes `x` and `y`, ML-DSA-65 takes
+  `pub`; all in base64url, as in the server's JWKS. The device never fetches
+  keys itself.
+- `clients`: 1 to 16 apps, each with 1 to 4 certificate fingerprints. `id` is
+  the client id at the hospital's server. A fingerprint comes from
+  `openssl x509 -in app.crt -outform DER | shasum -a 256`.
+- `max_token_seconds`: 60 to 3600. A longer-lived token is refused, so set the
+  server's token lifetime to this value or less. A withdrawn token works until
+  it expires; to stop an app at once, revoke its certificate.
+- `capabilities` may name `launch-standalone`, `launch-ehr`, `authorize-post`,
+  `client-confidential-symmetric`, `client-confidential-asymmetric`,
+  `permission-user`, `permission-offline`, `permission-v1` and
+  `permission-v2`. Any other name refuses the file.
+- `seq` must not be lower than that of any file installed before.
+
+### 2. Sign, upload, load
+
+```
+python3 tools/sign_config.py sign --key KEY.pem --mldsa-key PQ.pem \
+    --file smart.conf --device-path /var/nxsmart/incoming/smart.conf \
+    --role config
+```
+
+Upload `smart.conf` and `smart.conf.sig` to `/var/nxsmart/incoming/`, then at
+the local console:
+
+```
+medstream smart load --by <user> <password> <code>
+medstream enable smart --by <user> <password> <code>
+medstream enable fhir --by <user> <password> <code>     # if it is still off
+medstream status
+```
+
+The device checks the signature against its ConfigVerify key and keeps its
+own copy, which only the kernel can write. A refused file changes nothing;
+the console names the rule it broke (`SM01` to `SM10`). Each signing key is
+tried at this point, so a key that cannot be used is refused here (`SM07`). Changing or deleting
+the uploaded files later has no effect until the next `load`.
+
+Under the default per-boot file system key the settings and the switches are
+gone after a restart, and remote reads are off with them.
+
+### 3. Who needs a token
+
+| SMART | Settings file | App named in the file | Any other client |
+|---|---|---|---|
+| off | none | - | certificate only |
+| off | valid | refused, 403 | certificate only |
+| on | valid | token required | certificate only; with `smart-only` refused, 403 |
+| on | none | refused, 503 | refused, 503 |
+| on or off | damaged, or unknown | refused, 503 | refused, 503 |
+
+"Unknown" means the device's volume did not mount at this boot, or lost files
+to a power cut while it was being written, so the device cannot tell whether a settings file exists. This also refuses remote patient
+reads on a device that never used SMART. Repair the volume (`fs check`), or
+run `medstream smart remove --by ...` to accept certificates alone until the
+next boot.
+
+`medstream enable smart-only --by ...` closes the certificate-only way for
+clients the file does not name. Until then such a client reads as before.
+Only an Admin at the local console can change any of this; an agent is always
+refused, also on a device with the vendor's signed agent permission.
+
+`medstream smart remove --by ...` takes the settings away. The apps it named
+can then read with only their certificate again, if SMART is off.
+
+### 4. What the app sends
+
+`Authorization: Bearer <token>` on every request, over its mutual-TLS
+connection. The app finds the hospital's server at
+`GET /fhir/.well-known/smart-configuration`, the one FHIR address that needs
+no client certificate (404 while SMART is off).
+
+The token is a signed JWT of at most 8 KiB. It needs `iss`, `aud`, `exp`,
+`iat`, `scope` and `client_id` (or `azp`). The client must be the one whose
+certificate is on the connection, so a token taken from one app is useless
+with another app's certificate. A `cnf` entry with `x5t#S256` is checked too;
+any other `cnf` is refused. The header must name the signing key (`kid`) as
+the settings file does, and `iat`, `exp` and `nbf` must be whole numbers.
+Clocks may differ by 60 seconds.
+
+Scopes are `user/<Type>.<rights>` and `system/<Type>.<rights>` with a type or
+`*`. `r` allows a read by id and `s` a search; the older `.read` allows both.
+`_include` of the patient also needs `Patient` with `r`, and
+`_revinclude=Provenance:target` needs `Provenance` with `r`. `patient/` scopes
+grant nothing: the device cannot limit a token to one patient, and every
+granted type covers every patient it holds.
+
+| Reply | Meaning | What to do |
+|---|---|---|
+| 401, `Bearer` | no token was sent | get one |
+| 401, `invalid_token` | the token failed a check | get a new one; if it repeats, see below |
+| 403, `insufficient_scope` | the token does not cover this type or right | ask for the scope |
+| 403, no challenge | this client may not read here | see the table above |
+| 503 | the clock is not set, or the settings are missing, damaged or unknown | an operator has to act |
+
+A reply never says which check failed. The operator sees the last reason in
+`medstream status` (`last-refusal=`), and each refusal writes a `MED_STREAM`
+audit row `fhir/smart/<reason>`. An answered request keeps its usual row. The
+structured log names the app and, for a `user/` scope, a pseudonym of the
+person (`person-` and 16 hex digits: the start of a SHA-256 over issuer and
+`sub`), which the site can match against its own server's log. The token, the
+`sub` and search values are never written.
+
+### Finding the patient
+
+A SMART launch names the patient by the record system's own id, which the
+device does not know, so the device claims no launch context. The app takes
+the hospital number from the record system and asks:
+
+```
+GET /fhir/Patient?identifier=<system>|<hospital number>
+```
+
+How an app gets that number depends on the record system and has to be
+settled at each site. The app must check that exactly one patient came back.
+
+### Changing the hospital's signing key
+
+1. Load a file with a higher `seq` that lists the old and the new key.
+2. Let the hospital's server switch to the new key and wait until the last
+   old token has expired.
+3. Load a file with only the new key.
+
+If a key may be stolen, skip to step 3 at once. A new client certificate is
+handled the same way: list both fingerprints for a while.
+
+### Tests
+
+`make test-smart` (QEMU) covers the settings file, both switches, each kind
+of refusal, a key change, the agent and a restart. `make
+test-smart-keycloak` (Docker) feeds tokens from a real Keycloak server to the
+device's token check on the host. Not tested: a launch from a real record
+system, a hospital's own server, upload of the file over SFTP, a board.
 
 ## Large DICOM objects
 

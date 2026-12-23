@@ -1,0 +1,20 @@
+{
+  "name": "hl7_status",
+  "description": "HL7 listener, message counts.",
+  "parameters": {},
+  "cli_template": "medical hl7 status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show the hl7 status",
+    "did any hl7 messages arrive",
+    "how many lab results came in over hl7",
+    "is the mllp port open"
+  ],
+  "tags": [
+    "medical",
+    "hl7",
+    "mllp"
+  ],
+  "aliases": []
+}

@@ -29,7 +29,7 @@
 //!   a single extent in the common case.  The free list is rebuilt at mount
 //!   from the log alone — extents orphaned by a crash (data written, record
 //!   lost) are automatically free again.
-//! - **Small files never touch the extent area**: ≤ 3993 bytes live inline
+//! - **Small files never touch the extent area**: ≤ 3989 bytes live inline
 //!   in their log record.  /etc configs, agent tools, OTA state are pure
 //!   metadata writes — one 4 KiB record per mutation, no data-area I/O.
 //!
@@ -570,6 +570,17 @@ const R_NEW_NAME: usize = 74;
 const INLINE_MAX: usize = RECORD_BYTES - R_PAYLOAD - 32;
 /// Extents per record: (start u32 + len u32) = 8 bytes each.
 const MAX_RECORD_EXTENTS: usize = INLINE_MAX / 8; // 499
+/// Modification time (2026-12-22): Unix seconds, u32 LE, in the last four
+/// bytes of a v6 record body; 0 = no date known.  Those bytes were always
+/// zero padding under the record's MAC and no reader looked at them, so an
+/// older v6 log reads as "no date" and an older v6 kernel (A/B fallback)
+/// still replays a log written here.  No format version change.
+const R_MTIME: usize = REC6_BODY_LEN - 4;
+/// What this kernel WRITES into one record, so the date always has room.
+/// The larger read limits above stay: older volumes hold such records, and
+/// one of them carried through a checkpoint has no room for a date.
+const INLINE_WRITE_MAX: usize = R_MTIME - R_PAYLOAD; // 3989
+const RECORD_EXTENTS_WRITE_MAX: usize = INLINE_WRITE_MAX / 8; // 498
 
 // ---------------------------------------------------------------------------
 // Errors and public types (UNCHANGED from EFS1 — API compatibility)
@@ -816,9 +827,9 @@ pub struct DirListEntry {
     pub mode: u16,
     /// File size in bytes (0 for directories).
     pub size: u64,
-    /// Modification time, seconds since boot (RAM-only — replayed files
-    /// created before this field existed report 0).
-    pub mtime_secs: u32,
+    /// Last content change, Unix seconds; 0 = no date known (written while
+    /// the clock was not set, or by a kernel older than 2026-12-22).
+    pub mtime_unix: u32,
 }
 
 pub struct AiChunkWrite<'a> {
@@ -835,7 +846,7 @@ impl DirListEntry {
             name: [0; MAX_NAME_LEN],
             mode: 0,
             size: 0,
-            mtime_secs: 0,
+            mtime_unix: 0,
         }
     }
 }
@@ -927,25 +938,20 @@ struct Extent {
     len: u32,
 }
 
-/// RAM-only wall-ish clock: seconds since boot. Deliberately NOT persisted —
-/// the device has no RTC (monotonic backend is simulated, NTP is best-effort),
-/// so a persisted "date" would be fiction across reboots; `ls -l` shows
-/// uptime-based times for files touched since boot and `--:--` for replayed
-/// ones. Host builds (unit tests) have no arch counter → 0.
-fn now_secs() -> u32 {
-    #[cfg(target_os = "none")]
-    {
-        let f = crate::arch::aarch64::counter_frequency_hz();
-        if f == 0 {
-            return 0;
-        }
-        (crate::arch::aarch64::counter_value() / f) as u32
-    }
-    #[cfg(not(target_os = "none"))]
-    {
-        0
-    }
+/// Wall time for a record written now; 0 while the clock is not set (the
+/// kernel never invents a date, contract C-TIME).
+fn record_time() -> u32 {
+    #[cfg(not(test))]
+    let now = crate::kernel::wallclock::now_unix_secs().unwrap_or(0);
+    #[cfg(test)]
+    let now = TEST_UNIX_SECS.load(core::sync::atomic::Ordering::Relaxed);
+    u32::try_from(now).unwrap_or(0)
 }
+
+/// Host tests: the wall clock `record_time` sees (0 = not set).
+#[cfg(test)]
+pub(crate) static TEST_UNIX_SECS: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
 
 struct Inode {
     used: bool,
@@ -953,11 +959,9 @@ struct Inode {
     link_count: u8, // hard-link reference count (1 = normal, 0 = unallocated)
     mode: u16,      // Unix permission bits, e.g. 0o644 / 0o755
     size: u64,
-    /// Modification time in relative fs-time (see `fs_clock`): replayed
-    /// files are stamped in log order (+60s per record), live files continue
-    /// the clock — ordering is correct across reboots; absolute dates arrive
-    /// with wall-clock time (NTP), one re-base in `fs_clock`.
-    mtime_secs: u32,
+    /// Last content change, Unix seconds, 0 = unknown (`R_MTIME`).  Rename,
+    /// link and chmod leave it alone.  A directory keeps its creation date.
+    mtime_unix: u32,
     /// Some = content lives inline in the log (≤ `INLINE_MAX` bytes); the file
     /// never touches the extent area.  None = extent-backed.
     inline_data: Option<Vec<u8>>,
@@ -975,7 +979,7 @@ impl Inode {
             link_count: 0,
             mode: 0,
             size: 0,
-            mtime_secs: 0,
+            mtime_unix: 0,
             inline_data: None,
             extents: Vec::new(),
             logged_extents: 0,
@@ -991,7 +995,7 @@ impl Clone for Inode {
             link_count: self.link_count,
             mode: self.mode,
             size: self.size,
-            mtime_secs: self.mtime_secs,
+            mtime_unix: self.mtime_unix,
             inline_data: self.inline_data.clone(),
             extents: self.extents.clone(),
             logged_extents: self.logged_extents,
@@ -1071,11 +1075,6 @@ struct FileSystem {
     data_sectors: u64,
     generation: u32,
     next_seq: u64,
-    /// Relative fs clock (seconds). Replayed records stamp it in seq order
-    /// (+60s each) so mtime ordering survives reboots without a wall clock;
-    /// live writes stamp `fs_clock + uptime` and advance it. Becomes a real
-    /// epoch when the device gains wall-clock time (NTP) — one re-base here.
-    fs_clock: u32,
     inodes: Vec<Inode>,
     dirents: Vec<DirEntry>,
     /// Free runs of the data area, sorted by start, merged.
@@ -1909,6 +1908,7 @@ pub(crate) fn test_write_raw_record(
             extents: Vec::new(),
             new_parent,
             new_name: new_name.as_bytes().to_vec(),
+            mtime_unix: record_time(),
         })
     })
 }
@@ -2209,6 +2209,8 @@ struct RecordView {
     extents: Vec<Extent>,
     new_parent: u16,
     new_name: Vec<u8>,
+    /// `R_MTIME`; only read from records that carry content or create a node.
+    mtime_unix: u32,
 }
 
 impl FileSystem {
@@ -2284,7 +2286,10 @@ impl FileSystem {
                 off += 8;
             }
         }
-        let _ = off;
+        // A v5 record (migration deferred) ends at its payload: no date there.
+        if off <= R_MTIME {
+            put_u32(&mut buf, R_MTIME, r.mtime_unix);
+        }
         // Crypto review I-1 (2026-11-27): the scrub mark covers every slot a
         // record ever lands in, BEFORE the record (see `scrub_mark_before`).
         self.scrub_mark_before(slot)?;
@@ -2347,9 +2352,9 @@ impl FileSystem {
                 let f = &self.inodes[*id as usize];
                 let content = if f.node_type == NodeType::File
                     && f.inline_data.as_ref().is_none_or(Vec::is_empty)
-                    && f.extents.len() > MAX_RECORD_EXTENTS
+                    && f.extents.len() > RECORD_EXTENTS_WRITE_MAX
                 {
-                    1 + f.extents.len().div_ceil(MAX_RECORD_EXTENTS)
+                    1 + f.extents.len().div_ceil(RECORD_EXTENTS_WRITE_MAX)
                 } else {
                     1
                 };
@@ -2442,7 +2447,7 @@ impl FileSystem {
     /// state) on `names[0]`, LINK for every further name.
     fn checkpoint_inode(&mut self, inode_id: u16, names: &[usize]) -> Result<(), FsError> {
         let id = inode_id as usize;
-        let (node_type, mode, size, inline, extents, logged) = {
+        let (node_type, mode, size, inline, extents, logged, mtime_unix) = {
             let f = &self.inodes[id];
             (
                 f.node_type,
@@ -2451,6 +2456,7 @@ impl FileSystem {
                 f.inline_data.clone(),
                 f.extents.clone(),
                 f.logged_extents,
+                f.mtime_unix,
             )
         };
         for (n, &slot) in names.iter().enumerate() {
@@ -2461,7 +2467,7 @@ impl FileSystem {
                 let is_dir = node_type == NodeType::Directory;
                 if is_dir
                     || !inline.clone().unwrap_or_default().is_empty()
-                    || extents.len() <= MAX_RECORD_EXTENTS
+                    || extents.len() <= RECORD_EXTENTS_WRITE_MAX
                 {
                     self.write_record_raw(&RecordView {
                         rtype: if is_dir {
@@ -2479,6 +2485,7 @@ impl FileSystem {
                         extents: if is_dir { Vec::new() } else { extents.clone() },
                         new_parent: 0,
                         new_name: Vec::new(),
+                        mtime_unix,
                     })?;
                 } else {
                     // Extent list longer than one record (fragmented):
@@ -2496,10 +2503,11 @@ impl FileSystem {
                         extents: Vec::new(),
                         new_parent: 0,
                         new_name: Vec::new(),
+                        mtime_unix,
                     })?;
                     let mut off = 0usize;
                     while off < extents.len() {
-                        let end = (off + MAX_RECORD_EXTENTS).min(extents.len());
+                        let end = (off + RECORD_EXTENTS_WRITE_MAX).min(extents.len());
                         self.write_record_raw(&RecordView {
                             rtype: REC_EXTEND,
                             flags: 0,
@@ -2512,6 +2520,7 @@ impl FileSystem {
                             extents: extents[off..end].to_vec(),
                             new_parent: 0,
                             new_name: Vec::new(),
+                            mtime_unix,
                         })?;
                         off = end;
                     }
@@ -2530,6 +2539,7 @@ impl FileSystem {
                     extents: Vec::new(),
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: 0,
                 })?;
             }
         }
@@ -2814,6 +2824,11 @@ fn parse_record_body(buf: &[u8]) -> Option<(u64, u32, RecordView)> {
         extents,
         new_parent,
         new_name,
+        mtime_unix: if off <= R_MTIME && buf.len() >= REC6_BODY_LEN {
+            get_u32(buf, R_MTIME)
+        } else {
+            0
+        },
     };
     Some((get_u64(buf, R_SEQ), get_u32(buf, R_GENERATION), view))
 }
@@ -3363,6 +3378,13 @@ impl FileSystem {
             }
             _ => {}
         }
+        if matches!(
+            r.rtype,
+            REC_CREATE_FILE | REC_CREATE_DIR | REC_WRITE_INLINE | REC_EXTEND | REC_TRUNCATE
+        ) {
+            // 0 included: changed at an unknown time is not the old date.
+            self.inodes[r.inode as usize].mtime_unix = r.mtime_unix;
+        }
     }
 
     fn unlink_apply(&mut self, parent: u16, name: &[u8]) {
@@ -3609,7 +3631,6 @@ impl FileSystem {
         let had_records = !records.is_empty();
         let max_seq = records.iter().map(|(seq, _)| *seq).max().unwrap_or(0);
         let min_seq = records.iter().map(|(seq, _)| *seq).min().unwrap_or(0);
-        let clock0 = self.fs_clock;
         // N-2 (2026-11-26): the log-wrap checkpoint re-lands the live state
         // in INODE-ID order, and inode ids are reused lowest-slot-first, so
         // a file or directory can carry a lower id than its parent (`mv /x
@@ -3661,7 +3682,7 @@ impl FileSystem {
                 if rec.parent != parent {
                     break;
                 }
-                self.replay_one(rec, clock0, i)?;
+                self.replay_one(rec)?;
                 queue.push(rec.inode);
                 applied_dirs += 1;
             }
@@ -3674,10 +3695,9 @@ impl FileSystem {
             if i < run_len && rec.rtype == REC_CREATE_DIR {
                 continue; // applied above, parents first
             }
-            self.replay_one(rec, clock0, i)?;
+            self.replay_one(rec)?;
         }
         let n = u32::try_from(records.len()).unwrap_or(u32::MAX);
-        self.fs_clock = clock0.saturating_add(n.saturating_mul(60));
         self.next_seq = if had_records { max_seq + 1 } else { 0 };
         self.validate_replayed_state()?;
         self.rebuild_free_list();
@@ -3688,21 +3708,10 @@ impl FileSystem {
         Ok(())
     }
 
-    /// Validate + apply one replayed record (record index `i` in seq order).
-    fn replay_one(&mut self, rec: &RecordView, clock0: u32, i: usize) -> Result<(), FsError> {
+    /// Validate + apply one replayed record.
+    fn replay_one(&mut self, rec: &RecordView) -> Result<(), FsError> {
         self.validate_record(rec)?;
         self.apply_record(rec);
-        // Relative fs-time: stamp the record's inode by its seq position
-        // (+60s per record) so `ls -l` ordering is monotonic across reboots
-        // even though the device has no RTC. Live writes continue from this
-        // clock (see `touch`).  Stamped by index, not by apply order, so the
-        // parents-first pass above leaves every mtime as strict seq order
-        // would have set it.
-        let idx = rec.inode as usize;
-        if idx < self.inodes.len() && self.inodes[idx].used {
-            let step = u32::try_from(i).unwrap_or(u32::MAX).saturating_mul(60);
-            self.inodes[idx].mtime_secs = clock0.saturating_add(step);
-        }
         Ok(())
     }
 }
@@ -3722,7 +3731,6 @@ impl FileSystem {
             data_sectors: 0,
             generation: 0,
             next_seq: 0,
-            fs_clock: 0,
             inodes: Vec::new(),
             dirents: Vec::new(),
             free: Vec::new(),
@@ -3770,7 +3778,7 @@ impl FileSystem {
             link_count: 1,
             mode: 0o755,
             size: 0,
-            mtime_secs: 0,
+            mtime_unix: 0,
             inline_data: None,
             extents: Vec::new(),
             logged_extents: 0,
@@ -3978,7 +3986,7 @@ impl FileSystem {
                 name: entry.name,
                 mode: inode.mode,
                 size: inode.size,
-                mtime_secs: inode.mtime_secs,
+                mtime_unix: inode.mtime_unix,
             };
             count += 1;
         }
@@ -3988,17 +3996,6 @@ impl FileSystem {
 
     // -- operations: each mutating op writes its data first, then ONE log
     // record (the commit point), then applies to RAM.  See the module doc.
-
-    /// mtime stamp: `fs_clock + uptime` so live writes always sort after
-    /// everything replayed, and the clock advances monotonically. Ignores
-    /// invalid inodes rather than failing the mutating op.
-    fn touch(&mut self, inode_id: u16) {
-        if (inode_id as usize) < self.inodes.len() && self.inodes[inode_id as usize].used {
-            let t = self.fs_clock.saturating_add(now_secs());
-            self.inodes[inode_id as usize].mtime_secs = t;
-            self.fs_clock = t.saturating_add(1);
-        }
-    }
 
     fn op_create_node(
         &mut self,
@@ -4037,11 +4034,12 @@ impl FileSystem {
                     extents: Vec::new(),
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: record_time(),
                 })?;
             }
             NodeType::File => {
                 let data = content.unwrap_or(&[]);
-                if data.len() <= INLINE_MAX {
+                if data.len() <= INLINE_WRITE_MAX {
                     // Small file: content lives IN the create record — one
                     // record total, no data-area I/O.
                     self.commit(&RecordView {
@@ -4056,13 +4054,13 @@ impl FileSystem {
                         extents: Vec::new(),
                         new_parent: 0,
                         new_name: Vec::new(),
+                        mtime_unix: record_time(),
                     })?;
                 } else {
                     self.write_large_fresh(inode_id, parent_inode, name_bytes, mode, data)?;
                 }
             }
         }
-        self.touch(inode_id);
         Ok(inode_id)
     }
 
@@ -4097,6 +4095,7 @@ impl FileSystem {
                     extents: alloc::vec![e],
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: record_time(),
                 })
             } else {
                 // Extent list too long for one record (fragmented device):
@@ -4114,6 +4113,7 @@ impl FileSystem {
                     extents: Vec::new(),
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: record_time(),
                 })?;
                 fs.commit(&RecordView {
                     rtype: REC_EXTEND,
@@ -4127,6 +4127,7 @@ impl FileSystem {
                     extents: alloc::vec![e],
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: record_time(),
                 })
             }
         })(self);
@@ -4142,7 +4143,7 @@ impl FileSystem {
         if self.inode_ref(inode_id)?.node_type != NodeType::File {
             return Err(FsError::NotFile);
         }
-        if data.len() <= INLINE_MAX {
+        if data.len() <= INLINE_WRITE_MAX {
             self.commit(&RecordView {
                 rtype: REC_WRITE_INLINE,
                 flags: 0,
@@ -4155,6 +4156,7 @@ impl FileSystem {
                 extents: Vec::new(),
                 new_parent: 0,
                 new_name: Vec::new(),
+                mtime_unix: record_time(),
             })
         } else {
             let units = data.len().div_ceil(EXTENT_UNIT * SECTOR);
@@ -4173,6 +4175,7 @@ impl FileSystem {
                     extents: alloc::vec![e],
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: record_time(),
                 })
             })(self);
             if result.is_err() {
@@ -4295,6 +4298,7 @@ impl FileSystem {
             Vec::new()
         };
 
+        let mtime_unix = record_time();
         let result = (|fs: &mut Self| -> Result<(), FsError> {
             fs.write_data_at(inode_id, offset as u64, data)?;
             fs.write_record(&RecordView {
@@ -4309,6 +4313,7 @@ impl FileSystem {
                 extents: added.clone(),
                 new_parent: 0,
                 new_name: Vec::new(),
+                mtime_unix,
             })
         })(self);
         if result.is_err() {
@@ -4324,6 +4329,7 @@ impl FileSystem {
         }
         let f = self.inode_mut(inode_id)?;
         f.size = final_size;
+        f.mtime_unix = mtime_unix;
         f.logged_extents = f.extents.len();
         Ok(data.len())
     }
@@ -4345,7 +4351,7 @@ impl FileSystem {
         }
         let is_inline = self.inode_ref(inode_id)?.inline_data.is_some();
 
-        if is_inline && size <= INLINE_MAX as u64 {
+        if is_inline && size <= INLINE_WRITE_MAX as u64 {
             // Small target: grow the inline buffer with zeros — one record,
             // no extent involvement (inline files never need preallocation).
             let mut content = self
@@ -4407,6 +4413,7 @@ impl FileSystem {
                     extents: alloc::vec![e],
                     new_parent: 0,
                     new_name: Vec::new(),
+                    mtime_unix: record_time(),
                 })
             })(self);
             if result.is_err() {
@@ -4415,6 +4422,7 @@ impl FileSystem {
             return result;
         }
         let added = self.grow_to_size(inode_id, size, size)?;
+        let mtime_unix = record_time();
         self.write_record(&RecordView {
             rtype: REC_EXTEND,
             flags: 0,
@@ -4427,9 +4435,11 @@ impl FileSystem {
             extents: added,
             new_parent: 0,
             new_name: Vec::new(),
+            mtime_unix,
         })?;
         let f = self.inode_mut(inode_id)?;
         f.size = size;
+        f.mtime_unix = mtime_unix;
         f.logged_extents = f.extents.len();
         Ok(())
     }
@@ -4497,7 +4507,7 @@ impl FileSystem {
             return Err(FsError::AlreadyExists);
         }
         let child = self.dirents[entry_index].child_inode;
-        let r = self.commit(&RecordView {
+        self.commit(&RecordView {
             rtype: REC_RENAME,
             flags: 0,
             inode: child,
@@ -4509,11 +4519,8 @@ impl FileSystem {
             extents: Vec::new(),
             new_parent: parent_inode,
             new_name: new_bytes.to_vec(),
-        });
-        if r.is_ok() {
-            self.touch(child);
-        }
-        r
+            mtime_unix: 0,
+        })
     }
 
     fn op_move_rename_node(
@@ -4565,6 +4572,7 @@ impl FileSystem {
             extents: Vec::new(),
             new_parent: dst_parent_inode,
             new_name: dst_bytes.to_vec(),
+            mtime_unix: 0,
         })
     }
 
@@ -4596,6 +4604,7 @@ impl FileSystem {
             extents: Vec::new(),
             new_parent: 0,
             new_name: Vec::new(),
+            mtime_unix: 0,
         })
     }
 
@@ -4613,6 +4622,7 @@ impl FileSystem {
             extents: Vec::new(),
             new_parent: 0,
             new_name: Vec::new(),
+            mtime_unix: 0,
         })
     }
 
@@ -4643,6 +4653,7 @@ impl FileSystem {
             extents: Vec::new(),
             new_parent: 0,
             new_name: Vec::new(),
+            mtime_unix: 0,
         })
     }
 
@@ -6270,7 +6281,7 @@ pub(crate) fn test_first_extent_lba(path: &str) -> Option<u64> {
 
 /// Helper: does this extent list fit one record?
 fn units_extent_fits(extents: &[Extent]) -> bool {
-    extents.len() <= MAX_RECORD_EXTENTS
+    extents.len() <= RECORD_EXTENTS_WRITE_MAX
 }
 
 // ---------------------------------------------------------------------------
@@ -7014,13 +7025,6 @@ pub fn lookup(parent_inode: u16, name: &str) -> Result<Option<u16>, FsError> {
 pub fn list_dir(parent_inode: u16, out: &mut [DirListEntry]) -> Result<usize, FsError> {
     ensure_init()?;
     FS.with_ref(|fs| fs.list_dir(parent_inode, out))
-}
-
-/// The fs clock as a write would stamp it now (`fs_clock + uptime`), without
-/// advancing it (2026-11-21, USB read-only drive): `usb_export` maps a
-/// file's `mtime_secs` to wall time as `wall_now - (clock_now - mtime)`.
-pub fn clock_now() -> u32 {
-    FS.with_ref(|fs| fs.fs_clock.saturating_add(now_secs()))
 }
 
 /// (files used, file cap, bytes used, bytes total) of the data area.

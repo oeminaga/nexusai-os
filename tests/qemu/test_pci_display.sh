@@ -1,5 +1,5 @@
 #!/bin/bash
-cd /path/to/nexusai-os
+cd "$(dirname "$0")/../.."
 
 echo "=== Building kernel with PCI virtio-gpu support ==="
 make build DISPLAY_FEATURES=display-virtio-gpu

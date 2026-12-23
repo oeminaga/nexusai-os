@@ -13,7 +13,8 @@
 //! 5.  Attach `Authorization: Bearer <token>` to all FHIR requests.
 //! ```
 //!
-//! Supported algorithm: **ES256** (P-256 ECDSA + SHA-256).
+//! Remote FHIR servers get **ES384** with a `kid` (`build_jwt_es384`).  The
+//! older builder signs **ES256** (P-256 ECDSA + SHA-256) or ML-DSA-65.
 //! Both P-256 (`p256` crate) and SHA-256 (`sha2` crate) are already present in
 //! the NexusAI OS dependency tree.  No new Cargo dependencies are required.
 //!
@@ -116,7 +117,7 @@ pub struct SmartJwtClaims<'a> {
 /// POST /token HTTP/1.1
 /// Content-Type: application/x-www-form-urlencoded
 ///
-/// grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer
+/// grant_type=client_credentials
 /// &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer
 /// &client_assertion=<JWT>
 /// &scope=system%2FObservation.write
@@ -175,6 +176,83 @@ pub(crate) fn build_jwt_assertion_with_policy(
     Ok(jwt)
 }
 
+// ── ES384 with a key id (2026-12-23) ────────────────────────────────────────
+//
+// SMART App Launch 2.x: a server must accept RS384 or ES384 and finds the
+// registered key by the header's `kid`.  The two builders above send neither,
+// so they reach no SMART server; the remote FHIR client (`med_remote_svc`)
+// uses these.  Classical by the owner's decision of 2026-12-23, for servers
+// an Admin entered only.
+
+/// The registered half of an ES384 key.
+pub struct Es384Public {
+    x: Vec<u8>,
+    y: Vec<u8>,
+    /// RFC 7638 thumbprint, base64url: the `kid`.
+    pub kid: alloc::string::String,
+}
+
+impl Es384Public {
+    pub fn of(private: &[u8; 48]) -> Result<Self, SmartError> {
+        let sk = p384::ecdsa::SigningKey::from_slice(private)
+            .map_err(|_| SmartError::InvalidPrivateKey)?;
+        let point = sk.verifying_key().to_sec1_point(false);
+        let sec1 = point.as_bytes();
+        let (Some(x), Some(y)) = (sec1.get(1..49), sec1.get(49..97)) else {
+            return Err(SmartError::InvalidPrivateKey);
+        };
+        let (x, y) = (base64url_encode(x), base64url_encode(y));
+        let mut canonical = b"{\"crv\":\"P-384\",\"kty\":\"EC\",\"x\":\"".to_vec();
+        canonical.extend_from_slice(&x);
+        canonical.extend_from_slice(b"\",\"y\":\"");
+        canonical.extend_from_slice(&y);
+        canonical.extend_from_slice(b"\"}");
+        let kid = base64url_encode(&crate::kernel::crypto::sha256(&canonical));
+        Ok(Self {
+            x,
+            y,
+            kid: alloc::string::String::from_utf8(kid).unwrap_or_default(),
+        })
+    }
+
+    /// The JWK Set a hospital registers.
+    pub fn jwks(&self) -> alloc::string::String {
+        let t = |v: &[u8]| alloc::string::String::from_utf8(v.to_vec()).unwrap_or_default();
+        alloc::format!(
+            "{{\"keys\":[{{\"kty\":\"EC\",\"crv\":\"P-384\",\"alg\":\"ES384\",\"use\":\"sig\",\"kid\":\"{}\",\"x\":\"{}\",\"y\":\"{}\"}}]}}",
+            self.kid,
+            t(&self.x),
+            t(&self.y)
+        )
+    }
+}
+
+/// A SMART Backend Services client assertion signed with ES384.
+pub fn build_jwt_es384(
+    claims: &SmartJwtClaims<'_>,
+    private: &[u8; 48],
+) -> Result<Vec<u8>, SmartError> {
+    use p384::ecdsa::signature::hazmat::PrehashSigner as _;
+    use sha2::Digest as _;
+    let public = Es384Public::of(private)?;
+    let header = alloc::format!(
+        "{{\"alg\":\"ES384\",\"typ\":\"JWT\",\"kid\":\"{}\"}}",
+        public.kid
+    );
+    let mut jwt = base64url_encode(header.as_bytes());
+    jwt.push(b'.');
+    jwt.extend_from_slice(&base64url_encode(&build_claims_json(claims)));
+    let digest: [u8; 48] = sha2::Sha384::digest(&jwt).into();
+    let sk =
+        p384::ecdsa::SigningKey::from_slice(private).map_err(|_| SmartError::InvalidPrivateKey)?;
+    let sig: p384::ecdsa::Signature = sk
+        .sign_prehash(&digest)
+        .map_err(|_| SmartError::SigningFailed)?;
+    jwt.push(b'.');
+    jwt.extend_from_slice(&base64url_encode(&sig.to_bytes()));
+    Ok(jwt)
+}
+
 /// Serialise [`SmartJwtClaims`] to a compact JSON byte vector.
 fn build_claims_json(c: &SmartJwtClaims<'_>) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::new();
@@ -222,8 +300,10 @@ pub struct SmartTokenRequest<'a> {
 pub fn build_token_request_body(assertion: &[u8], req: &SmartTokenRequest<'_>) -> Vec<u8> {
     let mut body: Vec<u8> = Vec::new();
 
-    // grant_type (fixed, RFC 7523)
-    body.extend_from_slice(b"grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer");
+    // grant_type: SMART Backend Services fixes `client_credentials`; the JWT
+    // is the CLIENT's proof, not the grant.  Until 2026-12-23 this sent
+    // RFC 7523's jwt-bearer grant, which a SMART server refuses.
+    body.extend_from_slice(b"grant_type=client_credentials");
 
     // client_assertion_type (fixed)
     body.extend_from_slice(
@@ -411,7 +491,9 @@ mod tests {
         };
         let body = build_token_request_body(assertion, &req);
         let s = core::str::from_utf8(&body).unwrap();
-        assert!(s.contains("grant_type=urn%3A"));
+        // SMART Backend Services; `jwt-bearer` is the assertion's type, not
+        // the grant (corrected 2026-12-23).
+        assert!(s.starts_with("grant_type=client_credentials&"));
         assert!(s.contains("client_assertion=hdr.clm.sig"));
         assert!(s.contains("scope=system"));
     }
@@ -487,5 +569,74 @@ mod tests {
         let legacy = build_jwt_assertion_with_policy(&claims, &key, true).unwrap();
         let es256_header = base64url_encode(b"{\"alg\":\"ES256\",\"typ\":\"JWT\"}");
         assert!(legacy.starts_with(&es256_header));
+    }
+}
+
+#[cfg(test)]
+mod es384_tests {
+    use super::*;
+
+    #[test]
+    fn es384_assertion_verifies_and_names_the_registered_key() {
+        use p384::ecdsa::signature::hazmat::PrehashVerifier as _;
+        use sha2::Digest as _;
+        let key = [7u8; 48];
+        let claims = SmartJwtClaims {
+            iss: "nexus-1",
+            sub: "nexus-1",
+            aud: "https://fhir.example/token",
+            jti: "00ff",
+            exp: 1_800_000_000,
+        };
+        let jwt = build_jwt_es384(&claims, &key).unwrap();
+        let parts: Vec<&[u8]> = jwt.split(|b| *b == b'.').collect();
+        assert_eq!(parts.len(), 3);
+        let signed = jwt.len() - parts[2].len() - 1;
+        let digest: [u8; 48] = sha2::Sha384::digest(&jwt[..signed]).into();
+        // base64url back to bytes, by search over the public alphabet.
+        let mut sig = Vec::new();
+        for q in parts[2].chunks(4) {
+            let mut v = 0u32;
+            for c in q {
+                v = (v << 6) | BASE64URL_CHARS.iter().position(|x| x == c).unwrap() as u32;
+            }
+            assert_eq!(q.len(), 4);
+            sig.extend_from_slice(&v.to_be_bytes()[1..]);
+        }
+        assert_eq!(sig.len(), 96);
+        let vk = *p384::ecdsa::SigningKey::from_slice(&key)
+            .unwrap()
+            .verifying_key();
+        let sig = p384::ecdsa::Signature::from_slice(&sig).unwrap();
+        assert!(vk.verify_prehash(&digest, &sig).is_ok());
+
+        let public = Es384Public::of(&key).unwrap();
+        assert_eq!(public.kid.len(), 43);
+        assert!(public.jwks().contains(&public.kid));
+        assert_eq!(
+            parts[0],
+            base64url_encode(
+                alloc::format!(
+                    "{{\"alg\":\"ES384\",\"typ\":\"JWT\",\"kid\":\"{}\"}}",
+                    public.kid
+                )
+                .as_bytes()
+            )
+        );
+        assert!(matches!(
+            build_jwt_es384(&claims, &[0u8; 48]),
+            Err(SmartError::InvalidPrivateKey)
+        ));
+    }
+
+    #[test]
+    fn the_token_request_uses_the_client_credentials_grant() {
+        let body = build_token_request_body(
+            b"a.b.c",
+            &SmartTokenRequest {
+                scope: "system/Patient.read",
+            },
+        );
+        assert!(body.starts_with(b"grant_type=client_credentials&client_assertion_type="));
     }
 }

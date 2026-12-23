@@ -120,3 +120,29 @@ def results():
     """The results the MLLP listener keeps (one dict per OBX of an
     ORU^R01); as census()."""
     return _kept(2)
+
+
+def remote_patients(server, **query):
+    """Ask a hospital's HL7 v2 server for patients (IHE PDQ query) over
+    mutual TLS: ``remote_patients("mpi", family="SMITH", birth="19800101")``.
+
+    Keywords: id, family, given, birth (YYYYMMDD), sex (M F O U); id or
+    family is needed.  Returns ``(patients, more)``: dicts as in
+    parse()["patient"], and True when the server has more than it sent.
+    An administrator enters the server (``medical remote add hl7``) and
+    switches remote reading on; PermissionError (OSError EPERM) otherwise and
+    always for an agent-started script.  Other failures: ValueError."""
+    import medchan
+    recs = medchan.records(medchan.proto_remote(medchan.REMOTE_HL7, server, [], query))
+    more = False
+    out = []
+    for r in recs:
+        if r["t"] == "found":
+            more = bool(r["more"])
+        elif r["t"] == "patient":
+            p = _strip(r)
+            p["other_ids"] = []
+            out.append(p)
+        elif r["t"] == "patient_other_id" and out:
+            out[-1]["other_ids"].append(_strip(r))
+    return out, more

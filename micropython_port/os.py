@@ -139,7 +139,9 @@ def makedirs(name, mode=0o777, exist_ok=False):
             raise e
 
 def urandom(n):
-    return bytes([0x42 for _ in range(n)])
+    # The kernel's generator; OSError when it has no healthy entropy source.
+    import _crypto
+    return _crypto.random_bytes(n)
 
 def rename(src, dst):
     return _os.rename(path.abspath(src), path.abspath(dst))

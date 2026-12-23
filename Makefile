@@ -4369,14 +4369,6 @@ test-medical-e2e: ## QEMU: mTLS e2e for FHIR/MLLP/DICOM/IEEE-11073 listeners fro
 	# handshakes from the host.  See tools/medical_test_env/README.md.
 	@bash tools/medical_test_env/run_e2e.sh
 
-.PHONY: test-dicom-toolkit
-test-dicom-toolkit: ## QEMU: the DICOM listener against pynetdicom (CT/MR/US in every stored syntax, >64 matches, cancel, C-GET byte for byte, worklist, refusals); pip install once, not in test-qemu-ci
-	@E2E_DICOM_TOOLKIT=1 bash tools/medical_test_env/run_e2e.sh
-
-.PHONY: test-dicom-file-limit
-test-dicom-file-limit: ## QEMU: the DICOM listener stops at 3840 of 4096 files (0xA700), the device keeps the rest for itself, freed files are usable again; not in test-qemu-ci
-	@E2E_DICOM_FILE_LIMIT=1 bash tools/medical_test_env/run_e2e.sh
-
 .PHONY: test-fhir-validator
 test-fhir-validator: ## Host: the official HL7 FHIR validator (US Core 6.1.0) over what the FHIR code serves; needs Java + network, synthetic data; not in CI
 	@$(PYTHON) tools/fhir_check/validate.py
@@ -4385,12 +4377,28 @@ test-fhir-validator: ## Host: the official HL7 FHIR validator (US Core 6.1.0) ov
 test-fhir-inferno: ## Host: nine groups of the Inferno US Core Test Kit against the FHIR code (known gaps in tools/fhir_check/inferno_known.json); needs Docker + network, about 3 min; not in CI
 	@$(PYTHON) tools/fhir_check/inferno.py
 
+.PHONY: test-smart-keycloak
+test-smart-keycloak: ## Host: access tokens from a real Keycloak (RS256 + ES384, client credentials + authorization code) against the kernel's token check; needs Docker, network once; not in CI
+	@CARGO_PROFILE_TEST_DEBUG=0 $(PYTHON) tools/fhir_check/keycloak.py
+
+.PHONY: test-dicom-file-limit
+test-dicom-file-limit: ## QEMU: the DICOM listener stops at 3840 of 4096 files (0xA700), the device keeps the rest for itself, freed files are usable again; not in test-qemu-ci
+	@E2E_DICOM_FILE_LIMIT=1 bash tools/medical_test_env/run_e2e.sh
+
+.PHONY: test-dicom-toolkit
+test-dicom-toolkit: ## QEMU: the DICOM listener against pynetdicom (CT/MR/US in every stored syntax, >64 matches, cancel, C-GET byte for byte, worklist, refusals); pip install once, not in test-qemu-ci
+	@E2E_DICOM_TOOLKIT=1 bash tools/medical_test_env/run_e2e.sh
+
 .PHONY: test-medstream
 test-medstream: ## QEMU: Python message channels on the medical listeners (mllp/ieee11073/dicom open(): held ACK, send, operator switch, agent refusal); not in test-qemu-ci
 	# Same provisioning and mTLS host clients as test-medical-e2e, with a
 	# serial FIFO so device scripts run while the host talks to the
 	# listeners.  Built with lab-no-mfa + fault-injection (test-only).
 	@E2E_MEDSTREAM=1 bash tools/medical_test_env/run_e2e.sh
+
+.PHONY: test-smart
+test-smart: ## QEMU: access tokens from a hospital's SMART server on the FHIR patient routes (signed settings file, who needs a token, refusals, key change, agent refusal, reboot); not in test-qemu-ci
+	@E2E_SMART=1 bash tools/medical_test_env/run_e2e.sh
 
 .PHONY: test-medstream-agent
 test-medstream-agent: ## QEMU: test-medstream on a device holding the vendor-signed agent permission: the agent changes the fhir switch only with an Admin sign-in; not in test-qemu-ci
@@ -4710,6 +4718,15 @@ test-display-python: ## QEMU: `display` module (size, mode generation, HDMI refu
 ## modules the docs used to promise are absent, shims that are not embedded
 ## fail to import, and cloud raises NotImplementedError instead of
 ## AttributeError (python-runtime-gui-08/v01, APPX python-runtime-gui-v02).
+.PHONY: test-python-stdlib
+test-python-stdlib: ## QEMU: math, collections, re (Ctrl-C ends a runaway match), random, binascii, hashlib, base64, audit, webhook from device Python
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py python_stdlib --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/python-stdlib-serial.log
+
 .PHONY: test-python-shim-truth
 test-python-shim-truth: ## QEMU: stdlib/shim/cloud truth of the device Python surface
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
@@ -4863,6 +4880,15 @@ test-fs-check: ## QEMU: fs check / fs repair - clean scan, a log record damaged 
 	cargo build --target $(CARGO_BUILD_TARGET) --features display-virtio-gpu,fault-injection >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py efs2_check --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/efs2-check-serial.log
 
+.PHONY: test-file-dates
+test-file-dates: ## QEMU: `ls -a` / `ls -l` show size and date, the date is saved with the file and survives a reboot, an unknown flag is refused; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	cargo build --target $(CARGO_BUILD_TARGET) --features display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py file_dates --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/file-dates-serial.log
+
 .PHONY: test-interaction-backup
 test-interaction-backup: ## QEMU: interaction log raw regions (io-log-backup) - unmarked regions never written, backup + collector rings, sealed level-3 text opened by tools/iolog_tool.py, settings, no-store flag, refill at boot; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR) $(STATE_DIR)/interaction-backup-empty
@@ -4995,6 +5021,16 @@ test-gui-templates: ## QEMU: generic GUI templates on the NXUI engine - confirm,
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py gui_templates --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-templates-serial.log
+
+test-gui-carried-key: ## QEMU: ESC / ENTER still held from the window before never closes or presses the next NXUI, gui.App or barcode.show window; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py gui_carried_key --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-carried-key-serial.log
 
 test-gui-resolutions: ## QEMU: resolution matrix — every tier mode-sets on virtio-gpu, WM demo renders at the scale-ladder tiers, frames increase, invalid modes rejected
 	@# Provisioned FS seed at build time: the default ephemeral-key build halts on the HIPAA seed gate before the CLI (same prerequisite as test-cli).
@@ -5200,6 +5236,16 @@ test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - of
 	NEXUSAI_BT_SIM_IO=1 \
 	$(MAKE) build DEV_FEATURE=bt-sim,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py bt --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
+
+.PHONY: test-medical-remote
+test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, Python, two boots; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MAKE) build DEV_FEATURE=medical-device,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_remote --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-remote-serial.log
 
 .PHONY: test-bt-host
 test-bt-host: ## Host: Bluetooth LE stack crate (crates/nxbt) - pairing methods and refusals, GATT client, Realtek patch container, USB transport framing; set RTL_BT_FW=<rtl8852bu_fw.bin> to parse the real patch file
@@ -6046,6 +6092,62 @@ test-llm-qwen3: ## QEMU/HVF: real Qwen3-4B-Instruct-2507 load, right answer, gre
 	env $$HVFX TEST_QEMU_MEM_MB=12288 NEXUSAI_LLM_QWEN3_DISK=$(QWEN3_4B_DISK) \
 		$(PYTHON) tools/qemu_harness/run_scenario.py llm_qwen3_real --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/llm-qwen3-serial.log
 
+# BitNet b1.58 2B4T (Microsoft, MIT; ternary weights, 2026-12-23), pinned to
+# one revision and by sha256.
+BITNET_2B_DIR ?= $(STATE_DIR)/models/bitnet-2b
+BITNET_2B_URL ?= https://huggingface.co/microsoft/bitnet-b1.58-2B-4T/resolve/04c3b9ad9361b824064a1f25ea60a8be9599b127
+BITNET_2B_PACK ?= $(STATE_DIR)/bitnet-2b-t2.nxllm
+BITNET_2B_DISK := $(STATE_DIR)/bitnet-2b-disk.img
+
+.PHONY: download-bitnet-2b pack-bitnet-2b test-llm-bitnet test-llm-bitnet-pool
+download-bitnet-2b: ## Download BitNet b1.58 2B4T (ternary weights, 1.2 GB, sha256-pinned)
+	@mkdir -p $(BITNET_2B_DIR)
+	@set -e; for f in config.json tokenizer.json model.safetensors; do \
+		test -f "$(BITNET_2B_DIR)/$$f" || { \
+			curl -fL --retry 3 -o "$(BITNET_2B_DIR)/$$f.part" "$(BITNET_2B_URL)/$$f"; \
+			mv "$(BITNET_2B_DIR)/$$f.part" "$(BITNET_2B_DIR)/$$f"; }; \
+	done
+	@cd $(BITNET_2B_DIR) && printf '%s  %s\n' \
+		2b43e80788972e6d53967b01ac3609d7df23cf0aabb0c866e51be694a59c1149 config.json \
+		e134af98b985517b4f068e3755ae90d4e9cd2d45d328325dc503f1c6b2d06cc7 tokenizer.json \
+		8143ae115ed6babe5e5ada8fb8c5b769d8f417802b2db042ad98b4f7ed73975b model.safetensors \
+		| shasum -a 256 -c -
+
+pack-bitnet-2b: ## Pack BitNet b1.58 2B4T as a ternary .nxllm (860 MiB, lossless layer weights)
+	@test -f "$(BITNET_2B_DIR)/model.safetensors" || { echo "pack-bitnet-2b: run 'make download-bitnet-2b' first"; exit 1; }
+	@$(PYTHON) tools/pack_llm_v2.py --config $(BITNET_2B_DIR)/config.json \
+		--tokenizer-json $(BITNET_2B_DIR)/tokenizer.json \
+		--safetensors $(BITNET_2B_DIR)/model.safetensors \
+		--family bitnet-b1.58-2b-4t --flat-out $(BITNET_2B_PACK)
+
+test-llm-bitnet: ## QEMU/HVF: real BitNet 2B (ternary) load, reference answers, greedy determinism (not in test-qemu-ci)
+	@test -f $(BITNET_2B_PACK) || { echo "test-llm-bitnet: missing $(BITNET_2B_PACK) - run 'make download-bitnet-2b pack-bitnet-2b' first"; exit 1; }
+	@mkdir -p $(STATE_DIR) $(MOE_BOOT_ROOT)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,qemu-hvf,display-virtio-gpu >/dev/null
+	@rm -f $(BITNET_2B_DISK)
+	@$(PYTHON) tools/stage_nexusai_fs_image.py \
+		--image $(BITNET_2B_DISK) --image-size 1G --region-end-lba 65535 \
+		--fs-key-persistence-strategy provisioned-hmac \
+		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
+		--source-dir $(MOE_BOOT_ROOT) --guest-dir / >/dev/null
+	@$(PYTHON) tools/append_pack_to_image.py --image $(BITNET_2B_DISK) --pack $(BITNET_2B_PACK) --start-lba 65535
+	@if [ "$$(uname -s)" = "Darwin" ] && codesign -d --entitlements :- "$$(command -v qemu-system-aarch64)" 2>&1 | grep -q com.apple.security.hypervisor; then \
+		HVFX="TEST_QEMU_CPU=host TEST_QEMU_ACCEL=hvf"; \
+	fi; \
+	env $$HVFX NEXUSAI_LLM_BITNET_DISK=$(BITNET_2B_DISK) \
+		$(PYTHON) tools/qemu_harness/run_scenario.py llm_bitnet_real --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/llm-bitnet-serial.log
+
+test-llm-bitnet-pool: ## QEMU (TCG, 8 cores): BitNet 2B with live worker cores, pooled decode == serial (slow, not in test-qemu-ci)
+	@test -f $(BITNET_2B_DISK) || { echo "test-llm-bitnet-pool: run 'make test-llm-bitnet' first (it prepares the disk)"; exit 1; }
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,qemu-hvf-smp >/dev/null
+	@NEXUSAI_LLM_BITNET_POOL=1 NEXUSAI_LLM_BITNET_DISK=$(BITNET_2B_DISK) \
+		$(PYTHON) tools/qemu_harness/run_scenario.py llm_bitnet_real --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/llm-bitnet-pool-serial.log
+
 .PHONY: test-llm-moe-stream
 test-llm-moe-stream: ## QEMU/HVF: real OLMoE pack through the BOARD path (llm-streamed-weights, windowed SD reads)
 	# 2026-11-06: the 8 GB 5B can never hold the 4.03 GiB pack (4.00 GiB
@@ -6277,7 +6379,7 @@ test-agent-loop: ## QEMU: agent loop modes, stop rules and holds without a model
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
-	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,fault-injection >/dev/null
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,medical-device,fault-injection >/dev/null
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py agent_loop --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/agent-loop-serial.log
 
@@ -7235,7 +7337,17 @@ ORANGEPI5_PLUS_FULL_FEATURES ?= $(ORANGEPI5_PLUS_FIT_FEATURES),board-local-llm
 QWEN3_SLOT_PACK ?= $(if $(wildcard $(QWEN3_4B_PACK)),$(QWEN3_4B_PACK),)
 QWEN3_BLOB_LBA ?= $(MOE_FS_BASE_LBA)
 QWEN3_PRIMARY ?= 0
-ORANGEPI5_PLUS_FS_BASE_LBA ?= $(if $(QWEN3_SLOT_PACK),$(shell echo $$(( $(MOE_FS_BASE_LBA) + 6815744 ))),$(MOE_FS_BASE_LBA))
+# BitNet b1.58 2B4T (ternary weights) as model slot 6 (2026-12-23, owner: 5
+# Plus).  Same scheme: staged when the pack exists (`make download-bitnet-2b
+# pack-bitnet-2b`), BITNET_SLOT_PACK= leaves it out.  It sits where the EFS2
+# base would be without it, and the KV region + EFS2 base move another
+# 1.25 GiB up (0.84 GiB pack + the 384 MiB KV region in front of the base).
+# With every pack staged the base is at 18 GiB: still a 32 GB card.
+# BOARD-UNVERIFIED.
+BITNET_SLOT_PACK ?= $(if $(wildcard $(BITNET_2B_PACK)),$(BITNET_2B_PACK),)
+BITNET_BLOB_LBA ?= $(if $(QWEN3_SLOT_PACK),$(shell echo $$(( $(MOE_FS_BASE_LBA) + 6815744 ))),$(MOE_FS_BASE_LBA))
+ORANGEPI5_PLUS_FS_BASE_LBA ?= $(if $(BITNET_SLOT_PACK),$(shell echo $$(( $(BITNET_BLOB_LBA) + 2621440 ))),$(BITNET_BLOB_LBA))
+ORANGEPI5_PLUS_BITNET_ENV = $(if $(BITNET_SLOT_PACK),NEXUSAI_LLM_BITNET_BLOB_LBA=$(BITNET_BLOB_LBA) NEXUSAI_FS_SD_BASE_LBA=$(ORANGEPI5_PLUS_FS_BASE_LBA))
 ORANGEPI5_PLUS_QWEN3_ENV = $(if $(QWEN3_SLOT_PACK),NEXUSAI_LLM_QWEN3_BLOB_LBA=$(QWEN3_BLOB_LBA) NEXUSAI_FS_SD_BASE_LBA=$(ORANGEPI5_PLUS_FS_BASE_LBA) NEXUSAI_LLM_BUDGET_MB=6656 $(if $(filter 1,$(QWEN3_PRIMARY)),NEXUSAI_LLM_PRIMARY_SLOT=5))
 .PHONY: image-orangepi-5-plus-full
 image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus SD card with the 5B's models (what `make flash BOARD=orangepi-5-plus` writes)
@@ -7247,6 +7359,7 @@ image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi
 	  || echo "image-orangepi-5-plus-full: WARNING Bluetooth patch not staged (offline?) - the controller will not come up"
 	$(FULL_IMAGE_KERNEL_ENV) \
 	$(ORANGEPI5_PLUS_QWEN3_ENV) \
+	$(ORANGEPI5_PLUS_BITNET_ENV) \
 	NEXUSAI_RAM_GB=$(ORANGEPI5_PLUS_RAM_GB) \
 	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FULL_FEATURES)$(BT_USB_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	PATH="$$(brew --prefix dtc 2>/dev/null)/bin:$$PATH" \
@@ -7257,14 +7370,26 @@ image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi
 	$(MAKE) --no-print-directory stage-full-model-packs FULL_PACK_IMG=$(NEXUSAI_5PLUS_FULL_IMG) FULL_PACK_TAG=image-orangepi-5-plus-full MOE_FS_BASE_LBA=$(ORANGEPI5_PLUS_FS_BASE_LBA)
 	@if [ -n "$(QWEN3_SLOT_PACK)" ]; then \
 	  q_end=$$(( $(QWEN3_BLOB_LBA) * 512 + 512 + $$(wc -c < $(QWEN3_SLOT_PACK)) )); \
-	  kv_start=$$(( ($(ORANGEPI5_PLUS_FS_BASE_LBA) - 786432) * 512 )); \
-	  if [ "$$q_end" -gt "$$kv_start" ]; then \
-	    echo "image-orangepi-5-plus-full: ERROR Qwen3 pack end $$q_end overruns the KV region at $$kv_start"; exit 1; fi; \
+	  next_start=$$(( ($(ORANGEPI5_PLUS_FS_BASE_LBA) - 786432) * 512 )); \
+	  if [ -n "$(BITNET_SLOT_PACK)" ]; then next_start=$$(( $(BITNET_BLOB_LBA) * 512 )); fi; \
+	  if [ "$$q_end" -gt "$$next_start" ]; then \
+	    echo "image-orangepi-5-plus-full: ERROR Qwen3 pack end $$q_end overruns the next region at $$next_start"; exit 1; fi; \
 	  python3 tools/append_pack_to_image.py \
 	    --image $(NEXUSAI_5PLUS_FULL_IMG) --pack $(QWEN3_SLOT_PACK) --start-lba $(QWEN3_BLOB_LBA) || exit 1; \
 	  echo "image-orangepi-5-plus-full: Qwen3-4B $(QWEN3_SLOT_PACK) @ LBA $(QWEN3_BLOB_LBA) = model slot 5 (llm model select 5)"; \
 	else \
 	  echo "image-orangepi-5-plus-full: no Qwen3-4B pack ($(QWEN3_4B_PACK) missing) - make download-qwen3-4b pack-qwen3-4b"; \
+	fi
+	@if [ -n "$(BITNET_SLOT_PACK)" ]; then \
+	  b_end=$$(( $(BITNET_BLOB_LBA) * 512 + 512 + $$(wc -c < $(BITNET_SLOT_PACK)) )); \
+	  kv_start=$$(( ($(ORANGEPI5_PLUS_FS_BASE_LBA) - 786432) * 512 )); \
+	  if [ "$$b_end" -gt "$$kv_start" ]; then \
+	    echo "image-orangepi-5-plus-full: ERROR BitNet pack end $$b_end overruns the KV region at $$kv_start"; exit 1; fi; \
+	  python3 tools/append_pack_to_image.py \
+	    --image $(NEXUSAI_5PLUS_FULL_IMG) --pack $(BITNET_SLOT_PACK) --start-lba $(BITNET_BLOB_LBA) || exit 1; \
+	  echo "image-orangepi-5-plus-full: BitNet 2B $(BITNET_SLOT_PACK) @ LBA $(BITNET_BLOB_LBA) = model slot 6 (llm model select 6)"; \
+	else \
+	  echo "image-orangepi-5-plus-full: no BitNet pack ($(BITNET_2B_PACK) missing) - make download-bitnet-2b pack-bitnet-2b"; \
 	fi
 	@echo "image-orangepi-5-plus-full: $(NEXUSAI_5PLUS_FULL_IMG)"
 	@echo "  flash with  make flash BOARD=orangepi-5-plus"

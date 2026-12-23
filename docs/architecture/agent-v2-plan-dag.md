@@ -375,7 +375,9 @@ that repeats the prompt, holds a figure no output shows, reports a failure
 that did not happen or leaves a real one out (`no summary: ...`). A yes/no
 question about something no output names gets no answer at all. The check
 does not prove meaning: a sentence without a wrong figure can still be wrong.
-With a remote model first, every request gets a summary, checked the same way.
+A request with several questions is asked one part at a time, each over the
+output of its own command (`plan_summary::question_parts`), so no part is
+merged away. With a remote model first, every request gets a summary, checked the same way.
 
 Rows are named by the rendered command, since step ids are often generated
 (`sk1s3`). A step that succeeds shows its first paragraph, at most five lines

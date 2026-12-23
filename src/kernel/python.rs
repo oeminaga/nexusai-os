@@ -1637,7 +1637,7 @@ pub(crate) mod mp_ffi {
             name: [0; 32],
             mode: 0,
             size: 0,
-            mtime_secs: 0,
+            mtime_unix: 0,
         }; MAX_RESULTS];
 
         match crate::kernel::fs::list_dir(inode, &mut entries) {
@@ -9238,6 +9238,14 @@ pub(crate) mod mp_ffi {
         crate::drivers::vga::draw_vline(x as usize, y as usize, len as usize, argb);
     }
 
+    /// `_gui.keys_at_open(any_key=False)`: a new window ignores ESC / ENTER /
+    /// SPACE (`any_key`: every key) still held from the one before
+    /// (2026-12-22).
+    #[no_mangle]
+    pub extern "C" fn nexusai_gui_keys_at_open(any_key: i32) {
+        crate::drivers::virtio_input::window_keys_at_open(any_key != 0);
+    }
+
     /// Pop the next keyboard event from the ring buffer.
     /// Writes code and pressed to out pointers. Returns 1 if an event
     /// was available, 0 if the ring is empty.
@@ -9264,7 +9272,7 @@ pub(crate) mod mp_ffi {
         // intentionally gated during it. Use the foreground variant so the
         // QEMU virtio keyboard is serviced as well as board USB HID devices.
         crate::drivers::virtio_input::poll_all_foreground_gui();
-        if let Some(ev) = crate::drivers::virtio_input::pop_key_event() {
+        if let Some(ev) = crate::drivers::virtio_input::pop_window_key_event() {
             if !out_code.is_null() {
                 *out_code = ev.code as u32;
             }
@@ -10211,6 +10219,80 @@ pub(crate) mod mp_ffi {
         let out = slice::from_raw_parts_mut(out_ptr, 32);
         out.copy_from_slice(&digest);
         0
+    }
+
+    // Streaming SHA-256 for `hashlib` (2026-12-22).  The hasher lives in a
+    // 128-byte, 8-aligned buffer inside a MicroPython object that is freed
+    // without a destructor, so it must fit there and own nothing.
+    const _: () = {
+        assert!(core::mem::size_of::<sha2::Sha256>() <= 128);
+        assert!(core::mem::align_of::<sha2::Sha256>() <= 8);
+        assert!(!core::mem::needs_drop::<sha2::Sha256>());
+    };
+
+    /// Start a hash in `state` (16 x u64, caller-owned).
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_sha256_init(state: *mut u64) {
+        use sha2::Digest;
+        // SAFETY: the C caller passes its 128-byte, 8-aligned state buffer.
+        unsafe { state.cast::<sha2::Sha256>().write(sha2::Sha256::new()) };
+    }
+
+    /// Add `len` bytes. Returns 0, or -1 on a bad pointer.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_sha256_update(
+        state: *mut u64,
+        data: *const u8,
+        len: usize,
+    ) -> i32 {
+        use sha2::Digest;
+        if (data as usize) < 0x1000 {
+            return -1;
+        }
+        // SAFETY: `state` was filled by nexusai_sha256_init (the only way to
+        // get the Python object); `data`/`len` come from the buffer protocol.
+        unsafe {
+            (*state.cast::<sha2::Sha256>()).update(slice::from_raw_parts(data, len));
+        }
+        0
+    }
+
+    /// Write the 32-byte digest of the data so far; the state stays usable.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_sha256_digest(state: *const u64, out: *mut u8) {
+        use sha2::Digest;
+        // SAFETY: as in nexusai_sha256_update; `out` is a 32-byte C array.
+        unsafe {
+            let digest = (*state.cast::<sha2::Sha256>()).clone().finalize();
+            core::ptr::copy_nonoverlapping(digest.as_ptr(), out, 32);
+        }
+    }
+
+    /// Random bytes for `os.urandom` (2026-12-22; it returned 0x42 repeated
+    /// before).  Fail closed: 0, or -1 when the entropy source is not healthy,
+    /// and then nothing is written.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_random_bytes(out: *mut u8, len: usize) -> i32 {
+        if (out as usize) < 0x1000 {
+            return -1;
+        }
+        // SAFETY: the C caller passes a buffer of `len` bytes it just allocated.
+        let buf = unsafe { slice::from_raw_parts_mut(out, len) };
+        match crate::kernel::rng::try_getrandom(buf) {
+            Ok(()) => 0,
+            Err(_) => -1,
+        }
+    }
+
+    /// Seed for the Python `random` module, which is NOT for secrets: when the
+    /// entropy source refuses, the monotonic clock is good enough.
+    #[no_mangle]
+    pub extern "C" fn nexusai_random_seed() -> u32 {
+        let mut b = [0u8; 4];
+        match crate::kernel::rng::try_getrandom(&mut b) {
+            Ok(()) => u32::from_le_bytes(b),
+            Err(_) => crate::kernel::wallclock::monotonic_ms() as u32,
+        }
     }
 
     /// Get HIPAA compliance status: () -> i32

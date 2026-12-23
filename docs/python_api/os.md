@@ -13,8 +13,7 @@ real filesystem work (stat, listdir, mkdir, rename, remove, rmdir, copy) into
 the kernel FS through the native `_os` FFI module, and layers a pure-Python
 path-handling class and a software `environ` dict on top. There are no feature
 gates; everything here works on any build with the kernel filesystem present.
-Behavior intentionally differs from CPython: `urandom` is a deterministic
-placeholder, `environ` is an in-RAM dict (no real process environment), and
+Behavior intentionally differs from CPython: `environ` is an in-RAM dict (no real process environment), and
 `chdir` only validates against the kernel FS.
 
 ## Constants and module variables
@@ -167,11 +166,10 @@ placeholder, `environ` is an in-RAM dict (no real process environment), and
   |---|---|---|---|
   | `n` | `int` | — | Number of bytes to return. |
 
-- **Returns:** `bytes` of length `n`, every byte `0x42`.
-- **Errors:** none.
-- **STUB — placeholder.** Returns a fixed `0x42` repeated; this is NOT
-  cryptographically random and must not be used for keys/nonces. (Differs
-  deliberately from CPython's OS-seeded `os.urandom`.)
+- **Returns:** `bytes` of length `n` from the kernel's random generator, the
+  one its own keys use. Suitable for keys, nonces and tokens.
+- **Errors:** `OSError` when the device has no healthy entropy source;
+  `ValueError` for a negative `n`. It never returns weaker bytes instead.
 
 ### `rename(src, dst)`
 - **Signature:** `rename(src, dst)`

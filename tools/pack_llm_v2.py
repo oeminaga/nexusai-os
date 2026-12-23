@@ -66,7 +66,9 @@ _SAFETENSORS_DTYPES = {
 }
 
 
-def load_safetensors(path: str) -> dict[str, np.ndarray]:
+def load_safetensors(path: str, raw_u8: bool = False) -> dict[str, np.ndarray]:
+    """Read every tensor as f32.  `raw_u8` leaves U8 tensors as bytes: in a
+    ternary checkpoint they are packed 2-bit codes, not numbers."""
     with open(path, "rb") as handle:
         header_len = struct.unpack("<Q", handle.read(8))[0]
         header_json = handle.read(header_len).decode("utf-8")
@@ -92,6 +94,8 @@ def load_safetensors(path: str) -> dict[str, np.ndarray]:
                 u16 = np.frombuffer(raw, dtype="<u2")
                 f32_bits = u16.astype(np.uint32) << 16
                 arr = f32_bits.view(np.float32).reshape(shape)
+            elif raw_u8 and dtype_str == "U8":
+                arr = np.frombuffer(raw, dtype=np.uint8).reshape(shape)
             else:
                 arr = np.frombuffer(raw, dtype=np_dtype).reshape(shape).astype(np.float32, copy=False)
 
@@ -121,6 +125,14 @@ QUANT_Q4_ROW32 = 1
 # Kernel: `TensorFormat::Q8_0`, `src/kernel/llm_q8.rs`.  Dense packs only.
 QUANT_DENSE_Q8 = 4
 Q8_BLOCK_SIZE = 32
+# Dense ternary (2026-12-23): body tensors are -1/0/+1 rows, 2 bits a weight,
+# with ONE f32 scale per row; embedding as in a Q8 pack.  Only for models
+# trained ternary (BitNet b1.58).  Row layout:
+#   [f32 LE scale][codes x cols/4 bytes],  w = scale * (code - 1)
+# 64 weights share 16 code bytes: weight i is in byte i % 16 at bits
+# 2 * (i // 16).  Kernel: `TensorFormat::T2`, `src/kernel/llm_ternary.rs`.
+QUANT_DENSE_T2 = 5
+T2_GROUP = 64
 Q4_BLOCK_SIZE = 32
 # Per-block on-disk size: 4-byte f32 scale prefix + 16 packed-nibble bytes.
 Q4_BLOCK_BYTES_OUT = 4 + Q4_BLOCK_SIZE // 2
@@ -258,6 +270,17 @@ ARCH_DEFAULTS: dict[str, dict[str, int]] = {
     },
 }
 
+# BitNet b1.58 2B4T (2026-12-23): the Llama block with ternary body weights,
+# squared-ReLU FFN gate, and two extra norms (`attn_sub_norm` before o_proj,
+# `ffn_sub_norm` before down_proj) packed after final_rms.  Llama 3 BPE.
+ARCH_DEFAULTS["bitnet"] = {
+    **ARCH_DEFAULTS["llama"],
+    "arch_kind": 8,          # ArchKind::BitNet
+    "act_fn": 3,             # ActFn::Relu2
+    "tokenizer_kind": 4,     # TokenizerKind::HfBpeLlama3
+    "default_tie_embeds": 1,
+}
+
 # Map HuggingFace `architectures[]` strings → our short `--arch` value.
 HF_ARCH_TO_SHORT: dict[str, str] = {
     "LlamaForCausalLM": "llama",
@@ -268,6 +291,7 @@ HF_ARCH_TO_SHORT: dict[str, str] = {
     "Qwen2ForCausalLM": "qwen2",
     "Qwen3ForCausalLM": "qwen3",
     "OlmoeForCausalLM": "olmoe",
+    "BitNetForCausalLM": "bitnet",
 }
 
 # SentencePiece tokenizer kinds (SpLlama1=1, SpLlama2=2, SpGemma=3) take the
@@ -297,7 +321,9 @@ def encode_rope_theta(rope_theta: float) -> int:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=pathlib.Path, help="Hugging Face config.json path")
-    parser.add_argument("--tokenizer-model", required=True, type=pathlib.Path, help="SentencePiece tokenizer.model path")
+    tokenizer = parser.add_mutually_exclusive_group(required=True)
+    tokenizer.add_argument("--tokenizer-model", type=pathlib.Path, help="SentencePiece tokenizer.model path")
+    tokenizer.add_argument("--tokenizer-json", type=pathlib.Path, help="Hugging Face byte-level-BPE tokenizer.json path")
     parser.add_argument("--safetensors", required=True, type=pathlib.Path, help="Single safetensors checkpoint file")
     parser.add_argument("--host-out-dir", type=pathlib.Path, help="Host directory to write manifest and shards (mutually exclusive with --flat-out)")
     parser.add_argument("--edge-dir", help="Absolute OS path where manifest and shards will live, e.g. /models/tinystories15m (sharded mode only)")
@@ -320,9 +346,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--dense-quant",
-        choices=("q4_0", "q8"),
-        default="q4_0",
-        help="Dense body-tensor quantization. 'q8' writes the 8-bit dense format (QUANT_DENSE_Q8); dense models only.",
+        choices=("q4_0", "q8", "t2"),
+        default=None,
+        help="Dense body-tensor quantization (default: t2 for bitnet, else q4_0). 't2' keeps a natively ternary checkpoint ternary (QUANT_DENSE_T2). 'q8' writes the 8-bit dense format (QUANT_DENSE_Q8); dense models only.",
     )
     args = parser.parse_args()
     if args.flat_out is None and (args.host_out_dir is None or args.edge_dir is None):
@@ -428,6 +454,55 @@ def quantize_q8_rows(matrix: np.ndarray, name: Optional[str] = None) -> bytes:
         out[r0 : r0 + n, : 4 * blocks] = scale.astype("<f4").view(np.uint8).reshape(n, 4 * blocks)
         out[r0 : r0 + n, 4 * blocks :] = q.reshape(n, cols).view(np.uint8)
     return out.tobytes(order="C")
+
+
+def unpack_bitnet_codes(packed: np.ndarray) -> np.ndarray:
+    """Hugging Face packed BitLinear weight (U8 [out/4, in]) -> codes
+    (weight + 1, in {0, 1, 2}) of shape [out, in].
+
+    Reference: `transformers/integrations/bitnet.py::unpack_weights` - two
+    bits per weight, output row `i * out/4 + r` at bits `2 * i` of byte row r.
+    """
+    packed = np.asarray(packed)
+    if packed.dtype != np.uint8 or packed.ndim != 2:
+        raise SystemExit(
+            f"expected a packed U8 [out/4, in] ternary weight, got {packed.dtype} {packed.shape}"
+        )
+    return np.concatenate([(packed >> (2 * i)) & 3 for i in range(4)], axis=0)
+
+
+def quantize_t2_rows(codes: np.ndarray, scale: float, name: Optional[str] = None) -> bytes:
+    """Pack ternary codes (weight + 1) into T2 rows that share one scale.
+
+    Lossless: the model is already ternary, nothing is rounded here.
+    """
+    label = f" ({name})" if name else ""
+    codes = np.asarray(codes, dtype=np.uint8)
+    if codes.ndim != 2:
+        raise ValueError(f"expected 2D code matrix, got shape {codes.shape}{label}")
+    rows, cols = codes.shape
+    if cols == 0 or cols % T2_GROUP != 0:
+        raise ValueError(f"T2 needs cols to be a non-zero multiple of {T2_GROUP}, got {cols}{label}")
+    if codes.max(initial=0) > 2:
+        raise ValueError(f"not a ternary weight: code 3 present{label}")
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError(f"bad ternary weight scale {scale}{label}")
+    planes = codes.reshape(rows, cols // T2_GROUP, 4, 16)
+    packed = planes[:, :, 0] | planes[:, :, 1] << 2 | planes[:, :, 2] << 4 | planes[:, :, 3] << 6
+    out = np.empty((rows, 4 + cols // 4), dtype=np.uint8)
+    out[:, :4] = np.frombuffer(np.float32(scale).astype("<f4").tobytes(), dtype=np.uint8)
+    out[:, 4:] = packed.reshape(rows, cols // 4)
+    return out.tobytes(order="C")
+
+
+def dequantize_t2_rows(buf: bytes, rows: int, cols: int) -> np.ndarray:
+    """Reference decoder for `quantize_t2_rows` (tests + kernel fixtures)."""
+    raw = np.frombuffer(buf, dtype=np.uint8).reshape(rows, 4 + cols // 4)
+    scale = raw[:, :4].copy().view("<f4")
+    body = raw[:, 4:].reshape(rows, cols // T2_GROUP, 1, 16)
+    shifts = np.array([0, 2, 4, 6], dtype=np.uint8).reshape(1, 1, 4, 1)
+    codes = ((body >> shifts) & 3).reshape(rows, cols)
+    return (codes.astype(np.float32) - 1.0) * scale
 
 
 def dequantize_q8_rows(buf: bytes, rows: int, cols: int) -> np.ndarray:
@@ -641,6 +716,44 @@ def load_tokenizer(tokenizer_path: pathlib.Path) -> tuple[list[tuple[float, byte
 # wrote that field as 0 and the kernel ignored it.
 PIECE_FLAG_SPECIAL = 0x0001
 
+def load_tokenizer_json(
+    path: pathlib.Path, vocab_size: int
+) -> tuple[list[tuple[float, bytes, int]], int, list[tuple[int, int, int, int]]]:
+    """Read a Hugging Face byte-level-BPE `tokenizer.json` (2026-12-23).
+
+    Returns `(pieces, max_piece_len, merges)` in the form the GGUF route
+    produces: piece bytes are the GPT-2 byte-alphabet strings as stored,
+    added tokens carry PIECE_FLAG_SPECIAL, ids without a token are empty
+    special pieces.
+    """
+    data = read_json(path)
+    model = data["model"]
+    if model.get("type") != "BPE":
+        raise SystemExit(f"{path}: tokenizer model is {model.get('type')!r}, need BPE")
+    pieces: list[tuple[float, bytes, int]] = [(0.0, b"", PIECE_FLAG_SPECIAL)] * vocab_size
+
+    def put(token: str, token_id: int, flags: int) -> None:
+        if not 0 <= token_id < vocab_size:
+            raise SystemExit(f"{path}: token id {token_id} outside vocab_size {vocab_size}")
+        pieces[token_id] = (0.0, token.encode("utf-8"), flags)
+
+    vocab: dict[str, int] = model["vocab"]
+    for token, token_id in vocab.items():
+        put(token, token_id, 0)
+    for added in data.get("added_tokens", ()):
+        put(added["content"], added["id"], PIECE_FLAG_SPECIAL)
+
+    merges = []
+    for rank, entry in enumerate(model["merges"]):
+        # "left right" in older files, [left, right] in newer ones.
+        left, right = entry.split(" ", 1) if isinstance(entry, str) else entry
+        try:
+            merges.append((vocab[left], vocab[right], vocab[left + right], rank))
+        except KeyError as missing:
+            raise SystemExit(f"{path}: merge {rank} names unknown piece {missing}") from None
+    return pieces, max(len(p) for _, p, _ in pieces), merges
+
+
 def encode_tokenizer_section(
     pieces: Iterable[tuple[float, bytes, int]],
     tokenizer_kind: int,
@@ -706,13 +819,19 @@ def build_pack(
     """
     if arch not in ARCH_DEFAULTS:
         raise SystemExit(f"unknown architecture: {arch}")
-    if dense_quant not in ("q4_0", "q8"):
+    if dense_quant not in ("q4_0", "q8", "t2"):
         raise ValueError(f"unknown dense_quant: {dense_quant}")
     dense_q8 = dense_quant == "q8"
+    # Ternary body: weights arrive as packed codes + `weight_scale` and are
+    # re-laid-out, never quantized.  Forcing any other format on them (or
+    # ternary on a normal checkpoint) would destroy the model.
+    dense_t2 = dense_quant == "t2"
+    if (arch == "bitnet") != dense_t2:
+        raise SystemExit(f"arch {arch!r} cannot be packed as {dense_quant!r}: bitnet <=> t2")
     # Row quantizer for every dense body tensor (and the embedding unless
     # F16 was requested): a Q8 pack keeps NOTHING at 4 bits on the logit
     # path — with tied embeddings the classifier IS the embedding.
-    quantize_dense_rows = quantize_q8_rows if dense_q8 else quantize_q4_rows
+    quantize_dense_rows = quantize_q8_rows if dense_q8 or dense_t2 else quantize_q4_rows
     arch_cfg = ARCH_DEFAULTS[arch]
 
     dim = int(config["hidden_size"])
@@ -761,8 +880,8 @@ def build_pack(
     #   down [layers*E*dim, hidden].
     num_experts = int(config.get("num_experts") or 0)
     is_moe = num_experts > 0
-    if is_moe and dense_q8:
-        raise ValueError("dense_quant='q8' is for dense models; MoE packs use --moe-expert-quant")
+    if is_moe and (dense_q8 or dense_t2):
+        raise ValueError(f"dense_quant={dense_quant!r} is for dense models; MoE packs use --moe-expert-quant")
     if is_moe and arch != "olmoe":
         raise SystemExit(f"MoE pack requested for unsupported arch {arch!r} (supported: olmoe)")
     num_experts_per_tok = int(config.get("num_experts_per_tok") or 0)
@@ -816,8 +935,27 @@ def build_pack(
                 tensors.pop(template.format(index=index), None)
         return stacked
 
-    wq = _stack_weights("model.layers.{index}.self_attn.q_proj.weight")
-    wk = _stack_weights("model.layers.{index}.self_attn.k_proj.weight")
+    def _t2_section(proj: str, rope_heads: int = 0) -> bytes:
+        """One ternary body tensor, all layers.  `rope_heads` > 0 permutes
+        the output rows like the q/k rows below."""
+        out = []
+        for index in range(layers):
+            key = f"model.layers.{index}.{proj}"
+            if f"{key}.weight" not in tensors:
+                raise SystemExit(f"missing tensor: {key}.weight")
+            codes = unpack_bitnet_codes(tensors[f"{key}.weight"])
+            scale = require_tensor(tensors, f"{key}.weight_scale")
+            if scale.size != 1:
+                raise SystemExit(f"{key}.weight_scale: expected one value, got {scale.shape}")
+            if rope_heads:
+                codes = permute_rope_rows(codes, rope_heads, head_dim)
+            out.append(quantize_t2_rows(codes, float(scale.reshape(-1)[0]), name=key))
+        return b"".join(out)
+
+    wq = wk = wv = wo = None
+    if not dense_t2:
+        wq = _stack_weights("model.layers.{index}.self_attn.q_proj.weight")
+        wk = _stack_weights("model.layers.{index}.self_attn.k_proj.weight")
     # Hugging Face Llama stores q_proj/k_proj rows in "neox" form: rotation pairs
     # are at positions (i, i + head_dim/2). The kernel's apply_rope assumes the
     # interleaved llama2.c convention (pairs at (2i, 2i+1)). Permute the output
@@ -828,10 +966,11 @@ def build_pack(
     # explicit config value when present and fall back to the equal-split
     # formula only for legacy archs that don't ship a head_dim field.
     head_dim = int(config.get("head_dim") or 0) or (dim // heads)
-    wq = permute_rope_rows(wq, heads, head_dim)
-    wk = permute_rope_rows(wk, kv_heads, head_dim)
-    wv = _stack_weights("model.layers.{index}.self_attn.v_proj.weight")
-    wo = _stack_weights("model.layers.{index}.self_attn.o_proj.weight")
+    if not dense_t2:
+        wq = permute_rope_rows(wq, heads, head_dim)
+        wk = permute_rope_rows(wk, kv_heads, head_dim)
+        wv = _stack_weights("model.layers.{index}.self_attn.v_proj.weight")
+        wo = _stack_weights("model.layers.{index}.self_attn.o_proj.weight")
     # MoE packs carry no dense FFN — router + per-expert stacks replace it.
     # The three dense FFN stacks are the largest arrays of the conversion
     # (3.6 GB each as f32 on Qwen3-4B), so they are stacked one at a time
@@ -910,7 +1049,7 @@ def build_pack(
         PACK_MAGIC,
         pack_version,
         ARCH_LLAMA,
-        QUANT_DENSE_Q8 if dense_q8 else QUANT_Q4_ROW32,
+        QUANT_DENSE_T2 if dense_t2 else (QUANT_DENSE_Q8 if dense_q8 else QUANT_Q4_ROW32),
         dim,
         hidden_dim,
         layers,
@@ -962,7 +1101,7 @@ def build_pack(
         # `token_embd.weight` as Q6_K — re-quant to Q4_0 produces ~17%
         # rel_rms drift that compounds through 26 norm-heavy layers.
         # 2 = Q8 (dense Q8 packs, 2026-11-15).
-        1 if embed_precision == "f16" else (2 if dense_q8 else 0),
+        1 if embed_precision == "f16" else (2 if dense_q8 or dense_t2 else 0),
     )
 
     # v3 model-card name section: the family string the header hash already
@@ -1095,6 +1234,19 @@ def build_pack(
         sections.append(encode_f32_array(bk.reshape(-1)))
         sections.append(encode_f32_array(bv.reshape(-1)))
 
+    # BitNet (arch_kind=8): the norm on the attention output before o_proj
+    # (layers*q_dim) and the one on the gated FFN product before down_proj
+    # (layers*hidden_dim).  Neither vector is rope-permuted: v rows are not.
+    if arch == "bitnet":
+        for template, width in (
+            ("model.layers.{index}.self_attn.attn_sub_norm.weight", heads * head_dim),
+            ("model.layers.{index}.mlp.ffn_sub_norm.weight", hidden_dim),
+        ):
+            sub_norm = stack_layer_tensors(tensors, template, layers)
+            if sub_norm.size != layers * width:
+                raise SystemExit(f"{template}: {sub_norm.size} values, expected {layers}*{width}")
+            sections.append(encode_f32_array(sub_norm.reshape(-1)))
+
     # OLMoE (arch_kind=6): per-layer QK RmsNorm weights over the FULL
     # projection vector (dim floats per layer, NOT Gemma 3's per-head
     # head_dim vectors) — llama.cpp `build_olmoe` norms Qcur/Kcur before
@@ -1163,12 +1315,27 @@ def build_pack(
             if embed_precision == "f16"
             else quantize_dense_rows(embed_tokens, name="embed_tokens")
         ),
-        quantize_dense_rows(wq,           name="wq (all layers)"),
-        quantize_dense_rows(wk,           name="wk (all layers)"),
-        quantize_dense_rows(wv,           name="wv (all layers)"),
-        quantize_dense_rows(wo,           name="wo (all layers)"),
     ])
-    if is_moe:
+    if dense_t2:
+        sections.extend([
+            _t2_section("self_attn.q_proj", heads),
+            _t2_section("self_attn.k_proj", kv_heads),
+            _t2_section("self_attn.v_proj"),
+            _t2_section("self_attn.o_proj"),
+            _t2_section("mlp.gate_proj"),
+            _t2_section("mlp.down_proj"),
+            _t2_section("mlp.up_proj"),
+        ])
+    else:
+        sections.extend([
+            quantize_dense_rows(wq,           name="wq (all layers)"),
+            quantize_dense_rows(wk,           name="wk (all layers)"),
+            quantize_dense_rows(wv,           name="wv (all layers)"),
+            quantize_dense_rows(wo,           name="wo (all layers)"),
+        ])
+    if dense_t2:
+        pass  # FFN written above, in the same w1/w2/w3 order.
+    elif is_moe:
         # MoE wire order (must match the kernel's `parse_pack` MoE branch):
         # router, gate, down, up — all Q4 row-32, layer-major/expert-minor.
         sections.extend([
@@ -1798,7 +1965,14 @@ def main() -> None:
     args = parse_args()
     config = read_json(args.config)
     arch = detect_arch(config, args.arch)
-    tensors = load_safetensors(str(args.safetensors))
+    dense_quant = args.dense_quant or ("t2" if arch == "bitnet" else "q4_0")
+    if arch == "bitnet":
+        # "bitlinear" checkpoints DIVIDE by weight_scale; this packer and the
+        # kernel implement the multiplying "autobitlinear" form only.
+        linear = (config.get("quantization_config") or {}).get("linear_class")
+        if linear != "autobitlinear":
+            raise SystemExit(f"unsupported BitNet linear_class {linear!r} (need autobitlinear)")
+    tensors = load_safetensors(str(args.safetensors), raw_u8=arch == "bitnet")
 
     total_params = sum(int(np.prod(array.shape)) for array in tensors.values())
     if total_params > args.max_params:
@@ -1806,7 +1980,13 @@ def main() -> None:
             f"checkpoint is too large for this packer target: {total_params} params > {args.max_params}"
         )
 
-    pieces, max_piece_len = load_tokenizer(args.tokenizer_model)
+    if args.tokenizer_json is not None:
+        pieces, max_piece_len, merges = load_tokenizer_json(
+            args.tokenizer_json, int(config["vocab_size"])
+        )
+    else:
+        pieces, max_piece_len = load_tokenizer(args.tokenizer_model)
+        merges = []
     pack = build_pack(
         config=config,
         tensors=tensors,
@@ -1815,7 +1995,9 @@ def main() -> None:
         arch=arch,
         tie_embeds_override=args.tie_embeds,
         family=args.family,
-        dense_quant=args.dense_quant,
+        dense_quant=dense_quant,
+        bpe_merges=merges,
+        consume_tensors=True,
     )
 
     if args.flat_out is not None:

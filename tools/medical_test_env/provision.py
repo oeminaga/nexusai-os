@@ -68,6 +68,10 @@ CLIENT_CRT = STATE_DIR / "client.crt"
 # C-FIND refusal (0124H) needs a client that may connect but may not query.
 CLIENT2_KEY = STATE_DIR / "client_noquery.key"  # PRIVATE ML-DSA-65 PKCS#8
 CLIENT2_CRT = STATE_DIR / "client_noquery.crt"
+# E2E_SMART=1 (`make test-smart`, 2026-12-23): two more clients that may read
+# patient data - the second app the hospital's settings file names, and one it
+# does not name.  client.crt is the first app.
+SMART_CLIENTS = ("smart_station", "smart_unlisted")
 PINS_BIN = STATE_DIR / "zt_client_pins.bin"
 SCOPES_BIN = STATE_DIR / "zt_cert_scopes.bin"
 SCOPES_SIG = STATE_DIR / "zt_cert_scopes.bin.sig"
@@ -219,6 +223,17 @@ def provision_keys_and_certs(regen: bool, tls_alg: str) -> None:
     cert2 = x509.load_pem_x509_certificate(CLIENT2_CRT.read_bytes())
     client2_pin = hashlib.sha256(cert2.public_bytes(serialization.Encoding.DER)).digest()
 
+    smart = os.environ.get("E2E_SMART") == "1"
+    smart_pins = []
+    for name in SMART_CLIENTS if smart else ():
+        crt = STATE_DIR / f"{name}.crt"
+        if not crt.exists():
+            make_mldsa_identity(crt.with_suffix(".key"), crt, f"NexusAI Test {name}")
+        cert3 = x509.load_pem_x509_certificate(crt.read_bytes())
+        smart_pins.append(
+            hashlib.sha256(cert3.public_bytes(serialization.Encoding.DER)).digest()
+        )
+
     if PIN_SIGNING_SEED.exists():
         pin_seed = PIN_SIGNING_SEED.read_bytes()
         if len(pin_seed) != 32:
@@ -256,9 +271,10 @@ def provision_keys_and_certs(regen: bool, tls_alg: str) -> None:
         + bytes([PIN_FORMAT_VERSION])
         + b"\x00" * 3
         + struct.pack("<Q", PIN_MONOTONIC_COUNTER)
-        + struct.pack("<I", 2)
+        + struct.pack("<I", 2 + len(smart_pins))
         + client_pin
         + client2_pin
+        + b"".join(smart_pins)
     )
     signature = pin_key.sign(body) + mldsa_sign(PIN_MLDSA_KEY, body)
     write_file_mode_600(PINS_BIN, body + signature)
@@ -268,7 +284,8 @@ def provision_keys_and_certs(regen: bool, tls_alg: str) -> None:
         client_pin
         + struct.pack(">Q", SCOPE_MASK)
         + client2_pin
-        + struct.pack(">Q", SCOPE_MASK & ~SCOPE_DICOM_QUERY & ~SCOPE_FHIR_PATIENT_READ),
+        + struct.pack(">Q", SCOPE_MASK & ~SCOPE_DICOM_QUERY & ~SCOPE_FHIR_PATIENT_READ)
+        + b"".join(p + struct.pack(">Q", SCOPE_MASK) for p in smart_pins),
     )
     sys.path.insert(0, str(REPO_ROOT / "tools"))
     import sign_config
@@ -324,6 +341,28 @@ def provision_keys_and_certs(regen: bool, tls_alg: str) -> None:
     elif agent_sig.exists():
         agent_sig.unlink()
         agent_conf.write_bytes(body)  # a removal alone does not restage the image
+
+    # E2E_SMART=1: the settings files the operator uploads one after another,
+    # each signed for the upload path.  The console copies them there.
+    lab = STAGING_DIR / "var" / "smart-lab"
+    shutil.rmtree(lab, ignore_errors=True)
+    if smart:
+        import smart_lab
+
+        lab.mkdir(parents=True)
+        rows = smart_lab.files(STATE_DIR, client_pin.hex(), smart_pins[0].hex())
+        for counter, (name, conf_body, good) in enumerate(rows, 1):
+            (lab / f"{name}.conf").write_bytes(conf_body)
+            (lab / f"{name}.sig").write_bytes(
+                sign_config.sign_detached(
+                    conf_body if good else conf_body + b" ",
+                    smart_lab.DEVICE_PATH,
+                    sign_config.ROLE_TAGS["config"],
+                    counter,
+                    pin_key,
+                    PIN_MLDSA_KEY,
+                )
+            )
 
     # E2E_DICOM_FILE_LIMIT=1: files that bring the volume near the DICOM
     # listener's file limit, so the test only stores the last ones itself.

@@ -152,7 +152,10 @@ def run(kernel, log, cpu_args):
     # cores up (2026-12-13: the view3d row bands on the pool; see below).
     smp = int(os.environ.get("GUI_TEMPLATES_SMP", "4"))
     argv = qemu_virt_argv(kernel, cpu_args=cpu_args, smp=smp, mem="2048M", extra=extra)
-    shots = os.path.join(os.path.dirname(os.path.abspath(log)), "gui-templates-shots")
+    # Named after the log, so runs side by side in one folder keep their own
+    # pictures: with one shared name a run read a file another was still
+    # writing and reported a blank window (2026-12-22).
+    shots = os.path.splitext(os.path.abspath(log))[0] + "-shots"
     os.makedirs(shots, exist_ok=True)
 
     def shot(qmp, name):

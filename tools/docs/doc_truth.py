@@ -136,7 +136,7 @@ REQUIRED_CLAIMS: list[tuple[str, str, str]] = [
     ("docs/api/README.md", r"specified but not yet served", "audit-logging-observability-03/14"),
     ("docs/api/QUICKSTART.md", r"specified but not yet served", "audit-logging-observability-03/14"),
     ("docs/MGMT_CHANNELS.md", r"specified, not served", "audit-logging-observability-03/14"),
-    ("docs/python_api/README.md", r"are \*\*not\*\* compiled in", "python-runtime-gui-08"),
+    ("docs/python_api/README.md", r"`datetime` or `threading`, raises ImportError", "python-runtime-gui-08"),
     ("docs/python_api/README.md", r"not in the device image", "APPX python-runtime-gui-v02"),
     ("docs/agent-resources/policy.md", r"There is no Python-reachable consent or step-up primitive", "agent-control-plane-17"),
     ("docs/deployment/VERIFIED_BOOT_PER_BOARD.md", r"^## Orange Pi 5B", "storage-fs-ota-20 / board-support-19"),

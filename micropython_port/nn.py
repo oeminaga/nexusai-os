@@ -35,9 +35,8 @@ class DType:
     def __repr__(self):    return "DType." + self._name
     def __str__(self):     return self._name.lower()
 
-    # NOTE: no @property decorators — this MicroPython port builds with
-    # MICROPY_PY_BUILTINS_PROPERTY=0, so `property` is not a defined name
-    # and any @property in the class body fails import with NameError.
+    # NOTE: no @property decorators — they came from a time (before
+    # 2026-12-22) when the port had no `property` at all.
     # Read the backing attributes directly (d._value / d._name).
 
 # Enumeration members

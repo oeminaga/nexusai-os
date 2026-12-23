@@ -119,6 +119,21 @@ pub fn contains_sensitive(bytes: &[u8]) -> bool {
         || contains_token(bytes, b"private_key")
 }
 
+/// Where the last `max` lines of `bytes` start.  A last line without its
+/// line end counts as one.
+pub fn tail_offset(bytes: &[u8], max: usize) -> usize {
+    if max == 0 {
+        return bytes.len();
+    }
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    body.iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, &b)| b == b'\n')
+        .nth(max - 1)
+        .map_or(0, |(at, _)| at + 1)
+}
+
 fn contains_token(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() || haystack.len() < needle.len() {
         return false;

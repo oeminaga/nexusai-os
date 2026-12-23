@@ -623,7 +623,7 @@ jwt = f"{header_b64}.{payload_b64}.{sig_b64}"
 
 # Token request body (application/x-www-form-urlencoded)
 token_body = (
-    f"grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer"
+    f"grant_type=client_credentials"
     f"&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer"
     f"&client_assertion={jwt}"
     f"&scope=system%2FObservation.write+system%2FPatient.read"

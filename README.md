@@ -69,7 +69,10 @@ Press Ctrl+C in the terminal to stop.
   encrypted storage, signed updates with rollback, and a hash-chained audit
   log.
 - **Medical protocol listeners.** FHIR, HL7 v2, DICOM and IEEE 11073 over
-  mutual TLS, for building and testing integrations.
+  mutual TLS, for building and testing integrations. The device receives,
+  finds and returns DICOM images, and can look up patients and results on a
+  hospital's FHIR and HL7 servers, read-only. FHIR reads can require a token
+  from the hospital's own SMART server.
 - **Ways to extend it.** Python apps, sandboxed Rust apps (Wasm), signed
   loadable drivers in C or Rust, workflow files, and a
   [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev)
@@ -124,6 +127,7 @@ on the console shows it). Details are in the
 | Give the agent a workflow | [Workflows](docs/development/workflows.md), [Packages](docs/development/packages.md) |
 | Connect a sensor | [Sensor developer framework](docs/development/sensor-developer-framework.md) |
 | Talk to the medical listeners | [Medical listeners](docs/development/medical-listeners.md) |
+| Read from a hospital's FHIR or HL7 server | [Reading from a hospital's servers](docs/development/medical-remote.md) |
 | Operate a device | [Handbook](HANDBOOK.md) |
 | Work on the kernel | [AGENTS.md](AGENTS.md), [Architecture](docs/architecture/system-overview.md) |
 

@@ -100,3 +100,9 @@ name = "nxgroup_frame"
 path = "fuzz_targets/nxgroup_frame.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "smart_token"
+path = "fuzz_targets/smart_token.rs"
+test = false
+doc = false

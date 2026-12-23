@@ -217,6 +217,8 @@ pub fn agent_access(verb: &str, args: &str) -> AgentAccess {
     match verb.as_str() {
         "vitals" => match first {
             "" | "status" | "show" => AgentAccess::Advisory,
+            // Naming the connected sensor reads; connecting one is a person's act.
+            "source" if second == "list" => AgentAccess::Advisory,
             "sim" | "event" | "export" => AgentAccess::Staged,
             _ => AgentAccess::Unclassified,
         },
@@ -229,9 +231,20 @@ pub fn agent_access(verb: &str, args: &str) -> AgentAccess {
         },
         "medical" => match (first, second) {
             ("" | "status", _) | ("config", "" | "show") => AgentAccess::Advisory,
-            ("config", "set" | "reset") => AgentAccess::Never,
+            // `remote`: other people's records on a hospital's server
+            // (2026-12-23).
+            ("config", "set" | "reset") | ("remote", _) => AgentAccess::Never,
+            // Protocol status (2026-12-22): listener state and counts.  Every
+            // other form (`hl7 census`, `ieee11073 measurements`, `fhir ping`)
+            // shows received patient data or talks to a peer: not here.
+            ("fhir" | "hl7" | "dicom" | "ieee11073" | "ieee", "" | "status") => {
+                AgentAccess::Advisory
+            }
             _ => AgentAccess::Unclassified,
         },
+        // Switch states only; `enable|disable` stay with the runtime table and
+        // the handler's own sign-in rule.
+        "medstream" if matches!(first, "" | "status") => AgentAccess::Advisory,
         _ => AgentAccess::Unclassified,
     }
 }

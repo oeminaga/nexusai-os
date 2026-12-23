@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Analyze the crash address 0x402F9BC8 in the kernel ELF."""
+import pathlib
 import subprocess
 import sys
 
-BINARY = "/path/to/nexusai-os/target/aarch64-unknown-none/debug/nexusai"
+BINARY = str(pathlib.Path(__file__).resolve().parents[2] / "target/aarch64-unknown-none/debug/nexusai")
 CRASH_X0 = 0x402F9BC8
 CRASH_ELR = 0x402F9BE0
 READELF = "/opt/homebrew/bin/aarch64-elf-readelf"

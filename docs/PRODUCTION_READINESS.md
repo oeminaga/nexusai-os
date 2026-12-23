@@ -58,8 +58,15 @@ must not be overclaimed:
   synthetic data over plain HTTP. Provenance, Practitioner,
   Organization, Location and Specimen are served too. The
   CapabilityStatement names the US Core server statement (owner decision,
-  2026-12-22): a self-declaration, not a certification, made although SMART
-  App Launch is not offered and a few elements have no HL7 v2 source. QEMU and host tested, board-untested. No
+  2026-12-22): a self-declaration, not a certification, made although the
+  device does not provide SMART App Launch by itself and a few elements have
+  no HL7 v2 source. Since 2026-12-23 the patient reads can also require an
+  access token from the hospital's SMART authorization server, checked on
+  every request together with the client certificate; off until an Admin
+  loads a signed settings file. Run in QEMU and, on the host, with tokens of
+  a Keycloak server; never with a hospital's server. An app on the device can
+  receive change notices (`fhir.open()`: type and id, no values); remote
+  clients get none. QEMU and host tested, board-untested. No
   write/update/delete routing, no terminology checks.
 - **HL7 v2 over MLLP/TLS (port 2575):** MSH is parsed with the declared
   delimiters and AA/AE/AR ACKs are returned. With no script attached,
@@ -68,7 +75,7 @@ must not be overclaimed:
   in-RAM rings (256 orders, 1024 results); any other type is answered AA
   "Message type not processed" and counted; a repeated control id is acknowledged and kept once. Nothing
   is persisted, nothing reaches the vitals bus or an alarm, and nothing
-  is forwarded: there is no outbound MLLP client. The console views
+  is forwarded: the only outbound HL7 message is the patient query below. The console views
   (`medical hl7 census|orders|results|clear`, sign-in required) ran in
   QEMU once, in the site recording (`make record-medical-listeners`,
   2026-12-12, lab-no-mfa build): one ADT^A01, one ORM^O01, a repeated
@@ -117,6 +124,16 @@ must not be overclaimed:
   agent has ever connected. TLS over TCP is not a standard 11073
   transport; no Bluetooth HDP exists, and USB PHDC is a host-tested
   recognition and framing leaf with no data path.
+- **Reading from a hospital's servers (outbound, since 2026-12-23):** a
+  read-only FHIR R4 client with SMART Backend Services sign-in and an HL7 v2
+  patient query (IHE PDQ) over mutual TLS. Off by default; an Admin enters
+  each server with its certificate or CA fingerprint. Classical TLS 1.3
+  certificates and key exchange are accepted on these connections only
+  (`docs/compliance/CRYPTO_MODULE_STATEMENT.md`). Tested on the host and in
+  QEMU against servers from this repository (`make test-medical-remote`);
+  never against a hospital system, not on a board. The client certificate is
+  self-signed, and with the default per-boot storage key the saved servers
+  and keys are gone after a reboot. Guide `docs/development/medical-remote.md`.
 
 These listeners inherit the same release blockers as the rest of the
 network surface — above all the external TLS/crypto audit (Blocker 1).

@@ -52,6 +52,8 @@
 | `AC-007` | Zero-trust client authorization from the signed trust bundle | A.5.15, A.8.3, A.8.5 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`tests/real_modules.rs`<br>`server/certsvc/tests/zt_clients.rs` |
 | `AC-014` | Medical listener reply policy and script access to listener messages | A.5.15, A.8.3, A.8.15 | partial | `tests/medical_gui_tests.rs`<br>`tools/medical_test_env/medstream_e2e.py`<br>`docs/superpowers/specs/2026-12-06-medical-stream-python-design.md` |
 | `AC-015` | Remote read of kept patient data over FHIR | A.5.15, A.8.3, A.8.15 | partial | `tests/kernel_unit_tests.rs`<br>`tests/medical_gui_tests.rs`<br>`tools/medical_test_env/clients.py` |
+| `AC-016` | Read-only access to a hospital's FHIR and HL7 servers | A.5.15, A.8.3, A.8.15, A.8.24 | partial | `tests/kernel_unit_tests.rs`<br>`tests/tls_client_certverify.rs`<br>`tools/qemu_harness/scenarios/medical_remote.py` |
+| `AC-017` | Access tokens from the hospital's SMART server on remote patient reads | A.5.15, A.8.3, A.8.15, A.8.24 | partial | `tests/smart_rs_tests.rs`<br>`tools/medical_test_env/smart_e2e.py`<br>`tools/fhir_check/keycloak.py` |
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | A.5.18, A.8.20 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | A.8.15, A.8.16 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |
 | `DP-003` | Source-image integrity — overlays only, never changed pixels | A.8.24 | partial | `.state/source-integrity-serial.log (QEMU transcript)` |

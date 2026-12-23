@@ -1629,6 +1629,157 @@ pub fn sensor_connect_request(prompt: &[u8]) -> bool {
                 b"setup",
             ],
         )
+        && !state_question(prompt)
+}
+
+/// A question about how things ARE, not a request to change them
+/// (2026-12-22): "are any medical devices connected" started the
+/// connect-a-device questionnaire and "is a sensor connected" the sensor
+/// wizard, both on the letters "connect".  Needs a question or show word
+/// first AND a word for a state; "can" asks what is possible, so
+/// "which sensors can be connected" is not one.
+pub fn state_question(prompt: &[u8]) -> bool {
+    const OPENERS: &[&[u8]] = &[
+        b"is", b"are", b"was", b"were", b"did", b"does", b"has", b"have", b"which", b"what",
+        b"how", b"show", b"list", b"check",
+    ];
+    const STATES: &[&[u8]] = &[
+        b"connected",
+        b"running",
+        b"listening",
+        b"online",
+        b"active",
+        b"working",
+        b"open",
+        b"switched",
+        b"arrive",
+        b"arrived",
+        b"came",
+        b"come",
+        b"received",
+        b"send",
+        b"sent",
+        b"stored",
+        b"status",
+        b"state",
+    ];
+    let mut words = prompt
+        .split(|b| !b.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let is = |w: &[u8], set: &[&[u8]]| set.iter().any(|s| w.eq_ignore_ascii_case(s));
+    if !is(first, OPENERS) {
+        return false;
+    }
+    let rest: alloc::vec::Vec<&[u8]> = words.collect();
+    if is(first, &[b"how"]) && !rest.first().is_some_and(|w| is(w, &[b"many", b"much"])) {
+        return false;
+    }
+    !rest.iter().any(|w| is(w, &[b"can", b"could", b"should"]))
+        && (rest.iter().any(|w| is(w, STATES))
+            || rest
+                .last()
+                .is_some_and(|w| is(w, &[b"on", b"off", b"up", b"down"])))
+}
+
+/// A question about this device as it is now (2026-12-22): the first word
+/// asks for a fact ("is", "did", "how many") and nothing asks how to do
+/// something, what is possible or what is good.  "what" and "which" need a
+/// state word (`state_question`) or "what did", else "what is wifi" would run
+/// a command.
+/// Only half of the evidence: the router must also know every clause
+/// (`agent_registry::question_tools`).
+pub fn device_question(prompt: &[u8]) -> bool {
+    const OPENERS: &[&[u8]] = &[
+        b"is", b"are", b"was", b"were", b"did", b"does", b"has", b"have", b"how",
+    ];
+    // Advice, possibility, or a question to the assistant itself.
+    const NOT_STATE: &[&[u8]] = &[
+        b"can",
+        b"could",
+        b"should",
+        b"would",
+        b"you",
+        b"your",
+        b"why",
+        b"mean",
+        b"better",
+        b"safe",
+        b"good",
+        b"bad",
+        b"normal",
+        b"important",
+        b"necessary",
+        b"possible",
+    ];
+    let words: alloc::vec::Vec<&[u8]> = prompt
+        .split(|b| !b.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let is = |w: &[u8], set: &[&[u8]]| set.iter().any(|s| w.eq_ignore_ascii_case(s));
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if words.len() < 3 || words.iter().any(|w| is(w, NOT_STATE)) {
+        return false;
+    }
+    // Only the planner slot's tool says "model loaded": "is a model loaded"
+    // would be answered from the wrong slot.
+    let names = |set: &[&[u8]]| words.iter().any(|w| is(w, set));
+    if names(&[b"model", b"models"]) && !names(&[b"planner"]) {
+        return false;
+    }
+    if is(first, &[b"how"]) {
+        return is(words[1], &[b"many", b"much"]);
+    }
+    is(first, OPENERS)
+        || (is(first, &[b"what"]) && is(words[1], &[b"did"]))
+        || (is(first, &[b"what", b"which"]) && state_question(prompt))
+}
+
+/// Leading flags of `ls` (2026-12-22): `Ok((details, path))`, or the flag word
+/// `ls` does not know.  `-l` and `-a` both give the detailed view: this file
+/// system has no hidden files, so `-a` alone would change nothing.  `--` ends
+/// the flags.
+pub fn ls_flags(args: &[u8]) -> Result<(bool, &[u8]), &[u8]> {
+    let mut rest = args.trim_ascii();
+    let mut details = false;
+    while rest.first() == Some(&b'-') {
+        let end = rest.iter().position(|&b| b == b' ').unwrap_or(rest.len());
+        let (flag, tail) = rest.split_at(end);
+        rest = tail.trim_ascii();
+        if flag == b"--" {
+            break;
+        }
+        if flag.len() < 2 || !flag[1..].iter().all(|b| matches!(b, b'l' | b'a')) {
+            return Err(flag);
+        }
+        details = true;
+    }
+    Ok((details, rest))
+}
+
+/// The prompt names a medical interface (FHIR, HL7, DICOM, IEEE 11073, ...).
+pub fn mentions_medical_link(prompt: &[u8]) -> bool {
+    prompt_has_any(
+        prompt,
+        &[
+            b"fhir",
+            b"hl7",
+            b"mllp",
+            b"dicom",
+            b"ieee11073",
+            b"ieee 11073",
+            b"medical device",
+            b"smart on fhir",
+            b"clinical",
+            b"pacs",
+            b"adt",
+            b"oru",
+        ],
+    )
 }
 
 /// "create a playbook for ward rounds", "write me a playbook that ..."
@@ -2017,6 +2168,16 @@ pub fn line_carries_credential(line: &[u8]) -> bool {
         && near_secret_verb(second, b"key")
         && third.len() >= 16
         && third.iter().all(u8::is_ascii_hexdigit);
+    // A patient's name or number to look up on a hospital's server, typed
+    // without the sign-in (2026-12-23): same rule, a CRC of a name and a birth
+    // date in the audit row can be guessed.
+    let remote_read = near_secret_verb(first, b"medical")
+        && near_secret_verb(second, b"remote")
+        && !equals_ascii_case(third, b"status")
+        && !equals_ascii_case(third, b"list");
+    if remote_read {
+        return true;
+    }
     let agent_remote = bounded_edit_distance_ascii(first, b"agent", 1).is_some()
         && bounded_edit_distance_ascii(second, b"remote", 1).is_some()
         && LLM_REMOTE_KEY_VERBS
@@ -2045,6 +2206,10 @@ mod remote_key_history_tests {
             "nexusos agnt remote key sk-test",
             "nexusos agents remote claude sk-test",
             "llm remote claude sk-test",
+            "medical remote read ehr Patient family=TEST birthdate=1980-01-01",
+            "Medical\tREMOTE  patient mpi id=P1",
+            "medcal remote read ehr Patient/p1",
+            "medical remtoe next ehr",
         ] {
             assert!(line_carries_credential(line.as_bytes()), "{line}");
         }
@@ -2056,6 +2221,8 @@ mod remote_key_history_tests {
             "sort the list by-name please",
             "how do I set a group key",
             "group key rotation explained",
+            "medical remote status",
+            "medical hl7 census",
             "the agent remote control is broken",
             "how does fs salvage work",
             "list files sorted by size",

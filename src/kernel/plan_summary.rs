@@ -30,7 +30,11 @@ const OUTPUTS_MAX: usize = 3072;
 /// was not cut by it.
 const SHORT_REPLY: usize = 200;
 
+/// Most answers one request gets; past it the request is asked whole.
+const PARTS_MAX: usize = 4;
+
 /// One executed step.  `output` = `None` unless the step passed and printed.
+#[derive(Clone, Copy)]
 pub struct Step<'a> {
     pub cmd: &'a str,
     pub ok: bool,
@@ -106,6 +110,55 @@ pub fn wants_answer(request: &str) -> bool {
     false
 }
 
+/// The clauses (`agent_router::split_clauses`) to answer one by one, or
+/// `None` = ask the request whole.  Asked whole, "how many packets were
+/// dropped, and what is today's date" came back as "0 packets dropped today."
+/// (QEMU 2026-12-22): two parts merged, one lost, and no figure wrong.
+/// Whole when a clause after the first question does not ask by itself ("how
+/// much ram, and storage is free") or is too short to stand alone ("why"):
+/// split, that part would go unanswered.
+#[must_use]
+pub fn question_parts<'a>(clauses: &[&'a str]) -> Option<Vec<&'a str>> {
+    if clauses.len() < 2 {
+        return None;
+    }
+    let first = clauses.iter().position(|c| wants_answer(c))?;
+    let asking = &clauses[first..];
+    let alone = |c: &&str| wants_answer(c) && c.split_whitespace().count() >= 3;
+    (asking.len() <= PARTS_MAX && asking.iter().all(alone)).then(|| asking.to_vec())
+}
+
+/// The newest run of each command, in the order of those runs: a failure
+/// the loop recovered from is not the state to report.
+#[must_use]
+pub fn latest<'a>(steps: &[Step<'a>]) -> Vec<Step<'a>> {
+    steps
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| !steps[i + 1..].iter().any(|later| later.cmd == s.cmd))
+        .map(|(_, s)| *s)
+        .collect()
+}
+
+/// The steps that ran the command `head` ("fw stats"); all of them when none
+/// did or the clause names no command.
+#[must_use]
+pub fn steps_for<'a>(head: Option<&str>, steps: &[Step<'a>]) -> Vec<Step<'a>> {
+    let own: Vec<Step<'a>> = steps
+        .iter()
+        .filter(|s| {
+            head.and_then(|h| s.cmd.strip_prefix(h))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .copied()
+        .collect();
+    if own.is_empty() {
+        steps.to_vec()
+    } else {
+        own
+    }
+}
+
 /// Is there a yes/no question about something no output names?  The model
 /// answers such a question anyway: asked "is encryption at rest active" over
 /// `SEC hipaa=no vault=initialized`, the 1.5B said "not active" (QEMU
@@ -120,7 +173,7 @@ pub fn asks_about_unshown(request: &str, steps: &[Step<'_>]) -> bool {
             s.cmd.to_ascii_lowercase().contains(&word)
                 || (s.ok
                     && s.output
-                        .is_some_and(|o| whole_lines(o).to_ascii_lowercase().contains(&word)))
+                        .is_some_and(|o| usable(o).to_ascii_lowercase().contains(&word)))
         })
     };
     let mut first = true;
@@ -150,13 +203,27 @@ fn whole_lines(output: &str) -> &str {
     }
 }
 
+/// The part of an output an answer may rest on.  When the first line says
+/// the value is not set, that line is the whole result: `date` without a
+/// clock goes on with the build time, and the model gave it as today's date
+/// (board 2026-12-22).  [`check`] then refuses any figure from the rest.
+fn usable(output: &str) -> &str {
+    let text = whole_lines(output);
+    let first = text.trim_start().lines().next().unwrap_or("");
+    if first.contains(": not set") {
+        first
+    } else {
+        text
+    }
+}
+
 /// Render [`TEMPLATE`].  The caller passes text already neutralized for a
 /// model (`agent_loop::neutralize`).
 pub fn build_prompt(request: &str, steps: &[Step<'_>], out: &mut String) {
     let mut outputs = String::new();
     for s in steps {
         let body = match (s.ok, s.output) {
-            (true, Some(text)) => whole_lines(text),
+            (true, Some(text)) => usable(text),
             (true, None) => "(this command printed nothing)",
             (false, _) => "(this command failed: no result)",
         };
@@ -282,7 +349,7 @@ pub fn check<'a>(
     let shown: Vec<&str> = steps
         .iter()
         .filter(|s| s.ok)
-        .filter_map(|s| s.output.map(whole_lines))
+        .filter_map(|s| s.output.map(usable))
         .collect();
     let known = |n: &str| {
         shown

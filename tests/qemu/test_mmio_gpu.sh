@@ -1,5 +1,5 @@
 #!/bin/bash
-cd /path/to/nexusai-os
+cd "$(dirname "$0")/../.."
 
 echo "=== Testing virtio-gpu with MMIO transport (virtio-gpu-device) ==="
 echo "This uses the simpler MMIO transport instead of PCI"

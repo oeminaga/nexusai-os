@@ -1,0 +1,19 @@
+{
+  "name": "medstream_status",
+  "description": "Medical channel switches.",
+  "parameters": {},
+  "cli_template": "medstream status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show the medical channel switches",
+    "is remote reading of patient data switched on",
+    "which medical message channels are on"
+  ],
+  "tags": [
+    "medical",
+    "medstream",
+    "channels"
+  ],
+  "aliases": []
+}

@@ -68,7 +68,10 @@ def draw(fmt, data, x, y, w, h):
 def show(fmt, data, caption=None, wait=True):
     """Fill the screen with the symbol (and an optional caption) on white.
     With wait=True, block until ESC (or any key) and return; the caller
-    redraws its own screen afterwards."""
+    redraws its own screen afterwards.  A key already down when it opens
+    does not count until it is let go and pressed again (2026-12-22)."""
+    if wait:
+        _gui.keys_at_open(True)
     sw = _gui.screen_w()
     sh = _gui.screen_h()
     _gui.begin_frame()

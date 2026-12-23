@@ -38,7 +38,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Log macOS serial UART output, including arbitrary baud rates.")
     parser.add_argument("--port", default="/dev/cu.usbserial-0001")
     parser.add_argument("--baud", type=int, default=1500000)
-    parser.add_argument("--log", default="/path/to/nexusai-os/.state/uart/uart.log")
+    parser.add_argument("--log", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".state/uart/uart.log"))
     args = parser.parse_args()
 
     os.makedirs(os.path.dirname(args.log), exist_ok=True)

@@ -63,33 +63,31 @@ private state.
 
 ### 1.2 Available modules
 
-The MicroPython runtime ships with a substantial set of frozen
-kernel-FFI modules.  Import them as you would any standard module:
+Import the names in this table. [`docs/python_api/`](../python_api/README.md)
+has the full list and a page for each.
 
 | Import | Purpose |
 |--------|---------|
-| `_os` | File read/write (`read_text`, `write_text`, `open`), dir listing, stat, mkdir, rename, copy, remove |
-| `_audit` | Audit log bridge: `log` (accepts the agent tool action names only, any other name is ignored), `count`, `export` |
-| `_crypto` | SHA-256 (`_crypto.sha256`) |
-| `_llm` | Local + remote inference (`_llm.chat(prompt)`) |
-| `_net` | Device IP address (`_net.ip_address`); sockets and HTTP are the `socket` / `requests` shims |
-| `_webhook` | TLS-1.3 HMAC-signed webhooks |
-| `_agent` | Agent bridge (`run`, `ask`, `can_manage`); the tool builder is the `agent_os` shim |
-| `_camera` | V4L2-style frame capture |
-| `_gui` | Window manager + widgets (when display is up) |
-| `_npaccel` | NPU-accelerated NumPy ops |
-| `onnx` | ONNX model load + run |
-| `_medimg` | Medical-image pipeline (DICOM, CT/MRI) |
-| `_fhir` | FHIR R4 JSON helpers |
-| `_hl7` | HL7 v2.5.1 ORU^R01 message builder |
-| `_mllp` | MLLP framing for HL7 |
-| `_dicom` | DICOM parser/serialiser |
-| `_ieee11073` | IEEE 11073 medical-device data exchange |
-| `_smart_auth` | SMART-on-FHIR OAuth2 client |
-| `_time` | Monotonic + wall-clock time |
-| `_wlan` | Wi-Fi association control |
+| `os`, `open()` | Files: read, write, list, stat, mkdir, rename, copy, remove |
+| `time` | Wall-clock and monotonic time |
+| `json`, `struct`, `math`, `re`, `random`, `collections`, `io`, `binascii`, `array`, `gc`, `sys` | [Built-in standard modules](../python_api/stdlib.md), smaller than in CPython |
+| `hashlib`, `base64` | SHA-256; base64 text |
+| `gui`, `ui` | Windows and widgets |
+| `camera`, `cv2` | Camera frames |
+| `agent_os` | Ask the model, run the agent, build tools |
+| `numpy`, `nn` | Arrays; ONNX and NXGraph models |
+| `socket`, `requests`, `webhook`, `wlan` | Sockets (inside the device only), HTTP request objects (offline stub), signed webhooks, Wi-Fi |
+| `fhir`, `hl7`, `mllp`, `dicom`, `ieee11073`, `smart_auth`, `medimage` | Medical formats and protocols |
+| `audit` | Audit log: count, export, agent actions |
 
-Standard MicroPython modules compiled into this port: `gc` and `sys` only. `json`, `struct`, `re`, `math`, `random`, `hashlib`, `base64` and `io` are not available (see docs/python_api/README.md).
+#### Internal modules
+
+A name that starts with `_` is the internal layer a module above is built on:
+`_os` under `os`, `_gui` under `gui`, `_crypto` under `hashlib`. It can be
+imported, but it often reports an error by its return value and may change
+with the kernel. The underscore is not a permission: the kernel makes the same
+checks either way. The exported names are listed in
+[`docs/agent-resources/kernel-api.md`](../agent-resources/kernel-api.md).
 
 The full FFI surface (492 `nexusai_*` entry points in `python.rs` as of
 2026-12-13; it was 327 on 2026-05-09) is
@@ -121,21 +119,21 @@ returns the result or returns `-1` / `False` and audit-logs a
 
 ```python
 # A minimal sandbox app.  Prints a greeting via the sandbox stdout
-# (UART) and persists a counter to the app's private folder.  `json`
-# is not compiled into this port, so the counter is stored as plain
-# text.
-import _os
+# (UART) and persists a counter to the app's private folder.
+import json
 
-STATE_PATH = "/sandbox/hello/counter.txt"
+STATE_PATH = "/sandbox/hello/state.json"
 
 def load_count():
     try:
-        return int(_os.read_text(STATE_PATH))
+        with open(STATE_PATH) as f:
+            return json.loads(f.read())["count"]
     except Exception:
         return 0
 
 def save_count(n):
-    _os.write_text(STATE_PATH, str(n))
+    with open(STATE_PATH, "w") as f:
+        f.write(json.dumps({"count": n}))
 
 def main():
     n = load_count() + 1
@@ -152,9 +150,9 @@ programs written against the current API.
 ### 1.5 Realistic example: a clinical-note summariser
 
 > **This listing is a design sketch, not runnable code.** Several calls in it
-> do not exist in the current port: `json` is not compiled in, `_os` has
+> do not exist in the current port: `_os` has
 > `read_text` / `write_text` (not `read_file` / `write_file`), `_crypto` has
-> only `sha256`, `_fhir` has `build_observation` / `build_bundle`, `_hl7` has
+> only `sha256`, `sha256_new` and `random_bytes`, `_fhir` has `build_observation` / `build_bundle`, `_hl7` has
 > `build_oru_r01`, and `_webhook` has `register` / `send` (no `deliver`). Take
 > the real names and parameters from [`docs/python_api/`](../python_api/README.md).
 
@@ -180,6 +178,7 @@ import _crypto
 import _fhir
 import _hl7
 import _webhook
+import binascii
 import json
 import time
 
@@ -195,7 +194,7 @@ SYSTEM_PROMPT = (
 
 
 def summarise(note_text):
-    fp = _crypto.crc32(note_text.encode())
+    fp = binascii.crc32(note_text.encode())
     _audit.log("note_summarise_request", "Success", fp)
     summary = _llm.chat(system=SYSTEM_PROMPT, user=note_text, max_tokens=512)
     if not summary:
@@ -372,7 +371,7 @@ class HelloTests(unittest.TestCase):
         sys.modules["_os"].files = {}
         hello.main()
         # Counter persisted.
-        self.assertEqual(sys.modules["_os"].files["/sandbox/hello/counter.txt"], "1")
+        self.assertEqual(sys.modules["_os"].files["/sandbox/hello/state.json"], "1")
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,8 @@
 Only the groups for what the device serves are judged: the CapabilityStatement,
 Patient, Encounter, Laboratory Result Observation, ServiceRequest,
 Organization, Practitioner, Provenance and Specimen.  The other US Core
-profiles are not served; SMART app launch and granular scopes are NOT run, so
+profiles are not served; the SMART app launch and granular scope groups are NOT run (they
+cannot present a client certificate; `make test-smart` covers the tokens), so
 a clean result here is not a certification.
 
 Known gaps are listed in `inferno_known.json` with a reason each.  Exit 1 on

@@ -395,6 +395,9 @@ pub fn load(src: &str, native_draw: bool) -> Result<u32, String> {
         live_seen: (false, 0),
         live_retry_ms: None,
     };
+    // An ESC / ENTER still down from the screen before is not for this window
+    // (2026-12-22); `nexusai_gui_pop_key` drops it.
+    crate::drivers::virtio_input::window_keys_at_open(false);
     let mut guard = ENGINES.lock();
     let h = guard.get_or_insert_with(Slots::new).insert(engine);
     OPEN_WINDOWS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);

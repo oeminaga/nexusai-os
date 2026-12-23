@@ -674,6 +674,17 @@ pub fn metadata_to_model_arch(md: &GgufMetadata) -> ModelArch {
                 0_u32,           // ...and attn_softcap (QK-norm replaces it)
                 1_u32,
             ),
+            // Unreachable: "bitnet" is not an allowed on-device GGUF arch
+            // (packed host-side by `tools/pack_llm_v2.py`).
+            ArchKind::BitNet => (
+                ActFn::Relu2,
+                NormKind::Rmsnorm,
+                0_u32,
+                0_u32,
+                0_u32,
+                0_u32,
+                1_u32,
+            ),
             // Unreachable: `parse_metadata`'s ALLOWED_ARCHES rejects "olmoe"
             // — MoE GGUF conversion is host-side only (`tools/gguf_to_nxllm.py`).
             ArchKind::Olmoe => (

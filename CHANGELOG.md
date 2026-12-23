@@ -36,6 +36,37 @@ Release gate open — see docs/PRODUCTION_READINESS.md.
   one. It now runs as a command or is refused. A question that quotes `--by`
   followed by more words is refused too.
 
+### Added — access tokens from a hospital's SMART server (2026-12-23)
+- The FHIR patient routes can require an access token from the hospital's
+  SMART authorization server besides the client certificate. Off until an
+  Admin loads a signed settings file (`medstream smart load`) and runs
+  `medstream enable smart`; `smart-only` closes certificate-only access.
+  Guide: docs/development/medical-listeners.md.
+- On a boot whose volume did not mount, remote patient reads now answer 503
+  until the volume mounts or an Admin runs `medstream smart remove`, also on
+  a device that never used SMART.
+- **Upgrade note.** `/etc/agentic/medical/medstream.conf` gains the lines
+  `smart=` and `smart_only=` the next time a `medstream` switch is changed.
+  An older release refuses that file and starts with every `medstream`
+  switch off: after a rollback, switch the listeners you need on again.
+
+### Added — medical protocols and models (2026-12-22 and 2026-12-23)
+Host and QEMU evidence only; nothing here ran on a board.
+- FHIR: the kept patient data is checked with the HL7 validator (US Core
+  6.1.0) and nine Inferno groups; Provenance, Practitioner, Organization,
+  Location and Specimen are served. `fhir.open()` tells an app on the device
+  which kept resources changed, `fhir.kept()` reads them.
+- DICOM: storage of 34 image classes, JPEG-LS and JPEG 2000 objects kept
+  without a decoder, C-GET behind its own switch (`medstream enable
+  dicom-get`), no limit on C-FIND matches, and exam reports (MPPS) shown next
+  to the HL7 order.
+- HL7: the census and orders hold 256 entries each and results 1024; a type
+  that is not processed is answered AA "Message type not processed".
+- Reading from a hospital's FHIR and HL7 servers, read-only (`medical
+  remote`). Guide: docs/development/medical-remote.md.
+- Ternary (-1/0/+1) models, BitNet b1.58 2B4T first; CPU only, in no board
+  image. See docs/architecture/llm-runtime.md.
+
 ### Added — `fs salvage` (2026-11-27)
 - A degraded boot whose EFS2 mount failed at `log-replay` (a lost record in
   the middle of the log) or `migration` can read the committed prefix back

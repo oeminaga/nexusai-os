@@ -1581,6 +1581,202 @@ pub fn parse(msg: &[u8]) -> Result<Option<Typed>, Hl7MsgError> {
     }))
 }
 
+// ── Answer to a patient query (2026-12-23) ──────────────────────────────────
+
+/// Patients taken from one RSP^K22.
+pub const MAX_FOUND: usize = 16;
+
+#[derive(Debug, Default)]
+pub struct Found {
+    pub patients: Vec<Patient>,
+    /// The server holds more than it sent, or more than was kept.
+    pub more: bool,
+}
+
+/// Read the answer to a QBP^Q22 sent with control id and query tag `asked`
+/// (`med_remote::pdq_query`) and the query's `params`.  An answer to another
+/// query, a refusal, a "not found" that carries patients and a patient who is
+/// not the one asked for (a server that ignored a query field) are all
+/// errors: a wrong patient list is worse than none.
+pub fn parse_rsp_k22(
+    msg: &[u8],
+    asked: &[u8],
+    params: &[(&str, &str)],
+) -> Result<Found, Hl7MsgError> {
+    let d = delims(msg)?;
+    let mut segs = segments(msg);
+    let msh9 = nth(segs.next().unwrap_or(&[]), d.field, 8);
+    if nth(msh9, d.comp, 0) != b"RSP" || nth(msh9, d.comp, 1) != b"K22" {
+        return Err(Hl7MsgError::BadValue);
+    }
+    let mut found = Found::default();
+    let (mut acked, mut status) = (false, None);
+    for (i, seg) in segs.enumerate() {
+        if i >= MAX_SEGMENTS {
+            return Err(Hl7MsgError::TooManySegments);
+        }
+        let f = |n: usize| nth(seg, d.field, n);
+        match f(0) {
+            b"MSA" => {
+                if f(1) != b"AA" || f(2) != asked {
+                    return Err(Hl7MsgError::BadValue);
+                }
+                acked = true;
+            }
+            b"QAK" => {
+                if f(1) != asked {
+                    return Err(Hl7MsgError::BadValue);
+                }
+                status = Some(f(2) == b"OK");
+                if !matches!(f(2), b"OK" | b"NF") {
+                    return Err(Hl7MsgError::BadValue);
+                }
+                // QAK-6, hits remaining.
+                found.more |= f(6).iter().any(|b| (b'1'..=b'9').contains(b));
+            }
+            b"DSC" => found.more |= !f(1).is_empty(),
+            b"PID" => {
+                if !acked || status != Some(true) {
+                    return Err(Hl7MsgError::BadValue);
+                }
+                let s = Seg::new(seg, d)?;
+                if !is_asked_for(&s, params)? {
+                    return Err(Hl7MsgError::BadValue);
+                }
+                if found.patients.len() >= MAX_FOUND {
+                    found.more = true;
+                    continue;
+                }
+                let p = parse_patient(&s)?;
+                found
+                    .patients
+                    .try_reserve(1)
+                    .map_err(|_| Hl7MsgError::Oom)?;
+                found.patients.push(p);
+            }
+            _ => {}
+        }
+    }
+    if !acked || status.is_none() {
+        return Err(Hl7MsgError::MissingSegment);
+    }
+    Ok(found)
+}
+
+/// Does this PID fit the query's id, birth date and sex?  All of PID-3 is
+/// looked at, not only the ids that are kept.  Names are not compared: a
+/// server may match them by sound or in another case.
+fn is_asked_for(s: &Seg<'_>, params: &[(&str, &str)]) -> Result<bool, Hl7MsgError> {
+    for &(k, want) in params {
+        let ok = match k {
+            "id" => s.reps(3)?.any(|r| {
+                let id: Txt<128> = s.keep(s.comp(r, 1));
+                id.show().trim().eq_ignore_ascii_case(want.trim())
+            }),
+            // Not sent is not different; a date may be sent in part.
+            "birth" => {
+                let have = s.comp(s.first(7), 1);
+                let n = have.len().min(want.len());
+                have.get(..n) == want.as_bytes().get(..n)
+            }
+            "sex" => {
+                let have = s.comp(s.first(8), 1);
+                have.is_empty() || have.eq_ignore_ascii_case(want.as_bytes())
+            }
+            _ => true,
+        };
+        if !ok {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod rsp_tests {
+    use super::*;
+
+    fn rsp(body: &str) -> Vec<u8> {
+        format!("MSH|^~\\&|MPI|H|NEXUSAI|DEVICE|20261223||RSP^K22^RSP_K21|S1|P|2.5\r{body}")
+            .into_bytes()
+    }
+
+    const HEAD: &str = "MSA|AA|C1\rQAK|C1|OK||3|2|1\rQPD|IHE PDQ Query|C1|\r";
+
+    #[test]
+    fn found_patients_are_read_and_more_is_said() {
+        let m = rsp(&format!(
+            "{HEAD}PID|1||P1^^^H^MR||SMITH^ANN||19800101|F\rPID|2||P2^^^H^MR||SMITH^BO\r"
+        ));
+        let f = parse_rsp_k22(&m, b"C1", &[]).unwrap();
+        assert_eq!(f.patients.len(), 2);
+        assert_eq!(f.patients[0].given.show(), "ANN");
+        assert!(f.more);
+        let none = parse_rsp_k22(&rsp("MSA|AA|C1\rQAK|C1|NF\r"), b"C1", &[]).unwrap();
+        assert!(none.patients.is_empty() && !none.more);
+        let mut many = String::from(HEAD);
+        for i in 0..20 {
+            many.push_str(&format!("PID|{i}||P{i}\r"));
+        }
+        assert_eq!(
+            parse_rsp_k22(&rsp(&many), b"C1", &[])
+                .unwrap()
+                .patients
+                .len(),
+            MAX_FOUND
+        );
+    }
+
+    #[test]
+    fn another_querys_answer_and_refusals_give_no_patient() {
+        let pid = "PID|1||P1\r";
+        for body in [
+            format!("MSA|AA|C2\rQAK|C1|OK\r{pid}"),
+            format!("MSA|AA|C1\rQAK|C2|OK\r{pid}"),
+            format!("MSA|AE|C1\rQAK|C1|AE\r{pid}"),
+            format!("MSA|AA|C1\rQAK|C1|NF\r{pid}"),
+            format!("{pid}MSA|AA|C1\rQAK|C1|OK\r"),
+            format!("MSA|AA|C1\r{pid}"),
+            String::from("MSA|AA|C1\r"),
+            String::from("QAK|C1|OK\r"),
+            format!("{HEAD}PID|1||\r"),
+        ] {
+            assert!(parse_rsp_k22(&rsp(&body), b"C1", &[]).is_err(), "{body}");
+        }
+        let adt = String::from_utf8(rsp(HEAD))
+            .unwrap()
+            .replace("RSP^K22", "ADT^A01");
+        assert!(parse_rsp_k22(adt.as_bytes(), b"C1", &[]).is_err());
+    }
+
+    #[test]
+    fn a_patient_who_was_not_asked_for_refuses_the_answer() {
+        let ids: Vec<String> = (0..12).map(|i| format!("X{i}^^^H")).collect();
+        let m = rsp(&format!(
+            "{HEAD}PID|1||{}~P1^^^H||SMITH^ANN||198001010830|F\rPID|2||P1||SMITH\r",
+            ids.join("~")
+        ));
+        let ask = |p: &[(&str, &str)]| parse_rsp_k22(&m, b"C1", p).map(|f| f.patients.len());
+        for p in [
+            ("id", "P1"),
+            ("id", "p1"),
+            ("birth", "19800101"),
+            ("sex", "F"),
+        ] {
+            assert_eq!(ask(&[p]).ok(), Some(2), "{p:?}");
+        }
+        assert_eq!(ask(&[("family", "OTHER")]).ok(), Some(2));
+        for p in [
+            ("id", "P2"),
+            ("id", "X0"),
+            ("birth", "19800102"),
+            ("sex", "M"),
+        ] {
+            assert!(ask(&[p]).is_err(), "{p:?}");
+        }
+    }
+}
+
 // ── Tests (host-target only; mounted by tests/kernel_unit_tests.rs) ─────────
 
 #[cfg(test)]

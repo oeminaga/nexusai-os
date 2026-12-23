@@ -74,14 +74,15 @@ pub const AUTOBOOT_MODEL_PATH: &str = llm_engine::BOARD_DISK_BLOB_PATH;
 // and `llm model select 4` was refused: 4.3 GB staged, unreachable (5 Plus
 // board 2026-12-17).  main.rs asserts the cap covers slot 4.
 // Slot 5 (2026-12-19): the Qwen3-4B pack of the Orange Pi 5 Plus full card.
-pub const MAX_MODEL_SLOTS: usize = 6;
+// Slot 6 (2026-12-23): the BitNet 2B ternary pack of the same card.
+pub const MAX_MODEL_SLOTS: usize = 7;
 
 const MAX_MODEL_PATH_BYTES: usize = 160;
 const CONFIG_READ_MAX: usize = 512;
 // Holds a registry of MAX_MODEL_SLOTS entries at the longest path
-// (6 x ~181 B + header lines); 768 only fit four, and a file that outgrows
+// (7 x ~181 B + header lines); 768 only fit four, and a file that outgrows
 // the buffer fails to load (BufferTooSmall) rather than truncating.
-const REGISTRY_READ_MAX: usize = 1280;
+const REGISTRY_READ_MAX: usize = 1536;
 const UNSELECTED_SLOT: u8 = u8::MAX;
 
 const FEATURE_AVAILABLE: bool = cfg!(feature = "llm-runtime");

@@ -64,7 +64,7 @@ class EmbeddedModuleTable(unittest.TestCase):
         gen = (MP / "gen_headers.py").read_text()
         c_src = (MP / "nexusai_mp.c").read_text()
         embedded = set(re.findall(r"\('[\w.]+\.py',\s*'(\w+)'\)", gen))
-        table = set(re.findall(r'VMOD\("\w+",\s*(\w+)\)', c_src))
+        table = set(re.findall(r'VMOD(?:_FS_FIRST)?\("\w+",\s*(\w+)\)', c_src))
         self.assertTrue(embedded, "parsed no MODULES from gen_headers.py")
         self.assertEqual(embedded - table, set(),
                          "embedded but not importable (missing from VMODS)")

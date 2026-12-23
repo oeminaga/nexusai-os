@@ -1409,6 +1409,78 @@ fn client_auth_echoes_request_context() {
     run.assert_app_data_roundtrip();
 }
 
+/// A remote medical server's policy (2026-12-23): its own trust decision and
+/// its own key.
+fn peer_policy(decision: kernel::server_pin::PinDecision) -> tls_client::PeerPolicy {
+    tls_client::PeerPolicy {
+        authenticate: Box::new(move |_, _| decision),
+        identity: Some((
+            kernel::identity_material::IdentityKey::P256 {
+                scalar: CLIENT_P256_SCALAR,
+            },
+            CLIENT_P256_CERT.to_vec(),
+        )),
+        alpn_http: false,
+    }
+}
+
+#[test]
+fn only_a_peer_policy_offers_classical_and_hybrid_stays_first() {
+    let offered = |s: &mut TlsClientSession| {
+        let (_, exts) = parse_client_hello(&s.test_build_client_hello(&[0x42; 32], &[0x24; 32]));
+        let ext = |t: u16| exts.iter().find(|(x, _)| *x == t).map(|(_, b)| b.clone());
+        let list = |b: Vec<u8>| -> Vec<u16> {
+            b[2..]
+                .chunks(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .filter(|v| !is_grease(*v))
+                .collect()
+        };
+        (
+            list(ext(0x000A).unwrap()),
+            list(ext(0x000D).unwrap()),
+            ext(0x0010).is_some(),
+        )
+    };
+    let mut plain = TlsClientSession::new();
+    plain.set_server_name(b"example.com");
+    assert_eq!(offered(&mut plain), (vec![0x11EC], vec![0x0905], true));
+    let mut peer = TlsClientSession::new();
+    peer.set_server_name(b"example.com");
+    peer.set_peer_policy(peer_policy(kernel::server_pin::PinDecision::Allow));
+    let (groups, algs, alpn) = offered(&mut peer);
+    assert_eq!(groups[0], 0x11EC, "hybrid first: {groups:04x?}");
+    assert!(groups.contains(&0x001D), "{groups:04x?}");
+    // ECDSA P-256 and RSA-PSS, never SHA-1 or PKCS#1 with SHA-1.
+    assert!(
+        algs.contains(&0x0403) && algs.contains(&0x0804),
+        "{algs:04x?}"
+    );
+    assert!(
+        !algs.contains(&0x0201) && !algs.contains(&0x0203),
+        "{algs:04x?}"
+    );
+    assert!(!alpn, "MLLP has no ALPN name");
+}
+
+#[test]
+fn a_peer_policy_shows_its_own_key_never_the_boards() {
+    install_mldsa65();
+    let asks = CertReq {
+        context: Vec::new(),
+        sig_algs: vec![[0x09, 0x05], [0x04, 0x03]],
+    };
+    let mut s = opted_in();
+    s.set_peer_policy(peer_policy(kernel::server_pin::PinDecision::Allow));
+    let mut run = scripted::run(s, Some(&asks), None);
+    let (_, certs) = parse_certificate(&run.client_msgs[0].1);
+    assert_eq!(certs, vec![CLIENT_P256_CERT.to_vec()]);
+    assert_eq!(&run.client_msgs[1].1[..2], &[0x04, 0x03]);
+    run.assert_client_finished();
+    run.assert_app_data_roundtrip();
+    assert_eq!(kernel::device_identity::calls(), (0, 0), "board key unused");
+}
+
 #[test]
 fn client_auth_empty_list_when_not_opted_in() {
     // Privacy (plan Global Constraints): a server that asks gets an EMPTY

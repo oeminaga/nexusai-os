@@ -60,6 +60,15 @@ PATHS = [
     "/var/log/does-not-exist.log",
 ]
 WORDS = ["status", "guidelines", "hypertension", "firewall", "demo", "stop", "xyzzy"]
+# 2026-12-22: the vitals tools only ever got PATHS / WORDS, so the shipped
+# prior learned "vitals_show never works" (0 of 118) and the pre-run check
+# held every signal read.  Mostly valid values, with some unknown ones.
+TOOL_ARGS = {
+    "vitals_show": ["hr", "spo2", "nibp", "abp", "etco2", "heart rate", "blood pressure", "temp_core", "rr", "xyzzy"],
+    "vitals_sim": ["start icu", "start normal", "start hypotension", "start lead_off", "start demo", "stop",
+                   "stop", "start the ward patient", "start icu bed=2", "start xyzzy"],
+    "vitals_export": ["case_{n}", "case_{n}", "case_{n}", "Not A Name"],
+}
 HOSTS = ["10.0.2.2", "10.0.2.2 80", "192.0.2.1", "192.0.2.1 443"]
 
 
@@ -78,6 +87,8 @@ def load_tools() -> list[dict]:
 def arg_for(tool: dict, rng: random.Random) -> str:
     if tool["name"] == "net_reach":
         return rng.choice(HOSTS)
+    if tool["name"] in TOOL_ARGS:
+        return rng.choice(TOOL_ARGS[tool["name"]]).replace("{n}", str(rng.randrange(10**6)))
     r = rng.random()
     if r < 0.4:
         return rng.choice(PATHS)
@@ -212,11 +223,15 @@ def main() -> int:
     ap.add_argument("--qemu-cpu", default="-cpu max")
     ap.add_argument("--plan-share", type=float, default=0.4, help="share of steps run as one-step plans")
     ap.add_argument("--link-flip", type=float, default=0.08, help="per-step chance to toggle the virtio link")
+    ap.add_argument("--tools", default="", help="only these tools (comma list), for `world_calibrate.py --replace`")
     ap.add_argument("--min-non-ok", type=float, default=0.10, help="smoke gate: share of non-ok outcomes")
     ap.add_argument("--min-per-tool", type=int, default=0, help="smoke gate: rows per tool")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     tools = load_tools()
+    if args.tools:
+        want = set(args.tools.split(","))
+        tools = [t for t in tools if t["name"] in want]
     print(f"world-corpus: {len(tools)} tools, {args.episodes} episodes x {args.steps} steps, {args.parallel} parallel")
     with ThreadPoolExecutor(max_workers=args.parallel) as pool:
         for r in pool.map(lambda i: episode(i, args, tools), range(args.episodes)):

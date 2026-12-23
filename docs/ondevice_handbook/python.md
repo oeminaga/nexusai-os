@@ -26,7 +26,7 @@ exists when the VM is compiled out.
 The port ships standard-library shims that bridge into kernel services:
 `agent_os` (OS control plane), `gui`, `camera`,
 `grpc`, `fhir`, `cv2`-style helpers, and an `asyncio` subset. Scripts see
-the same filesystem as the console (`ls`/`cat` paths). Not embedded: `cellular`. Stdlib: `gc`, `sys`, `json`, `struct`, `array` (no `math`, `re`, `collections`).
+the same filesystem as the console (`ls`/`cat` paths). Not embedded: `cellular`. Stdlib: `gc`, `sys`, `json`, `struct`, `array`, `io`, `math`, `re`, `random`, `collections`, `binascii`, `hashlib`, `base64`.
 
 Each shim's full API (functions, classes, constants, parameters) is
 documented per module in the repo at `docs/python_api/` (host-side, not

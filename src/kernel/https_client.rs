@@ -558,6 +558,7 @@ pub fn https_request_with_options(
         dst_ip,
         req,
         opts,
+        None,
         handshake_max_polls,
         response_idle_max_polls,
         || {},
@@ -583,8 +584,34 @@ where
         dst_ip,
         req,
         opts,
+        None,
         handshake_max_polls,
         response_idle_max_polls,
+        progress,
+        None,
+    )
+}
+
+/// One request to a remote medical server an Admin entered (2026-12-23).
+/// `peer` decides who the server is and which key the device shows
+/// (`tls_client::PeerPolicy`), so the outbound allow-list, the pin registry
+/// and the operator's ECH setting - all about other hosts - do not apply.
+/// Never HTTP/3, and an error body is never logged: it can name a patient.
+pub fn https_request_to_peer<F: FnMut()>(
+    dst_ip: [u8; 4],
+    req: &CloudRequest<'_>,
+    opts: ConnectOptions,
+    peer: crate::kernel::tls_client::PeerPolicy,
+    progress: F,
+) -> Result<CloudResponse, CloudClientError> {
+    https_request_impl(
+        dst_ip,
+        req,
+        opts,
+        Some(peer),
+        // The wall-clock deadlines end these waits, not a poll count.
+        usize::MAX,
+        usize::MAX,
         progress,
         None,
     )
@@ -608,6 +635,7 @@ where
         dst_ip,
         req,
         ConnectOptions::DEFAULT,
+        None,
         handshake_max_polls,
         response_idle_max_polls,
         progress,
@@ -642,6 +670,7 @@ where
         dst_ip,
         req,
         ConnectOptions::DEFAULT,
+        None,
         handshake_max_polls,
         response_idle_max_polls,
         progress,
@@ -649,10 +678,12 @@ where
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn https_request_impl<F>(
     dst_ip: [u8; 4],
     req: &CloudRequest<'_>,
     opts: ConnectOptions,
+    peer: Option<crate::kernel::tls_client::PeerPolicy>,
     handshake_max_polls: usize,
     response_idle_max_polls: usize,
     mut progress: F,
@@ -677,6 +708,8 @@ where
     // typed before a command reaches this point is the busy-cancel latch's
     // job in `cli`, not this flag's.)
     clear_abort_request();
+    // An Admin entered this server by hand (`https_request_to_peer`).
+    let vouched = peer.is_some();
 
     if !net::is_up() {
         return Err(CloudClientError::NoNetwork);
@@ -695,7 +728,7 @@ where
     // Callers that resolve via `dns::resolve()` separately should still hit
     // the same checks at their own layer; this is the kernel-side last line
     // of defence so a forgotten upstream gate cannot leak traffic.
-    if !crate::kernel::net_policy::NET_POLICY.is_allowed(req.host) {
+    if !vouched && !crate::kernel::net_policy::NET_POLICY.is_allowed(req.host) {
         return Err(CloudClientError::PolicyDenied);
     }
     // With a CONNECT proxy active, NO direct connection to dst_ip is made
@@ -703,7 +736,10 @@ where
     // is meaningless and would block legitimate proxied traffic when local
     // DNS is unavailable.  The endpoint's SSRF backstop in that mode is the
     // hostname allow-list above plus the TLS leaf pin.
-    if proxy_status().is_none() && !crate::kernel::net_policy::NET_POLICY.is_ip_allowed(dst_ip) {
+    if !vouched
+        && proxy_status().is_none()
+        && !crate::kernel::net_policy::NET_POLICY.is_ip_allowed(dst_ip)
+    {
         return Err(CloudClientError::PolicyDenied);
     }
 
@@ -726,7 +762,7 @@ where
     // on TCP — UDP/443 is often blocked on hospital networks.
     let proxied_or_ech = PROXY_CONFIG.lock().is_some() || ECH_CONFIG.lock().is_some();
     // Non-default port / client auth: TCP only (see ConnectOptions).
-    if opts.is_default() {
+    if opts.is_default() && !vouched {
         if let Some(result) = crate::kernel::http3_client::try_request(
             dst_ip,
             req,
@@ -788,14 +824,20 @@ where
     // connect timeout.  The callback is throttled (the wait is a tight
     // poll loop) to the same cadence as the cooperative input polls below.
     let mut connect_polls = 0usize;
-    let slot = net::tcp_connect_blocking_with(connect_ip, connect_port, || {
+    let give_up = || {
         connect_polls += 1;
         if connect_polls.is_multiple_of(COOP_INPUT_POLL_INTERVAL) {
             progress();
             crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::ClientWait);
         }
         ABORT_REQUEST.load(Ordering::Relaxed)
-    });
+    };
+    // A proxy's address was checked above like any other.
+    let slot = if vouched && proxy.is_none() {
+        net::tcp_connect_vouched(connect_ip, connect_port, give_up)
+    } else {
+        net::tcp_connect_blocking_with(connect_ip, connect_port, give_up)
+    };
     let Some(slot) = slot else {
         return Err(if ABORT_REQUEST.load(Ordering::Relaxed) {
             CloudClientError::Aborted
@@ -834,7 +876,9 @@ where
     tls.set_client_auth(opts.client_auth);
     // RFC 9849: install the ECHConfig when one is configured — the session
     // then emits the inner/outer ClientHello pair (see tls_client.rs).
-    if let Some(cfg) = ECH_CONFIG.lock().clone() {
+    if let Some(policy) = peer {
+        tls.set_peer_policy(policy);
+    } else if let Some(cfg) = ECH_CONFIG.lock().clone() {
         tls.set_ech_config(cfg);
     }
     tls.start_handshake();
@@ -1368,7 +1412,7 @@ where
 
     // RFC 7838: remember an `h3` advertisement for `net http3 auto`.
     let alt_svc = http_header_value(&resp_raw, b"Alt-Svc");
-    if !alt_svc.is_empty() && opts.is_default() {
+    if !alt_svc.is_empty() && opts.is_default() && !vouched {
         if let Ok(v) = core::str::from_utf8(alt_svc) {
             crate::kernel::http3_client::note_alt_svc(req.host, v);
         }
@@ -1407,7 +1451,7 @@ where
         // Out of strict mode we keep the diagnostic preview so operators can
         // still see the exact API error message.
         let cfg = crate::kernel::security_config::CONFIG_MANAGER.config();
-        if cfg.hipaa_mode {
+        if cfg.hipaa_mode || vouched {
             let ct = http_header_value(&resp_raw, b"Content-Type");
             let ct_str = core::str::from_utf8(ct).unwrap_or("<non-utf8>");
             logging::log_system(

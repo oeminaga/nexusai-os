@@ -1163,7 +1163,7 @@ pub fn direct_tool_name(request: &str) -> Option<String> {
 /// control character, no `;`); a clause that fails the rule adds nothing.
 /// The render and tier gates still judge the step like a model-written one.
 pub fn clause_steps(request: &str) -> Vec<(String, String)> {
-    with(|r| {
+    let mut steps: Vec<(String, String)> = with(|r| {
         let Some(idx) = r.index.as_ref() else {
             return Vec::new();
         };
@@ -1186,7 +1186,17 @@ pub fn clause_steps(request: &str) -> Vec<(String, String)> {
             })
             .collect()
     })
-    .unwrap_or_default()
+    .unwrap_or_default();
+    // Two clauses may pick one tool; only a repeated command is dropped.
+    let mut seen: Vec<String> = Vec::new();
+    steps.retain(|(_, cmd)| {
+        let new = !seen.contains(cmd);
+        if new {
+            seen.push(cmd.clone());
+        }
+        new
+    });
+    steps
 }
 
 /// Step pins for a model-written plan (2026-12-18; see
@@ -1303,6 +1313,9 @@ pub fn direct_plan_parts(request: &str) -> Option<Vec<DirectPart>> {
                     if found != total || sk.params.iter().any(|p| p.required) {
                         return None;
                     }
+                    if out.iter().any(|p: &DirectPart| p.name() == sk.name) {
+                        continue;
+                    }
                     out.push(DirectPart::Skill {
                         name: sk.name.clone(),
                         dag_json: sk.dag_json.clone(),
@@ -1317,10 +1330,12 @@ pub fn direct_plan_parts(request: &str) -> Option<Vec<DirectPart>> {
                         if found != total {
                             return None;
                         }
-                        out.push(DirectPart::Tool {
-                            name: t.name.clone(),
-                            cmd: t.name.clone(),
-                        });
+                        if !out.iter().any(|p: &DirectPart| p.name() == t.name) {
+                            out.push(DirectPart::Tool {
+                                name: t.name.clone(),
+                                cmd: t.name.clone(),
+                            });
+                        }
                         continue;
                     }
                     if found < r.config.min_hits {
@@ -1430,6 +1445,93 @@ pub fn clause_tool_names(request: &str) -> Vec<String> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// Command head (`cli_template` up to its first `{`) of the tool ranked best
+/// for one request clause.  Reads only: it picks which step's output answers
+/// a question part (`plan_summary::steps_for`), never what may run.
+pub fn clause_command_head(clause: &str) -> Option<String> {
+    with(|r| {
+        let tool = *r.index.as_ref()?.clause_tools(clause).first()?;
+        let head = r
+            .tools
+            .get(usize::from(tool))?
+            .cli_template
+            .split('{')
+            .next()?
+            .trim();
+        (!head.is_empty()).then(|| String::from(head))
+    })
+    .flatten()
+}
+
+/// The router's own pick for a ONE-part request: command head, and whether
+/// the match is strong.  `None` for several parts, a skill, or a tool that
+/// holds less than half of the request's words.
+///
+/// QEMU 2026-12-22: asked "is encryption at rest active", the 0.5B planner
+/// ran `vga status` first and never got to the `security` step the router
+/// had appended.  Measured that day on 32 typed questions: every pick above
+/// half was right but two ("which model is loaded" 2 of 3 words, "how many
+/// tasks are running" 3 of 5), below half two of four were wrong.  So half
+/// decides only what runs FIRST; strong (three words and two thirds) also
+/// ends the loop (`agent_loop::match_answered`).
+pub fn request_match(request: &str) -> Option<(String, bool)> {
+    if super::agent_router::split_clauses(request).len() != 1 {
+        return None;
+    }
+    with(|r| {
+        use super::agent_router::CandidateId;
+        let (id, score, found, total) = r.index.as_ref()?.clause_support(request)?;
+        let CandidateId::Tool(i) = id else {
+            return None;
+        };
+        let t = r.tools.get(usize::from(i))?;
+        if score < r.config.score_floor || found * 2 < total || !t.plan_step || t.egress {
+            return None;
+        }
+        let head = t.cli_template.split('{').next()?.trim();
+        (!head.is_empty()).then(|| (String::from(head), found >= 3 && found * 3 >= total * 2))
+    })
+    .flatten()
+}
+
+/// The read-only tools that answer a typed question about this device, one
+/// per clause, or `None` when any clause is not certain (2026-12-22: "is the
+/// wifi connected" got handbook text, "is encryption at rest active" a model
+/// that has no access).  Certain = every word of the clause is in the tool's
+/// manifest, words that only say "here, now" aside.  Two thirds was not
+/// enough: "how much storage is free" ran `mem`.  Medical tools belong to
+/// `console_try_medical_question`.  Whether the agent may run them is the
+/// caller's check (the delegation table).  It has already judged that the
+/// line asks about this device (`console_predicates::device_question`).
+pub fn question_tools(request: &str) -> Option<Vec<String>> {
+    use super::agent_router::{split_clauses, without_here_and_now, CandidateId};
+    with(|r| {
+        let mut out: Vec<String> = Vec::new();
+        for clause in split_clauses(request) {
+            let clause = without_here_and_now(clause);
+            let (id, score, found, total) = r.index.as_ref()?.clause_support(&clause)?;
+            let CandidateId::Tool(i) = id else {
+                return None;
+            };
+            let t = r.tools.get(usize::from(i))?;
+            if score < r.config.score_floor
+                || found != total
+                || t.tags.iter().any(|g| g == "medical")
+                || !t.plan_step
+                || t.egress
+                || t.parameters.iter().any(|p| p.required)
+            {
+                return None;
+            }
+            if !out.contains(&t.name) {
+                out.push(t.name.clone());
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    })
+    .flatten()
 }
 
 /// Installs a registry built from in-memory entries (see

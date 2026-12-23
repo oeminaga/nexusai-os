@@ -58,10 +58,10 @@ Rules:
 
 - Never invent a module, function, widget or attribute. If the reference does
   not have it, say so and offer what does exist.
-- The device runs MicroPython, not CPython. `json`, `struct`, `io`, `gc` and
-  `sys` are built in (`micropython_port/mpconfigport.h` decides). `math`,
-  `re`, `random`, `collections`, `datetime` and `threading` are not there, and
-  neither is `str.partition`. For waiting work use a `timer` widget or the
+- The device runs MicroPython, not CPython. The built-in modules (`json`,
+  `math`, `re`, `random`, `collections`, `struct`, `binascii`, ...) hold less
+  than in CPython: read `docs/python_api/stdlib.md` before using one.
+  `datetime`, `itertools`, `functools` and `threading` are not there. For waiting work use a `timer` widget or the
   `asyncio` shim.
 - Prefer one NXUI document (`import ui`, `ui.load(...)`, `app.run()`) and keep
   the template's structure unless the task needs another one.

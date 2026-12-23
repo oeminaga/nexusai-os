@@ -53,6 +53,15 @@ pub enum ArchKind {
     /// as thousandths - see `ROPE_THETA_WHOLE_FLAG`.  Tokenizer: the Qwen 2
     /// byte-level BPE (`HfBpeQwen2`), chat template `ChatML`.
     Qwen3 = 7,
+    /// `BitNet` b1.58 (microsoft/bitnet-b1.58-2B-4T, 2026-12-23).  The Llama
+    /// block with ternary body weights (`QUANT_DENSE_T2`, `llm_ternary`) and
+    /// three differences: the FFN gate is squared `ReLU` (`ActFn::Relu2`);
+    /// a `RmsNorm` on the attention output BEFORE `o_proj`
+    /// (`attn_sub_norm`, dim); and one on the gated FFN product BEFORE
+    /// `down_proj` (`ffn_sub_norm`, `hidden_dim`).  Tokenizer: the Llama 3
+    /// byte-level BPE.  Chat template: plain `User: ` / `Assistant: ` turns
+    /// ended by `<|eot_id|>`, NOT the Llama 3 header form.
+    BitNet = 8,
 }
 
 /// `rope_theta_x1000` holds theta in thousandths in a `u32`, so the largest
@@ -70,6 +79,8 @@ pub const ROPE_THETA_WHOLE_FLAG: u32 = 0x8000_0000;
 pub enum ActFn {
     Silu = 1,
     GeluTanh = 2,
+    /// `max(x, 0)^2` (`BitNet` b1.58).
+    Relu2 = 3,
 }
 
 /// Normalisation flavour.  Both variants compute `x * inv_rms * weight`;
@@ -243,10 +254,10 @@ impl ModelArch {
         // we only need the zero-guard below.
         let _ = dim;
 
-        if !matches!(self.arch_kind, 1..=7) {
+        if !matches!(self.arch_kind, 1..=8) {
             return Err(ModelArchValidationError::UnknownArch(self.arch_kind));
         }
-        if !matches!(self.act_fn, 1 | 2) {
+        if !matches!(self.act_fn, 1..=3) {
             return Err(ModelArchValidationError::UnknownActFn(self.act_fn));
         }
         if !matches!(self.norm_kind, 1..=2) {

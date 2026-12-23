@@ -2595,11 +2595,11 @@ controls:
        required tests that do not pass are listed with reasons in
        tools/fhir_check/inferno_known.json). Synthetic data, plain HTTP: these check
        the content, not the access control of steps 1-4.
-    Not covered: reboot restore of a console-set switch, any board run, SMART app
-    launch (not built). Since 2026-12-22 the
+    Not covered: reboot restore of a console-set switch, any board run. Access
+    tokens from a hospital's SMART server are control AC-017. Since 2026-12-22 the
     CapabilityStatement names the US Core server statement: a self-declaration by owner
-    decision, not a certification; it states that access is by mutual TLS and that SMART
-    App Launch is not offered.
+    decision, not a certification; while AC-017 is off it states that access is by mutual
+    TLS and that SMART App Launch is not offered.
   evidence_artifact:
     - "tests/kernel_unit_tests.rs"
     - "tests/medical_gui_tests.rs"
@@ -2618,6 +2618,133 @@ controls:
     effort_pd: 5
     notes: "Board run; per-client patient/location restriction in the trust bundle; privacy review of the minimum-necessary position (R-041)."
 
+- id: AC-016
+  title: Read-only access to a hospital's FHIR and HL7 servers
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Since 2026-12-23 the device can act as a CLIENT of a FHIR R4 server (SMART Backend
+    Services sign-in) and of an HL7 v2 patient query server (IHE PDQ over MLLP with
+    mutual TLS). It is off until an Admin acts at the local console, and:
+    (1) every server is entered by an Admin together with the SHA-256 of its certificate
+    or of its CA; there is no unpinned or permissive mode, the operator's revocation list
+    comes first, and no other caller can reach a server through this entry;
+    (2) reading needs an Admin or Clinician sign-in at the local console, or a device
+    script with the MedStream capability while the switch is on; agent origin is refused;
+    (3) read-only: the code can build a GET, the token request and one HL7 query type;
+    only `system/` read scopes for four resource types can be requested; a search must
+    name a patient detail, a patient or a record id;
+    (4) an answer that holds another record or another patient than asked for is refused
+    whole; a sign-in address or next-page link on another machine is not followed;
+    (5) the keys shown to these servers are made on the device for this purpose, readable
+    by the kernel only; the board identity is not used;
+    (6) every request writes `MED_STREAM` rows `remote/connect` (hash of the server's name)
+    and the outcome with a record count, mirrored as `remote-read`; never a search value.
+    Classical TLS 1.3 algorithms are accepted on these connections only (owner decision
+    2026-12-23, CRYPTO_MODULE_STATEMENT section 2.2); X25519MLKEM768 is offered first.
+  frameworks:
+    soc2: [CC6.1, CC6.6, CC7.2]
+    iso_27001: [A.5.15, A.8.3, A.8.15, A.8.24]
+    hipaa: ["164.312(a)(1)", "164.312(b)", "164.312(d)", "164.312(e)(1)", "164.502(b)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-2]
+  implementation: |
+    `src/kernel/med_remote.rs` (pure: server entries, searches, answer checks),
+    `src/kernel/med_remote_svc.rs` (switch, keys, connections, audit rows),
+    `src/kernel/med_remote_cli.rs` (`medical remote`), `src/kernel/tls_client.rs`
+    (`PeerPolicy`), `src/kernel/server_pin.rs` (`verify_peer`),
+    `src/kernel/fs_write_policy.rs` (key file kernel-only, server list kernel-written).
+  test_procedure: |
+    1. Host: `cargo test --locked --target host-tuple --test kernel_unit_tests med_remote`
+       and `--test tls_client_certverify peer` (rules; a session without a peer policy
+       still offers no classical algorithm).
+    2. QEMU: `make test-medical-remote` (a FHIR and an HL7 server on the host that check
+       the device's proof and certificate; refusals, paging, Python, logs, two boots).
+    Not covered: a board run, a hospital's real server.
+  evidence_artifact:
+    - "tests/kernel_unit_tests.rs"
+    - "tests/tls_client_certverify.rs"
+    - "tools/qemu_harness/scenarios/medical_remote.py"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-12-23), against this project's own servers; never against a hospital system, not board-verified. The search terms sent can identify a patient to the server's operator: the site needs the agreement that covers this. The server decides which patients the device's client id may read."
+    references: ["src/kernel/med_remote_svc.rs", "docs/development/medical-remote.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Board run; a run against a hospital's test server; client certificates issued by the hospital's CA; privacy review of the minimum-necessary position (R-043)."
+- id: AC-017
+  title: Access tokens from the hospital's SMART server on remote patient reads
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Since 2026-12-23 the FHIR patient routes of AC-015 can require, besides the client
+    certificate, its scope and the operator switch, an access token issued by the
+    hospital's SMART authorization server. The device is a resource server only: it signs
+    nobody in and issues no token. Off by default, and:
+    (1) the settings (issuer, audience, 1-4 public keys, 1-16 clients with the SHA-256 of
+    their certificates, longest token life) come from one file signed for the device's
+    ConfigVerify role, loaded by an Admin at the local console; a file with a lower `seq`
+    than one installed before is refused; the device uses its own kernel-only copy;
+    (2) every request is checked anew: signature under a pinned key, issuer, audience,
+    times (60 s tolerance), client id equal to the client of the certificate on the
+    connection, `cnf` when present, then the scope of the requested type before any
+    record is read;
+    (3) a client named in the file always needs a token; a client not named keeps
+    certificate-only access until an Admin sets `medstream enable smart-only`;
+    (4) it fails closed: no clock, a missing or damaged file, or SMART switched off for a
+    named client are refusals;
+    (5) agent origin is refused for every one of these commands, also where the vendor's
+    signed permission of AC-015 is present;
+    (6) replies never say which check failed; each refusal writes one `MED_STREAM` row
+    `fhir/smart/<reason>`; the token, the person's `sub` and search values are never
+    recorded (a SHA-256 pseudonym of the person is, for `user/` scopes), and the request
+    buffer that held a token is zeroed.
+    The DICOM worklist and C-GET of AC-015 take no token.
+    Classical RS256, RS384 and ES384 signatures are accepted on these tokens only (owner
+    decision 2026-12-23, CRYPTO_MODULE_STATEMENT section 2.2); ML-DSA-65 is accepted too.
+  frameworks:
+    soc2: [CC6.1, CC6.6, CC7.2]
+    iso_27001: [A.5.15, A.8.3, A.8.15, A.8.24]
+    hipaa: ["164.312(a)(1)", "164.312(b)", "164.312(d)", "164.502(b)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-2]
+  implementation: |
+    `src/kernel/smart_rs.rs` (pure: settings file, token, scopes, decision table),
+    `src/kernel/smart_sig.rs` (signature checks), `src/kernel/smart_rs_svc.rs` (install,
+    clock, audit rows), `src/kernel/fhir_uscore_svc.rs` (the gate before the stores),
+    `src/kernel/req_buf.rs` (buffer zeroing), `src/kernel/cli.rs` (`medstream smart`),
+    `src/kernel/fs_write_policy.rs` (installed copy kernel-only).
+  test_procedure: |
+    1. Host: `cargo test --locked --target host-tuple --test smart_rs_tests` (each check
+       with one changed field, the decision table, scopes, the settings file).
+    2. QEMU: `make test-smart` (real client certificates and signed tokens, both switches,
+       refused and older files, key change, unset clock, agent refusal, restart).
+    3. Host, Docker: `make test-smart-keycloak` (tokens issued by a real Keycloak server).
+    4. Fuzz target `smart_token`.
+    Not covered: a board run, a hospital's server, a launch from a record system.
+  evidence_artifact:
+    - "tests/smart_rs_tests.rs"
+    - "tools/medical_test_env/smart_e2e.py"
+    - "tools/fhir_check/keycloak.py"
+  frequency: per-release
+  automation_status: automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU and host tests only (2026-12-23); not board-verified, never run with a hospital's server. A granted type still covers every patient on the device: no per-patient, per-ward or consent limit. The device trusts the hospital's server for who the person is and what that person may read. A withdrawn token works until it expires (at most max_token_seconds)."
+    references: ["src/kernel/smart_rs_svc.rs", "docs/development/medical-listeners.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Board run; a run with a hospital's test server and record system; decide whether the DICOM worklist and C-GET need a matching limit (R-041, R-044)."
 - id: CR-010
   title: Client revocation propagation from certsvc to the board listeners
   family: Cryptography

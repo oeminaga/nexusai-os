@@ -1,0 +1,292 @@
+//! `medical remote ...` (2026-12-23): the operator's side of reading from a
+//! hospital's FHIR or HL7 server (`med_remote_svc`).
+//!
+//! The gate of `medical hl7 census` (received patient data), for the whole
+//! verb: local console only, never an agent-origin line, never while console
+//! output is intercepted.  Changing anything needs an Admin sign-in, reading
+//! an Admin or Clinician.  Lines with a patient's value go out untee'd
+//! (`write_echo`); a line with `--by` never reaches history or a model.
+
+use super::audit::{audit_log, AuditAction, AuditResult};
+use super::med_remote::{self as rules, Peer, Rt, Trust};
+use super::med_remote_svc::{self as svc, Fail, Want, Who};
+use super::rbac::Role;
+use crate::drivers::uart::Uart;
+use alloc::vec::Vec;
+
+const USAGE: [&str; 10] = [
+    "medical remote: read from a hospital's FHIR or HL7 server (values take no spaces)",
+    "  status | list",
+    "  on | off | remove <name> | key [renew]                     --by <admin> <password> <code>",
+    "  add fhir <name> <https-url> client=<id> ca=<sha256>|leaf=<sha256> [scope=a,b] [token=<https-url>] --by ...",
+    "  add hl7 <name> <host:port> ca=<sha256>|leaf=<sha256> [app=<x>] [facility=<x>] --by ...",
+    "  test <server>                                              --by <user> <password> <code>",
+    "  read <server> <Type>/<id> | read <server> <Type> <param>=<value> ...   --by ...",
+    "  next <server>                                              --by ...",
+    "  patient <server> id=|family=|given=|birth=YYYYMMDD|sex=    --by ...",
+    "  Type: Patient, Encounter, Observation, ServiceRequest",
+];
+
+fn say(uart: &mut Uart, text: &str) {
+    uart.write_line(&alloc::format!("medical remote: {text}"));
+}
+
+fn changed(user: u32, what: &'static str, ok: bool, name: &str) {
+    let result = if ok {
+        AuditResult::Success
+    } else {
+        AuditResult::Failure
+    };
+    let hash = super::crypto::crc32(name.as_bytes());
+    audit_log(user, AuditAction::ConfigChange, what, result, hash);
+}
+
+pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
+    let human = local_console
+        && !super::python::script_origin_is_agent()
+        && !crate::drivers::uart::is_intercept_active();
+    if !human {
+        audit_log(
+            u32::MAX,
+            AuditAction::MedStream,
+            "remote/refused-origin",
+            AuditResult::Denied,
+            0,
+        );
+        say(uart, "refused - a person at the local console only");
+        return;
+    }
+    let text = core::str::from_utf8(args).unwrap_or("");
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let (pos, by) = super::user_cli::split_by(&toks);
+    match pos {
+        [] | ["status" | "list"] => return list(uart),
+        ["on" | "off" | "add" | "remove" | "key" | "test" | "read" | "next" | "patient", ..] => {}
+        _ => {
+            for l in USAGE {
+                uart.write_line(l);
+            }
+            return;
+        }
+    }
+    if by.is_none() {
+        say(uart, "sign-in required: --by <user> <password> <code>");
+        return;
+    }
+    let user = match super::user_cli::sign_in(by) {
+        Ok(u) => u,
+        Err(e) => {
+            audit_log(
+                u32::MAX,
+                AuditAction::MedStream,
+                "remote/refused-sign-in",
+                AuditResult::Denied,
+                0,
+            );
+            say(uart, e.message());
+            return;
+        }
+    };
+    let changes = matches!(pos, ["on" | "off" | "add" | "remove" | "key", ..]);
+    let may = user.role == Role::Admin || (!changes && user.role == Role::Clinician);
+    if !may {
+        audit_log(
+            user.id,
+            AuditAction::MedStream,
+            "remote/refused-role",
+            AuditResult::Denied,
+            0,
+        );
+        say(
+            uart,
+            &alloc::format!("refused - role {} may not", user.role.as_str()),
+        );
+        return;
+    }
+    if changes {
+        change(pos, user.id, uart);
+    } else if let Err(e) = read(pos, Who::Person(user.id), uart) {
+        say(uart, &e.message());
+    }
+}
+
+fn list(uart: &mut Uart) {
+    let servers = svc::servers();
+    say(
+        uart,
+        &alloc::format!(
+            "{}, {} server(s), read-only",
+            if svc::is_on() { "on" } else { "off" },
+            servers.len()
+        ),
+    );
+    for s in &servers {
+        let (host, port) = s.endpoint();
+        let (how, pin) = match s.trust {
+            Trust::Ca(f) => ("ca", rules::hex(&f[..8])),
+            Trust::Leaf(f) => ("leaf", rules::hex(&f[..8])),
+        };
+        let extra = match &s.peer {
+            Peer::Fhir { client, scope, .. } => alloc::format!("client={client} scope={scope}"),
+            Peer::Hl7 { app, facility, .. } => alloc::format!("app={app} facility={facility}"),
+        };
+        uart.write_line(&alloc::format!(
+            "  {:<12} {:<4} {host}:{port} {how}={pin}.. {extra}",
+            s.name,
+            s.kind()
+        ));
+    }
+}
+
+fn change(pos: &[&str], user: u32, uart: &mut Uart) {
+    let done = |uart: &mut Uart, what, name: &str, r: Result<(), &'static str>, text: &str| {
+        changed(user, what, r.is_ok(), name);
+        say(uart, r.err().unwrap_or(text));
+    };
+    match pos {
+        ["on"] => done(uart, "medical/remote-switch", "on", svc::set_on(true), "on"),
+        ["off"] => done(
+            uart,
+            "medical/remote-switch",
+            "off",
+            svc::set_on(false),
+            "off",
+        ),
+        ["add", words @ ..] => match rules::parse_server(words) {
+            Err(e) => say(uart, e.as_str()),
+            Ok(s) => {
+                let name = s.name.clone();
+                let r = svc::add(s);
+                done(uart, "medical/remote-servers", &name, r, "server added");
+            }
+        },
+        ["remove", name] => {
+            let r = match svc::remove(name) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("no such server"),
+                Err(e) => Err(e),
+            };
+            done(uart, "medical/remote-servers", name, r, "server removed");
+        }
+        ["key"] => key(false, user, uart),
+        ["key", "renew"] => key(true, user, uart),
+        _ => say(uart, "usage: medical remote help"),
+    }
+}
+
+/// The public halves, for the hospital to register.
+fn key(renew: bool, user: u32, uart: &mut Uart) {
+    let k = match svc::public_keys(renew) {
+        Ok(k) => k,
+        Err(e) => return say(uart, &e.message()),
+    };
+    if k.fresh {
+        changed(user, "medical/remote-key", true, "key");
+        say(uart, "new keys made; the hospital must register these");
+    }
+    if !k.saved {
+        say(uart, "could not save the keys (they hold until reboot)");
+    }
+    say(uart, "FHIR: public key set (JWKS) for the client id");
+    uart.write_line(&k.jwks);
+    say(
+        uart,
+        "TLS client certificate (HL7, and FHIR servers that ask for one)",
+    );
+    uart.write_line("-----BEGIN CERTIFICATE-----");
+    let b64 = super::https_client::base64_encode(&k.cert);
+    for l in b64.as_bytes().chunks(64) {
+        uart.write_line(core::str::from_utf8(l).unwrap_or(""));
+    }
+    uart.write_line("-----END CERTIFICATE-----");
+}
+
+fn pairs<'a>(words: &[&'a str]) -> Result<Vec<(&'a str, &'a str)>, Fail> {
+    words
+        .iter()
+        .map(|w| {
+            w.split_once('=')
+                .ok_or(Fail::Refused(rules::Refused::Param))
+        })
+        .collect()
+}
+
+fn read(pos: &[&str], who: Who, uart: &mut Uart) -> Result<(), Fail> {
+    let show = |uart: &mut Uart, line: &str| {
+        // VALUES: untee'd.
+        uart.write_echo(b"  ");
+        uart.write_echo(line.as_bytes());
+        uart.write_echo(b"\r\n");
+    };
+    let answer = match pos {
+        ["test", server] => {
+            let ok = svc::test(server, who)?;
+            say(uart, ok);
+            return Ok(());
+        }
+        ["patient", server, words @ ..] => {
+            let found = svc::patients(server, &pairs(words)?, who)?;
+            say(
+                uart,
+                &alloc::format!(
+                    "{} patient(s){}",
+                    found.patients.len(),
+                    if found.more {
+                        "; there are more - narrow the search"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+            for p in &found.patients {
+                let k = p.key();
+                show(
+                    uart,
+                    &alloc::format!(
+                        "id={} authority={} family={} given={} birth={} sex={}",
+                        k.id.show(),
+                        k.authority.show(),
+                        p.family.show(),
+                        p.given.show(),
+                        p.birth.show(),
+                        p.sex.show()
+                    ),
+                );
+            }
+            return Ok(());
+        }
+        ["next", server] => svc::fhir(server, &Want::Next, who)?,
+        ["read", server, what, words @ ..] => {
+            let (rt, id) = match what.split_once('/') {
+                Some((rt, id)) => (rt, Some(id)),
+                None => (*what, None),
+            };
+            let rt = Rt::from_name(rt).ok_or(rules::Refused::ResourceType)?;
+            match id {
+                Some(id) if words.is_empty() => svc::fhir(server, &Want::Read(rt, id), who)?,
+                Some(_) => return Err(rules::Refused::Param.into()),
+                None => svc::fhir(server, &Want::Search(rt, &pairs(words)?), who)?,
+            }
+        }
+        _ => {
+            say(uart, "usage: medical remote help");
+            return Ok(());
+        }
+    };
+    say(
+        uart,
+        &alloc::format!(
+            "{} record(s){}",
+            answer.page.lines.len(),
+            if answer.page.next.is_some() {
+                "; more: medical remote next <server>"
+            } else {
+                ""
+            }
+        ),
+    );
+    for l in &answer.page.lines {
+        show(uart, l);
+    }
+    Ok(())
+}

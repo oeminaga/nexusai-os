@@ -52,5 +52,7 @@
 | `AC-007` | Zero-trust client authorization from the signed trust bundle | 5.4.1 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`tests/real_modules.rs`<br>`server/certsvc/tests/zt_clients.rs` |
 | `AC-014` | Medical listener reply policy and script access to listener messages | 5.4.1 | partial | `tests/medical_gui_tests.rs`<br>`tools/medical_test_env/medstream_e2e.py`<br>`docs/superpowers/specs/2026-12-06-medical-stream-python-design.md` |
 | `AC-015` | Remote read of kept patient data over FHIR | 5.4.1 | partial | `tests/kernel_unit_tests.rs`<br>`tests/medical_gui_tests.rs`<br>`tools/medical_test_env/clients.py` |
+| `AC-016` | Read-only access to a hospital's FHIR and HL7 servers | 5.4.1 | partial | `tests/kernel_unit_tests.rs`<br>`tests/tls_client_certverify.rs`<br>`tools/qemu_harness/scenarios/medical_remote.py` |
+| `AC-017` | Access tokens from the hospital's SMART server on remote patient reads | 5.4.1 | partial | `tests/smart_rs_tests.rs`<br>`tools/medical_test_env/smart_e2e.py`<br>`tools/fhir_check/keycloak.py` |
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | 5.4.5 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | 5.4.6 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |

@@ -68,6 +68,11 @@ pub const QUANT_MOE_Q3S: u32 = 3;
 /// weights (`llm_q8`); the embedding follows `ModelArch.reserved` (2 = Q8).
 /// Dense models only — refused on a pack that carries a `MoE` header.
 pub const QUANT_DENSE_Q8: u32 = 4;
+/// Dense ternary pack (2026-12-23): the body tensors (wq/wk/wv/wo, w1/w2/w3)
+/// are 2-bit -1/0/+1 rows with one f32 scale each (`llm_ternary`).  Only for
+/// models TRAINED ternary.  The embedding stays Q8 or F16
+/// (`ModelArch.reserved`) and an untied classifier is Q8.  Dense only.
+pub const QUANT_DENSE_T2: u32 = 5;
 /// Identity of a pack for everything cached ACROSS loads — KV snapshots, KV
 /// prefix blocks, the prompt cache.  It is the model-card hash, with the
 /// weight encoding mixed in for the dense-Q8 family (2026-11-15).
@@ -83,6 +88,10 @@ pub const QUANT_DENSE_Q8: u32 = 4;
 pub fn pack_identity_hash(model_card_hash: u32, quant: u32, embed_format: u32) -> u32 {
     let q8_body = quant == QUANT_DENSE_Q8;
     let q8_embed = embed_format == 2;
+    if quant == QUANT_DENSE_T2 {
+        // Tags 9..=12: clear of the Q4/Q8 ones below (at most 8).
+        return model_card_hash ^ 0x9E37_79B9u32.wrapping_mul(9 + embed_format.min(3));
+    }
     if !q8_body && !q8_embed {
         return model_card_hash;
     }
@@ -283,6 +292,7 @@ pub fn parse_pack_header(data: &[u8]) -> Result<PackHeader, HeaderParseError> {
         && quant != QUANT_MOE_Q2S
         && quant != QUANT_MOE_Q3S
         && quant != QUANT_DENSE_Q8
+        && quant != QUANT_DENSE_T2
     {
         return Err(HeaderParseError::UnsupportedQuant(quant));
     }
@@ -398,7 +408,7 @@ pub fn parse_pack_header(data: &[u8]) -> Result<PackHeader, HeaderParseError> {
     }
     // Dense Q8 has no expert-stack format: a MoE pack claiming it is
     // malformed (its expert sections could only be misread).
-    if quant == QUANT_DENSE_Q8 && moe.is_moe() {
+    if matches!(quant, QUANT_DENSE_Q8 | QUANT_DENSE_T2) && moe.is_moe() {
         return Err(HeaderParseError::InvalidMoeHeader);
     }
 

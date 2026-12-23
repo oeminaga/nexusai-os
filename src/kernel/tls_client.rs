@@ -385,7 +385,31 @@ struct QuicTls {
 
 // ── TLS client session ──────────────────────────────────────────────────────
 
+/// How ONE connection authenticates its server and itself, in place of the
+/// device-wide rules (2026-12-23, remote medical servers - `med_remote_svc`).
+///
+/// Hospital FHIR and HL7 servers present ECDSA or RSA certificates and most
+/// know no hybrid key exchange, so the PQ-only default cannot reach them.
+/// The owner accepted classical TLS 1.3 for servers an Admin entered by hand
+/// (2026-12-23); a session with this policy offers it, X25519MLKEM768 stays
+/// first in the list, and no other session changes: the build-wide
+/// `ALLOW_CLASSICAL` is not touched.  `authenticate` replaces the pin
+/// registry for this connection only and must never return a permissive
+/// decision; `identity` is a key made for these servers, never the board's.
+pub struct PeerPolicy {
+    pub authenticate: alloc::boxed::Box<PeerCheck>,
+    /// Client key + certificate DER, sent only to an authenticated server
+    /// that asks for one.
+    pub identity: Option<(crate::kernel::identity_material::IdentityKey, Vec<u8>)>,
+    /// Offer ALPN `http/1.1`.  Off for MLLP, which has no ALPN name.
+    pub alpn_http: bool,
+}
+
+/// Server name and certificate chain -> verdict.
+pub type PeerCheck = dyn Fn(&str, &[&[u8]]) -> crate::kernel::server_pin::PinDecision + Send;
+
 pub struct TlsClientSession {
+    peer: Option<PeerPolicy>,
     pub state: TlsClientState,
 
     // Pending outbound TLS record bytes (post-handshake: encrypted)
@@ -506,6 +530,7 @@ impl TlsClientSession {
         let pub_bytes = x25519_raw_public(&secret_bytes);
 
         Self {
+            peer: None,
             state: TlsClientState::WaitServerHello,
             tx_buf: Vec::new(),
             rx_buf: Vec::new(),
@@ -569,6 +594,20 @@ impl TlsClientSession {
     /// not offered there and their behaviour is unchanged.
     pub fn set_client_auth(&mut self, enabled: bool) {
         self.client_auth = enabled && self.quic.is_none();
+    }
+
+    /// Use `policy` for this connection (see [`PeerPolicy`]).  Call before
+    /// `start_handshake`.  Ignored in QUIC mode.
+    pub fn set_peer_policy(&mut self, policy: PeerPolicy) {
+        if self.quic.is_none() {
+            self.peer = Some(policy);
+        }
+    }
+
+    /// Classical key exchange and signatures: a migration build, or a
+    /// connection with its own [`PeerPolicy`].
+    fn classical(&self) -> bool {
+        crate::kernel::crypto_policy::ALLOW_CLASSICAL || self.peer.is_some()
     }
 
     /// A session for QUIC (RFC 9001).  `transport_params` is this client's
@@ -1711,12 +1750,10 @@ impl TlsClientSession {
         };
         let offered = match group {
             NAMED_GROUP_X25519 => {
-                crate::kernel::crypto_policy::ALLOW_CLASSICAL
-                    && self.client_key_share_group == NAMED_GROUP_X25519
+                self.classical() && self.client_key_share_group == NAMED_GROUP_X25519
             }
             NAMED_GROUP_SECP256R1 => {
-                crate::kernel::crypto_policy::ALLOW_CLASSICAL
-                    && self.client_key_share_group == NAMED_GROUP_SECP256R1
+                self.classical() && self.client_key_share_group == NAMED_GROUP_SECP256R1
             }
             #[cfg(feature = "tls-pqc")]
             NAMED_GROUP_X25519MLKEM768 => {
@@ -1967,14 +2004,23 @@ impl TlsClientSession {
         // (d) the server leaf matched a registered pin (review M1): an
         // unpinned-permissive server gets the empty list like a not-opted-in
         // caller, and the identity is not consulted at all.
+        // 2026-12-23: with a `PeerPolicy` the key is the policy's own; the
+        // board identity is not consulted.
+        let own = self.peer.as_ref().map(|p| p.identity.as_ref());
         let identity_scheme = if self.client_auth && self.server_pinned {
-            crate::kernel::device_identity::scheme()
+            match own {
+                Some(id) => id.map(|(key, _)| key.scheme()),
+                None => crate::kernel::device_identity::scheme(),
+            }
         } else {
             None
         };
         let offered = identity_scheme.filter(|s| req.sig_algs.chunks_exact(2).any(|c| c == s));
         let cert_der = offered
-            .and_then(|_| crate::kernel::device_identity::with_served_cert(<[u8]>::to_vec))
+            .and_then(|_| match own {
+                Some(id) => id.map(|(_, cert)| cert.clone()),
+                None => crate::kernel::device_identity::with_served_cert(<[u8]>::to_vec),
+            })
             .filter(|d| !d.is_empty());
         let reason = if !self.client_auth {
             "client-cert-empty:not-opted-in"
@@ -2006,7 +2052,13 @@ impl TlsClientSession {
         let mut cv_msg = Vec::new();
         if let (Some(scheme), Some(_)) = (offered, &cert_der) {
             let th = self.transcript.hash();
-            let signed = crate::kernel::device_identity::sign_client_cert_verify(&th)
+            let signature = match self.peer.as_ref() {
+                Some(p) => p.identity.as_ref().and_then(|(key, _)| {
+                    crate::kernel::identity_material::sign_client_cert_verify(key, &th)
+                }),
+                None => crate::kernel::device_identity::sign_client_cert_verify(&th),
+            };
+            let signed = signature
                 .filter(|(signed_scheme, _)| *signed_scheme == scheme)
                 .and_then(|(_, sig)| client_cert_verify_message(scheme, &sig));
             let Some(msg) = signed else {
@@ -2158,7 +2210,7 @@ impl TlsClientSession {
                 logging::LogOutcome::Info,
                 "leaf-spki=mldsa65",
             );
-        } else if !crate::kernel::crypto_policy::ALLOW_CLASSICAL {
+        } else if !self.classical() {
             logging::log_network(
                 0,
                 "tls",
@@ -2232,7 +2284,10 @@ impl TlsClientSession {
             self.state = TlsClientState::Error;
             return;
         };
-        let decision = crate::kernel::server_pin::verify_handshake_chain(host, &chain[..chain_len]);
+        let decision = match self.peer.as_ref() {
+            Some(peer) => (peer.authenticate)(host, &chain[..chain_len]),
+            None => crate::kernel::server_pin::verify_handshake_chain(host, &chain[..chain_len]),
+        };
         match decision {
             crate::kernel::server_pin::PinDecision::Allow => {
                 self.server_pinned = true;
@@ -2789,6 +2844,7 @@ impl TlsClientSession {
             (true, CvVerifiedKind::Ed25519) => b":cert-verified-ed25519",
             (true, CvVerifiedKind::P256) => b":cert-verified-p256",
             (true, CvVerifiedKind::MlDsa65) => b":cert-verified-mldsa65",
+            (true, CvVerifiedKind::Rsa) => b":cert-verified-rsa",
             _ => b":cert-not-verified",
         };
         let mut dlen = 0;
@@ -3006,7 +3062,7 @@ impl TlsClientSession {
         groups.extend_from_slice(&grease_group);
         #[cfg(feature = "tls-pqc")]
         groups.extend_from_slice(&NAMED_GROUP_X25519MLKEM768);
-        if crate::kernel::crypto_policy::ALLOW_CLASSICAL {
+        if self.classical() {
             groups.extend_from_slice(&NAMED_GROUP_X25519);
             groups.extend_from_slice(&NAMED_GROUP_SECP256R1);
         }
@@ -3036,11 +3092,13 @@ impl TlsClientSession {
         if let Some(q) = self.quic.as_ref() {
             push_ext(&mut exts, EXT_QUIC_TRANSPORT_PARAMS, &q.local_params);
         }
-        let alpn_list_len = alpn.len() as u16;
-        let mut alpn_ext: Vec<u8> = Vec::new();
-        alpn_ext.extend_from_slice(&alpn_list_len.to_be_bytes());
-        alpn_ext.extend_from_slice(&alpn);
-        push_ext(&mut exts, EXT_ALPN, &alpn_ext);
+        if self.peer.as_ref().is_none_or(|p| p.alpn_http) {
+            let alpn_list_len = alpn.len() as u16;
+            let mut alpn_ext: Vec<u8> = Vec::new();
+            alpn_ext.extend_from_slice(&alpn_list_len.to_be_bytes());
+            alpn_ext.extend_from_slice(&alpn);
+            push_ext(&mut exts, EXT_ALPN, &alpn_ext);
+        }
 
         // extension: signature_algorithms — exactly the schemes our
         // CertificateVerify path verifies (tls_cv_verify.rs): ECDSA P-256
@@ -3052,7 +3110,7 @@ impl TlsClientSession {
         // rsa_pkcs1_sha384; dropped — we cannot verify SHA-384 anything.)
         let mut schemes = Vec::new();
         schemes.extend_from_slice(&SIG_SCHEME_MLDSA65);
-        if crate::kernel::crypto_policy::ALLOW_CLASSICAL {
+        if self.classical() {
             schemes.extend_from_slice(&SIG_ALG_ECDSA_P256);
             schemes.extend_from_slice(&SIG_ALG_RSA_PSS_SHA256);
             schemes.extend_from_slice(&SIG_ALG_RSA_PKCS1_SHA256);
@@ -3087,7 +3145,7 @@ impl TlsClientSession {
                         crate::kernel::tls_pqc::client_share(pq.ek_bytes(), &self.public_key_bytes);
                     push_share(&NAMED_GROUP_X25519MLKEM768, &hybrid[..]);
                 }
-                if crate::kernel::crypto_policy::ALLOW_CLASSICAL {
+                if self.classical() {
                     push_share(&NAMED_GROUP_X25519, &self.public_key_bytes[..]);
                 }
             }

@@ -43,6 +43,10 @@ pub struct ModelGeometry {
     pub seq_len: usize,
     /// Per-head attention dim (`head_dim`, or 0 = derive as dim/heads).
     pub head_dim: usize,
+    /// The layer weights have no NPU form (ternary packs, 2026-12-23): only
+    /// the classifier is ever staged.  Without this a 0.9 GB `BitNet` 2B
+    /// pack was charged ~2 GB of int8 staging that never happens.
+    pub layers_on_cpu: bool,
 }
 
 impl ModelGeometry {
@@ -211,7 +215,11 @@ pub fn staging_estimate_bytes(
         .saturating_add(staged_shape_bytes(dim, dim, p))
         .saturating_add(staged_shape_bytes(hid.saturating_mul(2), dim, p))
         .saturating_add(staged_shape_bytes(dim, hid, p));
-    let mut total = per_layer.saturating_mul(g.layers);
+    let mut total = if g.layers_on_cpu {
+        0
+    } else {
+        per_layer.saturating_mul(g.layers)
+    };
     if classifier_on_npu {
         total = total.saturating_add(staged_shape_bytes(g.vocab_size, dim, p));
     }

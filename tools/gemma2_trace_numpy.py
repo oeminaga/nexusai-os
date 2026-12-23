@@ -32,7 +32,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from pack_llm_v2 import permute_rope_rows
 
 
-GGUF_PATH = pathlib.Path("/path/to/nexusai-os/.state/models/gemma-2-2b-it-Q4_0.gguf")
+GGUF_PATH = pathlib.Path(__file__).resolve().parents[1] / ".state/models/gemma-2-2b-it-Q4_0.gguf"
 
 
 def fmt(arr, n=8):

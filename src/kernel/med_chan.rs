@@ -469,6 +469,21 @@ fn on_off(v: bool) -> &'static str {
     }
 }
 
+/// The saved switches of `medstream.conf`; all off by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // nine independent on/off lines
+pub struct Switches {
+    pub mllp: bool,
+    pub ieee11073: bool,
+    pub dicom: bool,
+    pub fhir: bool,
+    pub dicom_get: bool,
+    pub agent: bool,
+    pub smart: bool,
+    pub smart_only: bool,
+    pub hide_done_exams: bool,
+}
+
 /// `end`-terminated like `sources.conf`, so a file cut short by power loss
 /// is rejected (= everything off) instead of half-applied.
 ///
@@ -485,27 +500,25 @@ fn on_off(v: bool) -> &'static str {
 /// sign-in at the local console).  The vendor's signed permission alone is
 /// not enough, so the holder of the config-signing key cannot turn the
 /// agent path on for a device without someone who can sign in on it.
-/// `hide-done-exams` (2026-12-23) is the seventh: the DICOM worklist leaves
-/// out an order whose exam a modality reported completed.
+/// `smart` and `smart_only` (2026-12-23): access tokens from the hospital's
+/// SMART server (`smart_rs_svc`).  An OS from before that day refuses a file
+/// with these lines, which turns every switch off - safe, but a release
+/// note.
+/// `hide-done-exams` (2026-12-23): the DICOM worklist leaves out an order whose
+/// exam a modality reported completed.
 #[must_use]
-pub fn conf_render(
-    mllp: bool,
-    phd: bool,
-    dicom: bool,
-    fhir: bool,
-    agent: bool,
-    dicom_get: bool,
-    hide_done_exams: bool,
-) -> String {
+pub fn conf_render(s: Switches) -> String {
     alloc::format!(
-        "mllp={}\nieee11073={}\ndicom={}\nfhir={}\ndicom-get={}\nagent={}\nhide-done-exams={}\nend\n",
-        on_off(mllp),
-        on_off(phd),
-        on_off(dicom),
-        on_off(fhir),
-        on_off(dicom_get),
-        on_off(agent),
-        on_off(hide_done_exams)
+        "mllp={}\nieee11073={}\ndicom={}\nfhir={}\ndicom-get={}\nagent={}\nsmart={}\nsmart_only={}\nhide-done-exams={}\nend\n",
+        on_off(s.mllp),
+        on_off(s.ieee11073),
+        on_off(s.dicom),
+        on_off(s.fhir),
+        on_off(s.dicom_get),
+        on_off(s.agent),
+        on_off(s.smart),
+        on_off(s.smart_only),
+        on_off(s.hide_done_exams)
     )
 }
 
@@ -515,9 +528,8 @@ pub fn conf_render(
 /// and leaves remote FHIR reads off, and one written before 2026-12-13
 /// leaves the agent refused; before 2026-12-23, C-GET.
 #[must_use]
-#[allow(clippy::type_complexity)] // seven independent on/off lines
-pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
-    let mut out = (false, false, false, false, false, false, false);
+pub fn conf_parse(text: &str) -> Option<Switches> {
+    let mut out = Switches::default();
     let mut ended = false;
     for line in text.lines() {
         if ended {
@@ -534,13 +546,15 @@ pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool, bool, boo
             _ => return None,
         };
         match k {
-            "mllp" => out.0 = v,
-            "ieee11073" => out.1 = v,
-            "dicom" => out.2 = v,
-            "fhir" => out.3 = v,
-            "agent" => out.4 = v,
-            "dicom-get" => out.5 = v,
-            "hide-done-exams" => out.6 = v,
+            "mllp" => out.mllp = v,
+            "ieee11073" => out.ieee11073 = v,
+            "dicom" => out.dicom = v,
+            "fhir" => out.fhir = v,
+            "dicom-get" => out.dicom_get = v,
+            "agent" => out.agent = v,
+            "smart" => out.smart = v,
+            "smart_only" => out.smart_only = v,
+            "hide-done-exams" => out.hide_done_exams = v,
             _ => return None,
         }
     }
