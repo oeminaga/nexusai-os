@@ -418,6 +418,9 @@ fn rec_screen_start_arguments() {
     assert_eq!(parse_start("1h 1"), Ok((Rate::Fixed(1), Some(3600))));
     assert_eq!(parse_start("4"), Ok((Rate::Fixed(4), None)));
     assert_eq!(parse_start("99"), Ok((Rate::Fixed(10), None)));
+    assert_eq!(parse_start("0"), Ok((Rate::Fixed(1), None)));
+    assert_eq!(parse_start("65537"), Ok((Rate::Fixed(10), None)));
+    assert_eq!(parse_start("99999999999"), Ok((Rate::Fixed(10), None)));
     for bad in [
         "fast",
         "s",

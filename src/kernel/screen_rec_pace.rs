@@ -95,8 +95,8 @@ fn parse(args: &str, default: Rate) -> Result<(Rate, Option<u32>), ArgError> {
         let r = if tok == "auto" {
             Rate::Auto
         } else if tok.bytes().all(|b| b.is_ascii_digit()) {
-            let n = tok.parse::<u32>().unwrap_or(u32::MAX);
-            Rate::Fixed(n.clamp(1, u32::from(MAX_FPS)) as u16)
+            // All digits, so the only error is "too large".
+            Rate::Fixed(tok.parse().unwrap_or(u16::MAX).clamp(1, MAX_FPS))
         } else {
             return Err(ArgError::Usage);
         };
