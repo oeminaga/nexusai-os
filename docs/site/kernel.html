@@ -40,7 +40,7 @@
 <li><strong>One system you can read end to end.</strong> The kernel, network stack, TLS, SSH and filesystem are a single <code>no_std</code> binary.</li>
 <li><strong>AI on the device.</strong> A MicroPython VM, on-device language and vision runtimes, and a built-in agent.</li>
 <li><strong>A verifiable audit trail and signed updates.</strong> The device verifies its own hash-chained audit log, and A/B updates are signed.</li>
-<li><strong>Medical protocol listeners.</strong> FHIR, HL7, DICOM and IEEE 11073, over mutual TLS, and a read-only client for FHIR and HL7 servers.</li>
+<li><strong>Medical protocol listeners.</strong> FHIR, HL7, DICOM and IEEE 11073, over mutual TLS, a read-only client for FHIR and HL7 servers, and an experimental way for a clinician to send device readings to an EHR.</li>
 <li><strong>Post-quantum cryptography by default.</strong> Hybrid key exchange and ML-DSA-65 signatures for TLS and SSH.</li>
 </ul>
 <p>It is built for this job and is not a general replacement for Linux; what is still to come is listed below.</p>
@@ -49,7 +49,7 @@
 <section>
 <h2>At a glance</h2>
 <div class="spec">
-<div class="row"><div>Language</div><div><p>Rust with <code>no_std</code>, plus a small AArch64 assembly entry file (<a href="https://github.com/oeminaga/nexusai-os/blob/main/src/boot.S">src/boot.S</a>). Roughly 620,000 lines of Rust under <a href="https://github.com/oeminaga/nexusai-os/tree/main/src">src/</a>.</p></div></div>
+<div class="row"><div>Language</div><div><p>Rust with <code>no_std</code>, plus a small AArch64 assembly entry file (<a href="https://github.com/oeminaga/nexusai-os/blob/main/src/boot.S">src/boot.S</a>). Roughly 630,000 lines of Rust under <a href="https://github.com/oeminaga/nexusai-os/tree/main/src">src/</a>.</p></div></div>
 <div class="row"><div>Architecture</div><div><p>AArch64: the kernel runs at EL1; static applications and signed driver probes can run at EL0. Reference platform is QEMU <code>virt</code>; the Orange Pi 5B (RK3588S) and the Orange Pi 5 Plus (RK3588) boot on silicon.</p></div></div>
 <div class="row"><div>Kernel model</div><div><p>Monolithic EL1 services, with static EL0 processes in separate address spaces for RTOS applications and signed driver probes. The monolithic design decision is recorded in <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/rfcs/0001-el0-process-dispatch.md">RFC 0001</a>; the implemented process ABI is in the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/rtos-api.md">RTOS guide</a>.</p></div></div>
 <div class="row"><div>Scheduling</div><div><p>Cooperative run-to-completion EL1 services on core 0, with a nested service pump that keeps SSH and the medical listeners responsive while Python, the GUI or the LLM run (<a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/architecture/service-loop-bounded-latency.md">design record</a>). EL0 priority/round-robin scheduling is implemented; timer pre-emption is optional and default-off.</p></div></div>

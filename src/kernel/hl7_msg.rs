@@ -59,6 +59,9 @@ pub const MAX_OBX: usize = 256;
 pub const ID_MAX: usize = 64;
 /// Assigning authority (PID-3.4, namespace id).
 pub const AUTH_MAX: usize = 32;
+/// Assigning authority as an ISO OID (PID-3.4.2); an OID has at most 64
+/// characters.
+pub const OID_MAX: usize = 64;
 /// One name part (PID-5.1 family, PID-5.2 given).
 pub const NAME_MAX: usize = 64;
 /// One location part (PV1-3.1 point of care, .2 room, .3 bed, .4 facility).
@@ -422,6 +425,28 @@ impl<'a> Seg<'a> {
         self.text(src).unwrap_or_default()
     }
 
+    /// Field `n` says something that its first component, read as `empty` or
+    /// not, does not show.  Further components behind a value only describe it.
+    fn lost(&self, n: usize, empty: bool) -> bool {
+        let says = |b: &[u8]| {
+            let d = [self.d.rep, self.d.comp, self.d.sub];
+            b.iter().any(|c| !d.contains(c))
+        };
+        let first = self.first(n);
+        let more = self.field(n).get(first.len()..).is_some_and(says);
+        let v = self.comp(first, 1);
+        // Behind nothing, or behind a `""`, any other part is all there is:
+        // `""^Yes` is not "not sent" (review, 2026-12-23).
+        let part = |b: &[u8]| !b.is_empty() && b != b"\"\"";
+        more || if part(v) {
+            empty
+        } else {
+            first
+                .split(|c| [self.d.comp, self.d.sub].contains(c))
+                .any(part)
+        }
+    }
+
     /// Component `c` of `rep` as a date/time, or nothing.
     fn keep_time(&self, rep: &'a [u8], c: usize) -> Txt<TS_MAX> {
         let src = self.comp(rep, c);
@@ -604,6 +629,12 @@ pub struct PatientId {
     pub id: Txt<ID_MAX>,
     /// CX.4, namespace id.
     pub authority: Txt<AUTH_MAX>,
+    /// CX.4.2 when CX.4.3 says it is an ISO OID, else empty (2026-12-23).
+    /// Unchecked text from the sender: whoever compares or sends it must
+    /// check for digits and dots first.  Not part of the patient's key:
+    /// `same_as` and the order key compare the namespace only, while `==`
+    /// includes the OID.
+    pub authority_oid: Txt<OID_MAX>,
     /// CX.5 (`MR`, `PI`, …).
     pub id_type: Txt<CODED_MAX>,
 }
@@ -721,6 +752,15 @@ pub struct Patient {
     /// PID-29 / PID-30.
     pub died: Txt<TS_MAX>,
     pub dead: Txt<CODED_MAX>,
+    /// PID-7 / PID-8 / PID-29 or PID-30 held something that is not in the
+    /// fields above (too long, not a date, in another place).  Whoever files
+    /// results by this record must not take that for "not sent" (2026-12-23).
+    pub birth_unread: bool,
+    pub sex_unread: bool,
+    pub death_unread: bool,
+    /// PID-3 identifiers that found no place in `ids`; empty repetitions,
+    /// which `ids_sent` counts too, are not among them.
+    pub ids_dropped: u8,
 }
 
 impl Patient {
@@ -1053,8 +1093,15 @@ fn parse_patient(s: &Seg<'_>) -> Result<Patient, Hl7MsgError> {
         if let Some(slot) = p.ids.get_mut(kept) {
             slot.id = s.text(id)?;
             slot.authority = s.text(s.comp(rep, 4))?;
+            let hd = nth(rep, s.d.comp, 3);
+            if nth(hd, s.d.sub, 2) == b"ISO" {
+                // `keep`: an over-long OID never refuses the message.
+                slot.authority_oid = s.keep(nth(hd, s.d.sub, 1));
+            }
             slot.id_type = s.text(s.comp(rep, 5))?;
             kept += 1;
+        } else {
+            p.ids_dropped = p.ids_dropped.saturating_add(1);
         }
     }
     if kept == 0 {
@@ -1069,6 +1116,9 @@ fn parse_patient(s: &Seg<'_>) -> Result<Patient, Hl7MsgError> {
     p.birth = s.time(7)?;
     p.sex = s.text(s.comp(s.first(8), 1))?;
     parse_demographics(s, &mut p);
+    p.birth_unread = s.lost(7, p.birth.is_empty());
+    p.sex_unread = s.lost(8, p.sex.is_empty());
+    p.death_unread = s.lost(29, p.died.is_empty()) || s.lost(30, p.dead.is_empty());
     Ok(p)
 }
 
@@ -1703,6 +1753,52 @@ mod rsp_tests {
 
     const HEAD: &str = "MSA|AA|C1\rQAK|C1|OK||3|2|1\rQPD|IHE PDQ Query|C1|\r";
 
+    /// 2026-12-23: what was sent and not kept is said, and still no message
+    /// is refused for it.
+    #[test]
+    fn what_was_not_kept_is_said() {
+        let read = |pid: &str| {
+            let m = rsp(&format!("{HEAD}{pid}\r"));
+            parse_rsp_k22(&m, b"C1", &[]).unwrap().patients.remove(0)
+        };
+        let with = |f7: &str, f8: &str, f29: &str, f30: &str| {
+            let gap = "|".repeat(21);
+            let p = read(&format!("PID|1||P1||A^B||{f7}|{f8}{gap}{f29}|{f30}"));
+            (p.birth_unread, p.sex_unread, p.death_unread)
+        };
+        for (f7, f8, f29, f30) in [
+            ("", "", "", ""),
+            ("19800101", "F", "20261201", "Y"),
+            ("19800101^D", "F^Female^HL70001", "", "N^No"),
+            // `""` is no date for PID-7, which refuses it as before.
+            ("", "\"\"", "\"\"", "\"\""),
+            ("", "", "\"\"^", "\"\"^\"\""),
+            ("~", "^", "^~", "&"),
+        ] {
+            assert_eq!(with(f7, f8, f29, f30), (false, false, false), "{f30:?}");
+        }
+        assert_eq!(with("^19800101", "", "", ""), (true, false, false));
+        assert_eq!(with("19800101~19810101", "", "", ""), (true, false, false));
+        assert_eq!(with("", "^Female", "", ""), (false, true, false));
+        for (f29, f30) in [
+            ("yesterday", ""),
+            ("202612011200000000000000000", ""),
+            ("^20261201", ""),
+            ("", "DECEASED-YES"),
+            ("", "^Yes"),
+            ("", "\"\"^Yes"),
+            ("\"\"^20261201", ""),
+            ("", "N~Y"),
+        ] {
+            let got = with("", "", f29, f30);
+            assert_eq!(got, (false, false, true), "{f29:?} {f30:?}");
+        }
+        let p = read("PID|1||A~~B~C~^^^X~D");
+        assert_eq!((p.id_count, p.ids_sent, p.ids_dropped), (4, 6, 0));
+        let p = read("PID|1||A~B~C~D~~E~F");
+        assert_eq!((p.id_count, p.ids_sent, p.ids_dropped), (4, 7, 2));
+    }
+
     #[test]
     fn found_patients_are_read_and_more_is_said() {
         let m = rsp(&format!(
@@ -1906,6 +2002,46 @@ mod tests {
         assert_eq!(parse(other.as_bytes()), Ok(None));
         let ack = MSH_ADT.replace("ADT^A01^ADT_A01", "ACK");
         assert_eq!(parse(ack.as_bytes()), Ok(None));
+    }
+
+    /// 2026-12-23: the OID of the assigning authority is kept beside the
+    /// namespace; it is never a reason to refuse a message.
+    #[test]
+    fn authority_oid_is_kept() {
+        fn key(cx4: &str) -> PatientId {
+            let m = adt("A01^ADT_A01", &format!("PID|1||12^^^{cx4}^MR\rPV1|1|I\r"));
+            let Typed::Adt(a) = typed(&m) else {
+                panic!("not adt")
+            };
+            a.patient.key().clone()
+        }
+        let k = key("HOSP&1.2.3.4&ISO");
+        assert_eq!(k.authority.as_str(), Some("HOSP"));
+        assert_eq!(k.authority_oid.as_str(), Some("1.2.3.4"));
+        let k = key("&1.2.3.4&ISO");
+        assert_eq!(k.authority.as_str(), Some(""));
+        assert_eq!(k.authority_oid.as_str(), Some("1.2.3.4"));
+        assert!(key("HOSP&host.example&DNS").authority_oid.is_empty());
+        let long = "1.".repeat(33);
+        let k = key(&format!("HOSP&{long}&ISO"));
+        assert!(k.authority_oid.is_empty());
+        assert_eq!(k.authority.as_str(), Some("HOSP"));
+        let full = "1.".repeat(32);
+        let k = key(&format!("HOSP&{full}&ISO"));
+        assert_eq!(k.authority_oid.as_str(), Some(full.as_str()));
+        let k = key("HOSP&1.2\\X2E\\3&ISO");
+        assert_eq!(k.authority_oid.as_str(), Some("1.2.3"));
+        // Field `*`, component `:`, repetition `!`, subcomponent `%`; the
+        // second identifier has no OID.
+        let m = b"MSH*:!@%*LAB*H*N*D*20261212**ADT:A04*M2*P*2.5\r\
+                  PID*1**ID7:::AUTH%1.2%ISO:MR!ID8:::OTHER:MR\r\
+                  PV1*1*O\r";
+        let Typed::Adt(a) = typed(m) else {
+            panic!("not adt")
+        };
+        assert_eq!(a.patient.ids[0].authority_oid.as_str(), Some("1.2"));
+        assert_eq!(a.patient.ids[1].authority.as_str(), Some("OTHER"));
+        assert!(a.patient.ids[1].authority_oid.is_empty());
     }
 
     #[test]

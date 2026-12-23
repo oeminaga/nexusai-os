@@ -819,6 +819,41 @@ the server must speak TLS 1.3. Tested in QEMU against our own test servers,
 not against a hospital's system. Guide:
 [docs/development/medical-remote.md](docs/development/medical-remote.md).
 
+#### Sending results to a hospital's EHR
+
+Experimental: tested on the host and in QEMU against test servers from this
+repository, with made-up data and in test mode only; production mode not tested
+end to end; no real EHR, 11073 device or board. In no ready-made image (feature
+`medical-send`). `medical send` sends recent 11073
+measurements over HL7 v2 or FHIR R4. It is off until an Admin sets it up, and
+the agent cannot use it.
+
+1. An Admin makes the device's keys (`medical send key --by ...`) and has the
+   hospital register them, enters the servers
+   (`medical send add pdq|hl7|fhir`), labels each
+   measuring device (`medical send device <id> <label>`), sets
+   `medical send utc-offset <+hh:mm>`, then `medical send on`.
+2. A Clinician releases:
+   `medical send results <name> patient=<id> --by ...`, chooses the device and
+   readings, checks the patient and types `yes`. Check that each reading is
+   current: `received` may be an old stored value uploaded just now. Such a
+   reading, uploaded again, is offered again even after it was accepted or
+   discarded, and can be filed twice: look in the EHR first.
+3. `NOT CONFIRMED` means it may have arrived. First check the EHR. Then
+   `medical send discard <n> --by ...` or `medical send retry <n> --by ...`.
+   Over HL7 a retry files the results twice if the receiver does not drop a
+   repeated message ID. The console repeats the count every hour. **After a
+   restart the device no longer knows these sends: check the EHR by hand.**
+4. Names must be UTF-8: a patient whose name the hospital's server sends in
+   Latin-1 can not be sent to.
+5. A deceased patient on the admission list with more than 4 ID numbers and no
+   birth date or sex stops every release until the record leaves the list; the
+   guide says what to do.
+
+New entries are in test mode. Production mode needs a reviewed code table,
+which does not exist yet. Guide:
+[docs/development/medical-send.md](docs/development/medical-send.md).
+
 #### Connecting a sensor to a monitor screen
 
 `vitals source wizard` asks for the port and the product and connects the

@@ -1,13 +1,15 @@
-//! Reading from a hospital's FHIR or HL7 server (2026-12-23): network, keys,
-//! switch and audit.  What may be asked and what an answer must look like is
-//! in the pure leaf `med_remote`; the console verb is `med_remote_cli`.
+//! Reading from a hospital's FHIR or HL7 server (2026-12-23): requests,
+//! switch and audit.  The connection and the key format are in `med_link`.
+//! What may be asked and what an answer must look like is in the pure leaf
+//! `med_remote`; the console verb is `med_remote_cli`.
 //!
 //! * OFF until an Admin switches it on.  Every server is entered by an Admin
 //!   together with its certificate's or its CA's SHA-256.
 //! * Never for the agent.  A script needs `Capability::MedStream` and the
 //!   switch, like any other reader of received patient data.
-//! * Classical TLS 1.3 is accepted on THESE connections only (owner decision
-//!   2026-12-23; `tls_client::PeerPolicy`), hybrid key exchange first.
+//! * Classical TLS 1.3 is accepted only on `med_link` connections, those of
+//!   `medical remote` and `medical send` (owner decision 2026-12-23;
+//!   `tls_client::PeerPolicy`), hybrid key exchange first.
 //! * The keys shown to these servers are their own, made here; the board
 //!   identity is never used, so a hospital cannot link or replay it.
 //! * Answers stay in RAM with the caller, never in the listeners' stores.
@@ -16,29 +18,17 @@
 
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::hl7_msg;
-use super::https_client::{self as https, CloudClientError, CloudRequest, ConnectOptions};
-use super::identity_material::IdentityKey;
-use super::med_remote::{self as rules, Asked, Page, Peer, Refused, Rt, Server, Trust, Url};
-use super::mllp::MllpDecoder;
-use super::server_pin::{self, PeerTrust, PinDecision};
-use super::tls_client::{PeerPolicy, TlsClientSession, TlsClientState};
-use super::{net, smart_auth, wallclock};
-use crate::drivers::uart::Uart;
-use alloc::boxed::Box;
+use super::med_link::{self, Keys, Link, LinkFail, Running};
+use super::med_remote::{self as rules, Asked, Page, Peer, Refused, Rt, Server, Url};
+use super::wallclock;
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use spin::Mutex;
 use zeroize::Zeroize;
 
 const CONF_PATH: &str = "/etc/agentic/medical/remote.conf";
 const KEY_PATH: &str = "/etc/agentic/medical/remote_key.bin";
-const KEY_MAGIC: &[u8; 8] = b"NXRMKEY1";
-/// One request from the operator's view, sign-in included.
-const BUDGET_MS: u64 = 45_000;
-const RESPONSE_CAP: usize = 1024 * 1024;
-const CERT_DAYS: u64 = 5 * 365;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
@@ -80,7 +70,9 @@ impl Fail {
             Self::NoNetwork => "no network",
             Self::Dns => "server name not found",
             Self::Connect => "no connection to the server",
-            Self::Tls => "secure connection failed (TLS 1.3 needed)",
+            Self::Tls => {
+                "secure connection failed (TLS 1.3 needed, or the server refused this device's certificate)"
+            },
             Self::Cert(why) => {
                 return alloc::format!("server certificate refused ({why}); nothing was sent")
             }
@@ -106,23 +98,32 @@ impl From<Refused> for Fail {
     }
 }
 
-// ── State ───────────────────────────────────────────────────────────────────
-
-/// P-384 signs the SMART assertion, P-256 is the TLS client key, `cert` its
-/// self-signed certificate.
-#[derive(Clone)]
-struct Keys {
-    smart: [u8; 48],
-    tls: [u8; 32],
-    cert: Vec<u8>,
-}
-
-impl Drop for Keys {
-    fn drop(&mut self) {
-        self.smart.zeroize();
-        self.tls.zeroize();
+impl From<LinkFail> for Fail {
+    fn from(f: LinkFail) -> Self {
+        match f {
+            LinkFail::Busy => Self::Busy,
+            LinkFail::NoClock => Self::NoClock,
+            LinkFail::NoNetwork => Self::NoNetwork,
+            LinkFail::Dns => Self::Dns,
+            LinkFail::Connect => Self::Connect,
+            LinkFail::Tls => Self::Tls,
+            LinkFail::Cert(why) => Self::Cert(why),
+            LinkFail::Http(s) => Self::Http(s),
+            LinkFail::SignIn(s) => Self::SignIn(s),
+            LinkFail::Closed => Self::Closed,
+            LinkFail::TooLarge => Self::TooLarge,
+            LinkFail::Cancelled => Self::Cancelled,
+            LinkFail::TimedOut => Self::TimedOut,
+            LinkFail::Discovery => Self::Refused(Refused::Discovery),
+            LinkFail::TokenElsewhere => Self::Refused(Refused::TokenElsewhere),
+            LinkFail::Token => Self::Refused(Refused::Token),
+            LinkFail::Answer => Self::Refused(Refused::Answer),
+            LinkFail::Internal => Self::Internal,
+        }
     }
 }
+
+// ── State ───────────────────────────────────────────────────────────────────
 
 struct Token {
     server: String,
@@ -162,27 +163,6 @@ static STATE: Mutex<State> = Mutex::new(State {
     next: Vec::new(),
 });
 
-/// One exchange at a time: the client loops pump the console and the
-/// services, and `https_client`'s abort flag is one for the whole device.
-static BUSY: AtomicBool = AtomicBool::new(false);
-
-struct Running;
-
-impl Running {
-    fn start() -> Result<Self, Fail> {
-        if BUSY.swap(true, Ordering::Acquire) {
-            return Err(Fail::Busy);
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        BUSY.store(false, Ordering::Release);
-    }
-}
-
 #[must_use]
 pub fn is_on() -> bool {
     STATE.lock().on
@@ -193,12 +173,6 @@ pub fn servers() -> Vec<Server> {
     STATE.lock().servers.clone()
 }
 
-fn make_dirs() {
-    for d in ["/etc", "/etc/agentic", "/etc/agentic/medical"] {
-        let _ = super::fs::create_dir_path(d);
-    }
-}
-
 const NOT_SAVED: &str = "could not save (it holds until reboot)";
 
 fn save_conf() -> Result<(), &'static str> {
@@ -206,7 +180,7 @@ fn save_conf() -> Result<(), &'static str> {
         let s = STATE.lock();
         rules::conf_render(s.on, &s.servers)
     };
-    make_dirs();
+    med_link::make_dirs();
     super::fs::upsert_file_path(CONF_PATH, text.as_bytes())
         .map(|_| ())
         .map_err(|_| NOT_SAVED)
@@ -256,28 +230,17 @@ pub fn remove(name: &str) -> Result<bool, &'static str> {
     save_conf().map(|()| true)
 }
 
-fn read_file(path: &str, cap: usize) -> Option<Vec<u8>> {
-    let mut buf = alloc::vec![0u8; cap];
-    let n = super::fs::read_file_path(path, &mut buf).ok()?;
-    buf.truncate(n);
-    Some(buf)
-}
-
 /// Boot: servers, switch, keys.  A list that does not read is an empty one
 /// and OFF, with a note.
 pub fn boot_restore() -> Option<&'static str> {
-    let raw = read_file(CONF_PATH, rules::CONF_MAX)?;
+    let raw = med_link::read_file(CONF_PATH, rules::CONF_MAX)?;
     let parsed = core::str::from_utf8(&raw)
         .map_err(|_| Refused::Conf)
         .and_then(rules::conf_parse);
     let Ok((on, servers)) = parsed else {
         return Some("medical remote: saved servers unreadable; switched off");
     };
-    let keys = read_file(KEY_PATH, 4096).and_then(|mut b| {
-        let k = keys_from(&b);
-        b.zeroize();
-        k
-    });
+    let keys = med_link::load_keys(KEY_PATH);
     let mut s = STATE.lock();
     s.on = on;
     s.servers = servers;
@@ -286,55 +249,6 @@ pub fn boot_restore() -> Option<&'static str> {
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
-
-fn keys_from(b: &[u8]) -> Option<Keys> {
-    let b = b.strip_prefix(KEY_MAGIC)?;
-    let smart: [u8; 48] = b.get(..48)?.try_into().ok()?;
-    let tls: [u8; 32] = b.get(48..80)?.try_into().ok()?;
-    let len = usize::from(u16::from_be_bytes(b.get(80..82)?.try_into().ok()?));
-    let cert = b.get(82..)?;
-    if cert.len() != len || len == 0 {
-        return None;
-    }
-    smart_auth::Es384Public::of(&smart).ok()?;
-    p256::ecdsa::SigningKey::from_slice(&tls).ok()?;
-    Some(Keys {
-        smart,
-        tls,
-        cert: cert.to_vec(),
-    })
-}
-
-fn scalar<const N: usize>(ok: impl Fn(&[u8; N]) -> bool) -> Option<[u8; N]> {
-    for _ in 0..8 {
-        let mut raw = super::crypto::random_bytes(N);
-        let mut out = [0u8; N];
-        out.copy_from_slice(&raw);
-        raw.zeroize();
-        if ok(&out) {
-            return Some(out);
-        }
-    }
-    None
-}
-
-fn make_keys() -> Result<Keys, Fail> {
-    let now = wallclock::now_unix_secs().ok_or(Fail::NoClock)?;
-    let smart = scalar::<48>(|k| smart_auth::Es384Public::of(k).is_ok()).ok_or(Fail::Internal)?;
-    let tls =
-        scalar::<32>(|k| p256::ecdsa::SigningKey::from_slice(k).is_ok()).ok_or(Fail::Internal)?;
-    let mut serial = [0u8; 16];
-    serial.copy_from_slice(&super::crypto::random_bytes(16));
-    // A day back: the server's clock may be behind this one.
-    let cert = rules::client_cert(
-        &tls,
-        &serial,
-        now.saturating_sub(86_400),
-        now + CERT_DAYS * 86_400,
-    )
-    .ok_or(Fail::Internal)?;
-    Ok(Keys { smart, tls, cert })
-}
 
 /// What the hospital registers: never the private halves.
 pub struct PublicKeys {
@@ -350,23 +264,13 @@ pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
     let have = STATE.lock().keys.clone();
     let (keys, fresh) = match have {
         Some(k) if !renew => (k, false),
-        _ => (make_keys()?, true),
+        _ => (med_link::make_keys()?, true),
     };
-    let jwks = smart_auth::Es384Public::of(&keys.smart)
-        .map_err(|_| Fail::Internal)?
-        .jwks();
-    let cert = keys.cert.clone();
+    let jwks = keys.jwks()?;
+    let cert = keys.cert_der().to_vec();
     let mut saved = true;
     if fresh {
-        let mut b = Vec::with_capacity(90 + cert.len());
-        b.extend_from_slice(KEY_MAGIC);
-        b.extend_from_slice(&keys.smart);
-        b.extend_from_slice(&keys.tls);
-        b.extend_from_slice(&u16::try_from(cert.len()).unwrap_or(0).to_be_bytes());
-        b.extend_from_slice(&cert);
-        make_dirs();
-        saved = super::fs::upsert_file_path(KEY_PATH, &b).is_ok();
-        b.zeroize();
+        saved = med_link::save_keys(KEY_PATH, &keys);
         let mut s = STATE.lock();
         s.tokens.clear();
         s.keys = Some(keys);
@@ -377,243 +281,6 @@ pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
         fresh,
         saved,
     })
-}
-
-// ── One connection ──────────────────────────────────────────────────────────
-
-struct Link {
-    keys: Keys,
-    trust: Trust,
-    deadline_ms: u64,
-    /// Why the certificate was refused, from inside the handshake.
-    refused: Arc<Mutex<Option<&'static str>>>,
-    cancelled: bool,
-}
-
-impl Link {
-    fn policy(&self, http: bool) -> PeerPolicy {
-        let trust = match self.trust {
-            Trust::Ca(f) => PeerTrust::Ca(f),
-            Trust::Leaf(f) => PeerTrust::Leaf(f),
-        };
-        let refused = self.refused.clone();
-        PeerPolicy {
-            authenticate: Box::new(move |host, chain| {
-                let d = server_pin::verify_peer(host, chain, trust, wallclock::now_unix_secs());
-                *refused.lock() = match d {
-                    PinDecision::Allow | PinDecision::AllowChain => None,
-                    PinDecision::DenyChain(why) => Some(why),
-                    PinDecision::DenyRevoked => Some("on the revocation list"),
-                    _ => Some("not the certificate entered"),
-                };
-                d
-            }),
-            identity: Some((
-                IdentityKey::P256 {
-                    scalar: self.keys.tls,
-                },
-                self.keys.cert.clone(),
-            )),
-            alpn_http: http,
-        }
-    }
-
-    fn give_up(&mut self) -> bool {
-        if !self.cancelled && super::cli::cooperative_busy_check_cancel(&mut Uart::new()) {
-            self.cancelled = true;
-        }
-        self.cancelled || wallclock::monotonic_ms() >= self.deadline_ms
-    }
-
-    /// The reason a connection ended, most telling first.
-    fn why(&self, else_: Fail) -> Fail {
-        if self.cancelled {
-            return Fail::Cancelled;
-        }
-        if let Some(w) = *self.refused.lock() {
-            return Fail::Cert(w);
-        }
-        if wallclock::monotonic_ms() >= self.deadline_ms {
-            return Fail::TimedOut;
-        }
-        else_
-    }
-
-    fn address(host: &str) -> Result<[u8; 4], Fail> {
-        if !net::is_up() || net::ipv4_config().addr == [0; 4] {
-            return Err(Fail::NoNetwork);
-        }
-        host.parse::<core::net::Ipv4Addr>()
-            .map(|a| a.octets())
-            .ok()
-            .or_else(|| super::dns::resolve_vouched(host))
-            .ok_or(Fail::Dns)
-    }
-
-    /// One HTTPS request.  `Err(Http(status))` for anything but 2xx.
-    fn http(
-        &mut self,
-        to: &Url,
-        path: &str,
-        method: &[u8],
-        headers: &[(&str, &str)],
-        body: &[u8],
-    ) -> Result<String, Fail> {
-        let ip = Self::address(&to.host)?;
-        *self.refused.lock() = None;
-        let req = CloudRequest {
-            method,
-            host: &to.host,
-            path,
-            headers,
-            body,
-        };
-        let opts = ConnectOptions::mtls(to.port).with_max_response(RESPONSE_CAP);
-        let policy = self.policy(true);
-        https::clear_abort_request();
-        let got = https::https_request_to_peer(ip, &req, opts, policy, || {
-            if self.give_up() {
-                https::request_abort();
-            }
-        });
-        https::clear_abort_request();
-        match got {
-            Ok(r) => String::from_utf8(r.body).map_err(|_| Refused::Answer.into()),
-            Err(CloudClientError::HttpError(s)) => Err(Fail::Http(s)),
-            Err(e) => Err(self.why(match e {
-                CloudClientError::NoNetwork => Fail::NoNetwork,
-                CloudClientError::TcpConnect
-                | CloudClientError::ProxyConnect
-                | CloudClientError::PolicyDenied => Fail::Connect,
-                CloudClientError::TlsRequired | CloudClientError::EchRejected => Fail::Tls,
-                CloudClientError::BufferOverflow => Fail::TooLarge,
-                CloudClientError::ParseError | CloudClientError::Truncated => Fail::Closed,
-                CloudClientError::Aborted => Fail::TimedOut,
-                _ => Fail::Internal,
-            })),
-        }
-    }
-
-    /// SMART Backend Services: where to sign in, then the signed proof.
-    fn sign_in(
-        &mut self,
-        base: &Url,
-        client: &str,
-        scope: &str,
-        at: Option<&Url>,
-    ) -> Result<(String, u64), Fail> {
-        let at = match at {
-            Some(u) => u.clone(),
-            None => {
-                let path = rules::discovery_path(base);
-                let body = self
-                    .http(base, &path, b"GET", &[("Accept", "application/json")], &[])
-                    .map_err(|e| match e {
-                        Fail::Http(_) => Refused::Discovery.into(),
-                        e => e,
-                    })?;
-                rules::token_url(&body, base)?
-            }
-        };
-        let now = wallclock::now_unix_secs().ok_or(Fail::NoClock)?;
-        let aud = rules::show_url(&at);
-        let jti = rules::hex(&super::crypto::random_bytes(16));
-        let claims = smart_auth::SmartJwtClaims {
-            iss: client,
-            sub: client,
-            aud: &aud,
-            jti: &jti,
-            // SMART allows five minutes at most; clocks differ.
-            exp: now + 240,
-        };
-        let jwt =
-            smart_auth::build_jwt_es384(&claims, &self.keys.smart).map_err(|_| Fail::Internal)?;
-        let body =
-            smart_auth::build_token_request_body(&jwt, &smart_auth::SmartTokenRequest { scope });
-        let headers = [
-            ("Content-Type", "application/x-www-form-urlencoded"),
-            ("Accept", "application/json"),
-        ];
-        let mut answer =
-            self.http(&at, &at.path, b"POST", &headers, &body)
-                .map_err(|e| match e {
-                    Fail::Http(s) => Fail::SignIn(s),
-                    e => e,
-                })?;
-        let token = rules::parse_token(&answer);
-        answer.zeroize();
-        Ok(token?)
-    }
-
-    /// One MLLP message out, one back, over TLS 1.3 with both certificates.
-    fn mllp(&mut self, host: &str, port: u16, message: &[u8]) -> Result<Vec<u8>, Fail> {
-        let ip = Self::address(host)?;
-        *self.refused.lock() = None;
-        let frame = super::mllp::mllp_wrap(message).map_err(|_| Fail::Internal)?;
-        let slot = net::tcp_connect_vouched(ip, port, || self.give_up())
-            .ok_or_else(|| self.why(Fail::Connect))?;
-        let got = self.mllp_on(slot, host, &frame);
-        net::client_close(slot);
-        got
-    }
-
-    fn mllp_on(&mut self, slot: usize, host: &str, frame: &[u8]) -> Result<Vec<u8>, Fail> {
-        let mut tls = TlsClientSession::new();
-        tls.set_server_name(host.as_bytes());
-        tls.set_client_auth(true);
-        tls.set_peer_policy(self.policy(false));
-        tls.start_handshake();
-        let mut decoder = MllpDecoder::new();
-        let mut sent = false;
-        loop {
-            let out = tls.drain_tx();
-            if !out.is_empty() {
-                net::client_send_all(slot, &out, net::CLIENT_SEND_TIMEOUT_MS)
-                    .map_err(|_| self.why(Fail::Closed))?;
-            }
-            match tls.state {
-                TlsClientState::Established if !sent => {
-                    sent = true;
-                    tls.send_app_data(frame);
-                    continue;
-                }
-                TlsClientState::Established
-                | TlsClientState::WaitServerHello
-                | TlsClientState::WaitEncryptedHandshake => {}
-                _ => return Err(self.why(if sent { Fail::Closed } else { Fail::Tls })),
-            }
-            if self.give_up() {
-                return Err(self.why(Fail::TimedOut));
-            }
-            net::poll_clients();
-            super::svc::service_pump(super::svc::PumpOrigin::ClientWait);
-            // Before the drain: bytes that came with the close still count.
-            let open = net::client_is_established(slot);
-            let incoming = net::client_drain(slot);
-            if incoming.is_empty() {
-                if !open {
-                    return Err(self.why(if sent { Fail::Closed } else { Fail::Tls }));
-                }
-                core::hint::spin_loop();
-                continue;
-            }
-            tls.feed(&incoming);
-            if !tls.rx_buf.is_empty() {
-                // Nothing may arrive before the question went out.
-                if !sent {
-                    return Err(Fail::Hl7Answer);
-                }
-                decoder.feed(&tls.rx_buf).map_err(|_| Fail::TooLarge)?;
-                tls.rx_buf.clear();
-                if let Some(m) = decoder.take_message() {
-                    return Ok(m);
-                }
-                if decoder.take_too_large().is_some() {
-                    return Err(Fail::TooLarge);
-                }
-            }
-        }
-    }
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -674,13 +341,7 @@ fn recorded<T>(
         AuditResult::Success,
         super::crypto::crc32(name.as_bytes()),
     );
-    let link = Link {
-        keys,
-        trust: server.trust,
-        deadline_ms: wallclock::monotonic_ms() + BUDGET_MS,
-        refused: Arc::new(Mutex::new(None)),
-        cancelled: false,
-    };
+    let link = Link::new(keys, server.trust);
     let got = run(&server, link);
     match &got {
         Ok((_, n)) => row(
@@ -758,7 +419,7 @@ pub fn fhir(name: &str, want: &Want<'_>, who: Who) -> Result<Answer, Fail> {
             bearer.zeroize();
             match got {
                 // The server ended the token early: sign in again, once.
-                Err(Fail::Http(401)) if first => {
+                Err(LinkFail::Http(401)) if first => {
                     first = false;
                     STATE.lock().tokens.retain(|t| t.server != server.name);
                 }
@@ -828,7 +489,13 @@ pub fn patients(name: &str, params: &[(&str, &str)], who: Who) -> Result<hl7_msg
         let dtm = wallclock::hl7_dtm_now().ok_or(Fail::NoClock)?;
         let dtm = core::str::from_utf8(&dtm).map_err(|_| Fail::Internal)?;
         let query = rules::pdq_query(app, facility, params, &control, dtm)?;
-        let answer = link.mllp(host, *port, query.as_bytes())?;
+        let answer = link
+            .mllp(host, *port, query.as_bytes())
+            .map_err(|e| match e {
+                // It spoke before the question went out.
+                LinkFail::Answer => Fail::Hl7Answer,
+                e => e.into(),
+            })?;
         let found = hl7_msg::parse_rsp_k22(&answer, control.as_bytes(), params)
             .map_err(|_| Fail::Hl7Answer)?;
         let n = found.patients.len();

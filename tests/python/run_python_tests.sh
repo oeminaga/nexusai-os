@@ -16,6 +16,7 @@ VERBOSE=0
 FILTER=""
 HOST_ONLY_TESTS=(
     "test_rng_capture.py"
+    "test_hospital_servers.py"
     "test_world_sam_lint.py"
     "test_time_shim.py"
     "test_pip_support.py"

@@ -993,3 +993,25 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-23: recorded with the SMART access tokens. NexusAI hosts nothing and holds no key of the hospital's server."
+
+- id: R-045
+  title: A result is sent to an EHR wrongly, twice, or believed sent when it was not
+  asset: Patient measurements sent from this device into a hospital's EHR, and the patient record they are filed in
+  threat: a result is filed under the wrong patient, filed twice, carries a wrong time or unit, or staff believe it was sent when it was not
+  vulnerability: a clinician types the patient ID; a measuring device does not name the patient, may send no time or no time zone, and may upload an old stored reading late; a lost reply leaves the outcome unknown; unconfirmed sends are kept in memory only; an HL7 receiver may not drop a repeated message ID; most hospital servers use classical certificates and key exchange, so these connections cannot be held to the post-quantum default (as in R-043)
+  threat_actor: none (human or system error); a false or misconfigured server
+  attack_pattern: wrong-patient filing; duplicate filing; silent loss; server impersonation
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["controls of AC-018, built and checked on the host and in QEMU in test mode only: a Clinician releases every set and only the word yes sends", "the patient must be found by a system, with name and birth date shown; ambiguity or disagreement sends nothing; HL7 production needs a patient query server", "15-minute age limit, 5-minute device clock check, readings withheld when the time cannot be trusted; a time of receipt is marked as such in the message", "only reviewed codes and units in production mode; values are never converted", "test mode by default", "outcome shown as accepted, refused, not delivered or not confirmed; no automatic retry; a retry sends the same IDs", "audit row before the first packet and one with the outcome"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "Built 2026-12-23; tested on the host and in QEMU against test servers from the repository, with made-up data and in test mode only; production mode not tested end to end; nothing tested against a real EHR, a real 11073 device or a board. Known limits that remain by design: a device that uploads an unstamped old reading late cannot be detected, so the clinician must know the reading is current; a reading without its own time that the measuring device uploads again looks new and is offered again, also after acceptance or discard and without a restart, so it can be filed twice; after a change to summer time with an old utc-offset, a stored reading uploaded about an hour late is sent an hour too late; a restart loses unconfirmed sends, the readings and the list of what was sent, so the EHR has to be checked by hand and a re-uploaded reading can be offered again; the reminder about unconfirmed sends shows on the local console only; a deceased patient on the admission list with more than 4 identifiers and no birth date or sex stops every release until the record leaves the list (availability); a retry over HL7 can file twice when the receiver does not drop a repeated MSH-10; corrections are made in the EHR only. Remaining: end-to-end test of production mode, clinical review of the code table, acceptance of this risk and of H-19, intended-use and privacy review, a trial with a hospital's test system. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["AC-018"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-23: recorded with `medical send`. Data goes from the customer's device to the hospital's server; NexusAI hosts nothing and holds no key."

@@ -75,7 +75,8 @@ must not be overclaimed:
   in-RAM rings (256 orders, 1024 results); any other type is answered AA
   "Message type not processed" and counted; a repeated control id is acknowledged and kept once. Nothing
   is persisted, nothing reaches the vitals bus or an alarm, and nothing
-  is forwarded: the only outbound HL7 message is the patient query below. The console views
+  is forwarded: received messages are not relayed, and the only outbound HL7
+  messages are the patient query and the result message below. The console views
   (`medical hl7 census|orders|results|clear`, sign-in required) ran in
   QEMU once, in the site recording (`make record-medical-listeners`,
   2026-12-12, lab-no-mfa build): one ADT^A01, one ORM^O01, a repeated
@@ -124,6 +125,18 @@ must not be overclaimed:
   agent has ever connected. TLS over TCP is not a standard 11073
   transport; no Bluetooth HDP exists, and USB PHDC is a host-tested
   recognition and framing leaf with no data path.
+- **Sending results to an EHR (outbound, experimental):** `medical send`,
+  feature `medical-send`, in no bundle and no board image, off at first boot.
+  A Clinician at the local console releases recent IEEE 11073 readings for
+  one patient, as a FHIR R4 transaction of Observations (SMART Backend
+  Services sign-in) or as HL7 v2.5.1 `ORU^R01` over MLLP; nothing is sent
+  automatically, and the agent and scripts are refused. Unconfirmed sends are
+  held in RAM only and are lost at a restart. Never run against a real EHR or a real 11073
+  device, not on a board; the guide says how far it is tested. Classical TLS
+  1.3 is accepted for entered destinations, as for `medical remote`.
+  Production mode needs a clinically reviewed code table and, for HL7, a
+  patient query server (`lookup=`).
+  Guide `docs/development/medical-send.md`.
 - **Reading from a hospital's servers (outbound, since 2026-12-23):** a
   read-only FHIR R4 client with SMART Backend Services sign-in and an HL7 v2
   patient query (IHE PDQ) over mutual TLS. Off by default; an Admin enters

@@ -4648,6 +4648,27 @@ mod agent_access_tests {
         }
     }
 
+    /// 2026-12-23: a result reaches a patient's record only by a clinician.
+    #[test]
+    fn agent_never_reaches_medical_send() {
+        for a in [
+            "send",
+            "send status",
+            "send list",
+            "send help",
+            "send on",
+            "SEND Results ehr patient=1",
+            "send retry 1",
+            "send discard 1",
+            "send test ehr",
+            "send add hl7 ehr h:1",
+            "send device 0011 x",
+            "send frobnicate",
+        ] {
+            assert_eq!(agent_access("medical", a), A::Never, "{a}");
+        }
+    }
+
     #[test]
     fn device_protocols_are_readable_as_status_only() {
         for p in ["fhir", "hl7", "dicom", "ieee11073", "ieee"] {

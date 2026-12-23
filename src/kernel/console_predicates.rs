@@ -1959,6 +1959,21 @@ pub enum HeldAsk {
     /// capture and every chat route, and never hands it to
     /// [`held_ask_answer`].
     SignIn { command: alloc::string::String },
+    /// `medical send` asked which device, which readings, `yes`, or whether
+    /// the EHR was checked (2026-12-23).  The question itself is in
+    /// `med_send_cli`; the answer says something about a patient and is as
+    /// private as a sign-in, whatever it holds.
+    SendResults,
+}
+
+impl HeldAsk {
+    /// The next typed line is the answer and nothing else: kept out of the
+    /// history, the audit hash, the text capture and every chat route, never
+    /// given by voice, never run as a command.
+    #[must_use]
+    pub fn is_private(&self) -> bool {
+        matches!(self, Self::SignIn { .. } | Self::SendResults)
+    }
 }
 
 /// What the operator's reply to a [`HeldAsk`] means.
@@ -1996,7 +2011,7 @@ pub fn held_ask_answer(ask: &HeldAsk, reply: &[u8]) -> HeldAnswer {
         }
         // Never asked here: a sign-in line must not come back as a chat
         // request or a printed command (see the variant).
-        HeldAsk::SignIn { .. } => HeldAnswer::Declined,
+        HeldAsk::SignIn { .. } | HeldAsk::SendResults => HeldAnswer::Declined,
         HeldAsk::SkillParam { command, param } => {
             // `k=v` tokens are split on spaces, so a value is one word.
             if reply.is_empty() || reply.contains(&b' ') || reply.contains(&b'=') {
@@ -2171,8 +2186,9 @@ pub fn line_carries_credential(line: &[u8]) -> bool {
     // A patient's name or number to look up on a hospital's server, typed
     // without the sign-in (2026-12-23): same rule, a CRC of a name and a birth
     // date in the audit row can be guessed.
+    // `medical send results <name> patient=<id>` is the same case.
     let remote_read = near_secret_verb(first, b"medical")
-        && near_secret_verb(second, b"remote")
+        && (near_secret_verb(second, b"remote") || near_secret_verb(second, b"send"))
         && !equals_ascii_case(third, b"status")
         && !equals_ascii_case(third, b"list");
     if remote_read {
@@ -2210,6 +2226,10 @@ mod remote_key_history_tests {
             "Medical\tREMOTE  patient mpi id=P1",
             "medcal remote read ehr Patient/p1",
             "medical remtoe next ehr",
+            // A patient's number typed without the sign-in (2026-12-23).
+            "medical send results ehr-main patient=12345",
+            "Medcal SEND results ehr patient=1",
+            "medical sned retry 1",
         ] {
             assert!(line_carries_credential(line.as_bytes()), "{line}");
         }
@@ -2222,6 +2242,8 @@ mod remote_key_history_tests {
             "how do I set a group key",
             "group key rotation explained",
             "medical remote status",
+            "medical send status",
+            "medical send list",
             "medical hl7 census",
             "the agent remote control is broken",
             "how does fs salvage work",
@@ -2232,6 +2254,57 @@ mod remote_key_history_tests {
             let expected = line.starts_with("what does --by");
             assert_eq!(line_carries_credential(line.as_bytes()), expected, "{line}");
         }
+    }
+
+    /// While `medical send` or a sign-in waits for an answer, the typed line
+    /// is a patient's choice or a password: no history, no hash, no text
+    /// capture, and it is taken before any chat route (2026-12-23).
+    #[test]
+    fn send_answer_is_private() {
+        assert!(HeldAsk::SendResults.is_private());
+        let signin = HeldAsk::SignIn {
+            command: "medstream enable fhir".into(),
+        };
+        assert!(signin.is_private());
+        assert!(!HeldAsk::Request {
+            original: Vec::new(),
+            question: String::new()
+        }
+        .is_private());
+        // Never read as a request, whatever it says.
+        for l in ["yes", "1 2", "medical send status"] {
+            let got = held_ask_answer(&HeldAsk::SendResults, l.as_bytes());
+            assert_eq!(got, HeldAnswer::Declined);
+        }
+        let src = include_str!("cli.rs");
+        let body = |head: &str, len: usize| {
+            let at = src.find(head).expect(head);
+            &src[at..at + len]
+        };
+        assert!(body("\nfn line_is_private_reply(", 300).contains("HeldAsk::is_private)"));
+        let audit = body("\nfn audit_console_command(", 3200);
+        assert!(audit.contains("should_store_history(trimmed) && !line_is_private_reply(state)"));
+        assert!(audit.contains("if line_is_private_reply(state) {\n        return;"));
+        assert!(body("\nfn history_push_inner(", 300).contains("|| line_is_private_reply(state)"));
+        // Taken before the held plan, the wizard and every other route.
+        let run = body("\nfn execute_command(", 6000);
+        let taken = run
+            .find("if line_is_private_reply(state) {")
+            .expect("taken");
+        let next = run.find("state.world_pending.take()").expect("next route");
+        assert!(taken < next);
+        assert!(
+            run[taken..next].contains("med_send_cli::reply(cmd, uart)"),
+            "untrimmed"
+        );
+        // What was typed before a question was shown is no answer to it: the
+        // one place that opens a question discards it (review, 2026-12-23).
+        let hold = body("\nfn hold_send_question(", 900);
+        let set = "state.held_ask = Some(kernel::console_predicates::HeldAsk::SendResults)";
+        assert!(hold.contains("state.clear_deferred_input()"));
+        assert!(hold.contains("next_console_input_byte(") && hold.contains(set));
+        assert_eq!(src.matches(set).count(), 1);
+        assert_eq!(src.matches("hold_send_question(").count(), 3);
     }
 
     /// The console wiring: history, the pending questions and the one

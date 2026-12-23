@@ -1342,6 +1342,26 @@ mod med_remote;
 #[allow(unused_imports)]
 use kernel_json_lite as json_lite;
 
+// 2026-12-23: sending to a hospital's EHR; reaches `med_remote`, `json_lite`
+// and `ieee11073_obs` as `super::`, tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/med_send.rs"]
+mod med_send;
+#[allow(unused_imports)]
+use ieee11073_obs_under_test as ieee11073_obs;
+#[allow(dead_code)]
+#[path = "../src/kernel/med_send_fhir.rs"]
+mod med_send_fhir;
+#[allow(dead_code)]
+#[path = "../src/kernel/med_send_flow.rs"]
+mod med_send_flow;
+#[allow(dead_code)]
+#[path = "../src/kernel/med_send_gate.rs"]
+mod med_send_gate;
+#[allow(dead_code)]
+#[path = "../src/kernel/med_send_hl7.rs"]
+mod med_send_hl7;
+
 // 2026-12-13: DICOM worklist items from the kept HL7 orders; reaches the
 // two HL7 modules above as `super::`, tests inline.
 #[allow(dead_code)]
@@ -1725,6 +1745,31 @@ mod hl7_gap_tests {
             attending_doctor: "Smith^John",
             ward_location: "WARD3^BED12",
         }
+    }
+
+    /// 2026-12-23: a carriage return inside a value would start a segment of
+    /// the sender's choosing (an extra OBX = an extra result).
+    #[test]
+    fn field_cannot_start_a_segment() {
+        let mut obs = sample_obs();
+        obs[0].units = "kg\n";
+        let mut m = sample_msg(&obs);
+        m.patient_last = "A\rOBX|9";
+        let s = String::from_utf8(build_oru_r01_at(&m, T0)).unwrap();
+        assert_eq!(s.matches('\r').count(), 5, "MSH PID OBR OBX OBX: {s:?}");
+        assert!(!s.contains('\n'), "{s:?}");
+        assert!(s.contains("A OBX\\F\\9^Jane"), "{s:?}");
+    }
+
+    /// Names are not ASCII; C1 controls are two bytes in UTF-8 and 8-bit
+    /// receivers act on them.
+    #[test]
+    fn field_cannot_carry_a_c1_control_and_keeps_utf8() {
+        let mut m = sample_msg(&[]);
+        m.patient_last = "M\u{fc}ller-\u{141}\u{f3}d\u{17a}";
+        m.patient_first = "A\u{85}B";
+        let s = String::from_utf8(build_oru_r01_at(&m, T0)).unwrap();
+        assert!(s.contains("M\u{fc}ller-\u{141}\u{f3}d\u{17a}^A B"), "{s:?}");
     }
 
     #[test]
@@ -60237,6 +60282,24 @@ mod fs_write_policy_tests {
         assert!(!operator_write_allowed(&t, "/opt/other.wasm"));
     }
 
+    /// 2026-12-23: the keys and the destinations of `medical send`.
+    #[test]
+    fn send_files_belong_to_the_kernel() {
+        let t = defaults();
+        let key = "/etc/agentic/medical/send_key.bin";
+        assert!(kernel_only_path(key));
+        assert!(!operator_read_allowed(&t, key));
+        assert!(!operator_write_allowed(&t, key));
+        let mut open = defaults();
+        open.push(AclEntry {
+            access: Access::Rw,
+            prefix: "/etc/agentic/medical".into(),
+        });
+        for path in [key, "/etc/agentic/medical/send.conf"] {
+            assert!(!operator_write_allowed(&open, path), "{path}");
+        }
+    }
+
     /// Device users (review 2026-11-16 #7): `/etc/agentic/users.db` is
     /// kernel-only whatever the operator ACL says — an `fs acl set rw
     /// /etc/agentic` must not let an operator read the wrapped secrets, flip
@@ -87181,6 +87244,129 @@ mod ieee11073_obs_tests {
         }
     }
 
+    /// 2026-12-23: a later sender must tell "no stamp" (the time of receipt
+    /// may stand in) from "a stamp nobody can read" (it may not).
+    #[test]
+    fn bad_stamp_is_not_no_stamp() {
+        let mut bad = T;
+        bad[0] = 0xFA;
+        let mut bp = vec![0, 3, 0, 6, 0x00, 0x78, 0x00, 0x50, 0x00, 0x5D];
+        bp.extend_from_slice(&bad);
+        let rep = decode_event_info(
+            NOTI_SCAN_FIXED,
+            &scan(1, &fixed_entry(1, &bp)),
+            CFG_BLOOD_PRESSURE,
+        )
+        .unwrap();
+        assert_eq!(rep.obs().len(), 3);
+        assert!(rep.obs().iter().all(|o| o.time.is_none() && o.bad_stamp));
+
+        let e = fixed_entry(1, &[0x00, 0x61]);
+        let rep = decode_event_info(NOTI_SCAN_FIXED, &scan(1, &e), CFG_PULSE_OXIMETER).unwrap();
+        assert!(rep.obs()[0].time.is_none() && !rep.obs()[0].bad_stamp);
+    }
+
+    /// 2026-12-23: a relative time is a time the device cannot turn into a
+    /// date, so it must not read as "no stamp" (a sender would put the time of
+    /// receipt in its place).  A readable absolute stamp beside it does not
+    /// change that.
+    #[test]
+    fn bad_stamp_for_relative_time_attributes() {
+        let value = (ATTR_NU_VAL_OBS_BASIC, &[0x00, 0x46][..]);
+        let abs = (ATTR_TIME_STAMP_ABS, &T[..]);
+        let decode = |attrs: &[(u16, &[u8])]| {
+            decode_event_info(NOTI_SCAN_VAR, &scan(1, &var_entry(1, attrs)), 0)
+        };
+        assert!(!decode(&[value]).unwrap().obs()[0].bad_stamp);
+        for rel in [
+            (ATTR_TIME_STAMP_REL, &[0u8; 4][..]),
+            (ATTR_TIME_STAMP_REL_HI_RES, &[0u8; 8][..]),
+        ] {
+            let rep = decode(&[value, rel]).unwrap();
+            assert!(rep.obs()[0].time.is_none() && rep.obs()[0].bad_stamp);
+            for attrs in [[value, rel, abs], [value, abs, rel]] {
+                assert!(decode(&attrs).unwrap().obs()[0].bad_stamp);
+            }
+            let short = (rel.0, &rel.1[1..]);
+            assert_eq!(decode(&[value, short]).unwrap_err(), ObsError::Malformed);
+        }
+    }
+
+    /// The base-offset stamp is not decoded, and no source here gives its
+    /// length: any length marks the value.
+    #[test]
+    fn bad_stamp_for_a_base_offset_time_in_a_variable_report() {
+        let value = (ATTR_NU_VAL_OBS_BASIC, &[0x00, 0x46][..]);
+        for bo in [&[0u8; 8][..], &[0u8; 3][..]] {
+            let e = scan(1, &var_entry(1, &[value, (ATTR_TIME_STAMP_BO, bo)]));
+            let rep = decode_event_info(NOTI_SCAN_VAR, &e, 0).unwrap();
+            assert!(rep.obs()[0].time.is_none() && rep.obs()[0].bad_stamp);
+        }
+    }
+
+    #[test]
+    fn bad_stamp_for_a_base_offset_time_in_an_extended_map() {
+        for bo in [&[0u8; 8][..], &[0u8; 3][..]] {
+            let len = bo.len() as u8;
+            let mut map = vec![0, 2, 0, 8, 0x0A, 0x4C, 0, 2];
+            map.extend_from_slice(&ATTR_TIME_STAMP_BO.to_be_bytes());
+            map.extend_from_slice(&[0, len]);
+            let cfg = parse_config_report(&config_report(
+                0x4001,
+                &[(
+                    MOC_METRIC_NU,
+                    3,
+                    &[(ATTR_ID_TYPE, &[0, 2, 0x4B, 0x5C]), (ATTR_VAL_MAP, &map)],
+                )],
+            ))
+            .unwrap();
+            let mut data = vec![0xF1, 0x6E];
+            data.extend_from_slice(bo);
+            let e = scan(1, &fixed_entry(3, &data));
+            let rep = decode_event_info_ext(NOTI_SCAN_FIXED, &e, 0x4001, &cfg).unwrap();
+            assert!(rep.obs()[0].time.is_none() && rep.obs()[0].bad_stamp);
+        }
+    }
+
+    /// The flag belongs to one object, not to the rest of the report.
+    #[test]
+    fn bad_stamp_stays_with_its_object() {
+        let value = (ATTR_NU_VAL_OBS_BASIC, &[0x00, 0x46][..]);
+        let mut bad = T;
+        bad[0] = 0xFA;
+        for second in [vec![value, (ATTR_TIME_STAMP_ABS, &T[..])], vec![value]] {
+            let mut e = var_entry(1, &[value, (ATTR_TIME_STAMP_ABS, &bad[..])]);
+            e.extend_from_slice(&var_entry(2, &second));
+            let rep = decode_event_info(NOTI_SCAN_VAR, &scan(2, &e), 0).unwrap();
+            assert!(rep.obs()[0].bad_stamp && !rep.obs()[1].bad_stamp);
+        }
+    }
+
+    /// The same as the relative times above, in the value map of an extended
+    /// configuration.
+    #[test]
+    fn bad_stamp_for_relative_time_in_an_extended_map() {
+        for (id, len) in [(ATTR_TIME_STAMP_REL, 4), (ATTR_TIME_STAMP_REL_HI_RES, 8)] {
+            let mut map = vec![0, 2, 0, 8, 0x0A, 0x4C, 0, 2];
+            map.extend_from_slice(&id.to_be_bytes());
+            map.extend_from_slice(&[0, len]);
+            let cfg = parse_config_report(&config_report(
+                0x4001,
+                &[(
+                    MOC_METRIC_NU,
+                    3,
+                    &[(ATTR_ID_TYPE, &[0, 2, 0x4B, 0x5C]), (ATTR_VAL_MAP, &map)],
+                )],
+            ))
+            .unwrap();
+            let mut data = vec![0xF1, 0x6E];
+            data.resize(2 + usize::from(len), 0);
+            let e = scan(1, &fixed_entry(3, &data));
+            let rep = decode_event_info_ext(NOTI_SCAN_FIXED, &e, 0x4001, &cfg).unwrap();
+            assert!(rep.obs()[0].time.is_none() && rep.obs()[0].bad_stamp);
+        }
+    }
+
     /// A configuration report: id, then objects (class, handle, attributes).
     fn config_report(id: u16, objs: &[(u16, u16, &[(u16, &[u8])])]) -> Vec<u8> {
         let mut list = Vec::new();
@@ -87447,6 +87633,7 @@ mod ieee11073_obs_tests {
                 exp: 0,
             },
             time: None,
+            bad_stamp: false,
         }
     }
 
@@ -87479,6 +87666,40 @@ mod ieee11073_obs_tests {
         assert_eq!(s.held(), RECS_PER_AGENT);
         assert_eq!(s.clear(), RECS_PER_AGENT);
         assert_eq!(s.agents().count(), 0);
+    }
+
+    /// 2026-12-23: a number names one reading for the whole boot, so a choice
+    /// made from a list can never point at a later reading.
+    #[test]
+    fn record_numbers_never_repeat() {
+        fn newest(s: &Store, n: u8) -> Vec<Rec> {
+            let a = s.agents().find(|a| a.sys_id == [n; 8]).unwrap();
+            let mut recs: Vec<Rec> = a.recent().take(2).copied().collect();
+            recs.reverse();
+            recs
+        }
+        fn record(s: &mut Store, n: u8, now: u64, seen: &mut Vec<u64>, reports: &mut Vec<u64>) {
+            s.record(&[n; PEER_LEN], ident(n), &[ob(1), ob(2)], now);
+            let recs = newest(s, n);
+            assert_eq!(recs[0].report, recs[1].report);
+            seen.extend(recs.iter().map(|r| r.number));
+            reports.push(recs[0].report);
+        }
+        let mut s = Store::new();
+        let (mut seen, mut reports) = (Vec::new(), Vec::new());
+        // One more agent than there are slots, then the evicted one again.
+        for n in 1..=MAX_AGENTS as u8 + 1 {
+            record(&mut s, n, u64::from(n), &mut seen, &mut reports);
+        }
+        assert_eq!(s.evicted, 1);
+        record(&mut s, 1, 100, &mut seen, &mut reports);
+        s.clear();
+        record(&mut s, 1, 200, &mut seen, &mut reports);
+        s.expire(RETAIN_MS * 2);
+        assert_eq!(s.held(), 0);
+        record(&mut s, 1, RETAIN_MS * 2, &mut seen, &mut reports);
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+        assert!(reports.windows(2).all(|w| w[0] < w[1]), "{reports:?}");
     }
 
     #[test]

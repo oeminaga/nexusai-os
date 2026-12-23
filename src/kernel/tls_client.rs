@@ -386,7 +386,8 @@ struct QuicTls {
 // ── TLS client session ──────────────────────────────────────────────────────
 
 /// How ONE connection authenticates its server and itself, in place of the
-/// device-wide rules (2026-12-23, remote medical servers - `med_remote_svc`).
+/// device-wide rules (2026-12-23, remote medical servers - `med_link`, for
+/// `medical remote` and `medical send`; owner decision 2026-12-23).
 ///
 /// Hospital FHIR and HL7 servers present ECDSA or RSA certificates and most
 /// know no hybrid key exchange, so the PQ-only default cannot reach them.
@@ -1042,15 +1043,23 @@ impl TlsClientSession {
         out
     }
 
-    /// Encrypt `plaintext` as a TLS `application_data` record and queue in `tx_buf`.
-    /// Only valid after handshake is Established.
+    /// Encrypt `plaintext` as TLS `application_data` records and queue them in
+    /// `tx_buf`.  Only valid after handshake is Established.
+    ///
+    /// RFC 8446 §5.1: at most 2^14 bytes in one record.  One record for all of
+    /// it made servers end the connection on longer requests (2026-12-23).
     pub fn send_app_data(&mut self, plaintext: &[u8]) {
         if self.state != TlsClientState::Established {
             return;
         }
-        if let Some(rec) = self.encrypt_app_data(plaintext) {
-            self.tx_buf.extend_from_slice(&rec);
-        } else {
+        let (first, rest) = plaintext.split_at(plaintext.len().min(MAX_INNER_PLAINTEXT - 1));
+        let queued = self.tx_buf.len();
+        let mut parts = core::iter::once(first).chain(rest.chunks(MAX_INNER_PLAINTEXT - 1));
+        if !parts.all(|part| self.queue_app_record(part)) {
+            // All of it or nothing: the peer must not get a beginning whose
+            // end is missing.  The session is over, so the sequence numbers
+            // used up do not matter.
+            self.tx_buf.truncate(queued);
             logging::log_network(
                 0,
                 "tls",
@@ -1061,6 +1070,15 @@ impl TlsClientSession {
             );
             self.state = TlsClientState::Error;
         }
+    }
+
+    #[must_use]
+    fn queue_app_record(&mut self, plaintext: &[u8]) -> bool {
+        let rec = self.encrypt_app_data(plaintext);
+        if let Some(rec) = &rec {
+            self.tx_buf.extend_from_slice(rec);
+        }
+        rec.is_some()
     }
 
     // ── Internal handshake processing ─────────────────────────────────────
@@ -3273,6 +3291,10 @@ impl TlsClientSession {
 // CertificateVerify-enforcement fix.  They expose only what that test needs;
 // `#[allow(dead_code)]` because they are unused in the bare-metal build.
 impl TlsClientSession {
+    #[allow(dead_code)]
+    pub(crate) fn test_set_write_seq(&mut self, seq: u64) {
+        self.app_keys.write_seq = seq;
+    }
     #[allow(dead_code)]
     pub(crate) fn test_state(&self) -> TlsClientState {
         self.state

@@ -284,7 +284,9 @@ Not tested anywhere on a kernel: standard-format (non-compact) 11073 reports, im
 decode from Python, and everything on a board.
 
 The other direction, reading from a hospital's own servers, is in
-`docs/development/medical-remote.md`.
+`docs/development/medical-remote.md`. Sending 11073 measurements to a
+hospital's EHR, after a clinician releases them, is in
+`docs/development/medical-send.md` (experimental).
 
 ## 7. Open decisions
 

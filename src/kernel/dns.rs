@@ -331,8 +331,9 @@ pub fn resolve(hostname: &str) -> Option<[u8; 4]> {
 }
 
 /// [`resolve`] without the allow-list (2026-12-23).  ONLY for the host name
-/// of a remote medical server an Admin entered (`med_remote_svc`): the entry
-/// is the permission, and it must not open the name to every other caller.
+/// of a remote medical server an Admin entered in `medical remote` or
+/// `medical send` (`med_link`; owner decision 2026-12-23): the entry is the
+/// permission, and it must not open the name to every other caller.
 pub fn resolve_vouched(hostname: &str) -> Option<[u8; 4]> {
     if !is_valid_hostname(hostname) {
         return None;

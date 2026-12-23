@@ -231,9 +231,10 @@ pub fn agent_access(verb: &str, args: &str) -> AgentAccess {
         },
         "medical" => match (first, second) {
             ("" | "status", _) | ("config", "" | "show") => AgentAccess::Advisory,
-            // `remote`: other people's records on a hospital's server
-            // (2026-12-23).
-            ("config", "set" | "reset") | ("remote", _) => AgentAccess::Never,
+            // `remote`: other people's records on a hospital's server;
+            // `send`: what goes into a patient's record is a clinician's
+            // decision (2026-12-23).
+            ("config", "set" | "reset") | ("remote" | "send", _) => AgentAccess::Never,
             // Protocol status (2026-12-22): listener state and counts.  Every
             // other form (`hl7 census`, `ieee11073 measurements`, `fhir ping`)
             // shows received patient data or talks to a peer: not here.

@@ -4159,6 +4159,11 @@ pub extern "C" fn kmain() -> ! {
     if let Some(note) = kernel::med_remote_svc::boot_restore() {
         kernel::console_log::status_note(note);
     }
+    // Destinations for results (2026-12-23): the same rule, own files.
+    #[cfg(feature = "medical-send")]
+    if let Some(note) = kernel::med_send_svc::boot_restore() {
+        kernel::console_log::status_note(note);
+    }
     boot_module_step(&mut uart, "nexusai: loading module config", 75);
 
     if kernel::fs::create_dir_path("/models").is_ok() {

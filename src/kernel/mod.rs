@@ -407,6 +407,10 @@ pub mod block_dev;
 pub mod int8_sym_quant;
 pub mod med_chan;
 pub mod med_chan_svc;
+/// One connection to a hospital's server (2026-12-23): keys, TLS, MLLP, HTTPS,
+/// SMART sign-in; shared by reading and sending.
+#[cfg(feature = "medical-remote")]
+pub mod med_link;
 pub mod med_py;
 /// Read-only access to a hospital's FHIR / HL7 servers (2026-12-23): rules,
 /// network + keys + switch, console verb.
@@ -416,6 +420,28 @@ pub mod med_remote;
 pub mod med_remote_cli;
 #[cfg(feature = "medical-remote")]
 pub mod med_remote_svc;
+/// Sending released device measurements to a hospital's EHR (2026-12-23): the
+/// entries, the code table and which readings may be offered.
+#[cfg(feature = "medical-send")]
+pub mod med_send;
+/// The `medical send` command and its questions.
+#[cfg(feature = "medical-send")]
+pub mod med_send_cli;
+/// The FHIR patient search, the transaction and its answer.
+#[cfg(feature = "medical-send")]
+pub mod med_send_fhir;
+/// The patient check, the release questions and what became of each send.
+#[cfg(feature = "medical-send")]
+pub mod med_send_flow;
+/// Who and what may send, in which order it is checked, and what is shown.
+#[cfg(feature = "medical-send")]
+pub mod med_send_gate;
+/// The HL7 result message and its acknowledgement.
+#[cfg(feature = "medical-send")]
+pub mod med_send_hl7;
+/// State, files, connections and audit of `medical send`.
+#[cfg(feature = "medical-send")]
+pub mod med_send_svc;
 pub mod metrics;
 pub mod mgmt_api;
 pub mod miot;

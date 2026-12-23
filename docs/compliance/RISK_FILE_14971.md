@@ -106,6 +106,7 @@ The following hazards are relevant to NexusAI OS as defined in `IEC62304_SOFTWAR
 | H-16 | AI detection overlay misleads the operator | A live-video overlay (boxes, mask, generated text) misses a finding, shows a false one, shows a result from another frame, is stale, hides the picture, or stops silently, and the operator relies on it | Missed or wrongly acted-on finding → delayed or inappropriate treatment | R-040 |
 | H-17 | Voice interface mishears, misspeaks or acts on the wrong speech (DRAFT 2026-12-10) | A transcript, a spoken answer or a voice-started action differs from what was said or meant | Wrong information used or wrong action taken → delayed or inappropriate treatment; privacy harm | — (none yet) |
 | H-18 | Conversational / ambient AI gives wrong, outdated or unsafe content (DRAFT 2026-12-10) | A language-model answer, summary or suggestion is believed, or the AI listens or records where it should not | Wrong clinical decision; privacy harm; cascade into H-15 | — (none yet) |
+| H-19 | Measurement sent to an EHR reaches the wrong record or is wrongly believed sent (PROVISIONAL 2026-12-23) | A result released with `medical send` is filed under the wrong patient, filed twice, carries a wrong time or unit, or did not arrive although staff believe it did | Treatment based on another patient's or a wrong value; a needed value missing | R-045 |
 ---
 
 ## 5. Per-hazard records
@@ -450,6 +451,21 @@ Added 2026-12-10 with real-time detection M1 (`detect`, `src/kernel/det_svc.rs`,
 
 **Draft view:** A1, A2, A3 and A11 are not acceptable as drafted. Language-model output should be labelled non-clinical and kept out of clinical decisions until those gaps have controls and a qualified reviewer has signed.
 
+### 5.13 H-19 — Sending measurements to an EHR (PROVISIONAL, 2026-12-23)
+
+**PROVISIONAL - PROPOSED BY THE AUTHOR, AN AI ASSISTANT. NOT SIGNED OFF, NOT ACCEPTED.** Added with the approved design of `medical send` (`docs/superpowers/specs/2026-12-23-send-results-to-ehr-design.md`). The function is built and was tested on the host and in QEMU against test servers from this repository, with made-up data and in test mode only; production mode is not tested end to end, and nothing has been used with a real EHR, a real 11073 device or a board.
+
+- **Hazardous situations:** (1) filed under the wrong patient; (2) filed twice without anyone noticing; (3) wrong time or unit; (4) a failed or unconfirmed send believed to have succeeded.
+- **Severity (provisional):** **4 Critical** (worst credible: treatment based on a value of another patient). Probability is not evaluated.
+- **Risk-control measures (AC-018):**
+  1. A Clinician releases every set; readings are never pre-selected; only `yes` sends.
+  2. The patient is confirmed by a system and shown with name and birth date; any ambiguity or disagreement sends nothing.
+  3. Readings are offered only when recent, with a trustworthy time, a known code and unit, and a labelled device; values are not converted; a time of receipt is marked as such in the message.
+  4. Production mode needs a clinically reviewed code table; HL7 production also needs a patient query server.
+  5. A send that may have arrived is shown as `NOT CONFIRMED`; a retry keeps the same IDs; no automatic retry.
+- **Residual limits:** an unstamped old reading uploaded late is not detectable; a reading without its own time that the measuring device uploads again looks new and is offered again, also after acceptance or discard and without a restart, so it can be filed twice; after a change to summer time with an old `utc-offset`, a stored reading uploaded about an hour late is sent an hour too late; after a restart the device no longer knows unconfirmed sends or what it sent, so the EHR has to be checked by hand; the reminder about them shows on the local console only; one deceased, unidentified record on the admission list can stop every release; an HL7 receiver that does not drop repeated message IDs can file a retry twice; the clinician can still release for the wrong patient if the check is not read.
+- **Open:** review of the code table, probability and residual evaluation, verification of the controls, usability of the confirmation, a hospital trial, sign-off.
+
 ---
 
 ## 6. Risk-control implementation matrix
@@ -470,6 +486,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 | H-16 AI detection overlay | provisional, not board-verified (§5.10): age policy, state banners, same-frame pairing, text label and no logging, local-console-only start | Labeling that the operator decides; operator training; clinical sign-off (all open) |
 | H-17 Voice interface | DRAFT (§5.11): transcripts never audited; Ctrl-C; remote-model refusal in `audio.talk` unless `allow_remote=True` | Labeling, training, usability study (all open) |
 | H-18 Conversational / ambient AI | DRAFT (§5.12): answer-policy LOW CONFIDENCE warning, did-you-mean held for y/n, agent policies and approvals (H-15), interaction log metadata only | Labeling that it is not a clinical source; BA agreement before text capture; validation (all open) |
+| H-19 Sending measurements to an EHR | PROVISIONAL (§5.13): AC-018, host and QEMU tests in test mode only, not verified | Clinician training to check patient and values; code-table review; sign-off (all open) |
 
 (UCF control IDs marked **(planned)** are tracked as gap items in `UCF_CONTROLS.yaml` and in the SP-2/SP-3 readiness program.)
 
@@ -477,7 +494,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 
 ## 7. Residual-risk acceptance
 
-After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11) and H-18 (§5.12), whose residual risks are NOT accepted** pending the items listed there (H-17 and H-18 are AI-drafted and unreviewed).
+After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12) and H-19 (§5.13), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18 and H-19 are AI-drafted and unreviewed).
 
 Per ISO 14971:2019 §8, the executive responsible for risk management acknowledges and accepts the overall residual risk. Acceptance is **deferred to organizational bootstrap**:
 
@@ -537,6 +554,7 @@ Per IEC 81001-5-1:2021 §4.6, the cybersecurity risk register (`docs/compliance/
 | R-035 — Quantum-vulnerable asymmetric cryptography — harvest-now-decrypt-later and forge-later | false | H-02, H-04 |
 | R-036 — External header device misbehaves, or an app writes the wrong device on a hardware bus | false | H-03, H-15 |
 | R-040 — AI detection overlay misleads the operator (missed, false, stale or mismatched result) | **true** | H-16 |
+| R-045 — A result is sent to an EHR wrongly, twice, or believed sent when it was not | **true** | H-19 |
 
 When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determines whether a new hazard or an update to an existing hazard is required here.
 
@@ -566,3 +584,4 @@ When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determ
 | 2026-05-06 | 1.0 | Initial risk file, hazards H-01 … H-08. |
 | 2026-09-29 | 1.1 | Truth pass (docs/OS_GAP_REVIEW_2026-09-29.md platform-boot-time-power-v01, medical-protocols-compliance-15/v01): H-03 credits the FAULT watchdog / crash record (AVL-001) only as QEMU-verified and keeps the residual open until board verification; H-02 at-rest measure corrected to the EFS2 cipher; nine nonexistent UCF ids replaced by real controls; §10 titles aligned with risks.yaml; H-09 … H-15 identified, evaluation pending. |
 | 2026-12-10 | 1.2 | H-16 AI detection overlay misleads the operator added (provisional, not signed off); R-040 cross-referenced. |
+| 2026-12-23 | 1.3 | H-19 sending measurements to an EHR added (provisional, not signed off); R-045 cross-referenced. |

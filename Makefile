@@ -5247,6 +5247,30 @@ test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backe
 	$(MAKE) build DEV_FEATURE=medical-device,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_remote --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-remote-serial.log
 
+# Where tools/medical_test_env/provision.py keeps its material (fixed there).
+MEDICAL_SEND_LAB := .state/medical_test_env
+
+.PHONY: test-medical-send
+test-medical-send: ## QEMU: released measurements sent to a hospital's EHR (medical send) - 11073 readings and the admission in over the device's own mTLS listeners, results out over HL7 (and FHIR, when its scenario exists) to host servers: accepted, refused, not confirmed, retry, refusals that send nothing, restart; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	# The listeners need a device identity and pinned clients: the material of
+	# test-medical-e2e.  Each scenario boots a copy of the staged volume.
+	@$(PYTHON) tools/medical_test_env/provision.py --tls-alg mldsa65
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	NEXUSAI_TLS_KEY_PEM_PATH=$(MEDICAL_SEND_LAB)/device_tls_key_mldsa65.pem \
+	NEXUSAI_TLS_CERT_PEM_PATH=$(MEDICAL_SEND_LAB)/device_mldsa65.crt \
+	NEXUSAI_PIN_VERIFY_PUBKEY="$$(tr -d '[:space:]' < $(MEDICAL_SEND_LAB)/pin_verify_pub.hex)" \
+	NEXUSAI_PIN_MLDSA65_PUBKEY_PATH=$(MEDICAL_SEND_LAB)/pin_signing_mldsa65.pub \
+	NEXUSAI_CONF_VERIFY_PUBKEY="$$(tr -d '[:space:]' < $(MEDICAL_SEND_LAB)/pin_verify_pub.hex)" \
+	NEXUSAI_CONF_MLDSA65_PUBKEY_PATH=$(MEDICAL_SEND_LAB)/pin_signing_mldsa65.pub \
+	$(MAKE) build DEV_FEATURE=medical-device,medical-send,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_send --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-send-serial.log
+	@if [ -f tools/qemu_harness/scenarios/medical_send_fhir.py ]; then \
+		$(PYTHON) tools/qemu_harness/run_scenario.py medical_send_fhir --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-send-fhir-serial.log; \
+	fi
+
 .PHONY: test-bt-host
 test-bt-host: ## Host: Bluetooth LE stack crate (crates/nxbt) - pairing methods and refusals, GATT client, Realtek patch container, USB transport framing; set RTL_BT_FW=<rtl8852bu_fw.bin> to parse the real patch file
 	@cargo test --locked -p nxbt --features sim --target $(HOST_TARGET)

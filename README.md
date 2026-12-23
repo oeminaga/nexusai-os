@@ -72,7 +72,8 @@ Press Ctrl+C in the terminal to stop.
   mutual TLS, for building and testing integrations. The device receives,
   finds and returns DICOM images, and can look up patients and results on a
   hospital's FHIR and HL7 servers, read-only. FHIR reads can require a token
-  from the hospital's own SMART server.
+  from the hospital's own SMART server. Experimental and off by default: a
+  clinician can send device readings to an EHR over FHIR or HL7 v2.
 - **Ways to extend it.** Python apps, sandboxed Rust apps (Wasm), signed
   loadable drivers in C or Rust, workflow files, and a
   [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev)
@@ -128,6 +129,7 @@ on the console shows it). Details are in the
 | Connect a sensor | [Sensor developer framework](docs/development/sensor-developer-framework.md) |
 | Talk to the medical listeners | [Medical listeners](docs/development/medical-listeners.md) |
 | Read from a hospital's FHIR or HL7 server | [Reading from a hospital's servers](docs/development/medical-remote.md) |
+| Send device readings to an EHR (experimental) | [Sending results](docs/development/medical-send.md) |
 | Operate a device | [Handbook](HANDBOOK.md) |
 | Work on the kernel | [AGENTS.md](AGENTS.md), [Architecture](docs/architecture/system-overview.md) |
 

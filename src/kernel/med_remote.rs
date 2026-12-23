@@ -211,7 +211,7 @@ fn host_ok(h: &str) -> bool {
             .all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-'))
 }
 
-fn host_port(s: &str, default: Option<u16>) -> Result<(String, u16), Refused> {
+pub(crate) fn host_port(s: &str, default: Option<u16>) -> Result<(String, u16), Refused> {
     let (h, p) = match s.split_once(':') {
         Some((h, p)) => (h, p.parse::<u16>().map_err(|_| Refused::Port)?),
         None => (s, default.ok_or(Refused::Port)?),
@@ -243,7 +243,7 @@ pub fn parse_url(s: &str) -> Result<Url, Refused> {
 
 /// The path as given: a sign-in address with a `/` at its end is another
 /// address without it.
-fn parse_exact_url(s: &str) -> Result<Url, Refused> {
+pub(crate) fn parse_exact_url(s: &str) -> Result<Url, Refused> {
     let rest = s.strip_prefix("https://").ok_or(Refused::Url)?;
     let (auth, path) = match rest.find('/') {
         Some(i) => rest.split_at(i),
@@ -271,7 +271,7 @@ pub fn show_url(u: &Url) -> String {
     }
 }
 
-fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+pub(crate) fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     let b = s.as_bytes();
     if b.len() != 64 {
         return None;
@@ -302,7 +302,7 @@ fn scope_ok(s: &str) -> bool {
         .is_some_and(|(t, v)| Rt::from_name(t).is_some() && matches!(v, "read" | "r" | "s" | "rs"))
 }
 
-fn printable(s: &str, max: usize) -> bool {
+pub(crate) fn printable(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_graphic())
 }
 
@@ -484,7 +484,7 @@ pub fn conf_parse(text: &str) -> Result<(bool, Vec<Server>), Refused> {
 
 // ── Sign-in ─────────────────────────────────────────────────────────────────
 
-fn under(base: &Url, tail: &str) -> String {
+pub(crate) fn under(base: &Url, tail: &str) -> String {
     alloc::format!("{}/{tail}", base.path.trim_end_matches('/'))
 }
 
@@ -526,6 +526,14 @@ pub fn parse_token(body: &str) -> Result<(String, u64), Refused> {
     Ok((tok.into(), secs.min(3600)))
 }
 
+/// The scopes a token answer says were granted; `None` when it names none.
+#[must_use]
+pub fn token_scopes(body: &str) -> Option<String> {
+    let v = parse_json(body).ok()?;
+    let s = v.get("scope").and_then(Value::as_str)?.trim();
+    (!s.is_empty()).then(|| s.into())
+}
+
 // ── FHIR requests ───────────────────────────────────────────────────────────
 
 #[must_use]
@@ -538,7 +546,7 @@ pub fn id_ok(s: &str) -> bool {
         && s != ".."
 }
 
-fn percent(out: &mut String, s: &str) {
+pub(crate) fn percent(out: &mut String, s: &str) {
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(char::from(b));
@@ -1014,7 +1022,10 @@ const PDQ: [(&str, &str); 5] = [
     ("sex", "@PID.8"),
 ];
 
-fn hl7_escape(out: &mut String, s: &str) {
+/// HL7 escapes.  A control character (C0, DEL, C1) becomes a space
+/// (2026-12-23): a CR in a value would start a new segment.  Also used by
+/// `med_send_hl7`.
+pub(crate) fn hl7_escape(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '|' => out.push_str("\\F\\"),
@@ -1022,6 +1033,7 @@ fn hl7_escape(out: &mut String, s: &str) {
             '&' => out.push_str("\\T\\"),
             '~' => out.push_str("\\R\\"),
             '\\' => out.push_str("\\E\\"),
+            c if c.is_control() => out.push(' '),
             c => out.push(c),
         }
     }
@@ -1110,7 +1122,9 @@ fn der_time(unix: u64) -> Vec<u8> {
 
 /// Self-signed P-256 certificate for TLS client use only (EKU clientAuth).
 /// The name says nothing about the device or its site: a hospital knows it
-/// by the certificate it registered.
+/// by the certificate it registered.  It ends in part of the random serial
+/// number, because a server that trusts two self-signed certificates of one
+/// name finds only the first (OpenSSL, QEMU run 2026-12-23).
 #[must_use]
 pub fn client_cert(
     scalar: &[u8; 32],
@@ -1136,7 +1150,14 @@ pub fn client_cert(
     serial[0] = (serial[0] & 0x3F) | 0x40;
 
     let alg = der(0x30, &[ECDSA_SHA256]);
-    let cn = der(0x0C, &[b"nexusai-device"]);
+    let label = alloc::format!(
+        "nexusai-device-{:02x}{:02x}{:02x}{:02x}",
+        serial[0],
+        serial[1],
+        serial[2],
+        serial[3]
+    );
+    let cn = der(0x0C, &[label.as_bytes()]);
     let name = der(0x30, &[&der(0x31, &[&der(0x30, &[COMMON_NAME, &cn])])]);
     let validity = der(0x30, &[&der_time(not_before), &der_time(not_after)]);
     let spki = der(
@@ -1164,6 +1185,119 @@ pub fn client_cert(
     let sig: p256::ecdsa::Signature = sk.sign(&tbs);
     let sig = der(0x03, &[&[0], sig.to_der().as_bytes()]);
     Some(der(0x30, &[&tbs, &alg, &sig]))
+}
+
+// ── Did it arrive? (the connection itself is `med_link`) ────────────────────
+
+/// Why a connection to a hospital's server gave no answer (2026-12-23).  Here
+/// and not in `med_link`, so that the host tests reach it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkFail {
+    Busy,
+    NoClock,
+    NoNetwork,
+    Dns,
+    Connect,
+    Tls,
+    /// The server's certificate was refused, and why.
+    Cert(&'static str),
+    Http(u16),
+    SignIn(u16),
+    Closed,
+    TooLarge,
+    Cancelled,
+    TimedOut,
+    Discovery,
+    TokenElsewhere,
+    Token,
+    /// Not text, or sent before anything was asked.
+    Answer,
+    Internal,
+}
+
+/// Whether an HTTPS request that failed like this may have reached the server.
+/// Only failures from before the request say no; an abort does not tell when
+/// it came, so it says yes.
+#[must_use]
+pub fn arrived_after(f: LinkFail) -> bool {
+    !matches!(
+        f,
+        LinkFail::NoNetwork | LinkFail::Dns | LinkFail::Connect | LinkFail::Tls | LinkFail::Cert(_)
+    )
+}
+
+/// `arrived_after` for one HTTPS call.  `https_client` also returns its TCP
+/// and TLS errors for a connection that breaks after the request went out, so
+/// these two say no only while the server's certificate was not accepted: the
+/// request never leaves before that.  The other way round the device would
+/// report "not sent" for results the hospital has, and they would be filed
+/// twice (2026-12-23).
+#[must_use]
+pub fn http_arrived(f: LinkFail, cert_accepted: bool) -> bool {
+    arrived_after(f) || (cert_accepted && matches!(f, LinkFail::Connect | LinkFail::Tls))
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::{arrived_after, http_arrived, LinkFail};
+
+    /// One list gives both the values tested and a match without `_`: a new
+    /// variant does not compile until it stands here, and then it is tested.
+    macro_rules! every {
+        ($($pattern:pat => $value:expr,)*) => {{
+            for f in [$($value),*] {
+                match f {
+                    $($pattern => {})*
+                }
+            }
+            [$($value),*]
+        }};
+    }
+
+    fn all() -> impl Iterator<Item = LinkFail> {
+        use LinkFail::*;
+        every! {
+            Busy => Busy,
+            NoClock => NoClock,
+            NoNetwork => NoNetwork,
+            Dns => Dns,
+            Connect => Connect,
+            Tls => Tls,
+            Cert(_) => Cert("expired"),
+            Http(_) => Http(500),
+            SignIn(_) => SignIn(401),
+            Closed => Closed,
+            TooLarge => TooLarge,
+            Cancelled => Cancelled,
+            TimedOut => TimedOut,
+            Discovery => Discovery,
+            TokenElsewhere => TokenElsewhere,
+            Token => Token,
+            Answer => Answer,
+            Internal => Internal,
+        }
+        .into_iter()
+    }
+
+    #[test]
+    fn only_early_failures_did_not_arrive() {
+        use LinkFail::*;
+        for f in all() {
+            let early = matches!(f, NoNetwork | Dns | Connect | Tls | Cert(_));
+            assert_eq!(arrived_after(f), !early, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn only_early_failures_are_doubted_once_the_server_was_accepted() {
+        use LinkFail::*;
+        for f in all() {
+            assert_eq!(http_arrived(f, false), arrived_after(f), "{f:?}");
+            // The two that `https_client` also returns after the request.
+            let late = matches!(f, Connect | Tls);
+            assert_eq!(http_arrived(f, true), late || arrived_after(f), "{f:?}");
+        }
+    }
 }
 
 // ── Tests (host-target only; mounted by tests/kernel_unit_tests.rs) ─────────
@@ -1263,6 +1397,14 @@ mod tests {
             parse_token(r#"{"access_token":"abc.d","token_type":"Bearer","expires_in":90}"#),
             Ok(("abc.d".into(), 90))
         );
+        let named = |s: &str| token_scopes(&alloc::format!(r#"{{"access_token":"a"{s}}}"#));
+        assert_eq!(
+            named(r#","scope":"system/Patient.rs system/Observation.c""#).as_deref(),
+            Some("system/Patient.rs system/Observation.c")
+        );
+        for none in ["", r#","scope":"""#, r#","scope":" ""#, r#","scope":null"#] {
+            assert_eq!(named(none), None, "{none}");
+        }
         for bad in [
             r#"{"access_token":"a\r\nX: y","token_type":"bearer"}"#,
             r#"{"access_token":"a b","token_type":"bearer"}"#,
@@ -1481,6 +1623,10 @@ mod tests {
             "QPD|IHE PDQ Query|C1|@PID.5.1.1^O\\F\\N\\S\\\\T\\\\R\\\\E\\~@PID.7^19800101\r"
         ));
         assert!(q.ends_with("RCP|I|10^RD\r"));
+        // No name can start a segment (2026-12-23): C0, DEL, C1.
+        let q = pdq_query("A\rQPD|x", "F\n\u{7f}\u{85}Ö", &[("id", "1")], "C1", "D").unwrap();
+        assert_eq!(q.matches('\r').count(), 3);
+        assert!(q.starts_with("MSH|^~\\&|NEXUSAI|DEVICE|A QPD\\F\\x|F   Ö|D|"));
         let e = |p: &[(&str, &str)]| pdq_query("A", "F", p, "C", "D").unwrap_err();
         assert_eq!(e(&[("birth", "19800101")]), Refused::TooBroad);
         assert_eq!(
@@ -1503,6 +1649,9 @@ mod tests {
         assert_eq!(&c[..2], &[0x30, 0x82]);
         let len = usize::from(u16::from_be_bytes([c[2], c[3]]));
         assert_eq!(c.len(), len + 4);
+        // Issuer and subject, different for every certificate.
+        let named = c.windows(23).filter(|w| *w == b"nexusai-device-7fffffff");
+        assert_eq!(named.count(), 2);
         if let Ok(dir) = std::env::var("NEXUSAI_DUMP_CLIENT_CERT") {
             std::fs::write(dir, &c).unwrap();
         }

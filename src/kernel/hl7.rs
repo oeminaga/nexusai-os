@@ -61,15 +61,18 @@ pub struct Hl7Message<'a> {
 
 /// Write an HL7 field value, escaping the five special characters:
 /// `|→\F\`, `^→\S\`, `~→\R\`, `\→\E\`, `&→\T\`.
+/// A control character becomes a space (2026-12-23): a CR inside a value
+/// started a segment of the value's choosing.
 fn write_escaped(out: &mut Vec<u8>, v: &str) {
-    for &b in v.as_bytes() {
-        match b {
-            b'|' => out.extend_from_slice(b"\\F\\"),
-            b'^' => out.extend_from_slice(b"\\S\\"),
-            b'~' => out.extend_from_slice(b"\\R\\"),
-            b'\\' => out.extend_from_slice(b"\\E\\"),
-            b'&' => out.extend_from_slice(b"\\T\\"),
-            _ => out.push(b),
+    for c in v.chars() {
+        match c {
+            '|' => out.extend_from_slice(b"\\F\\"),
+            '^' => out.extend_from_slice(b"\\S\\"),
+            '~' => out.extend_from_slice(b"\\R\\"),
+            '\\' => out.extend_from_slice(b"\\E\\"),
+            '&' => out.extend_from_slice(b"\\T\\"),
+            c if c.is_control() => out.push(b' '),
+            _ => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }
     }
 }

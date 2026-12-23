@@ -938,6 +938,14 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         37 if has(&["dicom/worklist"]) => Some(("dicom-worklist", Dir::Out)),
         // Asked of a hospital's server (`med_remote_svc`): the search leaves.
         37 if has(&["remote/"]) => Some(("remote-read", Dir::Out)),
+        // `medical send` (`med_send_svc`, 2026-12-23): one row per send, its
+        // outcome.  Looking the patient up leaves the device too; the row
+        // before each connection and a refusal at the console say nothing
+        // more.
+        37 if has(&["send/deliver"]) => Some(("result-send", Dir::Out)),
+        37 if has(&["send/lookup"]) => Some(("remote-read", Dir::Out)),
+        37 if has(&["send/test"]) => Some(("fetch", Dir::Out)),
+        37 if has(&["send/"]) => None,
         37 if has(&["dicom/retrieve"]) => Some(("dicom-retrieve", Dir::Out)),
         37 => Some(("medstream", Dir::In)),
         // Redundancy group (39): leader changes, fences and peers lost or

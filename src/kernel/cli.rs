@@ -7145,15 +7145,47 @@ fn history_slot_for_cursor(state: &CliState, cursor: usize) -> usize {
 /// Is this line secret for a reason the text alone cannot show?  While the
 /// console holds a sign-in question (`HeldAsk::SignIn`, 2026-12-13) the
 /// operator's next line IS a password and a one-time code, whatever it
-/// looks like - also when it is mistyped.  Read by the two places that
-/// would otherwise keep it: the history and the per-line audit row (whose
-/// zero hash is also what withholds the level-3 text capture).  An
-/// agent-origin line is not the answer and is not covered.
-fn line_is_signin_reply(state: &CliState) -> bool {
-    matches!(
-        state.held_ask,
-        Some(kernel::console_predicates::HeldAsk::SignIn { .. })
-    ) && !kernel::python::script_origin_is_agent()
+/// looks like - also when it is mistyped; while `medical send` waits
+/// (`HeldAsk::SendResults`, 2026-12-23) it is a choice about a patient.
+/// Read by the two places that would otherwise keep it: the history and the
+/// per-line audit row (whose zero hash is also what withholds the level-3
+/// text capture).  An agent-origin line is not the answer and is not covered.
+fn line_is_private_reply(state: &CliState) -> bool {
+    state
+        .held_ask
+        .as_ref()
+        .is_some_and(kernel::console_predicates::HeldAsk::is_private)
+        && !kernel::python::script_origin_is_agent()
+}
+
+/// `medical send` has shown a question: the next typed line is its answer.
+/// Whatever was typed before it was shown (during the sign-in or the patient
+/// lookup) is discarded, wherever it waits: a `yes` typed too early must not
+/// release anything (review, 2026-12-23).
+#[cfg(feature = "medical-send")]
+fn hold_send_question(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    drivers::virtio_input::poll_all();
+    let (mut buf, mut len, mut pos) = ([0u8; 4], 0, 0);
+    // Bounded, as `Uart::drain_rx`: a line that never falls silent.
+    for _ in 0..8192 {
+        if next_console_input_byte(uart, &mut buf, &mut len, &mut pos).is_none() {
+            break;
+        }
+    }
+    state.clear_deferred_input();
+    state.held_ask = Some(kernel::console_predicates::HeldAsk::SendResults);
+}
+
+/// Run `f`, which may run a command nobody typed (a startup app, a
+/// management profile), with a private question put aside: that command must
+/// not be taken as the operator's answer (2026-12-23).
+fn beside_private_question<R>(state: &mut CliState, f: impl FnOnce(&mut CliState) -> R) -> R {
+    let held = state.held_ask.take_if(|q| q.is_private());
+    let out = f(state);
+    if held.is_some() {
+        state.held_ask = held;
+    }
+    out
 }
 
 /// Secret-bearing lines never reach history, the audit hash or level-3
@@ -7518,7 +7550,7 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     // drain never runs, and overflow dropped rows from the persisted trails.
     crate::kernel::audit::flush_if_pressured();
     kernel::logging::flush_if_pressured();
-    let data_hash = if should_store_history(trimmed) && !line_is_signin_reply(state) {
+    let data_hash = if should_store_history(trimmed) && !line_is_private_reply(state) {
         crate::kernel::crypto::crc32(trimmed)
     } else {
         0 // secret-bearing verb: row kept, content withheld
@@ -7551,7 +7583,7 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     // Correlate the structured event log with the chain row (verb token
     // only — arguments may carry sensitive values).  A sign-in reply has
     // no verb: its first word is a user name.
-    if line_is_signin_reply(state) {
+    if line_is_private_reply(state) {
         return;
     }
     let (verb, _) = split_once_space(trimmed);
@@ -7568,7 +7600,7 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
 fn history_push_inner(state: &mut CliState, command: &[u8], mode: u8, persist: bool) {
     history_lazy_load(state);
     let cmd = trim_spaces(command);
-    if !should_store_history(cmd) || line_is_signin_reply(state) {
+    if !should_store_history(cmd) || line_is_private_reply(state) {
         return;
     }
 
@@ -18257,8 +18289,8 @@ fn start_medical_device_action(uart: &mut drivers::uart::Uart, state: &mut CliSt
         write_colored_line_str(uart, CLI_COLOR_AGENT_ACTION, &out);
     }
     let detail = match protocol {
-        1 => "FHIR R4 endpoint configured. Use 'medical fhir status' to inspect and 'medical fhir ping' to test reachability. Observation upload is not implemented; 'medical fhir observe' prints a sample (not sent: no FHIR upload path).",
-        2 => "HL7 v2/MLLP endpoint configured. Use 'medical hl7 status' to inspect. The MLLP listener (2575) receives and ACKs only; 'medical hl7 sample' prints an ORU^R01 frame (no outbound MLLP sender).",
+        1 => "FHIR R4 endpoint configured. Use 'medical fhir status' to inspect and 'medical fhir ping' to test reachability. 'medical fhir observe' prints a sample (not sent). Only a clinician sends results, with 'medical send' (builds with that feature).",
+        2 => "HL7 v2/MLLP endpoint configured. Use 'medical hl7 status' to inspect. The MLLP listener (2575) receives and ACKs only; 'medical hl7 sample' prints an ORU^R01 frame (not sent). Only a clinician sends results, with 'medical send' (builds with that feature).",
         3 => "DICOM endpoint configured. Use 'medical dicom ping <host>' to verify reachability. Codec: C-ECHO/C-STORE/C-FIND request builders (SCU); SCP listener: C-ECHO, C-STORE, Study Root C-FIND/C-GET, worklist.",
         4 => "IEEE 11073 endpoint configured. Use 'medical ieee11073 connect <host>' for PHD association.",
         _ => "Unknown protocol.",
@@ -23747,7 +23779,8 @@ fn held_ask_reply(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSta
     // A sign-in question is the operator's alone and is answered at the
     // top of `execute_command`; what reaches this point with one held is
     // an agent's own later step, which must neither answer nor drop it.
-    if matches!(state.held_ask, Some(HeldAsk::SignIn { .. })) {
+    // The same for a question of `medical send`.
+    if state.held_ask.as_ref().is_some_and(HeldAsk::is_private) {
         return false;
     }
     let Some(ask) = state.held_ask.take() else {
@@ -51050,6 +51083,20 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
         uart.write_line("medical remote: not in this build");
         return;
     }
+    if subcmd == b"send" {
+        #[cfg(feature = "medical-send")]
+        {
+            // A line of a script or of `watch` is not typed: what follows it
+            // would be taken as the clinician's answers.
+            let typed = state.local_console && may_hold_question(state);
+            if kernel::med_send_cli::handle(trim_spaces(rest), uart, typed) {
+                hold_send_question(uart, state);
+            }
+        }
+        #[cfg(not(feature = "medical-send"))]
+        uart.write_line("medical send: not in this build");
+        return;
+    }
 
     if subcmd.is_empty() || subcmd == b"status" {
         // Show status of all enabled medical protocols
@@ -51317,7 +51364,7 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
                 let mut out = alloc::string::String::new();
                 let _ = write!(
                     out,
-                    "medical fhir: sample Observation for {ep_str}/fhir/Observation (not sent: no FHIR upload path)"
+                    "medical fhir: sample Observation for {ep_str}/fhir/Observation (not sent: this verb only prints)"
                 );
                 write_colored_line_str(uart, CLI_COLOR_AGENT_ACTION, &out);
             }
@@ -72793,11 +72840,12 @@ fn listen_talk(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState
             state.held_ask,
             Some(
                 kernel::console_predicates::HeldAsk::SignIn { .. }
+                    | kernel::console_predicates::HeldAsk::SendResults
                     | kernel::console_predicates::HeldAsk::Approve { .. }
             )
         ) {
             uart.write_line(
-                "listen: a sign-in or approval is pending - type it at the console; conversation ended",
+                "listen: a private question or an approval is pending - answer it at the console; conversation ended",
             );
             break;
         }
@@ -72866,12 +72914,13 @@ fn listen_talk(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState
             // A sign-in is never spoken either (2026-12-13 review): the
             // words would be shown, logged and sent to the model as a
             // request.  It stays held for the operator's typed line.
-            if matches!(
-                state.held_ask,
-                Some(kernel::console_predicates::HeldAsk::SignIn { .. })
-            ) {
+            if state
+                .held_ask
+                .as_ref()
+                .is_some_and(kernel::console_predicates::HeldAsk::is_private)
+            {
                 uart.write_line(
-                    "listen: a sign-in is pending - type it at the console; conversation ended",
+                    "listen: a private question is pending - answer it at the console; conversation ended",
                 );
                 break;
             }
@@ -73015,11 +73064,12 @@ fn listen_talk_act(
     }
     // A sign-in is never spoken: refused before the line is printed or
     // logged (the caller already ends the conversation on one).
-    if matches!(
-        state.held_ask,
-        Some(kernel::console_predicates::HeldAsk::SignIn { .. })
-    ) {
-        uart.write_line("listen: a sign-in is pending - type it at the console");
+    if state
+        .held_ask
+        .as_ref()
+        .is_some_and(kernel::console_predicates::HeldAsk::is_private)
+    {
+        uart.write_line("listen: a private question is pending - answer it at the console");
         return (alloc::string::String::new(), false);
     }
     // From here the line is a request like a typed one: logged, and every
@@ -73350,7 +73400,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "safety", " safety status — link to the safety MCU (ICU monitor): state, MCU firmware, frame counters, the MCU's alarm list. Read-only: alarms are paused and settings confirmed on the MCU's own keys");
     #[cfg(feature = "redundancy-group")]
     write_help_family(uart, "group", " group status|log — redundancy group: this device's member number, role (leader or standby), whether it owns the outputs, the other members. group step-down|takeover --by <admin> <pw> <code> moves the outputs (local console only)");
-    write_help_family(uart, "medical", " medical config show | set <key> <value> | reset [<key>] — per-device settings: units (units.pressure|co2|temperature|glucose), display.*, sim.scenario, demo.scenario, tighten-only limit.<signal>[.<part>].lo|hi; also medical status and medical remote help (read from a hospital's FHIR/HL7 server)");
+    write_help_family(uart, "medical", " medical config show | set <key> <value> | reset [<key>] — per-device settings: units (units.pressure|co2|temperature|glucose), display.*, sim.scenario, demo.scenario, tighten-only limit.<signal>[.<part>].lo|hi; also medical status and medical remote help (read from a hospital's FHIR/HL7 server) and medical send help (a clinician sends device measurements to an EHR)");
     write_help_family(uart, "monitor", " monitor <preset> [demo] [changes…] — monitoring window (demo: runs the preset's demo scenario while it is open, labelled DEMO); monitor <words…> routes to a preset; monitor list; monitor last [demo]; monitor save <name>. Presets from /etc/agentic/medical/presets or /var/medical/presets (policy-checked, display only; ESC closes)");
     // Demo tour in `help` (2026-11-07): each preset names its own demo
     // scenario; the full table is docs/medical-gui.md section 2a.
@@ -76065,14 +76115,23 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     // held plan, the wizard, a guided flow, the spell and GUI questions and
     // every chat route, so a password (also a mistyped one) can never be
     // read as a request and reach a model.  History and the audit hash
-    // already treat it as secret (`line_is_signin_reply`).  The row is
+    // already treat it as secret (`line_is_private_reply`).  The row is
     // written first, while the question is still held: hash 0, no text.
-    if line_is_signin_reply(state) {
+    if line_is_private_reply(state) {
         if state.mode == CliMode::Normal {
             audit_console_command(state, cmd);
         }
-        let Some(kernel::console_predicates::HeldAsk::SignIn { command }) = state.held_ask.take()
-        else {
+        let held = state.held_ask.take();
+        // `medical send` (2026-12-23): the line goes there as typed, also
+        // when the question has expired; it is never run as a command.
+        #[cfg(feature = "medical-send")]
+        if matches!(held, Some(kernel::console_predicates::HeldAsk::SendResults)) {
+            if kernel::med_send_cli::reply(cmd, uart) {
+                hold_send_question(uart, state);
+            }
+            return;
+        }
+        let Some(kernel::console_predicates::HeldAsk::SignIn { command }) = held else {
             return;
         };
         state.signin_announce = false;
@@ -76222,10 +76281,10 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     // command does (a sign-in question is answered at the top).
     let carries_secret = never_chat(cmd) || (known_command && !should_store_history(cmd));
     if carries_secret
-        && !matches!(
-            state.held_ask,
-            Some(kernel::console_predicates::HeldAsk::SignIn { .. })
-        )
+        && !state
+            .held_ask
+            .as_ref()
+            .is_some_and(kernel::console_predicates::HeldAsk::is_private)
     {
         state.held_ask = None;
     }
@@ -77871,7 +77930,12 @@ fn poll_primary() {
         // at the idle prompt of the local console.
         if state.local_console {
             let busy_guard = CliBusyGuard::enter();
-            let ran = mdm_tick(&mut uart, state);
+            #[cfg(feature = "medical-send")]
+            {
+                let typing = state.len != 0 || !matches!(state.mode, CliMode::Normal);
+                kernel::med_send_cli::idle(&mut uart, typing, state.held_ask.as_ref());
+            }
+            let ran = beside_private_question(state, |state| mdm_tick(&mut uart, state));
             drop(busy_guard);
             if ran {
                 replay_deferred_console_input(&mut uart, state);
@@ -77883,7 +77947,7 @@ fn poll_primary() {
         // of the local console; same tick discipline as the launches below.
         if state.local_console && CLI_STARTUP_APP_PENDING.load(AtomicOrdering::Acquire) {
             let busy_guard = CliBusyGuard::enter();
-            let ran = startup_app_tick(&mut uart, state);
+            let ran = beside_private_question(state, |state| startup_app_tick(&mut uart, state));
             drop(busy_guard);
             if ran {
                 replay_deferred_console_input(&mut uart, state);

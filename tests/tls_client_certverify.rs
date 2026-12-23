@@ -1992,6 +1992,48 @@ fn key_update_rotates_and_answers() {
     assert!(TlsClientSession::test_open(&cnext, 0, &tx).is_some());
 }
 
+/// More than one record holds (2026-12-23): a FHIR transaction with 20
+/// results did not fit into the one record `send_app_data` made, and a server
+/// ends the connection on such a record - after the request, so the results
+/// were "not confirmed" for good.
+#[test]
+fn long_app_data_is_split_into_records() {
+    for (len, records) in [(0, 1), (1, 1), (16_384, 1), (16_385, 2), (40_000, 3)] {
+        let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let mut s = session(TlsClientState::Established);
+        s.send_app_data(&data);
+        let tx = s.drain_tx();
+        let (mut rest, mut got, mut seq) = (&tx[..], Vec::new(), 0);
+        while !rest.is_empty() {
+            let n = 5 + usize::from(u16::from_be_bytes([rest[3], rest[4]]));
+            let mut part =
+                TlsClientSession::test_open(&CLI_TS, seq, &rest[..n]).expect("whole record");
+            assert_eq!(part.pop(), Some(0x17));
+            assert!(part.len() <= 16_384, "{} bytes in one record", part.len());
+            got.extend(part);
+            rest = &rest[n..];
+            seq += 1;
+        }
+        assert_eq!((got, seq), (data, records), "{len}");
+    }
+}
+
+/// A record that cannot be made ends the session, and nothing of that data
+/// goes out: a beginning without its end could be read as a whole request.
+#[test]
+fn app_data_goes_out_whole_or_not_at_all() {
+    let mut s = session(TlsClientState::Established);
+    s.test_set_write_seq((1 << 24) - 2); // room for two records
+    s.send_app_data(b"before");
+    let before = s.tx_buf.clone();
+    assert!(!before.is_empty());
+    s.send_app_data(&vec![7u8; 40_000]);
+    assert_eq!(s.test_state(), TlsClientState::Error);
+    assert_eq!(s.drain_tx(), before);
+    s.send_app_data(b"after");
+    assert!(s.drain_tx().is_empty());
+}
+
 /// Finding 8: zero padding after the inner type is stripped; an all-zero
 /// plaintext and an oversize one fail the session.
 #[test]

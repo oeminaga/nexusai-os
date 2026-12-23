@@ -182,6 +182,15 @@ fn key(renew: bool, user: u32, uart: &mut Uart) {
     };
     if k.fresh {
         changed(user, "medical/remote-key", true, "key");
+    }
+    show_keys(uart, "medical remote", &k);
+}
+
+/// The key set and the certificate; also for `medical send` (2026-12-23),
+/// whose keys are its own.
+pub(super) fn show_keys(uart: &mut Uart, verb: &str, k: &svc::PublicKeys) {
+    let say = |uart: &mut Uart, text: &str| uart.write_line(&alloc::format!("{verb}: {text}"));
+    if k.fresh {
         say(uart, "new keys made; the hospital must register these");
     }
     if !k.saved {

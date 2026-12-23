@@ -54,6 +54,7 @@
 | `AC-015` | Remote read of kept patient data over FHIR | CC6.1, CC6.6, CC7.2 | partial | `tests/kernel_unit_tests.rs`<br>`tests/medical_gui_tests.rs`<br>`tools/medical_test_env/clients.py` |
 | `AC-016` | Read-only access to a hospital's FHIR and HL7 servers | CC6.1, CC6.6, CC7.2 | partial | `tests/kernel_unit_tests.rs`<br>`tests/tls_client_certverify.rs`<br>`tools/qemu_harness/scenarios/medical_remote.py` |
 | `AC-017` | Access tokens from the hospital's SMART server on remote patient reads | CC6.1, CC6.6, CC7.2 | partial | `tests/smart_rs_tests.rs`<br>`tools/medical_test_env/smart_e2e.py`<br>`tools/fhir_check/keycloak.py` |
+| `AC-018` | A person releases measurements to a hospital's EHR | CC6.1, CC6.6, CC7.2 | partial | `tests/kernel_unit_tests.rs`<br>`tools/qemu_harness/scenarios/medical_send.py`<br>`tools/qemu_harness/scenarios/medical_send_fhir.py` |
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | CC6.1, CC6.2, CC6.6 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `PRIV-003` | HIPAA business-associate determination for the certificate service | CC9.2 | gap | `Legal determination memo on business-associate status (pending)`<br>`docs/superpowers/specs/2026-11-24-certificate-service-design.md` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | CC7.2, CC7.3 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |

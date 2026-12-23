@@ -169,6 +169,9 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
     "/etc/agentic/bt/bonds.db",
     // Keys the device signs in with at a hospital's servers (2026-12-23).
     "/etc/agentic/medical/remote_key.bin",
+    // The same for `medical send`: own keys, because permission to read is
+    // never permission to send (2026-12-23).
+    "/etc/agentic/medical/send_key.bin",
 ];
 
 /// Files only the kernel writes (reads stay open).  `/etc/agentic/iolog.conf`
@@ -182,6 +185,9 @@ pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     // Remote medical servers (2026-12-23): an entry is the permission to
     // connect and holds the certificate pin; only `medical remote` writes it.
     "/etc/agentic/medical/remote.conf",
+    // Destinations, device labels and `utc-offset` of `medical send`
+    // (2026-12-23): an edit could send a patient's results elsewhere.
+    "/etc/agentic/medical/send.conf",
     // Agent loop settings (2026-12-17): mode and budgets change what an
     // agent may do unattended; only `agent loop mode|budget` writes them.
     "/etc/agentic/loop.conf",

@@ -1213,7 +1213,9 @@ Current release state: **release gate open**. See
     not processed" + `not_processed=`, never a plain accept; MSH-3 +
     MSH-4 + MSH-10 duplicate ring of 32); applied in `mllpd.rs` only when
     NO script is attached; never the vitals bus, never an alarm, never
-    forwarded (no outbound MLLP client exists).  The builders in `hl7.rs`
+    forwarded (MLLP clients exist only for
+    `medical remote` patient queries and `medical send`, neither forwards a
+    received message).  The builders in `hl7.rs`
     had wrong field positions until this date (PID-5/7/8, OBR-25,
     OBX-11/14, PV1-44 now); the round-trip tests in `hl7_msg.rs` hold
     builder and parser together.  DICOM: pure leaf `dicom_file.rs` (Part
@@ -1398,6 +1400,33 @@ Current release state: **release gate open**. See
     are their own (kernel-only file), never the board identity.  Guide
     `docs/development/medical-remote.md`, UCF `AC-016`, risk `R-043`,
     `make test-medical-remote`.
+    Sending measurements to an EHR (2026-12-23, feature `medical-send` =
+    `medical-remote` + `ieee-11073`, in no bundle or board image; tested on
+    the host and in QEMU (`make test-medical-send`) against test servers from this
+    repository, made-up data, test mode only; production mode not tested end to
+    end; no real EHR, 11073 device or board): verb `medical send`.  Pure leaves
+    `med_send.rs` (entries, settings, code table, which readings are offered),
+    `med_send_flow.rs` (patient check, questions, outcomes),
+    `med_send_hl7.rs`, `med_send_fhir.rs`; glue `med_send_svc.rs`,
+    `med_send_cli.rs`, check order and outcome text in the pure leaf
+    `med_send_gate.rs`; connection code shared with `medical remote` in
+    `med_link.rs`.  Source is the 11073 store only - never relay received
+    HL7 / DICOM / FHIR data, never monitor-screen values.  A person releases
+    every set (Clinician; Admin only configures), only the word `yes` sends,
+    no automatic retry, and a send that may have arrived is never shown as
+    not sent.  Never agent, script or remote.  Own config, keys and client id
+    (reading permission is not sending permission; `medical remote` stays
+    read-only).  Patient data only through `write_echo`, in no log.  Nobody
+    but the clinical reviewer fills `review` in
+    `assets/medical/send_codes.json`; without it no `mode=production`.
+    Unconfirmed sends are RAM-only; the idle console ALWAYS says how many
+    (on change and hourly, not behind `console notices`).  A settings or key
+    file that does not read is never written over: `medical send reset --by`
+    (settings) or `key renew` (keys) is the only way past it.  A reading without its own time carries
+    a fixed receipt-time note in HL7 (NTE after every OBX) and FHIR; a name
+    that is not UTF-8 stops the send; `utc-offset` is locked 35 minutes after
+    a production send of stamped readings (double-filing guard).  Guide `docs/development/medical-send.md`,
+    UCF `AC-018`, risk `R-045`, hazard `H-19`.
     Access tokens on the FHIR patient routes (2026-12-23, `smart-on-fhir` +
     `mllp`; host + QEMU tested, tokens of a real Keycloak server on the host,
     board-untested): the device is the RESOURCE SERVER only - the hospital's

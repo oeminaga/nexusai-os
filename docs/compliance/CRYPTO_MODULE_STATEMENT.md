@@ -77,6 +77,8 @@ Host-tested against OpenSSL (`tests/wifi_eap_tests.rs`); never run against a pro
 
 It is TLS 1.3 in every case. The build-wide `ALLOW_CLASSICAL` is not touched: a host test (`tests/tls_client_certverify.rs`) checks that a session without this policy still offers ML-KEM and ML-DSA only. QEMU-tested against OpenSSL on the host; never run on the board or against a hospital's server.
 
+**Extended to sending results (2026-12-23, owner decision).** `medical send` may use the same algorithms, under the same rules: only for a destination an Admin entered with `medical send add` and a certificate or CA fingerprint, X25519MLKEM768 offered first, TLS 1.3 in every case, no permissive mode. Its client certificate and ES384 assertion keys are made on the device for sending and are separate from those of `medical remote`. The exception reaches no other connection. Tested on the host and in QEMU against test servers from this repository (2026-12-23), with made-up data and in test mode only; production mode not tested end to end; no real EHR, 11073 device or board.
+
 **Scoped exception — access tokens from a hospital's SMART server (2026-12-23, owner decision).** Hospital authorization servers sign access tokens with RSA or ECDSA. The FHIR patient routes therefore verify, on such a token and nothing else (`src/kernel/smart_sig.rs`):
 
 - **RS256 and RS384** (RSASSA-PKCS1-v1_5 with SHA-256 / SHA-384, 2048–4096-bit keys, crate `rsa`), **ES384** (ECDSA P-384 with SHA-384, crate `p384`) and **ML-DSA-65**;

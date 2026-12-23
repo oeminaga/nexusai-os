@@ -49,6 +49,17 @@ pub const NOTI_SCAN_MP_VAR: u16 = 0x0D20;
 pub const ATTR_ID_TYPE: u16 = 2351;
 pub const ATTR_NU_VAL_OBS: u16 = 2384;
 pub const ATTR_TIME_STAMP_ABS: u16 = 2448;
+/// Relative times (2026-12-23), numbers and lengths (4 and 8 octets) from the
+/// Antidote library's `src/dim/nomenclature.h` and `src/asn1/phd_types.h`
+/// (github.com/signove/antidote).
+pub const ATTR_TIME_STAMP_REL: u16 = 2449;
+pub const ATTR_TIME_STAMP_REL_HI_RES: u16 = 2537;
+/// The base-offset time stamp, which that header does not have: the HL7
+/// Personal Health Device guide lists MDC_ATTR_TIME_STAMP_BO = 68226 =
+/// partition 1, attribute 2690
+/// (hl7.org/fhir/uv/phd/en/ValueSet-MDCClockTypes.html).  Not decoded, and no
+/// source here gives its length, so any length is taken.
+pub const ATTR_TIME_STAMP_BO: u16 = 2690;
 pub const ATTR_UNIT_CODE: u16 = 2454;
 pub const ATTR_NU_VAL_OBS_BASIC: u16 = 2636;
 pub const ATTR_NU_VAL_OBS_SIMP: u16 = 2646;
@@ -229,6 +240,11 @@ pub struct Obs {
     pub value: Value,
     /// The agent's timestamp, if it sent a valid one.
     pub time: Option<AbsTime>,
+    /// A time was sent that the device cannot turn into a date (2026-12-23):
+    /// an absolute stamp that does not decode, or a relative one.  Whoever
+    /// sends the value on must not treat it like a reading that never had a
+    /// time.  `time` can still hold an absolute stamp sent beside it.
+    pub bad_stamp: bool,
 }
 
 const EMPTY_OBS: Obs = Obs {
@@ -238,6 +254,7 @@ const EMPTY_OBS: Obs = Obs {
     unit: 0,
     value: Value::Reserved,
     time: None,
+    bad_stamp: false,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,6 +504,9 @@ fn fixed_attr_len(id: u16, len: u16) -> bool {
         ATTR_NU_VAL_OBS_SIMP => len == 4,
         ATTR_NU_VAL_OBS => len == 10,
         ATTR_TIME_STAMP_ABS => len == 8,
+        ATTR_TIME_STAMP_REL => len == 4,
+        ATTR_TIME_STAMP_REL_HI_RES => len == 8,
+        ATTR_TIME_STAMP_BO => len > 0,
         // count (2) + length (2) + 1..=MAX_COMPOUND values.
         ATTR_NU_CMPD_VAL_OBS_BASIC => {
             len >= 6 && (len - 4) % 2 == 0 && usize::from(len - 4) / 2 <= MAX_COMPOUND
@@ -630,6 +650,7 @@ struct Acc {
     code: u16,
     unit: u16,
     time: Option<AbsTime>,
+    bad_stamp: bool,
     vals: [Value; MAX_COMPOUND],
     nvals: usize,
     /// Component codes sent in the report itself.
@@ -646,6 +667,7 @@ impl Acc {
             code: std.map_or(0, |o| o.code),
             unit: std.map_or(0, |o| o.unit),
             time: None,
+            bad_stamp: false,
             vals: [Value::Reserved; MAX_COMPOUND],
             nvals: 0,
             physio: [0; MAX_COMPOUND],
@@ -715,11 +737,26 @@ impl Acc {
             ATTR_TIME_STAMP_ABS => {
                 // Wrong length is an error; bad digits only lose the time.
                 self.time = decode_abs_time(r.take(8)?);
+                // Never cleared: attribute order must not decide.
+                self.bad_stamp |= self.time.is_none();
+            }
+            ATTR_TIME_STAMP_REL => {
+                r.take(4)?;
+                self.bad_stamp = true;
+            }
+            ATTR_TIME_STAMP_REL_HI_RES => {
+                r.take(8)?;
+                self.bad_stamp = true;
             }
             ATTR_UNIT_CODE => self.unit = r.u16()?,
             ATTR_ID_TYPE => {
                 let _partition = r.u16()?;
                 self.code = r.u16()?;
+            }
+            ATTR_TIME_STAMP_BO => {
+                // The whole attribute, whatever it holds.
+                self.bad_stamp = true;
+                return Some(());
             }
             ATTR_ID_PHYSIO_LIST => {
                 let count = usize::from(r.u16()?);
@@ -769,6 +806,7 @@ impl Acc {
                 unit: self.unit,
                 value: *v,
                 time: self.time,
+                bad_stamp: self.bad_stamp,
             });
         }
     }
@@ -891,6 +929,7 @@ fn compact(info: &[u8], rep: &mut Report) -> Result<(), ObsError> {
             unit,
             value,
             time: None,
+            bad_stamp: false,
         });
     }
     Ok(())
@@ -1009,7 +1048,9 @@ pub fn code_name(code: u16) -> &'static str {
 pub fn unit_name(unit: u16) -> &'static str {
     match unit {
         544 => "%",
-        2720 => "/min",
+        // Beats, and breaths (MDC_DIM_RESP_PER_MIN, read in the Antidote
+        // library's nomenclature.h, 2026-12-23).
+        2720 | 2784 => "/min",
         3872 => "mmHg",
         3843 => "kPa",
         6048 => "degC",
@@ -1048,11 +1089,19 @@ pub struct Rec {
     pub obs: Obs,
     /// Uptime (ms) when the manager received it.
     pub rx_ms: u64,
+    /// Names this value for the whole boot (2026-12-23): never used again,
+    /// not after its agent is evicted and not after `clear`, so a choice
+    /// made from a list cannot come to mean a later reading.
+    pub number: u64,
+    /// The same for all values of one [`Store::record`] call.
+    pub report: u64,
 }
 
 const EMPTY_REC: Rec = Rec {
     obs: EMPTY_OBS,
     rx_ms: 0,
+    number: 0,
+    report: 0,
 };
 
 #[derive(Clone, Copy)]
@@ -1100,14 +1149,14 @@ impl Agent {
         self.len == 0
     }
 
-    fn push(&mut self, obs: Obs, now_ms: u64) {
+    fn push(&mut self, rec: Rec) {
         if let Some(slot) = self.ring.get_mut(self.head) {
-            *slot = Rec { obs, rx_ms: now_ms };
+            *slot = rec;
         }
         self.head = (self.head + 1) % RECS_PER_AGENT;
         self.len = (self.len + 1).min(RECS_PER_AGENT);
         self.total = self.total.wrapping_add(1);
-        self.last_ms = now_ms;
+        self.last_ms = rec.rx_ms;
     }
 
     /// Erase records older than the retention limit.  The ring is in
@@ -1131,6 +1180,10 @@ pub struct Store {
     agents: [Agent; MAX_AGENTS],
     /// Agents whose records were dropped to make room for another agent.
     pub evicted: u32,
+    /// Last [`Rec::number`] and [`Rec::report`] given out.  Outside the
+    /// agent slots, so that neither eviction nor `clear` resets them.
+    number: u64,
+    report: u64,
 }
 
 impl Default for Store {
@@ -1144,6 +1197,8 @@ impl Store {
         Store {
             agents: [EMPTY_AGENT; MAX_AGENTS],
             evicted: 0,
+            number: 0,
+            report: 0,
         }
     }
 
@@ -1185,8 +1240,15 @@ impl Store {
         };
         if let Some(a) = self.agents.get_mut(at) {
             a.dev_config_id = ident.dev_config_id;
+            self.report += 1;
             for o in obs {
-                a.push(*o, now_ms);
+                self.number += 1;
+                a.push(Rec {
+                    obs: *o,
+                    rx_ms: now_ms,
+                    number: self.number,
+                    report: self.report,
+                });
             }
         }
     }

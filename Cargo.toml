@@ -496,6 +496,9 @@ smart-on-fhir = ["fhir-r4"]
 # Read-only access to a hospital's FHIR (SMART Backend Services) and HL7 v2
 # (patient query) servers an Admin entered; off until switched on (2026-12-23).
 medical-remote = ["smart-on-fhir", "mllp"]
+# Sending device measurements a clinician released to a hospital's EHR (HL7 v2 or
+# FHIR).  In no bundle and no board image until its risk review (2026-12-23).
+medical-send = ["medical-remote", "ieee-11073"]
 medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir", "medical-remote"]
 
 [profile.dev]

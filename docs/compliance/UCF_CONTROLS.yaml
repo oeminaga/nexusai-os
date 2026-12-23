@@ -2745,6 +2745,80 @@ controls:
     target_quarter: 2027-Q1
     effort_pd: 5
     notes: "Board run; a run with a hospital's test server and record system; decide whether the DICOM worklist and C-GET need a matching limit (R-041, R-044)."
+- id: AC-018
+  title: A person releases measurements to a hospital's EHR
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Design approved 2026-12-23. The device can send recent
+    IEEE 11073 measurements to a hospital's EHR over HL7 v2 (ORU^R01) or FHIR R4
+    (Observation). Rules:
+    (1) off at first boot; feature `medical-send`, in no bundle and no board image; local
+    console only; agent origin, scripts and intercepted output are refused before the
+    sign-in is read;
+    (2) an Admin configures; only a Clinician releases, retries or discards;
+    (3) a person chooses device and readings, sees patient and values, and only the word
+    `yes` sends; no automatic retry; received HL7, DICOM or FHIR data is never relayed;
+    (4) the patient must be found by a system (PDQ server, admission list or FHIR
+    server), never by the typed ID alone; any ambiguity or disagreement sends nothing,
+    and so does a name, birth date, sex or death note that cannot be read (only UTF-8);
+    (5) only readings at most 15 minutes old, with a trustworthy time, an approved code
+    and unit, and a labelled device are offered; values are never converted; a reading
+    without its own time is marked as such in the message, and `utc-offset` stays
+    locked for 35 minutes after a production send of stamped readings;
+    (6) new destinations are test mode; production needs a code table with a clinical
+    reviewer's entry and, for HL7, a patient query server;
+    (7) a send that may have arrived is shown as not confirmed, never as not sent, and
+    the idle console repeats the count on change and hourly; unconfirmed sends are in
+    RAM only, so after a restart the EHR has to be checked by hand;
+    (8) own settings, keys and FHIR client id, separate from AC-016;
+    (9) each send writes an audit row before the first packet and one with the outcome;
+    no patient ID, value, time or message ID in any log;
+    (10) a settings or key file that cannot be read is not written over and nothing is
+    sent with it; starting over is an Admin's `reset` or `key renew`.
+  frameworks:
+    soc2: [CC6.1, CC6.6, CC7.2]
+    iso_27001: [A.5.15, A.8.3, A.8.15, A.8.24]
+    hipaa: ["164.312(a)(1)", "164.312(b)", "164.312(d)", "164.312(e)(1)", "164.502(b)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-2]
+  implementation: |
+    src/kernel/med_send.rs, src/kernel/med_send_flow.rs, src/kernel/med_send_hl7.rs,
+    src/kernel/med_send_fhir.rs, src/kernel/med_send_gate.rs, src/kernel/med_send_svc.rs,
+    src/kernel/med_send_cli.rs, src/kernel/med_link.rs, assets/medical/send_codes.json.
+    The design is docs/superpowers/specs/2026-12-23-send-results-to-ehr-design.md.
+  test_procedure: |
+    1. Host tests: inside the med_send modules, run through tests/kernel_unit_tests.rs.
+       The network, file and console glue has no host test.
+    2. QEMU: `make test-medical-send`, with HL7 and FHIR test servers from this
+       repository on the host and an 11073 client. Passed on 2026-12-23. Made-up data,
+       test mode only; production mode is not tested end to end.
+    3. HL7 FHIR validator 7.0.10, run by hand on 2026-12-23 on the Bundle and
+       Observations written by the pure builder in a host test (synthetic data, not
+       bytes captured from the device; FHIR 4.0.1, US Core 6.1.0 loaded, no US Core
+       profile claimed): 0 errors; warnings for missing performer and narrative.
+    Not covered by any of these: a real EHR, a real 11073 device, a board run.
+  evidence_artifact:
+    - "tests/kernel_unit_tests.rs"
+    - "tools/qemu_harness/scenarios/medical_send.py"
+    - "tools/qemu_harness/scenarios/medical_send_fhir.py"
+    - "tools/qemu_harness/hospital.py"
+    - "docs/superpowers/specs/2026-12-23-send-results-to-ehr-design.md"
+    - "docs/superpowers/plans/2026-12-23-send-results-to-ehr.md"
+    - "docs/development/medical-send.md"
+  frequency: per-release
+  automation_status: semi
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Built (2026-12-23); tested on the host and in QEMU against test servers from this repository, with made-up data and in test mode only. Production mode not tested end to end. Never used with a real EHR, a real 11073 device or a board. The code table is not reviewed. Classical TLS 1.3 certificates and key exchange are allowed for destinations an Admin entered with a fingerprint, under the same rules as AC-016 (owner decision 2026-12-23, CRYPTO_MODULE_STATEMENT section 2.2)."
+    references: ["docs/superpowers/specs/2026-12-23-send-results-to-ehr-design.md", "docs/development/medical-send.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 10
+    notes: "An end-to-end test of production mode; clinical review of the code table; acceptance of R-045 and H-19; intended-use and privacy review; a trial with a hospital's test system; board run."
 - id: CR-010
   title: Client revocation propagation from certsvc to the board listeners
   family: Cryptography

@@ -14,6 +14,7 @@ existing TLS 1.3 stack.
 | `kernel::dicom` | DICOM PS3.7/PS3.8 | Request builders (DIMSE) |
 | `kernel::dicom_scp` | DICOM PS3.4 | Listener: receives images, answers queries, returns images (C-GET), worklist (§7) |
 | `kernel::med_remote` | SMART Backend Services, IHE PDQ | Reads from a hospital's FHIR and HL7 servers (§10) |
+| `kernel::med_send*` | FHIR R4, HL7 v2.5.1 `ORU^R01` | A clinician sends 11073 readings to an EHR (§10.1, experimental) |
 
 ---
 
@@ -452,9 +453,10 @@ let hl7_bytes = build_oru_r01(&msg)?;
 let framed: Vec<u8> = mllp_wrap(&hl7_bytes)?;   // Err: Oversize (> 4 MiB) or Oom
 ```
 
-The kernel has no outbound MLLP client: nothing connects to another system
-and sends this frame.  A device script can send on a connection a peer
-opened (§5.9).
+This builder's output is not sent anywhere by the kernel.  The kernel opens
+outbound MLLP connections only for the patient query (§10) and for results a
+clinician releases, which have a builder of their own (§10.1).  A device
+script can send on a connection a peer opened (§5.9).
 
 ### 5.2 Unwrapping a received frame
 
@@ -998,8 +1000,9 @@ operator enables it (`medstream enable ieee11073`); see
 
 The manager keeps the decoded observations of the report forms in 6.4:
 
-- in RAM only — nothing is written to the filesystem, nothing is forwarded
-  to FHIR, HL7 or the vitals bus;
+- in RAM only — nothing is written to the filesystem and nothing is forwarded
+  by itself to FHIR, HL7 or the vitals bus (a clinician can release recent
+  readings to an EHR, §10.1);
 - the newest 32 observations per agent, for at most 8 agents; an agent is
   the verified client-certificate identity plus the system-id; a ninth agent
   replaces the one heard from longest ago;
@@ -1454,6 +1457,7 @@ dicom         = []   # DICOM PS3.7/8 DIMSE PDUs (+ TLS SCP listener on 11112)
 mllp          = []   # MLLP TCP framing for HL7 v2 (+ TLS listener on 2575)
 smart-on-fhir = ["fhir-r4"]   # SMART Backend Services client; access tokens on the FHIR patient routes
 medical-remote = ["smart-on-fhir", "mllp"]   # read-only look-ups on a hospital's FHIR / HL7 servers (§10)
+medical-send = ["medical-remote", "ieee-11073"]   # a clinician sends results to an EHR (§10.1); in no bundle
 medical-device = ["fhir-r4", "hl7-v2", "ieee-11073", "dicom", "mllp", "smart-on-fhir", "medical-remote"]
 ```
 
@@ -1522,9 +1526,9 @@ https_post_with_auth(
 );
 
 // ── 5. Build the same result as an HL7 v2 message ────────────────────────────
-// The kernel builds and frames the message; it has NO outbound MLLP client,
-// so nothing here sends it to another system.  `tcp_write` / `tcp_read`
-// above are placeholders too, not kernel functions.
+// This only builds and frames the message; nothing here sends it.  Steps 1
+// and 4 and `tcp_write` / `tcp_read` are placeholders, not kernel functions.
+// Sending results from the device is `medical send` (§10.1).
 let oru = build_oru_r01(&Hl7Message { /* ... */ observations: &[obs_hl7], /* ... */ })?;
 let framed = mllp_wrap(&oru);
 ```
@@ -1544,20 +1548,44 @@ talk to the device. Since 2026-12-23 the device can also ask (feature
 
 - Off by default. An administrator enters each server at the local console
   with the SHA-256 of its certificate or its CA. The agent has no access.
-- Read-only: the code can build a GET, the token request and the one HL7
-  query, nothing else.
+- Read-only: `medical remote` can build a GET, the token request and the one
+  HL7 query, nothing else. Sending results is a separate function (§10.1).
 - TLS 1.3 only. The post-quantum key exchange is offered first; classical
   certificates and key exchange are accepted on these connections alone.
 - An answer that contains another patient is refused whole.
 - Console `medical remote`; Python `fhir.remote_read`, `remote_search`,
   `remote_next` and `hl7.remote_patients`.
-- Not built: writing to a server, SMART App Launch, an outbound DICOM client,
-  a client certificate issued by the hospital's CA, TLS 1.2.
+- Not built: SMART App Launch, an outbound DICOM client, a client certificate
+  issued by the hospital's CA, TLS 1.2.
 - Tested on the host and in QEMU (`make test-medical-remote`) against test
   servers from this repository. Never run against a hospital system or on a
   board.
 
 Setup and use: `docs/development/medical-remote.md`.
+
+### 10.1 Sending results to an EHR (`medical send`)
+
+Experimental (feature `medical-send`): off by default and not in the
+ready-made images. Never run against a real EHR or a board; the guide says how
+far it is tested.
+
+A Clinician at the local console picks one IEEE 11073 device and readings
+received in the last 15 minutes, checks the patient and the values, and types
+`yes`. The readings go to a FHIR R4 server as one transaction of
+`Observation` resources (conditional create, SMART Backend Services sign-in),
+or as an HL7 v2.5.1 `ORU^R01` over MLLP. A FHIR server is asked for the
+patient itself; an HL7 destination uses the admission list or a patient query
+server, which production mode requires.
+
+The answer is accepted, refused or not known; there is no automatic retry. A
+send that is not known is announced again at the idle console until a retry is
+accepted or a clinician discards it. It is held in RAM only: a restart loses it,
+and the EHR is then the place to check. Sending has its own saved servers,
+keys and switch, and refuses the agent, scripts and remote callers. Saved
+settings that cannot be read switch sending off; `medical send reset` empties
+them. TLS rules are those of `medical remote` above.
+
+Setup, limits and use: `docs/development/medical-send.md`.
 
 ---
 

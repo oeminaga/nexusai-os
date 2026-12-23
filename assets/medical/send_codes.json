@@ -1,0 +1,17 @@
+{
+  "format": "nxsendcodes/1",
+  "review": null,
+  "rows": [
+    {"mdc": 19384, "loinc": "59408-5", "also": ["2708-6"], "name": "SpO2", "units": {"544": "%"}},
+    {"mdc": 18458, "loinc": "8867-4", "also": [], "name": "pulse rate", "units": {"2720": "/min"}},
+    {"mdc": 18474, "loinc": "8867-4", "also": [], "name": "pulse rate", "units": {"2720": "/min"}},
+    {"mdc": 16770, "loinc": "8867-4", "also": [], "name": "heart rate", "units": {"2720": "/min"}},
+    {"mdc": 18949, "loinc": "8480-6", "also": [], "name": "systolic", "units": {"3872": "mm[Hg]", "3843": "kPa"}},
+    {"mdc": 18950, "loinc": "8462-4", "also": [], "name": "diastolic", "units": {"3872": "mm[Hg]", "3843": "kPa"}},
+    {"mdc": 18951, "loinc": "8478-0", "also": [], "name": "mean pressure", "units": {"3872": "mm[Hg]", "3843": "kPa"}},
+    {"mdc": 19292, "loinc": "8310-5", "also": [], "name": "body temperature", "units": {"6048": "Cel", "4416": "[degF]"}},
+    {"mdc": 57664, "loinc": "29463-7", "also": [], "name": "body mass", "units": {"1731": "kg", "1760": "[lb_av]"}},
+    {"mdc": 20490, "loinc": "9279-1", "also": [], "name": "respiration rate", "units": {"2720": "/min", "2784": "/min"}}
+  ],
+  "pressure": {"panel": "85354-9", "systolic": 18949, "diastolic": 18950, "mean": 18951}
+}

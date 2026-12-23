@@ -1331,7 +1331,8 @@ pub enum RecordView {
 /// busy; the caller answers 503 rather than an empty (and wrong) result.
 /// Also read by the DICOM worklist (`dicom_scp`, 2026-12-13), which checks
 /// the query grant and the same operator switch first.
-#[cfg(any(feature = "fhir-r4", feature = "dicom"))]
+/// `medical send` (2026-12-23) checks a patient's identity against it.
+#[cfg(any(feature = "fhir-r4", feature = "dicom", feature = "medical-send"))]
 pub fn with_records<R>(f: impl FnOnce(&hl7_store::Store) -> R) -> Option<R> {
     RECORDS.try_lock().map(|r| f(&r))
 }

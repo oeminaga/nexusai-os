@@ -354,6 +354,24 @@ fn audit_rows_that_are_interactions_are_mirrored_and_the_rest_are_not() {
         audit_mirror(37, "medstream/mllp/open"),
         Some(("medstream", Dir::In))
     );
+    // `medical send` (2026-12-23): one row per send, its outcome; the patient
+    // query leaves the device too.  A refusal at the console exchanges nothing.
+    assert_eq!(
+        audit_mirror(37, "send/deliver"),
+        Some(("result-send", Dir::Out))
+    );
+    assert_eq!(
+        audit_mirror(37, "send/lookup"),
+        Some(("remote-read", Dir::Out))
+    );
+    assert_eq!(audit_mirror(37, "send/test"), Some(("fetch", Dir::Out)));
+    for quiet in ["send/start", "send/discard", "send/refused-role"] {
+        assert_eq!(audit_mirror(37, quiet), None, "{quiet}");
+    }
+    assert_eq!(
+        audit_mirror(6, "medical/send-switch"),
+        Some(("clinical", Dir::Local))
+    );
     assert_eq!(
         audit_mirror(39, "group/leader"),
         Some(("redundancy", Dir::Local))

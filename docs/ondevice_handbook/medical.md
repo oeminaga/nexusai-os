@@ -20,6 +20,9 @@ Feature-gated; the `medical-device` build bundle pulls in
 - `medical remote`: read-only look-ups on a hospital's FHIR or HL7 server
   an Admin added; off by default. `medical remote help` lists the commands;
   the operator handbook has the setup steps.
+- `medical send`: a Clinician releases recent 11073 measurements to a
+  hospital EHR (HL7 v2 or FHIR). Experimental, off by default, only in builds
+  with `medical-send`. The operator handbook has the steps.
 - Change notices: `fhir.open()` tells a Python app which kept records
   changed, `fhir.kept()` reads them; needs `medstream enable mllp` or
   `ieee11073`.
@@ -28,7 +31,7 @@ Feature-gated; the `medical-device` build bundle pulls in
 
 - HL7 v2.5.1 codec: ORU^R01, ADT, orders; MLLP framing (SB/EB/CR).
 - The MLLP listener (2575, TLS) receives and ACKs only (AA/AE/AR); rows
-  stay in RAM; no outbound sender.
+  stay in RAM; received messages are not forwarded.
 
 ## DICOM
 

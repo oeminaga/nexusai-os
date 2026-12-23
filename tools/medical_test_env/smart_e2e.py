@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import ssl
 import sys
 import time
@@ -296,8 +297,18 @@ def main() -> int:
         g.send("write /var/smart_end ENDOFLOGS")
         time.sleep(1)
         m = g.mark()
+        # Printed lines wait in a queue of 64 until the device is idle, and a
+        # long listing pushes them out unwritten: let it empty, and read the
+        # console log before the listings (2026-12-23).
+        for _ in range(20):
+            at = g.mark()
+            g.run("log stats", "console-tee queued=", 10)
+            time.sleep(3)
+            if int(re.search(r"console-tee queued=(\d+) ", g.since(at))[1]) < 16:
+                break
+        m = g.mark()
         # Both start anew when full, and the run is longer than that.
-        for f in ("audit.log.1", "audit.log", "console.log.1", "console.log", "interaction.log"):
+        for f in ("console.log.1", "console.log", "audit.log.1", "audit.log", "interaction.log"):
             g.send(f"tail -n 600 /var/log/{f}")
             time.sleep(4)
         g.send("cat /var/smart_end")

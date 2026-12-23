@@ -9,6 +9,7 @@
     {"id": "usb-mtp", "mode": "check", "args": ["--features", "usb-mtp"]},
     {"id": "5b-usb-mtp", "mode": "check", "args": ["--features", "board-orangepi-5b,usb-mtp"]},
     {"id": "medical-device", "mode": "check", "args": ["--features", "medical-device"]},
+    {"id": "medical-send", "mode": "check", "args": ["--features", "medical-device,medical-send"]},
     {"id": "icu-monitor", "mode": "check", "args": ["--features", "icu-monitor"]},
     {"id": "safety-link-qemu", "mode": "check", "args": ["--features", "safety-link-qemu"]},
     {"id": "qemu-hvf", "mode": "check", "args": ["--features", "qemu-hvf"]},

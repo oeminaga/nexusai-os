@@ -2986,7 +2986,8 @@ pub fn tcp_connect_blocking_with(
 }
 
 /// The connect wait without the address allow-list (2026-12-23).  ONLY for a
-/// remote medical server an Admin entered (`med_remote_svc`): those sit on
+/// remote medical server an Admin entered in `medical remote` or `medical
+/// send` (`med_link`; owner decision 2026-12-23): those sit on
 /// private addresses, and an allow-list entry for one would open that address
 /// to every other caller for the rest of the boot.  The server entry is the
 /// permission, and the TLS pin refuses any other machine at that address.
