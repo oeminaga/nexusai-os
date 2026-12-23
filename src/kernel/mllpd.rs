@@ -159,6 +159,11 @@ const ACK_TEXT_TOO_LARGE: &str = "Message too large";
 /// session closed on overflow.
 const ACK_TX_RESERVE: usize = 1024;
 
+/// Unread plaintext above which no more ciphertext is fed to TLS.  One
+/// 512-byte feed completes at most one full record plus records that lie
+/// wholly inside it.
+const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
+
 /// A script holds the MLLP channel open (`med_chan_svc::open`).  While
 /// false this listener behaves byte-for-byte as it did before channels
 /// existed.  Written from the FFI path, read from the pump — same
@@ -453,7 +458,11 @@ unsafe fn service_conn(s: &mut MllpdServerState, ci: usize) {
 
     // ── RX pump: TCP → TLS record processor (feed_data reassembles records
     // across pops; see tls.rs note of 2026-09-13). ────────────────────────
-    while s.server.conns[tcp_idx].rx_available() > 0 {
+    // Stop while one more feed could still pass RX_HARD_CAP: the TCP ring
+    // holds 512 KiB, and a fast sender's backlog ended the session with a
+    // fatal internal_error (QEMU, 2026-12-22).  The rest waits in the ring for
+    // the next poll, after the plaintext below has been read.
+    while s.server.conns[tcp_idx].rx_available() > 0 && s.conns[ci].tls.rx_len <= RX_FEED_LIMIT {
         let mut buf = [0u8; 512];
         let n = s.server.conns[tcp_idx].rx_pop(&mut buf);
         if n > 0 {

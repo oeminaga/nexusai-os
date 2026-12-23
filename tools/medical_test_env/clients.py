@@ -366,6 +366,17 @@ def suite_mllp(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> S
         b"MSA|AA" in payload,
         f"payload head: {payload[:80]!r}",
     )
+
+    # 2026-12-22: a fast sender's backlog passed the TLS plaintext cap and the
+    # device ended the session with a fatal internal_error.  The answer is AE
+    # (no PID in it); what counts is that there is one.
+    big = b"MSH|^~\\&|E2E|LAB|NX|WARD|20261222||ORU^R01|BIG|P|2.5\rNTE|1||" + b"A" * (1024 * 1024) + b"\r"
+    for i in range(1, 4):
+        try:
+            payload, detail = mllp_send(host, port, make_ctx(cert, key), big), ""
+        except (OSError, ssl.SSLError) as exc:
+            payload, detail = b"", str(exc)
+        suite.check(f"1 MiB message {i}/3 is answered", b"|BIG" in payload, detail or repr(payload[:80]))
     return suite
 
 

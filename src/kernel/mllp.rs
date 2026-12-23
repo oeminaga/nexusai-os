@@ -271,6 +271,9 @@ pub fn build_ack(p: &AckParams<'_>) -> Result<Vec<u8>, MllpError> {
 pub struct MllpDecoder {
     buf: Vec<u8>,
     in_msg: bool, // true after SB seen, before EB+CR
+    /// `buf[..scanned]` starts no EB+CR pair: `take_message` resumes here
+    /// instead of rescanning a large message from byte 0 on every feed.
+    scanned: usize,
 }
 
 impl MllpDecoder {
@@ -281,6 +284,7 @@ impl MllpDecoder {
         MllpDecoder {
             buf: Vec::new(),
             in_msg: false,
+            scanned: 0,
         }
     }
 
@@ -306,7 +310,7 @@ impl MllpDecoder {
             if !self.in_msg {
                 if b == MLLP_SB {
                     self.in_msg = true;
-                    self.buf.clear();
+                    self.clear_buf();
                 }
                 // discard bytes before SB
             } else {
@@ -317,7 +321,7 @@ impl MllpDecoder {
                     // Allocator pressure — drop the in-progress frame and
                     // surface to the caller so it can close the socket.
                     self.in_msg = false;
-                    self.buf.clear();
+                    self.clear_buf();
                     return Err(MllpError::Oom);
                 }
                 self.buf.push(b);
@@ -327,7 +331,7 @@ impl MllpDecoder {
                 if self.buf.len() > MLLP_MAX_MESSAGE_BYTES + 2 {
                     // Malformed oversized message — soft reset.
                     self.in_msg = false;
-                    self.buf.clear();
+                    self.clear_buf();
                 }
             }
         }
@@ -349,21 +353,27 @@ impl MllpDecoder {
             Some(e) => e,
             None => return None,
         };
-        for i in 0..end {
+        for i in self.scanned..end {
             if self.buf[i] == MLLP_EB && self.buf[i + 1] == MLLP_CR {
                 // payload is buf[0..i]
                 let msg: Vec<u8> = self.buf[..i].to_vec();
-                self.buf.clear();
+                self.clear_buf();
                 self.in_msg = false;
                 return Some(msg);
             }
         }
+        self.scanned = end;
         None
+    }
+
+    fn clear_buf(&mut self) {
+        self.buf.clear();
+        self.scanned = 0;
     }
 
     /// Reset decoder state (e.g., after connection close).
     pub fn reset(&mut self) {
-        self.buf.clear();
+        self.clear_buf();
         self.in_msg = false;
     }
 }
@@ -436,6 +446,59 @@ mod tests {
         let (payload, consumed) = mllp_unwrap(&framed).unwrap();
         assert_eq!(payload, &hl7[..]);
         assert_eq!(consumed, framed.len());
+    }
+
+    // 2026-12-22: `take_message` searched the whole buffer again on every
+    // feed, so a 4 MiB message cost seconds and stalled the service loop.
+    #[test]
+    fn decoder_searches_each_byte_once() {
+        let mut dec = MllpDecoder::new();
+        dec.feed(&[MLLP_SB]).expect("feed SB");
+        let mut fed = 0;
+        for _ in 0..64 {
+            dec.feed(&[b'A'; 1024]).expect("feed");
+            fed += 1024;
+            assert!(dec.take_message().is_none());
+            // Only the last byte is looked at again: it may be an EB whose
+            // CR has not arrived.
+            assert_eq!(dec.scanned, fed - 1);
+        }
+        dec.feed(&[MLLP_EB]).expect("feed EB");
+        assert!(dec.take_message().is_none());
+        dec.feed(&[MLLP_CR]).expect("feed CR");
+        assert_eq!(dec.take_message().expect("message").len(), fed);
+        assert_eq!(dec.scanned, 0);
+    }
+
+    #[test]
+    fn decoder_restarts_the_search_with_every_message() {
+        let long = [b'L'; 300];
+        let mut dec = MllpDecoder::new();
+        // Long, short, long: a position kept from the message before would
+        // miss the end of the short one.
+        for body in [&long[..], &b"S"[..], &long[..]] {
+            for b in mllp_wrap(body).expect("wrap") {
+                assert!(dec.take_message().is_none());
+                dec.feed(&[b]).expect("feed");
+            }
+            assert_eq!(dec.take_message().as_deref(), Some(body));
+        }
+        // The same after a reset in the middle of a message.
+        dec.feed(&[MLLP_SB]).expect("feed SB");
+        dec.feed(&long).expect("feed");
+        assert!(dec.take_message().is_none());
+        dec.reset();
+        dec.feed(&mllp_wrap(b"S").expect("wrap")).expect("feed");
+        assert_eq!(dec.take_message().as_deref(), Some(&b"S"[..]));
+        // And after an oversized message was dropped.
+        dec.feed(&[MLLP_SB]).expect("feed SB");
+        let chunk = [b'X'; 65_536];
+        for _ in 0..=(MLLP_MAX_MESSAGE_BYTES / chunk.len()) {
+            dec.feed(&chunk).expect("feed");
+            assert!(dec.take_message().is_none());
+        }
+        dec.feed(&mllp_wrap(b"S").expect("wrap")).expect("feed");
+        assert_eq!(dec.take_message().as_deref(), Some(&b"S"[..]));
     }
 
     #[test]
