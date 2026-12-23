@@ -77,7 +77,7 @@ fuzz_target!(|data: &[u8]| {
                 let _ = hl7_store::census_line(b, 3);
             }
             for o in store.orders() {
-                let _ = hl7_store::order_line(o, 3);
+                let _ = store.order_line(o, 3);
             }
             for r in store.results() {
                 let _ = hl7_store::result_line(r, 3);
