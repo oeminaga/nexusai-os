@@ -733,7 +733,7 @@ impl Group {
             return;
         }
         let Some(i) = self.idx(from) else { return };
-        if !msg.plausible() {
+        if !msg.plausible(self.term) {
             return;
         }
         self.heard_at[i] = Some(now);

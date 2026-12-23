@@ -78,40 +78,67 @@ fn append(term: u64, entry: Entry) -> Msg {
     }
 }
 
+fn every_message(term: u64) -> [Msg; 6] {
+    [
+        Msg::Heartbeat {
+            term,
+            commit: 0,
+            stamp: 0,
+        },
+        Msg::HeartbeatAck { term, stamp: 0 },
+        Msg::VoteReq {
+            term,
+            last_index: 0,
+            last_term: 0,
+            pre: false,
+        },
+        Msg::VoteAck {
+            term,
+            granted: false,
+            pre: false,
+        },
+        append(term, entry(0)),
+        Msg::AppendAck {
+            term,
+            index: 0,
+            ok: false,
+        },
+    ]
+}
+
+/// `term` changes nothing in a member at `own`, which still elects after it.
+fn ignored(own: u64, term: u64) {
+    for msg in every_message(term) {
+        let mut g = group(own);
+        assert!(recv(&mut g, 10, msg).is_empty(), "{own} {msg:?}");
+        assert_eq!(g.term(), own, "{msg:?}");
+        step(&mut g, 4000, Input::Tick);
+        assert_eq!(g.role(), Role::Candidate);
+    }
+}
+
 #[test]
 fn a_term_above_the_limit_is_ignored_in_every_message() {
-    for term in [TERM_MAX + 1, u64::MAX] {
-        for msg in [
-            Msg::Heartbeat {
-                term,
-                commit: 0,
-                stamp: 0,
-            },
-            Msg::HeartbeatAck { term, stamp: 0 },
-            Msg::VoteReq {
-                term,
-                last_index: 0,
-                last_term: 0,
-                pre: false,
-            },
-            Msg::VoteAck {
-                term,
-                granted: false,
-                pre: false,
-            },
-            append(term, entry(0)),
-            Msg::AppendAck {
-                term,
-                index: 0,
-                ok: false,
-            },
-        ] {
+    for own in [5, TERM_MAX - 1] {
+        ignored(own, TERM_MAX + 1);
+        ignored(own, u64::MAX);
+    }
+}
+
+#[test]
+fn a_term_far_above_the_own_one_is_ignored_in_every_message() {
+    for term in [5 + TERM_JUMP_MAX + 1, TERM_MAX - 1, TERM_MAX] {
+        ignored(5, term);
+    }
+}
+
+#[test]
+fn a_member_that_was_away_follows_up_to_the_jump_limit() {
+    for term in [6, 5 + TERM_JUMP_MAX] {
+        for msg in every_message(term) {
             let mut g = group(5);
-            assert!(recv(&mut g, 10, msg).is_empty(), "{msg:?}");
-            assert_eq!(g.term(), 5, "{msg:?}");
-            // The group still elects after it.
-            step(&mut g, 4000, Input::Tick);
-            assert_eq!(g.role(), Role::Candidate);
+            recv(&mut g, 10, msg);
+            assert_eq!(g.term(), term, "{msg:?}");
         }
     }
 }
