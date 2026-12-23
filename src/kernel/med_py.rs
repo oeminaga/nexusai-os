@@ -263,13 +263,14 @@ fn hl7_kept(data: &[u8]) -> Result<Vec<u8>, i32> {
             field(out, "event_time", b.event_time.show());
             field_num(out, "age_s", age_s);
         }
-        super::mllpd::ScriptRow::Order(o, age_s) => {
+        super::mllpd::ScriptRow::Order(o, age_s, exam) => {
             begin(out, "order");
             field(out, "kind", o.kind.name());
             if let Some(p) = &o.patient {
                 hl7_out::patient_id(out, p);
             }
             hl7_out::order(out, &o.order);
+            field(out, "exam", exam);
             field_num(out, "age_s", age_s);
         }
         super::mllpd::ScriptRow::Result(r, age_s) => {

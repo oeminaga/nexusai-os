@@ -13,7 +13,9 @@ runs over the same mutual TLS and drives:
   4. C-GET: the bytes that come back are the bytes that were stored; a class
      the client did not offer, an unknown study, an object of many PDUs
   5. a Modality Worklist query for an order that arrived as HL7 over MLLP
-  6. the refusals: a client without the grants, and the operator switch off
+  6. exam reports (MPPS) for that order: started, completed, the refusals, and
+     how the order view and the worklist look afterwards
+  7. the refusals: a client without the grants, and the operator switch off
 
 A toolkit is not a modality and this is not a conformance test.  All data is
 synthetic or from pydicom's public test files.
@@ -37,6 +39,7 @@ from pydicom.uid import (
 from pynetdicom import AE, StoragePresentationContexts, build_role, evt
 from pynetdicom.sop_class import (
     CTImageStorage,
+    ModalityPerformedProcedureStep as MPPS,
     ModalityWorklistInformationFind,
     MRImageStorage,
     SecondaryCaptureImageStorage,
@@ -368,6 +371,109 @@ def main() -> int:
         suite.check("another modality: no entry", status == 0x0000 and not rows, f"{status}, {len(rows)}")
         assoc.release()
 
+        print("== DICOM toolkit: exam reports (MPPS) ==")
+
+        def started(patient: str, study_uid: str, accession: str, step_id: str) -> Dataset:
+            """The N-CREATE data set of a modality, type 2 attributes empty."""
+            ref = Dataset()
+            ref.StudyInstanceUID, ref.AccessionNumber = study_uid, accession
+            ref.ScheduledProcedureStepID, ref.RequestedProcedureID = step_id, ""
+            ref.ReferencedStudySequence = []
+            ref.RequestedProcedureDescription = ref.ScheduledProcedureStepDescription = ""
+            ref.ScheduledProtocolCodeSequence = []
+            ds = Dataset()
+            ds.ScheduledStepAttributesSequence = [ref]
+            ds.PatientName, ds.PatientID = "Toolkit^Worklist", patient
+            ds.PatientBirthDate = ds.PatientSex = ""
+            ds.PerformedProcedureStepID = "PPS1"
+            ds.PerformedStationAETitle, ds.PerformedStationName = "TOOLKIT", ""
+            ds.PerformedProcedureStepStartDate = "20261214"
+            ds.PerformedProcedureStepStartTime = "093100"
+            ds.PerformedProcedureStepStatus = "IN PROGRESS"
+            ds.PerformedProcedureStepEndDate = ds.PerformedProcedureStepEndTime = ""
+            ds.Modality, ds.StudyID = "CR", ""
+            ds.PerformedSeriesSequence = []
+            return ds
+
+        def ended(state: str, images: int = 1) -> Dataset:
+            series = Dataset()
+            series.SeriesInstanceUID, series.ProtocolName = generate_uid(), "CHEST"
+            series.ReferencedImageSequence = []
+            for _ in range(images):
+                image = Dataset()
+                image.ReferencedSOPClassUID = CTImageStorage
+                image.ReferencedSOPInstanceUID = generate_uid()
+                series.ReferencedImageSequence.append(image)
+            ds = Dataset()
+            ds.PerformedProcedureStepStatus = state
+            ds.PerformedProcedureStepEndDate, ds.PerformedProcedureStepEndTime = "20261214", "094500"
+            ds.PerformedSeriesSequence = [series]
+            return ds
+
+        def create(assoc, ds, uid):
+            return assoc.send_n_create(ds, MPPS, uid)[0]
+
+        def update(assoc, ds, uid):
+            return assoc.send_n_set(ds, MPPS, uid)[0]
+
+        def order_view() -> str:
+            # The one place that prints patient data; the check at the end
+            # leaves these spans out.
+            start = guest.mark()
+            guest.run(f"medical hl7 orders --by lab {PW} 000000", "medical hl7 orders: ", 30)
+            time.sleep(2)
+            views.append((start, guest.mark()))
+            return guest.since(start)
+
+        views: list[tuple[int, int]] = []
+        reports = [(MPPS, [ImplicitVRLittleEndian])]
+        exam = generate_uid()
+        # The certificate is the grant, as for C-STORE: this one has no other.
+        assoc = associate(reports, "client_noquery")
+        begin = started("TKW1", "1.2.840.99.1", "TKACC1", "SPS1")
+        status = create(assoc, begin, exam)
+        suite.check("N-CREATE: the exam has started", status.get("Status") == 0x0000, f"{status}")
+        view = order_view()
+        suite.check("the order shows the exam as in progress", "placer=TKPL1 " in view
+                    and "exam=in-progress exam_age=" in view, view[-400:])
+        status = create(assoc, begin, exam)
+        suite.check("the same exam again: 0x0111", status.get("Status") == 0x0111, f"{status}")
+        other = associate(reports)
+        status = update(other, ended("COMPLETED"), exam)
+        suite.check("another client cannot end it: 0x0112", status.get("Status") == 0x0112, f"{status}")
+        other.release()
+        status = update(assoc, ended("FINISHED"), exam)
+        suite.check("an unknown state: 0x0106", status.get("Status") == 0x0106, f"{status}")
+        # The image list of a large CT: far over a query identifier's limit.
+        status = update(assoc, ended("COMPLETED", 3000), exam)
+        suite.check("N-SET: completed, with 3000 images listed", status.get("Status") == 0x0000, f"{status}")
+        status = update(assoc, ended("DISCONTINUED"), exam)
+        suite.check(
+            "a completed exam cannot be changed: 0x0110, error 0xA710",
+            (status.get("Status"), status.get("ErrorID")) == (0x0110, 0xA710),
+            f"{status}",
+        )
+        status = create(assoc, started("TK-OTHER", "1.2.840.99.1", "TKACC1", "SPS1"), generate_uid())
+        suite.check("an exam of another patient is taken", status.get("Status") == 0x0000, f"{status}")
+        bad_start = started("TKW1", "1.2.840.99.1", "TKACC1", "SPS1")
+        del bad_start.PerformedProcedureStepStatus
+        status = create(assoc, bad_start, generate_uid())
+        suite.check("a start without a state: 0x0120", status.get("Status") == 0x0120 and assoc.is_established,
+                    f"{status}")
+        assoc.release()
+        view = order_view()
+        suite.check("the order shows the exam as completed", "exam=completed exam_age=" in view, view[-400:])
+        # The header line has a count called exams= as well.
+        row = [x for x in view.splitlines() if "placer=TKPL1 " in x]
+        suite.check("the other patient's exam stands alone, tied to no order",
+                    "id=TK-OTHER order=none" in view and len(row) == 1 and "exams=" not in row[0], view[-400:])
+        step.Modality = "CR"
+        assoc = associate(worklist)
+        status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+        suite.check("a completed exam leaves the worklist as it was",
+                    status == 0x0000 and len([r for r in rows if r.PatientID == "TKW1"]) == 1, f"{status}")
+        assoc.release()
+
         print("== DICOM toolkit: refusals ==")
         ct = [(CTImageStorage, [ExplicitVRLittleEndian])]
         assoc = associate([(StudyFind, [ImplicitVRLittleEndian]), (Verification, [ImplicitVRLittleEndian])],
@@ -410,6 +516,7 @@ def main() -> int:
 
         def between_the_halves(pdu):
             if len(sent) == 1:
+                time.sleep(3)  # queued is not received: let the device take the command
                 off.append(guest.run(f"medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30))
             sent.append(pdu)
             send_pdu(pdu)
@@ -427,9 +534,12 @@ def main() -> int:
                     f"{status}")
         assoc.release()
 
-        console = pathlib.Path(args.serial_log).read_text("utf-8", "replace")
+        raw = pathlib.Path(args.serial_log).read_bytes()
+        for start, end in reversed(views):
+            raw = raw[:start] + raw[end:]
+        console = raw.decode("utf-8", "replace")
         suite.check(
-            "no patient name or UID on the console",
+            "no patient name or UID on the console outside the order view",
             not any(w in console for w in ("TOOLKIT^", "Toolkit^", "TKW1", study)),
         )
     except Exception as exc:  # noqa: BLE001 - any failure is a failed check

@@ -382,6 +382,12 @@ Read this first:
   and the operator switch `medstream enable fhir`; otherwise 0124H. Tested
   with pynetdicom in QEMU, not run against a modality
   (`docs/development/medical-listeners.md`, "DICOM worklist").
+- **Exam reports (MPPS).** N-CREATE with `IN PROGRESS`, then N-SET with
+  `COMPLETED` or `DISCONTINUED` from the same client certificate. Send back
+  the patient ID, Study Instance UID, accession number and step ID you got
+  from the worklist, or the device cannot tie the exam to its order. No scope
+  is needed (`docs/development/medical-listeners.md`, "Exam reports from a
+  modality (MPPS)").
 - **A response can be late.** While the device runs a model inference a
   store or a query waits until it ends. Set the client's DIMSE timeout
   accordingly.

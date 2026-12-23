@@ -6,7 +6,9 @@
 //!
 //!   - a CENSUS: who is in which location, moved by ADT events;
 //!   - the most recent ORDERS (one row per ORC);
-//!   - the most recent RESULTS (one row per OBX).
+//!   - the most recent RESULTS (one row per OBX);
+//!   - since 2026-12-23 the EXAMS a modality reports over DICOM
+//!     (`dicom_mpps`), kept here so that an order can be shown with them.
 //!
 //! Why it is shaped this way:
 //!
@@ -49,6 +51,9 @@ pub const RESULTS_MAX: usize = 1024;
 pub const LEFT_MAX: usize = 128;
 /// Specimens kept (one per report that names one).
 pub const SPECIMENS_MAX: usize = 256;
+
+/// Exams reported by modalities (DICOM MPPS, 2026-12-23).
+pub const EXAMS_MAX: usize = 256;
 
 /// Recently applied messages remembered for duplicate detection.
 pub const SEEN_MAX: usize = 32;
@@ -169,6 +174,124 @@ pub struct OrderRow {
     pub source: Source,
 }
 
+/// One order whatever its messages: the patient identifier with the placer
+/// number, else the filler number.
+///
+/// Equal keys are the strict form, for showing an exam beside an order: two
+/// hospitals may use the same patient and order numbers, and an exam beside
+/// the wrong patient is worse than none (review 2026-12-23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderKey {
+    patient: Txt<ID_MAX>,
+    /// Assigning authority of the patient identifier; may be empty.
+    authority: Txt<{ super::hl7_msg::AUTH_MAX }>,
+    number: Txt<ID_MAX>,
+    placer: bool,
+}
+
+impl OrderKey {
+    /// A later message of the same order as far as one can tell: it may name
+    /// no authority, but not another one.
+    #[must_use]
+    pub fn same_order(&self, o: &Self) -> bool {
+        self.patient == o.patient
+            && self.number == o.number
+            && (self.authority == o.authority
+                || self.authority.is_empty()
+                || o.authority.is_empty())
+    }
+}
+
+impl OrderRow {
+    /// `None` for an order without a patient or a number.
+    #[must_use]
+    pub fn key(&self) -> Option<OrderKey> {
+        let id = self.patient.as_ref()?;
+        let placer = !self.order.placer.is_empty();
+        let number = if placer {
+            &self.order.placer
+        } else {
+            &self.order.filler
+        };
+        (!id.id.is_empty() && !number.is_empty()).then(|| OrderKey {
+            patient: id.id.clone(),
+            authority: id.authority.clone(),
+            number: number.clone(),
+            placer,
+        })
+    }
+}
+
+/// How an exam stands, as its modality said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExamState {
+    InProgress,
+    Completed,
+    Discontinued,
+}
+
+impl ExamState {
+    /// Performed Procedure Step Status (0040,0252).
+    #[must_use]
+    pub fn from_dicom(s: &str) -> Option<Self> {
+        match s {
+            "IN PROGRESS" => Some(Self::InProgress),
+            "COMPLETED" => Some(Self::Completed),
+            "DISCONTINUED" => Some(Self::Discontinued),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::InProgress => "in-progress",
+            Self::Completed => "completed",
+            Self::Discontinued => "discontinued",
+        }
+    }
+}
+
+/// Why an exam report is not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExamError {
+    /// The instance UID is in use.
+    Exists,
+    /// No such exam of this client.
+    Unknown,
+    /// Completed or discontinued: final.
+    Ended,
+    NoMemory,
+}
+
+/// An exam a modality reported.  It says nothing the ordering system said:
+/// it is shown beside the order and changes nothing about it.
+#[derive(Debug)]
+pub struct Exam {
+    instance: String,
+    /// Client certificate that reported the start.
+    owner: [u8; KEY_PEER_LEN],
+    pub state: ExamState,
+    /// As the modality sent it; empty when it does not fit an identifier.
+    patient: Txt<ID_MAX>,
+    orders: Vec<OrderKey>,
+    /// Device monotonic time of the last report.
+    pub updated_ms: u64,
+}
+
+impl Exam {
+    /// For an exam no kept order is known for.  PATIENT DATA.
+    #[must_use]
+    pub fn line(&self, now_ms: u64) -> String {
+        alloc::format!(
+            "exam={} exam_age={}s id={} order=none",
+            self.state.name(),
+            age_s(now_ms, self.updated_ms),
+            or_dash(self.patient.show())
+        )
+    }
+}
+
 #[derive(Debug)]
 pub struct ResultRow {
     /// As [`OrderRow::seq`].
@@ -203,6 +326,8 @@ pub struct Counters {
     /// Rows the rings dropped to make room.
     pub orders_dropped: u32,
     pub results_dropped: u32,
+    /// Exams dropped to make room.
+    pub exams_dropped: u32,
     /// Records not kept because the heap refused.
     pub oom: u32,
     /// Messages not applied again because their key was seen recently.
@@ -227,6 +352,8 @@ pub struct Store {
     specimens: VecDeque<SpecimenRow>,
     orders: VecDeque<OrderRow>,
     results: VecDeque<ResultRow>,
+    /// In the order they were started.
+    exams: VecDeque<Exam>,
     /// The last [`SEEN_MAX`] applied keys, oldest first.
     seen: VecDeque<MsgKey>,
     counters: Counters,
@@ -261,6 +388,7 @@ impl Store {
             specimens: VecDeque::new(),
             orders: VecDeque::new(),
             results: VecDeque::new(),
+            exams: VecDeque::new(),
             seen: VecDeque::new(),
             counters: Counters {
                 adt: 0,
@@ -272,6 +400,7 @@ impl Store {
                 census_evicted: 0,
                 orders_dropped: 0,
                 results_dropped: 0,
+                exams_dropped: 0,
                 oom: 0,
                 duplicates: 0,
                 not_processed: 0,
@@ -315,12 +444,17 @@ impl Store {
     /// Forget everything kept (the counters stay; they hold no patient
     /// data).  Returns how many records went.
     pub fn clear(&mut self) -> usize {
-        let n = self.census.len() + self.left.len() + self.orders.len() + self.results.len();
+        let n = self.census.len()
+            + self.left.len()
+            + self.orders.len()
+            + self.results.len()
+            + self.exams.len();
         self.census = Vec::new();
         self.left = VecDeque::new();
         self.specimens = VecDeque::new();
         self.orders = VecDeque::new();
         self.results = VecDeque::new();
+        self.exams = VecDeque::new();
         // The keys go too: after a clear the same message must be storable
         // again, and a key is sender data like the rest.
         self.seen = VecDeque::new();
@@ -721,6 +855,125 @@ impl Store {
         Some(seq)
     }
 
+    /// The exam that makes room for a new one of `owner`: of the client
+    /// that holds the most (`owner` itself when level), an ended one first,
+    /// else its oldest.  So a client that floods the table pushes out its
+    /// own exams, and nobody is kept from reporting.
+    fn exam_to_drop(&self, owner: &[u8; KEY_PEER_LEN]) -> Option<usize> {
+        let held = |o: &[u8; KEY_PEER_LEN]| self.exams.iter().filter(|e| e.owner == *o).count();
+        let busiest = self
+            .exams
+            .iter()
+            .map(|e| e.owner)
+            .max_by_key(|o| (held(o), o == owner))?;
+        let of = |ended: bool| {
+            self.exams
+                .iter()
+                .position(|e| e.owner == busiest && (!ended || e.state != ExamState::InProgress))
+        };
+        of(true).or_else(|| of(false))
+    }
+
+    /// An exam has started.
+    pub fn exam_start(
+        &mut self,
+        instance: &str,
+        owner: &[u8; KEY_PEER_LEN],
+        patient: &str,
+        orders: Vec<OrderKey>,
+        now_ms: u64,
+    ) -> Result<(), ExamError> {
+        if self.exams.iter().any(|e| e.instance == instance) {
+            return Err(ExamError::Exists);
+        }
+        let full = self.exams.len() >= EXAMS_MAX;
+        if let Some(i) = full.then(|| self.exam_to_drop(owner)).flatten() {
+            self.counters.exams_dropped = self.counters.exams_dropped.saturating_add(1);
+            // An earlier exam of the same client must not stand for the
+            // order again.  Another client's report is not its to remove.
+            if let Some(gone) = self.exams.remove(i) {
+                let before = self.exams.iter_mut().take(i);
+                for e in before.filter(|e| e.owner == gone.owner) {
+                    e.orders.retain(|k| !gone.orders.contains(k));
+                }
+            }
+        }
+        if self.exams.try_reserve(1).is_err() {
+            self.counters.oom = self.counters.oom.saturating_add(1);
+            return Err(ExamError::NoMemory);
+        }
+        self.exams.push_back(Exam {
+            instance: String::from(instance),
+            owner: *owner,
+            state: ExamState::InProgress,
+            patient: Txt::from_raw(patient.as_bytes()).unwrap_or_default(),
+            orders,
+            updated_ms: now_ms,
+        });
+        Ok(())
+    }
+
+    /// A further report on an exam, by the client that started it.
+    pub fn exam_update(
+        &mut self,
+        instance: &str,
+        owner: &[u8; KEY_PEER_LEN],
+        state: Option<ExamState>,
+        now_ms: u64,
+    ) -> Result<(), ExamError> {
+        let e = self
+            .exams
+            .iter_mut()
+            .find(|e| e.instance == instance && e.owner == *owner)
+            .ok_or(ExamError::Unknown)?;
+        if e.state != ExamState::InProgress {
+            return Err(ExamError::Ended);
+        }
+        e.state = state.unwrap_or(e.state);
+        e.updated_ms = now_ms;
+        Ok(())
+    }
+
+    /// The exam started last for this order, how it stands in words and how
+    /// many there were.  When another client says otherwise about the order
+    /// the word is `conflicting`: neither report replaces the other.
+    #[must_use]
+    pub fn exam_of(&self, r: &OrderRow) -> Option<(&Exam, &'static str, usize)> {
+        let key = r.key()?;
+        let of = || self.exams.iter().filter(|e| e.orders.contains(&key));
+        let last = of().last()?;
+        let disputed = of().any(|e| e.owner != last.owner && e.state != last.state);
+        let word = if disputed {
+            "conflicting"
+        } else {
+            last.state.name()
+        };
+        Some((last, word, of().count()))
+    }
+
+    /// Exams no kept order is known for.
+    pub fn loose_exams(&self) -> impl Iterator<Item = &Exam> {
+        let kept: Vec<OrderKey> = self.orders.iter().filter_map(OrderRow::key).collect();
+        self.exams
+            .iter()
+            .filter(move |e| !e.orders.iter().any(|k| kept.contains(k)))
+    }
+
+    /// [`order_line`] and how the exam for it stands.  PATIENT DATA.
+    #[must_use]
+    pub fn order_line(&self, r: &OrderRow, now_ms: u64) -> String {
+        let mut s = order_line(r, now_ms);
+        let Some((e, word, n)) = self.exam_of(r) else {
+            s.push_str(" exam=-");
+            return s;
+        };
+        let _ = write!(s, " exam={word} exam_age={}s", age_s(now_ms, e.updated_ms));
+        if n > 1 {
+            let _ = write!(s, " exams={n}");
+        }
+        s
+    }
+
     /// One line of counts.  No patient data: fit for `status` and the log.
     #[must_use]
     pub fn status_line(&self) -> String {
@@ -729,7 +982,8 @@ impl Store {
         let mut s = String::new();
         let _ = write!(
             s,
-            "census={beds}/{CENSUS_MAX} orders={orders}/{ORDERS_MAX} results={results}/{RESULTS_MAX} adt={} unplaced={} order_msgs={} result_msgs={} census_evicted={} orders_dropped={} results_dropped={} oom={} not_processed={} duplicates={}",
+            "census={beds}/{CENSUS_MAX} orders={orders}/{ORDERS_MAX} results={results}/{RESULTS_MAX} exams={}/{EXAMS_MAX} adt={} unplaced={} order_msgs={} result_msgs={} census_evicted={} orders_dropped={} results_dropped={} exams_dropped={} oom={} not_processed={} duplicates={}",
+            self.exams.len(),
             c.adt,
             c.adt_unplaced,
             c.order_msgs,
@@ -737,6 +991,7 @@ impl Store {
             c.census_evicted,
             c.orders_dropped,
             c.results_dropped,
+            c.exams_dropped,
             c.oom,
             c.not_processed,
             c.duplicates
@@ -797,7 +1052,7 @@ pub fn census_line(b: &Bed, now_ms: u64) -> String {
 }
 
 #[must_use]
-pub fn order_line(r: &OrderRow, now_ms: u64) -> String {
+fn order_line(r: &OrderRow, now_ms: u64) -> String {
     let o = &r.order;
     let mut s = String::new();
     let _ = write!(
@@ -1129,7 +1384,7 @@ mod tests {
         );
         let line = s.status_line();
         assert!(
-            line.starts_with("census=1/256 orders=0/256 results=1/1024 adt=1 "),
+            line.starts_with("census=1/256 orders=0/256 results=1/1024 exams=0/256 adt=1 "),
             "{line}"
         );
         assert!(!line.contains("SECRET"));
@@ -1145,7 +1400,9 @@ mod tests {
         let bytes = (CENSUS_MAX + LEFT_MAX) * size_of::<Bed>()
             + ORDERS_MAX * size_of::<OrderRow>()
             + RESULTS_MAX * size_of::<ResultRow>()
-            + SPECIMENS_MAX * size_of::<SpecimenRow>();
+            + SPECIMENS_MAX * size_of::<SpecimenRow>()
+            // One order each; an exam for several holds more of them.
+            + EXAMS_MAX * (size_of::<Exam>() + size_of::<OrderKey>() + 64);
         eprintln!(
             "store: {bytes} B (bed {} order {} result {} specimen {})",
             size_of::<Bed>(),
@@ -1188,8 +1445,8 @@ mod tests {
         assert!(result_line(rows[1], 2_000).contains("= <not kept: 200 bytes> - type=TX"));
         s.apply(msg("OML^O21", "ORC|NW|PL9||||\rOBR|1|||X^svc^L\r"), 3_000);
         assert_eq!(
-            order_line(s.orders().next().unwrap(), 4_000),
-            "OML^O21 control=NW status=- placer=PL9 filler=- id=- service=X svc [L] requested=- observed=- age=1s"
+            s.order_line(s.orders().next().unwrap(), 4_000),
+            "OML^O21 control=NW status=- placer=PL9 filler=- id=- service=X svc [L] requested=- observed=- age=1s exam=-"
         );
     }
 

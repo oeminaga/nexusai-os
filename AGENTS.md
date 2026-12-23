@@ -1158,7 +1158,14 @@ Current release state: **release gate open**. See
     audited `dicom/retrieve` BEFORE the first object leaves.  `out` is the
     one outbound queue: nothing else may write while it is not idle.  No
     C-MOVE (outbound PHI: destination allow-list + outbound identity are
-    owner decisions), no MPPS.  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
+    owner decisions).  Exam reports (MPPS N-CREATE / N-SET, same day; host +
+    pynetdicom in QEMU, no modality): pure leaf `dicom_mpps.rs`, kept as
+    `hl7_store::Exam` (RAM, 256) and SHOWN next to the order (`exam=` in
+    `medical hl7 orders`, `exam` in Python `hl7.orders()`).  Owner decision:
+    a report never changes the order, the worklist or the FHIR resource.
+    Tied at N-CREATE only when exactly one order fits, else `order=none` -
+    never guess.  Grant = client certificate as for C-STORE; updates only by
+    the certificate that started it; audit `dicom_exam`.  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
     as mantissa/exponent, BCD time, fixed reports for standard configs
     400/700/800/1500/1700, variable reports, RAM store 8 agents x 32,
     24 h) fed by `ieee11073d.rs`; the kernel's own compact report is the
@@ -1255,7 +1262,7 @@ Current release state: **release gate open**. See
     `interaction_log::audit_mirror`).  `hl7_msg::Order` gained scheduling
     fields (OBR-18/19/20/24/36, ORC-7.4, TQ1-7, IPC, ZDS-1; positions per
     IHE as read, unverified).  Never run against a
-    modality, no MPPS.  NOT built: JPEG-LS / JPEG 2000 decoding.
+    modality.  NOT built: JPEG-LS / JPEG 2000 decoding.
     Python (same day): `_medchan.proto(op, data)` -> `kernel/med_py.rs`
     gives the shims the SAME parsers (`fhir.profile|validate|conforms`,
     `hl7.parse`, `dicom.info|stored|find|load_image`,

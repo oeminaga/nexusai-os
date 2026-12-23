@@ -60,11 +60,12 @@
 //       ACCEPT   Verification (1.2.840.10008.1.1), the image storage
 //                classes of dicom::STORAGE_CLASSES (2026-12-23; Secondary
 //                Capture alone before), Study Root FIND, Study Root GET
-//                (2026-12-23) and Modality Worklist FIND.  Everything but
+//                (2026-12-23), Modality Worklist FIND and Modality
+//                Performed Procedure Step (2026-12-23).  Everything but
 //                storage ONLY with Implicit VR Little Endian; storage with
 //                the first of dicom::STORAGE_SYNTAXES the peer offers.
-//                C-ECHO and C-STORE need the verified mTLS client
-//                certificate; C-FIND also the DICOM query scope; the
+//                C-ECHO, C-STORE and exam reports (MPPS) need the
+//                verified mTLS client certificate; C-FIND also the DICOM query scope; the
 //                worklist and C-GET also the patient-read scope and an
 //                operator switch each (`fhir`, `dicom-get`).  There is no per-client
 //                view of the store.
@@ -181,7 +182,11 @@
 //   - Modality Worklist C-FIND (2026-12-13) is answered from the HL7
 //     orders the MLLP listener keeps (`dicom_mwl`), only with the query
 //     grant AND the operator switch for remote reads on; not run against a
-//     modality or a conformance tool.  No MPPS.
+//     modality or a conformance tool.
+//   - MPPS (2026-12-23, `dicom_mpps`): N-CREATE and N-SET only, no
+//     N-GET and no notification.  A report is shown next to the order
+//     and changes neither the order nor the worklist.  RAM only: after
+//     a restart the N-SET of a running exam is answered 0x0112.
 //   - NO Patient Root model, no relational queries, no sequence matching,
 //     no time (TM) matching — see dicom_file.rs.
 //   - Storage: the image classes of dicom::STORAGE_CLASSES.  No video,
@@ -276,6 +281,9 @@ const SOP_KIND_STUDY_ROOT_FIND: u8 = 3;
 const SOP_KIND_WORKLIST_FIND: u8 = 4;
 /// Study Root Query/Retrieve Information Model - GET (2026-12-23).
 const SOP_KIND_STUDY_ROOT_GET: u8 = 5;
+/// Modality Performed Procedure Step (2026-12-23), kept next to the HL7
+/// orders (`dicom_mpps`).
+const SOP_KIND_MPPS: u8 = 6;
 /// Audit resource of a C-GET (a `MED_STREAM` row with the object count).
 const RETRIEVE_AUDIT: &str = "dicom/retrieve";
 /// C-FIND matches collected before they are sent.
@@ -397,11 +405,12 @@ struct DicomScpConn {
     /// it is still arriving and is read past.  Without this the refusal was
     /// followed by an A-ABORT (a client sends both without waiting).
     skip_data: bool,
-    /// Parsed C-FIND-RQ or C-GET-RQ awaiting its identifier.
+    /// Parsed C-FIND-RQ or C-GET-RQ awaiting its identifier, or N-CREATE-RQ
+    /// / N-SET-RQ awaiting its data set.
     pending_find: Option<dicom::DimseCommand>,
     /// Presentation context the pending C-FIND-RQ arrived on.
     pending_find_ctx: u8,
-    /// Identifier reassembly (dicom_file::MAX_IDENTIFIER_LEN).
+    /// Identifier reassembly (`identifier_cap`).
     find_buf: Vec<u8>,
     /// Identifier exceeded the cap (or heap pressure): refused on the last
     /// fragment.
@@ -1312,7 +1321,11 @@ unsafe fn handle_associate_rq(s: &mut DicomScpServerState, ci: usize, body: &[u8
         let (mut result, mut ts_accepted) = dicom::negotiate_pres_context(pc);
         // The worklist is served from the HL7 order store; a build without
         // the MLLP listener has none and does not offer it.
-        if pc.abstract_syntax == dicom::SOP_MODALITY_WORKLIST_FIND && !cfg!(feature = "mllp") {
+        // Exam reports are kept in the same store.
+        if (pc.abstract_syntax == dicom::SOP_MODALITY_WORKLIST_FIND
+            || pc.abstract_syntax == dicom::SOP_MPPS)
+            && !cfg!(feature = "mllp")
+        {
             result = dicom::PC_ABSTRACT_SYNTAX_NOT_SUPPORTED;
             ts_accepted = None;
         }
@@ -1328,6 +1341,8 @@ unsafe fn handle_associate_rq(s: &mut DicomScpServerState, ci: usize, body: &[u8
                 SOP_KIND_WORKLIST_FIND
             } else if pc.abstract_syntax == dicom::SOP_STUDY_ROOT_GET {
                 SOP_KIND_STUDY_ROOT_GET
+            } else if pc.abstract_syntax == dicom::SOP_MPPS {
+                SOP_KIND_MPPS
             } else {
                 SOP_KIND_STORAGE
             };
@@ -1597,6 +1612,9 @@ unsafe fn dispatch_command(
             handle_cfind_rq(s, ci, ctx, cmd, kind)
         }
         dicom::CMD_C_GET_RQ if kind == SOP_KIND_STUDY_ROOT_GET => handle_cget_rq(s, ci, ctx, cmd),
+        dicom::CMD_N_CREATE_RQ | dicom::CMD_N_SET_RQ if kind == SOP_KIND_MPPS => {
+            handle_exam_rq(s, ci, ctx, cmd)
+        }
         _ => {
             // C-MOVE contexts are never accepted, and C-FIND / C-GET are
             // only valid on their own contexts, so anything that reaches
@@ -2361,7 +2379,7 @@ unsafe fn handle_find_identifier_pdv(
     is_last: bool,
 ) -> bool {
     if !s.conns[ci].find_overflow {
-        if s.conns[ci].find_buf.len() + data.len() > dicom_file::MAX_IDENTIFIER_LEN
+        if s.conns[ci].find_buf.len() + data.len() > identifier_cap(&s.conns[ci])
             || s.conns[ci].find_buf.try_reserve(data.len()).is_err()
         {
             s.conns[ci].find_overflow = true;
@@ -2379,6 +2397,13 @@ unsafe fn handle_find_identifier_pdv(
     };
     let ctx = s.conns[ci].pending_find_ctx;
     let identifier = core::mem::take(&mut s.conns[ci].find_buf);
+    if matches!(
+        cmd.command_field,
+        dicom::CMD_N_CREATE_RQ | dicom::CMD_N_SET_RQ
+    ) {
+        let overflow = core::mem::take(&mut s.conns[ci].find_overflow);
+        return take_exam_report(s, ci, ctx, &cmd, &identifier, overflow);
+    }
     if cmd.command_field == dicom::CMD_C_GET_RQ {
         let overflow = core::mem::take(&mut s.conns[ci].find_overflow);
         return start_get(s, ci, ctx, cmd.message_id, &identifier, overflow);
@@ -2527,6 +2552,157 @@ unsafe fn answer_worklist(
         dicom_file::STATUS_UNABLE_TO_PROCESS,
         "no-order-source",
     )
+}
+
+// ── Exam reports (Modality Performed Procedure Step, 2026-12-23) ───────────
+//
+// Reading, rules and the match to an order are the pure leaf dicom_mpps.rs;
+// the exams are kept in the HL7 store.  Whether an order was found is not
+// told to the client.
+
+/// Audit resource of an exam report.
+const EXAM_AUDIT: &str = "dicom_exam";
+
+/// Longest data set of the request that waits for one.
+fn identifier_cap(c: &DicomScpConn) -> usize {
+    #[cfg(feature = "mllp")]
+    if c.pending_find.as_ref().is_some_and(|q| {
+        matches!(
+            q.command_field,
+            dicom::CMD_N_CREATE_RQ | dicom::CMD_N_SET_RQ
+        )
+    }) {
+        return crate::kernel::dicom_mpps::MAX_DATA_SET;
+    }
+    let _ = c;
+    dicom_file::MAX_IDENTIFIER_LEN
+}
+
+/// Validate an N-CREATE-RQ / N-SET-RQ and arm the data-set reassembly.  As
+/// for C-STORE the verified client certificate is the grant: a report gives
+/// nothing back and changes no order.
+unsafe fn handle_exam_rq(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    cmd: dicom::DimseCommand,
+) -> bool {
+    let t = &s.conns[ci].tls;
+    let refused = if !t.client_cert_verified || t.client_identity_len < 32 {
+        Some((dicom_file::STATUS_NOT_AUTHORIZED, "not-authorized"))
+    } else if cmd.affected_sop_class_uid != dicom::SOP_MPPS {
+        Some((0x0118, "sop-class-mismatch"))
+    } else if cmd.affected_sop_instance_uid.is_empty() {
+        Some((0x0117, "instance-uid-missing"))
+    } else if cmd.command_data_set_type == 0x0101 {
+        Some((0x0120, "data-set-missing"))
+    } else {
+        None
+    };
+    if let Some((status, reason)) = refused {
+        return answer_exam(s, ci, ctx, &cmd, status, None, reason);
+    }
+    s.conns[ci].pending_find = Some(cmd);
+    s.conns[ci].pending_find_ctx = ctx;
+    s.conns[ci].find_buf = Vec::new();
+    s.conns[ci].find_overflow = false;
+    true
+}
+
+/// The data set of an exam report is complete: keep what it says.
+#[cfg(feature = "mllp")]
+unsafe fn take_exam_report(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    cmd: &dicom::DimseCommand,
+    data: &[u8],
+    overflow: bool,
+) -> bool {
+    use crate::kernel::{dicom_mpps, mllpd, wallclock};
+    let mut owner = [0u8; 32];
+    owner.copy_from_slice(&s.conns[ci].tls.client_identity[..32]);
+    let uid = &cmd.affected_sop_instance_uid;
+    let done = if overflow {
+        Some(Err(dicom_mpps::Refusal::TooLarge))
+    } else {
+        mllpd::with_records_mut(|store| {
+            let now = wallclock::monotonic_ms();
+            if cmd.command_field == dicom::CMD_N_CREATE_RQ {
+                dicom_mpps::create(store, uid, &owner, data, now)
+            } else {
+                dicom_mpps::set(store, uid, &owner, data, now)
+            }
+        })
+    };
+    let (status, id, reason) = match done {
+        Some(Ok(())) => (dicom::STATUS_SUCCESS, None, ""),
+        Some(Err(r)) => (r.status(), r.error_id(), r.reason()),
+        None => (0x0213, None, "records-in-use-try-again"),
+    };
+    answer_exam(s, ci, ctx, cmd, status, id, reason)
+}
+
+/// A build without the MLLP listener never accepts the context.
+#[cfg(not(feature = "mllp"))]
+unsafe fn take_exam_report(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    cmd: &dicom::DimseCommand,
+    _data: &[u8],
+    _overflow: bool,
+) -> bool {
+    answer_exam(s, ci, ctx, cmd, 0x0118, None, "no-order-source")
+}
+
+/// Audit an exam report with its verdict and answer it.
+unsafe fn answer_exam(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    cmd: &dicom::DimseCommand,
+    status: u16,
+    error_id: Option<u16>,
+    reason: &'static str,
+) -> bool {
+    let ok = status == dicom::STATUS_SUCCESS;
+    logging::log_network(
+        metrics::uptime_ticks(),
+        "dicomscp",
+        if cmd.command_field == dicom::CMD_N_CREATE_RQ {
+            "n-create"
+        } else {
+            "n-set"
+        },
+        if ok { "exam-report-taken" } else { reason },
+        if ok {
+            logging::LogOutcome::Success
+        } else {
+            logging::LogOutcome::Denied
+        },
+        if ok { "rsp-success" } else { "rsp-failure" },
+    );
+    audit_dicom_event(
+        AuditAction::DataWrite,
+        EXAM_AUDIT,
+        if ok {
+            AuditResult::Success
+        } else {
+            AuditResult::Denied
+        },
+        Some(&cmd.affected_sop_instance_uid),
+    );
+    let rsp = dicom::build_n_rsp(
+        cmd.command_field,
+        cmd.message_id,
+        dicom::SOP_MPPS,
+        &cmd.affected_sop_instance_uid,
+        status,
+        error_id,
+        reason,
+    );
+    queue_message(s, ci, ctx, &rsp, None) || oom_close(s, ci, "exam-rsp")
 }
 
 /// Queue one Pending response per identifier and, with `done`, the final

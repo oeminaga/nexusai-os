@@ -826,10 +826,11 @@ pub fn negotiate_pres_context(pc: &ParsedPresContext) -> (u8, Option<&'static st
         && pc.abstract_syntax != SOP_STUDY_ROOT_GET
         && pc.abstract_syntax != SOP_STUDY_ROOT_FIND
         && pc.abstract_syntax != SOP_MODALITY_WORKLIST_FIND
+        && pc.abstract_syntax != SOP_MPPS
     {
         return (PC_ABSTRACT_SYNTAX_NOT_SUPPORTED, None);
     }
-    // Queries, retrieves and C-ECHO take Implicit VR alone: the identifier
+    // Queries, retrieves, exam reports and C-ECHO take Implicit VR alone: the identifier
     // parser and encoder are Implicit VR.
     let supported: &[&'static str] = if storage {
         &STORAGE_SYNTAXES
@@ -1042,6 +1043,10 @@ pub const CMD_C_GET_RQ: u16 = 0x0010;
 pub const CMD_C_GET_RSP: u16 = 0x8010;
 /// DIMSE command field: C-CANCEL-RQ (PS3.7 §9.3.2.3) — ends a C-FIND or C-GET.
 pub const CMD_C_CANCEL_RQ: u16 = 0x0FFF;
+/// N-CREATE-RQ (PS3.7 §10.3.5); the response has bit 15 set.
+pub const CMD_N_CREATE_RQ: u16 = 0x0140;
+/// N-SET-RQ (PS3.7 §10.3.3); the response has bit 15 set.
+pub const CMD_N_SET_RQ: u16 = 0x0120;
 
 /// DIMSE status: success (PS3.7 Annex C).
 pub const STATUS_SUCCESS: u16 = 0x0000;
@@ -1098,7 +1103,8 @@ pub struct DimseCommand {
     /// UID is folded into the same field (never both in one command set).
     /// Empty when absent.
     pub affected_sop_class_uid: String,
-    /// (0000,1000) Affected SOP Instance UID (C-STORE-RQ).  Empty when absent.
+    /// (0000,1000) Affected SOP Instance UID (C-STORE-RQ, N-CREATE-RQ) or
+    /// (0000,1001) Requested SOP Instance UID (N-SET-RQ).  Empty when absent.
     pub affected_sop_instance_uid: String,
     /// (0000,0800) Command Data Set Type: 0x0101 = no data set follows.
     /// Defaults to 0x0101 when the element is absent.
@@ -1153,7 +1159,7 @@ pub fn parse_dimse_command(cmd: &[u8]) -> Result<DimseCommand, DicomError> {
             0x0900 => out.status = Some(read_dimse_us(val)?),
             0x0002 | 0x0003 => out.affected_sop_class_uid = parse_uid(val)?,
             0x0800 => out.command_data_set_type = read_dimse_us(val)?,
-            0x1000 => out.affected_sop_instance_uid = parse_uid(val)?,
+            0x1000 | 0x1001 => out.affected_sop_instance_uid = parse_uid(val)?,
             _ => {}
         }
         pos = vend;
@@ -1218,6 +1224,37 @@ pub fn build_cstore_rsp(
     write_dimse_us(&mut ds, 0x0000, 0x0900, status);
     // (0000,1000) AffectedSOPInstanceUID
     write_dimse_ui(&mut ds, 0x0000, 0x1000, sop_instance_uid);
+    prepend_group_length(&mut ds);
+    ds
+}
+
+/// Build the response to an N-CREATE-RQ or N-SET-RQ (`request` = its
+/// Command Field) without a data set (PS3.7 §10.3.3.2, §10.3.5.2).
+/// `error_comment`: static text only, as in [`build_cfind_rsp`].
+pub fn build_n_rsp(
+    request: u16,
+    message_id: u16,
+    sop_class_uid: &str,
+    sop_instance_uid: &str,
+    status: u16,
+    error_id: Option<u16>,
+    error_comment: &str,
+) -> Vec<u8> {
+    let mut ds = Vec::new();
+    write_dimse_ui(&mut ds, 0x0000, 0x0002, sop_class_uid);
+    write_dimse_us(&mut ds, 0x0000, 0x0100, request | 0x8000);
+    write_dimse_us(&mut ds, 0x0000, 0x0120, message_id);
+    write_dimse_us(&mut ds, 0x0000, 0x0800, 0x0101);
+    write_dimse_us(&mut ds, 0x0000, 0x0900, status);
+    if !error_comment.is_empty() && error_comment.len() <= 64 {
+        write_dimse_lo(&mut ds, 0x0000, 0x0902, error_comment);
+    }
+    if let Some(id) = error_id {
+        write_dimse_us(&mut ds, 0x0000, 0x0903, id);
+    }
+    if !sop_instance_uid.is_empty() {
+        write_dimse_ui(&mut ds, 0x0000, 0x1000, sop_instance_uid);
+    }
     prepend_group_length(&mut ds);
     ds
 }

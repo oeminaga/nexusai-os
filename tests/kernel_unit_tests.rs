@@ -1337,6 +1337,11 @@ mod fhir_uscore;
 #[path = "../src/kernel/dicom_mwl.rs"]
 mod dicom_mwl;
 
+// 2026-12-23: exam reports of a modality; same mounts, tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/dicom_mpps.rs"]
+mod dicom_mpps;
+
 #[allow(dead_code)]
 #[path = "../src/kernel/dicom.rs"]
 mod kernel_dicom;

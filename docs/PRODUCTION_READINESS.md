@@ -95,7 +95,9 @@ must not be overclaimed:
   HL7 orders the MLLP listener keeps. The worklist and C-GET need the
   patient-read scope and an operator switch each, off by default. Nothing
   here was run against a modality, a PACS or a conformance tool. No
-  C-MOVE, no MPPS, no storage commitment. Objects stored
+  C-MOVE, no storage commitment. Exam reports (MPPS) are taken and shown
+  next to the order, in memory only, with no effect on the order or the
+  worklist; tested with pynetdicom in QEMU. Objects stored
   before 2026-12-12 are raw data sets and are neither findable nor
   decodable. The Part 10 header of a stored file is host-tested only
   (the QEMU client cannot read device files).

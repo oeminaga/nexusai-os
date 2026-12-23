@@ -1310,6 +1310,21 @@ off between two objects ends the retrieval with 0124H; in the middle of an
 object, or when the file being sent is removed or replaced, the association
 is aborted so the client never takes a partial object for a whole one.
 
+### 7.4c Exam reports, MPPS (since 2026-12-23)
+
+The listener takes Modality Performed Procedure Step N-CREATE and N-SET
+(Implicit VR Little Endian, `kernel::dicom_mpps`) and shows the reported state
+next to the HL7 order in `medical hl7 orders` and in Python
+`hl7.orders()`. It never changes the order or the worklist and forwards
+nothing. The verified client certificate is the grant, as for C-STORE; only
+the certificate that started an exam can update it. Reports are kept in
+memory only. The rule that ties an exam to an order, the status codes and
+the limits are in `docs/development/medical-listeners.md`, "Exam reports
+from a modality (MPPS)".
+
+Checked by host tests and in QEMU with pynetdicom; not run against a
+modality, not on a board.
+
 ### 7.5 File-system access and delays
 
 EFS2 has no lock, and the listener is polled from every service-pump
@@ -1330,8 +1345,7 @@ long it waits. Nothing is answered early and nothing is dropped.
 
 - C-MOVE: needs an outbound association to a third party (destination
   allow-list, outbound client identity). Not designed.
-- MPPS (the device never learns that a scheduled step was done), storage
-  commitment.
+- Storage commitment. MPPS N-GET and notifications.
 - Patient Root model, relational queries, sequence matching, time matching.
 - Storage classes that are not images: video, reports, waveforms,
   presentation states, segmentations, radiotherapy.

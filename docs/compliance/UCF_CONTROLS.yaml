@@ -2551,6 +2551,10 @@ controls:
     DICOM C-GET (stored images sent to the client) takes the same two scopes and a
     switch of its own (`medstream enable dicom-get`, off by default), and writes one `MED_STREAM` row `dicom/retrieve` with the number of objects
     before the first one leaves. Both are QEMU-tested (`make test-dicom-toolkit`).
+    A modality's exam reports (MPPS N-CREATE / N-SET, since 2026-12-23) come in under the
+    verified client certificate alone, as C-STORE does. They return no kept data, change
+    no order, can be updated only by the certificate that started the exam, and write one
+    `dicom_exam` row each with the verdict.
   frameworks:
     soc2: [CC6.1, CC6.6, CC7.2]
     iso_27001: [A.5.15, A.8.3, A.8.15]

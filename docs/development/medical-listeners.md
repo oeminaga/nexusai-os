@@ -16,14 +16,14 @@ The listeners are not a conformance claim for any of the four standards.
 |---|---|---|---|
 | FHIR R4 over HTTPS | 8443 | `fhir-r4` | Read-only: capability statement, the device's own DeviceDefinition, the project's profile for it, a GraphQL endpoint, and `$validate` against that profile |
 | HL7 v2 over MLLP | 2575 | `mllp` | Reads ADT (A01, A02, A03, A04, A06, A07, A08, A11, A12, A13), ORM^O01, OML^O21, OMG^O19, OMI^O23 and ORU^R01/R30/R31/R32, answers AA, AE or AR, keeps a bed census, orders and results in memory |
-| DICOM SCP | 11112 | `dicom` | C-ECHO, C-STORE of 34 image classes (CT, MR, ultrasound, X-ray, Secondary Capture, ...) as Part 10 files, Study Root C-FIND and C-GET over the stored objects, Modality Worklist |
+| DICOM SCP | 11112 | `dicom` | C-ECHO, C-STORE of 34 image classes (CT, MR, ultrasound, X-ray, Secondary Capture, ...) as Part 10 files, Study Root C-FIND and C-GET over the stored objects, Modality Worklist, exam reports (MPPS) shown next to the order |
 | ISO/IEEE 11073-20601 manager | 11073 | `ieee-11073` | Association, configuration and event reports, release; keeps decoded measurements in memory |
 
 The bundle `medical-device` enables all four. Every listener accepts only
 TLS 1.3 with a trusted client certificate.
 
 What they do not do: no FHIR create, update or delete; no HL7
-forwarding to another system; no DICOM C-MOVE, no procedure-step updates (MPPS),
+forwarding to another system; no DICOM C-MOVE,
 no decoding of JPEG-LS or JPEG 2000 (stored and returned only), little endian only; no Bluetooth or USB
 transport for 11073. Nothing received reaches the vitals bus or raises an alarm. Kept HL7
 records and 11073 measurements live in RAM only and are gone after a reboot.
@@ -77,6 +77,9 @@ listeners run").
   scopes, as the worklist does, and its own switch, off by default:
   `medstream enable dicom-get`. The switch `fhir` covers FHIR patient reads
   and the worklist, never images.
+- **DICOM exam reports (MPPS).** Need no scope, like C-STORE. A report gives
+  nothing back and changes no order. Only the client certificate that
+  started an exam can update it.
 - **HL7 repeats.** A message is treated as a repeat only when the same
   client certificate sends the same MSH-3, MSH-4 and MSH-10 again.
 - **Console views of received patient data.** Local console only, never an
@@ -257,7 +260,7 @@ keep records of its own. See the module pages in `docs/python_api/`.
 | FHIR profile, `$validate`, capability statement | `kernel_unit_tests` (`fhir_`) | `test-medical-e2e` |
 | HL7 typed parser, store, duplicates per certificate | `kernel_unit_tests` (`hl7`) | every processed type, AE, AR, unprocessed types and full lists in `test-medical-e2e` (suite `hl7types`); repeat and the views in the recording |
 | DICOM Part 10, C-FIND matching, image decode | `dicom_file_tests` | C-STORE, C-FIND and the 0124H refusal in `test-medical-e2e` |
-| DICOM with an independent toolkit: storage classes and compressed formats, 130 matches, cancel, C-GET, worklist | - | `test-dicom-toolkit` (pynetdicom) |
+| DICOM with an independent toolkit: storage classes and compressed formats, 130 matches, cancel, C-GET, worklist, exam reports | `kernel_unit_tests` (`dicom_mwl`, `dicom_mpps`) | `test-dicom-toolkit` (pynetdicom) |
 | 11073 decode and store | `kernel_unit_tests` (`ieee11073_obs`) | compact report in `test-medical-e2e`; the view in the recording |
 | Python functions of section 5 | record format only (`rec_fmt`) | the recording (`make record-medical-listeners`) |
 | Script channels (`open()`) | `medical_gui_tests` (`med_chan`) | `test-medstream` |
@@ -271,7 +274,8 @@ decode from Python, and everything on a board.
 These need the product owner, not more code: a real canonical URL for the
 FHIR profile (it is a URN today),
 whether C-MOVE is wanted (it sends patient data to a third system and needs
-a list of allowed destinations), what the device should do with procedure-step messages (MPPS), and
+a list of allowed destinations), whether a completed exam should ever take
+its order off the worklist (today it never does), and
 checking the 11073 codes marked unverified in the source against the
 standard text.
 
@@ -514,9 +518,71 @@ Limits: checked by host tests and, since 2026-12-23, in QEMU with
 pynetdicom (`make test-dicom-toolkit`); not run against a modality, not
 on a board. The HL7 field positions follow the IHE scheduled-workflow
 profile as the project read it and are unverified against a real order
-filler. No Modality Performed Procedure Step, so the device never learns
-that a step was done; an entry stays until the order is cancelled,
-completed over HL7, or the device reboots.
+filler. An entry stays until the order is cancelled or completed over HL7,
+or the device reboots. An exam report (next section) does not remove it.
+
+## Exam reports from a modality (MPPS)
+
+Since 2026-12-23 a modality can report how an exam stands with Modality
+Performed Procedure Step (SOP class 1.2.840.10008.3.1.2.3.3, Implicit VR
+Little Endian): N-CREATE when it starts, N-SET when it is completed or
+discontinued. Like the worklist it is built only with both `dicom` and
+`mllp`.
+
+The report is shown and nothing else happens. `medical hl7 orders` ends
+each order with what the modality said last:
+
+```
+... requested=- observed=- age=95s exam=completed exam_age=12s
+```
+
+`exam=-` means no report. `exams=2` follows when there was more than one exam
+for the order; the state shown is then the one started last. When two clients
+report different states for one order it is `exam=conflicting`. In Python
+each row of `hl7.orders()` has `exam`: `in-progress`, `completed`,
+`discontinued`, `conflicting` or empty. The order itself, the worklist and the FHIR
+ServiceRequest stay as the ordering system left them, and nothing is
+forwarded.
+
+**Which order an exam belongs to.** It is decided once, when the exam
+starts, from the values the modality got from the worklist. Exactly one
+order must fit: the same patient ID and the same Study Instance UID (or, if
+none is given, the same accession number), and no accession number, step ID
+or procedure ID that disagrees. If none or several fit, no order is
+chosen. Two hospitals that use the same numbers are kept apart by the
+assigning authority of the patient ID. An exam without an order is listed
+after the orders:
+
+```
+exam=in-progress exam_age=4s id=MRN1 order=none
+```
+
+One exam can name up to 16 orders.
+
+| Answer | When |
+|---|---|
+| `0x0000` | Taken. Whether an order was found is not said. |
+| `0x0106` | A state that is not one of the three, or a start that is not `IN PROGRESS`. |
+| `0x0110` | The data set cannot be read; with error ID `0xA710`, the exam has ended and is final. |
+| `0x0111` | The instance UID is in use. |
+| `0x0112` | No such exam from this client: never started, dropped, or lost in a reboot. |
+| `0x0117` | No instance UID. |
+| `0x0120` | No data set, or a start without a state or without the Scheduled Step Attributes Sequence. |
+| `0x0213` | Over 2 MiB or 16 orders, or the store is in use; try again. |
+
+Only the state, the patient ID and the order are kept. Image lists, series,
+dose and the reason for stopping are read past, not checked and not
+kept. The device keeps 256 exams in memory only, for all clients
+together. When that is full the client holding the most exams makes room: an
+ended exam first, then its oldest. `exams_dropped=` in `medical status`
+counts them. A dropped exam also leaves an order that showed `conflicting`:
+the order then shows the remaining report alone, with no mark that another
+client had disagreed. `medical hl7 clear` forgets them too. Every report writes
+one audit row `dicom_exam` with its verdict, never a name or an identifier
+(the instance UID goes in as a checksum).
+
+Checked by host tests and in QEMU with pynetdicom (`make
+test-dicom-toolkit`); not with a modality and not on a board.
 
 ## DICOM transfer syntaxes
 

@@ -50,7 +50,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use super::hl7_msg::Txt;
-use super::hl7_store::Store;
+use super::hl7_store::{OrderKey, Store};
 
 /// Modality Worklist Information Model - FIND.
 pub const SOP_MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
@@ -246,8 +246,22 @@ fn listed(control: &str, status: &str) -> bool {
 /// modality could not tie the pictures back to it.
 #[must_use]
 pub fn items(store: &Store) -> Vec<Item> {
-    let mut seen: Vec<(String, String)> = Vec::new();
-    let mut out: Vec<Item> = Vec::new();
+    let open = entries(store).into_iter().filter(|e| e.open);
+    open.map(|e| e.item).collect()
+}
+
+/// One kept order as the worklist has it, done and cancelled ones too.
+pub struct Entry {
+    pub key: OrderKey,
+    pub item: Item,
+    /// Still to be done: the worklist hands it out.
+    pub open: bool,
+}
+
+/// Every kept order once, from its newest row.
+#[must_use]
+pub fn entries(store: &Store) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
     for row in store.orders().rev() {
         let o = &row.order;
         let Some(pid) = row.patient.as_ref() else {
@@ -262,12 +276,10 @@ pub fn items(store: &Store) -> Vec<Item> {
         if patient_id.is_empty() || number.is_empty() {
             continue;
         }
-        let key = (String::from(patient_id), String::from(number));
-        if seen.contains(&key) {
+        let Some(key) = row.key() else {
             continue;
-        }
-        seen.push(key);
-        if !listed(txt(&o.control), txt(&o.status)) {
+        };
+        if out.iter().any(|e| e.key.same_order(&key)) {
             continue;
         }
         let mut it = Item {
@@ -324,7 +336,11 @@ pub fn items(store: &Store) -> Vec<Item> {
             let _ = write!(u, "{n}");
             u
         };
-        out.push(it);
+        out.push(Entry {
+            key,
+            item: it,
+            open: listed(txt(&o.control), txt(&o.status)),
+        });
     }
     out
 }

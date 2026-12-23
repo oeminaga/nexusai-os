@@ -175,6 +175,10 @@ pub mod dicom;
 // path uses it in every build.
 pub mod dicom_file;
 pub mod dicom_geom;
+/// What a modality reports about its exams, tied to those orders
+/// (2026-12-23).
+#[cfg(all(feature = "dicom", feature = "mllp"))]
+pub mod dicom_mpps;
 /// DICOM worklist items from the kept HL7 orders (2026-12-13): needs the
 /// DICOM listener and the store the MLLP listener keeps.
 #[cfg(all(feature = "dicom", feature = "mllp"))]

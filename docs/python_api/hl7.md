@@ -105,7 +105,10 @@ truncation. No capability is needed.
 ### `census()`, `orders()`, `results()`
 
 The records the MLLP listener keeps (RAM only), oldest first, as lists of
-dicts with the fields above plus `age_s`. These are patient data sent by
+dicts with the fields above plus `age_s`. An order also has `exam`: what a
+modality last reported over DICOM (MPPS) - `in-progress`, `completed`,
+`discontinued`, `conflicting` (two clients disagree), or empty when nothing
+was reported. These are patient data sent by
 other systems: an administrator must first run `medstream enable mllp`;
 otherwise, and always for an agent-started script, they raise `OSError`
 (EPERM). Each read writes one audit row with the row count. On an image

@@ -109,7 +109,10 @@ def census():
 
 
 def orders():
-    """The orders the MLLP listener keeps (ORM^O01, OML^O21); as census()."""
+    """The orders the MLLP listener keeps (ORM^O01, OML^O21); as census().
+    ``exam`` is what a modality said last over DICOM (MPPS) about the exam:
+    in-progress, completed, discontinued, conflicting (two clients
+    disagree), or empty for no report."""
     return _kept(1)
 
 

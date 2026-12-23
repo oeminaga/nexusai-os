@@ -1336,6 +1336,12 @@ pub fn with_records<R>(f: impl FnOnce(&hl7_store::Store) -> R) -> Option<R> {
     RECORDS.try_lock().map(|r| f(&r))
 }
 
+/// For a modality's exam reports (`dicom_mpps`), which go next to the orders.
+#[cfg(feature = "dicom")]
+pub fn with_records_mut<R>(f: impl FnOnce(&mut hl7_store::Store) -> R) -> Option<R> {
+    RECORDS.try_lock().map(|mut r| f(&mut r))
+}
+
 /// Counts only — no patient data; safe for `status` and the console log.
 pub fn records_status_line() -> String {
     match RECORDS.try_lock() {
@@ -1365,7 +1371,11 @@ pub fn records_lines(view: RecordView, max: usize) -> Vec<String> {
         RecordView::Orders => {
             let skip = r.sizes().1.saturating_sub(max);
             for o in r.orders().skip(skip) {
-                out.push(hl7_store::order_line(o, now));
+                out.push(r.order_line(o, now));
+            }
+            let skip = r.loose_exams().count().saturating_sub(max);
+            for e in r.loose_exams().skip(skip) {
+                out.push(e.line(now));
             }
         }
         RecordView::Results => {
@@ -1381,7 +1391,8 @@ pub fn records_lines(view: RecordView, max: usize) -> Vec<String> {
 /// One kept record handed to `med_py` for a script, with its age in seconds.
 pub enum ScriptRow<'a> {
     Bed(&'a hl7_store::Bed, i64),
-    Order(&'a hl7_store::OrderRow, i64),
+    /// With what the modality said last about the exam, if anything.
+    Order(&'a hl7_store::OrderRow, i64, &'static str),
     Result(&'a hl7_store::ResultRow, i64),
 }
 
@@ -1411,7 +1422,8 @@ pub fn records_for_script(
         }
         1 => {
             for o in r.orders() {
-                emit(&mut out, ScriptRow::Order(o, age(o.received_ms)));
+                let exam = r.exam_of(o).map_or("", |(_, word, _)| word);
+                emit(&mut out, ScriptRow::Order(o, age(o.received_ms), exam));
                 rows += 1;
             }
         }
