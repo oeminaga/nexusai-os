@@ -120,6 +120,13 @@ pub struct Config {
     pub decl_hash: [u8; 32],
 }
 
+/// The highest term a member accepts or votes in.  An election adds one, so
+/// no real group comes near it; a frame that names more is damaged or hostile
+/// and is ignored whole.  Without the limit one such frame was adopted and
+/// stored, and the next election overflowed: a panic, or a wrap to term 0
+/// where members could vote again (fuzz-nightly 2026-12-23).
+pub const TERM_MAX: u64 = 1 << 63;
+
 /// What must survive a restart: a member that forgets its vote can vote
 /// twice in one term.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -169,6 +176,27 @@ pub enum Msg {
         index: u64,
         ok: bool,
     },
+}
+
+impl Msg {
+    /// Could a correct member have sent this?  Its term is within the limit,
+    /// and an entry is never newer than the leader that sends it (a restart
+    /// would find such a log damaged).
+    pub(crate) fn plausible(&self) -> bool {
+        match *self {
+            Msg::Heartbeat { term, .. }
+            | Msg::HeartbeatAck { term, .. }
+            | Msg::VoteReq { term, .. }
+            | Msg::VoteAck { term, .. }
+            | Msg::AppendAck { term, .. } => term <= TERM_MAX,
+            Msg::Append {
+                term,
+                prev_term,
+                entry,
+                ..
+            } => term <= TERM_MAX && entry.is_none_or(|e| prev_term <= e.term && e.term <= term),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

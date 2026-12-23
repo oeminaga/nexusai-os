@@ -334,9 +334,12 @@ impl Group {
 
     fn on_append_ack(&mut self, i: usize, index: u64, ok: bool, out: &mut OutBuf) {
         self.need_pending[i] = false;
+        // A peer cannot hold more of this leader's log than there is; an
+        // index beyond it would move `next_index` past the end or overflow.
+        let index = index.min(self.log.last_index);
         if ok {
             if index > self.match_index[i] {
-                self.match_index[i] = index.min(self.log.last_index);
+                self.match_index[i] = index;
             }
             if index + 1 > self.next_index[i] {
                 self.next_index[i] = index + 1;
@@ -456,6 +459,11 @@ impl Group {
     }
 
     fn start_prevote(&mut self, now: u64, out: &mut OutBuf) {
+        if self.term >= crate::TERM_MAX {
+            // No term is left to vote in: no leader rather than two.
+            self.reset_election(now);
+            return;
+        }
         self.role = Role::Candidate;
         self.pre_phase = true;
         self.leader = None;
@@ -632,7 +640,10 @@ impl Group {
 
     fn on_manual(&mut self, now: u64, out: &mut OutBuf) {
         let heard = matches!(self.leader_heard_at, Some(t) if now.saturating_sub(t) < self.lease());
-        if matches!(self.role, Role::Leader | Role::Witness) || heard {
+        if matches!(self.role, Role::Leader | Role::Witness)
+            || heard
+            || self.term >= crate::TERM_MAX
+        {
             out.push(Output::Event(Event::TakeoverRefused));
             return;
         }
@@ -722,6 +733,9 @@ impl Group {
             return;
         }
         let Some(i) = self.idx(from) else { return };
+        if !msg.plausible() {
+            return;
+        }
         self.heard_at[i] = Some(now);
         match msg {
             Msg::Heartbeat { term, stamp, .. } => {
