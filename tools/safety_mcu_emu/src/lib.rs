@@ -22,11 +22,6 @@ extern crate alloc;
 #[path = "../../../src/kernel/demo_stream_fmt.rs"]
 mod demo_stream_fmt;
 #[allow(dead_code, unused_imports, clippy::all)]
-// `vitals_sim` names the demo stream formats.
-#[allow(dead_code, unused_imports)]
-#[path = "../../../src/kernel/demo_stream_fmt.rs"]
-mod demo_stream_fmt;
-
 #[path = "../../../src/kernel/endo_demo.rs"]
 mod endo_demo;
 #[allow(dead_code, unused_imports, clippy::all)]
