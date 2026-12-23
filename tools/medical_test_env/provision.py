@@ -358,7 +358,7 @@ def stage_image() -> None:
         "--fs-key-seed",
         str(FS_KEY_SEED),
     ]
-    subprocess.run(cmd, check=True, cwd=REPO_ROOT)
+    subprocess.run(cmd, check=True, cwd=REPO_ROOT)  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host test tool; argument list, no shell
     print(f"provision: staged {IMAGE}")
 
 
