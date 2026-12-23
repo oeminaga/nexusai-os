@@ -1086,7 +1086,7 @@ Current release state: **release gate open**. See
     HTTPS routes on 8443, feature `fhir-r4`), `hl7.rs` + `mllp.rs` +
     `mllpd.rs` (TLS/mTLS MLLP listener on 2575, AA/AE/AR ACK + built-in
     ADT/order/result records, feature `mllp`), `dicom.rs` + `dicom_scp.rs`
-    (TLS/mTLS DICOM SCP on 11112, C-ECHO + image C-STORE as
+    (TLS/mTLS DICOM SCP on 11112, C-ECHO + C-STORE as
     Part 10 + Study Root C-FIND / C-GET, feature `dicom`),
     `ieee11073.rs` + `ieee11073d.rs` (TLS/mTLS 11073-20601 manager on
     11073, feature `ieee-11073`), `omop.rs`, `medimg.rs`.
@@ -1148,8 +1148,9 @@ Current release state: **release gate open**. See
     writes are deferred unless `svc::listener_fs_legal()` (EFS2 has no
     lock) - keep that gate on any new listener file access.  Since
     2026-12-23 (QEMU-tested with pynetdicom, `make test-dicom-toolkit`; no
-    modality, no board): 34 image classes (`dicom::STORAGE_CLASSES`, a line
-    per class; images only), JPEG-LS / JPEG 2000 kept without a decoder
+    modality, no board): 81 classes (`dicom::STORAGE_CLASSES`, a line
+    per class: images, reports, waveforms, first-generation radiotherapy;
+    kept, never interpreted - an app reads the file; no video), JPEG-LS / JPEG 2000 kept without a decoder
     (`PixelCoding::KeptOnly`, `DC02`), matches sent in groups of 32 with no
     cap, and Study Root C-GET (`handle_cget_rq` .. `finish_get`): same gate
     as the worklist (both scopes) but its OWN switch, `medstream enable
@@ -1162,7 +1163,10 @@ Current release state: **release gate open**. See
     pynetdicom in QEMU, no modality): pure leaf `dicom_mpps.rs`, kept as
     `hl7_store::Exam` (RAM, 256) and SHOWN next to the order (`exam=` in
     `medical hl7 orders`, `exam` in Python `hl7.orders()`).  Owner decision:
-    a report never changes the order, the worklist or the FHIR resource.
+    a report never changes the order or the FHIR resource; a completed exam
+    leaves the worklist only under `medstream enable hide-done-exams` (off
+    by default, person only, never the agent; `Store::exam_done` = every
+    doubt keeps the order listed).
     Tied at N-CREATE only when exactly one order fits, else `order=none` -
     never guess.  Grant = client certificate as for C-STORE; updates only by
     the certificate that started it; audit `dicom_exam`.  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
@@ -2454,8 +2458,9 @@ with `pip install pre-commit && pre-commit install`.
   `make flash SERVER_ANCHORS="host" SERVER_PINS="host=<hex>"`
   (`tools/bake_server_pins.py` -> `NEXUSAI_SERVER_PINS_FILE` -> build.rs ->
   `server_pin::apply_baked`, pins/anchors only, never `strict`; QEMU-checked). Operator guide
-  `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`; HANDBOOK.md has no spare
-  chunk in its on-device index budget (768), so it does not mention this.
+  `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`; HANDBOOK.md does
+  not mention this yet (HANDBOOK.md and the on-device topics together may use
+  half of `rag::MAX_CHUNKS`: 1024 of 2048 since 2026-12-23).
 - Zero-trust client policy from the trust bundle (2026-12-01, feature
   `cert-bundle`; QEMU/host only, board-unverified): an NXCB v2 bundle carrying
   `clients`/`revoked_fp` makes certsvc the only grantor (legacy `/etc/zt_*.bin`

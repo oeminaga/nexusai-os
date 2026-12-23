@@ -243,10 +243,14 @@ fn listed(control: &str, status: &str) -> bool {
 /// The worklist the store holds now: one item per order (same patient and
 /// same placer number, else filler number), from its newest row.  An order
 /// with no patient identifier or no order number is not an item - a
-/// modality could not tie the pictures back to it.
+/// modality could not tie the pictures back to it.  `hide_done` = the
+/// operator switch `hide-done-exams`: leave out what a modality reported
+/// completed ([`Store::exam_done`]).
 #[must_use]
-pub fn items(store: &Store) -> Vec<Item> {
-    let open = entries(store).into_iter().filter(|e| e.open);
+pub fn items(store: &Store, hide_done: bool) -> Vec<Item> {
+    let open = entries(store)
+        .into_iter()
+        .filter(|e| e.open && !(hide_done && e.exam_done));
     open.map(|e| e.item).collect()
 }
 
@@ -254,8 +258,10 @@ pub fn items(store: &Store) -> Vec<Item> {
 pub struct Entry {
     pub key: OrderKey,
     pub item: Item,
-    /// Still to be done: the worklist hands it out.
+    /// Still to be done, as the ordering system says.
     pub open: bool,
+    /// Done, as the modality says.
+    pub exam_done: bool,
 }
 
 /// Every kept order once, from its newest row.
@@ -340,6 +346,7 @@ pub fn entries(store: &Store) -> Vec<Entry> {
             key,
             item: it,
             open: listed(txt(&o.control), txt(&o.status)),
+            exam_done: store.exam_done(row),
         });
     }
     out
@@ -852,8 +859,8 @@ pub fn encode(q: &Query, item: &Item) -> Vec<u8> {
 /// Answer a query from the store: the response identifiers, newest order
 /// first.
 #[must_use]
-pub fn answer(q: &Query, store: &Store) -> Vec<Vec<u8>> {
-    items(store)
+pub fn answer(q: &Query, store: &Store, hide_done: bool) -> Vec<Vec<u8>> {
+    items(store, hide_done)
         .iter()
         .filter(|i| matches(q, i))
         .map(|i| encode(q, i))
@@ -962,7 +969,7 @@ mod tests {
 
     #[test]
     fn items_come_from_the_newest_row_of_each_open_order() {
-        let it = items(&sample());
+        let it = items(&sample(), false);
         // PL2 (newest first), then PL1; PL3 was cancelled, PL9 has no patient.
         assert_eq!(it.len(), 2);
         let ct = &it[0];
@@ -1013,8 +1020,8 @@ mod tests {
             "O1",
             "PID|1||M1\rORC|NW|PL1\rZDS|not a uid\r",
         );
-        let a = items(&s);
-        let b = items(&s);
+        let a = items(&s, false);
+        let b = items(&s, false);
         assert!(a[0].study_uid.starts_with("2.25."));
         assert!(uid_ok(&a[0].study_uid));
         assert_eq!(a[0].study_uid, b[0].study_uid);
@@ -1036,7 +1043,7 @@ mod tests {
             &[(0x0040_1001, b""), (0x0040_1003, b"")],
         ))
         .unwrap();
-        let rsp = answer(&q, &s);
+        let rsp = answer(&q, &s, false);
         assert_eq!(rsp.len(), 1);
         let top = read(&rsp[0]);
         let tags: Vec<u32> = top.iter().map(|(t, _)| *t).collect();
@@ -1075,7 +1082,7 @@ mod tests {
     fn filters_narrow_and_a_missing_value_never_matches() {
         let s = sample();
         let count = |top: &[(u32, &[u8])], step: &[(u32, &[u8])]| {
-            answer(&parse_query(&query(top, step, &[])).unwrap(), &s).len()
+            answer(&parse_query(&query(top, step, &[])).unwrap(), &s, false).len()
         };
         assert_eq!(count(&[], &[]), 2);
         assert_eq!(count(&[(0x0010_0020, b"M100")], &[]), 1);
@@ -1109,11 +1116,11 @@ mod tests {
         q.extend_from_slice(&[0xFE, 0xFF, 0x0D, 0xE0, 0, 0, 0, 0]);
         q.extend_from_slice(&[0xFE, 0xFF, 0xDD, 0xE0, 0, 0, 0, 0]);
         let parsed = parse_query(&q).unwrap();
-        assert_eq!(answer(&parsed, &s).len(), 1);
+        assert_eq!(answer(&parsed, &s, false).len(), 1);
         // A zero-length sequence returns every step attribute known.
         let mut q = el(0x0010_0020, b"M200");
         q.extend(el(TAG_SPS_SEQ, &[]));
-        let rsp = answer(&parse_query(&q).unwrap(), &s);
+        let rsp = answer(&parse_query(&q).unwrap(), &s, false);
         let top = read(&rsp[0]);
         let step = read(&read(&top[1].1)[0].1);
         assert_eq!(step.len(), 6);
@@ -1121,7 +1128,7 @@ mod tests {
         // Another sequence that is asked for comes back empty.
         let mut q = el(0x0010_0020, b"M200");
         q.extend(el(0x0032_1064, &el(TAG_ITEM, &el(0x0008_0100, b""))));
-        let rsp = answer(&parse_query(&q).unwrap(), &s);
+        let rsp = answer(&parse_query(&q).unwrap(), &s, false);
         assert_eq!(read(&rsp[0])[1], (0x0032_1064, Vec::new()));
     }
 

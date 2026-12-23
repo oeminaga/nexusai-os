@@ -100,8 +100,9 @@ pub const SOP_SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
 pub const SOP_TWELVE_LEAD_ECG: &str = "1.2.840.10008.5.1.4.1.1.9.1.1";
 /// Ambulatory ECG Waveform Storage.
 pub const SOP_AMBULATORY_ECG: &str = "1.2.840.10008.5.1.4.1.1.9.1.3";
-/// Blood Pressure Waveform Storage.
-pub const SOP_BP_WAVEFORM: &str = "1.2.840.10008.5.1.4.1.1.9.3.1";
+/// Cardiac Electrophysiology Waveform Storage (labelled blood pressure until
+/// 2026-12-23).
+pub const SOP_CARDIAC_EP_WAVEFORM: &str = "1.2.840.10008.5.1.4.1.1.9.3.1";
 /// Patient Study Query/Retrieve.
 pub const SOP_PATIENT_ROOT_QR: &str = "1.2.840.10008.5.1.4.1.2.1.1";
 /// Study Root Query/Retrieve — FIND.
@@ -113,10 +114,11 @@ pub const SOP_MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
 pub const SOP_STUDY_ROOT_GET: &str = "1.2.840.10008.5.1.4.1.2.2.3";
 
 /// Storage SOP classes the listener takes (PS3.4 Annex B, 2026-12-23;
-/// Secondary Capture alone before).  Still and multi-frame IMAGE classes
-/// only: no video, reports, waveforms, presentation states or radiotherapy.
-/// An object is kept as it arrived, so a new line here needs no new code.
-pub const STORAGE_CLASSES: [&str; 34] = [
+/// Secondary Capture alone before): images and, since the same day, reports,
+/// waveforms and radiotherapy objects.  No video, presentation states or
+/// segmentations.  An object is kept as it arrived and never interpreted by
+/// the kernel (an app reads the file), so a new line here needs no new code.
+pub const STORAGE_CLASSES: [&str; 81] = [
     SOP_SECONDARY_CAPTURE,
     "1.2.840.10008.5.1.4.1.1.7.1", // Multi-frame Single Bit SC
     "1.2.840.10008.5.1.4.1.1.7.2", // Multi-frame Grayscale Byte SC
@@ -151,6 +153,56 @@ pub const STORAGE_CLASSES: [&str; 34] = [
     "1.2.840.10008.5.1.4.1.1.77.1.5.2", // Ophthalmic Photography 16 Bit
     "1.2.840.10008.5.1.4.1.1.77.1.5.4", // Ophthalmic Tomography
     "1.2.840.10008.5.1.4.1.1.77.1.6",   // VL Whole Slide Microscopy
+    // Reports and documents.
+    "1.2.840.10008.5.1.4.1.1.88.11", // Basic Text SR
+    "1.2.840.10008.5.1.4.1.1.88.22", // Enhanced SR
+    "1.2.840.10008.5.1.4.1.1.88.33", // Comprehensive SR
+    "1.2.840.10008.5.1.4.1.1.88.34", // Comprehensive 3D SR
+    "1.2.840.10008.5.1.4.1.1.88.35", // Extensible SR
+    "1.2.840.10008.5.1.4.1.1.88.40", // Procedure Log
+    "1.2.840.10008.5.1.4.1.1.88.50", // Mammography CAD SR
+    "1.2.840.10008.5.1.4.1.1.88.59", // Key Object Selection
+    "1.2.840.10008.5.1.4.1.1.88.65", // Chest CAD SR
+    "1.2.840.10008.5.1.4.1.1.88.67", // X-Ray Radiation Dose SR
+    "1.2.840.10008.5.1.4.1.1.88.68", // Radiopharmaceutical Radiation Dose SR
+    "1.2.840.10008.5.1.4.1.1.88.69", // Colon CAD SR
+    "1.2.840.10008.5.1.4.1.1.88.70", // Implantation Plan SR
+    "1.2.840.10008.5.1.4.1.1.88.71", // Acquisition Context SR
+    "1.2.840.10008.5.1.4.1.1.88.72", // Simplified Adult Echo SR
+    "1.2.840.10008.5.1.4.1.1.88.73", // Patient Radiation Dose SR
+    "1.2.840.10008.5.1.4.1.1.88.74", // Planned Imaging Agent Administration SR
+    "1.2.840.10008.5.1.4.1.1.88.75", // Performed Imaging Agent Administration SR
+    "1.2.840.10008.5.1.4.1.1.88.76", // Enhanced X-Ray Radiation Dose SR
+    "1.2.840.10008.5.1.4.1.1.88.77", // Waveform Annotation SR
+    "1.2.840.10008.5.1.4.1.1.104.1", // Encapsulated PDF
+    "1.2.840.10008.5.1.4.1.1.104.2", // Encapsulated CDA
+    // Waveforms.
+    SOP_TWELVE_LEAD_ECG,
+    "1.2.840.10008.5.1.4.1.1.9.1.2", // General ECG
+    SOP_AMBULATORY_ECG,
+    "1.2.840.10008.5.1.4.1.1.9.1.4", // General 32-bit ECG
+    "1.2.840.10008.5.1.4.1.1.9.2.1", // Hemodynamic
+    SOP_CARDIAC_EP_WAVEFORM,
+    "1.2.840.10008.5.1.4.1.1.9.4.1", // Basic Voice Audio
+    "1.2.840.10008.5.1.4.1.1.9.4.2", // General Audio
+    "1.2.840.10008.5.1.4.1.1.9.5.1", // Arterial Pulse
+    "1.2.840.10008.5.1.4.1.1.9.6.1", // Respiratory
+    "1.2.840.10008.5.1.4.1.1.9.6.2", // Multi-channel Respiratory
+    "1.2.840.10008.5.1.4.1.1.9.7.1", // Routine Scalp EEG
+    "1.2.840.10008.5.1.4.1.1.9.7.2", // Electromyogram
+    "1.2.840.10008.5.1.4.1.1.9.7.3", // Electrooculogram
+    "1.2.840.10008.5.1.4.1.1.9.7.4", // Sleep EEG
+    "1.2.840.10008.5.1.4.1.1.9.8.1", // Body Position
+    // Radiotherapy (the first generation, 481.1 to 481.9).
+    "1.2.840.10008.5.1.4.1.1.481.1", // RT Image
+    "1.2.840.10008.5.1.4.1.1.481.2", // RT Dose
+    "1.2.840.10008.5.1.4.1.1.481.3", // RT Structure Set
+    "1.2.840.10008.5.1.4.1.1.481.4", // RT Beams Treatment Record
+    "1.2.840.10008.5.1.4.1.1.481.5", // RT Plan
+    "1.2.840.10008.5.1.4.1.1.481.6", // RT Brachy Treatment Record
+    "1.2.840.10008.5.1.4.1.1.481.7", // RT Treatment Summary Record
+    "1.2.840.10008.5.1.4.1.1.481.8", // RT Ion Plan
+    "1.2.840.10008.5.1.4.1.1.481.9", // RT Ion Beams Treatment Record
 ];
 
 /// Position of a SOP class in [`STORAGE_CLASSES`], `None` when not taken.
@@ -1711,7 +1763,8 @@ mod tests {
 
         let wrong_sop = ParsedPresContext {
             id: 7,
-            abstract_syntax: String::from(SOP_TWELVE_LEAD_ECG),
+            // Grayscale Softcopy Presentation State: not stored here.
+            abstract_syntax: String::from("1.2.840.10008.5.1.4.1.1.11.1"),
             transfer_syntaxes: alloc::vec![String::from(TS_IMPLICIT_VR_LE)],
         };
         assert_eq!(

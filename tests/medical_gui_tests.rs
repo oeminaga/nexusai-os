@@ -7749,12 +7749,12 @@ mod med_chan_tests {
     #[test]
     fn medstream_conf_round_trip() {
         assert_eq!(
-            conf_render(true, false, true, false, false, false),
-            "mllp=on\nieee11073=off\ndicom=on\nfhir=off\ndicom-get=off\nagent=off\nend\n"
+            conf_render(true, false, true, false, false, false, false),
+            "mllp=on\nieee11073=off\ndicom=on\nfhir=off\ndicom-get=off\nagent=off\nhide-done-exams=off\nend\n"
         );
         assert_eq!(
-            conf_parse(&conf_render(true, false, true, true, true, true)),
-            Some((true, false, true, true, true, true))
+            conf_parse(&conf_render(true, false, true, true, true, true, true)),
+            Some((true, false, true, true, true, true, true))
         );
         assert_eq!(conf_parse("mllp=on\n"), None); // cut short: no `end`
         assert_eq!(conf_parse("mllp=maybe\nend\n"), None);
@@ -7762,28 +7762,32 @@ mod med_chan_tests {
         // A switch the file does not name stays off.
         assert_eq!(
             conf_parse("dicom=on\nend\n"),
-            Some((false, false, true, false, false, false))
+            Some((false, false, true, false, false, false, false))
         );
         // A file saved before the `fhir` switch existed keeps its listeners
         // and leaves remote FHIR reads off.
         assert_eq!(
             conf_parse("mllp=on\nieee11073=on\ndicom=on\nend\n"),
-            Some((true, true, true, false, false, false))
+            Some((true, true, true, false, false, false, false))
         );
         // One saved before the site's `agent` switch leaves the agent off.
         assert_eq!(
             conf_parse("fhir=on\nend\n"),
-            Some((false, false, false, true, false, false))
+            Some((false, false, false, true, false, false, false))
         );
         assert_eq!(
             conf_parse("agent=on\nend\n"),
-            Some((false, false, false, false, true, false))
+            Some((false, false, false, false, true, false, false))
         );
         // Remote FHIR reads allowed earlier do not release images, and the
         // other way round.
         assert_eq!(
             conf_parse("dicom-get=on\nend\n"),
-            Some((false, false, false, false, false, true))
+            Some((false, false, false, false, false, true, false))
+        );
+        assert_eq!(
+            conf_parse("hide-done-exams=on\nend\n"),
+            Some((false, false, false, false, false, false, true))
         );
         assert_eq!(conf_parse("fhir=on\n"), None);
         assert_eq!(conf_parse(""), None);

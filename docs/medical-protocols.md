@@ -1073,7 +1073,7 @@ is accepted with the first of these that the client offers:
 | SOP class | UID | Service |
 |---|---|---|
 | Verification | `1.2.840.10008.1.1` | C-ECHO |
-| 34 image storage classes (`dicom::STORAGE_CLASSES`): Secondary Capture, CR, digital X-ray, mammography, intra-oral, CT, MR, ultrasound, angiography, fluoroscopy, tomosynthesis, nuclear medicine, PET, endoscopy, microscopy, photography, ophthalmology, whole-slide | `1.2.840.10008.5.1.4.1.1.*` | C-STORE (Secondary Capture alone before 2026-12-23) |
+| 81 storage classes (`dicom::STORAGE_CLASSES`). 34 for images: Secondary Capture, CR, digital X-ray, mammography, intra-oral, CT, MR, ultrasound, angiography, fluoroscopy, tomosynthesis, nuclear medicine, PET, endoscopy, microscopy, photography, ophthalmology, whole-slide. 22 for structured reports and encapsulated PDF / CDA, 16 for waveforms, 9 for radiotherapy (481.1 to 481.9); these are kept, not interpreted | `1.2.840.10008.5.1.4.1.1.*` | C-STORE (Secondary Capture alone before 2026-12-23) |
 | Study Root Query/Retrieve Information Model - FIND | `1.2.840.10008.5.1.4.1.2.2.1` | C-FIND (since 2026-12-12) |
 | Study Root Query/Retrieve Information Model - GET | `1.2.840.10008.5.1.4.1.2.2.3` | C-GET (since 2026-12-23, §7.4b) |
 | Modality Worklist Information Model - FIND | `1.2.840.10008.5.1.4.31` | C-FIND from the kept HL7 orders (since 2026-12-13; only in builds with both `dicom` and `mllp`, §7.4a) |
@@ -1315,8 +1315,9 @@ is aborted so the client never takes a partial object for a whole one.
 The listener takes Modality Performed Procedure Step N-CREATE and N-SET
 (Implicit VR Little Endian, `kernel::dicom_mpps`) and shows the reported state
 next to the HL7 order in `medical hl7 orders` and in Python
-`hl7.orders()`. It never changes the order or the worklist and forwards
-nothing. The verified client certificate is the grant, as for C-STORE; only
+`hl7.orders()`. It never changes the order and forwards nothing. A
+completed exam takes its order off the worklist only while an Admin has
+`medstream enable hide-done-exams` on (off by default). The verified client certificate is the grant, as for C-STORE; only
 the certificate that started an exam can update it. Reports are kept in
 memory only. The rule that ties an exam to an order, the status codes and
 the limits are in `docs/development/medical-listeners.md`, "Exam reports
@@ -1347,8 +1348,9 @@ long it waits. Nothing is answered early and nothing is dropped.
   allow-list, outbound client identity). Not designed.
 - Storage commitment. MPPS N-GET and notifications.
 - Patient Root model, relational queries, sequence matching, time matching.
-- Storage classes that are not images: video, reports, waveforms,
-  presentation states, segmentations, radiotherapy.
+- Storage of video, presentation states, segmentations and the
+  second-generation radiotherapy classes. Reading reports, waveforms and
+  radiotherapy objects in the kernel: they are kept for an app to read.
 - Big endian, deflate, and the JPEG processes not named in §7.1.
 - Decoding JPEG-LS and JPEG 2000 on the device; converting an object to
   another transfer syntax.

@@ -2,7 +2,7 @@
 
 ## What it is
 
-In-kernel RAG: a fixed-size chunk store (1536 chunks x 256 B) built from
+In-kernel RAG: a fixed-size chunk store (2048 chunks x 256 B) built from
 files on the kernel filesystem. Retrieval is hybrid keyword + hashed-vector
 scoring in pure integer arithmetic — no floats, no LLM at index or query
 time — with same-document neighbour expansion during context assembly.

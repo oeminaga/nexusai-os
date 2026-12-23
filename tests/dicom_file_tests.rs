@@ -1262,7 +1262,7 @@ fn a_storage_client_with_its_whole_class_list_is_accepted() {
         let class = STORAGE_CLASSES
             .get(usize::from(i))
             .copied()
-            .unwrap_or("1.2.840.10008.5.1.4.1.1.481.1");
+            .unwrap_or("1.2.840.10008.5.1.4.1.1.11.1");
         let mut pc = vec![(2 * i + 1) as u8, 0, 0, 0];
         pc.extend(item(0x30, class.as_bytes()));
         for t in 0..12 {
@@ -1279,7 +1279,7 @@ fn a_storage_client_with_its_whole_class_list_is_accepted() {
     };
     let mut user = role(SOP_CT_IMAGE, 0, 1);
     user.extend(role(SOP_CT_IMAGE, 1, 1)); // repeated: the first counts
-    user.extend(role("1.2.840.10008.5.1.4.1.1.481.1", 0, 1)); // not stored here
+    user.extend(role("1.2.840.10008.5.1.4.1.1.11.1", 0, 1)); // not stored here
     body.extend(item(0x50, &user));
     let rq = parse_associate_rq(&body).unwrap();
     assert_eq!(rq.pres_contexts.len(), 128);
@@ -1316,6 +1316,16 @@ fn storage_tables_are_valid_and_every_syntax_can_be_searched() {
     for (i, c) in STORAGE_CLASSES.iter().enumerate() {
         assert!(uid_ok(c.as_bytes()) && c.starts_with("1.2.840.10008.5.1.4.1.1."));
         assert_eq!(storage_class_index(c), Some(i), "listed twice: {c}");
+    }
+    // A report, a waveform and a radiotherapy plan are kept; video is not.
+    for (uid, kept) in [
+        ("88.33", true),
+        ("9.1.1", true),
+        ("481.5", true),
+        ("77.1.1.1", false),
+    ] {
+        let uid = format!("1.2.840.10008.5.1.4.1.1.{uid}");
+        assert_eq!(storage_class_index(&uid).is_some(), kept, "{uid}");
     }
     for ts in STORAGE_SYNTAXES {
         assert!(encoding_of(ts.as_bytes()).is_some(), "{ts}");

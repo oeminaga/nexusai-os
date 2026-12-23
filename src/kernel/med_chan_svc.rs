@@ -261,6 +261,23 @@ static FHIR_READ: AtomicBool = AtomicBool::new(false);
 /// a site had allowed.
 static DICOM_GET: AtomicBool = AtomicBool::new(false);
 
+/// The DICOM worklist leaves out an order whose exam a modality reported
+/// completed (2026-12-23, `hl7_store::Store::exam_done`).  Off by default:
+/// with it on, a wrong report can hide an open order.
+static HIDE_DONE_EXAMS: AtomicBool = AtomicBool::new(false);
+
+#[must_use]
+pub fn hide_done_exams() -> bool {
+    HIDE_DONE_EXAMS.load(Ordering::Relaxed)
+}
+
+/// Console only (`medstream enable|disable hide-done-exams`, a person's
+/// Admin sign-in; never the agent).
+pub fn set_hide_done_exams(on: bool) -> Result<(), &'static str> {
+    HIDE_DONE_EXAMS.store(on, Ordering::Relaxed);
+    save_switches()
+}
+
 /// The vendor's signed permission for the agent to change the saved
 /// switches (with an Admin sign-in).  A file the device cannot make and an
 /// operator cannot forge: its detached NXSC signature must verify against
@@ -355,6 +372,7 @@ fn save_switches() -> Result<(), &'static str> {
             FHIR_READ.load(Ordering::Relaxed),
             AGENT_SITE_ALLOWS.load(Ordering::Relaxed),
             DICOM_GET.load(Ordering::Relaxed),
+            HIDE_DONE_EXAMS.load(Ordering::Relaxed),
         )
     };
     let _ = super::fs::create_dir_path("/etc");
@@ -394,13 +412,15 @@ pub fn set_fhir_read_enabled(on: bool) -> Result<(), &'static str> {
 
 /// Boot: the saved switch.  Missing, unreadable or cut short = all off.
 pub fn boot_restore() {
-    let mut buf = [0u8; 96];
+    // The longest file `conf_render` writes is 90 bytes.
+    let mut buf = [0u8; 160];
     let saved = super::fs::read_file_path(CONF_PATH, &mut buf)
         .ok()
         .and_then(|n| core::str::from_utf8(&buf[..n]).ok().map(String::from))
         .and_then(|t| med_chan::conf_parse(&t));
     load_agent_permission();
-    let (m, p, d, f, a, g) = saved.unwrap_or((false, false, false, false, false, false));
+    let (m, p, d, f, a, g, h) = saved.unwrap_or((false, false, false, false, false, false, false));
+    HIDE_DONE_EXAMS.store(h, Ordering::Relaxed);
     DICOM_GET.store(g, Ordering::Relaxed);
     FHIR_READ.store(f, Ordering::Relaxed);
     AGENT_SITE_ALLOWS.store(a, Ordering::Relaxed);
@@ -452,9 +472,13 @@ pub fn status_lines() -> Vec<String> {
         if fhir_read_enabled() { "on " } else { "off" }
     ));
     out.push(alloc::format!(
-        "{:<10} {} stored images sent to remote clients (DICOM C-GET 11112, scopes DICOM_QUERY + FHIR_PATIENT_READ)",
+        "{:<10} {} stored objects sent to remote clients (DICOM C-GET 11112, scopes DICOM_QUERY + FHIR_PATIENT_READ)",
         "dicom-get",
         if dicom_get_enabled() { "on " } else { "off" }
+    ));
+    out.push(alloc::format!(
+        "hide-done-exams {} the DICOM worklist leaves out orders whose exam was reported completed",
+        if hide_done_exams() { "on " } else { "off" }
     ));
     out.push(alloc::format!(
         "switches   changed by: an Admin at the local console{}",

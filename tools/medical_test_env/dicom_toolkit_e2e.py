@@ -7,7 +7,8 @@ dicom_toolkit_requirements.txt), so a shared misreading shows up here.  It
 runs over the same mutual TLS and drives:
 
   1. an association that offers the toolkit's whole storage class list
-  2. C-STORE of real CT, MR, ultrasound and Secondary Capture files from
+  2. C-STORE of real CT, MR, ultrasound, Secondary Capture, structured
+     report, ECG and radiotherapy files from
      pydicom's test set, in every transfer syntax the listener accepts
   3. C-FIND past 64 matches, and a C-CANCEL in the middle of one
   4. C-GET: the bytes that come back are the bytes that were stored; a class
@@ -69,6 +70,10 @@ FILES = [
     ("JPEGLSNearLossless_16.dcm", "Secondary Capture, JPEG-LS near-lossless"),
     ("MR_small_jp2klossless.dcm", "MR, JPEG 2000 lossless"),
     ("693_J2KI.dcm", "CT, JPEG 2000"),
+    ("test-SR.dcm", "structured report, Explicit VR"),
+    ("waveform_ecg.dcm", "12-lead ECG waveform, Explicit VR"),
+    ("rtplan.dcm", "radiotherapy plan, Implicit VR"),
+    ("rtdose_rle.dcm", "radiotherapy dose, RLE"),
 ]
 MANY = 130
 FAMILY = "TOOLKIT^MANY"
@@ -472,6 +477,19 @@ def main() -> int:
         status, rows = find(assoc, wl, ModalityWorklistInformationFind)
         suite.check("a completed exam leaves the worklist as it was",
                     status == 0x0000 and len([r for r in rows if r.PatientID == "TKW1"]) == 1, f"{status}")
+
+        def entries_with(verb: str) -> tuple[str, int]:
+            said = guest.run(f"medstream {verb} hide-done-exams --by lab {PW} 000000", f"medstream {verb}: ", 30)
+            status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+            return said, len([r for r in rows if r.PatientID == "TKW1"]) if status == 0x0000 else -1
+
+        said, left = entries_with("enable")
+        suite.check("hide-done-exams on: the completed exam is off the worklist",
+                    "medstream enable: ok (hide-done-exams)" in said and left == 0, f"{left} {said[-200:]}")
+        suite.check("the order itself is still kept and shown", "exam=completed exam_age=" in order_view())
+        said, left = entries_with("disable")
+        suite.check("hide-done-exams off: it is back",
+                    "medstream disable: ok (hide-done-exams)" in said and left == 1, f"{left} {said[-200:]}")
         assoc.release()
 
         print("== DICOM toolkit: refusals ==")

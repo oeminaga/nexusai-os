@@ -18260,7 +18260,7 @@ fn start_medical_device_action(uart: &mut drivers::uart::Uart, state: &mut CliSt
     let detail = match protocol {
         1 => "FHIR R4 endpoint configured. Use 'medical fhir status' to inspect and 'medical fhir ping' to test reachability. Observation upload is not implemented; 'medical fhir observe' prints a sample (not sent: no FHIR upload path).",
         2 => "HL7 v2/MLLP endpoint configured. Use 'medical hl7 status' to inspect. The MLLP listener (2575) receives and ACKs only; 'medical hl7 sample' prints an ORU^R01 frame (no outbound MLLP sender).",
-        3 => "DICOM endpoint configured. Use 'medical dicom ping <host>' to verify reachability. Codec: C-ECHO/C-STORE/C-FIND request builders (SCU); SCP listener: C-ECHO, image C-STORE, Study Root C-FIND/C-GET, worklist.",
+        3 => "DICOM endpoint configured. Use 'medical dicom ping <host>' to verify reachability. Codec: C-ECHO/C-STORE/C-FIND request builders (SCU); SCP listener: C-ECHO, C-STORE, Study Root C-FIND/C-GET, worklist.",
         4 => "IEEE 11073 endpoint configured. Use 'medical ieee11073 connect <host>' for PHD association.",
         _ => "Unknown protocol.",
     };
@@ -50720,7 +50720,7 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
             uart.write_line(line.as_str());
         }
         if cfg!(feature = "dicom") {
-            uart.write_line("  dicom       DICOM codec: C-ECHO/C-STORE/C-FIND builders (SCU); SCP listener: C-ECHO, image C-STORE, Study Root C-FIND/C-GET, worklist");
+            uart.write_line("  dicom       DICOM codec: C-ECHO/C-STORE/C-FIND builders (SCU); SCP listener: C-ECHO, C-STORE, Study Root C-FIND/C-GET, worklist");
         }
         #[cfg(feature = "dicom")]
         {
@@ -69801,7 +69801,7 @@ fn handle_medstream_command(args: &[u8], uart: &mut drivers::uart::Uart, state: 
     use kernel::med_chan::SwitchOrigin;
     use kernel::med_chan_svc::{self, Kind};
     const USAGE: &str =
-        "medstream: usage medstream status | enable|disable <mllp|ieee11073|dicom|fhir|dicom-get> --by <user> <password> <code> | agent allow|deny --by <user> <password> <code>";
+        "medstream: usage medstream status | enable|disable <mllp|ieee11073|dicom|fhir|dicom-get|hide-done-exams> --by <user> <password> <code> | agent allow|deny --by <user> <password> <code>";
     let local_console = state.local_console;
     let text = core::str::from_utf8(trim_spaces(args)).unwrap_or("");
     let toks: alloc::vec::Vec<&str> = text.split_whitespace().collect();
@@ -69894,6 +69894,14 @@ fn handle_medstream_command(args: &[u8], uart: &mut drivers::uart::Uart, state: 
                     return;
                 }
                 let shown = match toks[1..] {
+                    // A wrong exam report hides an open order: a person's
+                    // decision, never one the agent brings up.
+                    ["hide-done-exams"] => {
+                        uart.write_line(&alloc::format!(
+                            "medstream {verb}: refused - only a person changes hide-done-exams"
+                        ));
+                        return;
+                    }
                     ["fhir"] => "fhir",
                     ["dicom-get"] => "dicom-get",
                     [name] => match Kind::from_name(name) {
@@ -69940,6 +69948,8 @@ fn handle_medstream_command(args: &[u8], uart: &mut drivers::uart::Uart, state: 
                 (med_chan_svc::set_fhir_read_enabled(on), "fhir")
             } else if *name == "dicom-get" {
                 (med_chan_svc::set_dicom_get_enabled(on), "dicom-get")
+            } else if *name == "hide-done-exams" {
+                (med_chan_svc::set_hide_done_exams(on), "hide-done-exams")
             } else {
                 let Some(kind) = Kind::from_name(name) else {
                     uart.write_line(USAGE);

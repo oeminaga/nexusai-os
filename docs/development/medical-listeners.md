@@ -16,7 +16,7 @@ The listeners are not a conformance claim for any of the four standards.
 |---|---|---|---|
 | FHIR R4 over HTTPS | 8443 | `fhir-r4` | Read-only: capability statement, the device's own DeviceDefinition, the project's profile for it, a GraphQL endpoint, and `$validate` against that profile |
 | HL7 v2 over MLLP | 2575 | `mllp` | Reads ADT (A01, A02, A03, A04, A06, A07, A08, A11, A12, A13), ORM^O01, OML^O21, OMG^O19, OMI^O23 and ORU^R01/R30/R31/R32, answers AA, AE or AR, keeps a bed census, orders and results in memory |
-| DICOM SCP | 11112 | `dicom` | C-ECHO, C-STORE of 34 image classes (CT, MR, ultrasound, X-ray, Secondary Capture, ...) as Part 10 files, Study Root C-FIND and C-GET over the stored objects, Modality Worklist, exam reports (MPPS) shown next to the order |
+| DICOM SCP | 11112 | `dicom` | C-ECHO, C-STORE of 81 classes (CT, MR, ultrasound, X-ray and other images, reports, waveforms, radiotherapy) as Part 10 files, Study Root C-FIND and C-GET over the stored objects, Modality Worklist, exam reports (MPPS) shown next to the order |
 | ISO/IEEE 11073-20601 manager | 11073 | `ieee-11073` | Association, configuration and event reports, release; keeps decoded measurements in memory |
 
 The bundle `medical-device` enables all four. Every listener accepts only
@@ -25,7 +25,9 @@ TLS 1.3 with a trusted client certificate.
 What they do not do: no FHIR create, update or delete; no HL7
 forwarding to another system; no DICOM C-MOVE,
 no decoding of JPEG-LS or JPEG 2000 (stored and returned only), little endian only; no Bluetooth or USB
-transport for 11073. Nothing received reaches the vitals bus or raises an alarm. Kept HL7
+transport for 11073. The kernel does not put received values on
+the vitals bus (the built-in monitor screens) or raise alarms from them by itself. An app
+that reads them decides what to show in its own window and when to alert. Kept HL7
 records and 11073 measurements live in RAM only and are gone after a reboot.
 
 ## 2. Try it in QEMU
@@ -78,7 +80,8 @@ listeners run").
   `medstream enable dicom-get`. The switch `fhir` covers FHIR patient reads
   and the worklist, never images.
 - **DICOM exam reports (MPPS).** Need no scope, like C-STORE. A report gives
-  nothing back and changes no order. Only the client certificate that
+  nothing back and changes no order; with `hide-done-exams` on it can take an
+  order off the worklist (section "Exam reports from a modality"). Only the client certificate that
   started an exam can update it.
 - **HL7 repeats.** A message is treated as a repeat only when the same
   client certificate sends the same MSH-3, MSH-4 and MSH-10 again.
@@ -274,15 +277,15 @@ decode from Python, and everything on a board.
 These need the product owner, not more code: a real canonical URL for the
 FHIR profile (it is a URN today),
 whether C-MOVE is wanted (it sends patient data to a third system and needs
-a list of allowed destinations), whether a completed exam should ever take
-its order off the worklist (today it never does), and
+a list of allowed destinations), and
 checking the 11073 codes marked unverified in the source against the
 standard text.
 
 Decided by the owner on 2026-12-23 for HL7 over MLLP: kept records stay in
 memory only and are gone after a restart; received messages are not forwarded
 to other systems; a message type that is not processed is answered `AA`
-"Message type not processed", not `AR`.
+"Message type not processed", not `AR`. For exam reports: a completed exam
+takes its order off the worklist only under a switch that is off by default.
 
 ## Patient data over FHIR (US Core shaped)
 
@@ -519,7 +522,8 @@ pynetdicom (`make test-dicom-toolkit`); not run against a modality, not
 on a board. The HL7 field positions follow the IHE scheduled-workflow
 profile as the project read it and are unverified against a real order
 filler. An entry stays until the order is cancelled or completed over HL7,
-or the device reboots. An exam report (next section) does not remove it.
+or the device reboots. An exam report (next section) removes it
+only while `hide-done-exams` is on.
 
 ## Exam reports from a modality (MPPS)
 
@@ -542,7 +546,24 @@ report different states for one order it is `exam=conflicting`. In Python
 each row of `hl7.orders()` has `exam`: `in-progress`, `completed`,
 `discontinued`, `conflicting` or empty. The order itself, the worklist and the FHIR
 ServiceRequest stay as the ordering system left them, and nothing is
-forwarded.
+forwarded. One switch changes the worklist, and only the worklist:
+
+**Taking completed exams off the worklist.** Off by default. An Admin turns it
+on at the local console, never the agent:
+
+```
+medstream enable hide-done-exams --by <admin> <password> <code>
+```
+
+An order is then left out of worklist answers when the exam started last for
+it was reported completed. It stays listed when there is any doubt: another
+exam for it still runs, two clients disagree, the last exam was discontinued,
+no order or several fitted the report, or the ordering system sent the order
+again after the report. The order stays in `medical hl7 orders`, and turning the
+switch off brings it back at once.
+
+The risk to weigh: every client with a trusted certificate can report an exam,
+so with the switch on a wrong report can hide an order that is still open.
 
 **Which order an exam belongs to.** It is decided once, when the exam
 starts, from the values the modality got from the worklist. Exactly one
@@ -608,8 +629,15 @@ written by GDCM (`tests/fixtures/dicom/`, regenerate with
 7, the point transform and restart intervals are unverified. Not run in
 QEMU or on a board.
 
-Since 2026-12-23 all of this holds for 34 image storage classes, not only
-Secondary Capture (`dicom::STORAGE_CLASSES`), and storage also accepts
+Since 2026-12-23 storage, C-FIND and C-GET hold for 81 storage classes, not
+only Secondary Capture (`dicom::STORAGE_CLASSES`): 34 image classes, 22 for
+structured reports and encapsulated PDF / CDA documents, 16 for waveforms (ECG,
+EEG, hemodynamic, audio, ...) and the 9 first-generation radiotherapy classes
+(images, dose, structure sets, plans, treatment records). The kernel keeps such
+an object as it arrived and does not interpret it: an app opens the file from
+`/rec/dicom` and reads what it needs. `dicom.load_image` reads images only, one
+frame at 8 or 16 bits, so it refuses a report, a waveform or a multi-frame dose.
+Video, presentation states and segmentations are still refused. Storage also accepts
 JPEG-LS and JPEG 2000. Those two are kept as they arrive: C-FIND finds
 them and C-GET returns them, but `dicom.load_image` refuses their pixels
 (`DC02`).

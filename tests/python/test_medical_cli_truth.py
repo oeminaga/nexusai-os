@@ -25,7 +25,7 @@ OVERCLAIMS = (
 )
 REQUIRED = (
     # C-FIND, the worklist and C-GET are served since 2026-12-12/-13/-23.
-    "SCP listener: C-ECHO, image C-STORE, Study Root C-FIND/C-GET, worklist",
+    "SCP listener: C-ECHO, C-STORE, Study Root C-FIND/C-GET, worklist",
     "mutations not implemented",
     "not sent: no FHIR upload path",
     "no outbound MLLP sender",

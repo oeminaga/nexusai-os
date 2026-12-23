@@ -485,6 +485,8 @@ fn on_off(v: bool) -> &'static str {
 /// sign-in at the local console).  The vendor's signed permission alone is
 /// not enough, so the holder of the config-signing key cannot turn the
 /// agent path on for a device without someone who can sign in on it.
+/// `hide-done-exams` (2026-12-23) is the seventh: the DICOM worklist leaves
+/// out an order whose exam a modality reported completed.
 #[must_use]
 pub fn conf_render(
     mllp: bool,
@@ -493,15 +495,17 @@ pub fn conf_render(
     fhir: bool,
     agent: bool,
     dicom_get: bool,
+    hide_done_exams: bool,
 ) -> String {
     alloc::format!(
-        "mllp={}\nieee11073={}\ndicom={}\nfhir={}\ndicom-get={}\nagent={}\nend\n",
+        "mllp={}\nieee11073={}\ndicom={}\nfhir={}\ndicom-get={}\nagent={}\nhide-done-exams={}\nend\n",
         on_off(mllp),
         on_off(phd),
         on_off(dicom),
         on_off(fhir),
         on_off(dicom_get),
-        on_off(agent)
+        on_off(agent),
+        on_off(hide_done_exams)
     )
 }
 
@@ -511,8 +515,9 @@ pub fn conf_render(
 /// and leaves remote FHIR reads off, and one written before 2026-12-13
 /// leaves the agent refused; before 2026-12-23, C-GET.
 #[must_use]
-pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool, bool)> {
-    let mut out = (false, false, false, false, false, false);
+#[allow(clippy::type_complexity)] // seven independent on/off lines
+pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool, bool, bool)> {
+    let mut out = (false, false, false, false, false, false, false);
     let mut ended = false;
     for line in text.lines() {
         if ended {
@@ -535,6 +540,7 @@ pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool, bool)> {
             "fhir" => out.3 = v,
             "agent" => out.4 = v,
             "dicom-get" => out.5 = v,
+            "hide-done-exams" => out.6 = v,
             _ => return None,
         }
     }

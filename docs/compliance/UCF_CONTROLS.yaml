@@ -2554,7 +2554,10 @@ controls:
     A modality's exam reports (MPPS N-CREATE / N-SET, since 2026-12-23) come in under the
     verified client certificate alone, as C-STORE does. They return no kept data, change
     no order, can be updated only by the certificate that started the exam, and write one
-    `dicom_exam` row each with the verdict.
+    `dicom_exam` row each with the verdict. A completed exam takes its order off the
+    worklist only under the switch `medstream enable hide-done-exams` (off by default, an
+    Admin at the local console, never the agent, audited as a configuration change); any
+    doubt keeps the order listed (`hl7_store::Store::exam_done`).
   frameworks:
     soc2: [CC6.1, CC6.6, CC7.2]
     iso_27001: [A.5.15, A.8.3, A.8.15]

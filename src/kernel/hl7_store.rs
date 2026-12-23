@@ -951,6 +951,23 @@ impl Store {
         Some((last, word, of().count()))
     }
 
+    /// The modality reported this order done and nothing says otherwise: the
+    /// last exam completed, none for the order still runs, no other client
+    /// disagrees, and the ordering system has not sent the order again since
+    /// (then it has the last word).  Any doubt is `false`.
+    #[must_use]
+    pub fn exam_done(&self, r: &OrderRow) -> bool {
+        let (Some(key), Some((last, word, _))) = (r.key(), self.exam_of(r)) else {
+            return false;
+        };
+        word == ExamState::Completed.name()
+            && r.received_ms <= last.updated_ms
+            && !self
+                .exams
+                .iter()
+                .any(|e| e.state == ExamState::InProgress && e.orders.contains(&key))
+    }
+
     /// Exams no kept order is known for.
     pub fn loose_exams(&self) -> impl Iterator<Item = &Exam> {
         let kept: Vec<OrderKey> = self.orders.iter().filter_map(OrderRow::key).collect();

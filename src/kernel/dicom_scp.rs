@@ -185,12 +185,14 @@
 //     modality or a conformance tool.
 //   - MPPS (2026-12-23, `dicom_mpps`): N-CREATE and N-SET only, no
 //     N-GET and no notification.  A report is shown next to the order
-//     and changes neither the order nor the worklist.  RAM only: after
+//     and does not change the order.  It takes the order off the worklist
+//     only under `medstream enable hide-done-exams`, off by default.  RAM only: after
 //     a restart the N-SET of a running exam is answered 0x0112.
 //   - NO Patient Root model, no relational queries, no sequence matching,
 //     no time (TM) matching — see dicom_file.rs.
-//   - Storage: the image classes of dicom::STORAGE_CLASSES.  No video,
-//     structured reports, waveforms, presentation states, radiotherapy.
+//   - Storage: the classes of dicom::STORAGE_CLASSES (images, reports,
+//     waveforms, radiotherapy), kept as they arrive and not interpreted.
+//     No video, presentation states or segmentations.
 //   - Storage transfer syntaxes: Implicit VR LE, Explicit VR LE, JPEG
 //     Baseline (Process 1) and, since 2026-12-13, lossless JPEG (Process
 //     14 and its SV1 form) and RLE Lossless.  JPEG-LS and
@@ -2495,8 +2497,9 @@ unsafe fn answer_worklist(
     };
     // `None`: the MLLP listener holds the store this instant.  Not an
     // empty worklist - "nothing scheduled" would be a wrong answer.
+    let hide_done = med_chan_svc::hide_done_exams();
     let Some(results) =
-        crate::kernel::mllpd::with_records(|store| dicom_mwl::answer(&query, store))
+        crate::kernel::mllpd::with_records(|store| dicom_mwl::answer(&query, store, hide_done))
     else {
         return refuse_find_sop(
             s,

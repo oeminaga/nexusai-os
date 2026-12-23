@@ -55,7 +55,11 @@ pub const RAG_KG_PATH: &str = "/etc/agentic/rag-kg.bin";
 /// host test said 678 — the chunker breaks at line boundaries, so it
 /// undercounts).  1536 ≈ 691 KiB of BSS (+~115 KiB).  The saved-index
 /// format is unchanged (u16 count, clamped to `MAX_CHUNKS` on load).
-pub const MAX_CHUNKS: usize = 1536;
+/// Raised to 2048 on 2026-12-23 (owner decision): the handbook stood at
+/// exactly half of 1536, so features since 2026-12-06 were left out of
+/// HANDBOOK.md and topic text was cut to make room.  2048 ≈ 922 KiB of BSS
+/// (+~230 KiB); the handbook may now use up to 1024 chunks.
+pub const MAX_CHUNKS: usize = 2048;
 /// Maximum results returned by a single query.
 pub const MAX_TOP_K: usize = 6;
 
@@ -942,7 +946,7 @@ pub fn load_precomputed_handbook(blob: &[u8]) -> bool {
             let total = *store_count;
             for i in 1..total {
                 if same_path(&chunks[i - 1], &chunks[i]) {
-                    // count <= MAX_CHUNKS (1536) << u16::MAX, so these fit.
+                    // count <= MAX_CHUNKS (2048) << u16::MAX, so these fit.
                     chunks[i - 1].next_same_path = u16::try_from(i).expect("count <= MAX_CHUNKS");
                     chunks[i].prev_same_path = u16::try_from(i - 1).expect("count <= MAX_CHUNKS");
                 }

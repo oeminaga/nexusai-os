@@ -354,8 +354,9 @@ Read this first:
   plain-TCP mode and nothing listens on port 104.
 - **Access is the client certificate.** AE titles are not checked. A client
   that may store may query everything stored on the device.
-- **Services.** Verification (C-ECHO), storage of 34 image classes such as
-  CT, MR, ultrasound, X-ray and Secondary Capture (C-STORE), Study Root FIND
+- **Services.** Verification (C-ECHO), storage of 81 classes (C-STORE):
+  images such as CT, MR, ultrasound and X-ray, structured reports and
+  encapsulated documents, waveforms and radiotherapy objects; Study Root FIND
   `1.2.840.10008.5.1.4.1.2.2.1` and GET `1.2.840.10008.5.1.4.1.2.2.3`, and
   Modality Worklist FIND `1.2.840.10008.5.1.4.31`. Everything but storage only
   with Implicit VR Little Endian (`1.2.840.10008.1.2`). Storage also with

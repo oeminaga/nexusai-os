@@ -7,10 +7,13 @@
 //!
 //! Decisions worth knowing before changing this file:
 //!
-//! - A REPORT IS SHOWN, NEVER ACTED ON (owner decision 2026-12-23).  The
-//!   state stands next to the order in the order views.  It does not take
-//!   the order off the worklist, does not change the order and is not
-//!   passed on: the ordering system decides what is done.
+//! - A REPORT NEVER CHANGES THE ORDER (owner decision 2026-12-23).  The
+//!   state stands next to the order in the order views and is not passed on.
+//!   A completed exam takes its order off the worklist only when the
+//!   operator switched `hide-done-exams` on (owner decision the same day;
+//!   off by default, because any client with a trusted certificate can
+//!   report, and a wrong report would then hide an open order).
+//!   `Store::exam_done` holds the rule; every doubt keeps the order listed.
 //! - An exam is tied to an order only when exactly ONE kept order fits:
 //!   same patient identifier, same Study Instance UID (or, with none given,
 //!   same accession number) and nothing else the modality named says
@@ -386,7 +389,7 @@ mod tests {
     #[test]
     fn an_exam_is_shown_next_to_its_order_and_only_there() {
         let mut s = sample();
-        let before = dicom_mwl::items(&s);
+        let before = dicom_mwl::items(&s, false);
         create(
             &mut s,
             "9.1",
@@ -400,8 +403,63 @@ mod tests {
         assert_eq!(shown(&s, "PL3"), "-");
         set(&mut s, "9.1", &ME, &el(TAG_STATUS, b"COMPLETED "), 31_000).unwrap();
         assert_eq!(shown(&s, "PL2"), "completed exam_age=30s");
-        assert_eq!(dicom_mwl::items(&s), before, "the worklist is untouched");
+        assert_eq!(
+            dicom_mwl::items(&s, false),
+            before,
+            "the worklist is untouched"
+        );
         assert_eq!(s.loose_exams().count(), 0);
+    }
+
+    #[test]
+    fn the_switch_hides_a_completed_exam_and_nothing_doubtful() {
+        let one = |uid: &str| {
+            (
+                uid.to_string(),
+                started("M1", &[item("1.2.3", "APL2", "S2")]),
+            )
+        };
+        let listed = |s: &Store| {
+            let all = dicom_mwl::items(s, false).len();
+            assert_eq!(all, dicom_mwl::items(&sample(), false).len());
+            all - dicom_mwl::items(s, true).len()
+        };
+        let mut s = sample();
+        let (uid, begin) = one("9.1");
+        create(&mut s, &uid, &ME, &begin, 1000).unwrap();
+        assert_eq!(listed(&s), 0, "still running");
+        set(&mut s, &uid, &ME, &el(TAG_STATUS, b"COMPLETED "), 2000).unwrap();
+        assert_eq!(listed(&s), 1);
+        assert_eq!(
+            shown(&s, "PL2"),
+            "completed exam_age=59s",
+            "the order is kept"
+        );
+        // A second exam for the order runs: it is back, until that one ends.
+        create(&mut s, "9.2", &ME, &begin, 3000).unwrap();
+        assert_eq!(listed(&s), 0, "another exam runs");
+        set(&mut s, "9.2", &ME, &el(TAG_STATUS, b"DISCONTINUED"), 4000).unwrap();
+        assert_eq!(listed(&s), 0, "the last one was discontinued");
+
+        // Another client says otherwise.
+        let mut s = sample();
+        create(&mut s, "9.1", &ME, &begin, 1000).unwrap();
+        create(&mut s, "9.3", &[9; 32], &begin, 1000).unwrap();
+        set(
+            &mut s,
+            "9.3",
+            &[9; 32],
+            &el(TAG_STATUS, b"COMPLETED "),
+            2000,
+        )
+        .unwrap();
+        assert_eq!(listed(&s), 0, "conflicting");
+
+        // The ordering system sent the order again after the report.
+        let mut s = sample();
+        create(&mut s, "9.1", &ME, &begin, 0).unwrap();
+        set(&mut s, "9.1", &ME, &el(TAG_STATUS, b"COMPLETED "), 0).unwrap();
+        assert_eq!(listed(&s), 0, "the order is newer than the report");
     }
 
     #[test]
@@ -434,7 +492,7 @@ mod tests {
                 &format!("PID|1||123^^^{auth}^MR\rORC|NW|1\rOBR|1|1||X^Y^L\rIPC|A{c}|R{c}|{study}|S|CR\r"),
             );
         }
-        assert_eq!(dicom_mwl::items(&s).len(), 2);
+        assert_eq!(dicom_mwl::items(&s, false).len(), 2);
         create(
             &mut s,
             "9.1",

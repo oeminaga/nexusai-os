@@ -78,8 +78,9 @@ must not be overclaimed:
   Device Python reads the same parser and, behind the `medstream` switch,
   the kept records (`hl7.parse`, `hl7.census|orders|results`).
   The duplicate check is per client certificate.
-- **DICOM TLS SCP (port 11112):** Verification (C-ECHO), storage of 34
-  image classes (C-STORE; Secondary Capture alone before 2026-12-23),
+- **DICOM TLS SCP (port 11112):** Verification (C-ECHO), storage of 81
+  classes (C-STORE: images, reports, waveforms, radiotherapy; Secondary
+  Capture alone before 2026-12-23),
   Study Root C-FIND and, since 2026-12-23, C-GET. Everything but storage is
   Implicit VR LE only; storage also takes Explicit VR LE, JPEG Baseline,
   lossless JPEG (Process 14 and its first-order form), RLE Lossless and,
@@ -96,8 +97,9 @@ must not be overclaimed:
   patient-read scope and an operator switch each, off by default. Nothing
   here was run against a modality, a PACS or a conformance tool. No
   C-MOVE, no storage commitment. Exam reports (MPPS) are taken and shown
-  next to the order, in memory only, with no effect on the order or the
-  worklist; tested with pynetdicom in QEMU. Objects stored
+  next to the order, in memory only, with no effect on the order; a completed exam
+  leaves the worklist only under `medstream enable hide-done-exams`, off by
+  default; tested with pynetdicom in QEMU. Objects stored
   before 2026-12-12 are raw data sets and are neither findable nor
   decodable. The Part 10 header of a stored file is host-tested only
   (the QEMU client cannot read device files).
