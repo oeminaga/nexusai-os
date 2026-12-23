@@ -681,7 +681,7 @@ index2 = f"""
 
 <ul class="stats" aria-label="NexusAI OS in numbers">
 <li><strong>1</strong> <b>kernel binary to build and boot</b> <span>Network stack, TLS, SSH and filesystem are all inside it.</span></li>
-<li><strong>On-premise</strong> <b>AI, no cloud needed</b> <span>Language, vision and speech models run on the board itself.</span></li>
+<li><strong>On-device</strong> <b>AI, cloud optional</b> <span>Language, vision and speech models run on the board. You can also connect cloud models from Claude, Gemini, OpenAI, Kimi and others.</span></li>
 <li><strong>100</strong> <b>medical screens, ready to open</b> <span>Start from a working monitor layout instead of a blank window.</span></li>
 <li><strong>4</strong> <b>medical protocols built in</b> <span>FHIR, HL7, DICOM and IEEE 11073 listeners, all over mutual TLS.</span></li>
 <li><strong>PQC</strong> <b>post-quantum encryption by default</b> <span>TLS 1.3 and SSH use ML-KEM-768 key exchange and ML-DSA-65 signatures.</span></li>
