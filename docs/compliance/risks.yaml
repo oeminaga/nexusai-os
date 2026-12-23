@@ -926,7 +926,7 @@ risks:
   owner: security-engineering
   target_date: 2027-Q1
   status: open
-  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003). 2026-12-22: more is kept and readable under the same scope and switch - address, telecom, race, ethnicity, language, death, former name, up to 32 discharged stays, provider names and the sending facility; include it in the privacy review."
+  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003). 2026-12-22: more is kept and readable under the same scope and switch - address, telecom, race, ethnicity, language, death, former name, up to 128 discharged stays, provider names and the sending facility; include it in the privacy review."
 
 - id: R-042
   title: An agent re-plan adds a changing step the operator never saw
