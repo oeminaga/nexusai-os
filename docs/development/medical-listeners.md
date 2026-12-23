@@ -367,7 +367,8 @@ room = status A700H, and the sender keeps its copy). Tested in QEMU with
 the store and a compare of the same object. Sending a stored object again
 needs room for a second copy while the two are compared. On a board the SD
 card's write speed is likely the limit, not the network; not measured there.
-The other listeners keep their message limits: HL7 4 MB, 11073 64 KB (the
+The other listeners keep their message limits: HL7 4 MB
+(a longer message is refused with AR "Message too large"), 11073 64 KB (the
 protocol's own), a FHIR request 16 KB, a gRPC request 4 KB.
 
 ## DICOM worklist

@@ -378,6 +378,47 @@ def suite_mllp(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> S
         except (OSError, ssl.SSLError) as exc:
             payload, detail = b"", str(exc)
         suite.check(f"1 MiB message {i}/3 is answered", b"|BIG" in payload, detail or repr(payload[:80]))
+
+    # 2026-12-22: a message right behind another one was lost unanswered.
+    def frame(ctrl: str, pad: int = 0) -> bytes:
+        text = f"MSH|^~\\&|E2E|LAB|NX|WARD|20261222||ZZZ^Z01|{ctrl}|P|2.5\rNTE|1||{'A' * pad}\r"
+        return bytes([MLLP_SB]) + text.encode("ascii") + bytes([MLLP_EB, MLLP_CR])
+
+    for name, pads in (
+        ("3 messages in one write", [0] * 3),
+        ("500 small messages without waiting", [0] * 500),
+        ("a 1 MiB message with 2 small ones behind it", [1 << 20, 0, 0]),
+    ):
+        sent = [f"Q{len(pads)}N{i}" for i in range(len(pads))]
+        got: list[str] = []
+        detail = ""
+        try:
+            with connect(host, port, make_ctx(cert, key)) as tls:
+                tls.sendall(b"".join(frame(c, n) for c, n in zip(sent, pads)))
+                buf = b""
+                while len(got) < len(sent):
+                    chunk = tls.recv(65_536)
+                    if not chunk:
+                        break
+                    *acks, buf = (buf + chunk).split(bytes([MLLP_EB, MLLP_CR]))
+                    got += [a.split(b"\rMSA|", 1)[-1].split(b"|")[1].strip().decode("ascii") for a in acks]
+        except (OSError, ssl.SSLError, IndexError) as exc:
+            detail = str(exc)
+        suite.check(f"{name}: all answered, in order", got == sent, f"{len(got)} of {len(sent)} {detail}")
+
+    # 2026-12-22: a message over the 4 MiB limit got no answer at all.
+    try:
+        with connect(host, port, make_ctx(cert, key)) as tls:
+            tls.settimeout(60)
+            tls.sendall(frame("HUGE", 5 << 20) + frame("AFTER"))
+            buf = b""
+            while buf.count(bytes([MLLP_EB, MLLP_CR])) < 2 and (chunk := tls.recv(65_536)):
+                buf += chunk
+        refused, after = buf.find(b"MSA|AR|HUGE|Message too large"), buf.find(b"|AFTER")
+        suite.check("5 MiB message: AR / Message too large", refused >= 0, repr(buf[:160]))
+        suite.check("the message behind it is answered on the same connection", after > refused >= 0)
+    except (OSError, ssl.SSLError) as exc:
+        suite.check("5 MiB message exchange completed", False, str(exc))
     return suite
 
 

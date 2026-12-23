@@ -54,6 +54,10 @@ pub const MLLP_CR: u8 = 0x0D;
 /// Oversized frames are rejected to prevent memory exhaustion.
 pub const MLLP_MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
+/// What is kept of a message over that size: enough for its MSH segment, so
+/// that the refusal can name the message.
+const MLLP_HEAD_BYTES: usize = 1024;
+
 // ─── Errors ──────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,9 +275,14 @@ pub fn build_ack(p: &AckParams<'_>) -> Result<Vec<u8>, MllpError> {
 pub struct MllpDecoder {
     buf: Vec<u8>,
     in_msg: bool, // true after SB seen, before EB+CR
-    /// `buf[..scanned]` starts no EB+CR pair: `take_message` resumes here
-    /// instead of rescanning a large message from byte 0 on every feed.
-    scanned: usize,
+    /// Length of the complete message at the start of `buf`, found while its
+    /// bytes arrive.  What follows its EB+CR belongs to later messages.
+    ready: Option<usize>,
+    /// The message is over `MLLP_MAX_MESSAGE_BYTES`: `buf` keeps its first
+    /// `MLLP_HEAD_BYTES`, the rest is dropped as it arrives.
+    too_large: bool,
+    /// The byte before, in the message being received.
+    prev: u8,
 }
 
 impl MllpDecoder {
@@ -284,7 +293,9 @@ impl MllpDecoder {
         MllpDecoder {
             buf: Vec::new(),
             in_msg: false,
-            scanned: 0,
+            ready: None,
+            too_large: false,
+            prev: 0,
         }
     }
 
@@ -299,12 +310,13 @@ impl MllpDecoder {
     ///   close the offending TCP connection without leaking state.
     /// - `Ok(())` otherwise (including when bytes are dropped because they
     ///   precede the next SB or because the in-progress frame exceeds
-    ///   `MLLP_MAX_MESSAGE_BYTES`, which triggers a soft reset).
+    ///   `MLLP_MAX_MESSAGE_BYTES`; see `take_too_large`).
     ///
     /// The 4 MiB hard limit is enforced *separately* from allocator
     /// pressure: even if the allocator has plenty of room, an oversized
     /// MLLP frame is dropped to bound per-connection memory in slow-loris
-    /// scenarios.
+    /// scenarios.  Bytes behind a complete message do not count towards it:
+    /// they are kept, so a caller must not feed while `has_message()`.
     pub fn feed(&mut self, data: &[u8]) -> Result<(), MllpError> {
         for &b in data {
             if !self.in_msg {
@@ -313,6 +325,11 @@ impl MllpDecoder {
                     self.clear_buf();
                 }
                 // discard bytes before SB
+            } else if self.too_large && self.ready.is_none() {
+                if b == MLLP_CR && self.prev == MLLP_EB {
+                    self.ready = Some(self.buf.len());
+                }
+                self.prev = b;
             } else {
                 // Reserve BEFORE push so we never panic on OOM. The 4 MiB cap
                 // below is a separate hard limit independent of allocator
@@ -325,13 +342,21 @@ impl MllpDecoder {
                     return Err(MllpError::Oom);
                 }
                 self.buf.push(b);
+                if self.ready.is_some() {
+                    continue; // sorted out when the message is taken
+                }
+                if b == MLLP_CR && self.prev == MLLP_EB {
+                    self.ready = Some(self.buf.len() - 2);
+                }
+                self.prev = b;
                 // Safety valve — bound per-connection memory regardless of
                 // heap headroom. A slow-loris peer could otherwise grow
                 // `buf` to 4 MiB per connection.
                 if self.buf.len() > MLLP_MAX_MESSAGE_BYTES + 2 {
-                    // Malformed oversized message — soft reset.
-                    self.in_msg = false;
-                    self.clear_buf();
+                    self.too_large = true;
+                    self.buf.truncate(MLLP_HEAD_BYTES);
+                    self.buf.shrink_to_fit();
+                    self.ready = self.ready.map(|_| MLLP_HEAD_BYTES);
                 }
             }
         }
@@ -343,32 +368,48 @@ impl MllpDecoder {
     /// Returns `Some(payload)` if a complete message has been assembled,
     /// `None` if still waiting for more data.
     pub fn take_message(&mut self) -> Option<Vec<u8>> {
-        // Look for EB + CR in buf. We use `checked_sub(1)` so the loop bound
-        // is self-documenting and immune to underflow even if the early
-        // length-2 guard above is ever weakened.
-        if self.buf.len() < 2 {
+        if self.too_large {
             return None;
         }
-        let end = match self.buf.len().checked_sub(1) {
-            Some(e) => e,
-            None => return None,
-        };
-        for i in self.scanned..end {
-            if self.buf[i] == MLLP_EB && self.buf[i + 1] == MLLP_CR {
-                // payload is buf[0..i]
-                let msg: Vec<u8> = self.buf[..i].to_vec();
-                self.clear_buf();
-                self.in_msg = false;
-                return Some(msg);
-            }
+        self.take_ready(2)
+    }
+
+    /// The first bytes of a message over `MLLP_MAX_MESSAGE_BYTES`, once all
+    /// of it has arrived.  The caller refuses it (2026-12-22: it used to
+    /// disappear, and the sender waited for an answer that never came).
+    pub fn take_too_large(&mut self) -> Option<Vec<u8>> {
+        if !self.too_large {
+            return None;
         }
-        self.scanned = end;
-        None
+        self.take_ready(0)
+    }
+
+    /// `terminator` = EB+CR bytes held in `buf` behind the message.
+    fn take_ready(&mut self, terminator: usize) -> Option<Vec<u8>> {
+        let end = self.ready?;
+        // Bytes behind the message: the next one, or the start of it
+        // (2026-12-22: they were thrown away with the message).
+        let rest = self.buf.split_off(end + terminator);
+        let mut msg = core::mem::take(&mut self.buf);
+        msg.truncate(end);
+        self.reset();
+        // `rest` is at most what one read of the caller brought.  Out of
+        // memory resets the decoder; the sender then gets no answer for the
+        // next message and repeats it.
+        let _ = self.feed(&rest);
+        Some(msg)
+    }
+
+    /// A complete message waits for `take_message` or `take_too_large`.
+    pub fn has_message(&self) -> bool {
+        self.ready.is_some()
     }
 
     fn clear_buf(&mut self) {
         self.buf.clear();
-        self.scanned = 0;
+        self.ready = None;
+        self.too_large = false;
+        self.prev = 0;
     }
 
     /// Reset decoder state (e.g., after connection close).
@@ -448,28 +489,6 @@ mod tests {
         assert_eq!(consumed, framed.len());
     }
 
-    // 2026-12-22: `take_message` searched the whole buffer again on every
-    // feed, so a 4 MiB message cost seconds and stalled the service loop.
-    #[test]
-    fn decoder_searches_each_byte_once() {
-        let mut dec = MllpDecoder::new();
-        dec.feed(&[MLLP_SB]).expect("feed SB");
-        let mut fed = 0;
-        for _ in 0..64 {
-            dec.feed(&[b'A'; 1024]).expect("feed");
-            fed += 1024;
-            assert!(dec.take_message().is_none());
-            // Only the last byte is looked at again: it may be an EB whose
-            // CR has not arrived.
-            assert_eq!(dec.scanned, fed - 1);
-        }
-        dec.feed(&[MLLP_EB]).expect("feed EB");
-        assert!(dec.take_message().is_none());
-        dec.feed(&[MLLP_CR]).expect("feed CR");
-        assert_eq!(dec.take_message().expect("message").len(), fed);
-        assert_eq!(dec.scanned, 0);
-    }
-
     #[test]
     fn decoder_restarts_the_search_with_every_message() {
         let long = [b'L'; 300];
@@ -490,15 +509,92 @@ mod tests {
         dec.reset();
         dec.feed(&mllp_wrap(b"S").expect("wrap")).expect("feed");
         assert_eq!(dec.take_message().as_deref(), Some(&b"S"[..]));
-        // And after an oversized message was dropped.
+        // And after a reset in the middle of an oversized message.
         dec.feed(&[MLLP_SB]).expect("feed SB");
         let chunk = [b'X'; 65_536];
         for _ in 0..=(MLLP_MAX_MESSAGE_BYTES / chunk.len()) {
             dec.feed(&chunk).expect("feed");
             assert!(dec.take_message().is_none());
         }
+        assert!(dec.take_too_large().is_none()); // its end has not arrived
+        dec.reset();
         dec.feed(&mllp_wrap(b"S").expect("wrap")).expect("feed");
         assert_eq!(dec.take_message().as_deref(), Some(&b"S"[..]));
+    }
+
+    // 2026-12-22: `take_message` cleared the buffer, and with it whatever had
+    // arrived behind the message: the next one was lost without an answer.
+    #[test]
+    fn messages_in_one_read_are_all_delivered() {
+        let bodies = [&b"ONE"[..], b"", b"THREE", b"FOUR"];
+        let mut wire = Vec::new();
+        for body in bodies {
+            wire.extend(mllp_wrap(body).expect("wrap"));
+            wire.extend_from_slice(b"\r\n"); // between frames: dropped
+        }
+        // Every way to cut the stream into two reads, and byte by byte.
+        for cut in 0..=wire.len() {
+            for step in [wire.len(), 1] {
+                let mut dec = MllpDecoder::new();
+                let mut got = Vec::new();
+                for part in [&wire[..cut], &wire[cut..]] {
+                    for piece in part.chunks(step) {
+                        dec.feed(piece).expect("feed");
+                        while let Some(m) = dec.take_message() {
+                            got.push(m);
+                        }
+                    }
+                }
+                assert_eq!(got, bodies, "cut {cut} step {step}");
+            }
+        }
+    }
+
+    // 2026-12-22: a message over the limit was dropped without a word.
+    #[test]
+    fn a_message_over_the_limit_is_reported_and_the_next_one_kept() {
+        // One byte over, two over (the end falls on the limit check), many.
+        for over in [1, 2, 3, 100_000] {
+            let mut wire = alloc::vec![MLLP_SB];
+            wire.extend_from_slice(b"MSH|big|");
+            wire.resize(1 + MLLP_MAX_MESSAGE_BYTES + over, b'A');
+            // An EB or a CR alone does not end it.
+            wire[MLLP_MAX_MESSAGE_BYTES - 5] = MLLP_EB;
+            wire[MLLP_MAX_MESSAGE_BYTES - 3] = MLLP_CR;
+            wire.extend_from_slice(&[MLLP_EB, MLLP_CR]);
+            wire.extend(mllp_wrap(b"NEXT").expect("wrap"));
+            for step in [wire.len(), 65_536, 1] {
+                let mut dec = MllpDecoder::new();
+                let mut heads = 0;
+                let mut got = Vec::new();
+                for piece in wire.chunks(step) {
+                    dec.feed(piece).expect("feed");
+                    if let Some(head) = dec.take_too_large() {
+                        assert!(head.starts_with(b"MSH|big|"));
+                        assert_eq!(head.len(), MLLP_HEAD_BYTES);
+                        heads += 1;
+                    }
+                    got.extend(dec.take_message());
+                    assert!(dec.too_large || dec.buf.len() <= MLLP_MAX_MESSAGE_BYTES + 2);
+                }
+                assert_eq!(heads, 1, "over {over} step {step}");
+                assert_eq!(got, [b"NEXT"], "over {over} step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_of_the_largest_size_keeps_the_one_behind_it() {
+        let mut wire = mllp_wrap(&alloc::vec![b'A'; MLLP_MAX_MESSAGE_BYTES]).expect("wrap");
+        wire.extend(mllp_wrap(b"NEXT").expect("wrap"));
+        let mut dec = MllpDecoder::new();
+        dec.feed(&wire).expect("feed");
+        assert_eq!(
+            dec.take_message().map(|m| m.len()),
+            Some(MLLP_MAX_MESSAGE_BYTES)
+        );
+        assert_eq!(dec.take_message().as_deref(), Some(&b"NEXT"[..]));
+        assert!(dec.take_message().is_none());
     }
 
     #[test]

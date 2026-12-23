@@ -19,6 +19,7 @@ What it proves (design: docs/superpowers/specs/
   4. a 60 KiB script message arrives intact (split across TLS records)
   5. nobody takes the message: AE "Receiver busy" after the hold; a script
      stopped with Ctrl-C mid-hold gives the same
+  5b. three messages sent without waiting: the script gets all, each is AA
   6. a client without a certificate never reaches the script
   7. IEEE 11073: one PRST APDU is delivered; the RORS is unchanged
   8. DICOM: open() attaches, nothing to read, send is refused
@@ -103,6 +104,21 @@ print('MS hold ready')
 time.sleep(14)
 ch.close()
 print('MS hold done')
+"""
+
+MS_THREE = """\
+import mllp, time
+ch = mllp.open()
+print('MS three ready')
+time.sleep(1)
+ids = []
+for _ in range(3):
+    m = ch.recv(timeout=20)
+    ids.append(str(m.data.split(b'|')[9], 'ascii') if m else 'none')
+    time.sleep(0.5)
+print('MS three got=' + ','.join(ids))
+time.sleep(1)
+ch.close()
 """
 
 MS_NONE = """\
@@ -279,6 +295,7 @@ def main() -> int:
             ("/var/ms_open.py", MS_OPEN),
             ("/var/ms_echo.py", MS_ECHO),
             ("/var/ms_hold.py", MS_HOLD),
+            ("/var/ms_three.py", MS_THREE),
             ("/var/ms_none.py", MS_NONE),
             ("/var/ms_phd.py", MS_PHD),
             ("/var/ms_dicom.py", MS_DICOM),
@@ -395,6 +412,22 @@ def main() -> int:
             tls.sendall(framed(HOST_HL7))
             ack = read_frame(tls, 15)
         suite.check("after the script ended the listener answers AA again", b"MSA|AA" in ack, repr(ack[:120]))
+
+        print("== medstream: 5b three messages without waiting ==")
+        m = g.mark()
+        g.send("python run /var/ms_three.py")
+        g.wait("MS three ready", 60, m)
+        ids = ["T1", "T2", "T3"]
+        with mllp_conn() as tls:
+            tls.sendall(b"".join(framed(HOST_HL7.replace(b"|C1|", b"|%s|" % i.encode())) for i in ids))
+            tls.settimeout(20)
+            acks = b""
+            while acks.count(bytes([EB, CR])) < 3 and (chunk := tls.recv(16384)):
+                acks += chunk
+        out = g.wait("MS three got=", 30, m)
+        suite.check("the script got all three, in order", "MS three got=T1,T2,T3" in out, out[-200:])
+        at = [acks.find(b"MSA|AA|" + i.encode()) for i in ids]
+        suite.check("each was answered AA, in order", -1 not in at and at == sorted(at), repr(acks[-160:]))
 
         print("== medstream: 6 client without a certificate ==")
         m = g.mark()

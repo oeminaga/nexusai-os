@@ -105,8 +105,10 @@
 //     interaction log: the records live in `RECORDS` (RAM) and are shown
 //     only by `medical hl7 census|orders|results` on the local console.
 //   - MLLP is lock-step per the HL7 MLLP spec (one outstanding message per
-//     connection), so at most one ACK is queued per connection in compliant
-//     operation; the TLS tx queue can never be overrun by ACK traffic alone.
+//     connection), but senders exist that do not wait.  Every message is
+//     answered, in order (2026-12-22): one is taken only while its ACK fits
+//     the TLS tx queue, and nothing more is read from a connection while a
+//     complete message waits, so the sender is held by its TCP window.
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG};
 use crate::kernel::crypto::crc32;
@@ -149,7 +151,8 @@ const ACK_TEXT_PARSE_ERROR: &str = "Message parse error";
 /// an original-mode sender retries.
 const ACK_TEXT_BUSY: &str = "Receiver busy";
 /// 2026-12-06: a reader is attached and the message exceeds
-/// `med_chan::MLLP_RECV_MAX`.  Sent with AR (permanent) so the sender does
+/// `med_chan::MLLP_RECV_MAX`; since 2026-12-22 also any message over
+/// `mllp::MLLP_MAX_MESSAGE_BYTES`.  Sent with AR (permanent) so the sender does
 /// not retry forever.
 const ACK_TEXT_TOO_LARGE: &str = "Message too large";
 
@@ -614,6 +617,10 @@ unsafe fn service_conn(s: &mut MllpdServerState, ci: usize) {
 
         let mut app_buf = [0u8; 1024];
         loop {
+            // A message `drain_frames` could not take yet: read no further.
+            if s.conns[ci].decoder.has_message() {
+                break;
+            }
             let n = s.conns[ci].tls.read_app_data(&mut app_buf);
             if n == 0 {
                 break;
@@ -667,7 +674,15 @@ unsafe fn service_conn(s: &mut MllpdServerState, ci: usize) {
 ///
 /// Returns false only when the connection was torn down internally (ACK
 /// framing OOM) and the caller must stop touching the slot.
-unsafe fn handle_mllp_frame(s: &mut MllpdServerState, ci: usize, frame: &[u8]) -> bool {
+///
+/// `too_large`: over the decoder's 4 MiB limit, `frame` is only its first
+/// bytes (the MSH segment); refused with AR whoever is listening.
+unsafe fn handle_mllp_frame(
+    s: &mut MllpdServerState,
+    ci: usize,
+    frame: &[u8],
+    too_large: bool,
+) -> bool {
     let tick = metrics::uptime_ticks();
 
     // `parsed` must outlive the &str borrows taken from its fields below —
@@ -757,6 +772,12 @@ unsafe fn handle_mllp_frame(s: &mut MllpdServerState, ci: usize, frame: &[u8]) -
         !s.conns[ci].gate.may_send(),
         med_chan::MLLP_RECV_MAX,
     );
+
+    let plan = if too_large {
+        med_chan::MllpPlan::RefuseTooLarge
+    } else {
+        plan
+    };
 
     match plan {
         med_chan::MllpPlan::AckNow => {
@@ -1043,17 +1064,25 @@ unsafe fn framed_ack(
 }
 
 /// Take every complete frame the decoder holds — but none while a message
-/// is held for a reader (2026-12-06): MLLP is lock-step, so a compliant
-/// peer sends nothing more until it has its ACK; a non-compliant one waits
-/// in the decoder (4 MiB cap) and is neither delivered early nor lost.
+/// is held for a reader (2026-12-06), and none whose ACK would not fit the
+/// TLS tx queue (overflow ends the session).  A sender that does not wait
+/// for its ACK finds its next message neither delivered early nor lost.
 /// Returns false when the connection was closed inside.
 unsafe fn drain_frames(s: &mut MllpdServerState, ci: usize) -> bool {
     // `out.is_idle()`: see STREAM INTEGRITY in `service_conn`.
-    while !s.conns[ci].hold.is_pending() && s.conns[ci].out.is_idle() {
-        let Some(frame) = s.conns[ci].decoder.take_message() else {
+    while !s.conns[ci].hold.is_pending()
+        && s.conns[ci].out.is_idle()
+        && s.conns[ci].tls.tx_space() >= ACK_TX_RESERVE
+    {
+        let decoder = &mut s.conns[ci].decoder;
+        let (frame, too_large) = if let Some(m) = decoder.take_message() {
+            (m, false)
+        } else if let Some(head) = decoder.take_too_large() {
+            (head, true)
+        } else {
             break;
         };
-        if !handle_mllp_frame(s, ci, &frame) {
+        if !handle_mllp_frame(s, ci, &frame, too_large) {
             return false;
         }
     }
