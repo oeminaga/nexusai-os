@@ -127,12 +127,10 @@ pub struct Config {
 /// where members could vote again (fuzz-nightly 2026-12-23).
 pub const TERM_MAX: u64 = 1 << 63;
 
-/// How far above its own term a member follows a message.  A member that was
-/// away for years is still within it (one election per second for 136 years).
-/// Without it one frame naming `TERM_MAX` ended elections for good, because
-/// the term is stored; now that takes 2^31 frames.  The price: after such
-/// an attack a member with a blank store (term 0) may be too far behind to
-/// follow the group until the others' stored state is reset too.
+/// How far one message can raise a member's term.  A term further ahead is
+/// followed in steps of this size.  Without it one frame naming `TERM_MAX`
+/// ended elections for good, because the term is stored; now that takes 2^31
+/// frames (security review 2026-12-23).
 pub const TERM_JUMP_MAX: u64 = 1 << 32;
 
 /// What must survive a restart: a member that forgets its vote can vote
@@ -187,23 +185,32 @@ pub enum Msg {
 }
 
 impl Msg {
-    /// Could a correct member have sent this to a member at `own` term?  The
-    /// term is within both limits, and an entry is never newer than the
-    /// leader that sends it (a restart would find such a log damaged).
-    pub(crate) fn plausible(&self, own: u64) -> bool {
-        let limit = own.saturating_add(TERM_JUMP_MAX).min(TERM_MAX);
+    pub(crate) fn term(&self) -> u64 {
         match *self {
             Msg::Heartbeat { term, .. }
             | Msg::HeartbeatAck { term, .. }
             | Msg::VoteReq { term, .. }
             | Msg::VoteAck { term, .. }
-            | Msg::AppendAck { term, .. } => term <= limit,
+            | Msg::Append { term, .. }
+            | Msg::AppendAck { term, .. } => term,
+        }
+    }
+
+    /// Could a correct member have sent this?  Its term is within the limit,
+    /// and an entry is never newer than the leader that sends it (a restart
+    /// would find such a log damaged).
+    pub(crate) fn plausible(&self) -> bool {
+        if self.term() > TERM_MAX {
+            return false;
+        }
+        match *self {
             Msg::Append {
                 term,
                 prev_term,
-                entry,
+                entry: Some(e),
                 ..
-            } => term <= limit && entry.is_none_or(|e| prev_term <= e.term && e.term <= term),
+            } => prev_term <= e.term && e.term <= term,
+            _ => true,
         }
     }
 }

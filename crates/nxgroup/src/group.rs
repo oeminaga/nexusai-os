@@ -733,10 +733,22 @@ impl Group {
             return;
         }
         let Some(i) = self.idx(from) else { return };
-        if !msg.plausible(self.term) {
+        if !msg.plausible() {
             return;
         }
         self.heard_at[i] = Some(now);
+        let near = self.term.saturating_add(crate::TERM_JUMP_MAX);
+        if msg.term() > near {
+            // Too far ahead to follow in one step.  Move up by the limit,
+            // with no vote and no ownership, and drop the rest: a member
+            // with a blank store catches up over the next messages.
+            if matches!(msg, Msg::Heartbeat { .. } | Msg::Append { .. }) {
+                // A leader is alive: no manual takeover beside it.
+                self.leader_heard_at = Some(now);
+            }
+            self.adopt_term(near, now, out);
+            return;
+        }
         match msg {
             Msg::Heartbeat { term, stamp, .. } => {
                 if term < self.term {
