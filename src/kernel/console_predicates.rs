@@ -1860,3 +1860,243 @@ pub fn held_ask_answer(ask: &HeldAsk, reply: &[u8]) -> HeldAnswer {
         }
     }
 }
+
+/// The first word as `verb`: equal in any case, one edit away (`wif`,
+/// `wiffi`), or the same letters swapped (`wfii`).  Not two arbitrary
+/// edits: `will connect to the network` is a sentence, not `wifi`.
+pub fn near_secret_verb(word: &[u8], verb: &[u8]) -> bool {
+    if equals_ascii_case(word, verb) || bounded_edit_distance_ascii(word, verb, 1).is_some() {
+        return true;
+    }
+    if word.len() != verb.len() || bounded_edit_distance_ascii(word, verb, 2).is_none() {
+        return false;
+    }
+    let mut a: alloc::vec::Vec<u8> = word.iter().map(u8::to_ascii_lowercase).collect();
+    let mut b: alloc::vec::Vec<u8> = verb.iter().map(u8::to_ascii_lowercase).collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
+/// `llm remote` words that take an API key.  Used to recognise a mistyped
+/// one; whether a line is KEPT is decided by `LLM_REMOTE_PUBLIC_VERBS`.
+pub const LLM_REMOTE_KEY_VERBS: &[&[u8]] = &[
+    b"configure",
+    b"set",
+    b"key",
+    b"apikey",
+    b"api-key",
+    b"anthropic",
+    b"claude",
+    b"gemini",
+    b"google",
+    b"compatible",
+    b"openai-compatible",
+];
+
+/// `llm remote` words that never take a key: the only ones whose line may
+/// reach history, the audit hash or a text log.  A new `llm remote` verb is
+/// private until it is listed here.
+pub const LLM_REMOTE_PUBLIC_VERBS: &[&[u8]] = &[
+    b"status",
+    b"list",
+    b"models",
+    b"model",
+    b"select",
+    b"deployment",
+    b"host",
+    b"address",
+    b"endpoint",
+    b"test",
+    b"ping",
+    b"diagnose",
+    b"streaming",
+    b"sse",
+];
+
+/// True for a word of `LLM_REMOTE_PUBLIC_VERBS`, in any case.
+pub fn llm_remote_verb_is_public(word: &[u8]) -> bool {
+    LLM_REMOTE_PUBLIC_VERBS
+        .iter()
+        .any(|v| equals_ascii_case(word, v))
+}
+
+/// True when `line` may carry a remote-model API key: `llm remote <verb>` or
+/// `nexusos-agent remote <verb>` anywhere in it (`watch llm remote ...`),
+/// unless the verb is a known public one.  Fails closed: the key-taking verbs
+/// were a deny list, so `claude`, `gemini` and `compatible` were added to the
+/// console without it and their keys reached the persisted history (security
+/// review 2026-12-22).  Too wide only costs a history entry.
+pub fn remote_model_line_is_private(line: &[u8]) -> bool {
+    let mut words = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty())
+        .peekable();
+    let mut prev: &[u8] = b"";
+    while let Some(word) = words.next() {
+        let prev_word = trim_ascii_punctuation(prev);
+        let family = near_secret_verb(prev_word, b"llm")
+            || bounded_edit_distance_ascii(prev_word, b"nexusos-agent", 2).is_some()
+            || equals_ascii_case(prev_word, b"agent");
+        if family && bounded_edit_distance_ascii(word, b"remote", 2).is_some() {
+            if let Some(verb) = words.peek() {
+                if !llm_remote_verb_is_public(verb) {
+                    return true;
+                }
+            }
+        }
+        prev = word;
+    }
+    false
+}
+
+/// True when `line` STARTS like a remote-model key command: a first word near
+/// `llm` or `nexusos-agent` (or `nexusos agent`), then `remote`, then
+/// anything but a public verb.  The console refuses such a line when the
+/// first word is no command, instead of handing it to a model as chat
+/// (security review 2026-12-22).  Narrower than
+/// `remote_model_line_is_private` on purpose: a sentence that only mentions
+/// a remote model must still reach chat.
+pub fn starts_like_remote_key_command(line: &[u8]) -> bool {
+    let mut words = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty());
+    // A pasted prompt (`$`, `nexusai>`) or `sudo` before the command.
+    let Some(first) = words.find(|w| {
+        !matches!(w.last(), Some(b'$' | b'#' | b'>' | b'%')) && !equals_ascii_case(w, b"sudo")
+    }) else {
+        return false;
+    };
+    let first = trim_ascii_punctuation(first);
+    let mut second = words.next();
+    if bounded_edit_distance_ascii(first, b"nexusos", 1).is_some()
+        && second.is_some_and(|w| bounded_edit_distance_ascii(w, b"agent", 1).is_some())
+    {
+        second = words.next();
+    } else if !near_secret_verb(first, b"llm")
+        && bounded_edit_distance_ascii(first, b"nexusos-agent", 2).is_none()
+    {
+        return false;
+    }
+    second.is_some_and(|w| bounded_edit_distance_ascii(w, b"remote", 2).is_some())
+        && words
+            .next()
+            .is_some_and(|w| !llm_remote_verb_is_public(trim_ascii_punctuation(w)))
+}
+
+#[cfg(test)]
+mod remote_key_history_tests {
+    use super::*;
+
+    #[test]
+    fn mistyped_key_commands_never_reach_chat() {
+        for line in [
+            "nexusos-agnt remote key sk-test",
+            "nexusos agent remote key sk-test",
+            "lm remote newvendor sk-test",
+            "lm remote sk-test",
+            "llmm\tremot  newvendor sk-test",
+            "LM Remote Newvendor sk-test",
+            "lml remote newvendor sk-test",
+            "lml remote sk-test",
+            "$ llm remote claude sk-test",
+            "nexusai> llm remote key sk-test",
+            "sudo llm remote gemini sk-test",
+            "`llm remote key sk-test`",
+        ] {
+            assert!(starts_like_remote_key_command(line.as_bytes()), "{line}");
+            assert!(remote_model_line_is_private(line.as_bytes()), "{line}");
+        }
+        for line in [
+            "",
+            "lm remote",
+            "lm remote status",
+            "how do I set up a remote model",
+            "my llm remote connection fails",
+            "the agent remote control is broken",
+            "all remote sites are down",
+            "is the remote endpoint configured",
+            "remote key setup",
+        ] {
+            assert!(!starts_like_remote_key_command(line.as_bytes()), "{line}");
+        }
+        let src = include_str!("cli.rs");
+        let gate = src
+            .find("console_predicates::starts_like_remote_key_command(cmd)")
+            .expect("the console refuses these lines");
+        let chat = src[gate..].find("handle_console_chat(cmd, uart, state)");
+        assert!(chat.is_some(), "the refusal comes before the chat routes");
+        // Exact commands too: they skip the refusal, so the guided flow and
+        // the GUI question must let them through to the dispatcher.
+        for line in ["llm remote key sk-test", "nexusos-agent remote key sk-test"] {
+            assert!(starts_like_remote_key_command(line.as_bytes()), "{line}");
+        }
+        for route in [
+            "guided_agent.kind != GuidedToolKind::None",
+            "gui_unclear_pending.is_some()",
+        ] {
+            let at = gate + src[gate..].find(route).expect(route);
+            let next = src[at + route.len()..].trim_start();
+            assert!(next.starts_with("&& !carries_key"), "{route}");
+        }
+    }
+
+    #[test]
+    fn every_key_taking_form_is_private() {
+        for verb in LLM_REMOTE_KEY_VERBS {
+            let verb = core::str::from_utf8(verb).unwrap();
+            for line in [
+                format!("llm remote {verb} sk-test"),
+                format!("LLM Remote {} sk-test", verb.to_uppercase()),
+                format!("  llm\tremote   {verb}\tsk-test"),
+                format!("watch llm remote {verb} sk-test"),
+                format!("nexusos-agent remote {verb} sk-test"),
+                format!("lm remot {verb} sk-test"),
+            ] {
+                assert!(remote_model_line_is_private(line.as_bytes()), "{line}");
+            }
+        }
+        // Unknown or mistyped verbs, and a key pasted with no verb.
+        for line in [
+            "llm remote newvendor sk-test",
+            "llm remote cluade sk-test",
+            "llm remote sk-test",
+        ] {
+            assert!(remote_model_line_is_private(line.as_bytes()), "{line}");
+        }
+    }
+
+    #[test]
+    fn public_lines_stay_in_history() {
+        for verb in LLM_REMOTE_PUBLIC_VERBS {
+            let line = [b"llm remote ".as_slice(), verb, b" x"].concat();
+            assert!(!remote_model_line_is_private(&line));
+        }
+        for line in [
+            "llm remote",
+            "llm status",
+            "llm open selected",
+            "agent status",
+            "show remote key",
+        ] {
+            assert!(!remote_model_line_is_private(line.as_bytes()), "{line}");
+        }
+    }
+
+    /// Every verb the `llm remote` handler compares with is classified once.
+    #[test]
+    fn every_dispatched_verb_is_classified() {
+        let src = include_str!("cli.rs");
+        let mut seen = 0;
+        for part in src.split("remote_cmd == b\"").skip(1) {
+            let verb = part.split('"').next().unwrap().as_bytes();
+            let key = LLM_REMOTE_KEY_VERBS.contains(&verb);
+            assert!(key != llm_remote_verb_is_public(verb), "{verb:?}");
+            seen += 1;
+        }
+        assert!(seen >= 20, "the dispatcher moved: {seen}");
+        assert!(
+            src.contains("|| kernel::console_predicates::remote_model_line_is_private(command)")
+        );
+    }
+}

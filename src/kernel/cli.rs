@@ -7165,7 +7165,10 @@ fn line_is_signin_reply(state: &CliState) -> bool {
 /// persisted history whenever they were typed in another case or with a
 /// typo (security review 2026-12-17).
 fn should_store_history(command: &[u8]) -> bool {
-    if !should_store_history_exact(command) || near_secret_command(command).is_some() {
+    if !should_store_history_exact(command)
+        || near_secret_command(command).is_some()
+        || kernel::console_predicates::remote_model_line_is_private(command)
+    {
         return false;
     }
     let lower: alloc::vec::Vec<u8> = command.iter().map(u8::to_ascii_lowercase).collect();
@@ -7180,7 +7183,7 @@ fn should_store_history(command: &[u8]) -> bool {
 
 /// Secret-bearing verbs and the subcommands that carry the secret (for
 /// `llm` the `remote` family, whose third word is checked against
-/// `LLM_REMOTE_SECRET`).
+/// `console_predicates::LLM_REMOTE_KEY_VERBS`).
 const SECRET_VERBS: &[(&[u8], &[&[u8]])] = &[
     (b"wifi", &[b"connect", b"configure", b"enterprise"]),
     (b"web-search", &[b"configure", b"key"]),
@@ -7189,7 +7192,6 @@ const SECRET_VERBS: &[(&[u8], &[&[u8]])] = &[
     (b"llm", &[b"remote"]),
     (b"user", &[b"add", b"confirm", b"reset-password"]),
 ];
-const LLM_REMOTE_SECRET: &[&[u8]] = &[b"configure", b"set", b"key", b"apikey", b"api-key"];
 
 /// A line that LOOKS like a secret-bearing command - verb and subcommand
 /// (for `llm remote` also the third word) each in any case or within the
@@ -7199,7 +7201,9 @@ const LLM_REMOTE_SECRET: &[&[u8]] = &[b"configure", b"set", b"key", b"apikey", b
 /// persisted history and, as chat, a model (security review 2026-12-17).
 /// Returns the verb words for a message that names no argument.
 fn near_secret_command(line: &[u8]) -> Option<(&'static [u8], &'static [u8])> {
-    use kernel::console_predicates::exact_or_fuzzy_token;
+    use kernel::console_predicates::{
+        exact_or_fuzzy_token, llm_remote_verb_is_public, near_secret_verb, LLM_REMOTE_KEY_VERBS,
+    };
     let t = trim_spaces(line);
     let (w1, r1) = split_once_space(t);
     let (w2, r2) = split_once_space(trim_spaces(r1));
@@ -7221,31 +7225,16 @@ fn near_secret_command(line: &[u8]) -> Option<(&'static [u8], &'static [u8])> {
         };
         if *verb == b"llm" {
             let (w3, r3) = split_once_space(trim_spaces(r2));
-            if exact_or_fuzzy_token(w3, LLM_REMOTE_SECRET).is_none() || trim_spaces(r3).is_empty() {
+            if llm_remote_verb_is_public(w3)
+                || exact_or_fuzzy_token(w3, LLM_REMOTE_KEY_VERBS).is_none()
+                || trim_spaces(r3).is_empty()
+            {
                 continue;
             }
         }
         return Some((verb, sub));
     }
     None
-}
-
-/// The first word as `verb`: equal in any case, one edit away (`wif`,
-/// `wiffi`), or the same letters swapped (`wfii`).  Not two arbitrary
-/// edits: `will connect to the network` is a sentence, not `wifi`.
-fn near_secret_verb(word: &[u8], verb: &[u8]) -> bool {
-    use kernel::console_predicates::bounded_edit_distance_ascii;
-    if equals_ascii_case(word, verb) || bounded_edit_distance_ascii(word, verb, 1).is_some() {
-        return true;
-    }
-    if word.len() != verb.len() || bounded_edit_distance_ascii(word, verb, 2).is_none() {
-        return false;
-    }
-    let mut a: alloc::vec::Vec<u8> = word.iter().map(u8::to_ascii_lowercase).collect();
-    let mut b: alloc::vec::Vec<u8> = verb.iter().map(u8::to_ascii_lowercase).collect();
-    a.sort_unstable();
-    b.sort_unstable();
-    a == b
 }
 
 /// The rules themselves, on the line as given (see `should_store_history`).
@@ -7340,11 +7329,7 @@ fn should_store_history_exact(command: &[u8]) -> bool {
         let (subcmd, rest) = split_once_space(trim_spaces(args));
         if subcmd == b"remote" {
             let (remote_cmd, _) = split_once_space(trim_spaces(rest));
-            return remote_cmd != b"configure"
-                && remote_cmd != b"set"
-                && remote_cmd != b"key"
-                && remote_cmd != b"apikey"
-                && remote_cmd != b"api-key";
+            return !kernel::console_predicates::LLM_REMOTE_KEY_VERBS.contains(&remote_cmd);
         }
     }
 
@@ -75590,7 +75575,27 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
             return;
         }
     }
+    // The same for a mistyped first word with a provider name the console does
+    // not know (`lm remote newvendor <key>`, `nexusos-agnt remote key <key>`):
+    // no command, so it went on as chat, to a cloud model when one is
+    // selected.  Refused even when the typo could be corrected: several chat
+    // routes are tried before the correction.  Security review 2026-12-22.
+    if kernel::console_predicates::starts_like_remote_key_command(cmd)
+        && !is_known_command_name(split_once_space(trim_spaces(cmd)).0)
+    {
+        uart.write_line(
+            "console: not run and not sent to chat - this looks like `llm remote ...` with a secret; type the command exactly",
+        );
+        return;
+    }
+    // A key-carrying line is never the answer to a pending question: a guided
+    // flow would hand even an exact `llm remote key <key>` to chat (security
+    // review 2026-12-22).  `spell_reply` and `held_ask_reply` need no gate:
+    // they take yes / no, or leave a known command alone.
+    let carries_key = near_secret_command(cmd).is_some()
+        || kernel::console_predicates::starts_like_remote_key_command(cmd);
     if state.guided_agent.kind != GuidedToolKind::None
+        && !carries_key
         && !kernel::console_predicates::guided_flow_yields_to(cmd)
         && !kernel::fs::salvage_rules::mentions_salvage(cmd)
     {
@@ -75600,7 +75605,7 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     if state.spell_pending.is_some() && spell_reply(cmd, uart, state) {
         return;
     }
-    if state.gui_unclear_pending.is_some() && gui_unclear_reply(cmd, uart, state) {
+    if state.gui_unclear_pending.is_some() && !carries_key && gui_unclear_reply(cmd, uart, state) {
         return;
     }
     if state.held_ask.is_some() && held_ask_reply(cmd, uart, state) {
