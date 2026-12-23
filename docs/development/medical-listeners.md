@@ -264,10 +264,15 @@ decode from Python, and everything on a board.
 ## 7. Open decisions
 
 These need the product owner, not more code: a real canonical URL for the
-FHIR profile (it is a URN today), whether received HL7 is ever forwarded,
+FHIR profile (it is a URN today),
 whether C-MOVE or C-GET is wanted (both send patient data out), and
 checking the 11073 codes marked unverified in the source against the
 standard text.
+
+Decided by the owner on 2026-12-23 for HL7 over MLLP: kept records stay in
+memory only and are gone after a restart; received messages are not forwarded
+to other systems; a message type that is not processed is answered `AA`
+"Message type not processed", not `AR`.
 
 ## Patient data over FHIR (US Core shaped)
 
