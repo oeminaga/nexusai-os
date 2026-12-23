@@ -70,8 +70,9 @@ fuzz_target!(|data: &[u8]| {
                 )
             };
             let mut store = hl7_store::Store::new();
-            let _ = store.apply_once(t.clone(), key(), 1);
-            let _ = store.apply_once(t, key(), 2);
+            let from = hl7_msg::source(data, None);
+            let _ = store.apply_once(t.clone(), key(), 1, from.clone());
+            let _ = store.apply_once(t, key(), 2, from);
             for b in store.census() {
                 let _ = hl7_store::census_line(b, 3);
             }

@@ -34,18 +34,21 @@ use super::hl7_msg::{
     Specimen, Txt, Typed, Visit, ID_MAX,
 };
 
+// Four times larger since 2026-12-23 (64 / 64 / 256 before): five
+// result messages could push every earlier result out.  Records take heap only
+// as they arrive; `full_store_heap_is_bounded` holds the total under 4 MiB.
 /// Locations in the census.
-pub const CENSUS_MAX: usize = 64;
+pub const CENSUS_MAX: usize = 256;
 /// Rows in the order ring (one per ORC).
-pub const ORDERS_MAX: usize = 64;
+pub const ORDERS_MAX: usize = 256;
 /// Rows in the result ring (one per OBX).
-pub const RESULTS_MAX: usize = 256;
+pub const RESULTS_MAX: usize = 1024;
 
 /// Discharged stays kept (2026-12-22): a discharge used to erase the stay,
 /// so its end and disposition could never be read over FHIR.
-pub const LEFT_MAX: usize = 32;
+pub const LEFT_MAX: usize = 128;
 /// Specimens kept (one per report that names one).
-pub const SPECIMENS_MAX: usize = 64;
+pub const SPECIMENS_MAX: usize = 256;
 
 /// Recently applied messages remembered for duplicate detection.
 pub const SEEN_MAX: usize = 32;
@@ -204,6 +207,9 @@ pub struct Counters {
     pub oom: u32,
     /// Messages not applied again because their key was seen recently.
     pub duplicates: u32,
+    /// Messages of a type this device does not process: acknowledged, and
+    /// nothing of them kept.
+    pub not_processed: u32,
 }
 
 /// What one `apply` did (counts only).
@@ -268,6 +274,7 @@ impl Store {
                 results_dropped: 0,
                 oom: 0,
                 duplicates: 0,
+                not_processed: 0,
             },
             next_seq: 1,
         }
@@ -348,6 +355,11 @@ impl Store {
             }
         }
         Some(self.apply_from(t, now_ms, source))
+    }
+
+    /// A message whose type is not processed was acknowledged (2026-12-23).
+    pub fn note_not_processed(&mut self) {
+        self.counters.not_processed = self.counters.not_processed.saturating_add(1);
     }
 
     /// [`Store::apply_from`] with nothing known about the sender.
@@ -717,7 +729,7 @@ impl Store {
         let mut s = String::new();
         let _ = write!(
             s,
-            "census={beds}/{CENSUS_MAX} orders={orders}/{ORDERS_MAX} results={results}/{RESULTS_MAX} adt={} unplaced={} order_msgs={} result_msgs={} census_evicted={} orders_dropped={} results_dropped={} oom={} duplicates={}",
+            "census={beds}/{CENSUS_MAX} orders={orders}/{ORDERS_MAX} results={results}/{RESULTS_MAX} adt={} unplaced={} order_msgs={} result_msgs={} census_evicted={} orders_dropped={} results_dropped={} oom={} not_processed={} duplicates={}",
             c.adt,
             c.adt_unplaced,
             c.order_msgs,
@@ -726,6 +738,7 @@ impl Store {
             c.orders_dropped,
             c.results_dropped,
             c.oom,
+            c.not_processed,
             c.duplicates
         );
         s
@@ -974,19 +987,19 @@ mod tests {
         assert_eq!(last.order.placer.show(), format!("PL{}", ORDERS_MAX + 2));
         assert_eq!(last.patient.as_ref().unwrap().id.show(), "P");
 
-        // 5 messages of 60 OBX = 300 rows into a ring of 256.
+        // 18 messages of 60 OBX = 1080 rows into a ring of 1024.
         let obx: String = (0..60)
             .map(|k| format!("OBX|{k}|NM|C{k}^t||{k}|u\r"))
             .collect();
-        for i in 0..5 {
+        for i in 0..18 {
             let m = msg("ORU^R01", &format!("OBR|1|O{i}||S^svc\r{obx}"));
             assert_eq!(s.apply(m, 1000 + i).rows, 60);
         }
         assert_eq!(s.sizes().2, RESULTS_MAX);
-        assert_eq!(s.counters().results_dropped, 300 - RESULTS_MAX as u32);
-        assert_eq!(s.counters().result_rows, 300);
+        assert_eq!(s.counters().results_dropped, 1080 - RESULTS_MAX as u32);
+        assert_eq!(s.counters().result_rows, 1080);
         let newest = s.results().next_back().unwrap();
-        assert_eq!(newest.placer.show(), "O4");
+        assert_eq!(newest.placer.show(), "O17");
         assert_eq!(newest.obx.value.show(), "59");
         assert!(newest.patient.is_none());
     }
@@ -1116,7 +1129,7 @@ mod tests {
         );
         let line = s.status_line();
         assert!(
-            line.starts_with("census=1/64 orders=0/64 results=1/256 adt=1 "),
+            line.starts_with("census=1/256 orders=0/256 results=1/1024 adt=1 "),
             "{line}"
         );
         assert!(!line.contains("SECRET"));
@@ -1124,6 +1137,23 @@ mod tests {
         assert_eq!(s.clear(), 2);
         assert_eq!(s.sizes(), (0, 0, 0));
         assert_eq!(s.counters().adt, 1, "counters survive a clear");
+    }
+
+    #[test]
+    fn full_store_heap_is_bounded() {
+        use core::mem::size_of;
+        let bytes = (CENSUS_MAX + LEFT_MAX) * size_of::<Bed>()
+            + ORDERS_MAX * size_of::<OrderRow>()
+            + RESULTS_MAX * size_of::<ResultRow>()
+            + SPECIMENS_MAX * size_of::<SpecimenRow>();
+        eprintln!(
+            "store: {bytes} B (bed {} order {} result {} specimen {})",
+            size_of::<Bed>(),
+            size_of::<OrderRow>(),
+            size_of::<ResultRow>(),
+            size_of::<SpecimenRow>()
+        );
+        assert!(bytes < 4 * 1024 * 1024, "{bytes}");
     }
 
     #[test]

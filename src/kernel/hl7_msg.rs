@@ -40,8 +40,10 @@ use alloc::vec::Vec;
 
 // ── Caps (every one is a documented limit; change the docs with them) ───────
 
+// Segment, group and OBX caps are four times larger since 2026-12-23: a long
+// report sent as one OBX per line was refused AR at 65 lines.
 /// Segments in one message of a processed type (MSH included).
-pub const MAX_SEGMENTS: usize = 256;
+pub const MAX_SEGMENTS: usize = 1024;
 /// Fields in one segment this module reads (PID, PV1, EVN, ORC, OBR, OBX).
 pub const MAX_FIELDS: usize = 128;
 /// Repetitions in a repeating field this module reads (PID-3, PID-5, OBX-8).
@@ -49,9 +51,9 @@ pub const MAX_REPS: usize = 16;
 /// Patient identifiers kept from PID-3 (the first non-empty ones).
 pub const KEEP_IDS: usize = 4;
 /// ORC groups in an order message / OBR groups in a result message.
-pub const MAX_ORDERS: usize = 16;
+pub const MAX_ORDERS: usize = 64;
 /// OBX segments in one result message (all OBR groups together).
-pub const MAX_OBX: usize = 64;
+pub const MAX_OBX: usize = 256;
 
 /// Identifier (PID-3.1, PV1-19.1, ORC-2/3, OBR-2/3).
 pub const ID_MAX: usize = 64;

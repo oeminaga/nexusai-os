@@ -3581,6 +3581,63 @@ mod tests {
         )
     }
 
+    /// Every kept result can be read, page by page, from a full store.
+    #[test]
+    fn a_full_store_is_read_whole() {
+        use super::super::hl7_store::{ORDERS_MAX, RESULTS_MAX};
+        let mut s = Store::new();
+        let mut take = |mtype: &str, rest: String| {
+            let m = format!("MSH|^~\\&|A|F|||20261223||{mtype}|C|P|2.5\r{rest}");
+            s.apply(
+                super::super::hl7_msg::parse(m.as_bytes())
+                    .expect("parse")
+                    .expect("typed"),
+                1,
+            );
+        };
+        for i in 0..ORDERS_MAX {
+            take(
+                "ORM^O01",
+                format!("PID|1||P{i}^^^H^MR\rORC|NW|O{i}\rOBR|1|O{i}||2345-7^Glucose^LN\r"),
+            );
+        }
+        for i in 0..RESULTS_MAX {
+            take("ORU^R01", format!("PID|1||P{}^^^H^MR\rOBR|1|||2345-7^Glucose^LN\rOBX|1|NM|2345-7^Glucose^LN||{i}|mg/dL|||||F\r", i % 256));
+        }
+        let mut url = String::from("/fhir/Observation?category=laboratory");
+        let mut ids = std::collections::BTreeSet::new();
+        let t = std::time::Instant::now();
+        let mut pages = 0;
+        loop {
+            let (st, b, _) = get(&url, &s);
+            assert_eq!(st, Status::Ok);
+            pages += 1;
+            for e in entries(&b) {
+                let id = e.get("id").and_then(Value::as_str);
+                ids.insert(id.expect("id").to_string());
+            }
+            let next = b
+                .get("link")
+                .and_then(Value::as_arr)
+                .unwrap_or_default()
+                .iter()
+                .find_map(|l| {
+                    (l.get("relation").and_then(Value::as_str) == Some("next")).then(|| {
+                        l.get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                });
+            match next {
+                Some(n) => url = n,
+                None => break,
+            }
+        }
+        eprintln!("full store: {pages} pages in {:?}", t.elapsed());
+        assert_eq!(ids.len(), RESULTS_MAX);
+    }
+
     fn entries(v: &Value) -> Vec<&Value> {
         v.get("entry")
             .and_then(Value::as_arr)

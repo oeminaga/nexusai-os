@@ -216,14 +216,13 @@ keep records of its own. See the module pages in `docs/python_api/`.
 | What | Host tests | QEMU |
 |---|---|---|
 | FHIR profile, `$validate`, capability statement | `kernel_unit_tests` (`fhir_`) | `test-medical-e2e` |
-| HL7 typed parser, store, duplicates per certificate | `kernel_unit_tests` (`hl7`) | ORU in `test-medical-e2e`; ADT, ORM, repeat, AE and the views in the recording |
+| HL7 typed parser, store, duplicates per certificate | `kernel_unit_tests` (`hl7`) | every processed type, AE, AR, unprocessed types and full lists in `test-medical-e2e` (suite `hl7types`); repeat and the views in the recording |
 | DICOM Part 10, C-FIND matching, image decode | `dicom_file_tests` | C-STORE, C-FIND and the 0124H refusal in `test-medical-e2e` |
 | 11073 decode and store | `kernel_unit_tests` (`ieee11073_obs`) | compact report in `test-medical-e2e`; the view in the recording |
 | Python functions of section 5 | record format only (`rec_fmt`) | the recording (`make record-medical-listeners`) |
 | Script channels (`open()`) | `medical_gui_tests` (`med_chan`) | `test-medstream` |
 
-Not tested anywhere on a kernel: the AR answers of the HL7 listener, ADT
-events other than A01, standard-format (non-compact) 11073 reports, image
+Not tested anywhere on a kernel: standard-format (non-compact) 11073 reports, image
 decode from Python, and everything on a board.
 
 ## 7. Open decisions
@@ -398,7 +397,7 @@ What the sender states about a person is served as sent: addresses,
 telecoms, race and ethnicity (OMB codes only), language, death, a former
 name, and the providers of a stay or an order. A field that is too long or
 not understood is left out; it never causes the message to be refused.
-A discharged stay is kept as a `finished` Encounter (the last 32) until the
+A discharged stay is kept as a `finished` Encounter (the last 128) until the
 device restarts or an operator clears the store. All of it is patient data
 in memory only.
 

@@ -439,6 +439,153 @@ def mllp_send(host: str, port: int, ctx: ssl.SSLContext, message: bytes) -> byte
     return reply[1:-2] if len(reply) >= 4 else b""
 
 
+def suite_hl7_types(
+    host: str, fhir_port: int, mllp_port: int, cert: pathlib.Path, key: pathlib.Path
+) -> Suite:
+    """Every processed HL7 message type against the running kernel, its effect
+    read back over FHIR; then the refusals and a full store (2026-12-23).
+    Runs last: it pushes the earlier suites' records out.  Synthetic data."""
+    suite = Suite("HL7 types")
+    print(f"== HL7 message types suite (ports {mllp_port} -> {fhir_port}) ==")
+    ctx = make_ctx(cert, key)
+    run = os.urandom(3).hex().upper()
+    mrn, visit, seq = f"T{run}", f"V{run}", 0
+
+    def send(tls, mtype: str, body: str) -> str:
+        """One message on an open session; the ACK's MSA segment."""
+        nonlocal seq
+        seq += 1
+        msg = f"MSH|^~\\&|TYPES|LAB|NX|WARD|20261223||{mtype}|{run}{seq}|P|2.5.1\r{body}"
+        tls.sendall(bytes([MLLP_SB]) + msg.encode("ascii") + bytes([MLLP_EB, MLLP_CR]))
+        buf = b""
+        while not buf.endswith(bytes([MLLP_EB, MLLP_CR])):
+            chunk = tls.recv(4096)
+            if not chunk:
+                raise OSError("closed without an ACK")
+            buf += chunk
+        msa = next((x for x in buf[1:-2].decode("ascii").split("\r") if x.startswith("MSA|")), "")
+        return msa if f"|{run}{seq}" in msa else f"wrong control id: {msa}"
+
+    def search(path: str) -> tuple[int, list]:
+        doc = http_json(fhir_get(host, fhir_port, path, ctx)[1]) or {}
+        return doc.get("total", -1), [
+            e["resource"] for e in doc.get("entry", []) if e.get("search", {}).get("mode") == "match"
+        ]
+
+    def pid(family: str = "Typetest") -> str:
+        return f"PID|1||{mrn}^^^E2EHOSP^MR||{family}^Synthetic||19700101|F\r"
+
+    def pv1(cls: str, place: str) -> str:
+        return f"PV1|1|{cls}|{place}{'|' * 16}{visit}\r"
+
+    ok = "MSA|AA|"
+    try:
+        with connect(host, mllp_port, ctx) as tls:
+            tls.settimeout(60)
+            first = send(tls, "ADT^A04", pid() + pv1("O", "ER^1^A"))
+            _, pats = search(f"/fhir/Patient?identifier={mrn}")
+            suite.check("ADT^A04 registers the patient", first.startswith(ok) and len(pats) == 1, first)
+            if not pats:
+                return suite
+            who = pats[0]["id"]
+
+            # event, class, place, family name -> status, class, room (None = no stay)
+            steps = [
+                ("A04", "O", "ER^1^A", "Typetest", ("in-progress", "AMB", "ER")),
+                ("A06", "I", "ER^1^A", "Typetest", ("in-progress", "IMP", "ER")),
+                ("A07", "O", "ER^1^A", "Typetest", ("in-progress", "AMB", "ER")),
+                ("A01", "I", "ICU^1^A", "Typetest", ("in-progress", "IMP", "ICU")),
+                ("A02", "I", "WARD^2^B", "Typetest", ("in-progress", "IMP", "WARD")),
+                ("A12", "I", "ICU^1^A", "Typetest", ("in-progress", "IMP", "ICU")),
+                ("A08", "I", "ICU^1^A", "Renamed", ("in-progress", "IMP", "ICU")),
+                ("A03", "I", "ICU^1^A", "Renamed", ("finished", "IMP", "ICU")),
+                ("A13", "I", "ICU^1^A", "Renamed", ("in-progress", "IMP", "ICU")),
+                ("A11", "I", "ICU^1^A", "Renamed", None),
+            ]
+            for event, cls, place, family, want in steps:
+                msa = send(tls, f"ADT^{event}", f"EVN|{event}|20261223\r" + pid(family) + pv1(cls, place))
+                _, encs = search(f"/fhir/Encounter?patient={who}")
+                got = [
+                    (e["status"], e["class"]["code"], e["location"][0]["location"]["display"].split("/")[0].split(" ")[0])
+                    for e in encs
+                ]
+                suite.check(
+                    f"ADT^{event}: AA and the stay is {want or 'gone'}",
+                    msa.startswith(ok) and got == ([want] if want else []),
+                    f"{msa} {got}",
+                )
+                if event == "A08":
+                    _, pats = search(f"/fhir/Patient?identifier={mrn}")
+                    names = [p["name"][0]["family"] for p in pats]
+                    suite.check("ADT^A08: the new name is served", names == ["Renamed"], repr(names))
+
+            for n, mtype in enumerate(("ORM^O01", "OML^O21", "OMG^O19", "OMI^O23"), 1):
+                msa = send(
+                    tls, mtype, pid() + f"ORC|NW|PL{run}{n}\rOBR|1|PL{run}{n}||2345-7^Glucose^LN\r"
+                )
+                total, _ = search(f"/fhir/ServiceRequest?patient={who}")
+                suite.check(f"{mtype}: AA and the order is served", msa.startswith(ok) and total == n, f"{msa} {total}")
+            for n, mtype in enumerate(("ORU^R01", "ORU^R30", "ORU^R31", "ORU^R32"), 1):
+                msa = send(
+                    tls, mtype, pid() + f"OBR|1|||2345-7^Glucose^LN\rOBX|1|NM|2345-7^Glucose^LN||{n}.5|mmol/L|||||F\r"
+                )
+                total, obs = search(f"/fhir/Observation?patient={who}")
+                values = sorted(o["valueQuantity"]["value"] for o in obs)
+                suite.check(
+                    f"{mtype}: AA and the value is served",
+                    msa.startswith(ok) and values == [i + 0.5 for i in range(1, n + 1)],
+                    f"{msa} {values}",
+                )
+
+            for mtype in ("ADT^A05", "SIU^S12"):
+                msa = send(tls, mtype, pid() + pv1("I", "ICU^9^Z"))
+                total, _ = search(f"/fhir/Encounter?patient={who}")
+                suite.check(
+                    f"{mtype}: AA says it was not processed, nothing is kept",
+                    msa.startswith(ok) and "Message type not processed" in msa and total == 0,
+                    f"{msa} {total}",
+                )
+            obx = "OBX|1|NM|2345-7^Glucose^LN||1|mmol/L|||||F\r"
+            obr = "OBR|1|||2345-7^Glucose^LN\r"
+            for name, body, want in (
+                ("no OBR", pid() + obx, "MSA|AE|"),
+                ("257 OBX", pid() + obr + obx * 257, "MSA|AR|"),
+            ):
+                msa = send(tls, "ORU^R01", body)
+                total, _ = search(f"/fhir/Observation?patient={who}")
+                suite.check(f"ORU^R01 with {name}: {want[4:6]}, nothing is kept", msa.startswith(want) and total == 4, f"{msa} {total}")
+
+            # Fill every list past its end: 260 beds, 320 orders, 1280 results.
+            t0, bad = time.monotonic(), []
+            batch = [
+                ("ADT^A01", f"PID|1||F{run}{i}^^^E2EHOSP^MR||Fill^F{i}\rPV1|1|I|FILL^{i}^A\r") for i in range(260)
+            ]
+            batch += [
+                ("ORM^O01", pid() + "".join(f"ORC|NW|F{m}N{i}\rOBR|1|F{m}N{i}||2345-7^Glucose^LN\r" for i in range(64)))
+                for m in range(5)
+            ]
+            batch += [("ORU^R01", pid() + obr + obx * 256)] * 5
+            for mtype, body in batch:
+                msa = send(tls, mtype, body)
+                if not msa.startswith(ok):
+                    bad.append(msa)
+            suite.check(f"{len(batch)} messages that overfill the lists: all AA", not bad, repr(bad[:2]))
+            print(f"  (filled in {time.monotonic() - t0:.1f} s)")
+        for path, want in (
+            ("/fhir/Encounter?status=in-progress", 256),
+            ("/fhir/ServiceRequest", 256),
+            (f"/fhir/Observation?patient={who}", 1024),
+        ):
+            t0 = time.monotonic()
+            total, _ = search(path)
+            took = time.monotonic() - t0
+            suite.check(f"{path.split('?')[0]}: the newest {want} are kept and served", total == want, f"{total}")
+            print(f"  (answered in {took:.1f} s)")
+    except (OSError, ssl.SSLError, KeyError, IndexError) as exc:
+        suite.check("HL7 types exchange completed", False, f"{type(exc).__name__} {exc}")
+    return suite
+
+
 def http_json(raw: bytes):
     """The JSON body of an HTTP response, or None."""
     import json
@@ -1984,7 +2131,7 @@ def main() -> int:
         default=None,
         help="provisioned device certificate to verify the server against (KEYS-5)",
     )
-    parser.add_argument("--suites", default="fhir,mllp,fhirdata,dicom,ieee11073,grpc")
+    parser.add_argument("--suites", default="fhir,mllp,fhirdata,dicom,ieee11073,grpc,hl7types")
     parser.add_argument("--ssh-banner-port", type=int, default=0)
     parser.add_argument("--ssh-preauth-port", type=int, default=0)
     args = parser.parse_args()
@@ -2017,6 +2164,7 @@ def main() -> int:
         ),
         "dicom": lambda: suite_dicom(args.host, args.dicom_port, client_cert, client_key),
         "ieee11073": lambda: suite_ieee11073(args.host, args.phd_port, client_cert, client_key),
+        "hl7types": lambda: suite_hl7_types(args.host, args.fhir_port, args.mllp_port, client_cert, client_key),
         "grpc": lambda: suite_grpc(args.host, args.grpc_port, client_cert, client_key),
     }
     selected = [s.strip() for s in args.suites.split(",") if s.strip()]

@@ -78,8 +78,10 @@
 //     that connection's decoder.
 //   - TYPED PROCESSING (2026-12-12; pure leaves `hl7_msg` + `hl7_store`).
 //     Applies only when parse_msh is OK and NO reader is attached, and only
-//     to MSH-9 = ADT^A01/A02/A03/A04/A08/A11/A13, ORM^O01, OML^O21, ORU^R01.
-//     Every other message type: the first rule, unchanged (AA).  With a
+//     to the MSH-9 types `hl7_msg::Kind` names (ADT^A01/A02/A03/A04/A06/A07/
+//     A08/A11/A12/A13, ORM^O01, OML^O21, OMG^O19, OMI^O23, ORU^R01/R30/R31/
+//     R32).  Every other message type: AA with MSA-3 = fixed "Message type
+//     not processed", nothing kept, counted (`not_processed=`).  With a
 //     reader attached the script owns the message and the channel rules
 //     above run byte for byte as before — nothing is typed, nothing is kept.
 //       · typed parse OK → the record goes into the in-RAM census / order /
@@ -145,6 +147,9 @@ const MLLPD_SENDING_FACILITY: &str = "NEXUSAI";
 /// Fixed, audit-approved MSA-3 texts.  NEVER replace with parser detail or
 /// payload-derived strings (see mllp::AckParams PHI warning).
 const ACK_TEXT_ACCEPT: &str = "Message accepted";
+/// AA for a message type the device does not process: the sender learns that
+/// nothing was kept (2026-12-23; it read "Message accepted" before).
+const ACK_TEXT_NOT_PROCESSED: &str = "Message type not processed";
 const ACK_TEXT_PARSE_ERROR: &str = "Message parse error";
 /// 2026-12-06 (message channels): a reader is attached but did not take the
 /// message within `med_chan::ACK_HOLD_MS`, or closed first.  Sent with AE so
@@ -794,7 +799,15 @@ unsafe fn handle_mllp_frame(
             let mut typed: Option<hl7_msg::Typed> = None;
             if parse_ok && !reader {
                 match hl7_msg::parse(frame) {
-                    Ok(t) => typed = t,
+                    Ok(Some(t)) => typed = Some(t),
+                    Ok(None) => {
+                        // Still AA: AR can make an interface engine stop
+                        // the whole queue.  The text and the count say it.
+                        ack_text = ACK_TEXT_NOT_PROCESSED;
+                        if let Some(mut r) = RECORDS.try_lock() {
+                            r.note_not_processed();
+                        }
+                    }
                     Err(e) => {
                         let (class, text) = e.ack();
                         ack_text = text;

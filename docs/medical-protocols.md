@@ -521,11 +521,12 @@ These message types are then read in full (typed processing, pure code in
 | `ORU^R01`, `ORU^R30`, `ORU^R31`, `ORU^R32` | PID if present; per OBR: OBR-2, -3, -4, -7, -25; per OBX: OBX-2, -3, -5, -6, -7, -8, -11, -14 | one result row per OBX |
 
 Every other message type or trigger event (including other ADT events) is
-answered `AA` "Message accepted" after the MSH parse and nothing is kept.
+answered `AA` "Message type not processed" after the MSH parse and nothing is
+kept.
 
 A06, A07, A12, `OMG^O19`, `OMI^O23` and the point-of-care ORU events were
 added on 2026-12-13. Each reuses the parser and store rules of a type that
-was already processed. They are host-tested only.
+was already processed. All types run in QEMU in `make test-medical-e2e`.
 
 Required content.  ADT: a PID and a PV1 segment (EVN is optional).  Order: at
 least one ORC with ORC-1.  Result: at least one OBR, no OBX before the first
@@ -540,13 +541,13 @@ Limits per message:
 
 | Limit | Value |
 |---|---|
-| Segments | 256 |
+| Segments | 1024 |
 | Fields in a segment that is read | 128 |
 | Repetitions in PID-3, PID-5, OBX-8 | 16 |
 | Patient identifiers kept from PID-3 | first 4 |
 | PID segments | 1 |
-| ORC groups (order) / OBR groups (result) | 16 |
-| OBX segments | 64 |
+| ORC groups (order) / OBR groups (result) | 64 |
+| OBX segments | 256 |
 | Identifier | 64 bytes |
 | Assigning authority | 32 bytes |
 | Name part (family, given) | 64 bytes |
@@ -568,7 +569,8 @@ MSA-3 is always one of these fixed texts, never text taken from the message.
 
 | MSA-1 | MSA-3 | When |
 |---|---|---|
-| `AA` | Message accepted | parsed (and, for a processed type, kept); also a repeated message (§5.8) |
+| `AA` | Message accepted | a processed type, parsed; also a repeated message (§5.8) |
+| `AA` | Message type not processed | the type is not one of §5.5; nothing is kept, and the message is counted (`not_processed=` in `medical hl7 status`) |
 | `AE` | Message parse error | the MSH segment cannot be parsed |
 | `AE` | Invalid encoding characters | processed type; MSH-2 is not 4 or 5 distinct punctuation characters |
 | `AE` | Required segment missing | processed type; see required content |
@@ -588,9 +590,9 @@ Kept in RAM only (`kernel::hl7_store`):
 
 | List | Size | Updated by | When full |
 |---|---|---|---|
-| Census | 64 locations | ADT | the location updated longest ago is dropped |
-| Orders | 64 rows (one per ORC) | ORM^O01, OML^O21, OMG^O19, OMI^O23 | the oldest row is dropped |
-| Results | 256 rows (one per OBX) | ORU^R01, ORU^R30/R31/R32 | the oldest row is dropped |
+| Census | 256 locations | ADT | the location updated longest ago is dropped |
+| Orders | 256 rows (one per ORC) | ORM^O01, OML^O21, OMG^O19, OMI^O23 | the oldest row is dropped |
+| Results | 1024 rows (one per OBX) | ORU^R01, ORU^R30/R31/R32 | the oldest row is dropped |
 
 Census rules.  The patient is identified by the first PID-3 identifier and
 its assigning authority.  A03 (discharge) and A11 (cancel admit) remove the

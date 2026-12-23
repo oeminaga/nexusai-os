@@ -63,16 +63,18 @@ must not be overclaimed:
   write/update/delete routing, no terminology checks.
 - **HL7 v2 over MLLP/TLS (port 2575):** MSH is parsed with the declared
   delimiters and AA/AE/AR ACKs are returned. With no script attached,
-  ADT A01/A02/A03/A04/A08/A11/A13 update an in-RAM census (64 places)
-  and ORM^O01, OML^O21 and ORU^R01 go into in-RAM rings (64 orders, 256
-  results); a repeated control id is acknowledged and kept once. Nothing
+  ADT A01-A04, A06-A08 and A11-A13 update an in-RAM census (256 places)
+  and ORM^O01, OML^O21, OMG^O19, OMI^O23 and ORU^R01/R30/R31/R32 go into
+  in-RAM rings (256 orders, 1024 results); any other type is answered AA
+  "Message type not processed" and counted; a repeated control id is acknowledged and kept once. Nothing
   is persisted, nothing reaches the vitals bus or an alarm, and nothing
   is forwarded: there is no outbound MLLP client. The console views
   (`medical hl7 census|orders|results|clear`, sign-in required) ran in
   QEMU once, in the site recording (`make record-medical-listeners`,
   2026-12-12, lab-no-mfa build): one ADT^A01, one ORM^O01, a repeated
   ORU^R01, the AE for an ORU without OBR, the three read views and
-  `clear`. The other ADT events and the AR answers have host tests only.
+  `clear`. Every processed type, AE, AR and full lists run in QEMU in
+  `make test-medical-e2e` since 2026-12-23; board-untested.
   Device Python reads the same parser and, behind the `medstream` switch,
   the kept records (`hl7.parse`, `hl7.census|orders|results`).
   The duplicate check is per client certificate.

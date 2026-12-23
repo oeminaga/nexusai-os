@@ -1119,7 +1119,9 @@ Current release state: **release gate open**. See
     `DeviceDefinition.version` is a list of strings.  HL7: pure leaves
     `hl7_msg.rs` (typed ADT A01/A02/A03/A04/A08/A11/A13, ORM^O01, OML^O21,
     ORU^R01; declared delimiters; over-cap = AR, never truncation) and
-    `hl7_store.rs` (RAM-only census 64 / orders 64 / results 256, MSH-3 +
+    `hl7_store.rs` (RAM-only census 256 / orders 256 / results 1024 since
+    2026-12-23, 4x before; a type that is not processed = AA "Message type
+    not processed" + `not_processed=`, never a plain accept; MSH-3 +
     MSH-4 + MSH-10 duplicate ring of 32); applied in `mllpd.rs` only when
     NO script is attached; never the vitals bus, never an alarm, never
     forwarded (no outbound MLLP client exists).  The builders in `hl7.rs`
@@ -1191,7 +1193,7 @@ Current release state: **release gate open**. See
     change to `fhir_uscore.rs`.  Since 2026-12-22 also Practitioner /
     Organization (MSH-4) / Location / Specimen / Provenance
     (`_revinclude=Provenance:target`, only when MSH-4 and a time are known,
-    never guessed), 32 discharged stays, and `instantiates us-core-server`
+    never guessed), 128 discharged stays, and `instantiates us-core-server`
     (owner decision: a self-declaration although SMART App Launch is NOT
     offered and some must-support elements have no HL7 source - say both
     where the claim is written; never "certified" or "conformant").  New HL7
