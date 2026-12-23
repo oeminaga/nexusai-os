@@ -682,8 +682,9 @@ def build_sc_object(
     patient_id: str,
     study_date: str,
     instance_number: int,
+    side: int = 2,
 ) -> bytes:
-    """A synthetic 2x2 8-bit MONOCHROME2 Secondary Capture data set."""
+    """A synthetic square 8-bit MONOCHROME2 Secondary Capture data set."""
     us = lambda v: struct.pack("<H", v)  # noqa: E731
     head = dicom_ident(
         [
@@ -704,13 +705,13 @@ def build_sc_object(
     image = (
         dicom_el((0x0028, 0x0002), us(1))
         + dicom_el((0x0028, 0x0004), b"MONOCHROME2")
-        + dicom_el((0x0028, 0x0010), us(2))
-        + dicom_el((0x0028, 0x0011), us(2))
+        + dicom_el((0x0028, 0x0010), us(side))
+        + dicom_el((0x0028, 0x0011), us(side))
         + dicom_el((0x0028, 0x0100), us(8))
         + dicom_el((0x0028, 0x0101), us(8))
         + dicom_el((0x0028, 0x0102), us(7))
         + dicom_el((0x0028, 0x0103), us(0))
-        + dicom_el((0x7FE0, 0x0010), bytes([0, 85, 170, 255]))
+        + dicom_el((0x7FE0, 0x0010), bytes([0, 85, 170, 255]) * (side * side // 4))
     )
     return head + image
 
@@ -866,8 +867,10 @@ def dicom_cstore(
     dataset: bytes,
     split: bool = False,
     ctx: int = DICOM_CTX_STORE,
+    fragment: int = 0,
 ) -> tuple[int | None, int | None]:
-    """Send one C-STORE; returns (command field, status) of the response."""
+    """Send one C-STORE; returns (command field, status) of the response.
+    `fragment` > 0 cuts the data set into PDUs of that many data bytes."""
     command = dicom_command(
         [
             (0x0002, DICOM_SOP_SECONDARY_CAPTURE.encode("ascii")),
@@ -884,6 +887,14 @@ def dicom_cstore(
         cut = len(dataset) // 2
         tls.sendall(dicom_pdata(ctx, False, False, dataset[:cut]))
         tls.sendall(dicom_pdata(ctx, False, True, dataset[cut:]))
+    elif fragment:
+        # One write: the backlog this makes is what the check is about.
+        tls.sendall(
+            b"".join(
+                dicom_pdata(ctx, False, at + fragment >= len(dataset), dataset[at : at + fragment])
+                for at in range(0, len(dataset), fragment)
+            )
+        )
     else:
         tls.sendall(dicom_pdata(ctx, False, True, dataset))
     _, rsp, _ = reader.message()
@@ -1302,6 +1313,33 @@ def dicom_find_scope_check(suite: Suite, host: str, port: int, state: pathlib.Pa
         tls.sendall(A_RELEASE_RQ)
 
 
+def dicom_large_image_checks(
+    suite: Suite, host: str, port: int, cert: pathlib.Path, key: pathlib.Path
+) -> None:
+    """1 MiB images sent as fast as the link takes them.  65530 data bytes
+    fill a PDU of exactly the length the listener advertises (2026-12-22:
+    those were aborted, and a backlog could end the TLS session)."""
+    study = f"1.2.826.0.1.3680043.9.7433.8.{int.from_bytes(os.urandom(4), 'big')}"
+    for number, fragment in enumerate((16_000, 16_000, 16_000, 65_530, 65_530), 1):
+        inst = f"{study}.{number}"
+        dataset = build_sc_object(
+            inst, study, f"{study}.0", "BIG^SYNTHETIC", "BIG-1", "19990102", number, side=1024
+        )
+        name = f"1 MiB image {number}/5 in {fragment}-byte fragments → stored"
+        try:
+            with connect(host, port, make_ctx(cert, key)) as tls:
+                tls.sendall(build_associate_rq_store_find())
+                pdu_type, _ = read_pdu(tls)
+                if pdu_type != PDU_A_ASSOCIATE_AC:
+                    raise CheckFailed(f"association: PDU type 0x{pdu_type:02x}")
+                _, status = dicom_cstore(
+                    tls, DimseReader(tls), 1, inst, dataset, fragment=fragment
+                )
+                suite.check(name, status == DICOM_STATUS_SUCCESS, f"status {status}")
+        except (OSError, ssl.SSLError, CheckFailed, struct.error) as exc:
+            suite.check(name, False, str(exc))
+
+
 def suite_dicom(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> Suite:
     suite = Suite("DICOM SCP")
     print(f"== DICOM C-ECHO / C-STORE / C-FIND mTLS suite (port {port}) ==")
@@ -1365,6 +1403,7 @@ def suite_dicom(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> 
         #    the three query levels.
         dicom_store_find_checks(suite, host, port, cert, key)
         dicom_explicit_vr_check(suite, host, port, cert, key)
+        dicom_large_image_checks(suite, host, port, cert, key)
         dicom_find_scope_check(suite, host, port, cert.parent)
     except (OSError, ssl.SSLError, CheckFailed, struct.error) as exc:
         suite.check("DICOM exchange completed", False, str(exc))

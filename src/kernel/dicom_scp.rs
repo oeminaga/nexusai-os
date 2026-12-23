@@ -219,10 +219,20 @@ const IDLE_TIMEOUT_POLLS: u32 = 3000;
 /// (invalid-PDU-parameter-value).
 const SCP_MAX_PDU_LEN: u32 = 64 * 1024;
 
+/// Plaintext taken from TLS in one read.
+const APP_READ_CHUNK: usize = 1024;
+
 /// Hard cap on the per-conn TCP→PDU reassembly buffer: one maximal PDU plus
-/// its 6-byte header.  TLS rx_buf is 4096 B, so PDUs arrive incrementally
-/// and reassembly is streaming across reads.
-const RX_BUF_CAP: usize = SCP_MAX_PDU_LEN as usize + 6;
+/// its 6-byte header, plus one read.  A read is appended BEFORE complete PDUs
+/// are taken out, so the read that ends a maximal PDU may already hold the
+/// start of the next; without that room a peer using the length we advertise
+/// was aborted (QEMU, 2026-12-22).
+const RX_BUF_CAP: usize = SCP_MAX_PDU_LEN as usize + 6 + APP_READ_CHUNK;
+
+/// Unread plaintext above which no more ciphertext is fed to TLS.  One
+/// 512-byte feed completes at most one full record plus records that lie
+/// wholly inside it (same rule as mllpd.rs).
+const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
 
 /// Cap on one reassembled DIMSE command set.  Real C-STORE-RQ command sets
 /// are ~200 bytes; 16 KiB leaves generous headroom for private command
@@ -662,7 +672,10 @@ unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
 
     // ── RX pump: TCP → TLS record processor (feed_data reassembles records
     // across pops; see tls.rs note of 2026-09-13). ────────────────────────
-    while s.server.conns[tcp_idx].rx_available() > 0 {
+    // Stop while one more feed could still pass RX_HARD_CAP: a fast sender's
+    // backlog in the TCP ring ended the session with a fatal internal_error
+    // (QEMU, 2026-12-22).  The rest waits in the ring for the next poll.
+    while s.server.conns[tcp_idx].rx_available() > 0 && s.conns[ci].tls.rx_len <= RX_FEED_LIMIT {
         let mut buf = [0u8; 512];
         let n = s.server.conns[tcp_idx].rx_pop(&mut buf);
         if n > 0 {
@@ -800,7 +813,7 @@ unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
         && s.conns[ci].tls.client_cert_verified
         && !s.conns[ci].close_after_flush
     {
-        let mut app_buf = [0u8; 1024];
+        let mut app_buf = [0u8; APP_READ_CHUNK];
         loop {
             let n = s.conns[ci].tls.read_app_data(&mut app_buf);
             if n == 0 {
