@@ -935,6 +935,7 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         // it LEAVES the device, unlike a script taking a received message.
         37 if has(&["fhir/patient-data"]) => Some(("fhir-read", Dir::Out)),
         37 if has(&["dicom/worklist"]) => Some(("dicom-worklist", Dir::Out)),
+        37 if has(&["dicom/retrieve"]) => Some(("dicom-retrieve", Dir::Out)),
         37 => Some(("medstream", Dir::In)),
         // Redundancy group (39): leader changes, fences and peers lost or
         // back are exchanges with the other members of the group.

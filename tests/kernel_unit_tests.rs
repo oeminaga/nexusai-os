@@ -1886,9 +1886,9 @@ mod dicom_gap_tests {
 
     #[test]
     fn parse_associate_rq_caps_presentation_contexts() {
-        let proposals: Vec<PresContextProposal> = (0..9u8)
+        let proposals: Vec<PresContextProposal> = (0..129u16)
             .map(|i| PresContextProposal {
-                id: 2 * i + 1,
+                id: (2 * i + 1) as u8,
                 abstract_syntax: SOP_VERIFICATION,
                 transfer_syntaxes: &[TS_IMPLICIT_VR_LE],
             })
@@ -1901,7 +1901,7 @@ mod dicom_gap_tests {
         };
         let pdu = build_associate_rq(&params).unwrap();
         let (_t, body, _c) = decode_pdu(&pdu).unwrap();
-        // MAX_PARSED_PRES_CONTEXTS is 8 — the 9th context is a hard cap.
+        // Context ids are odd bytes: 128 is every one there is.
         assert!(matches!(
             parse_associate_rq(body),
             Err(DicomError::Oversize)

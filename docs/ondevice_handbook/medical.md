@@ -27,9 +27,9 @@ Feature-gated; the `medical-device` build bundle pulls in
 ## DICOM
 
 - Codec: C-ECHO/C-STORE/C-FIND request builders (SCU).
-- The SCP (11112, TLS) serves C-ECHO, Secondary Capture C-STORE (Part 10
-  files) and Study Root C-FIND (before 2026-12-12: no C-FIND/C-MOVE SCP);
-  no C-GET, C-MOVE or worklist.
+- The SCP (11112, TLS) serves C-ECHO, image C-STORE (Part 10 files)
+  and Study Root C-FIND; `medstream enable`: C-GET `dicom-get`, worklist `fhir`;
+  no C-MOVE.
 
 ## IEEE 11073
 

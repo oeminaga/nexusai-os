@@ -2547,7 +2547,10 @@ controls:
     scopes `DICOM_QUERY` and `FHIR_PATIENT_READ` (the query scope alone, granted for
     stored objects, does not widen to patient orders) and `medstream enable fhir`; with the switch off the query is
     refused 0124H with a Denied audit row, and every answered query writes one
-    `MED_STREAM` row `dicom/worklist` with the number of entries sent. Host-tested only.
+    `MED_STREAM` row `dicom/worklist` with the number of entries sent. Since 2026-12-23
+    DICOM C-GET (stored images sent to the client) takes the same two scopes and a
+    switch of its own (`medstream enable dicom-get`, off by default), and writes one `MED_STREAM` row `dicom/retrieve` with the number of objects
+    before the first one leaves. Both are QEMU-tested (`make test-dicom-toolkit`).
   frameworks:
     soc2: [CC6.1, CC6.6, CC7.2]
     iso_27001: [A.5.15, A.8.3, A.8.15]

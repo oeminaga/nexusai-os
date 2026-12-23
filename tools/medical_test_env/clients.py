@@ -877,6 +877,7 @@ DICOM_CTX_STORE = 1
 DICOM_CTX_FIND = 3
 DICOM_CTX_STORE_EXPLICIT = 5
 DICOM_CTX_STORE_J2K = 7
+DICOM_CTX_STORE_BIG_ENDIAN = 9
 
 T_SOP_CLASS = (0x0008, 0x0016)
 T_SOP_INSTANCE = (0x0008, 0x0018)
@@ -994,8 +995,9 @@ def build_associate_rq_store_find() -> bytes:
         + pres_ctx(
             DICOM_CTX_STORE_EXPLICIT, DICOM_SOP_SECONDARY_CAPTURE, DICOM_TS_EXPLICIT_VR_LE
         )
-        # Offered with JPEG 2000 only: the SCP must refuse this one.
+        # JPEG 2000 only is kept as it is (2026-12-23); big endian only is refused.
         + pres_ctx(DICOM_CTX_STORE_J2K, DICOM_SOP_SECONDARY_CAPTURE, "1.2.840.10008.1.2.4.90")
+        + pres_ctx(DICOM_CTX_STORE_BIG_ENDIAN, DICOM_SOP_SECONDARY_CAPTURE, "1.2.840.10008.1.2.2")
         + item(
             0x50,
             item(0x51, struct.pack(">I", 16384))
@@ -1255,9 +1257,15 @@ def dicom_store_find_checks(
         )
         j2k = ctxs.get(DICOM_CTX_STORE_J2K)
         suite.check(
-            "JPEG-2000-only storage context refused",
-            j2k is not None and j2k[0] != 0,
+            "JPEG-2000-only storage context accepted",
+            j2k == (0, "1.2.840.10008.1.2.4.90"),
             f"context {DICOM_CTX_STORE_J2K}: {j2k}",
+        )
+        big_endian = ctxs.get(DICOM_CTX_STORE_BIG_ENDIAN)
+        suite.check(
+            "big-endian-only storage context refused",
+            big_endian is not None and big_endian[0] != 0,
+            f"context {DICOM_CTX_STORE_BIG_ENDIAN}: {big_endian}",
         )
         suite.check(
             "AC user information: max PDU length (0x51) present",

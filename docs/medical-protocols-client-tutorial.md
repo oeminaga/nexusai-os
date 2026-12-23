@@ -345,7 +345,7 @@ public class MllpClient {
 ## 3. DICOM (TLS on TCP port 11112)
 
 NexusAI OS is the SCP (the server). A DICOM client (SCU) can verify the
-link, store Secondary Capture images and query what is stored.
+link, store images, query what is stored and fetch it.
 
 Read this first:
 
@@ -354,14 +354,14 @@ Read this first:
   plain-TCP mode and nothing listens on port 104.
 - **Access is the client certificate.** AE titles are not checked. A client
   that may store may query everything stored on the device.
-- **Services.** Verification (C-ECHO), Secondary Capture Image Storage
-  `1.2.840.10008.5.1.4.1.1.7` (C-STORE), Study Root Query/Retrieve - FIND
-  `1.2.840.10008.5.1.4.1.2.2.1` (C-FIND) and, since 2026-12-13, Modality
-  Worklist - FIND `1.2.840.10008.5.1.4.31`. C-ECHO and both FIND classes
-  only with Implicit VR Little Endian (`1.2.840.10008.1.2`). Storage also
-  with Explicit VR Little Endian, JPEG Baseline, lossless JPEG (Process 14)
-  and RLE Lossless. A context for any other SOP class (CT, MR, ...) or
-  transfer syntax (JPEG-LS, JPEG 2000) is rejected in the A-ASSOCIATE-AC.
+- **Services.** Verification (C-ECHO), storage of 34 image classes such as
+  CT, MR, ultrasound, X-ray and Secondary Capture (C-STORE), Study Root FIND
+  `1.2.840.10008.5.1.4.1.2.2.1` and GET `1.2.840.10008.5.1.4.1.2.2.3`, and
+  Modality Worklist FIND `1.2.840.10008.5.1.4.31`. Everything but storage only
+  with Implicit VR Little Endian (`1.2.840.10008.1.2`). Storage also with
+  Explicit VR Little Endian, JPEG Baseline, lossless JPEG (Process 14), RLE,
+  JPEG-LS and JPEG 2000. Any other class or transfer syntax is rejected in
+  the A-ASSOCIATE-AC. The lists are in `docs/medical-protocols.md` 7.1.
 - **C-FIND needs a scope.** The client certificate needs the `DICOM_QUERY`
   scope; without it the answer is 0124H. C-ECHO and C-STORE need none.
 - **Stored objects are never overwritten.** Sending the same bytes again
@@ -370,15 +370,17 @@ Read this first:
   data set must equal those in the C-STORE command (`0xA900` otherwise).
 - **C-FIND** answers at STUDY, SERIES and IMAGE level. PATIENT level is
   refused (`0xA900`). A key the device cannot match is ignored only when it
-  is empty; with a value the query is refused (`0xC001`). More than 64
-  matches are refused (`0xA700`) with no partial list. Keys, matching forms
+  is empty; with a value the query is refused (`0xC001`). Keys, matching forms
   and all status codes: `docs/medical-protocols.md` section 7.4.
-- **No retrieval.** C-GET and C-MOVE are not built. A stored file is read
-  on the device (`/rec/dicom/`), not fetched over DICOM.
+- **Retrieval is C-GET.** It needs the `DICOM_QUERY` and `FHIR_PATIENT_READ`
+  scopes and the operator switch `medstream enable dicom-get`; otherwise
+  0124H. Offer a storage context, with the SCP role, for each class and transfer
+  syntax you want back: objects are sent as they were stored, never
+  converted. C-MOVE is not built.
 - **Worklist.** The Modality Worklist is answered from the HL7 orders the
   device keeps. It needs the `DICOM_QUERY` and `FHIR_PATIENT_READ` scopes
-  and the operator switch `medstream enable fhir`; otherwise 0124H. Host-
-  tested only, not run against a modality or a DICOM toolkit
+  and the operator switch `medstream enable fhir`; otherwise 0124H. Tested
+  with pynetdicom in QEMU, not run against a modality
   (`docs/development/medical-listeners.md`, "DICOM worklist").
 - **A response can be late.** While the device runs a model inference a
   store or a query waits until it ends. Set the client's DIMSE timeout
@@ -513,10 +515,7 @@ toolkit with:
 
 - host port 11112, TLS 1.3, the device certificate as trust anchor, and the
   client certificate and key from section 6;
-- presentation contexts as listed above; Implicit VR Little Endian is the
-  only transfer syntax run against a kernel together with Explicit VR
-  Little Endian;
-- Secondary Capture objects;
+- presentation contexts as listed above;
 - Study Root C-FIND at STUDY, SERIES or IMAGE level, with only the keys of
   `docs/medical-protocols.md` section 7.4 carrying values.
 
@@ -528,6 +527,8 @@ toolkit with:
 library) and is what the QEMU test runs: association, C-ECHO, C-STORE with
 its refusals, C-FIND at all three levels with its refusals, release. Its
 checks are listed in `tools/medical_test_env/README.md`.
+`tools/medical_test_env/dicom_toolkit_e2e.py` (`make test-dicom-toolkit`)
+does the same with pynetdicom, including C-GET and the worklist.
 
 ---
 

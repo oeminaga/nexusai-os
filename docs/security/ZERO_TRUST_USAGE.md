@@ -123,8 +123,9 @@ also survives a reboot: a stored bundle refused at boot only because it is past
 The scope vocabulary is one list, `crates/nxcert-bundle/zt_scopes.json`
 (session bits 0-8, FHIR bits 16-18, `DICOM_QUERY` bit 19: C-FIND on the
 DICOM listener; C-ECHO and C-STORE need no scope; `FHIR_PATIENT_READ` bit 20:
-the patient-data FHIR routes, which also need the operator's
-`medstream enable fhir`). `make gen-zt-scopes` regenerates the
+the patient-data FHIR routes and, together with bit 19, the DICOM worklist
+and C-GET; C-GET also needs the operator's `medstream enable dicom-get`, the
+others `medstream enable fhir`). `make gen-zt-scopes` regenerates the
 certsvc table, `make lint-zt-scopes` fails on drift against the kernel
 `SCOPE_*` constants. The list is append-only: masks travel in signed bundles.
 

@@ -256,6 +256,11 @@ pub fn reader_attached(k: Kind) -> bool {
 /// channel lock.
 static FHIR_READ: AtomicBool = AtomicBool::new(false);
 
+/// DICOM C-GET: may stored images be sent to a remote client (2026-12-23)?
+/// Apart from `FHIR_READ` and off by default, so an update never widens what
+/// a site had allowed.
+static DICOM_GET: AtomicBool = AtomicBool::new(false);
+
 /// The vendor's signed permission for the agent to change the saved
 /// switches (with an Admin sign-in).  A file the device cannot make and an
 /// operator cannot forge: its detached NXSC signature must verify against
@@ -328,6 +333,18 @@ pub fn fhir_read_enabled() -> bool {
     FHIR_READ.load(Ordering::Relaxed)
 }
 
+#[must_use]
+pub fn dicom_get_enabled() -> bool {
+    DICOM_GET.load(Ordering::Relaxed)
+}
+
+/// Console only (`medstream enable|disable dicom-get`, after the Admin
+/// sign-in).
+pub fn set_dicom_get_enabled(on: bool) -> Result<(), &'static str> {
+    DICOM_GET.store(on, Ordering::Relaxed);
+    save_switches()
+}
+
 fn save_switches() -> Result<(), &'static str> {
     let text = {
         let c = CHANS.lock();
@@ -337,6 +354,7 @@ fn save_switches() -> Result<(), &'static str> {
             c[2].enabled,
             FHIR_READ.load(Ordering::Relaxed),
             AGENT_SITE_ALLOWS.load(Ordering::Relaxed),
+            DICOM_GET.load(Ordering::Relaxed),
         )
     };
     let _ = super::fs::create_dir_path("/etc");
@@ -382,7 +400,8 @@ pub fn boot_restore() {
         .and_then(|n| core::str::from_utf8(&buf[..n]).ok().map(String::from))
         .and_then(|t| med_chan::conf_parse(&t));
     load_agent_permission();
-    let (m, p, d, f, a) = saved.unwrap_or((false, false, false, false, false));
+    let (m, p, d, f, a, g) = saved.unwrap_or((false, false, false, false, false, false));
+    DICOM_GET.store(g, Ordering::Relaxed);
     FHIR_READ.store(f, Ordering::Relaxed);
     AGENT_SITE_ALLOWS.store(a, Ordering::Relaxed);
     let mut c = CHANS.lock();
@@ -431,6 +450,11 @@ pub fn status_lines() -> Vec<String> {
         "{:<10} {} remote reads of kept patient data (FHIR 8443, scope FHIR_PATIENT_READ)",
         "fhir",
         if fhir_read_enabled() { "on " } else { "off" }
+    ));
+    out.push(alloc::format!(
+        "{:<10} {} stored images sent to remote clients (DICOM C-GET 11112, scopes DICOM_QUERY + FHIR_PATIENT_READ)",
+        "dicom-get",
+        if dicom_get_enabled() { "on " } else { "off" }
     ));
     out.push(alloc::format!(
         "switches   changed by: an Admin at the local console{}",

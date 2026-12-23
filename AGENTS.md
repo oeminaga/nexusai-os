@@ -1086,8 +1086,8 @@ Current release state: **release gate open**. See
     HTTPS routes on 8443, feature `fhir-r4`), `hl7.rs` + `mllp.rs` +
     `mllpd.rs` (TLS/mTLS MLLP listener on 2575, AA/AE/AR ACK + built-in
     ADT/order/result records, feature `mllp`), `dicom.rs` + `dicom_scp.rs`
-    (TLS/mTLS DICOM SCP on 11112, C-ECHO + Secondary Capture C-STORE as
-    Part 10 + Study Root C-FIND, feature `dicom`),
+    (TLS/mTLS DICOM SCP on 11112, C-ECHO + image C-STORE as
+    Part 10 + Study Root C-FIND / C-GET, feature `dicom`),
     `ieee11073.rs` + `ieee11073d.rs` (TLS/mTLS 11073-20601 manager on
     11073, feature `ieee-11073`), `omop.rs`, `medimg.rs`.
     Script access (2026-12-06): `mllp.open()` / `ieee11073.open()` /
@@ -1140,15 +1140,25 @@ Current release state: **release gate open**. See
     `dicom_file`); stored names over 28 UID characters are
     `u-<24 hex of sha256>.dcm` (EFS2 32-byte components); a data set
     whose own SOP UIDs differ from the command set is refused A900H;
-    C-FIND walks `/rec/dicom` with no index, 64 matches, 4096 objects, and
+    C-FIND walks `/rec/dicom` with no index, 4096 objects, and
     needs `session::SCOPE_DICOM_QUERY` on the client certificate (0124H
     without it; storing needs no scope); the HL7 duplicate key starts with
     the sender's certificate, never MSH fields alone.
     `dicom_scp::poll` runs from every pump origin, so its file reads and
     writes are deferred unless `svc::listener_fs_legal()` (EFS2 has no
-    lock) - keep that gate on any new listener file access.  No C-GET, no
+    lock) - keep that gate on any new listener file access.  Since
+    2026-12-23 (QEMU-tested with pynetdicom, `make test-dicom-toolkit`; no
+    modality, no board): 34 image classes (`dicom::STORAGE_CLASSES`, a line
+    per class; images only), JPEG-LS / JPEG 2000 kept without a decoder
+    (`PixelCoding::KeptOnly`, `DC02`), matches sent in groups of 32 with no
+    cap, and Study Root C-GET (`handle_cget_rq` .. `finish_get`): same gate
+    as the worklist (both scopes) but its OWN switch, `medstream enable
+    dicom-get`, off by default (owner delegated the choice, same day), the client's
+    SCP role per class, an object only in its stored transfer syntax, count
+    audited `dicom/retrieve` BEFORE the first object leaves.  `out` is the
+    one outbound queue: nothing else may write while it is not idle.  No
     C-MOVE (outbound PHI: destination allow-list + outbound identity are
-    owner decisions).  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
+    owner decisions), no MPPS.  11073: `ieee11073_obs.rs` (pure: FLOAT/SFLOAT kept
     as mantissa/exponent, BCD time, fixed reports for standard configs
     400/700/800/1500/1700, variable reports, RAM store 8 agents x 32,
     24 h) fed by `ieee11073d.rs`; the kernel's own compact report is the
@@ -1244,8 +1254,8 @@ Current release state: **release gate open**. See
     `MED_STREAM` row `dicom/worklist` with a count (classified in
     `interaction_log::audit_mirror`).  `hl7_msg::Order` gained scheduling
     fields (OBR-18/19/20/24/36, ORC-7.4, TQ1-7, IPC, ZDS-1; positions per
-    IHE as read, unverified).  Host tests only, never run against a
-    modality or toolkit, no MPPS.  NOT built: JPEG-LS, JPEG 2000.
+    IHE as read, unverified).  Never run against a
+    modality, no MPPS.  NOT built: JPEG-LS / JPEG 2000 decoding.
     Python (same day): `_medchan.proto(op, data)` -> `kernel/med_py.rs`
     gives the shims the SAME parsers (`fhir.profile|validate|conforms`,
     `hl7.parse`, `dicom.info|stored|find|load_image`,
@@ -2267,6 +2277,9 @@ or link for a host target**, so testing is split into three layers:
                                  # stored up to 3840 of 4096 files, then 0xA700; duplicates still
                                  # answered, the device itself can still write, a removed file
                                  # gives its place back; not in test-qemu-ci
+   make test-dicom-toolkit       # DICOM listener vs pynetdicom: CT/MR/US in every stored syntax,
+                                 # 130 matches, cancel, C-GET byte for byte, worklist, refusals;
+                                 # pip install once; not in test-qemu-ci
    make test-medstream           # Python message channels on the medical listeners:
                                  # switch off refusal, Admin sign-in, held MLLP ACK,
                                  # reply + lock-step, 60 KiB send, "Receiver busy",

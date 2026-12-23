@@ -477,19 +477,30 @@ fn on_off(v: bool) -> &'static str {
 /// script channel, but it is the same operator decision - "may the records
 /// this device received leave it by this door" - so it lives in the same
 /// file and is changed by the same signed-in verb.
+/// `dicom-get` (2026-12-23) is the sixth: DICOM C-GET, stored images sent to
+/// a remote client.  Its own switch, so a site that allowed FHIR reads does
+/// not start to release images with an update.
 /// `agent` (2026-12-13) is the fifth: the SITE's half of letting the agent
 /// ask for a switch change (`medstream agent allow|deny`, a person's Admin
 /// sign-in at the local console).  The vendor's signed permission alone is
 /// not enough, so the holder of the config-signing key cannot turn the
 /// agent path on for a device without someone who can sign in on it.
 #[must_use]
-pub fn conf_render(mllp: bool, phd: bool, dicom: bool, fhir: bool, agent: bool) -> String {
+pub fn conf_render(
+    mllp: bool,
+    phd: bool,
+    dicom: bool,
+    fhir: bool,
+    agent: bool,
+    dicom_get: bool,
+) -> String {
     alloc::format!(
-        "mllp={}\nieee11073={}\ndicom={}\nfhir={}\nagent={}\nend\n",
+        "mllp={}\nieee11073={}\ndicom={}\nfhir={}\ndicom-get={}\nagent={}\nend\n",
         on_off(mllp),
         on_off(phd),
         on_off(dicom),
         on_off(fhir),
+        on_off(dicom_get),
         on_off(agent)
     )
 }
@@ -498,10 +509,10 @@ pub fn conf_render(mllp: bool, phd: bool, dicom: bool, fhir: bool, agent: bool) 
 /// ends with `end`.  A switch the file does not name stays off - so a file
 /// written before 2026-12-12 (three lines, no `fhir`) keeps its listeners
 /// and leaves remote FHIR reads off, and one written before 2026-12-13
-/// leaves the agent refused.
+/// leaves the agent refused; before 2026-12-23, C-GET.
 #[must_use]
-pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool)> {
-    let mut out = (false, false, false, false, false);
+pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool, bool)> {
+    let mut out = (false, false, false, false, false, false);
     let mut ended = false;
     for line in text.lines() {
         if ended {
@@ -523,6 +534,7 @@ pub fn conf_parse(text: &str) -> Option<(bool, bool, bool, bool, bool)> {
             "dicom" => out.2 = v,
             "fhir" => out.3 = v,
             "agent" => out.4 = v,
+            "dicom-get" => out.5 = v,
             _ => return None,
         }
     }

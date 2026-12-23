@@ -20,9 +20,12 @@ OVERCLAIMS = (
     "DICOM DIMSE PDU (C-ECHO, C-STORE, C-FIND)",
     "sample Observation -> POST",
     "\"  DIMSE: C-ECHO, C-STORE, C-FIND\"",
+    "C-FIND/C-MOVE",
+    "C-GET/C-MOVE",
 )
 REQUIRED = (
-    "SCP listener: C-ECHO + Secondary Capture C-STORE only",
+    # C-FIND, the worklist and C-GET are served since 2026-12-12/-13/-23.
+    "SCP listener: C-ECHO, image C-STORE, Study Root C-FIND/C-GET, worklist",
     "mutations not implemented",
     "not sent: no FHIR upload path",
     "no outbound MLLP sender",
@@ -40,7 +43,9 @@ class MedicalCliTruth(unittest.TestCase):
 
     def test_topic_splits_codec_from_listener(self):
         self.assertNotIn("DIMSE PDU support: C-ECHO (verification), C-STORE, C-FIND.", TOPIC)
-        self.assertIn("no C-FIND/C-MOVE SCP", TOPIC)
+        # What the DICOM listener does not do, and which switch opens what.
+        self.assertIn("no C-MOVE", TOPIC)
+        self.assertIn("`medstream enable`: C-GET `dicom-get`, worklist `fhir`", TOPIC)
         self.assertIn("receives and ACKs only", TOPIC)
 
 

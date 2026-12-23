@@ -1056,20 +1056,26 @@ Access control is the verified mTLS client certificate. AE titles are not
 checked; the called AE title is echoed. A client that may store may query
 everything stored on the device: there is no per-client view of the store.
 
-Presentation contexts. Verification and the two FIND classes only with
-Implicit VR Little Endian (`1.2.840.10008.1.2`); Secondary Capture storage,
-since 2026-12-12, with Implicit VR Little Endian, else Explicit VR Little
-Endian (`1.2.840.10008.1.2.1`), else JPEG Baseline
-(`1.2.840.10008.1.2.4.50`), and since 2026-12-13 also lossless JPEG
-(Process 14, `1.2.840.10008.1.2.4.57`, and its first-order form `.70`) and
-RLE Lossless (`1.2.840.10008.1.2.5`). JPEG-LS and JPEG 2000 are refused at
-negotiation.
+Presentation contexts. Verification, the two FIND classes and the GET class
+only with Implicit VR Little Endian (`1.2.840.10008.1.2`). A storage context
+is accepted with the first of these that the client offers:
+
+| Transfer syntax | UID | Decoded on the device |
+|---|---|---|
+| Implicit VR Little Endian | `1.2.840.10008.1.2` | yes (§7.3) |
+| Explicit VR Little Endian | `1.2.840.10008.1.2.1` | yes |
+| JPEG Baseline (Process 1) | `1.2.840.10008.1.2.4.50` | yes |
+| Lossless JPEG (Process 14, and first-order) | `1.2.840.10008.1.2.4.57`, `.70` | yes |
+| RLE Lossless | `1.2.840.10008.1.2.5` | yes |
+| JPEG-LS lossless and near-lossless (since 2026-12-23) | `1.2.840.10008.1.2.4.80`, `.81` | no: stored, found and returned only |
+| JPEG 2000 lossless and lossy (since 2026-12-23) | `1.2.840.10008.1.2.4.90`, `.91` | no: stored, found and returned only |
 
 | SOP class | UID | Service |
 |---|---|---|
 | Verification | `1.2.840.10008.1.1` | C-ECHO |
-| Secondary Capture Image Storage | `1.2.840.10008.5.1.4.1.1.7` | C-STORE |
+| 34 image storage classes (`dicom::STORAGE_CLASSES`): Secondary Capture, CR, digital X-ray, mammography, intra-oral, CT, MR, ultrasound, angiography, fluoroscopy, tomosynthesis, nuclear medicine, PET, endoscopy, microscopy, photography, ophthalmology, whole-slide | `1.2.840.10008.5.1.4.1.1.*` | C-STORE (Secondary Capture alone before 2026-12-23) |
 | Study Root Query/Retrieve Information Model - FIND | `1.2.840.10008.5.1.4.1.2.2.1` | C-FIND (since 2026-12-12) |
+| Study Root Query/Retrieve Information Model - GET | `1.2.840.10008.5.1.4.1.2.2.3` | C-GET (since 2026-12-23, §7.4b) |
 | Modality Worklist Information Model - FIND | `1.2.840.10008.5.1.4.31` | C-FIND from the kept HL7 orders (since 2026-12-13; only in builds with both `dicom` and `mllp`, §7.4a) |
 
 Any other abstract syntax is rejected with result 3
@@ -1082,8 +1088,9 @@ the Implementation Class UID
 `2.25.271000234653178327197430402419125903131` and the Implementation
 Version Name `NEXUSAI_1`.
 
-Limits: 64 KiB PDU, 16 KiB command set, 64 MiB data set, two connections
-per source address, idle timeout.
+Limits: 64 KiB PDU, 16 KiB command set, 128 presentation contexts per
+association, two connections per source address, idle timeout. A data set is
+written to disk as it arrives; 1/16 of the volume always stays free.
 
 ### 7.2 C-STORE: the stored file
 
@@ -1114,8 +1121,8 @@ C-STORE-RSP status:
 |---|---|
 | `0x0000` | Stored, or the same bytes are already stored under this UID (nothing is rewritten). |
 | `0x0111` | Different bytes under a UID that is already stored. A stored object is never overwritten. |
-| `0xA900` | The command names a SOP class other than Secondary Capture, the data set's own (0008,0016) / (0008,0018) differ from the command set (identity check), or the file-system write failed. |
-| `0xA700` | Persistent storage is off, the data set is over 64 MiB, or memory ran out. |
+| `0xA900` | The command names another SOP class than its presentation context, the data set's own (0008,0016) / (0008,0018) differ from the command set (identity check), or the file-system write failed. |
+| `0xA700` | Persistent storage is off, or there is no room for the data set. |
 | `0x0110` | No data set, no SOP Instance UID, or the file header could not be built. |
 
 A data set that names no SOP class or instance, or that cannot be walked,
@@ -1163,7 +1170,7 @@ Everything else is refused with a stable code:
 | Code | Meaning |
 |---|---|
 | DC01 | Not a Part 10 file (no preamble, no `DICM`, or no usable group 0002). |
-| DC02 | Transfer syntax is not Implicit VR LE, Explicit VR LE, JPEG Baseline, lossless JPEG (Process 14) or RLE Lossless (JPEG-LS, JPEG 2000, the other JPEG processes, deflate, big endian). |
+| DC02 | Transfer syntax is not Implicit VR LE, Explicit VR LE, JPEG Baseline, lossless JPEG (Process 14) or RLE Lossless (JPEG-LS and JPEG 2000 are stored but not decoded; also refused: the other JPEG processes, deflate, big endian). |
 | DC03 | The data set structure is damaged. |
 | DC04 | A required image attribute is missing or has the wrong length. |
 | DC05 | Samples per Pixel / Photometric Interpretation / Planar Configuration is not one of the rows above (PALETTE COLOR and YBR are refused). |
@@ -1205,7 +1212,7 @@ Keys:
 | (0008,0050) | Accession Number | STUDY | exact, `*` `?` |
 | (0010,0010) | Patient's Name | STUDY | exact, `*` `?` |
 | (0010,0020) | Patient ID | STUDY | exact, `*` `?` |
-| (0020,000D) | Study Instance UID | STUDY | exact, list (up to 16) |
+| (0020,000D) | Study Instance UID | STUDY | exact, list |
 | (0020,0010) | Study ID | STUDY | exact, `*` `?` |
 | (0008,0060) | Modality | SERIES | exact, `*` `?` |
 | (0020,000E) | Series Instance UID | SERIES | exact, list |
@@ -1221,16 +1228,20 @@ conversion. Each pending response (`0xFF00`) carries the requested keys,
 stored object's own (0008,0005) when it has one. The final response is
 `0x0000`.
 
-Refusals (final response, no matches sent):
+Refusals (final response):
 
 | Status | When |
 |---|---|
 | `0xA900` | (0008,0052) missing or not STUDY / SERIES / IMAGE (PATIENT is refused), or a key below the query level carries a value. |
 | `0xC001` | A key that is not in the table carries a value, or is a sequence. Such a key is ignored only when empty; ignoring a value would return more patients than were asked for. |
-| `0xC002` | A matching form that is not supported for that key (for example a time value, a malformed date or range, more than 16 UIDs). |
+| `0xC002` | A matching form that is not supported for that key (for example a time value or a malformed date or range). |
 | `0xC000` | The identifier cannot be parsed, is over 16 KiB, has more than 64 elements or repeats a key. |
-| `0xA700` | More than 64 matches, more than 4096 files in the store, or memory ran out. No partial list is sent. |
-| `0xFE00` | The client sent C-CANCEL-RQ. |
+| `0xA700` | More than 4096 files in the store, or memory ran out. |
+| `0xFE00` | The client sent C-CANCEL-RQ. Matches already sent stay valid. |
+
+Matches are sent in groups of 32 while the search runs, so there is no limit
+on their number (64 before 2026-12-23). A query that fails part way ends with
+a failure status after the matches already sent, never with `0x0000`.
 
 One query runs per association at a time. While it is being answered the
 only accepted message is C-CANCEL-RQ; any other command or an
@@ -1258,11 +1269,46 @@ The list holds one entry per open order; cancelled, held and completed
 orders are left out. What is in an entry, the matching rules and the limits
 are in `docs/development/medical-listeners.md`, "DICOM worklist".
 
-Checked by host tests only (`cargo test --locked --target host-tuple --test
-kernel_unit_tests dicom_mwl`): not in `make test-medical-e2e`, not run
-against a modality or a DICOM toolkit, not on a board. The HL7 field
+Checked by host tests and, since 2026-12-23, in QEMU with pynetdicom
+(`make test-dicom-toolkit`: one HL7 order in, one entry out). Not run
+against a modality, not on a board. The HL7 field
 positions follow the IHE scheduled-workflow profile as the project read it
 and are unverified against a real order filler.
+
+### 7.4b C-GET (Study Root, since 2026-12-23)
+
+The client asks for a study, a series or images by their UIDs and receives
+the stored objects as C-STORE requests on the same association.
+
+- Retrieval sends patient images out, so it needs the `DICOM_QUERY` and
+  `FHIR_PATIENT_READ` scopes and its own switch, off by default:
+  `medstream enable dicom-get` by an administrator at the local console.
+  Anything missing is 0124H. Allowing remote FHIR reads (`fhir`) does not
+  allow retrieval.
+- The client must offer a storage context for each class and transfer syntax
+  it wants, with the SCP role for that class (role selection, item 0x54). An
+  object is sent only in the transfer syntax it was stored in; the device
+  never converts. One that fits no context counts as failed.
+- The identifier needs the unique keys of its level: the Study Instance UID;
+  for SERIES also the Series Instance UID; for IMAGE also the SOP Instance
+  UID. A UID list is allowed. A missing key is `0xA900`.
+- The data set is sent byte for byte as it was received.
+
+| Final status | When |
+|---|---|
+| `0x0000` | All matching objects were sent, or none matched. |
+| `0xB000` | Some could not be sent; the identifier lists their UIDs. |
+| `0xA702` | None could be sent. |
+| `0xA900`, `0xC00x` | The identifier was refused, as for C-FIND. |
+| `0xFE00` | The client sent C-CANCEL-RQ. |
+
+One `MED_STREAM` audit row `dicom/retrieve` with the number of objects is
+written before the first one leaves, and one data-read row per object.
+
+Scopes and the switch are checked again before every part. Turning the switch
+off between two objects ends the retrieval with 0124H; in the middle of an
+object, or when the file being sent is removed or replaced, the association
+is aborted so the client never takes a partial object for a whole one.
 
 ### 7.5 File-system access and delays
 
@@ -1282,16 +1328,16 @@ long it waits. Nothing is answered early and nothing is dropped.
 
 ### 7.6 Not built
 
-- C-GET: the context is rejected (abstract-syntax-not-supported).
 - C-MOVE: needs an outbound association to a third party (destination
   allow-list, outbound client identity). Not designed.
 - MPPS (the device never learns that a scheduled step was done), storage
   commitment.
 - Patient Root model, relational queries, sequence matching, time matching.
-- Storage SOP classes other than Secondary Capture.
-- Any storage transfer syntax other than Implicit VR Little Endian, Explicit
-  VR Little Endian, JPEG Baseline, lossless JPEG (Process 14) and RLE
-  Lossless. No JPEG-LS, no JPEG 2000, no big endian.
+- Storage classes that are not images: video, reports, waveforms,
+  presentation states, segmentations, radiotherapy.
+- Big endian, deflate, and the JPEG processes not named in §7.1.
+- Decoding JPEG-LS and JPEG 2000 on the device; converting an object to
+  another transfer syntax.
 - An outbound DICOM client in the kernel (see 7.7).
 
 ### 7.7 Request builders in `kernel::dicom` (not used by the listener)
@@ -1359,11 +1405,16 @@ same module.
   responses) have executed on a QEMU kernel. The stored file's Part 10
   header is not read back there (host tests only). Nothing here has run on
   a board.
-- Host tests only, never run on a kernel: the Modality Worklist C-FIND
-  (§7.4a) and the lossless JPEG and RLE decoders (§7.3).
-- Not tested anywhere: C-CANCEL during a query, a query or store delayed by
-  a running inference, the 64-match and 4096-file limits on a device, any
-  third-party DICOM client (pynetdicom, dcm4che, fo-dicom).
+- QEMU with an independent toolkit (`make test-dicom-toolkit`, pynetdicom
+  3.0.4, 2026-12-23): 120 storage contexts in one association; CT, MR,
+  ultrasound and Secondary Capture test files stored in the transfer
+  syntaxes of §7.1; a query with 130 matches; C-CANCEL; C-GET compared byte
+  for byte; the worklist; the refusals. pynetdicom is one toolkit, not a
+  modality and not a conformance test.
+- Host tests only, never run on a kernel: the lossless JPEG and RLE
+  decoders (§7.3).
+- Not tested anywhere: a query, store or retrieval delayed by a running
+  inference, dcm4che, fo-dicom, any real modality or PACS.
 - Board: untested.
 
 ---

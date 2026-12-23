@@ -57,6 +57,32 @@ pub const TS_JPEG_LOSSLESS_SV1: &str = "1.2.840.10008.1.2.4.70";
 pub const TS_RLE_LOSSLESS: &str = "1.2.840.10008.1.2.5";
 /// JPEG 2000 Lossless.
 pub const TS_JPEG2000_LOSSLESS: &str = "1.2.840.10008.1.2.4.90";
+/// JPEG 2000 (lossless or lossy).
+pub const TS_JPEG2000: &str = "1.2.840.10008.1.2.4.91";
+/// JPEG-LS Lossless.
+pub const TS_JPEG_LS_LOSSLESS: &str = "1.2.840.10008.1.2.4.80";
+/// JPEG-LS Near-Lossless.
+pub const TS_JPEG_LS_NEAR: &str = "1.2.840.10008.1.2.4.81";
+
+/// Transfer syntaxes taken for storage, in order of preference.  The
+/// position is the per-context code the listener keeps.
+///
+/// Implicit VR comes first (every peer must offer it), then Explicit VR.
+/// JPEG-LS and JPEG 2000 (2026-12-23) are stored byte for byte and can be
+/// queried and retrieved; this device has no decoder for them, so device
+/// Python refuses their pixels (DC02).
+pub const STORAGE_SYNTAXES: [&str; 10] = [
+    TS_IMPLICIT_VR_LE,
+    TS_EXPLICIT_VR_LE,
+    TS_JPEG_BASELINE,
+    TS_JPEG_LOSSLESS,
+    TS_JPEG_LOSSLESS_SV1,
+    TS_RLE_LOSSLESS,
+    TS_JPEG_LS_LOSSLESS,
+    TS_JPEG_LS_NEAR,
+    TS_JPEG2000_LOSSLESS,
+    TS_JPEG2000,
+];
 
 // ─── Well-known SOP Class UIDs ────────────────────────────────────────────────
 
@@ -83,6 +109,56 @@ pub const SOP_STUDY_ROOT_FIND: &str = "1.2.840.10008.5.1.4.1.2.2.1";
 /// Modality Worklist Information Model - FIND (2026-12-13; the listener
 /// accepts it only in a build that also has the HL7 order store).
 pub const SOP_MODALITY_WORKLIST_FIND: &str = "1.2.840.10008.5.1.4.31";
+/// Study Root Query/Retrieve Information Model - GET (2026-12-23).
+pub const SOP_STUDY_ROOT_GET: &str = "1.2.840.10008.5.1.4.1.2.2.3";
+
+/// Storage SOP classes the listener takes (PS3.4 Annex B, 2026-12-23;
+/// Secondary Capture alone before).  Still and multi-frame IMAGE classes
+/// only: no video, reports, waveforms, presentation states or radiotherapy.
+/// An object is kept as it arrived, so a new line here needs no new code.
+pub const STORAGE_CLASSES: [&str; 34] = [
+    SOP_SECONDARY_CAPTURE,
+    "1.2.840.10008.5.1.4.1.1.7.1", // Multi-frame Single Bit SC
+    "1.2.840.10008.5.1.4.1.1.7.2", // Multi-frame Grayscale Byte SC
+    "1.2.840.10008.5.1.4.1.1.7.3", // Multi-frame Grayscale Word SC
+    "1.2.840.10008.5.1.4.1.1.7.4", // Multi-frame True Color SC
+    "1.2.840.10008.5.1.4.1.1.1",   // Computed Radiography
+    SOP_DIGITAL_XR,
+    "1.2.840.10008.5.1.4.1.1.1.1.1", // Digital X-Ray, For Processing
+    "1.2.840.10008.5.1.4.1.1.1.2",   // Digital Mammography, For Presentation
+    "1.2.840.10008.5.1.4.1.1.1.2.1", // Digital Mammography, For Processing
+    "1.2.840.10008.5.1.4.1.1.1.3",   // Digital Intra-Oral, For Presentation
+    "1.2.840.10008.5.1.4.1.1.1.3.1", // Digital Intra-Oral, For Processing
+    SOP_CT_IMAGE,
+    "1.2.840.10008.5.1.4.1.1.2.1", // Enhanced CT
+    SOP_MR_IMAGE,
+    "1.2.840.10008.5.1.4.1.1.4.1",      // Enhanced MR
+    "1.2.840.10008.5.1.4.1.1.6.1",      // Ultrasound
+    "1.2.840.10008.5.1.4.1.1.3.1",      // Ultrasound Multi-frame
+    "1.2.840.10008.5.1.4.1.1.12.1",     // X-Ray Angiographic
+    "1.2.840.10008.5.1.4.1.1.12.1.1",   // Enhanced XA
+    "1.2.840.10008.5.1.4.1.1.12.2",     // X-Ray Radiofluoroscopic
+    "1.2.840.10008.5.1.4.1.1.12.2.1",   // Enhanced XRF
+    "1.2.840.10008.5.1.4.1.1.13.1.3",   // Breast Tomosynthesis
+    "1.2.840.10008.5.1.4.1.1.20",       // Nuclear Medicine
+    "1.2.840.10008.5.1.4.1.1.128",      // Positron Emission Tomography
+    "1.2.840.10008.5.1.4.1.1.130",      // Enhanced PET
+    "1.2.840.10008.5.1.4.1.1.77.1.1",   // VL Endoscopic
+    "1.2.840.10008.5.1.4.1.1.77.1.2",   // VL Microscopic
+    "1.2.840.10008.5.1.4.1.1.77.1.3",   // VL Slide-Coordinates Microscopic
+    "1.2.840.10008.5.1.4.1.1.77.1.4",   // VL Photographic
+    "1.2.840.10008.5.1.4.1.1.77.1.5.1", // Ophthalmic Photography 8 Bit
+    "1.2.840.10008.5.1.4.1.1.77.1.5.2", // Ophthalmic Photography 16 Bit
+    "1.2.840.10008.5.1.4.1.1.77.1.5.4", // Ophthalmic Tomography
+    "1.2.840.10008.5.1.4.1.1.77.1.6",   // VL Whole Slide Microscopy
+];
+
+/// Position of a SOP class in [`STORAGE_CLASSES`], `None` when not taken.
+#[must_use]
+pub fn storage_class_index(uid: &str) -> Option<usize> {
+    STORAGE_CLASSES.iter().position(|c| *c == uid)
+}
+
 /// Modality Performed Procedure Step Storage.
 pub const SOP_MPPS: &str = "1.2.840.10008.3.1.2.3.3";
 
@@ -461,13 +537,16 @@ pub fn decode_pdu<'a>(buf: &'a [u8]) -> Result<(u8, &'a [u8], usize), DicomError
 
 /// Maximum presentation contexts parsed from one inbound A-ASSOCIATE-RQ.
 ///
-/// Real-world SCUs propose 1–4 contexts; 8 covers verbose modalities while
-/// keeping the per-PDU allocation ceiling at
-/// 8 × (1 + MAX_PARSED_TRANSFER_SYNTAXES) UIDs × 64 B.
-pub const MAX_PARSED_PRES_CONTEXTS: usize = 8;
+/// Context ids are odd and one byte wide, so 128 is every context a peer
+/// can propose (PS3.8 §9.3.2.2).  It was 8 until 2026-12-23, and one more
+/// REJECTED the association: storage clients that offer their whole list of
+/// image classes (DCMTK, most PACS) could not connect at all.  The listener
+/// caps the PDU at 64 KiB, which bounds what these limits can allocate.
+pub const MAX_PARSED_PRES_CONTEXTS: usize = 128;
 
-/// Maximum transfer syntax UIDs retained per presentation context.
-pub const MAX_PARSED_TRANSFER_SYNTAXES: usize = 4;
+/// Transfer syntax UIDs retained per presentation context.  More than this
+/// are read past: a long offer is no reason to refuse the association.
+pub const MAX_PARSED_TRANSFER_SYNTAXES: usize = 64;
 
 /// Maximum byte length of a parsed UID (DICOM PS3.5 hard limit).
 pub const MAX_UID_LEN: usize = 64;
@@ -498,6 +577,39 @@ pub struct AssociateRq {
     /// Peer-advertised maximum PDU receive length (0 = unlimited per PS3.8
     /// §D.1 when the 0x51 sub-item is absent).
     pub max_pdu_length: u32,
+    /// SCP/SCU role selections (sub-item 0x54, PS3.7 §D.3.3.4) for storage
+    /// classes this listener takes; a C-GET client sends them so that WE may
+    /// send C-STORE to it.
+    pub roles: Vec<RoleSelection>,
+}
+
+/// One SCP/SCU role selection, limited to [`STORAGE_CLASSES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoleSelection {
+    /// Index into [`STORAGE_CLASSES`].
+    pub class: usize,
+    /// The association requestor acts as SCU of the class.
+    pub scu: bool,
+    /// The association requestor acts as SCP of the class.
+    pub scp: bool,
+}
+
+/// `uid-length(2) uid scu-role(1) scp-role(1)`; `Ok(None)` for a class the
+/// listener does not store.
+fn parse_role(sub: &[u8]) -> Result<Option<RoleSelection>, DicomError> {
+    let uid_len = usize::from(u16::from_be_bytes([
+        *sub.first().ok_or(DicomError::TooShort)?,
+        *sub.get(1).ok_or(DicomError::TooShort)?,
+    ]));
+    if sub.len() != uid_len + 4 {
+        return Err(DicomError::Malformed);
+    }
+    let uid = parse_uid(&sub[2..2 + uid_len])?;
+    Ok(storage_class_index(&uid).map(|class| RoleSelection {
+        class,
+        scu: sub[2 + uid_len] == 1,
+        scp: sub[3 + uid_len] == 1,
+    }))
 }
 
 /// Trim an AE title fixed field to a `&str` (trailing space pad stripped).
@@ -532,6 +644,7 @@ pub fn parse_associate_rq(body: &[u8]) -> Result<AssociateRq, DicomError> {
 
     let mut pres_contexts: Vec<ParsedPresContext> = Vec::new();
     let mut max_pdu_length = 0u32;
+    let mut roles: Vec<RoleSelection> = Vec::new();
     let mut pos = 68usize;
     while pos < body.len() {
         if body.len() - pos < 4 {
@@ -581,6 +694,14 @@ pub fn parse_associate_rq(body: &[u8]) -> Result<AssociateRq, DicomError> {
                             item[sub_start + 3],
                         ]);
                     }
+                    if sub_type == 0x54 {
+                        if let Some(r) = parse_role(&item[sub_start..sub_end])? {
+                            // One per class, so at most STORAGE_CLASSES long.
+                            if !roles.iter().any(|have| have.class == r.class) {
+                                roles.push(r);
+                            }
+                        }
+                    }
                     sp = sub_end;
                 }
             }
@@ -600,6 +721,7 @@ pub fn parse_associate_rq(body: &[u8]) -> Result<AssociateRq, DicomError> {
         calling_ae,
         pres_contexts,
         max_pdu_length,
+        roles,
     })
 }
 
@@ -628,10 +750,9 @@ fn parse_pres_context_rq(item: &[u8]) -> Result<ParsedPresContext, DicomError> {
         match sub_type {
             0x30 => abstract_syntax = parse_uid(sub)?,
             0x40 => {
-                if transfer_syntaxes.len() >= MAX_PARSED_TRANSFER_SYNTAXES {
-                    return Err(DicomError::Oversize);
+                if transfer_syntaxes.len() < MAX_PARSED_TRANSFER_SYNTAXES {
+                    transfer_syntaxes.push(parse_uid(sub)?);
                 }
-                transfer_syntaxes.push(parse_uid(sub)?);
             }
             _ => {}
         }
@@ -672,8 +793,8 @@ fn parse_uid(raw: &[u8]) -> Result<String, DicomError> {
 
 // ─── SCP-side: presentation-context negotiation policy ──────────────────────
 //
-// ACCEPT: Verification SOP Class, Secondary Capture Image Storage and (since
-// 2026-12-12) Study Root Query/Retrieve Information Model - FIND, each
+// ACCEPT: the STORAGE_CLASSES with any of STORAGE_SYNTAXES; Verification,
+// Study Root FIND / GET and Modality Worklist FIND, each
 // ONLY with Implicit VR Little Endian — the one transfer syntax the DIMSE
 // reassembler and the raw-dataset store are written for (see dicom_scp.rs
 // header for the scope rationale).  Everything else is rejected per-context:
@@ -698,35 +819,22 @@ pub const PC_TRANSFER_SYNTAXES_NOT_SUPPORTED: u8 = 4;
 /// Returns `(result, accepted_transfer_syntax)`; `Some(..)` only when
 /// `result == PC_ACCEPTANCE`.
 pub fn negotiate_pres_context(pc: &ParsedPresContext) -> (u8, Option<&'static str>) {
-    // 2026-12-12: Study Root Query/Retrieve - FIND joins the accepted set
-    // (queries over the objects this SCP stored).  MOVE and GET stay
-    // rejected: see the dicom_scp.rs header.
-    if pc.abstract_syntax != SOP_VERIFICATION
-        && pc.abstract_syntax != SOP_SECONDARY_CAPTURE
+    // MOVE stays rejected: see the dicom_scp.rs header.
+    let storage = storage_class_index(&pc.abstract_syntax).is_some();
+    if !storage
+        && pc.abstract_syntax != SOP_VERIFICATION
+        && pc.abstract_syntax != SOP_STUDY_ROOT_GET
         && pc.abstract_syntax != SOP_STUDY_ROOT_FIND
         && pc.abstract_syntax != SOP_MODALITY_WORKLIST_FIND
     {
         return (PC_ABSTRACT_SYNTAX_NOT_SUPPORTED, None);
     }
-    // Storage (2026-12-12) also takes Explicit VR Little Endian and JPEG
-    // Baseline: the stored file names its transfer syntax and the file
-    // leaf walks both.  Implicit VR stays the pick when it is offered (the
-    // default every peer must offer); queries and C-ECHO keep it alone -
-    // the identifier parser and encoder are Implicit VR.
-    // 2026-12-13: also the three lossless compressed syntaxes the file
-    // leaf decodes itself (lossless JPEG Process 14, its SV1 form, RLE).
-    let storage: &[&'static str] = &[
-        TS_IMPLICIT_VR_LE,
-        TS_EXPLICIT_VR_LE,
-        TS_JPEG_BASELINE,
-        TS_JPEG_LOSSLESS,
-        TS_JPEG_LOSSLESS_SV1,
-        TS_RLE_LOSSLESS,
-    ];
-    let supported: &[&'static str] = if pc.abstract_syntax == SOP_SECONDARY_CAPTURE {
-        storage
+    // Queries, retrieves and C-ECHO take Implicit VR alone: the identifier
+    // parser and encoder are Implicit VR.
+    let supported: &[&'static str] = if storage {
+        &STORAGE_SYNTAXES
     } else {
-        &[TS_IMPLICIT_VR_LE]
+        &STORAGE_SYNTAXES[..1]
     };
     for ours in supported {
         if pc.transfer_syntaxes.iter().any(|ts| ts == ours) {
@@ -761,7 +869,7 @@ pub fn build_associate_ac(
     contexts: &[PresContextReply<'_>],
     max_pdu_length: u32,
 ) -> Result<Vec<u8>, DicomError> {
-    build_associate_ac_ident(called_ae, calling_ae, contexts, max_pdu_length, "", "")
+    build_associate_ac_ident(called_ae, calling_ae, contexts, max_pdu_length, "", "", &[])
 }
 
 /// `build_associate_ac` plus the implementation identification sub-items
@@ -769,7 +877,8 @@ pub fn build_associate_ac(
 /// Name (0x55) in the user-information item.  PS3.7 §D.3.3.2 makes the
 /// class UID mandatory in the AC; the listener had none to send before it
 /// had a Part 10 writer.  An empty string leaves the sub-item out (the
-/// plain builder, kept for its callers and the fuzz corpus).
+/// plain builder, kept for its callers and the fuzz corpus).  `roles` are the
+/// role selections accepted (0x54), as the peer proposed them.
 pub fn build_associate_ac_ident(
     called_ae: &[u8; 16],
     calling_ae: &[u8; 16],
@@ -777,6 +886,7 @@ pub fn build_associate_ac_ident(
     max_pdu_length: u32,
     impl_class_uid: &str,
     impl_version_name: &str,
+    roles: &[RoleSelection],
 ) -> Result<Vec<u8>, DicomError> {
     if impl_class_uid.len() > MAX_UID_LEN || impl_version_name.len() > 16 {
         return Err(DicomError::UidTooLong);
@@ -806,6 +916,18 @@ pub fn build_associate_ac_ident(
     write_max_pdu_sub_item(&mut user_info, max_pdu_length);
     if !impl_class_uid.is_empty() {
         write_item(&mut user_info, 0x52, impl_class_uid.as_bytes())?;
+    }
+    for r in roles {
+        let Some(uid) = STORAGE_CLASSES.get(r.class) else {
+            continue;
+        };
+        let mut sub: Vec<u8> = Vec::new();
+        sub.push(0);
+        sub.push(uid.len() as u8); // table entries are at most 64 long
+        sub.extend_from_slice(uid.as_bytes());
+        sub.push(u8::from(r.scu));
+        sub.push(u8::from(r.scp));
+        write_item(&mut user_info, 0x54, &sub)?;
     }
     if !impl_version_name.is_empty() {
         write_item(&mut user_info, 0x55, impl_version_name.as_bytes())?;
@@ -914,7 +1036,11 @@ pub const CMD_C_ECHO_RSP: u16 = 0x8030;
 pub const CMD_C_FIND_RQ: u16 = 0x0020;
 /// DIMSE command field: C-FIND-RSP.
 pub const CMD_C_FIND_RSP: u16 = 0x8020;
-/// DIMSE command field: C-CANCEL-RQ (PS3.7 §9.3.2.3) — ends a C-FIND.
+/// DIMSE command field: C-GET-RQ.
+pub const CMD_C_GET_RQ: u16 = 0x0010;
+/// DIMSE command field: C-GET-RSP.
+pub const CMD_C_GET_RSP: u16 = 0x8010;
+/// DIMSE command field: C-CANCEL-RQ (PS3.7 §9.3.2.3) — ends a C-FIND or C-GET.
 pub const CMD_C_CANCEL_RQ: u16 = 0x0FFF;
 
 /// DIMSE status: success (PS3.7 Annex C).
@@ -977,6 +1103,11 @@ pub struct DimseCommand {
     /// (0000,0800) Command Data Set Type: 0x0101 = no data set follows.
     /// Defaults to 0x0101 when the element is absent.
     pub command_data_set_type: u16,
+    /// (0000,0120) Message ID Being Responded To (responses only, else 0).
+    pub responded_to: u16,
+    /// (0000,0900) Status (responses only).  `None` when absent: a response
+    /// without one must not read as Success.
+    pub status: Option<u16>,
 }
 
 /// Parse a complete DIMSE command set (Implicit VR Little Endian).
@@ -993,6 +1124,8 @@ pub fn parse_dimse_command(cmd: &[u8]) -> Result<DimseCommand, DicomError> {
         affected_sop_class_uid: String::new(),
         affected_sop_instance_uid: String::new(),
         command_data_set_type: 0x0101,
+        responded_to: 0,
+        status: None,
     };
     let mut pos = 0usize;
     while pos < cmd.len() {
@@ -1016,6 +1149,8 @@ pub fn parse_dimse_command(cmd: &[u8]) -> Result<DimseCommand, DicomError> {
             0x0000 => out.command_group_length = read_dimse_ul(val)?,
             0x0100 => out.command_field = read_dimse_us(val)?,
             0x0110 => out.message_id = read_dimse_us(val)?,
+            0x0120 => out.responded_to = read_dimse_us(val)?,
+            0x0900 => out.status = Some(read_dimse_us(val)?),
             0x0002 | 0x0003 => out.affected_sop_class_uid = parse_uid(val)?,
             0x0800 => out.command_data_set_type = read_dimse_us(val)?,
             0x1000 => out.affected_sop_instance_uid = parse_uid(val)?,
@@ -1125,6 +1260,49 @@ pub fn build_cfind_rsp(
     ds
 }
 
+/// Sub-operation counts of a C-GET (PS3.4 §C.4.3.1.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubOps {
+    pub remaining: u16,
+    pub completed: u16,
+    pub failed: u16,
+    pub warning: u16,
+}
+
+/// Build a C-GET-RSP command set (PS3.7 §9.3.3.2).  Number of Remaining
+/// Sub-operations is sent only while Pending or on Cancel, as the standard
+/// has it.  `has_identifier`: a Failed SOP Instance UID List follows.
+pub fn build_cget_rsp(
+    message_id: u16,
+    status: u16,
+    ops: SubOps,
+    has_identifier: bool,
+    error_comment: &str,
+) -> Vec<u8> {
+    let mut ds = Vec::new();
+    write_dimse_ui(&mut ds, 0x0000, 0x0002, SOP_STUDY_ROOT_GET);
+    write_dimse_us(&mut ds, 0x0000, 0x0100, CMD_C_GET_RSP);
+    write_dimse_us(&mut ds, 0x0000, 0x0120, message_id);
+    write_dimse_us(
+        &mut ds,
+        0x0000,
+        0x0800,
+        if has_identifier { 0x0001 } else { 0x0101 },
+    );
+    write_dimse_us(&mut ds, 0x0000, 0x0900, status);
+    if !error_comment.is_empty() && error_comment.len() <= 64 {
+        write_dimse_lo(&mut ds, 0x0000, 0x0902, error_comment);
+    }
+    if status == 0xFF00 || status == 0xFE00 {
+        write_dimse_us(&mut ds, 0x0000, 0x1020, ops.remaining);
+    }
+    write_dimse_us(&mut ds, 0x0000, 0x1021, ops.completed);
+    write_dimse_us(&mut ds, 0x0000, 0x1022, ops.failed);
+    write_dimse_us(&mut ds, 0x0000, 0x1023, ops.warning);
+    prepend_group_length(&mut ds);
+    ds
+}
+
 /// Smallest peer maximum-PDU length honoured when fragmenting; a peer that
 /// advertises less gets PDUs of this size (it could not have sent its own
 /// A-ASSOCIATE-RQ in less).
@@ -1146,6 +1324,26 @@ pub fn build_pdata_stream(
     peer_max_pdu: u32,
     own_cap: u32,
 ) -> Result<Vec<u8>, DicomError> {
+    build_pdata_part(
+        pres_context_id,
+        is_command,
+        payload,
+        true,
+        peer_max_pdu,
+        own_cap,
+    )
+}
+
+/// [`build_pdata_stream`] for one part of a payload sent in several; only
+/// the part with `ends` carries the last-fragment bit.
+pub fn build_pdata_part(
+    pres_context_id: u8,
+    is_command: bool,
+    payload: &[u8],
+    ends: bool,
+    peer_max_pdu: u32,
+    own_cap: u32,
+) -> Result<Vec<u8>, DicomError> {
     let mut limit = if peer_max_pdu == 0 {
         own_cap
     } else {
@@ -1164,7 +1362,7 @@ pub fn build_pdata_stream(
     loop {
         let n = rest.len().min(frag);
         let (head, tail) = rest.split_at(n);
-        let pdu = build_pdata(pres_context_id, is_command, tail.is_empty(), head)?;
+        let pdu = build_pdata(pres_context_id, is_command, ends && tail.is_empty(), head)?;
         out.extend_from_slice(&pdu);
         rest = tail;
         if rest.is_empty() {
@@ -1476,7 +1674,7 @@ mod tests {
 
         let wrong_sop = ParsedPresContext {
             id: 7,
-            abstract_syntax: String::from(SOP_CT_IMAGE),
+            abstract_syntax: String::from(SOP_TWELVE_LEAD_ECG),
             transfer_syntaxes: alloc::vec![String::from(TS_IMPLICIT_VR_LE)],
         };
         assert_eq!(

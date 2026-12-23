@@ -102,7 +102,8 @@ Association:
 - contexts for Secondary Capture and Study Root FIND are accepted with
   Implicit VR Little Endian; a Secondary Capture context offered with
   Explicit VR Little Endian only is accepted too (since
-  2026-12-12), and one offered with JPEG 2000 only is refused;
+  2026-12-12), one offered with JPEG 2000 only is accepted too
+  (since 2026-12-23), and one offered with big endian only is refused;
 - the A-ASSOCIATE-AC is walked to its end with length checks: maximum PDU
   length (0x51) present, Implementation Class UID (0x52) and Implementation
   Version Name (0x55) equal the kernel constants.
@@ -220,3 +221,14 @@ transcript into `docs/site/media/nexusai-{fhir,hl7,dicom,ieee11073}-qemu.mp4`
 and a poster each. All data is synthetic. A reply that is not the expected one
 fails the run before anything is drawn. It always provisions afresh
 (`REGEN=1`), so the stored DICOM objects are only the two it sends.
+
+## DICOM with an independent toolkit
+
+`make test-dicom-toolkit` (2026-12-23) runs `dicom_toolkit_e2e.py`:
+pynetdicom and pydicom, pinned in `dicom_toolkit_requirements.txt` and
+installed once into `.state/dicom-toolkit-venv`. `clients.py` was written
+from the same reading of the standard as the kernel; this client was not.
+It covers what `clients.py` does not: a client that offers its whole storage
+class list, real CT, MR and ultrasound files in each transfer syntax, a
+query with 130 matches, C-CANCEL, C-GET, the worklist and the operator
+switch.

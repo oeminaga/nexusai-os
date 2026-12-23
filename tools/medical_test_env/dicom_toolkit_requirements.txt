@@ -1,0 +1,3 @@
+# Host side of `make test-dicom-toolkit`; never on the device.
+pydicom==3.0.2
+pynetdicom==3.0.4

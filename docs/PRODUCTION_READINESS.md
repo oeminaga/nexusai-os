@@ -78,24 +78,24 @@ must not be overclaimed:
   Device Python reads the same parser and, behind the `medstream` switch,
   the kept records (`hl7.parse`, `hl7.census|orders|results`).
   The duplicate check is per client certificate.
-- **DICOM TLS SCP (port 11112):** Verification (C-ECHO), Secondary
-  Capture Storage (C-STORE) and Study Root C-FIND. Verification and
-  C-FIND are Implicit VR LE only; storage also negotiates Explicit VR LE
-  and JPEG Baseline since 2026-12-12, and lossless JPEG (Process 14 and
-  its first-order form) and RLE Lossless since 2026-12-13. Explicit VR
-  storage is QEMU-tested; the JPEG Baseline path is host-tested with a
-  stand-in decoder; the lossless decoders are host-tested against
-  GDCM-written files and were not run in QEMU or on a board
+- **DICOM TLS SCP (port 11112):** Verification (C-ECHO), storage of 34
+  image classes (C-STORE; Secondary Capture alone before 2026-12-23),
+  Study Root C-FIND and, since 2026-12-23, C-GET. Everything but storage is
+  Implicit VR LE only; storage also takes Explicit VR LE, JPEG Baseline,
+  lossless JPEG (Process 14 and its first-order form), RLE Lossless and,
+  kept without a decoder, JPEG-LS and JPEG 2000. All of these were stored,
+  found and fetched back byte for byte in QEMU with pynetdicom
+  (`make test-dicom-toolkit`). Decoding for device Python is weaker
+  evidence: the lossless decoders are host-tested against GDCM-written
+  files, JPEG Baseline with a stand-in decoder
   (`docs/development/medical-listeners.md`).
   Objects are stored to EFS2 (`/rec/dicom/`) as Part 10 files and are
   never overwritten. C-FIND walks the stored files (no index; at most
-  64 matches, 4096 objects searched). Uncompressed monochrome and RGB
-  Secondary Capture decodes for device Python. Since 2026-12-13 a
-  Modality Worklist C-FIND is answered from the HL7 orders the MLLP
-  listener keeps, only with the patient-read scope and the operator
-  switch for remote reads on; it was not run against a modality or a
-  conformance tool. No C-MOVE, no C-GET, no MPPS, no JPEG-LS or
-  JPEG 2000. Objects stored
+  4096 objects searched). A Modality Worklist C-FIND is answered from the
+  HL7 orders the MLLP listener keeps. The worklist and C-GET need the
+  patient-read scope and an operator switch each, off by default. Nothing
+  here was run against a modality, a PACS or a conformance tool. No
+  C-MOVE, no MPPS, no storage commitment. Objects stored
   before 2026-12-12 are raw data sets and are neither findable nor
   decodable. The Part 10 header of a stored file is host-tested only
   (the QEMU client cannot read device files).

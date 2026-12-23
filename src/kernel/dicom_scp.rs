@@ -35,7 +35,7 @@
 //              data sets spooled to disk with 1/16 of the volume kept
 //              free, idle timeout; C-FIND: 16 KiB identifier cap,
 //              64 elements, one query per association at a time, 4 stored
-//              objects read per poll, at most 64 matches)
+//              objects read per poll, matches sent in groups of 32)
 //
 // FDA Pre-Market Cybersecurity Guidance (2023) §V.B.4 / §V.B.8.
 //
@@ -57,18 +57,17 @@
 //
 //   - A-ASSOCIATE-RQ parseable, protocol version 1 → A-ASSOCIATE-AC with
 //     per-context verdicts (dicom::negotiate_pres_context):
-//       ACCEPT   Verification SOP Class (1.2.840.10008.1.1), Secondary
-//                Capture Image Storage (1.2.840.10008.5.1.4.1.1.7) and —
-//                since 2026-12-12 — Study Root Query/Retrieve Information
-//                Model - FIND (1.2.840.10008.5.1.4.1.2.2.1).  Verification
-//                and FIND ONLY with Implicit VR Little Endian
-//                (1.2.840.10008.1.2); storage, since 2026-12-12 evening,
-//                with Implicit VR LE, else Explicit VR LE, else JPEG
-//                Baseline (first of these the peer offers).
-//                Access to C-FIND is the same as to C-STORE: the verified
-//                mTLS client certificate.  A client that may store may
-//                query everything stored here (there is no per-client
-//                view of the store).
+//       ACCEPT   Verification (1.2.840.10008.1.1), the image storage
+//                classes of dicom::STORAGE_CLASSES (2026-12-23; Secondary
+//                Capture alone before), Study Root FIND, Study Root GET
+//                (2026-12-23) and Modality Worklist FIND.  Everything but
+//                storage ONLY with Implicit VR Little Endian; storage with
+//                the first of dicom::STORAGE_SYNTAXES the peer offers.
+//                C-ECHO and C-STORE need the verified mTLS client
+//                certificate; C-FIND also the DICOM query scope; the
+//                worklist and C-GET also the patient-read scope and an
+//                operator switch each (`fhir`, `dicom-get`).  There is no per-client
+//                view of the store.
 //       REJECT   result 3 = abstract-syntax-not-supported,
 //                result 4 = transfer-syntaxes-not-supported.
 //     The association comes up even when every context is rejected so the
@@ -81,8 +80,9 @@
 //     PDU type, PDV on a non-accepted context, command/data sequencing
 //     violation → A-ABORT (service-provider, unexpected/unrecognized/
 //     invalid-PDU-parameter) + close + audit.
-//   - While a C-FIND is being answered the only PDU with a meaning is a
-//     P-DATA-TF carrying C-CANCEL-RQ.  Any other command, or an
+//   - While a C-FIND or C-GET is being answered the only PDU with a meaning
+//     is a P-DATA-TF carrying C-CANCEL-RQ (C-GET: also the C-STORE-RSP of
+//     the object just sent).  Any other command, or an
 //     A-RELEASE-RQ, before the final C-FIND-RSP → connection closed + audit
 //     (no A-ABORT can be framed inside the queued responses).
 //   - The A-ASSOCIATE-AC carries Implementation Class UID and Version Name
@@ -134,8 +134,10 @@
 //     - a key this SCP cannot match is ignored only when EMPTY; with a value
 //       the query is refused (0xC001) — ignoring it would return more
 //       patients than were asked for;
-//     - more than 64 matches → Refused: Out of Resources (0xA700) with no
-//       partial list;
+//     - matches leave in groups of FIND_BATCH while the search runs, so
+//       their number is limited by the store only (64 before 2026-12-23).
+//       A query that cannot be finished ends with a FAILURE status, never
+//       with Success after part of the list;
 //     - raw pre-2026-12-12 files and objects whose data set cannot be walked
 //       are not findable.
 //
@@ -170,22 +172,26 @@
 //     i.e. a destination allow-list (AE title → host, port, pinned server
 //     identity) and an outbound mTLS client identity.  That is a separate
 //     design decision, not a missing function.
-//   - NO C-GET SCP: retrieval on the same association needs SCP/SCU role
-//     selection (sub-item 0x54) in the association, this listener acting as
-//     C-STORE SCU and a per-sub-operation response state machine.  Not
-//     built; the context is rejected (abstract-syntax-not-supported).
+//   - C-GET (2026-12-23) returns objects on the caller's own association,
+//     so it needs no destination and no outbound identity.  Hierarchical
+//     Study Root retrieval by UID only.  Nothing is transcoded: an object
+//     goes out in the transfer syntax it was stored with, and one the
+//     client accepted no matching context (class, syntax, SCP role) for is
+//     counted as failed and named in the Failed SOP Instance UID List.
 //   - Modality Worklist C-FIND (2026-12-13) is answered from the HL7
 //     orders the MLLP listener keeps (`dicom_mwl`), only with the query
 //     grant AND the operator switch for remote reads on; not run against a
 //     modality or a conformance tool.  No MPPS.
 //   - NO Patient Root model, no relational queries, no sequence matching,
 //     no time (TM) matching — see dicom_file.rs.
-//   - Secondary Capture Image Storage is the only storage SOP class.
+//   - Storage: the image classes of dicom::STORAGE_CLASSES.  No video,
+//     structured reports, waveforms, presentation states, radiotherapy.
 //   - Storage transfer syntaxes: Implicit VR LE, Explicit VR LE, JPEG
 //     Baseline (Process 1) and, since 2026-12-13, lossless JPEG (Process
-//     14 and its SV1 form) and RLE Lossless.  JPEG-LS, JPEG 2000, the
-//     other JPEG processes, deflate and big endian are refused at
-//     negotiation.  The
+//     14 and its SV1 form) and RLE Lossless.  JPEG-LS and
+//     JPEG 2000 are taken since 2026-12-23 and kept as they are (no
+//     decoder here).  The other JPEG processes, deflate, big endian and
+//     video are refused at negotiation.  The
 //     listener never decodes pixel data; device Python does (`dicom_file`).
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG};
@@ -261,12 +267,21 @@ const RX_POLL_BUDGET: usize = 512 * 1024;
 
 /// SOP-kind tags recorded per accepted presentation context.
 const SOP_KIND_VERIFICATION: u8 = 1;
-const SOP_KIND_SECONDARY_CAPTURE: u8 = 2;
+/// Any class of `dicom::STORAGE_CLASSES`.
+const SOP_KIND_STORAGE: u8 = 2;
 /// Study Root Query/Retrieve Information Model - FIND (2026-12-12).
 const SOP_KIND_STUDY_ROOT_FIND: u8 = 3;
 /// Modality Worklist - FIND (2026-12-13), answered from the kept HL7
 /// orders (`dicom_mwl`).
 const SOP_KIND_WORKLIST_FIND: u8 = 4;
+/// Study Root Query/Retrieve Information Model - GET (2026-12-23).
+const SOP_KIND_STUDY_ROOT_GET: u8 = 5;
+/// Audit resource of a C-GET (a `MED_STREAM` row with the object count).
+const RETRIEVE_AUDIT: &str = "dicom/retrieve";
+/// C-FIND matches collected before they are sent.
+const FIND_BATCH: usize = 32;
+/// Stored bytes of one object read and queued at a time by a C-GET.
+const GET_READ_CHUNK: usize = 128 * 1024;
 /// Audit resource of a worklist read (a `MED_STREAM` row with a count).
 const WORKLIST_AUDIT: &str = "dicom/worklist";
 /// Certificate scope for a remote read of kept patient data.  The value is
@@ -302,6 +317,30 @@ const DICOM_STORE_DIR: &str = "/rec/dicom";
 
 // ── Per-Connection State ────────────────────────────────────────────────────
 
+/// One accepted presentation context.
+#[derive(Clone, Copy)]
+struct AcceptedCtx {
+    id: u8,
+    /// SOP_KIND_*.
+    kind: u8,
+    /// Index into `dicom::STORAGE_SYNTAXES`.
+    syntax: u8,
+    /// Index into `dicom::STORAGE_CLASSES` (storage contexts only).
+    class: u8,
+    /// The peer takes objects of this class from us (role selection).
+    peer_scp: bool,
+}
+
+impl AcceptedCtx {
+    const NONE: Self = Self {
+        id: 0,
+        kind: 0,
+        syntax: 0,
+        class: 0,
+        peer_scp: false,
+    };
+}
+
 struct DicomScpConn {
     active: bool,
     /// `net::TcpConn::accepted` of the connection this session is for.
@@ -316,9 +355,8 @@ struct DicomScpConn {
     rx_buf: Vec<u8>,
     /// A-ASSOCIATE-AC sent; P-DATA-TF is expected from here on.
     associated: bool,
-    /// Accepted presentation contexts: (presentation-context-id, SOP_KIND_*).
-    /// `(context id, SOP kind, transfer syntax code)`; see `ts_code`.
-    accepted: [(u8, u8, u8); MAX_ACCEPTED_CONTEXTS],
+    /// Accepted presentation contexts.
+    accepted: [AcceptedCtx; MAX_ACCEPTED_CONTEXTS],
     accepted_count: usize,
     /// DIMSE command-fragment reassembly (CMD_BUF_CAP).
     cmd_buf: Vec<u8>,
@@ -355,7 +393,11 @@ struct DicomScpConn {
     /// The peer's maximum PDU length (0 = none stated); C-FIND responses
     /// are fragmented to it.
     peer_max_pdu: u32,
-    /// Parsed C-FIND-RQ awaiting its identifier.
+    /// The command just answered was refused; the data set that belongs to
+    /// it is still arriving and is read past.  Without this the refusal was
+    /// followed by an A-ABORT (a client sends both without waiting).
+    skip_data: bool,
+    /// Parsed C-FIND-RQ or C-GET-RQ awaiting its identifier.
     pending_find: Option<dicom::DimseCommand>,
     /// Presentation context the pending C-FIND-RQ arrived on.
     pending_find_ctx: u8,
@@ -366,7 +408,9 @@ struct DicomScpConn {
     find_overflow: bool,
     /// A C-FIND being matched against the store, a few files per poll.
     find_job: Option<FindJob>,
-    /// C-FIND responses on their way into the 16 KiB TLS transmit buffer.
+    /// A C-GET being answered.
+    get_job: Option<GetJob>,
+    /// C-FIND / C-GET messages on their way into the 16 KiB TLS transmit buffer.
     /// While this is not idle the kernel puts nothing else on the
     /// connection (the mllpd STREAM INTEGRITY rule): a PDU written in the
     /// middle of another one would corrupt the stream.
@@ -392,6 +436,56 @@ struct FindJob {
     skipped: u32,
     /// Scratch for a file's first bytes (dicom_file::META_PREFIX_LEN).
     prefix: Vec<u8>,
+    /// C-CANCEL-RQ received: answered once the queued responses are out.
+    cancelled: bool,
+    /// The query's DataRead row is written: once, before the first match
+    /// leaves, so a peer that drops the connection cannot avoid it.
+    audited: bool,
+}
+
+/// One C-GET in progress: search the store, then one C-STORE per object.
+struct GetJob {
+    message_id: u16,
+    ctx: u8,
+    query: dicom_file::Query,
+    names: Vec<([u8; fs::MAX_NAME_LEN], u8)>,
+    listed: bool,
+    next: usize,
+    prefix: Vec<u8>,
+    found: Vec<FoundObject>,
+    /// Next entry of `found` to send.
+    sent: usize,
+    current: Option<Outgoing>,
+    /// Message ID of the C-STORE-RQ in flight.
+    sub_id: u16,
+    ops: dicom::SubOps,
+    failed: Vec<Vec<u8>>,
+    cancelled: bool,
+}
+
+/// A stored object that matches a C-GET.
+struct FoundObject {
+    name: ([u8; fs::MAX_NAME_LEN], u8),
+    /// `dicom::STORAGE_CLASSES` / `STORAGE_SYNTAXES` positions from the
+    /// file header; `None` = an object this listener would not store today.
+    class: Option<usize>,
+    syntax: Option<usize>,
+    dataset_off: u64,
+    size: u64,
+    sop: Vec<u8>,
+    /// The file was removed and another object took its name since the
+    /// search (`mark_replaced`).
+    replaced: bool,
+}
+
+/// The object of a C-GET being sent.
+struct Outgoing {
+    path: String,
+    ctx: u8,
+    off: u64,
+    size: u64,
+    /// As `FoundObject::replaced`.
+    replaced: bool,
 }
 
 impl DicomScpConn {
@@ -406,7 +500,7 @@ impl DicomScpConn {
             src_ip: [0; 4],
             rx_buf: Vec::new(),
             associated: false,
-            accepted: [(0, 0, 0); MAX_ACCEPTED_CONTEXTS],
+            accepted: [AcceptedCtx::NONE; MAX_ACCEPTED_CONTEXTS],
             accepted_count: 0,
             cmd_buf: Vec::new(),
             pending_store: None,
@@ -421,18 +515,20 @@ impl DicomScpConn {
             store_ready: false,
             called_ae: [b' '; 16],
             peer_max_pdu: 0,
+            skip_data: false,
             pending_find: None,
             pending_find_ctx: 0,
             find_buf: Vec::new(),
             find_overflow: false,
             find_job: None,
+            get_job: None,
             out: med_chan::OutBuf::new(),
         }
     }
 
-    /// A C-FIND is being matched or its responses are still draining.
+    /// A C-FIND or C-GET is running or its messages are still draining.
     fn find_busy(&self) -> bool {
-        self.find_job.is_some() || !self.out.is_idle()
+        self.find_job.is_some() || self.get_job.is_some() || !self.out.is_idle()
     }
 
     fn reset(&mut self) {
@@ -443,7 +539,7 @@ impl DicomScpConn {
         self.src_ip = [0; 4];
         self.rx_buf = Vec::new();
         self.associated = false;
-        self.accepted = [(0, 0, 0); MAX_ACCEPTED_CONTEXTS];
+        self.accepted = [AcceptedCtx::NONE; MAX_ACCEPTED_CONTEXTS];
         self.accepted_count = 0;
         self.cmd_buf = Vec::new();
         self.pending_store = None;
@@ -459,6 +555,7 @@ impl DicomScpConn {
         self.store_ready = false;
         self.called_ae = [b' '; 16];
         self.peer_max_pdu = 0;
+        self.skip_data = false;
         self.pending_find = None;
         self.pending_find_ctx = 0;
         // Identifier, collected matches and queued responses are PHI:
@@ -466,6 +563,7 @@ impl DicomScpConn {
         self.find_buf = Vec::new();
         self.find_overflow = false;
         self.find_job = None;
+        self.get_job = None;
         self.out.reset();
     }
 }
@@ -1013,15 +1111,28 @@ unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
             }
         }
         if s.conns[ci].find_job.is_some() {
-            s.conns[ci].idle_polls = 0;
+            // Only while the search is ours to advance: queued matches count
+            // as progress when the peer takes them (below), or a peer that
+            // stops reading would hold this slot for good.
+            if s.conns[ci].out.is_idle() {
+                s.conns[ci].idle_polls = 0;
+            }
             if !step_find(s, ci) {
                 return;
             }
         }
+        if s.conns[ci].get_job.is_some() && !step_get(s, ci) {
+            return;
+        }
         let c = &mut s.conns[ci];
         if !c.out.is_idle() {
-            c.idle_polls = 0;
+            // Progress holds the idle timer, waiting does not: a peer that
+            // stopped reading is reaped (2026-12-23).
             if let Some(chunk) = c.out.next_chunk(c.tls.tx_space()) {
+                c.idle_polls = 0;
+                if c.get_job.is_some() {
+                    BULK_ACTIVITY.store(true, Ordering::Relaxed);
+                }
                 let n = chunk.len();
                 c.tls.send_app_data(chunk);
                 c.out.advance(n);
@@ -1195,7 +1306,7 @@ unsafe fn handle_associate_rq(s: &mut DicomScpServerState, ci: usize, body: &[u8
 
     // Per-context negotiation (policy documented in the module header).
     let mut replies: Vec<dicom::PresContextReply<'_>> = Vec::new();
-    let mut accepted = [(0u8, 0u8, 0u8); MAX_ACCEPTED_CONTEXTS];
+    let mut accepted = [AcceptedCtx::NONE; MAX_ACCEPTED_CONTEXTS];
     let mut accepted_count = 0usize;
     for pc in &rq.pres_contexts {
         let (mut result, mut ts_accepted) = dicom::negotiate_pres_context(pc);
@@ -1215,10 +1326,23 @@ unsafe fn handle_associate_rq(s: &mut DicomScpServerState, ci: usize, body: &[u8
                 SOP_KIND_STUDY_ROOT_FIND
             } else if pc.abstract_syntax == dicom::SOP_MODALITY_WORKLIST_FIND {
                 SOP_KIND_WORKLIST_FIND
+            } else if pc.abstract_syntax == dicom::SOP_STUDY_ROOT_GET {
+                SOP_KIND_STUDY_ROOT_GET
             } else {
-                SOP_KIND_SECONDARY_CAPTURE
+                SOP_KIND_STORAGE
             };
-            accepted[accepted_count] = (pc.id, kind, ts_code(ts));
+            let class = dicom::storage_class_index(&pc.abstract_syntax);
+            accepted[accepted_count] = AcceptedCtx {
+                id: pc.id,
+                kind,
+                // Both tables are far shorter than 256.
+                syntax: dicom::STORAGE_SYNTAXES
+                    .iter()
+                    .position(|t| *t == ts)
+                    .unwrap_or(0) as u8,
+                class: class.unwrap_or(0) as u8,
+                peer_scp: rq.roles.iter().any(|r| r.scp && Some(r.class) == class),
+            };
             accepted_count += 1;
         }
         replies.push(dicom::PresContextReply {
@@ -1237,6 +1361,7 @@ unsafe fn handle_associate_rq(s: &mut DicomScpServerState, ci: usize, body: &[u8
         SCP_MAX_PDU_LEN,
         dicom_file::IMPLEMENTATION_CLASS_UID,
         dicom_file::IMPLEMENTATION_VERSION_NAME,
+        &rq.roles,
     ) {
         Ok(ac) => {
             s.conns[ci].tls.send_app_data(&ac);
@@ -1349,7 +1474,10 @@ unsafe fn handle_command_pdv(
     // A new command while a C-STORE data set (or a C-FIND identifier) is
     // pending is a sequencing violation (PS3.8 §7.3: command and its data
     // set are one flow).
-    if s.conns[ci].pending_store.is_some() || s.conns[ci].pending_find.is_some() {
+    if s.conns[ci].pending_store.is_some()
+        || s.conns[ci].pending_find.is_some()
+        || s.conns[ci].skip_data
+    {
         abort_conn(s, ci, dicom::ABORT_REASON_UNEXPECTED_PDU);
         audit_dicom_event(
             AuditAction::NetDeny,
@@ -1410,10 +1538,32 @@ unsafe fn handle_command_pdv(
     if cmd.command_field == dicom::CMD_C_CANCEL_RQ {
         return handle_ccancel(s, ci);
     }
+    if cmd.command_field == dicom::CMD_C_STORE_RSP && s.conns[ci].get_job.is_some() {
+        return handle_cstore_rsp(s, ci, &cmd);
+    }
     if s.conns[ci].find_busy() {
         return busy_close(s, ci);
     }
 
+    let has_data = cmd.command_data_set_type != 0x0101;
+    if !dispatch_command(s, ci, ctx, kind, cmd) {
+        return false;
+    }
+    let c = &mut s.conns[ci];
+    c.skip_data =
+        has_data && c.pending_store.is_none() && c.pending_find.is_none() && !c.close_after_flush;
+    true
+}
+
+/// Answer a request, or arm the reassembly of the data set it announces.
+unsafe fn dispatch_command(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    kind: u8,
+    cmd: dicom::DimseCommand,
+) -> bool {
+    let tick = metrics::uptime_ticks();
     match cmd.command_field {
         dicom::CMD_C_ECHO_RQ => {
             // Lenient on purpose: C-ECHO is answered on any accepted
@@ -1446,10 +1596,11 @@ unsafe fn handle_command_pdv(
         {
             handle_cfind_rq(s, ci, ctx, cmd, kind)
         }
+        dicom::CMD_C_GET_RQ if kind == SOP_KIND_STUDY_ROOT_GET => handle_cget_rq(s, ci, ctx, cmd),
         _ => {
-            // C-MOVE / C-GET contexts are never accepted, and C-FIND is
-            // only valid on a Study Root FIND context, so anything that
-            // reaches here is a protocol violation.
+            // C-MOVE contexts are never accepted, and C-FIND / C-GET are
+            // only valid on their own contexts, so anything that reaches
+            // here is a protocol violation.
             abort_conn(s, ci, dicom::ABORT_REASON_UNEXPECTED_PDU);
             logging::log_security(
                 tick,
@@ -1479,12 +1630,14 @@ unsafe fn handle_cstore_rq(
     kind: u8,
     cmd: dicom::DimseCommand,
 ) -> bool {
-    // SOP-class binding: the command must name Secondary Capture on a
-    // Secondary Capture context.  Anything else is "data set does not
+    // SOP-class binding: the command must name the storage class its
+    // context was accepted for.  Anything else is "data set does not
     // match SOP class" (0xA900) — the failure CLASS is all the SCU gets;
     // detail stays in the local audit log.
-    if kind != SOP_KIND_SECONDARY_CAPTURE
-        || cmd.affected_sop_class_uid != dicom::SOP_SECONDARY_CAPTURE
+    if kind != SOP_KIND_STORAGE
+        || find_context(s, ci, ctx)
+            .and_then(|a| dicom::STORAGE_CLASSES.get(usize::from(a.class)))
+            .is_none_or(|class| cmd.affected_sop_class_uid != *class)
     {
         let rsp = dicom::build_cstore_rsp(
             cmd.message_id,
@@ -1518,9 +1671,8 @@ unsafe fn handle_cstore_rq(
     // cannot be built (heap pressure; the UIDs are already charset-checked).
     //
     // 2026-12-12: the stored file is a real Part 10 file.  Its header
-    // depends only on the command set (SOP class, SOP instance, negotiated
-    // transfer syntax — Implicit VR Little Endian is the only one this SCP
-    // accepts), so it goes into the reassembly buffer NOW and the data set
+    // depends only on the command set and the context (SOP class, SOP
+    // instance, negotiated transfer syntax), so it goes into the reassembly buffer NOW and the data set
     // is appended behind it as it arrives: header first, one buffer, one
     // write, exactly as before.
     let header = if cmd.command_data_set_type == 0x0101 || cmd.affected_sop_instance_uid.is_empty()
@@ -1574,7 +1726,13 @@ unsafe fn handle_data_pdv(
     data: &[u8],
     is_last: bool,
 ) -> bool {
-    // A C-FIND identifier, not a C-STORE data set.
+    // The rest of a request that has been refused already.
+    if s.conns[ci].skip_data {
+        s.conns[ci].skip_data = !is_last;
+        return true;
+    }
+
+    // A C-FIND / C-GET identifier, not a C-STORE data set.
     if s.conns[ci].pending_find.is_some() {
         return handle_find_identifier_pdv(s, ci, data, is_last);
     }
@@ -1683,6 +1841,14 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
     // retries later.  Refused at the store, not at A-ASSOCIATE, so C-ECHO
     // still verifies the link from the modality while the card is degraded.
     let storage_off = inbound_store_off();
+    // A name that is free now and taken after the write: any retrieval that
+    // found an earlier, since removed, object there must not read this one.
+    let new_name = s
+        .conns
+        .iter()
+        .any(|c| c.get_job.is_some())
+        .then(|| store_path(&cmd.affected_sop_instance_uid))
+        .filter(|path| fs::stat_path(path).is_err());
     let result = if storage_off || s.conns[ci].data_overflow || identity_mismatch {
         Err(StoreError::Fs) // not looked at: refused below
     } else if s.conns[ci].spooled > 0 {
@@ -1699,6 +1865,9 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
     } else {
         store_dataset(&cmd, &s.conns[ci].data_buf, hdr_len)
     };
+    if let (Ok(()), Some(path)) = (&result, &new_name) {
+        mark_replaced(s, path);
+    }
     let status = if storage_off {
         s.stores_failed += 1;
         logging::log_network(
@@ -2113,21 +2282,11 @@ unsafe fn handle_cfind_rq(
             "query-level-missing",
         );
     }
-    // A query reads back patient and study attributes of objects that any
-    // client stored, so it needs its own grant on the verified certificate
-    // (`session::SCOPE_DICOM_QUERY`; the zero-trust bundle or the signed
-    // scope table).  Storing needs none.  0124H = "Refused: Not authorized"
-    // (PS3.7 Annex C).  Security review 2026-12-12.
-    let granted = {
-        let t = &s.conns[ci].tls;
-        t.client_cert_verified
-            && t.client_identity_len >= 32
-            && session::identity_has_required_scope(
-                &t.client_identity[..32],
-                session::SCOPE_DICOM_QUERY,
-            )
-    };
-    if !granted {
+    if let Err(reason) = read_grant(
+        s,
+        ci,
+        (kind == SOP_KIND_WORKLIST_FIND).then_some(WORKLIST_AUDIT),
+    ) {
         return refuse_find_sop(
             s,
             ci,
@@ -2135,54 +2294,7 @@ unsafe fn handle_cfind_rq(
             cmd.message_id,
             sop,
             dicom_file::STATUS_NOT_AUTHORIZED,
-            "not-authorized",
-        );
-    }
-    // The worklist is the kept HL7 orders, i.e. patient data received from
-    // ANOTHER system.  `DICOM_QUERY` was granted for looking up stored
-    // objects, so it must not widen by itself: the certificate also needs
-    // the patient-data read scope (a bit no certificate issued before
-    // 2026-12-12 has - the same one the FHIR patient routes ask for), and
-    // the operator switch for remote reads must be on (`medstream enable
-    // fhir`, off by default; owner decision 2026-12-13 - the existing
-    // switch).  Security review 2026-12-13.
-    if kind == SOP_KIND_WORKLIST_FIND {
-        let t = &s.conns[ci].tls;
-        if !session::identity_has_required_scope(&t.client_identity[..32], SCOPE_PATIENT_READ) {
-            crate::kernel::audit::audit_log(
-                0,
-                AuditAction::MedStream,
-                WORKLIST_AUDIT,
-                AuditResult::Denied,
-                0,
-            );
-            return refuse_find_sop(
-                s,
-                ci,
-                ctx,
-                cmd.message_id,
-                sop,
-                dicom_file::STATUS_NOT_AUTHORIZED,
-                "not-authorized",
-            );
-        }
-    }
-    if kind == SOP_KIND_WORKLIST_FIND && !crate::kernel::med_chan_svc::fhir_read_enabled() {
-        crate::kernel::audit::audit_log(
-            0,
-            AuditAction::MedStream,
-            WORKLIST_AUDIT,
-            AuditResult::Denied,
-            0,
-        );
-        return refuse_find_sop(
-            s,
-            ci,
-            ctx,
-            cmd.message_id,
-            sop,
-            dicom_file::STATUS_NOT_AUTHORIZED,
-            "remote-reads-switched-off",
+            reason,
         );
     }
     s.conns[ci].pending_find = Some(cmd);
@@ -2190,6 +2302,54 @@ unsafe fn handle_cfind_rq(
     s.conns[ci].find_buf = Vec::new();
     s.conns[ci].find_overflow = false;
     true
+}
+
+/// May this client read from the device?
+///
+/// A query reads back patient and study attributes of objects that any
+/// client stored, so it needs its own grant on the verified certificate
+/// (`session::SCOPE_DICOM_QUERY`; the zero-trust bundle or the signed scope
+/// table).  Storing needs none.  Security review 2026-12-12.
+///
+/// `patient_data` = the audit resource of a read that goes further: the
+/// worklist (HL7 orders from ANOTHER system) and C-GET (whole images).
+/// `DICOM_QUERY` was granted for looking up stored objects, so it must not
+/// widen by itself: the certificate also needs the patient-data read scope
+/// (the one the FHIR patient routes ask for), and the operator switch for
+/// their data must be on (worklist: `medstream enable fhir`, C-GET:
+/// `medstream enable dicom-get`, off by default; owner
+/// decision 2026-12-13 - the existing switch).  A refusal of those writes a
+/// Denied row.  Security review 2026-12-13.
+///
+/// `Err` is the static reason for 0124H, Refused: Not authorized.
+unsafe fn read_grant(
+    s: &DicomScpServerState,
+    ci: usize,
+    patient_data: Option<&'static str>,
+) -> Result<(), &'static str> {
+    let t = &s.conns[ci].tls;
+    let has = |scope: u64| {
+        t.client_cert_verified
+            && t.client_identity_len >= 32
+            && session::identity_has_required_scope(&t.client_identity[..32], scope)
+    };
+    if !has(session::SCOPE_DICOM_QUERY) {
+        return Err("not-authorized");
+    }
+    let Some(audit) = patient_data else {
+        return Ok(());
+    };
+    let reason = if !has(SCOPE_PATIENT_READ) {
+        "not-authorized"
+    } else if audit == RETRIEVE_AUDIT && !med_chan_svc::dicom_get_enabled() {
+        "retrieval-switched-off"
+    } else if audit != RETRIEVE_AUDIT && !med_chan_svc::fhir_read_enabled() {
+        "remote-reads-switched-off"
+    } else {
+        return Ok(());
+    };
+    crate::kernel::audit::audit_log(0, AuditAction::MedStream, audit, AuditResult::Denied, 0);
+    Err(reason)
 }
 
 /// Accumulate one identifier fragment; on the last one parse the query and
@@ -2219,6 +2379,10 @@ unsafe fn handle_find_identifier_pdv(
     };
     let ctx = s.conns[ci].pending_find_ctx;
     let identifier = core::mem::take(&mut s.conns[ci].find_buf);
+    if cmd.command_field == dicom::CMD_C_GET_RQ {
+        let overflow = core::mem::take(&mut s.conns[ci].find_overflow);
+        return start_get(s, ci, ctx, cmd.message_id, &identifier, overflow);
+    }
     let worklist = cmd.affected_sop_class_uid == dicom::SOP_MODALITY_WORKLIST_FIND;
     if s.conns[ci].find_overflow {
         s.conns[ci].find_overflow = false;
@@ -2268,6 +2432,8 @@ unsafe fn handle_find_identifier_pdv(
         next: 0,
         skipped: 0,
         prefix,
+        cancelled: false,
+        audited: false,
     });
     true
 }
@@ -2304,7 +2470,7 @@ unsafe fn answer_worklist(
             "records-in-use-try-again",
         );
     };
-    if !queue_find_responses(s, ci, ctx, message_id, sop, &results) {
+    if !queue_find_responses(s, ci, ctx, message_id, sop, &results, true) {
         return oom_close(s, ci, "cfind-rsp");
     }
     s.finds_answered += 1;
@@ -2350,7 +2516,8 @@ unsafe fn answer_worklist(
     )
 }
 
-/// Queue one Pending response per identifier and the final Success.
+/// Queue one Pending response per identifier and, with `done`, the final
+/// Success.
 /// `false` = heap pressure (or responses still queued); nothing was sent.
 unsafe fn queue_find_responses(
     s: &mut DicomScpServerState,
@@ -2359,13 +2526,9 @@ unsafe fn queue_find_responses(
     message_id: u16,
     sop: &str,
     results: &[Vec<u8>],
+    done: bool,
 ) -> bool {
-    let peer_max = s.conns[ci].peer_max_pdu;
-    let own_cap = if peer_max == 0 {
-        FIND_RSP_PDU_LEN
-    } else {
-        SCP_MAX_PDU_LEN
-    };
+    let (peer_max, own_cap) = pdu_limits(s, ci);
     let mut stream: Vec<u8> = Vec::new();
     let mut ok = true;
     let add = |stream: &mut Vec<u8>, is_command: bool, bytes: &[u8]| -> bool {
@@ -2381,8 +2544,10 @@ unsafe fn queue_find_responses(
     for identifier in results {
         ok = ok && add(&mut stream, true, &pending) && add(&mut stream, false, identifier);
     }
-    let last = dicom::build_cfind_rsp(message_id, sop, dicom::STATUS_SUCCESS, false, "");
-    ok = ok && add(&mut stream, true, &last);
+    if done {
+        let last = dicom::build_cfind_rsp(message_id, sop, dicom::STATUS_SUCCESS, false, "");
+        ok = ok && add(&mut stream, true, &last);
+    }
     ok && s.conns[ci].out.load(stream)
 }
 
@@ -2502,6 +2667,14 @@ impl dicom_file::Source for StoredFile<'_> {
 /// the responses when the store is exhausted.  Returns false only when the
 /// connection was hard-closed.
 unsafe fn step_find(s: &mut DicomScpServerState, ci: usize) -> bool {
+    // The matches already queued go out first: their number in RAM stays
+    // bounded, and nothing below may write into the middle of them.
+    if !s.conns[ci].out.is_idle() {
+        return true;
+    }
+    if s.conns[ci].find_job.as_ref().is_some_and(|j| j.cancelled) {
+        return finish_cancelled_find(s, ci);
+    }
     // Every step below reads EFS2; see FILE SYSTEM ACCESS in the header.
     if !crate::kernel::svc::listener_fs_legal() {
         return true;
@@ -2579,6 +2752,15 @@ unsafe fn step_find(s: &mut DicomScpServerState, ci: usize) -> bool {
     // The scratch held another object's attributes.
     job.prefix.fill(0);
     if job.next < job.names.len() && !job.collector.overflowed() {
+        if job.collector.results().len() < FIND_BATCH {
+            return true;
+        }
+        let batch = job.collector.take_results();
+        audit_find_once(job);
+        let (ctx, id) = (job.ctx, job.message_id);
+        if !queue_find_responses(s, ci, ctx, id, dicom::SOP_STUDY_ROOT_FIND, &batch, false) {
+            return oom_close(s, ci, "cfind-rsp");
+        }
         return true;
     }
     finish_find(s, ci)
@@ -2586,21 +2768,22 @@ unsafe fn step_find(s: &mut DicomScpServerState, ci: usize) -> bool {
 
 /// Queue the Pending responses and the final C-FIND-RSP of a finished query.
 unsafe fn finish_find(s: &mut DicomScpServerState, ci: usize) -> bool {
-    let Some(job) = s.conns[ci].find_job.take() else {
+    let Some(mut job) = s.conns[ci].find_job.take() else {
         return true;
     };
     if job.collector.overflowed() {
-        // More matches than MAX_FIND_RESULTS: no partial list (it would
-        // read as complete) — the SCU narrows the query.
+        // Heap pressure.  The failure status tells the SCU that matches it
+        // may already hold are not the whole answer.
         return refuse_find(
             s,
             ci,
             job.ctx,
             job.message_id,
             dicom_file::STATUS_OUT_OF_RESOURCES,
-            "too-many-matches",
+            "out-of-resources",
         );
     }
+    audit_find_once(&mut job);
     if !queue_find_responses(
         s,
         ci,
@@ -2608,6 +2791,7 @@ unsafe fn finish_find(s: &mut DicomScpServerState, ci: usize) -> bool {
         job.message_id,
         dicom::SOP_STUDY_ROOT_FIND,
         job.collector.results(),
+        true,
     ) {
         // Heap pressure (or, unreachable, responses still queued).
         return oom_close(s, ci, "cfind-rsp");
@@ -2618,7 +2802,7 @@ unsafe fn finish_find(s: &mut DicomScpServerState, ci: usize) -> bool {
         metrics::uptime_ticks(),
         "dicomscp",
         "c-find",
-        if job.collector.results().is_empty() {
+        if job.collector.matched() == 0 {
             "no-match"
         } else {
             "matches-returned"
@@ -2630,13 +2814,21 @@ unsafe fn finish_find(s: &mut DicomScpServerState, ci: usize) -> bool {
             "rsp-success-some-objects-unreadable"
         },
     );
-    audit_dicom_event(
-        AuditAction::DataRead,
-        "dicom_query",
-        AuditResult::Success,
-        None,
-    );
     true
+}
+
+/// The DataRead row of a query, before its first match is queued.  A query
+/// that ends early later adds its own Failure row.
+fn audit_find_once(job: &mut FindJob) {
+    if !job.audited {
+        job.audited = true;
+        audit_dicom_event(
+            AuditAction::DataRead,
+            "dicom_query",
+            AuditResult::Success,
+            None,
+        );
+    }
 }
 
 /// Answer a C-FIND with one final failure / refusal response.
@@ -2674,7 +2866,9 @@ unsafe fn refuse_find_sop(
     reason: &'static str,
 ) -> bool {
     let rsp = dicom::build_cfind_rsp(message_id, sop, status, false, reason);
-    if send_dimse(s, ci, ctx, &rsp).is_err() {
+    // Through `out`: matches of the same query may have filled the TLS
+    // buffer just before.
+    if !queue_message(s, ci, ctx, &rsp, None) {
         return oom_close(s, ci, "cfind-rsp");
     }
     s.finds_refused += 1;
@@ -2695,11 +2889,21 @@ unsafe fn refuse_find_sop(
     true
 }
 
-/// C-CANCEL-RQ (PS3.7 §9.3.2.3): end a C-FIND that is still matching with
-/// the Cancel status.  One that arrives when nothing is running, or when
-/// the responses are already queued (the SCU and the final response
-/// crossed), has nothing to cancel and no response of its own.
+/// C-CANCEL-RQ (PS3.7 §9.3.2.3): end a running C-FIND or C-GET with the
+/// Cancel status, after what is already queued.  One that arrives when
+/// nothing is running (it crossed the final response) has nothing to cancel
+/// and no response of its own.
 unsafe fn handle_ccancel(s: &mut DicomScpServerState, ci: usize) -> bool {
+    if let Some(job) = s.conns[ci].find_job.as_mut() {
+        job.cancelled = true;
+    }
+    if let Some(job) = s.conns[ci].get_job.as_mut() {
+        job.cancelled = true;
+    }
+    true
+}
+
+unsafe fn finish_cancelled_find(s: &mut DicomScpServerState, ci: usize) -> bool {
     let Some(job) = s.conns[ci].find_job.take() else {
         return true;
     };
@@ -2710,7 +2914,7 @@ unsafe fn handle_ccancel(s: &mut DicomScpServerState, ci: usize) -> bool {
         false,
         "",
     );
-    if send_dimse(s, ci, job.ctx, &rsp).is_err() {
+    if !queue_message(s, ci, job.ctx, &rsp, None) {
         return oom_close(s, ci, "cfind-rsp");
     }
     logging::log_network(
@@ -2730,52 +2934,532 @@ unsafe fn handle_ccancel(s: &mut DicomScpServerState, ci: usize) -> bool {
     true
 }
 
+// ── C-GET (Study Root Query/Retrieve - GET, 2026-12-23) ────────────────────
+//
+// The caller names objects by UID; each comes back as a C-STORE on the same
+// association, in a context where the CALLER took the SCP role.  One object
+// in flight, read from the file GET_READ_CHUNK at a time, so its size does
+// not matter.  All messages go through `out`, in order.
+
+/// Validate a C-GET-RQ and arm the identifier reassembly.
+unsafe fn handle_cget_rq(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    cmd: dicom::DimseCommand,
+) -> bool {
+    if cmd.affected_sop_class_uid != dicom::SOP_STUDY_ROOT_GET
+        || cmd.command_data_set_type == 0x0101
+    {
+        return refuse_get(
+            s,
+            ci,
+            ctx,
+            cmd.message_id,
+            dicom_file::STATUS_IDENTIFIER_MISMATCH,
+            "query-level-missing",
+        );
+    }
+    if let Err(reason) = read_grant(s, ci, Some(RETRIEVE_AUDIT)) {
+        return refuse_get(
+            s,
+            ci,
+            ctx,
+            cmd.message_id,
+            dicom_file::STATUS_NOT_AUTHORIZED,
+            reason,
+        );
+    }
+    s.conns[ci].pending_find = Some(cmd);
+    s.conns[ci].pending_find_ctx = ctx;
+    s.conns[ci].find_buf = Vec::new();
+    s.conns[ci].find_overflow = false;
+    true
+}
+
+/// The identifier is complete: parse it and start the search.
+unsafe fn start_get(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    message_id: u16,
+    identifier: &[u8],
+    overflow: bool,
+) -> bool {
+    let query = if overflow {
+        Err(dicom_file::QueryRefusal::Malformed)
+    } else {
+        dicom_file::parse_retrieve(identifier)
+    };
+    let mut prefix: Vec<u8> = Vec::new();
+    let query = query.and_then(|q| {
+        prefix
+            .try_reserve_exact(dicom_file::META_PREFIX_LEN)
+            .map_err(|_| dicom_file::QueryRefusal::OutOfMemory)?;
+        prefix.resize(dicom_file::META_PREFIX_LEN, 0);
+        Ok(q)
+    });
+    let query = match query {
+        Ok(q) => q,
+        Err(r) => return refuse_get(s, ci, ctx, message_id, r.status(), r.reason()),
+    };
+    s.conns[ci].get_job = Some(GetJob {
+        message_id,
+        ctx,
+        query,
+        names: Vec::new(),
+        listed: false,
+        next: 0,
+        prefix,
+        found: Vec::new(),
+        sent: 0,
+        current: None,
+        sub_id: 0,
+        ops: dicom::SubOps::default(),
+        failed: Vec::new(),
+        cancelled: false,
+    });
+    true
+}
+
+/// Advance a running C-GET by one step.  Returns false only when the
+/// connection was hard-closed.
+unsafe fn step_get(s: &mut DicomScpServerState, ci: usize) -> bool {
+    if !s.conns[ci].out.is_idle() {
+        return true;
+    }
+    let Some(job) = s.conns[ci].get_job.as_mut() else {
+        return true;
+    };
+    if job.current.is_none() && job.cancelled {
+        return finish_get(s, ci, dicom_file::STATUS_CANCEL, "");
+    }
+    // Everything below reads EFS2; see FILE SYSTEM ACCESS in the header.
+    // The object is out and only its C-STORE-RSP is missing: the idle timer
+    // runs, so a peer that never answers is reaped.
+    if job.current.as_ref().is_some_and(|c| c.off >= c.size) {
+        return true;
+    }
+    s.conns[ci].idle_polls = 0;
+    if !crate::kernel::svc::listener_fs_legal() {
+        return true;
+    }
+    let mid_object = job.current.is_some();
+    // Asked again before every part: a scope dropped from the certificate or
+    // the operator switch turned off stops a running retrieval.
+    if let Err(reason) = read_grant(s, ci, Some(RETRIEVE_AUDIT)) {
+        if mid_object {
+            // Half a data set cannot be taken back (see send_object_part).
+            s.conns[ci].get_job = None;
+            abort_conn(s, ci, dicom::ABORT_REASON_NOT_SPECIFIED);
+            return true;
+        }
+        return finish_get(s, ci, dicom_file::STATUS_NOT_AUTHORIZED, reason);
+    }
+    if mid_object {
+        return send_object_part(s, ci);
+    }
+    let Some(job) = s.conns[ci].get_job.as_mut() else {
+        return true;
+    };
+    if !job.listed {
+        match list_store() {
+            Ok(names) => {
+                job.names = names;
+                job.listed = true;
+            }
+            Err(reason) => {
+                return finish_get(s, ci, dicom_file::STATUS_OUT_OF_RESOURCES, reason);
+            }
+        }
+    }
+    if job.next < job.names.len() {
+        for _ in 0..FIND_FILES_PER_POLL {
+            let Some(name) = job.names.get(job.next) else {
+                break;
+            };
+            job.next += 1;
+            let Some(object) = match_object(name, &job.query, &mut job.prefix) else {
+                continue;
+            };
+            if job.found.try_reserve(1).is_err() {
+                return finish_get(
+                    s,
+                    ci,
+                    dicom_file::STATUS_OUT_OF_RESOURCES,
+                    "out-of-resources",
+                );
+            }
+            job.found.push(object);
+        }
+        // The scratch held another object's attributes.
+        job.prefix.fill(0);
+        if job.next < job.names.len() {
+            return true;
+        }
+        job.ops.remaining = u16::try_from(job.found.len()).unwrap_or(u16::MAX);
+        // Written before the first byte leaves, so a peer that drops the
+        // connection halfway cannot avoid it.
+        crate::kernel::audit::audit_log(
+            0,
+            AuditAction::MedStream,
+            RETRIEVE_AUDIT,
+            AuditResult::Success,
+            u32::from(job.ops.remaining),
+        );
+    }
+    if job.sent >= job.found.len() {
+        let status =
+            dicom_file::retrieve_status(job.ops.completed, job.ops.failed, job.ops.warning);
+        return finish_get(s, ci, status, "");
+    }
+    send_next_object(s, ci)
+}
+
+/// The stored object `name` when it matches a C-GET.  A file that cannot be
+/// read as Part 10 is not retrievable, as it is not findable.
+fn match_object(
+    name: &([u8; fs::MAX_NAME_LEN], u8),
+    query: &dicom_file::Query,
+    prefix: &mut [u8],
+) -> Option<FoundObject> {
+    let path = object_path(name)?;
+    let (_, size) = fs::stat_path(&path).ok()?;
+    let want = (size as usize).min(prefix.len());
+    let got = fs::read_file_chunk_path(&path, 0, &mut prefix[..want]).ok()?;
+    let head = &prefix[..got.min(want)];
+    let meta = dicom_file::parse_file_meta(head, size).ok()?;
+    let dataset_off = meta.dataset_off as u64;
+    let keys = dicom_file::scan_keys_enc(
+        StoredFile {
+            path: &path,
+            len: size,
+            prefix: head,
+        },
+        dataset_off,
+        dicom_file::encoding_of(&meta.transfer_syntax)?,
+    )
+    .ok()?;
+    if !dicom_file::query_matches(query, &keys) {
+        return None;
+    }
+    let at = |table: &[&str], uid: &[u8]| table.iter().position(|t| t.as_bytes() == uid);
+    Some(FoundObject {
+        name: *name,
+        class: at(&dicom::STORAGE_CLASSES, &meta.sop_class),
+        syntax: at(&dicom::STORAGE_SYNTAXES, &meta.transfer_syntax),
+        dataset_off,
+        size,
+        sop: meta.sop_instance,
+        replaced: false,
+    })
+}
+
+fn object_path(name: &([u8; fs::MAX_NAME_LEN], u8)) -> Option<String> {
+    let text = core::str::from_utf8(name.0.get(..usize::from(name.1))?).ok()?;
+    Some(alloc::format!("{}/{}", DICOM_STORE_DIR, text))
+}
+
+/// Queue the C-STORE-RQ of the next object, or count it as failed when the
+/// peer accepted no context it can travel in.
+unsafe fn send_next_object(s: &mut DicomScpServerState, ci: usize) -> bool {
+    let c = &mut s.conns[ci];
+    let Some(job) = c.get_job.as_mut() else {
+        return true;
+    };
+    let Some(object) = job.found.get(job.sent) else {
+        return true;
+    };
+    job.sent += 1;
+    let context = c.accepted[..c.accepted_count].iter().find(|a| {
+        !object.replaced
+            && a.kind == SOP_KIND_STORAGE
+            && a.peer_scp
+            && object.class == Some(usize::from(a.class))
+            && object.syntax == Some(usize::from(a.syntax))
+    });
+    let (Some(context), Some(path), Ok(sop)) = (
+        context,
+        object_path(&object.name),
+        core::str::from_utf8(&object.sop),
+    ) else {
+        count_failed(job);
+        BULK_ACTIVITY.store(true, Ordering::Relaxed);
+        return true;
+    };
+    let sub_ctx = context.id;
+    job.sub_id = job.sub_id.wrapping_add(1);
+    let rq = dicom::build_cstore_rq(
+        job.sub_id,
+        dicom::STORAGE_CLASSES[usize::from(context.class)],
+        sop,
+        0,
+    );
+    // SOP Instance UID only, before the object leaves.
+    audit_dicom_event(
+        AuditAction::DataRead,
+        "dicom_dataset",
+        AuditResult::Success,
+        Some(sop),
+    );
+    job.current = Some(Outgoing {
+        path,
+        ctx: sub_ctx,
+        off: object.dataset_off,
+        size: object.size,
+        replaced: false,
+    });
+    if !queue_message(s, ci, sub_ctx, &rq, None) {
+        return oom_close(s, ci, "cget-store-rq");
+    }
+    true
+}
+
+/// A new object was just stored at `path`: retrievals that found another
+/// file there must not send this one with the old offsets.
+unsafe fn mark_replaced(s: &mut DicomScpServerState, path: &str) {
+    for job in s.conns.iter_mut().filter_map(|c| c.get_job.as_mut()) {
+        for object in &mut job.found {
+            if object_path(&object.name).as_deref() == Some(path) {
+                object.replaced = true;
+            }
+        }
+        if let Some(cur) = job.current.as_mut().filter(|c| c.path == path) {
+            cur.replaced = true;
+        }
+    }
+}
+
+/// One more sub-operation failed: the object just taken from `found`.
+fn count_failed(job: &mut GetJob) {
+    job.ops.failed += 1;
+    job.ops.remaining = job.ops.remaining.saturating_sub(1);
+    if let Some(o) = job.found.get(job.sent.wrapping_sub(1)) {
+        // Without memory for the list the count still tells.
+        if job.failed.try_reserve(1).is_ok() {
+            job.failed.push(o.sop.clone());
+        }
+    }
+}
+
+/// Queue the next part of the object being sent.
+unsafe fn send_object_part(s: &mut DicomScpServerState, ci: usize) -> bool {
+    let (peer_max, own_cap) = pdu_limits(s, ci);
+    let c = &mut s.conns[ci];
+    let Some(cur) = c.get_job.as_mut().and_then(|j| j.current.as_mut()) else {
+        return true;
+    };
+    let n = (cur.size - cur.off).min(GET_READ_CHUNK as u64) as usize;
+    let mut part: Vec<u8> = Vec::new();
+    // Offsets are from the search; a different object under the same name
+    // must not be spliced onto what the peer already has.
+    let mut ok = !cur.replaced && part.try_reserve_exact(n).is_ok();
+    if ok {
+        part.resize(n, 0);
+        ok = fs::read_file_chunk_path(&cur.path, cur.off as usize, &mut part) == Ok(n);
+    }
+    let ends = cur.off + n as u64 >= cur.size;
+    let pdus = if ok {
+        dicom::build_pdata_part(cur.ctx, false, &part, ends, peer_max, own_cap).ok()
+    } else {
+        None
+    };
+    part.fill(0);
+    let queued = pdus.is_some_and(|p| c.out.load(p));
+    if !queued {
+        // Half a data set cannot be taken back: the association ends, so
+        // the peer never takes the part it has for an object.
+        logging::log_network(
+            metrics::uptime_ticks(),
+            "dicomscp",
+            "c-get-failed",
+            "object-unreadable",
+            logging::LogOutcome::Failure,
+            "abort-sent",
+        );
+        c.get_job = None;
+        abort_conn(s, ci, dicom::ABORT_REASON_NOT_SPECIFIED);
+        return true;
+    }
+    cur.off += n as u64;
+    true
+}
+
+/// The peer's answer to the object just sent.
+unsafe fn handle_cstore_rsp(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    cmd: &dicom::DimseCommand,
+) -> bool {
+    let out_idle = s.conns[ci].out.is_idle();
+    let Some(job) = s.conns[ci].get_job.as_mut() else {
+        return busy_close(s, ci);
+    };
+    let complete = out_idle && job.current.as_ref().is_some_and(|c| c.off >= c.size);
+    if !complete || cmd.responded_to != job.sub_id || cmd.command_data_set_type != 0x0101 {
+        return busy_close(s, ci);
+    }
+    job.current = None;
+    match cmd.status {
+        Some(dicom::STATUS_SUCCESS) => job.ops.completed += 1,
+        // PS3.7 §C.4.2: 0001H and Bxxx are warnings - the object was taken.
+        Some(0x0001 | 0xB000..=0xBFFF) => job.ops.warning += 1,
+        _ => count_failed(job),
+    }
+    let done = job.ops.completed + job.ops.failed + job.ops.warning;
+    job.ops.remaining = u16::try_from(job.found.len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(done);
+    if job.ops.remaining == 0 {
+        return true; // the final response follows
+    }
+    let (ctx, rsp) = (
+        job.ctx,
+        dicom::build_cget_rsp(
+            job.message_id,
+            dicom_file::STATUS_PENDING,
+            job.ops,
+            false,
+            "",
+        ),
+    );
+    if !queue_message(s, ci, ctx, &rsp, None) {
+        return oom_close(s, ci, "cget-rsp");
+    }
+    true
+}
+
+/// Queue the final C-GET-RSP and end the job.
+unsafe fn finish_get(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    status: u16,
+    reason: &'static str,
+) -> bool {
+    let Some(job) = s.conns[ci].get_job.take() else {
+        return true;
+    };
+    let list = if job.failed.is_empty() {
+        None
+    } else {
+        dicom_file::failed_uid_list(&job.failed).ok()
+    };
+    let rsp = dicom::build_cget_rsp(job.message_id, status, job.ops, list.is_some(), reason);
+    if !queue_message(s, ci, job.ctx, &rsp, list.as_deref()) {
+        return oom_close(s, ci, "cget-rsp");
+    }
+    // Counts only.
+    logging::log_network(
+        metrics::uptime_ticks(),
+        "dicomscp",
+        "c-get",
+        if job.found.is_empty() {
+            "no-match"
+        } else if job.ops.failed > 0 {
+            "some-objects-not-sent"
+        } else {
+            "objects-sent"
+        },
+        if status == dicom::STATUS_SUCCESS {
+            logging::LogOutcome::Success
+        } else {
+            logging::LogOutcome::Info
+        },
+        "final-rsp",
+    );
+    true
+}
+
+/// Answer a C-GET with one final failure / refusal response; `reason` as in
+/// [`refuse_find_sop`].
+unsafe fn refuse_get(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    message_id: u16,
+    status: u16,
+    reason: &'static str,
+) -> bool {
+    let rsp = dicom::build_cget_rsp(message_id, status, dicom::SubOps::default(), false, reason);
+    if !queue_message(s, ci, ctx, &rsp, None) {
+        return oom_close(s, ci, "cget-rsp");
+    }
+    logging::log_network(
+        metrics::uptime_ticks(),
+        "dicomscp",
+        "c-get-refused",
+        reason,
+        logging::LogOutcome::Denied,
+        "rsp-failure",
+    );
+    audit_dicom_event(
+        AuditAction::DataRead,
+        "dicom_retrieve",
+        AuditResult::Denied,
+        None,
+    );
+    true
+}
+
 // ── Small helpers ───────────────────────────────────────────────────────────
 
-/// Look up an accepted presentation context; returns its SOP_KIND_* tag.
-fn lookup_context(s: &DicomScpServerState, ci: usize, ctx: u8) -> Option<u8> {
-    s.conns[ci].accepted[..s.conns[ci].accepted_count]
+/// An accepted presentation context by id.
+fn find_context(s: &DicomScpServerState, ci: usize, ctx: u8) -> Option<AcceptedCtx> {
+    let c = &s.conns[ci];
+    c.accepted[..c.accepted_count]
         .iter()
-        .find(|(id, _, _)| *id == ctx)
-        .map(|(_, kind, _)| *kind)
+        .find(|a| a.id == ctx)
+        .copied()
 }
 
-/// The transfer syntax accepted on a presentation context, as a small code
-/// kept per context (2026-12-12: storage contexts take three).
-fn ts_code(ts: &str) -> u8 {
-    if ts == dicom::TS_EXPLICIT_VR_LE {
-        1
-    } else if ts == dicom::TS_JPEG_BASELINE {
-        2
-    } else if ts == dicom::TS_JPEG_LOSSLESS {
-        3
-    } else if ts == dicom::TS_JPEG_LOSSLESS_SV1 {
-        4
-    } else if ts == dicom::TS_RLE_LOSSLESS {
-        5
-    } else {
-        0
-    }
-}
-
-fn ts_of_code(code: u8) -> &'static str {
-    match code {
-        1 => dicom::TS_EXPLICIT_VR_LE,
-        2 => dicom::TS_JPEG_BASELINE,
-        3 => dicom::TS_JPEG_LOSSLESS,
-        4 => dicom::TS_JPEG_LOSSLESS_SV1,
-        5 => dicom::TS_RLE_LOSSLESS,
-        _ => dicom::TS_IMPLICIT_VR_LE,
-    }
+/// SOP_KIND_* of an accepted presentation context.
+fn lookup_context(s: &DicomScpServerState, ci: usize, ctx: u8) -> Option<u8> {
+    find_context(s, ci, ctx).map(|a| a.kind)
 }
 
 /// Transfer syntax negotiated on `ctx` (Implicit VR when unknown: every
 /// caller has already resolved the context through `lookup_context`).
 fn context_ts(s: &DicomScpServerState, ci: usize, ctx: u8) -> &'static str {
-    s.conns[ci].accepted[..s.conns[ci].accepted_count]
-        .iter()
-        .find(|(id, _, _)| *id == ctx)
-        .map_or(dicom::TS_IMPLICIT_VR_LE, |(_, _, code)| ts_of_code(*code))
+    find_context(s, ci, ctx)
+        .and_then(|a| dicom::STORAGE_SYNTAXES.get(usize::from(a.syntax)))
+        .copied()
+        .unwrap_or(dicom::TS_IMPLICIT_VR_LE)
+}
+
+/// (the peer's maximum PDU length, our own bound) for `build_pdata_part`.
+fn pdu_limits(s: &DicomScpServerState, ci: usize) -> (u32, u32) {
+    let peer_max = s.conns[ci].peer_max_pdu;
+    let own = if peer_max == 0 {
+        FIND_RSP_PDU_LEN
+    } else {
+        SCP_MAX_PDU_LEN
+    };
+    (peer_max, own)
+}
+
+/// Queue one DIMSE message on `out`: a command set and, when given, its
+/// data set.  `false` = heap pressure or something still queued.
+unsafe fn queue_message(
+    s: &mut DicomScpServerState,
+    ci: usize,
+    ctx: u8,
+    cmd_set: &[u8],
+    data_set: Option<&[u8]>,
+) -> bool {
+    let (peer_max, own_cap) = pdu_limits(s, ci);
+    let Ok(mut stream) = dicom::build_pdata_stream(ctx, true, cmd_set, peer_max, own_cap) else {
+        return false;
+    };
+    if let Some(data) = data_set {
+        let Ok(pdus) = dicom::build_pdata_stream(ctx, false, data, peer_max, own_cap) else {
+            return false;
+        };
+        if stream.try_reserve(pdus.len()).is_err() {
+            return false;
+        }
+        stream.extend_from_slice(&pdus);
+    }
+    s.conns[ci].out.load(stream)
 }
 
 /// Wrap a DIMSE command set in a single-PDV P-DATA-TF and queue it on TLS.
@@ -2798,6 +3482,7 @@ unsafe fn send_dimse(
 unsafe fn abort_conn(s: &mut DicomScpServerState, ci: usize, reason: u8) {
     // A query dies with its association (matches are PHI: not kept).
     s.conns[ci].find_job = None;
+    s.conns[ci].get_job = None;
     if !s.conns[ci].out.is_idle() {
         // Part of a C-FIND response PDU may already be on the wire; an
         // A-ABORT PDU written behind it would not parse.  Drop the rest and

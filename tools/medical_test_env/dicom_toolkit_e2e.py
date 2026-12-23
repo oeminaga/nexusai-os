@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""The DICOM listener against an independent toolkit (`make test-dicom-toolkit`).
+
+clients.py builds its PDUs by hand, from the same reading of the standard as
+the kernel.  This client is pynetdicom / pydicom (pinned in
+dicom_toolkit_requirements.txt), so a shared misreading shows up here.  It
+runs over the same mutual TLS and drives:
+
+  1. an association that offers the toolkit's whole storage class list
+  2. C-STORE of real CT, MR, ultrasound and Secondary Capture files from
+     pydicom's test set, in every transfer syntax the listener accepts
+  3. C-FIND past 64 matches, and a C-CANCEL in the middle of one
+  4. C-GET: the bytes that come back are the bytes that were stored; a class
+     the client did not offer, an unknown study, an object of many PDUs
+  5. a Modality Worklist query for an order that arrived as HL7 over MLLP
+  6. the refusals: a client without the grants, and the operator switch off
+
+A toolkit is not a modality and this is not a conformance test.  All data is
+synthetic or from pydicom's public test files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import sys
+import tempfile
+import time
+
+import pydicom
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.uid import (
+    ExplicitVRLittleEndian,
+    ImplicitVRLittleEndian,
+    generate_uid,
+)
+from pynetdicom import AE, StoragePresentationContexts, build_role, evt
+from pynetdicom.sop_class import (
+    CTImageStorage,
+    ModalityWorklistInformationFind,
+    MRImageStorage,
+    SecondaryCaptureImageStorage,
+    StudyRootQueryRetrieveInformationModelFind as StudyFind,
+    StudyRootQueryRetrieveInformationModelGet as StudyGet,
+    Verification,
+)
+from pynetdicom import _config
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import clients  # noqa: E402
+from medstream_e2e import PW, Guest  # noqa: E402
+
+# pynetdicom sends a file given by path without re-encoding its data set.
+_config.STORE_SEND_CHUNKED_DATASET = True
+
+DATA = pathlib.Path(pydicom.__file__).parent / "data" / "test_files"
+# One file per transfer syntax the listener stores; classes mixed on purpose.
+FILES = [
+    ("CT_small.dcm", "CT, Explicit VR"),
+    ("MR_small_implicit.dcm", "MR, Implicit VR"),
+    ("examples_rgb_color.dcm", "ultrasound, Explicit VR"),
+    ("examples_ybr_color.dcm", "ultrasound multi-frame, JPEG Baseline"),
+    ("SC_rgb_jpeg_gdcm.dcm", "Secondary Capture, lossless JPEG"),
+    ("MR_small_RLE.dcm", "MR, RLE"),
+    ("MR_small_jpeg_ls_lossless.dcm", "MR, JPEG-LS lossless"),
+    ("JPEGLSNearLossless_16.dcm", "Secondary Capture, JPEG-LS near-lossless"),
+    ("MR_small_jp2klossless.dcm", "MR, JPEG 2000 lossless"),
+    ("693_J2KI.dcm", "CT, JPEG 2000"),
+]
+MANY = 130
+FAMILY = "TOOLKIT^MANY"
+GRANT_REFUSED = 0x0124
+CANCELLED = 0xFE00
+SUB_WARNING = 0xB000
+
+
+def data_set_bytes(path: pathlib.Path) -> bytes:
+    """The encoded data set of a Part 10 file: what follows the file meta."""
+    raw = path.read_bytes()
+    assert raw[128:132] == b"DICM" and raw[132:136] == b"\x02\x00\x00\x00"
+    group_length = int.from_bytes(raw[140:144], "little")
+    return raw[144 + group_length :]
+
+
+def write(ds: Dataset, path: pathlib.Path) -> pathlib.Path:
+    ds.save_as(path, enforce_file_format=True)
+    return path
+
+
+def renamed(name: str, study: str, series: str, out: pathlib.Path) -> tuple[pathlib.Path, Dataset]:
+    """A copy of a test file under UIDs of this run (several share theirs)."""
+    ds = pydicom.dcmread(DATA / name, force=True)
+    ds.StudyInstanceUID, ds.SeriesInstanceUID = study, series
+    ds.SOPInstanceUID = generate_uid()
+    ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
+    ds.PatientName, ds.PatientID = "TOOLKIT^FILES", "TK-1"
+    return write(ds, out / name), ds
+
+
+def small(study: str, number: int, name: str, side: int = 2) -> Dataset:
+    ds = Dataset()
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ImplicitVRLittleEndian
+    ds.file_meta.MediaStorageSOPClassUID = SecondaryCaptureImageStorage
+    ds.SOPClassUID = SecondaryCaptureImageStorage
+    ds.SOPInstanceUID = ds.file_meta.MediaStorageSOPInstanceUID = generate_uid()
+    ds.StudyInstanceUID, ds.SeriesInstanceUID = study, generate_uid()
+    ds.StudyDate, ds.StudyTime, ds.StudyID = "20260101", "120000", str(number)
+    ds.PatientName, ds.PatientID, ds.AccessionNumber = name, "TK-2", str(number)
+    ds.PatientBirthDate = ds.PatientSex = ds.ReferringPhysicianName = ""
+    ds.Modality, ds.ConversionType = "OT", "WSD"
+    ds.SeriesNumber = ds.InstanceNumber = 1
+    ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+    ds.Rows = ds.Columns = side
+    ds.BitsAllocated = ds.BitsStored = 8
+    ds.HighBit, ds.PixelRepresentation = 7, 0
+    ds.PixelData = bytes((i * 7 + number) & 0xFF for i in range(side)) * side
+    return ds
+
+
+def query(level: str, **keys: str) -> Dataset:
+    ds = Dataset()
+    ds.QueryRetrieveLevel = level
+    for key, value in keys.items():
+        setattr(ds, key, value)
+    return ds
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--fifo-in", required=True)
+    ap.add_argument("--serial-log", required=True)
+    ap.add_argument("--dicom-port", type=int, required=True)
+    ap.add_argument("--mllp-port", type=int, required=True)
+    ap.add_argument("--state-dir", type=pathlib.Path, required=True)
+    ap.add_argument("--server-cert", type=pathlib.Path, required=True)
+    args = ap.parse_args()
+    clients.SERVER_CERT = args.server_cert
+    guest = Guest(args.fifo_in, args.serial_log)
+    suite = clients.Suite("DICOM toolkit")
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="dicom-toolkit-", dir=args.state_dir))
+
+    def associate(contexts, cert="client", roles=(), on_store=None):
+        ae = AE(ae_title="TOOLKIT")
+        ae.acse_timeout = ae.dimse_timeout = ae.network_timeout = 90
+        for abstract, syntaxes in contexts:
+            ae.add_requested_context(abstract, syntaxes)
+        ctx = clients.make_ctx(args.state_dir / f"{cert}.crt", args.state_dir / f"{cert}.key")
+        assoc = ae.associate(
+            "127.0.0.1",
+            args.dicom_port,
+            ae_title="NEXUSAI",
+            ext_neg=[build_role(uid, scp_role=True) for uid in roles],
+            evt_handlers=[(evt.EVT_C_STORE, on_store)] if on_store else [],
+            tls_args=(ctx, "nexusai-device"),
+        )
+        if not assoc.is_established:
+            raise clients.CheckFailed("association not established")
+        return assoc
+
+    def find(assoc, ds, model=StudyFind):
+        out = [(s.get("Status"), i) for s, i in assoc.send_c_find(ds, model)]
+        return out[-1][0], [i for s, i in out if s in (0xFF00, 0xFF01)]
+
+    def get(ds, contexts, cert="client", first=None):
+        """(status set of the last response, {SOP instance: data set bytes})"""
+        got: dict[str, bytes] = {}
+
+        def on_store(event):
+            got[event.request.AffectedSOPInstanceUID] = event.request.DataSet.getvalue()
+            if first is not None and len(got) == 1:
+                first()
+            return 0x0000
+
+        assoc = associate(
+            [(StudyGet, [ImplicitVRLittleEndian]), *contexts], cert, [uid for uid, _ in contexts], on_store
+        )
+        last = None
+        for status, ident in assoc.send_c_get(ds, StudyGet):
+            last = (status, ident)
+        alive = assoc.is_established
+        assoc.release()
+        return last[0], last[1], got, alive
+
+    try:
+        print("== DICOM toolkit: storage ==")
+        everything = [(c.abstract_syntax, [ImplicitVRLittleEndian]) for c in StoragePresentationContexts[:128]]
+        assoc = associate(everything)
+        accepted = {c.abstract_syntax for c in assoc.accepted_contexts}
+        suite.check(
+            f"{len(everything)} storage contexts in one association ({len(accepted)} accepted)",
+            {CTImageStorage, MRImageStorage, SecondaryCaptureImageStorage} <= accepted
+            and len(accepted) < len(everything),
+        )
+        assoc.release()
+
+        study, series = generate_uid(), generate_uid()
+        stored: dict[str, tuple[pathlib.Path, Dataset]] = {}
+        for name, label in FILES:
+            path, ds = renamed(name, study, series, tmp)
+            assoc = associate([(ds.SOPClassUID, [ds.file_meta.TransferSyntaxUID])])
+            status = assoc.send_c_store(path).get("Status")
+            assoc.release()
+            suite.check(f"C-STORE {label}", status == 0x0000, f"status {status}")
+            stored[ds.SOPInstanceUID] = (path, ds)
+        big = small(study, 1, "TOOLKIT^FILES", side=3000)
+        big.PatientID = "TK-1"
+        big_path = write(big, tmp / "big.dcm")
+        assoc = associate([(SecondaryCaptureImageStorage, [ImplicitVRLittleEndian])])
+        status = assoc.send_c_store(big_path).get("Status")
+        suite.check("C-STORE a 9 MB image", status == 0x0000, f"status {status}")
+        stored[big.SOPInstanceUID] = (big_path, big)
+
+        print("== DICOM toolkit: query ==")
+        many = [generate_uid() for _ in range(MANY)]
+        bad = [
+            s
+            for n, uid in enumerate(many)
+            if (s := assoc.send_c_store(small(uid, n, FAMILY)).get("Status")) != 0x0000
+        ]
+        suite.check(f"{MANY} studies stored on one association", not bad, f"{bad[:3]}")
+        assoc.release()
+
+        assoc = associate([(StudyFind, [ImplicitVRLittleEndian]), (Verification, [ImplicitVRLittleEndian])])
+        status, rows = find(assoc, query("STUDY", PatientName=FAMILY, StudyInstanceUID="", AccessionNumber=""))
+        suite.check(
+            f"C-FIND returns all {MANY} studies, each once",
+            status == 0x0000 and sorted(r.StudyInstanceUID for r in rows) == sorted(many),
+            f"status {status}, {len(rows)} rows",
+        )
+        status, rows = find(assoc, query("IMAGE", StudyInstanceUID=study, SOPInstanceUID="", SOPClassUID=""))
+        suite.check(
+            "C-FIND lists every stored object of the study, compressed ones too",
+            {(r.SOPInstanceUID, r.SOPClassUID) for r in rows}
+            == {(uid, ds.SOPClassUID) for uid, (_, ds) in stored.items()},
+            f"status {status}, {len(rows)} rows",
+        )
+        seen, last = 0, None
+        find_ctx = next(c.context_id for c in assoc.accepted_contexts if c.abstract_syntax == StudyFind)
+        for status, ident in assoc.send_c_find(query("STUDY", StudyInstanceUID=""), StudyFind, msg_id=77):
+            last = status.get("Status")
+            if ident is not None:
+                seen += 1
+                if seen == 1:
+                    assoc.send_c_cancel(77, find_ctx)
+        suite.check(
+            "C-CANCEL ends a query early (0xFE00)", last == CANCELLED and 0 < seen <= MANY, f"{last}, {seen} rows"
+        )
+        echo = assoc.send_c_echo().get("Status")
+        suite.check("the association is usable after the cancel", echo == 0x0000, f"{echo}")
+        assoc.release()
+
+
+        def query_rows() -> int:
+            time.sleep(2)
+            mark = guest.mark()
+            # The audit chain file is binary; the interaction log mirrors
+            # each of its rows for this listener by resource name.
+            guest.send("log io 200")
+            time.sleep(6)
+            return guest.since(mark).count("dicom_query")
+
+        before = query_rows()
+        assoc = associate([(StudyFind, [ImplicitVRLittleEndian])])
+        for _, ident in assoc.send_c_find(query("STUDY", StudyInstanceUID=""), StudyFind):
+            if ident is not None:
+                assoc.abort()
+                break
+        after = query_rows()
+        suite.check(
+            "a client that drops the connection after the first match is in the audit log",
+            before > 0 and after == before + 1,
+            f"{before} rows before, {after} after",
+        )
+
+        print("== DICOM toolkit: C-GET ==")
+        wanted: dict[str, set[str]] = {}
+        for _, ds in stored.values():
+            wanted.setdefault(ds.SOPClassUID, set()).add(ds.file_meta.TransferSyntaxUID)
+        # One context per class and syntax: a context accepts one syntax.
+        contexts = [(c, [t]) for c, syntaxes in wanted.items() for t in sorted(syntaxes)]
+        guest.run(f"user add lab admin {PW}", "", 5)
+        time.sleep(3)
+        guest.send(f"user confirm lab {PW} 000000")
+        time.sleep(3)
+        # The image has remote FHIR reads on; that must not release images.
+        status, _, got, _ = get(query("STUDY", StudyInstanceUID=study), contexts)
+        suite.check(
+            "FHIR reads on, C-GET switch never touched: refused 0x0124",
+            status.get("Status") == GRANT_REFUSED and not got,
+            f"{status}",
+        )
+        out = guest.run(f"medstream enable dicom-get --by lab {PW} 000000", "medstream enable: ", 30)
+        suite.check("operator switches C-GET on", "medstream enable: ok (dicom-get)" in out, out[-200:])
+        status, _, got, _ = get(query("STUDY", StudyInstanceUID=study), contexts)
+        suite.check(
+            f"C-GET of a study: {len(stored)} objects",
+            status.get("Status") == 0x0000
+            and set(got) == set(stored)
+            and status.get("NumberOfCompletedSuboperations") == len(stored),
+            f"status {status.get('Status')}, {len(got)} objects",
+        )
+        different = [uid for uid, (path, _) in stored.items() if got.get(uid) != data_set_bytes(path)]
+        suite.check("every object came back byte for byte", not different, f"differ: {len(different)}")
+        one = big.SOPInstanceUID
+        status, _, got, _ = get(
+            query("IMAGE", StudyInstanceUID=study, SeriesInstanceUID=big.SeriesInstanceUID, SOPInstanceUID=one),
+            [(SecondaryCaptureImageStorage, [ImplicitVRLittleEndian])],
+        )
+        suite.check("C-GET of one image", status.get("Status") == 0x0000 and list(got) == [one], f"{status}")
+        status, ident, got, alive = get(
+            query("STUDY", StudyInstanceUID=study), [(CTImageStorage, [ExplicitVRLittleEndian])]
+        )
+        failed = ident.get("FailedSOPInstanceUIDList", []) if ident is not None else []
+        failed = [failed] if isinstance(failed, str) else list(failed)
+        suite.check(
+            "only CT offered: the CT arrives, the others are named as failed",
+            status.get("Status") == SUB_WARNING and len(got) == 1 and set(failed) == set(stored) - set(got) and alive,
+            f"status {status.get('Status')}, {len(got)} objects, {len(failed)} failed",
+        )
+        status, _, got, _ = get(
+            query("STUDY", StudyInstanceUID=generate_uid()), [(CTImageStorage, [ExplicitVRLittleEndian])]
+        )
+        suite.check("an unknown study: nothing, no error", status.get("Status") == 0x0000 and not got, f"{status}")
+
+        print("== DICOM toolkit: worklist ==")
+        # The name comes from the bed census, so the patient is admitted first.
+        admit = (
+            "MSH|^~\\&|RIS|HOSP|NEXUS|RAD|20261213||ADT^A01|TK0|P|2.5.1\r"
+            "PID|1||TKW1^^^HOSP^MR||Toolkit^Worklist||19800229|F\rPV1|1|I|RAD^1^A\r"
+        ).encode()
+        order = (
+            "MSH|^~\\&|RIS|HOSP|NEXUS|RAD|20261213||ORM^O01|TK1|P|2.5.1\r"
+            "PID|1||TKW1^^^HOSP^MR||Toolkit^Worklist||19800229|F\r"
+            "ORC|NW|TKPL1|TKFL1\rTQ1|1||||||20261214093000\r"
+            "OBR|1|TKPL1|TKFL1|71020^Chest X-ray^C4\r"
+            "IPC|TKACC1|RP1|1.2.840.99.1|SPS1|CR^Computed Radiography||||XRAY_ROOM1\r"
+        ).encode()
+        ctx = clients.make_ctx(args.state_dir / "client.crt", args.state_dir / "client.key")
+        ack = clients.mllp_send("127.0.0.1", args.mllp_port, ctx, admit)
+        suite.check("the HL7 admission is taken (AA)", b"MSA|AA|TK0" in ack, repr(ack[:120]))
+        ack = clients.mllp_send("127.0.0.1", args.mllp_port, ctx, order)
+        suite.check("the HL7 order is taken (AA)", b"MSA|AA|TK1" in ack, repr(ack[:120]))
+        step = Dataset()
+        step.Modality, step.ScheduledStationAETitle = "CR", ""
+        step.ScheduledProcedureStepStartDate = "20261214"
+        step.ScheduledProcedureStepID = ""
+        wl = Dataset()
+        wl.PatientName = wl.PatientID = wl.AccessionNumber = wl.StudyInstanceUID = ""
+        wl.ScheduledProcedureStepSequence = [step]
+        worklist = [(ModalityWorklistInformationFind, [ImplicitVRLittleEndian])]
+        assoc = associate(worklist)
+        status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+        mine = [r for r in rows if r.PatientID == "TKW1"]
+        suite.check("one worklist entry for the order", status == 0x0000 and len(mine) == 1, f"{status}, {len(mine)}")
+        if mine:
+            r, s = mine[0], mine[0].ScheduledProcedureStepSequence[0]
+            suite.check(
+                "it names the patient, accession, study and step",
+                (str(r.PatientName).upper(), r.AccessionNumber, r.StudyInstanceUID)
+                == ("TOOLKIT^WORKLIST", "TKACC1", "1.2.840.99.1")
+                and (s.Modality, s.ScheduledProcedureStepID, s.ScheduledProcedureStepStartDate)
+                == ("CR", "SPS1", "20261214"),
+                str(r),
+            )
+        step.Modality = "MR"
+        status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+        suite.check("another modality: no entry", status == 0x0000 and not rows, f"{status}, {len(rows)}")
+        assoc.release()
+
+        print("== DICOM toolkit: refusals ==")
+        ct = [(CTImageStorage, [ExplicitVRLittleEndian])]
+        assoc = associate([(StudyFind, [ImplicitVRLittleEndian]), (Verification, [ImplicitVRLittleEndian])],
+                          "client_noquery")
+        status, rows = find(assoc, query("STUDY", StudyInstanceUID=study))
+        echo = assoc.send_c_echo().get("Status")
+        suite.check(
+            "a client without the query grant: 0x0124, and the association stays up",
+            status == GRANT_REFUSED and not rows and echo == 0x0000,
+            f"{status}, {len(rows)} rows, echo {echo}",
+        )
+        assoc.release()
+        status, _, got, alive = get(query("STUDY", StudyInstanceUID=study), ct, "client_noquery")
+        suite.check("C-GET without the grants: 0x0124", status.get("Status") == GRANT_REFUSED and not got and alive,
+                    f"{status}")
+
+        said: list[str] = []
+
+        def switch_off():
+            said.append(guest.run(f"medstream disable dicom-get --by lab {PW} 000000", "medstream disable: ", 30))
+
+        status, _, got, alive = get(query("STUDY", StudyInstanceUID=study), contexts, first=switch_off)
+        suite.check("operator switches C-GET off", said and "medstream disable: ok (dicom-get)" in said[0], f"{said}")
+        suite.check(
+            "a retrieval under way stops after the object in flight",
+            status.get("Status") == GRANT_REFUSED and len(got) == 1 and alive,
+            f"status {status.get('Status')}, {len(got)} objects",
+        )
+        status, _, got, _ = get(query("STUDY", StudyInstanceUID=study), ct)
+        suite.check("switch off: C-GET refused 0x0124", status.get("Status") == GRANT_REFUSED and not got, f"{status}")
+        assoc = associate(worklist)
+        step.Modality = "CR"
+        status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+        suite.check("the worklist has its own switch and still answers", status == 0x0000 and len(rows) >= 1, f"{status}")
+        assoc.release()
+        out = guest.run(f"medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30)
+        suite.check("operator switches remote reads off", "medstream disable: ok (fhir)" in out, out[-200:])
+        assoc = associate([*worklist, (StudyFind, [ImplicitVRLittleEndian])])
+        status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+        suite.check("switch off: worklist refused 0x0124", status == GRANT_REFUSED and not rows, f"{status}")
+        status, rows = find(assoc, query("STUDY", StudyInstanceUID=study))
+        suite.check("switch off: C-FIND of stored objects still answers", status == 0x0000 and len(rows) == 1,
+                    f"{status}")
+        assoc.release()
+
+        console = pathlib.Path(args.serial_log).read_text("utf-8", "replace")
+        suite.check(
+            "no patient name or UID on the console",
+            not any(w in console for w in ("TOOLKIT^", "Toolkit^", "TKW1", study)),
+        )
+    except Exception as exc:  # noqa: BLE001 - any failure is a failed check
+        suite.check("scenario completed", False, f"{type(exc).__name__}: {exc}")
+    print(f"DICOM toolkit: {'FAIL' if suite.failures else 'PASS'}")
+    return 1 if suite.failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

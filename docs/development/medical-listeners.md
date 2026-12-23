@@ -16,15 +16,15 @@ The listeners are not a conformance claim for any of the four standards.
 |---|---|---|---|
 | FHIR R4 over HTTPS | 8443 | `fhir-r4` | Read-only: capability statement, the device's own DeviceDefinition, the project's profile for it, a GraphQL endpoint, and `$validate` against that profile |
 | HL7 v2 over MLLP | 2575 | `mllp` | Reads ADT (A01, A02, A03, A04, A06, A07, A08, A11, A12, A13), ORM^O01, OML^O21, OMG^O19, OMI^O23 and ORU^R01/R30/R31/R32, answers AA, AE or AR, keeps a bed census, orders and results in memory |
-| DICOM SCP | 11112 | `dicom` | C-ECHO, C-STORE of Secondary Capture as Part 10 files, Study Root C-FIND over the stored objects |
+| DICOM SCP | 11112 | `dicom` | C-ECHO, C-STORE of 34 image classes (CT, MR, ultrasound, X-ray, Secondary Capture, ...) as Part 10 files, Study Root C-FIND and C-GET over the stored objects, Modality Worklist |
 | ISO/IEEE 11073-20601 manager | 11073 | `ieee-11073` | Association, configuration and event reports, release; keeps decoded measurements in memory |
 
 The bundle `medical-device` enables all four. Every listener accepts only
 TLS 1.3 with a trusted client certificate.
 
 What they do not do: no FHIR create, update or delete; no HL7
-forwarding to another system; no DICOM C-MOVE or C-GET, no procedure-step updates (MPPS),
-no JPEG-LS or JPEG 2000, little endian only; no Bluetooth or USB
+forwarding to another system; no DICOM C-MOVE, no procedure-step updates (MPPS),
+no decoding of JPEG-LS or JPEG 2000 (stored and returned only), little endian only; no Bluetooth or USB
 transport for 11073. Nothing received reaches the vitals bus or raises an alarm. Kept HL7
 records and 11073 measurements live in RAM only and are gone after a reboot.
 
@@ -73,6 +73,10 @@ listeners run").
   (section "DICOM worklist"). `DICOM_QUERY` alone is not enough: it was
   granted for stored objects. Without both scopes the answer is 0124H; with the scope and the switch off it is 0124H with
   the comment `remote-reads-switched-off` and a Denied audit row.
+- **DICOM C-GET.** Takes images off the device, so it needs both
+  scopes, as the worklist does, and its own switch, off by default:
+  `medstream enable dicom-get`. The switch `fhir` covers FHIR patient reads
+  and the worklist, never images.
 - **HL7 repeats.** A message is treated as a repeat only when the same
   client certificate sends the same MSH-3, MSH-4 and MSH-10 again.
 - **Console views of received patient data.** Local console only, never an
@@ -253,6 +257,7 @@ keep records of its own. See the module pages in `docs/python_api/`.
 | FHIR profile, `$validate`, capability statement | `kernel_unit_tests` (`fhir_`) | `test-medical-e2e` |
 | HL7 typed parser, store, duplicates per certificate | `kernel_unit_tests` (`hl7`) | every processed type, AE, AR, unprocessed types and full lists in `test-medical-e2e` (suite `hl7types`); repeat and the views in the recording |
 | DICOM Part 10, C-FIND matching, image decode | `dicom_file_tests` | C-STORE, C-FIND and the 0124H refusal in `test-medical-e2e` |
+| DICOM with an independent toolkit: storage classes and compressed formats, 130 matches, cancel, C-GET, worklist | - | `test-dicom-toolkit` (pynetdicom) |
 | 11073 decode and store | `kernel_unit_tests` (`ieee11073_obs`) | compact report in `test-medical-e2e`; the view in the recording |
 | Python functions of section 5 | record format only (`rec_fmt`) | the recording (`make record-medical-listeners`) |
 | Script channels (`open()`) | `medical_gui_tests` (`med_chan`) | `test-medstream` |
@@ -265,7 +270,8 @@ decode from Python, and everything on a board.
 
 These need the product owner, not more code: a real canonical URL for the
 FHIR profile (it is a URN today),
-whether C-MOVE or C-GET is wanted (both send patient data out), and
+whether C-MOVE is wanted (it sends patient data to a third system and needs
+a list of allowed destinations), what the device should do with procedure-step messages (MPPS), and
 checking the 11073 codes marked unverified in the source against the
 standard text.
 
@@ -489,8 +495,9 @@ identifier or a query value.
 
 What is in the list: one entry per open order (the newest row for a
 patient and placer/filler number). Cancelled, held and completed orders
-are left out. Name, birth date and sex come from the census when the
-patient is in it. Accession number, requested procedure, study UID,
+are left out. Name, birth date and sex come from the census; for a
+patient who was not admitted over HL7 they are empty, also when the order
+itself names them. Accession number, requested procedure, study UID,
 scheduled step, modality and station come from the order message
 (OBR-18/19/20/24/36, ORC-7.4 or OBR-27.4 or TQ1-7, IPC, ZDS-1) when the
 sender gave them. When the sender gave no usable study UID the device
@@ -503,10 +510,9 @@ start and the birth date. An order that names no modality or station does not
 match a query that filters on one. A query with more than 128 elements,
 nesting deeper than 4, or a key value over 64 bytes is refused.
 
-Limits: checked by host tests only (`cargo test --locked --target
-host-tuple --test kernel_unit_tests dicom_mwl`), not in
-`make test-medical-e2e`, not run against a modality or a DICOM toolkit,
-not on a board. The HL7 field positions follow the IHE scheduled-workflow
+Limits: checked by host tests and, since 2026-12-23, in QEMU with
+pynetdicom (`make test-dicom-toolkit`); not run against a modality, not
+on a board. The HL7 field positions follow the IHE scheduled-workflow
 profile as the project read it and are unverified against a real order
 filler. No Modality Performed Procedure Step, so the device never learns
 that a step was done; an entry stays until the order is cancelled,
@@ -534,7 +540,34 @@ no subsampling. The decoders are checked on the host against files
 written by GDCM (`tests/fixtures/dicom/`, regenerate with
 `make_fixtures.py`); those files use predictor 1 only, so predictors 2 to
 7, the point transform and restart intervals are unverified. Not run in
-QEMU or on a board. JPEG-LS and JPEG 2000 are refused at negotiation.
+QEMU or on a board.
+
+Since 2026-12-23 all of this holds for 34 image storage classes, not only
+Secondary Capture (`dicom::STORAGE_CLASSES`), and storage also accepts
+JPEG-LS and JPEG 2000. Those two are kept as they arrive: C-FIND finds
+them and C-GET returns them, but `dicom.load_image` refuses their pixels
+(`DC02`).
+
+## DICOM retrieval (C-GET)
+
+Since 2026-12-23 a client can fetch stored objects over the association it
+opened. Rules, status codes and the audit rows are in
+`docs/medical-protocols.md` 7.4b. With pynetdicom:
+
+```python
+from pynetdicom import AE, build_role, evt
+from pynetdicom.sop_class import (
+    CTImageStorage, StudyRootQueryRetrieveInformationModelGet as StudyGet)
+
+ae = AE()
+ae.add_requested_context(StudyGet, "1.2.840.10008.1.2")
+ae.add_requested_context(CTImageStorage, "1.2.840.10008.1.2.1")
+assoc = ae.associate(host, 11112, tls_args=(ctx, "nexusai-device"),
+                     ext_neg=[build_role(CTImageStorage, scp_role=True)],
+                     evt_handlers=[(evt.EVT_C_STORE, on_store)])
+for status, failed in assoc.send_c_get(study_query, StudyGet):
+    ...
+```
 
 ## 11073 extended configurations
 

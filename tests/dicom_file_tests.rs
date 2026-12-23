@@ -1106,9 +1106,9 @@ fn collector_answers_one_response_per_entity() {
 }
 
 #[test]
-fn collector_refuses_past_the_result_cap_with_nothing_kept() {
+fn collector_hands_out_matches_in_groups_and_repeats_none() {
     let mut c = Collector::new(parse_query(&ident(b"STUDY", &[(0x0020, 0x000D, b"")])).unwrap());
-    for i in 0..MAX_FIND_RESULTS {
+    let offer = |c: &mut Collector, i: usize| {
         let study = format!("1.2.3.{i}");
         c.offer(
             &keys_of(&Obj {
@@ -1117,30 +1117,215 @@ fn collector_refuses_past_the_result_cap_with_nothing_kept() {
             }),
             b"X",
         );
+    };
+    let mut got = 0;
+    for i in 0..MAX_FIND_RESULTS {
+        offer(&mut c, i);
+        if c.results().len() == 32 {
+            got += c.take_results().len();
+        }
     }
+    got += c.take_results().len();
     assert!(!c.overflowed());
-    assert_eq!(c.results().len(), MAX_FIND_RESULTS);
-    // A repeat of a known study is not a new match.
-    c.offer(
-        &keys_of(&Obj {
-            study: "1.2.3.0",
-            ..Obj::default()
-        }),
-        b"X",
-    );
-    assert!(!c.overflowed());
-    // One more study: the whole answer is withdrawn.
-    c.offer(
-        &keys_of(&Obj {
-            study: "1.2.3.9999",
-            ..Obj::default()
-        }),
-        b"X",
-    );
+    assert_eq!((got, c.matched()), (MAX_FIND_RESULTS, MAX_FIND_RESULTS));
+    // A study already handed out is not a new match.
+    offer(&mut c, 0);
+    assert!(c.results().is_empty() && !c.overflowed());
+    // Past the cap the query fails instead of ending as if complete.
+    offer(&mut c, MAX_FIND_RESULTS);
     assert!(c.overflowed());
+    offer(&mut c, 1);
     assert!(c.results().is_empty());
-    c.offer(&keys_of(&Obj::default()), b"X");
-    assert!(c.results().is_empty());
+}
+
+// ── C-GET and the wider storage SCP (2026-12-23) ────────────────────────────
+
+#[test]
+fn retrieve_needs_the_unique_keys_of_its_level() {
+    let get = |level: &[u8], keys: &[(u16, u16, &[u8])]| parse_retrieve(&ident(level, keys));
+    let study = (0x0020u16, 0x000Du16, STUDY_A.as_bytes());
+    let series = (0x0020u16, 0x000Eu16, b"1.2.3".as_slice());
+    assert!(get(b"STUDY", &[study]).is_ok());
+    assert!(get(b"SERIES", &[study, series]).is_ok());
+    assert!(get(
+        b"IMAGE",
+        &[study, series, (0x0008, 0x0018, b"1.2.4\\1.2.5")]
+    )
+    .is_ok());
+    let err = |level: &[u8], keys: &[(u16, u16, &[u8])]| get(level, keys).unwrap_err();
+    // Nothing named, or a parent missing: never "everything".
+    assert_eq!(err(b"STUDY", &[]), QueryRefusal::NoUniqueKey);
+    assert_eq!(
+        err(b"STUDY", &[(0x0020, 0x000D, b"")]),
+        QueryRefusal::NoUniqueKey
+    );
+    assert_eq!(err(b"SERIES", &[series]), QueryRefusal::NoUniqueKey);
+    assert_eq!(err(b"SERIES", &[study]), QueryRefusal::NoUniqueKey);
+    assert_eq!(QueryRefusal::NoUniqueKey.status(), 0xA900);
+    // A list above the level, and any key that would narrow the request.
+    assert_eq!(
+        err(b"SERIES", &[(0x0020, 0x000D, b"1.2\\1.3"), series]),
+        QueryRefusal::UnsupportedMatch
+    );
+    assert_eq!(
+        err(b"STUDY", &[(0x0010, 0x0020, b"MRN-0001"), study]),
+        QueryRefusal::UnsupportedKey
+    );
+    // An empty key asks for nothing and is ignored.
+    assert!(get(b"STUDY", &[(0x0010, 0x0020, b""), study]).is_ok());
+}
+
+#[test]
+fn a_uid_list_may_be_longer_than_one_attribute_value() {
+    let uids: Vec<String> = (0..100).map(|i| format!("{STUDY_A}.{i}")).collect();
+    let q = parse_query(&ident(
+        b"STUDY",
+        &[(0x0020, 0x000D, uids.join("\\").as_bytes())],
+    ))
+    .unwrap();
+    assert!(matches!(&q.keys[0].rule, Match::UidList(l) if l.len() == 100));
+    let long = vec![b'A'; MAX_KEY_VALUE + 1];
+    assert_eq!(
+        parse_query(&ident(b"STUDY", &[(0x0010, 0x0020, &long)])).unwrap_err(),
+        QueryRefusal::Malformed
+    );
+}
+
+#[test]
+fn cget_rsp_counts_status_and_failed_list() {
+    use dicom::*;
+    let ops = SubOps {
+        remaining: 3,
+        completed: 2,
+        failed: 1,
+        warning: 0,
+    };
+    let p = pairs(&build_cget_rsp(9, 0xFF00, ops, false, ""));
+    let us = |tag: u32| p.iter().find(|(t, _)| *t == tag).map(|(_, v)| v.clone());
+    assert_eq!(us(0x0100), Some(vec![0x10, 0x80]));
+    assert_eq!(us(0x0120), Some(vec![9, 0]));
+    assert_eq!(us(0x1020), Some(vec![3, 0]));
+    assert_eq!(us(0x1021), Some(vec![2, 0]));
+    assert_eq!(us(0x1022), Some(vec![1, 0]));
+    // A final response has no Remaining count, and says when a list follows.
+    let fin = build_cget_rsp(9, 0xB000, ops, true, "");
+    assert!(!pairs(&fin).iter().any(|(t, _)| *t == 0x1020));
+    let c = parse_dimse_command(&fin).unwrap();
+    assert_ne!(c.command_data_set_type, 0x0101);
+    assert_eq!((c.responded_to, c.status), (9, Some(0xB000)));
+    // A response with no status must not read as Success.
+    let bare = parse_dimse_command(&build_cfind_rq(1, SOP_STUDY_ROOT_GET)).unwrap();
+    assert_eq!(bare.status, None);
+
+    assert_eq!(retrieve_status(0, 0, 0), 0x0000);
+    assert_eq!(retrieve_status(4, 0, 0), 0x0000);
+    assert_eq!(retrieve_status(4, 1, 0), 0xB000);
+    assert_eq!(retrieve_status(0, 4, 0), 0xA702);
+    assert_eq!(
+        pairs(&failed_uid_list(&[b"1.2".to_vec(), b"1.3.4".to_vec()]).unwrap()),
+        vec![(0x0008_0058, b"1.2\\1.3.4\0".to_vec())]
+    );
+}
+
+#[test]
+fn a_data_set_sent_in_parts_ends_once() {
+    use dicom::*;
+    let part = |ends| build_pdata_part(5, false, &[7u8; 1000], ends, 512, 65536).unwrap();
+    let controls = |mut b: &[u8]| {
+        let mut out = Vec::new();
+        while !b.is_empty() {
+            let (_, body, used) = decode_pdu(b).unwrap();
+            out.push(body[5]);
+            b = &b[used..];
+        }
+        out
+    };
+    assert_eq!(controls(&part(false)), vec![0, 0]);
+    assert_eq!(controls(&part(true)), vec![0, 2]);
+}
+
+#[test]
+fn a_storage_client_with_its_whole_class_list_is_accepted() {
+    use dicom::*;
+    // 128 contexts, 12 syntaxes each: DCMTK and most PACS send such lists,
+    // and one context over 8 rejected the association before 2026-12-23.
+    let mut body = vec![0u8, 1, 0, 0];
+    body.extend_from_slice(&[b' '; 32]);
+    body.extend_from_slice(&[0; 32]);
+    let item = |kind: u8, v: &[u8]| {
+        let mut o = vec![kind, 0];
+        o.extend_from_slice(&(v.len() as u16).to_be_bytes());
+        o.extend_from_slice(v);
+        o
+    };
+    for i in 0..128u16 {
+        let class = STORAGE_CLASSES
+            .get(usize::from(i))
+            .copied()
+            .unwrap_or("1.2.840.10008.5.1.4.1.1.481.1");
+        let mut pc = vec![(2 * i + 1) as u8, 0, 0, 0];
+        pc.extend(item(0x30, class.as_bytes()));
+        for t in 0..12 {
+            pc.extend(item(0x40, format!("1.2.840.10008.1.2.4.{t}").as_bytes()));
+        }
+        pc.extend(item(0x40, TS_IMPLICIT_VR_LE.as_bytes()));
+        body.extend(item(0x20, &pc));
+    }
+    let role = |uid: &str, scu: u8, scp: u8| {
+        let mut r = (uid.len() as u16).to_be_bytes().to_vec();
+        r.extend_from_slice(uid.as_bytes());
+        r.extend_from_slice(&[scu, scp]);
+        item(0x54, &r)
+    };
+    let mut user = role(SOP_CT_IMAGE, 0, 1);
+    user.extend(role(SOP_CT_IMAGE, 1, 1)); // repeated: the first counts
+    user.extend(role("1.2.840.10008.5.1.4.1.1.481.1", 0, 1)); // not stored here
+    body.extend(item(0x50, &user));
+    let rq = parse_associate_rq(&body).unwrap();
+    assert_eq!(rq.pres_contexts.len(), 128);
+    let taken = rq
+        .pres_contexts
+        .iter()
+        .filter(|pc| negotiate_pres_context(pc) == (PC_ACCEPTANCE, Some(TS_IMPLICIT_VR_LE)))
+        .count();
+    assert_eq!(taken, STORAGE_CLASSES.len());
+    let class = storage_class_index(SOP_CT_IMAGE).unwrap();
+    let want = RoleSelection {
+        class,
+        scu: false,
+        scp: true,
+    };
+    assert_eq!(rq.roles, vec![want]);
+
+    // The role goes back in the AC as it was proposed.
+    let ac = build_associate_ac_ident(&[b' '; 16], &[b' '; 16], &[], 65536, "", "", &rq.roles);
+    let ac = ac.unwrap();
+    let sent = role(SOP_CT_IMAGE, 0, 1);
+    assert!(ac.windows(sent.len()).any(|w| w == sent));
+
+    // A role item whose UID length lies is refused.
+    let mut bad = body.clone();
+    let at = bad.len() - user.len() + 5;
+    bad[at] += 1;
+    assert!(parse_associate_rq(&bad).is_err());
+}
+
+#[test]
+fn storage_tables_are_valid_and_every_syntax_can_be_searched() {
+    use dicom::*;
+    for (i, c) in STORAGE_CLASSES.iter().enumerate() {
+        assert!(uid_ok(c.as_bytes()) && c.starts_with("1.2.840.10008.5.1.4.1.1."));
+        assert_eq!(storage_class_index(c), Some(i), "listed twice: {c}");
+    }
+    for ts in STORAGE_SYNTAXES {
+        assert!(encoding_of(ts.as_bytes()).is_some(), "{ts}");
+    }
+    // Kept, but not decoded: the refusal is the transfer syntax.
+    for ts in &STORAGE_SYNTAXES[6..] {
+        let mut file = build_file_meta(SC, INST, ts).unwrap();
+        file.extend_from_slice(&[0; 64]);
+        assert_eq!(decode_image(&file).unwrap_err().code(), "DC02", "{ts}");
+    }
 }
 
 // ── 6. DIMSE additions in dicom.rs ──────────────────────────────────────────
@@ -1161,12 +1346,17 @@ fn find_is_negotiated_with_implicit_vr_only() {
         negotiate_pres_context(&pc(SOP_STUDY_ROOT_FIND, TS_EXPLICIT_VR_LE)),
         (PC_TRANSFER_SYNTAXES_NOT_SUPPORTED, None)
     );
-    // Patient Root FIND, Study Root MOVE and GET stay rejected.
-    for sop in [
-        SOP_PATIENT_ROOT_QR,
-        "1.2.840.10008.5.1.4.1.2.2.2",
-        "1.2.840.10008.5.1.4.1.2.2.3",
-    ] {
+    // Study Root GET as FIND (2026-12-23).
+    assert_eq!(
+        negotiate_pres_context(&pc(SOP_STUDY_ROOT_GET, TS_IMPLICIT_VR_LE)),
+        (PC_ACCEPTANCE, Some(TS_IMPLICIT_VR_LE))
+    );
+    assert_eq!(
+        negotiate_pres_context(&pc(SOP_STUDY_ROOT_GET, TS_EXPLICIT_VR_LE)),
+        (PC_TRANSFER_SYNTAXES_NOT_SUPPORTED, None)
+    );
+    // Patient Root FIND and Study Root MOVE stay rejected.
+    for sop in [SOP_PATIENT_ROOT_QR, "1.2.840.10008.5.1.4.1.2.2.2"] {
         assert_eq!(
             negotiate_pres_context(&pc(sop, TS_IMPLICIT_VR_LE)),
             (PC_ABSTRACT_SYNTAX_NOT_SUPPORTED, None)
@@ -1265,6 +1455,7 @@ fn associate_ac_names_the_implementation() {
         65536,
         IMPLEMENTATION_CLASS_UID,
         IMPLEMENTATION_VERSION_NAME,
+        &[],
     )
     .unwrap();
     assert!(is_associate_accepted(&ident).unwrap());
@@ -1397,20 +1588,17 @@ fn encodings_by_transfer_syntax() {
         encoding_of(TS_JPEG_BASELINE.as_bytes()),
         Some(Encoding::Explicit)
     );
-    for lossless in [TS_JPEG_LOSSLESS, TS_JPEG_LOSSLESS_SV1, TS_RLE_LOSSLESS] {
+    // Everything the listener stores, JPEG-LS and JPEG 2000 included (kept,
+    // never decoded), has an Explicit VR data set around its pixels.
+    for kept in &dicom::STORAGE_SYNTAXES[1..] {
         assert_eq!(
-            encoding_of(lossless.as_bytes()),
+            encoding_of(kept.as_bytes()),
             Some(Encoding::Explicit),
-            "{lossless}"
+            "{kept}"
         );
     }
-    // Explicit VR Big Endian, JPEG-LS, JPEG 2000, deflate.
-    for other in [
-        "1.2.840.10008.1.2.2",
-        "1.2.840.10008.1.2.4.80",
-        "1.2.840.10008.1.2.4.90",
-        "1.2.840.10008.1.2.1.99",
-    ] {
+    // Explicit VR Big Endian, deflate.
+    for other in ["1.2.840.10008.1.2.2", "1.2.840.10008.1.2.1.99"] {
         assert_eq!(encoding_of(other.as_bytes()), None, "{other}");
     }
 }
@@ -1606,13 +1794,16 @@ fn storage_negotiates_its_transfer_syntaxes() {
         (PC_ACCEPTANCE, Some(TS_JPEG_BASELINE))
     );
     // The lossless compressed syntaxes are taken since 2026-12-13.
-    for taken in [TS_JPEG_LOSSLESS, TS_JPEG_LOSSLESS_SV1, TS_RLE_LOSSLESS] {
+    // JPEG-LS and JPEG 2000 since 2026-12-23 (kept, not decoded).
+    for taken in &STORAGE_SYNTAXES[3..] {
+        let taken = *taken;
         assert_eq!(pick(&[taken]), (PC_ACCEPTANCE, Some(taken)), "{taken}");
     }
+    // Big endian, deflated, MPEG-4.
     for refused in [
-        "1.2.840.10008.1.2.4.80",
-        "1.2.840.10008.1.2.4.90",
         "1.2.840.10008.1.2.2",
+        "1.2.840.10008.1.2.1.99",
+        "1.2.840.10008.1.2.4.102",
     ] {
         assert_eq!(
             pick(&[refused]),

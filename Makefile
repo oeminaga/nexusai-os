@@ -4369,6 +4369,10 @@ test-medical-e2e: ## QEMU: mTLS e2e for FHIR/MLLP/DICOM/IEEE-11073 listeners fro
 	# handshakes from the host.  See tools/medical_test_env/README.md.
 	@bash tools/medical_test_env/run_e2e.sh
 
+.PHONY: test-dicom-toolkit
+test-dicom-toolkit: ## QEMU: the DICOM listener against pynetdicom (CT/MR/US in every stored syntax, >64 matches, cancel, C-GET byte for byte, worklist, refusals); pip install once, not in test-qemu-ci
+	@E2E_DICOM_TOOLKIT=1 bash tools/medical_test_env/run_e2e.sh
+
 .PHONY: test-dicom-file-limit
 test-dicom-file-limit: ## QEMU: the DICOM listener stops at 3840 of 4096 files (0xA700), the device keeps the rest for itself, freed files are usable again; not in test-qemu-ci
 	@E2E_DICOM_FILE_LIMIT=1 bash tools/medical_test_env/run_e2e.sh

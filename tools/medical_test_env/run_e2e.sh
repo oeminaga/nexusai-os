@@ -66,6 +66,17 @@ fi
 if [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
     export MEDICAL_TEST_IMAGE_SIZE="${MEDICAL_TEST_IMAGE_SIZE:-256M}"
 fi
+if [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
+    export MEDICAL_TEST_IMAGE_SIZE="${MEDICAL_TEST_IMAGE_SIZE:-128M}"
+    TOOLKIT_VENV="$REPO_ROOT/.state/dicom-toolkit-venv"
+    REQS="$REPO_ROOT/tools/medical_test_env/dicom_toolkit_requirements.txt"
+    if ! cmp -s "$REQS" "$TOOLKIT_VENV/installed.txt"; then
+        echo "run_e2e: installing the pinned DICOM toolkit (network, once)"
+        "$PYTHON" -m venv "$TOOLKIT_VENV"
+        "$TOOLKIT_VENV/bin/pip" install -q -r "$REQS"
+        cp "$REQS" "$TOOLKIT_VENV/installed.txt"
+    fi
+fi
 PROVISION_ARGS=()
 if [ "${REGEN:-0}" = "1" ]; then
     PROVISION_ARGS=(--regen)
@@ -94,6 +105,9 @@ if [ "${E2E_MEDSTREAM:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa,fau
 # views of received records; never in a shipped image, and every frame of
 # the videos says it is a lab build.
 if [ "${E2E_RECORD:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa"; fi
+# E2E_DICOM_TOOLKIT=1 (`make test-dicom-toolkit`, 2026-12-23): the Admin
+# sign-in that turns remote reads off, without a TOTP secret.
+if [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa"; fi
 # KEYS: the SSH listener stays closed until the ssh-admin role key (slot
 # 0xD606) is provisioned at build time; liveness bakes in its test key the
 # same way tools/keys_test_env/ssh_identity_e2e.sh does.
@@ -162,7 +176,7 @@ QEMU_LOG="$LOG_DIR/qemu.log"
 SERIAL_ARG="file:$SERIAL_LOG"
 HOSTFWD="hostfwd=tcp::$FHIR_PORT-:8443,hostfwd=tcp::$MLLP_PORT-:2575,hostfwd=tcp::$DICOM_PORT-:11112,hostfwd=tcp::$PHD_PORT-:11073,hostfwd=tcp::$GRPC_PORT-:50051"
 CAT_PID=""
-if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
+if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ] || [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
     FIFO="$STATE_DIR/serial-fifo"
     rm -f "$FIFO.in" "$FIFO.out"
     mkfifo "$FIFO.in" "$FIFO.out"
@@ -366,6 +380,14 @@ elif [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
     "$PYTHON" tools/medical_test_env/dicom_file_limit_e2e.py \
         --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" --dicom-port "$DICOM_PORT" \
         --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/dicom-file-limit.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
+elif [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
+    set +e
+    "$TOOLKIT_VENV/bin/python" tools/medical_test_env/dicom_toolkit_e2e.py \
+        --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" \
+        --dicom-port "$DICOM_PORT" --mllp-port "$MLLP_PORT" \
+        --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/dicom-toolkit.log"
     CLIENT_RC=${PIPESTATUS[0]}
     set -e
 elif [ "${E2E_MEDSTREAM:-0}" = "1" ]; then

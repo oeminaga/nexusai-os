@@ -36,7 +36,7 @@ room. This file is the operator reference.
 | `webhook`, `export`, `fetch`, `usb-export`, `hw-bus` | outbound delivery, data export, fetch, USB export event, header-bus open | `out` |
 | `safety-link`, `medstream` | safety MCU link events, medical stream channel events | `in` |
 | `sftp` | SFTP data read, write or delete (the audit row's resource class, never a file name) | `in` |
-| `fhir-read`, `dicom-worklist` | kept patient data read by a remote FHIR client; a Modality Worklist query answered (`what` = the resource class, with a count) | `out` |
+| `fhir-read`, `dicom-worklist`, `dicom-retrieve` | kept patient data read by a remote FHIR client; a Modality Worklist query answered; stored images sent by C-GET (`what` = the resource class, with a count) | `out` |
 | `redundancy` | redundancy group events: leader change, fence, a peer lost or back (feature `redundancy-group`) | `local` |
 | `detect` | real-time detection switched on or off, and one session row with its counts | `local` |
 | `net-deny`, `dlp` | exchange refused by network policy or data-class policy | `out` |

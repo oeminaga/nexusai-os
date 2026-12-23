@@ -61,6 +61,15 @@ pub const TS_JPEG_LOSSLESS_SV1: &str = "1.2.840.10008.1.2.4.70";
 /// RLE Lossless (PS3.5 Annex G).  Decoded by [`rle_frame`].
 pub const TS_RLE_LOSSLESS: &str = "1.2.840.10008.1.2.5";
 
+/// JPEG-LS (lossless, near-lossless) and JPEG 2000 (lossless, any): stored,
+/// queried and retrieved since 2026-12-23, never decoded here.
+const TS_KEPT_ONLY: [&str; 4] = [
+    "1.2.840.10008.1.2.4.80",
+    "1.2.840.10008.1.2.4.81",
+    "1.2.840.10008.1.2.4.90",
+    "1.2.840.10008.1.2.4.91",
+];
+
 /// How the pixel data of a transfer syntax is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PixelCoding {
@@ -68,6 +77,8 @@ enum PixelCoding {
     JpegBaseline,
     JpegLossless,
     Rle,
+    /// Compressed in a form this leaf has no decoder for.
+    KeptOnly,
 }
 
 fn pixel_coding(transfer_syntax: &[u8]) -> PixelCoding {
@@ -79,6 +90,8 @@ fn pixel_coding(transfer_syntax: &[u8]) -> PixelCoding {
         PixelCoding::JpegLossless
     } else if transfer_syntax == TS_RLE_LOSSLESS.as_bytes() {
         PixelCoding::Rle
+    } else if TS_KEPT_ONLY.iter().any(|t| t.as_bytes() == transfer_syntax) {
+        PixelCoding::KeptOnly
     } else {
         PixelCoding::Native
     }
@@ -930,9 +943,8 @@ pub const STATUS_PENDING: u16 = 0xFF00;
 pub const STATUS_NOT_AUTHORIZED: u16 = 0x0124;
 /// C-FIND status: matching terminated by a C-CANCEL-RQ.
 pub const STATUS_CANCEL: u16 = 0xFE00;
-/// C-FIND status: Refused — out of resources.  Sent when a query has more
-/// than `MAX_FIND_RESULTS` matches or the store holds more than the SCP
-/// will scan: the SCU must narrow the query (no partial list is sent).
+/// C-FIND status: Refused — out of resources: heap pressure, or the store
+/// holds more than the SCP will scan.
 pub const STATUS_OUT_OF_RESOURCES: u16 = 0xA700;
 /// C-FIND status: Failed — identifier does not match SOP class (no or
 /// wrong Query/Retrieve Level, a key below the level).
@@ -947,14 +959,22 @@ pub const STATUS_UNSUPPORTED_KEY: u16 = 0xC001;
 /// matching form this SCP does not implement.
 pub const STATUS_UNSUPPORTED_MATCH: u16 = 0xC002;
 
+/// C-GET final status: Refused — unable to perform sub-operations.
+pub const STATUS_NO_SUB_OPERATION: u16 = 0xA702;
+/// C-GET final status: Warning — one or more sub-operations failed.
+pub const STATUS_SUB_OPERATIONS_WARNING: u16 = 0xB000;
+
 /// Cap on a C-FIND identifier (the request data set).
 pub const MAX_IDENTIFIER_LEN: usize = 16 * 1024;
 /// Cap on elements in an identifier.
 pub const MAX_QUERY_ELEMENTS: usize = 64;
-/// Cap on values in a UID list.
-pub const MAX_UID_LIST: usize = 16;
-/// Cap on matches one C-FIND returns.
-pub const MAX_FIND_RESULTS: usize = 64;
+/// Cap on values in a UID list (what a full-length identifier can hold of
+/// 64-character UIDs).
+pub const MAX_UID_LIST: usize = MAX_IDENTIFIER_LEN / (MAX_UID_LEN + 1);
+/// Cap on matches one C-FIND returns.  Equal to the volume's file limit, so
+/// a query is never cut short by it (it was 64 until 2026-12-23, held in RAM
+/// whole; the matches now leave in groups while the search runs).
+pub const MAX_FIND_RESULTS: usize = 4096;
 
 /// Why an identifier was refused.  Fieldless: the identifier is PHI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -967,6 +987,8 @@ pub enum QueryRefusal {
     /// The level is not STUDY, SERIES or IMAGE (Study Root has no PATIENT
     /// level).
     BadLevel,
+    /// A C-GET without the UID its level needs.
+    NoUniqueKey,
     /// A key below the query level carries a value.
     KeyBelowLevel,
     /// An attribute this SCP cannot match carries a value (also every
@@ -984,7 +1006,9 @@ impl QueryRefusal {
     pub fn status(self) -> u16 {
         match self {
             Self::Malformed => STATUS_UNABLE_TO_PROCESS,
-            Self::NoLevel | Self::BadLevel | Self::KeyBelowLevel => STATUS_IDENTIFIER_MISMATCH,
+            Self::NoLevel | Self::BadLevel | Self::KeyBelowLevel | Self::NoUniqueKey => {
+                STATUS_IDENTIFIER_MISMATCH
+            }
             Self::UnsupportedKey => STATUS_UNSUPPORTED_KEY,
             Self::UnsupportedMatch => STATUS_UNSUPPORTED_MATCH,
             Self::OutOfMemory => STATUS_OUT_OF_RESOURCES,
@@ -999,6 +1023,7 @@ impl QueryRefusal {
             Self::Malformed => "identifier-malformed",
             Self::NoLevel => "query-level-missing",
             Self::BadLevel => "query-level-unsupported",
+            Self::NoUniqueKey => "unique-key-missing",
             Self::KeyBelowLevel => "key-below-query-level",
             Self::UnsupportedKey => "matching-key-unsupported",
             Self::UnsupportedMatch => "matching-form-unsupported",
@@ -1228,7 +1253,10 @@ pub fn parse_query(identifier: &[u8]) -> Result<Query, QueryRefusal> {
             }
             return Err(QueryRefusal::UnsupportedKey);
         };
-        if v.len() > MAX_KEY_VALUE || raw.iter().any(|(d, _)| d.tag == def.tag) {
+        // A UID list may fill the identifier; it is bounded by MAX_UID_LIST.
+        if (v.len() > MAX_KEY_VALUE && def.kind != Kind::Uid)
+            || raw.iter().any(|(d, _)| d.tag == def.tag)
+        {
             return Err(QueryRefusal::Malformed);
         }
         raw.try_reserve(1).map_err(|_| QueryRefusal::OutOfMemory)?;
@@ -1252,6 +1280,69 @@ pub fn parse_query(identifier: &[u8]) -> Result<Query, QueryRefusal> {
     }
     keys.sort_unstable_by_key(|k| KEYS[k.key as usize].tag);
     Ok(Query { level, keys })
+}
+
+/// Parse a C-GET identifier (PS3.4 §C.4.3.1.3, hierarchical retrieval).
+///
+/// The level's UID is required as one value or a list, the UIDs above it as
+/// one value each.  Any other matching key with a value is refused: ignoring
+/// it would send MORE than was asked for.
+pub fn parse_retrieve(identifier: &[u8]) -> Result<Query, QueryRefusal> {
+    let q = parse_query(identifier)?;
+    let uid_keys = [
+        Key::StudyInstanceUid,
+        Key::SeriesInstanceUid,
+        Key::SopInstanceUid,
+    ];
+    let wanted = &uid_keys[..=q.level as usize];
+    for (i, key) in wanted.iter().enumerate() {
+        let rule = q.keys.iter().find(|k| k.key == *key).map(|k| &k.rule);
+        match rule {
+            Some(Match::Exact(_)) => {}
+            Some(Match::UidList(_)) if i == q.level as usize => {}
+            None | Some(Match::Universal) => return Err(QueryRefusal::NoUniqueKey),
+            Some(_) => return Err(QueryRefusal::UnsupportedMatch),
+        }
+    }
+    if q.keys
+        .iter()
+        .any(|k| !wanted.contains(&k.key) && k.rule != Match::Universal)
+    {
+        return Err(QueryRefusal::UnsupportedKey);
+    }
+    Ok(q)
+}
+
+/// Final C-GET status (PS3.4 Table C.4-3): Success, Warning when some
+/// sub-operations failed, "unable to perform sub-operations" when all did.
+#[must_use]
+pub fn retrieve_status(completed: u16, failed: u16, warning: u16) -> u16 {
+    if failed == 0 && warning == 0 {
+        0x0000
+    } else if completed == 0 && warning == 0 {
+        STATUS_NO_SUB_OPERATION
+    } else {
+        STATUS_SUB_OPERATIONS_WARNING
+    }
+}
+
+/// Failed SOP Instance UID List (0008,0058) as an Implicit VR identifier.
+pub fn failed_uid_list(uids: &[Vec<u8>]) -> Result<Vec<u8>, FileError> {
+    let mut value: Vec<u8> = Vec::new();
+    value
+        .try_reserve(uids.iter().map(|u| u.len() + 1).sum())
+        .map_err(|_| FileError::OutOfMemory)?;
+    for (i, uid) in uids.iter().enumerate() {
+        if i > 0 {
+            value.push(b'\\');
+        }
+        value.extend_from_slice(uid);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.try_reserve(value.len() + 9)
+        .map_err(|_| FileError::OutOfMemory)?;
+    push_implicit(&mut out, 0x0008_0058, &value, 0);
+    Ok(out)
 }
 
 /// `*` / `?` match, iterative with one backtrack point (the classic
@@ -1367,9 +1458,9 @@ fn encode_match(q: &Query, obj: &ObjectKeys, retrieve_ae: &[u8]) -> Result<Vec<u
 /// UID), a series (study + series UID) or an image (SOP Instance UID); the
 /// attribute values come from the first matching object of the entity.  An
 /// object without the level's UID is not a member of any entity and is
-/// skipped.  Past `MAX_FIND_RESULTS` entities the collector latches
-/// `overflow` and the SCP answers Out of Resources with no partial list —
-/// a silently cut list would read as "these are all the studies".
+/// skipped.  When an allocation fails, or past `MAX_FIND_RESULTS` entities,
+/// the collector latches `overflow` and the SCP ends the query with a
+/// FAILURE status: matches already sent are then known to be incomplete.
 ///
 /// Matching is on BYTES: no character-set conversion and no case folding
 /// (PS3.4 §C.2.2.2 allows case-sensitive matching).  Each response carries
@@ -1434,7 +1525,7 @@ impl Collector {
         if self.seen.contains(&id) {
             return;
         }
-        if self.results.len() >= MAX_FIND_RESULTS {
+        if self.seen.len() >= MAX_FIND_RESULTS {
             self.fail();
             return;
         }
@@ -1462,6 +1553,18 @@ impl Collector {
     #[must_use]
     pub fn overflowed(&self) -> bool {
         self.overflow
+    }
+
+    /// Take the matches collected so far; the search goes on, and an entity
+    /// already taken is not reported again.
+    pub fn take_results(&mut self) -> Vec<Vec<u8>> {
+        core::mem::take(&mut self.results)
+    }
+
+    /// Entities matched so far, taken or not.
+    #[must_use]
+    pub fn matched(&self) -> usize {
+        self.seen.len()
     }
 
     /// Encoded response identifiers, in the order objects were offered.
@@ -2207,6 +2310,9 @@ pub fn decode_image_with(
     let meta = parse_file_meta(prefix, file.len() as u64)?;
     let encoding = encoding_of(&meta.transfer_syntax).ok_or(DecodeError::TransferSyntax)?;
     let coding = pixel_coding(&meta.transfer_syntax);
+    if coding == PixelCoding::KeptOnly {
+        return Err(DecodeError::TransferSyntax);
+    }
 
     let a = read_image_attrs(file, meta.dataset_off as u64, encoding)?;
 
@@ -2341,7 +2447,9 @@ pub fn decode_image_with(
             decoded = v;
             &decoded
         }
-        PixelCoding::JpegBaseline => return Err(DecodeError::TransferSyntax),
+        PixelCoding::JpegBaseline | PixelCoding::KeptOnly => {
+            return Err(DecodeError::TransferSyntax)
+        }
     };
     if src.len() != need {
         return Err(DecodeError::PixelData);
