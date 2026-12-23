@@ -219,8 +219,15 @@ the same volume (files live under `/rec/`): `rec create <name>`,
 `rec cat <name>`, `rec list`, `rec rm <name>`, `rec df`.
 Screen and console capture (background jobs, files under `/rec/`):
 `shot screen [path]`, `shot console [lines] [png] [path]`, `shot status`,
-`rec screen start [fps]|stop|status`, `rec console start|stop`; Python
-`gui.screenshot()`; `tools/nxsr_to_mp4.py` converts a recording to MP4.
+`rec screen start [auto|1-10] [30s|5m|1h]|stop|status`, `rec console
+start|stop`; Python `gui.screenshot()`; `tools/nxsr_to_mp4.py` converts a
+recording to MP4. `auto` (the default) follows the screen: a frame is stored
+only when the picture changed, up to 30 per second, but the device's PNG
+encoder is the real limit (a few frames per second at 1080p). With a time the
+recording stops by itself. One recording holds at most 3600 frames.
+`rec source start [1-10] [30s|5m|1h]|stop|status|key` records the camera
+frames unmodified (2 per second unless given), with a signed hash chain; the
+time counts from the command, not from the first camera frame.
 
 The volume can be reformatted on-device from the console (bootloaders,
 kernel slots and model blobs live outside the filesystem and are never

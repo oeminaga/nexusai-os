@@ -29,6 +29,7 @@ use spin::Mutex;
 
 use super::png_enc::{self, PngWriter};
 use super::screen_rec_fmt;
+use super::screen_rec_pace::{self, Rate};
 use crate::drivers::vga;
 
 /// Shots live directly in `/rec`: `rec export` names are plain file names
@@ -37,9 +38,7 @@ use crate::drivers::vga;
 pub const SHOT_DIR: &str = "/rec";
 pub const REC_DIR: &str = "/rec";
 pub const DEFAULT_CONSOLE_LINES: usize = 200;
-pub const DEFAULT_FPS: u16 = 2;
-pub const MAX_FPS: u16 = 10;
-pub const MAX_FRAMES: u32 = 3600;
+pub use super::screen_rec_pace::{MAX_FPS, MAX_FRAMES};
 /// Work budget per `tick`, ms.  The pump runs at ~20 Hz on the main loop;
 /// 8 ms keeps keystroke echo and the GUI responsive while a 1080p frame
 /// (~6 MB of rows) finishes in well under a second of ticks on the board.
@@ -258,6 +257,27 @@ struct RecJob {
     /// RAM (tens of KiB for a UI screen; ~9/8 of raw for noise).
     buf: Vec<u8>,
     t_ms: u32,
+    /// `rec screen auto`: store changed frames only, pace by `auto_wait`.
+    auto: bool,
+    /// Stop by itself after this long.
+    dur_ms: Option<u64>,
+    /// Keep `last`: for `auto` (compare) and for a set duration of `rec
+    /// screen` (repeated as the closing frame).
+    keep_last: bool,
+    /// The last stored record (prefix + PNG).
+    last: Vec<u8>,
+}
+
+impl RecJob {
+    fn summary(&self, end_ms: u64) -> RecSummary {
+        RecSummary {
+            path: self.path.clone(),
+            frames: self.frames,
+            skipped: self.skipped,
+            bytes: self.bytes,
+            ms: end_ms.saturating_sub(self.start_ms),
+        }
+    }
 }
 
 /// Source recording (`rec source`, 2026-12-10, source-image integrity
@@ -298,6 +318,8 @@ pub struct RecSummary {
     pub frames: u32,
     pub skipped: u32,
     pub bytes: u64,
+    /// Time recorded so far (0 where the verb does not report it).
+    pub ms: u64,
 }
 
 struct State {
@@ -508,7 +530,7 @@ pub fn shot_status() -> Option<(String, usize, usize)> {
 ///
 /// # Errors
 /// `Busy` when one is running, `NoDisplay` with no mode set, FS errors.
-pub fn screen_start(fps: u16, path: &str) -> Result<String, CaptureError> {
+pub fn screen_start(rate: Rate, secs: Option<u32>, path: &str) -> Result<String, CaptureError> {
     let mut st = STATE.try_lock().ok_or(CaptureError::Busy)?;
     if st.rec.is_some() {
         return Err(CaptureError::Busy);
@@ -517,7 +539,7 @@ pub fn screen_start(fps: u16, path: &str) -> Result<String, CaptureError> {
     if s.mode_width == 0 || s.mode_height == 0 {
         return Err(CaptureError::NoDisplay);
     }
-    let fps = fps.clamp(1, MAX_FPS);
+    let fps = rate.nominal();
     ensure_dir(path);
     let hdr = screen_rec_fmt::header(
         s.mode_width as u32,
@@ -538,6 +560,10 @@ pub fn screen_start(fps: u16, path: &str) -> Result<String, CaptureError> {
         frame: None,
         buf: Vec::new(),
         t_ms: 0,
+        auto: rate == Rate::Auto,
+        dur_ms: secs.map(|s| u64::from(s) * 1000),
+        keep_last: rate == Rate::Auto || secs.is_some(),
+        last: Vec::new(),
     });
     Ok(String::from(path))
 }
@@ -553,24 +579,16 @@ pub fn screen_stop() -> Result<RecSummary, CaptureError> {
     if job.frame.is_some() && rec_step(&mut job, u64::MAX).is_err() {
         // The tail record is incomplete; readers stop before it.
     }
+    let end = now_ms();
+    let _ = rec_close(&mut job, end);
     audit_saved(&job.path);
-    Ok(RecSummary {
-        path: job.path,
-        frames: job.frames,
-        skipped: job.skipped,
-        bytes: job.bytes,
-    })
+    Ok(job.summary(end))
 }
 
 #[must_use]
 pub fn screen_status() -> Option<RecSummary> {
     let st = STATE.try_lock()?;
-    st.rec.as_ref().map(|j| RecSummary {
-        path: j.path.clone(),
-        frames: j.frames,
-        skipped: j.skipped,
-        bytes: j.bytes,
-    })
+    st.rec.as_ref().map(|j| j.summary(now_ms()))
 }
 
 /// Start recording the console session (timestamped lines).
@@ -611,6 +629,7 @@ pub fn console_stop() -> Result<RecSummary, CaptureError> {
         frames: c.lines,
         skipped: CONSOLE_DROPPED.load(Ordering::Relaxed),
         bytes: c.bytes,
+        ms: 0,
     })
 }
 
@@ -745,10 +764,11 @@ pub fn save_console_png(path: &str, lines: usize) -> Result<(usize, usize, u64),
 
 /// Start a source recording of the camera; returns its path.  The overlay
 /// track is `<path>.overlay` (written only when the detector reports).
+/// `secs` counts from here, not from the first camera frame.
 ///
 /// # Errors
 /// `Busy` when one is running, FS errors.
-pub fn source_start(fps: u16, path: &str) -> Result<String, CaptureError> {
+pub fn source_start(fps: u16, secs: Option<u32>, path: &str) -> Result<String, CaptureError> {
     let mut st = STATE.try_lock().ok_or(CaptureError::Busy)?;
     if st.src.is_some() {
         return Err(CaptureError::Busy);
@@ -774,6 +794,10 @@ pub fn source_start(fps: u16, path: &str) -> Result<String, CaptureError> {
             frame: None,
             buf: Vec::new(),
             t_ms: 0,
+            auto: false,
+            dur_ms: secs.map(|s| u64::from(s) * 1000),
+            keep_last: false,
+            last: Vec::new(),
         },
         overlay_path: format!("{path}.overlay"),
         overlay_created: false,
@@ -809,30 +833,20 @@ pub fn source_stop() -> Result<RecSummary, CaptureError> {
     if job.overlay_created {
         audit_saved(&job.overlay_path);
     }
-    Ok(RecSummary {
-        path: job.rec.path,
-        frames: job.rec.frames,
-        skipped: job.rec.skipped,
-        bytes: job.rec.bytes,
-    })
+    Ok(job.rec.summary(now_ms()))
 }
 
 #[must_use]
 pub fn source_status() -> Option<RecSummary> {
     let st = STATE.try_lock()?;
-    st.src.as_ref().map(|j| RecSummary {
-        path: j.rec.path.clone(),
-        frames: j.rec.frames,
-        skipped: j.rec.skipped,
-        bytes: j.rec.bytes,
-    })
+    st.src.as_ref().map(|j| j.rec.summary(now_ms()))
 }
 
-fn src_stopped(job: &SrcJob, why: &str) {
+fn src_stopped(job: &SrcJob, end_ms: u64, why: &str) {
     src_write_chain(job);
     notice(format!(
-        "rec source: stopped {} frames={} skipped={} bytes={}: {why}",
-        job.rec.path, job.rec.frames, job.rec.skipped, job.rec.bytes
+        "rec source: stopped {}: {why}",
+        job.rec.summary(end_ms).text()
     ));
     audit_saved(&job.rec.path);
     if job.overlay_created {
@@ -841,9 +855,16 @@ fn src_stopped(job: &SrcJob, why: &str) {
 }
 
 fn src_tick(job: &mut SrcJob, now: u64, deadline: u64) -> Result<(), &'static str> {
+    // The set time (2026-12-22).  A frame in progress is finished first.  No
+    // closing frame here, unlike `rec screen`: every frame of a source
+    // recording is a captured one, in the signed chain once.
+    let over = job.rec.dur_ms.is_some_and(|d| now >= job.rec.start_ms + d);
+    if over && job.rec.frame.is_none() {
+        return Err("set time reached");
+    }
     // Overlay track: one line per new detector result, separate from the
     // frames (the frames are never drawn on).
-    if super::det_svc::is_on() {
+    if !over && super::det_svc::is_on() {
         if let Some(d) = super::det_svc::latest() {
             if job.last_det_seq != Some(d.seq) {
                 job.last_det_seq = Some(d.seq);
@@ -1016,12 +1037,52 @@ pub mod rec_key {
     }
 }
 
+impl RecSummary {
+    /// The counts of a screen or source recording, with the rate it really reached.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let ds = self.ms / 100;
+        let rate = (u64::from(self.frames) * 10_000)
+            .checked_div(self.ms)
+            .unwrap_or(0);
+        format!(
+            "{} frames={} skipped={} bytes={} length={}.{}s avg={}.{}fps",
+            self.path,
+            self.frames,
+            self.skipped,
+            self.bytes,
+            ds / 10,
+            ds % 10,
+            rate / 10,
+            rate % 10
+        )
+    }
+}
+
+/// The closing frame: the last picture once more, stamped with the end, so
+/// the file lasts as long as the recording did even when the screen stood
+/// still at the end.
+fn rec_close(job: &mut RecJob, end_ms: u64) -> Result<(), CaptureError> {
+    let t = end_ms.saturating_sub(job.start_ms) as u32;
+    let Some(stamp) = job.last.first_chunk_mut::<4>() else {
+        return Ok(());
+    };
+    if t <= u32::from_le_bytes(*stamp) {
+        return Ok(());
+    }
+    *stamp = t.to_le_bytes();
+    super::fs::append_file_path(&job.path, &job.last).map_err(CaptureError::Fs)?;
+    job.bytes += job.last.len() as u64;
+    job.frames += 1;
+    Ok(())
+}
+
 /// Notice for a recording that ended on its own (cap, mode change, FS
 /// error): the same numbers `rec screen stop` prints, plus the reason.
-fn rec_stopped(job: &RecJob, why: &str) {
+fn rec_stopped(job: &RecJob, end_ms: u64, why: &str) {
     notice(format!(
-        "rec screen: stopped {} frames={} skipped={} bytes={}: {why}",
-        job.path, job.frames, job.skipped, job.bytes
+        "rec screen: stopped {}: {why}",
+        job.summary(end_ms).text()
     ));
     audit_saved(&job.path);
 }
@@ -1043,8 +1104,24 @@ fn rec_step(job: &mut RecJob, deadline: u64) -> Result<(), CaptureError> {
         // frame, and the file only ever ends on a whole record.
         let png_len = (job.buf.len() - 8) as u32;
         job.buf[..8].copy_from_slice(&screen_rec_fmt::record_prefix(job.t_ms, png_len));
+        if job.auto {
+            // The encoder is deterministic: equal PNG bytes = equal picture.
+            let changed = job.last.get(8..) != Some(&job.buf[8..]);
+            let at = u64::from(job.t_ms);
+            let left = job.dur_ms.map(|d| d.saturating_sub(at));
+            job.interval_ms =
+                screen_rec_pace::auto_wait(job.interval_ms, changed, left, job.frames + 1);
+            job.next_ms = job.start_ms + at + job.interval_ms;
+            if !changed {
+                job.buf.clear();
+                return Ok(());
+            }
+        }
         super::fs::append_file_path(&job.path, &job.buf).map_err(CaptureError::Fs)?;
         job.bytes += job.buf.len() as u64;
+        if job.keep_last {
+            core::mem::swap(&mut job.last, &mut job.buf);
+        }
         job.buf.clear();
         job.frames += 1;
     }
@@ -1097,16 +1174,27 @@ fn tick_inner() {
     }
 
     if let Some(job) = st.rec.as_mut() {
-        if job.frame.is_none() && now >= job.next_ms {
+        let end = job.dur_ms.map(|d| job.start_ms + d);
+        if let Some(end) = end.filter(|&e| job.frame.is_none() && now >= e) {
+            let why = match rec_close(job, end) {
+                Ok(()) => "set time reached",
+                Err(e) => e.describe(),
+            };
+            rec_stopped(job, end, why);
+            st.rec = None;
+        } else if job.frame.is_none() && now >= job.next_ms {
             if job.frames >= MAX_FRAMES {
-                rec_stopped(job, "frame cap reached");
+                rec_stopped(job, now, "frame cap reached");
                 st.rec = None;
             } else {
                 // Late by more than one interval: those slots are skipped.
-                let late = now - job.next_ms;
-                let missed = late / job.interval_ms;
-                job.skipped += missed as u32;
-                job.next_ms += (missed + 1) * job.interval_ms;
+                // `auto` has no slots: `rec_step` sets the next look.
+                if !job.auto {
+                    let late = now - job.next_ms;
+                    let missed = late / job.interval_ms;
+                    job.skipped += missed as u32;
+                    job.next_ms += (missed + 1) * job.interval_ms;
+                }
                 job.t_ms = (now - job.start_ms) as u32;
                 job.buf.clear();
                 job.buf.extend_from_slice(&[0u8; 8]); // record prefix slot
@@ -1114,7 +1202,7 @@ fn tick_inner() {
                 match FrameJob::start(out) {
                     Ok(f) => job.frame = Some(f),
                     Err(e) => {
-                        rec_stopped(job, e.describe());
+                        rec_stopped(job, now, e.describe());
                         st.rec = None;
                     }
                 }
@@ -1122,7 +1210,7 @@ fn tick_inner() {
         }
         if let Some(job) = st.rec.as_mut() {
             if let Err(e) = rec_step(job, deadline) {
-                rec_stopped(job, e.describe());
+                rec_stopped(job, now, e.describe());
                 st.rec = None;
             }
         }
@@ -1130,7 +1218,11 @@ fn tick_inner() {
 
     if let Some(job) = st.src.as_mut() {
         if let Err(why) = src_tick(job, now, deadline) {
-            src_stopped(job, why);
+            let end = job
+                .rec
+                .dur_ms
+                .map_or(now, |d| now.min(job.rec.start_ms + d));
+            src_stopped(job, end, why);
             st.src = None;
         }
     }

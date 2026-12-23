@@ -405,3 +405,73 @@ fn source_sig_sidecar_format() {
     assert_eq!(lines[4].len(), "mldsa65 ".len() + 1952 * 2);
     assert_eq!(lines[5].len(), "sig ".len() + 3373 * 2);
 }
+
+#[path = "../src/kernel/screen_rec_pace.rs"]
+mod screen_rec_pace;
+use screen_rec_pace::{auto_wait, parse_source_start, parse_start, ArgError, Rate, MAX_FRAMES};
+
+#[test]
+fn rec_screen_start_arguments() {
+    assert_eq!(parse_start(""), Ok((Rate::Auto, None)));
+    assert_eq!(parse_start(" 30s "), Ok((Rate::Auto, Some(30))));
+    assert_eq!(parse_start("auto 5m"), Ok((Rate::Auto, Some(300))));
+    assert_eq!(parse_start("1h 1"), Ok((Rate::Fixed(1), Some(3600))));
+    assert_eq!(parse_start("4"), Ok((Rate::Fixed(4), None)));
+    assert_eq!(parse_start("99"), Ok((Rate::Fixed(10), None)));
+    for bad in [
+        "fast",
+        "s",
+        "-5s",
+        "1.5m",
+        "4 5",
+        "10s 20s",
+        "auto auto",
+        "é",
+    ] {
+        assert_eq!(parse_start(bad), Err(ArgError::Usage), "{bad}");
+    }
+    for bad in ["0s", "2h", "99999999999h"] {
+        assert_eq!(parse_start(bad), Err(ArgError::Duration), "{bad}");
+    }
+    assert_eq!(parse_start("10 6m"), Ok((Rate::Fixed(10), Some(360))));
+    assert_eq!(parse_start("10 7m"), Err(ArgError::TooLong(360)));
+}
+
+#[test]
+fn rec_source_start_arguments() {
+    assert_eq!(parse_source_start(""), Ok((2, None)));
+    assert_eq!(parse_source_start("30s"), Ok((2, Some(30))));
+    assert_eq!(parse_source_start("10 5m"), Ok((10, Some(300))));
+    assert_eq!(parse_source_start("auto"), Err(ArgError::Usage));
+    assert_eq!(parse_source_start("fast"), Err(ArgError::Usage));
+    // The limit holds for the rate nobody typed too.
+    assert_eq!(parse_source_start("1h"), Err(ArgError::TooLong(1800)));
+}
+
+#[test]
+fn rec_screen_auto_pace_follows_the_screen() {
+    // Changing: full rate.  Still: waits grow to half a second, then a
+    // change brings the full rate back at once.
+    assert_eq!(auto_wait(500, true, None, 0), 33);
+    let mut w = 33;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        w = auto_wait(w, false, None, 1);
+        seen.push(w);
+    }
+    assert_eq!(seen, [66, 132, 264, 500, 500, 500]);
+    assert_eq!(auto_wait(w, true, None, 1), 33);
+}
+
+#[test]
+fn rec_screen_auto_never_runs_out_of_frames_before_the_set_end() {
+    for total in [10_000u64, 300_000, 3_600_000] {
+        let (mut t, mut frames, mut w) = (0u64, 0u32, 33u64);
+        while t < total {
+            frames += 1;
+            w = auto_wait(w, true, Some(total - t), frames);
+            t += w;
+        }
+        assert!(frames <= MAX_FRAMES, "{total}: {frames}");
+    }
+}

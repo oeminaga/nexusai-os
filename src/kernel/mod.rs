@@ -87,6 +87,7 @@ pub mod qr_read;
 pub mod screen2;
 pub mod screen_capture;
 pub mod screen_rec_fmt;
+pub mod screen_rec_pace;
 pub mod user_cli;
 pub mod user_store;
 pub mod user_store_codec;

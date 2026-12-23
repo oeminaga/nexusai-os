@@ -48,7 +48,7 @@ added to the UCF in slice 5.
      files), `make test-source-integrity` (QEMU: screenshot label, unchanged
      `_medimg` gate).  The derived-image path needs a signed-in sandbox
      session, which no QEMU fixture provides yet.
-2. **Source recording (done).** `rec source start [fps]|stop|status`:
+2. **Source recording (done).** `rec source start [fps] [<time>]|stop|status`:
    NXSR with `FLAG_SOURCE`, frames = lossless PNG of the camera frame the
    camera's user captured (never `read_frame` itself), tEXt
    `SourceSHA256` / `SourceSeq` / `SourceBackend`; detector boxes in

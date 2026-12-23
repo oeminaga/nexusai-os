@@ -38626,20 +38626,36 @@ fn handle_shot_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliS
     }
 }
 
-/// `rec screen start [fps] | stop | status`, `rec console start | stop`.
+const REC_SOURCE_USAGE: &str =
+    "rec source: usage rec source start [1-10] [<n>s|<n>m|<n>h] | stop | status | key";
+
+/// Why `rec screen|source start` refused its arguments.
+fn rec_arg_error(
+    what: &str,
+    usage: &str,
+    e: kernel::screen_rec_pace::ArgError,
+) -> alloc::string::String {
+    use kernel::screen_rec_pace::{ArgError, MAX_SECS};
+    match e {
+        ArgError::Usage => alloc::string::String::from(usage),
+        ArgError::Duration => alloc::format!("{what}: the time must be 1s to {MAX_SECS}s"),
+        ArgError::TooLong(s) => {
+            alloc::format!("{what}: at most {s}s at this rate; use a lower one")
+        }
+    }
+}
+
+const REC_SCREEN_USAGE: &str =
+    "rec screen: usage rec screen start [auto|1-10] [<n>s|<n>m|<n>h] | stop | status";
+
+/// `rec screen start [auto|<fps>] [<time>] | stop | status`, `rec console start | stop`.
 fn handle_rec_capture(screen: bool, rest: &[u8], uart: &mut drivers::uart::Uart) {
     use kernel::screen_capture as cap;
     let (verb, arg) = split_once_space(trim_spaces(rest));
     let what = if screen { "rec screen" } else { "rec console" };
     let summary = |s: cap::RecSummary| {
         if screen {
-            alloc::format!(
-                "{what}: {} frames={} skipped={} bytes={}",
-                s.path,
-                s.frames,
-                s.skipped,
-                s.bytes
-            )
+            alloc::format!("{what}: {}", s.text())
         } else {
             alloc::format!(
                 "{what}: {} lines={} dropped={} bytes={}",
@@ -38662,16 +38678,24 @@ fn handle_rec_capture(screen: bool, rest: &[u8], uart: &mut drivers::uart::Uart)
                 return;
             }
             if screen {
-                let fps = if trim_spaces(arg).is_empty() {
-                    cap::DEFAULT_FPS
-                } else {
-                    parse_u32_ascii_or_hex(trim_spaces(arg)).map_or(cap::DEFAULT_FPS, |v| {
-                        v.clamp(1, u32::from(cap::MAX_FPS)) as u16
-                    })
+                use kernel::screen_rec_pace::{parse_start, Rate};
+                let args = core::str::from_utf8(arg).unwrap_or("?");
+                let (rate, secs) = match parse_start(args) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        uart.write_line(&rec_arg_error(what, REC_SCREEN_USAGE, e));
+                        return;
+                    }
                 };
-                cap::screen_start(fps, &path).map(|p| {
+                cap::screen_start(rate, secs, &path).map(|p| {
+                    let pace = match rate {
+                        Rate::Auto => alloc::string::String::from("auto rate"),
+                        Rate::Fixed(f) => alloc::format!("{f} fps"),
+                    };
+                    let end = secs
+                        .map_or_else(alloc::string::String::new, |s| alloc::format!(" for {s}s"));
                     alloc::format!(
-                        "{what}: recording {p} at {fps} fps (background; `rec screen stop`)"
+                        "{what}: recording {p} at {pace}{end} (background; `rec screen stop`)"
                     )
                 })
             } else {
@@ -38691,7 +38715,7 @@ fn handle_rec_capture(screen: bool, rest: &[u8], uart: &mut drivers::uart::Uart)
         }
         _ => {
             uart.write_line(if screen {
-                "rec screen: usage rec screen start [fps] | stop | status"
+                REC_SCREEN_USAGE
             } else {
                 "rec console: usage rec console start | stop"
             });
@@ -38715,7 +38739,7 @@ fn handle_rec_capture(screen: bool, rest: &[u8], uart: &mut drivers::uart::Uart)
     }
 }
 
-/// `rec source start [fps] | stop | status` (2026-12-10, source-image
+/// `rec source start [fps] [<time>] | stop | status` (2026-12-10, source-image
 /// integrity slice 2): the camera frames exactly as captured, lossless,
 /// with a sha256 per frame, and the detector boxes in a separate
 /// `.overlay` track.  Records the frames the camera's user already
@@ -38724,14 +38748,7 @@ fn handle_rec_source(rest: &[u8], uart: &mut drivers::uart::Uart) {
     use kernel::screen_capture as cap;
     let (verb, arg) = split_once_space(trim_spaces(rest));
     let summary = |s: cap::RecSummary| {
-        alloc::format!(
-            "rec source: {} frames={} skipped={} bytes={} (overlays: {}.overlay)",
-            s.path,
-            s.frames,
-            s.skipped,
-            s.bytes,
-            s.path
-        )
+        alloc::format!("rec source: {} (overlays: {}.overlay)", s.text(), s.path)
     };
     let r = match verb {
         b"start" => {
@@ -38740,16 +38757,19 @@ fn handle_rec_source(rest: &[u8], uart: &mut drivers::uart::Uart) {
                 uart.write_line("rec source: denied by write policy");
                 return;
             }
-            let fps = if trim_spaces(arg).is_empty() {
-                cap::DEFAULT_FPS
-            } else {
-                parse_u32_ascii_or_hex(trim_spaces(arg)).map_or(cap::DEFAULT_FPS, |v| {
-                    v.clamp(1, u32::from(cap::MAX_FPS)) as u16
-                })
+            let args = core::str::from_utf8(arg).unwrap_or("?");
+            let (fps, secs) = match kernel::screen_rec_pace::parse_source_start(args) {
+                Ok(v) => v,
+                Err(e) => {
+                    uart.write_line(&rec_arg_error("rec source", REC_SOURCE_USAGE, e));
+                    return;
+                }
             };
-            cap::source_start(fps, &path).map(|p| {
+            cap::source_start(fps, secs, &path).map(|p| {
+                let end =
+                    secs.map_or_else(alloc::string::String::new, |s| alloc::format!(" for {s}s"));
                 alloc::format!(
-                    "rec source: recording camera frames to {p} at up to {fps} fps, unmodified (background; `rec source stop`)"
+                    "rec source: recording camera frames to {p} at up to {fps} fps{end}, unmodified (background; `rec source stop`)"
                 )
             })
         }
@@ -38769,7 +38789,7 @@ fn handle_rec_source(rest: &[u8], uart: &mut drivers::uart::Uart) {
             ))
         }
         _ => {
-            uart.write_line("rec source: usage rec source start [fps] | stop | status | key");
+            uart.write_line(REC_SOURCE_USAGE);
             return;
         }
     };

@@ -54,6 +54,29 @@ def run(kernel, log, cpu_args):
         km = re.search(r"recording key ([0-9a-f]{32}) \((provisioned|ephemeral) root", out)
         if not km:
             failures.append(("rec source key", out.strip()[-300:]))
+        for bad, want in (("auto", "usage"), ("0s", "time must be"), ("1h", "at most 1800s")):
+            out = con.run("rec source start " + bad, timeout=60)
+            if want not in out or "recording camera" in out:
+                failures.append(("rec source start " + bad, out.strip()[-300:]))
+        # A set time (2026-12-22): stops by itself, chain and signature
+        # written, and no frame is stored after the end or twice.
+        out = con.run("rec source start 10 5s", timeout=60)
+        if "at up to 10 fps for 5s" not in out:
+            failures.append(("rec source start 10 5s", out.strip()[-300:]))
+        con.run("python -c " + CAPTURE, timeout=180)
+        m = con.expect(r"rec source: stopped (\S+) frames=(\d+) .*length=5\.0s .*: set time reached", timeout=60)
+        out = con.run(
+            "python -c import struct; d=open('%s','rb').read(); i=20; ts=[]; "
+            "exec('while i+8<=len(d):\\n t,l=struct.unpack(\"<II\",d[i:i+8]); i+=8+l; ts.append(t)'); "
+            "print('TIMED', len(ts), i==len(d), max(ts)<5000, len(set(ts))==len(ts)); "
+            "print(open('%s.chain').read().split(chr(10))[1], len(open('%s.sig').read())>0)" % ((m.group(1),) * 3),
+            timeout=120,
+        )
+        n = int(m.group(2))
+        if n < 1 or "TIMED %d True True True" % n not in out or "frames %d True" % n not in out:
+            failures.append(("timed source recording", out.strip()[-300:]))
+        else:
+            print("test-source-integrity: timed recording ok, %d frames" % n)
         out = con.run("rec source start 10", timeout=60)
         if "recording camera frames" not in out:
             failures.append(("rec source start", out.strip()[-300:]))

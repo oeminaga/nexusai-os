@@ -11,6 +11,8 @@ capture-design.md).
   answering; `stop` reports frames; the NXSR file is walked on the device.
   A second `stop` says `not recording`; a second `start` while one runs
   says `already recording`.
+- `rec screen start 6s` (auto rate) stores changed frames only, stops by
+  itself and lasts exactly 6 s; wrong arguments are refused.
 - `rec console start|stop` keeps the lines typed in between, timestamped.
 - Python `gui.screenshot()` returns a path; a read-only target raises
   OSError (operator FS ACL).
@@ -99,6 +101,33 @@ def run(kernel, log, cpu_args):
             timeout=300,
         )
         assert re.search(rf"NXSR True {frames} {w} {h} 4 {nbytes} True", walk), walk[-400:]
+
+        # --- rec screen, auto rate and a set time (2026-12-22) ------------
+        for bad, want in (("fast", "usage"), ("0s", "time must be"), ("10 7m", "at most 360s")):
+            r = con.run(f"rec screen start {bad}", timeout=30)
+            assert want in r and "recording /rec" not in r, r[-300:]
+        r = con.run("rec screen start 6s", timeout=60)
+        assert "recording /rec/screen-1.nxsr at auto rate for 6s" in r, r[-300:]
+        m = con.expect(r"rec screen: stopped /rec/screen-1\.nxsr frames=(\d+) skipped=0 bytes=(\d+) "
+                       r"length=6\.0s avg=[\d.]+fps: set time reached", timeout=120)
+        still, still_bytes = int(m.group(1)), int(m.group(2))
+        # A console-only screen hardly changes: far fewer frames than looks.
+        assert 2 <= still <= 8, m.group(0)
+        assert "rec screen: idle" in con.run("rec screen status", timeout=30)
+        stamps = (
+            "python -c d=open('/rec/screen-1.nxsr','rb').read(); import struct; i=20; ts=[]; "
+            "exec('while i+8<=len(d):\\n t,l=struct.unpack(\"<II\",d[i:i+8]); i+=8+l; ts.append(t)'); "
+            "print('STAMPS', len(ts), ts[-1], i==len(d), sorted(ts)==ts)"
+        )
+        w2 = con.run(stamps, timeout=120)
+        assert f"STAMPS {still} 6000 True True" in w2, w2[-400:]
+        # A changing picture: more frames than the still screen gave.  Kept
+        # short: 68 frames of ~110 KB filled the test volume (2026-12-22).
+        con.run("rec screen start auto 5s", timeout=60)
+        con.run("python -c import _gui, time; exec('for k in range(30):\\n _gui.begin_frame(); _gui.fill_rect(20,20,200,200,k*4000); _gui.end_frame(); time.sleep_ms(100)')", timeout=120)
+        m = con.expect(r"rec screen: stopped /rec/screen-2\.nxsr (frames=(\d+) .*): set time reached", timeout=120)
+        assert int(m.group(2)) > still + 5, f"auto did not follow a changing screen: {m.group(0)}"
+        print(f"rec screen auto ok: still {still} frames {still_bytes} bytes, changing {m.group(1)}")
 
         # --- rec console --------------------------------------------------
         r = con.run("rec console start", timeout=30)

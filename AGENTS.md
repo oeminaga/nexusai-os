@@ -1338,7 +1338,10 @@ Current release state: **release gate open**. See
     PythonVmHook - EFS2 has no lock - results via `take_notice` in the main
     loop; `rec console` copies lines after console_log redaction) and
     `capture_ffi.rs` (`_gui.screenshot`).  Console `shot screen|console|
-    status`, `rec screen|console`.  Files live directly in `/rec` because
+    status`, `rec screen|console`.  `rec screen start [auto|1-10]
+    [30s|5m|1h]` (2026-12-22, pure `screen_rec_pace.rs`): `auto`, the default,
+    stores changed frames only (PNG compare, no drawing hook) and a set time
+    ends the recording with a closing frame stamped at the end.  Files live directly in `/rec` because
     `rec export` names cannot hold `/`.  Host tests `tests/capture_tests.rs`
     (decoded by Python zlib), `make test-screen-capture`.  Board untested.
   - Speech-to-text (2026-12-01, feature `stt`, default-on since 2026-12-03;
