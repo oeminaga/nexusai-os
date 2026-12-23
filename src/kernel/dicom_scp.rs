@@ -253,11 +253,7 @@ const SPOOL_CHUNK: usize = 1024 * 1024;
 
 /// Appends are whole EFS2 extents: rewriting part of an encrypted extent
 /// would reuse its key stream.
-const SPOOL_ALIGN: usize = 64 * 1024;
-
-/// Share of the volume (1/16 of the data area and of the file table) a
-/// remote sender can never fill: the audit chain and the logs live there too.
-const SPOOL_RESERVE_DIV: usize = 16;
+const SPOOL_ALIGN: usize = dicom_file::STORE_UNIT;
 
 /// TCP bytes one association may hand to TLS per poll.  Without more than
 /// one round per poll the poll rate, not the link, sets the speed.
@@ -2050,17 +2046,11 @@ fn settle_spool(
     None
 }
 
-/// May `n` more bytes (in whole extent units; `new_file` = and one more
-/// file) be stored without touching the reserved share of the volume?  Asked
-/// for every object, small or spooled: the share is worth nothing if many
+/// `dicom_file::store_has_room` on the volume as it is now.  Asked for every
+/// object, small or spooled: the reserved share is worth nothing if many
 /// small objects can fill it.
 fn has_room(n: usize, new_file: bool) -> bool {
-    let (files, max_files, used, total) = fs::capacity_summary();
-    let need = n.div_ceil(SPOOL_ALIGN).saturating_mul(SPOOL_ALIGN);
-    need <= total
-        .saturating_sub(used)
-        .saturating_sub(total / SPOOL_RESERVE_DIV)
-        && (!new_file || files < max_files - max_files / SPOOL_RESERVE_DIV)
+    dicom_file::store_has_room(n, new_file, fs::capacity_summary())
 }
 
 fn write_new(path: &str, file: &[u8]) -> Result<(), StoreError> {

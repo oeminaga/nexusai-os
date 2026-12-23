@@ -325,6 +325,15 @@ def provision_keys_and_certs(regen: bool, tls_alg: str) -> None:
         agent_sig.unlink()
         agent_conf.write_bytes(body)  # a removal alone does not restage the image
 
+    # E2E_DICOM_FILE_LIMIT=1: files that bring the volume near the DICOM
+    # listener's file limit, so the test only stores the last ones itself.
+    filler = STAGING_DIR / "var" / "fill"
+    shutil.rmtree(filler, ignore_errors=True)
+    if os.environ.get("E2E_DICOM_FILE_LIMIT") == "1":
+        filler.mkdir(parents=True)
+        for number in range(3200):
+            (filler / f"{number:04d}").write_text("x")
+
 
 def image_stale() -> bool:
     if not IMAGE.exists():

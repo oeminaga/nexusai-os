@@ -62,6 +62,10 @@ echo "run_e2e: [1/5] provisioning test material"
 if [ "${E2E_LIVENESS:-0}" = "1" ]; then
     export MEDICAL_TEST_IMAGE_SIZE="${MEDICAL_TEST_IMAGE_SIZE:-128M}"
 fi
+# 3200 filler files take about 13 MiB of metadata log on their own.
+if [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
+    export MEDICAL_TEST_IMAGE_SIZE="${MEDICAL_TEST_IMAGE_SIZE:-256M}"
+fi
 PROVISION_ARGS=()
 if [ "${REGEN:-0}" = "1" ]; then
     PROVISION_ARGS=(--regen)
@@ -158,7 +162,7 @@ QEMU_LOG="$LOG_DIR/qemu.log"
 SERIAL_ARG="file:$SERIAL_LOG"
 HOSTFWD="hostfwd=tcp::$FHIR_PORT-:8443,hostfwd=tcp::$MLLP_PORT-:2575,hostfwd=tcp::$DICOM_PORT-:11112,hostfwd=tcp::$PHD_PORT-:11073,hostfwd=tcp::$GRPC_PORT-:50051"
 CAT_PID=""
-if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ]; then
+if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
     FIFO="$STATE_DIR/serial-fifo"
     rm -f "$FIFO.in" "$FIFO.out"
     mkfifo "$FIFO.in" "$FIFO.out"
@@ -355,6 +359,13 @@ elif [ "${E2E_RECORD:-0}" = "1" ]; then
         --dicom-port "$DICOM_PORT" --phd-port "$PHD_PORT" \
         --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" \
         --transcript "$STATE_DIR/listeners-transcript.json" 2>&1 | tee "$LOG_DIR/record.log"
+    CLIENT_RC=${PIPESTATUS[0]}
+    set -e
+elif [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ]; then
+    set +e
+    "$PYTHON" tools/medical_test_env/dicom_file_limit_e2e.py \
+        --fifo-in "$FIFO.in" --serial-log "$SERIAL_LOG" --dicom-port "$DICOM_PORT" \
+        --state-dir "$STATE_DIR" --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/dicom-file-limit.log"
     CLIENT_RC=${PIPESTATUS[0]}
     set -e
 elif [ "${E2E_MEDSTREAM:-0}" = "1" ]; then

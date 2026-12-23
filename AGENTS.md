@@ -2233,6 +2233,10 @@ or link for a host target**, so testing is split into three layers:
                                  # needs those exFAT tools installed
    make test-net-autoaddr        # baked static address (`NET_STATIC`) is up at boot on
                                  # a blank disk, `net config dhcp` still overrides
+   make test-dicom-file-limit    # DICOM listener on a volume near its file limit: images are
+                                 # stored up to 3840 of 4096 files, then 0xA700; duplicates still
+                                 # answered, the device itself can still write, a removed file
+                                 # gives its place back; not in test-qemu-ci
    make test-medstream           # Python message channels on the medical listeners:
                                  # switch off refusal, Admin sign-in, held MLLP ACK,
                                  # reply + lock-step, 60 KiB send, "Receiver busy",

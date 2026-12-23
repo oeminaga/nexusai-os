@@ -1756,3 +1756,35 @@ fn damaged_compressed_frames_are_refused_not_guessed() {
         }
     }
 }
+
+// ── Reserved share of the volume (2026-12-22) ───────────────────────────────
+
+const MIB: usize = 1024 * 1024;
+
+#[test]
+fn the_last_sixteenth_of_the_file_table_is_never_given_to_a_sender() {
+    // EFS2 holds 4096 files; 256 stay free for logs and the audit chain.
+    let room = |files, new_file| store_has_room(1, new_file, (files, 4096, 0, 1024 * MIB));
+    assert!(room(0, true));
+    assert!(room(3839, true), "the 3840th file is the last one");
+    assert!(!room(3840, true));
+    assert!(!room(4096, true));
+    // More bytes for a file that already exists need no file.
+    assert!(room(3840, false));
+    assert!(room(4096, false));
+}
+
+#[test]
+fn the_last_sixteenth_of_the_data_area_is_never_given_to_a_sender() {
+    let room = |n, used| store_has_room(n, true, (0, 4096, used, 64 * MIB));
+    assert!(room(60 * MIB, 0));
+    assert!(!room(60 * MIB + 1, 0));
+    // One byte takes a whole unit.
+    assert!(room(1, 60 * MIB - STORE_UNIT));
+    assert!(!room(1, 60 * MIB - STORE_UNIT + 1));
+    assert!(!room(1, 64 * MIB));
+    // Numbers that cannot be true refuse, they do not wrap.
+    assert!(!room(1, usize::MAX));
+    assert!(!room(usize::MAX, 0));
+    assert!(!store_has_room(1, true, (0, 0, 0, 0)));
+}

@@ -121,6 +121,26 @@ pub const PREAMBLE_LEN: usize = 128;
 /// (0002,0013) 8 + 16.
 pub const FILE_META_MAX: usize = PREAMBLE_LEN + 4 + 12 + 14 + 5 * (8 + 64) + (8 + 16);
 
+/// Data-area unit of the file system (one EFS2 extent).
+pub const STORE_UNIT: usize = 64 * 1024;
+
+/// Share of the volume (1/16 of the data area and of the file table) a
+/// remote sender can never fill: the audit chain and the logs live there too.
+pub const STORE_RESERVE_DIV: usize = 16;
+
+/// May `n` more bytes (in whole units; `new_file` = and one more file) be
+/// stored without touching the reserved share?  `capacity` is
+/// `fs::capacity_summary()`: files used, file cap, bytes used, bytes total.
+#[must_use]
+pub fn store_has_room(n: usize, new_file: bool, capacity: (usize, usize, usize, usize)) -> bool {
+    let (files, max_files, used, total) = capacity;
+    let need = n.div_ceil(STORE_UNIT).saturating_mul(STORE_UNIT);
+    need <= total
+        .saturating_sub(used)
+        .saturating_sub(total / STORE_RESERVE_DIV)
+        && (!new_file || files < max_files - max_files / STORE_RESERVE_DIV)
+}
+
 /// How much of a file `parse_file_meta` needs at most.  A header from this
 /// SCP is ≤ `FILE_META_MAX`; other writers add private elements, so allow
 /// more, but a group 0002 that does not end inside this prefix is refused
