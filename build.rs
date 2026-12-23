@@ -2639,10 +2639,10 @@ fn generate_example_apps(out_dir: &Path) {
     let table = manifest_dir.join("examples/rattleapps/readings/readings.csv");
     println!("cargo:rerun-if-changed={}", table.display());
     if enabled && is_plain_file(&table) {
-        generated.push_str(&format!(
-            "    (\"readings\", \"readings.csv\", include_bytes!({:?})),\n",
-            table.display().to_string()
-        ));
+        let path = format!("{:?}", table.display().to_string());
+        generated.push_str("    (\"readings\", \"readings.csv\", include_bytes!(");
+        generated.push_str(&path);
+        generated.push_str(")),\n");
     }
     generated.push_str("];\n");
     std::fs::write(out_dir.join("example_apps.rs"), generated).expect("write example_apps.rs");
