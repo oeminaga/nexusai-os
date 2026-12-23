@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [dicom_parser, fhir_parser, hl7_parser, webhook_url, mtp_container, safety_link_frame, safety_core_events, cert_bundle, x509_cert_info, font_pack, dicom_file]
+        target: [dicom_parser, fhir_parser, hl7_parser, webhook_url, mtp_container, safety_link_frame, safety_core_events, cert_bundle, x509_cert_info, font_pack, dicom_file, tls_hello_ext, nxgroup_frame]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-pinned
