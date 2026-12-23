@@ -4292,6 +4292,30 @@ mod tests {
     }
 
     #[test]
+    fn an_update_after_discharge_leaves_the_stay_finished() {
+        let mut s = Store::new();
+        let gap = "|".repeat(16);
+        let end = format!("{}01{}20261213", "|".repeat(17), "|".repeat(9));
+        for (ev, place, more) in [("A01", "W^1^A", ""), ("A03", "", &end[..]), ("A08", "", "")] {
+            let m = format!("MSH|^~\\&|A|B|||2026||ADT^{ev}|C|P|2.5\rPID|1||P1^^^H^MR\rPV1|1|I|{place}{gap}V1{more}\r");
+            let t = super::super::hl7_msg::parse(m.as_bytes())
+                .expect("parse")
+                .expect("typed");
+            s.apply(t, 1);
+        }
+        let (st, b, _) = get("/fhir/Encounter", &s);
+        assert_eq!(st, Status::Ok);
+        let e = entries(&b).first().map(|v| (*v).clone()).expect("kept");
+        let text = |p: &str| at(&e, p).and_then(Value::as_str).map(String::from);
+        assert_eq!(text("status").as_deref(), Some("finished"));
+        assert_eq!(text("period.end").as_deref(), Some("2026-12-13"));
+        assert_eq!(
+            text("hospitalization.dischargeDisposition.coding.0.code").as_deref(),
+            Some("01")
+        );
+    }
+
+    #[test]
     fn what_the_sender_states_is_served() {
         let s = full();
         let first = |path: &str| {

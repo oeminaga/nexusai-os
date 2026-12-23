@@ -442,7 +442,8 @@ impl Store {
                 b.visit.people = a.visit.people;
             }
             b.patient = a.patient;
-            b.last_event = a.event;
+            // `last_event` stays A03: it is what says that the stay is over,
+            // and an A08 does not start it again (2026-12-23).
             b.event_time = a.event_time;
             b.updated_ms = now_ms;
         }
@@ -1236,6 +1237,7 @@ mod tests {
         told(&mut s, "F2", "A08", "W^2^A", "V1", &how);
         assert_eq!((s.census().len(), s.discharged().count()), (0, 1));
         let b = s.discharged().next().expect("kept");
+        assert_eq!(b.last_event, AdtEvent::A03);
         assert_eq!(b.visit.admitted.as_str(), Some("20261201"));
         assert_eq!(b.visit.room.as_str(), Some("2"));
         assert_eq!(b.visit.disposition.code.as_str(), Some("01"));

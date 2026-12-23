@@ -352,6 +352,12 @@ there is no per-patient or per-ward restriction. Grant the scope narrowly.
 A record that lacks a required element is still served, without the
 profile URL in `meta.profile`.
 
+The facility and the time in a `Provenance` are what the message says (MSH-4,
+MSH-7). The listener accepts only clients that pass its mutual TLS check, but
+it does not compare MSH-4 with the client's certificate: an accepted client
+can name another facility. Treat `Provenance` as the sender's own statement,
+not as proof of origin.
+
 A coded result value (CE/CWE) is sent as `valueCodeableConcept` when it is
 exactly `code^text^system` with LOINC or SNOMED CT (`SCT`) as the system;
 any other one stays the text as sent.
