@@ -1,0 +1,9 @@
+{
+  "kit": "us-core-test-kit v1.2.1, us_core_v610",
+  "tests": {
+    "standalone_auth_tls": "The host server speaks plain HTTP. The device listener is TLS 1.3 with a required client certificate, checked by make test-medical-e2e; the kit's TLS test cannot present a client certificate, so it has not been run against the device.",
+    "us_core_v610_patient_must_support_test": "No HL7 v2 field the device reads carries tribal affiliation or the us-core-sex extension; one current address is kept, so there is no old address with an end date.",
+    "us_core_v610_organization_address_search_test": "An organization is the sending facility of a message (MSH-4), which has a name and an identifier but no address.",
+    "us_core_v610_organization_must_support_test": "An organization is the sending facility of a message (MSH-4), which has a name and an identifier but no address, telecom or NPI."
+  }
+}

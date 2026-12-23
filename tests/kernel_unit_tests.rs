@@ -1363,6 +1363,162 @@ mod kernel_fhir;
 // layouts, route dispatch through the https shim).
 // ===========================================================================
 
+/// The real FHIR code behind a plain HTTP port on this host, for the HL7
+/// validator and the Inferno test kit (`tools/fhir_check/`, 2026-12-22).
+/// Does nothing unless `FHIR_HOST_ADDR` is set.  Transport, mutual TLS, the
+/// scope and the operator switch are NOT here: those belong to the QEMU run.
+mod fhir_conformance_host {
+    use super::kernel::https;
+    use super::{fhir_uscore, hl7_msg, hl7_store, kernel_fhir};
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    fn load(path: &str) -> hl7_store::Store {
+        let text = std::fs::read_to_string(path).expect("HL7 message file");
+        let mut store = hl7_store::Store::new();
+        for m in text.split("\n\n").map(str::trim).filter(|m| !m.is_empty()) {
+            let wire = m.replace('\n', "\r") + "\r";
+            let typed = hl7_msg::parse(wire.as_bytes())
+                .expect("a message the listener takes")
+                .expect("a message type the listener keeps");
+            store.apply_from(typed, 1000, hl7_msg::source(wire.as_bytes(), None));
+        }
+        store
+    }
+
+    /// One reading of every quantity the 11073 store can name, with its unit.
+    fn device_readings() -> Vec<fhir_uscore::DeviceObs> {
+        use super::ieee11073_obs_under_test as obs;
+        [
+            (19384, 544),
+            (18458, 2720),
+            (18474, 2720),
+            (16770, 2720),
+            (18949, 3872),
+            (18950, 3843),
+            (18951, 3872),
+            (19292, 6048),
+            (57664, 1731),
+            (57680, 1952),
+            (29112, 2130),
+            (20490, 2720),
+            (19232, 3968),
+            // A quantity the device has no name for.
+            (1, 4722),
+        ]
+        .into_iter()
+        .zip(7u32..)
+        .map(|((code, unit), number)| fhir_uscore::DeviceObs {
+            agent: 0xABCD,
+            number,
+            code,
+            code_name: obs::code_name(code),
+            unit,
+            unit_name: obs::unit_name(unit),
+            value: String::from("97"),
+            date: Some(String::from("2026-12-12")),
+        })
+        .collect()
+    }
+
+    fn respond(
+        method: &str,
+        path: &str,
+        host: Option<&[u8]>,
+        body: &[u8],
+        store: &hl7_store::Store,
+    ) -> (u16, Vec<u8>) {
+        let bare = path.split('?').next().unwrap_or(path);
+        let routes = https::ROUTES.lock().unwrap();
+        if let Some(r) = routes
+            .iter()
+            .find(|r| r.method == method.as_bytes() && r.path == bare.as_bytes())
+        {
+            let resp = (r.handler)(&https::HttpRequest {
+                method: method.as_bytes(),
+                path: path.as_bytes(),
+                headers: Vec::new(),
+                body,
+            });
+            return (resp.status as u16, resp.body);
+        }
+        let posted = (method == "POST")
+            .then(|| fhir_uscore::posted_search(path.as_bytes(), body))
+            .flatten();
+        if method == "GET" || posted.is_some() {
+            let target = posted.unwrap_or_else(|| path.as_bytes().to_vec());
+            let base = fhir_uscore::base_url(host).replace("https:", "http:");
+            let r = fhir_uscore::answer(&target, &base, store, &device_readings());
+            let code = match r.status {
+                fhir_uscore::Status::Ok => 200,
+                fhir_uscore::Status::BadRequest => 400,
+                fhir_uscore::Status::NotFound => 404,
+            };
+            return (code, r.body);
+        }
+        for rt in fhir_uscore::Rt::RECORDS {
+            if method == "POST" && bare == format!("/fhir/{}/$validate", rt.name()) {
+                let checked = fhir_uscore::validate(rt, body);
+                let (rejected, out) = fhir_uscore::validation_outcome(&checked);
+                return (if rejected { 400 } else { 200 }, out);
+            }
+        }
+        (
+            404,
+            fhir_uscore::outcome("error", "not-found", "No such resource."),
+        )
+    }
+
+    #[test]
+    fn serve_when_asked() {
+        let Ok(addr) = std::env::var("FHIR_HOST_ADDR") else {
+            return;
+        };
+        let store = load(&std::env::var("FHIR_HOST_HL7").expect("FHIR_HOST_HL7"));
+        kernel_fhir::register_https_routes().expect("routes");
+        kernel_fhir::capability_add_resources(fhir_uscore::capability_resources());
+        let listener = std::net::TcpListener::bind(&addr).expect("bind");
+        eprintln!("fhir host: serving on {addr}");
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut rd = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            if rd.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut first = line.split_whitespace();
+            let method = first.next().unwrap_or("").to_string();
+            let path = first.next().unwrap_or("").to_string();
+            let mut len = 0usize;
+            let mut host: Option<Vec<u8>> = None;
+            loop {
+                let mut h = String::new();
+                if rd.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        len = v.trim().parse().unwrap_or(0);
+                    } else if k.eq_ignore_ascii_case("host") {
+                        host = Some(v.trim().as_bytes().to_vec());
+                    }
+                }
+            }
+            let mut body = vec![0u8; len.min(1 << 20)];
+            if rd.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let (code, out) = respond(&method, &path, host.as_deref(), &body, &store);
+            eprintln!("fhir host: {method} {path} -> {code}");
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {code} X\r\nContent-Type: application/fhir+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                out.len()
+            );
+            let _ = stream.write_all(&out);
+        }
+    }
+}
+
 mod mllp_gap_tests {
     const T0: u64 = 1_936_779_630; // 2031-05-17T10:20:30Z
 

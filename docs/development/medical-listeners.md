@@ -237,8 +237,36 @@ standard text.
 ## Patient data over FHIR (US Core shaped)
 
 Added 2026-12-12. QEMU-tested (`make test-medical-e2e`, suite
-`FHIR/patient-data`) and host-tested; board-untested; not run against the
-HL7 validator or the Inferno test kit.
+`FHIR/patient-data`) and host-tested; board-untested.
+
+Checked against the official tools since 2026-12-22 (US Core 6.1.0,
+synthetic data, the kernel's FHIR code behind plain HTTP on the host):
+
+| Tool | Command | Result 2026-12-22 |
+|---|---|---|
+| HL7 validator 7.0.10 | `make test-fhir-validator` | 60 resources, 0 errors, 372 warnings |
+| Inferno US Core Test Kit v1.2.1, 9 groups | `make test-fhir-inferno` | required tests: 57 pass, 1 fails, 3 skipped; optional: 15 pass |
+
+The Inferno groups are the CapabilityStatement, Patient, Encounter,
+Laboratory Result Observation, ServiceRequest, Organization, Practitioner,
+Provenance and Specimen; the kit has none for Location. Groups for types the
+device does not serve are not judged. The four required tests that do not
+pass, with the reason for each, are in `tools/fhir_check/inferno_known.json`;
+the command fails on any other one, and on a listed one that starts to pass:
+
+- Inferno's TLS test cannot present a client certificate, which the device
+  requires (its TLS 1.3 is checked by `make test-medical-e2e`);
+- HL7 v2 brings no tribal affiliation and no US Core sex extension, and only
+  the current address is kept;
+- an organization is the sending facility of a message (MSH-4), which has no
+  address, telecom or NPI (two tests).
+
+**The US Core server claim.** Since 2026-12-22 the CapabilityStatement
+names the US Core 6.1.0 server statement in `instantiates` (owner decision).
+It is the manufacturer's own declaration, not a certification, and it has two
+known limits: the elements listed above are not served, and there is **no
+SMART App Launch**, which the US Core security page asks of every server.
+Access is by mutual TLS only, and the CapabilityStatement says so.
 
 What the HL7 listener keeps is readable over the FHIR endpoint by a client
 whose certificate holds the scope `FHIR_PATIENT_READ` (bit 20, mask
@@ -312,23 +340,41 @@ there is no per-patient or per-ward restriction. Grant the scope narrowly.
 |---|---|---|
 | census location | `Patient` | always (name and gender take their "unknown" forms when the sender left them out) |
 | census location | `Encounter` | PV1-2 patient class was sent |
-| order row | `ServiceRequest` | the order has a PID and an OBR-4 code |
-| result row | `Observation` | the result has a PID and a LOINC (`LN`) code in OBX-3 |
+| order row | `ServiceRequest` | the order has a PID (an order known only from its cancel message has the code `unknown`) |
+| result row | `Observation` | the result has a PID and a LOINC (`LN`) code in OBX-3 that is not a vital sign |
+| ORC-12 / OBR-16, PV1-7/8/9/17, ROL | `Practitioner` | the provider has an id and a family name |
+| MSH-4 | `Organization` | always |
+| PV1-3 | `Location` | always |
+| SPM | `Specimen` | the result has a PID |
+| a Patient, Encounter, ServiceRequest or HL7 Observation above | `Provenance` | the sender (MSH-4) and a time (MSH-7, else the time of receipt) are known |
 | 11073 measurement | `Observation` | never: an agent is not bound to a patient |
 
 A record that lacks a required element is still served, without the
 profile URL in `meta.profile`.
 
-Requests, all `GET` under `/fhir/`:
+A coded result value (CE/CWE) is sent as `valueCodeableConcept` when it is
+exactly `code^text^system` with LOINC or SNOMED CT (`SCT`) as the system;
+any other one stays the text as sent.
 
-- `Patient/<id>`, `Patient?_id=`, `Patient?identifier=[system|]value`
-- `Encounter/<id>`, `Encounter?patient=`
-- `Observation/<id>`, `Observation?patient=&category=laboratory&code=[system|]code`
-- `ServiceRequest/<id>`, `ServiceRequest?patient=&code=[system|]code`
+Requests, `GET` under `/fhir/`, or the same parameters as a form to
+`POST /fhir/<Type>/_search`:
+
+- `Patient/<id>`, `Patient?_id=&identifier=[system|]value&name=&family=&gender=&birthdate=&death-date=`
+- `Encounter/<id>`, `Encounter?_id=&patient=&date=&identifier=&status=&class=&type=&location=&discharge-disposition=`
+- `Observation/<id>`, `Observation?patient=&category=laboratory|vital-signs&code=[system|]code&date=`
+- `ServiceRequest/<id>`, `ServiceRequest?_id=&patient=&category=&code=[system|]code&authored=`
+- `Practitioner?_id=&name=&identifier=`, `Organization?_id=&name=&address=`,
+  `Location?_id=&name=&address=`, `Specimen?_id=&patient=`, `Provenance?_id=`
+- `status=` on Encounter, Observation and ServiceRequest takes a comma list.
+- `_revinclude=Provenance:target` on Patient, Encounter, Observation and
+  ServiceRequest adds who sent each match and when.
+- Dates take `eq`, `gt`, `lt`, `ge` and `le`. A comma list in any other parameter is 400.
+- A page also ends where the response would outgrow one TLS record (about
+  13 KB), so it can hold fewer entries than `_count`: follow `next`.
 - `_count` lowers the number of entries; `_format` accepts JSON only.
 - Paging (2026-12-13): `_offset=<n>` skips matches; the Bundle carries
-  `self`, `next` and `previous` links as server-relative URLs rebuilt from
-  the parsed parameters. The records are RAM rings that change between
+  `self`, `next` and `previous` links as absolute URLs rebuilt from
+  the parsed parameters (the host name is the request's `Host`). The records are RAM rings that change between
   two requests, so a page is a view of that moment.
 - Sorting: `Observation?_sort=date|-date`,
   `ServiceRequest?_sort=occurrence|-occurrence`. The order is by the
@@ -342,7 +388,16 @@ Any other search parameter is answered 400. The server does not ignore
 it: a client that believes `patient=` narrowed a search the server ignored
 would be handed other patients' rows.
 
-`POST /fhir/<Type>/$validate` checks a posted resource of that type
+What the sender states about a person is served as sent: addresses,
+telecoms, race and ethnicity (OMB codes only), language, death, a former
+name, and the providers of a stay or an order. A field that is too long or
+not understood is left out; it never causes the message to be refused.
+A discharged stay is kept as a `finished` Encounter (the last 32) until the
+device restarts or an operator clears the store. All of it is patient data
+in memory only.
+
+`POST /fhir/<Type>/$validate` (Patient, Encounter, Observation and
+ServiceRequest) checks a posted resource of that type
 against the required elements of its US Core profile (same scope, stores
 nothing, fixed issue texts).
 
@@ -352,7 +407,7 @@ interaction log records it as `fhir-read`, direction out. Neither holds an
 identifier or a search value.
 
 Paging, sorting and `_include` have host tests only (not in
-`make test-medical-e2e` yet). Limits: no chained search, no
+`make test-medical-e2e` yet). Limits: no chained search, no other
 `_revinclude`; timestamps the
 sender gave without a zone are cut to the date; identifier and local code
 systems are `urn:nexusai:hl7v2:...` URNs built from the sender's short

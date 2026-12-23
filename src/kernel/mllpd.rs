@@ -846,8 +846,12 @@ unsafe fn handle_mllp_frame(
                     ),
                     Err(_) => None,
                 };
+                let from = hl7_msg::source(frame, wallclock::now_unix_secs());
                 let kept = match RECORDS.try_lock() {
-                    Some(mut r) => Some(r.apply_once(t, key, wallclock::monotonic_ms()).is_some()),
+                    Some(mut r) => Some(
+                        r.apply_once(t, key, wallclock::monotonic_ms(), from)
+                            .is_some(),
+                    ),
                     // Unreachable on the cooperative thread; the record is
                     // dropped (zeroed), the message is still acknowledged
                     // as before this store existed.

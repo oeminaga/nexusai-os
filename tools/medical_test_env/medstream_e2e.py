@@ -348,6 +348,18 @@ def main() -> int:
             suite.check("enable fhir with Admin sign-in", "medstream enable: ok (fhir)" in out, out[-200:])
             st = fhir_status()
             suite.check("fhir switch on again -> 200", " 200" in st, st)
+            # A search carries a name in its request target: the event log
+            # names the route only.
+            st = clients.fhir_get(host, args.fhir_port, "/fhir/Patient?name=Uniquename7", ctx)[0]
+            suite.check("patient search by name -> 200", " 200" in st, st)
+            g.run("write /var/ms_logend ENDOFLOG", "", 5)
+            time.sleep(3.0)
+            m = g.mark()
+            g.send("log show event 80")
+            g.send("cat /var/ms_logend")
+            out = g.wait("ENDOFLOG\r", 60, m)
+            suite.check("the event log names the FHIR route (control)", "/fhir/Patient" in out, out[-300:])
+            suite.check("the searched name is not in the event log", "Uniquename7" not in out, "")
 
         print("== medstream: 3+4 echo, lock-step, large send ==")
         m = g.mark()

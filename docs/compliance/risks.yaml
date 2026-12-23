@@ -916,7 +916,7 @@ risks:
   likelihood: 2
   impact: 4
   inherent: 8
-  current_controls: ["mTLS with a verified, pinned or bundle-granted client certificate (AC-007)", "scope FHIR_PATIENT_READ on its own bit: no earlier certificate has it", "operator switch medstream enable fhir: off by default, Admin sign-in at the local console, audited; agent origin refused unless the device holds the vendor's ConfigVerify-signed permission, and then only with an Admin sign-in (AC-015)", "one MED_STREAM audit row per request with resource type and count, mirrored to the interaction log; denials recorded", "read-only routes, Cache-Control no-store, fixed error texts", "stores are RAM-only and bounded (census 64, orders 64, results 256, 8 agents x 32 measurements)", "certificate revocation through the trust bundle or zt restrict"]
+  current_controls: ["mTLS with a verified, pinned or bundle-granted client certificate (AC-007)", "scope FHIR_PATIENT_READ on its own bit: no earlier certificate has it", "operator switch medstream enable fhir: off by default, Admin sign-in at the local console, audited; agent origin refused unless the device holds the vendor's ConfigVerify-signed permission, and then only with an Admin sign-in (AC-015)", "one MED_STREAM audit row per request with resource type and count, mirrored to the interaction log; denials recorded", "read-only routes, Cache-Control no-store, fixed error texts", "stores are RAM-only and bounded (census 64, discharged stays 32, specimens 64, orders 64, results 256, 8 agents x 32 measurements)", "certificate revocation through the trust bundle or zt restrict"]
   current_control_effectiveness: 0.5
   residual: 4
   patient_safety: false
@@ -926,7 +926,7 @@ risks:
   owner: security-engineering
   target_date: 2027-Q1
   status: open
-  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003)."
+  notes: "2026-12-12: recorded with the FHIR patient-data routes. No HIPAA business-associate question arises from this path by itself: the data stays on the customer's device and is read by the customer's clients; NexusAI hosts nothing and holds no key that opens it (unlike PRIV-003). 2026-12-22: more is kept and readable under the same scope and switch - address, telecom, race, ethnicity, language, death, former name, up to 32 discharged stays, provider names and the sending facility; include it in the privacy review."
 
 - id: R-042
   title: An agent re-plan adds a changing step the operator never saw

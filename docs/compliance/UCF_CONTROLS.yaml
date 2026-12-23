@@ -2575,8 +2575,16 @@ controls:
        nor `log show console`; `medstream agent deny` closes it). The lab signs with
        the pin signer's keys in the ConfigVerify role. Agent origin is driven by the
        test-only `fault as-agent` verb, not by a model.
-    Not covered: reboot restore of a console-set switch, any board run, the HL7 FHIR
-    validator or Inferno (the resources are US Core shaped, not US Core tested).
+    5. Host, network: `make test-fhir-validator` (HL7 validator, US Core 6.1.0) and
+       `make test-fhir-inferno` (nine groups of the Inferno US Core Test Kit; the
+       required tests that do not pass are listed with reasons in
+       tools/fhir_check/inferno_known.json). Synthetic data, plain HTTP: these check
+       the content, not the access control of steps 1-4.
+    Not covered: reboot restore of a console-set switch, any board run, SMART app
+    launch (not built). Since 2026-12-22 the
+    CapabilityStatement names the US Core server statement: a self-declaration by owner
+    decision, not a certification; it states that access is by mutual TLS and that SMART
+    App Launch is not offered.
   evidence_artifact:
     - "tests/kernel_unit_tests.rs"
     - "tests/medical_gui_tests.rs"

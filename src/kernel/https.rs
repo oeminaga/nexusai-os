@@ -266,8 +266,8 @@ fn prefix_matches(path: &[u8], target: &[u8]) -> bool {
     }
 }
 
-// 32 until 2026-12-12; the US Core FHIR routes add eight.
-const MAX_ROUTES: usize = 48;
+// 32 until 2026-12-12, 48 until 2026-12-22 (nine FHIR patient-data types).
+const MAX_ROUTES: usize = 64;
 
 // ── Per-Connection HTTPS State ──────────────────────────────────────────────
 
@@ -976,6 +976,10 @@ unsafe fn process_http_request(https_idx: usize) {
 
     // Find matching route
     let mut response: Option<HttpResponse> = None;
+    // What the log names is the ROUTE, never the request target: a FHIR
+    // search carries names, birth dates and record numbers in its query
+    // (security review 2026-12-22).
+    let mut logged_path: &'static [u8] = b"(no route)";
     for i in 0..s.route_count {
         if let Some(route) = &s.routes[i] {
             let path_hit = if route.prefix {
@@ -984,6 +988,7 @@ unsafe fn process_http_request(https_idx: usize) {
                 route.path == request.path
             };
             if route.method == request.method && path_hit {
+                logged_path = route.path;
                 // Check mTLS/scope requirement.
                 let needs_identity = route.require_mtls || route.required_scope != 0;
                 if needs_identity && !tls_session.client_cert_verified {
@@ -1114,7 +1119,7 @@ unsafe fn process_http_request(https_idx: usize) {
         0,
         "https",
         "request-processed",
-        core::str::from_utf8(request.path).unwrap_or("invalid-utf8"),
+        core::str::from_utf8(logged_path).unwrap_or("<path>"),
         logging::LogOutcome::Success,
         core::str::from_utf8(request.method).unwrap_or("?"),
     );

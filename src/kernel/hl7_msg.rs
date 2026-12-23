@@ -6,9 +6,9 @@
 //! device processes itself:
 //!
 //!   ADT  A01 A02 A03 A04 A06 A07 A08 A11 A12 A13
-//!                                      -> [`Adt`]       (EVN, PID, PV1)
+//!                                      -> [`Adt`]       (EVN, PID, PV1, PV2, ROL)
 //!   ORM^O01, OML^O21, OMG^O19, OMI^O23 -> [`OrderMsg`]  (PID, ORC, OBR)
-//!   ORU^R01, ORU^R30, ORU^R31, ORU^R32 -> [`ResultMsg`] (PID, OBR, OBX)
+//!   ORU^R01, ORU^R30, ORU^R31, ORU^R32 -> [`ResultMsg`] (PID, OBR, OBX, SPM)
 //!
 //! (A06, A07, A12, OMG, OMI and the point-of-care ORU events were added
 //! 2026-12-13: each has the segment layout of a type already processed, so
@@ -24,7 +24,8 @@
 //!   cap, and every kept field is copied into a fixed-size [`Txt`].
 //! - A kept field that does not fit is a REFUSAL, never a truncation: a cut
 //!   patient identifier names another patient and a cut `120` reads `12`.
-//!   The one exception is the OBX-5 value, which may legitimately be a
+//!   (Fields read for FHIR alone, 2026-12-22, are dropped whole instead.)
+//!   The other exception is the OBX-5 value, which may legitimately be a
 //!   document (ED/TX/FT): over [`VALUE_MAX`] it is recorded as "not kept"
 //!   with its length, and the rest of the result is kept.
 //! - The delimiters are the ones the sender declared in MSH-1/MSH-2, not the
@@ -76,6 +77,19 @@ pub const RANGE_MAX: usize = 48;
 pub const FLAGS_MAX: usize = 24;
 /// HL7 date/time (`YYYYMMDDHHMMSS.SSSS+ZZZZ` is 24 bytes).
 pub const TS_MAX: usize = 26;
+/// A telephone number or e-mail address (XTN).
+pub const PHONE_MAX: usize = 64;
+/// Care providers kept per visit.
+pub const MAX_PEOPLE: usize = 6;
+/// The race categories PID-10 is read for (CDC Race and Ethnicity codes,
+/// the OMB categories US Core takes).
+pub const RACES: [(&str, &str); 5] = [
+    ("1002-5", "American Indian or Alaska Native"),
+    ("2028-9", "Asian"),
+    ("2054-5", "Black or African American"),
+    ("2076-8", "Native Hawaiian or Other Pacific Islander"),
+    ("2106-3", "White"),
+];
 /// DICOM modality code / AE title (IPC-5.1, OBR-24, IPC-9).
 pub const AE_MAX: usize = 16;
 /// Short coded values (PID-8, PV1-2, ORC-1, ORC-5, OBX-2, OBX-11, OBR-25).
@@ -400,6 +414,107 @@ impl<'a> Seg<'a> {
         Ok(t)
     }
 
+    /// As [`Seg::text`] for the fields added 2026-12-22: over the cap = not
+    /// sent, so no message that was taken before is refused for them.
+    fn keep<const N: usize>(&self, src: &[u8]) -> Txt<N> {
+        self.text(src).unwrap_or_default()
+    }
+
+    /// Component `c` of `rep` as a date/time, or nothing.
+    fn keep_time(&self, rep: &'a [u8], c: usize) -> Txt<TS_MAX> {
+        let src = self.comp(rep, c);
+        let ok = src
+            .iter()
+            .all(|&b| b.is_ascii_digit() || b == b'.' || b == b'+' || b == b'-');
+        if ok {
+            self.keep(src)
+        } else {
+            Txt::new()
+        }
+    }
+
+    /// CE/CWE in `rep`, its parts divided by `sep`.
+    fn keep_coded(&self, rep: &[u8], sep: u8) -> Coded {
+        let part = |n: usize| nth(nth(rep, sep, n), self.d.sub, 0);
+        Coded {
+            code: self.keep(part(0)),
+            text: self.keep(part(1)),
+            system: self.keep(part(2)),
+        }
+    }
+
+    /// Repetitions of field `n`; those past [`MAX_REPS`] are not looked at.
+    fn some_reps(&self, n: usize) -> impl Iterator<Item = &'a [u8]> {
+        let rep = self.d.rep;
+        self.field(n).split(move |&b| b == rep).take(MAX_REPS)
+    }
+
+    /// XAD.
+    fn keep_address(&self, rep: &'a [u8]) -> Address {
+        Address {
+            line: self.keep(self.comp(rep, 1)),
+            line2: self.keep(self.comp(rep, 2)),
+            city: self.keep(self.comp(rep, 3)),
+            state: self.keep(self.comp(rep, 4)),
+            zip: self.keep(self.comp(rep, 5)),
+            country: self.keep(self.comp(rep, 6)),
+            kind: self.keep(self.comp(rep, 7)),
+        }
+    }
+
+    /// XTN; `default` is the use of the field it came in.
+    fn keep_phone(&self, rep: &'a [u8], default: PhoneUse) -> Phone {
+        let c = |n: usize| self.comp(rep, n);
+        let mut value: Txt<PHONE_MAX> = Txt::new();
+        let email = !c(4).is_empty() && (c(2) == b"NET" || c(3) == b"Internet");
+        if email {
+            value = self.keep(c(4));
+        } else if !c(1).is_empty() {
+            value = self.keep(c(1));
+        } else if !c(12).is_empty() {
+            value = self.keep(c(12));
+        } else if !c(7).is_empty() {
+            let mut whole = Vec::new();
+            if !c(5).is_empty() {
+                whole.push(b'+');
+            }
+            for part in [c(5), c(6), c(7)] {
+                if !part.is_empty() {
+                    if whole.len() > 1 {
+                        whole.push(b' ');
+                    }
+                    whole.extend_from_slice(part);
+                }
+            }
+            value = self.keep(&whole);
+        }
+        let usage = match (c(2), c(3)) {
+            (_, b"CP") | (b"PRS", _) => PhoneUse::Mobile,
+            (b"PRN", _) => PhoneUse::Home,
+            (b"WPN", _) => PhoneUse::Work,
+            _ => default,
+        };
+        Phone {
+            value,
+            email,
+            usage,
+        }
+    }
+
+    /// XCN in role `role` (v3 ParticipationType code).
+    fn keep_person(&self, rep: &'a [u8], role: &'static str) -> Person {
+        Person {
+            role,
+            id: self.keep(self.comp(rep, 1)),
+            family: self.keep(self.comp(rep, 2)),
+            given: self.keep(self.comp(rep, 3)),
+            authority: self.keep(self.comp(rep, 9)),
+            id_type: self.keep(self.comp(rep, 13)),
+            from: Txt::new(),
+            to: Txt::new(),
+        }
+    }
+
     /// Date/time: first component, digits and `.+-` only.
     fn time(&self, n: usize) -> Result<Txt<TS_MAX>, Hl7MsgError> {
         let src = self.comp(self.first(n), 1);
@@ -491,6 +606,82 @@ pub struct PatientId {
     pub id_type: Txt<CODED_MAX>,
 }
 
+/// XAD.  Sizes are this file's caps, not HL7's; see [`Seg::keep`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Address {
+    /// XAD.1.1 / XAD.2.
+    pub line: Txt<TEXT_MAX>,
+    pub line2: Txt<NAME_MAX>,
+    pub city: Txt<NAME_MAX>,
+    pub state: Txt<LOC_MAX>,
+    pub zip: Txt<AE_MAX>,
+    pub country: Txt<AE_MAX>,
+    /// XAD.7 (HL7 table 0190).
+    pub kind: Txt<CODED_MAX>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PhoneUse {
+    #[default]
+    Unstated,
+    Home,
+    Work,
+    Mobile,
+}
+
+/// XTN: a number, or an e-mail address.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Phone {
+    pub value: Txt<PHONE_MAX>,
+    pub email: bool,
+    pub usage: PhoneUse,
+}
+
+/// XCN: a care provider and what they are to this visit or order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    /// v3 ParticipationType code; empty for an ordering provider.
+    pub role: &'static str,
+    pub id: Txt<ID_MAX>,
+    /// XCN.9.1 and XCN.13.
+    pub authority: Txt<AUTH_MAX>,
+    pub id_type: Txt<CODED_MAX>,
+    pub family: Txt<NAME_MAX>,
+    pub given: Txt<NAME_MAX>,
+    /// ROL-5 / ROL-6.
+    pub from: Txt<TS_MAX>,
+    pub to: Txt<TS_MAX>,
+}
+
+/// Who sent a message and when, for the FHIR Provenance (2026-12-22).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    /// MSH-4.1, and MSH-4.2 when MSH-4.3 says it is an ISO OID.
+    pub facility: Txt<ID_MAX>,
+    pub oid: Txt<ID_MAX>,
+    /// MSH-7.
+    pub sent: Txt<TS_MAX>,
+    /// The device's own clock at receipt; `None` = the clock was not set.
+    pub received_unix: Option<u64>,
+}
+
+/// SPM, else OBR-15.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Specimen {
+    /// SPM-2: the filler's number, else the placer's.
+    pub id: Txt<ID_MAX>,
+    /// SPM-4 / OBR-15.1.
+    pub kind: Coded,
+    /// SPM-8 / OBR-15.4.
+    pub site: Coded,
+    /// SPM-17.1.
+    pub collected: Txt<TS_MAX>,
+    /// SPM-24.
+    pub condition: Coded,
+    /// Read from an SPM segment, which outranks OBR-15.
+    pub spm: bool,
+}
+
 /// PID.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Patient {
@@ -508,6 +699,26 @@ pub struct Patient {
     pub birth: Txt<TS_MAX>,
     /// PID-8.
     pub sex: Txt<CODED_MAX>,
+    /// PID-5.4 / PID-5.7 of the first name.
+    pub suffix: Txt<AE_MAX>,
+    pub name_type: Txt<CODED_MAX>,
+    /// The PID-5 repetition of type `M` (maiden) and its XPN.13 end.
+    pub old_family: Txt<NAME_MAX>,
+    pub old_given: Txt<NAME_MAX>,
+    pub old_until: Txt<TS_MAX>,
+    /// PID-11: the first address a patient lives or gets mail at.
+    pub address: Address,
+    /// PID-13 (first two) and PID-14 (first).
+    pub phones: [Phone; 3],
+    /// PID-10: bit `i` = [`RACES`]`[i]`.
+    pub races: u8,
+    /// PID-22: hispanic or latino, when the sender said yes or no.
+    pub hispanic: Option<bool>,
+    /// PID-15.1.
+    pub language: Txt<CODED_MAX>,
+    /// PID-29 / PID-30.
+    pub died: Txt<TS_MAX>,
+    pub dead: Txt<CODED_MAX>,
 }
 
 impl Patient {
@@ -536,6 +747,15 @@ pub struct Visit {
     pub facility: Txt<LOC_MAX>,
     /// PV1-19.1.
     pub visit_number: Txt<ID_MAX>,
+    /// PV1-44, empty when absent or not a timestamp.
+    pub admitted: Txt<TS_MAX>,
+    /// PV1-45 / PV1-36.
+    pub discharged: Txt<TS_MAX>,
+    pub disposition: Coded,
+    /// PV2-3.
+    pub reason: Coded,
+    /// PV1-7/8/9/17 and ROL, at most [`MAX_PEOPLE`].
+    pub people: Vec<Person>,
 }
 
 impl Visit {
@@ -621,6 +841,14 @@ pub struct Coded {
     pub system: Txt<SYS_MAX>,
 }
 
+impl Coded {
+    /// Neither a code nor a text.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.code.is_empty() && self.text.is_empty()
+    }
+}
+
 /// One ORC with the OBR that follows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Order {
@@ -632,6 +860,9 @@ pub struct Order {
     pub filler: Txt<ID_MAX>,
     /// ORC-5.
     pub status: Txt<CODED_MAX>,
+    /// ORC-9 (when the order was entered), empty when absent or not a
+    /// timestamp.
+    pub authored: Txt<TS_MAX>,
     /// An OBR followed this ORC.
     pub has_obr: bool,
     /// OBR-4.
@@ -659,6 +890,15 @@ pub struct Order {
     pub modality: Txt<AE_MAX>,
     /// IPC-9.
     pub station_ae: Txt<AE_MAX>,
+    /// ORC-12, else OBR-16; ORC-14; ORC-24.
+    pub requester: Person,
+    pub requester_phone: Phone,
+    pub requester_address: Address,
+    /// OBR-31.
+    pub reason: Coded,
+    /// TQ1-7/8, else ORC-7.4/.5 or OBR-27.4/.5: both ends, or neither.
+    pub from: Txt<TS_MAX>,
+    pub to: Txt<TS_MAX>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -710,6 +950,8 @@ pub struct Obx {
     pub value_more: bool,
     /// OBX-6.1.
     pub units: Txt<UNITS_MAX>,
+    /// OBX-6.3 names UCUM as the system of `units`.
+    pub units_ucum: bool,
     /// OBX-7.
     pub range: Txt<RANGE_MAX>,
     /// OBX-8, repetitions joined with `,`.
@@ -733,6 +975,7 @@ pub struct Report {
     /// OBR-25.
     pub status: Txt<CODED_MAX>,
     pub obx: Vec<Obx>,
+    pub specimen: Option<Specimen>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -823,19 +1066,140 @@ fn parse_patient(s: &Seg<'_>) -> Result<Patient, Hl7MsgError> {
     }
     p.birth = s.time(7)?;
     p.sex = s.text(s.comp(s.first(8), 1))?;
+    parse_demographics(s, &mut p);
     Ok(p)
+}
+
+/// The PID fields read for FHIR alone.  Lenient: see [`Seg::keep`].
+fn parse_demographics(s: &Seg<'_>, p: &mut Patient) {
+    let name = s.first(5);
+    p.suffix = s.keep(s.comp(name, 4));
+    p.name_type = s.keep(s.comp(name, 7));
+    if let Some(old) = s.some_reps(5).skip(1).find(|r| s.comp(r, 7) == b"M") {
+        p.old_family = s.keep(s.comp(old, 1));
+        p.old_given = s.keep(s.comp(old, 2));
+        p.old_until = s.keep_time(old, 13);
+    }
+    // Not where the patient lives: bad address, birth places, registry home.
+    let lives = |r: &&[u8]| {
+        !r.is_empty() && !matches!(s.comp(r, 7), b"BA" | b"N" | b"BDL" | b"BR" | b"F" | b"RH")
+    };
+    if let Some(a) = s.some_reps(11).find(lives) {
+        p.address = s.keep_address(a);
+    }
+    let home = s
+        .some_reps(13)
+        .take(2)
+        .map(|r| s.keep_phone(r, PhoneUse::Home));
+    let work = s
+        .some_reps(14)
+        .take(1)
+        .map(|r| s.keep_phone(r, PhoneUse::Work));
+    let sent = home.chain(work).filter(|t| !t.value.is_empty());
+    for (slot, t) in p.phones.iter_mut().zip(sent) {
+        *slot = t;
+    }
+    for r in s.some_reps(10) {
+        let code = s.comp(r, 1);
+        if let Some(i) = RACES.iter().position(|(c, _)| c.as_bytes() == code) {
+            p.races |= 1 << i;
+        }
+    }
+    p.hispanic = match s.comp(s.first(22), 1) {
+        b"H" | b"2135-2" => Some(true),
+        b"N" | b"NH" | b"2186-5" => Some(false),
+        _ => None,
+    };
+    p.language = s.keep(s.comp(s.first(15), 1));
+    p.died = s.keep_time(s.first(29), 1);
+    p.dead = s.keep(s.comp(s.first(30), 1));
+}
+
+/// [`Person::role`] of a requester OBR-16 named and ORC-12 did not.
+pub const FROM_OBR: &str = "OBR-16";
+
+/// ROL: the person joins the visit, or gives a PV1 provider a period.
+fn add_role(s: &Seg<'_>, v: &mut Visit) {
+    let role = match s.comp(s.first(3), 1) {
+        b"AT" => "ATND",
+        b"AD" => "ADM",
+        b"CP" => "CON",
+        b"RP" => "REF",
+        _ => return,
+    };
+    // ROL-2: a deleted role is not one.
+    if s.comp(s.first(2), 1) == b"DE" {
+        return;
+    }
+    let mut who = s.keep_person(s.first(4), role);
+    who.from = s.keep_time(s.first(5), 1);
+    who.to = s.keep_time(s.first(6), 1);
+    match v
+        .people
+        .iter_mut()
+        .find(|p| p.role == role && same_person(p, &who))
+    {
+        Some(p) => {
+            p.from = who.from;
+            p.to = who.to;
+        }
+        None => keep_person(v, who),
+    }
+}
+
+/// The same number from the same authority, or no numbers and the same name.
+fn same_person(a: &Person, b: &Person) -> bool {
+    let name = a.family == b.family && a.given == b.given;
+    a.id == b.id && a.authority == b.authority && (name || !a.id.is_empty() && b.family.is_empty())
+}
+
+/// Past [`MAX_PEOPLE`], or with no heap, the person is not kept.
+fn keep_person(v: &mut Visit, who: Person) {
+    if !(who.id.is_empty() && who.family.is_empty()) {
+        let _ = push_capped(&mut v.people, who, MAX_PEOPLE);
+    }
+}
+
+/// MSH-4 and MSH-7 of a message [`parse`] took.
+#[must_use]
+pub fn source(msg: &[u8], received_unix: Option<u64>) -> Source {
+    let mut out = Source {
+        received_unix,
+        ..Source::default()
+    };
+    let msh = segments(msg).next().unwrap_or(&[]);
+    if let Some(s) = delims(msg).ok().and_then(|d| Seg::new(msh, d).ok()) {
+        // MSH-1 is the separator, so MSH-n is piece n-1.
+        out.facility = s.keep(s.comp(s.first(3), 1));
+        if s.comp(s.first(3), 3) == b"ISO" {
+            out.oid = s.keep(s.comp(s.first(3), 2));
+        }
+        out.sent = s.keep_time(s.first(6), 1);
+    }
+    out
 }
 
 fn parse_visit(s: &Seg<'_>) -> Result<Visit, Hl7MsgError> {
     let loc = s.first(3);
-    Ok(Visit {
+    let mut v = Visit {
         class: s.text(s.comp(s.first(2), 1))?,
         poc: s.text(s.comp(loc, 1))?,
         room: s.text(s.comp(loc, 2))?,
         bed: s.text(s.comp(loc, 3))?,
         facility: s.text(s.comp(loc, 4))?,
         visit_number: s.text(s.comp(s.first(19), 1))?,
-    })
+        // Not a reason to refuse a message that was taken before the field
+        // was read (2026-12-22).
+        admitted: s.time(44).unwrap_or_default(),
+        discharged: s.keep_time(s.first(45), 1),
+        disposition: s.keep_coded(s.first(36), s.d.comp),
+        reason: Coded::default(),
+        people: Vec::new(),
+    };
+    for (n, role) in [(7, "ATND"), (8, "REF"), (9, "CON"), (17, "ADM")] {
+        keep_person(&mut v, s.keep_person(s.first(n), role));
+    }
+    Ok(v)
 }
 
 fn parse_coded(s: &Seg<'_>, n: usize) -> Result<Coded, Hl7MsgError> {
@@ -881,6 +1245,7 @@ fn parse_obx(s: &Seg<'_>) -> Result<Obx, Hl7MsgError> {
         value_len: u32::try_from(first.len()).unwrap_or(u32::MAX),
         value_more: first.len() < raw.len(),
         units: s.text(s.comp(s.first(6), 1))?,
+        units_ucum: s.comp(s.first(6), 3).eq_ignore_ascii_case(b"UCUM"),
         range: s.text(s.first(7))?,
         flags,
         status: s.text(s.comp(s.first(11), 1))?,
@@ -901,6 +1266,13 @@ fn parse_adt(event: AdtEvent, body: &[&[u8]], d: Delims) -> Result<Adt, Hl7MsgEr
     let mut patient: Option<Patient> = None;
     let mut visit: Option<Visit> = None;
     let mut event_time: Option<Txt<TS_MAX>> = None;
+    // The segments of `added` never refuse the message: one that cannot be
+    // read is passed over, as all of them were before 2026-12-22.
+    let added = |tag: &'static [u8]| {
+        body.iter()
+            .filter(move |r| r.get(..3) == Some(tag))
+            .filter_map(move |r| Seg::new(r, d).ok())
+    };
     for raw in body {
         match raw.get(..3) {
             Some(b"EVN") if event_time.is_none() => {
@@ -916,6 +1288,14 @@ fn parse_adt(event: AdtEvent, body: &[&[u8]], d: Delims) -> Result<Adt, Hl7MsgEr
                 visit = Some(parse_visit(&Seg::new(raw, d)?)?);
             }
             _ => {}
+        }
+    }
+    if let Some(v) = &mut visit {
+        if let Some(s) = added(b"PV2").next() {
+            v.reason = s.keep_coded(s.first(3), d.comp);
+        }
+        for s in added(b"ROL") {
+            add_role(&s, v);
         }
     }
     Ok(Adt {
@@ -955,6 +1335,14 @@ fn tq_start(s: &Seg<'_>, n: usize) -> Result<Txt<TS_MAX>, Hl7MsgError> {
     s.text(src)
 }
 
+/// Keep the span only when both ends were given.
+fn keep_span(o: &mut Order, from: Txt<TS_MAX>, to: Txt<TS_MAX>) {
+    if !(from.is_empty() || to.is_empty()) {
+        o.from = from;
+        o.to = to;
+    }
+}
+
 fn parse_orders(kind: OrderKind, body: &[&[u8]], d: Delims) -> Result<OrderMsg, Hl7MsgError> {
     let mut patient: Option<Patient> = None;
     let mut orders: Vec<Order> = Vec::new();
@@ -972,14 +1360,20 @@ fn parse_orders(kind: OrderKind, body: &[&[u8]], d: Delims) -> Result<OrderMsg, 
                 if control.is_empty() {
                     return Err(Hl7MsgError::MissingField);
                 }
-                let o = Order {
+                let mut o = Order {
+                    requester: s.keep_person(s.first(12), ""),
+                    requester_phone: s.keep_phone(s.first(14), PhoneUse::Work),
+                    requester_address: s.keep_address(s.first(24)),
                     control,
                     placer: s.text(s.comp(s.first(2), 1))?,
                     filler: s.text(s.comp(s.first(3), 1))?,
                     status: s.text(s.comp(s.first(5), 1))?,
+                    authored: s.time(9).unwrap_or_default(),
                     scheduled: tq_start(&s, 7)?,
                     ..Order::default()
                 };
+                let tq = s.first(7);
+                keep_span(&mut o, s.keep_time(tq, 4), s.keep_time(tq, 5));
                 push_capped(&mut orders, o, MAX_ORDERS)?;
             }
             Some(b"OBR") => {
@@ -999,6 +1393,17 @@ fn parse_orders(kind: OrderKind, body: &[&[u8]], d: Delims) -> Result<OrderMsg, 
                 o.requested = s.time(6)?;
                 o.observed = s.time(7)?;
                 o.has_obr = true;
+                if o.requester.id.is_empty() && o.requester.family.is_empty() {
+                    // Another field's person: ORC-14/24 are not theirs.
+                    o.requester = s.keep_person(s.first(16), FROM_OBR);
+                    o.requester_phone = Phone::default();
+                    o.requester_address = Address::default();
+                }
+                o.reason = s.keep_coded(s.first(31), d.comp);
+                if o.from.is_empty() {
+                    let tq = s.first(27);
+                    keep_span(o, s.keep_time(tq, 4), s.keep_time(tq, 5));
+                }
                 fill(&mut o.accession, s.text(s.comp(s.first(18), 1))?);
                 fill(&mut o.procedure_id, s.text(s.comp(s.first(19), 1))?);
                 fill(&mut o.step_id, s.text(s.comp(s.first(20), 1))?);
@@ -1018,6 +1423,7 @@ fn parse_orders(kind: OrderKind, body: &[&[u8]], d: Delims) -> Result<OrderMsg, 
                     if !at.is_empty() {
                         o.scheduled = at;
                     }
+                    keep_span(o, s.keep_time(s.first(7), 1), s.keep_time(s.first(8), 1));
                 }
             }
             Some(b"IPC") => {
@@ -1064,7 +1470,14 @@ fn parse_results(body: &[&[u8]], d: Delims) -> Result<ResultMsg, Hl7MsgError> {
             }
             Some(b"OBR") => {
                 let s = Seg::new(raw, d)?;
+                let sps = s.first(15);
+                let kind = s.keep_coded(nth(sps, d.comp, 0), d.sub);
                 let r = Report {
+                    specimen: (!kind.is_empty()).then(|| Specimen {
+                        kind,
+                        site: s.keep_coded(nth(sps, d.comp, 3), d.sub),
+                        ..Specimen::default()
+                    }),
                     placer: s.text(s.comp(s.first(2), 1))?,
                     filler: s.text(s.comp(s.first(3), 1))?,
                     service: parse_coded(&s, 4)?,
@@ -1085,6 +1498,30 @@ fn parse_results(body: &[&[u8]], d: Delims) -> Result<ResultMsg, Hl7MsgError> {
                 let o = parse_obx(&Seg::new(raw, d)?)?;
                 push_capped(&mut r.obx, o, MAX_OBX)?;
                 obx_total += 1;
+            }
+            Some(b"SPM") => {
+                // After the OBX segments of its OBR; the first one counts.
+                let sent = Seg::new(raw, d).map(|s| {
+                    let ids = s.first(2);
+                    let part = |n: usize| nth(nth(ids, d.comp, n), d.sub, 0);
+                    let own = if part(1).is_empty() { part(0) } else { part(1) };
+                    Specimen {
+                        id: s.keep(own),
+                        kind: s.keep_coded(s.first(4), d.comp),
+                        site: s.keep_coded(s.first(8), d.comp),
+                        collected: s.keep_time(s.first(17), 1),
+                        condition: s.keep_coded(s.first(24), d.comp),
+                        spm: true,
+                    }
+                });
+                let free = reports
+                    .last_mut()
+                    .filter(|r| r.specimen.as_ref().is_none_or(|x| !x.spm));
+                if let (Some(r), Ok(x)) = (free, sent) {
+                    if !x.kind.is_empty() {
+                        r.specimen = Some(x);
+                    }
+                }
             }
             _ => {}
         }

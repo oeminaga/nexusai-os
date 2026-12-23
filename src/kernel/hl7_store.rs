@@ -30,8 +30,8 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use super::hl7_msg::{
-    Adt, AdtEvent, Coded, Obx, Order, OrderKind, OrderMsg, Patient, PatientId, ResultMsg, Txt,
-    Typed, Visit, ID_MAX,
+    Adt, AdtEvent, Coded, Obx, Order, OrderKind, OrderMsg, Patient, PatientId, ResultMsg, Source,
+    Specimen, Txt, Typed, Visit, ID_MAX,
 };
 
 /// Locations in the census.
@@ -40,6 +40,12 @@ pub const CENSUS_MAX: usize = 64;
 pub const ORDERS_MAX: usize = 64;
 /// Rows in the result ring (one per OBX).
 pub const RESULTS_MAX: usize = 256;
+
+/// Discharged stays kept (2026-12-22): a discharge used to erase the stay,
+/// so its end and disposition could never be read over FHIR.
+pub const LEFT_MAX: usize = 32;
+/// Specimens kept (one per report that names one).
+pub const SPECIMENS_MAX: usize = 64;
 
 /// Recently applied messages remembered for duplicate detection.
 pub const SEEN_MAX: usize = 32;
@@ -101,6 +107,49 @@ pub struct Bed {
     pub event_time: Txt<{ super::hl7_msg::TS_MAX }>,
     /// Device monotonic time of that event.
     pub updated_ms: u64,
+    /// Sender of that event.
+    pub source: Source,
+    /// Other facilities whose earlier messages said part of `visit`.
+    pub earlier: Vec<Source>,
+}
+
+/// Most facilities [`Bed::earlier`] names.
+pub const EARLIER_MAX: usize = 4;
+
+/// Who else spoke for a stay that takes something over from `was`.  `None`
+/// when they are too many to name: then nothing may be taken over.
+fn earlier_of(was: &Bed, now: &Source) -> Option<Vec<Source>> {
+    let same = |a: &Source, b: &Source| a.facility == b.facility && a.oid == b.oid;
+    let mut out: Vec<Source> = Vec::new();
+    for x in was.earlier.iter().chain(core::iter::once(&was.source)) {
+        if !same(x, now) && !out.iter().any(|o| same(o, x)) {
+            if out.len() >= EARLIER_MAX || out.try_reserve(1).is_err() {
+                return None;
+            }
+            out.push(x.clone());
+        }
+    }
+    Some(out)
+}
+
+/// Both messages name a visit, and not the same one.
+fn other_visit(a: &Visit, b: &Visit) -> bool {
+    !a.visit_number.is_empty() && !b.visit_number.is_empty() && a.visit_number != b.visit_number
+}
+
+/// The same stay of one patient.  Without a visit number the place decides,
+/// as it does for the Encounter id.
+fn same_stay(a: &Visit, b: &Visit) -> bool {
+    a.visit_number == b.visit_number && (!a.visit_number.is_empty() || same_place(a, b))
+}
+
+/// The specimen of one report.
+#[derive(Debug)]
+pub struct SpecimenRow {
+    /// From the same count as [`OrderRow::seq`].
+    pub seq: u64,
+    pub patient: Option<PatientId>,
+    pub specimen: Specimen,
 }
 
 #[derive(Debug)]
@@ -114,6 +163,7 @@ pub struct OrderRow {
     pub patient: Option<PatientId>,
     pub order: Order,
     pub received_ms: u64,
+    pub source: Source,
 }
 
 #[derive(Debug)]
@@ -127,6 +177,9 @@ pub struct ResultRow {
     pub service: Coded,
     pub obx: Obx,
     pub received_ms: u64,
+    pub source: Source,
+    /// [`SpecimenRow::seq`]; the row may have left its ring since.
+    pub specimen: Option<u64>,
 }
 
 /// Counts only — safe for `status`, logs and tests.
@@ -163,6 +216,9 @@ pub struct Applied {
 
 pub struct Store {
     census: Vec<Bed>,
+    /// Discharged stays, oldest first.
+    left: VecDeque<Bed>,
+    specimens: VecDeque<SpecimenRow>,
     orders: VecDeque<OrderRow>,
     results: VecDeque<ResultRow>,
     /// The last [`SEEN_MAX`] applied keys, oldest first.
@@ -183,11 +239,20 @@ fn same_place(a: &Visit, b: &Visit) -> bool {
     a.poc == b.poc && a.room == b.room && a.bed == b.bed && a.facility == b.facility
 }
 
+/// A later message that leaves a coded field out does not un-say it.
+fn keep_said(slot: &mut Coded, v: Coded) {
+    if !v.is_empty() {
+        *slot = v;
+    }
+}
+
 impl Store {
     #[must_use]
     pub const fn new() -> Self {
         Self {
             census: Vec::new(),
+            left: VecDeque::new(),
+            specimens: VecDeque::new(),
             orders: VecDeque::new(),
             results: VecDeque::new(),
             seen: VecDeque::new(),
@@ -218,6 +283,15 @@ impl Store {
         &self.census
     }
 
+    /// The stays that ended, oldest first; `last_event` is A03.
+    pub fn discharged(&self) -> impl DoubleEndedIterator<Item = &Bed> {
+        self.left.iter()
+    }
+
+    pub fn specimens(&self) -> impl DoubleEndedIterator<Item = &SpecimenRow> {
+        self.specimens.iter()
+    }
+
     pub fn orders(&self) -> impl DoubleEndedIterator<Item = &OrderRow> {
         self.orders.iter()
     }
@@ -234,8 +308,10 @@ impl Store {
     /// Forget everything kept (the counters stay; they hold no patient
     /// data).  Returns how many records went.
     pub fn clear(&mut self) -> usize {
-        let n = self.census.len() + self.orders.len() + self.results.len();
+        let n = self.census.len() + self.left.len() + self.orders.len() + self.results.len();
         self.census = Vec::new();
+        self.left = VecDeque::new();
+        self.specimens = VecDeque::new();
         self.orders = VecDeque::new();
         self.results = VecDeque::new();
         // The keys go too: after a clear the same message must be storable
@@ -250,7 +326,13 @@ impl Store {
     /// (empty MSH-10) always applies.  The ring holds [`SEEN_MAX`] keys; a
     /// repeat that arrives after that many other keyed messages is applied
     /// as new.
-    pub fn apply_once(&mut self, t: Typed, key: Option<MsgKey>, now_ms: u64) -> Option<Applied> {
+    pub fn apply_once(
+        &mut self,
+        t: Typed,
+        key: Option<MsgKey>,
+        now_ms: u64,
+        source: Source,
+    ) -> Option<Applied> {
         if let Some(k) = key {
             if self.seen.iter().any(|s| *s == k) {
                 self.counters.duplicates = self.counters.duplicates.saturating_add(1);
@@ -265,15 +347,138 @@ impl Store {
                 self.seen.push_back(k);
             }
         }
-        Some(self.apply(t, now_ms))
+        Some(self.apply_from(t, now_ms, source))
     }
 
+    /// [`Store::apply_from`] with nothing known about the sender.
     pub fn apply(&mut self, t: Typed, now_ms: u64) -> Applied {
+        self.apply_from(t, now_ms, Source::default())
+    }
+
+    pub fn apply_from(&mut self, t: Typed, now_ms: u64, source: Source) -> Applied {
         match t {
-            Typed::Adt(a) => self.apply_adt(a, now_ms),
-            Typed::Orders(o) => self.apply_orders(o, now_ms),
-            Typed::Results(r) => self.apply_results(r, now_ms),
+            Typed::Adt(a) => self.apply_adt(a, now_ms, source),
+            Typed::Orders(o) => self.apply_orders(o, now_ms, source),
+            Typed::Results(r) => self.apply_results(r, now_ms, source),
         }
+    }
+
+    /// Keep the stay A03 ended: the census entry (where the patient was),
+    /// else the stay as already kept, else what the message itself says.
+    fn keep_discharged(&mut self, a: Adt, now_ms: u64, source: Source) {
+        let key = a.patient.key().clone();
+        let mut visit = a.visit;
+        let mut earlier = Vec::new();
+        let known = self
+            .census
+            .iter()
+            .find(|b| b.patient.same_as(&key) && !other_visit(&b.visit, &visit))
+            .or_else(|| {
+                self.left
+                    .iter()
+                    .rev()
+                    .find(|b| b.patient.same_as(&key) && same_stay(&b.visit, &visit))
+            });
+        if let Some((was, e)) = known.and_then(|b| Some((b, earlier_of(b, &source)?))) {
+            earlier = e;
+            let said = visit;
+            visit = was.visit.clone();
+            if !said.discharged.is_empty() {
+                visit.discharged = said.discharged;
+            }
+            keep_said(&mut visit.disposition, said.disposition);
+            if visit.visit_number.is_empty() {
+                visit.visit_number = said.visit_number;
+            }
+        }
+        if visit.visit_number.is_empty() && !visit.has_location() {
+            return;
+        }
+        self.forget_discharged(&key, &visit);
+        if self.left.len() >= LEFT_MAX {
+            self.left.pop_front();
+        }
+        if self.left.try_reserve(1).is_err() {
+            self.counters.oom = self.counters.oom.saturating_add(1);
+            return;
+        }
+        self.left.push_back(Bed {
+            visit,
+            patient: a.patient,
+            last_event: a.event,
+            event_time: a.event_time,
+            updated_ms: now_ms,
+            source,
+            earlier,
+        });
+    }
+
+    /// The stay is going on after all, or is told again.
+    fn forget_discharged(&mut self, key: &PatientId, visit: &Visit) {
+        self.left
+            .retain(|b| !(b.patient.same_as(key) && same_stay(&b.visit, visit)));
+    }
+
+    /// A08 about a stay that is over changes that stay, never the census.
+    /// Gives the message back when it is about no such stay.
+    fn update_discharged(&mut self, a: Adt, now_ms: u64, source: &Source) -> Option<Adt> {
+        let key = a.patient.key().clone();
+        let Some(b) = self.left.iter_mut().find(|b| {
+            !a.visit.visit_number.is_empty()
+                && b.patient.same_as(&key)
+                && b.visit.visit_number == a.visit.visit_number
+        }) else {
+            return Some(a);
+        };
+        if let Some(e) = earlier_of(b, source) {
+            b.earlier = e;
+            b.source = source.clone();
+            if !a.visit.discharged.is_empty() {
+                b.visit.discharged = a.visit.discharged;
+            }
+            keep_said(&mut b.visit.disposition, a.visit.disposition);
+            keep_said(&mut b.visit.reason, a.visit.reason);
+            if !a.visit.people.is_empty() {
+                b.visit.people = a.visit.people;
+            }
+            b.patient = a.patient;
+            b.last_event = a.event;
+            b.event_time = a.event_time;
+            b.updated_ms = now_ms;
+        }
+        None
+    }
+
+    /// A13 without a place: the stay goes back to where it was, unless
+    /// somebody is there now.
+    fn reopen(&mut self, a: &mut Adt, source: &Source) -> Vec<Source> {
+        let key = a.patient.key();
+        let found = self
+            .left
+            .iter()
+            .rev()
+            .find(|b| b.patient.same_as(key) && b.visit.visit_number == a.visit.visit_number);
+        let Some((b, e)) = found.and_then(|b| Some((b, earlier_of(b, source)?))) else {
+            return Vec::new();
+        };
+        let taken = self
+            .census
+            .iter()
+            .any(|c| same_place(&c.visit, &b.visit) || c.patient.same_as(key));
+        if taken || !b.visit.has_location() {
+            return Vec::new();
+        }
+        let said = core::mem::replace(&mut a.visit, b.visit.clone());
+        a.visit.discharged = Txt::new();
+        a.visit.disposition = Coded::default();
+        if !said.class.is_empty() {
+            a.visit.class = said.class;
+        }
+        keep_said(&mut a.visit.reason, said.reason);
+        if !said.people.is_empty() {
+            a.visit.people = said.people;
+        }
+        e
     }
 
     fn remove_patient(&mut self, key: &PatientId) -> u32 {
@@ -283,7 +488,9 @@ impl Store {
     }
 
     /// ADT rules:
-    ///   A03 discharge, A11 cancel admit  -> the patient leaves the census.
+    ///   A03 discharge, A11 cancel admit  -> the patient leaves the census
+    ///   (A03: into the [`LEFT_MAX`] discharged stays, until A13 or a new
+    ///   event under the same visit number).
     ///   A01 admit, A02 transfer, A04 register, A06/A07 class change, A08
     ///   update, A12 cancel transfer, A13 cancel discharge, WITH a PV1-3
     ///   location -> the patient is at that location
@@ -293,21 +500,58 @@ impl Store {
     ///   census keeps the place and gets the new demographics; a patient
     ///   who is not is counted `adt_unplaced` and not kept (the census is
     ///   keyed by place).
-    fn apply_adt(&mut self, a: Adt, now_ms: u64) -> Applied {
+    fn apply_adt(&mut self, mut a: Adt, now_ms: u64, source: Source) -> Applied {
         self.counters.adt = self.counters.adt.saturating_add(1);
         let mut out = Applied::default();
         let key = a.patient.key().clone();
         if matches!(a.event, AdtEvent::A03 | AdtEvent::A11) {
+            if a.event == AdtEvent::A03 {
+                self.keep_discharged(a, now_ms, source);
+            } else if !a.visit.visit_number.is_empty() {
+                self.forget_discharged(&key, &a.visit);
+            }
             out.removed = self.remove_patient(&key);
             return out;
+        }
+        if a.event == AdtEvent::A08 {
+            match self.update_discharged(a, now_ms, &source) {
+                Some(back) => a = back,
+                None => return out,
+            }
+        }
+        let mut earlier = Vec::new();
+        if a.event == AdtEvent::A13 && !a.visit.has_location() {
+            earlier = self.reopen(&mut a, &source);
+        }
+        if a.visit.has_location() {
+            self.forget_discharged(&key, &a.visit);
         }
         if !a.visit.has_location() {
             if let Some(b) = self.census.iter_mut().find(|b| b.patient.same_as(&key)) {
                 // Keep the place; PV1-3 was empty in this message.
+                match earlier_of(b, &source).filter(|_| !other_visit(&b.visit, &a.visit)) {
+                    Some(e) => b.earlier = e,
+                    None => {
+                        // Another stay: what was said of the last one is not
+                        // said of this one.  The place is all there is.
+                        b.visit.admitted = Txt::new();
+                        b.visit.reason = Coded::default();
+                        b.visit.people = Vec::new();
+                        b.earlier = Vec::new();
+                    }
+                }
                 b.visit.class = a.visit.class;
+                if !a.visit.admitted.is_empty() {
+                    b.visit.admitted = a.visit.admitted;
+                }
                 if !a.visit.visit_number.is_empty() {
                     b.visit.visit_number = a.visit.visit_number;
                 }
+                keep_said(&mut b.visit.reason, a.visit.reason);
+                if !a.visit.people.is_empty() {
+                    b.visit.people = a.visit.people;
+                }
+                b.source = source;
                 b.patient = a.patient;
                 b.last_event = a.event;
                 b.event_time = a.event_time;
@@ -319,7 +563,26 @@ impl Store {
             return out;
         }
         // One place per patient: leave wherever the census had them.
-        let visit = a.visit;
+        let mut visit = a.visit;
+        // A transfer or update that leaves PV1-44 out does not un-say the
+        // admit time; a different visit number is a different stay.
+        // The same for its reason and its care providers.
+        let known = self
+            .census
+            .iter()
+            .find(|b| b.patient.same_as(&key) && !other_visit(&b.visit, &visit));
+        if let Some((b, e)) = known.and_then(|b| Some((b, earlier_of(b, &source)?))) {
+            earlier = e;
+            if visit.admitted.is_empty() {
+                visit.admitted = b.visit.admitted.clone();
+            }
+            if visit.reason.is_empty() {
+                visit.reason = b.visit.reason.clone();
+            }
+            if visit.people.is_empty() {
+                visit.people = b.visit.people.clone();
+            }
+        }
         let before = self.census.len();
         self.census
             .retain(|b| !b.patient.same_as(&key) || same_place(&b.visit, &visit));
@@ -330,6 +593,8 @@ impl Store {
             last_event: a.event,
             event_time: a.event_time,
             updated_ms: now_ms,
+            source,
+            earlier,
         };
         if let Some(slot) = self
             .census
@@ -361,7 +626,7 @@ impl Store {
         out
     }
 
-    fn apply_orders(&mut self, m: OrderMsg, now_ms: u64) -> Applied {
+    fn apply_orders(&mut self, m: OrderMsg, now_ms: u64, source: Source) -> Applied {
         self.counters.order_msgs = self.counters.order_msgs.saturating_add(1);
         let mut out = Applied::default();
         let patient = m.patient.as_ref().map(|p| p.key().clone());
@@ -382,6 +647,7 @@ impl Store {
                 patient: patient.clone(),
                 order,
                 received_ms: now_ms,
+                source: source.clone(),
             });
             self.counters.order_rows = self.counters.order_rows.saturating_add(1);
             out.rows += 1;
@@ -389,11 +655,12 @@ impl Store {
         out
     }
 
-    fn apply_results(&mut self, m: ResultMsg, now_ms: u64) -> Applied {
+    fn apply_results(&mut self, m: ResultMsg, now_ms: u64, source: Source) -> Applied {
         self.counters.result_msgs = self.counters.result_msgs.saturating_add(1);
         let mut out = Applied::default();
         let patient = m.patient.as_ref().map(|p| p.key().clone());
         for report in m.reports {
+            let specimen = report.specimen.and_then(|x| self.add_specimen(x, &patient));
             for obx in report.obx {
                 if self.results.len() >= RESULTS_MAX {
                     self.results.pop_front();
@@ -413,12 +680,32 @@ impl Store {
                     service: report.service.clone(),
                     obx,
                     received_ms: now_ms,
+                    source: source.clone(),
+                    specimen,
                 });
                 self.counters.result_rows = self.counters.result_rows.saturating_add(1);
                 out.rows += 1;
             }
         }
         out
+    }
+
+    fn add_specimen(&mut self, specimen: Specimen, patient: &Option<PatientId>) -> Option<u64> {
+        if self.specimens.len() >= SPECIMENS_MAX {
+            self.specimens.pop_front();
+        }
+        if self.specimens.try_reserve(1).is_err() {
+            self.counters.oom = self.counters.oom.saturating_add(1);
+            return None;
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.specimens.push_back(SpecimenRow {
+            seq,
+            patient: patient.clone(),
+            specimen,
+        });
+        Some(seq)
     }
 
     /// One line of counts.  No patient data: fit for `status` and the log.
@@ -711,42 +998,66 @@ mod tests {
             |app: &str, ctrl: &str| MsgKey::new(&PEER, app.as_bytes(), b"FAC", ctrl.as_bytes());
         let mut s = Store::new();
         assert_eq!(
-            s.apply_once(oru(), key("LAB", "C1"), 1).map(|a| a.rows),
+            s.apply_once(oru(), key("LAB", "C1"), 1, Source::default())
+                .map(|a| a.rows),
             Some(1)
         );
         // The retry: nothing stored, counted.
-        assert_eq!(s.apply_once(oru(), key("LAB", "C1"), 2), None);
+        assert_eq!(
+            s.apply_once(oru(), key("LAB", "C1"), 2, Source::default()),
+            None
+        );
         assert_eq!((s.sizes().2, s.counters().duplicates), (1, 1));
         assert_eq!(s.counters().result_msgs, 1);
         // Another sender, another facility or another id is another message.
-        assert!(s.apply_once(oru(), key("LAB2", "C1"), 3).is_some());
         assert!(s
-            .apply_once(oru(), MsgKey::new(&PEER, b"LAB", b"FAC2", b"C1"), 3)
+            .apply_once(oru(), key("LAB2", "C1"), 3, Source::default())
             .is_some());
-        assert!(s.apply_once(oru(), key("LAB", "C2"), 3).is_some());
+        assert!(s
+            .apply_once(
+                oru(),
+                MsgKey::new(&PEER, b"LAB", b"FAC2", b"C1"),
+                3,
+                Source::default()
+            )
+            .is_some());
+        assert!(s
+            .apply_once(oru(), key("LAB", "C2"), 3, Source::default())
+            .is_some());
         // Another client certificate under the same MSH-3/4/10 is another
         // message: one sender cannot make another's message a repeat.
         assert!(s
             .apply_once(
                 oru(),
                 MsgKey::new(&[8; KEY_PEER_LEN], b"LAB", b"FAC", b"C1"),
-                3
+                3,
+                Source::default(),
             )
             .is_some());
         // An empty MSH-10 is never a duplicate.
         assert!(key("LAB", "").is_none());
-        assert!(s.apply_once(oru(), None, 4).is_some());
-        assert!(s.apply_once(oru(), None, 4).is_some());
+        assert!(s.apply_once(oru(), None, 4, Source::default()).is_some());
+        assert!(s.apply_once(oru(), None, 4, Source::default()).is_some());
         assert_eq!((s.sizes().2, s.counters().duplicates), (7, 1));
         // A part that cannot be held gives no key rather than a cut one.
         assert!(MsgKey::new(&PEER, &[b'a'; KEY_PART_MAX + 1], b"", b"C").is_none());
         assert!(MsgKey::new(&PEER, &[b'a'; KEY_PART_MAX], b"", b"C").is_some());
         // ADT too: a repeated admit does not count twice.
         assert!(s
-            .apply_once(adt("A01", "P1", "W^1^B1"), key("ADT", "A1"), 5)
+            .apply_once(
+                adt("A01", "P1", "W^1^B1"),
+                key("ADT", "A1"),
+                5,
+                Source::default()
+            )
             .is_some());
         assert!(s
-            .apply_once(adt("A01", "P1", "W^1^B1"), key("ADT", "A1"), 6)
+            .apply_once(
+                adt("A01", "P1", "W^1^B1"),
+                key("ADT", "A1"),
+                6,
+                Source::default()
+            )
             .is_none());
         assert_eq!(s.counters().adt, 1);
         assert!(
@@ -769,19 +1080,25 @@ mod tests {
         };
         let mut s = Store::new();
         for i in 0..SEEN_MAX {
-            assert!(s.apply_once(orm(), key(i), 1).is_some());
+            assert!(s.apply_once(orm(), key(i), 1, Source::default()).is_some());
         }
         // All SEEN_MAX are remembered …
-        assert!(s.apply_once(orm(), key(0), 2).is_none());
-        assert!(s.apply_once(orm(), key(SEEN_MAX - 1), 2).is_none());
+        assert!(s.apply_once(orm(), key(0), 2, Source::default()).is_none());
+        assert!(s
+            .apply_once(orm(), key(SEEN_MAX - 1), 2, Source::default())
+            .is_none());
         // … one more pushes the oldest (C0) out, and only that one.
-        assert!(s.apply_once(orm(), key(SEEN_MAX), 3).is_some());
-        assert!(s.apply_once(orm(), key(1), 4).is_none());
-        assert!(s.apply_once(orm(), key(0), 4).is_some());
+        assert!(s
+            .apply_once(orm(), key(SEEN_MAX), 3, Source::default())
+            .is_some());
+        assert!(s.apply_once(orm(), key(1), 4, Source::default()).is_none());
+        assert!(s.apply_once(orm(), key(0), 4, Source::default()).is_some());
         assert_eq!(s.counters().duplicates, 3);
         // Clear forgets the keys with the records.
         s.clear();
-        assert!(s.apply_once(orm(), key(SEEN_MAX), 5).is_some());
+        assert!(s
+            .apply_once(orm(), key(SEEN_MAX), 5, Source::default())
+            .is_some());
         assert_eq!(s.sizes().1, 1);
     }
 
@@ -843,5 +1160,101 @@ mod tests {
             order_line(s.orders().next().unwrap(), 4_000),
             "OML^O21 control=NW status=- placer=PL9 filler=- id=- service=X svc [L] requested=- observed=- age=1s"
         );
+    }
+
+    #[test]
+    fn a_discharged_stay_is_kept_until_it_goes_on() {
+        let mut s = Store::new();
+        let msg = |ev: &str, pv1: &str| {
+            let m = format!("MSH|^~\\&|A|B|||2026||ADT^{ev}|C|P|2.5\rPID|1||P1^^^H^MR\r{pv1}\r");
+            super::super::hl7_msg::parse(m.as_bytes())
+                .expect("parse")
+                .expect("typed")
+        };
+        let v = "|".repeat(16);
+        let place = format!("PV1|1|I|W^1^A{v}V1");
+        let end = format!("PV1|1|I|{v}V1{}01{}20261213", "|".repeat(17), "|".repeat(9));
+        s.apply(msg("A01", &place), 1);
+        s.apply(msg("A03", &end), 2);
+        assert_eq!(s.census().len(), 0);
+        let b = s.discharged().next().expect("kept");
+        // The place is the census's, the end is the message's.
+        assert_eq!(b.visit.poc.as_str(), Some("W"));
+        assert_eq!(b.visit.disposition.code.as_str(), Some("01"));
+        assert_eq!(b.visit.discharged.as_str(), Some("20261213"));
+        // Told twice: kept once.  An update without a place changes nothing.
+        s.apply(msg("A03", &end), 3);
+        s.apply(msg("A08", &format!("PV1|1|I|{v}V1")), 4);
+        assert_eq!(s.discharged().count(), 1);
+        s.apply(msg("A13", &place), 5);
+        assert_eq!((s.census().len(), s.discharged().count()), (1, 0));
+        // Bounded, oldest first; `clear` takes them too.
+        for i in 0..LEFT_MAX + 3 {
+            s.apply(msg("A03", &format!("PV1|1|I|{v}N{i}")), 6);
+        }
+        assert_eq!(s.discharged().count(), LEFT_MAX);
+        s.clear();
+        assert_eq!(s.discharged().count(), 0);
+    }
+
+    #[test]
+    fn two_stays_of_one_patient_do_not_mix() {
+        let src = |f: &str| Source {
+            facility: Txt::from_raw(f.as_bytes()).expect("fits"),
+            ..Source::default()
+        };
+        let mut s = Store::new();
+        let mut told = |s: &mut Store,
+                        from: &str,
+                        ev: &str,
+                        place: &str,
+                        visit: &str,
+                        more: &str| {
+            let m = format!("MSH|^~\\&|A|{from}|||2026||ADT^{ev}|C|P|2.5\rPID|1||P1^^^H^MR\rPV1|1|I|{place}{}{visit}{more}\r", "|".repeat(16));
+            let t = super::super::hl7_msg::parse(m.as_bytes())
+                .expect("parse")
+                .expect("typed");
+            s.apply_from(t, 1, src(from))
+        };
+        let since = |t: &str| format!("{}{t}\rPV2|||R1^Pain^L", "|".repeat(25));
+        told(&mut s, "F1", "A01", "W^1^A", "V1", &since("20261201"));
+        // Another visit without a place takes nothing over.
+        told(&mut s, "F1", "A08", "", "V2", "");
+        let b = &s.census()[0];
+        assert_eq!(b.visit.visit_number.as_str(), Some("V2"));
+        assert!(b.visit.admitted.is_empty() && b.visit.reason.is_empty());
+        // V1 again, transferred by a second facility: both are named.
+        let mut s = Store::new();
+        told(&mut s, "F1", "A01", "W^1^A", "V1", &since("20261201"));
+        told(&mut s, "F2", "A02", "W^2^A", "V1", "");
+        assert_eq!(s.census()[0].earlier[0].facility.as_str(), Some("F1"));
+        assert_eq!(s.census()[0].visit.reason.code.as_str(), Some("R1"));
+        // Discharged; told twice; corrected with a place: still over, whole.
+        told(&mut s, "F2", "A03", "", "V1", "");
+        told(&mut s, "F2", "A03", "", "V1", "");
+        let how = format!("{}01", "|".repeat(17));
+        told(&mut s, "F2", "A08", "W^2^A", "V1", &how);
+        assert_eq!((s.census().len(), s.discharged().count()), (0, 1));
+        let b = s.discharged().next().expect("kept");
+        assert_eq!(b.visit.admitted.as_str(), Some("20261201"));
+        assert_eq!(b.visit.room.as_str(), Some("2"));
+        assert_eq!(b.visit.disposition.code.as_str(), Some("01"));
+        // A late update of the old stay leaves the new one alone.
+        told(&mut s, "F1", "A01", "W^3^A", "V2", "");
+        told(&mut s, "F1", "A08", "", "V1", "");
+        assert_eq!(s.census()[0].visit.visit_number.as_str(), Some("V2"));
+        assert_eq!(s.discharged().count(), 1);
+        // The discharge cancelled without a place: back where it was.
+        told(&mut s, "F1", "A03", "", "V2", "");
+        told(&mut s, "F1", "A13", "", "V2", "");
+        assert_eq!(s.census()[0].visit.room.as_str(), Some("3"));
+        assert_eq!(s.discharged().count(), 1);
+        // No visit numbers: the place keeps two stays apart.
+        let mut s = Store::new();
+        told(&mut s, "F1", "A01", "W^1^A", "", "");
+        told(&mut s, "F1", "A03", "", "", "");
+        told(&mut s, "F1", "A01", "W^2^A", "", "");
+        told(&mut s, "F1", "A11", "", "", "");
+        assert_eq!((s.census().len(), s.discharged().count()), (0, 1));
     }
 }

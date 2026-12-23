@@ -50,10 +50,16 @@ must not be overclaimed:
   Observation (read, and search with a fixed parameter list; an unknown
   parameter is refused), each with its own `$validate`. These reads need
   the patient-read scope on the client certificate AND the operator
-  switch `medstream enable fhir` (off by default). The required-element
-  rules are the project's reading of US Core 6.1.0 and were never run
-  against the HL7 validator or Inferno; this is not a US Core
-  conformance claim. QEMU and host tested, board-untested. No
+  switch `medstream enable fhir` (off by default). Since
+  2026-12-22 the served resources are checked on the host with the HL7
+  validator (US Core 6.1.0, 0 errors) and with nine groups of the Inferno
+  US Core Test Kit (57 required tests pass, 4 fail or are skipped, each
+  listed with its reason in `tools/fhir_check/inferno_known.json`), on
+  synthetic data over plain HTTP. Provenance, Practitioner,
+  Organization, Location and Specimen are served too. The
+  CapabilityStatement names the US Core server statement (owner decision,
+  2026-12-22): a self-declaration, not a certification, made although SMART
+  App Launch is not offered and a few elements have no HL7 v2 source. QEMU and host tested, board-untested. No
   write/update/delete routing, no terminology checks.
 - **HL7 v2 over MLLP/TLS (port 2575):** MSH is parsed with the declared
   delimiters and AA/AE/AR ACKs are returned. With no script attached,

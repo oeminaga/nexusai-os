@@ -1183,9 +1183,27 @@ Current release state: **release gate open**. See
     body unsigned = refused).  A new remote reader of kept patient data
     takes the same switch.  A US Core profile URL is put in `meta.profile` ONLY when the
     resource holds every element this file requires for it; the rules are
-    the project's reading of US Core 6.1.0, never run against the HL7
-    validator or Inferno - never write "US Core conformant", "US Core
-    server" or "certified".  `hl7_store` rows carry `seq` (the FHIR id).
+    the project's reading of US Core 6.1.0.  Checked since 2026-12-22 on the
+    host (synthetic data, plain HTTP, `tools/fhir_check/`): `make
+    test-fhir-validator` (HL7 validator, 0 errors) and `make
+    test-fhir-inferno` (9 Inferno groups; true gaps with a reason each in
+    `inferno_known.json`, any other failure exits 1) - run both after a
+    change to `fhir_uscore.rs`.  Since 2026-12-22 also Practitioner /
+    Organization (MSH-4) / Location / Specimen / Provenance
+    (`_revinclude=Provenance:target`, only when MSH-4 and a time are known,
+    never guessed), 32 discharged stays, and `instantiates us-core-server`
+    (owner decision: a self-declaration although SMART App Launch is NOT
+    offered and some must-support elements have no HL7 source - say both
+    where the claim is written; never "certified" or "conformant").  New HL7
+    fields are read leniently: too long = not sent, never a new refusal.  A
+    page ends at `PAGE_BYTES` because an HTTPS response is ONE TLS record
+    (16 KiB buffer, a larger one closes the connection): keep any new
+    response, the CapabilityStatement included, under it.
+    A stay takes over reason / providers / admit time only from the same
+    visit; `Bed::earlier` names the other facilities that said a part of it
+    (Provenance).  Listeners keep `net::TcpConn::accepted` as `tcp_serial`
+    with each session (`is_live`): a TCP slot can change clients between two
+    polls, so a new listener must compare it, never the state alone.  `hl7_store` rows carry `seq` (the FHIR id).
     DICOM storage also takes Explicit VR LE and JPEG Baseline
     (`dicom_file::Encoding`, `scan_keys_enc`, `decode_image_with` + a
     caller-supplied JPEG decoder, refusal `DC12`; FIND/ECHO stay Implicit

@@ -1,0 +1,49 @@
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261203121000+0100||ADT^A03|FC8|P|2.5
+PID|1||FC100^^^FCHOSP^MR||Testpatient^Synthetic^^Jr^^^L~Formername^Synthetic^^^^^M^^^^^^20100501||19700101|F||2106-3~2028-9|1 Test Street^Apt 2^Testville^NY^12345^USA^H||^PRN^PH^^1^555^5550100~^NET^Internet^synthetic@example.org|^WPN^PH^^^^^^^^^+1 555 555 0199|eng|||||||N
+PV1|1|I|OLD^1^A^MAIN||||||||||||||||FCV0|||||||||||||||||01||||||||20261201080000+0100|20261203120000+0100
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212080000+0100||ADT^A01|FC1|P|2.5
+EVN|A01|20261212080000+0100
+PID|1||FC100^^^FCHOSP^MR||Testpatient^Synthetic^^Jr^^^L~Formername^Synthetic^^^^^M^^^^^^20100501||19700101|F||2106-3~2028-9|1 Test Street^Apt 2^Testville^NY^12345^USA^H||^PRN^PH^^1^555^5550100~^NET^Internet^synthetic@example.org|^WPN^PH^^^^^^^^^+1 555 555 0199|eng|||||||N
+PV1|1|I|ICU^2^B^MAIN||||1234567893^Attending^Alice^^^^^^^^^^NPI|FCD2^Referring^Robert^^^^^^FCHOSP|||||||||||FCV1|||||||||||||||||||||||||20261212075500+0100
+PV2|||R07.9^Chest pain, unspecified^I10
+ROL|1|AD|AT|1234567893^Attending^Alice^^^^^^^^^^NPI|20261212080000+0100|20261212120000+0100
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212081000+0100||ADT^A01|FC2|P|2.5
+EVN|A01|20261212081000+0100
+PID|1||FC200^^^FCHOSP^MR
+PV1|1||WARD^1^A
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212082000+0100||ORM^O01|FC3|P|2.5
+PID|1||FC100^^^FCHOSP^MR||Testpatient^Synthetic^^Jr^^^L~Formername^Synthetic^^^^^M^^^^^^20100501||19700101|F||2106-3~2028-9|1 Test Street^Apt 2^Testville^NY^12345^USA^H||^PRN^PH^^1^555^5550100~^NET^Internet^synthetic@example.org|^WPN^PH^^^^^^^^^+1 555 555 0199|eng|||||||N
+ORC|NW|FCP1|FCF1||||||20261212081500+0100|||1234567893^Attending^Alice^^^^^^^^^^NPI||^WPN^PH^^^^^^^^^+1 555 555 0111||||||||||2 Clinic Way^^Testville^NY^12345^USA^O
+TQ1|1||||||20261212082500+0100|20261212100000+0100
+OBR|1|FCP1|FCF1|2345-7^Glucose [Mass/volume] in Serum or Plasma^LN||20261212082500+0100||||||||||||||||||LAB|||||||R73.9^Hyperglycemia, unspecified^I10
+ORC|NW|FCP2|||||||20261212081600+0100
+OBR|2|FCP2||LOCAL9^Local panel^L
+ORC|CA|FCP3
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212093500+0100||ORU^R01|FC4|P|2.5
+PID|1||FC100^^^FCHOSP^MR||Testpatient^Synthetic^^Jr^^^L~Formername^Synthetic^^^^^M^^^^^^20100501||19700101|F||2106-3~2028-9|1 Test Street^Apt 2^Testville^NY^12345^USA^H||^PRN^PH^^1^555^5550100~^NET^Internet^synthetic@example.org|^WPN^PH^^^^^^^^^+1 555 555 0199|eng|||||||N
+OBR|1|FCP1|FCF1|2345-7^Glucose [Mass/volume] in Serum or Plasma^LN
+OBX|1|NM|2345-7^Glucose [Mass/volume] in Serum or Plasma^LN||97|mg/dL^^UCUM|70-99|N|||F|||20261212093000+0100
+OBX|2|ST|5778-6^Color of Urine^LN||yellow||||||F|||20261212093100
+OBX|3|NM|2823-3^Potassium [Moles/volume] in Serum or Plasma^LN||||||||X|||20261212093000+0100
+OBX|4|NM|8867-4^Heart rate^LN||72|/min^^UCUM|||||F|||20261212093000+0100
+OBX|5|NM|2951-2^Sodium [Moles/volume] in Serum or Plasma^LN||140|mmol/L|||||F|||20261212093000+0100
+OBX|6|ST|LOCAL1^Note^L||see "chart"||||||P
+OBX|7|CWE|5196-1^Hepatitis B virus surface Ag [Presence] in Serum or Plasma by Immunoassay^LN||260385009^Negative^SCT||||||F|||20261212093000+0100
+SPM|1|FCP1^FCS1||BLD^Whole blood^HL70487||||LA^Left arm^L|||||||||20261212091500+0100
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212100000+0100||ORU^R01|FC5|P|2.5
+PID|1||FC300^^^FCHOSP^MR
+OBR|1|||2345-7^Glucose^LN
+OBX|1|NM|2345-7^Glucose^LN||7.1|mmol/L|||||F
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212110000+0100||ADT^A01|FC6|P|2.5
+PID|1||FC400^^^FCHOSP^MR||Departed^Synthetic||19400101|M|||||||||||||||||||||20261212113000+0100|Y
+PV1|1|I|ICU^3^A^MAIN||||||||||||||||FCV4|||||||||||||||||||||||||20261211075500+0100
+
+MSH|^~\&|LIS|LAB^1.3.6.1.4.1.99999.1^ISO|NX|WARD|20261212114000+0100||ADT^A03|FC7|P|2.5
+PID|1||FC400^^^FCHOSP^MR||Departed^Synthetic||19400101|M|||||||||||||||||||||20261212113000+0100|Y
+PV1|1|I|||||||||||||||||FCV4|||||||||||||||||20|||||||||20261212113000+0100

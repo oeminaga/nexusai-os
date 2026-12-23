@@ -4373,6 +4373,14 @@ test-medical-e2e: ## QEMU: mTLS e2e for FHIR/MLLP/DICOM/IEEE-11073 listeners fro
 test-dicom-file-limit: ## QEMU: the DICOM listener stops at 3840 of 4096 files (0xA700), the device keeps the rest for itself, freed files are usable again; not in test-qemu-ci
 	@E2E_DICOM_FILE_LIMIT=1 bash tools/medical_test_env/run_e2e.sh
 
+.PHONY: test-fhir-validator
+test-fhir-validator: ## Host: the official HL7 FHIR validator (US Core 6.1.0) over what the FHIR code serves; needs Java + network, synthetic data; not in CI
+	@$(PYTHON) tools/fhir_check/validate.py
+
+.PHONY: test-fhir-inferno
+test-fhir-inferno: ## Host: nine groups of the Inferno US Core Test Kit against the FHIR code (known gaps in tools/fhir_check/inferno_known.json); needs Docker + network, about 3 min; not in CI
+	@$(PYTHON) tools/fhir_check/inferno.py
+
 .PHONY: test-medstream
 test-medstream: ## QEMU: Python message channels on the medical listeners (mllp/ieee11073/dicom open(): held ACK, send, operator switch, agent refusal); not in test-qemu-ci
 	# Same provisioning and mTLS host clients as test-medical-e2e, with a

@@ -157,9 +157,10 @@ def recvn(sock: ssl.SSLSocket, n: int) -> bytes:
 
 
 def fhir_get(
-    host: str, port: int, path: str, ctx: ssl.SSLContext, post: bytes | None = None
+    host: str, port: int, path: str, ctx: ssl.SSLContext, post: bytes | None = None,
+    content_type: str = "application/fhir+json",
 ) -> tuple[str, bytes]:
-    """GET `path`, or POST `post` to it as application/fhir+json."""
+    """GET `path`, or POST `post` to it as `content_type`."""
     with connect(host, port, ctx) as tls:
         if post is None:
             head = f"GET {path} HTTP/1.1\r\n"
@@ -167,7 +168,7 @@ def fhir_get(
         else:
             head = f"POST {path} HTTP/1.1\r\n"
             extra = (
-                "Content-Type: application/fhir+json\r\n"
+                f"Content-Type: {content_type}\r\n"
                 f"Content-Length: {len(post)}\r\n"
             )
         request = (
@@ -514,6 +515,26 @@ def suite_fhir_patient_data(
         )
         suite.check("patient data is served Cache-Control: no-store", b"no-store" in raw.partition(b"\r\n\r\n")[0])
 
+        base = f"https://{host}:{fhir_port}/fhir"
+        suite.check(
+            "a search entry names itself with an absolute fullUrl",
+            doc["entry"][0].get("fullUrl") == f"{base}/Patient/{pid}",
+            repr(doc["entry"][0].get("fullUrl")),
+        )
+        status, doc, _ = get("/fhir/Patient?name=testpat&gender=female&birthdate=1970-01-01")
+        suite.check("Patient search name+gender+birthdate -> finds it", pid in [p.get("id") for p in entries(doc)], status)
+        for kind, form in (
+            ("Patient", f"identifier={mrn}"),
+            ("Encounter", f"patient={pid}"),
+            ("Observation", f"patient={pid}&category=laboratory&date=ge2026-12-12"),
+            ("ServiceRequest", f"patient={pid}"),
+        ):
+            status, raw = fhir_get(
+                host, fhir_port, f"/fhir/{kind}/_search", ctx, form.encode(), "application/x-www-form-urlencoded"
+            )
+            found = entries(http_json(raw))
+            suite.check(f"POST {kind}/_search -> 200, one match", " 200" in status and len(found) == 1, f"{status} {len(found)}")
+
         status, doc, _ = get(f"/fhir/Patient/{pid}")
         suite.check("Patient read by id -> 200, same resource", " 200" in status and (doc or {}).get("id") == pid, status)
 
@@ -587,9 +608,48 @@ def suite_fhir_patient_data(
         status, doc, _ = get("/fhir/metadata")
         types = {r.get("type") for r in ((doc or {}).get("rest") or [{}])[0].get("resource", [])}
         suite.check(
-            "CapabilityStatement lists the four patient-data types",
-            {"Patient", "Encounter", "Observation", "ServiceRequest"} <= types,
+            "CapabilityStatement lists the nine patient-data types",
+            {"Patient", "Encounter", "Observation", "ServiceRequest", "Practitioner", "Organization",
+             "Location", "Specimen", "Provenance"} <= types,
             repr(sorted(t for t in types if t)),
+        )
+        suite.check(
+            "CapabilityStatement names the US Core server statement",
+            (doc or {}).get("instantiates") == ["http://hl7.org/fhir/us/core/CapabilityStatement/us-core-server"],
+            repr((doc or {}).get("instantiates")),
+        )
+
+        status, doc, _ = get(f"/fhir/Patient?_id={pid}&_revinclude=Provenance:target")
+        prov = [r for r in entries(doc) if r.get("resourceType") == "Provenance"]
+        suite.check(
+            "_revinclude=Provenance:target -> who sent the patient record",
+            len(prov) == 1
+            and prov[0]["target"][0]["reference"] == f"Patient/{pid}"
+            and prov[0]["agent"][0]["who"]["reference"].startswith("Organization/"),
+            repr(prov)[:200],
+        )
+        for ref in [prov[0]["agent"][0]["who"]["reference"], encs[0]["location"][0]["location"]["reference"]] if prov and encs else []:
+            status, doc, _ = get(f"/fhir/{ref}")
+            suite.check(f"the referred {ref.split('/')[0]} is readable", " 200" in status and (doc or {}).get("id") == ref.split("/")[1], status)
+
+        # More results than one TLS response can carry: pages, all of them read.
+        many = 60
+        big = msh("ORU^R01", 4) + f"PID|1||{mrn}^^^E2EHOSP^MR\rOBR|1|||2345-7^Glucose^LN\r"
+        big += "".join(f"OBX|{i}|ST|E2EMANY^Comment^L||row {i}||||||F\r" for i in range(many))
+        ack = mllp_send(host, mllp_port, ctx, big.encode("ascii"))
+        suite.check(f"a result message with {many} values acknowledged AA", b"MSA|AA" in ack, repr(ack[:60]))
+        path, pages, ids = f"/fhir/Observation?patient={pid}&_revinclude=Provenance:target", 0, set()
+        while path and pages < 40:
+            status, doc, _ = get(path)
+            if " 200" not in status or not doc:
+                break
+            pages += 1
+            ids |= {r["id"] for r in entries(doc) if r.get("resourceType") == "Observation"}
+            path = next((x["url"].split(f":{fhir_port}", 1)[1] for x in doc["link"] if x["relation"] == "next"), None)
+        suite.check(
+            "a search too large for one response is read whole over TLS, page by page",
+            pages > 1 and path is None and len(ids) == many + 2,
+            f"{pages} pages, {len(ids)} results, {status}",
         )
 
         # A pinned client WITHOUT the patient-data scope (it holds FHIR read).
@@ -602,6 +662,11 @@ def suite_fhir_patient_data(
                 " 403" in status and mrn.encode() not in raw and b"Testpatient" not in raw,
                 status,
             )
+            status, _ = fhir_get(
+                host, fhir_port, "/fhir/Patient/_search", ctx2, f"identifier={mrn}".encode(),
+                "application/x-www-form-urlencoded",
+            )
+            suite.check("Patient/_search without the patient-read scope -> 403", " 403" in status, status)
             status, _, _ = get(f"/fhir/Observation/$validate", b"{}", with_ctx=ctx2)
             suite.check("client without the patient-data scope: $validate -> 403", " 403" in status, status)
             status, _, _ = get("/fhir/metadata", with_ctx=ctx2)

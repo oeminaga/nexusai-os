@@ -45,6 +45,11 @@ fn audit_resource(rt: Rt) -> &'static str {
         Rt::Encounter => "fhir/patient-data/Encounter",
         Rt::Observation => "fhir/patient-data/Observation",
         Rt::ServiceRequest => "fhir/patient-data/ServiceRequest",
+        Rt::Practitioner => "fhir/patient-data/Practitioner",
+        Rt::Organization => "fhir/patient-data/Organization",
+        Rt::Location => "fhir/patient-data/Location",
+        Rt::Specimen => "fhir/patient-data/Specimen",
+        Rt::Provenance => "fhir/patient-data/Provenance",
     }
 }
 
@@ -54,6 +59,11 @@ fn type_path(rt: Rt) -> &'static str {
         Rt::Encounter => "/fhir/Encounter",
         Rt::Observation => "/fhir/Observation",
         Rt::ServiceRequest => "/fhir/ServiceRequest",
+        Rt::Practitioner => "/fhir/Practitioner",
+        Rt::Organization => "/fhir/Organization",
+        Rt::Location => "/fhir/Location",
+        Rt::Specimen => "/fhir/Specimen",
+        Rt::Provenance => "/fhir/Provenance",
     }
 }
 
@@ -106,7 +116,38 @@ fn device_observations() -> Vec<DeviceObs> {
     Vec::new()
 }
 
+/// `POST <type>/_search`: the search parameters travel in the body, so a
+/// proxy in between never logs them.  The same search, the same gates.
+fn post_search(rt: Rt, req: &https::HttpRequest) -> https::HttpResponse {
+    let form = req.headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case(b"content-type")
+            && v.to_ascii_lowercase()
+                .starts_with(b"application/x-www-form-urlencoded")
+    });
+    // An empty body needs no type; anything else must say it is a form, or
+    // parameters could be dropped and the search silently widened.
+    match core_::posted_search(req.path, req.body) {
+        Some(target) if form || req.body.is_empty() => answer(rt, req, &target),
+        Some(_) => respond(
+            https::HttpStatus::BadRequest,
+            core_::outcome(
+                "error",
+                "invalid",
+                "A posted search takes application/x-www-form-urlencoded.",
+            ),
+        ),
+        None => respond(
+            https::HttpStatus::NotFound,
+            core_::outcome("error", "not-found", "No such resource."),
+        ),
+    }
+}
+
 fn get(rt: Rt, req: &https::HttpRequest) -> https::HttpResponse {
+    answer(rt, req, req.path)
+}
+
+fn answer(rt: Rt, req: &https::HttpRequest, target: &[u8]) -> https::HttpResponse {
     if !super::med_chan_svc::fhir_read_enabled() {
         // Before the stores are touched.  Denied, with the count 0: a
         // certificate with the scope asked and the operator has not opened
@@ -141,7 +182,14 @@ fn get(rt: Rt, req: &https::HttpRequest) -> https::HttpResponse {
     } else {
         Vec::new()
     };
-    let reply: Option<Reply> = mllpd::with_records(|store| core_::answer(req.path, store, &dev));
+    let host = req
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(b"host"))
+        .map(|(_, v)| *v);
+    let base = core_::base_url(host);
+    let reply: Option<Reply> =
+        mllpd::with_records(|store| core_::answer(target, &base, store, &dev));
     let Some(reply) = reply else {
         // The listener holds the store this instant.  Not an empty result:
         // "no results" would be a wrong answer about a patient.
@@ -241,23 +289,68 @@ fn get_observation(r: &https::HttpRequest) -> https::HttpResponse {
 fn get_service_request(r: &https::HttpRequest) -> https::HttpResponse {
     get(Rt::ServiceRequest, r)
 }
+fn search_patient(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Patient, r)
+}
 fn validate_patient(r: &https::HttpRequest) -> https::HttpResponse {
     validate(Rt::Patient, r)
+}
+fn search_encounter(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Encounter, r)
 }
 fn validate_encounter(r: &https::HttpRequest) -> https::HttpResponse {
     validate(Rt::Encounter, r)
 }
+fn search_observation(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Observation, r)
+}
 fn validate_observation(r: &https::HttpRequest) -> https::HttpResponse {
     validate(Rt::Observation, r)
+}
+fn search_service_request(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::ServiceRequest, r)
 }
 fn validate_service_request(r: &https::HttpRequest) -> https::HttpResponse {
     validate(Rt::ServiceRequest, r)
 }
 
-/// Register the eight routes, then list the four types in the
-/// CapabilityStatement (only once the routes exist).
+fn get_practitioner(r: &https::HttpRequest) -> https::HttpResponse {
+    get(Rt::Practitioner, r)
+}
+fn search_practitioner(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Practitioner, r)
+}
+fn get_organization(r: &https::HttpRequest) -> https::HttpResponse {
+    get(Rt::Organization, r)
+}
+fn search_organization(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Organization, r)
+}
+fn get_location(r: &https::HttpRequest) -> https::HttpResponse {
+    get(Rt::Location, r)
+}
+fn search_location(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Location, r)
+}
+fn get_specimen(r: &https::HttpRequest) -> https::HttpResponse {
+    get(Rt::Specimen, r)
+}
+fn search_specimen(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Specimen, r)
+}
+fn get_provenance(r: &https::HttpRequest) -> https::HttpResponse {
+    get(Rt::Provenance, r)
+}
+fn search_provenance(r: &https::HttpRequest) -> https::HttpResponse {
+    post_search(Rt::Provenance, r)
+}
+
+/// Register the routes, then list the types in the CapabilityStatement
+/// (only once the routes exist).
 pub fn register() -> Result<(), &'static str> {
     let routes: [(
+        &'static [u8],
+        https::RouteHandler,
         &'static [u8],
         https::RouteHandler,
         &'static [u8],
@@ -268,27 +361,35 @@ pub fn register() -> Result<(), &'static str> {
             get_patient,
             b"/fhir/Patient/$validate",
             validate_patient,
+            b"/fhir/Patient/_search",
+            search_patient,
         ),
         (
             b"/fhir/Encounter",
             get_encounter,
             b"/fhir/Encounter/$validate",
             validate_encounter,
+            b"/fhir/Encounter/_search",
+            search_encounter,
         ),
         (
             b"/fhir/Observation",
             get_observation,
             b"/fhir/Observation/$validate",
             validate_observation,
+            b"/fhir/Observation/_search",
+            search_observation,
         ),
         (
             b"/fhir/ServiceRequest",
             get_service_request,
             b"/fhir/ServiceRequest/$validate",
             validate_service_request,
+            b"/fhir/ServiceRequest/_search",
+            search_service_request,
         ),
     ];
-    for (path, get_fn, validate_path, validate_fn) in routes {
+    for (path, get_fn, validate_path, validate_fn, search_path, search_fn) in routes {
         // `$validate` reads a posted resource and stores nothing, but its
         // verdict tells a caller what the device's patient resources look
         // like; it sits behind the same scope as the data.
@@ -296,6 +397,67 @@ pub fn register() -> Result<(), &'static str> {
             b"POST",
             validate_path,
             validate_fn,
+            /*require_mtls=*/ true,
+            SCOPE_FHIR_PATIENT_READ,
+        )?;
+        https::register_route_prefix_scoped(
+            b"POST",
+            search_path,
+            search_fn,
+            /*require_mtls=*/ true,
+            SCOPE_FHIR_PATIENT_READ,
+        )?;
+        https::register_route_prefix_scoped(
+            b"GET",
+            path,
+            get_fn,
+            /*require_mtls=*/ true,
+            SCOPE_FHIR_PATIENT_READ,
+        )?;
+    }
+    // What the records above refer to (2026-12-22): no `$validate`.
+    let named: [(
+        &'static [u8],
+        https::RouteHandler,
+        &'static [u8],
+        https::RouteHandler,
+    ); 5] = [
+        (
+            b"/fhir/Practitioner",
+            get_practitioner,
+            b"/fhir/Practitioner/_search",
+            search_practitioner,
+        ),
+        (
+            b"/fhir/Organization",
+            get_organization,
+            b"/fhir/Organization/_search",
+            search_organization,
+        ),
+        (
+            b"/fhir/Location",
+            get_location,
+            b"/fhir/Location/_search",
+            search_location,
+        ),
+        (
+            b"/fhir/Specimen",
+            get_specimen,
+            b"/fhir/Specimen/_search",
+            search_specimen,
+        ),
+        (
+            b"/fhir/Provenance",
+            get_provenance,
+            b"/fhir/Provenance/_search",
+            search_provenance,
+        ),
+    ];
+    for (path, get_fn, search_path, search_fn) in named {
+        https::register_route_prefix_scoped(
+            b"POST",
+            search_path,
+            search_fn,
             /*require_mtls=*/ true,
             SCOPE_FHIR_PATIENT_READ,
         )?;

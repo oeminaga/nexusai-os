@@ -722,16 +722,9 @@ pub fn build_device_definition_profiled(
     w.key("safety");
     w.arr_start();
     w.obj_start();
-    w.key("coding");
-    w.arr_start();
-    w.obj_start();
-    w.field_str(
-        "system",
-        "http://terminology.hl7.org/CodeSystem/device-safety",
-    );
-    w.field_str("code", d.safety);
-    w.obj_end();
-    w.arr_end();
+    // Text, not a coding: the code system named here until 2026-12-22
+    // (`.../CodeSystem/device-safety`) does not exist (HL7 validator).
+    w.field_str("text", d.safety);
     w.obj_end();
     w.arr_end();
 
@@ -752,8 +745,20 @@ pub fn build_capability_statement() -> Vec<u8> {
     w.obj_start();
     w.field_str("resourceType", "CapabilityStatement");
     w.field_str("status", "active");
-    w.field_str("date", "2026-12-12");
+    w.field_str("date", "2026-12-22");
     w.field_str("kind", "instance");
+
+    let extra = extra_resources();
+    if !extra.is_empty() {
+        // The US Core server claim (owner decision 2026-12-22): made by a
+        // build that serves the patient-data types, a self-declaration.
+        // What it does not cover is said in `rest.documentation` below.
+        w.key("instantiates");
+        w.arr_start();
+        w.write_quoted("http://hl7.org/fhir/us/core/CapabilityStatement/us-core-server");
+        w.needs_comma = true;
+        w.arr_end();
+    }
 
     w.key("implementation");
     w.obj_start();
@@ -775,6 +780,22 @@ pub fn build_capability_statement() -> Vec<u8> {
     w.arr_start();
     w.obj_start();
     w.field_str("mode", "server");
+    if !extra.is_empty() {
+        w.field_str(
+            "documentation",
+            "US Core 6.1.0, declared by the manufacturer and not certified. \
+             Read-only. Elements the sending system did not state are left out. \
+             A search page may hold fewer entries than _count; follow the next link.",
+        );
+        w.key("security");
+        w.obj_start();
+        w.field_str(
+            "description",
+            "Access is by mutual TLS with a client certificate that holds the \
+             patient-read permission. SMART App Launch is not offered.",
+        );
+        w.obj_end();
+    }
 
     w.key("resource");
     w.arr_start();
@@ -814,7 +835,6 @@ pub fn build_capability_statement() -> Vec<u8> {
     w.arr_end();
     w.obj_end();
 
-    let extra = extra_resources();
     if !extra.is_empty() {
         w.comma_if_needed();
         w.buf.extend_from_slice(extra);
@@ -925,7 +945,7 @@ static DD_FIELD_TABLE: &[(&[u8], &[u8])] = &[
     (b"version",            b"[\"1.0.0\"]"),
     (b"deviceName",         b"[{\"name\":\"NexusAI DigiCyst Edge Device\",\"type\":\"model-name\"}]"),
     (b"type",               b"{\"coding\":[{\"system\":\"http://snomed.info/sct\",\"code\":\"86184003\",\"display\":\"Electrocardiographic monitor and recorder\"}]}"),
-    (b"safety",             b"[{\"coding\":[{\"system\":\"http://terminology.hl7.org/CodeSystem/device-safety\",\"code\":\"electrical-safety\"}]}]"),
+    (b"safety",             b"[{\"text\":\"electrical-safety\"}]"),
 ];
 
 /// Skip leading ASCII whitespace.
