@@ -55,10 +55,20 @@ fi
 
 # ── 1. Provision ─────────────────────────────────────────────────────────────
 echo "run_e2e: [1/5] provisioning test material"
+# Liveness runs the DICOM suite four times on one volume and every pass keeps
+# about 10 MiB of images.  On the default 64M the fourth pass met the
+# listener's reserved share and was refused, correctly, with 0xA700
+# (2026-12-22).
+if [ "${E2E_LIVENESS:-0}" = "1" ]; then
+    export MEDICAL_TEST_IMAGE_SIZE="${MEDICAL_TEST_IMAGE_SIZE:-128M}"
+fi
 PROVISION_ARGS=()
 if [ "${REGEN:-0}" = "1" ]; then
     PROVISION_ARGS=(--regen)
 fi
+# A fresh volume every run: a kept one fills up with the images of earlier
+# runs, and would keep its old size.
+rm -f "$STATE_DIR/medical-test.img"
 "$PYTHON" tools/medical_test_env/provision.py --tls-alg "$TLS_IDENTITY_ALG" "${PROVISION_ARGS[@]}"
 # --regen wipes $STATE_DIR (incl. logs/) — recreate it (found 2026-09-29).
 mkdir -p "$LOG_DIR"
