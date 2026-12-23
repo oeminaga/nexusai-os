@@ -2487,7 +2487,18 @@ with `pip install pre-commit && pre-commit install`.
   EFS2 — there is no second volume. `format fs CONFIRM` wipes the volume
   on-device.
 - Secret-bearing CLI commands (e.g. `wifi configure`) are excluded from CLI
-  history — preserve that behavior when extending the CLI.
+  history — preserve that behavior when extending the CLI. Since 2026-12-22
+  such a line also never reaches a model: it runs as a real command or is
+  refused. Pure rule `console_predicates::line_carries_credential` (`--by`
+  sign-ins, remote-model keys, `group key <hex>`), used by
+  `cli.rs should_store_history` and `never_chat`; `never_chat` is checked at
+  the top of `handle_console_chat`, which every chat route must go through,
+  and a waiting guided flow or GUI question never takes such a line. A new
+  `llm remote` verb is classified in `LLM_REMOTE_KEY_VERBS` or
+  `LLM_REMOTE_PUBLIC_VERBS` (a host test fails otherwise; unlisted = private);
+  a new verb with a secret goes into `SECRET_VERBS` or that pure rule. Host
+  tests `remote_key_history_tests`; guided-flow case checked by hand in QEMU,
+  board-untested.
 - Operator FS ACL (`src/kernel/fs_write_policy.rs` pure engine +
   `src/kernel/fs_acl.rs` persisted store, 2026-10-20): every
   operator-reachable mutation path (console `write`/`append`/`writehex`/

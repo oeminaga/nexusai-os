@@ -331,6 +331,27 @@ The default OpenAI-compatible host is `api.openai.com` and the default model is
 llm remote key <api_key> gpt-5-mini
 ```
 
+Other providers have their own form:
+
+```text
+llm remote claude <api_key> [model]
+llm remote gemini <api_key> [model]
+llm remote compatible <host> <api_key> [model]
+```
+
+`compatible` is for any other OpenAI-compatible host, such as Kimi.
+
+Public providers normally present RSA or ECDSA certificates, which a default
+image refuses. Reaching one needs an image built with
+`NEXUSAI_ALLOW_CLASSICAL=1` (this applies to the whole image) and a pin or
+trust anchor for the host; see `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`.
+
+A line with a key or a `--by` sign-in is kept out of the console history and
+is never sent to a model. If it is mistyped, the console refuses it and asks
+for the exact command. Images built before 2026-12-23 saved the key of the
+`claude`, `gemini` and `compatible` forms in the history: replace a key that
+was entered on one.
+
 For host-side staging during development, export the key and run the LLM target:
 
 ```bash

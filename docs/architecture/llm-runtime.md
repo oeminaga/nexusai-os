@@ -226,7 +226,7 @@ Generated from the console help table in `src/kernel/cli.rs` by `python3 tools/d
 | `llm selftest` | built-in inference selftest |
 | `llm enable / disable` | turn the LLM service on/off |
 | `llm mode <off\|shadow\|interactive>` | agent console mode |
-| `llm remote [status\|list\|key <api_key> [model]\|configure …\|select …]` | remote endpoints |
+| `llm remote [status\|list\|key <api_key> [model]\|claude …\|gemini …\|compatible <host> …\|configure …\|select …]` | remote endpoints |
 | `llm save / load` | persist LLM settings |
 | `llm reload` | unload + reopen selected model (recovery) |
 | `llm reset` | factory-default persisted config (no reboot) |
