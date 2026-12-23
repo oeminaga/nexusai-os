@@ -255,8 +255,8 @@ const SPOOL_CHUNK: usize = 1024 * 1024;
 /// would reuse its key stream.
 const SPOOL_ALIGN: usize = 64 * 1024;
 
-/// Share of the volume (1/16) a remote sender can never fill: the audit
-/// chain and the logs live on the same volume.
+/// Share of the volume (1/16 of the data area and of the file table) a
+/// remote sender can never fill: the audit chain and the logs live there too.
 const SPOOL_RESERVE_DIV: usize = 16;
 
 /// TCP bytes one association may hand to TLS per poll.  Without more than
@@ -1799,6 +1799,24 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
                 }
                 dicom::STATUS_SUCCESS
             }
+            Err(StoreError::NoRoom) => {
+                s.stores_failed += 1;
+                logging::log_security(
+                    metrics::uptime_ticks(),
+                    "dicomscp",
+                    "c-store-denied",
+                    "no-room-for-dataset",
+                    logging::LogOutcome::Denied,
+                    "rsp-0xA700",
+                );
+                audit_dicom_event(
+                    AuditAction::DataWrite,
+                    "dicom_dataset",
+                    AuditResult::Denied,
+                    Some(&cmd.affected_sop_instance_uid),
+                );
+                dicom::STATUS_REFUSED_OUT_OF_RESOURCES
+            }
             Err(StoreError::Duplicate) => {
                 s.stores_failed += 1;
                 logging::log_network(
@@ -1958,12 +1976,8 @@ fn spool_out(c: &mut DicomScpConn, ci: usize, last: bool) {
         return;
     }
     let path = spool_path(ci);
-    let (_, _, used, total) = fs::capacity_summary();
-    let room = total
-        .saturating_sub(used)
-        .saturating_sub(total / SPOOL_RESERVE_DIV);
     let ok = !inbound_store_off()
-        && n <= room
+        && has_room(n, c.spooled == 0)
         && if c.spooled == 0 {
             let _ = fs::create_dir_path("/rec");
             let _ = fs::create_dir_path(DICOM_STORE_DIR);
@@ -2036,7 +2050,23 @@ fn settle_spool(
     None
 }
 
+/// May `n` more bytes (in whole extent units; `new_file` = and one more
+/// file) be stored without touching the reserved share of the volume?  Asked
+/// for every object, small or spooled: the share is worth nothing if many
+/// small objects can fill it.
+fn has_room(n: usize, new_file: bool) -> bool {
+    let (files, max_files, used, total) = fs::capacity_summary();
+    let need = n.div_ceil(SPOOL_ALIGN).saturating_mul(SPOOL_ALIGN);
+    need <= total
+        .saturating_sub(used)
+        .saturating_sub(total / SPOOL_RESERVE_DIV)
+        && (!new_file || files < max_files - max_files / SPOOL_RESERVE_DIV)
+}
+
 fn write_new(path: &str, file: &[u8]) -> Result<(), StoreError> {
+    if !has_room(file.len(), true) {
+        return Err(StoreError::NoRoom);
+    }
     fs::upsert_file_path(path, file)
         .map(|_| ())
         .map_err(|_| StoreError::Fs)
@@ -2045,6 +2075,8 @@ fn write_new(path: &str, file: &[u8]) -> Result<(), StoreError> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StoreError {
     Fs,
+    /// Only the reserved share of the volume is left.
+    NoRoom,
     /// Different bytes under a stored SOP Instance UID: refused.
     Duplicate,
 }
