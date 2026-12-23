@@ -7168,6 +7168,7 @@ fn should_store_history(command: &[u8]) -> bool {
     if !should_store_history_exact(command)
         || near_secret_command(command).is_some()
         || kernel::console_predicates::remote_model_line_is_private(command)
+        || kernel::console_predicates::line_carries_credential(command)
     {
         return false;
     }
@@ -7236,6 +7237,17 @@ fn near_secret_command(line: &[u8]) -> Option<(&'static [u8], &'static [u8])> {
     }
     None
 }
+
+/// A line no model may see: it carries a credential, or it looks like a
+/// secret-bearing command (Wi-Fi, cloud, user, sshd, web-search, remote
+/// model).  Checked at the top of `handle_console_chat`, the one function
+/// every chat route goes through (security review 2026-12-22).
+fn never_chat(line: &[u8]) -> bool {
+    kernel::console_predicates::line_carries_credential(line) || near_secret_command(line).is_some()
+}
+
+const NEVER_CHAT_REFUSAL: &str =
+    "console: not run and not sent to chat - this looks like a command with a secret; type the command exactly";
 
 /// The rules themselves, on the line as given (see `should_store_history`).
 fn should_store_history_exact(command: &[u8]) -> bool {
@@ -27291,6 +27303,10 @@ fn console_plan_dag_candidate(prompt: &[u8]) -> bool {
 /// Handle one conversational turn. See the section header above for the
 /// ordered branch list and the rules that govern it.
 fn handle_console_chat(prompt: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    if never_chat(prompt) {
+        uart.write_line(NEVER_CHAT_REFUSAL);
+        return;
+    }
     // Counted here, around the many-exit body, so `execute_command_impl`
     // can tell a command the chat turn runs from one the operator typed.
     state.chat_depth = state.chat_depth.saturating_add(1);
@@ -75560,7 +75576,10 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     // only; the line itself is kept out of history and the audit hash
     // (`should_store_history`).  Security review 2026-12-17.
     if let Some((verb, sub)) = near_secret_command(cmd) {
-        let runs_as_typed = !should_store_history_exact(cmd);
+        // Only a real command runs: `--by` alone made the exact rules true
+        // for `usr add ... --by ...` too.
+        let runs_as_typed = is_known_command_name(split_once_space(trim_spaces(cmd)).0)
+            && !should_store_history_exact(cmd);
         let runs_corrected =
             maybe_correct_command_line(cmd).is_some_and(|c| !should_store_history_exact(&c));
         if !runs_as_typed && !runs_corrected {
@@ -75575,27 +75594,35 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
             return;
         }
     }
-    // The same for a mistyped first word with a provider name the console does
-    // not know (`lm remote newvendor <key>`, `nexusos-agnt remote key <key>`):
-    // no command, so it went on as chat, to a cloud model when one is
-    // selected.  Refused even when the typo could be corrected: several chat
-    // routes are tried before the correction.  Security review 2026-12-22.
-    if kernel::console_predicates::starts_like_remote_key_command(cmd)
-        && !is_known_command_name(split_once_space(trim_spaces(cmd)).0)
+    // The same for any other line with a credential whose first word is no
+    // command (`lm remote newvendor <key>`, `usr list --by <user> <pw>
+    // <code>`): it went on as chat, to a cloud model when one is selected.
+    // Refused even when the typo could be corrected: several chat routes are
+    // tried before the correction.  Security review 2026-12-22.
+    let (first_word, _) = split_once_space(trim_spaces(cmd));
+    let known_command = is_known_command_name(first_word);
+    if !known_command
+        && !console_script_shorthand(first_word)
+        && kernel::console_predicates::line_carries_credential(cmd)
     {
-        uart.write_line(
-            "console: not run and not sent to chat - this looks like `llm remote ...` with a secret; type the command exactly",
-        );
+        uart.write_line(NEVER_CHAT_REFUSAL);
         return;
     }
-    // A key-carrying line is never the answer to a pending question: a guided
-    // flow would hand even an exact `llm remote key <key>` to chat (security
-    // review 2026-12-22).  `spell_reply` and `held_ask_reply` need no gate:
-    // they take yes / no, or leave a known command alone.
-    let carries_key = near_secret_command(cmd).is_some()
-        || kernel::console_predicates::starts_like_remote_key_command(cmd);
+    // A secret-bearing line is never the answer to a pending question: a
+    // guided flow would hand even an exact `usb share start --by ...` to chat
+    // (security review 2026-12-22).  It drops a held question, as any known
+    // command does (a sign-in question is answered at the top).
+    let carries_secret = never_chat(cmd) || (known_command && !should_store_history(cmd));
+    if carries_secret
+        && !matches!(
+            state.held_ask,
+            Some(kernel::console_predicates::HeldAsk::SignIn { .. })
+        )
+    {
+        state.held_ask = None;
+    }
     if state.guided_agent.kind != GuidedToolKind::None
-        && !carries_key
+        && !carries_secret
         && !kernel::console_predicates::guided_flow_yields_to(cmd)
         && !kernel::fs::salvage_rules::mentions_salvage(cmd)
     {
@@ -75605,7 +75632,8 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     if state.spell_pending.is_some() && spell_reply(cmd, uart, state) {
         return;
     }
-    if state.gui_unclear_pending.is_some() && !carries_key && gui_unclear_reply(cmd, uart, state) {
+    if state.gui_unclear_pending.is_some() && !carries_secret && gui_unclear_reply(cmd, uart, state)
+    {
         return;
     }
     if state.held_ask.is_some() && held_ask_reply(cmd, uart, state) {

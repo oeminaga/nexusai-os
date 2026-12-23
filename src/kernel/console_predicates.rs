@@ -1984,9 +1984,104 @@ pub fn starts_like_remote_key_command(line: &[u8]) -> bool {
             .is_some_and(|w| !llm_remote_verb_is_public(trim_ascii_punctuation(w)))
 }
 
+/// True when `line` holds a credential whatever its first word is: a sign-in
+/// (`--by <user> <password> <code>`, also with a mistyped or auto-corrected
+/// dash), a remote-model key command, or `group key <hex>`.  The one rule for
+/// history AND chat (security review 2026-12-22): such a line runs as a real
+/// command or is refused; it is never stored and never reaches a model.
+pub fn line_carries_credential(line: &[u8]) -> bool {
+    let words: alloc::vec::Vec<&[u8]> = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty())
+        .collect();
+    let signs_in = words.iter().enumerate().any(|(i, w)| {
+        // `--by`, `-by`, and the en / em dash an editor makes of `--`.
+        let Some(rest) = w
+            .strip_prefix(b"--")
+            .or_else(|| w.strip_prefix(b"-"))
+            .or_else(|| w.strip_prefix("\u{2013}".as_bytes()))
+            .or_else(|| w.strip_prefix("\u{2014}".as_bytes()))
+        else {
+            return false;
+        };
+        (equals_ascii_case(rest, b"by") && i + 1 < words.len())
+            || (rest.len() > 3 && equals_ascii_case(&rest[..3], b"by="))
+    });
+    if signs_in || starts_like_remote_key_command(line) {
+        return true;
+    }
+    let [first, second, third, more @ ..] = words.as_slice() else {
+        return false;
+    };
+    let group_key = near_secret_verb(first, b"group")
+        && near_secret_verb(second, b"key")
+        && third.len() >= 16
+        && third.iter().all(u8::is_ascii_hexdigit);
+    let agent_remote = bounded_edit_distance_ascii(first, b"agent", 1).is_some()
+        && bounded_edit_distance_ascii(second, b"remote", 1).is_some()
+        && LLM_REMOTE_KEY_VERBS
+            .iter()
+            .any(|v| equals_ascii_case(third, v))
+        && !more.is_empty();
+    group_key || agent_remote
+}
+
 #[cfg(test)]
 mod remote_key_history_tests {
     use super::*;
+
+    #[test]
+    fn credentials_are_seen_in_every_form() {
+        for line in [
+            "usb share start --by admin pw 123456",
+            "usr add bob admin pw --by admin pw 123456",
+            "medstream enable fhir -by admin pw 123456",
+            "zt unrestrict \u{2014}by admin pw 123456",
+            "startup set app --BY admin pw 123456",
+            "rec export a --by=admin pw 123456",
+            "group key 00112233445566778899aabbccddeeff",
+            "gruop key 00112233445566778899aabbccddeeff",
+            "agent remote key sk-test",
+            "nexusos agnt remote key sk-test",
+            "nexusos agents remote claude sk-test",
+            "llm remote claude sk-test",
+        ] {
+            assert!(line_carries_credential(line.as_bytes()), "{line}");
+        }
+        for line in [
+            "",
+            "what does --by mean?",
+            "what is --by",
+            "stand by me",
+            "sort the list by-name please",
+            "how do I set a group key",
+            "group key rotation explained",
+            "the agent remote control is broken",
+            "how does fs salvage work",
+            "list files sorted by size",
+        ] {
+            // A question that quotes `--by` with words after it is refused on
+            // purpose; the first case documents that cost.
+            let expected = line.starts_with("what does --by");
+            assert_eq!(line_carries_credential(line.as_bytes()), expected, "{line}");
+        }
+    }
+
+    /// The console wiring: history, the pending questions and the one
+    /// function every chat route goes through all use the rule.
+    #[test]
+    fn no_chat_route_takes_a_credential() {
+        let src = include_str!("cli.rs");
+        let body = |head: &str, len: usize| {
+            let at = src.find(head).expect(head);
+            &src[at..at + len]
+        };
+        assert!(
+            body("\nfn should_store_history(", 400).contains("line_carries_credential(command)")
+        );
+        assert!(body("\nfn never_chat(", 400).contains("line_carries_credential(line)"));
+        assert!(body("\nfn handle_console_chat(", 500).contains("if never_chat(prompt)"));
+    }
 
     #[test]
     fn mistyped_key_commands_never_reach_chat() {
@@ -2021,23 +2116,19 @@ mod remote_key_history_tests {
             assert!(!starts_like_remote_key_command(line.as_bytes()), "{line}");
         }
         let src = include_str!("cli.rs");
-        let gate = src
-            .find("console_predicates::starts_like_remote_key_command(cmd)")
-            .expect("the console refuses these lines");
-        let chat = src[gate..].find("handle_console_chat(cmd, uart, state)");
-        assert!(chat.is_some(), "the refusal comes before the chat routes");
-        // Exact commands too: they skip the refusal, so the guided flow and
-        // the GUI question must let them through to the dispatcher.
+        // Exact commands skip the refusal, so a pending question must let
+        // them through to the dispatcher.
         for line in ["llm remote key sk-test", "nexusos-agent remote key sk-test"] {
             assert!(starts_like_remote_key_command(line.as_bytes()), "{line}");
         }
+        let gate = src.find("let carries_secret =").expect("the gate");
         for route in [
             "guided_agent.kind != GuidedToolKind::None",
             "gui_unclear_pending.is_some()",
         ] {
             let at = gate + src[gate..].find(route).expect(route);
             let next = src[at + route.len()..].trim_start();
-            assert!(next.starts_with("&& !carries_key"), "{route}");
+            assert!(next.starts_with("&& !carries_secret"), "{route}");
         }
     }
 
