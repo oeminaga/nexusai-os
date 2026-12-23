@@ -403,9 +403,23 @@ def main() -> int:
         status, rows = find(assoc, wl, ModalityWorklistInformationFind)
         suite.check("the worklist has its own switch and still answers", status == 0x0000 and len(rows) >= 1, f"{status}")
         assoc.release()
-        out = guest.run(f"medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30)
-        suite.check("operator switches remote reads off", "medstream disable: ok (fhir)" in out, out[-200:])
+        # The switch goes off between the two halves of a query: the C-FIND
+        # command was allowed, its identifier arrives after.
         assoc = associate([*worklist, (StudyFind, [ImplicitVRLittleEndian])])
+        send_pdu, sent, off = assoc.dul.send_pdu, [], []
+
+        def between_the_halves(pdu):
+            if len(sent) == 1:
+                off.append(guest.run(f"medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30))
+            sent.append(pdu)
+            send_pdu(pdu)
+
+        assoc.dul.send_pdu = between_the_halves
+        status, rows = find(assoc, wl, ModalityWorklistInformationFind)
+        assoc.dul.send_pdu = send_pdu
+        suite.check("operator switches remote reads off", off and "medstream disable: ok (fhir)" in off[0], f"{off}")
+        suite.check("a worklist query begun before the switch went off: 0x0124, no entry",
+                    status == GRANT_REFUSED and not rows, f"{status}, {len(rows)} rows")
         status, rows = find(assoc, wl, ModalityWorklistInformationFind)
         suite.check("switch off: worklist refused 0x0124", status == GRANT_REFUSED and not rows, f"{status}")
         status, rows = find(assoc, query("STUDY", StudyInstanceUID=study))

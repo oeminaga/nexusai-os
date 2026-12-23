@@ -2401,6 +2401,19 @@ unsafe fn handle_find_identifier_pdv(
         );
     }
     if worklist {
+        // Asked again (2026-12-23): the peer decides when the identifier
+        // comes, and the switch may have gone off since the command.
+        if let Err(reason) = read_grant(s, ci, Some(WORKLIST_AUDIT)) {
+            return refuse_find_sop(
+                s,
+                ci,
+                ctx,
+                cmd.message_id,
+                dicom::SOP_MODALITY_WORKLIST_FIND,
+                dicom_file::STATUS_NOT_AUTHORIZED,
+                reason,
+            );
+        }
         return answer_worklist(s, ci, ctx, cmd.message_id, &identifier);
     }
     let query = match dicom_file::parse_query(&identifier) {
@@ -2678,6 +2691,21 @@ unsafe fn step_find(s: &mut DicomScpServerState, ci: usize) -> bool {
     // Every step below reads EFS2; see FILE SYSTEM ACCESS in the header.
     if !crate::kernel::svc::listener_fs_legal() {
         return true;
+    }
+    // Asked again before every group of matches, as for C-GET: a grant
+    // withdrawn meanwhile ends the search (2026-12-23).
+    if let Err(reason) = read_grant(s, ci, None) {
+        let Some(job) = s.conns[ci].find_job.take() else {
+            return true;
+        };
+        return refuse_find(
+            s,
+            ci,
+            job.ctx,
+            job.message_id,
+            dicom_file::STATUS_NOT_AUTHORIZED,
+            reason,
+        );
     }
     if s.conns[ci].find_job.as_ref().is_some_and(|j| !j.listed) {
         // The store's file names, once.  No directory yet = nothing stored.
