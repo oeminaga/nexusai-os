@@ -20,7 +20,7 @@
 //! `Issuer` is used only for signing.
 
 use anyhow::{anyhow, bail, Context, Result};
-use rand::RngCore;
+use rand::Rng;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType, SerialNumber,
@@ -83,7 +83,7 @@ pub fn create_ca(cn: &str, org: &str) -> Result<CaCertificate> {
 
     // 128-bit random CA serial (RFC 5280 §4.1.2.2; ≥64-bit entropy).
     let mut serial_bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut serial_bytes);
+    rand::rng().fill_bytes(&mut serial_bytes);
     serial_bytes[0] &= 0x7F;
     params.serial_number = Some(SerialNumber::from_slice(&serial_bytes));
 
@@ -209,7 +209,7 @@ pub fn create_device_cert(
     // produces a *new* serial each time (which is what we want; CRLs key on
     // serial, so re-issuance must not collide with the previous serial).
     let mut serial_bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut serial_bytes);
+    rand::rng().fill_bytes(&mut serial_bytes);
     serial_bytes[0] &= 0x7F; // clear MSB so the integer is positive (DER int rule)
     params.serial_number = Some(SerialNumber::from_slice(&serial_bytes));
 

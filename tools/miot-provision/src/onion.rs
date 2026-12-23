@@ -143,7 +143,7 @@ pub fn wrap_cert_update(
     layer1.extend_from_slice(&aes_ct);
 
     // ── Layer 2: ChaCha20-Poly1305 (ephemeral session key via X25519 ECDH) ──
-    let server_eph_priv = X25519Priv::random_from_rng(rand::thread_rng());
+    let server_eph_priv = X25519Priv::random_from_rng(&mut rand::rng());
     let server_eph_pub = X25519Pub::from(&server_eph_priv);
     let device_pub = X25519Pub::from(*device_x25519_pub);
     let shared = server_eph_priv.diffie_hellman(&device_pub);
@@ -361,9 +361,9 @@ fn derive_session_key(shared_secret: &[u8; 32], device_id_hash: &[u8; 32]) -> Re
 // ── Random bytes helper (re-uses `rand` on host side) ─────────────────────────
 mod rng {
     pub fn random_bytes<const N: usize>() -> [u8; N] {
-        use rand::RngCore;
+        use rand::Rng;
         let mut buf = [0u8; N];
-        rand::thread_rng().fill_bytes(&mut buf);
+        rand::rng().fill_bytes(&mut buf);
         buf
     }
 }
@@ -382,8 +382,8 @@ mod tests {
         [u8; 32], // device_id_hash
         SigningKey, // CA signing key
     ) {
-        use rand::RngCore;
-        let mut rng = rand::thread_rng();
+        use rand::Rng;
+        let mut rng = rand::rng();
 
         let x25519_priv = X25519Priv::random_from_rng(&mut rng);
         let x25519_pub = X25519Pub::from(&x25519_priv);

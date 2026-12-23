@@ -68,7 +68,7 @@ pub fn generate_device_identity() -> Result<DeviceIdentity> {
     let device_id = uuid::Uuid::new_v4().to_string();
 
     // X25519 key pair (used for ECDH in the onion session layer)
-    let x25519_priv = X25519Priv::random_from_rng(rand::thread_rng());
+    let x25519_priv = X25519Priv::random_from_rng(&mut rand::rng());
     let x25519_pub = X25519Pub::from(&x25519_priv);
 
     // AES-256 device-bound key — HKDF(X25519_priv, label, device_id)

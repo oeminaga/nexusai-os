@@ -94,8 +94,8 @@ mod inner {
             .bearer_auth(api_key)
             .send()
             .context("miot revoke request failed")?;
-        if !resp.status().is_success() {
-            let status = resp.status();
+        let status = resp.status();
+        if !status.is_success() {
             let body = resp.text().unwrap_or_default();
             anyhow::bail!("Revocation failed HTTP {status}: {body}");
         }
