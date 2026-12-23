@@ -2,7 +2,7 @@
 
 ## Configuration
 
-- `llm remote key <api_key> [model]` — OpenAI-compatible quick config.
+- `llm remote key|claude|gemini <api_key> [model]` — OpenAI, Claude or Gemini.
 - `llm remote configure <host> <deployment> <api_version> <api_key>` — Azure OpenAI.
 - `llm remote select <deployment-or-model> [api_version]` — switch model, keep host+key.
 - `llm remote host <hostname> [a.b.c.d]` — switch endpoint (optional pinned IP).

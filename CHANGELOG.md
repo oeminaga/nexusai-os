@@ -26,6 +26,16 @@ Release gate open — see docs/PRODUCTION_READINESS.md.
   a later fallback to the old slot destroys the migrated volume.  See
   docs/deployment/AB_PARTITION_LAYOUT.md and docs/architecture/efs2-format-v6.md.
 
+### Security — console lines with a password or key (2026-12-22)
+- `llm remote claude|anthropic|gemini|google|compatible|openai-compatible
+  <key>` and `nexusos-agent remote key <key>` were saved in the persisted
+  command history. They no longer are. Replace a key entered that way on an
+  older image and clear its history.
+- A line with a credential typed while a guided flow was waiting, or with a
+  mistyped command name, could be sent to the chat model, including a remote
+  one. It now runs as a command or is refused. A question that quotes `--by`
+  followed by more words is refused too.
+
 ### Added — `fs salvage` (2026-11-27)
 - A degraded boot whose EFS2 mount failed at `log-replay` (a lost record in
   the middle of the log) or `migration` can read the committed prefix back

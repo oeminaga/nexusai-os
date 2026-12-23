@@ -202,7 +202,8 @@ defaults are baked with `NEXUSAI_IO_LOG_LEVEL`, `NEXUSAI_IO_LOG_CHANNELS` and
 `NEXUSAI_IO_LOG_RETENTION_DAYS`. Level 1 (metadata only) is the default.
 
 **What level 3 captures.** Model prompts and answers (local and remote), the
-console or SSH line (never a secret-bearing verb such as `wifi configure`),
+console or SSH line (never a secret-bearing one such as `wifi configure`, a
+`--by` sign-in or an `llm remote` key),
 the command of each agent plan step and the agent journal's reason text.
 
 **Sealed on the device.** Each text record is encrypted before it is queued,

@@ -482,8 +482,8 @@ Console verbs (2026-10-23, LOG-001/LOG-003):
 
 Every CLI verb — UART console and SSH exec sessions alike — is recorded in
 the hash chain as a `CONSOLE_COMMAND` entry at dispatch (CRC32 of the
-command line only; secret-bearing verbs such as `wifi configure` record the
-row with a zeroed hash). Everything the local console prints is additionally
+command line only; lines with a secret hash as zero and never reach
+history or chat). Everything the local console prints is additionally
 teed into `/var/log/console.log` (64 KiB rotation to `console.log.1`);
 keystroke echo is never teed, and lines bearing credential tokens are
 persisted only as a redaction marker. Each boot also verifies the persisted
@@ -669,7 +669,7 @@ each step.
 | `llm kvmemo [status\|on\|off\|clear\|budget <mb>]` | KV prefix memoization (RAM-only, PHI-class; details in section 8.1c).  Status lines start `kvmemo:` |
 | `llm remote status` | Show current remote config (host, deployment, provider — never api_key) |
 | `llm remote configure <host> <deployment> <api_version> <api_key>` | Full Azure OpenAI config (writes `/etc/agentic/llm-remote.conf`) |
-| `llm remote key <api_key> [model]` | OpenAI-compatible quick-config |
+| `llm remote key\|claude\|gemini <api_key> [model]` | OpenAI, Claude or Gemini |
 | `llm remote select <deployment> [api_version]` | Switch deployment while preserving host + key |
 | `llm remote host <hostname> [a.b.c.d]` | Switch endpoint (optional pinned IP for private VNET); preserves deployment + key; invalidates DNS cache |
 | `autonomous status` / `autonomous enable` / `autonomous disable` | Background OS-health agent (off by default).  When enabled, runs one cycle every `interval_secs` (default 60), honors priority routing |
