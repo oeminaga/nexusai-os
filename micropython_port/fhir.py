@@ -66,3 +66,65 @@ def conforms(resource):
         if issue.get("severity") in ("error", "fatal"):
             return False
     return True
+
+
+# ── Records the device keeps (2026-12-23) ───────────────────────────────────
+#
+# An operator must first run ``medstream enable mllp`` and/or ``medstream
+# enable ieee11073``.  An agent-started script is always refused.  The switch
+# for remote FHIR reads is a different one and is not needed.
+
+class Changes:
+    """Which FHIR resources changed.  One reader at a time."""
+
+    def __init__(self):
+        import medchan
+        self._ch = medchan.open(medchan.FHIR)
+
+    def recv(self, timeout=None):
+        """What one HL7 message or 11073 report changed, or None after
+        ``timeout`` seconds: a list of dicts with "event" (created, updated
+        or removed), "resourceType" and "id".  Read one with kept()."""
+        import json
+        m = self._ch.recv(timeout)
+        return None if m is None else json.loads(str(m.data, "utf-8"))["changes"]
+
+    def status(self):
+        """dropped > 0: notices were lost; read the records again."""
+        return self._ch.status()
+
+    def close(self):
+        self._ch.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+def open():
+    """Attach for change notices.  While a script holds mllp.open(), the
+    device keeps no HL7 records, so there are no notices about them."""
+    return Changes()
+
+
+def kept(resource_type, resource_id=None, query=""):
+    """One kept resource (dict; None when there is none), or without an id a
+    searchset Bundle, e.g. kept("Observation", query="code=8867-4").
+    Numbers are str: a device float would round a value."""
+    import json
+    import medchan
+    path = "/fhir/" + resource_type
+    if resource_id is not None:
+        path += "/" + resource_id
+    elif query:
+        path += "?" + query
+    raw = medchan.proto(medchan.FHIR_KEPT, path)
+    if not raw:
+        return None
+    if raw[:1] != b"{":
+        medchan.records(raw)
+        raise ValueError("unreadable answer")
+    return json.loads(str(raw, "utf-8"))

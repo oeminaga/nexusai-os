@@ -13,9 +13,11 @@
 //!   6 `HL7_KEPT`       view (1 byte) -> the listener's kept census/orders/results
 //!   7 `PHD_KEPT`       the 11073 manager's kept measurements
 //!   8 `DICOM_KEPT`     the DICOM listener's stored objects: path + attributes
+//!  11 `FHIR_KEPT`      `/fhir/<Type>[/<id>|?query]` -> the kept records as the
+//!                      FHIR endpoint gives them, numbers as text (2026-12-23)
 //!
 //! 1..5 are pure transforms of bytes the script already holds: no gate.
-//! 6, 7 and 8 hand out PATIENT DATA other peers sent, so they take the script
+//! 6, 7, 8 and 11 hand out PATIENT DATA other peers sent, so they take the script
 //! rules of the message channels (`med_chan_svc::kept_read_allowed`: never
 //! an agent-origin script, `Capability::MedStream`, and the operator's
 //! `medstream enable <listener>` switch) and write one audit row with the
@@ -39,6 +41,7 @@ pub const OP_PHD_DECODE: u32 = 5;
 pub const OP_HL7_KEPT: u32 = 6;
 pub const OP_PHD_KEPT: u32 = 7;
 pub const OP_DICOM_KEPT: u32 = 8;
+pub const OP_FHIR_KEPT: u32 = 11;
 
 /// Largest input a script may hand in (a stored DICOM object can be large,
 /// but only its head is read; the HL7 listener's own cap is 1 MiB).
@@ -65,6 +68,7 @@ pub fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
         OP_HL7_KEPT => hl7_kept(data),
         OP_PHD_KEPT => phd_kept(),
         OP_DICOM_KEPT => dicom_kept(),
+        OP_FHIR_KEPT => fhir_kept(data),
         _ => Err(EINVAL),
     }
 }
@@ -83,6 +87,27 @@ fn fhir_validate(body: &[u8]) -> Result<Vec<u8>, i32> {
         Outcome::Checked(issues) => super::fhir::build_validation_outcome(&issues),
         Outcome::Rejected(issue) => super::fhir::build_validation_outcome(&[issue]),
     })
+}
+
+/// Empty = no such resource.  Numbers go out as text: a device float would
+/// round a value.
+#[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+fn fhir_kept(target: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::fhir_uscore::Status;
+    let reply = super::fhir_uscore_svc::for_script(target)?;
+    Ok(match reply.status {
+        Status::Ok => {
+            let text = core::str::from_utf8(&reply.body).map_err(|_| EINVAL)?;
+            super::fhir_uscore::quote_numbers(text).into_bytes()
+        }
+        Status::NotFound => Vec::new(),
+        Status::BadRequest => error("request-refused"),
+    })
+}
+
+#[cfg(not(all(feature = "fhir-r4", feature = "mllp")))]
+fn fhir_kept(_: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
 }
 
 #[cfg(not(feature = "fhir-r4"))]

@@ -204,6 +204,41 @@ for o in phd.measurements():                 # needs: medstream enable ieee11073
 A value is the decimal text exactly as the agent sent it; `mantissa` and
 `exponent` are given too. It is never converted to a binary float.
 
+### FHIR: change notices, and the kept resources
+
+`fhir.open()` tells an app which FHIR resources changed when an HL7 message
+or an 11073 report was kept. `fhir.kept()` reads them, as the FHIR endpoint
+would give them.
+
+```python
+import fhir
+
+with fhir.open() as ch:
+    while True:
+        for c in ch.recv():
+            print(c['event'], c['resourceType'], c['id'])
+            if c['event'] != 'removed' and c['resourceType'] == 'Observation':
+                r = fhir.kept('Observation', c['id'])
+                # None when the row has left its list since.
+                if r:
+                    print(r.get('valueQuantity'))
+```
+
+- One notice covers one message, however many results it carries. It holds
+  types and ids (`Patient`, `Encounter`, `ServiceRequest`, `Observation`),
+  never a value. A message that changes nothing gives no notice.
+- `medstream enable mllp` and `medstream enable ieee11073` decide which
+  records an app hears about and reads. The switch for *remote* FHIR reads
+  (`medstream enable fhir`) is not needed and is not changed.
+- One app at a time, never an agent-started one. Up to 16 notices wait; when
+  `ch.status()['dropped']` is above 0, read the records again.
+- No notice for rows that leave a full list, for 11073 records that expire,
+  or for `medical hl7 clear`.
+- While another script holds `mllp.open()`, the device keeps no HL7 records,
+  so there are no notices about them.
+
+Remote FHIR clients get no notifications: there are no Subscriptions.
+
 ### Taking the messages themselves
 
 `mllp.open()`, `ieee11073.open()` and `dicom.open()` hand a script whole
@@ -221,6 +256,7 @@ keep records of its own. See the module pages in `docs/python_api/`.
 | 11073 decode and store | `kernel_unit_tests` (`ieee11073_obs`) | compact report in `test-medical-e2e`; the view in the recording |
 | Python functions of section 5 | record format only (`rec_fmt`) | the recording (`make record-medical-listeners`) |
 | Script channels (`open()`) | `medical_gui_tests` (`med_chan`) | `test-medstream` |
+| FHIR change notices, `fhir.kept` | `kernel_unit_tests` (`fhir_uscore`): what counts as a change | `test-medstream`: an admission and an 11073 report |
 
 Not tested anywhere on a kernel: standard-format (non-compact) 11073 reports, image
 decode from Python, and everything on a board.

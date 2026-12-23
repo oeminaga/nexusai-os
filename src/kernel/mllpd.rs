@@ -860,16 +860,41 @@ unsafe fn handle_mllp_frame(
                     Err(_) => None,
                 };
                 let from = hl7_msg::source(frame, wallclock::now_unix_secs());
+                // An app that asked for FHIR notices learns which resources
+                // this message changed (`fhir.open()`, 2026-12-23).
+                #[cfg(feature = "fhir-r4")]
+                let mut notice = None;
                 let kept = match RECORDS.try_lock() {
-                    Some(mut r) => Some(
-                        r.apply_once(t, key, wallclock::monotonic_ms(), from)
-                            .is_some(),
-                    ),
+                    Some(mut r) => {
+                        #[cfg(feature = "fhir-r4")]
+                        let was =
+                            super::med_chan_svc::wants_notices(super::med_chan_svc::Kind::Mllp)
+                                .then(|| super::fhir_uscore::before(&r));
+                        let new = r
+                            .apply_once(t, key, wallclock::monotonic_ms(), from)
+                            .is_some();
+                        #[cfg(feature = "fhir-r4")]
+                        if let Some(was) = was {
+                            notice = super::fhir_uscore::changes_since(&was, &r);
+                        }
+                        Some(new)
+                    }
                     // Unreachable on the cooperative thread; the record is
                     // dropped (zeroed), the message is still acknowledged
                     // as before this store existed.
                     None => None,
                 };
+                #[cfg(feature = "fhir-r4")]
+                if let Some(data) = notice {
+                    let _ = super::med_chan_svc::offer(
+                        super::med_chan_svc::Kind::Fhir,
+                        med_chan::Msg {
+                            conn: conn_id(s, ci),
+                            peer,
+                            data,
+                        },
+                    );
+                }
                 logging::log_network(
                     tick,
                     "mllpd",

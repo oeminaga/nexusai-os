@@ -16,6 +16,14 @@
 // The zero-trust client policy is untouched: a script only ever sees peers
 // the listener's own mTLS gate already accepted.
 //
+// FHIR NOTICES (2026-12-23, `Kind::Fhir`, `fhir.open()`) — not a listener's
+// messages but a list of the FHIR resources one HL7 message or 11073 report
+// changed: event, type and id, never a value.  It has no switch of its own:
+// an app could already read those records with the source listener's switch,
+// so that switch decides (`mllp` or `ieee11073`).  The `fhir` switch is a
+// different question (may REMOTE clients read) and is neither needed nor
+// changed.  Receive-only.
+//
 // AUDIT (HIPAA §164.312(b)) — `AuditAction::MedStream` rows carry static
 // resource names and counts only.  Never payload, never MSH fields.  Rows
 // are written from the FFI / console call path, not from the pump: a drop
@@ -54,6 +62,8 @@ pub enum Kind {
     Mllp = 0,
     Ieee11073 = 1,
     Dicom = 2,
+    /// Change notices, see FHIR NOTICES above.
+    Fhir = 3,
 }
 
 impl Kind {
@@ -63,10 +73,13 @@ impl Kind {
             0 => Some(Self::Mllp),
             1 => Some(Self::Ieee11073),
             2 => Some(Self::Dicom),
+            3 => Some(Self::Fhir),
             _ => None,
         }
     }
 
+    /// The listeners with a switch of their own.  `Fhir` is not one: the
+    /// word `fhir` names the remote-read switch.
     #[must_use]
     pub fn from_name(s: &str) -> Option<Self> {
         match s {
@@ -83,6 +96,7 @@ impl Kind {
             Self::Mllp => "mllp",
             Self::Ieee11073 => "ieee11073",
             Self::Dicom => "dicom",
+            Self::Fhir => "fhir",
         }
     }
 
@@ -122,6 +136,12 @@ fn resource(k: Kind, e: Ev) -> &'static str {
         (Kind::Dicom, Ev::FirstIn) => "medstream/dicom/deliver",
         (Kind::Dicom, Ev::FirstOut) => "medstream/dicom/send",
         (Kind::Dicom, Ev::Drop) => "medstream/dicom/drop",
+        (Kind::Fhir, Ev::Open) => "medstream/fhir/open",
+        (Kind::Fhir, Ev::Close) => "medstream/fhir/close",
+        (Kind::Fhir, Ev::Refused) => "medstream/fhir/refused",
+        (Kind::Fhir, Ev::FirstIn) => "medstream/fhir/deliver",
+        (Kind::Fhir, Ev::FirstOut) => "medstream/fhir/send",
+        (Kind::Fhir, Ev::Drop) => "medstream/fhir/drop",
     }
 }
 
@@ -163,7 +183,15 @@ impl Chan {
     }
 }
 
-static CHANS: Mutex<[Chan; 3]> = Mutex::new([Chan::new(), Chan::new(), Chan::new()]);
+static CHANS: Mutex<[Chan; 4]> = Mutex::new([Chan::new(), Chan::new(), Chan::new(), Chan::new()]);
+
+/// The switch of `k`; notices follow the listeners they come from.
+fn switched_on(c: &[Chan; 4], k: Kind) -> bool {
+    match k {
+        Kind::Fhir => c[Kind::Mllp.idx()].enabled || c[Kind::Ieee11073.idx()].enabled,
+        _ => c[k.idx()].enabled,
+    }
+}
 
 fn row(k: Kind, e: Ev, result: AuditResult, data: u32) {
     audit_log(0, AuditAction::MedStream, resource(k, e), result, data);
@@ -188,6 +216,8 @@ fn listener_running(k: Kind) -> bool {
         Kind::Ieee11073 => super::ieee11073d::is_running(),
         #[cfg(feature = "dicom")]
         Kind::Dicom => super::dicom_scp::is_running(),
+        #[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+        Kind::Fhir => listener_running(Kind::Mllp) || listener_running(Kind::Ieee11073),
         #[allow(unreachable_patterns)]
         _ => false,
     }
@@ -209,7 +239,7 @@ fn agent_origin() -> bool {
 
 #[must_use]
 pub fn enabled(k: Kind) -> bool {
-    CHANS.lock()[k.idx()].enabled
+    switched_on(&CHANS.lock(), k)
 }
 
 #[must_use]
@@ -323,7 +353,18 @@ pub fn set_enabled(k: Kind, on: bool) -> Result<(), &'static str> {
     if !on {
         close(k);
     }
-    CHANS.lock()[k.idx()].enabled = on;
+    let notices_left = {
+        let mut c = CHANS.lock();
+        c[k.idx()].enabled = on;
+        if !on && k != Kind::Dicom {
+            // What is queued may be about this listener's records.
+            c[Kind::Fhir.idx()].ring.discard();
+        }
+        switched_on(&c, Kind::Fhir)
+    };
+    if !notices_left {
+        close(Kind::Fhir);
+    }
     save_switches()
 }
 
@@ -373,6 +414,16 @@ pub fn status_lines() -> Vec<String> {
             if at { "attached" } else { "none" },
             pending,
             dropped
+        ));
+    }
+    {
+        let c = CHANS.lock();
+        let ch = &c[Kind::Fhir.idx()];
+        out.push(alloc::format!(
+            "fhir-apps  reader={} pending={} dropped={} (change notices for an app; follow the mllp and ieee11073 switches)",
+            if ch.attached { "attached" } else { "none" },
+            ch.ring.len(),
+            ch.ring.dropped()
         ));
     }
     // Not a script channel: no reader, nothing queued.
@@ -434,6 +485,7 @@ fn kept_resource(k: Kind) -> &'static str {
         Kind::Mllp => "medstream/mllp/kept-read",
         Kind::Ieee11073 => "medstream/ieee11073/kept-read",
         Kind::Dicom => "medstream/dicom/kept-read",
+        Kind::Fhir => "medstream/fhir/kept-read",
     }
 }
 
@@ -542,7 +594,7 @@ pub fn close(k: Kind) {
 /// Every channel a finished script left open (`python run` end, including
 /// an exception or Ctrl-C).
 pub fn close_all_for_script_exit() {
-    for k in [Kind::Mllp, Kind::Ieee11073, Kind::Dicom] {
+    for k in [Kind::Mllp, Kind::Ieee11073, Kind::Dicom, Kind::Fhir] {
         close(k);
     }
 }
@@ -564,7 +616,7 @@ fn attached_or(k: Kind) -> Result<(), i32> {
     let (attached, enabled, owner) = {
         let c = CHANS.lock();
         let ch = &c[k.idx()];
-        (ch.attached, ch.enabled, ch.owner)
+        (ch.attached, switched_on(&c, k), ch.owner)
     };
     if !attached {
         return Err(EBADF);
@@ -654,6 +706,7 @@ pub fn send(k: Kind, conn: u64, data: &[u8]) -> Result<(), i32> {
         #[cfg(feature = "ieee-11073")]
         Kind::Ieee11073 => super::ieee11073d::chan_send(conn, data),
         // DICOM is receive-only: an SCP has nothing of its own to send.
+        // FHIR notices have no peer to answer.
         _ => {
             let _ = data;
             Err(ChanErr::Refused)
@@ -722,4 +775,12 @@ pub fn offer(k: Kind, mut m: Msg) -> Offer {
 #[must_use]
 pub fn wants(k: Kind) -> bool {
     CHANS.try_lock().is_some_and(|c| c[k.idx()].attached)
+}
+
+/// Does an app want notices about the records of `source`?
+#[must_use]
+pub fn wants_notices(source: Kind) -> bool {
+    CHANS
+        .try_lock()
+        .is_some_and(|c| c[Kind::Fhir.idx()].attached && c[source.idx()].enabled)
 }

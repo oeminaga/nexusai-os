@@ -22,6 +22,9 @@ What it proves (design: docs/superpowers/specs/
   5b. three messages sent without waiting: the script gets all, each is AA
   6. a client without a certificate never reaches the script
   7. IEEE 11073: one PRST APDU is delivered; the RORS is unchanged
+  7b. fhir.open(): refused with the switches off; an admission and an 11073
+     report each give one notice (types and ids, no value) and fhir.kept()
+     reads what they name, with REMOTE FHIR reads switched off
   8. DICOM: open() attaches, nothing to read, send is refused
   9. an agent-origin script (test verb `fault as-agent`) is refused
  10. the PHI marker in the HL7 payload never appears on the console
@@ -36,6 +39,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import pathlib
 import ssl
 import struct
@@ -54,6 +58,11 @@ HOST_HL7 = (
     # 2026-12-12: with no reader attached the listener now reads ORU^R01 as a
     # result message, and one without an OBR is AE "Required segment missing".
     "OBR|1|||T^test\r"
+).encode()
+ADMIT_HL7 = (
+    "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206121000||ADT^A01|F1|P|2.5\r"
+    f"PID|1||{MARKER}F^^^HOSP^MR||{MARKER}^Ann||19800229|F\r"
+    "PV1|1|I|ICU^2^B^MAIN||||||||||||||||V77\r"
 ).encode()
 HOST_ACK = (
     "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206120001||ACK|A1|P|2.5\rMSA|AA|R1\r"
@@ -117,6 +126,7 @@ for _ in range(3):
     ids.append(str(m.data.split(b'|')[9], 'ascii') if m else 'none')
     time.sleep(0.5)
 print('MS three got=' + ','.join(ids))
+print('MS three done')
 time.sleep(1)
 ch.close()
 """
@@ -146,6 +156,28 @@ print('MS phd sent')
 for _ in range(10):
     ch.recv(timeout=0.1)
 ch.close()
+"""
+
+MS_FHIR = """\
+import fhir
+try:
+    ch = fhir.open()
+except OSError as e:
+    print('MS fhir refused')
+    raise SystemExit
+print('MS fhir ready')
+for n in range(2):
+    got = ch.recv(timeout=40) or []
+    print('MS fhir notice %d: %s' % (n, ' '.join(c['event'] + '/' + c['resourceType'] for c in got)))
+    for c in got:
+        r = fhir.kept(c['resourceType'], c['id'])
+        ok = r is not None and r['id'] == c['id']
+        print('MS fhir read %s %s' % (c['resourceType'], ok), r.get('gender'), r.get('valueQuantity', {}).get('value'))
+print('MS fhir none %s' % fhir.kept('Patient', 'p-0'))
+print('MS fhir total %s' % fhir.kept('Patient')['total'])
+print('MS fhir dropped %d' % ch.status()['dropped'])
+ch.close()
+print('MS fhir done')
 """
 
 MS_STORE = """\
@@ -203,7 +235,9 @@ class Guest:
         end = time.time() + timeout
         while time.time() < end:
             text = self.since(mark)
-            if needle in text:
+            # A script's last line comes before the prompt; a command typed
+            # in between loses its first characters.
+            if needle in text and (not needle.endswith(" done") or "% " in text.split(needle, 1)[1]):
                 return text
             time.sleep(0.2)
         raise TimeoutError(f"guest: no '{needle}' within {timeout:.0f}s; saw: {self.since(mark)[-600:]!r}")
@@ -299,12 +333,15 @@ def main() -> int:
             ("/var/ms_none.py", MS_NONE),
             ("/var/ms_phd.py", MS_PHD),
             ("/var/ms_dicom.py", MS_DICOM),
+            ("/var/ms_fhir.py", MS_FHIR),
         ):
             g.put_script(path, src)
 
         print("== medstream: 1 switch off ==")
         out = g.run("python run /var/ms_open.py", "MS open", 60)
         suite.check("open() refused while the switch is off", "MS open refused" in out, out[-200:])
+        out = g.run("python run /var/ms_fhir.py", "MS fhir re", 60)
+        suite.check("fhir.open() refused while both switches are off", "MS fhir refused" in out, out[-200:])
         with mllp_conn() as tls:
             tls.sendall(framed(HOST_HL7))
             ack = read_frame(tls, 15)
@@ -313,10 +350,8 @@ def main() -> int:
         print("== medstream: 2 operator switch ==")
         out = g.run("medstream enable mllp", "medstream enable", 10)
         suite.check("enable without sign-in is refused", "sign-in required" in out, out[-200:])
-        m = g.mark()
-        g.send("medstream enable mllp --by lab WrongPassw0rd! 000000")
-        time.sleep(4)
-        out = g.since(m)
+        # Wait for the refusal itself: read late, it is taken for the next answer.
+        out = g.run("medstream enable mllp --by lab WrongPassw0rd! 000000", "medstream enable: ", 60)
         suite.check("enable with a wrong password is refused", "medstream enable: ok" not in out, out[-200:])
         out = g.run(f"medstream enable mllp --by lab {PW} 000000", "medstream enable: ", 30)
         suite.check("enable with Admin sign-in", "medstream enable: ok (mllp)" in out, out[-200:])
@@ -436,7 +471,7 @@ def main() -> int:
             acks = b""
             while acks.count(bytes([EB, CR])) < 3 and (chunk := tls.recv(16384)):
                 acks += chunk
-        out = g.wait("MS three got=", 30, m)
+        out = g.wait("MS three done", 30, m)
         suite.check("the script got all three, in order", "MS three got=T1,T2,T3" in out, out[-200:])
         at = [acks.find(b"MSA|AA|" + i.encode()) for i in ids]
         suite.check("each was answered AA, in order", -1 not in at and at == sorted(at), repr(acks[-160:]))
@@ -483,6 +518,40 @@ def main() -> int:
             suite.check("script-originated PRST arrives whole",
                         choice == clients.APDU_PRST and payload == bytes.fromhex("aabbccdd"),
                         f"{hex(choice)} {payload.hex()}")
+
+        print("== medstream: 7b FHIR change notices ==")
+        g.run(f"medstream disable fhir --by lab {PW} 000000", "medstream disable: ", 30)
+        m = g.mark()
+        g.send("python run /var/ms_fhir.py")
+        g.wait("MS fhir ready", 60, m)
+        with mllp_conn() as tls:
+            tls.sendall(framed(ADMIT_HL7))
+            ack = read_frame(tls, 15)
+        suite.check("the listener still answers and keeps the admission", b"MSA|AA" in ack, repr(ack[:120]))
+        g.wait("MS fhir notice 0", 30, m)
+        with clients.connect(host, args.phd_port, clients.make_ctx(cert, key)) as tls:
+            tls.sendall(clients.build_aarq())
+            clients.read_apdu(tls)
+            tls.sendall(clients.build_confirmed_scan_prst(2))
+            clients.read_apdu(tls)
+            out = g.wait("MS fhir done", 60, m)
+        suite.check("one notice for the admission: patient and stay",
+                    "notice 0: created/Patient created/Encounter" in out, out[-600:])
+        suite.check("one notice for the report: two observations",
+                    "notice 1: created/Observation created/Observation" in out, out[-600:])
+        suite.check("every resource named can be read",
+                    out.count("MS fhir read ") == 4 and " False " not in out, out[-600:])
+        suite.check("the values are there: gender, 120, 80",
+                    "Patient True female" in out and "None 120" in out and "None 80" in out, out[-600:])
+        suite.check("an unknown id is None, a list has a total, nothing dropped",
+                    "MS fhir none None" in out and re.search(r"MS fhir total [1-9]", out) is not None
+                    and "MS fhir dropped 0" in out, out[-300:])
+        if args.fhir_port:
+            st = clients.fhir_get(host, args.fhir_port, "/fhir/Patient", clients.make_ctx(cert, key))[0]
+            suite.check("remote reads stayed off all along", " 403" in st, st)
+        g.run(f"medstream enable fhir --by lab {PW} 000000", "medstream enable: ", 30)
+        out = g.run("fault as-agent python run /var/ms_fhir.py", "MS fhir re", 60)
+        suite.check("an agent's script gets no notices", "MS fhir refused" in out, out[-200:])
 
         print("== medstream: 8 DICOM ==")
         out = g.run(f"medstream enable dicom --by lab {PW} 000000", "medstream enable: ", 30)

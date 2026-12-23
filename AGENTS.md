@@ -1107,6 +1107,13 @@ Current release state: **release gate open**. See
     gates in the listeners), and allocate the script's buffer before taking
     a message (`peek_len` then `recv_into`).  UCF `AC-014`;
     `make test-medstream`; board-unverified.
+    FHIR change notices (2026-12-23, `Kind::Fhir`, `fhir.open()` /
+    `fhir.kept()`): ids and types of what one kept HL7 message or 11073
+    report changed (`fhir_uscore::before|changes_since|device_changes`),
+    one notice per message, never a value.  Follows the `mllp` /
+    `ieee11073` switches; the `fhir` switch is REMOTE reads only and must
+    stay independent of it.  A new kept source needs its own `wants_notices`
+    hook.  No Subscriptions for remote clients.
     Listener depth (2026-12-12; host tests + `make test-medical-e2e` in
     QEMU, board-untested, no external interoperability suite, no real
     peer device).  FHIR: pure leaf `fhir_profile.rs` = the project's OWN

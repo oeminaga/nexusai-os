@@ -642,6 +642,10 @@ when the script takes it (`AE` "Receiver busy" after 5 s, `AR` "Message too
 large" over 1 MiB).  With no script attached the listener behaves as in
 §5.5–§5.8.
 
+`fhir.open()` (same switch) takes no message: it tells a script which FHIR
+resources a kept message created, changed or removed, by type and id
+(`docs/development/medical-listeners.md`).
+
 ### 5.10 Console
 
 | Command | What it does |

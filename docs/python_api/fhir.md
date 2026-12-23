@@ -14,7 +14,7 @@ bytes ready for transmission. The actual FHIR R4 HTTPS server (read-only
 routes on port 8443) lives in the kernel (`src/kernel/fhir.rs`, feature
 `fhir-r4`); this module is only the client-side resource-construction helper
 for device scripts. There are no capability checks or platform gates in this
-file — every call goes straight to the native module.
+file for the builders — those calls go straight to the native module.
 
 ## Constants and module variables
 
@@ -98,5 +98,31 @@ DeviceDefinition follows.
 ### `conforms(resource)`
 
 `True` when `validate()` reports no `error` or `fatal` issue.
+
+## Records the device keeps (2026-12-23)
+
+What the HL7 and 11073 listeners keep, as FHIR resources. An administrator
+must have run `medstream enable mllp` and/or `medstream enable ieee11073`;
+each covers its own records. Otherwise, and always for an agent-started
+script, these raise `OSError` (EPERM).
+
+### `open()`
+
+A `Changes` reader; one at a time (`OSError` EBUSY). Works with `with`.
+
+- **`recv(timeout=None)`:** what one message changed, as a list of dicts with
+  `event` (`created`, `updated`, `removed`), `resourceType` and `id`; `None`
+  after `timeout` seconds. `timeout=0` polls once.
+- **`status()`:** dict with `dropped` and `pending`. `dropped` above 0 means
+  notices were lost: read the records again.
+- **`close()`**
+
+### `kept(resource_type, resource_id=None, query="")`
+
+One resource (dict), or `None` when there is none with that id. Without an
+id, a searchset Bundle: `kept("Observation", query="code=8867-4")`, with the
+search parameters of the FHIR endpoint; a refused query is a `ValueError`.
+Every number is a string with the characters the record holds.
+`OSError` ENODEV on an image without `fhir-r4` or `mllp`.
 
 Guide with runnable examples: `docs/development/medical-listeners.md`.

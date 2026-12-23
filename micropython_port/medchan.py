@@ -13,6 +13,7 @@ import time
 MLLP = 0
 IEEE11073 = 1
 DICOM = 2
+FHIR = 3  # change notices, not a listener (fhir.open())
 
 _HEX = "0123456789abcdef"
 
@@ -127,6 +128,7 @@ PHD_DECODE = 5
 HL7_KEPT = 6
 PHD_KEPT = 7
 DICOM_KEPT = 8
+FHIR_KEPT = 11
 
 _INT_KEYS = (
     "ids_sent", "has_obr", "value_omitted", "value_len", "value_more", "age_s",

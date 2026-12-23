@@ -889,6 +889,8 @@ unsafe fn handle_apdu(
                             rep.obs(),
                             crate::kernel::wallclock::monotonic_ms(),
                         );
+                        #[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+                        offer_fhir_notice(s, ci, &peer, &ident.sys_id, rep.obs().len());
                         Some(rep.form.label())
                     }
                     // A configuration report carries no measurement.
@@ -1204,6 +1206,41 @@ unsafe fn chan_conn_peer(s: &Ieee11073ServerState, ci: usize) -> [u8; med_chan::
         p.copy_from_slice(&t.client_identity[..med_chan::PEER_LEN]);
     }
     p
+}
+
+/// Tell an app with `fhir.open()` which Observations a kept report added.
+#[cfg(all(feature = "fhir-r4", feature = "mllp"))]
+unsafe fn offer_fhir_notice(
+    s: &Ieee11073ServerState,
+    ci: usize,
+    peer: &[u8; med_chan::PEER_LEN],
+    sys_id: &[u8; 8],
+    added: usize,
+) {
+    use crate::kernel::fhir_uscore;
+    if !med_chan_svc::wants_notices(med_chan_svc::Kind::Ieee11073) {
+        return;
+    }
+    let Some(a) = s
+        .store
+        .agents()
+        .find(|a| a.peer == *peer && a.sys_id == *sys_id)
+    else {
+        return;
+    };
+    // More than the ring holds: the older ones are gone already.
+    let count = u32::try_from(added.min(a.len())).unwrap_or(0);
+    let agent = fhir_uscore::fnv64(&[peer, sys_id]);
+    if let Some(data) = fhir_uscore::device_changes(agent, a.total, count) {
+        let _ = med_chan_svc::offer(
+            med_chan_svc::Kind::Fhir,
+            med_chan::Msg {
+                conn: chan_conn_id(s, ci),
+                peer: *peer,
+                data,
+            },
+        );
+    }
 }
 
 /// Offer one PRST APDU (re-framed: choice tag + length + payload) to an

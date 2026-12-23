@@ -2457,6 +2457,10 @@ controls:
     The DICOM objects the listener stored are covered too: `dicom.stored()` and
     `dicom.find()` are one kernel call behind that gate, and every script file call under
     `/rec/dicom` (open, list, stat, copy, rename) takes it in the file FFI.
+    Since 2026-12-23 a script can also ask which FHIR resources a kept message changed
+    (`fhir.open()`: event, type and id, never a value) and read them (`fhir.kept()`).
+    Both take the same conditions; the switches of the MLLP and 11073 listeners each
+    cover their own records, and remote FHIR reads (AC-015) are neither needed nor opened.
   frameworks:
     soc2: [CC6.1, CC7.2, CC8.1]
     iso_27001: [A.5.15, A.8.3, A.8.15]
@@ -2478,7 +2482,8 @@ controls:
     2. QEMU: `make test-medstream` (switch off refusal and unchanged AA, Admin sign-in,
        held AA, reply, EAGAIN, ACK delivery, 60 KiB message, "Receiver busy" on timeout
        and on Ctrl-C, client without a certificate, 11073 PRST copy, DICOM attach,
-       agent-origin refusal, no payload on the console). Not covered: reboot restore of
+       agent-origin refusal, FHIR change notices with remote reads off, no payload on
+       the console). Not covered: reboot restore of
        the switch, a C-STORE delivering a DICOM notice, a script-originated 11073 APDU.
   evidence_artifact:
     - "tests/medical_gui_tests.rs"

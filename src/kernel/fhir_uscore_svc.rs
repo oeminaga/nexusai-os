@@ -116,6 +116,28 @@ fn device_observations() -> Vec<DeviceObs> {
     Vec::new()
 }
 
+/// A script's own read of the same resources (`fhir.kept`, 2026-12-23): no
+/// network, so neither the certificate scope nor the remote-read switch
+/// applies; the kept-record gate does.  Each source counts only while its
+/// own `medstream` switch is on.  `Err` = errno.
+pub fn for_script(target: &[u8]) -> Result<Reply, i32> {
+    use super::med_chan_svc::{self as svc, Kind};
+    svc::kept_read_allowed(Kind::Fhir)?;
+    let dev = if svc::enabled(Kind::Ieee11073) {
+        device_observations()
+    } else {
+        Vec::new()
+    };
+    let base = core_::base_url(None);
+    let reply = if svc::enabled(Kind::Mllp) {
+        mllpd::with_records(|store| core_::answer(target, &base, store, &dev)).ok_or(svc::EAGAIN)?
+    } else {
+        core_::answer(target, &base, &super::hl7_store::Store::new(), &dev)
+    };
+    svc::kept_read_audit(Kind::Fhir, reply.resources);
+    Ok(reply)
+}
+
 /// `POST <type>/_search`: the search parameters travel in the body, so a
 /// proxy in between never logs them.  The same search, the same gates.
 fn post_search(rt: Rt, req: &https::HttpRequest) -> https::HttpResponse {

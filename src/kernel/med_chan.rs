@@ -141,6 +141,14 @@ impl Ring {
         self.bytes = 0;
     }
 
+    /// `clear` that counts what it dropped, for a reader that stays.
+    pub fn discard(&mut self) {
+        let n = u32::try_from(self.q.len()).unwrap_or(u32::MAX);
+        self.dropped = self.dropped.saturating_add(n);
+        self.burst = self.burst.saturating_add(n);
+        self.clear();
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.q.len()

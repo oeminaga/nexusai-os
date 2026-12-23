@@ -429,8 +429,12 @@ fn row_id(prefix: char, seq: u64) -> String {
 }
 
 fn device_obs_id(d: &DeviceObs) -> String {
+    device_id(d.agent, d.number)
+}
+
+fn device_id(agent: u64, number: u32) -> String {
     let mut s = String::new();
-    let _ = write!(s, "d-{:016x}-{}", d.agent, d.number);
+    let _ = write!(s, "d-{agent:016x}-{number}");
     s
 }
 
@@ -2782,6 +2786,144 @@ pub fn posted_search(path: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     Some(t)
 }
 
+// ── What one message changed (2026-12-23) ───────────────────────────────────
+//
+// For an app on the device (`fhir.open()`): which resources a message
+// created, changed or removed.  Ids and types only, never a value.
+
+/// The Patients and Encounters before a message is applied, and the newest
+/// order / result row.  Resources are compared by the bytes a client would
+/// read, so a repeat that changes nothing is no change.
+pub struct Before {
+    people: Vec<(Rt, String, u64)>,
+    newest_row: u64,
+}
+
+fn people(s: &Store) -> Vec<(Rt, String, u64)> {
+    let all = Params::default();
+    let mut out = Vec::new();
+    for rt in [Rt::Patient, Rt::Encounter] {
+        for h in collect(rt, s, &[], &all) {
+            out.push((rt, h.id, fnv64(&[&h.body])));
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn before(s: &Store) -> Before {
+    let newest_row = [
+        s.orders().next_back().map(|r| r.seq),
+        s.results().next_back().map(|r| r.seq),
+    ];
+    Before {
+        people: people(s),
+        newest_row: newest_row.into_iter().flatten().max().unwrap_or(0),
+    }
+}
+
+fn notice(changes: &[(&str, Rt, &str)]) -> Option<Vec<u8>> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut j = J::new();
+    j.obj();
+    j.key("changes");
+    j.arr();
+    for (event, rt, id) in changes {
+        j.obj();
+        j.s("event", event);
+        j.s("resourceType", rt.name());
+        j.s("id", id);
+        j.end_obj();
+    }
+    j.end_arr();
+    j.end_obj();
+    Some(j.buf)
+}
+
+/// The notice for what happened since `was`; `None` = nothing changed.
+/// A row that only left its ring to make room is not reported.
+#[must_use]
+pub fn changes_since(was: &Before, s: &Store) -> Option<Vec<u8>> {
+    let now = people(s);
+    let mut out: Vec<(&str, Rt, &str)> = Vec::new();
+    for (rt, id, hash) in &now {
+        match was.people.iter().find(|(r, i, _)| r == rt && i == id) {
+            None => out.push(("created", *rt, id)),
+            Some((_, _, h)) if h != hash => out.push(("updated", *rt, id)),
+            Some(_) => {}
+        }
+    }
+    for (rt, id, _) in &was.people {
+        if !now.iter().any(|(r, i, _)| r == rt && i == id) {
+            out.push(("removed", *rt, id));
+        }
+    }
+    let new = |seq: &u64| *seq > was.newest_row;
+    let orders = s.orders().map(|r| r.seq).filter(new);
+    let results = s.results().map(|r| r.seq).filter(new);
+    let rows: Vec<(Rt, String)> = orders
+        .map(|n| (Rt::ServiceRequest, row_id('o', n)))
+        .chain(results.map(|n| (Rt::Observation, row_id('r', n))))
+        .collect();
+    out.extend(rows.iter().map(|(rt, id)| ("created", *rt, id.as_str())));
+    notice(&out)
+}
+
+/// The notice for the `count` newest measurements of one 11073 agent, which
+/// has sent `total` so far.  Same ids as [`DeviceObs`] gives.
+#[must_use]
+pub fn device_changes(agent: u64, total: u32, count: u32) -> Option<Vec<u8>> {
+    let ids: Vec<String> = (1..=count)
+        .rev()
+        .map(|back| device_id(agent, total.wrapping_sub(back)))
+        .collect();
+    let out: Vec<(&str, Rt, &str)> = ids
+        .iter()
+        .map(|id| ("created", Rt::Observation, id.as_str()))
+        .collect();
+    notice(&out)
+}
+
+/// Every number in a JSON text as a string of the same characters, for device
+/// Python: its 32-bit floats would show 4.10 as 4.1 and round a long value.
+#[must_use]
+pub fn quote_numbers(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / 8);
+    let (mut in_str, mut esc, mut in_num) = (false, false, false);
+    for c in s.chars() {
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        let num = if in_num {
+            c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')
+        } else {
+            c.is_ascii_digit() || c == '-'
+        };
+        if num != in_num {
+            out.push('"');
+            in_num = num;
+        }
+        if c == '"' {
+            in_str = true;
+        }
+        out.push(c);
+    }
+    if in_num {
+        out.push('"');
+    }
+    out
+}
+
 /// Answer `GET <path>` from what the stores hold.  `base` = [`base_url`].
 #[must_use]
 pub fn answer(path: &[u8], base: &str, store: &Store, dev: &[DeviceObs]) -> Reply {
@@ -3553,6 +3695,121 @@ mod tests {
             "PID|1||M300^^^HOSP^MR\rOBR|1|||2345-7^Glucose^LN\rOBX|1|NM|2345-7^Glucose^LN||7.1|mmol/L|||||F\r",
         );
         s
+    }
+
+    /// What `feed` changes, as an app reads it: "event Type id" lines.
+    fn heard(s: &mut Store, mtype: &str, rest: &str) -> Vec<String> {
+        let was = before(s);
+        feed(s, mtype, rest);
+        changes_since(&was, s).map_or_else(Vec::new, |b| lines(&b))
+    }
+
+    fn lines(notice: &[u8]) -> Vec<String> {
+        let text = core::str::from_utf8(notice).expect("utf8");
+        let v = json_lite::parse(text).expect("json");
+        let Some(a) = v.get("changes").and_then(Value::as_arr) else {
+            panic!("no changes: {text}");
+        };
+        a.iter()
+            .map(|c| {
+                let f = |k: &str| c.get(k).and_then(Value::as_str).expect("text");
+                format!("{} {} {}", f("event"), f("resourceType"), f("id"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_app_hears_what_a_message_changed() {
+        let mut s = Store::new();
+        let pid = "PID|1||M1^^^HOSP^MR||Zeta^Uniquename|||F\r";
+        let admit = format!("{pid}PV1|1|I|ICU^2^B^MAIN||||||||||||||||V77\r");
+        let new = heard(&mut s, "ADT^A01", &admit);
+        assert_eq!(new.len(), 2, "{new:?}");
+        assert!(new[0].starts_with("created Patient p-"));
+        assert!(new[1].starts_with("created Encounter e-"));
+        // Every id in a notice can be read.
+        for l in &new {
+            let mut w = l.split(' ').skip(1);
+            let path = format!("/fhir/{}/{}", w.next().unwrap(), w.next().unwrap());
+            assert_eq!(answer(path.as_bytes(), BASE, &s, &[]).status, Status::Ok);
+        }
+        assert!(new
+            .iter()
+            .all(|l| !l.contains("Uniquename") && !l.contains("M1")));
+
+        // The same again changes nothing; a transfer changes the stay only.
+        assert!(heard(&mut s, "ADT^A08", &admit)
+            .iter()
+            .all(|l| !l.contains("Patient")));
+        let moved = heard(
+            &mut s,
+            "ADT^A02",
+            &format!("{pid}PV1|1|I|ICU^3^A^MAIN||||||||||||||||V77\r"),
+        );
+        assert_eq!(moved, [new[1].replace("created", "updated")]);
+
+        // An order and two results: one notice, one entry each.
+        let o = heard(&mut s, "ORM^O01", &format!("{pid}ORC|NW|P1\r"));
+        assert_eq!(o, ["created ServiceRequest o-1"]);
+        let r = heard(
+            &mut s,
+            "ORU^R01",
+            &format!("{pid}OBR|1|P1||T^t\rOBX|1|NM|A^a||1|||||F\rOBX|2|NM|B^b||2|||||F\r"),
+        );
+        assert_eq!(r, ["created Observation r-2", "created Observation r-3"]);
+
+        // Cancelled admission: the stay goes, the patient still has results
+        // but is known by id alone now.
+        let gone = heard(&mut s, "ADT^A11", &admit);
+        assert!(
+            gone.contains(&new[1].replace("created", "removed")),
+            "{gone:?}"
+        );
+        assert!(
+            gone.contains(&new[0].replace("created", "updated")),
+            "{gone:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_patient_in_a_taken_bed_removes_the_old_stay() {
+        let mut s = Store::new();
+        let bed = "PV1|1|I|ICU^2^B^MAIN\r";
+        heard(&mut s, "ADT^A01", &format!("PID|1||M1^^^H^MR\r{bed}"));
+        let l = heard(&mut s, "ADT^A01", &format!("PID|1||M2^^^H^MR\r{bed}"));
+        let n = |w: &str| l.iter().filter(|x| x.starts_with(w)).count();
+        assert_eq!((n("created"), n("removed")), (2, 2), "{l:?}");
+    }
+
+    #[test]
+    fn a_full_list_still_reports_the_new_row() {
+        let mut s = Store::new();
+        for _ in 0..300 {
+            feed(&mut s, "ORM^O01", "PID|1||M1^^^H^MR\rORC|NW|P\r");
+        }
+        let l = heard(&mut s, "ORM^O01", "PID|1||M1^^^H^MR\rORC|NW|P\r");
+        assert_eq!(l, ["created ServiceRequest o-301"]);
+    }
+
+    #[test]
+    fn a_device_notice_names_the_ids_a_reader_gets() {
+        let d = dev();
+        // Two new, eight in all: numbers 6 and 7, and `dev()` is number 7.
+        let l = lines(&device_changes(0xABCD, 8, 2).expect("notice"));
+        assert_eq!(l.len(), 2);
+        assert_eq!(
+            l[1],
+            format!("created Observation {}", device_obs_id(&d[0]))
+        );
+        assert!(device_changes(0xABCD, 8, 0).is_none());
+    }
+
+    #[test]
+    fn numbers_reach_a_script_as_sent() {
+        assert_eq!(
+            quote_numbers(r#"{"value":4.10,"n":[-1,2e-3],"s":"a 5 \" 6"}"#),
+            r#"{"value":"4.10","n":["-1","2e-3"],"s":"a 5 \" 6"}"#
+        );
     }
 
     fn dev() -> Vec<DeviceObs> {

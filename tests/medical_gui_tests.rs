@@ -7446,6 +7446,21 @@ mod monitor_sources_tests {
 mod med_chan_tests {
     use crate::med_chan::*;
 
+    #[test]
+    fn discarding_counts_what_the_reader_did_not_get() {
+        let mut r = Ring::new(4, 64);
+        for _ in 0..3 {
+            let _ = r.offer(Msg {
+                conn: ConnId { slot: 0, gen: 1 },
+                peer: [0; PEER_LEN],
+                data: vec![1; 8],
+            });
+        }
+        r.discard();
+        assert!(r.is_empty());
+        assert_eq!((r.dropped(), r.take_drop_burst()), (3, 3));
+    }
+
     /// Security review 2026-12-12: the script file calls decide "is this
     /// the DICOM store" on path components, never on a string prefix.
     #[test]
