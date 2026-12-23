@@ -21,7 +21,10 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A pull request drops its older runs.  On main a run finishes first: a full
+  # run takes about 31 minutes, and pushes closer together than that cancelled
+  # the QEMU jobs every time (2026-12-22).  Only the newest waiting push runs next.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
