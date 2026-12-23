@@ -253,7 +253,10 @@ impl<'de> SSHSource<'de> for DecodeBytes<'de> {
 
 // Hashes a slice to be treated as a mpint. Has u32 length prefix
 // and an extra 0x00 byte if the MSB is set.
+// NexusAI patch: leading zero bytes are dropped first (RFC 4251 section 5).
 pub fn hash_mpint(hash_ctx: &mut dyn SSHWireDigestUpdate, m: &[u8]) {
+    let zeros = m.iter().take_while(|b| **b == 0).count();
+    let m = &m[zeros..];
     let pad = !m.is_empty() && (m[0] & 0x80) != 0;
     let l = m.len() as u32 + pad as u32;
     hash_ctx.digest_update(&l.to_be_bytes());
@@ -767,6 +770,29 @@ pub(crate) mod tests {
         buf1.truncate(l1);
         buf2.truncate(l2);
         assert_eq!(buf1, buf2);
+    }
+
+    // NexusAI patch: RFC 4251 section 5 mpint vectors.  A curve25519 secret
+    // starts with a zero byte once in 256 exchanges; the unstripped zero gave
+    // another exchange hash and OpenSSH said "incorrect signature".
+    #[test]
+    fn hash_mpint_is_the_shortest_form() {
+        use digest::Digest;
+        use sha2::Sha256;
+        let cases: &[(&[u8], &[u8])] = &[
+            (&[], &[0, 0, 0, 0]),
+            (&[0, 0], &[0, 0, 0, 0]),
+            (&[0x12, 0x34], &[0, 0, 0, 2, 0x12, 0x34]),
+            (&[0x80], &[0, 0, 0, 2, 0, 0x80]),
+            (&[0, 0x12, 0x34], &[0, 0, 0, 2, 0x12, 0x34]),
+            (&[0, 0x80], &[0, 0, 0, 2, 0, 0x80]),
+            (&[0, 0, 0x7f, 0], &[0, 0, 0, 2, 0x7f, 0]),
+        ];
+        for (value, wire) in cases {
+            let mut got = Sha256::new();
+            hash_mpint(&mut got, value);
+            assert_eq!(got.finalize(), Sha256::digest(wire), "{value:02x?}");
+        }
     }
 
     #[test]
