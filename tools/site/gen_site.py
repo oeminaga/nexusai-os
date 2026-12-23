@@ -174,33 +174,131 @@ medical = f"""
 
 <section>
 <h2>Protocol listeners and their limits</h2>
-<p>All four listeners accept only TLS 1.3 with mutual TLS: a client without a trusted certificate is refused. Each one is a build feature, so an image carries only the listeners it was built with. The surface is deliberately narrow. The main exchanges of each listener were run from host clients against the kernel in QEMU, not on a board; the parts checked by host tests only are named under Limits and testing. The console views ran in QEMU only in the recordings below. The FHIR patient data was checked with the HL7 validator and Inferno; the DICOM listener was run with the pynetdicom toolkit; the other two have not been run against an external interoperability suite, and none of the four against a real device from another vendor. The tables describe what is implemented; they are not a conformance claim.</p>
+<p>Four listeners let hospital systems and medical devices exchange data with NexusAI OS over the protocols they already use. The device keeps what it receives, and your app decides what to do with it.</p>
 <table>
-<thead><tr><th>Protocol</th><th>Port</th><th>What it does</th><th>What it does not do</th></tr></thead>
+<thead><tr><th>Listener</th><th>Port</th><th>What it is for</th></tr></thead>
 <tbody>
-<tr><td>FHIR R4 (HTTPS)</td><td>8443</td><td>Serves a read-only surface: the <code>metadata</code> capability statement, the device's own <code>DeviceDefinition</code>, the project's profile for it (a StructureDefinition) and a GraphQL endpoint. <code>DeviceDefinition/$validate</code> checks a resource you post against that profile and answers with an OperationOutcome; it stores nothing. Once an administrator has switched remote reads on at the device console (off by default), a client whose certificate holds the separate patient-data grant can also read and search what the HL7 and 11073 listeners keep as <code>Patient</code>, <code>Encounter</code>, <code>Observation</code> and <code>ServiceRequest</code> resources shaped to US Core 6.1.0, with <code>Practitioner</code>, <code>Organization</code>, <code>Location</code>, <code>Specimen</code> and <code>Provenance</code>, and check a posted resource of the first four types with <code>$validate</code>. Besides the client certificate it can require an access token from the hospital's own SMART authorization server on every patient-data request; this is off until an administrator loads a signed settings file. When an administrator switches script access on (off by default), an app on the device is told which resources a new HL7 message or 11073 report created, changed or removed, with <code>fhir.open()</code>, and reads them with <code>fhir.kept()</code>.</td><td>No create, update or delete. No notifications to clients (FHIR Subscriptions); only an app on the device gets them. No sign-in of people: the device checks the hospital's access tokens but issues none. No limit to a single patient by token. No search parameters beyond a short fixed list; any other is refused. No chained search, no reverse include except <code>Provenance</code>, and no terminology lookups.</td></tr>
-<tr><td>HL7 v2 over MLLP</td><td>2575</td><td>Parses ADT (A01–A04, A06–A08, A11–A13), order (ORM, OML, OMG, OMI) and result (ORU) messages and replies AA, AE or AR. Keeps in memory a bed census and the recent orders and results for a signed-in clinician to read on the local console. A repeated message is acknowledged and kept once. Messages sent back to back, without waiting for each reply, are all answered in order. When an administrator switches script access on (off by default), one Python app on the device at a time can receive the incoming messages, of any type, with <code>mllp.open()</code>; the built-in processing then steps aside.</td><td>Nothing is forwarded to other systems on the network; only an app on the device can receive the messages. No storage across a restart. The built-in processing handles no other message types: they are acknowledged with the text "Message type not processed" and nothing is kept. By itself, the built-in processing will never raise an alarm or put received values on the built-in monitor screens: your app decides what to show and when to alert.</td></tr>
-<tr><td>DICOM SCP</td><td>11112</td><td>C-ECHO verification. C-STORE for 81 object classes, saved as DICOM Part 10 files: images (among them CT, MR, ultrasound, X-ray, mammography, PET, endoscopy, whole-slide microscopy and Secondary Capture), structured reports and encapsulated PDF or CDA documents, waveforms such as ECG, and radiotherapy objects. Large objects are written to disk as they arrive. Takes uncompressed, JPEG Baseline, lossless JPEG, RLE, JPEG-LS and JPEG 2000 objects. C-FIND (Study Root) over the stored objects at study, series and image level, with exact, wildcard, UID-list and date-range matching and no limit on the number of matches. C-GET returns stored objects exactly as they arrived. A Modality Worklist query is answered from the HL7 orders the device holds in memory, one entry per open order. A modality can report an exam as started, completed or discontinued (MPPS), and the device shows that next to the order. An administrator can also have completed exams taken off the worklist (off by default). C-GET and the worklist need both the query grant and the patient-data read grant on the client certificate, and an administrator must have switched each of them on (both are off by default). When an administrator switches script access on (off by default), <code>dicom.open()</code> tells an app on the device about each stored object, and the app can then open the file.</td><td>No video, presentation states or segmentations. Reports, waveforms and radiotherapy objects are kept and returned, not interpreted: an app on the device reads the file. No big endian. No decoding of JPEG-LS and JPEG 2000 objects, which are only kept and returned. No conversion in C-GET: an object is sent only in the format it was stored in. No C-MOVE. An exam report never changes the order and is not passed on.</td></tr>
-<tr><td>ISO/IEEE 11073-20601</td><td>11073</td><td>Manager role: association, configuration and event reports, release. Decodes measurements from the standard pulse oximeter, blood pressure, thermometer, weighing scale and glucose configurations, from an extended configuration whose numeric objects the device describes in its configuration report, and from variable-format reports, and keeps the most recent ones in memory for a signed-in clinician to read on the local console. When an administrator switches script access on (off by default), an app on the device can receive the incoming messages with <code>ieee11073.open()</code>.</td><td>No standard 11073 transport: it runs over TLS on TCP, so a device needs a TLS bridge. No Bluetooth HDP and no USB PHDC data path. No storage across a restart.</td></tr>
+<tr><td><a href="#listener-fhir">FHIR R4 (HTTPS)</a></td><td>8443</td><td>Other systems read the patients, stays, orders and results the device keeps.</td></tr>
+<tr><td><a href="#listener-hl7">HL7 v2 over MLLP</a></td><td>2575</td><td>A hospital system sends admissions, orders and results.</td></tr>
+<tr><td><a href="#listener-dicom">DICOM SCP</a></td><td>11112</td><td>Imaging devices store images, reports and waveforms, and get them back.</td></tr>
+<tr><td><a href="#listener-11073">ISO/IEEE 11073-20601</a></td><td>11073</td><td>Patient devices send measurements such as blood pressure and glucose.</td></tr>
 </tbody>
 </table>
-<h3>Limits and testing</h3>
-<p>None of the four listeners has been tested on a board yet.</p>
+<p>The device can also ask: it can <a href="#hospital-servers">look records up on a hospital&rsquo;s own servers</a>.</p>
+<p>The same rules hold for all four listeners:</p>
+<ul>
+<li><strong>Known clients only.</strong> Each listener accepts only TLS 1.3 with mutual TLS. A client without a trusted certificate is refused.</li>
+<li><strong>You choose what is built in.</strong> An image carries only the listeners it was built with.</li>
+<li><strong>Your app is in charge.</strong> By itself, the built-in processing will never raise an alarm or put received values on the built-in monitor screens. Your app decides what to show and when to alert.</li>
+<li><strong>Tested in QEMU, not on a board.</strong> None of the four has run on a board or with another vendor&rsquo;s device yet. What was checked is listed under each listener. This is a description of what is implemented, not a conformance claim.</li>
+</ul>
+
+<h3 id="listener-switches">What an administrator switches on</h3>
+<p>Every switch is off by default, and only an administrator can change it, at the device console. One path has no switch: a client whose certificate holds the query grant can search the stored DICOM objects.</p>
 <table>
-<thead><tr><th>Protocol</th><th>Limits</th><th>Tested so far</th></tr></thead>
+<thead><tr><th>Switch</th><th>What it changes</th></tr></thead>
 <tbody>
-<tr><td>FHIR R4 (HTTPS)</td><td>Remote reads of patient data are off until an administrator switches them on; notices to an app on the device do not need that switch. There are no notices about HL7 records while another app holds <code>mllp.open()</code>, because the device then keeps none. The capability statement declares a US Core 6.1.0 server; that is our own declaration, not a certification. A resource the sender left incomplete is served without the profile claim. The device's own profile is a draft.</td><td>The HL7 validator finds no errors in the patient resources against US Core 6.1.0. In nine groups of the Inferno US Core tests, 57 required tests pass; the 4 that do not are listed with reasons in the repository. Both use synthetic data on a development computer. The notices to an app and the access-token checks ran in QEMU; tokens from a Keycloak server were checked on a development computer, not yet from a hospital's server. Paging, sorting and <code>_include</code> are host-tested only.</td></tr>
-<tr><td>HL7 v2 over MLLP</td><td>256 census places, 256 orders and 1024 results; when a list is full, the oldest entry goes. A message over 4 MB, or with more than 256 result values or 64 orders, is refused with AR. Other systems can read the kept records only through the FHIR and worklist queries, when remote reads are on.</td><td>Every message type listed above ran in QEMU.</td></tr>
-<tr><td>DICOM SCP</td><td>Free space sets the size limit for an object; 1/16 of the volume always stays free. The worklist and the exam reports are gone after a reboot with the orders, and an order that names no modality or station never matches a query that filters on one. Querying needs its own grant on the client certificate; a client holding it can query everything stored, not only its own objects.</td><td>Storage, queries, C-GET, the worklist and exam reports ran in QEMU with the pynetdicom toolkit; the largest object stored was 2.1 GiB. Decoding for device Python is checked on the host only. Has not met a modality or a PACS.</td></tr>
-<tr><td>ISO/IEEE 11073-20601</td><td>8 devices, 32 measurements each, kept for 24 hours. An extended configuration is kept only for the connection that reported it, and only when every numeric object in it can be decoded.</td><td>The project's own compact report ran in QEMU. The standard and extended report formats are host-tested only. Not yet tried with a real device.</td></tr>
+<tr><td>Script access<br><code>mllp</code>, <code>dicom</code>, <code>ieee11073</code></td><td>One Python app at a time receives what arrives on that listener. There is one switch per listener.</td></tr>
+<tr><td>Remote reads<br><code>fhir</code></td><td>Clients read patient data over FHIR and query the DICOM worklist. Their certificate also needs the patient-data grant, and the query grant for the worklist.</td></tr>
+<tr><td>Image retrieval<br><code>dicom-get</code></td><td>Clients fetch stored DICOM objects with C-GET. Their certificate needs both grants.</td></tr>
+<tr><td>Hospital sign-in<br><code>smart</code>, <code>smart-only</code></td><td>This one adds a check: a FHIR client must also present an access token from the hospital&rsquo;s own SMART server. <code>smart</code> covers the apps named in a signed settings file, <code>smart-only</code> refuses all others.</td></tr>
+<tr><td>Worklist clean-up<br><code>hide-done-exams</code></td><td>Exams reported as completed leave the worklist.</td></tr>
 </tbody>
 </table>
+
+<h3 id="listener-fhir">FHIR R4</h3>
+<div class="spec">
+<div class="row"><div>What it does</div><div><ul>
+<li>Serves <code>Patient</code>, <code>Encounter</code>, <code>Observation</code> and <code>ServiceRequest</code>, shaped to US Core 6.1.0, with the related <code>Practitioner</code>, <code>Organization</code>, <code>Location</code>, <code>Specimen</code> and <code>Provenance</code>.</li>
+<li>Describes itself with a capability statement and a <code>DeviceDefinition</code> with its own profile, checks posted resources with <code>$validate</code>, and answers a GraphQL query on that <code>DeviceDefinition</code>.</li>
+<li>Can require an access token from the hospital&rsquo;s own SMART server. The device checks the token on every request.</li>
+<li>Tells an app on the device which records changed with <code>fhir.open()</code>; the app reads them with <code>fhir.kept()</code>.</li>
+</ul></div></div>
+<div class="row"><div>Limits</div><div><ul>
+<li>It is read-only: no create, update or delete.</li>
+<li>The device does not sign people in or issue tokens; the hospital&rsquo;s server does. A token cannot be limited to one patient.</li>
+<li>A record the sender left incomplete is served without the US Core profile claim.</li>
+<li>Searches take a short, fixed list of parameters; any other is refused.</li>
+<li>Remote clients get no notifications (FHIR Subscriptions).</li>
+</ul></div></div>
+<div class="row"><div>Tested so far</div><div><ul>
+<li>The HL7 validator finds no errors in the patient resources against US Core 6.1.0.</li>
+<li>In nine groups of the Inferno US Core tests, 57 required tests pass. The 4 that do not are <a href="{R}tools/fhir_check/inferno_known.json">listed with reasons</a>. Both checks use synthetic data on a development computer.</li>
+<li>Access tokens and change notices ran in QEMU. Tokens from a Keycloak server were checked on a development computer, not yet with a hospital&rsquo;s server.</li>
+<li>Paging, sorting and <code>_include</code> are host-tested only.</li>
+<li>The capability statement declares a US Core 6.1.0 server. That is our own declaration, not a certification.</li>
+</ul></div></div>
+</div>
+
+<h3 id="listener-hl7">HL7 v2 over MLLP</h3>
+<div class="spec">
+<div class="row"><div>What it does</div><div><ul>
+<li>Processes admissions and transfers (ADT A01&ndash;A04, A06&ndash;A08, A11&ndash;A13), orders (ORM, OML, OMG, OMI) and results (ORU), and answers AA, AE or AR.</li>
+<li>Keeps a bed census and the recent orders and results in memory. A signed-in clinician can read them on the device console.</li>
+<li>Keeps a repeated message only once, and answers messages sent back to back in order.</li>
+<li>Hands messages of any type to your app with <code>mllp.open()</code>. The built-in processing then steps aside.</li>
+</ul></div></div>
+<div class="row"><div>Limits</div><div><ul>
+<li>Without an app attached, any other message type is answered AA with the text &ldquo;Message type not processed&rdquo; and is not kept.</li>
+<li>It holds 256 census places, 256 orders and 1024 results. When a list is full, the oldest entry goes. Nothing is stored across a restart.</li>
+<li>A message over 4 MB, or with more than 256 result values or 64 orders, is refused with AR.</li>
+<li>Nothing is forwarded to other systems. They can only read the kept records, over FHIR or the worklist, when remote reads are on.</li>
+</ul></div></div>
+<div class="row"><div>Tested so far</div><div><p>Every message type listed above ran in QEMU.</p></div></div>
+</div>
+
+<h3 id="listener-dicom">DICOM</h3>
+<div class="spec">
+<div class="row"><div>What it does</div><div><ul>
+<li>Stores 81 object classes with C-STORE, as Part 10 files: images (CT, MR, ultrasound, X-ray, mammography, PET, endoscopy, whole-slide microscopy and more), structured reports, PDF and CDA documents, waveforms such as ECG, and radiotherapy objects. C-ECHO is answered too.</li>
+<li>Accepts uncompressed, JPEG Baseline, lossless JPEG, RLE, JPEG-LS and JPEG 2000 objects.</li>
+<li>Lets clients search with Study Root C-FIND and fetch objects with C-GET, exactly as they arrived.</li>
+<li>Answers Modality Worklist queries from the HL7 orders it holds.</li>
+<li>Shows next to the order whether an exam was started, completed or discontinued (MPPS).</li>
+<li>Tells your app about each stored object with <code>dicom.open()</code>; the app can then open the file.</li>
+</ul></div></div>
+<div class="row"><div>Limits</div><div><ul>
+<li>No video, presentation states or segmentations.</li>
+<li>Reports, waveforms and radiotherapy objects are kept and returned, not interpreted: your app reads the file. JPEG-LS and JPEG 2000 images are not decoded.</li>
+<li>No C-MOVE and no format conversion: an object is sent only in the format it was stored in.</li>
+<li>A client with the query grant can search everything stored, not only its own objects.</li>
+<li>Free space limits the size of an object, and 1/16 of the volume always stays free. The number of matches is not limited.</li>
+<li>An order that names no modality or station never matches a worklist query that filters on one.</li>
+<li>Exam reports never change the order, and are gone after a restart.</li>
+</ul></div></div>
+<div class="row"><div>Tested so far</div><div><ul>
+<li>C-ECHO, C-STORE, C-FIND, C-GET, the worklist and exam reports ran in QEMU against the pynetdicom toolkit. The largest object stored was 2.1 GiB.</li>
+<li>Image decoding is host-tested only.</li>
+<li>It has not met a modality or a PACS yet.</li>
+</ul></div></div>
+</div>
+
+<h3 id="listener-11073">ISO/IEEE 11073-20601</h3>
+<div class="spec">
+<div class="row"><div>What it does</div><div><ul>
+<li>Acts as the manager: association, configuration, event reports and release.</li>
+<li>Decodes measurements from the standard pulse oximeter, blood pressure, thermometer, scale and glucose configurations, and from extended configurations a device describes itself.</li>
+<li>Keeps the most recent measurements in memory for a signed-in clinician.</li>
+<li>Hands incoming messages to your app with <code>ieee11073.open()</code>.</li>
+</ul></div></div>
+<div class="row"><div>Limits</div><div><ul>
+<li>It runs over TLS on TCP, which is not a standard 11073 transport, so a device needs a TLS bridge. There is no Bluetooth HDP and no USB PHDC data path.</li>
+<li>An extended configuration is kept only for the connection that reported it, and only when every numeric object in it can be decoded.</li>
+<li>It holds 32 measurements for each of 8 devices, for 24 hours. Nothing is stored across a restart.</li>
+</ul></div></div>
+<div class="row"><div>Tested so far</div><div><p>The project&rsquo;s own compact report ran in QEMU. The standard and extended report formats are host-tested only. Not yet tried with a real device.</p></div></div>
+</div>
+
 <h3 id="hospital-servers">Reading from a hospital&rsquo;s servers</h3>
 <p>The device can also ask. An administrator enters a hospital&rsquo;s FHIR R4 or HL7 v2 server at the device console with the fingerprint of its certificate or its CA, has the device&rsquo;s public key registered there, and switches reading on; it is off by default. A signed-in clinician or a Python script can then look up patients, encounters, observations and orders over FHIR, with a SMART Backend Services sign-in, or find a patient over HL7 v2 (IHE PDQ) with mutual TLS.</p>
 <p>It is read-only, and the agent has no access. An answer that contains another patient is refused whole. Every request leaves a row in the audit log, without names or values. These connections use TLS 1.3 and offer the post-quantum key exchange first, but accept classical certificates and key exchange, because most hospital servers have nothing else. Tested on the host and in QEMU against test servers from the repository, not yet against a hospital system or on a board. Servers that offer only TLS 1.2, or that accept only client certificates they issued themselves, do not work yet. <a href="{R}docs/development/medical-remote.md">How to set up a server</a></p>
-<h3>Your own code on the messages</h3>
-<p>Your own code can handle the messages. When an administrator switches script access on (it is off by default), a Python script on the device takes whole messages from the MLLP, DICOM and 11073 listeners with <code>mllp.open()</code>, <code>dicom.open()</code> and <code>ieee11073.open()</code>, while the kernel keeps the listener, the mutual TLS, the framing and the replies. While a script is attached, MLLP holds the acknowledgement until the script takes the message: after 5 seconds the sender gets AE "Receiver busy", and a message over 1 MiB gets AR "Message too large". The built-in HL7 processing steps aside while a script is attached. <code>fhir.open()</code> takes nothing from a listener: it only says which kept records changed, by type and id.</p>
-<p>Source of truth: <a href="{R}docs/PRODUCTION_READINESS.md">PRODUCTION_READINESS.md</a> and the <a href="{R}docs/medical-protocols.md">medical protocol guide</a>.</p>
+<h3 id="listener-apps">Your own code on the messages</h3>
+<p>With script access on, a Python app takes whole messages while the kernel keeps the listener, the mutual TLS, the framing and the replies.</p>
+<ul>
+<li><strong>HL7 senders wait for your app.</strong> The acknowledgement is held until the app takes the message. After 5 seconds the sender gets AE &ldquo;Receiver busy&rdquo;; a message over 1 MiB gets AR &ldquo;Message too large&rdquo;.</li>
+<li><strong><code>fhir.open()</code> takes nothing from a listener.</strong> It says which kept records changed, by type and id. While another app holds <code>mllp.open()</code>, the device keeps no HL7 records, so there are no notices about them.</li>
+</ul>
+<p>Read more: the <a href="{R}docs/development/medical-listeners.md">medical listeners guide</a> for setup and examples, the <a href="{R}docs/medical-protocols.md">medical protocol guide</a> and <a href="{R}docs/PRODUCTION_READINESS.md">PRODUCTION_READINESS.md</a>.</p>
 </section>
 
 <section id="listener-examples">
