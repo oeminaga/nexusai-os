@@ -359,6 +359,13 @@ pub struct TcpConn {
     /// The address the peer reached us on (our own, or the redundancy
     /// group's service address while this member owns it); `[0; 4]` = ours.
     local_ip: [u8; 4],
+    /// Which accepted connection this is.  A slot can close and be taken by
+    /// the next client between two polls of a listener, which then sees
+    /// `Established` both times: a listener keeps this number with its
+    /// session and drops the session when it changed.  Without that the old
+    /// TLS session answered the new client, whose handshake failed (medical
+    /// e2e, 2026-12-22).
+    pub accepted: u32,
     last_policy_generation: u32,
     remote_mac: [u8; 6],
 
@@ -406,6 +413,12 @@ pub struct TcpConn {
 }
 
 impl TcpConn {
+    /// Still the open connection a listener accepted as number `accepted`?
+    #[must_use]
+    pub fn is_live(&self, accepted: u32) -> bool {
+        self.state == TcpState::Established && self.accepted == accepted
+    }
+
     pub const fn empty() -> Self {
         Self {
             state: TcpState::Closed,
@@ -413,6 +426,7 @@ impl TcpConn {
             remote_port: 0,
             local_port: 0,
             local_ip: [0; 4],
+            accepted: 0,
             last_policy_generation: 0,
             remote_mac: [0; 6],
             snd_iss: 0,
@@ -454,6 +468,7 @@ impl TcpConn {
             remote_port,
             local_port,
             local_ip,
+            accepted,
             last_policy_generation,
             remote_mac,
             snd_iss,
@@ -484,6 +499,7 @@ impl TcpConn {
         *remote_port = 0;
         *local_port = 0;
         *local_ip = [0; 4];
+        *accepted = 0;
         *last_policy_generation = 0;
         *remote_mac = [0; 6];
         *snd_iss = 0;
@@ -2269,8 +2285,10 @@ fn handle_tcp(
         crate::kernel::rng::getrandom(&mut isn_bytes);
         let iss = u32::from_be_bytes(isn_bytes);
 
+        let accepted = server.conn_counter;
         let c = &mut server.conns[idx];
         c.state = TcpState::SynRcvd;
+        c.accepted = accepted;
         c.remote_ip = src_ip;
         c.remote_port = src_port;
         c.local_port = server.listen_port;

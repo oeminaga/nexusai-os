@@ -184,6 +184,8 @@ static RECORDS: spin::Mutex<hl7_store::Store> = spin::Mutex::new(hl7_store::Stor
 
 struct MllpConn {
     active: bool,
+    /// `net::TcpConn::accepted` of the connection this session is for.
+    tcp_serial: u32,
     conn_idx: usize,
     tls: tls::TlsSession,
     session: session::SessionBinding,
@@ -208,6 +210,7 @@ impl MllpConn {
         Self {
             active: false,
             conn_idx: 0,
+            tcp_serial: 0,
             tls: tls::TlsSession::empty(),
             session: session::SessionBinding::new(),
             decoder: mllp::MllpDecoder::new(),
@@ -425,6 +428,7 @@ pub fn poll() {
 
             s.conns[slot].active = true;
             s.conns[slot].conn_idx = tcp_idx;
+            s.conns[slot].tcp_serial = s.server.conns[tcp_idx].accepted;
             s.conns[slot].src_ip = peer_ip;
             s.conns[slot].tls.reset();
 
@@ -454,7 +458,7 @@ unsafe fn service_conn(s: &mut MllpdServerState, ci: usize) {
     let tcp_idx = s.conns[ci].conn_idx;
 
     // TCP session gone (FIN/RST or layer-3 teardown)?
-    if s.server.conns[tcp_idx].state != net::TcpState::Established {
+    if !s.server.conns[tcp_idx].is_live(s.conns[ci].tcp_serial) {
         s.conns[ci].reset();
         return;
     }

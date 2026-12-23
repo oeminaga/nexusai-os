@@ -148,6 +148,8 @@ pub const AUTH_THROTTLE_SNAPSHOT_CAP: usize = AUTH_THROTTLE_SLOTS;
 
 struct Session {
     active: bool,
+    /// `net::TcpConn::accepted` of the connection this session is for.
+    tcp_serial: u32,
     conn_idx: usize,
     runner: Runner<'static, Server>,
     hostkey: Option<SignKey>,
@@ -417,6 +419,7 @@ fn init_sessions() -> Result<alloc::boxed::Box<[Session; MAX_SESSIONS]>, &'stati
         sessions.push(Session {
             active: false,
             conn_idx: 0,
+            tcp_serial: 0,
             runner,
             hostkey: None,
             shell: cli::RemoteSession::new(),
@@ -1168,6 +1171,7 @@ fn poll_inner(mode: SshdMode) {
         sess.close_after_flush = false;
         sess.active = true;
         sess.conn_idx = ci;
+        sess.tcp_serial = s.server.conns[ci].accepted;
         sess.shell = cli::RemoteSession::new();
         sess.tcp_rx_buf.clear();
         sess.line_buf.clear();
@@ -1211,6 +1215,14 @@ fn poll_inner(mode: SshdMode) {
         }
 
         let ci = sess.conn_idx;
+        if s.server.conns[ci].accepted != sess.tcp_serial {
+            // The slot is the next client's: end the session, not them.
+            if let Some(tok) = sess.session_token.take() {
+                crate::kernel::auth::session::SESSION_TABLE.revoke(&tok);
+            }
+            sess.active = false;
+            continue;
+        }
         let now_s = monotonic_seconds();
         let verdict = session_deadline::session_verdict(
             now_s,

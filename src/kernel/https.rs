@@ -273,6 +273,8 @@ const MAX_ROUTES: usize = 48;
 
 struct HttpsConn {
     active: bool,
+    /// `net::TcpConn::accepted` of the connection this session is for.
+    tcp_serial: u32,
     conn_idx: usize,
     tls: tls::TlsSession,
     session: session::SessionBinding,
@@ -324,6 +326,7 @@ impl HttpsConn {
         Self {
             active: false,
             conn_idx: 0,
+            tcp_serial: 0,
             tls: tls::TlsSession::empty_with_alpn(
                 crate::kernel::tls_hello_ext::ALPN_HTTPS_LISTENER,
             ),
@@ -593,6 +596,7 @@ pub fn poll() {
 
             s.conns[https_idx].active = true;
             s.conns[https_idx].conn_idx = tcp_idx;
+            s.conns[https_idx].tcp_serial = s.server.conns[tcp_idx].accepted;
             s.conns[https_idx].src_ip = peer_ip;
             s.conns[https_idx].tls.reset();
 
@@ -615,7 +619,7 @@ pub fn poll() {
             let tcp_idx = s.conns[https_idx].conn_idx;
             let tcp_conn = &mut s.server.conns[tcp_idx];
 
-            if tcp_conn.state != net::TcpState::Established {
+            if !tcp_conn.is_live(s.conns[https_idx].tcp_serial) {
                 s.conns[https_idx].reset();
                 continue;
             }

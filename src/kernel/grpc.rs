@@ -423,6 +423,8 @@ const MAX_SERVICES: usize = 16;
 
 pub(crate) struct GrpcConn {
     active: bool,
+    /// `net::TcpConn::accepted` of the connection this session is for.
+    tcp_serial: u32,
     conn_idx: usize, // Index into net::TcpServer.conns
     tls: tls::TlsSession,
     session: session::SessionBinding,
@@ -456,6 +458,7 @@ impl GrpcConn {
         Self {
             active: false,
             conn_idx: 0,
+            tcp_serial: 0,
             tls: tls::TlsSession::empty_with_alpn(crate::kernel::tls_hello_ext::ALPN_GRPC_LISTENER),
             session: session::SessionBinding::new(),
             h2: http2::Http2Connection::new(),
@@ -696,6 +699,7 @@ pub fn poll() {
         };
 
         g.conns[slot].reset(ci);
+        g.conns[slot].tcp_serial = g.server.conns[ci].accepted;
         g.total_conns += 1;
         audit_log(g, AuditEvent::ConnectionEstablished, slot as u8, 0);
 
@@ -715,7 +719,7 @@ pub fn poll() {
         let ci = g.conns[gi].conn_idx;
 
         // Check connection liveness
-        if !g.server.conns[ci].is_alive() {
+        if !g.server.conns[ci].is_alive() || g.server.conns[ci].accepted != g.conns[gi].tcp_serial {
             audit_log(g, AuditEvent::ConnectionClosed, gi as u8, 0);
             g.conns[gi].active = false;
             continue;

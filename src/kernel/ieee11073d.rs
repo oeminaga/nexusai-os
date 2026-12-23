@@ -160,6 +160,8 @@ const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
 
 struct Ieee11073Conn {
     active: bool,
+    /// `net::TcpConn::accepted` of the connection this session is for.
+    tcp_serial: u32,
     conn_idx: usize,
     tls: tls::TlsSession,
     session: session::SessionBinding,
@@ -192,6 +194,7 @@ impl Ieee11073Conn {
         Self {
             active: false,
             conn_idx: 0,
+            tcp_serial: 0,
             tls: tls::TlsSession::empty(),
             session: session::SessionBinding::new(),
             idle_polls: 0,
@@ -439,6 +442,7 @@ pub fn poll() {
 
             s.conns[slot].active = true;
             s.conns[slot].conn_idx = tcp_idx;
+            s.conns[slot].tcp_serial = s.server.conns[tcp_idx].accepted;
             s.conns[slot].src_ip = peer_ip;
             s.conns[slot].tls.reset();
 
@@ -468,7 +472,7 @@ unsafe fn service_conn(s: &mut Ieee11073ServerState, ci: usize) {
     let tcp_idx = s.conns[ci].conn_idx;
 
     // TCP session gone (FIN/RST or layer-3 teardown)?
-    if s.server.conns[tcp_idx].state != net::TcpState::Established {
+    if !s.server.conns[tcp_idx].is_live(s.conns[ci].tcp_serial) {
         s.conns[ci].reset();
         return;
     }
