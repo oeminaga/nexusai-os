@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "edgebench"))
@@ -56,6 +57,40 @@ def parser_tests() -> None:
     assert "snapshot=on" in extra[-1]
 
 
+def agent_run_tests() -> None:
+    line = "agent: plan bench run complete 1/2 not-planned 0 aborted 0"
+    assert edge.run_complete(line) == (1, 2)
+    assert edge.run_complete("no verdict") == (0, 1)
+
+    class Bench(edge.Edgebench):
+        def run(self, con, line, timeout=60):
+            return "agent:   run -> ran (steps ok 2)\nagent: plan bench run complete 1/1 x", 5.0
+
+    config = {"agent": {"full_plan_sweep": False, "run_indices": [3]}}
+    rows = Bench(None, config).agent(None, {"id": "planner"})
+    assert [(row["type"], row["complete"], row["total"], row["verdict"]) for row in rows] == [
+        ("agent_run", 1, 1, "ran")
+    ]
+
+
+def pack_location_tests() -> None:
+    model = {"id": "primary", "lba": 8, "other_lbas": [32]}
+    with tempfile.TemporaryDirectory() as folder:
+        disk = pathlib.Path(folder) / "disk.img"
+        for lba in (8, 32):
+            image = bytearray(64 * 512)
+            image[lba * 512:lba * 512 + 12] = b"NXLLMPK1BLOB"
+            disk.write_bytes(image)
+            assert edge.pack_lba(disk, model) == lba
+        disk.write_bytes(bytes(64 * 512))
+        try:
+            edge.pack_lba(disk, model)
+        except RuntimeError as error:
+            assert "no model pack for primary" in str(error)
+        else:
+            raise AssertionError("an image without the pack was accepted")
+
+
 def evidence_tests() -> None:
     config = json.loads((ROOT / "tools" / "edgebench" / "benchmark.json").read_text())
     assert config["board_verified"] is False
@@ -94,6 +129,8 @@ def evidence_tests() -> None:
 def main() -> None:
     metric_tests()
     parser_tests()
+    agent_run_tests()
+    pack_location_tests()
     evidence_tests()
     print("PASS: test_edgebench")
 

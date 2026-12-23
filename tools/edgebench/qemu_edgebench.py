@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools" / "qemu_harness"))
 from harness import QemuConsole, qemu_virt_argv
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+BLOB_MAGIC = b"NXLLMPK1BLOB"  # tools/append_pack_to_image.py
 
 
 def sha256(path: pathlib.Path) -> str:
@@ -42,6 +43,27 @@ def answer_text(output: str) -> str:
 def number(pattern: str, output: str, default=None):
     match = re.search(pattern, output, re.DOTALL)
     return match.group(1) if match else default
+
+
+def run_complete(output: str) -> tuple[int, int]:
+    """(complete, total) of `agent plan bench <n> run`; (0, 1) without a verdict line."""
+    match = re.search(r"agent: plan bench run complete (\d+)/(\d+)", output)
+    return (int(match.group(1)), int(match.group(2))) if match else (0, 1)
+
+
+def pack_lba(disk: pathlib.Path, model: dict) -> int:
+    """The LBA that really holds the model's pack.
+
+    Two recipes write .state/llm-preloaded-encrypted.img: prepare-llm-real-image
+    puts the primary at 65535, gen_kv_seed_mac.sh at the board's 262144.
+    """
+    lbas = [model["lba"], *model.get("other_lbas", [])]
+    with disk.open("rb") as image:
+        for lba in lbas:
+            image.seek(lba * 512)
+            if image.read(len(BLOB_MAGIC)) == BLOB_MAGIC:
+                return lba
+    raise RuntimeError(f"no model pack for {model['id']} in {disk} at LBA {lbas}")
 
 
 def qemu_configuration(disk: pathlib.Path, accel: str) -> tuple[list[str], list[str]]:
@@ -179,11 +201,11 @@ class Edgebench:
         for index in self.config["agent"]["run_indices"]:
             try:
                 output, latency = self.run(con, f"agent plan bench {index} run", timeout=timeout)
-                complete = number(r"agent: plan bench run complete (\d+)/(\d+)", output)
+                complete, total = run_complete(output)
                 rows.append({
                     "type": "agent_run", "model": model["id"], "task_id": str(index),
-                    "complete": int(complete.group(1)) if complete else 0,
-                    "total": int(complete.group(2)) if complete else 1,
+                    "complete": complete,
+                    "total": total,
                     "verdict": number(r"agent:   run -> ([^ (]+)", output),
                     "console_latency_ms": latency,
                 })
@@ -199,6 +221,8 @@ class Edgebench:
             raise ValueError("no configured models selected")
         accel = os.environ.get("EDGEBENCH_ACCEL", "hvf")
         for model in models:
+            model["lba"] = pack_lba(self.args.disk, model)
+        for model in models:
             log_path = pathlib.Path(self.args.log)
             model_log = str(log_path.with_name(f"{log_path.stem}-{model['id']}{log_path.suffix}"))
             try:
@@ -209,7 +233,7 @@ class Edgebench:
                     con.boot(timeout=600)
                     self.run(con, "llm enable")
                     self.run(con, "llm mode interactive")
-                    for registered in self.config["models"]:
+                    for registered in models:
                         self.run(con, f"llm model register {registered['slot']} disk-blob:{registered['lba']} small")
                     self.open_model(con, model)
                     for task in self.config["quality_tasks"]:

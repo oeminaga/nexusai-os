@@ -2,7 +2,7 @@
   "schema": "edgebench-v1",
   "description": "Real NexusAI LLM and agent benchmarks on an isolated QEMU edge image",
   "models": [
-    {"id": "primary", "slot": 0, "lba": 65535, "role": "Qwen2.5-1.5B-Instruct INT4 primary"},
+    {"id": "primary", "slot": 0, "lba": 65535, "other_lbas": [262144], "role": "Qwen2.5-1.5B-Instruct INT4 primary"},
     {"id": "planner", "slot": 1, "lba": 6291456, "role": "Qwen2.5-0.5B-Instruct INT4 planner"}
   ],
   "quality_tasks": [

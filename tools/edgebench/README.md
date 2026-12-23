@@ -37,6 +37,10 @@ MODELS=primary bash tools/edgebench/run_edgebench.sh
 MODELS=planner bash tools/edgebench/run_edgebench.sh
 ```
 
+The primary pack is looked up in the image: LBA 65535 (`make prepare-llm-real-image`) or
+262144 (the board layout `tools/gen_kv_seed_mac.sh` writes into the same file). An image
+with neither stops the run with `no model pack for primary`.
+
 Requirements:
 
 - macOS with QEMU/HVF (`qemu-system-aarch64`); `EDGEBENCH_ACCEL=tcg` is a slower fallback;
