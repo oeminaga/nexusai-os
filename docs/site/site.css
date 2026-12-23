@@ -176,6 +176,11 @@ footer .fine { border-top: 1px solid var(--line); padding-top: 1rem; font-size: 
 @media (min-width: 62rem) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .stats li { max-width: none; background: var(--panel); padding: 1rem 1.1rem; color: var(--muted); font-size: .95rem; line-height: 1.45; }
 .stats strong { display: block; font: 600 2.1rem/1.1 var(--serif); color: var(--ink); font-variant-numeric: tabular-nums; margin-bottom: .3rem; }
+.stats b { display: block; color: var(--ink); font-size: 1.05rem; font-weight: 650; line-height: 1.3; margin-bottom: .25rem; }
+.stats .loc { grid-column: 1 / -1; display: grid; gap: .5rem 1.5rem; font-size: .88rem; }
+@media (min-width: 40rem) { .stats .loc { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 62rem) { .stats .loc { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.stats .loc strong { font-size: 1.25rem; margin-bottom: .1rem; }
 
 /* features by maturity: one stacked bar.  Segment colours are a validated
    categorical set (dataviz validator, light and dark surface); the key under

@@ -10,7 +10,7 @@
 <meta property="og:title" content="NexusAI OS">
 <meta property="og:description" content="AI Operating System for Medical Devices and Edge AI. Open source.">
 <link rel="icon" href="logo-mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="site.css?v=415d835911">
+<link rel="stylesheet" href="site.css?v=552b411da1">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -49,15 +49,13 @@
 <nav class="toc" aria-label="On this page"><a href="#inside">What is inside</a> <a href="#architecture">Architecture</a> <a href="#live-video">Live video</a> <a href="#speed">Speed</a> <a href="#watch">Videos</a> <a href="#makers">Device makers</a> <a href="#patient-data">Patient data</a> <a href="#new">What&rsquo;s new</a> <a href="#boards">Boards</a> <a href="#open-source">Community</a> <a href="#join">Join</a></nav>
 
 <ul class="stats" aria-label="NexusAI OS in numbers">
-<li><strong>1</strong> kernel binary: network stack, TLS, SSH and filesystem included</li>
-<li><strong>100</strong> ready-made medical screens</li>
-<li><strong>4</strong> medical protocol listeners over mutual TLS</li>
-<li><strong>PQC</strong> post-quantum encryption on by default in TLS 1.3 and SSH: ML-KEM-768 key exchange with ML-DSA-65 signatures</li>
-<li><strong>Tuned</strong> for each board we support: AI speed depends on the hardware, so we commit to optimizing for each one, and we use AI to help do it. On an RK3588 board, Qwen2.5 1.5B writes 19.2 tokens per second</li>
-<li><strong>627k</strong> lines of Rust and assembly in the kernel and its crates, written from scratch</li>
-<li><strong>1,006k</strong> lines of source in all, with host tools and tests (Rust, Python, C)</li>
-<li><strong>162k</strong> lines of tests</li>
-<li><strong>201k</strong> lines of documentation</li>
+<li><strong>1</strong> <b>kernel binary to build and boot</b> <span>Network stack, TLS, SSH and filesystem are all inside it.</span></li>
+<li><strong>0</strong> <b>cloud calls needed</b> <span>Language, vision and speech models run on the board itself.</span></li>
+<li><strong>100</strong> <b>medical screens, ready to open</b> <span>Start from a working monitor layout instead of a blank window.</span></li>
+<li><strong>4</strong> <b>medical protocols built in</b> <span>FHIR, HL7, DICOM and IEEE 11073 listeners, all over mutual TLS.</span></li>
+<li><strong>PQC</strong> <b>post-quantum encryption by default</b> <span>TLS 1.3 and SSH use ML-KEM-768 key exchange and ML-DSA-65 signatures.</span></li>
+<li><strong>Tuned</strong> <b>for every board we support</b> <span>AI speed depends on the hardware, so we promise to optimize for each board, and we use AI to do it.</span></li>
+<li class="loc"><span><strong>627k</strong> lines of kernel Rust and assembly, written from scratch</span> <span><strong>162k</strong> lines of tests</span> <span><strong>201k</strong> lines of documentation</span> <span><strong>1,006k</strong> lines of source in all, with tools and tests</span></li>
 </ul>
 
 <section id="inside">
