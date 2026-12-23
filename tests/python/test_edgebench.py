@@ -51,6 +51,15 @@ def parser_tests() -> None:
     assert planner["family"] == "qwen25-0.5b"
     assert planner["pack_kb"] == planner["resident_kb"] == 380 * 1024
     assert edge.answer_text("console: working\nParis is the capital.\nllm: done") == "Paris is the capital."
+    # As QemuConsole.run returns it: \r and escape codes already dropped.
+    for progress in ("prefill 5/15 tok    [>=<   ]  (^C)",
+                     "prefill 1/15 tok    [>=<   ]  (^C)console: waiting for local llm"
+                     "    [ >=<  ]  (Ctrl-C to cancel)"):
+        assert edge.answer_text(
+            f"llm: streaming\n\nconsole: waiting for local llm - {progress}"
+            "DNA stands for Deoxyribonucleic acid.\n\nllm: prefill tokens=10\n"
+        ) == "DNA stands for Deoxyribonucleic acid."
+    assert edge.answer_text("console: waiting for local llm [>=<   ]  (^C)\nllm: done") == ""
     cpu_args, extra = edge.qemu_configuration(pathlib.Path("model.img"), "hvf")
     assert cpu_args == ["-cpu", "host"]
     assert extra[:2] == ["-accel", "hvf"]

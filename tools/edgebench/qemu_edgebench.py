@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools" / "qemu_harness"))
 from harness import QemuConsole, qemu_virt_argv
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+PROGRESS_END = re.compile(r"\((?:\^C|Ctrl-C to cancel)\)")
 BLOB_MAGIC = b"NXLLMPK1BLOB"  # tools/append_pack_to_image.py
 
 
@@ -32,8 +33,10 @@ def answer_text(output: str) -> str:
     skip = ("console:", "llm:", "root@", "prompt cache:", "nexusai", "npu:")
     keep = []
     for line in ANSI.sub("", output).replace("\r", "").splitlines():
-        if "(Ctrl-C to cancel)" in line:
-            line = line.rsplit("(Ctrl-C to cancel)", 1)[1]
+        # QemuConsole drops the \r and erase codes of the progress line, so the
+        # answer that replaced it on the screen follows its last cancel hint.
+        if line.startswith("console:"):
+            line = PROGRESS_END.split(line)[-1]
         line = line.strip()
         if line and not line.startswith(skip) and not line.endswith("?"):
             keep.append(line)
