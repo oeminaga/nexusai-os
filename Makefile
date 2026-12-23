@@ -4687,7 +4687,7 @@ test-voice-python: ## QEMU: the `voice` Python module imports, cuts text into pi
 	@$(PYTHON) tools/qemu_harness/run_scenario.py voice_python --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/voice-python-serial.log
 
 test-display-python: ## QEMU: `display` module (size, mode generation, HDMI refusals) and camera fit/follow/direct/source/stream/imshow(fit=) from Python
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -4844,7 +4844,7 @@ test-interaction-log: ## QEMU: interaction log (LOG-007) - ssh/dhcp flows, faile
 .PHONY: test-fs-check
 test-fs-check: ## QEMU: fs check / fs repair - clean scan, a log record damaged under a mounted volume is found and rewritten, the repaired volume mounts, unrepaired damage degrades and is left untouched; fault-injection build; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
@@ -4955,7 +4955,7 @@ test-nxui: ## QEMU: NXUI window end to end — typed form appends a JSON record,
 	@$(PYTHON) tools/qemu_harness/run_scenario.py nxui --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/nxui-serial.log
 
 test-nxui-overlay: ## QEMU: a drawing over a live camera picture - `camera src=live` shows the open camera, app.overlay tints/outlines it, removed, bad shapes refused; not in test-qemu-ci
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5091,7 +5091,7 @@ test-rattle-prove: ## host: the example peak, tally and a new project get a verd
 test-rattle-app: ## QEMU: a Rattle program in the Wasm app sandbox - arguments, exit status, panic, stack overflow, stdin, Ctrl-C, time limit; boot 2: signed manifest, files, changed module refused; needs Docker, not in test-qemu-ci
 	@$(MAKE) --no-print-directory rattle-examples
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=wasm-apps DISPLAY_FEATURES=display-virtio-gpu >/dev/null
@@ -5154,7 +5154,7 @@ test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (
 test-vendor-image: ## QEMU: the example vendor file's name, embedded app and startup app; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import sys; sys.path.insert(0, 'tools'); import vendor_image as v; v.prepare(v.load(v.EXAMPLE / 'vendor.yaml'), v.ROOT / '.state/vendor/acme')"
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_BRANDING_FILE=$(CURDIR)/.state/vendor/acme/branding.yaml \
 	NEXUSAI_VENDOR_APPS_DIR=$(CURDIR)/.state/vendor/acme/apps NEXUSAI_STARTUP_APP=acme-welcome \
@@ -5182,7 +5182,7 @@ test-lab-no-mfa: ## QEMU: lab-only lab-no-mfa build — boot warning, admin conf
 .PHONY: test-bt
 test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - off at boot, Admin switch, agent refusals, scan, connect, GATT listing, numeric-comparison pairing typed at the console, protected read, notification, forget, audit rows; no radio; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_BT_SIM_IO=1 \
@@ -6014,7 +6014,7 @@ test-llm-qwen3: ## QEMU/HVF: real Qwen3-4B-Instruct-2507 load, right answer, gre
 	# FDT pointer is lost and the fallback heap is 3976 MB, which cannot
 	# hold the 2913 MiB pack resident beside its workspace (2026-12-19).
 	@mkdir -p $(STATE_DIR)
-	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_RAM_GB=12 \
@@ -7133,7 +7133,7 @@ image-orangepi-5b: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-a
 # checked against the 5 Plus schematic.  Kernel-only, board-unverified.
 NEXUSAI_5PLUS_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5plus.img
 image-orangepi-5-plus-skel: check-skeleton-vb-inputs build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus SD image on the own skeleton boot chain (kernel only)
-	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	  $(MAKE) kernel-bin BOARD_FEATURE=board-orangepi-5-plus
@@ -7188,7 +7188,7 @@ NEXUSAI_5PLUS_FIT_IMG := $(STATE_DIR)/rk3588-boot/nexusai-5plus-fit.img
 ORANGEPI5_PLUS_RAM_GB ?= 32
 .PHONY: image-orangepi-5-plus-fit
 image-orangepi-5-plus-fit: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus kernel-only SD card, dual boot through the vendor SPL (`make flash BOARD=orangepi-5-plus MODELS=0`)
-	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f .state/rtw89/rtw8852b_fw-2.bin ] || $(MAKE) --no-print-directory stage-rtw8852b-fw \
 	  || echo "image-orangepi-5-plus-fit: WARNING Wi-Fi firmware not staged (offline?) - the RTL8852BE will not come up"
 	$(IMAGE_FS_KEY_ENV) \
@@ -7228,7 +7228,7 @@ ORANGEPI5_PLUS_QWEN3_ENV = $(if $(QWEN3_SLOT_PACK),NEXUSAI_LLM_QWEN3_BLOB_LBA=$(
 .PHONY: image-orangepi-5-plus-full
 image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi 5 Plus SD card with the 5B's models (what `make flash BOARD=orangepi-5-plus` writes)
 	@$(MAKE) --no-print-directory check-full-model-packs FULL_PACK_TAG=image-orangepi-5-plus-full
-	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "from pathlib import Path; import os; p=Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@[ -f .state/rtw89/rtw8852b_fw-2.bin ] || $(MAKE) --no-print-directory stage-rtw8852b-fw \
 	  || echo "image-orangepi-5-plus-full: WARNING Wi-Fi firmware not staged (offline?) - the RTL8852BE will not come up"
 	@[ "$(BT)" = "0" ] || [ -f .state/rtl_bt/rtl8852bu_fw.bin ] || $(MAKE) --no-print-directory stage-rtl8852bu-fw \
