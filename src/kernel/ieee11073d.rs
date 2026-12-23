@@ -141,10 +141,20 @@ const IDLE_TIMEOUT_POLLS: u32 = 3000;
 
 /// Hard cap on the per-conn TCP→APDU reassembly buffer: one maximal APDU.
 /// The 20601 length field is u16, so 4 + 65535 bytes is the largest legal
-/// frame; TLS rx_buf is 4096 B, so APDUs arrive incrementally and reassembly
-/// is streaming across reads.  A peer that fills the cap without completing
-/// an APDU is a protocol violation / slow-loris and gets ABRT.
-const RX_BUF_CAP: usize = 4 + u16::MAX as usize;
+/// frame, plus one read chunk (2026-12-22): a chunk can hold the end of a
+/// maximal APDU and the start of the next, and without that room a
+/// conformant agent was aborted.  A peer that fills the cap without
+/// completing an APDU is a protocol violation / slow-loris and gets ABRT.
+const RX_BUF_CAP: usize = 4 + u16::MAX as usize + APP_READ_CHUNK;
+
+/// Plaintext bytes taken from the TLS session per read.
+const APP_READ_CHUNK: usize = 1024;
+
+/// Unread decrypted bytes above which TCP data is left in its ring
+/// (2026-12-22).  One more read plus one full record still fits under
+/// `tls::RX_HARD_CAP`; over that cap TLS ends the session with an alert, so
+/// a client that sent quickly lost its connection.
+const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
 
 // ── Per-Connection State ────────────────────────────────────────────────────
 
@@ -465,7 +475,7 @@ unsafe fn service_conn(s: &mut Ieee11073ServerState, ci: usize) {
 
     // ── RX pump: TCP → TLS record processor (feed_data reassembles records
     // across pops; see tls.rs note of 2026-09-13). ────────────────────────
-    while s.server.conns[tcp_idx].rx_available() > 0 {
+    while s.server.conns[tcp_idx].rx_available() > 0 && s.conns[ci].tls.rx_len <= RX_FEED_LIMIT {
         let mut buf = [0u8; 512];
         let n = s.server.conns[tcp_idx].rx_pop(&mut buf);
         if n > 0 {
@@ -628,25 +638,38 @@ unsafe fn service_conn(s: &mut Ieee11073ServerState, ci: usize) {
         && s.conns[ci].tls.client_cert_verified
         && !s.conns[ci].close_after_flush
     {
-        let mut app_buf = [0u8; 1024];
+        let mut app_buf = [0u8; APP_READ_CHUNK];
         // One dispatch pass even with nothing new: APDUs buffered during a
         // drain are waiting.
         let mut first = true;
         loop {
             let draining = !s.conns[ci].out.is_idle();
-            let want = med_chan::phd_rx_take(
-                s.conns[ci].rx_buf.len(),
-                RX_BUF_CAP,
-                app_buf.len(),
-                draining,
-            );
+            // Every reply is a TLS record in a fixed transmit buffer, and one
+            // that does not fit fails the session closed (2026-12-22: a long
+            // burst of small confirmed reports did).  Wait for the peer to
+            // take what is queued; the rest is served on a later poll.
+            if !draining && s.conns[ci].tls.tx_space() < CHAN_TX_RESERVE {
+                break;
+            }
+            // Buffered APDUs go first: the buffer may be full to its cap
+            // after a drain, and reading on top of it would be an overflow.
+            let pending_pass = first && !draining && !s.conns[ci].rx_buf.is_empty();
+            first = false;
+            let want = if pending_pass {
+                0
+            } else {
+                med_chan::phd_rx_take(
+                    s.conns[ci].rx_buf.len(),
+                    RX_BUF_CAP,
+                    app_buf.len(),
+                    draining,
+                )
+            };
             let n = if want == 0 {
                 0
             } else {
                 s.conns[ci].tls.read_app_data(&mut app_buf[..want])
             };
-            let pending_pass = first && !draining && !s.conns[ci].rx_buf.is_empty();
-            first = false;
             if n == 0 && !pending_pass {
                 break;
             }
@@ -678,6 +701,9 @@ unsafe fn service_conn(s: &mut Ieee11073ServerState, ci: usize) {
             // Extract and dispatch every complete APDU (self-delimiting
             // tag+length framing — several APDUs may share one TLS record).
             loop {
+                if s.conns[ci].tls.tx_space() < CHAN_TX_RESERVE {
+                    break;
+                }
                 // `map` to an owned (choice, consumed) so the rx_buf borrow
                 // ends before the drain below.
                 let frame = ieee11073::decode_apdu(&s.conns[ci].rx_buf)

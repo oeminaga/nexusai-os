@@ -235,6 +235,8 @@ pub struct Http2Stream {
     pub body: [u8; 4096],
     pub body_len: usize,
     pub body_complete: bool,
+    /// The client sent more than `body` holds; the request is refused.
+    pub body_overflow: bool,
 }
 
 impl Http2Stream {
@@ -253,6 +255,7 @@ impl Http2Stream {
             body: [0; 4096],
             body_len: 0,
             body_complete: false,
+            body_overflow: false,
         }
     }
 
@@ -266,6 +269,7 @@ impl Http2Stream {
         self.ct_len = 0;
         self.body_len = 0;
         self.body_complete = false;
+        self.body_overflow = false;
     }
 }
 
@@ -286,10 +290,16 @@ pub struct Http2Connection {
     pub streams: [Http2Stream; MAX_STREAMS],
     pub next_stream_id: u32, // server-initiated (even) — not used for gRPC
     pub last_client_stream: u32,
+    /// Bytes the client may still send on this connection.
     pub conn_window: i32,
-    // Reassembly buffer for incoming frames
-    pub rx_buf: [u8; 8192],
-    pub rx_len: usize,
+    /// Bytes this side may still send.  Separate since 2026-12-22: the
+    /// client's `WINDOW_UPDATE` used to raise `conn_window`, so the device
+    /// stopped granting new credit and a long connection stalled.
+    pub conn_send_window: i32,
+    /// Reassembly of incoming frames: at most one incomplete frame plus the
+    /// caller's chunk.  It was a fixed 8 KiB, but SETTINGS allow 16 KiB
+    /// frames, so a larger one never completed (2026-12-22).
+    pub rx_buf: Vec<u8>,
     // Output buffer for HTTP/2 frames
     pub tx_buf: [u8; 8192],
     pub tx_len: usize,
@@ -332,8 +342,8 @@ impl Http2Connection {
             next_stream_id: 2,
             last_client_stream: 0,
             conn_window: 65535,
-            rx_buf: [0; 8192],
-            rx_len: 0,
+            conn_send_window: 65535,
+            rx_buf: Vec::new(),
             tx_buf: [0; 8192],
             tx_len: 0,
             preface_sent: false,
@@ -378,24 +388,30 @@ impl Http2Connection {
 
     /// Feed decrypted data from TLS into HTTP/2. Returns list of completed request stream IDs.
     pub fn process_data(&mut self, data: &[u8]) -> Vec<u32> {
-        // Append to reassembly buffer
-        let space = self.rx_buf.len() - self.rx_len;
-        let n = data.len().min(space);
-        self.rx_buf[self.rx_len..self.rx_len + n].copy_from_slice(&data[..n]);
-        self.rx_len += n;
-
         let mut completed_streams = Vec::new();
+        if self.state == H2ConnState::GoAway {
+            // Nothing is parsed after GOAWAY; do not collect it either.
+            self.rx_buf.clear();
+            return completed_streams;
+        }
+
+        // Append to reassembly buffer.  Complete frames are taken out below,
+        // so it holds less than one maximal frame between calls.
+        if self.rx_buf.try_reserve(data.len()).is_err() {
+            self.send_goaway(Http2Error::InternalError);
+            return completed_streams;
+        }
+        self.rx_buf.extend_from_slice(data);
 
         loop {
             match self.state {
                 H2ConnState::AwaitPreface => {
-                    if self.rx_len < CLIENT_PREFACE_LEN {
+                    if self.rx_buf.len() < CLIENT_PREFACE_LEN {
                         break;
                     }
                     if &self.rx_buf[..CLIENT_PREFACE_LEN] == CLIENT_PREFACE {
                         // Consume preface
-                        self.rx_buf.copy_within(CLIENT_PREFACE_LEN..self.rx_len, 0);
-                        self.rx_len -= CLIENT_PREFACE_LEN;
+                        self.rx_buf.drain(..CLIENT_PREFACE_LEN);
                         self.state = H2ConnState::AwaitSettings;
                         self.send_server_preface();
                     } else {
@@ -404,20 +420,22 @@ impl Http2Connection {
                     }
                 }
                 H2ConnState::AwaitSettings | H2ConnState::Active => {
-                    if self.rx_len < FRAME_HEADER_LEN {
+                    if self.rx_buf.len() < FRAME_HEADER_LEN {
                         break;
                     }
                     let mut hdr_bytes = [0u8; 9];
                     hdr_bytes.copy_from_slice(&self.rx_buf[..9]);
                     let hdr = FrameHeader::parse(&hdr_bytes);
 
-                    let total = FRAME_HEADER_LEN + hdr.length as usize;
-                    if self.rx_len < total {
+                    // Before waiting for the payload, so an oversized frame
+                    // is never collected.
+                    if hdr.length as usize > MAX_FRAME_PAYLOAD {
+                        self.send_goaway(Http2Error::FrameSizeError);
                         break;
                     }
 
-                    if hdr.length as usize > MAX_FRAME_PAYLOAD {
-                        self.send_goaway(Http2Error::FrameSizeError);
+                    let total = FRAME_HEADER_LEN + hdr.length as usize;
+                    if self.rx_buf.len() < total {
                         break;
                     }
 
@@ -433,8 +451,7 @@ impl Http2Connection {
                     };
 
                     // Consume frame
-                    self.rx_buf.copy_within(total..self.rx_len, 0);
-                    self.rx_len -= total;
+                    self.rx_buf.drain(..total);
                     self.frames_received += 1;
 
                     if let Some(stream_id) = self.handle_frame(hdr, &payload) {
@@ -757,6 +774,9 @@ impl Http2Connection {
         let bl = self.streams[si].body_len;
         self.streams[si].body[bl..bl + n].copy_from_slice(&data[..n]);
         self.streams[si].body_len += n;
+        if n < data.len() {
+            self.streams[si].body_overflow = true;
+        }
 
         // Update flow control (charge full frame, including padding)
         self.streams[si].recv_window -= charge;
@@ -859,8 +879,8 @@ impl Http2Connection {
         // control window cannot exceed 2^31-1; overflow is FLOW_CONTROL_ERROR).
         let incr_signed = increment as i32; // increment ≤ 2^31-1, fits.
         if hdr.stream_id == 0 {
-            match self.conn_window.checked_add(incr_signed) {
-                Some(v) if v >= 0 => self.conn_window = v,
+            match self.conn_send_window.checked_add(incr_signed) {
+                Some(v) if v >= 0 => self.conn_send_window = v,
                 _ => {
                     self.send_goaway(Http2Error::FlowControlError);
                 }

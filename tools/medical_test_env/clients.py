@@ -326,6 +326,7 @@ def suite_fhir(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> S
         )
     except OSError as exc:
         suite.check("ALPN h2-only offer refused", False, str(exc))
+    fhir_transport_checks(suite, host, port, cert, key)
     return suite
 
 
@@ -1340,6 +1341,37 @@ def dicom_large_image_checks(
             suite.check(name, False, str(exc))
 
 
+def dicom_spooled_object_checks(
+    suite: Suite, host: str, port: int, cert: pathlib.Path, key: pathlib.Path
+) -> None:
+    """Objects over 1 MiB are written to disk while they arrive
+    (2026-12-22); the rules for a stored object must stay the same."""
+    study = f"1.2.826.0.1.3680043.9.7433.9.{int.from_bytes(os.urandom(4), 'big')}"
+    inst = f"{study}.1"
+    first = build_sc_object(
+        inst, study, f"{study}.0", "SPOOL^SYNTHETIC", "SPOOL-1", "19990102", 1, side=2240
+    )
+    changed = first[:-1] + bytes([first[-1] ^ 1])
+    steps = [
+        ("5 MiB image → stored", inst, first, DICOM_STATUS_SUCCESS),
+        ("the same 5 MiB image again → success", inst, first, DICOM_STATUS_SUCCESS),
+        ("last byte changed under the same UID → 0x0111", inst, changed, 0x0111),
+        ("5 MiB image naming another instance → 0xA900", f"{study}.2", first, 0xA900),
+    ]
+    try:
+        with connect(host, port, make_ctx(cert, key)) as tls:
+            tls.sendall(build_associate_rq_store_find())
+            pdu_type, _ = read_pdu(tls)
+            if pdu_type != PDU_A_ASSOCIATE_AC:
+                raise CheckFailed(f"association: PDU type 0x{pdu_type:02x}")
+            reader = DimseReader(tls)
+            for number, (name, uid, dataset, want) in enumerate(steps, 1):
+                _, status = dicom_cstore(tls, reader, number, uid, dataset, fragment=65_530)
+                suite.check(name, status == want, f"status {status}")
+    except (OSError, ssl.SSLError, CheckFailed, struct.error) as exc:
+        suite.check("5 MiB image exchange completed", False, str(exc))
+
+
 def suite_dicom(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> Suite:
     suite = Suite("DICOM SCP")
     print(f"== DICOM C-ECHO / C-STORE / C-FIND mTLS suite (port {port}) ==")
@@ -1404,6 +1436,7 @@ def suite_dicom(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> 
         dicom_store_find_checks(suite, host, port, cert, key)
         dicom_explicit_vr_check(suite, host, port, cert, key)
         dicom_large_image_checks(suite, host, port, cert, key)
+        dicom_spooled_object_checks(suite, host, port, cert, key)
         dicom_find_scope_check(suite, host, port, cert.parent)
     except (OSError, ssl.SSLError, CheckFailed, struct.error) as exc:
         suite.check("DICOM exchange completed", False, str(exc))
@@ -1579,7 +1612,196 @@ def suite_ieee11073(host: str, port: int, cert: pathlib.Path, key: pathlib.Path)
             read_apdu(tls)
     except (OSError, ssl.SSLError, CheckFailed) as exc:
         suite.check("11073 exchange completed", False, str(exc))
+    ieee11073_burst_checks(suite, host, port, cert, key)
     return suite
+
+
+def build_full_scan_prst(invoke_id: int, count: int) -> bytes:
+    """A confirmed compact report of `count` equal observations."""
+    entry = struct.pack(">HHHHH", 1, MDC_PRESS_BLD_NONINV_SYS & 0xFFFF, MDC_DIM_MMHG, 120, 0)
+    scan = b"\x00\x00\x00\x00" + struct.pack(">HH", count, len(entry)) + entry * count
+    arg = (
+        b"\x00\x00\xff\xff\xff\xff"
+        + struct.pack(">HH", NX_NOTI_SCAN_REPORT_COMPACT, len(scan))
+        + scan
+    )
+    return prst(struct.pack(">HHH", invoke_id, ROIV_CMIP_CONFIRMED_EVENT_REPORT, len(arg)) + arg)
+
+
+def ieee11073_burst_checks(
+    suite: Suite, host: str, port: int, cert: pathlib.Path, key: pathlib.Path
+) -> None:
+    """Reports sent without waiting for the replies (2026-12-22: the
+    session ended after about 90 small ones or two of the largest size)."""
+    for name, count, observations in (
+        ("1500 small reports in one burst", 1500, 1),
+        ("12 reports of 65 KB in one burst", 12, 6550),
+    ):
+        got = 0
+        try:
+            with connect(host, port, make_ctx(cert, key)) as tls:
+                tls.sendall(build_aarq())
+                choice, _ = read_apdu(tls)
+                if choice != APDU_AARE:
+                    raise CheckFailed(f"association: 0x{choice:04x}")
+                tls.sendall(
+                    b"".join(build_full_scan_prst(i + 1, observations) for i in range(count))
+                )
+                for i in range(count):
+                    choice, payload = read_apdu(tls)
+                    if choice != APDU_PRST or struct.unpack(">H", payload[2:4])[0] != i + 1:
+                        raise CheckFailed(f"reply {i + 1}: 0x{choice:04x}")
+                    got += 1
+            suite.check(f"{name} → every one answered, in order", True)
+        except (OSError, ssl.SSLError, CheckFailed, struct.error) as exc:
+            suite.check(f"{name} → every one answered, in order", False, f"{got} replies, {exc}")
+
+
+# ─── gRPC (HTTP/2 :50051) ────────────────────────────────────────────────────
+
+
+def h2_frame(kind: int, flags: int, stream: int, payload: bytes) -> bytes:
+    return struct.pack(">I", len(payload))[1:] + bytes([kind, flags]) + struct.pack(">I", stream) + payload
+
+
+def h2_health_call(stream: int, size: int, frame: int = 16_384) -> bytes:
+    """Health/Check with a request message of `size` bytes."""
+    path, ctype = b"/grpc.health.v1.Health/Check", b"application/grpc"
+    # :method POST, :scheme https, literal :path and content-type.
+    headers = b"\x83\x87\x04" + bytes([len(path)]) + path + b"\x0f\x10" + bytes([len(ctype)]) + ctype
+    body = b"\x00" + struct.pack(">I", size) + bytes(size)
+    out = h2_frame(1, 4, stream, headers)
+    for off in range(0, len(body), frame):
+        out += h2_frame(0, int(off + frame >= len(body)), stream, body[off : off + frame])
+    return out
+
+
+def h2_statuses(tls: ssl.SSLSocket, calls: int) -> tuple[dict[int, int], int]:
+    """Read until `calls` streams have a grpc-status.  Also returns the
+    credit the server granted for the whole connection."""
+    statuses: dict[int, int] = {}
+    credit = 0
+    while len(statuses) < calls:
+        head = recvn(tls, 9)
+        payload = recvn(tls, int.from_bytes(head[:3], "big"))
+        stream = int.from_bytes(head[5:9], "big")
+        if head[3] == 7:
+            raise CheckFailed(f"GOAWAY {payload.hex()} after {len(statuses)} statuses")
+        if head[3] == 8 and stream == 0:
+            credit += int.from_bytes(payload, "big")
+        if head[3] == 1 and b"grpc-status" in payload:
+            statuses[stream] = payload.split(b"grpc-status", 1)[1][1] - ord("0")
+    return statuses, credit
+
+
+def suite_grpc(host: str, port: int, cert: pathlib.Path, key: pathlib.Path) -> Suite:
+    """Request sizes and bursts on the gRPC listener (2026-12-22)."""
+    suite = Suite("gRPC")
+    print(f"== gRPC suite (port {port}) ==")
+    ok, exhausted = 0, 8
+    cases = [
+        ("a 4000-byte request → OK", [4000], 16_384, [ok]),
+        ("a 5000-byte request → RESOURCE_EXHAUSTED", [5000], 16_384, [exhausted]),
+        (
+            "a 40000-byte request in full 16 KiB frames → RESOURCE_EXHAUSTED, "
+            "the next request on the connection → OK",
+            [40_000, 10],
+            16_384,
+            [exhausted, ok],
+        ),
+        ("a 40000-byte request in 1000-byte frames → RESOURCE_EXHAUSTED", [40_000], 1000, [exhausted]),
+        ("40 requests, 8 at a time → all OK", [10] * 40, 16_384, [ok] * 40),
+    ]
+    for name, sizes, frame, want in cases:
+        try:
+            ctx = make_ctx(cert, key)
+            ctx.set_alpn_protocols(["h2"])
+            with connect(host, port, ctx) as tls:
+                # As real clients do, grant the server a large window: that
+                # must not change what the server grants to us.
+                tls.sendall(
+                    b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+                    + h2_frame(4, 0, 0, b"")
+                    + h2_frame(8, 0, 0, struct.pack(">I", 4 << 20))
+                )
+                calls = [h2_health_call(2 * i + 1, n, frame) for i, n in enumerate(sizes)]
+                statuses: dict[int, int] = {}
+                credit = 0
+                # The server allows 8 streams at a time.
+                for at in range(0, len(calls), 8):
+                    tls.sendall(b"".join(calls[at : at + 8]))
+                    got_now, more = h2_statuses(tls, len(calls[at : at + 8]))
+                    statuses.update(got_now)
+                    credit += more
+            got = [statuses.get(2 * i + 1) for i in range(len(sizes))]
+            suite.check(name, got == want, f"statuses {got}")
+            if sum(sizes) >= 40_000:
+                suite.check("  … and the used connection window is granted again", credit > 0)
+        except (OSError, ssl.SSLError, CheckFailed, struct.error) as exc:
+            suite.check(name, False, str(exc))
+    return suite
+
+
+# ─── FHIR transport ──────────────────────────────────────────────────────────
+
+
+def http_replies(tls: ssl.SSLSocket, limit: int) -> tuple[list[int], bool]:
+    """Status codes until `limit` replies or the server closes (→ True)."""
+    codes: list[int] = []
+    buf = b""
+    while len(codes) < limit:
+        end = buf.find(b"\r\n\r\n")
+        if end >= 0:
+            need = end + 4
+            for line in buf[:end].split(b"\r\n")[1:]:
+                if line.lower().startswith(b"content-length:"):
+                    need += int(line.split(b":", 1)[1])
+            if len(buf) >= need:
+                codes.append(int(buf.split(b" ", 2)[1]))
+                buf = buf[need:]
+                continue
+        try:
+            chunk = tls.recv(65_536)
+        except ssl.SSLEOFError:
+            chunk = b""
+        if not chunk:
+            return codes, True
+        buf += chunk
+    return codes, False
+
+
+def fhir_transport_checks(
+    suite: Suite, host: str, port: int, cert: pathlib.Path, key: pathlib.Path
+) -> None:
+    """Requests sent without waiting, and a body over the limit
+    (2026-12-22: the second request was dropped, and the rest of a large
+    body was read as further requests or ended the TLS session)."""
+    get = b"GET /fhir/metadata HTTP/1.1\r\nHost: d\r\n\r\n"
+
+    def post(size: int) -> bytes:
+        return (
+            b"POST /fhir/DeviceDefinition/$validate HTTP/1.1\r\nHost: d\r\n"
+            b"Content-Type: application/fhir+json\r\nContent-Length: %d\r\n\r\n" % size
+        ) + b'{"pad":"' + b"x" * (size - 10) + b'"}'
+
+    for name, data, limit, want in (
+        ("3 requests sent at once → 3 replies", get * 3, 3, ([200] * 3, False)),
+        ("5 requests of 12 KB sent at once → 5 replies", post(12_000) * 5, 5, None),
+        ("20 KB body → one 413, then closed", post(20_000), 9, ([413], True)),
+        ("1 MB body → one 413, then closed", post(1_000_000), 9, ([413], True)),
+    ):
+        try:
+            with connect(host, port, make_ctx(cert, key)) as tls:
+                tls.sendall(data)
+                got = http_replies(tls, limit)
+            if want is None:
+                # Each reply judges the same body, so all five are equal.
+                good = len(got[0]) == 5 and len(set(got[0])) == 1 and not got[1]
+            else:
+                good = got == want
+            suite.check(name, good, f"got {got}")
+        except (OSError, ssl.SSLError, CheckFailed, ValueError) as exc:
+            suite.check(name, False, str(exc))
 
 
 # ─── Driver ──────────────────────────────────────────────────────────────────
@@ -1643,6 +1865,7 @@ def main() -> int:
     parser.add_argument("--mllp-port", type=int, default=2575)
     parser.add_argument("--dicom-port", type=int, default=11112)
     parser.add_argument("--phd-port", type=int, default=11073)
+    parser.add_argument("--grpc-port", type=int, default=50051)
     parser.add_argument(
         "--state-dir",
         type=pathlib.Path,
@@ -1655,7 +1878,7 @@ def main() -> int:
         default=None,
         help="provisioned device certificate to verify the server against (KEYS-5)",
     )
-    parser.add_argument("--suites", default="fhir,mllp,fhirdata,dicom,ieee11073")
+    parser.add_argument("--suites", default="fhir,mllp,fhirdata,dicom,ieee11073,grpc")
     parser.add_argument("--ssh-banner-port", type=int, default=0)
     parser.add_argument("--ssh-preauth-port", type=int, default=0)
     args = parser.parse_args()
@@ -1688,6 +1911,7 @@ def main() -> int:
         ),
         "dicom": lambda: suite_dicom(args.host, args.dicom_port, client_cert, client_key),
         "ieee11073": lambda: suite_ieee11073(args.host, args.phd_port, client_cert, client_key),
+        "grpc": lambda: suite_grpc(args.host, args.grpc_port, client_cert, client_key),
     }
     selected = [s.strip() for s in args.suites.split(",") if s.strip()]
     unknown = [s for s in selected if s not in builders]

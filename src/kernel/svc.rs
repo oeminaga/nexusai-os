@@ -71,6 +71,13 @@ static mut STATS: SvcStats = SvcStats {
 
 /// Longest SFTP transfer burst inside one main-loop pump pass.
 const SFTP_BURST_MS: u64 = 20;
+/// The same for an incoming DICOM object, and how long a burst waits for the
+/// sender to answer a window update before it gives the pass back (longer
+/// than a Wi-Fi round trip; a wired one is well under a millisecond).
+#[cfg(feature = "dicom")]
+const DICOM_BURST_MS: u64 = 30;
+#[cfg(feature = "dicom")]
+const DICOM_BURST_QUIET_MS: u64 = 10;
 
 fn now() -> u64 {
     crate::arch::aarch64::counter_value()
@@ -243,6 +250,10 @@ pub fn service_pump(origin: PumpOrigin) {
             crate::kernel::sshd::poll_with_mode(SshdMode::Full);
         }
     }
+    #[cfg(feature = "dicom")]
+    if origin == PumpOrigin::MainLoop && plan.listeners {
+        dicom_burst();
+    }
     if nested {
         NESTED_DEPTH.fetch_sub(1, Ordering::AcqRel);
         // FAULT handoff: a pump running from inside a script / inference /
@@ -262,6 +273,30 @@ pub fn service_pump(origin: PumpOrigin) {
     // Safety: single-threaded cooperative kernel — this static is only mutated from the svc pump / script-hook paths on the primary core.
     unsafe {
         STATS.per_origin[origin.index()].record(elapsed);
+    }
+}
+
+/// DICOM object burst (2026-12-22): same rules as the SFTP burst in
+/// `service_pump`.  Only after a pass that moved bytes of an object.
+#[cfg(feature = "dicom")]
+fn dicom_burst() {
+    use crate::kernel::dicom_scp;
+    if !dicom_scp::take_bulk_activity() {
+        return;
+    }
+    let Some(_g) = StepGuard::try_take(&LISTENER_STEP) else {
+        return;
+    };
+    let budget = svc_policy::ms_to_ticks(DICOM_BURST_MS, freq());
+    let quiet = svc_policy::ms_to_ticks(DICOM_BURST_QUIET_MS, freq());
+    let start = now();
+    let mut last = start;
+    while now().wrapping_sub(start) < budget && now().wrapping_sub(last) < quiet {
+        crate::kernel::net::poll();
+        dicom_scp::poll_burst();
+        if dicom_scp::take_bulk_activity() {
+            last = now();
+        }
     }
 }
 

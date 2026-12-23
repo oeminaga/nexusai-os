@@ -358,6 +358,18 @@ sender gave without a zone are cut to the date; identifier and local code
 systems are `urn:nexusai:hl7v2:...` URNs built from the sender's short
 names; no SMART app launch.
 
+## Large DICOM objects
+
+Since 2026-12-22 an object over 1 MiB is written to disk while it arrives, so
+its size is limited by free space (1/16 of the volume always stays free; no
+room = status A700H, and the sender keeps its copy). Tested in QEMU with
+1 GiB and 2.1 GiB objects, about 15 to 20 MB/s, and with a restart between
+the store and a compare of the same object. Sending a stored object again
+needs room for a second copy while the two are compared. On a board the SD
+card's write speed is likely the limit, not the network; not measured there.
+The other listeners keep their message limits: HL7 4 MB, 11073 64 KB (the
+protocol's own), a FHIR request 16 KB, a gRPC request 4 KB.
+
 ## DICOM worklist
 
 Since 2026-12-13 the DICOM listener answers a Modality Worklist C-FIND

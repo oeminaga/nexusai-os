@@ -64,6 +64,16 @@ const MAX_RPCS_PER_MINUTE: u32 = 120;
 /// Session idle timeout in poll cycles (~10 seconds at 50Hz)
 const IDLE_TIMEOUT_POLLS: u32 = 500;
 
+/// Unread decrypted bytes above which TCP data is left in its ring
+/// (2026-12-22).  One more read plus one full record still fits under
+/// `tls::RX_HARD_CAP`; over that cap TLS ends the session with an alert, so
+/// a client that sent quickly lost its connection.
+const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
+
+/// TLS transmit room needed before more requests are read: everything the
+/// HTTP/2 layer can queue at once (8 KiB) plus record overhead.
+const H2_TX_RESERVE: usize = 8192 + 256;
+
 /// Hard cap on a single inbound gRPC message body. Wire-driven length prefixes
 /// MUST be validated against this limit before any allocation/copy.
 /// (4 MiB — matches gRPC default `grpc.max_receive_message_length`.)
@@ -727,7 +737,7 @@ pub fn poll() {
         // ~1.5 KB hybrid ClientHello (OpenSSL 3.5+, every browser) split
         // across two segments never completed on port 50051.
         let mut got_any = false;
-        while g.server.conns[ci].rx_available() > 0 {
+        while g.server.conns[ci].rx_available() > 0 && g.conns[gi].tls.rx_len <= RX_FEED_LIMIT {
             let mut tcp_rx = [0u8; 512];
             let n = g.server.conns[ci].rx_pop(&mut tcp_rx);
             if n == 0 {
@@ -738,7 +748,13 @@ pub fn poll() {
         }
         if got_any {
             g.conns[gi].idle_polls = 0;
+        }
+        // Also with nothing new: requests may be waiting for transmit room.
+        if got_any || g.conns[gi].tls.rx_len > 0 {
             process_tls_state(g, gi);
+        }
+        if !g.conns[gi].active {
+            continue;
         }
 
         // Flush TLS TX → TCP
@@ -750,6 +766,28 @@ pub fn poll() {
 }
 
 // ── TLS Processing ──────────────────────────────────────────────────────────
+
+/// TLS handshake complete: read decrypted data into HTTP/2, all of it
+/// (2026-12-22: one 4 KiB read per arrival left the rest of a request
+/// waiting until the idle timeout).  Replies go out after each chunk; when
+/// the client does not take them, the remaining input waits for a later poll.
+fn read_requests(g: &mut GrpcState, gi: usize) {
+    let mut app_data = [0u8; 1024];
+    loop {
+        flush_tls_to_tcp(g, gi);
+        if g.conns[gi].tls.tx_space() < H2_TX_RESERVE {
+            break;
+        }
+        let n = g.conns[gi].tls.read_app_data(&mut app_data);
+        if n == 0 {
+            break;
+        }
+        let completed = g.conns[gi].h2.process_data(&app_data[..n]);
+        for stream_id in completed {
+            handle_grpc_request(g, gi, stream_id);
+        }
+    }
+}
 
 fn process_tls_state(g: &mut GrpcState, gi: usize) {
     // Check TLS state transitions (records were fed via tls.feed_data)
@@ -863,15 +901,7 @@ fn process_tls_state(g: &mut GrpcState, gi: usize) {
                 }
             }
 
-            // TLS handshake complete — read decrypted data into HTTP/2
-            let mut app_data = [0u8; 4096];
-            let n = g.conns[gi].tls.read_app_data(&mut app_data);
-            if n > 0 {
-                let completed = g.conns[gi].h2.process_data(&app_data[..n]);
-                for stream_id in completed {
-                    handle_grpc_request(g, gi, stream_id);
-                }
-            }
+            read_requests(g, gi);
         }
         tls::TlsState::Error => {
             audit_log(g, AuditEvent::TlsHandshakeFailed, gi as u8, 0);
@@ -929,11 +959,17 @@ fn path_is_valid(path: &[u8]) -> bool {
 
 fn handle_grpc_request(g: &mut GrpcState, gi: usize, stream_id: u32) {
     // Find the stream and copy request data to avoid borrow conflicts
-    let (path_buf, path_len, body_buf, body_len) = {
+    let (path_buf, path_len, body_buf, body_len, body_overflow) = {
         let Some(stream) = g.conns[gi].h2.streams.iter().find(|s| s.id == stream_id) else {
             return;
         };
-        (stream.path, stream.path_len, stream.body, stream.body_len)
+        (
+            stream.path,
+            stream.path_len,
+            stream.body,
+            stream.body_len,
+            stream.body_overflow,
+        )
     };
 
     let path = &path_buf[..path_len];
@@ -1140,6 +1176,25 @@ fn handle_grpc_request(g: &mut GrpcState, gi: usize, stream_id: u32) {
                 return;
             }
         }
+    }
+
+    // More than the request buffer holds: say so, instead of a length error
+    // about a message the device itself cut short (2026-12-22).
+    if body_overflow {
+        audit_log(
+            g,
+            AuditEvent::RpcDenied,
+            u8::try_from(gi).unwrap_or(u8::MAX),
+            GrpcStatus::ResourceExhausted as u8,
+        );
+        send_grpc_error(
+            g,
+            gi,
+            stream_id,
+            GrpcStatus::ResourceExhausted,
+            b"message too large",
+        );
+        return;
     }
 
     // Decode gRPC message frame with strict bounds + compression-flag checks.

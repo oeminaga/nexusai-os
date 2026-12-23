@@ -362,6 +362,7 @@ else
         --mllp-port "$MLLP_PORT" \
         --dicom-port "$DICOM_PORT" \
         --phd-port "$PHD_PORT" \
+        --grpc-port "$GRPC_PORT" \
         --state-dir "$STATE_DIR" \
         --server-cert "$SERVER_CERT" 2>&1 | tee "$LOG_DIR/clients.log"
     CLIENT_RC=${PIPESTATUS[0]}

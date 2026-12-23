@@ -52719,6 +52719,52 @@ mod kernel_fs_backend_tests {
         assert_eq!(read_all_path("/app.bin", expected.len()), expected);
     }
 
+    /// Writes, gaps and appends at any alignment read back like a plain byte
+    /// vector, on space that held another file before (a gap must be zeros,
+    /// never the old bytes), and an append writes each sector once.
+    #[test]
+    fn fs_chunk_writes_match_a_byte_vector() {
+        let _g = FS_TEST_LOCK.lock().unwrap();
+        mount_fresh_virtio();
+        ok(fsr::create_file_path("/old", &pattern(6 << 20, 1)));
+        ok(fsr::delete_path("/old"));
+        ok(fsr::create_file_path("/m", &pattern(5000, 2)));
+        let mut model = pattern(5000, 2);
+        let mut x = 0x9E37_79B9u32;
+        for i in 0..150 {
+            let mut rnd = |n: usize| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as usize % n
+            };
+            let (len, gap, back) = (1 + rnd(90_000), rnd(70_000), rnd(model.len()));
+            let align = if i % 3 == 0 { 512 } else { 1 };
+            let off = match i % 4 {
+                0 => back,
+                1 => model.len() + gap,
+                _ => model.len(),
+            } / align
+                * align;
+            let data = pattern(len, u32::try_from(i).unwrap().into());
+            ok(fsr::write_file_chunk_path("/m", off, &data));
+            if model.len() < off + len {
+                model.resize(off + len, 0);
+            }
+            model[off..off + len].copy_from_slice(&data);
+        }
+        assert!(read_all_path("/m", model.len()) == model, "live");
+        remount_virtio();
+        assert!(read_all_path("/m", model.len()) == model, "after a reboot");
+
+        ok(fsr::create_file_path("/a", &pattern(1 << 20, 3)));
+        blk_virtio::test_power_cut_after(Some(1_000_000));
+        ok(fsr::append_file_path("/a", &pattern(1 << 20, 4)));
+        let wrote = 1_000_000 - blk_virtio::test_power_cut_budget_left();
+        blk_virtio::test_power_cut_after(None);
+        assert!((2048..2048 + 32).contains(&wrote), "{wrote} sectors");
+    }
+
     #[test]
     fn fs_multi_mb_across_extents() {
         let _g = FS_TEST_LOCK.lock().unwrap();

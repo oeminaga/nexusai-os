@@ -31,8 +31,9 @@
 //   CR 3.1   – Communication integrity (TLS 1.3 + AEAD)
 //   CR 4.1   – Information confidentiality (ChaCha20-Poly1305)
 //   CR 7.1   – DoS protection (per-IP conn cap, negotiated 64 KiB PDU cap
-//              enforced on inbound headers, 16 KiB command-set cap, 64 MiB
-//              data-set cap, idle timeout; C-FIND: 16 KiB identifier cap,
+//              enforced on inbound headers, 16 KiB command-set cap,
+//              data sets spooled to disk with 1/16 of the volume kept
+//              free, idle timeout; C-FIND: 16 KiB identifier cap,
 //              64 elements, one query per association at a time, 4 stored
 //              objects read per poll, at most 64 matches)
 //
@@ -151,8 +152,9 @@
 //   `svc::listener_fs_legal()` says the pass came from the main loop, the
 //   GUI loop or the VM hook:
 //     - the C-STORE compare + write (`finish_store`): a complete object
-//       that arrived on another origin waits in RAM and its C-STORE-RSP is
-//       held until it is written.  Before 2026-12-12 the write ran from
+//       that arrived on another origin waits and its C-STORE-RSP is held
+//       until it is written, and an object over 1 MiB stops being read
+//       from the network until a pass may write it (`spool_out`).  Before 2026-12-12 the write ran from
 //       whatever origin received the last fragment;
 //     - the C-FIND directory walk and file reads (`step_find`): the query
 //       simply does not advance on those passes.
@@ -193,6 +195,7 @@ use crate::kernel::{dicom, dicom_file, fs, logging, metrics, net, session, tls};
 use crate::kernel::{med_chan, med_chan_svc};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 // ── Configuration ───────────────────────────────────────────────────────────
 
@@ -239,15 +242,26 @@ const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
 /// elements while bounding a peer that never sets the last-fragment flag.
 const CMD_BUF_CAP: usize = 16 * 1024;
 
-/// Cap on one received C-STORE data set: 64 MiB.
+/// Received bytes held in RAM before they go to the spool file (2026-12-22).
 ///
-/// Secondary Capture images are typically ≤ a few MiB; 64 MiB covers
-/// multi-frame captures without letting one association exhaust the heap.
-/// Worst case across MAX_DICOM_CONNS=4 conns is 256 MiB, but allocation
-/// grows only as data actually arrives and every grow goes through
-/// `try_reserve`: heap exhaustion maps to the same out-of-resources verdict
-/// as this cap (C-STORE-RSP 0xA700) — fail-safe, never panic.
-const MAX_CSTORE_DATASET: usize = 64 * 1024 * 1024;
+/// An object used to be collected whole in RAM with a 64 MiB cap.  Now one
+/// larger than this is written to `/rec/dicom/.in-<slot>.part` while it
+/// arrives and renamed when complete, so its size is limited by free space
+/// only and an association holds about 1 MiB.  A smaller object is written
+/// once, whole, as before.
+const SPOOL_CHUNK: usize = 1024 * 1024;
+
+/// Appends are whole EFS2 extents: rewriting part of an encrypted extent
+/// would reuse its key stream.
+const SPOOL_ALIGN: usize = 64 * 1024;
+
+/// Share of the volume (1/16) a remote sender can never fill: the audit
+/// chain and the logs live on the same volume.
+const SPOOL_RESERVE_DIV: usize = 16;
+
+/// TCP bytes one association may hand to TLS per poll.  Without more than
+/// one round per poll the poll rate, not the link, sets the speed.
+const RX_POLL_BUDGET: usize = 512 * 1024;
 
 /// SOP-kind tags recorded per accepted presentation context.
 const SOP_KIND_VERIFICATION: u8 = 1;
@@ -314,11 +328,18 @@ struct DicomScpConn {
     pending_store: Option<dicom::DimseCommand>,
     /// Presentation context the pending C-STORE-RQ arrived on (for the RSP).
     pending_store_ctx: u8,
-    /// Data-set reassembly (MAX_CSTORE_DATASET).
+    /// Part of the object not written yet (all of it below SPOOL_CHUNK).
     data_buf: Vec<u8>,
-    /// Data set exceeded MAX_CSTORE_DATASET (or heap pressure): bytes are
+    /// No room on the volume, heap pressure or a failed write: bytes are
     /// dropped and the last fragment gets C-STORE-RSP 0xA700.
     data_overflow: bool,
+    /// Bytes of the object already in this slot's spool file.
+    spooled: u64,
+    /// Comparing the spool file with a stored one of the same UID:
+    /// (bytes compared, offset in the spool file they start at).
+    spool_cmp: Option<(u64, u64)>,
+    /// A spool file may be left over (dropped association, power cut).
+    spool_stale: bool,
     /// A terminal PDU (RJ / ABORT / RELEASE-RP) is queued; close as soon as
     /// the TLS + TCP queues drain so the peer actually receives it.
     close_after_flush: bool,
@@ -393,6 +414,9 @@ impl DicomScpConn {
             pending_store_ctx: 0,
             data_buf: Vec::new(),
             data_overflow: false,
+            spooled: 0,
+            spool_cmp: None,
+            spool_stale: true,
             close_after_flush: false,
             store_hdr_len: 0,
             store_ready: false,
@@ -427,6 +451,10 @@ impl DicomScpConn {
         self.pending_store_ctx = 0;
         self.data_buf = Vec::new();
         self.data_overflow = false;
+        // The file is removed on the next poll that may touch EFS2.
+        self.spool_stale |= self.spooled > 0;
+        self.spooled = 0;
+        self.spool_cmp = None;
         self.close_after_flush = false;
         self.store_hdr_len = 0;
         self.store_ready = false;
@@ -523,6 +551,28 @@ pub fn init() -> bool {
     );
 
     true
+}
+
+/// Set by a poll that moved bytes of an object under way (see `poll_burst`).
+static BULK_ACTIVITY: AtomicBool = AtomicBool::new(false);
+/// This poll is an extra one: it does not count towards the idle timeout,
+/// which is measured in the pump's own passes.
+static IN_BURST: AtomicBool = AtomicBool::new(false);
+
+/// True when the last poll moved bytes of an object; clears the mark.
+///
+/// The main loop pumps at 20 Hz and a TCP window is 64 KiB, so without the
+/// burst in `svc` no transfer passes 1.3 MB/s whatever the network does
+/// (QEMU 2026-12-22: core 0 idle 91 % of the time, a gigabyte = 15 minutes).
+pub fn take_bulk_activity() -> bool {
+    BULK_ACTIVITY.swap(false, Ordering::Relaxed)
+}
+
+/// One extra listener pass inside a transfer burst.
+pub fn poll_burst() {
+    IN_BURST.store(true, Ordering::Relaxed);
+    poll();
+    IN_BURST.store(false, Ordering::Relaxed);
 }
 
 /// Stop the DICOM SCP listener and tear down live associations.
@@ -651,6 +701,16 @@ pub fn poll() {
 
         // ── Service active connections ──────────────────────────────────
         for ci in 0..MAX_DICOM_CONNS {
+            // The rest of an object whose association ended early (at boot:
+            // before a power cut).  Patient data, so it is not left behind.
+            if s.conns[ci].spool_stale
+                && s.conns[ci].spooled == 0
+                && crate::kernel::svc::listener_fs_legal()
+                && fs::resolve_path("/").is_ok()
+            {
+                let _ = fs::delete_path(&spool_path(ci));
+                s.conns[ci].spool_stale = false;
+            }
             if !s.conns[ci].active {
                 continue;
             }
@@ -660,6 +720,27 @@ pub fn poll() {
 }
 
 // ── Per-connection service ──────────────────────────────────────────────────
+
+/// Move received TCP bytes into TLS, up to RX_FEED_LIMIT unread plaintext.
+/// Returns how many were moved.
+fn feed_tls(s: &mut DicomScpServerState, ci: usize) -> usize {
+    let tcp = &mut s.server.conns[s.conns[ci].conn_idx];
+    let mut fed = 0;
+    while tcp.rx_available() > 0 && s.conns[ci].tls.rx_len <= RX_FEED_LIMIT {
+        let mut buf = [0u8; 512];
+        let n = tcp.rx_pop(&mut buf);
+        if n == 0 {
+            break;
+        }
+        s.conns[ci].tls.feed_data(&buf[..n]);
+        s.conns[ci].idle_polls = 0;
+        fed += n;
+    }
+    if fed > 0 && (s.conns[ci].spooled > 0 || !s.conns[ci].data_buf.is_empty()) {
+        BULK_ACTIVITY.store(true, Ordering::Relaxed);
+    }
+    fed
+}
 
 unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
     let tcp_idx = s.conns[ci].conn_idx;
@@ -675,16 +756,7 @@ unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
     // Stop while one more feed could still pass RX_HARD_CAP: a fast sender's
     // backlog in the TCP ring ended the session with a fatal internal_error
     // (QEMU, 2026-12-22).  The rest waits in the ring for the next poll.
-    while s.server.conns[tcp_idx].rx_available() > 0 && s.conns[ci].tls.rx_len <= RX_FEED_LIMIT {
-        let mut buf = [0u8; 512];
-        let n = s.server.conns[tcp_idx].rx_pop(&mut buf);
-        if n > 0 {
-            s.conns[ci].tls.feed_data(&buf[..n]);
-            s.conns[ci].idle_polls = 0;
-        } else {
-            break;
-        }
-    }
+    let mut fed = feed_tls(s, ci);
 
     // ── TX flush: TLS ciphertext → TCP ──────────────────────────────────
     if s.conns[ci].tls.tx_len > 0 {
@@ -815,7 +887,27 @@ unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
     {
         let mut app_buf = [0u8; APP_READ_CHUNK];
         loop {
-            let n = s.conns[ci].tls.read_app_data(&mut app_buf);
+            // A full chunk of an object waits for a poll that may write it;
+            // the sender is held by its TCP window meanwhile, and the idle
+            // timer must not count our wait.
+            if s.conns[ci].data_buf.len() >= SPOOL_CHUNK && !crate::kernel::svc::listener_fs_legal()
+            {
+                s.conns[ci].idle_polls = 0;
+                break;
+            }
+            let mut n = s.conns[ci].tls.read_app_data(&mut app_buf);
+            if n == 0 && fed < RX_POLL_BUDGET {
+                let more = feed_tls(s, ci);
+                fed += more;
+                // The session can end on a record fed here.
+                if more == 0 || s.conns[ci].tls.state != tls::TlsState::Established {
+                    break;
+                }
+                n = s.conns[ci].tls.read_app_data(&mut app_buf);
+                if n == 0 {
+                    continue; // an incomplete record
+                }
+            }
             if n == 0 {
                 break;
             }
@@ -938,7 +1030,9 @@ unsafe fn service_conn(s: &mut DicomScpServerState, ci: usize) {
     }
 
     // ── Idle timeout ────────────────────────────────────────────────────
-    s.conns[ci].idle_polls += 1;
+    if !IN_BURST.load(Ordering::Relaxed) {
+        s.conns[ci].idle_polls += 1;
+    }
     if s.conns[ci].idle_polls > IDLE_TIMEOUT_POLLS {
         net::tcp_close(&mut s.server, tcp_idx);
         s.conns[ci].reset();
@@ -1500,31 +1594,16 @@ unsafe fn handle_data_pdv(
     }
 
     if !s.conns[ci].data_overflow {
-        // The cap is on the DATA SET; the Part 10 header in front of it
-        // does not count.
-        let have = s.conns[ci]
-            .data_buf
-            .len()
-            .saturating_sub(s.conns[ci].store_hdr_len);
-        if have + data.len() > MAX_CSTORE_DATASET {
-            // Cap exceeded: drop the partial set immediately (frees the
-            // buffer) and answer 0xA700 on the last fragment.
-            s.conns[ci].data_overflow = true;
-            s.conns[ci].data_buf = Vec::new();
-            logging::log_security(
-                metrics::uptime_ticks(),
-                "dicomscp",
-                "c-store-denied",
-                "dataset-cap-exceeded",
-                logging::LogOutcome::Denied,
-                "rsp-pending-0xA700",
-            );
-        } else if s.conns[ci].data_buf.try_reserve(data.len()).is_err() {
+        if s.conns[ci].data_buf.try_reserve(data.len()).is_err() {
             // Heap pressure maps to the same out-of-resources verdict.
             s.conns[ci].data_overflow = true;
             s.conns[ci].data_buf = Vec::new();
         } else {
             s.conns[ci].data_buf.extend_from_slice(data);
+            if s.conns[ci].data_buf.len() >= SPOOL_CHUNK && crate::kernel::svc::listener_fs_legal()
+            {
+                spool_out(&mut s.conns[ci], ci, false);
+            }
         }
     }
 
@@ -1550,13 +1629,20 @@ unsafe fn handle_data_pdv(
 /// Called only from a pump origin where file-system access is legal.
 unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
     s.conns[ci].store_ready = false;
+    if s.conns[ci].spooled > 0 && !s.conns[ci].data_overflow {
+        spool_out(&mut s.conns[ci], ci, true);
+    }
+    let spool = spool_path(ci);
+    let total = s.conns[ci].spooled + s.conns[ci].data_buf.len() as u64;
     let Some(cmd) = s.conns[ci].pending_store.take() else {
         // Unreachable (checked above) — fail closed defensively.
         abort_conn(s, ci, dicom::ABORT_REASON_UNEXPECTED_PDU);
         return true;
     };
     let ctx = s.conns[ci].pending_store_ctx;
-    let hdr_len = s.conns[ci].store_hdr_len.min(s.conns[ci].data_buf.len());
+    let hdr_len = s.conns[ci].store_hdr_len;
+    let encoding = dicom_file::encoding_of(context_ts(s, ci, ctx).as_bytes())
+        .unwrap_or(dicom_file::Encoding::Implicit);
 
     // 2026-12-12: the file header names the SOP class and instance from the
     // COMMAND set.  A data set that names a different one would be stored
@@ -1565,12 +1651,19 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
     // set that names none, or that cannot be walked, is stored as before —
     // it is simply not findable by C-FIND.
     let identity_mismatch = !s.conns[ci].data_overflow
-        && match dicom_file::scan_keys_enc(
-            &s.conns[ci].data_buf[hdr_len..],
-            0,
-            dicom_file::encoding_of(context_ts(s, ci, ctx).as_bytes())
-                .unwrap_or(dicom_file::Encoding::Implicit),
-        ) {
+        && match if s.conns[ci].spooled > 0 {
+            dicom_file::scan_keys_enc(
+                StoredFile {
+                    path: &spool,
+                    len: total,
+                    prefix: &[],
+                },
+                hdr_len as u64,
+                encoding,
+            )
+        } else {
+            dicom_file::scan_keys_enc(s.conns[ci].data_buf.as_slice(), hdr_len as u64, encoding)
+        } {
             Ok(keys) => {
                 let class = keys.get(dicom_file::Key::SopClassUid);
                 let inst = keys.get(dicom_file::Key::SopInstanceUid);
@@ -1589,13 +1682,23 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
     // Table B.2-1): a failure status, so the sender keeps its copy and
     // retries later.  Refused at the store, not at A-ASSOCIATE, so C-ECHO
     // still verifies the link from the modality while the card is degraded.
-    let storage_off = matches!(
-        super::persistence_policy::decide(
-            super::persistence_policy::PersistOp::InboundStore,
-            fs::persist_state(),
-        ),
-        super::persistence_policy::Decision::Refuse(_)
-    );
+    let storage_off = inbound_store_off();
+    let result = if storage_off || s.conns[ci].data_overflow || identity_mismatch {
+        Err(StoreError::Fs) // not looked at: refused below
+    } else if s.conns[ci].spooled > 0 {
+        match settle_spool(&mut s.conns[ci], &cmd, &spool, total) {
+            Some(result) => result,
+            None => {
+                // Still comparing with the stored object: go on next poll.
+                s.conns[ci].pending_store = Some(cmd);
+                s.conns[ci].store_ready = true;
+                BULK_ACTIVITY.store(true, Ordering::Relaxed);
+                return true;
+            }
+        }
+    } else {
+        store_dataset(&cmd, &s.conns[ci].data_buf, hdr_len)
+    };
     let status = if storage_off {
         s.stores_failed += 1;
         logging::log_network(
@@ -1640,7 +1743,7 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
         );
         dicom::STATUS_ERROR_DATASET_MISMATCH
     } else {
-        match store_dataset(&cmd, &s.conns[ci].data_buf, hdr_len) {
+        match result {
             Ok(()) => {
                 s.stores_ok += 1;
                 logging::log_network(
@@ -1689,7 +1792,7 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
                                 &path,
                                 &cmd.affected_sop_class_uid,
                                 uid,
-                                s.conns[ci].data_buf.len() as u64,
+                                total,
                             ),
                         },
                     );
@@ -1735,8 +1838,13 @@ unsafe fn finish_store(s: &mut DicomScpServerState, ci: usize) -> bool {
         }
     };
 
-    // Release the buffer before building the response (heap hygiene: the
-    // data set can be tens of MiB).
+    if s.conns[ci].spooled > 0 {
+        // Gone already when the object was stored (renamed).
+        let _ = fs::delete_path(&spool);
+        s.conns[ci].spooled = 0;
+        s.conns[ci].spool_cmp = None;
+    }
+    // Release the buffer before building the response.
     s.conns[ci].data_buf = Vec::new();
     s.conns[ci].data_overflow = false;
     s.conns[ci].store_hdr_len = 0;
@@ -1818,6 +1926,114 @@ fn store_dataset(cmd: &dicom::DimseCommand, file: &[u8], hdr_len: usize) -> Resu
         dicom::StoreDecision::AlreadyStored => Ok(()),
         dicom::StoreDecision::Duplicate => Err(StoreError::Duplicate),
     }
+}
+
+/// Is storage off, so that a received object would not be kept?
+fn inbound_store_off() -> bool {
+    matches!(
+        super::persistence_policy::decide(
+            super::persistence_policy::PersistOp::InboundStore,
+            fs::persist_state(),
+        ),
+        super::persistence_policy::Decision::Refuse(_)
+    )
+}
+
+/// Where a large object is collected.  Not `*.dcm`, so no query sees it.
+fn spool_path(ci: usize) -> String {
+    alloc::format!("{}/.in-{}.part", DICOM_STORE_DIR, ci)
+}
+
+/// Move the buffered part of an object to its spool file: whole extents,
+/// or everything when `last`.  On failure the object is given up
+/// (`data_overflow`, answered 0xA700 on its last fragment).  Only from a
+/// pump origin where file-system access is legal.
+fn spool_out(c: &mut DicomScpConn, ci: usize, last: bool) {
+    let n = if last {
+        c.data_buf.len()
+    } else {
+        c.data_buf.len() / SPOOL_ALIGN * SPOOL_ALIGN
+    };
+    if n == 0 {
+        return;
+    }
+    let path = spool_path(ci);
+    let (_, _, used, total) = fs::capacity_summary();
+    let room = total
+        .saturating_sub(used)
+        .saturating_sub(total / SPOOL_RESERVE_DIV);
+    let ok = !inbound_store_off()
+        && n <= room
+        && if c.spooled == 0 {
+            let _ = fs::create_dir_path("/rec");
+            let _ = fs::create_dir_path(DICOM_STORE_DIR);
+            c.spool_stale = true;
+            fs::upsert_file_path(&path, &c.data_buf[..n]).is_ok()
+        } else {
+            fs::append_file_path(&path, &c.data_buf[..n]).is_ok()
+        };
+    if ok {
+        c.data_buf.drain(..n);
+        c.spooled += n as u64;
+        return;
+    }
+    let _ = fs::delete_path(&path);
+    c.spooled = 0;
+    c.data_overflow = true;
+    c.data_buf = Vec::new();
+    logging::log_security(
+        metrics::uptime_ticks(),
+        "dicomscp",
+        "c-store-denied",
+        "no-room-for-dataset",
+        logging::LogOutcome::Denied,
+        "rsp-pending-0xA700",
+    );
+}
+
+/// `store_dataset` for an object in its spool file: the same rules, but a
+/// stored object of the same UID is compared one chunk per call (`None` =
+/// call again), because reading gigabytes in one poll would stop the device.
+fn settle_spool(
+    c: &mut DicomScpConn,
+    cmd: &dicom::DimseCommand,
+    spool: &str,
+    total: u64,
+) -> Option<Result<(), StoreError>> {
+    let path = store_path(&cmd.affected_sop_instance_uid);
+    let Ok((_, size)) = fs::stat_path(&path) else {
+        return Some(fs::rename_path(spool, &path).map_err(|_| StoreError::Fs));
+    };
+    let (pos, off) = match c.spool_cmp {
+        Some(at) => at,
+        None if size == total => (0, 0),
+        // A raw file from before 2026-12-12: compare the data set alone.
+        None if size == total - c.store_hdr_len as u64 => (0, c.store_hdr_len as u64),
+        None => return Some(Err(StoreError::Duplicate)),
+    };
+    let n = (size - pos).min(SPOOL_CHUNK as u64) as usize;
+    if n == 0 {
+        return Some(Ok(()));
+    }
+    let mut bufs: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    for (buf, (file, at)) in bufs
+        .iter_mut()
+        .zip([(path.as_str(), pos), (spool, off + pos)])
+    {
+        // Not readable = different: unknown means keep the stored one.
+        if buf.try_reserve_exact(n).is_err() {
+            return Some(Err(StoreError::Duplicate));
+        }
+        buf.resize(n, 0);
+        if fs::read_file_chunk_path(file, at as usize, buf) != Ok(n) {
+            return Some(Err(StoreError::Duplicate));
+        }
+    }
+    if bufs[0] != bufs[1] {
+        return Some(Err(StoreError::Duplicate));
+    }
+    c.spool_cmp = Some((pos + n as u64, off));
+    None
 }
 
 fn write_new(path: &str, file: &[u8]) -> Result<(), StoreError> {

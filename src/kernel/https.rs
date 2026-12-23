@@ -65,6 +65,17 @@ const MAX_CONNS_PER_SOURCE_IP: usize = 2;
 /// At 50 Hz this is ~4 seconds.  Legitimate clients complete headers in <1s.
 const HEADER_DEADLINE_POLLS: u32 = 200;
 
+/// After a 400 / 413 the connection closes once the client has been quiet
+/// for this many polls (~0.5 s).  Closing while it still sends can reset the
+/// connection before the client has read the reply.
+const CLOSE_QUIET_POLLS: u32 = 25;
+
+/// Unread decrypted bytes above which TCP data is left in its ring
+/// (2026-12-22).  One more read plus one full record still fits under
+/// `tls::RX_HARD_CAP`; over that cap TLS ends the session with an alert, so
+/// a client that sent quickly lost its connection.
+const RX_FEED_LIMIT: usize = tls::RX_HARD_CAP - 16_384 - 512;
+
 // ── HTTP Status Codes ───────────────────────────────────────────────────────
 
 #[repr(u16)]
@@ -299,6 +310,13 @@ struct HttpsConn {
     /// alongside `session_token` so dispatch sites don't have to re-lookup
     /// on every request.  `None` when `session_token` is `None`.
     auth_user_id: Option<u32>,
+    /// `request_buf` holds the start of another request, so it is looked at
+    /// again without waiting for new data.
+    more_buffered: bool,
+    /// The request could not be framed (400 / 413 was queued): where the next
+    /// one starts is unknown, so input is discarded and the connection closed.
+    closing: bool,
+    closing_polls: u32,
 }
 
 impl HttpsConn {
@@ -321,6 +339,9 @@ impl HttpsConn {
             peer_binding: None,
             session_token: None,
             auth_user_id: None,
+            more_buffered: false,
+            closing: false,
+            closing_polls: 0,
         }
     }
 
@@ -345,6 +366,17 @@ impl HttpsConn {
             crate::kernel::auth::session::SESSION_TABLE.revoke(&tok);
         }
         self.auth_user_id = None;
+        self.more_buffered = false;
+        self.closing = false;
+        self.closing_polls = 0;
+    }
+
+    /// Release the first `n` bytes of the request buffer, keep the rest.
+    fn consume_request(&mut self, n: usize) {
+        let n = n.min(self.request_len);
+        self.request_buf.copy_within(n..self.request_len, 0);
+        self.request_len -= n;
+        self.more_buffered = self.request_len > 0;
     }
 }
 
@@ -590,7 +622,7 @@ pub fn poll() {
 
             // Read TCP data and feed to TLS (feed_data reassembles records
             // across pops; see tls.rs note of 2026-09-13).
-            while tcp_conn.rx_available() > 0 {
+            while tcp_conn.rx_available() > 0 && s.conns[https_idx].tls.rx_len <= RX_FEED_LIMIT {
                 let mut buf = [0u8; 512];
                 let n = tcp_conn.rx_pop(&mut buf);
                 if n > 0 {
@@ -731,7 +763,26 @@ pub fn poll() {
             // the same poll cycle — dispatching before the bind made every
             // mTLS route deny with "Session identity mismatch" (found via the
             // medical e2e harness, 2026-09-12).
-            if tls_session.state == tls::TlsState::Established && tls_session.rx_len > 0 {
+            //
+            // One request per poll, and only once the previous reply has left
+            // the TLS buffer: a second reply that does not fit there fails
+            // the session closed.
+            if s.conns[https_idx].closing {
+                s.conns[https_idx].tls.rx_len = 0;
+                s.conns[https_idx].request_len = 0;
+                s.conns[https_idx].closing_polls += 1;
+                let quiet = s.conns[https_idx].idle_polls >= CLOSE_QUIET_POLLS;
+                let sent =
+                    s.conns[https_idx].tls.tx_len == 0 && s.server.conns[tcp_idx].tx_pending() == 0;
+                if (quiet && sent) || s.conns[https_idx].closing_polls > IDLE_TIMEOUT_POLLS {
+                    net::tcp_close(&mut s.server, tcp_idx);
+                    s.conns[https_idx].reset();
+                    continue;
+                }
+            } else if s.conns[https_idx].tls.state == tls::TlsState::Established
+                && s.conns[https_idx].tls.tx_len == 0
+                && (s.conns[https_idx].tls.rx_len > 0 || s.conns[https_idx].more_buffered)
+            {
                 process_http_request(https_idx);
             }
 
@@ -795,15 +846,22 @@ unsafe fn process_http_request(https_idx: usize) {
     let https_conn = &mut s.conns[https_idx];
     let tls_session = &mut https_conn.tls;
 
-    // Accumulate request data
-    let copy_len = tls_session
-        .rx_len
-        .min(MAX_REQUEST_SIZE - https_conn.request_len);
-    if copy_len > 0 {
-        https_conn.request_buf[https_conn.request_len..https_conn.request_len + copy_len]
-            .copy_from_slice(&tls_session.rx_buf[..copy_len]);
-        https_conn.request_len += copy_len;
-        tls_session.rx_len = 0;
+    // Accumulate request data.  What does not fit stays in the TLS session
+    // (2026-12-22: it was dropped, and the stream lost its place).
+    https_conn.request_len +=
+        tls_session.read_app_data(&mut https_conn.request_buf[https_conn.request_len..]);
+    https_conn.more_buffered = false;
+
+    // Empty lines before a request line are ignored (RFC 9112 §2.2).
+    let mut blank = 0;
+    while https_conn.request_buf[blank..https_conn.request_len].starts_with(b"\r\n") {
+        blank += 2;
+    }
+    if blank > 0 {
+        https_conn
+            .request_buf
+            .copy_within(blank..https_conn.request_len, 0);
+        https_conn.request_len -= blank;
     }
 
     // Check for complete request (look for \r\n\r\n)
@@ -811,18 +869,18 @@ unsafe fn process_http_request(https_idx: usize) {
     let Some(header_end) = find_subsequence(req_bytes, b"\r\n\r\n") else {
         // Incomplete request, wait for more data
         if https_conn.request_len >= MAX_REQUEST_SIZE {
+            https_conn.closing = true;
             // Safety: forwards the poll-loop static-mut contract.
             unsafe { send_error_response(https_idx, HttpStatus::RequestTooLarge) };
-            https_conn.request_len = 0;
         }
         return;
     };
 
     // Parse HTTP request
     let Some(request) = parse_http_request(req_bytes, header_end) else {
+        https_conn.closing = true;
         // Safety: forwards the poll-loop static-mut contract.
         unsafe { send_error_response(https_idx, HttpStatus::BadRequest) };
-        https_conn.request_len = 0;
         return;
     };
 
@@ -840,31 +898,36 @@ unsafe fn process_http_request(https_idx: usize) {
     match declared_len {
         Some(n) if n > max_body_capacity => {
             // Declared length cannot fit even if we kept reading.
+            https_conn.closing = true;
             // Safety: forwards the poll-loop static-mut contract.
             unsafe { send_error_response(https_idx, HttpStatus::RequestTooLarge) };
-            https_conn.request_len = 0;
             return;
         }
         Some(n) if n > body_available => {
             // Not yet fully buffered.  If our buffer is already full, we
             // cannot fit the rest — reject.  Otherwise wait for more data.
             if https_conn.request_len >= MAX_REQUEST_SIZE {
+                https_conn.closing = true;
                 // Safety: forwards the poll-loop static-mut contract.
                 unsafe { send_error_response(https_idx, HttpStatus::RequestTooLarge) };
-                https_conn.request_len = 0;
             }
             return;
         }
         None if method_requires_body(request.method) => {
             // POST/PUT/PATCH without an explicit Content-Length is rejected
             // (Transfer-Encoding is already disallowed in parse_http_request).
+            https_conn.closing = true;
             // Safety: forwards the poll-loop static-mut contract.
             unsafe { send_error_response(https_idx, HttpStatus::BadRequest) };
-            https_conn.request_len = 0;
             return;
         }
         _ => {}
     }
+
+    // Bytes of this request.  Anything after them is the start of the next
+    // one and is kept (2026-12-22: a second request sent without waiting for
+    // the first reply was dropped unanswered).
+    let consumed = body_start + declared_len.unwrap_or(0);
 
     // Re-borrow `request` with the body trimmed to the declared length so
     // handlers see exactly the bytes the client framed.
@@ -876,16 +939,26 @@ unsafe fn process_http_request(https_idx: usize) {
             body: &https_conn.request_buf[body_start..body_start + n],
         }
     } else {
-        request
+        HttpRequest {
+            body: &[],
+            ..request
+        }
     };
 
     // Rate limiting
+    // The window restarts each minute (2026-12-22: it never did, so a long
+    // connection was refused for good after 300 requests).
+    let now = crate::kernel::wallclock::monotonic_ms();
+    if now.saturating_sub(https_conn.rate_tick) >= 60_000 {
+        https_conn.rate_tick = now;
+        https_conn.rate_window = 0;
+    }
     https_conn.request_count += 1;
     https_conn.rate_window += 1;
     if https_conn.rate_window > MAX_REQUESTS_PER_MINUTE {
         // Safety: forwards the poll-loop static-mut contract.
         unsafe { send_error_response(https_idx, HttpStatus::TooManyRequests) };
-        https_conn.request_len = 0;
+        https_conn.consume_request(consumed);
         logging::log_network(
             0,
             "https",
@@ -1033,9 +1106,6 @@ unsafe fn process_http_request(https_idx: usize) {
     // Safety: forwards the poll-loop static-mut contract.
     unsafe { send_http_response(https_idx, &resp) };
 
-    // Clear request buffer
-    https_conn.request_len = 0;
-
     logging::log_network(
         0,
         "https",
@@ -1074,6 +1144,9 @@ unsafe fn process_http_request(https_idx: usize) {
         data_hash: crc32(b"https_request"),
         prev_entry_hash: [0u8; 32],
     });
+
+    // `request` borrows the buffer, so it is released only here.
+    https_conn.consume_request(consumed);
 }
 
 unsafe fn send_http_response(https_idx: usize, response: &HttpResponse) {
@@ -1093,7 +1166,12 @@ unsafe fn send_http_response(https_idx: usize, response: &HttpResponse) {
 
 unsafe fn send_error_response(https_idx: usize, status: HttpStatus) {
     let body = status.reason_phrase().as_bytes().to_vec();
-    let response = HttpResponse::new(status).with_body(body);
+    let mut response = HttpResponse::new(status).with_body(body);
+    // Safety: https_server()'s static-mut contract (single-threaded poll
+    // loop on the primary core).
+    if unsafe { https_server() }.conns[https_idx].closing {
+        response = response.with_header("Connection", String::from("close"));
+    }
     // Safety: forwards the poll-loop static-mut contract.
     unsafe { send_http_response(https_idx, &response) };
 }

@@ -346,7 +346,7 @@ def stage_image() -> None:
         "--image",
         str(IMAGE),
         "--image-size",
-        "64M",
+        os.environ.get("MEDICAL_TEST_IMAGE_SIZE", "64M"),
         "--source-dir",
         str(STAGING_DIR),
         "--guest-dir",

@@ -2909,15 +2909,44 @@ impl FileSystem {
 
     /// Map a file-relative sector to an absolute device LBA.
     fn file_sector_lba(&self, inode_id: u16, file_sector: u64) -> Option<u64> {
+        self.file_sector_run(inode_id, file_sector)
+            .map(|(lba, _)| lba)
+    }
+
+    /// Like `file_sector_lba`, plus how many sectors (this one included)
+    /// follow it on the device, so whole-sector I/O can go out as one request.
+    fn file_sector_run(&self, inode_id: u16, file_sector: u64) -> Option<(u64, u64)> {
         let mut cursor = 0u64;
         for e in &self.inode_ref(inode_id).ok()?.extents {
             let len = u64::from(e.len);
             if file_sector < cursor + len {
-                return Some(self.data_base + u64::from(e.start) + (file_sector - cursor));
+                let into = file_sector - cursor;
+                return Some((self.data_base + u64::from(e.start) + into, len - into));
             }
             cursor += len;
         }
         None
+    }
+
+    /// The whole sectors at file byte `pos` that one device request can
+    /// cover: at most `left` bytes and one extent unit (the scratch size).
+    /// `None` when `pos` is not on a sector or less than a sector is left.
+    fn whole_run(
+        &self,
+        inode_id: u16,
+        pos: u64,
+        left: usize,
+    ) -> Result<Option<(u64, usize)>, FsError> {
+        if !pos.is_multiple_of(SECTOR as u64) || left < SECTOR {
+            return Ok(None);
+        }
+        let (lba, run) = self
+            .file_sector_run(inode_id, pos / SECTOR as u64)
+            .ok_or(FsError::Corrupted)?;
+        let sectors = (left / SECTOR)
+            .min(EXTENT_UNIT)
+            .min(usize::try_from(run).unwrap_or(EXTENT_UNIT));
+        Ok(Some((lba, sectors * SECTOR)))
     }
 }
 
@@ -2980,30 +3009,34 @@ impl FileSystem {
     /// head/tail sectors with read-modify-write (the lesson of the bigfs
     /// `sync` bug, 2026-08-30: a blind sector-aligned write from a
     /// misaligned offset destroys the previous tail bytes).
+    ///
+    /// Whole sectors go out in runs of up to one extent unit (2026-12-22):
+    /// one request per sector held a large DICOM object to under 1 MB/s.
     fn write_data_at(&self, inode_id: u16, offset: u64, data: &[u8]) -> Result<(), FsError> {
         let mut done = 0usize;
         while done < data.len() {
             let pos = offset + done as u64;
+            if let Some((lba, n)) = self.whole_run(inode_id, pos, data.len() - done)? {
+                // Safety: FS-singleton serialization; n <= EXTENT_UNIT*SECTOR.
+                let scratch = unsafe { &mut (&mut *CRYPT_SCRATCH.inner.get())[..n] };
+                scratch.copy_from_slice(&data[done..done + n]);
+                crypt_sectors(DATA_NONCE, lba - self.data_base, scratch);
+                self.disk_write(lba, scratch)?;
+                done += n;
+                continue;
+            }
             let file_sector = pos / SECTOR as u64;
             let sector_off = usize::try_from(pos % SECTOR as u64).unwrap_or(0);
             let n = (SECTOR - sector_off).min(data.len() - done);
             let lba = self
                 .file_sector_lba(inode_id, file_sector)
                 .ok_or(FsError::Corrupted)?;
-            if sector_off == 0 && n == SECTOR {
-                // Whole sector covered: no read needed.
-                let mut one = [0u8; SECTOR];
-                one.copy_from_slice(&data[done..done + SECTOR]);
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                self.disk_write(lba, &one)?;
-            } else {
-                let mut one = [0u8; SECTOR];
-                self.disk_read(lba, &mut one)?;
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                one[sector_off..sector_off + n].copy_from_slice(&data[done..done + n]);
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                self.disk_write(lba, &one)?;
-            }
+            let mut one = [0u8; SECTOR];
+            self.disk_read(lba, &mut one)?;
+            crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
+            one[sector_off..sector_off + n].copy_from_slice(&data[done..done + n]);
+            crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
+            self.disk_write(lba, &one)?;
             done += n;
         }
         Ok(())
@@ -3018,30 +3051,31 @@ impl FileSystem {
         if from >= to {
             return Ok(());
         }
-        let zero = [0u8; SECTOR];
         let mut pos = from;
         while pos < to {
+            let left = usize::try_from(to - pos).unwrap_or(usize::MAX);
+            if let Some((lba, n)) = self.whole_run(inode_id, pos, left)? {
+                // Safety: FS-singleton serialization; n <= EXTENT_UNIT*SECTOR.
+                let scratch = unsafe { &mut (&mut *CRYPT_SCRATCH.inner.get())[..n] };
+                scratch.fill(0);
+                crypt_sectors(DATA_NONCE, lba - self.data_base, scratch);
+                self.disk_write(lba, scratch)?;
+                pos += n as u64;
+                continue;
+            }
             let file_sector = pos / SECTOR as u64;
             let sector_off = usize::try_from(pos % SECTOR as u64).unwrap_or(0);
-            let n = (SECTOR - sector_off).min(usize::try_from(to - pos).unwrap_or(usize::MAX));
+            let n = (SECTOR - sector_off).min(left);
             let lba = self
                 .file_sector_lba(inode_id, file_sector)
                 .ok_or(FsError::Corrupted)?;
-            if n == SECTOR {
-                let mut one = zero;
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                self.disk_write(lba, &one)?;
-            } else {
-                // Partial edge: preserve the rest of the sector.
-                let mut one = [0u8; SECTOR];
-                self.disk_read(lba, &mut one)?;
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                for b in &mut one[sector_off..sector_off + n] {
-                    *b = 0;
-                }
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                self.disk_write(lba, &one)?;
-            }
+            // Partial edge: preserve the rest of the sector.
+            let mut one = [0u8; SECTOR];
+            self.disk_read(lba, &mut one)?;
+            crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
+            one[sector_off..sector_off + n].fill(0);
+            crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
+            self.disk_write(lba, &one)?;
             pos += n as u64;
         }
         Ok(())
@@ -3068,25 +3102,23 @@ impl FileSystem {
         let mut done = 0usize;
         while done < want {
             let pos = offset + done as u64;
+            if let Some((lba, n)) = self.whole_run(inode_id, pos, want - done)? {
+                let run = &mut out[done..done + n];
+                self.disk_read(lba, run)?;
+                crypt_sectors(DATA_NONCE, lba - self.data_base, run);
+                done += n;
+                continue;
+            }
             let file_sector = pos / SECTOR as u64;
             let sector_off = usize::try_from(pos % SECTOR as u64).unwrap_or(0);
             let n = (SECTOR - sector_off).min(want - done);
             let lba = self
                 .file_sector_lba(inode_id, file_sector)
                 .ok_or(FsError::Corrupted)?;
-            if sector_off == 0 && n == SECTOR {
-                self.disk_read(lba, &mut out[done..done + SECTOR])?;
-                crypt_sectors(
-                    DATA_NONCE,
-                    lba - self.data_base,
-                    &mut out[done..done + SECTOR],
-                );
-            } else {
-                let mut one = [0u8; SECTOR];
-                self.disk_read(lba, &mut one)?;
-                crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
-                out[done..done + n].copy_from_slice(&one[sector_off..sector_off + n]);
-            }
+            let mut one = [0u8; SECTOR];
+            self.disk_read(lba, &mut one)?;
+            crypt_sectors(DATA_NONCE, lba - self.data_base, &mut one);
+            out[done..done + n].copy_from_slice(&one[sector_off..sector_off + n]);
             done += n;
         }
         Ok(done)
@@ -4152,14 +4184,21 @@ impl FileSystem {
 
     /// Grow an extent-backed file to `size_bytes`: allocate tail-adjacent
     /// units and zero-fill the gap (EFS1 sparse/preallocate semantics —
-    /// never-written bytes within size must read as zeros).  Returns the
-    /// newly allocated extents for the caller's EXTEND(ADD) record.
+    /// never-written bytes within size must read as zeros).  Zeros go up to
+    /// `zero_to` only: the caller writes the bytes from there to `size_bytes`
+    /// itself before its record commits the new size.  Returns the newly
+    /// allocated extents for the caller's EXTEND(ADD) record.
     ///
     /// The new extents are pushed onto the inode IMMEDIATELY (the data
     /// writes below need the sector mapping) and rolled back on any error —
     /// RAM is ahead of the disk only inside one op, and a crash leaves the
     /// orphans to the free-list rebuild.
-    fn grow_to_size(&mut self, inode_id: u16, size_bytes: u64) -> Result<Vec<Extent>, FsError> {
+    fn grow_to_size(
+        &mut self,
+        inode_id: u16,
+        size_bytes: u64,
+        zero_to: u64,
+    ) -> Result<Vec<Extent>, FsError> {
         let current_size = self.inode_ref(inode_id)?.size;
         if current_size >= size_bytes {
             return Ok(Vec::new());
@@ -4189,7 +4228,7 @@ impl FileSystem {
                 fs.inode_mut(inode_id)?.extents.push(e);
             }
             // Zero-fill the gap between the old size and the new size.
-            fs.zero_fill_range(inode_id, current_size, size_bytes)?;
+            fs.zero_fill_range(inode_id, current_size, zero_to)?;
             Ok(())
         })(self);
         if let Err(err) = result {
@@ -4251,7 +4290,7 @@ impl FileSystem {
         let old_size = self.inode_ref(inode_id)?.size;
         let final_size = old_size.max(end);
         let added = if final_size > old_size {
-            self.grow_to_size(inode_id, final_size)?
+            self.grow_to_size(inode_id, final_size, offset as u64)?
         } else {
             Vec::new()
         };
@@ -4375,7 +4414,7 @@ impl FileSystem {
             }
             return result;
         }
-        let added = self.grow_to_size(inode_id, size)?;
+        let added = self.grow_to_size(inode_id, size, size)?;
         self.write_record(&RecordView {
             rtype: REC_EXTEND,
             flags: 0,
