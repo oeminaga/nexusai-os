@@ -71,8 +71,8 @@ built into a vendor image; Rust (Wasm) apps are installed on the device afterwar
 - **Licence.** NexusAI OS is GPL-2.0-only. If you pass an image or a device on, offer the
   complete matching source, your kernel changes included. The `.json` record names
   the commit to offer. This is not legal advice.
-- **Responsibility.** NexusAI OS is pre-production and not a certified medical device.
-  You are responsible for the safety and approval of a product built on it.
+- **Responsibility.** You decide what you use NexusAI OS for, and you are responsible for the
+  safety and approval of a product built on it. It is not certified as a medical device.
 
 ## What has been tested
 

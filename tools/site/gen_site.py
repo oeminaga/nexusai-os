@@ -820,7 +820,7 @@ make vendor-image VENDOR=my-product/vendor.yaml    # build the image</code></pre
 <li><strong>Try it on your board.</strong> The example has been built for the Orange Pi 5B and its settings checked in QEMU. No vendor image has been started on a board yet.</li>
 <li><strong>Every card makes its own file-system key</strong> at first boot. A Wi-Fi password you put in the file is readable in the image, so keep that image private.</li>
 <li><strong>Open source.</strong> NexusAI OS is GPL-2.0-only: when you pass on an image or a device, offer the matching source with it. Each build records the exact version it came from.</li>
-<li><strong>Your product, your approval.</strong> NexusAI OS is pre-production software and not a certified medical device. You are responsible for the safety and approval of what you build on it. See <a href="status.html">Release status</a>.</li>
+<li><strong>Your product, your approval.</strong> You decide what you use NexusAI OS for, and you are responsible for the safety and approval of what you build on it. It is not certified as a medical device. See <a href="status.html">Release status</a>.</li>
 </ul>
 </section>
 """

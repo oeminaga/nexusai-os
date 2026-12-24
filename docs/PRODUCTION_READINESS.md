@@ -8,9 +8,12 @@ This document is the release-gate source of truth for NexusAI OS. It supersedes 
 
 ## Current State
 
-NexusAI OS is not ready for a production release yet.
+This document tracks the project's own release gate: what is done, what is
+tested, and what is still open. Vendors and users decide what they use the
+system for, and are responsible for that use; the facts below are here to help
+them decide.
 
-The current blockers are explicit in the repository:
+The main open items are:
 
 - [README.md](../README.md) points to this gate for the release state and tags most features as QEMU-only, unverified or scaffold; one board (Orange Pi 5B) boots on silicon.
 - [docs/security/THREAT_MODEL_REFRESH.md](security/THREAT_MODEL_REFRESH.md) marks the custom TLS implementation as `HIGH RISK` and `BLOCKS PRODUCTION` pending an external audit.

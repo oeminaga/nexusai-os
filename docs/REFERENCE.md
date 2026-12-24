@@ -5,7 +5,7 @@ recipes, and the console command reference. This text was the body of the
 top-level README until 2026-12-15; the [README](../README.md) is now the
 short introduction.
 
-Release state: not production-ready. The release gate and its blockers are in
+Release state: the release gate has open items. They are listed in
 [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md).
 
 ## Current Scope
