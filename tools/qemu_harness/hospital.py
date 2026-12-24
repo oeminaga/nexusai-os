@@ -2,8 +2,9 @@
 2026-12-23) and test-medical-send (sending results, 2026-12-23).
 
 Written against the public specifications and sharing no code with the kernel.
-Synthetic data only.  All servers listen on 127.0.0.1; the certificates and the
-FHIR URLs name HOST, the address QEMU's user network gives the host.
+Synthetic data only.  All servers listen on BIND, 127.0.0.1; the certificates and
+the FHIR URLs name HOST, the address QEMU's user network gives the host.
+tools/medical_lab_hospital.py sets both for a board on the local network.
 
 * make_cert / make_client_cert / save_pem / fingerprint - certificates.
 * Hospital + fhir_server - FHIR R4 behind SMART Backend Services: reading, and
@@ -33,6 +34,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 HOST = "10.0.2.2"
+BIND = "127.0.0.1"
 CLIENT = "ward-monitor-7"
 
 # Everything a device that sends results may ask for (spec section 7).
@@ -51,14 +53,14 @@ PANEL_PRESSURE = "85354-9"
 
 # ── Certificates ────────────────────────────────────────────────────────────
 
-def make_cert(cn, key, issuer=None, issuer_key=None, ca=False):
+def make_cert(cn, key, issuer=None, issuer_key=None, ca=False, days=2):
     now = datetime.datetime.now(datetime.timezone.utc)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     b = (x509.CertificateBuilder().subject_name(name)
          .issuer_name(issuer.subject if issuer else name).public_key(key.public_key())
          .serial_number(x509.random_serial_number())
          .not_valid_before(now - datetime.timedelta(days=1))
-         .not_valid_after(now + datetime.timedelta(days=2))
+         .not_valid_after(now + datetime.timedelta(days=days))
          .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
     if ca:
         b = b.add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
@@ -337,7 +339,7 @@ def _outcome():
                        "issue": [{"severity": "error", "code": "processing", "diagnostics": SERVER_TEXT}]})
 
 
-def fhir_server(h, pem):
+def fhir_server(h, pem, port=0):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -432,7 +434,7 @@ def fhir_server(h, pem):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(pem)
-    srv = Server(("127.0.0.1", 0), Handler)
+    srv = Server((BIND, port), Handler)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
     h.port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -441,11 +443,11 @@ def fhir_server(h, pem):
 
 # ── MLLP over mTLS ──────────────────────────────────────────────────────────
 
-def _mllp_listener(pem, client_pem, stop, serve, failed):
+def _mllp_listener(pem, client_pem, stop, serve, failed, port=0):
     """TLS 1.3, X25519 only (no post-quantum exchange), the device's certificate
     required.  client_pem is read per connection: a scenario writes it only
     after the device has printed it.  Returns the port."""
-    srv = socket.create_server(("127.0.0.1", 0))
+    srv = socket.create_server((BIND, port))
     srv.settimeout(0.5)
 
     def one(raw):
@@ -505,7 +507,7 @@ def pid_segment(pid, authority="HOSP", oid="", family="TESTPERSON", given="ZEBRA
     return f"PID|1||{pid}^^^{authority}^MR||{family}^{given}||{birth}|{sex}"
 
 
-def pdq_server(h, pem, client_pem, stop):
+def pdq_server(h, pem, client_pem, stop, port=0):
     def one(s):
         payload = _read_frame(s)
         if payload is None:  # the handshake alone (`medical send test`)
@@ -536,7 +538,7 @@ def pdq_server(h, pem, client_pem, stop):
         except OSError:
             pass
 
-    return _mllp_listener(pem, client_pem, stop, one, lambda e: h.problems.append(f"pdq: {e}"))
+    return _mllp_listener(pem, client_pem, stop, one, lambda e: h.problems.append(f"pdq: {e}"), port)
 
 
 # ── The hospital's HL7 results receiver ─────────────────────────────────────

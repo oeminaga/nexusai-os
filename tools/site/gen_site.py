@@ -291,8 +291,26 @@ medical = f"""
 
 <h3 id="hospital-servers">Reading from a hospital&rsquo;s servers</h3>
 <p>The device can also ask. An administrator enters a hospital&rsquo;s FHIR R4 or HL7 v2 server at the device console with the fingerprint of its certificate or its CA, has the device&rsquo;s public key registered there, and switches reading on; it is off by default. A signed-in clinician or a Python script can then look up patients, encounters, observations and orders over FHIR, with a SMART Backend Services sign-in, or find a patient over HL7 v2 (IHE PDQ) with mutual TLS.</p>
-<p>Once an administrator allows it, a clinician can also ask the on-device agent in plain words, for example &ldquo;What is the last potassium of the patient Miller?&rdquo;. This works only inside a session the clinician opens with a sign-in, for up to an hour. The agent looks up only the people named, the device prints the records it read, and a sentence from the model is shown only if it passes the device&rsquo;s checks against those records. If it does not, the device writes a sentence itself from the record where it can, marked <code>device:</code>, with the hospital&rsquo;s own text in quotes. Laboratory values come with a reference range: the laboratory&rsquo;s own, or a general adult range with its source, which a clinician has not reviewed yet. Questions and answers are not stored. Only a model on the device is used, and the agent of ordinary chat has no access.</p>
+<p>A clinician can also ask the device in plain words, for example &ldquo;What is the last potassium of the patient Miller?&rdquo;</p>
+<ul>
+<li><strong>Who can ask:</strong> an administrator turns it on, then a clinician signs in and opens a session of up to an hour. The agent of ordinary chat has no access.</li>
+<li><strong>What you see:</strong> the records the device read and, where possible, a one-sentence answer. A sentence from the model is shown only if it passes the device&rsquo;s checks against the records. Otherwise the device writes one itself where it can, marked <code>device:</code>.</li>
+<li><strong>Reference ranges:</strong> the laboratory&rsquo;s own, or a general adult range with its source. A clinician has not reviewed the general ranges yet.</li>
+<li><strong>Privacy:</strong> only a model on the device is used, it looks up only the people you name, and questions and answers are not stored.</li>
+</ul>
 <p>Looking up is read-only. An answer that contains another patient is refused whole. Every request leaves a row in the audit log, without names or values. These connections use TLS 1.3 and offer the post-quantum key exchange first, but accept classical certificates and key exchange, because most hospital servers have nothing else. Tested on the host and in QEMU against test servers from the repository, not yet against a hospital system or on a board. Servers that offer only TLS 1.2, or that accept only client certificates they issued themselves, do not work yet. <a href="{R}docs/development/medical-remote.md">How to set up a server</a></p>
+<h3 id="try-hospital">Try the look-ups on a board</h3>
+<p>You need an Orange Pi 5B or 5 Plus, a microSD card, a USB serial adapter and a Mac or Linux computer on the same network. The computer plays the hospital, with made-up patients. Allow about an hour, plus the time to build the image.</p>
+<ol class="steps">
+<li>Write a lab card. The option <code>MEDICAL_REMOTE=1</code> adds the look-ups, which the ready-made images do not have.
+<pre><code># use BOARD=orangepi-5b for the 5B
+make flash BOARD=orangepi-5-plus DEV=1 MEDICAL_REMOTE=1 LAB_NO_MFA=1</code></pre></li>
+<li>Start the hospital on the computer. It prints the lines to type on the board.
+<pre><code>make lab-hospital</code></pre></li>
+<li>Follow the <a href="{R}docs/evidence/board/2026-12-24-medical-remote-agent-g1.md">test sheet</a>: 28 steps, each with the answer to expect.</li>
+<li>Tell us how it went, <a href="{GH}/issues/new?template=hardware-bringup.md">as a board report</a>.</li>
+</ol>
+<p><code>LAB_NO_MFA=1</code> lets any six digits pass as the sign-in code. Use that card for made-up data only, never with a real hospital server.</p>
 <h3 id="send-results">Sending results to an EHR</h3>
 <p>A clinician at the device console can send readings from an IEEE 11073 device to a hospital&rsquo;s EHR with <code>medical send</code>. This is experimental: it is off by default, not in the ready-made images, and {MED_SEND_TESTED}.</p>
 <p>The clinician enters the patient&rsquo;s ID, picks the device and the readings, checks patient and values together, and types <code>yes</code> to release them. The patient must be confirmed by a system ({MED_SEND_PATIENT}), and only readings received in the last 15 minutes are offered. {MED_SEND_WIRE} The console then says whether the server accepted them, refused them, or whether that is not known. There is no automatic sending or retry, and no access for the agent or a script. A send that is not confirmed is brought up again at the idle console; the device keeps it in memory only, so it is lost at a restart, and the EHR is then the place to check.</p>

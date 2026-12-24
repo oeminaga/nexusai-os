@@ -1465,6 +1465,14 @@ Current release state: **release gate open**. See
     `forget_private`.  Values only through `write_echo`.  The prompt is
     `assets/agent/records_session.txt`, outside the KV seed.  Fault verbs
     `med-agent-say <hex>`, `med-agent-seconds <n>`.
+    On a board (2026-12-24, sheet `docs/evidence/board/
+    2026-12-24-medical-remote-agent-g1.md`, not run): `make flash
+    MEDICAL_REMOTE=1` adds the feature (off by default, no other medical
+    listener but MLLP: the whole `medical-device` bundle makes the 5B kernel
+    35.3 MB, over the 32 MiB slot).  `make lab-hospital` =
+    `tools/medical_lab_hospital.py`, the servers of `hospital.py` with the
+    bench's patients on the local network; `make lab-hospital-key` registers
+    the board.
     Sending measurements to an EHR (2026-12-23, feature `medical-send` =
     `medical-remote` + `ieee-11073`, in no bundle or board image; tested on
     the host and in QEMU (`make test-medical-send`) against test servers from this

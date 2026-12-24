@@ -147,7 +147,8 @@ must not be overclaimed:
   certificates and key exchange are accepted on these connections only
   (`docs/compliance/CRYPTO_MODULE_STATEMENT.md`). Tested on the host and in
   QEMU against servers from this repository (`make test-medical-remote`);
-  never against a hospital system, not on a board. The client certificate is
+  never against a hospital system, not on a board (test sheet
+  `docs/evidence/board/2026-12-24-medical-remote-agent-g1.md`). The client certificate is
   self-signed, and with the default per-boot storage key the saved servers
   and keys are gone after a reboot. Guide `docs/development/medical-remote.md`.
 

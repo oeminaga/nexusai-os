@@ -1562,7 +1562,8 @@ talk to the device. Since 2026-12-23 the device can also ask (feature
   issued by the hospital's CA, TLS 1.2.
 - Tested on the host and in QEMU (`make test-medical-remote`) against test
   servers from this repository. Never run against a hospital system or on a
-  board.
+  board. Board images have it only with `make flash MEDICAL_REMOTE=1`; test sheet
+  `docs/evidence/board/2026-12-24-medical-remote-agent-g1.md`.
 
 Setup and use: `docs/development/medical-remote.md`.
 

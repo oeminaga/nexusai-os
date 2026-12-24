@@ -578,6 +578,7 @@ jobs:
             tests/python/test_pack_llm_v2.py tests/python/test_pip_support.py \
             tests/python/test_sign_boot_image.py tests/python/test_gen_safety_signal_table.py \
             tests/python/test_med_agent_bench.py \
+            tests/python/test_medical_lab_hospital.py \
             tests/python/test_gen_board_desc.py
           suite qemu-harness-unit python3 -m unittest discover -s tools/qemu_harness/tests -v
           exit "$status"

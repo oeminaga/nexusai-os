@@ -5262,6 +5262,13 @@ agent-records-bench-host: ## Mac / Linux: the same bench in about a minute witho
 	@test -f "$(GGUF)" || { echo "GGUF=<model.gguf> is needed"; exit 1; }
 	@r=0; for f in med_agent_bench med_agent_bench_more med_agent_bench_held; do $(PYTHON) tools/med_agent_bench.py --host "$(GGUF)" --all --questions tools/$$f.json || r=$$?; done; exit $$r
 
+.PHONY: lab-hospital lab-hospital-key
+lab-hospital: ## Mac / Linux: a hospital with made-up patients on this computer (FHIR 8443, HL7 2576) for trying `medical remote` and the agent's look-ups on a board; IP=<this computer's address>
+	@$(PYTHON) tools/medical_lab_hospital.py serve $(if $(IP),--ip $(IP))
+
+lab-hospital-key: ## Register a board there: pbpaste | make lab-hospital-key, after copying what `medical remote key` printed
+	@$(PYTHON) tools/medical_lab_hospital.py key
+
 # Where tools/medical_test_env/provision.py keeps its material (fixed there).
 MEDICAL_SEND_LAB := .state/medical_test_env
 
@@ -7400,7 +7407,7 @@ image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi
 	$(ORANGEPI5_PLUS_QWEN3_ENV) \
 	$(ORANGEPI5_PLUS_BITNET_ENV) \
 	NEXUSAI_RAM_GB=$(ORANGEPI5_PLUS_RAM_GB) \
-	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FULL_FEATURES)$(BT_USB_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FULL_FEATURES)$(BT_USB_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	PATH="$$(brew --prefix dtc 2>/dev/null)/bin:$$PATH" \
 	  bash tools/boot/make_opi5plus_fit_image.sh "$(KERNEL_BIN)" "$(NEXUSAI_5PLUS_FULL_IMG)"
 	@fit_end=$$(wc -c < $(NEXUSAI_5PLUS_FULL_IMG)); \
@@ -7635,6 +7642,16 @@ BT_USB_FEATURE = $(if $(filter 0,$(BT)),,$(comma)bt-usb)
 LAB_NO_MFA ?= 0
 export LAB_NO_MFA
 LAB_NO_MFA_FEATURE := $(if $(filter 1,$(LAB_NO_MFA)),$(if $(findstring lab-no-mfa,$(LLM_BOARD_FEATURE)),,$(comma)lab-no-mfa),)
+# Hospital look-ups on a board card (2026-12-24): `make flash MEDICAL_REMOTE=1`
+# adds the feature medical-remote (`medical remote`, the agent's look-ups in a
+# clinician's session) to the images with models.  Off by default: no board has
+# run it yet, sheet docs/evidence/board/2026-12-24-medical-remote-agent-g1.md.
+# Not the whole medical-device bundle: its DICOM and 11073 listeners add 2.2 MB
+# of initialised buffers each, and the 5B kernel then no longer fits the 32 MiB
+# A/B slot (measured 35.3 MB).  Exported for the build behind scripts/flash.sh.
+MEDICAL_REMOTE ?= 0
+export MEDICAL_REMOTE
+MEDICAL_REMOTE_FEATURE = $(if $(filter 1,$(MEDICAL_REMOTE)),$(comma)medical-remote,)
 # Fitted DDR in GiB for the high-DRAM window clamp (default 8 — never
 # overstate: absent DRAM aborts on first touch).  Exported so the value
 # reaches the sub-make behind `make flash` (see LLM_BOARD_FEATURE below).
@@ -8002,7 +8019,7 @@ image-orangepi-5b-full: check-skeleton-vb-inputs build-rk3588-bl31 ## THE Orange
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	$(FULL_IMAGE_KERNEL_ENV) \
 	NEXUSAI_RAM_GB=8 \
-	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
 	rust-objcopy -O binary \
 	  boot/rk3588-skeleton/target/aarch64-unknown-none/release/rk3588-skeleton \
@@ -8132,7 +8149,7 @@ image-orangepi-5b-llm: check-skeleton-vb-inputs build-rk3588-bl31
 	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \
 	NEXUSAI_LLM_PLANNER_BLOB_LBA=$(if $(filter 1,$(MOE_PLANNER)),$(ORANGEPI5B_PLANNER_LBA),) \
 	NEXUSAI_LLM_BOOT_CTX=$(MOE_BOOT_CTX) \
-	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
 	rust-objcopy -O binary \
 	  boot/rk3588-skeleton/target/aarch64-unknown-none/release/rk3588-skeleton \

@@ -829,7 +829,8 @@ remote reset --by <admin> ...` starts over without them. For unreadable keys,
 Check who was found: servers match names in their own way. An answer that
 holds another patient's record is refused whole. The clock must be set, and
 the server must speak TLS 1.3. Tested in QEMU against our own test servers,
-not against a hospital's system. Guide:
+not against a hospital's system. A board image has it only when built with `make
+flash MEDICAL_REMOTE=1`. Guide:
 [docs/development/medical-remote.md](docs/development/medical-remote.md).
 
 #### Sending results to a hospital's EHR

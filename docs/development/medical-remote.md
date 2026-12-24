@@ -9,6 +9,21 @@ session that a clinician opens (see "Ask the agent").
 Tested in QEMU against the test servers of this repository (`make
 test-medical-remote`). Not yet run on a board or against a hospital's system.
 
+## Try it on a board
+
+You need no hospital for this: your computer plays one, with made-up patients.
+
+```
+make flash BOARD=orangepi-5-plus DEV=1 MEDICAL_REMOTE=1 LAB_NO_MFA=1   # or orangepi-5b
+make lab-hospital        # on the computer: prints what to type on the board
+```
+
+`MEDICAL_REMOTE=1` adds this function to a board image; images are built
+without it otherwise, the ready-made ones too. `LAB_NO_MFA=1` lets any six
+digits pass as the sign-in code, so use that card for made-up data only.
+[The test sheet](../evidence/board/2026-12-24-medical-remote-agent-g1.md) has
+every step for the Orange Pi 5B and 5 Plus, with the expected answers.
+
 ## What the hospital needs to provide
 
 | For FHIR | For HL7 v2 |
