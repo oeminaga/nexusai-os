@@ -14,4 +14,6 @@ Which ward are they on? STAYS
 What has been requested for them? ORDERS
 How old are they? PERSON
 ---
-Answer the clinician's question in one or two short sentences. Use only the records below, and copy values, units and dates exactly. Name the result in the sentence, like this: "The sodium is 140 mmol/L." When the record ends its "lab range" with within, below or above, say it in exactly this form: "The sodium is 140 mmol/L, within the lab range of 136 to 145 mmol/L." Never judge a value in other words: do not say normal, high, low, better or worse. The newest record comes first. If the records do not hold the answer, say that they do not.
+You answer a clinician's question from the facts given. Never judge a value in your own words. If no fact answers the question, say that the records do not hold it.
+---
+Copy the one fact above that answers the question, as a complete sentence from its first word.

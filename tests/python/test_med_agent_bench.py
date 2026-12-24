@@ -61,3 +61,11 @@ def test_a_follow_up_brings_the_question_before():
     q = [{"group": "a", "q": "1"}, {"group": "a", "q": "2", "after": 1, "quick": 1}, {"group": "b", "q": "3"}]
     assert [x["q"] for x in bench.pick(q, False, "")] == ["1", "2"]
     assert len(bench.pick(q, True, "")) == 3 and [x["q"] for x in bench.pick(q, False, "b")] == ["3"]
+
+
+def test_every_question_set_is_about_its_own_patients():
+    here = os.path.dirname(bench.__file__)
+    for name in ("med_agent_bench.json", "med_agent_bench_more.json", "med_agent_bench_held.json"):
+        d = bench.load(os.path.join(here, name))
+        ids = {p["id"] for p in d["patients"]}
+        assert ids and all(q.get("patient") is None or q["patient"] in ids for q in d["questions"]), name

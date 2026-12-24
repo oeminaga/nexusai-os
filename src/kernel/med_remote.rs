@@ -948,6 +948,8 @@ fn put_range(out: &mut String, v: &Value) {
         let limit = |k: &str| text(r, &[k, "value"]);
         let unit = |k: &str| text(r, &[k, "unit"]).or(text(r, &[k, "code"]));
         let (low, high) = (limit("low"), limit("high"));
+        // The unit of a limit without a value is only text.
+        let shown = low.and(unit("low")).or(high.and(unit("high")));
         let mut o = String::new();
         // "therapeutic", "critical": not a range of healthy people.
         let kind = concept(r, "type")
@@ -959,7 +961,7 @@ fn put_range(out: &mut String, v: &Value) {
         let written = text(r, &["text"]);
         if let Some(s) = lab_ref::span(low, high) {
             clean(&mut o, &s);
-            if let Some(u) = unit("low").or(unit("high")) {
+            if let Some(u) = shown {
                 put_unit(&mut o, u);
             }
         } else {
@@ -968,9 +970,7 @@ fn put_range(out: &mut String, v: &Value) {
         // "Female" beside 12 to 16: a limit in words.  More than the numbers
         // and the unit again is shown, and then nothing is concluded.
         let words = written.filter(|w| {
-            let bare = unit("low")
-                .or(unit("high"))
-                .map_or_else(|| String::from(*w), |u| w.replace(u, ""));
+            let bare = shown.map_or_else(|| String::from(*w), |u| w.replace(u, ""));
             (low.is_some() || high.is_some()) && bare.chars().any(char::is_alphabetic)
         });
         let mut limited = words.is_some();
@@ -1798,6 +1798,13 @@ mod tests {
                 "lab range=therapeutic 3.5 to 5.0 mmol/L",
             ),
             (loinc, v, &own(r#"{"text":"3,5-5,0"}"#), "lab range=3,5-5,0"),
+            // The unit of a limit without a value is not shown.
+            (
+                loinc,
+                v,
+                &own(r#"{"low":{"unit":"no action"},"high":{"value":5.0,"unit":"mmol/L"}}"#),
+                "lab range=up to 5.0 mmol/L: within",
+            ),
             (
                 loinc,
                 v,

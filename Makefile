@@ -5257,6 +5257,11 @@ agent-records-bench: ## Mac (QEMU+HVF, real model pack): bench of the agent in a
 	cargo build --target aarch64-unknown-none --features agentic-os,display-virtio-gpu,qemu-hvf,medical-device,lab-no-mfa
 	@$(PYTHON) tools/med_agent_bench.py --kernel $(STATE_DIR)/agent-records-target/aarch64-unknown-none/debug/nexusai --disk $(STATE_DIR)/llm-preloaded-encrypted.img --log $(STATE_DIR)/agent-records-bench.log --out reports/agent-records-$$(date +%F) $(if $(GROUP),--group $(GROUP)) $(if $(ALL),--all)
 
+.PHONY: agent-records-bench-host
+agent-records-bench-host: ## Mac / Linux: the same bench in about a minute without QEMU - the device's code as a host test, the model GGUF=<file> in `llama-server` (another numeric path than the device's), all three question sets; exit 2 on a safety failure; not in CI
+	@test -f "$(GGUF)" || { echo "GGUF=<model.gguf> is needed"; exit 1; }
+	@r=0; for f in med_agent_bench med_agent_bench_more med_agent_bench_held; do $(PYTHON) tools/med_agent_bench.py --host "$(GGUF)" --all --questions tools/$$f.json || r=$$?; done; exit $$r
+
 # Where tools/medical_test_env/provision.py keeps its material (fixed there).
 MEDICAL_SEND_LAB := .state/medical_test_env
 

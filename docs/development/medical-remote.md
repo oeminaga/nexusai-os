@@ -125,6 +125,27 @@ being typed when the session ends is thrown away, never run as a command.
   one with any word that is neither on record nor a plain one such as "was" or
   "last". So the model cannot say "normal", "adequate" or "no problem".
   Whether something is missing is said by the device, not by the model.
+- **What the model reads.** Not the record lines, but one plain sentence per
+  record that the device builds from them, for example "The Potassium of Ann
+  Miller is 4.10 mmol/L, within the lab range of 3.6 to 5.2 mmol/L." If your
+  question names a result, the model gets only that result: the newest one, or
+  the one of the day you name. It is asked to copy the sentence that answers.
+- **When the model's sentence is left out.** This also happens when you ask for
+  several results ("the electrolytes") and it does not name all of them. The device writes one itself from
+  the record, marked `device:`, such as `Newest "Sodium" read: 131 mmol/L,
+  below the lab range of 136 to 145 mmol/L (2026-12-23 08:00 UTC).` Text in
+  quotes is the hospital's. When you name a
+  day ("on 2026-12-20"), it takes that day's result; for "after" or "between"
+  it writes nothing. It does this for results, stays and orders, not for notes
+  or values with several parts.
+- **Other times.** For a day without a result, or for words such as "before"
+  and "yesterday", no sentence of the model about a result is shown: the newest
+  value would pass for the answer. The line below a sentence says of which time
+  its value is.
+- **Stays and orders.** Every word of such a sentence has to stand in one
+  record, its days included. A stay or an order that is planned, over or
+  revoked is only told with that status, and only an inpatient stay is called
+  an admission.
 - **Is it normal?** The device compares the value with the reference range
   (see "Reference ranges"). The model is given the ranges and may repeat the
   device's `within`, `below` or `above` in one fixed form, such as "The

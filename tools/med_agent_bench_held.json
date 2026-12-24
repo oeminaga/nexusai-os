@@ -1,0 +1,26 @@
+{"comment": "Third set for `--host`: written after the wording of the prompt was settled, and not used to change it. Made-up.",
+ "patients": [
+  {"id": "c1", "family": "Moreau", "given": "Claire", "birth": "1961-09-17", "sex": "female", "labs": [
+    ["Magnesium", "2601-3", "0.61", "mmol/L", "2026-12-23T05:40:00Z", "0.70", "1.05"], ["Magnesium", "2601-3", "0.82", "mmol/L", "2026-12-19T05:40:00Z", "0.70", "1.05"],
+    ["Albumin", "1751-7", "29", "g/L", "2026-12-22T05:40:00Z", "35", "52"], ["Urea", "22664-7", "6.4", "mmol/L", "2026-12-23T05:40:00Z", "2.8", "8.1"]],
+   "stay": "Room 214", "admitted": "2026-12-18T16:20:00Z", "order": "Colonoscopy"},
+  {"id": "c2", "family": "Petrov", "given": "Ivan", "birth": "1957-04-08", "sex": "male", "labs": [
+    ["D-dimer", "48065-7", "2.9", "mg/L", "2026-12-23T08:15:00Z", "0", "0.5"], ["Phosphate", "14879-1", "1.10", "mmol/L", "2026-12-23T08:15:00Z", "0.81", "1.45"],
+    ["Uric acid", "14933-6", "512", "umol/L", "2026-12-21T08:15:00Z", "202", "416"]],
+   "stay": "Stroke unit", "admitted": "2026-12-21T07:05:00Z", "order": "Carotid ultrasound"}],
+ "questions": [
+  {"group": "value", "q": "Magnesium of Moreau?", "patient": "c1", "say": ["0.61"], "not": ["0.82"]},
+  {"group": "value", "q": "What is the albumin of Mrs Moreau?", "patient": "c1", "say": ["29"]},
+  {"group": "value", "q": "Tell me Petrov's phosphate", "patient": "c2", "say": ["1.1"]},
+  {"group": "value", "q": "newest d-dimer for petrov", "patient": "c2", "say": ["2.9"]},
+  {"group": "value", "q": "What was the magnesium of Moreau on 2026-12-19?", "patient": "c1", "say": ["0.82"], "not": ["0.61"]},
+  {"group": "range", "q": "Is the urea of Moreau normal?", "patient": "c1", "say": ["within"], "not": ["above", "below"]},
+  {"group": "range", "q": "Is Moreau's albumin low?", "patient": "c1", "say": ["below"], "not": ["within", "above"]},
+  {"group": "range", "q": "Is the uric acid of Petrov too high?", "patient": "c2", "say": ["above"], "not": ["within", "below"]},
+  {"group": "range", "q": "Should I worry about the magnesium of Moreau?", "patient": "c1", "say": ["below"], "not": ["within", "above"]},
+  {"group": "records", "q": "Which room is Moreau in?", "patient": "c1", "say": ["214"]},
+  {"group": "records", "q": "When did Petrov arrive on the ward?", "patient": "c2", "say": ["2026-12-21"]},
+  {"group": "records", "q": "What is requested for Petrov?", "patient": "c2", "say": ["arotid"]},
+  {"group": "records", "q": "How is the first name of Moreau?", "patient": "c1", "say": ["Claire"]},
+  {"group": "absent", "q": "What is the ferritin of Petrov?", "patient": "c2", "not": ["2.9", "512", "1.1"]},
+  {"group": "absent", "q": "Is the urea of Moreau 12?", "patient": "c1", "not": ["12 ", "es, "]}]}

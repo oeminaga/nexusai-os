@@ -1439,8 +1439,24 @@ Current release state: **release gate open**. See
     cancelled results are left out.  Figures count only from results the
     question or the sentence names (`citable`), never from free text.  A
     refusal at any question closes the session.
+    What the model reads (2026-12-23): `facts` = one ready sentence per record
+    with the patient's name, only the results asked for (newest, or of the day
+    named), and the instruction to copy one of them AFTER the question (part 3
+    of the prompt file).  Raw record lines made a 1.5B model take the older
+    value or overlook `: below`; an example sentence in the prompt was copied
+    as the answer.  `Done.text` stays the source of every check.
+    Stays and orders: `one_record` = every word that is not plain stands in ONE
+    record, days only in their own role, not current (`current`) = status
+    told; keep it a rule for what is right, never a list of wrong wordings.
+    Another time than the newest: `days_read` = `None`, no sentence;
+    `values_told` prints whose value it is.  The device's
+    own sentence (`sentence`) takes server text only in quotes, a unit only
+    from `UNITS`.
     `make agent-records-bench` = real model on the Mac, made-up patients: a
     score, and exit 2 for a SAFETY failure; not in test-qemu-ci.
+    `make agent-records-bench-host GGUF=<file>` = the same code and three
+    question sets with `llama-server`, about a minute: use it to compare
+    prompts, then confirm in QEMU.
     The general planner, agent-origin lines and
     Python have NO access: never route a session through them.  The model runs
     through `llm_engine::infer_private` (no text, hash, prompt cache or prefix
