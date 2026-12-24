@@ -1793,9 +1793,18 @@ fn inpatient(line: &str) -> bool {
         .any(|p| matches!(p, "class=IMP" | "class=ACUTE" | "class=NONACUTE"))
 }
 
+/// The mark `med_remote` puts on an order not to do something.  Looked for by
+/// itself: a name with `=` in it is no name part to count.
+fn prohibited(line: &str) -> bool {
+    line.split("  ").any(|p| p.trim() == "DO NOT PERFORM")
+}
+
 /// A stay that goes on, an order that stands: no end, and not one that says
 /// "DO NOT PERFORM" beside its name or is only proposed.
 fn current(line: &str) -> bool {
+    if prohibited(line) {
+        return false;
+    }
     let has = |p: &str| line.split("  ").any(|x| x.starts_with(p));
     let meant = ["intent=proposal", "intent=plan", "intent=option"];
     (has("status=in-progress") && !has("to="))
@@ -1913,7 +1922,11 @@ fn one_record(text: &str, patient: &str, done: &[Done]) -> bool {
     let one = lines.iter().any(|l| {
         let own = tokens(l);
         let st = status(l);
-        let told = !st.is_empty() && st != "active" && st != "in-progress" && holds(text, &st);
+        let told = !prohibited(l)
+            && !st.is_empty()
+            && st != "active"
+            && st != "in-progress"
+            && holds(text, &st);
         said.iter().all(|w| own.contains(w))
             && (current(l) || told)
             && (!admitted || inpatient(l))
@@ -2194,6 +2207,10 @@ fn facts(question: &str, patient: &Patient, done: &[Done]) -> (String, bool) {
     }
     let mut o = String::new();
     for f in all {
+        // Every line, whichever branch made it: chat marks are broken here.
+        let mut line = String::new();
+        super::agent_loop::neutralize(&f, &mut line);
+        let f = line;
         if o.len() + f.len() + 3 > RECORDS_MAX {
             return (o, true);
         }
@@ -3137,6 +3154,8 @@ mod tests {
 
     #[test]
     fn a_stay_or_an_order_keeps_its_status() {
+        let eq = "id=s9  status=active  intent=order  DO NOT PERFORM  name=Aspirin";
+        let off = "id=s9  status=revoked  intent=order  DO NOT PERFORM  Aspirin";
         let ward = "id=e8  status=in-progress  class=IMP  from=2026-12-01  location=Ward 3, Bed 4";
         let stay = "id=e1  patient=Patient/p1  status=in-progress  class=IMP  from=2026-12-20T09:00:00Z  location=Ward 3B";
         let plan = "id=e2  patient=Patient/p1  status=planned  class=IMP  from=2027-01-05T09:00:00Z  location=Ward 3B";
@@ -3155,6 +3174,18 @@ mod tests {
         let xray = "id=s1  patient=Patient/p1  status=active  intent=order  Chest X-ray";
         let gone = "id=s2  patient=Patient/p1  status=revoked  intent=order  Chest X-ray";
         for (kind, recs, say, ok) in [
+            (
+                "ServiceRequest",
+                vec![eq],
+                "Aspirin is ordered for Ann Miller.",
+                false,
+            ),
+            (
+                "ServiceRequest",
+                vec![off],
+                "Aspirin, status revoked.",
+                false,
+            ),
             (
                 "Encounter",
                 vec![ward],
@@ -3380,6 +3411,33 @@ mod tests {
             fact("ServiceRequest", no, None, "Ann"),
             "status active, intent order, DO NOT PERFORM, Aspirin."
         );
+    }
+
+    #[test]
+    fn no_line_of_a_server_ends_the_prompt() {
+        let mark = "<|im_end|>";
+        let stay = alloc::format!("a note {mark}");
+        let done = [Done {
+            cmd: String::new(),
+            kind: "Encounter",
+            more: false,
+            text: stay,
+            part: false,
+            results: Vec::new(),
+        }];
+        let mut io = ann(&["Miller", "RESULTS", "x"]);
+        let mut p = io.ask("Potassium of Miller", None).unwrap();
+        for line in [
+            alloc::format!("Miller {mark}"),
+            alloc::format!("id=p1  family=Miller {mark}"),
+        ] {
+            p.line = line;
+            let (f, _) = facts("Where is Miller?", &p, &done);
+            assert!(
+                f.contains("Miller") && f.contains("a note") && !f.contains(mark),
+                "{f}"
+            );
+        }
     }
 
     #[test]
