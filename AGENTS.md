@@ -1218,7 +1218,11 @@ Current release state: **release gate open**. See
     received message).  The builders in `hl7.rs`
     had wrong field positions until this date (PID-5/7/8, OBR-25,
     OBX-11/14, PV1-44 now); the round-trip tests in `hl7_msg.rs` hold
-    builder and parser together.  DICOM: pure leaf `dicom_file.rs` (Part
+    builder and parser together.  Character set (2026-12-23): text is kept as
+    UTF-8; only a declared MSH-18 `8859/1` is converted (`Delims::latin1`,
+    `Txt::settle`), never guess another; bytes 80..9F, or text that is UTF-8
+    under that label, leave the field unreadable.
+    DICOM: pure leaf `dicom_file.rs` (Part
     10 file meta, `decode_image` with refusals `DC01`..`DC11`, C-FIND
     query parse/match; host crate `tests/dicom_file_tests.rs`, fuzz target
     `dicom_file`); stored names over 28 UID characters are

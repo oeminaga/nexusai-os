@@ -164,7 +164,10 @@ def run(kernel, log, cpu_args):
         "MRN-ELSE": [pid_segment("MRN-ELSE", authority="OTHERHOSP")],
         "MRN-TWO": [pid_segment("MRN-TWO"), pid_segment("MRN-TWO", family="TESTPERSONB", birth="19900909")],
         "MRN-DIFF": [pid_segment("MRN-DIFF", birth="19750202")],
+        "MRN-LATIN": [pid_segment("MRN-LATIN", family="TESTPERSON-M\u00fcller", given="Zo\u00eb")],
+        "MRN-NOSET": [pid_segment("MRN-NOSET", family="TESTPERSON-M\u00fcller", given="Zo\u00eb")],
     })
+    h.pdq_charset = {"MRN-LATIN": "8859/1", "MRN-NOSET": ""}
     pdq_port = pdq_server(h, p("mpi.pem"), p("device.pem"), stop)
     # `medical remote` has its own certificate.  A port of its own, because
     # both carry the same subject name and no key identifier: OpenSSL takes the
@@ -445,6 +448,7 @@ def run(kernel, log, cpu_args):
             ("other authority", "ehr", "MRN-ELSE", "this ID belongs to another issuer", 1),
             ("two patients", "ehr", "MRN-TWO", "more than one patient has this ID", 1),
             ("birth dates differ", "ehr", "MRN-DIFF", "two records of this patient differ in birth date or sex", 1),
+            ("Latin-1, not declared", "ehr", "MRN-NOSET", "the patient data received could not be read", 1),
             ("discharged", "ward", "MRN-GONE", "the patient is discharged", 0),
             ("not on the list", "ward", "MRN-4712", "no patient with this ID was found", 0),
             ("unknown entry", "nowhere", "MRN-4711", "no such entry", 0),
@@ -460,6 +464,10 @@ def run(kernel, log, cpu_args):
         for last in ("Yes", "yes "):
             _, done = release(f"{last!r} is not yes", "ward", "MRN-4711", "Scale-1", weight, last=last)
             check(f"{last!r} is not yes: cancelled", "Cancelled; nothing was sent" in done, done)
+
+        shown, done = release("declared Latin-1", "ehr", "MRN-LATIN", "Scale-1", weight, last="no")
+        check("declared Latin-1: the name as written", "Patient: TESTPERSON-M\u00fcller, Zo\u00eb " in shown, shown)
+        check("declared Latin-1: cancelled", "Cancelled; nothing was sent" in done, done)
 
         # Typed while the hospital looks the patient up: device 1, reading 1, yes.
         def too_early():

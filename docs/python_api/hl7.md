@@ -100,7 +100,9 @@ truncation. No capability is needed.
 - **Raises** `ValueError(reason)` for a message the listener would answer
   AE or AR (for example `segment-missing`).
 - A value never contains a control character (the kernel replaces them
-  with a space; text that is not UTF-8 is `?`).
+  with a space; text that is neither UTF-8 nor Latin-1
+  declared in MSH-18 as `8859/1` is `?`, and so is UTF-8 text in a message
+  that declares Latin-1).
 
 ### `census()`, `orders()`, `results()`
 

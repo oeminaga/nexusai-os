@@ -30,6 +30,8 @@
 //!   with its length, and the rest of the result is kept.
 //! - The delimiters are the ones the sender declared in MSH-1/MSH-2, not the
 //!   customary `|^~\&`.
+//! - Text is kept as UTF-8.  A message that declares ISO 8859-1 in MSH-18 is
+//!   converted (2026-12-23); no other set is, and none is guessed.
 //! - One patient per message.  A second PID would attach the following
 //!   results to the first patient, so it is refused.
 //! - [`Hl7MsgError`] carries no message bytes (same rule as
@@ -252,6 +254,42 @@ impl<const N: usize> Txt<N> {
         Ok(())
     }
 
+    /// The kept bytes of a message declared ISO 8859-1 (`latin1`), as UTF-8.
+    /// Done on the finished field, so what the parser takes and refuses does
+    /// not depend on the character set.  In doubt the field stays unreadable
+    /// ([`Self::as_str`] is `None`) and keeps its bytes for comparing:
+    /// - 80..9F are controls in that set; who sends them means another one
+    ///   (mostly Windows-1252).  Such a byte stays raw behind a finished
+    ///   character, where UTF-8 allows none;
+    /// - bytes that are UTF-8 as well: the label is most likely wrong, and
+    ///   either reading could be a wrong name.  Their first lead byte becomes
+    ///   a continuation byte, a different one for each;
+    /// - text that does not fit once converted.
+    fn settle(&mut self, latin1: bool) {
+        if !latin1 || self.as_bytes().is_ascii() {
+            return;
+        }
+        if self.as_str().is_some() {
+            if let Some(b) = self.buf.iter_mut().find(|b| !b.is_ascii()) {
+                *b = 0x80 | (*b & 0x3F);
+            }
+            return;
+        }
+        let mut t = Self::new();
+        for &b in self.as_bytes() {
+            let r = if b < 0xA0 {
+                t.push(b)
+            } else {
+                t.push(0xC0 | (b >> 6))
+                    .and_then(|()| t.push(0x80 | (b & 0x3F)))
+            };
+            if r.is_err() {
+                return;
+            }
+        }
+        *self = t;
+    }
+
     fn clear(&mut self) {
         for b in &mut self.buf {
             *b = core::hint::black_box(0);
@@ -282,7 +320,8 @@ impl<const N: usize> core::fmt::Debug for Txt<N> {
 
 // ── Delimiters ──────────────────────────────────────────────────────────────
 
-/// The delimiters a message declares in MSH-1 and MSH-2.
+/// How a message says it is to be read: the delimiters of MSH-1 and MSH-2 and
+/// the character set of MSH-18.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Delims {
     pub field: u8,
@@ -290,6 +329,10 @@ pub struct Delims {
     pub rep: u8,
     pub esc: u8,
     pub sub: u8,
+    /// MSH-18 names ISO 8859-1 (`8859/1`, HL7 table 0211) as the character
+    /// set of the message.  Only what the sender declares counts: an empty
+    /// MSH-18 or another set is never guessed at (owner, 2026-12-23).
+    pub latin1: bool,
 }
 
 impl Delims {
@@ -300,6 +343,7 @@ impl Delims {
         rep: b'~',
         esc: b'\\',
         sub: b'&',
+        latin1: false,
     };
 }
 
@@ -311,7 +355,7 @@ pub fn delim_ok(b: u8) -> bool {
     b.is_ascii_graphic() && !b.is_ascii_alphanumeric()
 }
 
-/// Read MSH-1 and MSH-2.  MSH-2 is four characters, or five from v2.7 on
+/// Read MSH-1, MSH-2 and MSH-18.  MSH-2 is four characters, or five from v2.7 on
 /// (the fifth is the truncation character, which this module ignores).
 pub fn delims(msg: &[u8]) -> Result<Delims, Hl7MsgError> {
     if msg.get(..3) != Some(b"MSH".as_slice()) {
@@ -339,13 +383,21 @@ pub fn delims(msg: &[u8]) -> Result<Delims, Hl7MsgError> {
         }
     }
     match enc {
-        [comp, rep, esc, sub, ..] => Ok(Delims {
-            field,
-            comp: *comp,
-            rep: *rep,
-            esc: *esc,
-            sub: *sub,
-        }),
+        [comp, rep, esc, sub, ..] => {
+            // MSH-1 is the separator, so MSH-18 is piece 17.  Its first
+            // repetition is the set of the message; further ones are only
+            // reached by escape sequences, which stay as they came.
+            let msh = segments(msg).next().unwrap_or(&[]);
+            let set = nth(nth(msh, field, 17), *rep, 0);
+            Ok(Delims {
+                field,
+                comp: *comp,
+                rep: *rep,
+                esc: *esc,
+                sub: *sub,
+                latin1: set.trim_ascii() == b"8859/1",
+            })
+        }
         _ => Err(Hl7MsgError::BadEncoding),
     }
 }
@@ -416,6 +468,7 @@ impl<'a> Seg<'a> {
     fn text<const N: usize>(&self, src: &[u8]) -> Result<Txt<N>, Hl7MsgError> {
         let mut t = Txt::new();
         decode(src, self.d, &mut t)?;
+        t.settle(self.d.latin1);
         Ok(t)
     }
 
@@ -577,6 +630,7 @@ fn hex_val(b: u8) -> Option<u8> {
 /// gives the bytes, `\.br\` a space.  Anything else between two escape
 /// characters is kept as it came (the `hl7::copy_unescaped` rule): dropping
 /// an unknown sequence would silently change a value such as `C:\dir\file`.
+/// The character set is not looked at here: see [`Txt::settle`].
 fn decode<const N: usize>(src: &[u8], d: Delims, dst: &mut Txt<N>) -> Result<(), Hl7MsgError> {
     let mut i = 0usize;
     while let Some(&b) = src.get(i) {
@@ -1282,6 +1336,7 @@ fn parse_obx(s: &Seg<'_>) -> Result<Obx, Hl7MsgError> {
     if omitted {
         value.clear();
     }
+    value.settle(s.d.latin1);
     let mut flags: Txt<FLAGS_MAX> = Txt::new();
     for (i, rep) in s.reps(8)?.enumerate() {
         if i > 0 {
@@ -1289,6 +1344,7 @@ fn parse_obx(s: &Seg<'_>) -> Result<Obx, Hl7MsgError> {
         }
         decode(s.comp(rep, 1), s.d, &mut flags)?;
     }
+    flags.settle(s.d.latin1);
     Ok(Obx {
         value_type: s.text(s.comp(s.first(2), 1))?,
         id,
@@ -1894,6 +1950,146 @@ mod tests {
 
     fn typed(msg: &[u8]) -> Typed {
         parse(msg).expect("parse").expect("processed type")
+    }
+
+    /// The message as ISO 8859-1 bytes, with `set` in MSH-18.
+    fn latin(set: &str, name: &str) -> Vec<u8> {
+        let head = MSH_ADT.trim_end();
+        format!("{head}||||||{set}\rPID|1||P1^^^H^MR||{name}||19800101|F\rPV1|1|I|W^1^A\r")
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap())
+            .collect()
+    }
+
+    fn family(m: &[u8]) -> Txt<NAME_MAX> {
+        match typed(m) {
+            Typed::Adt(a) => a.patient.family.clone(),
+            _ => panic!("ADT"),
+        }
+    }
+
+    #[test]
+    fn a_declared_latin1_message_is_kept_as_utf8() {
+        for set in ["8859/1", " 8859/1 ", "8859/1~UNICODE UTF-8"] {
+            let f = family(&latin(set, "M\u{fc}ller-\u{d8}\u{df}\u{a0}\u{ff}^Eva"));
+            let want = "M\u{fc}ller-\u{d8}\u{df}\u{a0}\u{ff}";
+            assert_eq!(f.as_str(), Some(want), "{set}");
+        }
+        // The escaped form is a character of the same set.
+        assert_eq!(
+            family(&latin("8859/1", "M\\XFC\\ller")).as_str(),
+            Some("M\u{fc}ller")
+        );
+        // ASCII, delimiters and escapes are what they were.
+        assert_eq!(family(&latin("8859/1", "A\\T\\B^C")).as_str(), Some("A&B"));
+    }
+
+    #[test]
+    fn a_character_set_is_never_guessed() {
+        for set in [
+            "",
+            "ASCII",
+            "8859/15",
+            "8859/2",
+            "UNICODE UTF-8",
+            "~8859/1",
+            "8859/1x",
+        ] {
+            let f = family(&latin(set, "M\u{fc}ller"));
+            assert_eq!((f.as_str(), f.show()), (None, "?"), "{set}");
+        }
+        // No MSH-18 at all.
+        let f = family(&adt("A01", "PID|1||P1||M\u{fc}ller\rPV1|1|I|W^1^A\r"));
+        assert_eq!(f.as_str(), Some("M\u{fc}ller"), "UTF-8 as before");
+        // UTF-8 under the wrong label: neither reading is taken, and two
+        // names stay two names.
+        let twice = [
+            "\u{c3}\u{bc}",
+            "\u{c2}\u{bc}",
+            "\u{c3}\u{9f}",
+            "\u{e2}\u{82}\u{ac}",
+        ];
+        let read = twice.map(|t| family(&latin("8859/1", &format!("M{t}ller"))));
+        for (i, f) in read.iter().enumerate() {
+            assert_eq!((f.as_str(), f.show()), (None, "?"), "{i}");
+            assert!(read[..i].iter().all(|g| g != f), "{i}");
+        }
+    }
+
+    /// Windows-1252 under an ISO 8859-1 label: the field is unreadable as a
+    /// whole, wherever the byte stands.
+    #[test]
+    fn a_control_of_the_set_leaves_the_field_unreadable() {
+        for b in 0x80..=0x9F_u8 {
+            for name in ["\u{fc}#", "#\u{fc}", "a#b", "#", "\u{fc}\u{df}#\u{fc}"] {
+                let m: Vec<u8> = latin("8859/1", name)
+                    .into_iter()
+                    .map(|c| if c == b'#' { b } else { c })
+                    .collect();
+                let f = family(&m);
+                assert_eq!((f.as_str(), f.show()), (None, "?"), "{b:02X} {name}");
+            }
+        }
+        assert_eq!(family(&latin("8859/1", "a\\X80\\")).as_str(), None);
+    }
+
+    #[test]
+    fn the_cap_counts_what_is_kept() {
+        let fits = "\u{fc}".repeat(NAME_MAX / 2);
+        assert_eq!(
+            family(&latin("8859/1", &fits)).as_str(),
+            Some(fits.as_str())
+        );
+        // Too long only as UTF-8: unreadable, and the message is still taken.
+        let f = family(&latin("8859/1", &format!("{fits}a")));
+        assert_eq!((f.as_str(), f.show()), (None, "?"));
+        let twice = "\u{c3}\u{bc}".repeat(NAME_MAX / 2);
+        assert_eq!(family(&latin("8859/1", &twice)).as_str(), None);
+        let r = parse(&latin("8859/1", &"a".repeat(NAME_MAX + 1)));
+        assert!(matches!(r, Err(Hl7MsgError::FieldTooLong)));
+    }
+
+    /// The label changes how text reads, never whether a result is taken.
+    #[test]
+    fn a_latin1_result_is_taken_like_any_other() {
+        let head = MSH_ADT.trim_end().replace("ADT^A01^ADT_A01", "ORU^R01");
+        let read = |value: &str, flags: &str| {
+            let m: Vec<u8> = format!(
+                "{head}||||||8859/1\rPID|1||P1^^^H^MR||M\u{fc}ller||19800101|F\r\
+                 OBR|1|O1||GLU^Gr\u{f6}\u{df}e\rOBX|1|ST|GLU^Gr\u{f6}\u{df}e||{value}|\u{b5}g/l||{flags}|||F\r"
+            )
+            .chars()
+            .map(|c| c as u8)
+            .collect();
+            let Typed::Results(r) = typed(&m) else {
+                panic!("ORU")
+            };
+            r.reports[0].obx[0].clone()
+        };
+        let o = read("tr\u{fc}b^\u{fc}", "H~\u{fc}");
+        assert_eq!(o.value.as_str(), Some("tr\u{fc}b^\u{fc}"));
+        assert_eq!(o.units.as_str(), Some("\u{b5}g/l"));
+        assert_eq!(o.flags.as_str(), Some("H,\u{fc}"));
+        assert_eq!(o.id.text.as_str(), Some("Gr\u{f6}\u{df}e"));
+        // Fits as sent, not once converted.
+        let long = "\u{fc}".repeat(FLAGS_MAX);
+        let o = read(&"\u{fc}".repeat(VALUE_MAX), &long);
+        assert_eq!((o.value.show(), o.value_omitted), ("?", false));
+        assert_eq!(o.flags.show(), "?");
+        assert!(read(&"\u{fc}".repeat(VALUE_MAX + 1), "").value_omitted);
+    }
+
+    #[test]
+    fn a_latin1_answer_to_a_query_is_read() {
+        let m: Vec<u8> = "MSH|^~\\&|MPI|H|N|D|20261223||RSP^K22|S1|P|2.5||||||8859/1\r\
+             MSA|AA|C1\rQAK|C1|OK\rPID|1||\u{c4}1^^^H||M\u{fc}ller^J\u{fc}rgen||19800101|M\r"
+            .chars()
+            .map(|c| c as u8)
+            .collect();
+        let found = parse_rsp_k22(&m, b"C1", &[("@PID.3.1", "\u{c4}1")]).unwrap();
+        let p = &found.patients[0];
+        let got = (p.family.as_str(), p.given.as_str());
+        assert_eq!(got, (Some("M\u{fc}ller"), Some("J\u{fc}rgen")));
     }
 
     #[test]

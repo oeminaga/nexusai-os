@@ -844,8 +844,9 @@ the agent cannot use it.
    Over HL7 a retry files the results twice if the receiver does not drop a
    repeated message ID. The console repeats the count every hour. **After a
    restart the device no longer knows these sends: check the EHR by hand.**
-4. Names must be UTF-8: a patient whose name the hospital's server sends in
-   Latin-1 can not be sent to.
+4. Names must be UTF-8, or Latin-1 declared in the message (MSH-18 `8859/1`):
+   a patient whose name comes in any other form, or as UTF-8 labelled Latin-1,
+   can not be sent to.
 5. A deceased patient on the admission list with more than 4 ID numbers and no
    birth date or sex stops every release until the record leaves the list; the
    guide says what to do.

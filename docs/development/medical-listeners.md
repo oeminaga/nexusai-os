@@ -85,6 +85,14 @@ listeners run").
   started an exam can update it.
 - **HL7 repeats.** A message is treated as a repeat only when the same
   client certificate sends the same MSH-3, MSH-4 and MSH-10 again.
+- **HL7 letters outside ASCII.** Text is read as UTF-8. A message that names
+  Latin-1 in MSH-18 (`8859/1`) is converted to UTF-8. Nothing else is
+  converted or guessed. These read as `?`, and the message is still accepted:
+  a field in another character set; a field with bytes 80 to 9F (mostly
+  Windows-1252 sent as Latin-1); a field that is really UTF-8 although the
+  message says Latin-1 (**the sender must correct MSH-18**); a field too long
+  once converted. The DICOM
+  worklist sends such names as UTF-8 and declares it (`ISO_IR 192`).
 - **Console views of received patient data.** Local console only, never an
   agent, and a device-user sign-in on the line itself
   (`--by <user> <password> <code>`): Admin or Clinician to read, Admin to

@@ -200,6 +200,7 @@ class Hospital:
         # PDQ: patient ID -> [PID segment, ...]; [] = not found.  Unlisted IDs
         # behave as before: TESTPERSON is found, anything else is not.
         self.pdq = {}
+        self.pdq_charset = {}  # patient number -> MSH-18 of a Latin-1 answer
         self.lock = threading.Lock()
 
     def check_proof(self, form):
@@ -514,7 +515,10 @@ def pdq_server(h, pem, client_pem, stop):
         qak = f"QAK|{tag}|OK||{n}|{n}|0" if found else f"QAK|{tag}|NF"
         numbered = "".join(f"PID|{i}|{p.split('|', 2)[2]}\r" for i, p in enumerate(found, 1))
         rsp = f"{head}{qak}\r{'|'.join(seg['QPD'])}\r{numbered}"
-        s.sendall(b"\x0b" + rsp.encode() + b"\x1c\r")
+        charset = h.pdq_charset.get(wanted)
+        if charset is not None:  # Latin-1 bytes, with this MSH-18
+            rsp = rsp.replace("|P|2.5\r", f"|P|2.5||||||{charset}\r", 1)
+        s.sendall(b"\x0b" + rsp.encode("utf-8" if charset is None else "latin-1") + b"\x1c\r")
         try:
             s.recv(1)
         except OSError:

@@ -315,10 +315,13 @@ What to do:
 
 Two limits follow from this:
 
-- **Names with accents or umlauts.** The device reads text in UTF-8 only. A
-  hospital server that answers in Latin-1 (another way to write letters such
-  as the `ü` in `Müller`) can not be used for such a patient. The device does
-  not send with half a name.
+- **Names with accents or umlauts.** The device reads UTF-8, and Latin-1
+  (another way to write letters such as the `ü` in `Müller`) when the
+  hospital's message says so: `8859/1` in field MSH-18. Any other character set,
+  or Latin-1 that is not declared, is not guessed, and such a patient can not
+  be sent to. The same holds for UTF-8 names in a message that says Latin-1:
+  ask the hospital to correct MSH-18. The device does not send with half a
+  name.
 - **Merged records on FHIR.** If a hospital keeps a merged patient number only
   as an `old` number on the remaining record, that number is not found. Some
   merged records can therefore not be sent to. Use the current number.
@@ -465,7 +468,8 @@ very many production sends in a short time: wait 35 minutes.
   time that the measuring device uploads again is offered again and can be filed
   twice. The standard IEEE 11073
   pulse oximeter layout has no time. Look in the EHR first.
-- **Names that are not UTF-8** (for example Latin-1) stop the send, and some
+- **Names in an undeclared character set,** or one other than UTF-8 and
+  declared Latin-1 (`8859/1`), or with the wrong label, stop the send, and some
   merged FHIR records can not be sent to. See "When the patient is refused".
 - **Restart.** Open sends, the readings and the list of what was already sent
   are kept in memory only. **A restart loses them.** Check the EHR by hand for

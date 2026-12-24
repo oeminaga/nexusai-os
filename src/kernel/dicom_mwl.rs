@@ -29,9 +29,9 @@
 //!   order with no modality is therefore invisible to a query for `CT`;
 //!   only senders that fill IPC-5 / OBR-24 (and IPC-9 for a station
 //!   filter) feed a filtered worklist.
-//! - Matching is on BYTES: case-sensitive, no character-set conversion.
-//!   No Specific Character Set is returned - the HL7 text is passed on as
-//!   the sender wrote it, so non-ASCII names may not display.
+//! - Matching is on BYTES: case-sensitive, no character-set conversion of
+//!   the query.  An answer with letters outside ASCII is UTF-8 and says so
+//!   (Specific Character Set `ISO_IR 192`, 2026-12-23).
 //! - Sequences other than the Scheduled Procedure Step Sequence are not
 //!   matched; one that is asked for comes back empty.
 //! - Study Instance UID: the sender's (IPC-3 / ZDS-1) when it is a valid
@@ -813,11 +813,15 @@ fn encode_wants(wants: &[Want], in_step: bool, item: &Item, out: &mut Vec<u8>) {
 
 /// The response identifier for one matching item: every attribute asked
 /// for, in the query's (ascending) order, Implicit VR Little Endian with
-/// defined lengths.
+/// defined lengths.  The store holds UTF-8: an item with a letter outside
+/// ASCII says so in Specific Character Set (0008,0005), or the modality would
+/// show another name (2026-12-23).
 #[must_use]
 pub fn encode(q: &Query, item: &Item) -> Vec<u8> {
     let mut out = Vec::new();
     let mut step_done = q.step.is_none();
+    // Where (0008,0005) belongs among the ascending tags.
+    let mut charset_at = 0;
     let mut emit_step = |out: &mut Vec<u8>| {
         let Some(step) = &q.step else { return };
         let mut inner = Vec::new();
@@ -849,9 +853,17 @@ pub fn encode(q: &Query, item: &Item) -> Vec<u8> {
             step_done = true;
         }
         encode_wants(core::slice::from_ref(w), false, item, &mut out);
+        if tag < TAG_CHARSET {
+            charset_at = out.len();
+        }
     }
     if !step_done {
         emit_step(&mut out);
+    }
+    if KEYS.iter().any(|d| !item.get(d.key).is_ascii()) {
+        let mut set = Vec::new();
+        push_elem(&mut set, TAG_CHARSET, b"ISO_IR 192", b' ');
+        out.splice(charset_at..charset_at, set);
     }
     out
 }
@@ -880,6 +892,39 @@ mod tests {
             .expect("parse")
             .expect("processed type");
         s.apply(typed, 1);
+    }
+
+    /// 2026-12-23: a Latin-1 order goes out as UTF-8 and says so.
+    #[test]
+    fn a_name_outside_ascii_declares_its_character_set() {
+        let mut s = Store::new();
+        for (kind, rest) in [
+            ("ADT^A01", "PV1|1|I|W^1^A\r"),
+            ("ORM^O01", "ORC|NW|P1\rOBR|1|P1||CT^Head\r"),
+        ] {
+            let m = format!(
+                "MSH|^~\\&|RIS|H|N|R|20261213||{kind}|M1|P|2.5.1||||||8859/1\r\
+                 PID|1||M1^^^H^MR||M\u{fc}ller^Eva||19800229|F\r{rest}"
+            );
+            let m: Vec<u8> = m.chars().map(|c| c as u8).collect();
+            s.apply(hl7_msg::parse(&m).unwrap().unwrap(), 1);
+        }
+        let all = items(&s, false);
+        // PatientName (0010,0010), universal match.
+        let q = parse_query(&[0x10, 0, 0x10, 0, 0, 0, 0, 0]).unwrap_or_else(|_| panic!("query"));
+        let out = encode(&q, &all[0]);
+        assert_eq!(&out[..18], b"\x08\0\x05\0\x0a\0\0\0ISO_IR 192");
+        let name = "M\u{fc}ller^Eva".as_bytes();
+        assert_eq!(&out[26..26 + name.len()], name);
+        // Behind a lower tag, here (0008,0001).
+        let low = [8, 0, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x10, 0, 0, 0, 0, 0];
+        let low = parse_query(&low).unwrap_or_else(|_| panic!("query"));
+        let out = encode(&low, &all[0]);
+        assert_eq!(&out[..12], b"\x08\0\x01\0\0\0\0\0\x08\0\x05\0");
+        // ASCII only: nothing is added.
+        let plain = items(&sample(), false);
+        let out = encode(&q, &plain[0]);
+        assert_eq!(&out[..4], b"\x10\0\x10\0");
     }
 
     fn sample() -> Store {
