@@ -1558,6 +1558,30 @@ pub fn split_underscore_repair(cmd: &str) -> Option<(String, Option<&str>)> {
     Some((joined, if tail.is_empty() { None } else { Some(tail) }))
 }
 
+/// A plan step with its head replaced by the registered tool's own name
+/// (2026-12-24, security review): the renderer accepts `-` for `_`, an alias
+/// and the split-underscore spelling, so a check that looks up the head as
+/// written would find no tool for a step that still runs.  `resolve` maps a
+/// name or alias to the canonical name.  `None` when nothing is registered
+/// under any accepted spelling; the renderer refuses such a step.
+pub fn canonical_step(cmd: &str, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let trimmed = cmd.trim();
+    let (head, arg) = trimmed.split_once(' ').unwrap_or((trimmed, ""));
+    let join = |mut name: String, arg: &str| {
+        if !arg.is_empty() {
+            name.push(' ');
+            name.push_str(arg);
+        }
+        name
+    };
+    if let Some(name) = resolve(&head.replace('-', "_")) {
+        return Some(join(name, arg.trim()));
+    }
+    let (joined, tail) = split_underscore_repair(trimmed)?;
+    let name = resolve(&joined.replace('-', "_"))?;
+    Some(join(name, tail.unwrap_or("")))
+}
+
 /// The registered skill a step head loosely names: `head` itself, else with
 /// `_` -> `-` (the board case below), else `-` -> `_` (skill names may hold
 /// underscores too).  `None` for `skill` itself or an empty head.

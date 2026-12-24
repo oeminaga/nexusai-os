@@ -49563,6 +49563,29 @@ mod planslot_tests {
     }
 
     #[test]
+    fn canonical_step_resolves_every_spelling_the_renderer_accepts() {
+        use super::kernel_agentv2_host::agent_plan::canonical_step;
+        let resolve = |n: &str| match n {
+            "zz_danger" | "yak" => Some(String::from("zz_danger")),
+            _ => None,
+        };
+        let r = |c: &str| canonical_step(c, &resolve);
+        for c in ["zz_danger", "zz-danger", " yak ", "zz_ danger"] {
+            assert_eq!(r(c).as_deref(), Some("zz_danger"), "{c}");
+        }
+        for c in [
+            "zz_danger a-b c",
+            "zz-danger a-b c",
+            "yak  a-b c",
+            "zz_ danger a-b c",
+        ] {
+            assert_eq!(r(c).as_deref(), Some("zz_danger a-b c"), "{c}");
+        }
+        assert_eq!(r("made_up x"), None);
+        assert_eq!(r(""), None);
+    }
+
+    #[test]
     fn split_underscore_repair_shape() {
         use super::kernel_agentv2_host::agent_plan::split_underscore_repair as r;
         // The exact board failures (`agent plan bench 1`, 2026-09-22).

@@ -32459,6 +32459,16 @@ fn console_execute_plan_dag_rows(
         }]
     };
 
+    // One name per step from here on: the plan check, the hold, its audit row
+    // and the renderer must all look at the same tool.
+    for step in &mut manifest.steps {
+        if let Some(cmd) = kernel::agent_plan::canonical_step(&step.cmd, &|n| {
+            kernel::agent_registry::find_tool(n).map(|t| t.name)
+        }) {
+            step.cmd = cmd;
+        }
+    }
+
     let Ok(dag_plan) = tg::plan(&manifest) else {
         console_plan_dag_abort(uart, now, "plan-error");
         return (
