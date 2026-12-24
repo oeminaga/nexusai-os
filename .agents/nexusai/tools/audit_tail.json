@@ -13,5 +13,6 @@
     "log",
     "audit"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

@@ -57,3 +57,4 @@
 | `AC-018` | A person releases measurements to a hospital's EHR | 5.4.1 | partial | `tests/kernel_unit_tests.rs`<br>`tools/qemu_harness/scenarios/medical_send.py`<br>`tools/qemu_harness/scenarios/medical_send_fhir.py` |
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | 5.4.5 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | 5.4.6 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |
+| `LOG-008` | Check and record of agent plans against the device state | 5.4.6 | partial | `src/kernel/world_state.rs`<br>`tests/world_model_tests.rs`<br>`tools/qemu_harness/scenarios/agent_world.py` |

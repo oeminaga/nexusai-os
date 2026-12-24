@@ -162,7 +162,9 @@ def _episode(idx: int, args: argparse.Namespace, tools: list[dict], path: str) -
             else:
                 cmd = command_for(tool, rng)
             try:
-                con.run(cmd, timeout=args.cmd_timeout)
+                if "world: type yes to run this plan" in con.run(cmd, timeout=args.cmd_timeout):
+                    # The prior being replaced must not decide which rows exist.
+                    con.run("yes", timeout=args.cmd_timeout)
             except Exception as e:
                 # Cancel it (Ctrl-C) and go on; only a console that will not
                 # come back ends the episode.  Seen 2026-12-02: a plan turn

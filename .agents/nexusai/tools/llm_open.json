@@ -17,6 +17,15 @@
     {
       "do": "set llm.slot(primary).loaded = true",
       "when": "eventually"
+    },
+    {
+      "do": "touch llm.slot(moe).loaded"
+    },
+    {
+      "do": "touch llm.slot(planner).loaded"
     }
+  ],
+  "preconditions": [
+    "llm.selected = true"
   ]
 }

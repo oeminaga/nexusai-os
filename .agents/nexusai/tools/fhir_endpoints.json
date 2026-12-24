@@ -16,5 +16,6 @@
   "aliases": [
     "list_fhir_endpoints",
     "fhir_routes"
-  ]
+  ],
+  "effects": []
 }

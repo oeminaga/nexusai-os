@@ -174,7 +174,7 @@ The planner layout gets a `{{world}}` slot, limited to the facts that the routed
 - `world` facts for NXUI, Wasm apps and `autonomous.rs` remediation.
 - A board run: the 5B status sources are unverified on silicon.
 
-## Status and open gaps (2026-12-03)
+## Status and open gaps (2026-12-03, updated 2026-12-24)
 
 Tasks 1-10 and training-track T1/T3 are committed on local main (QEMU/host
 evidence only). T3 verdict: LightGBM beats NexusWM-S
@@ -183,32 +183,32 @@ counterfactual assessment). Gaps, by what they block:
 
 ### P0 - before the world model means anything on the 5B
 - [ ] G1 Board run: no fact builder or log row has been seen on silicon; collect real W1 logs.
-- [ ] G2 Fact builders missing (read `unknown`): usb.share, bus(*), sensor.source, vitals.source(*), safety.link, camera.capturing, firewall.lockdown, llm.remote.active, net.time_synced, llm.slot(moe).
-- [ ] G3 thresholds.json is calibrated on QEMU data; recalibrate on board logs before an image ships it.
-- [ ] G4 KV seed stale (prompt data changed) and Task 10 bench A/B not yet completed (re-run 2026-12-03 in progress).
-- [ ] G5 Audit rows for world decisions (check / hold / confirm / refuse) - required by the spec, not written.
+- [x] G2 Fact builders missing (read `unknown`): usb.share, bus(*), sensor.source, vitals.source(*), safety.link, camera.capturing, firewall.lockdown, llm.remote.active, net.time_synced, llm.slot(moe). **2026-12-24: every declared fact has a source, plus llm.selected, storage.sd, fs.recordings, rag.chunks, vitals.recorded, agent.enabled, agent.worker.**
+- [ ] G3 thresholds.json is calibrated on QEMU data; recalibrate on board logs before an image ships it. **Recalibrated 2026-12-24 on corpus v3, still QEMU.**
+- [ ] G4 KV seed stale (prompt data changed) and Task 10 bench A/B not yet completed (re-run 2026-12-03 in progress). **2026-12-24: A/B on the Mac (QEMU/HVF, 1.5B author, first ten bench lines, one run each): 10/10 with the World block and 10/10 without. The seed is still stale; bake it after the merge.**
+- [x] G5 Audit rows for world decisions (check / hold / confirm / refuse) - required by the spec, not written. **2026-12-24: AuditAction::WorldCheck = 41.**
 
 ### P1 - correctness and safety
-- [ ] G6 Only 7/70 tools annotated; none marked irreversible.
-- [ ] G7 Console hangs: plan turn with no model hangs past Ctrl-C (only guarded in `agent world run`); a second hang dropped 2 corpus episodes. Root-cause both.
-- [ ] G8 Failure flags: the audit exercised one failure mode per tool; other error branches may still report ok.
-- [ ] G9 `eventually` effects: no recheck at the end of the window (only `pending` right after the run).
-- [ ] G10 No timeout / transient-failure outcomes in the data: needs real fault injection (slow storage, dropped connections).
-- [ ] G11 Tools sharing a cli_template are logged under the first one.
-- [ ] G12 No QEMU test of an agent-origin `yes` being refused (needs the fault-injection build).
-- [ ] G13 Any neural model needs input clipping to the training range + an OOD flag (NexusWM-S swung 0.24 on fs.free_mb).
+- [x] G6 Only 7/70 tools annotated; none marked irreversible. **2026-12-24: all 76 state their effects; none is irreversible because none deletes anything.**
+- [ ] G7 Console hangs: plan turn with no model hangs past Ctrl-C (only guarded in `agent world run`); a second hang dropped 2 corpus episodes. Root-cause both. **0 hangs in the 110 episodes of corpus v3 (2026-12-24); no root cause found, so still open.**
+- [ ] G8 Failure flags: the audit exercised one failure mode per tool; other error branches may still report ok. **A busy or rejected workflow / baseline job reports a failure since 2026-12-24; not audited beyond that.**
+- [x] G9 `eventually` effects: no recheck at the end of the window (only `pending` right after the run). **2026-12-24: looked at again when the window ends (world_state::tick).**
+- [ ] G10 No timeout / transient-failure outcomes in the data: needs real fault injection (slow storage, dropped connections). **Open.**
+- [x] G11 Tools sharing a cli_template are logged under the first one. **No two shipped tools share a template (checked 2026-12-24).**
+- [x] G12 No QEMU test of an agent-origin `yes` being refused (needs the fault-injection build). **Covered by make test-agent-loop (fault as-agent yes).**
+- [ ] G13 Any neural model needs input clipping to the training range + an OOD flag (NexusWM-S swung 0.24 on fs.free_mb). **Moot while no neural model ships.**
 
 ### P2 - features not built yet
-- [ ] G14 `src=typed|plan` in W1 (written, not built) -> corpus v3 -> counterfactual re-run; LightGBM compiled to Rust on the device.
-- [ ] G15 Plan ranking (planner yields one plan per attempt).
+- [x] G14 `src=typed|plan` in W1 (written, not built) -> corpus v3 -> counterfactual re-run; LightGBM compiled to Rust on the device. **2026-12-24: corpus v3 made; LightGBM dropped, no gain worth a model on steps that ran (docs/evidence/2026-12-24-agent-world-model-lightgbm.md).**
+- [ ] G15 Plan ranking (planner yields one plan per attempt). **Not planned: the agent loop authors one step per call.**
 - [ ] G16 `world_drift` bench column; NexusWM-T; telemetry model; a 4090/WSL training run.
-- [ ] G17 `world-model` Cargo feature (planned, never added).
+- [ ] G17 `world-model` Cargo feature (planned, never added). **Not planned.**
 
 ### P3 - docs, compliance, process
-- [ ] G18 Task 12: architecture doc, AGENTS.md, HANDBOOK, ISO 14971 hazard rows, UCF row, PCCP-style threshold change description.
+- [x] G18 Task 12: architecture doc, AGENTS.md, HANDBOOK, ISO 14971 hazard rows, UCF row, PCCP-style threshold change description. **2026-12-24.**
 - [ ] G19 New QEMU targets and test-tool-failure-flags not in test-qemu-ci.
 - [ ] G20 W1 log retention/export policy; privacy review of bed/signal ids in vitals facts.
 - [ ] G21 QEMU test targets share target/.../nexusai with other builds (mid-run swaps); only corpus/audit targets boot a private copy.
-- [ ] G22 ~25 commits unpushed on a checkout shared with other sessions.
+- [x] G22 ~25 commits unpushed on a checkout shared with other sessions. **On origin/main.**
 
-Order: G14 -> G5 -> G2 + G6 -> G7 -> LightGBM on device -> push (G22) -> board run (G1, G3) -> G18.
+Next: board run (G1, G3).

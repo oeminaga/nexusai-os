@@ -23,5 +23,9 @@
   "aliases": [
     "search_docs",
     "docs_search"
-  ]
+  ],
+  "preconditions": [
+    "rag.chunks >= 1"
+  ],
+  "effects": []
 }

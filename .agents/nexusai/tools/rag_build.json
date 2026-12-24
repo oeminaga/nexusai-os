@@ -20,5 +20,10 @@
   "aliases": [],
   "preconditions": [
     "fs.mounted = true"
+  ],
+  "effects": [
+    {
+      "do": "touch rag.chunks"
+    }
   ]
 }

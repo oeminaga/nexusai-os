@@ -14,5 +14,6 @@
     "medical",
     "fhir"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

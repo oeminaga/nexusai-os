@@ -36,7 +36,7 @@ Applicability legend: **Y** applicable | **N** not applicable (with rationale) |
 | A.8.10 | (see UCF) | DP-002 | partial | Y |
 | A.8.12 | (see UCF) | USB-001 | partial | Y |
 | A.8.14 | (see UCF) | AVL-002 | partial | Y |
-| A.8.15 | (see UCF) | AC-014, AC-015, AC-016, AC-017, AC-018, CR-009, LOG-001, LOG-003, LOG-005, LOG-006, LOG-007, MON-001, TIME-001 | partial | Y |
+| A.8.15 | (see UCF) | AC-014, AC-015, AC-016, AC-017, AC-018, CR-009, LOG-001, LOG-003, LOG-005, LOG-006, LOG-007, LOG-008, MON-001, TIME-001 | partial | Y |
 | A.8.16 | (see UCF) | LOG-001, LOG-007, MON-001 | partial | Y |
 | A.8.17 | (see UCF) | TIME-001 | partial | Y |
 | A.8.20 | (see UCF) | CR-002, CR-009, CR-010, NET-001 | partial | Y |
@@ -46,7 +46,7 @@ Applicability legend: **Y** applicable | **N** not applicable (with rationale) |
 | A.8.28 | (see UCF) | SDLC-002 | partial | Y |
 | A.8.30 | (see UCF) | BOOT-001, SDLC-003, SDLC-004, SDLC-005, VDP-001 | partial | Y |
 | A.8.31 | (see UCF) | SBX-001 | partial | Y |
-| A.8.32 | (see UCF) | HWB-001, LOG-006, SDLC-001, SDLC-002, UPD-001 | partial | Y |
+| A.8.32 | (see UCF) | HWB-001, LOG-006, LOG-008, SDLC-001, SDLC-002, UPD-001 | partial | Y |
 | 9.1 | (see UCF) | EVD-001 | partial | Y |
 | 9.2 | (see UCF) | EVD-001 | partial | Y |
 

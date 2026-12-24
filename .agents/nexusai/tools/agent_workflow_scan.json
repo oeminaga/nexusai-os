@@ -16,5 +16,14 @@
   "aliases": [
     "agent_workflow_threat_scan",
     "threat_scan"
+  ],
+  "preconditions": [
+    "agent.enabled = true",
+    "agent.worker = idle"
+  ],
+  "effects": [
+    {
+      "do": "touch firewall.lockdown"
+    }
   ]
 }

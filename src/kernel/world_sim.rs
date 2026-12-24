@@ -47,6 +47,9 @@ pub enum EffectKind {
     Clear,
     /// count += n (saturating); unknown stays unknown.
     Incr(u32),
+    /// The step may change the fact, depending on its argument or on what it
+    /// finds: unknown afterwards.
+    Touch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,14 +75,34 @@ pub struct ToolModel {
 pub enum StepVerdict {
     Ok,
     OkPending,
-    Fail { cond: usize, now: Value },
-    Unchecked { cond: usize },
+    Fail {
+        cond: usize,
+        now: Value,
+    },
+    Unchecked {
+        cond: usize,
+    },
     NoModel,
+    /// The autonomy level does not allow the step (2026-12-24).  This is the
+    /// tier rule itself, not an estimate.
+    Denied,
 }
 
 impl StepVerdict {
     pub fn blocks_when_enforced(&self) -> bool {
-        matches!(self, StepVerdict::Fail { .. })
+        matches!(self, StepVerdict::Fail { .. } | StepVerdict::Denied)
+    }
+
+    /// One letter per verdict for the log row of a check.
+    pub fn letter(&self) -> char {
+        match self {
+            StepVerdict::Ok => 'k',
+            StepVerdict::OkPending => 'p',
+            StepVerdict::Fail { .. } => 'f',
+            StepVerdict::Unchecked { .. } => 'u',
+            StepVerdict::NoModel => 'n',
+            StepVerdict::Denied => 'd',
+        }
     }
 }
 
@@ -110,7 +133,8 @@ pub fn parse_cond(vocab: &Vocab, s: &str) -> Result<Cond, SetError> {
     })
 }
 
-/// Effect text: `set <key> = <value>`, `clear <key>`, `incr <key> <n>`;
+/// Effect text: `set <key> = <value>`, `clear <key>`, `incr <key> <n>`,
+/// `touch <key>`;
 /// `when` is passed separately (manifest field).
 pub fn parse_effect(vocab: &Vocab, s: &str, when: When) -> Result<Effect, SetError> {
     let mut it = s.split_whitespace();
@@ -121,6 +145,7 @@ pub fn parse_effect(vocab: &Vocab, s: &str, when: When) -> Result<Effect, SetErr
     let kind = match (verb, rest.as_slice()) {
         ("set", ["=", v]) if *v != "unknown" => EffectKind::Set(vocab.parse_value(key, v)?),
         ("clear", []) => EffectKind::Clear,
+        ("touch", []) => EffectKind::Touch,
         ("incr", [n]) => {
             let n: u32 = n.parse().map_err(|_| SetError::WrongType)?;
             vocab.check(key, &Value::Count(0))?;
@@ -174,6 +199,7 @@ pub fn apply(snap: &mut Snapshot, vocab: &Vocab, e: &Effect) {
             Some(Value::Count(c)) => Value::Count(c.saturating_add(*n)),
             _ => Value::Unknown,
         },
+        EffectKind::Touch => Value::Unknown,
     };
     // Validated at parse time; a full snapshot only marks truncation.
     let _ = snap.set(vocab, &e.key, new);
@@ -212,10 +238,26 @@ fn judge(snap: &Snapshot, pending: &[String], m: &ToolModel) -> StepVerdict {
 
 /// Simulate `steps` (DAG order; `None` = tool without a model) from `snap`.
 pub fn simulate(snap: &Snapshot, vocab: &Vocab, steps: &[Option<&ToolModel>]) -> Vec<StepVerdict> {
+    simulate_gated(snap, vocab, steps, &[])
+}
+
+/// [`simulate`] with the autonomy rule: `denied[i]` = step `i` will be
+/// refused before it runs.  Such a step changes nothing, so later steps are
+/// judged against the state without its effects.
+pub fn simulate_gated(
+    snap: &Snapshot,
+    vocab: &Vocab,
+    steps: &[Option<&ToolModel>],
+    denied: &[bool],
+) -> Vec<StepVerdict> {
     let mut s = snap.clone();
     let mut pending: Vec<String> = Vec::new();
     let mut out = Vec::with_capacity(steps.len());
-    for step in steps {
+    for (i, step) in steps.iter().enumerate() {
+        if denied.get(i) == Some(&true) {
+            out.push(StepVerdict::Denied);
+            continue;
+        }
         let Some(m) = step else {
             out.push(StepVerdict::NoModel);
             continue;

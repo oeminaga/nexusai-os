@@ -3036,6 +3036,61 @@ controls:
     effort_pd: 5
     notes: "Board verification; make /var/log kernel-write-only; ship rows offsite with the audit chain."
 
+- id: LOG-008
+  title: Check and record of agent plans against the device state
+  family: Logging & Audit
+  type: detective
+  owner: security-engineering
+  description: |
+    Before an agent plan runs, each step's declared preconditions and the autonomy level
+    it needs are checked against the device state, and steps that cannot work are shown
+    to the operator. A step that usually fails, or is marked irreversible, is held for
+    the operator's typed yes; an agent-origin yes is refused. After the run the declared
+    effects are compared with the state again. Every decision (run, hold, confirm,
+    cancel, refuse, drift) writes one audit row and one log row with the tool names and
+    a verdict letter per step; never an argument, a request or a measured value.
+    Not covered: a stored skill or workflow the operator starts by name runs without
+    this check (the autonomy level and package policy still apply).
+  frameworks:
+    soc2: [CC7.2, CC8.1]
+    iso_27001: [A.8.15, A.8.32]
+    iec_81001_5_1: ["5.4.6"]
+    nist_csf: [DE.CM-3]
+  implementation: |
+    Pure leaves `src/kernel/world_fact.rs`, `world_sim.rs`, `world_diff.rs`,
+    `world_stats.rs`, `world_features.rs`; glue `src/kernel/world_state.rs`
+    (`AuditAction::WorldCheck` = 41), called from the plan executor in `cli.rs`. Facts,
+    tool preconditions and effects, and the success counts are data in the image
+    (`.agents/nexusai/`). A false precondition refuses a plan only with
+    `agent world enforce on` (operator only, off at boot); the success estimate never
+    refuses. Guide `docs/architecture/agent-world-model.md`.
+  test_procedure: |
+    1. `cargo test --locked --target host-tuple --test world_model_tests`.
+    2. `make test-agent-world`: facts built, tool checks, autonomy level, enforce switch.
+    3. `make test-agent-world-run`: a real plan turn: failing precondition shown, refused
+       with enforce on, hold / yes / cancel, drift, audit rows, no argument text in the
+       transition log. `make test-agent-loop`: an agent-origin yes is refused.
+    4. `make lint-world-sam`: declared preconditions and effects against logged runs.
+  evidence_artifact:
+    - "src/kernel/world_state.rs"
+    - "tests/world_model_tests.rs"
+    - "tools/qemu_harness/scenarios/agent_world.py"
+    - "tools/qemu_harness/scenarios/agent_world_run.py"
+    - "tools/world_sam_lint.py"
+    - "docs/evidence/2026-12-24-agent-world-model-lightgbm.md"
+  frequency: continuous
+  automation_status: automated
+  customer_inheritable: true
+  current_state:
+    status: partial
+    notes: "Added 2026-12-24. QEMU and host tested only; not board-verified. Known limits: (1) the success counts come from QEMU runs without a model and must be recalibrated on board logs before they are relied on. (2) Enforcement is off by default, so a FAIL is advice. (3) A wrong declaration in a tool manifest is found only by the comparison with logged runs. (4) No shipped tool is marked irreversible."
+    references: ["src/kernel/world_state.rs", "docs/architecture/agent-world-model.md"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2027-Q1
+    effort_pd: 3
+    notes: "Board run; recalibrate world/thresholds.json on board logs."
+
 - id: DP-003
   title: Source-image integrity — overlays only, never changed pixels
   family: Data Protection

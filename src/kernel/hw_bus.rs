@@ -150,6 +150,19 @@ fn names(state: &[(&'static str, u32)]) -> Vec<&'static str> {
     state.iter().map(|(n, _)| *n).collect()
 }
 
+/// Header (operator) buses and whether each is enabled, without waiting
+/// (world model fact `bus(*).enabled`); `None` while the state is locked.
+pub fn try_enabled() -> Option<Vec<(&'static str, bool)>> {
+    let state = STATE.try_lock()?;
+    Some(
+        policy::table()
+            .iter()
+            .filter(|b| b.owner == policy::Owner::Header)
+            .map(|b| (b.name, state.iter().any(|(n, _)| *n == b.name)))
+            .collect(),
+    )
+}
+
 /// Every bus on this board (kernel rows included, flagged by `owner`).
 /// Empty on boards without a bus table.
 pub fn list() -> Vec<BusStatus> {

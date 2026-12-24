@@ -956,6 +956,8 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         // Real-time detection (40): the detector switched on or off (the
         // session's counts follow in `interaction_svc::detect_session`).
         40 => Some(("detect", Dir::Local)),
+        // The world model's decision on an agent plan (41).
+        41 => Some(("agent", Dir::Local)),
         _ => None,
     }
 }

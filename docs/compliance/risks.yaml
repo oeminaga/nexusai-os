@@ -1015,3 +1015,25 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-23: recorded with `medical send`. Data goes from the customer's device to the hospital's server; NexusAI hosts nothing and holds no key."
+
+- id: R-046
+  title: The agent's plan check is wrong and the operator relies on it
+  asset: Device state changed by agent-run console commands
+  threat: the check shows no problem for a step that then does harm or fails, or says FAIL for a step that would have worked, and the operator acts on that instead of on the plan
+  vulnerability: preconditions and effects are written by hand per tool; facts can be unknown; the success counts come from QEMU runs, not from boards
+  threat_actor: none (wrong declaration or unrepresentative data)
+  attack_pattern: automation bias
+  likelihood: 2
+  impact: 3
+  inherent: 6
+  current_controls: ["LOG-008: a FAIL is advice unless the operator turns enforcement on, and the success estimate can only ask, never refuse or approve", "the check replaces no gate: the autonomy level, package policies and approvals still decide what runs", "an unknown fact is reported as unchecked, never as ok or FAIL", "declarations are compared with logged runs (tools/world_sam_lint.py) and effects with the state after each run (drift)", "counts change only with a new image; on the device this boot's outcomes weigh at most as much as the shipped counts", "nothing in the alarm path reads the model, and it holds no patient value"]
+  current_control_effectiveness: 0.5
+  residual: 3
+  patient_safety: false
+  treatment: mitigate
+  treatment_action: "Built 2026-12-02 to 2026-12-24; host and QEMU tested, never run on a board. Remaining: a board run and counts recalibrated on board logs. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["LOG-008"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-24: recorded with the finished agent world model."

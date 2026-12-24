@@ -543,6 +543,34 @@ pub fn try_with_catalog<R>(f: impl FnOnce(&Catalog) -> R) -> Option<R> {
     Some(f(&guard.as_ref()?.cat))
 }
 
+/// Who last fed each bed that exists, and whether any bed has a record
+/// (world model facts `vitals.source(*)`, `vitals.recorded`), without
+/// waiting: `None` while the lock is held.  Never a value.  A bed fed by
+/// more than one origin reports the least trusted one: a simulated reading
+/// must never be summed up as a device's.
+pub fn try_sources() -> Option<(Vec<(usize, Option<Origin>)>, bool)> {
+    let guard = VITALS.try_lock()?;
+    let Some(st) = guard.as_ref() else {
+        return Some((Vec::new(), false));
+    };
+    let mut recorded = false;
+    let beds = st
+        .beds
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let b = b.as_ref()?;
+            recorded |= b.trend.is_some();
+            let has = |o: Origin| (0..st.cat.signals.len()).any(|s| b.bus.origin(s) == Some(o));
+            let from = [Origin::Sim, Origin::Sensor, Origin::Device]
+                .into_iter()
+                .find(|o| has(*o));
+            Some((i, from))
+        })
+        .collect();
+    Some((beds, recorded))
+}
+
 /// Run `f` over the local bus and catalog under the lock; `None` before
 /// `ensure_loaded` succeeded.  `f` must not draw or call into Python.
 pub fn with_bus<R>(f: impl FnOnce(&Bus, &Catalog) -> R) -> Option<R> {

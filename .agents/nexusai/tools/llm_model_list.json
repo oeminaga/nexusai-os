@@ -13,5 +13,6 @@
     "llm",
     "model"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

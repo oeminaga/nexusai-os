@@ -51,3 +51,4 @@ Generated for ISO 27001 §6.1.3.e and ISO/IEC 27005 risk-treatment evidence.
 | `R-043` Patient data read from a hospital server by, or shown to, the wrong party | mitigate | AC-016 | security-engineering | 2027-Q1 | open |
 | `R-044` A wrongly issued or forged access token opens kept patient data | mitigate | AC-017 | security-engineering | 2027-Q1 | open |
 | `R-045` A result is sent to an EHR wrongly, twice, or believed sent when it was not | mitigate | AC-018 | security-engineering | 2027-Q1 | open |
+| `R-046` The agent's plan check is wrong and the operator relies on it | mitigate | LOG-008 | security-engineering | 2027-Q1 | open |

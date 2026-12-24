@@ -16,5 +16,6 @@
   "aliases": [
     "omop_info",
     "omop_help"
-  ]
+  ],
+  "effects": []
 }

@@ -20,5 +20,10 @@
     "handbook",
     "docs"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": [
+    {
+      "do": "touch rag.chunks"
+    }
+  ]
 }

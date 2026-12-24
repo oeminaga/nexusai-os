@@ -15,5 +15,6 @@
     "sandbox",
     "micropython"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

@@ -16,7 +16,8 @@ encoding + a one-hot tool id + the argument class + the origin (typed/plan).  Ta
   changed   per fact key: did its value change
 
 Models, all scored on the same held-out test episodes:
-  counts    per-tool Beta(1,1) success rate (the shipped Task 8 layer)
+  counts    per-tool Beta(1,1) success rate (the first Task 8 layer)
+  arg_counts  the same per (tool, argument class): the shipped layer
   logreg    logistic regression, success only
   lgbm      LightGBM, success only
   nexuswm   ensemble of 5 MLPs (PETS-style), all three heads
@@ -49,6 +50,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import world_calibrate  # noqa: E402
 import world_features as wf  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -113,6 +115,13 @@ def counts_model(train_rows, rows):
         ok, n = stats.get(r["tool"], (0, 0))
         out.append((ok + 1) / (n + 2))
     return np.asarray(out)
+
+
+def arg_counts_model(train_rows, rows):
+    """The shipped layer since 2026-12-24 (tools/world_calibrate.py)."""
+    model = world_calibrate.fit(train_rows)
+    out = [world_calibrate.p_ok(model, r, min_n=1) for r in rows]
+    return np.asarray([0.5 if p is None else p for p in out])
 
 
 def train_nexuswm(Xtr, otr, dtr, ctr, Xva, ova, dva, cva, args):
@@ -191,6 +200,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("logs", nargs="+")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--ran-only", action="store_true",
+                    help="only steps that ran (no tier refusal, no predicted failure): what the shipped layer estimates")
+    ap.add_argument("--no-mlp", action="store_true", help="skip the PyTorch ensemble (counts, logreg, lgbm only)")
     ap.add_argument("--members", type=int, default=5)
     ap.add_argument("--width", type=int, default=128)
     ap.add_argument("--epochs", type=int, default=200)
@@ -204,6 +216,8 @@ def main() -> int:
 
     vocab = json.load(open(FACTS))
     eps = load_episodes(a.logs)
+    if a.ran_only:
+        eps = [e for e in ([r for r in world_calibrate.ran(e)] for e in eps) if e]
     rng = random.Random(a.seed)
     rng.shuffle(eps)
     n = len(eps)
@@ -225,6 +239,7 @@ def main() -> int:
                                **(extra or {})}
 
     score("counts", counts_model(rows["train"] + rows["val"], rows["test"]))
+    score("arg_counts", arg_counts_model(rows["train"] + rows["val"], rows["test"]))
 
     from sklearn.linear_model import LogisticRegression
     lr = LogisticRegression(max_iter=2000).fit(np.vstack([Xtr, Xva]), np.concatenate([otr, ova]) == 0)
@@ -235,6 +250,12 @@ def main() -> int:
                              verbose=-1, random_state=a.seed, n_jobs=1)
     gbm.fit(Xtr, otr == 0, eval_set=[(Xva, ova == 0)], callbacks=[lgb.early_stopping(30, verbose=False)])
     score("lgbm", gbm.predict_proba(Xte)[:, 1])
+
+    if a.no_mlp:
+        print(json.dumps(res, indent=2))
+        if a.report:
+            json.dump(res, open(a.report, "w"), indent=2)
+        return 0
 
     members = train_nexuswm(Xtr, otr, dtr, ctr, Xva, ova, dva, cva, a)
     p_out, p_std, p_chg, dur = predict_nexuswm(members, Xte, a.device)

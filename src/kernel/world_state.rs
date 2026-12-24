@@ -9,9 +9,9 @@
 //!   status source used here is a plain read of cooperative single-core
 //!   state (`net_state`, `FS`, `ENGINE` are `UnsafeCell` globals, autonomy
 //!   is an atomic), so a snapshot can never wait on the LLM or the FS.
-//! * A fact with no builder yet reads `unknown` (spec: unknown is never a
-//!   failure).  Parameterised facts without a builder (`bus(*)`,
-//!   `vitals.source(*)`) are simply absent.
+//! * A fact whose source is locked or was never read is `unknown` (spec:
+//!   unknown is never a failure).  A header bus or a bed the device does not
+//!   have is simply absent.
 //! * PHI: no builder reads a vital-sign value; `vitals.*` facts can only be
 //!   source symbols (the vocabulary loader refuses anything else, WF09).
 
@@ -47,12 +47,12 @@ pub fn thresholds() -> Result<super::world_stats::Thresholds, &'static str> {
 
 /// One-line estimate for `tool`, e.g. `p_ok 0.94 n=212 ~3 ms`, plus
 /// `-> ask` / `(insufficient data)`.  Empty when there is no prior.
-pub fn estimate_text(th: &super::world_stats::Thresholds, tool: &str) -> String {
+pub fn estimate_text(th: &super::world_stats::Thresholds, tool: &str, arg: &str) -> String {
     use super::world_stats::Verdict;
     let est = {
         let guard = DEVICE_COUNTS.lock();
         let empty = super::world_stats::DeviceCounts::default();
-        th.estimate(guard.as_ref().unwrap_or(&empty), tool)
+        th.estimate(guard.as_ref().unwrap_or(&empty), tool, arg)
     };
     let Some(e) = est else {
         return String::new();
@@ -137,6 +137,114 @@ pub fn snapshot(v: &Vocab) -> Snapshot {
     }
 
     put(
+        "fs.recordings",
+        if mounted {
+            Value::Bool(matches!(
+                fs::stat_path("/rec"),
+                Ok((fs::NodeType::Directory, _))
+            ))
+        } else {
+            Value::Unknown
+        },
+    );
+    put("storage.sd", Value::Bool(cfg!(feature = "blk-tf-sdmmc")));
+    put(
+        "net.time_synced",
+        Value::Bool(super::wallclock::quality() == super::time_policy::TimeQuality::Ntp),
+    );
+
+    put(
+        "llm.selected",
+        // A model opened by its path is loaded without being selected.
+        Value::Bool(
+            super::llm_runtime::selected_model_entry().is_some() || llm_engine::is_loaded(),
+        ),
+    );
+    put(
+        "llm.slot(moe).loaded",
+        Value::Bool(llm_engine::live_model_is_moe()),
+    );
+    put(
+        "llm.remote.active",
+        match super::llm_remote::configured_if_known() {
+            Some(c) => Value::Bool(c && super::llm_runtime::priority().allows_remote()),
+            None => Value::Unknown,
+        },
+    );
+    put(
+        "rag.chunks",
+        Value::Count(u32::try_from(super::rag::chunk_count()).unwrap_or(u32::MAX)),
+    );
+
+    #[cfg(feature = "usb-mtp")]
+    put(
+        "usb.share",
+        sym(if !super::usb_export::sharing_enabled() {
+            "off"
+        } else if super::usb_export::gadget_running() {
+            "serving"
+        } else {
+            "ready"
+        }),
+    );
+    #[cfg(not(feature = "usb-mtp"))]
+    put("usb.share", sym("off"));
+    for (name, on) in super::hw_bus::try_enabled().unwrap_or_default() {
+        put(&alloc::format!("bus({name}).enabled"), Value::Bool(on));
+    }
+    if let Some(s) = super::sensor_svc::world_source() {
+        put("sensor.source", sym(s));
+    }
+    if let Some((beds, recorded)) = super::vitals::try_sources() {
+        use super::vitals_bus::Origin;
+        for (i, from) in beds {
+            let key = if i == 0 {
+                String::from("vitals.source(local)")
+            } else {
+                alloc::format!("vitals.source(bed{i})")
+            };
+            put(
+                &key,
+                sym(match from {
+                    None => "none",
+                    Some(Origin::Sim) => "sim",
+                    Some(Origin::Sensor) => "sensor-unverified",
+                    Some(Origin::Device) => "device",
+                }),
+            );
+        }
+        put("vitals.recorded", Value::Bool(recorded));
+    }
+    #[cfg(feature = "safety-link")]
+    put(
+        "safety.link",
+        sym(if super::safety_link_svc::device_active() {
+            "up"
+        } else {
+            "down"
+        }),
+    );
+    #[cfg(not(feature = "safety-link"))]
+    put("safety.link", sym("absent"));
+    put(
+        "camera.capturing",
+        Value::Bool(crate::drivers::camera::info().is_some()),
+    );
+    put("agent.enabled", Value::Bool(agent_control::is_enabled()));
+    put(
+        "agent.worker",
+        sym(if agent_control::worker_busy() {
+            "busy"
+        } else {
+            "idle"
+        }),
+    );
+    put(
+        "firewall.lockdown",
+        Value::Bool(agent_control::lockdown_active()),
+    );
+
+    put(
         "llm.slot(primary).loaded",
         Value::Bool(llm_engine::is_loaded()),
     );
@@ -173,7 +281,7 @@ pub fn tool_model_of(
     v: &Vocab,
     t: &super::agent_manifest::ToolManifest,
 ) -> Result<Option<ToolModel>, &'static str> {
-    if t.world.preconditions.is_empty() && t.world.effects.is_empty() {
+    if !t.world.declared && t.world.preconditions.is_empty() {
         return Ok(None);
     }
     let pre: Vec<&str> = t.world.preconditions.iter().map(String::as_str).collect();
@@ -188,12 +296,31 @@ pub fn tool_model_of(
         .map_err(|e| e.code())
 }
 
-fn verdict_line(out: &mut String, i: usize, tool: &str, m: Option<&ToolModel>, v: &StepVerdict) {
+/// The autonomy rule for one step: `Some(level it needs)` when the current
+/// level will refuse it.
+pub type Gate = Option<&'static str>;
+
+fn verdict_line(
+    out: &mut String,
+    i: usize,
+    tool: &str,
+    m: Option<&ToolModel>,
+    v: &StepVerdict,
+    gate: Gate,
+) {
     let _ = write!(out, "  step {} {tool}: ", i + 1);
     match v {
         StepVerdict::Ok => out.push_str("ok"),
         StepVerdict::OkPending => out.push_str("ok (relies on an eventual effect)"),
         StepVerdict::NoModel => out.push_str("no model"),
+        StepVerdict::Denied => {
+            let _ = write!(
+                out,
+                "FAIL needs autonomy {} (now {})",
+                gate.unwrap_or("full"),
+                agent_control::current_autonomy_label()
+            );
+        }
         StepVerdict::Unchecked { cond } | StepVerdict::Fail { cond, .. } => {
             let c = m.and_then(|m| m.pre.get(*cond));
             let (head, tail) = if matches!(v, StepVerdict::Fail { .. }) {
@@ -222,7 +349,9 @@ fn verdict_line(out: &mut String, i: usize, tool: &str, m: Option<&ToolModel>, v
 }
 
 /// `agent world [show|check <tool>...|enforce [on|off]|facts]`.
-pub fn cli(args: &str, out: &mut dyn FnMut(&str)) {
+///
+/// `gate` answers the autonomy rule for a tool as a plan step.
+pub fn cli(args: &str, gate: &dyn Fn(&str) -> Gate, out: &mut dyn FnMut(&str)) {
     let mut it = args.split_whitespace();
     let verb = it.next().unwrap_or("show");
     let v = match vocab() {
@@ -232,6 +361,14 @@ pub fn cli(args: &str, out: &mut dyn FnMut(&str)) {
             return;
         }
     };
+    // The checks watch the agent, so the agent may not switch them.
+    if matches!(verb, "enforce" | "log" | "prompt")
+        && args.split_whitespace().nth(1).is_some()
+        && super::python::script_origin_is_agent()
+    {
+        out("world: denied: only the operator can change this");
+        return;
+    }
     match verb {
         "show" => {
             let s = snapshot(&v);
@@ -280,14 +417,16 @@ pub fn cli(args: &str, out: &mut dyn FnMut(&str)) {
             }
             let snap = snapshot(&v);
             let refs: Vec<Option<&ToolModel>> = models.iter().map(Option::as_ref).collect();
-            let verdicts = world_sim::simulate(&snap, &v, &refs);
+            let gates: Vec<Gate> = tools.iter().map(|t| gate(t)).collect();
+            let denied: Vec<bool> = gates.iter().map(Option::is_some).collect();
+            let verdicts = world_sim::simulate_gated(&snap, &v, &refs, &denied);
             let mut fails = 0;
             let th = thresholds().ok();
             for (i, vd) in verdicts.iter().enumerate() {
                 let mut line = String::new();
-                verdict_line(&mut line, i, tools[i], refs[i], vd);
+                verdict_line(&mut line, i, tools[i], refs[i], vd, gates[i]);
                 if let Some(th) = &th {
-                    let est = estimate_text(th, tools[i]);
+                    let est = estimate_text(th, tools[i], "");
                     if !est.is_empty() {
                         line.push_str("; ");
                         line.push_str(&est);
@@ -365,16 +504,25 @@ pub const CONFIRM_PROMPT: &str = "world: type yes to run this plan; anything els
 /// Simulate a plan before it runs (plan Task 5).  `steps` are the step
 /// commands BEFORE tool-name rendering (first word = tool name); `order` is
 /// the DAG's execution order.  Prints one line per step that is not plainly
-/// `ok`, then a summary; prints nothing when no step declares a model.
+/// `ok`, then a summary; prints nothing when every step is.
+///
+/// `gates[i]` is the autonomy rule for step `i` (the caller owns the tier
+/// table).  A refused step is a known-false precondition like any other: it
+/// is said before the plan starts, and `enforce on` refuses the plan.
 ///
 /// Task 9: a plan with an `irreversible` step, or a step the calibrated
 /// layer marks `ask`, returns `Confirm` unless `confirmed` (the operator
 /// already typed `yes` for this very plan).  The learned layer only ever
 /// asks; refusing stays with a symbolic FAIL under `enforce on`.
+///
+/// `loop_holds`: the agent loop will hold this plan for reasons of its own,
+/// so the record must say `hold`, not `run`.
 pub fn pre_run(
     steps: &[&str],
     order: &[u32],
+    gates: &[Gate],
     confirmed: bool,
+    loop_holds: bool,
     out: &mut dyn FnMut(&str),
 ) -> PreRunVerdict {
     use super::world_stats::Verdict;
@@ -397,6 +545,7 @@ pub fn pre_run(
         for (i, t) in held {
             out(&alloc::format!("  step {} {t}: irreversible", i + 1));
         }
+        record(Decision::Hold, &tools, "", None);
         out(CONFIRM_PROMPT);
         return PreRunVerdict::ConfirmBare;
     };
@@ -410,12 +559,18 @@ pub fn pre_run(
     let mut with_data = 0usize;
     let reasons: Vec<String> = tools
         .iter()
-        .map(|t| {
+        .zip(steps)
+        .map(|(t, step)| {
+            let arg = step.trim().strip_prefix(t.as_str()).unwrap_or("");
             let irreversible = super::agent_registry::find_tool(t).is_some_and(|m| m.irreversible);
             let est = th.as_ref().and_then(|th| {
                 let guard = DEVICE_COUNTS.lock();
                 let empty = super::world_stats::DeviceCounts::default();
-                th.estimate(guard.as_ref().unwrap_or(&empty), t)
+                th.estimate(
+                    guard.as_ref().unwrap_or(&empty),
+                    t,
+                    super::world_features::arg_class(arg),
+                )
             });
             if let Some(e) = est {
                 if e.verdict != Verdict::Insufficient {
@@ -433,7 +588,8 @@ pub fn pre_run(
         })
         .collect();
     let needs_confirm = reasons.iter().any(|r| !r.is_empty());
-    if models.iter().all(Option::is_none) && !needs_confirm {
+    let any_denied = gates.iter().any(Option::is_some);
+    if models.iter().all(Option::is_none) && !needs_confirm && !any_denied {
         return PreRunVerdict::Skip;
     }
     let order: Vec<usize> = order
@@ -443,8 +599,16 @@ pub fn pre_run(
         .collect();
     let snap = snapshot(&v);
     let refs: Vec<Option<&ToolModel>> = order.iter().map(|&i| models[i].as_ref()).collect();
-    let verdicts = world_sim::simulate(&snap, &v, &refs);
+    let denied: Vec<bool> = order
+        .iter()
+        .map(|&i| gates.get(i).copied().flatten().is_some())
+        .collect();
+    let verdicts = world_sim::simulate_gated(&snap, &v, &refs, &denied);
+    let letters: String = verdicts.iter().map(StepVerdict::letter).collect();
+    // The rows name the tools in run order, as the letters are.
+    let ran: Vec<String> = order.iter().map(|&i| tools[i].clone()).collect();
     let mut fails = 0usize;
+    let mut said = false;
     for (pos, vd) in verdicts.iter().enumerate() {
         fails += usize::from(vd.blocks_when_enforced());
         if matches!(vd, StepVerdict::Ok | StepVerdict::NoModel) {
@@ -452,25 +616,32 @@ pub fn pre_run(
         }
         let i = order[pos];
         let mut line = String::new();
-        verdict_line(&mut line, i, &tools[i], refs[pos], vd);
+        let gate = gates.get(i).copied().flatten();
+        verdict_line(&mut line, i, &tools[i], refs[pos], vd, gate);
         out(&line);
+        said = true;
     }
     let refuse = fails > 0 && enforce();
-    out(&alloc::format!(
-        "world: plan check {} step(s), {fails} fail{}",
-        verdicts.len(),
-        if refuse {
-            "; enforce on -> refused"
-        } else if fails > 0 {
-            " (advisory; agent world enforce on refuses)"
-        } else {
-            ""
-        }
-    ));
+    // Every shipped tool declares its model now, so a plan with nothing to
+    // report stays silent: the check must not add two lines to each turn.
+    if said || needs_confirm {
+        out(&alloc::format!(
+            "world: plan check {} step(s), {fails} fail{}",
+            verdicts.len(),
+            if refuse {
+                "; enforce on -> refused"
+            } else if fails > 0 {
+                " (advisory; agent world enforce on refuses)"
+            } else {
+                ""
+            }
+        ));
+    }
     if refuse {
+        record(Decision::Refuse, &ran, &letters, Some(&snap));
         return PreRunVerdict::Refuse;
     }
-    if with_data > 0 {
+    if with_data > 0 && (said || needs_confirm) {
         out(&alloc::format!(
             "world: expected plan success {}.{:03} ({with_data} of {} step(s) with data)",
             expected_milli / 1000,
@@ -478,6 +649,17 @@ pub fn pre_run(
             tools.len()
         ));
     }
+    let hold = needs_confirm && !confirmed;
+    record(
+        if hold || loop_holds {
+            Decision::Hold
+        } else {
+            Decision::Run
+        },
+        &ran,
+        &letters,
+        Some(&snap),
+    );
     let pre = PreRun {
         vocab: v,
         snap,
@@ -485,7 +667,7 @@ pub fn pre_run(
         models,
         order,
     };
-    if needs_confirm && !confirmed {
+    if hold {
         for (i, r) in reasons.iter().enumerate() {
             if !r.is_empty() {
                 out(&alloc::format!("  step {} {}: {r}", i + 1, pre.tools[i]));
@@ -498,8 +680,10 @@ pub fn pre_run(
 }
 
 /// Compare the run's declared effects with a fresh snapshot.  `succeeded[i]`
-/// is step i's outcome.  Returns the drift count (journaled by the caller).
-pub fn post_run(pre: &PreRun, succeeded: &[bool], out: &mut dyn FnMut(&str)) -> usize {
+/// is step i's outcome.  Returns the drift count (journaled by the caller),
+/// or `None` when no effect could be checked.  An `eventually` effect that is
+/// not there yet is looked at again by [`tick`] until its window ends.
+pub fn post_run(pre: &PreRun, succeeded: &[bool], out: &mut dyn FnMut(&str)) -> Option<usize> {
     let observed = snapshot(&pre.vocab);
     let refs: Vec<Option<&ToolModel>> = pre.models.iter().map(Option::as_ref).collect();
     let r = super::world_diff::compare(
@@ -531,7 +715,169 @@ pub fn post_run(pre: &PreRun, succeeded: &[bool], out: &mut dyn FnMut(&str)) -> 
             r.pending.len()
         ));
     }
-    r.drift.len()
+    if !r.drift.is_empty() {
+        record(Decision::Drift, &pre.tools, "", Some(&observed));
+    }
+    // A fact this plan wrote says nothing any more about an earlier plan.
+    {
+        let mut waiting = WAITING.lock();
+        if let Some(w) = waiting.as_mut() {
+            w.effects.retain(|(_, key, _)| {
+                !pre.models.iter().enumerate().any(|(i, m)| {
+                    succeeded.get(i).copied().unwrap_or(false)
+                        && m.as_ref()
+                            .is_some_and(|m| m.eff.iter().any(|e| e.key == *key))
+                })
+            });
+        }
+    }
+    if !r.pending.is_empty() {
+        *WAITING.lock() = Some(Waiting {
+            deadline_ms: now_ms() + u64::from(pre.vocab.eventual_window_ms),
+            effects: r
+                .pending
+                .iter()
+                .map(|m| (pre.tools[m.step].clone(), m.key.clone(), m.expected.clone()))
+                .collect(),
+        });
+    }
+    (r.checked > 0).then_some(r.drift.len())
+}
+
+/// `eventually` effects of the last plan that had not happened when it ended.
+struct Waiting {
+    deadline_ms: u64,
+    /// (tool, fact, expected value)
+    effects: Vec<(String, String, Value)>,
+}
+
+static WAITING: spin::Mutex<Option<Waiting>> = spin::Mutex::new(None);
+
+/// Look again at the effects [`post_run`] left pending; from the console's
+/// idle tick.  Effects that arrived are dropped, and what is still missing
+/// when the window (`eventual_window_ms`) ends is a drift.  Returns the
+/// lines to note then.  One load of an uncontended lock when nothing waits.
+pub fn tick() -> Vec<String> {
+    let Some(mut guard) = WAITING.try_lock() else {
+        return Vec::new();
+    };
+    let Some(deadline) = guard.as_ref().map(|w| w.deadline_ms) else {
+        return Vec::new();
+    };
+    if now_ms() < deadline {
+        return Vec::new();
+    }
+    let Some(w) = guard.take() else {
+        return Vec::new();
+    };
+    drop(guard);
+    let Ok(v) = vocab() else {
+        return Vec::new();
+    };
+    let snap = snapshot(&v);
+    let missing: Vec<&(String, String, Value)> = w
+        .effects
+        .iter()
+        .filter(|(_, k, want)| match snap.get(k) {
+            None | Some(Value::Unknown) => false,
+            Some(now) => now != want,
+        })
+        .collect();
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let tools: Vec<String> = missing.iter().map(|(t, _, _)| t.clone()).collect();
+    record(Decision::Drift, &tools, "", Some(&snap));
+    missing
+        .iter()
+        .map(|(t, k, want)| {
+            let mut s = alloc::format!("world: drift {t}: {k}=");
+            want.render(&mut s);
+            s.push_str(" did not happen in time");
+            s
+        })
+        .collect()
+}
+
+// ---- Audit (spec "Safety and privacy"; UCF LOG-008) ----
+
+/// What was decided about a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Checked and started.
+    Run,
+    /// Held for the operator's typed `yes`.
+    Hold,
+    /// The operator typed `yes`.
+    Confirm,
+    /// The operator typed anything else.
+    Cancel,
+    /// Refused before any step ran, or an agent-origin `yes`.
+    Refuse,
+    /// A declared effect did not happen.
+    Drift,
+}
+
+/// One audit row and one structured log row per decision.  The log row names
+/// the registered tools and carries one letter per verdict (`k` ok, `p`
+/// pending, `f` fail, `u` unchecked, `n` no model, `d` denied) plus the hash
+/// the audit row holds, so the two can be matched.  Never an argument, the
+/// request or a fact's value; a name the registry does not hold is model
+/// text and is written as `?`.
+fn record(d: Decision, tools: &[String], verdicts: &str, snap: Option<&Snapshot>) {
+    use super::audit::{audit_log, AuditAction, AuditResult};
+    use super::logging::LogOutcome;
+    let (resource, result, outcome) = match d {
+        Decision::Run => ("world/run", AuditResult::Success, LogOutcome::Success),
+        Decision::Hold => ("world/hold", AuditResult::Denied, LogOutcome::Info),
+        Decision::Confirm => ("world/confirm", AuditResult::Success, LogOutcome::Success),
+        Decision::Cancel => ("world/cancel", AuditResult::Denied, LogOutcome::Info),
+        Decision::Refuse => ("world/refuse", AuditResult::Denied, LogOutcome::Denied),
+        Decision::Drift => ("world/drift", AuditResult::Failure, LogOutcome::Failure),
+    };
+    let mut names = String::new();
+    for t in tools {
+        if !names.is_empty() {
+            names.push(':');
+        }
+        names.push_str(if super::agent_registry::find_tool(t).is_some() {
+            t
+        } else {
+            "?"
+        });
+    }
+    let mut body = alloc::format!("{names};{verdicts};");
+    if let Some(s) = snap {
+        s.canonical(&mut body);
+    }
+    let h = super::crypto::sha256(body.as_bytes());
+    let hash = u32::from_be_bytes([h[0], h[1], h[2], h[3]]);
+    audit_log(0, AuditAction::WorldCheck, resource, result, hash);
+    super::logging::log_event(super::logging::LogEvent {
+        tick: crate::arch::aarch64::counter_value(),
+        category: super::logging::LogCategory::Audit,
+        actor: "agent",
+        action: resource,
+        target: &names,
+        outcome,
+        reason: &alloc::format!(
+            "{}-{hash:08x}",
+            if verdicts.is_empty() {
+                "none"
+            } else {
+                verdicts
+            }
+        ),
+    });
+}
+
+/// The operator's answer to a held plan (`cli.rs` owns the plan itself).
+pub fn record_answer(d: Decision, steps: &[&str]) {
+    let tools: Vec<String> = steps
+        .iter()
+        .map(|c| String::from(c.split_whitespace().next().unwrap_or("")))
+        .collect();
+    record(d, &tools, "", None);
 }
 
 // ---- Transition log (plan Task 6): the dataset for the learned layer ----
@@ -629,10 +975,6 @@ pub fn log_begin(cmd: &str, plan: bool) -> Option<LogEntry> {
 /// show that outcomes depend on `agent.autonomy` (2026-12-02).
 pub fn log_denied(cmd: &str) {
     if let Some(e) = log_begin(cmd, true) {
-        DEVICE_COUNTS
-            .lock()
-            .get_or_insert_with(Default::default)
-            .record(&e.tool, false);
         let post = e.pre.clone();
         log_write(e, post, super::world_features::Outcome::Denied, 0);
     }
@@ -642,10 +984,13 @@ pub fn log_end(e: LogEntry, failed: bool) {
     use super::world_features::Outcome;
     let end = now_ms();
     let post = snapshot(&e.vocab);
-    DEVICE_COUNTS
-        .lock()
-        .get_or_insert_with(Default::default)
-        .record(&e.tool, !failed);
+    // A failure the symbolic check had predicted says nothing about the tool.
+    if !(failed && e.pre_fail) && super::world_stats::is_evidence(&e.tool, e.plan) {
+        DEVICE_COUNTS
+            .lock()
+            .get_or_insert_with(Default::default)
+            .record(&e.tool, super::world_features::arg_class(&e.arg), !failed);
+    }
     let out = match (failed, e.pre_fail) {
         (false, _) => Outcome::Ok,
         (true, true) => Outcome::PreFail,

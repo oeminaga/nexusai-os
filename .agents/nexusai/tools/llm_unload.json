@@ -16,6 +16,9 @@
   "effects": [
     {
       "do": "clear llm.slot(primary).loaded"
+    },
+    {
+      "do": "clear llm.slot(moe).loaded"
     }
   ]
 }

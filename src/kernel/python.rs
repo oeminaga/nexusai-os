@@ -10071,6 +10071,7 @@ pub(crate) mod mp_ffi {
                 crate::kernel::audit::AuditAction::Interaction => 38,
                 crate::kernel::audit::AuditAction::Redundancy => 39,
                 crate::kernel::audit::AuditAction::Detect => 40,
+                crate::kernel::audit::AuditAction::WorldCheck => 41,
             };
             // result (1 byte)
             *base.add(13) = match entry.result {

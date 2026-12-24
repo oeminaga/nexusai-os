@@ -16,5 +16,6 @@
     "hl7",
     "mllp"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

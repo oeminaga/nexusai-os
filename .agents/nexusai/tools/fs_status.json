@@ -16,5 +16,6 @@
     "storage",
     "filesystem"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

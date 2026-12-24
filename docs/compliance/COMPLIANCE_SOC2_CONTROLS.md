@@ -58,4 +58,5 @@
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | CC6.1, CC6.2, CC6.6 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `PRIV-003` | HIPAA business-associate determination for the certificate service | CC9.2 | gap | `Legal determination memo on business-associate status (pending)`<br>`docs/superpowers/specs/2026-11-24-certificate-service-design.md` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | CC7.2, CC7.3 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |
+| `LOG-008` | Check and record of agent plans against the device state | CC7.2, CC8.1 | partial | `src/kernel/world_state.rs`<br>`tests/world_model_tests.rs`<br>`tools/qemu_harness/scenarios/agent_world.py` |
 | `DP-003` | Source-image integrity — overlays only, never changed pixels | PI1.4 | partial | `.state/source-integrity-serial.log (QEMU transcript)` |

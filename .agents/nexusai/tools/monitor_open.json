@@ -20,5 +20,13 @@
     "monitor",
     "gui"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": [
+    {
+      "do": "touch camera.capturing"
+    },
+    {
+      "do": "touch vitals.recorded"
+    }
+  ]
 }

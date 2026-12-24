@@ -12,6 +12,12 @@ fs.mounted:true 1.000000
 fs.mounted:unknown 0.000000
 fs.free_mb:log2p1 9.587891
 fs.free_mb:unknown 0.000000
+fs.recordings:true 0.000000
+fs.recordings:unknown 1.000000
+storage.sd:true 0.000000
+storage.sd:unknown 1.000000
+llm.selected:true 0.000000
+llm.selected:unknown 1.000000
 llm.slot(primary).loaded:true 1.000000
 llm.slot(primary).loaded:unknown 0.000000
 llm.slot(planner).loaded:true 0.000000
@@ -31,6 +37,10 @@ sensor.source:pending 0.000000
 sensor.source:confirmed 0.000000
 sensor.source:silent 0.000000
 sensor.source:unknown 1.000000
+vitals.recorded:true 0.000000
+vitals.recorded:unknown 1.000000
+rag.chunks:log2p1 0.000000
+rag.chunks:unknown 1.000000
 safety.link:up 0.000000
 safety.link:down 0.000000
 safety.link:absent 0.000000
@@ -42,5 +52,10 @@ agent.autonomy:advisory 0.000000
 agent.autonomy:staged 1.000000
 agent.autonomy:full 0.000000
 agent.autonomy:unknown 0.000000
+agent.enabled:true 0.000000
+agent.enabled:unknown 1.000000
+agent.worker:idle 0.000000
+agent.worker:busy 0.000000
+agent.worker:unknown 1.000000
 firewall.lockdown:true 0.000000
 firewall.lockdown:unknown 1.000000

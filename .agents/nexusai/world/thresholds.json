@@ -2,407 +2,521 @@
  "version": 1,
  "generated_by": "tools/world_calibrate.py",
  "min_n": 10,
- "ask_below_milli": 12,
+ "ask_below_milli": 500,
  "calibration": {
-  "episodes": 194,
+  "episodes": 110,
   "rows": {
-   "train": 5679,
-   "cal": 1877,
-   "test": 1971
+   "train": 2542,
+   "cal": 838,
+   "test": 856
   },
+  "excluded": [
+   "llm_verify",
+   "net_reach"
+  ],
   "alpha": 0.1,
   "delta": 0.1,
-  "ask_below": 0.0119,
+  "ask_below": 0.5,
   "cal": {
-   "acted": 1813,
-   "fails": 139,
-   "ucb": 0.0853
+   "acted": 820,
+   "fails": 1,
+   "ucb": 0.0047
   },
   "test": {
-   "coverage": 0.9716,
-   "risk": 0.0867,
-   "ece": 0.012,
-   "insufficient_share": 0.0
+   "coverage": 0.9882,
+   "risk": 0.0,
+   "ece": 0.0238,
+   "insufficient_share": 0.0082
   }
  },
  "tools": {
   "agent_jobs": {
-   "ok": 116,
-   "n": 116,
+   "ok": 46,
+   "n": 46,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "agent_journal": {
-   "ok": 116,
-   "n": 116,
+   "ok": 60,
+   "n": 60,
    "dur_p50_ms": 1,
-   "dur_p90_ms": 3
+   "dur_p90_ms": 2
   },
   "agent_status": {
-   "ok": 116,
-   "n": 116,
-   "dur_p50_ms": 2,
-   "dur_p90_ms": 4
-  },
-  "agent_workflow_firewall": {
-   "ok": 102,
-   "n": 102,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 2
-  },
-  "agent_workflow_log": {
-   "ok": 126,
-   "n": 126,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 2
-  },
-  "agent_workflow_scan": {
-   "ok": 101,
-   "n": 101,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 3
-  },
-  "agent_workflow_triage": {
-   "ok": 122,
-   "n": 122,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 2
-  },
-  "audit_tail": {
-   "ok": 130,
-   "n": 130,
+   "ok": 54,
+   "n": 54,
    "dur_p50_ms": 2,
    "dur_p90_ms": 5
   },
-  "camera_status": {
-   "ok": 104,
-   "n": 104,
+  "agent_workflow_firewall": {
+   "ok": 8,
+   "n": 8,
    "dur_p50_ms": 1,
+   "dur_p90_ms": 3
+  },
+  "agent_workflow_log": {
+   "ok": 9,
+   "n": 9,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 10
+  },
+  "agent_workflow_scan": {
+   "ok": 15,
+   "n": 15,
+   "dur_p50_ms": 60,
+   "dur_p90_ms": 132
+  },
+  "agent_workflow_triage": {
+   "ok": 5,
+   "n": 5,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 4
+  },
+  "audit_tail": {
+   "ok": 56,
+   "n": 56,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 5
+  },
+  "camera_status": {
+   "ok": 62,
+   "n": 62,
+   "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "cloud_status": {
-   "ok": 130,
-   "n": 130,
+   "ok": 44,
+   "n": 44,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "console_tail": {
-   "ok": 112,
-   "n": 112,
-   "dur_p50_ms": 2,
-   "dur_p90_ms": 4
-  },
-  "date": {
-   "ok": 125,
-   "n": 125,
+   "ok": 64,
+   "n": 64,
    "dur_p50_ms": 1,
    "dur_p90_ms": 3
   },
-  "dwmmc_info": {
-   "ok": 0,
-   "n": 84,
+  "date": {
+   "ok": 48,
+   "n": 48,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 5
+  },
+  "dicom_status": {
+   "ok": 60,
+   "n": 60,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "fhir_endpoints": {
-   "ok": 127,
-   "n": 127,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 3
-  },
-  "fs_acl_list": {
-   "ok": 93,
-   "n": 93,
-   "dur_p50_ms": 2,
-   "dur_p90_ms": 4
-  },
-  "fs_status": {
-   "ok": 141,
-   "n": 141,
+   "ok": 40,
+   "n": 40,
    "dur_p50_ms": 1,
    "dur_p90_ms": 2
   },
+  "fhir_status": {
+   "ok": 68,
+   "n": 68,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "fs_acl_list": {
+   "ok": 58,
+   "n": 58,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 5
+  },
+  "fs_status": {
+   "ok": 58,
+   "n": 58,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 3
+  },
   "fw_list": {
-   "ok": 94,
-   "n": 94,
+   "ok": 67,
+   "n": 67,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "fw_stats": {
-   "ok": 117,
-   "n": 117,
-   "dur_p50_ms": 1,
+   "ok": 52,
+   "n": 52,
+   "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "fw_status": {
-   "ok": 120,
-   "n": 120,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 1
-  },
-  "handbook_search": {
-   "ok": 112,
-   "n": 112,
-   "dur_p50_ms": 12,
-   "dur_p90_ms": 43
-  },
-  "history": {
-   "ok": 102,
-   "n": 102,
+   "ok": 48,
+   "n": 48,
    "dur_p50_ms": 1,
    "dur_p90_ms": 2
   },
+  "handbook_search": {
+   "ok": 63,
+   "n": 63,
+   "dur_p50_ms": 12,
+   "dur_p90_ms": 67,
+   "args": {
+    "number": {
+     "ok": 15,
+     "n": 15
+    },
+    "path": {
+     "ok": 14,
+     "n": 14
+    },
+    "text": {
+     "ok": 26,
+     "n": 26
+    },
+    "word": {
+     "ok": 8,
+     "n": 8
+    }
+   }
+  },
+  "history": {
+   "ok": 53,
+   "n": 53,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 2
+  },
+  "hl7_status": {
+   "ok": 53,
+   "n": 53,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
   "htop_snapshot": {
-   "ok": 114,
-   "n": 114,
-   "dur_p50_ms": 8,
-   "dur_p90_ms": 15
+   "ok": 47,
+   "n": 47,
+   "dur_p50_ms": 5,
+   "dur_p90_ms": 18
+  },
+  "ieee11073_status": {
+   "ok": 63,
+   "n": 63,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
   },
   "input_status": {
-   "ok": 120,
-   "n": 120,
-   "dur_p50_ms": 2,
-   "dur_p90_ms": 3
-  },
-  "llm_ask": {
-   "ok": 0,
-   "n": 99,
-   "dur_p50_ms": 2,
+   "ok": 45,
+   "n": 45,
+   "dur_p50_ms": 1,
    "dur_p90_ms": 3
   },
   "llm_budget": {
-   "ok": 25,
-   "n": 100,
+   "ok": 7,
+   "n": 37,
    "dur_p50_ms": 0,
-   "dur_p90_ms": 1
+   "dur_p90_ms": 1,
+   "args": {
+    "number": {
+     "ok": 7,
+     "n": 7
+    },
+    "path": {
+     "ok": 0,
+     "n": 14
+    },
+    "text": {
+     "ok": 0,
+     "n": 5
+    },
+    "word": {
+     "ok": 0,
+     "n": 11
+    }
+   }
   },
   "llm_model_list": {
-   "ok": 116,
-   "n": 116,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 1
-  },
-  "llm_open": {
-   "ok": 0,
-   "n": 115,
-   "dur_p50_ms": 1,
-   "dur_p90_ms": 1
-  },
-  "llm_status": {
-   "ok": 129,
-   "n": 129,
-   "dur_p50_ms": 3,
-   "dur_p90_ms": 7
-  },
-  "llm_unload": {
-   "ok": 489,
-   "n": 489,
-   "dur_p50_ms": 0,
-   "dur_p90_ms": 1
-  },
-  "llm_verify": {
-   "ok": 0,
-   "n": 138,
-   "dur_p50_ms": 4,
-   "dur_p90_ms": 8
-  },
-  "medical_config_show": {
-   "ok": 101,
-   "n": 101,
-   "dur_p50_ms": 6,
-   "dur_p90_ms": 43
-  },
-  "medical_status": {
-   "ok": 125,
-   "n": 125,
-   "dur_p50_ms": 0,
-   "dur_p90_ms": 1
-  },
-  "mem": {
-   "ok": 129,
-   "n": 129,
-   "dur_p50_ms": 3,
-   "dur_p90_ms": 5
-  },
-  "modem_status": {
-   "ok": 103,
-   "n": 103,
-   "dur_p50_ms": 0,
-   "dur_p90_ms": 1
-  },
-  "monitor_list": {
-   "ok": 102,
-   "n": 102,
-   "dur_p50_ms": 30,
-   "dur_p90_ms": 102
-  },
-  "net_reach": {
-   "ok": 0,
+   "ok": 56,
    "n": 56,
    "dur_p50_ms": 1,
    "dur_p90_ms": 1
   },
-  "net_status": {
-   "ok": 117,
-   "n": 117,
+  "llm_status": {
+   "ok": 73,
+   "n": 73,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 6
+  },
+  "llm_unload": {
+   "ok": 253,
+   "n": 253,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "medical_config_show": {
+   "ok": 53,
+   "n": 53,
+   "dur_p50_ms": 8,
+   "dur_p90_ms": 91
+  },
+  "medical_status": {
+   "ok": 70,
+   "n": 70,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "medstream_status": {
+   "ok": 63,
+   "n": 63,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 4
+  },
+  "mem": {
+   "ok": 54,
+   "n": 54,
    "dur_p50_ms": 2,
    "dur_p90_ms": 3
   },
+  "modem_status": {
+   "ok": 73,
+   "n": 73,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 1
+  },
+  "monitor_list": {
+   "ok": 55,
+   "n": 55,
+   "dur_p50_ms": 26,
+   "dur_p90_ms": 94
+  },
+  "net_status": {
+   "ok": 51,
+   "n": 51,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 4
+  },
   "npu_status": {
-   "ok": 102,
-   "n": 102,
+   "ok": 50,
+   "n": 50,
    "dur_p50_ms": 3,
-   "dur_p90_ms": 6
+   "dur_p90_ms": 7
   },
   "omop_ddl": {
-   "ok": 98,
-   "n": 98,
+   "ok": 45,
+   "n": 45,
    "dur_p50_ms": 20,
-   "dur_p90_ms": 45
+   "dur_p90_ms": 52
   },
   "omop_status": {
-   "ok": 109,
-   "n": 109,
-   "dur_p50_ms": 3,
-   "dur_p90_ms": 5
+   "ok": 43,
+   "n": 43,
+   "dur_p50_ms": 2,
+   "dur_p90_ms": 4
   },
   "planner_status": {
-   "ok": 112,
-   "n": 112,
+   "ok": 45,
+   "n": 45,
    "dur_p50_ms": 1,
    "dur_p90_ms": 1
   },
   "posture": {
-   "ok": 126,
-   "n": 126,
-   "dur_p50_ms": 0,
+   "ok": 63,
+   "n": 63,
+   "dur_p50_ms": 1,
    "dur_p90_ms": 1
   },
   "rag_build": {
-   "ok": 24,
-   "n": 124,
+   "ok": 9,
+   "n": 46,
    "dur_p50_ms": 1,
-   "dur_p90_ms": 746
+   "dur_p90_ms": 1038,
+   "args": {
+    "number": {
+     "ok": 0,
+     "n": 13
+    },
+    "path": {
+     "ok": 9,
+     "n": 11
+    },
+    "text": {
+     "ok": 0,
+     "n": 12
+    },
+    "word": {
+     "ok": 0,
+     "n": 10
+    }
+   }
   },
   "rag_graph_show": {
-   "ok": 117,
-   "n": 117,
-   "dur_p50_ms": 4,
-   "dur_p90_ms": 7
+   "ok": 28,
+   "n": 28,
+   "dur_p50_ms": 3,
+   "dur_p90_ms": 6,
+   "args": {
+    "number": {
+     "ok": 7,
+     "n": 7
+    },
+    "path": {
+     "ok": 12,
+     "n": 12
+    },
+    "text": {
+     "ok": 1,
+     "n": 1
+    },
+    "word": {
+     "ok": 8,
+     "n": 8
+    }
+   }
   },
   "rag_graph_status": {
-   "ok": 120,
-   "n": 120,
-   "dur_p50_ms": 9,
-   "dur_p90_ms": 20
+   "ok": 46,
+   "n": 46,
+   "dur_p50_ms": 6,
+   "dur_p90_ms": 17
   },
   "rag_query": {
-   "ok": 114,
-   "n": 114,
+   "ok": 40,
+   "n": 40,
    "dur_p50_ms": 7,
-   "dur_p90_ms": 15
-  },
-  "rec_list": {
-   "ok": 0,
-   "n": 134,
-   "dur_p50_ms": 0,
-   "dur_p90_ms": 1
+   "dur_p90_ms": 19,
+   "args": {
+    "number": {
+     "ok": 9,
+     "n": 9
+    },
+    "path": {
+     "ok": 17,
+     "n": 17
+    },
+    "text": {
+     "ok": 5,
+     "n": 5
+    },
+    "word": {
+     "ok": 9,
+     "n": 9
+    }
+   }
   },
   "sandbox_status": {
-   "ok": 115,
-   "n": 115,
+   "ok": 41,
+   "n": 41,
    "dur_p50_ms": 1,
-   "dur_p90_ms": 2
+   "dur_p90_ms": 1
+  },
+  "sensor_status": {
+   "ok": 65,
+   "n": 65,
+   "dur_p50_ms": 0,
+   "dur_p90_ms": 23
   },
   "servers": {
-   "ok": 124,
-   "n": 124,
+   "ok": 30,
+   "n": 30,
    "dur_p50_ms": 1,
    "dur_p90_ms": 2
   },
   "servers_diagnose": {
-   "ok": 117,
-   "n": 117,
-   "dur_p50_ms": 2,
+   "ok": 50,
+   "n": 50,
+   "dur_p50_ms": 1,
    "dur_p90_ms": 3
   },
   "sshd_status": {
-   "ok": 125,
-   "n": 125,
+   "ok": 60,
+   "n": 60,
    "dur_p50_ms": 1,
-   "dur_p90_ms": 1
+   "dur_p90_ms": 2
   },
   "status": {
-   "ok": 122,
-   "n": 122,
+   "ok": 50,
+   "n": 50,
    "dur_p50_ms": 10,
-   "dur_p90_ms": 37
+   "dur_p90_ms": 24
   },
   "storage_events": {
-   "ok": 112,
-   "n": 112,
+   "ok": 54,
+   "n": 54,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "storage_status": {
-   "ok": 117,
-   "n": 117,
+   "ok": 55,
+   "n": 55,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "time": {
-   "ok": 96,
-   "n": 96,
-   "dur_p50_ms": 2,
-   "dur_p90_ms": 5
+   "ok": 47,
+   "n": 47,
+   "dur_p50_ms": 1,
+   "dur_p90_ms": 3
   },
   "uname": {
-   "ok": 116,
-   "n": 116,
+   "ok": 75,
+   "n": 75,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "vga_status": {
-   "ok": 128,
-   "n": 128,
-   "dur_p50_ms": 2,
+   "ok": 60,
+   "n": 60,
+   "dur_p50_ms": 1,
    "dur_p90_ms": 3
   },
   "vitals_export": {
-   "ok": 85,
-   "n": 130,
-   "dur_p50_ms": 3,
-   "dur_p90_ms": 5
+   "ok": 6,
+   "n": 8,
+   "dur_p50_ms": 6,
+   "dur_p90_ms": 9
   },
   "vitals_show": {
-   "ok": 101,
-   "n": 111,
-   "dur_p50_ms": 2,
-   "dur_p90_ms": 6
+   "ok": 61,
+   "n": 65,
+   "dur_p50_ms": 6,
+   "dur_p90_ms": 37,
+   "args": {
+    "text": {
+     "ok": 7,
+     "n": 7
+    },
+    "word": {
+     "ok": 54,
+     "n": 58
+    }
+   }
   },
   "vitals_sim": {
-   "ok": 108,
-   "n": 119,
-   "dur_p50_ms": 5,
-   "dur_p90_ms": 10
+   "ok": 52,
+   "n": 55,
+   "dur_p50_ms": 14,
+   "dur_p90_ms": 63,
+   "args": {
+    "text": {
+     "ok": 34,
+     "n": 37
+    },
+    "word": {
+     "ok": 18,
+     "n": 18
+    }
+   }
   },
   "vitals_status": {
-   "ok": 95,
-   "n": 95,
-   "dur_p50_ms": 7,
-   "dur_p90_ms": 71
+   "ok": 52,
+   "n": 52,
+   "dur_p50_ms": 10,
+   "dur_p90_ms": 108
   },
   "wifi_status": {
-   "ok": 116,
-   "n": 116,
+   "ok": 62,
+   "n": 62,
    "dur_p50_ms": 0,
    "dur_p90_ms": 1
   },
   "zt_status": {
-   "ok": 114,
-   "n": 114,
+   "ok": 61,
+   "n": 61,
    "dur_p50_ms": 1,
-   "dur_p90_ms": 2
+   "dur_p90_ms": 3
   }
  }
 }

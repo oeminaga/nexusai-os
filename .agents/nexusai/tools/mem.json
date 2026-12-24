@@ -20,5 +20,6 @@
     "memory",
     "process"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

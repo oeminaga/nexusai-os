@@ -15,5 +15,6 @@
   ],
   "aliases": [
     "omop_create_tables"
-  ]
+  ],
+  "effects": []
 }

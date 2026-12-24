@@ -94,11 +94,11 @@ def _effect(vocab: Vocab, i: int, s: str) -> str:
         raise WorldError("WM02", f"effect {i}: unknown fact {k!r}")
     ok = (
         (verb == "set" and len(rest) == 2 and rest[0] == "=" and vocab.value_ok(f, rest[1]))
-        or (verb == "clear" and not rest)
+        or (verb in ("clear", "touch") and not rest)
         or (verb == "incr" and len(rest) == 1 and rest[0].isdigit() and f["type"] == "count")
     )
     if not ok:
-        raise WorldError("WM03", f"effect {i} {s!r}: want 'set <fact> = <v>' | 'clear <fact>' | 'incr <fact> <n>'")
+        raise WorldError("WM03", f"effect {i} {s!r}: want 'set <fact> = <v>' | 'clear <fact>' | 'incr <fact> <n>' | 'touch <fact>'")
     return k
 
 

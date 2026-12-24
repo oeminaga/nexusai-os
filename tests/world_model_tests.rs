@@ -24,7 +24,7 @@ fn sym(s: &str) -> Value {
 #[test]
 fn shipped_vocab_parses() {
     let v = vocab();
-    assert_eq!(v.defs.len(), 15);
+    assert_eq!(v.defs.len(), 22);
     assert_eq!(v.max_facts, 256);
     assert_eq!(v.eventual_window_ms, 10_000);
     assert!(v.lookup("net.link").is_some());
@@ -83,7 +83,7 @@ fn canonical_is_sorted_and_bounded() {
 #[test]
 fn truncation_is_marked() {
     let json = SHIPPED.replace("\"max_facts\": 256", "\"max_facts\": 3");
-    // The vocabulary itself has 15 entries > 3: refused.
+    // The vocabulary itself has 22 entries > 3: refused.
     assert_eq!(Vocab::parse(&json).unwrap_err().code(), "WF10");
     let small = r#"{"version":1,"limits":{"max_facts":2},
         "facts":[{"key":"bus(*).enabled","type":"bool","desc":"d"}]}"#;
@@ -488,16 +488,62 @@ fn malformed_effect_rejected_with_code() {
 fn shipped_tool_models_fit_vocabulary() {
     let v = vocab();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/.agents/nexusai/tools");
-    let mut annotated = 0;
     for ent in std::fs::read_dir(dir).unwrap() {
         let p = ent.unwrap().path();
         let txt = std::fs::read_to_string(&p).unwrap();
-        let m = model_of(&v, &txt).unwrap_or_else(|e| panic!("{}: {}", p.display(), e.code()));
-        if !m.pre.is_empty() || !m.eff.is_empty() {
-            annotated += 1;
-        }
+        model_of(&v, &txt).unwrap_or_else(|e| panic!("{}: {}", p.display(), e.code()));
+        // Every shipped tool states what it changes, `[]` = nothing, so a
+        // plan step without a model is one an operator added.
+        let t = agent_manifest::parse_tool(&txt).unwrap();
+        assert!(t.world.declared, "{}: no \"effects\"", p.display());
     }
-    assert!(annotated >= 6, "annotated={annotated}");
+}
+
+#[test]
+fn empty_effect_list_is_a_declaration() {
+    let v = vocab();
+    let j = format!(r#"{{{BASE_TOOL},"effects":[]}}"#);
+    let t = agent_manifest::parse_tool(&j).unwrap();
+    assert!(t.world.declared && t.world.effects.is_empty());
+    let m = model_of(&v, &j).unwrap();
+    assert_eq!(simulate(&base(&v), &v, &[Some(&m)]), vec![StepVerdict::Ok]);
+}
+
+#[test]
+fn touched_fact_is_unknown_afterwards() {
+    let v = vocab();
+    let t = tm(&v, &[], &[("touch net.link", When::Now)]);
+    let needs = tm(&v, &["net.link = up"], &[]);
+    let out = simulate(&base(&v), &v, &[Some(&t), Some(&needs)]);
+    assert_eq!(out[1], StepVerdict::Unchecked { cond: 0 });
+    // Nothing to compare after the run either.
+    let mut post = base(&v);
+    post.set(&v, "net.link", sym("down")).unwrap();
+    let r = world_diff::compare(&base(&v), &post, &v, &[0], &[Some(&t)], &[true]);
+    assert!(r.drift.is_empty() && r.pending.is_empty());
+    assert!(parse_effect(&v, "touch net.link = up", When::Now).is_err());
+}
+
+#[test]
+fn step_the_autonomy_level_refuses_is_denied_and_changes_nothing() {
+    let v = vocab();
+    let down = tm(&v, &[], &[("set net.link = down", When::Now)]);
+    let needs = tm(&v, &["net.link = up"], &[]);
+    let steps = [Some(&down), Some(&needs), None];
+    let out = simulate_gated(&base(&v), &v, &steps, &[true, false, true]);
+    assert_eq!(out[0], StepVerdict::Denied);
+    assert!(out[0].blocks_when_enforced());
+    assert_eq!(out[1], StepVerdict::Ok, "a refused step never ran");
+    assert_eq!(out[2], StepVerdict::Denied);
+    assert_eq!(
+        out.iter().map(StepVerdict::letter).collect::<String>(),
+        "dkd"
+    );
+    // Ungated = the plain simulation.
+    assert_eq!(
+        simulate(&base(&v), &v, &steps),
+        simulate_gated(&base(&v), &v, &steps, &[])
+    );
 }
 
 // ---- Task 5: predicted vs observed (world_diff) ----
@@ -685,14 +731,17 @@ const TH: &str = r#"{"version":1,"min_n":10,"ask_below_milli":800,
 fn estimate_act_ask_insufficient() {
     let th = Thresholds::parse(TH).unwrap();
     let dev = DeviceCounts::default();
-    let g = th.estimate(&dev, "good").unwrap();
+    let g = th.estimate(&dev, "good", "none").unwrap();
     assert_eq!((g.p_ok_milli, g.n, g.verdict), (941, 100, Verdict::Act)); // 96/102
-    assert_eq!(th.estimate(&dev, "flaky").unwrap().verdict, Verdict::Ask);
     assert_eq!(
-        th.estimate(&dev, "rare").unwrap().verdict,
+        th.estimate(&dev, "flaky", "none").unwrap().verdict,
+        Verdict::Ask
+    );
+    assert_eq!(
+        th.estimate(&dev, "rare", "none").unwrap().verdict,
         Verdict::Insufficient
     );
-    assert!(th.estimate(&dev, "unknown_tool").is_none());
+    assert!(th.estimate(&dev, "unknown_tool", "none").is_none());
 }
 
 #[test]
@@ -700,9 +749,9 @@ fn device_update_bounded_by_prior() {
     let th = Thresholds::parse(TH).unwrap();
     let mut dev = DeviceCounts::default();
     for _ in 0..10_000 {
-        dev.record("good", false); // the device sees nothing but failures
+        dev.record("good", "none", false); // the device sees nothing but failures
     }
-    let e = th.estimate(&dev, "good").unwrap();
+    let e = th.estimate(&dev, "good", "none").unwrap();
     // Device weight capped at the shipped n=100: (95+0+1)/(200+2).
     assert_eq!((e.n, e.p_ok_milli), (200, 475));
     assert!(e.p_ok_milli >= 941 / 2 - 1, "moved more than half-way");
@@ -740,18 +789,62 @@ fn shipped_thresholds_parse_and_cover_shipped_tools() {
 }
 
 #[test]
-fn shipped_thresholds_ask_on_always_failing_tools() {
+fn shipped_prior_blames_no_tool_for_the_qemu_corpus() {
+    // The corpus guest has no model: that is `llm.selected` / the loaded
+    // slot (facts), not a success rate of the tool.
     let th = Thresholds::parse(include_str!("../.agents/nexusai/world/thresholds.json")).unwrap();
     let dev = DeviceCounts::default();
-    for tool in ["llm_open", "llm_ask"] {
-        let e = th.estimate(&dev, tool).unwrap();
-        assert_eq!(
-            e.verdict,
-            Verdict::Ask,
+    for tool in [
+        "llm_open",
+        "llm_ask",
+        "llm_verify",
+        "dwmmc_info",
+        "rec_list",
+    ] {
+        let e = th.estimate(&dev, tool, "none");
+        assert!(
+            e.is_none_or(|e| e.verdict != Verdict::Ask),
             "{tool}: {e:?} below {}",
             th.ask_below_milli
         );
     }
+}
+
+#[test]
+fn argument_class_has_its_own_counts() {
+    let th = Thresholds::parse(
+        r#"{"version":1,"min_n":10,"ask_below_milli":500,"tools":{"t":
+        {"ok":50,"n":100,"dur_p50_ms":1,"dur_p90_ms":2,
+         "args":{"path":{"ok":48,"n":50},"word":{"ok":0,"n":40},"text":{"ok":0,"n":3}}}}}"#,
+    )
+    .unwrap();
+    let mut dev = DeviceCounts::default();
+    let v = |dev: &DeviceCounts, a: &str| th.estimate(dev, "t", a).unwrap();
+    // Tool rate 51/102 = 0.500; path (48 + 1)/52, word (0 + 1)/42.
+    assert_eq!(v(&dev, "path").p_ok_milli, 942);
+    assert_eq!(v(&dev, "word").p_ok_milli, 23);
+    assert_eq!(v(&dev, "word").verdict, Verdict::Ask);
+    // Three rows move the tool's rate only part of the way: (0 + 1)/5.
+    assert_eq!(v(&dev, "text").p_ok_milli, 200);
+    // No rows of that class: the tool's own rate.
+    assert_eq!(v(&dev, "number").p_ok_milli, 500);
+    // Device evidence for one class: capped at its shipped rows, and another
+    // class moves only through the tool's rate.
+    for _ in 0..1000 {
+        dev.record("t", "word", true);
+    }
+    assert_eq!(v(&dev, "word").n, 80);
+    assert!(v(&dev, "word").p_ok_milli < 520);
+    assert_eq!(v(&dev, "path").n, 50);
+    assert!(v(&dev, "path").p_ok_milli < 960);
+    // A typed workflow command only queues a job.
+    assert!(!world_stats::is_evidence("agent_workflow_scan", false));
+    assert!(world_stats::is_evidence("agent_workflow_scan", true));
+    assert!(world_stats::is_evidence("fs_status", false));
+    // A cell may not hold more rows than its tool.
+    let bad = r#"{"version":1,"min_n":1,"ask_below_milli":1,"tools":{"t":
+        {"ok":1,"n":2,"dur_p50_ms":1,"dur_p90_ms":2,"args":{"path":{"ok":1,"n":3}}}}}"#;
+    assert_eq!(Thresholds::parse(bad).unwrap_err(), "WS03 prior");
 }
 
 // ---- Task 10: World block in the planner prompt (plan_template) ----

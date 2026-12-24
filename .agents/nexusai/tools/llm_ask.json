@@ -19,6 +19,14 @@
   ],
   "aliases": [],
   "preconditions": [
-    "llm.slot(primary).loaded = true"
+    "llm.selected = true"
+  ],
+  "effects": [
+    {
+      "do": "touch llm.slot(primary).loaded"
+    },
+    {
+      "do": "touch llm.slot(moe).loaded"
+    }
   ]
 }

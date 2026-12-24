@@ -16,5 +16,6 @@
   "aliases": [
     "llm",
     "model_status"
-  ]
+  ],
+  "effects": []
 }

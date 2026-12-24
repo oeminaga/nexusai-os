@@ -1013,7 +1013,9 @@ fn loop_bench_line(
         return LoopBenchLine::Refused("no-author");
     }
     // A held plan from anything before must never answer for this line.
-    state.world_pending = None;
+    if let Some(old) = state.world_pending.take() {
+        record_held_plan_answer(kernel::world_state::Decision::Cancel, &old.manifest);
+    }
     let _fault = LoopBenchFault::arm(fault);
     let pushed = kernel::agent_loop_svc::trace_pushed();
     let _ = console_try_plan_dag(request, uart, state, now);
@@ -1050,6 +1052,7 @@ fn loop_bench_line(
                     true,
                     &alloc::format!("world-confirmed loop-bench n={n}"),
                 );
+                record_held_plan_answer(kernel::world_state::Decision::Confirm, &pending.manifest);
                 let _ = console_loop_confirm(
                     pending.manifest,
                     &pending.prompt,
@@ -1061,6 +1064,7 @@ fn loop_bench_line(
                 );
             }
             _ => {
+                record_held_plan_answer(kernel::world_state::Decision::Cancel, &pending.manifest);
                 uart.write_line("world: held plan cancelled");
                 break;
             }
@@ -14130,6 +14134,8 @@ fn llm_removal_blocked_by_users(uart: &mut drivers::uart::Uart, now: u64, verb: 
     if !users.iter().any(|(busy, _)| *busy) {
         return false;
     }
+    // The command did not do what was asked: a plan step must not read as ok.
+    mark_command_failed();
     for (busy, who) in users {
         if busy {
             write_bytes(uart, b"llm: WARNING model in use - ");
@@ -32318,6 +32324,36 @@ fn loop_step_tier(cmd: &[u8]) -> kernel::agent_loop::Tier {
     }
 }
 
+/// The audit record of what became of a held plan: a typed `yes`, any other
+/// line, or the loop bench acting for the operator who started it.
+fn record_held_plan_answer(
+    d: kernel::world_state::Decision,
+    manifest: &kernel::taskgraph::DagManifest,
+) {
+    let steps: alloc::vec::Vec<&str> = manifest.steps.iter().map(|s| s.cmd.as_str()).collect();
+    kernel::world_state::record_answer(d, &steps);
+}
+
+/// The autonomy rule for a step as authored (`<tool> [argument]`), for the
+/// world model's plan check: `Some(level it needs)` when the current level
+/// will refuse it.  Reads the manifest's template itself instead of
+/// `map_tool_name_to_command`, which records a policy refusal as a side
+/// effect; the real gate still decides when the step runs.
+fn world_step_gate(step: &str) -> kernel::world_state::Gate {
+    let (name, arg) = step.trim().split_once(' ').unwrap_or((step.trim(), ""));
+    let tool = kernel::agent_registry::find_tool(name)?;
+    let cmd = tool.cli_template.replace("{arg}", arg.trim());
+    let required = console_delegation_required_tier(cmd.as_bytes());
+    if console_autonomy_allows_tier(console_current_autonomy_mode(), required) {
+        return None;
+    }
+    Some(match required {
+        ConsoleDelegationTier::Advisory => "advisory",
+        ConsoleDelegationTier::Staged => "staged",
+        ConsoleDelegationTier::Full => "full",
+    })
+}
+
 /// [`console_execute_plan_dag`] that also says how each step ended
 /// (2026-12-17, agent loop): the loop re-plans from these records, so it
 /// must know a tier refusal from a failure from a step that never ran.
@@ -32445,13 +32481,22 @@ fn console_execute_plan_dag_rows(
     let world_pre = {
         let steps: alloc::vec::Vec<&str> = manifest.steps.iter().map(|s| s.cmd.as_str()).collect();
         let confirmed = state.world_confirmed;
-        let verdict = kernel::world_state::pre_run(&steps, &dag_plan.order, confirmed, &mut |l| {
+        let gates: alloc::vec::Vec<_> = steps.iter().map(|s| world_step_gate(s)).collect();
+        let mut line = |l: &str| {
             if extra {
                 kept_lines.push(alloc::string::String::from(l));
             } else {
                 uart.write_line(l);
             }
-        });
+        };
+        let verdict = kernel::world_state::pre_run(
+            &steps,
+            &dag_plan.order,
+            &gates,
+            confirmed,
+            extra,
+            &mut line,
+        );
         let world_asks = matches!(
             verdict,
             kernel::world_state::PreRunVerdict::Confirm(_)
@@ -32676,13 +32721,14 @@ fn console_execute_plan_dag_rows(
         let ok: alloc::vec::Vec<bool> = (0..manifest.steps.len())
             .map(|i| report.outcomes.get(i) == Some(&tg::StepOutcome::Ok))
             .collect();
-        let drift = kernel::world_state::post_run(pre, &ok, &mut |l| uart.write_line(l));
-        note_agent_action(
-            now,
-            "world-drift",
-            drift == 0,
-            if drift == 0 { "none" } else { "drift" },
-        );
+        if let Some(drift) = kernel::world_state::post_run(pre, &ok, &mut |l| uart.write_line(l)) {
+            note_agent_action(
+                now,
+                "world-drift",
+                drift == 0,
+                if drift == 0 { "none" } else { "drift" },
+            );
+        }
     }
     let outcomes: alloc::vec::Vec<PlanOutcomeRow> = manifest
         .steps
@@ -44094,10 +44140,12 @@ fn handle_net_reach_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         uart.write_line("    net-reach api.openai.com 443");
         uart.write_line("    net-reach omop-loader.lan 5432");
         uart.write_line("    net-reach 10.0.0.42 22");
+        mark_command_failed();
         return;
     }
     let Ok(host) = core::str::from_utf8(host_raw) else {
         uart.write_line("net-reach: host must be valid utf-8");
+        mark_command_failed();
         return;
     };
     let port: u16 = if trim_spaces(port_raw).is_empty() {
@@ -44110,6 +44158,7 @@ fn handle_net_reach_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             Some(p) if p > 0 => p,
             _ => {
                 uart.write_line("net-reach: port must be 1..65535");
+                mark_command_failed();
                 return;
             }
         }
@@ -44118,15 +44167,16 @@ fn handle_net_reach_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     if !kernel::net::is_up() {
         uart.write_line("UNREACHABLE: net link is down");
         uart.write_line("  fix: bring up the link first (`wifi connect <ssid>` / `cellular up`)");
+        mark_command_failed();
         return;
     }
 
     // NetPolicy gate up-front: reject before DNS so we don't leak the
     // hostname.
     if !kernel::net_policy::NET_POLICY.is_allowed(host) {
-        mark_command_failed();
         uart.write_line("BLOCKED: NetPolicy default-deny rejected this hostname");
         uart.write_line("  fix: add the host to /etc/agentic/net-policy.allow (signed manifest)");
+        mark_command_failed();
         return;
     }
 
@@ -44135,6 +44185,7 @@ fn handle_net_reach_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     let Some(ip) = kernel::dns::resolve(host) else {
         uart.write_line("UNREACHABLE: DNS resolution failed");
         uart.write_line("  fix: check `net status` nameserver, or supply a literal IPv4 address");
+        mark_command_failed();
         return;
     };
     write_bytes(uart, b"  resolved -> ");
@@ -44150,6 +44201,7 @@ fn handle_net_reach_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     if !kernel::net_policy::NET_POLICY.is_ip_allowed(ip) {
         uart.write_line("BLOCKED: post-DNS IP not on NetPolicy allow-list (anti-rebind)");
         uart.write_line("  fix: pin the IP literal in net-policy.allow if intended");
+        mark_command_failed();
         return;
     }
 
@@ -44167,6 +44219,7 @@ fn handle_net_reach_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         uart.write_line("    gRPC       -> `grpc call <target> <method> <req> <resp>`");
         uart.write_line("    SSH/SFTP   -> standard ssh client from a peer machine");
     } else {
+        mark_command_failed();
         uart.write_line("UNREACHABLE: TCP connect failed or timed out");
         uart.write_line("  causes:");
         uart.write_line("    - remote port not listening / firewalled");
@@ -44258,10 +44311,12 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     let prompt_raw = trim_spaces(prompt_raw);
     if path_raw.is_empty() {
         uart.write_line("vision: usage vision <image-path> [prompt]");
+        mark_command_failed();
         return;
     }
     let Ok(path) = core::str::from_utf8(path_raw) else {
         uart.write_line("vision: path must be valid utf-8");
+        mark_command_failed();
         return;
     };
     // Prompt defaults to a generic description ask when omitted — lets the
@@ -44272,6 +44327,7 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     } else {
         let Ok(p) = core::str::from_utf8(prompt_raw) else {
             uart.write_line("vision: prompt must be valid utf-8");
+            mark_command_failed();
             return;
         };
         p
@@ -44281,6 +44337,7 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     // the file is actually 12 MiB.
     let Ok((_, file_size)) = kernel::fs::stat_path(path) else {
         uart.write_line("vision: file not found or unreadable");
+        mark_command_failed();
         return;
     };
     if (file_size as usize) > kernel::llm_remote::VISION_IMAGE_MAX_BYTES {
@@ -44289,26 +44346,31 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         write_bytes(uart, b" bytes, cap ");
         uart.write_dec(kernel::llm_remote::VISION_IMAGE_MAX_BYTES as u32);
         uart.write_line(" bytes) — down-sample via _medimg first");
+        mark_command_failed();
         return;
     }
     if file_size == 0 {
         uart.write_line("vision: file is empty");
+        mark_command_failed();
         return;
     }
     let mut image = alloc::vec::Vec::new();
     if image.try_reserve_exact(file_size as usize).is_err() {
         uart.write_line("vision: out of memory reading image");
+        mark_command_failed();
         return;
     }
     image.resize(file_size as usize, 0);
     let Ok(n) = kernel::fs::read_file_path(path, image.as_mut_slice()) else {
         uart.write_line("vision: read failed");
+        mark_command_failed();
         return;
     };
     image.truncate(n);
 
     let Some(mime) = kernel::llm_codec::sniff_image_mime(&image) else {
         uart.write_line("vision: unsupported image format (need JPEG, PNG, GIF, or WebP)");
+        mark_command_failed();
         return;
     };
 
@@ -44318,6 +44380,7 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             "vision: remote LLM not configured or disabled — run `llm remote configure ...`",
         );
         note_agent_action(now, "vision", false, "remote-not-configured");
+        mark_command_failed();
         return;
     }
 
@@ -44345,12 +44408,14 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         Ok(_) => {
             uart.write_line("vision: remote returned empty");
             note_agent_action(now, "vision", false, "empty");
+            mark_command_failed();
         }
         Err(stage) => {
             write_bytes(uart, b"vision: failed (");
             write_bytes(uart, stage.as_bytes());
             uart.write_line(")");
             note_agent_action(now, "vision", false, stage);
+            mark_command_failed();
         }
     }
 }
@@ -45063,6 +45128,7 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             const MB: u64 = 1024 * 1024;
             let Some(report) = kernel::llm_engine::unload_all(now) else {
                 note_agent_action(now, "llm-unload", false, "all-busy");
+                mark_command_failed();
                 uart.write_line("llm: unload failed (engine busy or unavailable)");
                 return;
             };
@@ -45122,6 +45188,7 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             uart.write_line("llm: model runtime unloaded");
         } else {
             note_agent_action(now, "llm-unload", false, "cli");
+            mark_command_failed();
             uart.write_line("llm: unload failed");
         }
         return;
@@ -49182,6 +49249,7 @@ fn handle_handbook_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
         let _ = kernel::handbook::ensure_indexed();
         if kernel::rag::chunk_count() == 0 {
             uart.write_line("handbook: index empty and rebuild failed");
+            mark_command_failed();
             return;
         }
         let shown = print_handbook_matches(uart, q, kernel::rag::MAX_TOP_K, "handbook: matches:");
@@ -53642,7 +53710,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
             }
             return;
         }
-        kernel::world_state::cli(args, &mut |line| uart.write_line(line));
+        kernel::world_state::cli(args, &world_step_gate, &mut |line| uart.write_line(line));
         return;
     }
 
@@ -54447,6 +54515,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
                         "background-busy",
                     );
                     write_background_busy(uart);
+                    mark_command_failed();
                 }
                 kernel::agent_control::BackgroundJobQueueResult::Rejected => {
                     let _ = kernel::agent_control::record_action(
@@ -54456,6 +54525,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
                         "queue-rejected",
                     );
                     uart.write_line("agent: baseline refresh could not be queued");
+                    mark_command_failed();
                 }
             }
         } else {
@@ -54919,6 +54989,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
                         "background-busy",
                     );
                     write_background_busy(uart);
+                    mark_command_failed();
                 }
                 kernel::agent_control::BackgroundJobQueueResult::Rejected => {
                     let _ = kernel::agent_control::record_action(
@@ -54928,6 +54999,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
                         "queue-rejected",
                     );
                     uart.write_line("agent: workflow could not be queued");
+                    mark_command_failed();
                 }
             }
         } else {
@@ -65623,6 +65695,7 @@ fn handle_weather_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             uart.write_byte(b'\n');
         }
         None => {
+            mark_command_failed();
             uart.write_line("weather: failed to fetch quickly (network issue, timeout, invalid location, or time not synchronized)");
         }
     }
@@ -76235,8 +76308,11 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     // then handled as an ordinary line.  An agent-origin line can never
     // confirm (same rule as the sensor wizard).
     if let Some(pending) = state.world_pending.take() {
+        use kernel::world_state::Decision;
+        let answered = |d: Decision| record_held_plan_answer(d, &pending.manifest);
         if trim_spaces(cmd) == b"yes" {
             if kernel::python::script_origin_is_agent() {
+                answered(Decision::Refuse);
                 uart.write_line("world: denied: only the operator can confirm a held plan");
                 return;
             }
@@ -76245,6 +76321,7 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
             }
             let now = crate::arch::aarch64::counter_value();
             note_agent_action(now, "agent-plan", true, "world-confirmed");
+            answered(Decision::Confirm);
             state.world_confirmed = true;
             match pending.loop_state {
                 // Agent loop hold (2026-12-17): run the held round, then
@@ -76275,6 +76352,7 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
             state.world_confirmed = false;
             return;
         }
+        answered(Decision::Cancel);
         uart.write_line("world: held plan cancelled");
     }
 
@@ -78058,6 +78136,13 @@ fn poll_primary() {
                 replay_deferred_console_input(&mut uart, state);
                 state.tx_counter_at_last_prompt = drivers::uart::tx_counter();
                 return;
+            }
+        }
+        // World model: `eventually` effects of the last plan whose window
+        // has ended (2026-12-24).
+        if !private {
+            for line in kernel::world_state::tick() {
+                kernel::console_log::status_note(&line);
             }
         }
         // Startup app (2026-12-13): once per boot at the first idle prompt

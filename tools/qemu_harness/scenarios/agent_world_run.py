@@ -30,6 +30,14 @@ FAKE = (
     '"effects":[{"do":"set llm.slot(primary).loaded = true"}]}'
 )
 
+# A shipped tool with a poor record (`llm budget` got mostly junk in the
+# corpus), reworded so that the router can plan it without a model.
+BUDGET = (
+    '{"name":"llm_budget","description":"Banana budget operation",'
+    '"cli_template":"llm budget banana","tier":"advisory",'
+    '"examples":["banana budget operation"],"effects":[]}'
+)
+
 COMMANDS = [
     "agent autonomy staged",
     "agent plan-synthesis off",
@@ -37,20 +45,33 @@ COMMANDS = [
     f"agent tool add zz_fakeload {FAKE}",
     "agent world run probe the zebra model",
     "agent world run walrus model load",
+    # `cat` shows the end of a long file only: read the first plan rows here.
+    "cat /var/log/world_transitions.log",
     "agent world enforce on",
     "agent world run probe the zebra model",
     "agent world enforce off",
+    # `log show event` prints the last 4 KiB only: read it before rows scroll out.
+    "log show event 200",
     # Task 9: an irreversible step is held for a typed yes; any other line
     # cancels it and runs as itself.  A step the calibrated layer marks
-    # `ask` (llm_open with no model: it has essentially never succeeded in
-    # the corpus) is held too.
+    # `ask` is held too.
     f"agent tool add zz_danger {DANGER}",
     "agent world run danger yak operation",
     "yes",
     "agent world run danger yak operation",
     "llm status",
-    "agent world run load the selected llm model",
+    "log show event 200",
+    f"agent tool edit llm_budget {BUDGET}",
+    "agent world run banana budget operation",
     "no",
+    # A cause the facts know is a FAIL, not a bad record of the tool.
+    "agent world run load the selected llm model",
+    # The autonomy level is part of the check.
+    "agent autonomy off",
+    "agent world run probe the zebra model",
+    "agent autonomy staged",
+    # A plan with nothing to report says nothing.
+    "agent world run filesystem volume summary",
     "agent tool rm zz_danger",
     # Task 6: typed tool commands are logged too, argument as a class only.
     "llm status",
@@ -59,6 +80,7 @@ COMMANDS = [
     "cat /var/log/world_transitions.log",
     "agent tool rm zz_probe",
     "agent tool rm zz_fakeload",
+    "log show event 200",
 ]
 
 ASSERTIONS = [
@@ -78,7 +100,14 @@ ASSERTIONS = [
      "irreversible step held"),
     (r"% yes\s[^%]*\[1/1\] fs", "typed yes runs the held plan"),
     (r"% llm status\s+world: held plan cancelled\s+LLM ", "another line cancels and runs as itself"),
-    (r"step 1 llm_open: likely to fail \(p_ok 0\.0\d\d\)", "calibrated layer asks"),
+    (r"step 1 llm_budget: likely to fail \(p_ok 0\.\d\d\d\)", "calibrated layer asks"),
+    (r"step 1 llm_open: FAIL needs llm\.selected = true \(now false\)", "missing model is a fact"),
+    (r"step 1 zz_probe: FAIL needs autonomy \w+ \(now off\)", "tier refusal said before the run"),
+    (r"world/refuse", "refusal recorded"),
+    (r"world/hold", "hold recorded"),
+    (r"world/confirm", "typed yes recorded"),
+    (r"world/cancel", "cancel recorded"),
+    (r"world/drift", "drift recorded"),
     (r"world: expected plan success 0\.\d{3} \(1 of 1 step\(s\) with data\)", "plan success estimate"),
     (r"% no\s+world: held plan cancelled", "no cancels"),
     (r"world: transition log on .*/var/log/world_transitions\.log [1-9]\d* B",
@@ -99,4 +128,8 @@ def run(kernel, log, cpu_args):
     con.assert_transcript(BANNER, "missing CLI banner")
     for pattern, message in ASSERTIONS:
         con.assert_transcript(pattern, message)
+    # Plainly ok steps are not worth a line.
+    con.assert_not_transcript(r"plan check 1 step\(s\), 0 fail\s+world: expected plan success[^\n]*\s+plan orch",
+                              "a plan with nothing to report printed a check")
+    con.assert_not_transcript(r"action=world/[^\n]*(zebra|yak|banana budget)", "request text reached the audit log")
     con.assert_not_transcript(r"\nW1 [^\n]*secretpatientnotes", "argument text reached the log")

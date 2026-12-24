@@ -547,6 +547,28 @@ Current release state: **release gate open**. See
     QEMU-tested without a model (executor per-step outcomes: QEMU only, no
     host test); with a remote author and on the board: untested.  Guide
     `docs/development/agent-harness.md`; part 3 planned.
+    World model (2026-12-02, finished on QEMU 2026-12-24, board-untested):
+    what each tool needs and changes, checked before and after a plan.  Data:
+    `.agents/nexusai/world/facts.json` (vocabulary), `preconditions` /
+    `effects` in every tool manifest (`"effects": []` = changes no tracked
+    fact, `touch <fact>` = unknown afterwards; a host test refuses a shipped
+    tool without the key), `world/thresholds.json`.  Pure leaves
+    `world_fact|world_sim|world_diff|world_stats|world_features.rs`, glue
+    `world_state.rs`.  The autonomy level is part of the check
+    (`StepVerdict::Denied`, `cli.rs world_step_gate`).  Only a symbolic FAIL
+    may refuse, and only under `agent world enforce on` (RAM-only, off); the
+    success estimate only asks.  A plan that is all `ok` prints nothing.
+    The estimate = counts per (tool, argument class) of steps that RAN: never
+    count a tier refusal or a predicted failure (the QEMU guest has no model,
+    so `llm_open` looked broken).  NO trained model: LightGBM was measured and
+    is no better on those rows (`docs/evidence/
+    2026-12-24-agent-world-model-lightgbm.md`).  `AuditAction::WorldCheck` =
+    41 (`world/run|hold|confirm|cancel|refuse|drift`), tool names and verdict
+    letters only.  A new fact never holds a measured value, a name or a file
+    name (loader code WF09), and nothing in the alarm path reads the model.
+    `make test-agent-world|test-agent-world-run|lint-world-sam|world-corpus`;
+    guide `docs/architecture/agent-world-model.md`; UCF `LOG-008`, risk
+    `R-046`.
     One-part requests (2026-12-22): the router's read-only pick holding half
     of the request's words runs before the model's step, and a strong pick
     (`agent_registry::request_match`) that passed ends a question; the

@@ -97,6 +97,26 @@ pub fn current_autonomy_label() -> &'static str {
     ))
 }
 
+/// The agent's own lockdown rules are in force (world model fact
+/// `firewall.lockdown`).  Plain atomic reads, nothing refreshed.
+pub fn lockdown_active() -> bool {
+    SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire) || DEFAULT_DROP_ACTIVE.load(Ordering::Acquire)
+}
+
+/// The agent service is on (world model fact `agent.enabled`).
+pub fn is_enabled() -> bool {
+    FEATURE_AVAILABLE && INITIALIZED.load(Ordering::Acquire) && ENABLED.load(Ordering::Acquire)
+}
+
+/// A background job is queued or running, so a workflow step would be
+/// refused as `Busy` (world model fact `agent.worker`).
+pub fn worker_busy() -> bool {
+    matches!(
+        BackgroundJobState::from_raw(BACKGROUND_JOB_STATE.load(Ordering::Acquire)),
+        BackgroundJobState::Queued | BackgroundJobState::Running
+    )
+}
+
 /// THE writer of `AUTONOMY_MODE` (security review 2026-11-27): every store
 /// goes through `persistence_policy::clamp_autonomy_level`, so while
 /// persistence is OFF no path raises autonomy above Advisory.  `value` is

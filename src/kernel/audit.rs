@@ -206,6 +206,12 @@ pub enum AuditAction {
     /// audited, never a frame or a box (a box can describe a patient).
     /// Append-only value.
     Detect = 40,
+    /// The agent's world model judged a plan (2026-12-24, UCF LOG-008):
+    /// `resource` = `world/run|hold|confirm|cancel|refuse|drift`;
+    /// `data_hash` = the first 4 bytes of the sha256 over tools, verdicts
+    /// and the fact snapshot.  Never an argument, a request or a value.
+    /// Append-only value.
+    WorldCheck = 41,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -260,6 +266,7 @@ impl AuditAction {
             Self::Interaction => "INTERACTION",
             Self::Redundancy => "REDUNDANCY",
             Self::Detect => "DETECT",
+            Self::WorldCheck => "WORLD_CHECK",
         }
     }
 }

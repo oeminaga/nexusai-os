@@ -1866,6 +1866,16 @@ pub fn is_configured() -> bool {
     }
 }
 
+/// What the last read of the remote config found, without reading it again;
+/// `None` = not read yet (world model fact `llm.remote.active`).
+pub fn configured_if_known() -> Option<bool> {
+    match CONFIG_PRESENT_CACHE.load(Ordering::Acquire) {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn is_configured_cached() -> bool {
     CONFIG_PRESENT_CACHE.load(Ordering::Acquire) == 1
 }
@@ -2143,13 +2153,15 @@ pub fn config_summary() -> Option<String> {
 /// Invalidate the `is_configured()` cache.  Call after editing the config
 /// file at runtime so the next call re-reads from disk.
 pub fn refresh_cache() {
-    CONFIG_PRESENT_CACHE.store(0, Ordering::Release);
+    CONFIG_PRESENT_CACHE.store(CONFIG_NOT_READ, Ordering::Release);
     cache_config(None);
     invalidate_dns_ip_cache();
 }
 
-// 0 = unknown, 1 = present
-static CONFIG_PRESENT_CACHE: AtomicU8 = AtomicU8::new(0);
+/// The config file has not been read since boot or since `refresh_cache`.
+const CONFIG_NOT_READ: u8 = 2;
+// 0 = absent at the last read, 1 = present
+static CONFIG_PRESENT_CACHE: AtomicU8 = AtomicU8::new(CONFIG_NOT_READ);
 
 /// Streaming kill-switch.  Default ON (matches the post-SSE behaviour
 /// of every prior commit).  Operator can disable via `llm streaming

@@ -15,5 +15,6 @@
     "agent",
     "journal"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

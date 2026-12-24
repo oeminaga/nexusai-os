@@ -26,5 +26,6 @@
   ],
   "preconditions": [
     "net.link = up"
-  ]
+  ],
+  "effects": []
 }

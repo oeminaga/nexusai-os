@@ -15,5 +15,6 @@
   "aliases": [
     "get_date",
     "today"
-  ]
+  ],
+  "effects": []
 }

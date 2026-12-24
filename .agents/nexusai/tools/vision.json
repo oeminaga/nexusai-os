@@ -22,5 +22,10 @@
   "aliases": [
     "look_at_image",
     "see"
-  ]
+  ],
+  "preconditions": [
+    "llm.remote.active = true",
+    "net.link = up"
+  ],
+  "effects": []
 }

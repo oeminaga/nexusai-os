@@ -393,6 +393,21 @@ pub fn search_state() -> Search {
     }
 }
 
+/// Session state as the world model's `sensor.source` symbol, without
+/// waiting; `None` while the service holds its lock.
+pub fn world_source() -> Option<&'static str> {
+    let guard = SVC.try_lock()?;
+    let Some(svc) = guard.as_ref() else {
+        return Some("none");
+    };
+    Some(match svc.host.phase() {
+        Phase::Hello | Phase::Found => "pending",
+        Phase::Streaming => "confirmed",
+        Phase::Lost => "silent",
+        Phase::Idle | Phase::Refused => "none",
+    })
+}
+
 /// What `confirm` did.
 pub struct Connected {
     pub bed: usize,

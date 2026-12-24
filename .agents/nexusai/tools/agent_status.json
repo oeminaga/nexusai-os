@@ -14,5 +14,6 @@
   ],
   "aliases": [
     "agent_workflow_status"
-  ]
+  ],
+  "effects": []
 }

@@ -1076,6 +1076,24 @@ Unless autonomy is `full`, a new step that changes the device waits for a
 typed `yes`. Only the operator can change the mode or the limits. Guide:
 [docs/development/agent-harness.md](docs/development/agent-harness.md).
 
+### The plan check: what a step needs before it runs
+
+Before a plan runs, the device compares what each step needs with its own
+state and prints the steps that cannot work, for example `step 1 llm_open:
+FAIL needs llm.selected = true (now false)` or `FAIL needs autonomy staged
+(now off)`. A step that usually fails waits for a typed `yes`. After the run
+it reports an effect that did not happen as `drift`. A plan with nothing to
+report prints nothing.
+
+| Command | Effect |
+|---|---|
+| `agent world show` / `facts` | The state now / what is tracked |
+| `agent world check <tool> [<tool> ...]` | Check tools without running them |
+| `agent world enforce on\|off` | Refuse a plan with a `FAIL` step (off at boot) |
+
+It judges the agent's steps, never patients. Guide:
+[docs/architecture/agent-world-model.md](docs/architecture/agent-world-model.md).
+
 ### Workflows, packages, playbooks and channels
 
 These add agent items from a file, without a new OS image. None of them gives

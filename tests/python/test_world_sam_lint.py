@@ -49,3 +49,12 @@ def test_shipped_manifests_consistent_with_shipped_tools_dir():
     # Smoke: the real manifests load and an empty log yields nothing.
     rep = sam.lint([], sam.load_manifests(str(ROOT / ".agents" / "nexusai" / "tools")))
     assert rep == {"errors": [], "hints": [], "tools": {}}
+
+
+def test_stated_effects_must_be_complete_wm08():
+    row = {"pre": {"llm.selected": "false", "net.link": "up"}, "post": {"llm.selected": "true", "net.link": "down"}}
+    # An empty list says "changes nothing tracked"; the cable is not the tool's doing.
+    errs = sam.undeclared_changes("t", {"effects": []}, [row])
+    assert errs == [{"code": "WM08", "tool": "t", "kind": "undeclared", "decl": "llm.selected", "seen": 1, "ms": 0}]
+    assert not sam.undeclared_changes("t", {"effects": [{"do": "touch llm.selected"}]}, [row])
+    assert not sam.undeclared_changes("t", {}, [row])

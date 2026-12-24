@@ -15,5 +15,6 @@
     "dicom",
     "hl7"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

@@ -15,6 +15,8 @@ Findings:
   WM07  a declared precondition was FALSE in a state where the tool still
         succeeded, or a declared `now` effect is absent after a success
         (fact known on both sides).  The log contradicts the annotation.
+  WM08  the manifest states its effects (an empty list = "changes nothing"),
+        yet a success changed another tracked fact.
   hint  a candidate precondition: held in every success and was false in at
         least one failure (never written automatically; humans decide).
   hint  a candidate effect: same change after every success, undeclared.
@@ -89,7 +91,32 @@ def effect_value(text: str, pre: dict[str, str]) -> tuple[str, "str | None"]:
     if verb == "incr":
         cur = pre.get(key, "unknown")
         return key, None if cur == "unknown" else str(int(cur) + int(parts[2]))
+    if verb == "touch":
+        return key, None
     raise ValueError(text)
+
+
+# Facts that change on their own while a tool runs (cable, DHCP, clock, a
+# running vitals simulator, the log writing to the volume, a job
+# the agent queues for itself): a change next to a
+# tool call is no evidence.
+EXTERNAL = ("net.", "vitals.source(", "fs.free_mb", "fs.recordings", "llm.remote.active", "agent.worker")
+
+
+def undeclared_changes(tool: str, m: dict, ok: list[dict]) -> list[dict]:
+    """WM08: the manifest states its effects, yet successes changed another
+    tracked fact.  This is what holds `"effects": []` to its word."""
+    if "effects" not in m:
+        return []
+    declared = {e["do"].split()[1] for e in m["effects"]}
+    seen: dict[str, int] = defaultdict(int)
+    for r in ok:
+        for k, v in r["post"].items():
+            if r["pre"].get(k, "unknown") not in (v, "unknown") and v != "unknown":
+                if k not in declared and not k.startswith(EXTERNAL):
+                    seen[k] += 1
+    return [{"code": "WM08", "tool": tool, "kind": "undeclared", "decl": k, "seen": n, "ms": 0}
+            for k, n in sorted(seen.items())]
 
 
 def lint(rows: list[dict], manifests: dict[str, dict], min_success: int = 5) -> dict:
@@ -122,6 +149,7 @@ def lint(rows: list[dict], manifests: dict[str, dict], min_success: int = 5) -> 
                         {"code": "WM07", "tool": tool, "kind": "effect",
                          "decl": e["do"], "seen": got, "ms": r["ms"]})
                     break
+        report["errors"] += undeclared_changes(tool, m, ok)
         if len(ok) < min_success:
             continue
         # SAM preconditions: literals true in every success.

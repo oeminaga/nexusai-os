@@ -13,5 +13,9 @@
     "recordings",
     "storage"
   ],
-  "aliases": []
+  "aliases": [],
+  "preconditions": [
+    "fs.recordings = true"
+  ],
+  "effects": []
 }

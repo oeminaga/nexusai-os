@@ -15,5 +15,17 @@
   ],
   "aliases": [
     "error_triage"
+  ],
+  "preconditions": [
+    "agent.enabled = true",
+    "agent.worker = idle"
+  ],
+  "effects": [
+    {
+      "do": "touch firewall.lockdown"
+    },
+    {
+      "do": "touch llm.slot(primary).loaded"
+    }
   ]
 }

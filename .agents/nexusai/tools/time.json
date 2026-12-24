@@ -15,5 +15,6 @@
   "aliases": [
     "get_time",
     "current_time"
-  ]
+  ],
+  "effects": []
 }

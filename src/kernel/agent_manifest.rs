@@ -90,8 +90,8 @@ pub struct ToolManifest {
     pub clause_arg: bool,
     /// Agent world model (2026-12-02): declared preconditions and effects,
     /// syntax-checked here; `world_sim::tool_model` checks them against the
-    /// fact vocabulary (`.agents/nexusai/world/facts.json`).  Empty = the
-    /// tool declares nothing (`NoModel`), today's behaviour.
+    /// fact vocabulary (`.agents/nexusai/world/facts.json`).  Neither key
+    /// in the manifest = the tool declares nothing (`NoModel`).
     pub world: WorldSpec,
     /// The tool's effect cannot be undone by the agent (2026-12-02, world
     /// model Task 9): a plan containing it waits for the operator's typed
@@ -105,6 +105,9 @@ pub struct WorldSpec {
     pub preconditions: Vec<String>,
     /// (effect text, `when` = eventually)
     pub effects: Vec<(String, bool)>,
+    /// `effects` is present, even as `[]` (2026-12-24): an empty list is a
+    /// statement, "changes no tracked fact", and is checked like any other.
+    pub declared: bool,
 }
 
 /// At most this many preconditions and this many effects per tool; each
@@ -152,6 +155,7 @@ fn world_from(v: &Value) -> Result<WorldSpec, ManifestError> {
     Ok(WorldSpec {
         preconditions,
         effects,
+        declared: v.get("effects").is_some(),
     })
 }
 
@@ -726,7 +730,7 @@ pub fn tool_to_json(t: &ToolManifest, out: &mut String) {
         out.push_str(",\"preconditions\":");
         json_strs(out, &t.world.preconditions);
     }
-    if !t.world.effects.is_empty() {
+    if t.world.declared {
         out.push_str(",\"effects\":[");
         for (i, (text, eventually)) in t.world.effects.iter().enumerate() {
             if i > 0 {

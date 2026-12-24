@@ -15,5 +15,14 @@
   ],
   "aliases": [
     "log_review"
+  ],
+  "preconditions": [
+    "agent.enabled = true",
+    "agent.worker = idle"
+  ],
+  "effects": [
+    {
+      "do": "touch firewall.lockdown"
+    }
   ]
 }

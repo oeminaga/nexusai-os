@@ -16,5 +16,6 @@
     "dicom",
     "images"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": []
 }

@@ -21,5 +21,10 @@
     "vitals",
     "simulator"
   ],
-  "aliases": []
+  "aliases": [],
+  "effects": [
+    {
+      "do": "touch vitals.recorded"
+    }
+  ]
 }

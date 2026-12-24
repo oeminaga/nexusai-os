@@ -15,5 +15,14 @@
   ],
   "aliases": [
     "firewall_audit"
+  ],
+  "preconditions": [
+    "agent.enabled = true",
+    "agent.worker = idle"
+  ],
+  "effects": [
+    {
+      "do": "touch firewall.lockdown"
+    }
   ]
 }
