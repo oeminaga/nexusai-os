@@ -813,6 +813,10 @@ medical remote next ehr --by ...
 medical remote patient mpi family=SMITH birth=19800101 --by ...
 ```
 
+If the device says the saved settings could not be read, restart it; `medical
+remote reset --by <admin> ...` starts over without them. For unreadable keys,
+`medical remote key renew --by ...` makes new ones for the hospital to register.
+
 Check who was found: servers match names in their own way. An answer that
 holds another patient's record is refused whole. The clock must be set, and
 the server must speak TLS 1.3. Tested in QEMU against our own test servers,

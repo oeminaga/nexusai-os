@@ -27,6 +27,74 @@ const DEFAULT_COUNT: &str = "20";
 /// Longest bearer token put into a header.
 const TOKEN_MAX: usize = 4096;
 
+// ── Saved files that do not read ────────────────────────────────────────────
+
+/// What became of a saved file at boot (`medical remote` and `medical send`).
+/// A file that is there and does not read is not a new device: its settings
+/// and keys must not be overwritten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// Read whole, or never written.
+    Good,
+    /// Damaged, or missing from a volume that may have lost files.
+    Unreadable,
+    /// No volume: whether there is a file is not known.
+    Unmounted,
+}
+
+/// Written where a lost file was.  The volume tells of the loss at one start
+/// only; this keeps the file unreadable until an Admin resets it.  It is
+/// neither a settings nor a key file.
+pub const LOST: &str = "lost\n";
+
+/// The device does not know what an Admin entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    Settings,
+    Keys,
+    Unmounted,
+}
+
+/// `whole`: the volume lost no files.  `file`: `Ok(None)` = no such file.
+#[must_use]
+pub fn stored<T>(mounted: bool, whole: bool, file: Result<Option<T>, ()>) -> (Stored, Option<T>) {
+    match file {
+        _ if !mounted => (Stored::Unmounted, None),
+        Ok(None) if !whole => (Stored::Unreadable, None),
+        Ok(f) => (Stored::Good, f),
+        Err(()) => (Stored::Unreadable, None),
+    }
+}
+
+/// The first check of every connection.
+pub fn files(settings: Stored, keys: Stored, on: bool) -> Result<(), Unread> {
+    may_change(settings)?;
+    // "Switched off" says more than the keys do.
+    match keys {
+        Stored::Unreadable if on => Err(Unread::Keys),
+        Stored::Unmounted if on => Err(Unread::Unmounted),
+        _ => Ok(()),
+    }
+}
+
+/// Before any change of the settings.
+pub fn may_change(settings: Stored) -> Result<(), Unread> {
+    match settings {
+        Stored::Good => Ok(()),
+        Stored::Unreadable => Err(Unread::Settings),
+        Stored::Unmounted => Err(Unread::Unmounted),
+    }
+}
+
+/// Before `key`.  `renew` is the Admin's word to replace what is there.
+pub fn may_make_keys(keys: Stored, renew: bool) -> Result<(), Unread> {
+    match keys {
+        Stored::Unreadable if !renew => Err(Unread::Keys),
+        Stored::Unmounted => Err(Unread::Unmounted),
+        _ => Ok(()),
+    }
+}
+
 // ── What may be read ────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1316,6 +1384,28 @@ mod tests {
 
     fn base() -> Url {
         parse_url("https://ehr.example:8443/fhir/r4/").unwrap()
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_is_never_written_over() {
+        use Stored::{Good, Unmounted, Unreadable};
+        assert_eq!(stored(true, true, Ok(Some(1))), (Good, Some(1)));
+        assert_eq!(stored::<u8>(true, true, Ok(None)), (Good, None));
+        assert_eq!(stored::<u8>(true, true, Err(())), (Unreadable, None));
+        assert_eq!(stored::<u8>(true, false, Ok(None)), (Unreadable, None));
+        assert_eq!(stored(false, true, Ok(Some(1))), (Unmounted, None));
+        assert!(conf_parse(LOST).is_err());
+
+        assert_eq!(files(Good, Good, true), Ok(()));
+        assert_eq!(files(Unreadable, Good, false), Err(Unread::Settings));
+        assert_eq!(files(Good, Unreadable, true), Err(Unread::Keys));
+        assert_eq!(files(Good, Unreadable, false), Ok(()), "off says more");
+        assert_eq!(files(Good, Unmounted, true), Err(Unread::Unmounted));
+        assert_eq!(may_change(Unreadable), Err(Unread::Settings));
+        assert_eq!(may_change(Unmounted), Err(Unread::Unmounted));
+        assert_eq!(may_make_keys(Unreadable, false), Err(Unread::Keys));
+        assert_eq!(may_make_keys(Unreadable, true), Ok(()));
+        assert_eq!(may_make_keys(Unmounted, true), Err(Unread::Unmounted));
     }
 
     #[test]

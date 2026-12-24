@@ -185,11 +185,6 @@ pub fn stored() -> (Stored, Stored) {
 /// Boot: settings and keys.  A file that does not read is OFF, with a note,
 /// and is not written over: it holds what an Admin entered.
 pub fn boot_restore() -> Option<&'static str> {
-    // The volume that did not mount was replaced by an empty one in RAM.
-    let mounted = fs::persistence_degraded().is_none()
-        && !matches!(fs::stat_path("/"), Err(fs::FsError::NotInitialized));
-    // A power cut inside a checkpoint: older files may be missing.
-    let whole = fs::mount_outcome() != fs::MountOutcome::MountedIncompleteCheckpoint;
     let conf = med_link::read_stored(CONF_PATH, rules::CONF_MAX).and_then(|raw| {
         raw.map(|b| {
             let text = core::str::from_utf8(&b).map_err(|_| ())?;
@@ -197,8 +192,8 @@ pub fn boot_restore() -> Option<&'static str> {
         })
         .transpose()
     });
-    let (settings, conf) = gate::stored(mounted, whole, conf);
-    let (key_file, keys) = gate::stored(mounted, whole, med_link::stored_keys(KEY_PATH));
+    let (settings, conf) = med_link::at_boot(CONF_PATH, conf);
+    let (key_file, keys) = med_link::at_boot(KEY_PATH, med_link::stored_keys(KEY_PATH));
     let mut s = STATE.lock();
     s.settings = settings;
     s.key_file = key_file;

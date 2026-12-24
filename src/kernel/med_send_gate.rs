@@ -7,7 +7,8 @@
 
 use super::hl7_store;
 use super::ieee11073_obs as obs;
-use super::med_remote::LinkFail;
+pub use super::med_remote::Stored;
+use super::med_remote::{self, LinkFail, Unread};
 use super::med_send::{self as rules, Bad, Codes, Conf, Dest, DeviceId, Entry, Left, Mode, Raw};
 use super::med_send_flow::{Listed, NoPatient, Offer, Outbox, Outcome, Pending, ANSWER_MS};
 use super::med_send_hl7;
@@ -134,56 +135,29 @@ impl SendFail {
     }
 }
 
-/// What became of a saved file at boot.  A file that is there and does not
-/// read is not a new device: its settings and keys must not be overwritten.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stored {
-    /// Read whole, or never written.
-    Good,
-    /// Damaged, or missing from a volume that may have lost files.
-    Unreadable,
-    /// No volume: whether there is a file is not known.
-    Unmounted,
-}
-
-/// `whole`: the volume lost no files.  `file`: `Ok(None)` = no such file.
-#[must_use]
-pub fn stored<T>(mounted: bool, whole: bool, file: Result<Option<T>, ()>) -> (Stored, Option<T>) {
-    match file {
-        _ if !mounted => (Stored::Unmounted, None),
-        Ok(None) if !whole => (Stored::Unreadable, None),
-        Ok(f) => (Stored::Good, f),
-        Err(()) => (Stored::Unreadable, None),
+impl From<Unread> for SendFail {
+    fn from(u: Unread) -> Self {
+        match u {
+            Unread::Settings => Self::SettingsUnreadable,
+            Unread::Keys => Self::KeysUnreadable,
+            Unread::Unmounted => Self::Unmounted,
+        }
     }
 }
 
 /// The first check of every send, retry and test.
 pub fn files(settings: Stored, keys: Stored, on: bool) -> Result<(), SendFail> {
-    may_change(settings)?;
-    // Off comes before the keys, as in [`ready`].
-    match keys {
-        Stored::Unreadable if on => Err(SendFail::KeysUnreadable),
-        Stored::Unmounted if on => Err(SendFail::Unmounted),
-        _ => Ok(()),
-    }
+    Ok(med_remote::files(settings, keys, on)?)
 }
 
 /// Before any change of the settings.
 pub fn may_change(settings: Stored) -> Result<(), SendFail> {
-    match settings {
-        Stored::Good => Ok(()),
-        Stored::Unreadable => Err(SendFail::SettingsUnreadable),
-        Stored::Unmounted => Err(SendFail::Unmounted),
-    }
+    Ok(med_remote::may_change(settings)?)
 }
 
 /// Before `key`.  `renew` is the Admin's word to replace what is there.
 pub fn may_make_keys(keys: Stored, renew: bool) -> Result<(), SendFail> {
-    match keys {
-        Stored::Unreadable if !renew => Err(SendFail::KeysUnreadable),
-        Stored::Unmounted => Err(SendFail::Unmounted),
-        _ => Ok(()),
-    }
+    Ok(med_remote::may_make_keys(keys, renew)?)
 }
 
 /// A refused server certificate.  Without "nothing was sent": after a retry
@@ -1117,10 +1091,12 @@ mod tests {
 
     #[test]
     fn a_file_that_does_not_read_is_not_a_new_device() {
+        use med_remote::stored;
         use Stored::{Good, Unmounted, Unreadable};
         assert_eq!(stored(true, true, Ok(Some(1))), (Good, Some(1)));
         assert_eq!(stored::<u8>(true, true, Ok(None)), (Good, None));
         assert_eq!(stored::<u8>(true, true, Err(())), (Unreadable, None));
+        assert!(rules::conf_parse(med_remote::LOST).is_err());
         // The volume may have lost it.
         assert_eq!(stored::<u8>(true, false, Ok(None)), (Unreadable, None));
         assert_eq!(stored(true, false, Ok(Some(1))), (Good, Some(1)));

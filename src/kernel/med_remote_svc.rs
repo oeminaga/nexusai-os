@@ -13,14 +13,18 @@
 //! * The keys shown to these servers are their own, made here; the board
 //!   identity is never used, so a hospital cannot link or replay it.
 //! * Answers stay in RAM with the caller, never in the listeners' stores.
+//! * A settings or key file that does not read is never written over: an
+//!   Admin's `reset` or `key renew` is the only way past it.
 //! * One audit row names the server (a hash) when a connection starts and one
 //!   holds the outcome and the count; never a search value.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::hl7_msg;
 use super::med_link::{self, Keys, Link, LinkFail, Running};
-use super::med_remote::{self as rules, Asked, Page, Peer, Refused, Rt, Server, Url};
-use super::wallclock;
+use super::med_remote::{
+    self as rules, Asked, Page, Peer, Refused, Rt, Server, Stored, Unread, Url,
+};
+use super::{fs, wallclock};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -32,6 +36,8 @@ const KEY_PATH: &str = "/etc/agentic/medical/remote_key.bin";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
+    /// The device does not know what an Admin entered.
+    Unread(Unread),
     Off,
     NoServer,
     WrongKind,
@@ -61,6 +67,7 @@ impl Fail {
     #[must_use]
     pub fn message(self) -> String {
         String::from(match self {
+            Self::Unread(u) => unread_text(u),
             Self::Off => "switched off (medical remote on --by ...)",
             Self::NoServer => "no such server (medical remote list)",
             Self::WrongKind => "that server speaks the other protocol",
@@ -89,6 +96,28 @@ impl Fail {
             Self::Hl7Answer => "the server refused the query or its answer does not match it",
             Self::Internal => "internal error",
         })
+    }
+}
+
+/// Why saved settings or keys are not in use, and what to do.
+#[must_use]
+pub fn unread_text(u: Unread) -> &'static str {
+    match u {
+        Unread::Settings => {
+            "the saved settings could not be read; restart the device, or start over without them: medical remote reset --by ..."
+        }
+        Unread::Keys => {
+            "the saved keys could not be read; restart the device, or make new ones for the hospital to register: medical remote key renew --by ..."
+        }
+        Unread::Unmounted => {
+            "the file system did not mount, so the saved settings and keys are not known; restart the device (fs check says more)"
+        }
+    }
+}
+
+impl From<Unread> for Fail {
+    fn from(u: Unread) -> Self {
+        Self::Unread(u)
     }
 }
 
@@ -144,6 +173,9 @@ struct State {
     on: bool,
     servers: Vec<Server>,
     keys: Option<Keys>,
+    /// Whether the two files read at boot.
+    settings: Stored,
+    key_file: Stored,
     tokens: Vec<Token>,
     next: Vec<Next>,
 }
@@ -159,6 +191,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     on: false,
     servers: Vec::new(),
     keys: None,
+    settings: Stored::Good,
+    key_file: Stored::Good,
     tokens: Vec::new(),
     next: Vec::new(),
 });
@@ -173,6 +207,13 @@ pub fn servers() -> Vec<Server> {
     STATE.lock().servers.clone()
 }
 
+/// Whether the saved settings and the keys could be read.
+#[must_use]
+pub fn stored() -> (Stored, Stored) {
+    let s = STATE.lock();
+    (s.settings, s.key_file)
+}
+
 const NOT_SAVED: &str = "could not save (it holds until reboot)";
 
 fn save_conf() -> Result<(), &'static str> {
@@ -181,7 +222,7 @@ fn save_conf() -> Result<(), &'static str> {
         rules::conf_render(s.on, &s.servers)
     };
     med_link::make_dirs();
-    super::fs::upsert_file_path(CONF_PATH, text.as_bytes())
+    fs::upsert_file_path(CONF_PATH, text.as_bytes())
         .map(|_| ())
         .map_err(|_| NOT_SAVED)
 }
@@ -189,6 +230,7 @@ fn save_conf() -> Result<(), &'static str> {
 pub fn set_on(on: bool) -> Result<(), &'static str> {
     {
         let mut s = STATE.lock();
+        rules::may_change(s.settings).map_err(unread_text)?;
         s.on = on;
         if !on {
             s.tokens.clear();
@@ -201,6 +243,7 @@ pub fn set_on(on: bool) -> Result<(), &'static str> {
 pub fn add(server: Server) -> Result<(), &'static str> {
     {
         let mut s = STATE.lock();
+        rules::may_change(s.settings).map_err(unread_text)?;
         if s.servers.iter().any(|o| o.name == server.name) {
             return Err("that name is taken (remove it first)");
         }
@@ -220,6 +263,7 @@ pub fn add(server: Server) -> Result<(), &'static str> {
 pub fn remove(name: &str) -> Result<bool, &'static str> {
     {
         let mut s = STATE.lock();
+        rules::may_change(s.settings).map_err(unread_text)?;
         let before = s.servers.len();
         s.servers.retain(|o| o.name != name);
         if s.servers.len() == before {
@@ -230,22 +274,49 @@ pub fn remove(name: &str) -> Result<bool, &'static str> {
     save_conf().map(|()| true)
 }
 
-/// Boot: servers, switch, keys.  A list that does not read is an empty one
-/// and OFF, with a note.
+/// Boot: servers, switch, keys.  A file that does not read is OFF, with a
+/// note, and is not written over: it holds what an Admin entered.
 pub fn boot_restore() -> Option<&'static str> {
-    let raw = med_link::read_file(CONF_PATH, rules::CONF_MAX)?;
-    let parsed = core::str::from_utf8(&raw)
-        .map_err(|_| Refused::Conf)
-        .and_then(rules::conf_parse);
-    let Ok((on, servers)) = parsed else {
-        return Some("medical remote: saved servers unreadable; switched off");
-    };
-    let keys = med_link::load_keys(KEY_PATH);
+    let conf = med_link::read_stored(CONF_PATH, rules::CONF_MAX).and_then(|raw| {
+        raw.map(|b| {
+            let text = core::str::from_utf8(&b).map_err(|_| ())?;
+            rules::conf_parse(text).map_err(|_| ())
+        })
+        .transpose()
+    });
+    let (settings, conf) = med_link::at_boot(CONF_PATH, conf);
+    let (key_file, keys) = med_link::at_boot(KEY_PATH, med_link::stored_keys(KEY_PATH));
     let mut s = STATE.lock();
-    s.on = on;
-    s.servers = servers;
+    s.settings = settings;
+    s.key_file = key_file;
     s.keys = keys;
-    None
+    if let Some((on, servers)) = conf {
+        s.on = on;
+        s.servers = servers;
+    }
+    match (settings, key_file) {
+        (Stored::Good, Stored::Good) => None,
+        (Stored::Good, _) => Some("medical remote: saved keys unreadable; nothing can be read"),
+        (Stored::Unmounted, _) => {
+            Some("medical remote: the file system did not mount; nothing can be read")
+        }
+        _ => Some("medical remote: saved settings unreadable; switched off"),
+    }
+}
+
+/// `medical remote reset`: the only way past settings that do not read.
+pub fn reset() -> Result<(), &'static str> {
+    match stored().0 {
+        Stored::Good => return Err("the saved settings can be read; nothing was reset"),
+        Stored::Unmounted => return Err(unread_text(Unread::Unmounted)),
+        Stored::Unreadable => {}
+    }
+    match fs::delete_path(CONF_PATH) {
+        Ok(()) | Err(fs::FsError::NotFound) => {}
+        Err(_) => return Err("the settings file could not be removed; nothing changed"),
+    }
+    STATE.lock().settings = Stored::Good;
+    Ok(())
 }
 
 // ── Keys ────────────────────────────────────────────────────────────────────
@@ -259,9 +330,14 @@ pub struct PublicKeys {
     pub saved: bool,
 }
 
-/// The device's public keys; made on the first call, or again with `renew`.
+/// The device's public keys; made on the first call, or again with `renew`,
+/// which is also the way past keys that do not read.
 pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
-    let have = STATE.lock().keys.clone();
+    let have = {
+        let s = STATE.lock();
+        rules::may_make_keys(s.key_file, renew)?;
+        s.keys.clone()
+    };
     let (keys, fresh) = match have {
         Some(k) if !renew => (k, false),
         _ => (med_link::make_keys()?, true),
@@ -274,6 +350,7 @@ pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
         let mut s = STATE.lock();
         s.tokens.clear();
         s.keys = Some(keys);
+        s.key_file = Stored::Good;
     }
     Ok(PublicKeys {
         jwks,
@@ -303,6 +380,7 @@ pub enum Who {
 fn begin(name: &str) -> Result<(Running, Server, Keys), Fail> {
     let running = Running::start()?;
     let s = STATE.lock();
+    rules::files(s.settings, s.key_file, s.on)?;
     if !s.on {
         return Err(Fail::Off);
     }
@@ -506,6 +584,8 @@ pub fn patients(name: &str, params: &[(&str, &str)], who: Who) -> Result<hl7_msg
 /// Reach the server and sign in, reading no record.  HL7: the handshake with
 /// both certificates and a query for an id nobody has.
 pub fn test(name: &str, who: Who) -> Result<&'static str, Fail> {
+    // Before "no such server": the list may only be unreadable.
+    rules::may_change(stored().0)?;
     let kind = servers()
         .iter()
         .find(|s| s.name == name)
@@ -546,6 +626,11 @@ pub fn script_allowed() -> Result<(), i32> {
     }
     if !super::sandbox::check_or_audit(super::sandbox::Capability::MedStream, "remote/script") {
         return refuse("remote/refused-capability");
+    }
+    if stored().0 != Stored::Good {
+        // The request itself is refused with the reason, for the script to show.
+        let _ = refuse("remote/refused-unreadable");
+        return Ok(());
     }
     if !is_on() {
         return refuse("remote/refused-off");

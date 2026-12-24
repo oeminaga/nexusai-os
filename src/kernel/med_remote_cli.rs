@@ -8,16 +8,17 @@
 //! (`write_echo`); a line with `--by` never reaches history or a model.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
-use super::med_remote::{self as rules, Peer, Rt, Trust};
+use super::med_remote::{self as rules, Peer, Rt, Stored, Trust, Unread};
 use super::med_remote_svc::{self as svc, Fail, Want, Who};
 use super::rbac::Role;
 use crate::drivers::uart::Uart;
 use alloc::vec::Vec;
 
-const USAGE: [&str; 10] = [
+const USAGE: [&str; 11] = [
     "medical remote: read from a hospital's FHIR or HL7 server (values take no spaces)",
     "  status | list",
     "  on | off | remove <name> | key [renew]                     --by <admin> <password> <code>",
+    "  reset (settings that cannot be read)                       --by <admin> <password> <code>",
     "  add fhir <name> <https-url> client=<id> ca=<sha256>|leaf=<sha256> [scope=a,b] [token=<https-url>] --by ...",
     "  add hl7 <name> <host:port> ca=<sha256>|leaf=<sha256> [app=<x>] [facility=<x>] --by ...",
     "  test <server>                                              --by <user> <password> <code>",
@@ -61,7 +62,8 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
     let (pos, by) = super::user_cli::split_by(&toks);
     match pos {
         [] | ["status" | "list"] => return list(uart),
-        ["on" | "off" | "add" | "remove" | "key" | "test" | "read" | "next" | "patient", ..] => {}
+        ["on" | "off" | "add" | "remove" | "key" | "reset" | "test" | "read" | "next"
+        | "patient", ..] => {}
         _ => {
             for l in USAGE {
                 uart.write_line(l);
@@ -87,7 +89,7 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
             return;
         }
     };
-    let changes = matches!(pos, ["on" | "off" | "add" | "remove" | "key", ..]);
+    let changes = matches!(pos, ["on" | "off" | "add" | "remove" | "key" | "reset", ..]);
     let may = user.role == Role::Admin || (!changes && user.role == Role::Clinician);
     if !may {
         audit_log(
@@ -110,6 +112,20 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
     }
 }
 
+/// Why the saved settings or keys are not in use.
+fn unreadable(uart: &mut Uart) {
+    let (settings, keys) = svc::stored();
+    if settings == Stored::Unmounted || keys == Stored::Unmounted {
+        return say(uart, svc::unread_text(Unread::Unmounted));
+    }
+    if settings == Stored::Unreadable {
+        say(uart, svc::unread_text(Unread::Settings));
+    }
+    if keys == Stored::Unreadable {
+        say(uart, svc::unread_text(Unread::Keys));
+    }
+}
+
 fn list(uart: &mut Uart) {
     let servers = svc::servers();
     say(
@@ -120,6 +136,7 @@ fn list(uart: &mut Uart) {
             servers.len()
         ),
     );
+    unreadable(uart);
     for s in &servers {
         let (host, port) = s.endpoint();
         let (how, pin) = match s.trust {
@@ -167,6 +184,11 @@ fn change(pos: &[&str], user: u32, uart: &mut Uart) {
                 Err(e) => Err(e),
             };
             done(uart, "medical/remote-servers", name, r, "server removed");
+        }
+        ["reset"] => {
+            let r = svc::reset();
+            let text = "settings are empty and reading is off; enter the servers again";
+            done(uart, "medical/remote-reset", "reset", r, text);
         }
         ["key"] => key(false, user, uart),
         ["key", "renew"] => key(true, user, uart),

@@ -111,4 +111,24 @@ patients, more = hl7.remote_patients("mpi", family="SMITH")
   hospital's own CA. Eight servers, one request at a time, answers up to
   1 MiB.
 
+## If the saved settings or keys cannot be read
+
+The device does not write over a damaged file, and it does not start again as
+if it were new. The same holds for files lost in a power cut. `medical remote
+status` says what is wrong and what to do; the start-up note goes to the
+console log.
+
+| The console says | What to do |
+|---|---|
+| `the saved settings could not be read` | Restart the device. If that does not help, `medical remote reset --by <admin> ...`: the server list is then empty and reading is off. Enter the servers again; the keys are kept. |
+| `the saved keys could not be read` | Restart the device. If that does not help, `medical remote key renew --by <admin> ...` makes new keys. The hospital must register them. |
+| `the file system did not mount` | Restart the device; `fs check` says more. Nothing can be read or changed until then. |
+
+`reset` is refused while the settings can be read.
+
+After a power cut the device cannot always tell a lost file from one that never
+existed. The messages can therefore appear on a device where nothing was set up
+yet. A restart does not clear them then: use `medical remote reset` and `medical
+remote key renew`.
+
 Rules and tests: control `AC-016`, risk `R-043`.

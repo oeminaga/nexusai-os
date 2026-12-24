@@ -16,11 +16,14 @@ page over a ended token; an answer about another patient, a wrong pin and a
 server that signs in elsewhere are refused and nothing is shown; Python reads
 through the same door; the hospital's servers see only GET, the sign-in and
 one query type; values are not in the console log; boot 2 still holds servers
-and keys.
+and keys.  On a volume whose settings and key files are damaged nothing is
+read or written over, across a restart, until an Admin resets them.
 """
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 
@@ -34,6 +37,7 @@ PW = "LabPassw0rd!"
 BY = f"--by lab {PW} 000000"
 NURSE = f"--by nurse {PW} 000000"
 SLOW = 300  # PBKDF2 600k iterations under TCG
+NO_CONF, NO_KEYS = "the saved settings could not be read", "the saved keys could not be read"
 
 
 PY = ("import fhir, hl7; b=fhir.remote_search('ehr','Observation',{'patient':'p1'}); "
@@ -64,12 +68,17 @@ def run(kernel, log, cpu_args):
     disk = os.path.join(REPO, ".state", "medical-remote-test.img")
     with open(disk, "wb") as fh:
         fh.truncate(128 * 1024 * 1024)
-    argv = qemu_virt_argv(kernel, cpu_args=cpu_args, mem="2048M", extra=[
-        "-device", "virtio-gpu-pci",
-        "-drive", f"if=none,file={disk},format=raw,id=vdisk0",
-        "-device", "virtio-blk-pci,drive=vdisk0",
-        "-device", "virtio-net-pci,netdev=net0", "-netdev", "user,id=net0",
-    ])
+
+
+    def machine(image):
+        return qemu_virt_argv(kernel, cpu_args=cpu_args, mem="2048M", extra=[
+            "-device", "virtio-gpu-pci",
+            "-drive", f"if=none,file={image},format=raw,id=vdisk0",
+            "-device", "virtio-blk-pci,drive=vdisk0",
+            "-device", "virtio-net-pci,netdev=net0", "-netdev", "user,id=net0",
+        ])
+
+    argv = machine(disk)
     out = {}
 
     def boot(con):
@@ -145,6 +154,57 @@ def run(kernel, log, cpu_args):
             out["read2"] = con.run(f"medical remote read ehr Patient/p1 {NURSE}", SLOW)
             out["remove"] = con.run(f"medical remote remove ehr {BY}", SLOW)
             out["gone"] = con.run(f"medical remote read ehr Patient/p1 {NURSE}", SLOW)
+
+        # Only the kernel writes the two files, so the damage comes in from
+        # outside: a staged volume with what the kernel leaves for lost settings
+        # (`med_remote::LOST`) and a cut key file.
+        conf = os.path.join(p("staging"), "etc/agentic/medical")
+        os.makedirs(conf)
+        with open(os.path.join(conf, "remote.conf"), "w") as fh:
+            fh.write("lost\n")
+        with open(os.path.join(conf, "remote_key.bin"), "wb") as fh:
+            fh.write(b"NXRMKEY1" + b"\x01" * 40)
+        subprocess.run([sys.executable, os.path.join(REPO, "tools/stage_nexusai_fs_image.py"),
+                        "--image", p("damaged.img"), "--image-size", "64M", "--source-dir", p("staging"),
+                        "--guest-dir", "/", "--fs-encryption", "true",
+                        "--fs-key-persistence-strategy", "provisioned-hmac",
+                        "--fs-key-seed", os.path.join(REPO, ".state/fs_key_seed.bin")], check=True, cwd=REPO)
+        with QemuConsole(machine(p("damaged.img")), log + ".damaged") as con:
+            boot(con)
+            for name, line in [
+                ("d_clock", "date"),
+                ("d_u1", f"user add lab admin {PW}"), ("d_u2", f"user confirm lab {PW} 000000"),
+                ("d_u3", f"user add nurse clinician {PW} {BY}"), ("d_u4", f"user confirm nurse {PW} 000000"),
+                ("d_status", "medical remote status"),
+                ("d_test", f"medical remote test ehr {NURSE}"),
+                ("d_read", f"medical remote read ehr Patient/p1 {NURSE}"),
+                ("d_on", f"medical remote on {BY}"), ("d_off", f"medical remote off {BY}"),
+                ("d_add", f"{ehr} {BY}"), ("d_remove", f"medical remote remove ehr {BY}"),
+                ("d_key", f"medical remote key {BY}"),
+                ("d_py", "python -c " + _try("fhir.remote_read('ehr','Patient','p1')")),
+            ]:
+                out[name] = con.run(line, SLOW)
+        # The same volume again: the refused changes wrote nothing.
+        with QemuConsole(machine(p("damaged.img")), log + ".damaged2") as con:
+            boot(con)
+            for name, line in [
+                ("d2_status", "medical remote status"),
+                ("d2_nurse", f"medical remote reset {NURSE}"), ("d2_agent", f"fault as-agent medical remote reset {BY}"),
+                ("d2_still", "medical remote status"),
+                ("d2_reset", f"medical remote reset {BY}"), ("d2_after", "medical remote status"),
+                ("d2_twice", f"medical remote reset {BY}"),
+                ("d2_add", f"{ehr} {BY}"), ("d2_on", f"medical remote on {BY}"),
+                ("d2_test", f"medical remote test ehr {NURSE}"),
+                ("d2_renew", f"medical remote key renew {BY}"),
+            ]:
+                out[name] = con.run(line, SLOW)
+            con.run("log show event 1", 120)  # writes the queued rows first
+            # The chain has every row; its text copy audit.log rotates.
+            out["d2_rows"] = con.run("python -c b=open('/var/log/audit.chain','rb').read(); "
+                                     "print('ROWS', b.count(b'medical/remote-'+b'reset'))", 120)
+        with QemuConsole(machine(p("damaged.img")), log + ".damaged3") as con:
+            boot(con)
+            out["d3_status"] = con.run("medical remote status", 60)
     finally:
         stop.set()
         web.shutdown()
@@ -176,8 +236,20 @@ def run(kernel, log, cpu_args):
         ("py", "PY obs 2 4.10"), ("py", "PY next 1"), ("py", "PY end None"), ("py", "PY read female"),
         ("py", "PY hl7 1 F False"), ("pyagent", "PY refused"), ("elsewhere", "another machine"),
         ("status2", "on, 3 server(s)"), ("read2", "id=p1"), ("remove", "server removed"), ("gone", "no such server"),
+        ("d_u2", "user: lab active"), ("d_u4", "user: nurse active"),
+        ("d_status", "off, 0 server(s)"), ("d_status", NO_CONF), ("d_status", NO_KEYS),
+        *((n, NO_CONF) for n in ("d_test", "d_read", "d_on", "d_off", "d_add", "d_remove")), ("d_key", NO_KEYS),
+        ("d_py", "PY refused"), ("d_py", NO_CONF),
+        ("d2_status", NO_CONF), ("d2_status", NO_KEYS), ("d2_nurse", "role Clinician may not"),
+        ("d2_agent", "refused"), ("d2_still", NO_CONF),
+        ("d2_reset", "settings are empty and reading is off"), ("d2_after", "off, 0 server(s)"), ("d2_after", NO_KEYS),
+        ("d2_twice", "nothing was reset"), ("d2_add", "server added"), ("d2_on", "medical remote: on"),
+        ("d2_test", NO_KEYS), ("d2_renew", "new keys made"), ("d3_status", "on, 1 server(s)"),
     ]:
         has(name, want)
+    hasnt("d_key", "BEGIN CERTIFICATE")
+    hasnt("d2_after", NO_CONF)
+    hasnt("d3_status", "could not be read")
     hasnt("mixed", "Potassium")
     hasnt("history", "FORGOTSIGNIN")
     hasnt("afterfail", "Potassium")
@@ -198,5 +270,7 @@ def run(kernel, log, cpu_args):
         for v in ("ZEBRANAME", "4.10 mmol", "MRN-77", "FORGOTSIGNIN"):
             hasnt(name, v)
     assert not wrong, "\n".join(wrong)
+    rows = re.search(r"^ROWS (\d+)", out["d2_rows"].replace("\r", ""), re.M)
+    assert rows and int(rows[1]) >= 2, f"no audit rows for the reset and the refused one: {out['d2_rows']}"
     assert "remote-read" in out["rows_all"], f"no row in the interaction log:\n{out['rows_all'][-900:]}"
     print(f"medical_remote: ok ({len(h.seen)} FHIR requests, {h.sign_ins} sign-ins, {len(h.queries)} queries)")

@@ -182,8 +182,8 @@ then register the new keys).
 ## If the saved settings or keys can not be read
 
 A damaged file is not treated like a new device: the device does not write over
-it. It switches sending off or refuses to send, says so at start-up, and
-`medical send status` says which of these it is. `medical send list` shows the
+it. The same holds for files lost in a power cut. It switches sending off or
+refuses to send and notes it in the console log at start-up. `medical send status` says which of these it is. `medical send list` shows the
 reason too.
 
 | The console says | What to do |
@@ -193,6 +193,11 @@ reason too.
 | `the file system did not mount` | Restart the device; `fs check` says more. Nothing can be sent or changed until then. |
 
 `reset` is refused while the settings can be read.
+
+After a power cut the device cannot always tell a lost file from one that never
+existed. The messages can therefore appear on a device where nothing was set up
+yet. A restart does not clear them then: use `medical send reset` and `medical
+send key renew`.
 
 ## Test mode and production
 

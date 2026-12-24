@@ -1401,7 +1401,10 @@ Current release state: **release gate open**. See
     `next` dies with a failed search; a `medical remote` line without `--by` is
     kept out of history like a credential; numbers are shown with
     the characters the server sent.  Values only through `write_echo`.  Keys
-    are their own (kernel-only file), never the board identity.  Guide
+    are their own (kernel-only file), never the board identity.  A settings
+    or key file that does not read is never written over (rules `Stored` in
+    `med_remote.rs`, shared with `medical send`): `medical remote reset --by`
+    or `key renew` is the only way past it.  Guide
     `docs/development/medical-remote.md`, UCF `AC-016`, risk `R-043`,
     `make test-medical-remote`.
     Sending measurements to an EHR (2026-12-23, feature `medical-send` =

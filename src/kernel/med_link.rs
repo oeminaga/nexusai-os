@@ -17,7 +17,7 @@
 use super::https_client::{self as https, CloudClientError, CloudRequest, ConnectOptions};
 use super::identity_material::IdentityKey;
 pub use super::med_remote::LinkFail;
-use super::med_remote::{self as rules, Refused, Trust, Url};
+use super::med_remote::{self as rules, Refused, Stored, Trust, Url};
 use super::mllp::MllpDecoder;
 use super::server_pin::{self, PeerTrust, PinDecision};
 use super::tls_client::{PeerPolicy, TlsClientSession, TlsClientState};
@@ -86,8 +86,22 @@ pub(crate) fn make_dirs() {
     }
 }
 
-pub(crate) fn read_file(path: &str, cap: usize) -> Option<Vec<u8>> {
-    read_stored(path, cap).ok().flatten()
+/// `med_remote::stored` for the file at `path`, as read at boot.
+pub(crate) fn at_boot<T>(path: &str, file: Result<Option<T>, ()>) -> (Stored, Option<T>) {
+    use super::fs;
+    // The volume that did not mount was replaced by an empty one in RAM.
+    let mounted = fs::persistence_degraded().is_none()
+        && !matches!(fs::stat_path("/"), Err(fs::FsError::NotInitialized));
+    // A power cut inside a checkpoint: older files may be missing.
+    let whole = fs::mount_outcome() != fs::MountOutcome::MountedIncompleteCheckpoint;
+    let missing = matches!(file, Ok(None));
+    let got = rules::stored(mounted, whole, file);
+    if missing && got.0 == Stored::Unreadable {
+        make_dirs();
+        // Creates only: it refuses a name that is there.
+        let _ = fs::create_file_path(path, rules::LOST.as_bytes());
+    }
+    got
 }
 
 /// `Ok(None)` = there is no such file; any other trouble is an error.
@@ -154,12 +168,7 @@ pub fn make_keys() -> Result<Keys, LinkFail> {
     Ok(Keys { smart, tls, cert })
 }
 
-/// `None` = no such file, or one that does not read whole.
-pub fn load_keys(path: &str) -> Option<Keys> {
-    stored_keys(path).ok().flatten()
-}
-
-/// The same, with no such file (`Ok(None)`) told from one that does not read.
+/// `Ok(None)` = no such file, an error = one that does not read whole.
 pub(crate) fn stored_keys(path: &str) -> Result<Option<Keys>, ()> {
     let Some(mut b) = read_stored(path, 4096)? else {
         return Ok(None);
