@@ -154,7 +154,7 @@
 
 <h3 id="hospital-servers">Reading from a hospital&rsquo;s servers</h3>
 <p>The device can also ask. An administrator enters a hospital&rsquo;s FHIR R4 or HL7 v2 server at the device console with the fingerprint of its certificate or its CA, has the device&rsquo;s public key registered there, and switches reading on; it is off by default. A signed-in clinician or a Python script can then look up patients, encounters, observations and orders over FHIR, with a SMART Backend Services sign-in, or find a patient over HL7 v2 (IHE PDQ) with mutual TLS.</p>
-<p>A clinician can also ask the device in plain words, for example &ldquo;What is the last potassium of the patient Miller?&rdquo;</p>
+<p>A clinician can also send the device a request in free text, for example &ldquo;What is the last potassium of the patient Miller?&rdquo;</p>
 <ul>
 <li><strong>Who can ask:</strong> an administrator turns it on, then a clinician signs in and opens a session of up to an hour. The agent of ordinary chat has no access.</li>
 <li><strong>What you see:</strong> the records the device read and, where possible, a one-sentence answer. A sentence from the model is shown only if it passes the device&rsquo;s checks against the records. Otherwise the device writes one itself where it can, marked <code>device:</code>.</li>
