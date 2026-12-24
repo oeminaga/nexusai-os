@@ -2,8 +2,9 @@
 
 The device can look records up on a hospital's own servers: FHIR R4 with
 SMART Backend Services sign-in, and HL7 v2 patient queries (IHE PDQ) over
-mutual TLS. It only reads. It is off until an administrator sets it up, an
-agent can never use it, and answers are not stored on the device.
+mutual TLS. It only reads. It is off until an administrator sets it up, and
+answers are not stored on the device. The agent can look records up only in a
+session that a clinician opens (see "Ask the agent").
 
 Tested in QEMU against the test servers of this repository (`make
 test-medical-remote`). Not yet run on a board or against a hospital's system.
@@ -90,6 +91,94 @@ while page:
     page = fhir.remote_next("ehr")   # numbers are text: float("4.10")
 patients, more = hl7.remote_patients("mpi", family="SMITH")
 ```
+
+## Ask the agent
+
+Instead of typing searches, a clinician can ask the device's agent. This is
+off by default. An Admin allows it once, at the local console:
+
+```
+medical remote agent on --by <admin> <password> <code>
+```
+
+A Clinician then opens a session of 5 to 60 minutes (15 when no number is
+given). An Admin cannot open one.
+
+```
+medical remote session start 15 --by <clinician> <password> <code>
+What was the last potassium of the patient Miller, born 1980-01-31?
+And their orders?
+end
+```
+
+Until `end` or the end of the time, every line typed at the console is a
+question to the agent; commands do not run. Anyone at the console can ask
+while the session is open, so type `end` before you walk away. A line that is
+being typed when the session ends is thrown away, never run as a command.
+
+- **What it does.** The model on the device reads the patient's name and the
+  kind of records from your question. The device makes the look-ups (up to
+  six, further pages included), shows each one, and prints the records. The
+  model's own sentence comes last, and it can be wrong: the records above it
+  count. The sentence has to name the result it
+  speaks of. A sentence with a figure that is not in the newest result you or the sentence name, or in one whose day is named, is left out, and so is
+  one with any word that is neither on record nor a plain one such as "was" or
+  "last". So the model cannot say "normal", "adequate" or "no problem".
+  Whether something is missing is said by the device, not by the model.
+- **Is it normal?** The device compares the value with the reference range
+  (see "Reference ranges"). The model is given the ranges and may repeat the
+  device's `within`, `below` or `above` in one fixed form, such as "The
+  potassium is 4.10 mmol/L, within the lab range of 3.6 to 5.2 mmol/L." Any
+  other sentence about a range is left out; the `newest read:` line answers.
+- **Who it looks up.** Only people you name, by name, birth date or id. "Their"
+  or "this patient" means the patient of the last question. If several patients
+  match, it stops and lists them; ask again with `patient=<id>`. When you type
+  "Mill" and the hospital finds Miller, the device says that the name differs.
+  A given name or any other word that is not in the record stops the question
+  too; ask again with the id if the person is right.
+  A birth date that does not fit stops the question. Always check who was found.
+- **Id and name.** In "Miller, patient 45 F" the 45 may be an age. When the
+  patient with that number is not Miller, the device stops. `patient=45` is
+  taken as the id; the device then says which name does not fit.
+- **Newest value.** For a result you ask about, `newest read:` repeats the
+  latest one by its own time, with its status when it is not final. Withdrawn
+  results are left out. If the hospital has more than was read, the device says
+  that a newer one may be missing.
+- **What it cannot do.** Add servers, change keys, switch itself on, write or
+  send anything, or see your password.
+- **On-device model only.** The session does not start, and look-ups stop,
+  while a remote model is active (`llm priority local-only`).
+- **What is kept.** The audit log names the clinician and says that the agent
+  asked, with the number of records. Questions, records and answers are in no
+  log and no history. They stay on the terminal's own screen, and memory the device has
+  freed is not cleared until it is used again.
+- **Turning it off.** `medical remote agent off --by <admin> ...`.
+
+The agent of ordinary chat, scripts and workflows has no access.
+
+## Reference ranges
+
+Each laboratory value is shown with a reference range when there is one:
+
+```
+Potassium  value=4.10 mmol/L  lab range=3.6 to 5.2 mmol/L: within
+Potassium  value=5.0 mmol/L  general adult range=3.5 to 5.0 mmol/L (ABIM 2026-01)
+```
+
+- **`lab range`** is the laboratory's own, sent with the result. The device
+  adds `below`, `within` or `above`. It does not when the range is only for
+  some patients (an age, a pregnancy), the units differ or the value is given
+  as "less than".
+- **`general adult range`** appears when the hospital sent none. It comes from
+  the American Board of Internal Medicine's [Laboratory Tests Reference
+  Ranges](https://www.abim.org/Media/bfijryql/laboratory-reference-ranges.pdf),
+  January 2026. It is for adults, it is not your laboratory's, and nobody has
+  reviewed it for this device, so the device draws no conclusion from it.
+- **No range** is shown when the hospital sent none and the result has no
+  LOINC code or a unit that is not in the list. Creatinine in µmol/L and
+  glucose in mmol/L are examples.
+
+The list is `assets/medical/lab_ranges.txt`.
 
 ## What to know
 

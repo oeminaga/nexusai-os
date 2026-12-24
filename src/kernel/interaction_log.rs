@@ -936,6 +936,8 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         // `fhir/smart/<reason>` = such a read refused (`smart_rs_svc`).
         37 if has(&["fhir/patient-data", "fhir/smart"]) => Some(("fhir-read", Dir::Out)),
         37 if has(&["dicom/worklist"]) => Some(("dicom-worklist", Dir::Out)),
+        // A clinician's agent session: its look-ups have their own rows.
+        37 if has(&["remote/session"]) => Some(("clinical", Dir::Local)),
         // Asked of a hospital's server (`med_remote_svc`): the search leaves.
         37 if has(&["remote/"]) => Some(("remote-read", Dir::Out)),
         // `medical send` (`med_send_svc`, 2026-12-23): one row per send, its

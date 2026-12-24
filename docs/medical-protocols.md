@@ -1547,7 +1547,10 @@ talk to the device. Since 2026-12-23 the device can also ask (feature
 | HL7 v2 | patient lookup, IHE PDQ (QBP^Q22 / RSP^K22) | mutual TLS |
 
 - Off by default. An administrator enters each server at the local console
-  with the SHA-256 of its certificate or its CA. The agent has no access.
+  with the SHA-256 of its certificate or its CA.
+- The agent looks up only in a time-limited session that a Clinician opens,
+  after an Admin allowed it (`medical remote agent on`), with the on-device
+  model only, and only people the Clinician named.
 - Read-only: `medical remote` can build a GET, the token request and the one
   HL7 query, nothing else. Sending results is a separate function (§10.1).
 - TLS 1.3 only. The post-quantum key exchange is offered first; classical

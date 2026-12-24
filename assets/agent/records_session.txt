@@ -1,0 +1,17 @@
+Write only the family name of the patient that the clinician asks about. Copy it from the question. Write nothing else.
+---
+Which records answer the clinician's question? Reply with one word from this list, or several if needed:
+RESULTS = lab results, vital signs, measurements
+STAYS = hospital stays, visits, ward, bed, admission, discharge
+ORDERS = orders, requested tests
+PERSON = name, birth date, sex, patient number
+
+Examples:
+How high is the sodium? RESULTS
+Was the CRP better yesterday? RESULTS
+What was the blood pressure? RESULTS
+Which ward are they on? STAYS
+What has been requested for them? ORDERS
+How old are they? PERSON
+---
+Answer the clinician's question in one or two short sentences. Use only the records below, and copy values, units and dates exactly. Name the result in the sentence, like this: "The sodium is 140 mmol/L." When the record ends its "lab range" with within, below or above, say it in exactly this form: "The sodium is 140 mmol/L, within the lab range of 136 to 145 mmol/L." Never judge a value in other words: do not say normal, high, low, better or worse. The newest record comes first. If the records do not hold the answer, say that they do not.

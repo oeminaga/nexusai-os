@@ -5238,7 +5238,7 @@ test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - of
 	@$(PYTHON) tools/qemu_harness/run_scenario.py bt --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
 
 .PHONY: test-medical-remote
-test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, Python, two boots, damaged settings and keys; not in test-qemu-ci
+test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, Python, two boots, damaged settings and keys; then agent look-ups in a clinician's session with scripted model replies; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
@@ -5246,6 +5246,16 @@ test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backe
 	NEXUSAI_CONSOLE_NOTICES=1 \
 	$(MAKE) build DEV_FEATURE=medical-device,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_remote --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-remote-serial.log
+	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_remote_agent --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-remote-agent-serial.log
+
+.PHONY: agent-records-bench
+agent-records-bench: ## Mac (QEMU+HVF, real model pack): bench of the agent in a `medical remote` session - whose records were read, what was shown, what the model said; GROUP=value|range|identity|followup|records|absent, ALL=1 = every question; exit 2 on a safety failure; made-up patients; not in CI
+	@$(MAKE) prepare-llm-real-image LLM_REAL_FLAT_PACK="$(LLM_REAL_FLAT_PACK)" >/dev/null
+	@NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	CARGO_TARGET_DIR=$(STATE_DIR)/agent-records-target \
+	cargo build --target aarch64-unknown-none --features agentic-os,display-virtio-gpu,qemu-hvf,medical-device,lab-no-mfa
+	@$(PYTHON) tools/med_agent_bench.py --kernel $(STATE_DIR)/agent-records-target/aarch64-unknown-none/debug/nexusai --disk $(STATE_DIR)/llm-preloaded-encrypted.img --log $(STATE_DIR)/agent-records-bench.log --out reports/agent-records-$$(date +%F) $(if $(GROUP),--group $(GROUP)) $(if $(ALL),--all)
 
 # Where tools/medical_test_env/provision.py keeps its material (fixed there).
 MEDICAL_SEND_LAB := .state/medical_test_env

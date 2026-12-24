@@ -405,6 +405,12 @@ pub unsafe extern "C" fn nexusai_memagent_set_activity(_code: u32) {}
 pub mod answer_policy;
 pub mod block_dev;
 pub mod int8_sym_quant;
+#[cfg(feature = "medical-remote")]
+pub mod lab_ref;
+#[cfg(feature = "medical-remote")]
+pub mod med_agent;
+#[cfg(feature = "medical-remote")]
+pub mod med_agent_svc;
 pub mod med_chan;
 pub mod med_chan_svc;
 /// One connection to a hospital's server (2026-12-23): keys, TLS, MLLP, HTTPS,

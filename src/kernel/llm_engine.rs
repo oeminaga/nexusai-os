@@ -15898,6 +15898,16 @@ pub fn set_sampling(temperature_milli: u32, top_k: u32, top_p_milli: u32, rep_pe
 
 /// Current sampling parameters.
 pub fn sampling() -> crate::kernel::llm_sample::SamplingParams {
+    // Patient values: always the likeliest token, and no penalty on a digit
+    // that comes twice - it turned 09:00 into 09:0 (2026-12-23).
+    if infer_is_private() {
+        return crate::kernel::llm_sample::SamplingParams {
+            temperature_milli: 0,
+            top_k: 0,
+            top_p_milli: 1000,
+            rep_penalty_milli: 1000,
+        };
+    }
     crate::kernel::llm_sample::SamplingParams {
         temperature_milli: SAMPLE_TEMP_MILLI.load(Ordering::Relaxed),
         top_k: SAMPLE_TOP_K.load(Ordering::Relaxed),
@@ -17527,7 +17537,12 @@ impl Tokenizer {
         } else {
             TAG_SP_MID_WORD
         };
-        let mut cache = self.chunk_cache.try_borrow_mut().ok();
+        // A private prompt leaves no words behind.
+        let mut cache = self
+            .chunk_cache
+            .try_borrow_mut()
+            .ok()
+            .filter(|_| !infer_is_private());
         if let Some(c) = cache.as_mut() {
             if c.extend_from(tag, prompt.as_bytes(), out) {
                 return;
@@ -17783,7 +17798,12 @@ impl Tokenizer {
         use crate::kernel::llm_tokenizer::{
             bpe_merge_indexed, bytes_to_unicode_char, pre_tokenize_chunks,
         };
-        let mut cache = self.chunk_cache.try_borrow_mut().ok();
+        // A private prompt leaves no words behind.
+        let mut cache = self
+            .chunk_cache
+            .try_borrow_mut()
+            .ok()
+            .filter(|_| !infer_is_private());
         for chunk in pre_tokenize_chunks(segment) {
             if let Some(c) = cache.as_mut() {
                 if c.extend_from(TAG_HF_BPE, chunk.as_bytes(), out) {
@@ -21049,6 +21069,10 @@ impl LoadedModel {
         let tokens = self
             .tokenize_via_prefix_cache(prompt, stable_prefix_bytes)
             .unwrap_or_else(|| self.tokenize_prompt(prompt));
+        // The memo keeps the whole prompt: never a private one.
+        if infer_is_private() {
+            return tokens;
+        }
         if let Ok(mut memo) = self.prompt_tokens_memo.try_borrow_mut() {
             *memo = Some((String::from(prompt), tokens.clone()));
         }
@@ -21924,6 +21948,7 @@ impl LoadedModel {
         // already succeeded.
         if prefill_end >= crate::kernel::kv_prefix_store::BLOCK_TOKENS
             && self.kv_prefix_store.is_enabled()
+            && !infer_is_private()
         {
             let block_tokens = crate::kernel::kv_prefix_store::BLOCK_TOKENS;
             let full_blocks = prefill_end / block_tokens;
@@ -24267,6 +24292,68 @@ where
     )
 }
 
+/// The running inference holds patient data (2026-12-23, `infer_private`).
+static INFER_PRIVATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn infer_is_private() -> bool {
+    INFER_PRIVATE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Inference over patient records (`med_agent_svc`): no text for the
+/// interaction log, no prompt hash in any row, nothing put into the prompt
+/// cache, the prefix store or a snapshot.  The live KV rows stay until
+/// [`forget_private`].
+pub fn infer_private<F>(
+    prompt: &str,
+    max_tokens: usize,
+    now_ticks: u64,
+    out: &mut [u8],
+    on_progress: F,
+) -> Result<usize, EngineErrorCode>
+where
+    F: FnMut(usize) -> Result<(), EngineErrorCode>,
+{
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            INFER_PRIVATE.store(false, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    // An inference already running would inherit the flag; it is refused
+    // below in any case.
+    if INFER_PRIVATE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return Err(EngineErrorCode::Cancelled);
+    }
+    let _reset = Reset;
+    infer_with_progress_control_inner(
+        prompt,
+        max_tokens,
+        now_ticks,
+        out,
+        on_progress,
+        |_| {},
+        false,
+        None,
+    )
+}
+
+/// Zero what [`infer_private`] left in the live model's KV rows.  `false`:
+/// an inference is running, ask again.
+pub fn forget_private() -> bool {
+    let Ok(_guard) = InferGuard::acquire() else {
+        return false;
+    };
+    ENGINE.with_mut(|state| {
+        if let Some(model) = state.model.as_mut() {
+            model.kv_cached_tokens.fill(0);
+            model.kv_cached_tokens.clear();
+            model.workspace.key_cache.fill(0.0);
+            model.workspace.value_cache.fill(0.0);
+        }
+    });
+    true
+}
+
 /// Every local inference — console chat, plan authoring, script synthesis,
 /// gate probes, Python `_llm.chat` — passes through here, so this is where
 /// the interaction log gets its one row per call (2026-12-09, UCF LOG-007):
@@ -24314,15 +24401,22 @@ where
     let ms = crate::kernel::wallclock::monotonic_ms().saturating_sub(start_ms);
     #[cfg(feature = "soc-rk3588")]
     crate::drivers::noc_qos_rk3588::inference_scope(false);
-    let sum = crate::kernel::crypto::crc32(prompt.as_bytes());
+    let private = infer_is_private();
+    let sum = if private {
+        0
+    } else {
+        crate::kernel::crypto::crc32(prompt.as_bytes())
+    };
     let error = result.err().map(EngineErrorCode::label);
     // Level 3 (2026-12-09): prompt and answer, sealed to the vendor's key.
-    crate::kernel::interaction_svc::text(
-        crate::kernel::interaction_text::TextChan::Model,
-        "prompt",
-        &[prompt.as_bytes()],
-    );
-    if let Ok(n) = result {
+    if !private {
+        crate::kernel::interaction_svc::text(
+            crate::kernel::interaction_text::TextChan::Model,
+            "prompt",
+            &[prompt.as_bytes()],
+        );
+    }
+    if let (Ok(n), false) = (result, private) {
         crate::kernel::interaction_svc::text(
             crate::kernel::interaction_text::TextChan::Model,
             "answer",
@@ -24415,7 +24509,13 @@ where
     // CRC32 of the prompt — never the prompt content itself — fingerprints
     // each inference request for the HIPAA audit chain. Computed before the
     // lock so the start log is recorded even if acquire times out.
-    let prompt_hash = crate::kernel::crypto::crc32(prompt.as_bytes());
+    // A prompt with patient records has no fingerprint either (2026-12-23).
+    let private = infer_is_private();
+    let prompt_hash = if private {
+        0
+    } else {
+        crate::kernel::crypto::crc32(prompt.as_bytes())
+    };
     crate::kernel::audit::AUDIT_LOG.log(crate::kernel::audit::AuditEntry {
         timestamp: 0,
         user_id: u32::MAX,
@@ -24510,7 +24610,7 @@ where
         // through to generate()'s own PromptTooLong error untouched.
         let prompt_cache_ctx = {
             let prompt_tokens = model.tokenize_prompt(prompt);
-            if prompt_tokens.len() < model.config.seq_len {
+            if prompt_tokens.len() < model.config.seq_len && !private {
                 let params = sampling();
                 let greedy = params.is_greedy();
                 let key = crate::kernel::prompt_cache::prompt_cache_key(

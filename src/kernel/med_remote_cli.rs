@@ -4,20 +4,25 @@
 //! The gate of `medical hl7 census` (received patient data), for the whole
 //! verb: local console only, never an agent-origin line, never while console
 //! output is intercepted.  Changing anything needs an Admin sign-in, reading
-//! an Admin or Clinician.  Lines with a patient's value go out untee'd
+//! an Admin or Clinician.  A Clinician can open a session in which the agent
+//! looks up (`med_agent_svc`).  Lines with a patient's value go out untee'd
 //! (`write_echo`); a line with `--by` never reaches history or a model.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
+use super::lab_ref;
 use super::med_remote::{self as rules, Peer, Rt, Stored, Trust, Unread};
 use super::med_remote_svc::{self as svc, Fail, Want, Who};
 use super::rbac::Role;
 use crate::drivers::uart::Uart;
+use alloc::string::String;
 use alloc::vec::Vec;
 
-const USAGE: [&str; 11] = [
+const USAGE: [&str; 13] = [
     "medical remote: read from a hospital's FHIR or HL7 server (values take no spaces)",
     "  status | list",
     "  on | off | remove <name> | key [renew]                     --by <admin> <password> <code>",
+    "  agent on|off (agent look-ups in a clinician's session)     --by <admin> <password> <code>",
+    "  session start [minutes]: ask the agent, until end           --by <clinician> <password> <code>",
     "  reset (settings that cannot be read)                       --by <admin> <password> <code>",
     "  add fhir <name> <https-url> client=<id> ca=<sha256>|leaf=<sha256> [scope=a,b] [token=<https-url>] --by ...",
     "  add hl7 <name> <host:port> ca=<sha256>|leaf=<sha256> [app=<x>] [facility=<x>] --by ...",
@@ -63,7 +68,9 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
     match pos {
         [] | ["status" | "list"] => return list(uart),
         ["on" | "off" | "add" | "remove" | "key" | "reset" | "test" | "read" | "next"
-        | "patient", ..] => {}
+        | "patient", ..]
+        | ["agent", "on" | "off"]
+        | ["session", "start", ..] => {}
         _ => {
             for l in USAGE {
                 uart.write_line(l);
@@ -89,8 +96,18 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
             return;
         }
     };
-    let changes = matches!(pos, ["on" | "off" | "add" | "remove" | "key" | "reset", ..]);
-    let may = user.role == Role::Admin || (!changes && user.role == Role::Clinician);
+    let changes = matches!(
+        pos,
+        [
+            "on" | "off" | "add" | "remove" | "key" | "reset" | "agent",
+            ..
+        ]
+    );
+    let may = match pos {
+        // The clinician answers for what the agent reads.
+        ["session", ..] => user.role == Role::Clinician,
+        _ => user.role == Role::Admin || (!changes && user.role == Role::Clinician),
+    };
     if !may {
         audit_log(
             user.id,
@@ -105,7 +122,9 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
         );
         return;
     }
-    if changes {
+    if let ["session", "start", words @ ..] = pos {
+        super::med_agent_svc::start(words, user.id, uart);
+    } else if changes {
         change(pos, user.id, uart);
     } else if let Err(e) = read(pos, Who::Person(user.id), uart) {
         say(uart, &e.message());
@@ -134,9 +153,10 @@ fn list(uart: &mut Uart) {
     say(
         uart,
         &alloc::format!(
-            "{}, {} server(s), read-only",
+            "{}, {} server(s), read-only, agent look-ups {}",
             if svc::is_on() { "on" } else { "off" },
-            servers.len()
+            servers.len(),
+            if svc::agent_on() { "on" } else { "off" }
         ),
     );
     unreadable(uart);
@@ -171,6 +191,20 @@ fn change(pos: &[&str], user: u32, uart: &mut Uart) {
             "off",
             svc::set_on(false),
             "off",
+        ),
+        ["agent", "on"] => done(
+            uart,
+            "medical/remote-agent",
+            "on",
+            svc::set_agent(true),
+            "agent look-ups on, in a clinician's session only",
+        ),
+        ["agent", "off"] => done(
+            uart,
+            "medical/remote-agent",
+            "off",
+            svc::set_agent(false),
+            "agent look-ups off",
         ),
         ["add", words @ ..] => match rules::parse_server(words) {
             Err(e) => say(uart, e.as_str()),
@@ -254,6 +288,21 @@ fn pairs<'a>(words: &[&'a str]) -> Result<Vec<(&'a str, &'a str)>, Fail> {
         .collect()
 }
 
+/// Holds a patient's values.
+pub(super) fn patient_line(p: &super::hl7_msg::Patient) -> alloc::string::String {
+    let k = p.key();
+    let v = super::med_remote::no_label;
+    alloc::format!(
+        "id={} authority={} family={} given={} birth={} sex={}",
+        v(k.id.show()),
+        v(k.authority.show()),
+        v(p.family.show()),
+        v(p.given.show()),
+        v(p.birth.show()),
+        v(p.sex.show())
+    )
+}
+
 fn read(pos: &[&str], who: Who, uart: &mut Uart) -> Result<(), Fail> {
     let show = |uart: &mut Uart, line: &str| {
         // VALUES: untee'd.
@@ -282,19 +331,7 @@ fn read(pos: &[&str], who: Who, uart: &mut Uart) -> Result<(), Fail> {
                 ),
             );
             for p in &found.patients {
-                let k = p.key();
-                show(
-                    uart,
-                    &alloc::format!(
-                        "id={} authority={} family={} given={} birth={} sex={}",
-                        k.id.show(),
-                        k.authority.show(),
-                        p.family.show(),
-                        p.given.show(),
-                        p.birth.show(),
-                        p.sex.show()
-                    ),
-                );
+                show(uart, &patient_line(p));
             }
             return Ok(());
         }
@@ -330,6 +367,9 @@ fn read(pos: &[&str], who: Who, uart: &mut Uart) -> Result<(), Fail> {
     );
     for l in &answer.page.lines {
         show(uart, l);
+    }
+    if lab_ref::needs_notice(answer.page.lines.iter().map(String::as_str)) {
+        show(uart, lab_ref::NOTICE);
     }
     Ok(())
 }

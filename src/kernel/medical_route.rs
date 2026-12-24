@@ -231,7 +231,9 @@ pub fn agent_access(verb: &str, args: &str) -> AgentAccess {
         },
         "medical" => match (first, second) {
             ("" | "status", _) | ("config", "" | "show") => AgentAccess::Advisory,
-            // `remote`: other people's records on a hospital's server;
+            // `remote`: other people's records on a hospital's server.  The
+            // agent reads them only in a clinician's session, whose turn has
+            // no console command at all (`med_agent_svc`);
             // `send`: what goes into a patient's record is a clinician's
             // decision (2026-12-23).
             ("config", "set" | "reset") | ("remote" | "send", _) => AgentAccess::Never,

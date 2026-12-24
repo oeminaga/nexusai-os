@@ -71,7 +71,8 @@ Press Ctrl+C in the terminal to stop.
 - **Medical protocol listeners.** FHIR, HL7 v2, DICOM and IEEE 11073 over
   mutual TLS, for building and testing integrations. The device receives,
   finds and returns DICOM images, and can look up patients and results on a
-  hospital's FHIR and HL7 servers, read-only. FHIR reads can require a token
+  hospital's FHIR and HL7 servers, read-only, also by asking the on-device
+  agent once an Admin allows it. FHIR reads can require a token
   from the hospital's own SMART server. Experimental and off by default: a
   clinician can send device readings to an EHR over FHIR or HL7 v2.
 - **Ways to extend it.** Python apps, sandboxed Rust apps (Wasm), signed

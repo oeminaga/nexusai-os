@@ -794,8 +794,8 @@ not on a board. Python reference:
 
 `medical remote` looks records up on a hospital's FHIR server (SMART Backend
 Services sign-in) or HL7 v2 patient-query server. It only reads, it is off
-until an Admin sets it up, the agent cannot use it, and answers are not
-stored on the device.
+until an Admin sets it up, and answers are not stored on the device. The agent
+looks records up only in a session a Clinician opens.
 
 1. `medical remote key --by <admin> <password> <code>` makes the device's
    keys. Give the public halves to the hospital.
@@ -812,6 +812,15 @@ medical remote read ehr Observation patient=<id> code=8867-4 --by ...
 medical remote next ehr --by ...
 medical remote patient mpi family=SMITH birth=19800101 --by ...
 ```
+
+To ask the agent instead, an Admin allows it once with `medical remote agent on
+--by ...`. A Clinician then types `medical remote session start 15 --by ...`.
+Until `end`, every line is a question to the agent, for example `last potassium
+of the patient Smith`. It uses the on-device model only and looks up only
+people you name. Check its sentence against the records shown above it.
+
+Laboratory values show the laboratory's own reference range, or a general adult
+range with its source when the hospital sent none.
 
 If the device says the saved settings could not be read, restart it; `medical
 remote reset --by <admin> ...` starts over without them. For unreadable keys,

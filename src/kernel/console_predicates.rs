@@ -2301,8 +2301,15 @@ mod remote_key_history_tests {
         // one place that opens a question discards it (review, 2026-12-23).
         let hold = body("\nfn hold_send_question(", 900);
         let set = "state.held_ask = Some(kernel::console_predicates::HeldAsk::SendResults)";
-        assert!(hold.contains("state.clear_deferred_input()"));
-        assert!(hold.contains("next_console_input_byte(") && hold.contains(set));
+        let first = hold.find("discard_typed_input(uart, state)");
+        assert!(first.is_some() && first < hold.find(set));
+        let discard = body("\nfn discard_typed_input(", 1200);
+        assert!(discard.contains("state.clear_deferred_input()"));
+        assert!(discard.contains("next_console_input_byte("));
+        // The end of an agent session about patient records does the same,
+        // after a line of it and when its time runs out.
+        assert!(body("\nfn close_records_input(", 300).contains("discard_typed_input(uart, state)"));
+        assert_eq!(src.matches("close_records_input(").count(), 3);
         assert_eq!(src.matches(set).count(), 1);
         assert_eq!(src.matches("hold_send_question(").count(), 3);
     }

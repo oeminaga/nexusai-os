@@ -1334,6 +1334,11 @@ mod hl7_store;
 #[path = "../src/kernel/fhir_uscore.rs"]
 mod fhir_uscore;
 
+// 2026-12-23: reference ranges beside laboratory values; tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/lab_ref.rs"]
+mod lab_ref;
+
 // 2026-12-23: what may be read from a remote FHIR / HL7 server; reaches the
 // JSON reader as `super::json_lite`, tests inline.
 #[allow(dead_code)]
@@ -1341,6 +1346,13 @@ mod fhir_uscore;
 mod med_remote;
 #[allow(unused_imports)]
 use kernel_json_lite as json_lite;
+
+// 2026-12-23: agent look-ups in a clinician's session: which typed line is
+// what, whom the model may ask about, the whole turn; tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/med_agent.rs"]
+mod med_agent;
+use kernel_agentv2_host::plan_summary;
 
 // 2026-12-23: sending to a hospital's EHR; reaches `med_remote`, `json_lite`
 // and `ieee11073_obs` as `super::`, tests inline.

@@ -714,6 +714,20 @@ fn inject(args: &[u8], uart: &mut Uart) {
                 "fault: medical key file writes work"
             });
         }
+        // The model's replies and the length of an agent session (2026-12-23).
+        #[cfg(feature = "medical-remote")]
+        b"med-agent-say" => {
+            crate::kernel::med_agent_svc::script::say(core::str::from_utf8(trim(rest)).unwrap_or(""));
+            uart.write_line("fault: the session's model will say that");
+        }
+        #[cfg(feature = "medical-remote")]
+        b"med-agent-seconds" => {
+            let n = core::str::from_utf8(trim(rest))
+                .ok()
+                .and_then(|v| v.parse().ok());
+            crate::kernel::med_agent_svc::script::seconds(n.unwrap_or(1));
+            uart.write_line("fault: the next agent session is that short");
+        }
         // Raw regions fail too: with the file failing as well, no store
         // works and the flag must rise (`make test-interaction-backup`).
         b"io-log-store-fail" => {

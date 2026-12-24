@@ -11,6 +11,7 @@
 //! repository's own test servers, never against a hospital system.
 
 use super::json_lite::{self, Value};
+use super::lab_ref;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
@@ -130,7 +131,7 @@ impl Rt {
 
     /// Search parameters taken.  Anything else is refused here, before a
     /// server could ignore it and answer with more than was asked for.
-    fn params(self) -> &'static [&'static str] {
+    pub fn params(self) -> &'static [&'static str] {
         match self {
             Self::Patient => &[
                 "_id",
@@ -514,8 +515,12 @@ pub fn render_server(s: &Server) -> String {
 }
 
 #[must_use]
-pub fn conf_render(on: bool, servers: &[Server]) -> String {
+pub fn conf_render(on: bool, agent: bool, servers: &[Server]) -> String {
     let mut o = alloc::format!("nxremote 1\non={}\n", u8::from(on));
+    // Left out when off: an older kernel reads the file as before.
+    if agent {
+        o.push_str("agent=1\n");
+    }
     for s in servers {
         o.push_str(&render_server(s));
         o.push('\n');
@@ -524,8 +529,9 @@ pub fn conf_render(on: bool, servers: &[Server]) -> String {
     o
 }
 
-/// A file cut short, or one line that does not read, is no file at all.
-pub fn conf_parse(text: &str) -> Result<(bool, Vec<Server>), Refused> {
+/// `(on, agent look-ups, servers)`.  A file cut short, or one line that does
+/// not read, is no file at all.
+pub fn conf_parse(text: &str) -> Result<(bool, bool, Vec<Server>), Refused> {
     let mut lines = text.lines();
     if lines.next() != Some("nxremote 1") {
         return Err(Refused::Conf);
@@ -535,10 +541,12 @@ pub fn conf_parse(text: &str) -> Result<(bool, Vec<Server>), Refused> {
         Some("on=0") => false,
         _ => return Err(Refused::Conf),
     };
+    let mut lines = lines.peekable();
+    let agent = lines.next_if_eq(&"agent=1").is_some();
     let mut out: Vec<Server> = Vec::new();
     for l in lines {
         if l == "end" {
-            return Ok((on, out));
+            return Ok((on, agent, out));
         }
         let words: Vec<&str> = l.split(' ').collect();
         let s = parse_server(&words).map_err(|_| Refused::Conf)?;
@@ -825,10 +833,21 @@ fn text<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
 const SHOWN_MAX: usize = 400;
 
 /// A text that does not fit says so: a finding may end in "cannot be
-/// excluded".
+/// excluded".  Two spaces separate the fields of a record line: a run of
+/// them in the server's text becomes one and none stays at an end, so that
+/// "Note  value=9.9" cannot pass for a field.
 fn clean(out: &mut String, s: &str) {
     let mut chars = s.chars();
+    let (start, mut space) = (out.len(), false);
     for c in chars.by_ref().take(SHOWN_MAX) {
+        if c.is_whitespace() && !c.is_control() {
+            space = true;
+            continue;
+        }
+        if space && out.len() > start {
+            out.push(' ');
+        }
+        space = false;
         out.push(if c.is_control() { '?' } else { c });
     }
     if chars.next().is_some() {
@@ -837,13 +856,46 @@ fn clean(out: &mut String, s: &str) {
 }
 
 fn put(out: &mut String, label: &str, v: Option<&str>) {
-    if let Some(v) = v.filter(|v| !v.is_empty()) {
+    if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
         begin(out, label);
         clean(out, v);
     }
 }
 
+/// A text for the one-line HL7 patient record, where one space separates the
+/// fields: a label inside it ("Miller birth=1950") loses its `=`.
+#[must_use]
+pub fn no_label(s: &str) -> String {
+    let mut o = String::new();
+    clean(&mut o, s);
+    for l in ["id", "authority", "family", "given", "birth", "sex"] {
+        o = o.replace(&alloc::format!(" {l}="), &alloc::format!(" {l}?"));
+    }
+    o
+}
+
+/// The name of a result or an order stands without a label, unless it could
+/// be read as a labelled field itself ("value=9.9").
+fn put_name(out: &mut String, v: Option<&str>) {
+    let label = if v.is_some_and(|v| v.contains('=')) {
+        "name"
+    } else {
+        ""
+    };
+    put(out, label, v);
+}
+
+/// A blank unit adds nothing: a space left at the end of a field would hide
+/// the label of the next one.
+fn put_unit(out: &mut String, unit: &str) {
+    if !unit.trim().is_empty() {
+        out.push(' ');
+        clean(out, unit);
+    }
+}
+
 fn begin(out: &mut String, label: &str) {
+    out.truncate(out.trim_end_matches(' ').len());
     if !out.is_empty() {
         out.push_str("  ");
     }
@@ -858,6 +910,127 @@ fn put_value(out: &mut String, v: &Value) {
     if let Some(o) = observed(v) {
         begin(out, "value");
         out.push_str(&o);
+    }
+}
+
+/// Ranges of one result shown at most; a server may list one per age group.
+const RANGES_MAX: usize = 4;
+
+/// The reference range of an Observation or of one component: the
+/// laboratory's own, else the general one for the LOINC code (`lab_ref`).
+fn put_range(out: &mut String, v: &Value) {
+    let q = |k: &str| text(v, &["valueQuantity", k]);
+    let own = v
+        .get("referenceRange")
+        .and_then(Value::as_arr)
+        .unwrap_or(&[]);
+    if own.is_empty() {
+        let coding = v
+            .get("code")
+            .and_then(|c| c.get("coding"))
+            .and_then(Value::as_arr)
+            .unwrap_or(&[]);
+        let general = coding
+            .iter()
+            .filter(|c| text(c, &["system"]) == Some("http://loinc.org"))
+            .filter_map(|c| text(c, &["code"]))
+            .find_map(|code| {
+                ["unit", "code"]
+                    .iter()
+                    .find_map(|u| lab_ref::general(code, q(u)?))
+            });
+        if q("value").is_some() {
+            put(out, lab_ref::GENERAL, general.as_deref());
+        }
+        return;
+    }
+    for r in own.iter().take(RANGES_MAX) {
+        let limit = |k: &str| text(r, &[k, "value"]);
+        let unit = |k: &str| text(r, &[k, "unit"]).or(text(r, &[k, "code"]));
+        let (low, high) = (limit("low"), limit("high"));
+        let mut o = String::new();
+        // "therapeutic", "critical": not a range of healthy people.
+        let kind = concept(r, "type")
+            .filter(|_| !matches!(text(r, &["type", "coding", "code"]), Some("normal" | "N")));
+        if let Some(k) = kind {
+            clean(&mut o, k);
+            o.push(' ');
+        }
+        let written = text(r, &["text"]);
+        if let Some(s) = lab_ref::span(low, high) {
+            clean(&mut o, &s);
+            if let Some(u) = unit("low").or(unit("high")) {
+                put_unit(&mut o, u);
+            }
+        } else {
+            clean(&mut o, written.unwrap_or("(in another form)"));
+        }
+        // "Female" beside 12 to 16: a limit in words.  More than the numbers
+        // and the unit again is shown, and then nothing is concluded.
+        let words = written.filter(|w| {
+            let bare = unit("low")
+                .or(unit("high"))
+                .map_or_else(|| String::from(*w), |u| w.replace(u, ""));
+            (low.is_some() || high.is_some()) && bare.chars().any(char::is_alphabetic)
+        });
+        let mut limited = words.is_some();
+        if let Some(w) = words {
+            o.push_str(" (");
+            clean(&mut o, w);
+            o.push(')');
+        }
+        if let Some(who) = concept(r, "appliesTo") {
+            limited = true;
+            o.push_str(" (for ");
+            clean(&mut o, who);
+            o.push(')');
+        }
+        if let Some(age) = r.get("age") {
+            limited = true;
+            let end = |k: &str| text(age, &[k, "value"]);
+            o.push_str(" (age ");
+            clean(
+                &mut o,
+                &lab_ref::span(end("low"), end("high")).unwrap_or_else(|| "limited".into()),
+            );
+            if let Some(u) = text(age, &["low", "unit"]).or(text(age, &["high", "unit"])) {
+                put_unit(&mut o, u);
+            }
+            o.push(')');
+        }
+        // Placed only when nothing about it is open: one range for everybody,
+        // an exact value, the same unit at each limit.
+        let same = |k: &str| {
+            limit(k).is_none()
+                || unit(k).is_some_and(|u| {
+                    [q("unit"), q("code")]
+                        .into_iter()
+                        .flatten()
+                        .any(|v| lab_ref::same_unit(u, v))
+                })
+        };
+        let mut placed = false;
+        let plain = own.len() == 1 && kind.is_none() && !limited && q("comparator").is_none();
+        if plain && same("low") && same("high") {
+            if let Some(at) = q("value").and_then(|n| lab_ref::place(n, low, high)) {
+                o.push_str(": ");
+                o.push_str(at);
+                placed = true;
+            }
+        }
+        // The server's own text may end like the device's finding.
+        if !placed
+            && [": below", ": within", ": above"]
+                .iter()
+                .any(|e| o.ends_with(e))
+        {
+            o.push_str(" (as written)");
+        }
+        begin(out, lab_ref::LAB);
+        out.push_str(&o);
+    }
+    if own.len() > RANGES_MAX {
+        out.push_str(" [MORE RANGES]");
     }
 }
 
@@ -880,8 +1053,7 @@ fn observed(v: &Value) -> Option<String> {
         clean(&mut o, n);
         let unit = text(v, &["valueQuantity", "unit"]).or(text(v, &["valueQuantity", "code"]));
         if let Some(u) = unit {
-            o.push(' ');
-            clean(&mut o, u);
+            put_unit(&mut o, u);
         }
         return Some(o);
     }
@@ -946,11 +1118,13 @@ fn summary(rt: Rt, r: &Value) -> String {
         }
         Rt::Observation => {
             put(&mut o, "status", text(r, &["status"]));
-            put(&mut o, "", concept(r, "code"));
+            put_name(&mut o, concept(r, "code"));
             put_value(&mut o, r);
+            put_range(&mut o, r);
             for c in r.get("component").and_then(Value::as_arr).unwrap_or(&[]) {
-                put(&mut o, "", concept(c, "code"));
+                put_name(&mut o, concept(c, "code"));
                 put_value(&mut o, c);
+                put_range(&mut o, c);
             }
             put(&mut o, "flag", concept(r, "interpretation"));
             let when = text(r, &["effectiveDateTime"])
@@ -964,7 +1138,7 @@ fn summary(rt: Rt, r: &Value) -> String {
             if r.get("doNotPerform").and_then(Value::as_bool) == Some(true) {
                 o.push_str("  DO NOT PERFORM");
             }
-            put(&mut o, "", concept(r, "code"));
+            put_name(&mut o, concept(r, "code"));
             put(&mut o, "priority", text(r, &["priority"]));
             put(&mut o, "authored", text(r, &["authoredOn"]));
         }
@@ -1420,8 +1594,12 @@ mod tests {
         assert_eq!(base.path, "/fhir/r4");
         assert_eq!(scope.split(' ').count(), 4);
         let all = alloc::vec![a, b, c];
-        let text = conf_render(true, &all);
-        assert_eq!(conf_parse(&text), Ok((true, all)));
+        let old = conf_render(true, false, &all);
+        assert!(!old.contains("agent"));
+        assert_eq!(conf_parse(&old), Ok((true, false, all.clone())));
+        let text = conf_render(true, true, &all);
+        assert_eq!(conf_parse(&text), Ok((true, true, all)));
+        assert!(conf_parse(&text.replace("agent=1", "agent=2")).is_err());
         for cut in 0..text.len() - 1 {
             assert!(conf_parse(&text[..cut]).is_err(), "cut at {cut}");
         }
@@ -1564,6 +1742,90 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_result_carries_its_reference_range() {
+        let show = |code: &str, value: &str, more: &str| {
+            let r = alloc::format!(
+                r#"{{"resourceType":"Observation","id":"o1","status":"final","code":{{"text":"K"{code}}},"valueQuantity":{{{value}}}{more}}}"#
+            );
+            summary(Rt::Observation, &parse_json(&r).unwrap())
+        };
+        let loinc = r#","coding":[{"system":"http://loinc.org","code":"2823-3"}]"#;
+        let v = r#""value":4.10,"unit":"mmol/L""#;
+        let own = |r: &str| alloc::format!(r#","referenceRange":[{r}]"#);
+        let lim = r#""low":{"value":3.5,"unit":"mmol/L"},"high":{"value":5.0,"unit":"mmol/L"}"#;
+        let one = own(&alloc::format!("{{{lim}}}"));
+        for (code, value, more, want) in [
+            // The laboratory's own range comes before the table.
+            (
+                loinc,
+                v,
+                one.as_str(),
+                "  lab range=3.5 to 5.0 mmol/L: within",
+            ),
+            (loinc, r#""value":5.01,"unit":"mmol/L""#, &one, ": above"),
+            (loinc, r#""value":3.4,"unit":"mmol/L""#, &one, ": below"),
+            // Never placed: `<4`, another unit, a range for some people only.
+            (
+                loinc,
+                r#""value":4,"comparator":"<","unit":"mmol/L""#,
+                &one,
+                "5.0 mmol/L",
+            ),
+            (loinc, r#""value":160,"unit":"mg/L""#, &one, "5.0 mmol/L"),
+            (
+                loinc,
+                v,
+                &own(&alloc::format!(
+                    r#"{{{lim},"appliesTo":[{{"text":"Pregnant"}}]}}"#
+                )),
+                "5.0 mmol/L (for Pregnant)",
+            ),
+            (
+                loinc,
+                v,
+                &own(&alloc::format!(
+                    r#"{{{lim},"age":{{"low":{{"value":18,"unit":"a"}}}}}}"#
+                )),
+                "5.0 mmol/L (age from 18 a)",
+            ),
+            (
+                loinc,
+                v,
+                &own(&alloc::format!(
+                    r#"{{{lim},"type":{{"text":"therapeutic"}}}}"#
+                )),
+                "lab range=therapeutic 3.5 to 5.0 mmol/L",
+            ),
+            (loinc, v, &own(r#"{"text":"3,5-5,0"}"#), "lab range=3,5-5,0"),
+            (
+                loinc,
+                v,
+                &own(&alloc::format!(r#"{{{lim},"text":"Female"}}"#)),
+                "5.0 mmol/L (Female)",
+            ),
+            (
+                loinc,
+                v,
+                &own(&alloc::format!(r#"{{{lim},"text":"3.5 - 5.0 mmol/L"}}"#)),
+                "5.0 mmol/L: within",
+            ),
+            (
+                loinc,
+                v,
+                "",
+                "  general adult range=3.5 to 5.0 mmol/L (ABIM 2026-01)",
+            ),
+        ] {
+            let s = show(code, value, more);
+            assert!(s.ends_with(want), "{s}");
+        }
+        // No LOINC code: a name alone is not matched.  No value: no range.
+        assert!(!show("", v, "").contains("range"));
+        assert!(!show(&loinc.replace("loinc", "other"), v, "").contains("range"));
+        assert!(!show(loinc, r#""unit":"mmol/L""#, "").contains("range"));
+    }
+
     fn bundle(entry: &str, link: &str) -> String {
         alloc::format!(
             r#"{{"resourceType":"Bundle","type":"searchset","total":1,"link":[{link}],"entry":[{{"resource":{entry}}}]}}"#
@@ -1672,6 +1934,58 @@ mod tests {
         let body = r#"{"resourceType":"Patient","id":"p1","name":[{"family":"A\u001b[2J\u009b","given":["B","C"]}],"active":false}"#;
         let line = &check_answer(body, &a, &b).unwrap().lines[0];
         assert_eq!(line, "id=p1  family=A?[2J?  given=B  NOT ACTIVE");
+    }
+
+    #[test]
+    fn a_text_of_the_server_never_becomes_a_field() {
+        let b = base();
+        let (_, a) = read_path(&b, Rt::Observation, "o1").unwrap();
+        let line = |rest: &str| {
+            let body = alloc::format!(
+                r#"{{"resourceType":"Observation","id":"o1","status":"final",{rest}}}"#
+            );
+            check_answer(&body, &a, &b).unwrap().lines.remove(0)
+        };
+        let head = "id=o1  patient=NOT STATED  status=final  ";
+        assert_eq!(
+            line(
+                r#""code":{"text":" Note  value=9.9 "},"valueString":"see\u00a0 \u2003time=2026-12-24  lab range=1 to 2: within ""#
+            ),
+            alloc::format!(
+                "{head}name=Note value=9.9  value=see time=2026-12-24 lab range=1 to 2: within"
+            )
+        );
+        // No text at all is no field, and the value after it is still read.
+        assert_eq!(
+            line(r#""code":{"text":"  "},"valueQuantity":{"value":4.1,"unit":" mmol/L "}"#),
+            alloc::format!("{head}value=4.1 mmol/L")
+        );
+        for unit in ["", " "] {
+            let q = alloc::format!(
+                r#""code":{{"text":"INR"}},"valueQuantity":{{"value":2.7,"unit":"{unit}"}},"effectiveDateTime":"2026-12-22""#
+            );
+            assert_eq!(
+                line(&q),
+                alloc::format!("{head}INR  value=2.7  time=2026-12-22")
+            );
+            let l = line(&alloc::format!(
+                r#"{q},"referenceRange":[{{"low":{{"value":0.8,"unit":"{unit}"}},"high":{{"value":1.2,"unit":"{unit}"}},"age":{{"low":{{"value":18,"unit":"{unit}"}}}}}}]"#
+            ));
+            assert!(!l.contains("   "), "{l}");
+            assert!(l.split("  ").any(lab_ref::is_range), "{l}");
+            assert!(l.ends_with("  time=2026-12-22"), "{l}");
+        }
+        // A range in words that ends like the device's own finding.
+        let l = line(
+            r#""code":{"text":"Potassium"},"valueQuantity":{"value":9.9,"unit":"mmol/L"},"referenceRange":[{"text":"3.5 to 5.0 mmol/L: within"}]"#,
+        );
+        assert!(l.ends_with("3.5 to 5.0 mmol/L: within (as written)"), "{l}");
+        assert_eq!(lab_ref::placed(&l), None);
+        assert_eq!(
+            no_label("Miller  birth=1950-01-01 id=7"),
+            "Miller birth?1950-01-01 id?7"
+        );
+        assert_eq!(no_label("YWI="), "YWI=");
     }
 
     #[test]

@@ -1,0 +1,60 @@
+# General adult reference ranges for blood values (2026-12-23), shown when a
+# hospital's record carries no range of its own.
+#
+# Source of every range: American Board of Internal Medicine, "Laboratory Tests
+# Reference Ranges", revised January 2026,
+# https://www.abim.org/Media/bfijryql/laboratory-reference-ranges.pdf
+# (read 2026-12-23).  Never add or change a row from memory: read the source,
+# and change SOURCE in src/kernel/lab_ref.rs when its edition changes.
+# LOINC codes checked by name with the NLM LOINC search on the same day.
+# NOT reviewed by a clinician for this device.
+#
+# LOINC codes | name | low..high (women / men where they differ) | units
+# `unit:n`: this unit's numbers are the range times 10 to the n.  Only units
+# that differ by a power of ten; mEq/L = mmol/L for ions with one charge.
+2951-2 | Sodium | 136..145 | mmol/L meq/L
+2823-3 | Potassium | 3.5..5.0 | mmol/L meq/L
+2075-0 | Chloride | 98..106 | mmol/L meq/L
+1963-8 | Bicarbonate | 23..28 | mmol/L meq/L
+2028-9 | Carbon dioxide | 23..30 | mmol/L meq/L
+3094-0 | Urea nitrogen | 8..20 | mg/dL
+2160-0 | Creatinine | 0.50..1.10 / 0.70..1.30 | mg/dL
+1558-6 | Glucose, fasting | 70..99 | mg/dL
+17861-6 | Calcium | 8.6..10.2 | mg/dL
+1995-0 | Calcium, ionized | 1.16..1.31 | mmol/L
+19123-9 | Magnesium | 1.6..2.6 | mg/dL
+2777-1 | Phosphorus | 3.0..4.5 | mg/dL
+1751-7 | Albumin | 3.5..5.5 | g/dL g/L:1
+2885-2 | Protein, total | 5.5..9.0 | g/dL g/L:1
+1975-2 | Bilirubin, total | 0.3..1.0 | mg/dL
+1968-7 | Bilirubin, direct | 0.1..0.3 | mg/dL
+1742-6 | ALT | 10..40 | U/L IU/L [IU]/L
+1920-8 | AST | 10..40 | U/L IU/L [IU]/L
+6768-6 | Alkaline phosphatase | 30..120 | U/L IU/L [IU]/L
+2324-2 | GGT | 8..40 / 9..50 | U/L IU/L [IU]/L
+2532-0 14804-9 | Lactate dehydrogenase | 80..225 | U/L IU/L [IU]/L
+2157-6 | Creatine kinase | 30..135 / 55..170 | U/L IU/L [IU]/L
+1798-8 | Amylase | 25..125 | U/L IU/L [IU]/L
+3040-3 | Lipase | 10..140 | U/L IU/L [IU]/L
+2524-7 | Lactate | 0.7..2.1 | mmol/L
+1988-5 | C-reactive protein | ..0.8 | mg/dL mg/L:1
+33959-8 | Procalcitonin | ..0.10 | ng/mL ug/L
+718-7 | Hemoglobin | 12..16 / 14..18 | g/dL g/L:1
+4544-3 20570-8 | Hematocrit | 37..47 / 42..50 | % L/L:-2
+6690-2 26464-8 | Leukocytes | 4.0..11.0 | 10*3/uL 10^3/uL K/uL 10*9/L 10^9/L G/L /uL:3
+777-3 26515-7 | Platelets | 150..450 | 10*3/uL 10^3/uL K/uL 10*9/L 10^9/L G/L /uL:3
+789-8 26453-1 | Erythrocytes | 4.2..5.9 | 10*6/uL 10^6/uL M/uL 10*12/L 10^12/L T/L
+787-2 | MCV | 80..98 | fL
+785-6 | MCH | 28..32 | pg
+786-4 | MCHC | 33..36 | g/dL g/L:1
+788-0 | Red cell distribution width | 9.0..14.5 | %
+14979-9 | aPTT | 25..35 | s sec
+5902-2 | Prothrombin time | 11..13 | s sec
+3255-7 | Fibrinogen | 200..400 | mg/dL g/L:-2
+3016-3 11580-8 | TSH | 0.5..4.0 | mU/L uU/mL m[IU]/L u[IU]/mL mIU/L uIU/mL
+3024-7 | Free T4 | 0.8..1.8 | ng/dL
+4548-4 | Hemoglobin A1c | 4.0..5.6 | %
+2276-4 | Ferritin | 24..307 / 24..336 | ng/mL ug/L
+2498-4 | Iron | 50..150 | ug/dL
+2132-9 | Vitamin B12 | 200..800 | pg/mL ng/L
+3084-1 | Uric acid | 3.0..7.0 | mg/dL

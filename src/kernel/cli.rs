@@ -7164,16 +7164,96 @@ fn line_is_private_reply(state: &CliState) -> bool {
 /// release anything (review, 2026-12-23).
 #[cfg(feature = "medical-send")]
 fn hold_send_question(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    discard_typed_input(uart, state).fill(0);
+    state.held_ask = Some(kernel::console_predicates::HeldAsk::SendResults);
+}
+
+/// Discard what was typed and not read yet, wherever it waits.  Returned is
+/// the start of a line whose Enter has not come (one typed during a turn
+/// lost its Enter in `drain_busy_console_input` and counts as such).
+#[cfg(any(feature = "medical-send", feature = "medical-remote"))]
+fn discard_typed_input(
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) -> alloc::vec::Vec<u8> {
+    let mut open = alloc::vec::Vec::with_capacity(CLI_MAX_LINE);
+    let keep = |open: &mut alloc::vec::Vec<u8>, b: u8| match b {
+        b'\r' | b'\n' => {
+            open.fill(0);
+            open.clear();
+        }
+        0x20..=0x7e | 0x80.. if open.len() + 1 < CLI_MAX_LINE => open.push(b),
+        _ => {}
+    };
+    for &b in &state.deferred_input[..state.deferred_len] {
+        keep(&mut open, b);
+    }
     drivers::virtio_input::poll_all();
     let (mut buf, mut len, mut pos) = ([0u8; 4], 0, 0);
     // Bounded, as `Uart::drain_rx`: a line that never falls silent.
     for _ in 0..8192 {
-        if next_console_input_byte(uart, &mut buf, &mut len, &mut pos).is_none() {
+        let Some(b) = next_console_input_byte(uart, &mut buf, &mut len, &mut pos) else {
             break;
-        }
+        };
+        keep(&mut open, b);
     }
     state.clear_deferred_input();
-    state.held_ask = Some(kernel::console_predicates::HeldAsk::SendResults);
+    open
+}
+
+/// An agent session has just ended: nothing typed for it may be taken as an
+/// ordinary line, also not the rest of one that is half typed.  Its start
+/// stands on the line again, and the line is thrown away with its Enter.
+#[cfg(feature = "medical-remote")]
+fn close_records_input(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    let mut open = discard_typed_input(uart, state);
+    if !open.is_empty() {
+        kernel::med_agent_svc::lapse(uart);
+        state.line[..open.len()].copy_from_slice(&open);
+        state.len = open.len();
+        state.cursor_pos = open.len();
+        open.fill(0);
+    }
+}
+
+/// The typed line is a question to the agent about patient records, or `end`.
+/// Nothing of it stays: not in history, and what was typed during the turn is
+/// dropped when the session is over, so that it is not taken as a command.
+#[cfg(feature = "medical-remote")]
+fn records_session_line(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    let line = state.line[..state.len].to_vec();
+    state.clear_active_line();
+    let _busy = CliBusyGuard::enter();
+    kernel::med_agent_svc::line(&line, uart, &mut |uart, prompt, out| {
+        let timer = drivers::timer::Timer::new();
+        let started = timer.ticks();
+        let timeout = timeout_interval_ticks(&timer, CLI_LLM_INFER_TIMEOUT_MS);
+        let frame_ticks = timeout_interval_ticks(&timer, 1_000);
+        let (mut shown, mut frame, mut notice) = (started.saturating_sub(frame_ticks), 0, false);
+        let result = kernel::llm_engine::infer_private(
+            prompt,
+            kernel::med_agent_svc::MAX_TOKENS,
+            started,
+            out,
+            |_| {
+                let now = timer.ticks();
+                if timeout != 0 && now.saturating_sub(started) >= timeout {
+                    return Err(kernel::llm_engine::EngineErrorCode::TimedOut);
+                }
+                if frame_ticks > 0 && now.saturating_sub(shown) >= frame_ticks {
+                    write_waiting_animation_frame(uart, b"agent: thinking", frame, true);
+                    frame = frame.wrapping_add(1);
+                    shown = now;
+                }
+                drain_busy_console_input(uart, state, &mut notice)
+            },
+        );
+        uart.write(b"\r\x1b[K");
+        result
+    });
+    if !kernel::med_agent_svc::takes_lines() {
+        close_records_input(uart, state);
+    }
 }
 
 /// Run `f`, which may run a command nobody typed (a startup app, a
@@ -77591,9 +77671,22 @@ fn replay_deferred_console_input(uart: &mut drivers::uart::Uart, state: &mut Cli
             uart.write_echo(&state.line[..state.len]); // input echo: never teed (2026-11-16)
         }
     }
+    #[cfg(feature = "medical-remote")]
+    let mut private = false;
     for &byte in &deferred[..deferred_len] {
+        // Typed for an agent session that a line of it has just ended.
+        #[cfg(feature = "medical-remote")]
+        {
+            let open = kernel::med_agent_svc::takes_lines();
+            if private && !open {
+                break;
+            }
+            private = open;
+        }
         process_console_byte(uart, state, byte);
     }
+    deferred.fill(0);
+    core::hint::black_box(&deferred);
 }
 
 /// Feed one input byte through the terminal state machine.
@@ -77699,6 +77792,13 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
             let line_len = state.len;
 
             match state.mode {
+                // An agent session of `medical remote` has the console
+                // (2026-12-23): the line goes there before history, audit
+                // text or chat see it.
+                #[cfg(feature = "medical-remote")]
+                CliMode::Normal if state.local_console && kernel::med_agent_svc::takes_lines() => {
+                    records_session_line(uart, state);
+                }
                 CliMode::Normal => {
                     let mut cmd = [0u8; CLI_MAX_LINE];
                     if line_len > 0 {
@@ -77926,6 +78026,8 @@ fn poll_primary() {
     CLI.with_mut(|state| {
         // Requested worker-pool check, when nobody is typing (2026-12-20).
         pool_parity_tick(state);
+        #[allow(unused_mut)]
+        let mut private = false;
         // Device management (2026-12-13): a delivered profile is picked up
         // at the idle prompt of the local console.
         if state.local_console {
@@ -77935,7 +78037,22 @@ fn poll_primary() {
                 let typing = state.len != 0 || !matches!(state.mode, CliMode::Normal);
                 kernel::med_send_cli::idle(&mut uart, typing, state.held_ask.as_ref());
             }
-            let ran = beside_private_question(state, |state| mdm_tick(&mut uart, state));
+            #[cfg(feature = "medical-remote")]
+            if kernel::med_agent_svc::wants_idle() {
+                // An agent session of `medical remote`: none of the jobs
+                // below that run a command starts while it is open.
+                let typing = state.len != 0;
+                let before = kernel::med_agent_svc::takes_lines();
+                kernel::med_agent_svc::idle(&mut uart, typing);
+                private = kernel::med_agent_svc::takes_lines();
+                if before && !private {
+                    close_records_input(&mut uart, state);
+                    uart.write_echo(&state.line[..state.len]);
+                    private = kernel::med_agent_svc::takes_lines();
+                }
+            }
+            let ran = !private
+                && beside_private_question(state, |state| mdm_tick(&mut uart, state));
             drop(busy_guard);
             if ran {
                 replay_deferred_console_input(&mut uart, state);
@@ -77945,7 +78062,10 @@ fn poll_primary() {
         }
         // Startup app (2026-12-13): once per boot at the first idle prompt
         // of the local console; same tick discipline as the launches below.
-        if state.local_console && CLI_STARTUP_APP_PENDING.load(AtomicOrdering::Acquire) {
+        if state.local_console
+            && !private
+            && CLI_STARTUP_APP_PENDING.load(AtomicOrdering::Acquire)
+        {
             let busy_guard = CliBusyGuard::enter();
             let ran = beside_private_question(state, |state| startup_app_tick(&mut uart, state));
             drop(busy_guard);
@@ -77963,6 +78083,7 @@ fn poll_primary() {
         // launch below.
         #[cfg(feature = "usb-mtp")]
         if state.local_console
+            && !private
             && take_pending_usb_share_window()
             && kernel::usb_export_cli::attach_wants_window()
         {
@@ -77973,7 +78094,7 @@ fn poll_primary() {
             state.tx_counter_at_last_prompt = drivers::uart::tx_counter();
             return;
         }
-        if take_pending_generated_gui_launch() {
+        if !private && take_pending_generated_gui_launch() {
             // Read the generated script and hand it to execute_script
             // DIRECTLY, the same path `gui widgets` (which works
             // cleanly under the same `import gui` load) takes.
@@ -78089,7 +78210,9 @@ fn poll_primary() {
         }
 
         flush_background_notices(&mut uart, state);
-        tick_scheduled_agent_jobs(&mut uart, state);
+        if !private {
+            tick_scheduled_agent_jobs(&mut uart, state);
+        }
 
         let mut processed = 0usize;
 

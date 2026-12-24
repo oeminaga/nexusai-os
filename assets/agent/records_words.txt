@@ -1,0 +1,35 @@
+a about abnormal active additional admission admissions admit admitted after again age all allergies allergy already also an and another any anything are as asked at available average
+bad be because bed been before between birth birthdate birthday blood body born both but by
+can care check clinic come compare compared could count current currently
+data date dates day days did differ difference discharge discharged do doctor does doing done during
+earlier ever exceed exceeds exceeded examination exam exams
+family female fever find finding findings first for from full further
+gender get give go goes going gone given had has have he her hers him his here history home hospital how
+i id identifier if imaging in inpatient into is it its
+kept know known
+lab laboratory labs last lately later latest let level levels like list location long look
+male man many may me mean measured measurement measurements medical more morning most mr mrn mrs ms much my
+name need new newest next night no normal not note notes now number
+of off old older on one only open or order ordered orders other our out over
+pain past patient patient's patients pending person place planned please pressure previous problem
+question range ranges rate reading readings recent recently record records reference reference-range report reports request requested requests result results right room
+same say scan see sex she should show sign signs since so some something still stay stays stayed surgery
+tell test tested tests than that the their theirs them then there these they thing this those time to today told too treatment trend
+unit until up us
+value values versus visit visits vital vitals
+want ward was we week weeks well were what what's when where where's which who who's whose why will with within woman would
+year years yes yesterday yet you your
+high higher highest low lower lowest elevated raised increased decreased improved improving worse better stable critical okay ok good fine dangerous
+summary summarize summarise status overview information info details latest
+---
+ct mri mrt xray x-ray ultrasound echo ecg ekg eeg biopsy chest abdomen head urine culture cultures swab
+temperature pulse heart respiratory respiration breathing oxygen saturation spo2 bp weight height bmi systolic diastolic
+sodium na potassium k chloride bicarbonate co2 calcium ca ionized ionised magnesium mg phosphate phosphorus electrolyte electrolytes anion gap
+urea nitrogen bun creatinine crea egfr gfr kidney renal function glucose sugar fasting hba1c a1c
+protein albumin globulin bilirubin direct indirect total alt ast alat asat got gpt ggt alkaline phosphatase alp ldh lactate dehydrogenase liver enzymes amylase lipase ck creatine kinase
+crp c-reactive reactive procalcitonin pct inflammation inflammatory markers marker esr
+hemoglobin haemoglobin hb hgb hematocrit haematocrit hct leukocytes leucocytes leukocyte wbc cells cell platelets platelet thrombocytes erythrocytes rbc mcv mch mchc rdw neutrophils lymphocytes complete cbc
+aptt ptt pt inr quick clotting coagulation fibrinogen d-dimer dimer antithrombin
+troponin bnp ntprobnp nt-probnp probnp tsh t3 t4 ft3 ft4 thyroid cortisol
+ferritin iron transferrin vitamin b12 b d folate folic acid uric urate psa cea afp hcg
+cholesterol ldl hdl triglycerides lipids lipid gas gases ph pco2 po2 base excess

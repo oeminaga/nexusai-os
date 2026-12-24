@@ -257,9 +257,13 @@ class Hospital:
                    "identifier": [{"value": "MRN-77"}]}
 
         def obs(i, who="p1"):
-            return {"resourceType": "Observation", "id": f"o{i}", "status": "final",
-                    "code": {"text": "Potassium"}, "subject": {"reference": f"Patient/{who}"},
-                    "effectiveDateTime": "2026-12-23T08:00:00Z"}
+            o = {"resourceType": "Observation", "id": f"o{i}", "status": "final",
+                 "code": {"text": "Potassium", "coding": [{"system": SYS_LOINC, "code": "2823-3"}]},
+                 "subject": {"reference": f"Patient/{who}"}, "effectiveDateTime": "2026-12-23T08:00:00Z"}
+            if i == 1:  # the only one with the laboratory's own range, and the newest
+                o["effectiveDateTime"] = "2026-12-23T09:00:00Z"
+                o["referenceRange"] = [{"low": {"value": 3.6, "unit": "mmol/L"}, "high": {"value": 5.2, "unit": "mmol/L"}}]
+            return o
 
         def bundle(res, nxt=None):
             b = {"resourceType": "Bundle", "type": "searchset", "entry": [{"resource": r} for r in res]}
@@ -276,8 +280,16 @@ class Hospital:
             if found:
                 b["entry"] = [{"resource": r} for r in found]
             return json.dumps(b)
-        if url.path == "/fhir/r4/Patient" and q.get("family") == ["TESTPERSON"]:
+        if url.path == "/fhir/r4/Patient" and q.get("family", [""])[0].upper() == "TESTPERSON":  # FHIR: any case
             return bundle([patient])
+        if url.path in ("/fhir/r4/Encounter", "/fhir/r4/ServiceRequest") and q.get("patient") == ["p1"]:
+            subject = {"subject": {"reference": "Patient/p1"}}
+            if url.path.endswith("Encounter"):
+                return bundle([{"resourceType": "Encounter", "id": "e1", "status": "in-progress", **subject,
+                                "class": {"code": "IMP"}, "period": {"start": "2026-12-20T09:00:00Z"},
+                                "location": [{"location": {"display": "Ward 3B"}}]}])
+            return bundle([{"resourceType": "ServiceRequest", "id": "s1", "status": "active", "intent": "order",
+                            **subject, "code": {"text": "Chest X-ray"}, "authoredOn": "2026-12-22T10:00:00Z"}])
         if url.path == "/fhir/r4/Observation":
             who = q.get("patient", [""])[0]
             if who == "mixed":

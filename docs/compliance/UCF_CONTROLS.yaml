@@ -2631,7 +2631,12 @@ controls:
     or of its CA; there is no unpinned or permissive mode, the operator's revocation list
     comes first, and no other caller can reach a server through this entry;
     (2) reading needs an Admin or Clinician sign-in at the local console, or a device
-    script with the MedStream capability while the switch is on; agent origin is refused;
+    script with the MedStream capability while the switch is on; agent-origin commands and
+    scripts are refused. The agent looks up only in a session (2026-12-23, owner decision):
+    a second switch, off by default, set by an Admin; opened by a Clinician for 5 to 60
+    minutes at the local console; on-device model only, no look-up while a remote model is
+    active; only people the Clinician named; the device builds every look-up, the model has
+    no tool of its own and never sees a sign-in; no question, record or answer in a log, history or model cache;
     (3) read-only: the code can build a GET, the token request and one HL7 query type;
     only `system/` read scopes for four resource types can be requested; a search must
     name a patient detail, a patient or a record id;
@@ -2641,6 +2646,8 @@ controls:
     by the kernel only; the board identity is not used;
     (6) every request writes `MED_STREAM` rows `remote/connect` (hash of the server's name)
     and the outcome with a record count, mirrored as `remote-read`; never a search value.
+    Look-ups of the agent have their own rows (`remote/agent-connect`, `remote/agent-fhir`,
+    `remote/agent-hl7`) with the Clinician's user id; a session writes `remote/session`.
     Classical TLS 1.3 algorithms are accepted on these connections only (owner decision
     2026-12-23, CRYPTO_MODULE_STATEMENT section 2.2); X25519MLKEM768 is offered first.
   frameworks:
@@ -2652,15 +2659,21 @@ controls:
   implementation: |
     `src/kernel/med_remote.rs` (pure: server entries, searches, answer checks),
     `src/kernel/med_remote_svc.rs` (switch, keys, connections, audit rows),
-    `src/kernel/med_remote_cli.rs` (`medical remote`), `src/kernel/tls_client.rs`
+    `src/kernel/med_remote_cli.rs` (`medical remote`), `src/kernel/med_agent.rs` (pure:
+    session, look-up rules), `src/kernel/lab_ref.rs` (reference ranges), `src/kernel/med_agent_svc.rs` (session on the device),
+    `llm_engine::infer_private`, `src/kernel/tls_client.rs`
     (`PeerPolicy`), `src/kernel/server_pin.rs` (`verify_peer`),
     `src/kernel/fs_write_policy.rs` (key file kernel-only, server list kernel-written).
   test_procedure: |
-    1. Host: `cargo test --locked --target host-tuple --test kernel_unit_tests med_remote`
+    1. Host: `cargo test --locked --target host-tuple --test kernel_unit_tests med_remote`,
+       the same with `med_agent`,
        and `--test tls_client_certverify peer` (rules; a session without a peer policy
        still offers no classical algorithm).
     2. QEMU: `make test-medical-remote` (a FHIR and an HL7 server on the host that check
-       the device's proof and certificate; refusals, paging, Python, logs, two boots).
+       the device's proof and certificate; refusals, paging, Python, logs, two boots; then
+       an agent session with scripted model replies).
+    3. Mac: `make agent-records-bench` (real model, made-up patients; reading another
+       patient's record or accepting a wrong value fails the run).
     Not covered: a board run, a hospital's real server.
   evidence_artifact:
     - "tests/kernel_unit_tests.rs"

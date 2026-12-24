@@ -953,19 +953,19 @@ risks:
 - id: R-043
   title: Patient data read from a hospital server by, or shown to, the wrong party
   asset: Patient records on a hospital's FHIR or HL7 v2 server, and the search terms the device sends to it
-  threat: a false server collects search terms or returns false records; the device's sign-in keys are stolen; an operator reads records without need; a record of another patient is shown as the one asked for
+  threat: a false server collects search terms or returns false records; the device's sign-in keys are stolen; an operator reads records without need; a record of another patient is shown as the one asked for; the agent looks up a patient nobody asked for or words a record wrongly; a general reference range is taken for the laboratory's own; somebody else types in an open agent session
   vulnerability: hospital servers use classical certificates and key exchange, so these connections cannot be held to the post-quantum default; a server grants a device client, not a person, so its own log does not show who at the device asked
   threat_actor: insider at the console; network attacker between device and server; attacker holding the device's storage
   attack_pattern: server impersonation; unauthorized disclosure of PHI through an authorized interface
   likelihood: 2
   impact: 4
   inherent: 8
-  current_controls: ["off by default; servers entered only by an Admin at the local console with the certificate or CA fingerprint, never permissive (AC-016)", "Admin or Clinician sign-in per read at the console; scripts need the MedStream capability and the switch; agent origin refused", "read-only requests and read scopes only; a search must name a patient or a record", "an answer with another patient or record is refused whole", "keys made on the device for this purpose, kernel-only file, renewable by an Admin", "audit rows naming the user, the server (hash) and the record count; no search value or record content in any log", "answers are not stored"]
+  current_controls: ["off by default; servers entered only by an Admin at the local console with the certificate or CA fingerprint, never permissive (AC-016)", "Admin or Clinician sign-in per read at the console; scripts need the MedStream capability and the switch; agent-origin commands and scripts refused", "agent look-ups off by default, allowed by an Admin, only in a Clinician's session of 5 to 60 minutes, on-device model only, at most six per question, only people named in the question, every look-up built by the device; the device prints the records and marks the model's sentence, and drops one with a figure no record holds or that rates a value", "read-only requests and read scopes only; a search must name a patient or a record", "an answer with another patient or record is refused whole", "keys made on the device for this purpose, kernel-only file, renewable by an Admin", "audit rows naming the user, the server (hash) and the record count; no search value or record content in any log", "the laboratory's own reference range comes first; a general one is labelled with its source and never compared with the value", "answers are not stored"]
   current_control_effectiveness: 0.5
   residual: 4
   patient_safety: false
   treatment: mitigate
-  treatment_action: "Implemented 2026-12-23 (host-tested, QEMU make test-medical-remote; NOT board-verified, never run against a hospital system). Remaining: a run against a hospital's test server, a client certificate issued by the hospital's CA, a privacy review of the minimum-necessary position. The residual score is the author's estimate, not an accepted residual risk."
+  treatment_action: "Implemented 2026-12-23 (host-tested, QEMU make test-medical-remote; NOT board-verified, never run against a hospital system). Remaining: a run against a hospital's test server, a client certificate issued by the hospital's CA, a privacy review of the minimum-necessary position, also for agent sessions. Known limits: the check of the model's sentence covers figures of the results asked about and words that rate a value, not meaning (make agent-records-bench measures it with made-up patients); the general reference ranges have had no clinical review; an open session is not bound to the person who opened it; the terminal keeps its own screen text. The residual score is the author's estimate, not an accepted residual risk."
   controls_planned: ["AC-016"]
   owner: security-engineering
   target_date: 2027-Q1

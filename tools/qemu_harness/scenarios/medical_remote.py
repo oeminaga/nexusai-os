@@ -226,11 +226,13 @@ def run(kernel, log, cpu_args):
 
     for name, want in [
         ("admin", "user: lab active"), ("nurse", "user: nurse active"),
-        ("status0", "off, 0 server(s)"), ("nosign", "sign-in required"), ("agent", "refused"),
+        ("status0", "off, 0 server(s), read-only, agent look-ups off"), ("nosign", "sign-in required"), ("agent", "refused"),
         ("add", "server added"), ("addnurse", "role Clinician may not"), ("addhl7", "server added"),
         ("addbad", "server added"), ("off", "switched off"), ("pyoff", "PY refused"), ("on", "medical remote: on"),
         ("test", "accepts the device's sign-in"),
-        ("search", "family=TESTPERSON"), ("read", "given=ZEBRANAME"), ("obs", "4.10 mmol/L"), ("obs", "2 record(s); more"),
+        ("search", "family=TESTPERSON"), ("read", "given=ZEBRANAME"), ("obs", "4.10 mmol/L  lab range=3.6 to 5.2 mmol/L: within"),
+        ("obs", "general adult range=3.5 to 5.0 mmol/L (ABIM 2026-01)"), ("obs", "American Board of Internal Medicine"),
+        ("obs", "2 record(s); more"),
         ("next", "1 record(s)"), ("next", "5.0 mmol/L"), ("obs", "patient=Patient/p1"), ("again", "record(s); more"),
         ("failed", "another patient's record"), ("afterfail", "no further page"), ("forgot", "sign-in required"),
         ("nomore", "no further page"),

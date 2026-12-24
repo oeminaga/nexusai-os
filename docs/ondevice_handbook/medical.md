@@ -18,7 +18,8 @@ Feature-gated; the `medical-device` build bundle pulls in
 - SMART: JWT client assertion; hospital access tokens on reads:
   `medstream smart load`, `enable smart`.
 - `medical remote`: read-only look-ups on a hospital's FHIR or HL7 server
-  an Admin added; off by default. `medical remote help` lists the commands;
+  an Admin added; off by default. The agent may look up in a Clinician's
+  session (`medical remote session start`) once an Admin allows it. `medical remote help` lists the commands;
   the operator handbook has the setup steps.
 - `medical send`: a Clinician releases recent 11073 measurements to a
   hospital EHR (HL7 v2 or FHIR). Experimental, off by default, only in builds

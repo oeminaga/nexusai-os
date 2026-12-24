@@ -5,8 +5,10 @@
 //!
 //! * OFF until an Admin switches it on.  Every server is entered by an Admin
 //!   together with its certificate's or its CA's SHA-256.
-//! * Never for the agent.  A script needs `Capability::MedStream` and the
-//!   switch, like any other reader of received patient data.
+//! * The agent only as [`Who::Agent`]: its own switch, off until an Admin
+//!   turns it on, inside a clinician's session (`med_agent_svc`).  A script
+//!   needs `Capability::MedStream` and the switch, like any other reader of
+//!   received patient data, and never runs for the agent.
 //! * Classical TLS 1.3 is accepted only on `med_link` connections, those of
 //!   `medical remote` and `medical send` (owner decision 2026-12-23;
 //!   `tls_client::PeerPolicy`), hybrid key exchange first.
@@ -39,6 +41,8 @@ pub enum Fail {
     /// The device does not know what an Admin entered.
     Unread(Unread),
     Off,
+    /// The agent's own switch.
+    AgentOff,
     NoServer,
     WrongKind,
     Busy,
@@ -69,6 +73,7 @@ impl Fail {
         String::from(match self {
             Self::Unread(u) => unread_text(u),
             Self::Off => "switched off (medical remote on --by ...)",
+            Self::AgentOff => "agent look-ups are off (medical remote agent on --by <admin> ...)",
             Self::NoServer => "no such server (medical remote list)",
             Self::WrongKind => "that server speaks the other protocol",
             Self::Busy => "another remote read is running",
@@ -171,6 +176,8 @@ struct Next {
 
 struct State {
     on: bool,
+    /// The agent may look up inside a clinician's session.
+    agent: bool,
     servers: Vec<Server>,
     keys: Option<Keys>,
     /// Whether the two files read at boot.
@@ -191,6 +198,7 @@ impl State {
 
 static STATE: Mutex<State> = Mutex::new(State {
     on: false,
+    agent: false,
     servers: Vec::new(),
     keys: None,
     settings: Stored::Good,
@@ -203,6 +211,11 @@ static STATE: Mutex<State> = Mutex::new(State {
 #[must_use]
 pub fn is_on() -> bool {
     STATE.lock().on
+}
+
+#[must_use]
+pub fn agent_on() -> bool {
+    STATE.lock().agent
 }
 
 #[must_use]
@@ -228,7 +241,7 @@ const NOT_SAVED: &str = "could not save (it holds until reboot)";
 fn save_conf() -> Result<(), &'static str> {
     let text = {
         let s = STATE.lock();
-        rules::conf_render(s.on, &s.servers)
+        rules::conf_render(s.on, s.agent, &s.servers)
     };
     med_link::make_dirs();
     fs::upsert_file_path(CONF_PATH, text.as_bytes())
@@ -249,6 +262,21 @@ pub fn set_on(on: bool) -> Result<(), &'static str> {
     save_conf()
 }
 
+/// Agent look-ups in a clinician's session; reading itself has its own switch.
+pub fn set_agent(on: bool) -> Result<(), &'static str> {
+    {
+        let mut s = STATE.lock();
+        rules::may_change(s.settings).map_err(unread_text)?;
+        s.agent = on;
+    }
+    save_conf()
+}
+
+/// The session is over: nobody goes on with its searches.
+pub fn forget_agent(user: u32) {
+    STATE.lock().next.retain(|n| n.who != Who::Agent(user));
+}
+
 pub fn add(server: Server) -> Result<(), &'static str> {
     {
         let mut s = STATE.lock();
@@ -260,7 +288,8 @@ pub fn add(server: Server) -> Result<(), &'static str> {
             return Err(Refused::TooMany.as_str());
         }
         s.servers.push(server);
-        if rules::conf_render(s.on, &s.servers).len() > rules::CONF_MAX {
+        // The longest form: a switch turned on later must still fit.
+        if rules::conf_render(s.on, true, &s.servers).len() > rules::CONF_MAX {
             s.servers.pop();
             return Err(Refused::TooMany.as_str());
         }
@@ -299,8 +328,9 @@ pub fn boot_restore() -> Option<&'static str> {
     s.settings = settings;
     s.key_file = key_file;
     s.keys = keys;
-    if let Some((on, servers)) = conf {
+    if let Some((on, agent, servers)) = conf {
         s.on = on;
+        s.agent = agent;
         s.servers = servers;
     }
     match (settings, key_file) {
@@ -385,19 +415,24 @@ fn row(what: &'static str, result: AuditResult, n: u32) {
 /// Device user of the running request; 0 = a script.
 static CALLER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-/// Who asks: a signed-in person at the console, or a script the gate let in.
+/// Who asks: a signed-in person at the console, the agent in that
+/// clinician's session, or a script the gate let in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     Person(u32),
+    Agent(u32),
     Script,
 }
 
-fn begin(name: &str) -> Result<(Running, Server, Keys), Fail> {
+fn begin(name: &str, who: Who) -> Result<(Running, Server, Keys), Fail> {
     let running = Running::start()?;
     let s = STATE.lock();
     rules::files(s.settings, s.key_file, s.on)?;
     if !s.on {
         return Err(Fail::Off);
+    }
+    if matches!(who, Who::Agent(_)) && !s.agent {
+        return Err(Fail::AgentOff);
     }
     let server = s
         .servers
@@ -421,16 +456,21 @@ fn recorded<T>(
     what: &'static str,
     run: impl FnOnce(&Server, Link) -> Result<(T, usize), Fail>,
 ) -> Result<T, Fail> {
-    let (running, server, keys) = begin(name)?;
+    let (running, server, keys) = begin(name, who)?;
     CALLER.store(
         match who {
-            Who::Person(id) => id,
+            Who::Person(id) | Who::Agent(id) => id,
             Who::Script => 0,
         },
         Ordering::Relaxed,
     );
+    let (connect, what) = match (who, what) {
+        (Who::Agent(_), "remote/hl7") => ("remote/agent-connect", "remote/agent-hl7"),
+        (Who::Agent(_), _) => ("remote/agent-connect", "remote/agent-fhir"),
+        _ => ("remote/connect", what),
+    };
     row(
-        "remote/connect",
+        connect,
         AuditResult::Success,
         super::crypto::crc32(name.as_bytes()),
     );

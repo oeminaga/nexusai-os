@@ -1392,7 +1392,7 @@ Current release state: **release gate open**. See
     `fhir.remote_*` / `hl7.remote_patients` (`_medchan.proto` ops 9, 10).
     READ-ONLY by construction: keep it so - a write is a new owner decision.
     Off by default; Admin enters each server with a certificate or CA
-    SHA-256; never agent origin.  `tls_client::PeerPolicy` is the ONLY door to
+    SHA-256; agent-ORIGIN lines and scripts are always refused.  `tls_client::PeerPolicy` is the ONLY door to
     classical TLS 1.3 besides `ALLOW_CLASSICAL`; `dns::resolve_vouched`,
     `net::tcp_connect_vouched` and `https_request_to_peer` skip the outbound
     allow-list because the Admin's entry is the permission - no other caller.
@@ -1407,6 +1407,48 @@ Current release state: **release gate open**. See
     or `key renew` is the only way past it.  Guide
     `docs/development/medical-remote.md`, UCF `AC-016`, risk `R-043`,
     `make test-medical-remote`.
+    Agent sessions (same day, owner decision; QEMU with scripted replies,
+    board-untested): `medical remote agent on|off` (Admin, `agent=1` in
+    `remote.conf`, off by default) and `medical remote session start [min]`
+    (Clinician only, 5-60 min).  While one is open every line of the local
+    console goes to `med_agent_svc::line` BEFORE history, audit text, chat or
+    planning (`cli.rs records_session_line`), and no startup app, profile or
+    USB window runs: keep any new idle job behind the same `private` flag.
+    Pure leaf `med_agent.rs` = the closed turn: the model copies the name,
+    picks record kinds and words the answer; the DEVICE builds every look-up
+    (at most 6, pages included; only people the question names, or the last
+    patient for "their"/"this patient") - never let the model write a search.
+    Its sentence is dropped for a figure not in the newest result named (or one
+    whose day is said, `numbers_fit`), and for a word that rates a value
+    (`judges`) unless `repeats` accepts it: ONE sentence form, every part
+    checked against the newest record of the one result asked about.  Keep it
+    a form; allow and deny lists of words both let wrong ratings through
+    (three reviews).  Any other sentence must be made of words on record and
+    `PLAIN` ones and say something on record (`plainly`), never "not": what is
+    missing is said by the device.  Reference ranges: pure leaf
+    `lab_ref.rs` + `assets/medical/lab_ranges.txt` (one source, ABIM January
+    2026; never a row from memory, never fill in a clinical review), shown by
+    every `medical remote` look-up (`med_remote::put_range`): the laboratory's
+    own first and placed below/within/above by the device, else the general
+    adult one by LOINC code + unit, never compared.  The ranges are in the
+    model's prompt (owner).
+    Patient identity: words of `assets/agent/records_words.txt` are no names,
+    a question whose name cannot be told apart stops, and a typed birth date
+    that does not fit the record stops.  "newest read" = by the record's own
+    time (`_sort=-date`, retried without sorting); entered-in-error and
+    cancelled results are left out.  Figures count only from results the
+    question or the sentence names (`citable`), never from free text.  A
+    refusal at any question closes the session.
+    `make agent-records-bench` = real model on the Mac, made-up patients: a
+    score, and exit 2 for a SAFETY failure; not in test-qemu-ci.
+    The general planner, agent-origin lines and
+    Python have NO access: never route a session through them.  The model runs
+    through `llm_engine::infer_private` (no text, hash, prompt cache or prefix
+    store; a new cache or log of prompts must ask `infer_is_private`, as the
+    tokenizer's memo and word cache do), then
+    `forget_private`.  Values only through `write_echo`.  The prompt is
+    `assets/agent/records_session.txt`, outside the KV seed.  Fault verbs
+    `med-agent-say <hex>`, `med-agent-seconds <n>`.
     Sending measurements to an EHR (2026-12-23, feature `medical-send` =
     `medical-remote` + `ieee-11073`, in no bundle or board image; tested on
     the host and in QEMU (`make test-medical-send`) against test servers from this
