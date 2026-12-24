@@ -348,6 +348,24 @@ fn verdict_line(
     }
 }
 
+/// `agent world facts`: the vocabulary, one line per fact.
+fn list_facts(v: &Vocab, out: &mut dyn FnMut(&str)) {
+    for d in &v.defs {
+        let ty = match &d.ty {
+            FactType::Bool => "bool",
+            FactType::Count => "count",
+            FactType::Text => "text",
+            FactType::Enum(_) => "enum",
+        };
+        let key = if d.param.is_some() {
+            alloc::format!("{}(*){}", d.prefix, d.suffix)
+        } else {
+            d.prefix.clone()
+        };
+        out(&alloc::format!("  {key:<28} {ty:<5} {}", d.desc));
+    }
+}
+
 /// `agent world [show|check <tool>...|enforce [on|off]|facts]`.
 ///
 /// `gate` answers the autonomy rule for a tool as a plan step.
@@ -383,22 +401,7 @@ pub fn cli(args: &str, gate: &dyn Fn(&str) -> Gate, out: &mut dyn FnMut(&str)) {
                 if enforce() { "on" } else { "off" }
             ));
         }
-        "facts" => {
-            for d in &v.defs {
-                let ty = match &d.ty {
-                    FactType::Bool => "bool",
-                    FactType::Count => "count",
-                    FactType::Text => "text",
-                    FactType::Enum(_) => "enum",
-                };
-                let key = if d.param.is_some() {
-                    alloc::format!("{}(*){}", d.prefix, d.suffix)
-                } else {
-                    d.prefix.clone()
-                };
-                out(&alloc::format!("  {key:<28} {ty:<5} {}", d.desc));
-            }
-        }
+        "facts" => list_facts(&v, out),
         "check" => {
             let tools: Vec<&str> = it.collect();
             if tools.is_empty() {

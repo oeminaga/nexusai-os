@@ -543,12 +543,15 @@ pub fn try_with_catalog<R>(f: impl FnOnce(&Catalog) -> R) -> Option<R> {
     Some(f(&guard.as_ref()?.cat))
 }
 
+/// Beds that exist, by index, with who last fed each.
+pub type BedSources = Vec<(usize, Option<Origin>)>;
+
 /// Who last fed each bed that exists, and whether any bed has a record
 /// (world model facts `vitals.source(*)`, `vitals.recorded`), without
 /// waiting: `None` while the lock is held.  Never a value.  A bed fed by
 /// more than one origin reports the least trusted one: a simulated reading
 /// must never be summed up as a device's.
-pub fn try_sources() -> Option<(Vec<(usize, Option<Origin>)>, bool)> {
+pub fn try_sources() -> Option<(BedSources, bool)> {
     let guard = VITALS.try_lock()?;
     let Some(st) = guard.as_ref() else {
         return Some((Vec::new(), false));

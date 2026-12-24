@@ -1033,41 +1033,38 @@ fn loop_bench_line(
         } else {
             None
         };
-        match (pending.loop_state, listed) {
-            (Some(st), Some(tools)) => {
-                resumed = true;
-                // Recorded like a typed `yes` (2026-12-18 review): the line
-                // names the tools, the console audit row and the journal
-                // row say the bench confirmed, for which line.
-                let mut line = alloc::format!("loop-bench: n={n} confirmed");
-                for t in &tools {
-                    line.push(' ');
-                    line.push_str(t);
-                }
-                uart.write_line(&line);
-                audit_console_command(state, alloc::format!("yes loop-bench n={n}").as_bytes());
-                note_agent_action(
-                    now,
-                    "agent-plan",
-                    true,
-                    &alloc::format!("world-confirmed loop-bench n={n}"),
-                );
-                record_held_plan_answer(kernel::world_state::Decision::Confirm, &pending.manifest);
-                let _ = console_loop_confirm(
-                    pending.manifest,
-                    &pending.prompt,
-                    st,
-                    pending.loop_rows,
-                    uart,
-                    state,
-                    now,
-                );
+        if let (Some(st), Some(tools)) = (pending.loop_state, listed) {
+            resumed = true;
+            // Recorded like a typed `yes` (2026-12-18 review): the line
+            // names the tools, the console audit row and the journal
+            // row say the bench confirmed, for which line.
+            let mut line = alloc::format!("loop-bench: n={n} confirmed");
+            for t in &tools {
+                line.push(' ');
+                line.push_str(t);
             }
-            _ => {
-                record_held_plan_answer(kernel::world_state::Decision::Cancel, &pending.manifest);
-                uart.write_line("world: held plan cancelled");
-                break;
-            }
+            uart.write_line(&line);
+            audit_console_command(state, alloc::format!("yes loop-bench n={n}").as_bytes());
+            note_agent_action(
+                now,
+                "agent-plan",
+                true,
+                &alloc::format!("world-confirmed loop-bench n={n}"),
+            );
+            record_held_plan_answer(kernel::world_state::Decision::Confirm, &pending.manifest);
+            let _ = console_loop_confirm(
+                pending.manifest,
+                &pending.prompt,
+                st,
+                pending.loop_rows,
+                uart,
+                state,
+                now,
+            );
+        } else {
+            record_held_plan_answer(kernel::world_state::Decision::Cancel, &pending.manifest);
+            uart.write_line("world: held plan cancelled");
+            break;
         }
     }
     // A bench line is nobody's question to answer (as `agent plan bench`).
@@ -44310,6 +44307,12 @@ fn handle_omop_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     uart.write_line("  SFTP upload    `sshd start` + scp/sftp to /var/omop/*.jsonl");
 }
 
+/// One line saying why `vision` did not answer; the step counts as failed.
+fn vision_failed(uart: &mut drivers::uart::Uart, why: &str) {
+    uart.write_line(why);
+    mark_command_failed();
+}
+
 /// `vision <image-path> [prompt]` -- run the vision model over an image on
 /// disk.
 fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
@@ -44320,13 +44323,11 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     let (path_raw, prompt_raw) = split_once_space(trimmed);
     let prompt_raw = trim_spaces(prompt_raw);
     if path_raw.is_empty() {
-        uart.write_line("vision: usage vision <image-path> [prompt]");
-        mark_command_failed();
+        vision_failed(uart, "vision: usage vision <image-path> [prompt]");
         return;
     }
     let Ok(path) = core::str::from_utf8(path_raw) else {
-        uart.write_line("vision: path must be valid utf-8");
-        mark_command_failed();
+        vision_failed(uart, "vision: path must be valid utf-8");
         return;
     };
     // Prompt defaults to a generic description ask when omitted — lets the
@@ -44336,8 +44337,7 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         "Describe this image."
     } else {
         let Ok(p) = core::str::from_utf8(prompt_raw) else {
-            uart.write_line("vision: prompt must be valid utf-8");
-            mark_command_failed();
+            vision_failed(uart, "vision: prompt must be valid utf-8");
             return;
         };
         p
@@ -44346,8 +44346,7 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     // Size check via stat — avoid allocating a 5 MiB Vec only to find
     // the file is actually 12 MiB.
     let Ok((_, file_size)) = kernel::fs::stat_path(path) else {
-        uart.write_line("vision: file not found or unreadable");
-        mark_command_failed();
+        vision_failed(uart, "vision: file not found or unreadable");
         return;
     };
     if (file_size as usize) > kernel::llm_remote::VISION_IMAGE_MAX_BYTES {
@@ -44360,27 +44359,26 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         return;
     }
     if file_size == 0 {
-        uart.write_line("vision: file is empty");
-        mark_command_failed();
+        vision_failed(uart, "vision: file is empty");
         return;
     }
     let mut image = alloc::vec::Vec::new();
     if image.try_reserve_exact(file_size as usize).is_err() {
-        uart.write_line("vision: out of memory reading image");
-        mark_command_failed();
+        vision_failed(uart, "vision: out of memory reading image");
         return;
     }
     image.resize(file_size as usize, 0);
     let Ok(n) = kernel::fs::read_file_path(path, image.as_mut_slice()) else {
-        uart.write_line("vision: read failed");
-        mark_command_failed();
+        vision_failed(uart, "vision: read failed");
         return;
     };
     image.truncate(n);
 
     let Some(mime) = kernel::llm_codec::sniff_image_mime(&image) else {
-        uart.write_line("vision: unsupported image format (need JPEG, PNG, GIF, or WebP)");
-        mark_command_failed();
+        vision_failed(
+            uart,
+            "vision: unsupported image format (need JPEG, PNG, GIF, or WebP)",
+        );
         return;
     };
 
@@ -65697,17 +65695,14 @@ fn handle_weather_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     uart.write_byte(b'\r');
     uart.write_byte(b'\n');
 
-    match kernel::weather::get_weather(location_str) {
-        Some(data) => {
-            write_bytes(uart, b"weather: ");
-            write_bytes(uart, alloc::string::ToString::to_string(&data).as_bytes());
-            uart.write_byte(b'\r');
-            uart.write_byte(b'\n');
-        }
-        None => {
-            mark_command_failed();
-            uart.write_line("weather: failed to fetch quickly (network issue, timeout, invalid location, or time not synchronized)");
-        }
+    if let Some(data) = kernel::weather::get_weather(location_str) {
+        write_bytes(uart, b"weather: ");
+        write_bytes(uart, alloc::string::ToString::to_string(&data).as_bytes());
+        uart.write_byte(b'\r');
+        uart.write_byte(b'\n');
+    } else {
+        mark_command_failed();
+        uart.write_line("weather: failed to fetch quickly (network issue, timeout, invalid location, or time not synchronized)");
     }
 }
 

@@ -922,8 +922,9 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         8 => Some(("webhook", Dir::Out)),
         17 => Some(("net-deny", Dir::Out)),
         18 => Some(("dlp", Dir::Out)),
-        // Agent request / tool created, reused, rejected, run, removed.
-        19..=24 => Some(("agent", Dir::Local)),
+        // Agent request / tool created, reused, rejected, run, removed; the
+        // world model's decision on an agent plan (41).
+        19..=24 | 41 => Some(("agent", Dir::Local)),
         25 if has(&["llm"]) => None,
         25 => Some(("export", Dir::Out)),
         // ConsoleCommand (31) is not mirrored: the dispatcher writes its
@@ -956,8 +957,6 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         // Real-time detection (40): the detector switched on or off (the
         // session's counts follow in `interaction_svc::detect_session`).
         40 => Some(("detect", Dir::Local)),
-        // The world model's decision on an agent plan (41).
-        41 => Some(("agent", Dir::Local)),
         _ => None,
     }
 }
