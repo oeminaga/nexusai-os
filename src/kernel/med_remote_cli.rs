@@ -124,6 +124,9 @@ fn unreadable(uart: &mut Uart) {
     if keys == Stored::Unreadable {
         say(uart, svc::unread_text(Unread::Keys));
     }
+    if svc::keys_unsaved() {
+        say(uart, &unsaved_text("medical remote"));
+    }
 }
 
 fn list(uart: &mut Uart) {
@@ -202,10 +205,17 @@ fn key(renew: bool, user: u32, uart: &mut Uart) {
         Ok(k) => k,
         Err(e) => return say(uart, &e.message()),
     };
-    if k.fresh {
-        changed(user, "medical/remote-key", true, "key");
+    if k.written {
+        changed(user, "medical/remote-key", k.saved, "key");
     }
     show_keys(uart, "medical remote", &k);
+}
+
+/// Shown until the keys are in the file; also for `medical send`.
+pub(super) fn unsaved_text(verb: &str) -> alloc::string::String {
+    alloc::format!(
+        "the keys are NOT saved: a restart loses them; do not register them yet, try again: {verb} key --by ..."
+    )
 }
 
 /// The key set and the certificate; also for `medical send` (2026-12-23),
@@ -213,10 +223,12 @@ fn key(renew: bool, user: u32, uart: &mut Uart) {
 pub(super) fn show_keys(uart: &mut Uart, verb: &str, k: &svc::PublicKeys) {
     let say = |uart: &mut Uart, text: &str| uart.write_line(&alloc::format!("{verb}: {text}"));
     if k.fresh {
-        say(uart, "new keys made; the hospital must register these");
+        say(uart, "new keys made");
     }
     if !k.saved {
-        say(uart, "could not save the keys (they hold until reboot)");
+        say(uart, &unsaved_text(verb));
+    } else if k.written {
+        say(uart, "keys saved; the hospital must register these");
     }
     say(uart, "FHIR: public key set (JWKS) for the client id");
     uart.write_line(&k.jwks);

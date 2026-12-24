@@ -176,6 +176,8 @@ struct State {
     /// Whether the two files read at boot.
     settings: Stored,
     key_file: Stored,
+    /// The keys in use are not in the file: a restart loses them.
+    keys_unsaved: bool,
     tokens: Vec<Token>,
     next: Vec<Next>,
 }
@@ -193,6 +195,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     keys: None,
     settings: Stored::Good,
     key_file: Stored::Good,
+    keys_unsaved: false,
     tokens: Vec::new(),
     next: Vec::new(),
 });
@@ -212,6 +215,12 @@ pub fn servers() -> Vec<Server> {
 pub fn stored() -> (Stored, Stored) {
     let s = STATE.lock();
     (s.settings, s.key_file)
+}
+
+/// The keys in use are not in the file.
+#[must_use]
+pub fn keys_unsaved() -> bool {
+    STATE.lock().keys_unsaved
 }
 
 const NOT_SAVED: &str = "could not save (it holds until reboot)";
@@ -327,16 +336,19 @@ pub struct PublicKeys {
     pub cert: Vec<u8>,
     /// Made by this call.
     pub fresh: bool,
+    /// This call wrote, or tried to write, the key file.
+    pub written: bool,
+    /// The keys are in the file; otherwise a restart loses them.
     pub saved: bool,
 }
 
 /// The device's public keys; made on the first call, or again with `renew`,
 /// which is also the way past keys that do not read.
 pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
-    let have = {
+    let (have, unsaved) = {
         let s = STATE.lock();
         rules::may_make_keys(s.key_file, renew)?;
-        s.keys.clone()
+        (s.keys.clone(), s.keys_unsaved)
     };
     let (keys, fresh) = match have {
         Some(k) if !renew => (k, false),
@@ -344,10 +356,12 @@ pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
     };
     let jwks = keys.jwks()?;
     let cert = keys.cert_der().to_vec();
-    let mut saved = true;
+    // Keys that did not reach the file are written again at every `key`.
+    let written = fresh || unsaved;
+    let saved = !written || med_link::save_keys(KEY_PATH, &keys);
+    let mut s = STATE.lock();
+    s.keys_unsaved = !saved;
     if fresh {
-        saved = med_link::save_keys(KEY_PATH, &keys);
-        let mut s = STATE.lock();
         s.tokens.clear();
         s.keys = Some(keys);
         s.key_file = Stored::Good;
@@ -356,6 +370,7 @@ pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
         jwks,
         cert,
         fresh,
+        written,
         saved,
     })
 }

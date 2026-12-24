@@ -350,6 +350,9 @@ fn unreadable(uart: &mut Uart) {
             }
         }
     }
+    if svc::keys_unsaved() {
+        say(uart, &super::med_remote_cli::unsaved_text("medical send"));
+    }
 }
 
 fn list(uart: &mut Uart) {
@@ -478,13 +481,17 @@ fn key(renew: bool, user: u32, uart: &mut Uart) {
         Ok(k) => k,
         Err(f) => return say(uart, &svc::message(f)),
     };
-    if k.fresh {
+    if k.written {
         let hash = super::crypto::crc32(b"key");
         audit_log(
             user,
             AuditAction::ConfigChange,
             "medical/send-key",
-            AuditResult::Success,
+            if k.saved {
+                AuditResult::Success
+            } else {
+                AuditResult::Failure
+            },
             hash,
         );
     }

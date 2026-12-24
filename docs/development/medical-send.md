@@ -190,6 +190,7 @@ reason too.
 |---|---|
 | `the saved settings could not be read` | Restart the device. If that does not help, `medical send reset --by <admin> ...`: the settings are then empty and sending is off. Enter servers, device labels and `utc-offset` again. |
 | `the saved keys could not be read` | Restart the device. If that does not help, `medical send key renew --by <admin> ...` makes new keys. The hospital must register them. |
+| `the keys are NOT saved` | The device could not write its new keys. Do not register them yet. Make room on the device, then repeat `medical send key --by <admin> ...` until it says `keys saved`. If the device restarts before that, it goes back to the keys it had before. |
 | `the file system did not mount` | Restart the device; `fs check` says more. Nothing can be sent or changed until then. |
 
 `reset` is refused while the settings can be read.

@@ -653,6 +653,15 @@ def run(kernel, log, cpu_args):
         cmd("after reset", "medical send status", "medical send: off, 0 entries", never=(unread,))
         cmd("nothing to reset", f"medical send reset {ADMIN}", "the saved settings can be read; nothing was reset")
         cmd("usable again", f"medical send on {ADMIN}", "medical send: on")
+        # Keys that do not reach the file warn until they do.
+        unsaved, register = "the keys are NOT saved", "the hospital must register these"
+        cmd("key saves fail", "fault inject med-key-save-fail", "writes fail")
+        cmd("unsaved keys", f"medical send key renew {ADMIN}", "new keys made", unsaved, never=(register,))
+        cmd("unsaved keys again", f"medical send key {ADMIN}", unsaved, never=("new keys made", register))
+        cmd("unsaved keys: status", "medical send status", unsaved)
+        cmd("key saves work", "fault inject med-key-save-ok", "writes work")
+        cmd("keys saved", f"medical send key {ADMIN}", register, never=("new keys made", unsaved))
+        cmd("keys saved: status", "medical send status", "medical send: on", never=(unsaved,))
         text += con.transcript()
     finally:
         stop.set()

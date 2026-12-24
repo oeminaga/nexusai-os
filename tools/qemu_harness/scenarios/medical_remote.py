@@ -38,6 +38,7 @@ BY = f"--by lab {PW} 000000"
 NURSE = f"--by nurse {PW} 000000"
 SLOW = 300  # PBKDF2 600k iterations under TCG
 NO_CONF, NO_KEYS = "the saved settings could not be read", "the saved keys could not be read"
+UNSAVED = "the keys are NOT saved"
 
 
 PY = ("import fhir, hl7; b=fhir.remote_search('ehr','Observation',{'patient':'p1'}); "
@@ -195,7 +196,10 @@ def run(kernel, log, cpu_args):
                 ("d2_twice", f"medical remote reset {BY}"),
                 ("d2_add", f"{ehr} {BY}"), ("d2_on", f"medical remote on {BY}"),
                 ("d2_test", f"medical remote test ehr {NURSE}"),
-                ("d2_renew", f"medical remote key renew {BY}"),
+                ("d2_fault", "fault inject med-key-save-fail"),
+                ("d2_lost", f"medical remote key renew {BY}"), ("d2_lost2", f"medical remote key {BY}"),
+                ("d2_warned", "medical remote status"), ("d2_mended", "fault inject med-key-save-ok"),
+                ("d2_renew", f"medical remote key {BY}"), ("d2_quiet", "medical remote status"),
             ]:
                 out[name] = con.run(line, SLOW)
             con.run("log show event 1", 120)  # writes the queued rows first
@@ -205,6 +209,7 @@ def run(kernel, log, cpu_args):
         with QemuConsole(machine(p("damaged.img")), log + ".damaged3") as con:
             boot(con)
             out["d3_status"] = con.run("medical remote status", 60)
+            out["d3_key"] = con.run(f"medical remote key {BY}", SLOW)
     finally:
         stop.set()
         web.shutdown()
@@ -244,17 +249,30 @@ def run(kernel, log, cpu_args):
         ("d2_agent", "refused"), ("d2_still", NO_CONF),
         ("d2_reset", "settings are empty and reading is off"), ("d2_after", "off, 0 server(s)"), ("d2_after", NO_KEYS),
         ("d2_twice", "nothing was reset"), ("d2_add", "server added"), ("d2_on", "medical remote: on"),
-        ("d2_test", NO_KEYS), ("d2_renew", "new keys made"), ("d3_status", "on, 1 server(s)"),
+        ("d2_test", NO_KEYS), ("d2_fault", "writes fail"), ("d2_mended", "writes work"),
+        ("d2_lost", "new keys made"), ("d2_lost", UNSAVED), ("d2_lost2", UNSAVED), ("d2_warned", UNSAVED),
+        ("d2_renew", "keys saved; the hospital must register these"), ("d3_status", "on, 1 server(s)"),
     ]:
         has(name, want)
     hasnt("d_key", "BEGIN CERTIFICATE")
     hasnt("d2_after", NO_CONF)
     hasnt("d3_status", "could not be read")
+    for name in ("d2_lost", "d2_lost2"):
+        hasnt(name, "must register")
+    for name in ("d2_renew", "d2_quiet", "d3_status", "d3_key"):
+        hasnt(name, UNSAVED)
+    for name in ("d2_lost2", "d2_renew", "d3_key"):
+        hasnt(name, "new keys made")
     hasnt("mixed", "Potassium")
     hasnt("history", "FORGOTSIGNIN")
     hasnt("afterfail", "Potassium")
     hasnt("cat", "NXRMKEY1")
     hasnt("write", "wrote")
+    # The keys shown with the warning are the ones the later save kept.
+    shown = {re.search(r'\{"keys".*\}', out[n]).group(0) if '{"keys"' in out[n] else n
+             for n in ("d2_lost", "d2_lost2", "d2_renew", "d3_key")}
+    if len(shown) != 1:
+        wrong.append(f"the keys changed between the failed and the later save: {shown}")
     assert not wrong, "\n".join(wrong) + f"\nhost: {h.problems}"
     assert out["wrong_queries"] == 0, "a query went to a server whose certificate does not match"
     assert before == 0, f"traffic while switched off: {h.seen[:before]}"

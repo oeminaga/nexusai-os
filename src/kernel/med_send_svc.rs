@@ -75,6 +75,8 @@ struct State {
     /// What became of the two files at boot.
     settings: Stored,
     key_file: Stored,
+    /// The keys in use are not in the file: a restart loses them.
+    keys_unsaved: bool,
 }
 
 impl State {
@@ -100,6 +102,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     offset_locked_ms: 0,
     settings: Stored::Good,
     key_file: Stored::Good,
+    keys_unsaved: false,
 });
 
 /// What a [`SendFail`] is called on the console.
@@ -180,6 +183,12 @@ pub fn has_keys() -> bool {
 pub fn stored() -> (Stored, Stored) {
     let s = STATE.lock();
     (s.settings, s.key_file)
+}
+
+/// The keys in use are not in the file.
+#[must_use]
+pub fn keys_unsaved() -> bool {
+    STATE.lock().keys_unsaved
 }
 
 /// Boot: settings and keys.  A file that does not read is OFF, with a note,
@@ -366,10 +375,10 @@ pub fn remove_label(short: &str) -> Result<(), &'static str> {
 /// The device's public keys; made on the first call, or again with `renew`,
 /// which is also the way past keys that do not read.
 pub fn public_keys(renew: bool) -> Result<super::med_remote_svc::PublicKeys, SendFail> {
-    let have = {
+    let (have, unsaved) = {
         let s = STATE.lock();
         gate::may_make_keys(s.key_file, renew)?;
-        s.keys.clone()
+        (s.keys.clone(), s.keys_unsaved)
     };
     let (keys, fresh) = match have {
         Some(k) if !renew => (k, false),
@@ -377,10 +386,12 @@ pub fn public_keys(renew: bool) -> Result<super::med_remote_svc::PublicKeys, Sen
     };
     let jwks = keys.jwks().map_err(SendFail::Link)?;
     let cert = keys.cert_der().to_vec();
-    let mut saved = true;
+    // Keys that did not reach the file are written again at every `key`.
+    let written = fresh || unsaved;
+    let saved = !written || med_link::save_keys(KEY_PATH, &keys);
+    let mut s = STATE.lock();
+    s.keys_unsaved = !saved;
     if fresh {
-        saved = med_link::save_keys(KEY_PATH, &keys);
-        let mut s = STATE.lock();
         s.keys = Some(keys);
         s.key_file = Stored::Good;
         // Signed in with the old key.
@@ -390,6 +401,7 @@ pub fn public_keys(renew: bool) -> Result<super::med_remote_svc::PublicKeys, Sen
         jwks,
         cert,
         fresh,
+        written,
         saved,
     })
 }

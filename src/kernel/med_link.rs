@@ -178,9 +178,17 @@ pub(crate) fn stored_keys(path: &str) -> Result<Option<Keys>, ()> {
     k.ok_or(()).map(Some)
 }
 
+/// TEST ONLY (`fault inject med-key-save-fail|ok`): the key file does not write.
+#[cfg(feature = "fault-injection")]
+pub static FAIL_KEY_SAVE: AtomicBool = AtomicBool::new(false);
+
 /// `path` must be a kernel-only file (`fs_write_policy::KERNEL_ONLY_PATHS`):
 /// it holds the private halves.
 pub fn save_keys(path: &str, k: &Keys) -> bool {
+    #[cfg(feature = "fault-injection")]
+    if FAIL_KEY_SAVE.load(Ordering::Relaxed) {
+        return false;
+    }
     let mut b = Vec::with_capacity(90 + k.cert.len());
     b.extend_from_slice(KEY_MAGIC);
     b.extend_from_slice(&k.smart);

@@ -702,6 +702,18 @@ fn inject(args: &[u8], uart: &mut Uart) {
                 "fault: the SMART file number could not be damaged"
             });
         }
+        // Keys of `medical remote` / `medical send` that do not reach their file.
+        #[cfg(feature = "medical-remote")]
+        b"med-key-save-fail" | b"med-key-save-ok" => {
+            let on = kind == b"med-key-save-fail";
+            crate::kernel::med_link::FAIL_KEY_SAVE
+                .store(on, core::sync::atomic::Ordering::Relaxed);
+            uart.write_line(if on {
+                "fault: medical key file writes fail"
+            } else {
+                "fault: medical key file writes work"
+            });
+        }
         // Raw regions fail too: with the file failing as well, no store
         // works and the flag must rise (`make test-interaction-backup`).
         b"io-log-store-fail" => {

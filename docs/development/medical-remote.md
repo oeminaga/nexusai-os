@@ -122,6 +122,7 @@ console log.
 |---|---|
 | `the saved settings could not be read` | Restart the device. If that does not help, `medical remote reset --by <admin> ...`: the server list is then empty and reading is off. Enter the servers again; the keys are kept. |
 | `the saved keys could not be read` | Restart the device. If that does not help, `medical remote key renew --by <admin> ...` makes new keys. The hospital must register them. |
+| `the keys are NOT saved` | The device could not write its new keys. Do not register them yet. Make room on the device, then repeat `medical remote key --by <admin> ...` until it says `keys saved`. If the device restarts before that, it goes back to the keys it had before. |
 | `the file system did not mount` | Restart the device; `fs check` says more. Nothing can be read or changed until then. |
 
 `reset` is refused while the settings can be read.
