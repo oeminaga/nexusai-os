@@ -261,7 +261,7 @@ Before using real results:
 5. Register the protocol and any amendments. Never tune on the 48 test tasks.
 6. Preserve all rows and denominators, including errors and undelivered payloads.
 7. Release only synthetic/licence-cleared artifacts after disclosure, licence, and patent
-   review. NexusAI OS remains a research prototype, not for clinical use.
+   review.
 
 ## Files
 

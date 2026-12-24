@@ -141,11 +141,11 @@ NPU, plans with the agent, and serves SSH over Ethernet. New features land in
 QEMU first and move to the board from there; the
 [reference](docs/REFERENCE.md#current-scope) tracks each one.
 
-Today it is a platform to build and experiment on, not yet a finished product
-for production or clinical use. Where it is heading is in
-[ROADMAP.md](ROADMAP.md), and what a release still needs is in
-[docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md). Both are good
-places to find something to work on.
+Use it, build on it, or make a product from it: vendors and users decide what
+they use it for, and are responsible for that use. [ROADMAP.md](ROADMAP.md)
+shows where it is heading, and
+[docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md) lists the state
+of the release work. Both are good places to find something to work on.
 
 ## Join in
 
