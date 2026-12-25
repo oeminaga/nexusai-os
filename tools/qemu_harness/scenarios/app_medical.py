@@ -178,8 +178,7 @@ PLANS = {
 
 # Rows of a first refusal, and how many refusals the counts after it stand for
 # (`refusals.rs`), out of the chain's records (`audit_record.rs`).
-REFUSED = ("app/refused-identity", "app/refused-approval", "remote/refused-off", "remote/refused-capability",
-           "remote/script")
+REFUSED = ("app/refused-identity", "app/refused-approval", "app/refused-right")
 ROWS = f"""
 import json
 with open('/var/log/audit.chain', 'rb') as f:
@@ -555,11 +554,11 @@ def run(kernel, log, cpu_args):
             after = d.refusals()
             got = {k: tuple(a - b for a, b in zip(after[k], before[k])) for k in after}
             # (rows of a first refusal, how many the counts stand for).  One
-            # reason for asking `chart` and sending to `ehr`: a row for each.
+            # reason for asking and searching `chart` and sending to `ehr`: a
+            # row for each.  The app's manifest has no `records-search`.
             check("refused in a loop: every call is counted", got == {
-                "app/refused-identity": (2, 40), "app/refused-approval": (2, 40),
-                "remote/refused-off": (1, 39), "remote/refused-capability": (1, 39),
-                "remote/script": (1, 39)}, got)
+                "app/refused-identity": (3, 79), "app/refused-approval": (2, 40),
+                "app/refused-right": (1, 39)}, got)
             grown = d.logs.stats["audit.chain"] - size
             check("refused in a loop: the audit file hardly grows", 0 < grown < 4000, grown)
             d.cmd("refused in a loop", "audit verify", "audit: persisted chain OK", never=("BROKEN",))

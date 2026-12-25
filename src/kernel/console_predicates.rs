@@ -1964,8 +1964,8 @@ pub enum HeldAsk {
     /// `med_send_cli`; the answer says something about a patient and is as
     /// private as a sign-in, whatever it holds.
     SendResults,
-    /// `medical app allow ... send-unattended` has shown what it means and
-    /// waits for the Admin's `yes` (2026-12-24); the question itself is in
+    /// `medical app allow ... send-unattended` or `search` has shown what it
+    /// means and waits for the Admin's `yes` (2026-12-24); the question itself is in
     /// `med_app_cli`.  As private as the other two: a line that is an
     /// Admin's decision must not be taken from a chat, a voice or an agent.
     AppApproval,
@@ -2192,6 +2192,33 @@ pub fn args_of_a_command(name: &[u8], args: &[u8]) -> bool {
     } else {
         !words.take(2).any(|w| is_in(w, PLAIN))
     }
+}
+
+/// `vitals export <case>`, also mistyped by a letter, behind another command
+/// (`watch`, `time`), as the tool `vitals_export` or in quotes: a person chose
+/// the file's name and it can be a patient's, so neither the history file in
+/// `/var/log` nor a checksum has the line.
+pub fn names_a_record_file(line: &[u8]) -> bool {
+    let mut before: &[u8] = b"";
+    line.split(|b| !b.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .any(|w| {
+            let hit = near_secret_verb(before, b"vitals") && near_secret_verb(w, b"export");
+            before = w;
+            hit
+        })
+}
+
+/// `vitals export` as the console log keeps it, and what a pipe or a script gets.
+pub const EXPORTED: &str = "vitals: record exported";
+pub const EXPORTED_TO: &str = "vitals: record exported to /var/medical/records";
+
+/// A line of the console log that would hold such a name: an echo of the command
+/// (a plan step, a correction) or the path.  Not the verb's own messages.
+pub fn shows_a_record_file(line: &[u8]) -> bool {
+    const DIR: &[u8] = b"/medical/records/";
+    (!line.starts_with(b"vitals: ") && names_a_record_file(line))
+        || line.windows(DIR.len()).any(|w| w == DIR)
 }
 
 /// True when `line` holds a credential whatever its first word is: a sign-in
@@ -2586,18 +2613,45 @@ mod remote_key_history_tests {
         assert!(f[..excerpt].contains("step_excerpt = word.into();"));
     }
 
-    /// A `yes` is asked in one place, for the loop's reasons and the world
-    /// model's alike: after the commands in full, and for a private plan never
-    /// where they go to a capture.  Others are held there too: that is an
-    /// operator over SSH (re-review, 2026-12-24).
+    /// Whoever captures a line of the operator withdraws a question that was not
+    /// shown whole (2026-12-24).
     #[test]
-    fn a_yes_is_asked_for_what_runs_and_no_capture_gets_a_private_plan() {
+    fn a_question_cut_off_in_a_capture_is_withdrawn() {
+        let src = include_str!("cli.rs");
+        let body = |head: &str| {
+            let at = src.find(head).expect(head);
+            &src[at..at + src[at..].find("\n}\n").expect("end")]
+        };
+        let pipe = body("\nfn run_console_pipeline(");
+        let at = |x: &str| pipe.find(x).unwrap_or_else(|| panic!("{x}"));
+        assert!(pipe.contains("!overflowed && kernel::console_shell::prints_all("));
+        assert!(at("write_bytes(uart, &printed)") < at("drop_unread_question(whole,"));
+        let drop = body("\nfn drop_unread_question(");
+        assert!(drop.contains("state.world_pending.take()"));
+        assert!(drop.contains("Decision::Cancel"));
+        for ask in ["Request", "Approve", "SkillParam"] {
+            assert!(drop.contains(&alloc::format!("HeldAsk::{ask} {{ .. }}")));
+        }
+        // Pipe, SSH, voice, a model's tool call, and the function itself.
+        assert_eq!(src.matches("drop_unread_question(").count(), 5);
+    }
+
+    /// A `yes` is asked in one place, for the loop's reasons and the world
+    /// model's alike: after the commands in full, and never where they go to a
+    /// capture, for a private plan or one the operator did not ask for.  Their
+    /// own is held there too: SSH, a pipe (2026-12-24).
+    #[test]
+    fn a_yes_is_asked_for_what_runs_and_where_the_operator_reads_it() {
         let src = include_str!("cli.rs");
         let rows = &src[src.find("\nfn console_execute_plan_dag_rows(").unwrap()..];
         let rows = &rows[..rows.find("\n}\n").unwrap()];
         let at = |x: &str| rows.find(x).unwrap_or_else(|| panic!("{x}"));
         let captured =
-            at("if drivers::uart::is_intercept_active() && kernel::private_line::active() {");
+            at("if drivers::uart::is_intercept_active() && (private || !own_request(state)) {");
+        assert!(at("let private = kernel::private_line::active();") < captured);
+        let own = &src[src.find("\nfn own_request(").unwrap()..];
+        let own = &own[..own.find("\n}\n").unwrap()];
+        assert!(own.contains("state.operator_request && state.agent_step_depth == 0"));
         assert_eq!(rows.matches("is_intercept_active()").count(), 1);
         assert!(at("let _private = private_plan(&manifest);") < captured);
         let ends = at("PlanRun::aborted(\"needs-confirm\")");
@@ -2671,22 +2725,77 @@ mod remote_key_history_tests {
     /// and no row is written under the lock of that count (2026-12-24).
     #[test]
     fn refusals_of_a_script_are_counted_and_written_without_a_lock() {
-        let id = include_str!("app_identity.rs");
-        let f = &id[id.find("\npub fn import_allowed(").unwrap()..];
-        assert!(f.contains("med_app_svc::note_refusal("));
-        // The row of its own is for a build without the count.
-        let own = f.find("audit_log(").expect("own row");
-        assert!(f[..own].contains("#[cfg(not(feature = \"medical-remote\"))]"));
-        let svc = include_str!("med_app_svc.rs");
-        for head in [
-            "\npub fn note_refusal(",
-            "\npub fn refusals_tick(",
-            "\npub fn refusals_end(",
+        let svc = include_str!("refusal_svc.rs");
+        for (head, row) in [
+            ("\npub fn note(", "(row)"),
+            ("\npub fn tick(", "row(r);"),
+            ("\npub fn end(", "row(r);"),
         ] {
             let f = &svc[svc.find(head).unwrap()..];
             let f = &f[..f.find("\n}\n").unwrap()];
             let unlocked = f.rfind("drop(table)").unwrap_or_else(|| panic!("{head}"));
-            assert!(f.find("(refusal_row)").unwrap() > unlocked, "{head}");
+            assert!(f.find(row).unwrap() > unlocked, "{head}");
+        }
+        let id = include_str!("app_identity.rs");
+        let f = &id[id.find("\npub fn import_allowed(").unwrap()..];
+        assert!(f.contains("refusal_svc::note("));
+    }
+
+    /// A refusal of a script's call is counted at every place that can make one,
+    /// under a name `refusals::again` knows (2026-12-24).
+    #[test]
+    fn every_refusal_of_a_script_has_a_name_for_its_count() {
+        let py = include_str!("python.rs");
+        // In python.rs a refusal has no row of its own, but for the budget (one
+        // per run) and an Admin's setting that the compliance mode refuses.
+        let own: Vec<&str> = py
+            .split("audit::audit_log(")
+            .skip(1)
+            .map(|x| &x[..x.find(';').unwrap()])
+            .filter(|x| x.contains("AuditResult::Denied"))
+            .collect();
+        assert!(
+            own.iter().all(|x| x.contains("\"python_script_budget\"")
+                || x.contains("\"server_pin_strict_mode\"")),
+            "{own:?}"
+        );
+        let mut names = Vec::new();
+        for src in [
+            py,
+            include_str!("hw_bus_ffi.rs"),
+            include_str!("bt_ffi.rs"),
+            include_str!("med_chan_svc.rs"),
+        ] {
+            for call in [
+                "check_or_audit(",
+                "refusal_svc::refused(",
+                "sandbox_audit_violation(",
+                "medimg_check_perm(",
+                "require_manage_users(",
+            ] {
+                for x in src.split(call).skip(1) {
+                    let args = &x[..x.find([';', '{']).unwrap()];
+                    // The name is the first literal; the argument of a violation
+                    // before it is the path, empty for memory.
+                    names.extend(args.split('"').skip(1).step_by(2).find(|n| !n.is_empty()));
+                }
+            }
+        }
+        assert!(names.len() > 80, "{}", names.len());
+        for n in names {
+            assert!(super::super::refusals::again(n).is_some(), "{n}");
+        }
+        let chan = include_str!("med_chan_svc.rs");
+        for n in chan
+            .split('"')
+            .filter(|n| n.starts_with("medstream/") && !n.contains(char::is_whitespace))
+            .filter(|n| {
+                ["/open", "/refused", "/kept-read"]
+                    .iter()
+                    .any(|e| n.ends_with(e))
+            })
+        {
+            assert!(super::super::refusals::again(n).is_some(), "{n}");
         }
     }
 
@@ -2954,6 +3063,74 @@ mod remote_key_history_tests {
             .find("should_route_known_command_to_chat(")
             .expect("route");
         assert!(route < f.find("args_of_a_command(").expect("args"));
+    }
+
+    #[test]
+    fn a_record_file_name_reaches_no_log_of_the_console() {
+        for l in [
+            "vitals export tanaka",
+            "  Vitals   EXPORT bed=2 tanaka",
+            "time vitals export tanaka",
+            "vitls export tanaka",
+            "vitals exprot tanaka",
+            "vitals_export tanaka",
+            "console: plan 1/2 -> vitals export tanaka",
+            "agent_os.run('vitals export tanaka')",
+        ] {
+            assert!(names_a_record_file(l.as_bytes()), "{l}");
+            assert!(shows_a_record_file(l.as_bytes()), "{l}");
+        }
+        assert!(names_a_record_file(b"vitals: export tanaka"));
+        assert!(shows_a_record_file(b"/var/medical/records/tanaka.txt"));
+        for l in [
+            "vitals show hr",
+            "vitals",
+            "export vitals",
+            "vitals sim export",
+            "vitals: record exported",
+            "vitals: export failed",
+            "report the vitals",
+        ] {
+            assert!(!shows_a_record_file(l.as_bytes()), "{l}");
+        }
+        let cli = include_str!("cli.rs");
+        let body = |src: &'static str, head: &str| {
+            let at = src.find(head).expect(head);
+            &src[at..at + src[at..].find("\n}\n").expect("end")]
+        };
+        assert!(body(cli, "\nfn history_push_inner(").contains("line_names_a_record_file(cmd)"));
+        assert!(!cli.contains("write_line(&alloc::format!(\"vitals: exported"));
+        // The event of an export is not given the path at all.
+        let vitals = include_str!("vitals.rs");
+        assert!(vitals.contains("fn export_log(size: Option<usize>,"));
+        assert!(!body(include_str!("ui_engine.rs"), "\nfn run_action(").contains("Ok(path)"));
+        // The command of an SSH session: its first word alone.
+        let ssh = body(include_str!("sshd.rs"), "\nfn dispatch_exec(");
+        assert!(ssh.contains("command_word(cmd),"));
+        // A pipe prints what it captured teed.
+        let said = cli
+            .find("alloc::format!(\"vitals: exported {path}")
+            .expect("export");
+        assert!(cli[said - 400..said].contains("if drivers::uart::is_intercept_active() {"));
+        let said = &cli[said - 400..said];
+        assert!(said.contains("uart.write_line(kernel::console_predicates::EXPORTED_TO);"));
+        assert!(!said.contains("write_line(&"));
+        assert_eq!(
+            EXPORTED_TO,
+            alloc::format!("{EXPORTED} to /var/medical/records")
+        );
+        assert!(!shows_a_record_file(EXPORTED_TO.as_bytes()));
+        let log = include_str!("console_log.rs");
+        let kept = body(log, "\nfn logged(");
+        assert!(kept.contains("line == EXPORTED_TO.as_bytes()"));
+        assert!(kept.contains("Some(EXPORTED)"));
+        assert!(kept.contains("shows_a_record_file(line)"));
+        assert_eq!(log.matches("contains_sensitive(").count(), 1);
+        let rows = body(cli, "\nfn audit_console_command(");
+        // No checksum of such a line; what a vendor reads sealed is another rule.
+        assert!(rows.contains("if keep_text && !line_names_a_record_file(trimmed) {"));
+        assert!(rows.contains("if keep_text {\n        kernel::interaction_svc::text("));
+        assert!(rows.contains("from_utf8(trimmed).map_or(\"chat\", command_word),\n    );"));
     }
 
     /// The event log gets the command word of a line typed over SSH and nothing

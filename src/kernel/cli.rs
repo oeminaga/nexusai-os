@@ -4832,6 +4832,7 @@ fn console_try_handle_tool_call_react(
                 uart.write_line("");
             }
         }
+        drop_unread_question(!drivers::uart::intercept_overflowed(), uart, state);
         uart.write_line("console: tool-call complete");
 
         // Append to accumulated observation block.  Truncate per-tool
@@ -7833,10 +7834,13 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     // drain never runs, and overflow dropped rows from the persisted trails.
     crate::kernel::audit::flush_if_pressured();
     kernel::logging::flush_if_pressured();
-    let data_hash = if should_store_history(trimmed) && !line_is_private_reply(state) {
+    let keep_text = should_store_history(trimmed) && !line_is_private_reply(state);
+    // 0 = row kept, content withheld.  Also for a line with the name of a record
+    // file: a checksum without a secret tells whether a guessed name is right.
+    let data_hash = if keep_text && !line_names_a_record_file(trimmed) {
         crate::kernel::crypto::crc32(trimmed)
     } else {
-        0 // secret-bearing verb: row kept, content withheld
+        0
     };
     crate::kernel::audit::audit_log(
         state.audit_principal,
@@ -7856,7 +7860,7 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     }
     // Level 3 (2026-12-09): the line itself, sealed to the vendor's key —
     // never a secret-bearing verb, which keeps its content withheld here too.
-    if data_hash != 0 {
+    if keep_text {
         kernel::interaction_svc::text(
             kernel::interaction_text::TextChan::Console,
             "command",
@@ -7883,10 +7887,21 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     );
 }
 
+/// `names_a_record_file`, also of what the console makes of a mistyped line.
+fn line_names_a_record_file(line: &[u8]) -> bool {
+    use kernel::console_predicates::names_a_record_file;
+    names_a_record_file(line)
+        || maybe_correct_command_line(line).is_some_and(|l| names_a_record_file(&l))
+}
+
 fn history_push_inner(state: &mut CliState, command: &[u8], mode: u8, persist: bool) {
     history_lazy_load(state);
     let cmd = trim_spaces(command);
     if !should_store_history(cmd) || line_is_private_reply(state) {
+        return;
+    }
+    // The history is a file under /var/log (2026-12-24).
+    if line_names_a_record_file(cmd) {
         return;
     }
 
@@ -8476,8 +8491,8 @@ fn handle_audit_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     // the pending records, the second writes the seed sidecar referencing
     // them (the sidecar only ever references entries already in the file),
     // so the verdict below reflects everything up to this command.
-    crate::kernel::audit::flush_pending(64);
-    crate::kernel::audit::flush_pending(64);
+    crate::kernel::audit::flush_pending(crate::kernel::audit::PENDING_CAP);
+    crate::kernel::audit::flush_pending(crate::kernel::audit::PENDING_CAP);
     match crate::kernel::audit::AUDIT_LOG.verify_chain() {
         Ok(()) => uart.write_line("audit: in-memory chain OK"),
         Err(crate::kernel::audit::ChainError::BrokenAt(i)) => {
@@ -8511,6 +8526,9 @@ fn handle_audit_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             b" seed=none"
         },
     );
+    if verdict.start_broken {
+        write_bytes(uart, b" start=BROKEN");
+    }
     if verdict.trailing_bytes > 0 {
         write_bytes(uart, b" trailing-bytes=");
         uart.write_dec(u32::try_from(verdict.trailing_bytes).unwrap_or(u32::MAX));
@@ -8518,6 +8536,8 @@ fn handle_audit_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     uart.write_line("");
     uart.write_line(if verdict.is_ok() {
         "audit: persisted chain OK"
+    } else if verdict.is_unanchored() {
+        "audit: persisted chain NOT ANCHORED — the links hold, but /var/log/audit.seed is missing or unreadable: changed or missing last rows would not show"
     } else {
         "audit: persisted chain MISMATCH — investigate before trusting the trail"
     });
@@ -8880,6 +8900,8 @@ fn log_stats(uart: &mut drivers::uart::Uart) {
     uart.write_line("");
     write_bytes(uart, b"log: audit-chain persist drops=");
     uart.write_dec(crate::kernel::audit::persist_dropped_count());
+    write_bytes(uart, b" waiting=");
+    uart.write_dec(u32::try_from(crate::kernel::audit::pending_rows()).unwrap_or(u32::MAX));
     uart.write_line("");
     write_bytes(uart, b"log: console-tee queued=");
     uart.write_dec(u32::try_from(crate::kernel::console_log::queued_lines()).unwrap_or(u32::MAX));
@@ -24185,7 +24207,13 @@ fn step_names_tool(step_word: &[u8], canonical: &str) -> bool {
 /// command, hence `agent_step_depth` (second review finding).  (`script_origin_is_agent` cannot decide this here: chat turns and
 /// skill runs enter the agent scope themselves.)
 fn may_hold_question(state: &CliState) -> bool {
-    state.operator_request && state.command_depth <= 1 && state.agent_step_depth == 0
+    own_request(state) && state.command_depth <= 1
+}
+
+/// Is this the operator's own request, typed at the console or over SSH, also
+/// in a pipe?  Not a line of an app or the agent, not a step of a plan.
+fn own_request(state: &CliState) -> bool {
+    state.operator_request && state.agent_step_depth == 0
 }
 
 /// Hold a y/n question for a tool whose policy wants a person's approval.
@@ -32588,8 +32616,8 @@ fn world_step_gate(step: &str) -> kernel::world_state::Gate {
 ///   tool with a bad argument or `plan_step: false`); `plan-error` (cycle,
 ///   unknown `needs`) and `awaiting-argument` (the step as written cannot
 ///   run; the held question stays the operator's) -> `NotACommand`.
-///   `awaiting-confirm`, and `needs-confirm` for a private plan under a
-///   capture, yield no record: the caller reads `PlanRun.aborted`.
+///   `awaiting-confirm`, and `needs-confirm` for a private plan or one the
+///   operator did not ask for under a capture, yield no record: the caller reads `PlanRun.aborted`.
 /// * `extra_hold` (the loop's own "ask first" reasons): when non-empty the
 ///   plan is held exactly like a world-model `Confirm` - the same
 ///   `WorldPendingPlan`, the same `yes` - even when the world model would
@@ -32741,12 +32769,17 @@ fn console_execute_plan_dag_rows(
                 }
             }
             // Who captures may be a tool call of a model: it gets no argument
-            // of a private step.  Any other plan is held as at the console, an
-            // operator over SSH reads it and answers.
-            if drivers::uart::is_intercept_active() && kernel::private_line::active() {
-                uart.write_line(
-                    "world: not run: a step is about a patient, this plan needs a yes, and its output is captured; type the request at the console",
-                );
+            // of a private step, and the question of a plan the agent asked for
+            // would stand in the capture only, so that the operator's next `yes`
+            // ran a plan nobody showed them (2026-12-24).  Their own request is
+            // held as at the console: over SSH or in a pipe they read it.
+            let private = kernel::private_line::active();
+            if drivers::uart::is_intercept_active() && (private || !own_request(state)) {
+                uart.write_line(if private {
+                    "world: not run: a step is about a patient, this plan needs a yes, and its output is captured; type the request at the console"
+                } else {
+                    "world: not run: this plan needs a yes, only the operator can give it, and its output is captured; type the request at the console"
+                });
                 record_held_plan_answer(kernel::world_state::Decision::Cancel, &manifest);
                 note_agent_action(now, "agent-plan", false, "needs-confirm");
                 return (
@@ -63504,6 +63537,9 @@ fn handle_time_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                         off
                     ));
                     write_time_line(uart);
+                    if let Some(note) = kernel::time_service::rtc_note() {
+                        uart.write_line(note);
+                    }
                 }
                 Err(reason) => uart.write_line(&alloc::format!(
                     "time: sync failed ({})",
@@ -63535,6 +63571,9 @@ fn handle_time_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                 Some(unix) => match kernel::time_service::set_manual(unix) {
                     Ok(()) => {
                         uart.write_line("time: set source=manual");
+                        if let Some(note) = kernel::time_service::rtc_note() {
+                            uart.write_line(note);
+                        }
                         write_time_line(uart);
                     }
                     Err(d) => {
@@ -64674,7 +64713,17 @@ fn handle_vitals_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             return;
         };
         match kernel::vitals::export(bed, case) {
-            Ok(path) => uart.write_line(&alloc::format!("vitals: exported {path}")),
+            Ok(path) => {
+                // The person sees the file's name, the console log does not
+                // get it.  What captures this prints it teed (a pipe), so it
+                // gets the folder alone.
+                if drivers::uart::is_intercept_active() {
+                    uart.write_line(kernel::console_predicates::EXPORTED_TO);
+                    return;
+                }
+                uart.write_echo(alloc::format!("vitals: exported {path}\r\n").as_bytes());
+                kernel::console_log::tee_line(kernel::console_predicates::EXPORTED);
+            }
             Err(e) => {
                 mark_command_failed();
                 uart.write_line(&vitals_export_error(e));
@@ -73746,6 +73795,7 @@ fn listen_talk_act(
     } else {
         let bytes = drivers::uart::intercept_end().to_vec();
         uart.write(&bytes);
+        drop_unread_question(!drivers::uart::intercept_overflowed(), uart, state);
         bytes
     };
     let mut plain = alloc::vec![0u8; 1500];
@@ -76723,12 +76773,47 @@ fn run_console_pipeline(line: &[u8], uart: &mut drivers::uart::Uart, state: &mut
     let overflowed = drivers::uart::intercept_overflowed();
     let errors = state.pipe_stderr.take().unwrap_or_default();
 
+    let printed = apply_filters(&captured, &filters);
     write_bytes(uart, &errors);
-    write_bytes(uart, &apply_filters(&captured, &filters));
+    write_bytes(uart, &printed);
     if overflowed {
         uart.write_line("console: pipe input exceeded the 8 KiB capture; the result above is from the first 8 KiB only");
     }
+    let whole = !overflowed && kernel::console_shell::prints_all(&captured, &printed);
+    drop_unread_question(whole, uart, state);
     true
+}
+
+/// A question to the operator that a capture just swallowed, in part or whole
+/// (a pipe's filter, more output than a capture holds), is withdrawn: their next
+/// `yes` or `y` would run what they were not shown (2026-12-24).  `whole`: all of
+/// the captured output was printed.  A question about a patient or a sign-in is
+/// asked outside of captures and not touched.
+fn drop_unread_question(whole: bool, uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    use kernel::console_predicates::HeldAsk;
+    let whole =
+        whole && !(drivers::uart::is_intercept_active() && drivers::uart::intercept_overflowed());
+    let ask = matches!(
+        state.held_ask,
+        Some(HeldAsk::Request { .. } | HeldAsk::Approve { .. } | HeldAsk::SkillParam { .. })
+    );
+    if whole || !(ask || state.world_pending.is_some()) {
+        return;
+    }
+    if let Some(pending) = state.world_pending.take() {
+        record_held_plan_answer(kernel::world_state::Decision::Cancel, &pending.manifest);
+    }
+    if ask {
+        state.held_ask = None;
+    }
+    let now = crate::arch::aarch64::counter_value();
+    note_agent_action(now, "agent-plan", false, "question-not-shown");
+    // A full capture has no room for the line that says so.
+    if drivers::uart::is_intercept_active() && drivers::uart::intercept_overflowed() {
+        drivers::uart::intercept_truncate(drivers::uart::intercept_mark().saturating_sub(256));
+        uart.write_line("");
+    }
+    uart.write_line("console: not run: this output had a question for you and does not show all of it; type the request again without a filter");
 }
 
 fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
@@ -78097,6 +78182,7 @@ impl RemoteSession {
             CliMode::Normal => {
                 history_push(&mut self.state, cmd);
                 execute_command(cmd, uart, &mut self.state);
+                drop_unread_question(true, uart, &mut self.state);
             }
             // REPL lines go through the same helper as the UART Enter path
             // (2026-10-22): multiline block accumulation, continuation prompt

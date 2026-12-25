@@ -213,11 +213,10 @@ pub fn allow_capture(
             Ok(())
         }
         Err(r) => {
-            super::audit::audit_log(
+            super::refusal_svc::refused(
                 0,
                 super::audit::AuditAction::CapabilityDeny,
                 resource,
-                super::audit::AuditResult::Denied,
                 match r {
                     Refusal::AmbientOff => 1,
                     Refusal::NoCapability => 2,

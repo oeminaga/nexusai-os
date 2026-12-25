@@ -127,9 +127,15 @@ without `medical-remote`.
 
 ## A hospital's FHIR server (2026-12-23)
 
-Read-only. An administrator first enters the server and switches remote
-reading on (`docs/development/medical-remote.md`). Without that, and always
-for an agent-started script, these raise `OSError` (EPERM). Every other
+Read-only, and since 2026-12-24 for signed apps only. An administrator enters
+the server, switches remote reading on (`docs/development/medical-remote.md`) and
+approves the app for this server: `medical app allow <app> search
+server=<name>`. The app's manifest needs the capability `records-search`
+(`docs/development/app-medical-access.md`). Without that, and always at the
+Python prompt and for whatever the agent started, these raise `OSError` (EPERM);
+the second argument says what is missing. At most 60 calls an hour, every page is
+one. These are raw patient records: never print, log or save them, and nothing
+checks what the app makes of them. `records.ask()` gives checked answers. Every other
 failure is `ValueError(reason)`: no connection, a certificate that does not
 match, an HTTP error, or an answer about another patient. On an image without
 `medical-remote` they raise `OSError` (ENODEV).
@@ -153,7 +159,7 @@ One `Patient`, `Encounter`, `Observation` or `ServiceRequest` as a dict.
 
 ### `remote_next(server)`
 
-The next page of the last search a script made on that server, or `None`.
-Also `None` after a search that failed: ask again.
+The next page of the last search this app made on that server in this run, or
+`None`. Also `None` after a search that failed: ask again.
 
 Guide with runnable examples: `docs/development/medical-listeners.md`.

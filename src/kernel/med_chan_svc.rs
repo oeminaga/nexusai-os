@@ -197,6 +197,11 @@ fn row(k: Kind, e: Ev, result: AuditResult, data: u32) {
     audit_log(0, AuditAction::MedStream, resource(k, e), result, data);
 }
 
+/// A refused call of a script: equal ones in a loop are counted.
+fn refused(k: Kind, why: u32) {
+    super::refusal_svc::refused(0, AuditAction::MedStream, resource(k, Ev::Refused), why);
+}
+
 /// True once per connection (bounded memory; past the bound every further
 /// connection counts as already seen — the close row still has the totals).
 fn first(seen: &mut Vec<u64>, conn: ConnId) -> bool {
@@ -546,15 +551,15 @@ fn pending_in_listener(k: Kind) -> u32 {
 /// that listener.  A refusal is audited; nothing is returned on it.
 pub fn kept_read_allowed(k: Kind) -> Result<(), i32> {
     if agent_origin() {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_AGENT);
+        refused(k, WHY_AGENT);
         return Err(EPERM);
     }
     if !super::sandbox::check_or_audit(super::sandbox::Capability::MedStream, kept_resource(k)) {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_CAPABILITY);
+        refused(k, WHY_CAPABILITY);
         return Err(EPERM);
     }
     if !enabled(k) {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_DISABLED);
+        refused(k, WHY_DISABLED);
         return Err(EPERM);
     }
     Ok(())
@@ -606,20 +611,20 @@ pub fn script_store_access(path: &str, rows: Option<usize>) -> bool {
 
 pub fn open(k: Kind) -> Result<(), i32> {
     if agent_origin() {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_AGENT);
+        refused(k, WHY_AGENT);
         return Err(EPERM);
     }
     if !super::sandbox::check_or_audit(super::sandbox::Capability::MedStream, resource(k, Ev::Open))
     {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_CAPABILITY);
+        refused(k, WHY_CAPABILITY);
         return Err(EPERM);
     }
     if !enabled(k) {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_DISABLED);
+        refused(k, WHY_DISABLED);
         return Err(EPERM);
     }
     if !listener_running(k) {
-        row(k, Ev::Refused, AuditResult::Denied, WHY_NOT_RUNNING);
+        refused(k, WHY_NOT_RUNNING);
         return Err(ENODEV);
     }
     {
@@ -627,7 +632,7 @@ pub fn open(k: Kind) -> Result<(), i32> {
         let ch = &mut c[k.idx()];
         if ch.attached {
             drop(c);
-            row(k, Ev::Refused, AuditResult::Denied, WHY_BUSY);
+            refused(k, WHY_BUSY);
             return Err(EBUSY);
         }
         ch.attached = true;

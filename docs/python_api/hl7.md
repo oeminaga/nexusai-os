@@ -126,10 +126,16 @@ Asks a hospital's HL7 v2 server for patients (IHE PDQ query, mutual TLS).
   for is refused whole. Names are not compared: check them yourself.
 - **Returns** `(patients, more)`: a list of dicts like `parse()["patient"]`
   (16 at most), and `True` when the server has more.
-- **Raises** `OSError` (EPERM) when remote reading is off and always for an
-  agent-started script, `OSError` (ENODEV) on an image without
+- **Needs** a signed app with the capability `records-search` that an Admin
+  approved for this server (`medical app allow <app> search server=<name>`,
+  `docs/development/app-medical-access.md`). At most 60 calls an hour, together
+  with `fhir.remote_*`.
+- **Raises** `OSError` (EPERM) without that, when remote reading is off, and
+  always at the Python prompt and for whatever the agent started; its second
+  argument says what is missing. `OSError` (ENODEV) on an image without
   `medical-remote`, `ValueError(reason)` otherwise.
 
-Setting up the server: `docs/development/medical-remote.md`.
+These are patient data: never print, log or save them. Setting up the server:
+`docs/development/medical-remote.md`.
 
 Guide with runnable examples: `docs/development/medical-listeners.md`.

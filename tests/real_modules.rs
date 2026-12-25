@@ -485,6 +485,9 @@ mod kernel {
         pub fn audit_stamp() -> u64 {
             0
         }
+        pub fn monotonic_ms() -> u64 {
+            monotonic_secs() * 1_000
+        }
         /// Host monotonic seconds (TIME's C-TIME monotonic source).
         pub fn monotonic_secs() -> u64 {
             use std::sync::OnceLock;
@@ -971,13 +974,13 @@ mod audit_persist_real_tests {
         assert!(audit::AUDIT_LOG.verify_chain().is_ok());
     }
 
-    /// The pressure rule: drain regardless of idle/typing gates once the
-    /// persist queue is half full, so a burst cannot overflow it.
+    /// The pressure rule: drain regardless of idle/typing gates once a
+    /// few rows wait, so a power cut loses little and a burst cannot overflow it.
     #[test]
-    fn persist_pressure_starts_at_half_the_queue() {
-        assert!(!audit::persist_pressure(audit::PENDING_CAP / 2 - 1));
-        assert!(audit::persist_pressure(audit::PENDING_CAP / 2));
-        assert!(audit::persist_pressure(audit::PENDING_CAP));
+    fn persist_pressure_starts_long_before_the_queue_is_full() {
+        assert!(!audit::persist_pressure(audit::FLUSH_AT - 1));
+        assert!(audit::persist_pressure(audit::FLUSH_AT));
+        const { assert!(audit::FLUSH_AT * 8 < audit::PENDING_CAP) };
     }
 
     #[test]
@@ -985,8 +988,7 @@ mod audit_persist_real_tests {
         let _fs = fs::serial();
         fs::reset();
         audit::init_persist();
-        // Other tests log concurrently into the 32-slot pending queue; retry
-        // so a transient overflow cannot fake a failure.
+        // Other tests log concurrently; retry, one flush writes 64 rows only.
         for _attempt in 0..5 {
             audit::flush_pending(64);
             audit::audit_log(
@@ -1004,19 +1006,25 @@ mod audit_persist_real_tests {
             let n = entry.serialize_for_chain(crate::kernel::wallclock::audit_stamp(), &mut expect);
             audit::flush_pending(64);
             let chain = fs::get("/var/log/audit.chain").expect("chain file written");
-            if records(&chain).iter().any(|r| r[..] == expect[..n]) {
+            // All but the link: this process begins a chain file per test, the
+            // ring goes on.
+            let same =
+                |r: &[u8]| r.len() == n && r[..14] == expect[..14] && r[46..] == expect[46..n];
+            if records(&chain).iter().any(|r| same(r)) {
                 return;
             }
         }
         panic!("ci_persist_probe never reached /var/log/audit.chain");
     }
 
+    /// A refused write loses nothing: the row waits and is written later
+    /// (2026-12-24; it was dropped and broke the saved chain before).
     #[test]
-    fn failed_append_is_counted_as_a_visible_gap() {
+    fn a_row_waits_while_the_file_cannot_be_written() {
         let _fs = fs::serial();
         fs::reset();
         audit::init_persist();
-        audit::flush_pending(64);
+        audit::flush_pending(audit::PENDING_CAP);
         let before = audit::persist_dropped_count();
         fs::set_append_failure(true);
         audit::audit_log(
@@ -1027,11 +1035,14 @@ mod audit_persist_real_tests {
             1,
         );
         audit::flush_pending(64);
+        assert!(audit::pending_rows() > 0, "still waiting, and visible");
         fs::set_append_failure(false);
-        assert!(
-            audit::persist_dropped_count() > before,
-            "a failed append must be counted, not hidden"
-        );
+        audit::flush_pending(audit::PENDING_CAP);
+        assert_eq!(audit::persist_dropped_count(), before);
+        let chain = fs::get("/var/log/audit.chain").expect("chain file written");
+        let name = b"ci_persist_gap_probe";
+        assert!(chain.windows(name.len()).any(|w| w == name));
+        assert!(audit::verify_persisted().chain_ok);
     }
 
     // LOG-003 (2026-10-23): the on-device persisted-chain verifier used by

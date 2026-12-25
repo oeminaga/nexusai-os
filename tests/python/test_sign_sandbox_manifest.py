@@ -104,7 +104,8 @@ class SignSandboxManifestTests(unittest.TestCase):
         enum = {re.sub(r"(?<!^)(?=[A-Z])", "-", n).lower(): int(v)
                 for n, v in re.findall(r"^    ([A-Z]\w*) = (\d+),$", body, re.M)}
         self.assertEqual(sign_sandbox_manifest.CAPS, enum)
-        for name, bit in (("records-ask", 14), ("results-send", 15), ("results-unattended", 16)):
+        for name, bit in (("records-ask", 14), ("results-send", 15), ("results-unattended", 16),
+                          ("records-search", 17)):
             self.assertEqual(enum.get(name), bit)
 
     def test_unknown_cap_and_zero_script_id_are_refused(self) -> None:

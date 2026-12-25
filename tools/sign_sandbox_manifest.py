@@ -91,6 +91,9 @@ CAPS = {
     "records-ask": 14,
     "results-send": 15,
     "results-unattended": 16,
+    # 2026-12-24: raw records of a hospital's server (`fhir.remote_*`,
+    # `hl7.remote_patients`), not part of `records-ask`.
+    "records-search": 17,
 }
 
 

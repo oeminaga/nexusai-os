@@ -16,7 +16,7 @@ Boot 1 stages a throwaway trust anchor (made per run, never committed), the
 apps and their manifests; without an anchor nothing signed runs.  Boot 2 has
 the anchor and drives every case.  Boot 3: still runs,
 approvals are kept, and an old signed version put back runs without one.  Boot
-4: a volume whose list of approvals is cut short.  Needs a `fault-injection`
+4: a volume whose list of approvals and hourly counts are cut short.  Needs a `fault-injection`
 build with `medical-send` and `lab-no-mfa`.
 """
 import os
@@ -219,6 +219,9 @@ def run(kernel, log, cpu_args):
     with QemuConsole(_argv(kernel, cpu_args, damaged), log + ".damaged") as con:
         con.boot(timeout=300)
         _approvals_damaged(con, failed)
+    with QemuConsole(_argv(kernel, cpu_args, damaged), log + ".damaged2") as con:
+        con.boot(timeout=300)
+        _used_up(con, failed, "damaged counts, after a restart")
     assert not failed, "\n" + "\n".join(failed)
 
 
@@ -552,6 +555,8 @@ def _damaged_volume(state):
         os.makedirs(os.path.join(td, "etc/agentic/medical"))
         with open(os.path.join(td, "etc/agentic/medical/apps.conf"), "w") as fh:
             fh.write(f"nxapps 1\nallow agent send ehr-main {'00' * 32} {'a1' * 32}\nen")
+        with open(os.path.join(td, "etc/agentic/medical/limits.db"), "w") as fh:
+            fh.write("nxlimits 1\nat -\ncalls agent send 1\nen")
         if os.path.exists(image):
             os.remove(image)
         subprocess.run([sys.executable, os.path.join(REPO, "tools/stage_nexusai_fs_image.py"), "--image", image,
@@ -559,6 +564,11 @@ def _damaged_volume(state):
                         "--fs-key-persistence-strategy", "provisioned-hmac", "--fs-key-seed",
                         os.path.join(state, "fs_key_seed.bin")], check=True, cwd=REPO)
     return image
+
+
+def _used_up(con, failed, name):
+    _want(failed, name, con.run("medical ask Last potassium of patient=p1?", SLOW),
+          "agent: too often: at most 60 per hour", absent=("reading the records",))
 
 
 def _approvals_damaged(con, failed):
@@ -577,3 +587,16 @@ def _approvals_damaged(con, failed):
     _app(con, failed, "after reset", "list", "medical app: 0 approval(s)")
     _app(con, failed, "allow after reset", f"allow agent send {MAIN} {ADMIN}", f"medical app: approved: agent send {MAIN}")
     _want(failed, "gate after reset", con.run(ask, 60), GATE + "pass user=0x80000000")
+    # The counts were cut short too, so a call that counts is refused, also for
+    # an approval given since.  The server is never reached.
+    con.run(f"medical remote add fhir ehr https://10.0.2.2:9/fhir/r4 client=lab ca={'a1' * 32} {ADMIN}", SLOW)
+    con.run(f"medical remote key {ADMIN}", SLOW)
+    con.run(f"medical remote on {ADMIN}", SLOW)
+    _app(con, failed, "allow a question", f"allow agent ask server=ehr {ADMIN}", "medical app: approved: agent ask")
+    _used_up(con, failed, "damaged counts, a call")
+    # One note (in the log only, console notices
+    # are off) and one audit row.
+    con.run("audit verify", SLOW)  # writes the queue out
+    rows = ("python -c print('ROWS', *[open('/var/log/' + f, 'rb').read().count(w) for f, w in "
+            "(('console.log', b'saved hourly ' + b'counts unreadable'), ('audit.chain', b'app/' + b'limits-unreadable'))])")
+    _want(failed, "damaged counts", con.run(rows, 60), "ROWS 1 1")

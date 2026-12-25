@@ -22,14 +22,17 @@ use super::med_ask::{self, Doubt, Facts};
 use super::med_link;
 use super::med_remote::{self, Stored, Unread};
 use super::med_remote_svc;
-use super::refusals::{Kind, Refusal, Refusals, Row};
+use super::refusals::Refusal;
 use super::sandbox::capability::{self, ScriptId, NO_SCRIPT};
 use super::{fs, wallclock};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
 
 const PATH: &str = "/etc/agentic/medical/apps.conf";
+/// Kernel-only, reads too (`fs_write_policy::KERNEL_ONLY_PATHS`).
+const LIMITS_PATH: &str = "/etc/agentic/medical/limits.db";
 
 struct State {
     ledger: Ledger,
@@ -41,8 +44,17 @@ static STATE: Mutex<State> = Mutex::new(State {
     stored: Stored::Good,
 });
 
-/// RAM only, but over all runs of an app.
-static RATE: Mutex<Rate> = Mutex::new(Rate::new());
+/// The hourly counts, over all runs of an app and over a restart.
+struct Limits {
+    rate: Rate,
+    /// The volume did not mount: what was counted is not known.
+    unmounted: bool,
+}
+
+static LIMITS: Mutex<Limits> = Mutex::new(Limits {
+    rate: Rate::new(),
+    unmounted: false,
+});
 
 #[must_use]
 pub fn unread_text(u: Unread) -> &'static str {
@@ -90,6 +102,130 @@ pub fn boot_restore() -> Option<&'static str> {
         Stored::Unmounted => Some("medical app: the file system did not mount; no app is approved"),
         Stored::Unreadable => Some("medical app: saved approvals unreadable; no app is approved"),
     }
+}
+
+/// The hourly counts of before the restart, after the wall clock was read from
+/// the RTC.  A file that does not read uses every limit up for an hour, and a
+/// new file that says so takes its place.
+pub fn limits_restore() -> Option<&'static str> {
+    let now = wallclock::monotonic_ms();
+    let file = med_link::read_stored(LIMITS_PATH, rules::LIMITS_MAX).and_then(|raw| {
+        raw.map(|b| {
+            let text = core::str::from_utf8(&b).map_err(|_| ())?;
+            Rate::parse(text, now, wall_at(now)).map_err(|_| ())
+        })
+        .transpose()
+    });
+    let (stored, rate) = med_link::at_boot(LIMITS_PATH, file);
+    let mut rate = rate.unwrap_or_default();
+    if stored == Stored::Unreadable {
+        rate = Rate::used_up(now);
+        // If this fails the old file stays; `limits_tick` tries again.
+        if let Some(saved) = save_limits(&rate, now) {
+            rate = saved;
+        }
+        limits_row("app/limits-unreadable");
+    }
+    *LIMITS.lock() = Limits {
+        rate,
+        unmounted: stored == Stored::Unmounted,
+    };
+    (stored == Stored::Unreadable).then_some(
+        "medical app: saved hourly counts unreadable; for one hour no app and not the agent may ask, search or send",
+    )
+}
+
+fn wall_at(mono_ms: u64) -> Option<u64> {
+    wallclock::anchor().map(|a| a.unix_ms_at(mono_ms))
+}
+
+/// TEST ONLY (`fault inject med-app-count-fail|ok`): the counts do not write.
+#[cfg(feature = "fault-injection")]
+pub static FAIL_COUNT: AtomicBool = AtomicBool::new(false);
+
+fn limits_row(what: &'static str) {
+    audit_log(0, AuditAction::MedStream, what, AuditResult::Failure, 0);
+}
+
+/// `rate` as it is in the file now; `None` = it is not there.  EFS2 has no
+/// lock, so never off core 0.
+fn save_limits(rate: &Rate, now: u64) -> Option<Rate> {
+    #[cfg(feature = "fault-injection")]
+    if FAIL_COUNT.load(Ordering::Relaxed) {
+        return None;
+    }
+    if !super::svc::on_core0() {
+        return None;
+    }
+    let mut rate = rate.clone();
+    let text = rate.file(now, wall_at(now));
+    med_link::make_dirs();
+    fs::upsert_file_path(LIMITS_PATH, text.as_bytes()).ok()?;
+    UNSAVED.store(false, Ordering::Relaxed);
+    Some(rate)
+}
+
+/// The last save between calls failed and has its row.
+static UNSAVED: AtomicBool = AtomicBool::new(false);
+
+/// Save between calls; one row for any number of failures in a row.
+fn save_again(rate: &Rate, now: u64) -> bool {
+    let saved = save_limits(rate, now);
+    let ok = saved.is_some();
+    if let Some(rate) = saved {
+        LIMITS.lock().rate = rate;
+    }
+    if !UNSAVED.swap(!ok, Ordering::Relaxed) && !ok {
+        limits_row("app/limits-unsaved");
+    }
+    ok
+}
+
+/// The volume did not mount: no count can be saved before a restart.
+pub fn limits_unmounted() -> bool {
+    LIMITS.lock().unmounted
+}
+
+/// The running clock was set, by the operator, a script, an agent job or NTP
+/// (`time_service::set_rtc`).  May the RTC follow?  `false` = the saved ages do
+/// not go with the new time yet: a restart would make every call old.  Off
+/// core 0 nothing is saved; [`limits_tick`] does it.
+pub fn clock_set() -> bool {
+    let now = wallclock::monotonic_ms();
+    let Some(wall) = wall_at(now) else {
+        return true;
+    };
+    let rate = {
+        let l = LIMITS.lock();
+        if l.unmounted {
+            // The counts on that volume are not known.
+            return false;
+        }
+        if !l.rate.clock_set(now, wall) {
+            return true;
+        }
+        l.rate.clone()
+    };
+    super::svc::on_core0() && save_again(&rate, now)
+}
+
+/// From the service pump, where files may be written (main loop, window loop,
+/// between the steps of a script): `Rate::due`, and an RTC that waits.
+pub fn limits_tick() {
+    const LOOK_MS: u64 = 1_000;
+    const RETRY_MS: u64 = 10_000;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = wallclock::monotonic_ms();
+    if now < NEXT.load(Ordering::Relaxed) {
+        return;
+    }
+    let due = {
+        let l = LIMITS.lock();
+        (!l.unmounted && l.rate.due(now, wall_at(now))).then(|| l.rate.clone())
+    };
+    let saved = due.is_none_or(|rate| save_again(&rate, now));
+    let ok = super::time_service::retry_rtc() && saved;
+    NEXT.store(now + if ok { LOOK_MS } else { RETRY_MS }, Ordering::Relaxed);
 }
 
 /// TEST ONLY (`fault inject med-app-save-fail|ok`): the list does not write.
@@ -163,7 +299,7 @@ pub fn reset() -> Result<(), &'static str> {
 #[must_use]
 pub fn entry_text(right: Right, server: &str) -> Option<String> {
     match right {
-        Right::Ask => med_remote_svc::servers()
+        Right::Ask | Right::Search => med_remote_svc::servers()
             .iter()
             .find(|s| s.name == server)
             .map(med_remote::render_server),
@@ -178,12 +314,27 @@ pub fn entry_text(right: Right, server: &str) -> Option<String> {
 
 #[must_use]
 pub fn entry(right: Right, server: &str) -> [u8; 32] {
+    // The server lists are empty then, which must not look like a removal.
+    if !entries_read(right) {
+        return rules::UNREAD_ENTRY;
+    }
     entry_text(right, server).map_or(rules::NO_ENTRY, |t| sha256(t.as_bytes()))
+}
+
+fn entries_read(right: Right) -> bool {
+    let stored = match right {
+        Right::Ask | Right::Search => med_remote_svc::stored().0,
+        #[cfg(feature = "medical-send")]
+        Right::Send | Right::Unattended => super::med_send_svc::stored().0,
+        #[cfg(not(feature = "medical-send"))]
+        Right::Send | Right::Unattended => Stored::Good,
+    };
+    stored == Stored::Good
 }
 
 fn is_on(right: Right) -> bool {
     match right {
-        Right::Ask => med_remote_svc::is_on(),
+        Right::Ask | Right::Search => med_remote_svc::is_on(),
         #[cfg(feature = "medical-send")]
         Right::Send | Right::Unattended => super::med_send_svc::conf().on,
         #[cfg(not(feature = "medical-send"))]
@@ -200,6 +351,8 @@ pub struct Pass {
     right: Right,
     server: String,
     script: ScriptId,
+    /// The name the hour's count belongs to.
+    app: String,
     /// [`row_hash`] for the audit rows of this call.
     hash: u32,
 }
@@ -484,6 +637,7 @@ fn look(right: Right, server: &str) -> Result<Pass, Refused> {
             right,
             server: String::from(server),
             script,
+            app: app.map_or_else(|| rules::AGENT.into(), |r| r.name),
             hash: row_hash(&digest, right, server),
         }),
         (r, script) => {
@@ -539,10 +693,8 @@ pub fn caller_name() -> String {
 /// Count this call against the hour's limit.  Once per call, before anything
 /// is asked of a server.
 pub fn count(pass: Pass) -> Result<Counted, No> {
-    let r = RATE
-        .lock()
-        .take(pass.script, pass.right, wallclock::monotonic_ms());
-    match r {
+    let now = wallclock::monotonic_ms();
+    match take_and_save(&pass.app, pass.right, now) {
         Ok(()) => Ok(Counted(pass)),
         Err(no) => {
             refused(pass.user, no, pass.hash);
@@ -551,71 +703,45 @@ pub fn count(pass: Pass) -> Result<Counted, No> {
     }
 }
 
+/// A call counts only once it is saved: one that a restart forgets would be a
+/// new allowance.  Runs where [`note_refusal`] does: file writes are legal.
+fn take_and_save(app: &str, right: Right, now: u64) -> Result<(), No> {
+    let mut next = {
+        let l = LIMITS.lock();
+        if l.unmounted {
+            return Err(No::Uncounted);
+        }
+        l.rate.clone()
+    };
+    next.take(app, right, now)?;
+    let saved = save_limits(&next, now).ok_or(No::Uncounted)?;
+    LIMITS.lock().rate = saved;
+    Ok(())
+}
+
 fn refused(user: u32, no: No, hash: u32) {
     let (what, again) = no.rows();
     note_refusal(Refusal {
         user,
         script: capability::current_script(),
-        kind: Kind::Medical,
+        action: AuditAction::MedStream,
         what,
         again,
         hash,
     });
 }
 
-static REFUSALS: Mutex<Refusals> = Mutex::new(Refusals::new());
-
-fn refusal_row(r: Row) {
-    let action = match r.kind {
-        Kind::Medical => AuditAction::MedStream,
-        Kind::Capability => AuditAction::CapabilityDeny,
-    };
-    audit_log(r.user, action, r.what, AuditResult::Denied, r.n);
-}
-
 /// The audit row of a refused call, or its place in the count of equal ones
-/// (`refusals`).  A script may call in a loop, and nothing drains the queues
-/// while it runs: 32 rows later the persisted chain had lost one for good.  Runs
-/// in the console dispatcher, also below a script, never from a pump: file
-/// writes are legal.  The row of a first refusal is in the file when this
-/// returns: a power cut must not lose who was refused what.  There are few of
-/// them (`refusals::HASHES`), and a call that is only counted writes nothing, or
-/// the loop would drain the rows of others too.
-pub fn note_refusal(r: Refusal) {
-    let mut rows = Vec::new();
-    let mut table = REFUSALS.lock();
-    table.note(r, wallclock::monotonic_ms(), &mut |row| rows.push(row));
-    drop(table);
-    let (wrote, first) = (!rows.is_empty(), rows.iter().any(|row| row.first));
-    rows.into_iter().for_each(refusal_row);
-    if first {
+/// (`refusal_svc`).  Runs in the console dispatcher, also below a script, never
+/// from a pump: file writes are legal.  The row of a first refusal is in the file
+/// when this returns: a power cut must not lose who was refused what.  There are
+/// few of them (`refusals::TARGETS`, then one a minute), and a call that is only counted writes
+/// nothing, or the loop would drain the rows of others too.
+pub fn note_refusal(r: Refusal<AuditAction>) {
+    if super::refusal_svc::note(r) {
         super::audit::flush_pending(super::audit::PENDING_CAP);
-    }
-    if wrote {
-        super::audit::flush_if_pressured();
         super::logging::flush_if_pressured();
     }
-}
-
-/// From the service pump: writes counts that are a minute old.  Queues only.
-pub fn refusals_tick() {
-    let Some(mut table) = REFUSALS.try_lock() else {
-        return;
-    };
-    // Empty on nearly every call, and then without a heap allocation.
-    let mut rows = Vec::new();
-    table.tick(wallclock::monotonic_ms(), &mut |row| rows.push(row));
-    drop(table);
-    rows.into_iter().for_each(refusal_row);
-}
-
-/// A script has ended: writes every count.  Queues only.
-pub fn refusals_end() {
-    let mut rows = Vec::new();
-    let mut table = REFUSALS.lock();
-    table.end(&mut |row| rows.push(row));
-    drop(table);
-    rows.into_iter().for_each(refusal_row);
 }
 
 /// What to tell the caller of [`gate`] or [`count`]: the reason and the next

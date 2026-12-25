@@ -915,7 +915,7 @@ controls:
     iec_81001_5_1: ["5.4.6"]
     fda_premarket: ["VI.F"]
   implementation: |
-    `src/kernel/audit.rs` — each AuditEntry carries the full SHA-256 of its predecessor, appends are serialised, `verify_chain()` walks the retained RAM chain, and entries are appended to /var/log/audit.chain.
+    `src/kernel/audit.rs` — each AuditEntry carries the full SHA-256 of its predecessor, appends are serialised, `verify_chain()` walks the retained RAM chain, and entries are appended to /var/log/audit.chain. In the file each row is linked to the row before it in the file, set when it is written. `src/kernel/refusals.rs`, `src/kernel/refusal_svc.rs` — repeated refusals of a script are the first rows (32 different targets per user, script and reason, then one a minute), a count, and how many different targets have no row (a lower bound, at most 1024).
   test_procedure: |
     1. Tamper with one entry in mid-stream → hash chain verification must detect.
     2. Verify offsite store has continuous coverage.
@@ -927,8 +927,8 @@ controls:
   customer_inheritable: true
   current_state:
     status: partial
-    notes: "Partial since 2026-10-23 only for offsite shipping (audit-logging-observability-06) and the RK3588 zero-seed first-link order (audit-logging-observability-v01). CLOSED 2026-10-23 (audit-logging-observability-12/v05): verify_chain() is wired into production — the `audit verify` CLI verb re-verifies both the in-RAM ring and the persisted /var/log/audit.chain segment against the seed sidecar (audit::verify_persisted), and every boot emits a persisted persisted-chain-verify security event with the verdict (audit::log_boot_chain_verdict, called after logging::finish_boot_phase). Evidence: make test-log-storage. 2026-11-26 (EFS2 N-2): a boot that formats an existing EFS2 volume after a failed mount (which loses the persisted chain) is no longer silent — unconditional UART line, `fs` shows FS mount= (superseded the same day: such a boot no longer formats at all, see below; the DataDelete row it wrote no longer exists); the log-wrap checkpoint is parents-first and a cut right after its opening superblock recovers the previous generation (host tests in tests/kernel_unit_tests.rs kernel_fs_backend_tests). The chain break itself is not prevented. 2026-11-26 (owner decision 2): a failed mount of an EXISTING volume no longer formats it at all — the boot degrades to the in-RAM store (PERSISTENCE OFF line, `FS mount=DEGRADED`, `svc status`, a prompt reminder, ConfigChange fs/persistence_off:existing_volume_not_mounted_not_formatted in the RAM-only chain, OTA delivery refused) and the persisted chain stays on the untouched volume until the operator runs `format fs CONFIRM` at the local console (host tests fs_failed_mount_of_an_existing_volume_never_formats, fs_sd_failed_mount_degrades). A volume whose superblock magic is destroyed still looks blank and is formatted (efs2-review M-1). 2026-11-27 (degraded-review I-1): when the operator resolves a degraded boot with `format fs CONFIRM`, the boot directories are re-created, the persisted chain restarts on the new volume (audit::restart_persist_after_volume_format) and its FIRST rows are DataDelete fs/existing_volume_formatted_by_operator_after_failed_mount:prior_audit_chain_not_readable (data_hash = report bits<<16 | stage<<8 | error) and ConfigChange fs/persistence_off_session_ended:ram_audit_rows_lost (counts), flushed at once with a console warning when they do not land; reboot REQUIRED afterwards (prompt + display). m-2: the mount report is acknowledged only when the audit queue drained with no drop. On provisioned-hmac builds a non-blank region under another key degrades (foreign-or-rekeyed) instead of formatting; a failed SD medium is persistence OFF (medium-unavailable). Evidence: QEMU make test-efs2-migration boots 3/3b/4 (degraded power-off hashed after QEMU exit, the rows read back from audit.chain at boot 4), host tests fs_degraded_format_keeps_a_confined_region_and_a_failed_medium_is_off, fs_failed_mount_of_an_existing_volume_never_formats, persistence_policy_tests. Not board-verified. 2026-11-27 (fs salvage, PRODUCTION_READINESS blocker 9): a degraded boot whose mount failed at log-replay (a lost record in the middle of the log) or migration can open the COMMITTED PREFIX as a separate read-only instance at the local console (`fs salvage status|mount CONFIRM|ls|cat|copy|off`) instead of formatting; the global FS stays the RAM store, so SFTP/Python/agents and every kernel config or security load never read the (possibly older) prefix; nothing is written to the device, this chain keeps going to the RAM store, records after the hole are counted and never merged, extent-backed files read as errors (no per-sector tag); each verb writes one row (DataRead fs/salvage_scan_of_unmounted_volume, fs/salvage_list_dir_of_unmounted_volume, fs/salvage_read_file_of_unmounted_volume; ConfigChange fs/salvage_mount_read_only_committed_prefix, fs/salvage_unmounted; DataWrite fs/salvage_copy_into_ram_store; data_hash = stage<<24 | counts, ids and counts only). Fix round 1 (2026-11-27): salvaged names and bytes are printed untee'd and `fs salvage` lines are kept out of the command history (the per-command row hashes as 0), so neither reaches /var/log; /etc, /ota, /var/lib, /var/log are never read out of a view. Evidence: host tests tests/efs2_salvage_tests.rs (zero device writes; live config still read while mounted; unreadable slot; secret-tree rule), QEMU tools/qemu_harness/scenarios/efs2_salvage.py (SSH refusal end to end; console.log, history and audit chain grepped for a distinctive name and body). Not board-verified."
-    references: ["src/kernel/audit.rs", "tests/kernel_unit_tests.rs", "tools/qemu_harness/scenarios/log_storage.py"]
+    notes: "Partial since 2026-10-23 only for offsite shipping (audit-logging-observability-06) and the RK3588 zero-seed first-link order (audit-logging-observability-v01). CLOSED 2026-10-23 (audit-logging-observability-12/v05): verify_chain() is wired into production — the `audit verify` CLI verb re-verifies both the in-RAM ring and the persisted /var/log/audit.chain segment against the seed sidecar (audit::verify_persisted), and every boot emits a persisted persisted-chain-verify security event with the verdict (audit::log_boot_chain_verdict, called after logging::finish_boot_phase). Evidence: make test-log-storage. 2026-11-26 (EFS2 N-2): a boot that formats an existing EFS2 volume after a failed mount (which loses the persisted chain) is no longer silent — unconditional UART line, `fs` shows FS mount= (superseded the same day: such a boot no longer formats at all, see below; the DataDelete row it wrote no longer exists); the log-wrap checkpoint is parents-first and a cut right after its opening superblock recovers the previous generation (host tests in tests/kernel_unit_tests.rs kernel_fs_backend_tests). The chain break itself is not prevented. 2026-11-26 (owner decision 2): a failed mount of an EXISTING volume no longer formats it at all — the boot degrades to the in-RAM store (PERSISTENCE OFF line, `FS mount=DEGRADED`, `svc status`, a prompt reminder, ConfigChange fs/persistence_off:existing_volume_not_mounted_not_formatted in the RAM-only chain, OTA delivery refused) and the persisted chain stays on the untouched volume until the operator runs `format fs CONFIRM` at the local console (host tests fs_failed_mount_of_an_existing_volume_never_formats, fs_sd_failed_mount_degrades). A volume whose superblock magic is destroyed still looks blank and is formatted (efs2-review M-1). 2026-11-27 (degraded-review I-1): when the operator resolves a degraded boot with `format fs CONFIRM`, the boot directories are re-created, the persisted chain restarts on the new volume (audit::restart_persist_after_volume_format) and its FIRST rows are DataDelete fs/existing_volume_formatted_by_operator_after_failed_mount:prior_audit_chain_not_readable (data_hash = report bits<<16 | stage<<8 | error) and ConfigChange fs/persistence_off_session_ended:ram_audit_rows_lost (counts), flushed at once with a console warning when they do not land; reboot REQUIRED afterwards (prompt + display). m-2: the mount report is acknowledged only when the audit queue drained with no drop. On provisioned-hmac builds a non-blank region under another key degrades (foreign-or-rekeyed) instead of formatting; a failed SD medium is persistence OFF (medium-unavailable). Evidence: QEMU make test-efs2-migration boots 3/3b/4 (degraded power-off hashed after QEMU exit, the rows read back from audit.chain at boot 4), host tests fs_degraded_format_keeps_a_confined_region_and_a_failed_medium_is_off, fs_failed_mount_of_an_existing_volume_never_formats, persistence_policy_tests. Not board-verified. 2026-11-27 (fs salvage, PRODUCTION_READINESS blocker 9): a degraded boot whose mount failed at log-replay (a lost record in the middle of the log) or migration can open the COMMITTED PREFIX as a separate read-only instance at the local console (`fs salvage status|mount CONFIRM|ls|cat|copy|off`) instead of formatting; the global FS stays the RAM store, so SFTP/Python/agents and every kernel config or security load never read the (possibly older) prefix; nothing is written to the device, this chain keeps going to the RAM store, records after the hole are counted and never merged, extent-backed files read as errors (no per-sector tag); each verb writes one row (DataRead fs/salvage_scan_of_unmounted_volume, fs/salvage_list_dir_of_unmounted_volume, fs/salvage_read_file_of_unmounted_volume; ConfigChange fs/salvage_mount_read_only_committed_prefix, fs/salvage_unmounted; DataWrite fs/salvage_copy_into_ram_store; data_hash = stage<<24 | counts, ids and counts only). Fix round 1 (2026-11-27): salvaged names and bytes are printed untee'd and `fs salvage` lines are kept out of the command history (the per-command row hashes as 0), so neither reaches /var/log; /etc, /ota, /var/lib, /var/log are never read out of a view. Evidence: host tests tests/efs2_salvage_tests.rs (zero device writes; live config still read while mounted; unreadable slot; secret-tree rule), QEMU tools/qemu_harness/scenarios/efs2_salvage.py (SSH refusal end to end; console.log, history and audit chain grepped for a distinctive name and body). Not board-verified. 2026-12-24 (audit queue): the queue to the medium held 32 copied rows with links made at log time, so a script that was refused in a loop or read many files lost rows and left a break. Now the retained RAM log (4096 rows) is the queue, the file's links are set at write time, a failed append keeps its row, and rows lost all the same are one row audit/rows-lost with their number in the place of the gap; verify_persisted is unchanged and still finds a removed or altered row. Every allowed file read or write of a script keeps a row of its own; repeated refusals are the first rows and a count; which targets came after the first 32 of a reason is known by number only. A rotation inside a batch no longer leaves the seed sidecar behind (a power cut then read as MISMATCH): it is written before the rename and after the first row of the new file, and the files after every single commit of a rotation verify. A planned reboot or shutdown writes what waits, for five seconds at most; a panic or watchdog reset does not wait. Evidence: tests/audit_queue_tests.rs and tests/real_modules.rs; QEMU scenario tools/qemu_harness/scenarios/audit_queue.py (make test-audit-queue) written, not run yet. When the sidecar cannot be written the file rotates all the same at 512 KiB, one row audit/seed-not-written per outage says so, and an old sidecar is removed. Without a readable sidecar the verdict is NOT ANCHORED (the links hold, but altered or missing last rows would not show), never OK; a readable one that names no row stays MISMATCH. Limits: a medium that takes no rows loses the oldest beyond 4096; the file keeps two generations of 256 KiB."
+    references: ["src/kernel/audit.rs", "src/kernel/refusals.rs", "tests/audit_queue_tests.rs", "tests/kernel_unit_tests.rs", "tools/qemu_harness/scenarios/log_storage.py", "tools/qemu_harness/scenarios/audit_queue.py"]
   remediation:
     sub_project: SP-2
     target_quarter: 2026-Q3
@@ -1346,7 +1346,7 @@ controls:
     disabled, or when the user is removed or their credentials are reset. USB_EXPORT=35
     audit rows (plus audit.log events) for export, unexport, settings, session start /
     denial / end, and one object_read per object per session written before its first
-    byte. Residual: the USB device-mode transport (Type-C role switch, DWC3 gadget, plan 3) is
+    byte. The audit.log events name no file (kind, size, content SHA-256). Residual: the USB device-mode transport (Type-C role switch, DWC3 gadget, plan 3) is
     code-complete but board-unverified (gates G1-G3 pending, gadget behind NEXUSAI_USB_GADGET=1); the crypto module is
     not FIPS-validated; AE-2 key derivation is PBKDF2-HMAC-SHA1 (open compliance items in
     the spec).
@@ -2635,10 +2635,11 @@ controls:
     (1) every server is entered by an Admin together with the SHA-256 of its certificate
     or of its CA; there is no unpinned or permissive mode, the operator's revocation list
     comes first, and no other caller can reach a server through this entry;
-    (2) reading needs an Admin or Clinician sign-in at the local console, or a device
-    script with the MedStream capability while the switch is on; agent-origin commands and
-    scripts are refused. A signed app, and the agent outside a session, ask only with an
-    approval under AC-019. Otherwise the agent looks up in a session (2026-12-23, owner decision):
+    (2) reading needs an Admin or Clinician sign-in at the local console; agent-origin
+    commands are refused. A signed app reads raw records only with the approved right
+    `search`, and a signed app, and the agent outside a session, ask only with the approved
+    right `ask` (AC-019); no other script reads (2026-12-24, owner decision; before that any
+    script a person started could). Otherwise the agent looks up in a session (2026-12-23, owner decision):
     a second switch, off by default, set by an Admin; opened by a Clinician for 5 to 60
     minutes at the local console; on-device model only, no look-up while a remote model is
     active; only people the Clinician named; the device builds every look-up, the model has
@@ -2847,13 +2848,17 @@ controls:
   description: |
     Since 2026-12-24 a signed Python app, or the device's agent under the reserved name
     `agent`, can ask a hospital's records about a patient (over AC-016) and send readings
-    to an EHR (over AC-018). Rules:
+    to an EHR (over AC-018). A signed app can also read raw records of such a server. Rules:
     (1) an app needs a manifest signed with a key the device trusts that names the right
-    (`records-ask`, `results-send`, `results-unattended`); the signature covers every code
-    file of the app, and an unsigned or changed app has none of these rights;
+    (`records-ask`, `records-search`, `results-send`, `results-unattended`); the signature
+    covers every code file of the app, and an unsigned or changed app has none of these
+    rights;
     (2) in addition an Admin approves each right for one server at the local console;
     never an agent, a script or a remote user; a changed app or server entry ends the
-    approval; removing it also stops a running app;
+    approval; removing it also stops a running app. Raw records are a right of their own,
+    `search`, not included in the right to ask nor the other way round: nothing checks what
+    the app makes of them, which the command says before a typed `yes`. It cannot be approved
+    for the agent, and an app the agent started is refused;
     (3) a question names one patient by id, or by name and birth date; a word that is not
     understood refuses it; on-device model only; the answer is checked against the records
     and carries the time of its record; a question about another time, or for the highest
@@ -2868,12 +2873,30 @@ controls:
     marks the values as not verified, with a fixed note;
     (6) the agent never supplies patient, birth date, device or server itself. A step of a
     plan always opens the panel. An order typed as one line goes without a person only
-    with `send-unattended` and when the device finds no doubt. While the agent has an
+    with `send-unattended` and when the device finds no doubt. Values the same
+    server already accepted for the same patient, and values older than 15 minutes, are no
+    doubt: they are not sent, and their counts are printed and audited. A value that went to
+    another server or patient, or was in a send that was not confirmed, is a doubt.
+    While the agent has an
     approval, a line recognised as one about a patient is kept from history, logs, the chat
     and every other model, and commands that hand text to a model or the network refuse it;
-    (7) hourly limits; no automatic retry; audit rows with the app's number, a hash of the
-    server's name, counts and outcome, never a question, name, id or value; repeated equal
-    refusals of a script are counted in one row.
+    (7) hourly limits per app name (not script id), 60 questions, 30 sends and 60
+    raw look-ups (each page is one), counted apart, the agent with its own count. A call is saved as counted before it goes out and refused if it
+    cannot be saved. The counts outlast a restart in a file only the kernel reads and
+    writes. While the device runs the monotonic clock decides. Over a restart the wall
+    clock adds the time the device was off; if it is unset, earlier than the saved time or
+    more than 31 days later, only the saved age counts (saved with each call and every 10
+    minutes, so shorter starts without a clock do not count towards the hour). When the
+    clock is set forward, the RTC follows only once the ages are saved. A damaged file uses
+    up every limit for one hour. Not covered: an RTC changed while the device is off, and a
+    formatted volume. With the default file-system key of one start, a restart
+    loses the counts and all approvals together. No automatic retry; audit rows with the
+    app's number, a hash of the server's name, counts and outcome, never a question,
+    name, id or value; repeated refusals of a script are the first rows and counts;
+    (8) the event log has no name of a file: a file read from the home folder over USB is
+    a number, a kind and a size, and the CRC32 in its chained row confirms a known path (0
+    when the path names a patient). Files of the same kind and size cannot be told apart
+    without it, and it has no secret, so a guessed path can be tested against it.
   frameworks:
     soc2: [CC6.1, CC6.3, CC7.2]
     iso_27001: [A.5.15, A.5.18, A.8.3, A.8.15]
@@ -2884,15 +2907,17 @@ controls:
     src/kernel/app_code.rs, src/kernel/app_ids.rs, src/kernel/app_identity.rs (identity),
     src/kernel/med_app.rs, src/kernel/med_app_svc.rs, src/kernel/med_app_cli.rs (approvals),
     src/kernel/med_agent.rs, src/kernel/med_agent_svc.rs (questions),
+    src/kernel/med_py.rs, src/kernel/med_remote_svc.rs (raw look-ups),
     src/kernel/med_send_svc.rs, src/kernel/release_panel.rs, src/kernel/release_panel_ui.rs
     (sends), src/kernel/med_ask.rs, src/kernel/med_ask_svc.rs (agent),
-    src/kernel/private_line.rs (private lines), src/kernel/refusals.rs (counted refusals),
+    src/kernel/private_line.rs (private lines), src/kernel/refusals.rs, src/kernel/refusal_svc.rs (counted refusals),
     micropython_port/records.py, micropython_port/results.py, tools/py_app.py.
   test_procedure: |
     1. Host: `make test-py-app`, and the tests inside the modules above, run through
        tests/kernel_unit_tests.rs.
     2. QEMU: `make test-app-identity`, `make test-python-fresh`, `make test-app-records`,
-       `make test-app-results`, `make test-app-medical` (end to end). Test servers from this repository, made-up patients,
+       `make test-app-results`, `make test-app-medical` (end to end); raw look-ups in
+       `make test-medical-remote`. Test servers from this repository, made-up patients,
        scripted model replies, sends in test mode only.
     Not covered: a board, a real EHR, a real 11073 device, a real model behind
     `records.ask`, production mode.
@@ -2902,6 +2927,7 @@ controls:
     - "tools/qemu_harness/scenarios/app_records.py"
     - "tools/qemu_harness/scenarios/app_results.py"
     - "tools/qemu_harness/scenarios/app_medical.py"
+    - "tools/qemu_harness/scenarios/medical_remote.py"
     - "tools/qemu_harness/scenarios/python_fresh.py"
     - "docs/development/app-medical-access.md"
     - "docs/superpowers/specs/2026-12-24-app-medical-access-design.md"
@@ -2910,7 +2936,7 @@ controls:
   customer_inheritable: false
   current_state:
     status: partial
-    notes: "Built 2026-12-24; host and QEMU tests only. Never used with a real EHR, a real 11073 device or a board. Known limits: a question needs no sign-in; the serial console shows the agent's answers; the approvals do not cover `fhir.remote_*` and `hl7.remote_patients`, which an unsigned script that a person starts can use while `medical remote` is on (AC-016); the device cannot know who wears a sensor; a script can imitate the sign-in panel; a line is judged by its words alone: one with only a surname, or with a number that nothing marks as a patient's, is not recognised and goes to the normal chat, with its history and a selected remote model; a value that an earlier Python line put in a variable is not seen and can reach a remote model; chat turns and memory facts from before the approval, `memory set-phi`, text an app writes, files read by `rag build` and raw sockets are not covered; `vitals export` and reads from the USB drive (home scope) write the file's path to /var/log/audit.log, so no file may be named after a patient; a script that makes the sandbox refuse things in a loop, or that reads more than about 12 files in one run, can overflow the audit queue, and then rows are lost and the saved chain shows a break (older behaviour, a fix follows); a harmless line can be held back or become a patient search at the approved server; not every word for another time is known, so the time in the answer has to be read."
+    notes: "Built 2026-12-24; host and QEMU tests only. Never used with a real EHR, a real 11073 device or a board. Known limits: a question needs no sign-in; the serial console shows the agent's answers; an app with the right `search` gets raw records and answers itself for what it shows of them; the device cannot know who wears a sensor; a script can imitate the sign-in panel; a line is judged by its words alone: one with only a surname, or with a number that nothing marks as a patient's, is not recognised and goes to the normal chat, with its history and a selected remote model; a value that an earlier Python line put in a variable is not seen and can reach a remote model; chat turns and memory facts from before the approval, `memory set-phi`, text an app writes, files read by `rag build` and raw sockets are not covered; the event log /var/log/audit.log holds no file name a person chose (vitals export, USB exports and reads, cloud objects, SSH commands: kind, size, result, content SHA-256 or a number of the session), but a typed line with a file name (`rm /rec/<name>`) stands in the console history and names that `ls` or `rec list` print stand in the console log, so better no file is named after a patient; a harmless line can be held back or become a patient search at the approved server; not every word for another time is known, so the time in the answer has to be read."
     references: ["docs/development/app-medical-access.md", "docs/python_api/records.md", "docs/python_api/results.md"]
   remediation:
     sub_project: SP-4

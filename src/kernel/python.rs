@@ -437,16 +437,8 @@ pub(crate) mod mp_ffi {
     }
 
     fn sandbox_audit_violation(_path: &str, msg: &'static str) {
-        use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG};
-        AUDIT_LOG.log(AuditEntry {
-            timestamp: 0,
-            user_id: 0,
-            action: AuditAction::DataRead,
-            resource: msg,
-            result: AuditResult::Denied,
-            data_hash: 0,
-            prev_entry_hash: [0u8; 32],
-        });
+        use crate::kernel::audit::AuditAction;
+        crate::kernel::refusal_svc::refused(0, AuditAction::DataRead, msg, 0);
     }
 
     fn sandbox_try_reserve_memory(bytes: usize) -> bool {
@@ -647,11 +639,10 @@ pub(crate) mod mp_ffi {
         .is_err()
         {
             #[cfg(not(test))]
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 0,
                 crate::kernel::audit::AuditAction::DlpBlock,
                 "ffi_uart_write",
-                crate::kernel::audit::AuditResult::Denied,
                 crate::kernel::crypto::crc32(bytes),
             );
             return;
@@ -818,6 +809,21 @@ pub(crate) mod mp_ffi {
         sandbox_path_allowed(path)
     }
 
+    /// The row of a file call that was allowed: one per call, never counted
+    /// together.  The caller is done with the file system, so the queue may be
+    /// written out here: a script that reads files in a loop is not to outrun it.
+    /// That changes the size of files in /var/log, so measure after this.
+    fn file_row(
+        user: u32,
+        action: crate::kernel::audit::AuditAction,
+        what: &'static str,
+        result: crate::kernel::audit::AuditResult,
+        hash: u32,
+    ) {
+        crate::kernel::audit::audit_log(user, action, what, result, hash);
+        crate::kernel::audit::flush_if_pressured();
+    }
+
     /// Read file stats for MicroPython os.stat
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_fs_stat(
@@ -845,11 +851,10 @@ pub(crate) mod mp_ffi {
             // SBX-001 / IMPORTANT #7: traversal/control-byte rejection is a
             // capability-class denial, not a benign FS error.  Emit
             // CapabilityDeny so the audit chain attributes the attempt.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_stat",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -861,34 +866,27 @@ pub(crate) mod mp_ffi {
             return -1;
         }
 
-        match crate::kernel::fs::stat_path(path_str) {
-            Ok((node_type, file_size)) => {
-                *is_dir_out = match node_type {
-                    crate::kernel::fs::NodeType::Directory => true,
-                    _ => false,
-                };
-                // C ABI is u32; EFS2 sizes are u64 — saturate.
-                *size_out = u32::try_from(file_size).unwrap_or(u32::MAX);
-                crate::kernel::audit::audit_log(
-                    u32::MAX,
-                    crate::kernel::audit::AuditAction::DataRead,
-                    "fs_stat",
-                    crate::kernel::audit::AuditResult::Success,
-                    path_hash,
-                );
-                0
-            }
-            Err(_) => {
-                crate::kernel::audit::audit_log(
-                    u32::MAX,
-                    crate::kernel::audit::AuditAction::DataRead,
-                    "fs_stat",
-                    crate::kernel::audit::AuditResult::Failure,
-                    path_hash,
-                );
-                -1
-            }
-        }
+        let result = if crate::kernel::fs::stat_path(path_str).is_ok() {
+            crate::kernel::audit::AuditResult::Success
+        } else {
+            crate::kernel::audit::AuditResult::Failure
+        };
+        file_row(
+            u32::MAX,
+            crate::kernel::audit::AuditAction::DataRead,
+            "fs_stat",
+            result,
+            path_hash,
+        );
+        // The size only now: that row may have made a file of /var/log longer,
+        // and the caller reserves what it is told (2026-12-24).
+        let Ok((node_type, file_size)) = crate::kernel::fs::stat_path(path_str) else {
+            return -1;
+        };
+        *is_dir_out = matches!(node_type, crate::kernel::fs::NodeType::Directory);
+        // C ABI is u32; EFS2 sizes are u64 — saturate.
+        *size_out = u32::try_from(file_size).unwrap_or(u32::MAX);
+        0
     }
 
     /// Create directory for MicroPython os.mkdir
@@ -911,22 +909,20 @@ pub(crate) mod mp_ffi {
         let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_mkdir",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
         }
         // Operator FS ACL (2026-10-26): see nexusai_fs_write_file.
         if !crate::kernel::fs_acl::write_allowed(path_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_mkdir",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -934,7 +930,7 @@ pub(crate) mod mp_ffi {
 
         match crate::kernel::fs::create_dir_path(path_str) {
             Ok(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_mkdir",
@@ -944,7 +940,7 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_mkdir",
@@ -976,22 +972,20 @@ pub(crate) mod mp_ffi {
         let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_remove",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
         }
         // Operator FS ACL (2026-10-26): see nexusai_fs_write_file.
         if !crate::kernel::fs_acl::write_allowed(path_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_remove",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -999,7 +993,7 @@ pub(crate) mod mp_ffi {
 
         match crate::kernel::fs::delete_path(path_str) {
             Ok(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataDelete,
                     "fs_remove",
@@ -1009,7 +1003,7 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataDelete,
                     "fs_remove",
@@ -1088,11 +1082,10 @@ pub(crate) mod mp_ffi {
         let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_write_file",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return FS_WRITE_DENIED;
@@ -1102,11 +1095,10 @@ pub(crate) mod mp_ffi {
         // roots only by default (/var, /rec, /sandbox, /opt/nxskills,
         // /videos); the denial is audited like a traversal attempt.
         if !crate::kernel::fs_acl::write_allowed(path_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_write_file",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             // m-3 (2026-11-27): a storage-OFF refusal says so, not "not
@@ -1127,7 +1119,7 @@ pub(crate) mod mp_ffi {
         // (`op_write_file_fresh`), so on any error the old file stays.
         match crate::kernel::fs::upsert_file_path(path_str, bytes) {
             Ok(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_write_file",
@@ -1137,7 +1129,7 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(e) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_write_file",
@@ -1175,11 +1167,10 @@ pub(crate) mod mp_ffi {
             Err(_) => return -1,
         };
         if !path_is_safe(path_str) || !crate::kernel::fs_acl::write_allowed(path_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_write_precheck",
-                crate::kernel::audit::AuditResult::Denied,
                 crate::kernel::audit_path::path_hash(path_str),
             );
             // m-3 (2026-11-27): `open()` raises the storage-OFF text too.
@@ -1215,11 +1206,10 @@ pub(crate) mod mp_ffi {
         }
         let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) || !crate::kernel::fs_acl::write_allowed(path_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_append_file",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return false;
@@ -1234,7 +1224,7 @@ pub(crate) mod mp_ffi {
         } else {
             crate::kernel::audit::AuditResult::Failure
         };
-        crate::kernel::audit::audit_log(
+        file_row(
             u32::MAX,
             crate::kernel::audit::AuditAction::DataWrite,
             "fs_append_file",
@@ -1270,11 +1260,10 @@ pub(crate) mod mp_ffi {
         let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_read_file",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1282,11 +1271,10 @@ pub(crate) mod mp_ffi {
         // Operator FS ACL (2026-10-26): reads are free unless an entry says
         // `deny` — same rule as the console read verbs.
         if !crate::kernel::fs_acl::read_allowed(path_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_read_file",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1302,7 +1290,7 @@ pub(crate) mod mp_ffi {
         match crate::kernel::fs::read_file_path(path_str, out) {
             Ok(len) => {
                 *out_len = len as u32;
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataRead,
                     "fs_read_file",
@@ -1312,7 +1300,7 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(crate::kernel::fs::FsError::BufferTooSmall) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataRead,
                     "fs_read_file",
@@ -1322,7 +1310,7 @@ pub(crate) mod mp_ffi {
                 -2
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataRead,
                     "fs_read_file",
@@ -1608,11 +1596,10 @@ pub(crate) mod mp_ffi {
             ^ crate::kernel::audit_path::path_hash(new_str);
         if !path_is_safe(old_str) || !path_is_safe(new_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_rename",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1629,11 +1616,10 @@ pub(crate) mod mp_ffi {
         if crate::kernel::med_chan::is_dicom_store_root_or_above(old_str)
             || crate::kernel::med_chan::is_dicom_store_root_or_above(new_str)
         {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_rename",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1641,18 +1627,17 @@ pub(crate) mod mp_ffi {
         // Operator FS ACL (2026-10-26): rename mutates BOTH endpoints — see
         // nexusai_fs_write_file.
         if !crate::kernel::fs_acl::rename_allowed(old_str, new_str) {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_rename",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
         }
         match crate::kernel::fs::rename_path(old_str, new_str) {
             Ok(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_rename",
@@ -1662,7 +1647,7 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_rename",
@@ -1704,11 +1689,10 @@ pub(crate) mod mp_ffi {
             ^ crate::kernel::audit_path::path_hash(new_str);
         if !path_is_safe(old_str) || !path_is_safe(new_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_copy",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1723,11 +1707,10 @@ pub(crate) mod mp_ffi {
         if !crate::kernel::fs_acl::read_allowed(old_str)
             || !crate::kernel::fs_acl::write_allowed(new_str)
         {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_copy",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1740,7 +1723,7 @@ pub(crate) mod mp_ffi {
                 buf.resize(size as usize, 0);
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataWrite,
                     "fs_copy",
@@ -1762,7 +1745,7 @@ pub(crate) mod mp_ffi {
         } else {
             crate::kernel::audit::AuditResult::Failure
         };
-        crate::kernel::audit::audit_log(
+        file_row(
             u32::MAX,
             crate::kernel::audit::AuditAction::DataWrite,
             "fs_copy",
@@ -1799,11 +1782,10 @@ pub(crate) mod mp_ffi {
         let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_listdir",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -1818,7 +1800,7 @@ pub(crate) mod mp_ffi {
         let inode = match crate::kernel::fs::resolve_path(path_str) {
             Ok(Some(idx)) => idx,
             _ => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataRead,
                     "fs_listdir",
@@ -1849,7 +1831,7 @@ pub(crate) mod mp_ffi {
                     } // skip empty marker if any
                     cb(ctx, entry.name.as_ptr(), entry.name_len as u32);
                 }
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataRead,
                     "fs_listdir",
@@ -1859,7 +1841,7 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                file_row(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::DataRead,
                     "fs_listdir",
@@ -1948,11 +1930,10 @@ pub(crate) mod mp_ffi {
         if (path_len as usize) > crate::kernel::onnx::MODEL_PATH_MAX
             || (input_len as usize) > crate::kernel::onnx::ONNX_FFI_INPUT_MAX
         {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "onnx_run_model",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -1993,11 +1974,10 @@ pub(crate) mod mp_ffi {
             return -1;
         }
         if (path_len as usize) > crate::kernel::onnx::MODEL_PATH_MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "onnx_inspect_model",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2027,11 +2007,10 @@ pub(crate) mod mp_ffi {
             return -1;
         }
         if (path_len as usize) > crate::kernel::onnx::MODEL_PATH_MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "onnx_load_model",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2075,11 +2054,10 @@ pub(crate) mod mp_ffi {
             return -1;
         }
         if (input_len as usize) > crate::kernel::onnx::ONNX_FFI_INPUT_MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "onnx_run_handle",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2123,11 +2101,10 @@ pub(crate) mod mp_ffi {
         if (path_len as usize) > crate::kernel::onnx::MODEL_PATH_MAX
             || (input_len as usize) > crate::kernel::onnx::ONNX_FFI_INPUT_MAX
         {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "onnx_run_model_verbose",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2224,11 +2201,10 @@ pub(crate) mod mp_ffi {
             return -1;
         }
         if (path_len as usize) > crate::kernel::onnx::MODEL_PATH_MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "nxgraph_probe",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2282,11 +2258,10 @@ pub(crate) mod mp_ffi {
         if (path_len as usize) > crate::kernel::onnx::MODEL_PATH_MAX
             || (input_len as usize) > crate::kernel::onnx::ONNX_FFI_INPUT_MAX
         {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "nxgraph_run",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2427,11 +2402,10 @@ pub(crate) mod mp_ffi {
             return -1;
         }
         if (path_len as usize) > crate::kernel::openvino::MODEL_PATH_MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "openvino_read_model",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2506,11 +2480,10 @@ pub(crate) mod mp_ffi {
             return -1;
         }
         if (input_len as usize) > crate::kernel::openvino::OV_FFI_INPUT_MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataRead,
                 "openvino_set_input",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -1;
@@ -2904,11 +2877,10 @@ pub(crate) mod mp_ffi {
             || !crate::kernel::fs_acl::read_allowed(path_str)
             || !crate::kernel::fs_acl::read_allowed(&sig_path)
         {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "sklearn_model_load",
-                crate::kernel::audit::AuditResult::Denied,
                 path_hash,
             );
             return -1;
@@ -2935,11 +2907,10 @@ pub(crate) mod mp_ffi {
                 0
             }
             Err(_) => {
-                crate::kernel::audit::audit_log(
+                crate::kernel::refusal_svc::refused(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::ConfigChange,
                     "sklearn_model_load",
-                    crate::kernel::audit::AuditResult::Denied,
                     path_hash,
                 );
                 -1
@@ -4669,11 +4640,10 @@ pub(crate) mod mp_ffi {
                 return -1;
             };
             if !path_is_safe(p) {
-                crate::kernel::audit::audit_log(
+                crate::kernel::refusal_svc::refused(
                     u32::MAX,
                     crate::kernel::audit::AuditAction::CapabilityDeny,
                     "stt_listen_py",
-                    crate::kernel::audit::AuditResult::Denied,
                     crate::kernel::audit_path::path_hash(p),
                 );
                 return -4;
@@ -10272,6 +10242,7 @@ pub(crate) mod mp_ffi {
                 crate::kernel::audit::AuditAction::Redundancy => 39,
                 crate::kernel::audit::AuditAction::Detect => 40,
                 crate::kernel::audit::AuditAction::WorldCheck => 41,
+                crate::kernel::audit::AuditAction::RowsLost => 42,
             };
             // result (1 byte)
             *base.add(13) = match entry.result {
@@ -10640,11 +10611,10 @@ pub(crate) mod mp_ffi {
         if let Some(ref tok) = session_tok {
             let expected_binding = crate::kernel::auth::session::current_peer_binding();
             if !crate::kernel::auth::session::verify_peer(tok, &expected_binding) {
-                crate::kernel::audit::audit_log(
+                crate::kernel::refusal_svc::refused(
                     authed_uid,
                     crate::kernel::audit::AuditAction::CapabilityDeny,
                     "rbac_peer_binding_mismatch",
-                    crate::kernel::audit::AuditResult::Denied,
                     perm.step_up_code(),
                 );
                 return 0;
@@ -10835,15 +10805,12 @@ pub(crate) mod mp_ffi {
         // supplied parameter.  u32::MAX means "no authenticated user" — deny.
         let user_id = SANDBOX_ACTIVE_USER_ID.load(Ordering::Acquire);
         if user_id == u32::MAX {
-            crate::kernel::audit::AUDIT_LOG.log(crate::kernel::audit::AuditEntry {
-                timestamp: 0,
-                user_id: u32::MAX,
-                action: crate::kernel::audit::AuditAction::DataRead,
+            crate::kernel::refusal_svc::refused(
+                u32::MAX,
+                crate::kernel::audit::AuditAction::DataRead,
                 resource,
-                result: crate::kernel::audit::AuditResult::Denied,
-                data_hash: 0,
-                prev_entry_hash: [0u8; 32],
-            });
+                0,
+            );
             return false;
         }
 
@@ -10859,11 +10826,10 @@ pub(crate) mod mp_ffi {
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    crate::kernel::audit::audit_log(
+                    crate::kernel::refusal_svc::refused(
                         user_id,
                         crate::kernel::audit::AuditAction::ConfigChange,
                         "medimg_ffi_caller_user_id_ignored",
-                        crate::kernel::audit::AuditResult::Denied,
                         caller_user_id,
                     );
                 }
@@ -10873,15 +10839,12 @@ pub(crate) mod mp_ffi {
         if crate::kernel::rbac::with_user_registry(|reg| reg.has_permission(user_id, perm)) {
             return true;
         }
-        crate::kernel::audit::AUDIT_LOG.log(crate::kernel::audit::AuditEntry {
-            timestamp: 0,
+        crate::kernel::refusal_svc::refused(
             user_id,
-            action: crate::kernel::audit::AuditAction::DataRead,
+            crate::kernel::audit::AuditAction::DataRead,
             resource,
-            result: crate::kernel::audit::AuditResult::Denied,
-            data_hash: 0,
-            prev_entry_hash: [0u8; 32],
-        });
+            0,
+        );
         false
     }
 
@@ -11389,11 +11352,10 @@ pub(crate) mod mp_ffi {
         );
         if blocked && !crate::kernel::sandbox::check(crate::kernel::sandbox::Capability::PhiWrite) {
             #[cfg(not(test))]
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 user_id,
                 crate::kernel::audit::AuditAction::DlpBlock,
                 "webhook_phi_gate",
-                crate::kernel::audit::AuditResult::Denied,
                 crate::kernel::crypto::crc32(b"webhook_phi_gate_block"),
             );
             return -1;
@@ -12844,11 +12806,10 @@ pub(crate) mod mp_ffi {
             crate::kernel::crypto::crc32(user_bytes)
         };
         if held && remote_allowed {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataExport,
                 "agent_os_llm_chat",
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return -6;
@@ -12872,11 +12833,10 @@ pub(crate) mod mp_ffi {
         let local_allowed =
             priority.allows_local() && crate::kernel::llm_runtime::interactive_ready();
         if !remote_allowed && !local_allowed {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::DataExport,
                 "agent_os_llm_chat",
-                crate::kernel::audit::AuditResult::Denied,
                 prompt_hash,
             );
             return -2;
@@ -13609,11 +13569,10 @@ pub(crate) mod mp_ffi {
     fn require_manage_users(resource: &'static str) -> Option<u32> {
         let user_id = SANDBOX_ACTIVE_USER_ID.load(Ordering::Acquire);
         if user_id == u32::MAX {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 u32::MAX,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 resource,
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return None;
@@ -13622,11 +13581,10 @@ pub(crate) mod mp_ffi {
             reg.has_permission(user_id, crate::kernel::rbac::Permission::ManageUsers)
         });
         if !allowed {
-            crate::kernel::audit::audit_log(
+            crate::kernel::refusal_svc::refused(
                 user_id,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 resource,
-                crate::kernel::audit::AuditResult::Denied,
                 0,
             );
             return None;
@@ -14558,8 +14516,7 @@ mod micropython_impl {
             crate::kernel::live_content::set_do_not_interrupt(false);
             // Not after every poll of a background app: each would be a first
             // refusal again.  Its counts are written once a minute.
-            #[cfg(feature = "medical-remote")]
-            crate::kernel::med_app_svc::refusals_end();
+            crate::kernel::refusal_svc::end();
         }
         let outcome = crate::kernel::svc::script_end();
         MP_EXEC_BUSY.store(false, Ordering::Release);
@@ -14971,9 +14928,10 @@ mod micropython_impl {
         sandbox_reset_usage();
         let (name, script) = (app.name.clone(), app.script);
         #[cfg(feature = "medical-remote")]
-        let asks = app
-            .caps
-            .contains(crate::kernel::sandbox::capability::Capability::RecordsAsk);
+        let reads = {
+            use crate::kernel::sandbox::capability::Capability as C;
+            app.caps.contains(C::RecordsAsk) || app.caps.contains(C::RecordsSearch)
+        };
         let Some(identity) = app_identity::begin(app, code) else {
             refuse(uart, "another app is running");
             return;
@@ -14981,7 +14939,7 @@ mod micropython_impl {
         execute_as(script, &main, uart, super::mp_ffi::nexusai_micropython_exec);
         drop(identity);
         #[cfg(feature = "medical-remote")]
-        if asks {
+        if reads {
             crate::kernel::med_agent_svc::app_ended();
         }
         if super::mp_ffi::background_gui_app_active() {

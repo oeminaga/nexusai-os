@@ -4,8 +4,8 @@
 //!
 //! A person at the local console only: never the agent, a script, a remote
 //! session or while console output is captured, and that is decided before
-//! the sign-in is read.  To let results go out without a clinician takes a
-//! typed `yes` after the warning; that line is as private as a sign-in and is
+//! the sign-in is read.  To let results go out without a clinician, or raw
+//! records into an app, takes a typed `yes` after the warning; that line is as private as a sign-in and is
 //! taken at the top of `cli.rs execute_command`.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
@@ -19,13 +19,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-const USAGE: [&str; 6] = [
+const USAGE: [&str; 7] = [
     "medical app: which signed app may use patient records, per right and server",
     "  list",
-    "  allow <app> ask|send|send-unattended server=<name>         --by <admin> <password> <code>",
-    "  remove <app> [ask|send|send-unattended] [server=<name>]    --by <admin> <password> <code>",
+    "  allow <app> <right> server=<name>                          --by <admin> <password> <code>",
+    "  remove <app> [<right>] [server=<name>]                     --by <admin> <password> <code>",
     "  reset (approvals that cannot be read)                      --by <admin> <password> <code>",
-    "  <app> = agent: the device's agent; servers: medical remote list (ask), medical send list (send)",
+    "  <right>: ask (questions in words), search (raw records), send, send-unattended",
+    "  <app> = agent: the device's agent, not for search; servers: medical remote list (ask, search), medical send list (send)",
 ];
 
 /// What an Admin has to know before the agent has an approval (2026-12-24): a
@@ -157,18 +158,17 @@ fn hash(a: &Approval) -> u32 {
 /// What an approval would be for, as things are now, and the server's entry
 /// as text.
 fn candidate(app: &str, right: Right, server: &str) -> Result<(Approval, String), String> {
-    if right != Right::Ask && !cfg!(feature = "medical-send") {
+    if app == AGENT && right == Right::Search {
+        return Err("the agent cannot have the right search (it can have ask)".into());
+    }
+    if !right.reads() && !cfg!(feature = "medical-send") {
         return Err("sending is not in this build".into());
     }
     let Some(text) = svc::entry_text(right, server) else {
         return Err(alloc::format!(
             "no such server for {} (medical {} list)",
             right.word(),
-            if right == Right::Ask {
-                "remote"
-            } else {
-                "send"
-            }
+            if right.reads() { "remote" } else { "send" }
         ));
     };
     let digest = if app == AGENT {
@@ -228,23 +228,33 @@ fn allow(app: &str, right: &str, server: &str, user: u32, uart: &mut Uart) -> bo
             say(uart, NAME_GOES_OUT);
         }
     }
-    if right != Right::Unattended {
-        approve(what, user, uart);
-        return false;
-    }
-    say(
-        uart,
-        &alloc::format!(
-            "Results go to {server} without anybody checking the patient or the values."
+    match right {
+        Right::Ask | Right::Send => {
+            approve(what, user, uart);
+            return false;
+        }
+        Right::Search => say(
+            uart,
+            &alloc::format!(
+                "The app gets raw patient records from {server}, not checked answers, and nobody signs in for it."
+            ),
         ),
-    );
-    if app == AGENT {
-        say(uart, "The agent sends them.");
+        Right::Unattended => {
+            say(
+                uart,
+                &alloc::format!(
+                    "Results go to {server} without anybody checking the patient or the values."
+                ),
+            );
+            if app == AGENT {
+                say(uart, "The agent sends them.");
+            }
+            say(
+                uart,
+                "The device cannot know who wears the sensor; it only checks that the patient exists.",
+            );
+        }
     }
-    say(
-        uart,
-        "The device cannot know who wears the sensor; it only checks that the patient exists.",
-    );
     say(uart, "Type yes to approve this.");
     *PENDING.lock() = Some(Pending {
         what,

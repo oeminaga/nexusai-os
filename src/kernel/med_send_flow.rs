@@ -9,10 +9,11 @@
 use super::hl7_msg::{Patient, PatientId, Txt};
 use super::ieee11073_obs::RECS_PER_AGENT;
 use super::med_app_svc::Unattended;
-use super::med_send::{DeviceId, Left, Mode, Reading, MAX_AGE_S};
+use super::med_send::{Before, DeviceId, Left, Mode, Reading, MAX_AGE_S};
 use crate::kernel::time_civil;
 use alloc::format;
 use alloc::string::{String, ToString as _};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 // ── The patient ─────────────────────────────────────────────────────────────
@@ -482,6 +483,7 @@ debug_without_data! {
     Release { dest, mode, checked, app }
     Flow { dest, mode, user, app, stage }
     SentValue {}
+    To {}
     Pending { n, dest, mode }
 }
 
@@ -654,7 +656,8 @@ pub fn why(l: Left) -> &'static str {
         Left::Person => "device names a person number",
         Left::NoCode => "no approved code",
         Left::HalfPressure => "incomplete blood pressure",
-        Left::Used => "already sent, or not confirmed",
+        Left::Used => "already sent",
+        Left::Unsure => "already sent, or not confirmed",
         Left::Repeat => "repeated",
     }
 }
@@ -863,6 +866,12 @@ impl Flow {
     #[must_use]
     pub fn dest(&self) -> &str {
         &self.dest
+    }
+
+    /// Whom the set is for, at the server with this entry.
+    #[must_use]
+    pub fn to(&self, server: String) -> To {
+        To::new(server, &self.subject)
     }
 
     /// Every chosen reading has the measuring device's own time.  `false`
@@ -1169,6 +1178,63 @@ pub fn sent_values(r: &Release) -> Vec<SentValue> {
         .collect()
 }
 
+/// Where a set goes and whose it is.  A value that another server has, or
+/// that was filed for somebody else, is not "already sent" (review,
+/// 2026-12-24).  Patient data: only in RAM, never printed or logged.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct To {
+    /// `med_send_gate::approved_text`: another address, certificate or patient
+    /// server under the same name is another server.
+    server: String,
+    id: String,
+    authority: String,
+    authority_oid: String,
+}
+
+impl To {
+    #[must_use]
+    pub fn new(server: String, s: &Subject) -> Self {
+        Self {
+            server,
+            id: s.id.clone(),
+            authority: s.authority.clone(),
+            authority_oid: s.authority_oid.clone(),
+        }
+    }
+
+    /// Two empty texts are equal, but they name nobody.
+    fn is(&self, other: &Self) -> bool {
+        self == other && !self.server.is_empty() && !self.id.is_empty()
+    }
+}
+
+/// Where a value went, and whether that server said it has it.
+#[derive(Clone, Debug)]
+struct Went {
+    to: Arc<To>,
+    accepted: bool,
+}
+
+impl Went {
+    /// `to` = whom the open set is for, `None` while that is not known.
+    fn before(&self, to: Option<&To>) -> Before {
+        match to {
+            _ if !self.accepted => Before::Unsure,
+            Some(to) if self.to.is(to) => Before::Accepted,
+            _ => Before::Elsewhere,
+        }
+    }
+}
+
+/// All that is known of one value: every doubt outweighs a certain answer.
+fn worst(all: impl Iterator<Item = Before>) -> Option<Before> {
+    all.reduce(|a, b| match (a, b) {
+        (Before::Unsure, _) | (_, Before::Unsure) => Before::Unsure,
+        (Before::Accepted, Before::Accepted) => Before::Accepted,
+        _ => Before::Elsewhere,
+    })
+}
+
 /// The record numbers in a release.
 #[must_use]
 pub fn numbers(r: &Release) -> Vec<u64> {
@@ -1188,6 +1254,7 @@ pub struct Pending {
     pub numbers: Vec<u64>,
     /// [`sent_values`] of the release.
     pub values: Vec<SentValue>,
+    pub to: Arc<To>,
     /// Before a retry the clinician is told when nobody looked at the values.
     pub checked: Checked,
 }
@@ -1196,9 +1263,9 @@ pub struct Pending {
 pub struct Outbox {
     pending: Vec<Pending>,
     /// Records in a production EHR, or possibly in one.
-    used: Vec<u64>,
+    used: Vec<(u64, Went)>,
     /// The stamped values of those, and until what uptime each is remembered.
-    values: Vec<(SentValue, u64)>,
+    values: Vec<(SentValue, u64, Went)>,
     /// What is on its way right now, in test mode too ([`Outbox::begin`]).
     flying: (Vec<u64>, Vec<SentValue>),
     /// Every number in `used` that was forgotten is below this one.
@@ -1249,7 +1316,7 @@ impl Outbox {
         let (numbers, values) = (numbers(r), sent_values(r));
         let taken = |n: &u64| *n < self.forgotten || self.used(*n) || self.flying.0.contains(n);
         let known =
-            |v: &SentValue| self.values.iter().any(|(k, _)| k == v) || self.flying.1.contains(v);
+            |v: &SentValue| self.values.iter().any(|(k, ..)| k == v) || self.flying.1.contains(v);
         if numbers.iter().any(taken) || values.iter().any(known) {
             return false;
         }
@@ -1266,17 +1333,25 @@ impl Outbox {
         self.flying.1.retain(|v| !p.values.contains(v));
         // A test uses nothing up: the readings still have to reach the EHR.
         if p.mode == Mode::Production && matches!(o, Outcome::Accepted | Outcome::Unknown) {
+            let went = Went {
+                to: p.to.clone(),
+                accepted: false,
+            };
             for n in &p.numbers {
-                if !self.used.contains(n) {
-                    self.used.push(*n);
+                if !self.used.iter().any(|(k, w)| k == n && w.to == p.to) {
+                    self.used.push((*n, went.clone()));
                 }
             }
             for v in &p.values {
                 let until = now_ms.saturating_add(VALUE_MS);
-                match self.values.iter_mut().find(|(k, _)| k == v) {
-                    Some((_, t)) => *t = until.max(*t),
-                    None => self.values.push((v.clone(), until)),
+                let mut known = self.values.iter_mut();
+                match known.find(|(k, _, w)| k == v && w.to == p.to) {
+                    Some((_, t, _)) => *t = until.max(*t),
+                    None => self.values.push((v.clone(), until, went.clone())),
                 }
+            }
+            if *o == Outcome::Accepted {
+                self.accepted(&p);
             }
         }
         if *o == Outcome::Unknown {
@@ -1287,15 +1362,33 @@ impl Outbox {
         }
     }
 
-    /// The outcome of a retry.  Only acceptance settles it: after a refusal
-    /// the first copy may still be filed.
-    pub fn retried(&mut self, n: u32, o: &Outcome) {
-        if *o == Outcome::Accepted {
-            self.discard(n);
+    /// The server has all of `p`, which was entered before.  What a test
+    /// server took says nothing about the same values in an EHR.
+    fn accepted(&mut self, p: &Pending) {
+        if p.mode != Mode::Production {
+            return;
+        }
+        for (n, w) in &mut self.used {
+            w.accepted |= w.to == p.to && p.numbers.contains(n);
+        }
+        for (v, _, w) in &mut self.values {
+            w.accepted |= w.to == p.to && p.values.contains(v);
         }
     }
 
-    /// Forget an unconfirmed send; its readings stay used.
+    /// The outcome of a retry.  Only acceptance settles it: after a refusal
+    /// the first copy may still be filed.
+    pub fn retried(&mut self, n: u32, o: &Outcome) {
+        if *o != Outcome::Accepted {
+            return;
+        }
+        if let Some(i) = self.pending.iter().position(|p| p.n == n) {
+            let p = self.pending.remove(i);
+            self.accepted(&p);
+        }
+    }
+
+    /// Forget an unconfirmed send; its readings stay used, and unsure.
     pub fn discard(&mut self, n: u32) -> bool {
         let before = self.pending.len();
         self.pending.retain(|p| p.n != n);
@@ -1305,7 +1398,15 @@ impl Outbox {
     /// The record was sent to a production EHR, or may have been.
     #[must_use]
     pub fn used(&self, number: u64) -> bool {
-        self.used.contains(&number)
+        self.before(number, None).is_some()
+    }
+
+    /// What is known of a record that was sent to a production EHR, for a set
+    /// that goes `to`.
+    #[must_use]
+    pub fn before(&self, number: u64, to: Option<&To>) -> Option<Before> {
+        let used = self.used.iter().filter(|(n, _)| *n == number);
+        worst(used.map(|(_, w)| w.before(to)))
     }
 
     /// This stamped value was sent to a production EHR, or may have been, under
@@ -1313,25 +1414,56 @@ impl Outbox {
     /// `at_unix`.  Never ask it for a reading that is not `stamped`.
     #[must_use]
     pub fn used_reading(&self, device: &DeviceId, mdc: u32, value: &str, stamp: u64) -> bool {
-        self.values.iter().any(|(v, _)| {
-            (&v.device, v.mdc, v.value.as_str(), v.stamp) == (device, mdc, value, stamp)
-        })
+        self.before_reading(device, mdc, value, stamp, None)
+            .is_some()
     }
 
-    /// Forget the values whose time is over.
+    /// The same question as [`Outbox::used_reading`], with what is known.
+    #[must_use]
+    pub fn before_reading(
+        &self,
+        device: &DeviceId,
+        mdc: u32,
+        value: &str,
+        stamp: u64,
+        to: Option<&To>,
+    ) -> Option<Before> {
+        let same = |v: &SentValue| {
+            (&v.device, v.mdc, v.value.as_str(), v.stamp) == (device, mdc, value, stamp)
+        };
+        let values = self.values.iter().filter(|(v, ..)| same(v));
+        worst(values.map(|(.., w)| w.before(to)))
+    }
+
+    /// Forget the values whose time is over, but none of a send that still
+    /// has no answer: nobody knows yet whether the EHR has it.
     pub fn expire(&mut self, now_ms: u64) {
-        self.values.retain(|(_, until)| now_ms < *until);
+        let pending = &self.pending;
+        let open = |v: &SentValue, w: &Went| {
+            let mut all = pending.iter();
+            all.any(|p| p.mode == Mode::Production && p.to == w.to && p.values.contains(v))
+        };
+        self.values
+            .retain(|(v, until, w)| now_ms < *until || open(v, w));
+    }
+
+    /// A production send with stamped values has no answer yet.
+    #[must_use]
+    pub fn stamps_open(&self) -> bool {
+        let mut all = self.pending.iter();
+        all.any(|p| p.mode == Mode::Production && !p.values.is_empty())
     }
 
     /// Records below `oldest_kept` are gone from the device's store (of all
     /// devices) and cannot be offered again; this keeps `used` bounded.
     pub fn forget_below(&mut self, oldest_kept: u64) {
         // A release that was opened before may still hold one of them.
-        let gone = self.used.iter().filter(|n| **n < oldest_kept).max();
+        let gone = self.used.iter().map(|(n, _)| *n);
+        let gone = gone.filter(|n| *n < oldest_kept).max();
         if let Some(n) = gone {
             self.forgotten = self.forgotten.max(n.saturating_add(1));
         }
-        self.used.retain(|n| *n >= oldest_kept);
+        self.used.retain(|(n, _)| *n >= oldest_kept);
     }
 
     #[must_use]
@@ -2349,13 +2481,13 @@ mod tests {
         a.readings.clear();
         let mut b = cuff();
         b.readings.clear();
-        b.left = alloc::vec![(Left::NoCode, 2), (Left::Used, 1)];
+        b.left = alloc::vec![(Left::NoCode, 2), (Left::Used, 1), (Left::Unsure, 1)];
         let r = Flow::start("e", Mode::Test, 1, who(), alloc::vec![a, b], None, NOW, MS);
         let (None, Step::Ended(t)) = r else { panic!() };
         assert_eq!(
             t,
             "Nothing to send: 2 (older than 15 minutes), 3 (no approved code), \
-             1 (already sent, or not confirmed)"
+             1 (already sent), 1 (already sent, or not confirmed)"
         );
         let r = Flow::start("e", Mode::Test, 1, who(), Vec::new(), None, NOW, MS);
         assert!(ended(&r));
@@ -2808,8 +2940,18 @@ mod tests {
             body: b"MSH".to_vec(),
             numbers: numbers.to_vec(),
             values: Vec::new(),
+            to: Arc::new(to("ehr", "1")),
             checked: Checked::Clinician(7),
         }
+    }
+
+    fn to(server: &str, id: &str) -> To {
+        let s = Subject {
+            id: id.into(),
+            authority: "HOSP".into(),
+            ..Subject::default()
+        };
+        To::new(server.into(), &s)
     }
 
     mod outbox_rules {
@@ -2862,6 +3004,129 @@ mod tests {
                 assert!(b.discard(2));
                 assert_eq!(b.unconfirmed(), 0);
                 assert_eq!((b.used(10), b.used(20)), (used, used));
+            }
+        }
+
+        /// Only an answer of the server makes "already sent" out of "may have
+        /// arrived"; a person who discards the send does not.
+        #[test]
+        fn what_is_known_of_a_send() {
+            let mut b = Outbox::new();
+            let v = SentValue {
+                device: oximeter().device,
+                mdc: 1,
+                value: "97".into(),
+                stamp: 5,
+            };
+            let p = |n, number| Pending {
+                values: alloc::vec![SentValue {
+                    stamp: number,
+                    ..v.clone()
+                }],
+                ..pending(n, Mode::Production, &[number])
+            };
+            let known = |b: &Outbox, n| {
+                let (a, c) = (
+                    b.before(n, Some(&to("ehr", "1"))),
+                    b.before_reading(&oximeter().device, 1, "97", n, Some(&to("ehr", "1"))),
+                );
+                assert_eq!(a, c);
+                a
+            };
+            b.first(p(1, 10), &Outcome::Accepted, MS);
+            b.first(p(1, 20), &Outcome::Unknown, MS);
+            b.first(p(2, 30), &Outcome::Unknown, MS);
+            assert_eq!(known(&b, 10), Some(Before::Accepted));
+            assert_eq!(known(&b, 20), Some(Before::Unsure));
+            for o in [Outcome::Refused("AR".into()), Outcome::NotSent] {
+                b.retried(1, &o);
+                assert_eq!(known(&b, 20), Some(Before::Unsure), "{o:?}");
+            }
+            b.retried(1, &Outcome::Accepted);
+            assert_eq!(known(&b, 20), Some(Before::Accepted));
+            assert!(b.discard(2));
+            assert_eq!(known(&b, 30), Some(Before::Unsure));
+            assert_eq!(known(&b, 40), None);
+        }
+
+        fn one_value(n: u32, mode: Mode, at: &To) -> Pending {
+            Pending {
+                to: Arc::new(at.clone()),
+                ..sent(n, mode, cuff())
+            }
+        }
+
+        fn known(b: &Outbox, at: Option<&To>) -> [Option<Before>; 2] {
+            let of = b.before_reading(&cuff().device, 18949, "120", NOW - 60, at);
+            [b.before(4, at), of]
+        }
+
+        /// Filed for somebody else, or by another server, is not "sent".
+        #[test]
+        fn sent_counts_only_for_its_patient_and_server() {
+            let here = to("ehr", "1");
+            let mut oid = here.clone();
+            oid.authority_oid = "1.2".into();
+            let mut b = Outbox::new();
+            b.first(
+                one_value(1, Mode::Production, &here),
+                &Outcome::Accepted,
+                MS,
+            );
+            assert_eq!(known(&b, Some(&here)), [Some(Before::Accepted); 2]);
+            for other in [to("ehr", "2"), to("ehr changed", "1"), oid] {
+                assert_eq!(known(&b, Some(&other)), [Some(Before::Elsewhere); 2]);
+            }
+            assert_eq!(known(&b, None), [Some(Before::Elsewhere); 2]);
+            // An unknown server or patient is not the same one twice.
+            for nobody in [to("", "1"), to("ehr", "")] {
+                let mut b = Outbox::new();
+                b.first(
+                    one_value(1, Mode::Production, &nobody),
+                    &Outcome::Accepted,
+                    MS,
+                );
+                assert_eq!(known(&b, Some(&nobody)), [Some(Before::Elsewhere); 2]);
+            }
+            // Without an answer it is unsure for everybody.
+            let mut b = Outbox::new();
+            b.first(one_value(1, Mode::Production, &here), &Outcome::Unknown, MS);
+            assert_eq!(known(&b, Some(&here)), [Some(Before::Unsure); 2]);
+            assert_eq!(known(&b, Some(&to("two", "1"))), [Some(Before::Unsure); 2]);
+        }
+
+        /// The same value went to a test entry and to the EHR, both without
+        /// an answer.  The test server's answer settles nothing in the EHR.
+        #[test]
+        fn a_test_retry_settles_no_production_send() {
+            let here = to("ehr", "1");
+            let mut b = Outbox::new();
+            b.first(one_value(1, Mode::Test, &here), &Outcome::Unknown, MS);
+            b.first(one_value(2, Mode::Production, &here), &Outcome::Unknown, MS);
+            b.retried(1, &Outcome::Accepted);
+            assert!(b.get(1).is_none(), "the test send itself is settled");
+            assert_eq!(known(&b, Some(&here)), [Some(Before::Unsure); 2]);
+            b.retried(2, &Outcome::Accepted);
+            assert_eq!(known(&b, Some(&here)), [Some(Before::Accepted); 2]);
+        }
+
+        /// 35 minutes are over and the send has no answer yet.
+        #[test]
+        fn an_open_send_keeps_its_values() {
+            const LATE: u64 = MS + 60 * 60 * 1000;
+            let here = to("ehr", "1");
+            let of = |b: &Outbox| known(b, Some(&here))[1];
+            for mode in [Mode::Test, Mode::Production] {
+                let mut b = Outbox::new();
+                b.first(one_value(1, mode, &here), &Outcome::Unknown, MS);
+                b.expire(LATE);
+                let kept = mode == Mode::Production;
+                assert_eq!(of(&b), kept.then_some(Before::Unsure));
+                assert_eq!(b.stamps_open(), kept);
+                b.discard(1);
+                assert!(!b.stamps_open());
+                b.expire(LATE);
+                assert_eq!(of(&b), None);
             }
         }
 

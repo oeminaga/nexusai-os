@@ -3,22 +3,26 @@
 An app on the device can ask a hospital's records about a patient, and send a
 connected device's readings to the hospital's electronic health record (EHR).
 Both start with a permission: you sign the app, and an Admin of the site
-approves it for one server. The device's own agent can get the same permission.
+approves it for one server. The device's own agent can get the same permissions,
+except the one for raw records.
 
 | What | In Python | Approval |
 | --- | --- | --- |
 | Ask about a patient | `records.ask()` | `ask` |
+| Read raw records | `fhir.remote_read()`, `remote_search()`, `remote_next()`, `hl7.remote_patients()` | `search` |
 | Send readings, a clinician confirms | `results.send()` | `send` |
 | Send readings, nobody is asked | `results.send(..., unattended=True)` | `send-unattended` |
 
-The functions are described in [records](../python_api/records.md) and
-[results](../python_api/results.md). A small complete app is
+The functions are described in [records](../python_api/records.md),
+[results](../python_api/results.md), [fhir](../python_api/fhir.md) and
+[hl7](../python_api/hl7.md). A small complete app is
 [`examples/nxtools/ward-round`](../../examples/nxtools/ward-round/main.py).
 
 **Tested** in QEMU (the emulator) with test servers from this repository,
 made-up patients, scripted model replies and sends in test mode only. **Not
 tested:** a board, a real EHR, a real IEEE 11073 device, a real model behind
-`records.ask`, and production mode. Do not rely on it for patient care.
+`records.ask`, and production mode. Do not rely on any of this for patient
+care.
 
 ## What you need
 
@@ -135,6 +139,7 @@ python3 tools/py_app.py sign examples/nxtools/ward-round --key ed.pem --pq-key p
 | Right in `--caps` | What the app may do |
 | --- | --- |
 | `records-ask` | `records.ask()` |
+| `records-search` | `fhir.remote_read()`, `remote_search()`, `remote_next()`, `hl7.remote_patients()`. Does not include `records-ask`, nor the other way round |
 | `results-send` | `results.send()`; a clinician confirms |
 | `results-unattended` | `results.send(..., unattended=True)`. Does not include `results-send` |
 | `fs-read` | Read files; also needed to import the app's own helper files |
@@ -182,9 +187,15 @@ device's local console can. Approve it only where that is acceptable.
 `send` always needs a clinician's sign-in. `send-unattended` needs nobody; the
 command first says what that means and waits for a typed `yes`.
 
-These approvals are for `records` and `results`. The look-ups
-`fhir.remote_search` and `hl7.remote_patients` are separate: while `medical
-remote` is on, an unsigned script that a person starts can use them.
+**`search` gives raw records.** The app gets them as the server sends them.
+Nothing checks what it makes of them, and nobody signs in. The command says so
+and waits for a typed `yes`. Give `ask` when answers are enough. `search` is for
+apps only: it cannot be approved for the agent, and an app the agent started is
+refused.
+
+```
+medical app allow ward-round search server=ehr --by <admin> <password> <code>
+```
 
 An approval belongs to this version of the code and this entry of the server.
 Change either one, and the Admin approves again. Nobody can approve from a
@@ -198,12 +209,25 @@ not fit the manifest, the app does not start and the console says why. Without
 a manifest it runs as any other app, and medical calls are refused.
 
 **Asking** is limited to 60 questions an hour; a question that is refused for
-its words counts too. While a clinician's own session
+its words counts too. The count belongs to the app's name: signing it again, a new
+version, another script id, or taking the approval back and giving it again does
+not start a new one, and no other app inherits it. A restart of the device does
+not either (see [Limits and restarts](#limits-and-restarts)). When 64 different
+apps made a call within the hour, one more is refused until a place is free.
+The agent has a count and a place of its own. While a clinician's own session
 is open, an app is refused. After its first answer an app can no longer use a
 remote model. `records.ask` itself prints nothing on the console, neither the
 question nor the answer; only the app decides where they appear.
 
-**Sending** is limited to 30 tries an hour. Id, family name and birth date must
+**Raw look-ups** are limited to 60 calls an hour, counted in the same way but
+apart: they use up no question and no send. Every page is a call, and so is the
+last one that returns `None`. A refused call raises `OSError` (EPERM); its second
+argument is one of the messages below. An app can no longer use a remote model
+after its first look-up. When it ends, its search ends too: `remote_next` does
+not go on in the next run.
+
+**Sending** is limited to 30 tries an hour, counted in the same way and apart.
+Id, family name and birth date must
 all fit one patient record; if not, nothing is sent and the reason is the same
 whichever was wrong. Then the panel "Release results" opens on the display and
 on the local serial console. A clinician signs in, sees patient and values in
@@ -215,6 +239,39 @@ the keys. If a clinician has a release of their own open at the console
 verified (`R` in HL7, `preliminary` in FHIR) with the note "Sent automatically
 by a monitoring device; not checked by a person." The device checks that the
 patient exists. It cannot know who wears the sensor: the app answers for that.
+
+### Limits and restarts
+
+The device saves the hourly counts of every app and of the agent beside the
+approvals. The file holds names, `ask`, `send` or `search`, and times; no question,
+patient or answer. Only the device's own software can read or write it.
+
+- **A call is saved before it goes out.** If it cannot be saved, it is refused:
+  `the device could not save the count of this call ...`.
+- **While the device runs, setting its clock changes nothing.** The hour is
+  measured by a counter nobody can set.
+- **Over a restart the clock says how long the device was off.** When the clock is
+  set forward, the ages are saved again before the battery-backed clock follows.
+  If that fails, it keeps its old time, the console says so, and the device tries
+  again.
+- **Without a clock that fits, the time off does not count.** That is a clock that
+  is not set at the start, is earlier than the saved time, or is more than 31 days
+  later. Then only the running time that was saved counts. The device saves it with
+  each call and every 10 minutes. So without a clock, starts shorter than 10
+  minutes do not count towards the hour.
+- **If the file is damaged, nobody may ask, search or send for one hour.**
+  The console log and the audit log (`app/limits-unreadable`) say so, and a new file is
+  started. A restart does not end that hour; it goes on as above.
+- **If the file system did not mount, every call is refused**, as without
+  approvals. If you set the clock then, the battery-backed clock keeps its old
+  time: restart the device and set the time again.
+- **Without a persistent file-system key** a restart loses this file and the
+  approvals together, the agent's too. No app can ask, search or send until an
+  Admin approves it again; its count then starts at zero.
+
+What remains: someone who can change the battery-backed clock while the device is
+off can make saved calls look old. After `format fs` the counts are gone, like the
+approvals.
 
 ## 6. Update it, or take the approval back
 
@@ -229,16 +286,29 @@ starts over.
 
 | Message | What to do |
 | --- | --- |
-| `only a signed app may do this ...` | Push the manifest and start with `app run <name>` |
+| `only a signed app may do this ...`, `only a signed app with the right search ...` | Push the manifest and start with `app run <name>` |
+| `not for the agent or an app it started ...` | A person starts the app. The agent can have `ask` |
 | `the app's manifest has no right ...` | Sign again with that right |
 | `not approved ...` | An Admin approves the app for this server |
 | `approved for another version of the app ...` | Approve the new version |
 | `the server entry is gone or was changed ...` | Check the entry, approve again |
+| `the saved settings of medical ... could not be read ...` | See `medical remote status` or `medical send status`; approving again does not help |
 | `switched off ...` | `medical remote on` or `medical send on` |
+| `too often ...`, `too many different apps ...` | Wait; a restart does not help |
+| `the device could not save the count ...` | Check the storage (`fs check`) |
+
+### Scripts from before 2026-12-24
+
+`fhir.remote_*` and `hl7.remote_patients` used to work in any script a person
+started while `medical remote` was on, also at the Python prompt. They do not any
+more. Make the script an app (step 1), sign it with `records-search` and let an
+Admin approve `search` for each server it reads. `medical remote ...` at the
+console, with a sign-in, works as before.
 
 ## The agent
 
-The agent uses the same approvals, under the name `agent`:
+The agent uses the same approvals, under the name `agent`. `search` is not among
+them:
 
 ```
 medical app allow agent ask server=ehr --by <admin> <password> <code>
@@ -263,8 +333,7 @@ read them, and a terminal program keeps its own copy.
 
 While the agent has any approval, or the approvals cannot be read, the device
 looks at every line you type. A line about a patient is private: it is in no
-history, no log and no chat, and it goes to no chat model, local or remote (file
-names are an exception, see "It does not cover" below).
+history, no log and no chat, and it goes to no chat model, local or remote.
 `medical ask <question>` is always taken as a question about a patient.
 
 - **A question or an order to send** is worked on as described here.
@@ -317,15 +386,42 @@ The rule looks at typed lines only. It does not cover:
 - text an app writes itself, for example with `_memory.set` or to a file;
 - files whose content names a patient, when a line that names nobody prints them
   (`cat`) or hands them on (`rag build`, a skill, workflow or package file);
-- the names of files: `vitals export`, and a file read from the USB drive when it
-  shows the home folder, write the file's path to `/var/log/audit.log`. Do not
-  name a file after a patient;
+- file names in lines and outputs that name nobody else: a command such as
+  `rm /rec/miller.wav` stands in the history, and what `ls`, `rec list` or
+  `rec export` prints stands in the console log. Better not name a file after a
+  patient. The event log (`/var/log/audit.log`) holds no name of such a file, with
+  or without an approval: `vitals export`, exports and reads over USB write the
+  kind, the size and the result. `vitals export` is not in the history or the
+  console log, also with one letter wrong, and its audit row has no checksum of
+  the line. A command with more wrong letters is not recognised and is kept;
+- the text of a task for a script. The device keeps the last ones in
+  `/var/log/script-recall` and `/var/log/rag-last-answer.txt`, the latter also
+  with the last answer from the documents;
 - raw sockets of a script. Only HTTPS is checked.
 
-**The audit trail can lose rows.** A script that makes the sandbox refuse things
-in a loop, or that reads more than about 12 files in one run, can overflow the
-audit queue. Rows are then lost and the saved chain shows a break. This is older
-behaviour; a fix follows.
+**Which file was read over USB?** A file from the home folder stands in the event
+log as `home:<number>` with its kind and size, for example
+`target=home:3 reason=kind:wav/size:48044/via:msc/...`. The number counts within
+one session. Compare kind and size with the files on the device. To check one of
+them, use the row `usb_export/object_read` of the audit chain from the same time:
+its `data_hash` is the CRC32 of `<path> size:<bytes>/via:msc/read-by:host/plain/scope:home`.
+It is 0 when the path names a patient and the agent has an approval; then only
+kind and size are left, and two files that share both cannot be told apart. A
+deleted or renamed file is found only by somebody who still knows its path. The
+checksum has no secret in it: whoever can read the chain can also test a guessed
+name against it, here and in the row of `vitals export`.
+
+**The audit trail of a busy script.** The first refusals have a row each: up to
+32 different targets (paths, or app, right and server) per user, script and
+reason. After that one new target a minute has a row. The others are counted
+once a minute and when the script ends: `<reason>-again` is how many refusals,
+`refused/targets-without-a-row` how many different targets at least, 1024 at
+most. So you see that something else was tried, but not what. A power cut loses
+up to a minute of these counts. Every file read or written has a row of its own. When the storage
+takes no rows for so long that more than 4096 wait, the oldest are lost; a row
+`audit/rows-lost` then says how many, and `audit verify` still finds a row that
+was removed or changed. The log keeps two files of 256 KiB, about 3000 rows each:
+an app that reads files all day pushes older rows out.
 
 ### Harmless lines that are held back
 
@@ -367,22 +463,40 @@ A clinician does, on the panel. A step of a plan always opens the panel.
 
 With `send-unattended`, an order typed as one line can go without a `yes`. The
 agent then says why: you typed everything in that line, the device is clear,
-every value has its own time, and nothing was left out. Any doubt opens the
-panel instead:
+every value has its own time, and no value was left out that somebody should
+look at. Any doubt opens the panel instead:
 
 - a part was asked for later;
 - several devices could be meant;
 - a reading has no time of its own, as from an oximeter that reports none;
-- a reading is left out.
+- a reading is left out, for example because it has no approved code, its time
+  does not fit, or an earlier send of it was not confirmed and may have arrived.
 
-Readings already sent and readings older than 15 minutes count as left out.
+Values already sent and values older than 15 minutes do not open the panel. The
+device still counts them, in the reasons it prints, in the audit log and after
+the result: `already sent: 2, older than 15 minutes: 3`. "Already sent" is said
+only when all of this is true:
+
+- the same server, with an unchanged entry, accepted the value in production
+  mode;
+- it was sent for the same patient;
+- the value has the measuring device's own time.
+
+A value that went to another server or was filed for another patient is not
+sent again, but it opens the panel: a person should look at it. So does a value
+of a send that was not confirmed, also when it is older than 15 minutes. When
+nothing is left to send, nothing is sent, and the agent says so, with all
+counts.
+
+This rule was tested on the host (2026-12-24). It has not run in QEMU, on a
+board or with a real EHR.
 
 ## What is recorded
 
 The audit log and `log io` hold the app (`app:<id>`) or `agent`, a mark for the
 server, counts and the outcome. They hold no question, name, patient id, birth
 date or value. When an app is refused again and again for the same reason, the
-audit log has a row for the first refusals and then a count.
+audit log has a row for the first refusals and then counts.
 
 Rules: control `AC-019`, risk `R-047`, hazard `H-20`.
 
@@ -391,5 +505,6 @@ Rules: control `AC-019`, risk `R-047`, hazard `H-20`.
 | `make test-app-medical` | Apps and the agent, end to end: ask, send, two boots |
 | `make test-app-records` | An app asks; the agent's questions and private lines |
 | `make test-app-results` | An app sends: the panel, and without a clinician |
+| `make test-medical-remote` | The right `search`: a signed app reads, and who is refused |
 | `make test-app-identity` | The signature, the rights and the approvals |
 | `make test-python-fresh` | A signed app starts in a fresh Python |

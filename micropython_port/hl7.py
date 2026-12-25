@@ -129,9 +129,12 @@ def remote_patients(server, **query):
     Keywords: id, family, given, birth (YYYYMMDD), sex (M F O U); id or
     family is needed.  Returns ``(patients, more)``: dicts as in
     parse()["patient"], and True when the server has more than it sent.
-    An administrator enters the server (``medical remote add hl7``) and
-    switches remote reading on; PermissionError (OSError EPERM) otherwise and
-    always for an agent-started script.  Other failures: ValueError."""
+    For a signed app only, with the capability ``records-search`` and an
+    Admin's approval for this server (``medical app allow <app> search
+    server=<name>``); otherwise OSError (EPERM) with what is missing.  At most
+    60 calls per hour, together with fhir.remote_*.  An administrator enters
+    the server (``medical remote add hl7``) and switches remote reading on.
+    Other failures: ValueError.  PATIENT DATA: never print, log or save it."""
     import medchan
     recs = medchan.records(medchan.proto_remote(medchan.REMOTE_HL7, server, [], query))
     more = False

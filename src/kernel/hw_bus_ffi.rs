@@ -126,11 +126,10 @@ fn authorize(op: Op) -> Result<(), i32> {
     if crate::kernel::python::script_origin_is_agent()
         && !policy::agent_ffi_allowed(op, agent_tier())
     {
-        crate::kernel::audit::audit_log(
+        crate::kernel::refusal_svc::refused(
             crate::kernel::python::sandbox_active_user_id(),
             crate::kernel::audit::AuditAction::CapabilityDeny,
             "ffi_hw_bus/tier",
-            crate::kernel::audit::AuditResult::Denied,
             op as u32,
         );
         return Err(-errno::EPERM);

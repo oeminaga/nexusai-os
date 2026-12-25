@@ -80,11 +80,24 @@ struct State {
     /// succeed, then fails the next one with `err` WITHOUT writing it (a
     /// full volume, or the power cut that never reached it), then clears.
     upsert_fail_after: Option<(usize, FsError)>,
+    /// Every upsert of this path fails, what is there stays (2026-12-24).
+    upsert_never: Option<String>,
     /// Full data area (N-1, 2026-11-26): an upsert of MORE than `n` bytes
     /// fails `NoBlockSpace` without writing, every time, while a small
     /// inline record (EFS2 keeps files up to its inline limit in the log
     /// record itself) still lands — the reviewer's torn-pair recipe.
     full_above: Option<usize>,
+    /// The files after each commit since `keep_steps`: what a power cut there
+    /// leaves (2026-12-24).
+    steps: Option<Vec<BTreeMap<String, Vec<u8>>>>,
+}
+
+impl State {
+    fn committed(&mut self) {
+        if let Some(steps) = &mut self.steps {
+            steps.push(self.files.clone());
+        }
+    }
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -95,7 +108,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     append_fails: false,
     upserts: Vec::new(),
     upsert_fail_after: None,
+    upsert_never: None,
     full_above: None,
+    steps: None,
 });
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -116,13 +131,19 @@ pub fn reset() {
     s.append_fails = false;
     s.upserts.clear();
     s.upsert_fail_after = None;
+    s.upsert_never = None;
     s.full_above = None;
+    s.steps = None;
     PERSIST.store(0, std::sync::atomic::Ordering::Release);
 }
 /// Let `succeed` more `upsert_file_path` calls through, then fail exactly
 /// one with `err` (nothing written), then behave normally again.
 pub fn fail_upsert_after(succeed: usize, err: FsError) {
     state().upsert_fail_after = Some((succeed, err));
+}
+/// No upsert of `path` succeeds (`None` = all do again).
+pub fn set_upsert_never(path: Option<&str>) {
+    state().upsert_never = path.map(String::from);
 }
 /// Volume full for writes larger than `bytes` (`None` = space again).
 pub fn set_full_above(bytes: Option<usize>) {
@@ -143,6 +164,18 @@ pub fn set_read_error(err: Option<FsError>) {
 }
 pub fn set_append_failure(fail: bool) {
     state().append_fails = fail;
+}
+
+/// From now on, keep the files as each commit leaves them.
+pub fn keep_steps() {
+    state().steps = Some(Vec::new());
+}
+pub fn take_steps() -> Vec<BTreeMap<String, Vec<u8>>> {
+    state().steps.take().unwrap_or_default()
+}
+/// The volume after a power cut.
+pub fn restore(files: BTreeMap<String, Vec<u8>>) {
+    state().files = files;
 }
 
 fn validate_component(name: &str) -> Result<(), FsError> {
@@ -269,6 +302,7 @@ pub fn create_file_path(path: &str, data: &[u8]) -> Result<u16, FsError> {
         return Err(FsError::AlreadyExists);
     }
     s.files.insert(path.to_string(), data.to_vec());
+    s.committed();
     Ok(intern(&mut s, path))
 }
 /// Mirrors src/kernel/fs.rs's create-or-overwrite semantics (used by
@@ -285,11 +319,18 @@ pub fn upsert_file_path(path: &str, data: &[u8]) -> Result<u16, FsError> {
         Some((n, err)) => s.upsert_fail_after = Some((n - 1, err)),
         None => {}
     }
+    if s.dirs.contains_key(path) {
+        return Err(FsError::NotDirectory);
+    }
+    if s.upsert_never.as_deref() == Some(path) {
+        return Err(FsError::NoBlockSpace);
+    }
     if s.full_above.is_some_and(|n| data.len() > n) {
         return Err(FsError::NoBlockSpace);
     }
     s.files.insert(path.to_string(), data.to_vec());
     s.upserts.push(path.to_string());
+    s.committed();
     Ok(intern(&mut s, path))
 }
 
@@ -386,6 +427,7 @@ pub fn append_file_path(path: &str, data: &[u8]) -> Result<(), FsError> {
     match s.files.get_mut(path) {
         Some(f) => {
             f.extend_from_slice(data);
+            s.committed();
             Ok(())
         }
         None => Err(FsError::NotFound),
@@ -423,12 +465,14 @@ pub fn rename_path(old: &str, new: &str) -> Result<(), FsError> {
     let mut s = state();
     let d = s.files.remove(old).ok_or(FsError::NotFound)?;
     s.files.insert(new.to_string(), d);
+    s.committed();
     Ok(())
 }
 /// Deletes a file, or an EMPTY directory (EFS2 refuses a non-empty one).
 pub fn delete_path(path: &str) -> Result<(), FsError> {
     let mut s = state();
     if s.files.remove(path).is_some() {
+        s.committed();
         return Ok(());
     }
     if !is_dir(&s, path) {

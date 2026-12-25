@@ -1170,8 +1170,63 @@ pub struct Facts {
     pub devices_with_label: usize,
     /// Values without the measuring device's own time.
     pub unstamped: usize,
-    /// Readings of the device that do not go along, whatever the reason.
+    /// Values that do not go along and need no person: [`Stayed`].
+    pub stayed: Stayed,
+    /// Values of the device that do not go along for any other reason.
     pub left_out: usize,
+}
+
+/// Values that do not go along and that nobody has to look at (owner,
+/// 2026-12-24): the EHR has them, or their time is over.  They are counted
+/// and told, so that a person sees what the set does not hold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stayed {
+    /// Surely in the EHR.  One that only may be there is `left_out`.
+    pub sent: usize,
+    /// Past the 15 minutes within which a value can be sent.
+    pub old: usize,
+}
+
+impl Stayed {
+    /// `already sent: 2, older than 15 minutes: 0`; `None` when there is none.
+    #[must_use]
+    pub fn told(self) -> Option<String> {
+        (self != Self::default()).then(|| {
+            alloc::format!(
+                "already sent: {}, older than 15 minutes: {}",
+                self.sent,
+                self.old
+            )
+        })
+    }
+
+    /// Audit resources with their counts; none for a count of 0.
+    pub fn rows(self) -> impl Iterator<Item = (&'static str, usize)> {
+        [
+            ("send/agent-stayed-sent", self.sent),
+            ("send/agent-stayed-old", self.old),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+    }
+}
+
+/// The lines for a device of which nothing can be sent.  `other`: values left
+/// out for a reason a person has to look at.
+#[must_use]
+pub fn nothing_to_send(stayed: Stayed, other: usize) -> Vec<String> {
+    let mut out = alloc::vec![String::from(
+        "agent: the device has no reading that can be sent (medical send list)"
+    )];
+    if let Some(n) = stayed.told() {
+        out.push(alloc::format!("  Nothing was sent; {n}"));
+    }
+    if other > 0 {
+        out.push(alloc::format!(
+            "  Nothing was sent; values that need a clinician or have no approved code: {other}"
+        ));
+    }
+    out
 }
 
 /// `Ok` = the lines that say why no `yes` is needed.  Every fact has to hold.
@@ -1191,14 +1246,19 @@ pub fn justify(f: &Facts) -> Result<Vec<String>, Doubt> {
     if f.left_out != 0 {
         return Err(Doubt::LeftOut);
     }
-    Ok([
+    let mut why = [
         "an Admin approved that the agent sends to this server without a person",
         "id, name and birth date were typed in one line and are those of the hospital's record",
         "exactly one device has this label",
-        "every value has the device's own time, and no reading is left out",
+        "every value has the device's own time",
     ]
     .map(String::from)
-    .to_vec())
+    .to_vec();
+    why.push(match f.stayed.told() {
+        Some(n) => alloc::format!("values not sent: {n}; no other one is left out"),
+        None => "no reading is left out".into(),
+    });
+    Ok(why)
 }
 
 #[cfg(test)]
@@ -1209,8 +1269,52 @@ mod tests {
         came: Came::OneLine,
         devices_with_label: 1,
         unstamped: 0,
+        stayed: Stayed { sent: 0, old: 0 },
         left_out: 0,
     };
+
+    /// What is in the EHR or too old needs no person, but is told.
+    #[test]
+    fn settled_values_are_counted_not_asked_about() {
+        let last = |sent, old| {
+            let f = Facts {
+                stayed: Stayed { sent, old },
+                ..ALL
+            };
+            justify(&f).unwrap().pop().unwrap()
+        };
+        assert_eq!(last(0, 0), "no reading is left out");
+        for (sent, old) in [(2, 0), (0, 3), (2, 3)] {
+            let n = alloc::format!("already sent: {sent}, older than 15 minutes: {old}");
+            assert!(last(sent, old).contains(&n), "{}", last(sent, old));
+        }
+        // They do not make up for one that nobody can explain.
+        let f = Facts {
+            stayed: Stayed { sent: 2, old: 3 },
+            left_out: 1,
+            ..ALL
+        };
+        assert_eq!(justify(&f), Err(Doubt::LeftOut));
+        let rows = |sent, old| Stayed { sent, old }.rows().collect::<Vec<_>>();
+        assert_eq!(rows(0, 0), []);
+        assert_eq!(rows(2, 0), [("send/agent-stayed-sent", 2)]);
+        assert_eq!(
+            rows(2, 3),
+            [("send/agent-stayed-sent", 2), ("send/agent-stayed-old", 3)]
+        );
+    }
+
+    #[test]
+    fn nothing_to_send_tells_every_count() {
+        let told = |sent, old, other| nothing_to_send(Stayed { sent, old }, other);
+        assert_eq!(told(0, 0, 0).len(), 1);
+        let all = told(1, 2, 3).join("\n");
+        for part in ["already sent: 1, older than 15 minutes: 2", "code: 3"] {
+            assert!(all.contains(part), "{all}");
+        }
+        assert!(!told(1, 0, 0).join("").contains("clinician"));
+        assert!(!told(0, 0, 4).join("").contains("already sent"));
+    }
 
     #[test]
     fn justify_needs_every_fact() {

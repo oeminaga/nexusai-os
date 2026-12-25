@@ -131,10 +131,15 @@ pub enum Capability {
     /// Send without a person's yes where an Admin allowed it for that server
     /// (2026-12-24).  A right of its own: neither includes the other.
     ResultsUnattended = 16,
+    /// Read raw records of a hospital's server (`fhir.remote_*`,
+    /// `hl7.remote_patients`) that an Admin approved for this app (owner
+    /// decision, 2026-12-24).  Not part of `RecordsAsk`, whose answers are
+    /// checked by the device; from a signed manifest only, like those three.
+    RecordsSearch = 17,
 }
 
 // Compile-time guard: every Capability variant must fit in the u32 bitset.
-const _: () = assert!((Capability::ResultsUnattended as u8) < 32);
+const _: () = assert!((Capability::RecordsSearch as u8) < 32);
 
 impl Capability {
     /// Bit index for the bitset.
@@ -188,7 +193,8 @@ impl CapabilitySet {
                 | Capability::Bluetooth.bit()
                 | Capability::RecordsAsk.bit()
                 | Capability::ResultsSend.bit()
-                | Capability::ResultsUnattended.bit(),
+                | Capability::ResultsUnattended.bit()
+                | Capability::RecordsSearch.bit(),
         )
     }
 
@@ -252,7 +258,8 @@ impl CapabilitySet {
             | Capability::Bluetooth.bit()
             | Capability::RecordsAsk.bit()
             | Capability::ResultsSend.bit()
-            | Capability::ResultsUnattended.bit();
+            | Capability::ResultsUnattended.bit()
+            | Capability::RecordsSearch.bit();
         Self(bits & VALID_MASK)
     }
 }
@@ -449,7 +456,8 @@ pub fn check(requested: Capability) -> bool {
 /// Capability check that additionally emits an `AuditAction::CapabilityDeny`
 /// entry on rejection.  The deny event records `data_hash = script_id` so
 /// off-device analysis can attribute denied attempts to a specific identity
-/// without ever logging the requested data payload.
+/// without ever logging the requested data payload.  Equal ones in a loop are
+/// counted (`refusal_svc`).
 ///
 /// Returns `true` on allow (no audit emission), `false` on deny.
 pub fn check_or_audit(requested: Capability, resource: &'static str) -> bool {
@@ -458,11 +466,10 @@ pub fn check_or_audit(requested: Capability, resource: &'static str) -> bool {
     }
     #[cfg(not(test))]
     {
-        crate::kernel::audit::audit_log(
+        crate::kernel::refusal_svc::refused(
             0,
             crate::kernel::audit::AuditAction::CapabilityDeny,
             resource,
-            crate::kernel::audit::AuditResult::Denied,
             current_script(),
         );
     }

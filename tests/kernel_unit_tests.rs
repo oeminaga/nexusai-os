@@ -9709,7 +9709,7 @@ mod capability_sandbox_tests {
         assert!(!s.contains(Capability::RbacChange));
     }
 
-    /// 2026-12-24 (app medical access): the three rights an app can only get
+    /// 2026-12-24 (app medical access): the four rights an app can only get
     /// from a signed manifest - no console script may ever hold them.
     #[test]
     fn medical_app_rights_are_never_in_the_common_set() {
@@ -9719,6 +9719,7 @@ mod capability_sandbox_tests {
             (Capability::RecordsAsk, 14),
             (Capability::ResultsSend, 15),
             (Capability::ResultsUnattended, 16),
+            (Capability::RecordsSearch, 17),
         ] {
             assert_eq!(cap as u8, bit);
             let only = CapabilitySet::from_iter([cap]);
@@ -9734,7 +9735,7 @@ mod capability_sandbox_tests {
         // `register_default_script` cannot be mounted here: its text.
         let common = include_str!("../src/kernel/sandbox/mod.rs");
         assert!(common.contains("Capability::FsRead"));
-        assert!(!common.contains("RecordsAsk") && !common.contains("Capability::Results"));
+        assert!(!common.contains("Capability::Records") && !common.contains("Capability::Results"));
         clear_registry_for_tests();
     }
 
@@ -60486,9 +60487,13 @@ mod fs_write_policy_tests {
     fn send_files_belong_to_the_kernel() {
         let t = defaults();
         let key = "/etc/agentic/medical/send_key.bin";
-        assert!(kernel_only_path(key));
-        assert!(!operator_read_allowed(&t, key));
-        assert!(!operator_write_allowed(&t, key));
+        // The hourly counts of apps (2026-12-24).
+        let limits = "/etc/agentic/medical/limits.db";
+        for path in [key, limits] {
+            assert!(kernel_only_path(path), "{path}");
+            assert!(!operator_read_allowed(&t, path), "{path}");
+            assert!(!operator_write_allowed(&t, path), "{path}");
+        }
         let mut open = defaults();
         open.push(AclEntry {
             access: Access::Rw,
@@ -60497,6 +60502,7 @@ mod fs_write_policy_tests {
         // `apps.conf` (2026-12-24): a line in it is an Admin's approval.
         for path in [
             key,
+            limits,
             "/etc/agentic/medical/send.conf",
             "/etc/agentic/medical/apps.conf",
         ] {
@@ -85428,6 +85434,33 @@ mod int8_stack_plan_tests {
 #[cfg(test)]
 mod console_shell_tests {
     use super::kernel_console_shell::*;
+
+    /// A question stands at the end of the output, its reasons above it: only
+    /// a filter that keeps all of it has shown it (2026-12-24).
+    #[test]
+    fn a_question_is_shown_whole_or_not_at_all() {
+        let out = b"world: step 1 zz: irreversible\r\nworld: type yes to run this plan\r\n";
+        for (line, whole) in [
+            ("x | head -n 20", true),
+            ("x | tail -n 2", true),
+            ("x | grep world", true),
+            ("x | head -n 1", false),
+            ("x | tail -n 1", false),
+            ("x | grep yes", false),
+            ("x | grep -v irreversible", false),
+            ("x | grep -c world", false),
+            ("x | wc -l", false),
+        ] {
+            let PipeParse::Run { filters, .. } = parse_pipeline(line.as_bytes()) else {
+                panic!("{line}");
+            };
+            assert_eq!(
+                prints_all(out, &apply_filters(out, &filters)),
+                whole,
+                "{line}"
+            );
+        }
+    }
 
     fn run(line: &[u8], input: &[u8]) -> String {
         match parse_pipeline(line) {

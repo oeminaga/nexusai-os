@@ -26,9 +26,8 @@
 //! rules of the message channels (`med_chan_svc::kept_read_allowed`: never
 //! an agent-origin script, `Capability::MedStream`, and the operator's
 //! `medstream enable <listener>` switch) and write one audit row with the
-//! row count.  9 and 10 ask a hospital's server an Admin entered; their gate
-//! and audit are `med_remote_svc`'s.  12 to 15 are for signed apps an Admin approved
-//! (`med_app_svc::gate`).  Nothing here is logged or teed: values go to the script only.
+//! row count.  9, 10 and 12 to 15 are for signed apps an Admin approved for the
+//! server (`med_app_svc::gate`; 9 and 10 since the same day).  Nothing here is logged or teed: values go to the script only.
 //!
 //! Replies 3..7 use the flat record format of `rec_fmt`.  A parse refusal is
 //! a single record `t=error` with a fixed reason; the shims raise `ValueError`
@@ -112,27 +111,54 @@ fn remote_pairs<'a>(words: &[&'a str]) -> Result<Vec<(&'a str, &'a str)>, i32> {
         .collect()
 }
 
+/// The right `search` (owner decision, 2026-12-24), looked at before anything
+/// the app wrote: until then any script a person started could read here.
+#[cfg(feature = "medical-remote")]
+fn may_search(server: &str) -> Result<super::med_app_svc::Pass, Vec<u8>> {
+    use super::med_app::Right;
+    super::med_app_svc::gate(Right::Search, server).map_err(|no| no_search(no, server))
+}
+
+#[cfg(feature = "medical-remote")]
+fn no_search(no: super::med_app::No, server: &str) -> Vec<u8> {
+    let why = super::med_app_svc::explain(no, super::med_app::Right::Search, server);
+    no_answer("not-allowed", &why)
+}
+
 /// Empty = no further page.
 #[cfg(feature = "medical-remote")]
 fn remote_fhir(data: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::med_agent_svc::raw_read;
     use super::med_remote::Rt;
-    use super::med_remote_svc::{fhir, script_allowed, Fail, Want, Who};
-    script_allowed()?;
+    use super::med_remote_svc::{fhir, forget_app_searches, Fail, Want};
     let words = remote_words(data)?;
-    let got = match words.as_slice() {
-        [server, "next"] => fhir(server, &Want::Next, Who::Script),
-        [server, "read", rt, id] => {
-            let rt = Rt::from_name(rt).ok_or(EINVAL)?;
-            fhir(server, &Want::Read(rt, id), Who::Script)
-        }
-        [server, "search", rt, params @ ..] => {
-            let rt = Rt::from_name(rt).ok_or(EINVAL)?;
-            let params = remote_pairs(params)?;
-            fhir(server, &Want::Search(rt, &params), Who::Script)
+    let [server, what @ ..] = words.as_slice() else {
+        return Err(EINVAL);
+    };
+    // Also when this call is refused: the next page belongs to the search the
+    // app made last, not to one for the patient before.
+    if !matches!(what, ["next"]) {
+        forget_app_searches();
+    }
+    let pass = match may_search(server) {
+        Ok(p) => p,
+        Err(refusal) => return Ok(refusal),
+    };
+    let pairs;
+    let want = match what {
+        ["next"] => Want::Next,
+        ["read", rt, id] => Want::Read(Rt::from_name(rt).ok_or(EINVAL)?, id),
+        ["search", rt, params @ ..] => {
+            pairs = remote_pairs(params)?;
+            Want::Search(Rt::from_name(rt).ok_or(EINVAL)?, &pairs)
         }
         _ => return Err(EINVAL),
     };
-    Ok(match got {
+    let call = match super::med_app_svc::count(pass) {
+        Ok(c) => c,
+        Err(no) => return Ok(no_search(no, server)),
+    };
+    Ok(match raw_read(&call, |who| fhir(server, &want, who)) {
         Ok(a) => super::med_remote::quote_numbers(&a.body).into_bytes(),
         Err(Fail::NoMore) => Vec::new(),
         Err(e) => error(&e.message()),
@@ -141,14 +167,23 @@ fn remote_fhir(data: &[u8]) -> Result<Vec<u8>, i32> {
 
 #[cfg(feature = "medical-remote")]
 fn remote_hl7(data: &[u8]) -> Result<Vec<u8>, i32> {
-    use super::med_remote_svc::{patients, script_allowed, Who};
-    script_allowed()?;
+    use super::med_agent_svc::raw_read;
+    use super::med_remote_svc::patients;
     let words = remote_words(data)?;
     let [server, params @ ..] = words.as_slice() else {
         return Err(EINVAL);
     };
+    let pass = match may_search(server) {
+        Ok(p) => p,
+        Err(refusal) => return Ok(refusal),
+    };
+    let params = remote_pairs(params)?;
+    let call = match super::med_app_svc::count(pass) {
+        Ok(c) => c,
+        Err(no) => return Ok(no_search(no, server)),
+    };
     Ok(
-        match patients(server, &remote_pairs(params)?, Who::Script) {
+        match raw_read(&call, |who| patients(server, &params, who)) {
             Ok(found) => {
                 let mut out = Vec::new();
                 begin(&mut out, "found");
@@ -332,9 +367,9 @@ fn app_send(data: &[u8]) -> Result<Vec<u8>, i32> {
         // Only looked at for the agent, which is no app.
         super::med_ask::Came::PlanStep,
     ) {
-        AppSent::Done(s) => s,
+        AppSent::Done(s, _) => s,
         AppSent::NotAllowed(why) => return Ok(no_send("not-allowed", &why)),
-        AppSent::NotOffered => {
+        AppSent::NotOffered(..) => {
             let why = super::med_send_gate::SendFail::NotOffered.as_str();
             return Ok(no_send("not-offered", why));
         }

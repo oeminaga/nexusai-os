@@ -87,7 +87,7 @@ fn freq() -> u64 {
     crate::arch::aarch64::counter_frequency_hz().max(1)
 }
 
-fn on_core0() -> bool {
+pub(crate) fn on_core0() -> bool {
     svc_policy::pump_allowed_on_core(crate::arch::aarch64::get_core_id())
 }
 
@@ -150,8 +150,7 @@ pub fn service_pump(origin: PumpOrigin) {
     // atomic load when nothing is bound.
     crate::kernel::sensor_svc::tick();
     // Counts of repeated refusals (2026-12-24): queues at most a few audit rows.
-    #[cfg(feature = "medical-remote")]
-    crate::kernel::med_app_svc::refusals_tick();
+    crate::kernel::refusal_svc::tick();
     // Bluetooth (2026-12-19): link supervision and the protocol's 30 s
     // timers must keep going through a long inference, so every origin
     // pumps it; one atomic load when the switch is off; the bond file is
@@ -183,6 +182,12 @@ pub fn service_pump(origin: PumpOrigin) {
         PumpOrigin::MainLoop | PumpOrigin::GuiEventLoop | PumpOrigin::PythonVmHook
     ) {
         crate::kernel::screen_capture::tick();
+        // The audit trail (2026-12-24): while a script or window runs, the
+        // service task that writes it out does not.
+        crate::kernel::audit::flush_if_pressured();
+        // The apps' hourly counts (2026-12-24): one look a second.
+        #[cfg(feature = "medical-remote")]
+        crate::kernel::med_app_svc::limits_tick();
     }
     // Trust-bundle check-in (Plan D fix round 2, 2026-11-26, review N-1):
     // while a foreground command holds core 0 the main loop's

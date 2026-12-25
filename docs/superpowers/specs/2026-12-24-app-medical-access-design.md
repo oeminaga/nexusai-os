@@ -29,9 +29,6 @@ Not goals
 - Access for an ordinary unsigned script, also when the agent starts it.
 - Wasm and Rattle apps. They have signed permissions already; the medical
   calls can be added to them later on the same rules. (Call)
-- New rules for the existing look-ups `fhir.remote_search()` and
-  `hl7.remote_patients()`. They stay as they are: any script an operator runs
-  may use them while `medical remote` is on.
 - Relaying received data, correcting a sent result, monitor-screen values.
 
 It has failed if code nobody signed can ask or send, if a result is filed
@@ -118,13 +115,14 @@ then has no approval, because only the newest approved digest counts (section 5)
 
 ## 5. The rights
 
-Three new rights in the manifest. None is in the common script set.
+Four new rights in the manifest. None is in the common script set.
 
 | Right | Allows |
 |---|---|
 | `records-ask` | free-text questions about patients |
 | `results-send` | prepare a set; a clinician releases it |
 | `results-unattended` | send without a clinician |
+| `records-search` | raw records: `fhir.remote_*`, `hl7.remote_patients` (section 6a) |
 
 `results-unattended` does not include `results-send`: an app that wants both
 asks for both. (Call)
@@ -134,8 +132,8 @@ approves an app for one right and one server at the local console:
 
 ```
 medical app list
-medical app allow  <app> ask|send|send-unattended server=<name> --by <admin> <password> <code>
-medical app remove <app> [ask|send|send-unattended] [server=<name>] --by <admin> ...
+medical app allow  <app> ask|search|send|send-unattended server=<name> --by <admin> <password> <code>
+medical app remove <app> [ask|search|send|send-unattended] [server=<name>] --by <admin> ...
 medical app reset --by <admin> ...                  only while the file cannot be read
 ```
 
@@ -194,7 +192,12 @@ r.notes       # list of lines: what was read, limits, reference-range notice
 - **A name alone is not enough for an app.** The question holds the patient's id
   or birth date, and the record found must confirm it; a record without a birth
   date is found by id only. No clinician is there to notice a mix-up. (Call)
-- At most 60 questions per app and hour. (Call)
+- At most 60 questions per app and hour. (Call) The app is its name, as in the
+  approval, not its script id: signed again, a new version or a new approval, it
+  keeps its count, and an app that takes over an id inherits none. The table has
+  64 apps and the agent; when it is full, a new app is refused and no live count
+  is dropped. The counts are saved before a call goes out and outlast a restart
+  (owner, 2026-12-24); the rules are in the guide, "Limits and restarts".
 - `notes` must be shown with the answer. The guide says so; the device cannot
   enforce it.
 - On-device model only. Refused while a remote model is active, while no model
@@ -205,6 +208,30 @@ r.notes       # list of lines: what was read, limits, reference-range notice
 - Nothing is kept: no prompt cache, history, log or interaction-log text. The
   model's working memory is wiped after each call.
 - The call blocks. Ctrl-C stops it. It is refused inside a voice or model tick.
+
+## 6a. Raw records
+
+Until the evening of 2026-12-24 any script a person started could call
+`fhir.remote_read()`, `remote_search()`, `remote_next()` and
+`hl7.remote_patients()` while `medical remote` was on. They now need the same
+two permissions as `records.ask`. (Owner)
+
+- A right of its own, `search`, because the app gets raw records and not a
+  checked answer. `ask` does not include it, nor the other way round. `allow`
+  says this in one sentence and waits for a typed `yes`. (Owner; the typed word
+  was asked for with it)
+- Asked again on every call, also for the next page. At most 60 calls per hour
+  with a counter of their own, saved like the others; every page is one. (Owner)
+- The Python prompt, unsigned scripts and everything of agent origin are refused
+  with a text that says what is needed. The agent cannot get the right, and an
+  approved app the agent started is refused too. (Owner)
+- The next page belongs to the app's last search of this run. It is dropped when
+  another search is asked for, also a refused one, and when the app ends. (Call)
+- What `medical remote` requires stays: switch, server entry, allowed searches,
+  one patient per answer, read-only.
+- A refusal is `OSError` (EPERM) with the text as its second argument. (Call)
+- An approvals file from before loads unchanged. A kernel from before cannot read
+  a file with `search` in it and then approves no app. (Call)
 
 ## 7. Sending
 
@@ -237,7 +264,7 @@ for it by name; it is never chosen for it. (Call)
 - `results.unconfirmed()` names no server. An app needs the right in its
   manifest for it, but no approval: it is a number and nothing else. The
   agent has no manifest, so it needs an approval to send to some server.
-- At most 30 tries per app and hour. A failed patient check counts too, so an
+- At most 30 tries per app and hour, counted as in section 6. A failed patient check counts too, so an
   app cannot guess ids. (Call)
 
 ### Confirmed
@@ -368,8 +395,17 @@ medical app allow agent ask|send|send-unattended server=<name> --by <admin> <pas
   states why none is needed, from facts it checked, never from model text: the
   Admin's approval, id, name and birth date all typed in this one line and equal
   to the record, exactly one device with that label, every reading with its own
-  time, no reading left out. If one of these does not hold, the clinician's
-  panel opens and names the reason, although the `yes` is switched off. (Call)
+  time, no reading left out. Values already sent and values older than 15
+  minutes do not count as left out (Owner, later the same day); they are
+  counted and told in the justification, in two audit rows and after the
+  result. "Already sent" = accepted by this server (same entry), for this
+  patient (id and issuer), and stamped by the measuring device. One that went
+  to another server or patient opens the panel. So does one that only may have
+  arrived, also after `discard` and also when it is older than 15 minutes.
+  Limit: 35 minutes after a discarded send, a late copy of a reading whose
+  first record has left the device's store counts as too old, not as a doubt.
+  (Call) If one of these does not hold, the clinician's panel opens and names
+  the reason, although the `yes` is switched off. (Call)
   The audit row holds a fixed word for the reason, no patient data. The
   justification can only add a check; it never replaces the Admin's approval.
 - An app the agent started sends unattended only if the app AND the agent have
@@ -382,8 +418,8 @@ medical app allow agent ask|send|send-unattended server=<name> --by <admin> <pas
   `audit` prints it as `app:<id>`. The agent is `0x8000_0000`. The row's hash covers the app's digest, as ids
   can be used again. For a confirmed send the outcome row holds the clinician, and a
   second row the app.
-- Equal refusals of a script that follow each other are one row and a count, so
-  a loop cannot push older rows out of the log.
+- Of the refusals of a script the first ones have a row each, the rest is a
+  count, so a loop cannot push older rows out of the log.
 - Never a question, name, id, value, time or message id in any row.
 - The interaction log gets one metadata row per call, as for the console.
 - App output on the console is the app's own. The guide tells developers not

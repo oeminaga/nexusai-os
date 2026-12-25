@@ -9,8 +9,13 @@ nothing stays in a log - and says nothing about how well a real model answers
 
 The app prints only whether it was given what was expected, never a value: its
 output is on the console, and the console is logged.  Boot 1 stages a
-throwaway trust anchor and the app, boot 2 does the rest.
+throwaway trust anchor and the app, boot 2 does the rest.  Its last step uses
+up the app's 60 questions and sets the clock two hours forward while the counts
+cannot be saved: the RTC must not follow.  Boot 3 (time as it was) still refuses;
+the clock is set forward again, and the RTC follows once a save works.  Boot 4
+(the RTC kept that time) still refuses, boot 5 two hours later does not.
 """
+import datetime
 import json
 import os
 import re
@@ -18,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
@@ -77,6 +83,19 @@ for tag in tags:
             except RuntimeError as e:
                 print('CHAT', name, str(e))
         continue
+    if tag == 'many':
+        # Until the hour's limit; no model answers, and each one counts.
+        n, why = 0, ''
+        for i in range(61):
+            try:
+                records.ask(Q['id'][0], server='ehr')
+            except Exception as e:
+                if type(e).__name__ != 'Unavailable':
+                    why = str(e)
+                    break
+                n += 1
+        print('MANY', n, why)
+        continue
     q, server = Q[tag]
     try:
         r = records.ask(q, server=server)
@@ -132,6 +151,10 @@ def run(kernel, log, cpu_args):
         "-drive", f"if=none,file={disk},format=raw,id=vdisk0", "-device", "virtio-blk-pci,drive=vdisk0",
         "-device", "virtio-net-pci,netdev=net0", "-netdev", "user,id=net0"])
     out, asked, wrong, history = {}, {}, [], []
+
+    def clock(hours):
+        now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
+        return now.strftime("%Y-%m-%dT%H:%M:%S")
 
     def check(name, ok, detail=""):
         if not ok:
@@ -335,6 +358,31 @@ def run(kernel, log, cpu_args):
               "b=open(d+'audit.chain','rb').read(); "
               "print('ROWS', [b.count(x) for x in (b'app/'+b'ask', b'remote/'+b'app-fhir', "
               "b'app/'+b'refused-approval')])", 180, written=False)
+
+            # ── The hour's limit ────────────────────────────────────────────
+            # After the logs were read: these rows would push others out.
+            con.run(f"medical app allow asker ask server=ehr {BY}", SLOW)
+            con.run("fault inject med-app-count-fail", 60)
+            ask("uncounted", "id", written=False)
+            con.run("fault inject med-app-count-ok", 60)
+            ask("many", "many", written=False)
+            r("counts-read", "cat /etc/agentic/medical/limits.db", 60, written=False)
+            con.run("time auto off", 60)
+            con.run("write /sandbox/asker/mode.txt id", 30)
+            con.run("fault inject med-app-count-fail", 60)
+            r("clock", f"time set {clock(2)}Z CONFIRM", 60, written=False)
+            r("rtc", "time rtc", 60, written=False)
+        for boot, hours in ((3, 0), (4, 2), (5, 4)):
+            with QemuConsole([*argv, "-rtc", f"base={clock(hours)}"], f"{log}.boot{boot}") as con:
+                con.boot(timeout=300)
+                out[f"boot{boot}"] = con.run("app run asker", SLOW)
+                if boot == 3:
+                    con.run("time auto off", 60)
+                    con.run("fault inject med-app-count-fail", 60)
+                    r("clock3", f"time set {clock(2)}Z CONFIRM", 60, written=False)
+                    con.run("fault inject med-app-count-ok", 60)
+                    time.sleep(30)  # the device tries again every 10 s
+                    r("rtc3", "time rtc", 60, written=False)
     finally:
         stop.set()
         web.shutdown()
@@ -383,6 +431,26 @@ def run(kernel, log, cpu_args):
     has("after", f"ASK id {model}")
     has("down", f"ASK id {not_now}no connection to the server")
     has("removed", f"ASK id {no}not approved")
+    has("uncounted", f"ASK id {no}the device could not save the count of this call")
+    often = "too often: at most 60 per hour"
+    # Some of the 60 were asked before; the approval given again adds none.
+    many = re.search(rf"^MANY (\d+) {often}", out["many"].replace("\r", ""), re.M)
+    if not many or not 0 < int(many[1]) < 60:
+        wrong.append(f"many: {out['many'][-600:]}")
+    has("counts-read", absent=("nxlimits", "calls asker"))
+    later = "time: the hourly counts of apps could not be saved"
+    has("clock", "time: set source=manual", later)
+    has("clock3", "time: set source=manual", later)
+    for name, hours in (("rtc", 0), ("rtc3", 2)):
+        read = re.search(r"time: rtc \S+ (\S+)Z", out[name])
+        off = read and abs(datetime.datetime.fromisoformat(read[1]) - datetime.datetime.fromisoformat(clock(hours)))
+        if not read or off > datetime.timedelta(minutes=45):
+            wrong.append(f"{name}: not {hours} h ahead: {out[name][-300:]}")
+    has("boot3", f"ASK id {no}{often}")
+    has("boot4", f"ASK id {no}{often}")
+    # Past the limit: what stops it now is the remote model set near the end of
+    # boot 2, which the settings keep.
+    has("boot5", f"ASK id {not_now}a remote model is active", absent=("too often",))
     seen = ("agent-line", "agent-verb", "agent-word", "agent-echo", "step", "step-mixed")
     if asked["agent-no"] or "medical" in out["agent-no"].split("?", 1)[-1]:
         wrong.append(f"agent without approval: {out['agent-no'][-600:]}")

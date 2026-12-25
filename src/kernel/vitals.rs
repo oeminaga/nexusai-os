@@ -702,8 +702,8 @@ pub fn export_case_name() -> String {
 /// `DATA_WRITE medical/records` audit row (SOC 2 CC7.2, HIPAA 164.312(b)):
 /// Success carries the first four bytes of SHA-256 over the content, a
 /// refusal after path validation is a Failure row.  The structured log
-/// event also carries the path and the FULL SHA-256.  The case name is
-/// operator-chosen text and must not identify the patient.  The record text
+/// event carries the folder, the size and the FULL SHA-256 of the record,
+/// never the case name: a person chose it (2026-12-24).  The record text
 /// (and its SIMULATED/DEVICE banner, from the same lock hold) is built under
 /// the vitals lock and written after it is released.
 pub fn export(bed: usize, case: &str) -> Result<String, &'static str> {
@@ -718,7 +718,7 @@ pub fn export(bed: usize, case: &str) -> Result<String, &'static str> {
             AuditResult::Failure,
             super::audit_path::path_hash(&path),
         );
-        export_log(&path, super::logging::LogOutcome::Failure, why);
+        export_log(None, super::logging::LogOutcome::Failure, why);
         Err(why)
     };
     let now = now_ms();
@@ -770,19 +770,25 @@ pub fn export(bed: usize, case: &str) -> Result<String, &'static str> {
     for b in d {
         let _ = core::fmt::write(&mut hex, format_args!("{b:02x}"));
     }
-    export_log(&path, super::logging::LogOutcome::Success, &hex);
+    export_log(Some(text.len()), super::logging::LogOutcome::Success, &hex);
     Ok(path)
 }
 
-/// Structured log row for an export: target = path, reason = full SHA-256
-/// (success) or the refusal code.  No content, no identity.
-fn export_log(path: &str, outcome: super::logging::LogOutcome, reason: &str) {
+/// Structured log row for an export: target = the folder and the size, reason =
+/// full SHA-256 of the record (success; `sha256sum` of a copy finds its row) or
+/// the refusal code.  No content, and not the file's name, which can be a
+/// patient's: this function is not given it.
+fn export_log(size: Option<usize>, outcome: super::logging::LogOutcome, reason: &str) {
+    let target = match size {
+        Some(n) => alloc::format!("{}:size:{n}", super::vitals_bus::RECORDS_DIR),
+        None => String::from(super::vitals_bus::RECORDS_DIR),
+    };
     super::logging::log_event(super::logging::LogEvent {
         tick: u64::from(now_ms()),
         category: super::logging::LogCategory::Audit,
         actor: "operator",
         action: "medical.record.export",
-        target: path,
+        target: &target,
         outcome,
         reason,
     });

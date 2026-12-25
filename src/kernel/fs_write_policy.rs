@@ -172,6 +172,9 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
     // The same for `medical send`: own keys, because permission to read is
     // never permission to send (2026-12-23).
     "/etc/agentic/medical/send_key.bin",
+    // The hourly counts of apps and the agent (2026-12-24): an edit would be a
+    // new allowance, and it tells when patients' records were asked for.
+    "/etc/agentic/medical/limits.db",
 ];
 
 /// Files only the kernel writes (reads stay open).  `/etc/agentic/iolog.conf`

@@ -61,7 +61,7 @@ _MARK = [0]
 
 
 def _object_reads(con):
-    """(seq, target) of every `object_read` row in the tail of audit.log
+    """(seq, target, kind and size) of every `object_read` row in the tail of audit.log
     (`log show event`, last 4 KiB — run right after the reads it checks;
     read to a unique sentinel because rows may contain anything)."""
     _MARK[0] += 1
@@ -72,8 +72,8 @@ def _object_reads(con):
     con.expect(rf"(?m)^{mark}\s*$", 120)
     con.expect(PROMPT, 60)
     out = con.transcript()[start:]
-    rows = set(re.findall(r"seq=(\d+) \S+ \S+ action=object_read target=(\S+)", out))
-    return {(int(q), t) for q, t in rows}
+    rows = set(re.findall(r"seq=(\d+) \S+ \S+ action=object_read target=(\S+) outcome=\S+ reason=(\S+?)/via:", out))
+    return {(int(q), t, d) for q, t, d in rows}
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -306,7 +306,7 @@ def run(kernel, log, cpu_args):
         out = _selftest(con)
         assert "msc-selftest: tur ready" in out, out[-800:]
         _check_zip(out, "scan1.zip", passphrase, plain, "scan1")
-        rows = [t for _, t in _object_reads(con)]
+        rows = [t for _, t, _ in _object_reads(con)]
         assert rows.count(sha) == 1, f"object_read rows for {sha}: {rows}"
 
         # Group 6: a mid-session export re-presents with a new serial.
@@ -381,18 +381,22 @@ def run(kernel, log, cpu_args):
         _expect_in(out, "msc-selftest: read-all", "first full read")
         assert re.search(r"msc-selftest: read-all sectors=\d+ ok", out), out[-800:]
         first = _object_reads(con)
-        targets = [t for _, t in first]
-        for t in ("/rec/scan1", "/export/scan1"):
-            assert targets.count(t) == 1, f"{t}: rows {sorted(first)}"
-        last_seq = max(q for q, _ in first)
+        # A row has the number of the file in this session, its kind and size,
+        # never its name (2026-12-24): scan1 is there twice, /rec and /export.
+        home = [(t, d) for _, t, d in first if t.startswith("home:")]
+        assert len(home) == len(set(home)) >= 2, f"rows {sorted(first)}"
+        assert [d for _, d in home].count(f"kind:none/size:{len(plain)}") >= 2, f"rows {sorted(first)}"
+        assert not re.search(r"action=object_read [^\r\n]*(?:scan1|/rec|/export)", con.run("log show event 200", 120))
+        last_seq = max(q for q, _, _ in first)
         _run(con, "rec create aaa", 60)
         _expect_in(_run(con, "rec append aaa second recording", 60), "rec: appended", "rec append aaa")
         _expect_in(_run(con, "usb share refresh", 60), "usb: drive refreshed", "refresh")
         out = _run(con, "usb share selftest msc readall", SLOW)
         assert re.search(r"msc-selftest: read-all sectors=\d+ ok", out), out[-800:]
         _expect_in(out, "msc-selftest: tur medium-absent", "absent before the re-presentation")
-        new = sorted((q, t) for q, t in _object_reads(con) if q > last_seq)
-        assert [t for _, t in new] == ["/rec/aaa"], f"rows after refresh: {new}"
+        new = sorted(r for r in _object_reads(con) if r[0] > last_seq)
+        assert len(new) == 1 and new[0][1] not in {t for _, t, _ in first}, f"rows after refresh: {new}"
+        assert re.fullmatch(r"home:\d+", new[0][1]) and new[0][2].startswith("kind:none/size:"), f"rows after refresh: {new}"
         _expect_in(_run(con, "usb share stop", 60), "usb: share stopped", "stop home")
 
         # Group 10 (cont.): a Clinician under `home` gets `released`.

@@ -343,7 +343,7 @@ mod send {
     use super::{first_send, python, refused, rules, tell, with_names, End, NOT_SENT};
     use crate::kernel::med_app::Right;
     use crate::kernel::med_ask::Came;
-    use crate::kernel::med_ask::{Part, SendParts};
+    use crate::kernel::med_ask::{nothing_to_send, Part, SendParts};
     use crate::kernel::med_send_flow::{Claim, Outcome};
     use crate::kernel::med_send_svc::{app_send, conf, AppSent, Pick};
     use crate::kernel::wallclock;
@@ -483,12 +483,15 @@ mod send {
         let _agent = python::origin_scope(true);
         let device = device.short();
         match app_send(right, server, &claim, &device, Pick::All, head, came) {
-            AppSent::Done(s) => {
+            AppSent::Done(s, stayed) => {
                 crate::kernel::med_send_cli::tell(
                     &s,
                     false,
                     &mut crate::drivers::uart::Uart::new(),
                 );
+                if let Some(n) = stayed.told() {
+                    tell(&format!("  Values that did not go along: {n}"));
+                }
                 if s.outcome == Outcome::Accepted {
                     End::Answered
                 } else {
@@ -499,8 +502,10 @@ mod send {
                 tell(&format!("agent: {why}; nothing was sent"));
                 End::Not
             }
-            AppSent::NotOffered => {
-                tell("agent: the device has no reading that can be sent (medical send list)");
+            AppSent::NotOffered(stayed, other) => {
+                for l in nothing_to_send(stayed, other) {
+                    tell(&l);
+                }
                 End::Not
             }
         }

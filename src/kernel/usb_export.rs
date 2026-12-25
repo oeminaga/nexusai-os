@@ -522,7 +522,7 @@ fn export_path(name: &str) -> String {
 /// `sanitize_field`), so the sha256 rides in `target` (exactly 64 hex
 /// chars) and `detail` stays a compact `a:b/c:d` string; the chain row's
 /// `data_hash` is the CRC32 of `target` + " " + `detail`, 0 when they name a
-/// patient (`audit_path`).
+/// patient (`audit_path`).  Neither may hold a file name: [`file_event`].
 fn event(
     user_id: u32,
     user: &str,
@@ -531,6 +531,28 @@ fn event(
     target: &str,
     detail: &str,
 ) {
+    chain_row(user_id, action, result, &format!("{target} {detail}"));
+    log_line(user, action, result, target, detail);
+}
+
+/// The same for ONE FILE.  A person chose its name, which can be a patient's:
+/// the log line gets what the device made (`target`: the content's sha256 or
+/// the file's number in this session; `detail`: kind, size, result), on every
+/// build and whatever the name looks like.  `chain_text` names the file for the
+/// chained row's checksum alone (`audit_path` decides there).
+fn file_event(
+    (user_id, user): (u32, &str),
+    action: &'static str,
+    result: AuditResult,
+    chain_text: &str,
+    target: &str,
+    detail: &str,
+) {
+    chain_row(user_id, action, result, chain_text);
+    log_line(user, action, result, target, detail);
+}
+
+fn chain_row(user_id: u32, action: &'static str, result: AuditResult, text: &str) {
     let resource = match action {
         "export" => "usb_export/export",
         "unexport" => "usb_export/unexport",
@@ -548,8 +570,11 @@ fn event(
         resource,
         result,
         // A file of the shared drive may be named after a patient.
-        crate::kernel::audit_path::path_hash_if(false, &format!("{target} {detail}")),
+        crate::kernel::audit_path::path_hash_if(false, text),
     );
+}
+
+fn log_line(user: &str, action: &'static str, result: AuditResult, target: &str, detail: &str) {
     let actor = if user == "auto(cert)" {
         String::from(user)
     } else {
@@ -802,14 +827,29 @@ pub fn export(name: &str, by: &VerifiedUser) -> Result<ExportEntry, ExportError>
         let _ = represent(s);
         Ok(entry)
     });
-    let detail = match &r {
-        Ok(e) => (hex(&e.sha256), format!("{name}/size:{}", e.size)),
-        Err(e) => (
-            String::from("usb_export"),
-            format!("{name}/err:{}", e.code()),
-        ),
+    let (target, chain, detail) = match &r {
+        Ok(e) => {
+            let sha = hex(&e.sha256);
+            let chain = format!("{sha} {name}/size:{}", e.size);
+            (sha, chain, rules::file_event_detail(name, Some(e.size), ""))
+        }
+        Err(e) => {
+            let err = format!("err:{}", e.code());
+            (
+                String::from("usb_export"),
+                format!("usb_export {name}/{err}"),
+                rules::file_event_detail(name, None, &err),
+            )
+        }
     };
-    event(by.id, &by.name, "export", outcome(&r), &detail.0, &detail.1);
+    file_event(
+        (by.id, &by.name),
+        "export",
+        outcome(&r),
+        &chain,
+        &target,
+        &detail,
+    );
     r
 }
 
@@ -856,6 +896,7 @@ pub fn unexport(name: &str, by: &VerifiedUser) -> Result<(), ExportError> {
             .position(|e| e.name == name)
             .ok_or(ExportError::NotExported)?;
         let gone = s.manifest.remove(idx);
+        let was = (hex(&gone.sha256), gone.size);
         if let Err(e) = persist_manifest(&s.manifest) {
             s.manifest.insert(idx, gone);
             return Err(e);
@@ -864,21 +905,32 @@ pub fn unexport(name: &str, by: &VerifiedUser) -> Result<(), ExportError> {
         // The manifest change is durable; any live presentation failure is
         // separately torn down and audited by `represent`.
         let _ = represent(s);
-        Ok(())
+        Ok(was)
     });
-    let detail = match &r {
-        Ok(()) => String::from(name),
-        Err(e) => format!("{name}/err:{}", e.code()),
+    let (target, chain, detail) = match &r {
+        Ok((sha, size)) => (
+            sha.clone(),
+            format!("usb_export {name}"),
+            rules::file_event_detail(name, Some(*size), ""),
+        ),
+        Err(e) => {
+            let err = format!("err:{}", e.code());
+            (
+                String::from("usb_export"),
+                format!("usb_export {name}/{err}"),
+                rules::file_event_detail(name, None, &err),
+            )
+        }
     };
-    event(
-        by.id,
-        &by.name,
+    file_event(
+        (by.id, &by.name),
         "unexport",
         outcome(&r),
-        "usb_export",
+        &chain,
+        &target,
         &detail,
     );
-    r
+    r.map(|_| ())
 }
 
 /// Clear the export area: every file under /export and the manifest
@@ -2177,31 +2229,37 @@ fn msc_read_in(
         let row = if id >= HOME_ID_BASE {
             live.home.iter().find(|h| h.0 == id).map(|(_, path, size)| {
                 (
-                    rules::audit_path_field(path),
-                    format!("size:{size}/via:msc/read-by:host/plain/scope:home"),
+                    format!("{path} size:{size}/via:msc/read-by:host/plain/scope:home"),
+                    // The number this session gave the file.
+                    format!("home:{}", id - HOME_ID_BASE),
+                    rules::file_event_detail(path, Some(*size), "via:msc/read-by:host/plain"),
                 )
             })
         } else if is_cert_index {
             Some((
+                format!("{CERT_INDEX_NAME} index/via:msc/read-by:host/cert"),
                 String::from(CERT_INDEX_NAME),
                 String::from("index/via:msc/read-by:host/cert"),
             ))
         } else {
             entry_in(manifest, live, id).map(|e| {
+                let sha = hex(&e.sha256);
+                let rest = format!("via:msc/read-by:host/{}", live.mode.label());
                 (
-                    hex(&e.sha256),
-                    format!("{}/via:msc/read-by:host/{}", e.name, live.mode.label()),
+                    format!("{sha} {}/{rest}", e.name),
+                    sha,
+                    rules::file_event_detail(&e.name, Some(e.size), &rest),
                 )
             })
         };
         // A file that no longer resolves gets no row and serves no byte
         // (its fill below fails).
-        if let Some((target, detail)) = row {
-            event(
-                live.user_id,
-                &live.user,
+        if let Some((chain, target, detail)) = row {
+            file_event(
+                (live.user_id, &live.user),
                 "object_read",
                 AuditResult::Success,
+                &chain,
                 &target,
                 &detail,
             );
@@ -2458,16 +2516,18 @@ fn begin_transfer(handle: u32, offset: u64, len: u64) -> Result<u64, ExportError
                 return Ok::<_, ExportError>((gen, None));
             }
             let partial = offset != 0 || len < total;
+            let detail = format!(
+                "index/off:{offset}/len:{len}/partial:{}/cert",
+                u8::from(partial)
+            );
             return Ok((
                 gen,
                 Some((
                     live.user_id,
                     live.user.clone(),
+                    format!("{CERT_INDEX_NAME} {detail}"),
                     String::from(CERT_INDEX_NAME),
-                    format!(
-                        "index/off:{offset}/len:{len}/partial:{}/cert",
-                        u8::from(partial)
-                    ),
+                    detail,
                 )),
             ));
         }
@@ -2500,28 +2560,30 @@ fn begin_transfer(handle: u32, offset: u64, len: u64) -> Result<u64, ExportError
             return Ok::<_, ExportError>((gen, None));
         }
         let partial = offset != 0 || len < total;
+        // The file is /export/<name>; the sha256 is of its plaintext.
+        let sha = hex(&e.sha256);
+        let rest = format!(
+            "off:{offset}/len:{len}/partial:{}/{}",
+            u8::from(partial),
+            mode.label()
+        );
         Ok((
             gen,
             Some((
                 live.user_id,
                 live.user.clone(),
-                hex(&e.sha256),
-                // The file is /export/<name>; the sha256 is of its plaintext.
-                format!(
-                    "{}/off:{offset}/len:{len}/partial:{}/{}",
-                    e.name,
-                    u8::from(partial),
-                    mode.label()
-                ),
+                format!("{sha} {}/{rest}", e.name),
+                sha,
+                rules::file_event_detail(&e.name, None, &rest),
             )),
         ))
     })?;
-    if let Some((id, user, sha, detail)) = row {
-        event(
-            id,
-            &user,
+    if let Some((id, user, chain, sha, detail)) = row {
+        file_event(
+            (id, &user),
             "object_read",
             AuditResult::Success,
+            &chain,
             &sha,
             &detail,
         );

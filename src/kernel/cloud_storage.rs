@@ -28,6 +28,11 @@ use core::cell::UnsafeCell;
 // Persistence path (metadata only, no credentials stored on disk)
 const PERSIST_PATH: &str = "/etc/cloud_mounts.cfg";
 
+/// Stands in the event log for an object key or a prefix: a person chose it,
+/// and it can hold a patient's name.
+const OBJECT: &str = "object";
+const LISTING: &str = "listing";
+
 // ─── tunables ────────────────────────────────────────────────────────────────
 
 pub const MAX_CLOUD_MOUNTS: usize = 8;
@@ -503,7 +508,7 @@ pub fn fetch_object(
         0,
         "cloud",
         "fetch_object",
-        object_key,
+        OBJECT,
         LogOutcome::Info,
         mount_name,
     );
@@ -515,7 +520,7 @@ pub fn fetch_object(
             0,
             "cloud",
             "fetch_object",
-            object_key,
+            OBJECT,
             LogOutcome::Failure,
             &alloc::format!("HTTP {}", resp.status),
         );
@@ -641,7 +646,7 @@ pub fn put_object(mount_name: &str, object_key: &str, data: &[u8]) -> Result<(),
         0,
         "cloud",
         "put_object",
-        object_key,
+        OBJECT,
         LogOutcome::Info,
         mount_name,
     );
@@ -653,7 +658,7 @@ pub fn put_object(mount_name: &str, object_key: &str, data: &[u8]) -> Result<(),
             0,
             "cloud",
             "put_object",
-            object_key,
+            OBJECT,
             LogOutcome::Failure,
             &alloc::format!("HTTP {}", resp.status),
         );
@@ -678,9 +683,9 @@ pub fn put_object(mount_name: &str, object_key: &str, data: &[u8]) -> Result<(),
 ///
 /// SOC2 CC6.6 / HIPAA §164.312(e)(1) / HITECH §13401(a)
 pub fn upload(name: &str, object_key: &str, data: &[u8]) -> Result<(), CloudError> {
-    logging::log_security(0, "cloud", "upload", object_key, LogOutcome::Info, name);
+    logging::log_security(0, "cloud", "upload", OBJECT, LogOutcome::Info, name);
     put_object(name, object_key, data).inspect_err(|_| {
-        logging::log_security(0, "cloud", "upload", object_key, LogOutcome::Failure, name);
+        logging::log_security(0, "cloud", "upload", OBJECT, LogOutcome::Failure, name);
     })
 }
 
@@ -691,16 +696,9 @@ pub fn upload(name: &str, object_key: &str, data: &[u8]) -> Result<(), CloudErro
 ///
 /// SOC2 CC6.6 / HIPAA §164.312(e)(1) / HITECH §13401(a)
 pub fn download(name: &str, object_key: &str, buf: &mut [u8]) -> Result<usize, CloudError> {
-    logging::log_security(0, "cloud", "download", object_key, LogOutcome::Info, name);
+    logging::log_security(0, "cloud", "download", OBJECT, LogOutcome::Info, name);
     fetch_object(name, object_key, buf).inspect_err(|_| {
-        logging::log_security(
-            0,
-            "cloud",
-            "download",
-            object_key,
-            LogOutcome::Failure,
-            name,
-        );
+        logging::log_security(0, "cloud", "download", OBJECT, LogOutcome::Failure, name);
     })
 }
 
@@ -826,7 +824,7 @@ pub fn list_objects(
         body: &[],
     };
 
-    logging::log_security(0, "cloud", "list_objects", prefix, LogOutcome::Info, name);
+    logging::log_security(0, "cloud", "list_objects", LISTING, LogOutcome::Info, name);
 
     let resp = https_client::https_request(dst_ip, &req).map_err(|_| CloudError::NotConnected)?;
 
@@ -835,7 +833,7 @@ pub fn list_objects(
             0,
             "cloud",
             "list_objects",
-            prefix,
+            LISTING,
             LogOutcome::Failure,
             &alloc::format!("HTTP {}", resp.status),
         );
@@ -904,7 +902,7 @@ pub fn list_objects(
         0,
         "cloud",
         "list_objects",
-        prefix,
+        LISTING,
         LogOutcome::Success,
         &alloc::format!("{count} key(s) found"),
     );

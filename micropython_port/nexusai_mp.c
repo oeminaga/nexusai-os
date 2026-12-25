@@ -4323,6 +4323,39 @@ static mp_obj_t os_remove(mp_obj_t path_obj) {
 }
 MP_DEFINE_CONST_FUN_OBJ_1(os_remove_obj, os_remove);
 
+/* Read a whole file of the measured `size` into `v`.  A log in /var/log can
+ * grow between the two calls (every file call writes an audit row): then it is
+ * measured again, three times at most (2026-12-24).  0, or -2 larger than its
+ * size or than `cap`, -1 any other failure; `v` is set up only for 0. */
+static int fs_read_whole(const char *path, size_t path_len, unsigned int size,
+                         size_t cap, vstr_t *v) {
+    for (int again = 0;; ++again) {
+        if (size > cap) {
+            return -2;
+        }
+        vstr_init_len(v, size);
+        unsigned int got = 0;
+        int rc = nexusai_fs_read_file((const unsigned char *)path, (unsigned int)path_len,
+                                      (unsigned char *)v->buf, (unsigned int)v->alloc, &got);
+        if (rc == 0 && got <= cap) {
+            v->len = got;
+            return 0;
+        }
+        vstr_clear(v);
+        if (rc == 0) {
+            return -2;
+        }
+        bool is_dir = false;
+        if (rc != -2 || again == 3) {
+            return rc;
+        }
+        if (nexusai_fs_stat((const unsigned char *)path, (unsigned int)path_len, &is_dir, &size) != 0
+            || is_dir) {
+            return -1;
+        }
+    }
+}
+
 /* _os.read_text(path: str, max_bytes: int = 65536) -> str
  * Reads the file at `path` and returns its contents as a string. */
 static mp_obj_t os_read_text(size_t n_args, const mp_obj_t *args) {
@@ -4339,22 +4372,19 @@ static mp_obj_t os_read_text(size_t n_args, const mp_obj_t *args) {
         || is_dir) {
         mp_raise_OSError(MP_ENOENT);
     }
+    size_t most = SIZE_MAX;
     if (n_args >= 2) {
         mp_int_t cap = mp_obj_get_int(args[1]);
-        if (cap < 0 || (mp_uint_t)cap < size) {
+        if (cap < 0) {
             mp_raise_OSError(MP_EFBIG);
         }
+        most = (size_t)cap;
     }
     vstr_t v;
-    vstr_init_len(&v, size);
-    unsigned int written = 0;
-    int rc = nexusai_fs_read_file((const unsigned char *)path, (unsigned int)path_len,
-                                  (unsigned char *)v.buf, (unsigned int)v.alloc, &written);
+    int rc = fs_read_whole(path, path_len, size, most, &v);
     if (rc != 0) {
-        vstr_clear(&v);
         mp_raise_OSError(rc == -2 ? MP_EFBIG : MP_EIO);
     }
-    v.len = written;
     return mp_obj_new_str_from_vstr(&v);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(os_read_text_obj, 1, 2, os_read_text);
@@ -4617,15 +4647,10 @@ static mp_obj_t os_open(size_t n_args, const mp_obj_t *args) {
         }
         if (exists) {
             vstr_t v;
-            vstr_init_len(&v, size_out);
-            unsigned int got = 0;
-            int rc = nexusai_fs_read_file((const unsigned char *)path, (unsigned int)path_len,
-                                          (unsigned char *)v.buf, (unsigned int)v.alloc, &got);
-            if (rc != 0) {
-                vstr_clear(&v);
+            if (fs_read_whole(path, path_len, size_out, SIZE_MAX, &v) != 0) {
                 mp_raise_OSError(MP_EIO);
             }
-            v.len = got;
+            size_t got = v.len;
             bool preload = (flags & NXFILE_WRITABLE) && (base == 'a' || plus);
             /* 'a' and '+': the write buffer starts from the current content
              * (append = preload + replace; EFS2 has no partial write). */

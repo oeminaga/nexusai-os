@@ -40,6 +40,8 @@ const CONSOLE_LOG_ROTATE_BYTES: usize = 64 * 1024;
 const QUEUE_CAP: usize = 64;
 const EARLY_RING_CAP: usize = 4096;
 const REDACTED_LINE: &str = "[console line withheld: credential token]";
+/// A person chose the name, it can be a patient's (2026-12-24).
+const RECORD_LINE: &str = "[console line withheld: name of a record file]";
 
 /// Set by `init()` (after `logging::init`, once EFS2 is mounted): flush may
 /// touch the filesystem.
@@ -150,13 +152,28 @@ pub fn tee(bytes: &[u8]) {
     IN_TEE.store(false, Ordering::Release);
 }
 
+/// What stands in the log in place of a line it must not have.
+fn logged(line: &[u8]) -> Option<&'static str> {
+    use crate::kernel::console_predicates::{shows_a_record_file, EXPORTED, EXPORTED_TO};
+
+    if contains_sensitive(line) {
+        Some(REDACTED_LINE)
+    } else if shows_a_record_file(line) {
+        Some(RECORD_LINE)
+    } else if line == EXPORTED_TO.as_bytes() {
+        Some(EXPORTED)
+    } else {
+        None
+    }
+}
+
 fn handle_line(state: &mut TeeState, line: &[u8]) {
     if line.is_empty() {
         return;
     }
     if HEAP_OK.load(Ordering::Acquire) {
-        let owned = if contains_sensitive(line) {
-            String::from(REDACTED_LINE)
+        let owned = if let Some(instead) = logged(line) {
+            String::from(instead)
         } else {
             // 2026-10-27: decode the line as UTF-8. The previous
             // `s.push(b as char)` Latin-1 widening mapped every byte to a
@@ -255,8 +272,8 @@ pub fn finish_boot_phase() {
                 // widening, double-encoding every non-ASCII boot line.
                 let mut s = String::from_utf8_lossy(&bytes).into_owned();
                 if !s.is_empty() {
-                    if contains_sensitive(s.as_bytes()) {
-                        s = String::from(REDACTED_LINE);
+                    if let Some(instead) = logged(s.as_bytes()) {
+                        s = String::from(instead);
                     }
                     enqueue_heap(state, s);
                 }

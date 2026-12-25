@@ -1559,7 +1559,8 @@ talk to the device. Since 2026-12-23 the device can also ask (feature
   certificates and key exchange are accepted on these connections alone.
 - An answer that contains another patient is refused whole.
 - Console `medical remote`; Python `fhir.remote_read`, `remote_search`,
-  `remote_next` and `hl7.remote_patients`.
+  `remote_next` and `hl7.remote_patients`, for a signed app that an Admin
+  approved for the server (right `search`, 2026-12-24).
 - Not built: SMART App Launch, an outbound DICOM client, a client certificate
   issued by the hospital's CA, TLS 1.2.
 - Tested on the host and in QEMU (`make test-medical-remote`) against test

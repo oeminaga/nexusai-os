@@ -32,6 +32,8 @@ HOST_ONLY_TESTS=(
     "test_gen_board_desc.py"
     "test_med_agent_bench.py"
     "test_py_app.py"
+    "test_fs_read_whole.py"
+    "test_remote_search.py"
     "test_records.py"
     "test_results.py"
     "test_medical_lab_hospital.py"

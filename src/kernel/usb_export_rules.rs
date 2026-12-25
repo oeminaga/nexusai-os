@@ -250,19 +250,35 @@ pub fn export_file_allowed(mode: ExportMode, name: &str, layout_ok: bool) -> boo
     valid_export_name(name) && (mode == ExportMode::Plain || layout_ok)
 }
 
-/// Audit rows carry at most 64 bytes of path; longer paths are cited by
-/// `p:` + the first 16 hex digits of their sha256.
-pub fn audit_path_field(path: &str) -> String {
-    use sha2::Digest;
-    if path.len() <= 64 {
-        return path.into();
+/// The kind of a file for the event log: a word of this list, never a piece of
+/// the name.  A person chose the name and it can be a patient's.
+pub fn file_kind(name: &str) -> &'static str {
+    const KINDS: [&str; 20] = [
+        "wav", "mp4", "h264", "mjpeg", "nxsr", "png", "jpg", "jpeg", "ppm", "bmp", "txt", "csv",
+        "json", "pdf", "zip", "dcm", "log", "bin", "sig", "chain",
+    ];
+    let base = name.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = base.rsplit_once('.') else {
+        return "none";
+    };
+    KINDS
+        .into_iter()
+        .find(|k| ext.eq_ignore_ascii_case(k))
+        .unwrap_or("other")
+}
+
+/// What `/var/log/audit.log` says about one file of the shared drive or the
+/// export area: its kind, its size and `rest`.  No path and no name, and no
+/// hash of one, which could be guessed.
+pub fn file_event_detail(name: &str, size: Option<u64>, rest: &str) -> String {
+    let mut s = String::from("kind:");
+    s.push_str(file_kind(name));
+    if let Some(n) = size {
+        s.push_str(&alloc::format!("/size:{n}"));
     }
-    let d = Sha256::digest(path.as_bytes());
-    let mut s = String::from("p:");
-    for b in &d[..8] {
-        for n in [b >> 4, b & 15] {
-            s.push(char::from(b"0123456789abcdef"[n as usize]));
-        }
+    if !rest.is_empty() {
+        s.push('/');
+        s.push_str(rest);
     }
     s
 }

@@ -399,23 +399,15 @@ pub fn import_allowed(path: &str, bytes: &[u8]) -> bool {
     };
     if !ok {
         // Counted: an app may try in a loop.
-        #[cfg(feature = "medical-remote")]
-        super::med_app_svc::note_refusal(super::refusals::Refusal {
+        super::refusal_svc::note(super::refusals::Refusal {
             user: audit_user(script),
             script,
-            kind: super::refusals::Kind::Capability,
+            action: AuditAction::CapabilityDeny,
             what: "app_import_unsigned",
             again: "app_import_unsigned-again",
             hash: super::audit_path::path_hash(path),
         });
-        #[cfg(not(feature = "medical-remote"))]
-        audit_log(
-            audit_user(script),
-            AuditAction::CapabilityDeny,
-            "app_import_unsigned",
-            AuditResult::Denied,
-            super::audit_path::path_hash(path),
-        );
+        super::audit::flush_if_pressured();
     }
     ok
 }

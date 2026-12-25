@@ -437,15 +437,7 @@ fn sync_inner() -> Result<SyncReport, SyncFailureReason> {
     let secs = agreed_ms / 1_000;
     // RTC write-back keeps the battery-backed clock within 1 s of NTP so the
     // next cold boot seeds correctly.
-    match rtc_backend::read() {
-        Ok(r) if r.abs_diff(secs) <= 1 => {}
-        _ => {
-            if rtc_backend::write(secs).is_ok() {
-                RTC_STATUS.store(1, Ordering::Relaxed);
-                RTC_LAST_VALUE.store(secs, Ordering::Relaxed);
-            }
-        }
-    }
+    set_rtc(secs, false);
     maybe_persist_floor(secs);
     let rtt_ms = samples[..q.answered]
         .iter()
@@ -463,6 +455,64 @@ fn sync_inner() -> Result<SyncReport, SyncFailureReason> {
         offset_ms,
         rtt_ms,
     })
+}
+
+/// The RTC still has the old time: see [`set_rtc`].
+static RTC_WAITS: AtomicBool = AtomicBool::new(false);
+
+/// For the operator, while the RTC waits: see [`rtc_note`].
+const RTC_LATER: &str = "time: the hourly counts of apps could not be saved, so the battery-backed clock keeps its old time for now; the device tries again";
+
+/// The same on a volume that did not mount: no retry helps in this boot.
+const RTC_NO_VOLUME: &str = "time: the file system did not mount, so the battery-backed clock keeps its old time; restart the device, then set the time again";
+
+fn rtc_waits() -> bool {
+    RTC_WAITS.load(Ordering::Relaxed)
+}
+
+/// What to tell the operator while the RTC keeps its old time.
+#[must_use]
+pub fn rtc_note() -> Option<&'static str> {
+    #[cfg(feature = "medical-remote")]
+    if rtc_waits() && crate::kernel::med_app_svc::limits_unmounted() {
+        return Some(RTC_NO_VOLUME);
+    }
+    rtc_waits().then_some(RTC_LATER)
+}
+
+/// Are the ages of the apps' calls saved with the time just set (2026-12-24)?
+fn ages_are_safe() -> bool {
+    #[cfg(feature = "medical-remote")]
+    return crate::kernel::med_app_svc::clock_set();
+    #[cfg(not(feature = "medical-remote"))]
+    true
+}
+
+/// The RTC follows the running clock, but only once a restart with the new
+/// time would free no app's hourly limit; until then [`retry_rtc`] tries.
+/// `always`: also when it is at most a second off.
+fn set_rtc(secs: u64, always: bool) {
+    if !ages_are_safe() {
+        RTC_WAITS.store(true, Ordering::Relaxed);
+        return;
+    }
+    RTC_WAITS.store(false, Ordering::Relaxed);
+    if !always && matches!(rtc_backend::read(), Ok(r) if r.abs_diff(secs) <= 1) {
+        return;
+    }
+    if rtc_backend::write(secs).is_ok() {
+        RTC_STATUS.store(1, Ordering::Relaxed);
+        RTC_LAST_VALUE.store(secs, Ordering::Relaxed);
+    }
+}
+
+/// `med_app_svc::limits_tick`.  `false` = it still waits.
+#[cfg(feature = "medical-remote")]
+pub fn retry_rtc() -> bool {
+    if let Some(secs) = wallclock::now_unix_secs().filter(|_| rtc_waits()) {
+        set_rtc(secs, true);
+    }
+    !rtc_waits()
 }
 
 /// Operator-attested time (`time set <UTC> CONFIRM`).  Audited; floor and
@@ -493,10 +543,7 @@ pub fn set_manual(unix_secs: u64) -> Result<(), Decision> {
         TimeQuality::Manual,
         new_ms,
     );
-    if rtc_backend::write(unix_secs).is_ok() {
-        RTC_STATUS.store(1, Ordering::Relaxed);
-        RTC_LAST_VALUE.store(unix_secs, Ordering::Relaxed);
-    }
+    set_rtc(unix_secs, true);
     Ok(())
 }
 
@@ -510,7 +557,11 @@ pub fn poll() {
     if wallclock::monotonic_ms() < NEXT_SYNC_DUE_MS.load(Ordering::Acquire) {
         return;
     }
+    let waited = rtc_waits();
     let _ = sync_now();
+    if let Some(note) = rtc_note().filter(|_| !waited) {
+        crate::kernel::console_log::status_note(note);
+    }
 }
 
 pub fn set_auto_sync(on: bool) {

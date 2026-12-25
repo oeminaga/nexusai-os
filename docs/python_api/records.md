@@ -87,7 +87,8 @@ console is logged. The same holds for the question.
   is not always recognised and then not compared: the id or the birth date
   decides.
 - **Limits:** 60 questions per app and hour, 6 look-ups per question. A question
-  that is refused for its words counts too.
+  that is refused for its words counts too. A restart of the device gives no
+  new ones.
 - **Raises:** `NotAllowed`, `Unavailable`, `ValueError` for a question or server
   that is no usable text. No exception text holds the question or patient data.
 

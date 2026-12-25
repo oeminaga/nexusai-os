@@ -511,7 +511,7 @@ def run(kernel, log, cpu_args):
             cmd("scale", f"medical send device {n} Scale-1 {ADMIN}", "label set")
             before = traces()
             told(order % "Scale-1", "nobody checks them", "TESTPERSON", "Why no yes is needed:",
-                 "exactly one device has this label")
+                 "exactly one device has this label", "left out")
             check("agent alone: one message, not verified", len(ehr.messages) == before[0] + 1 and
                   set(last_obx()) == {"R"}, ehr.messages[-1:])
             esc = b"\x1b"

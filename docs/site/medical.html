@@ -169,7 +169,7 @@ with fhir.open() as ch:
 <section>
 <h2>Working with a hospital&rsquo;s servers</h2>
 <h3 id="hospital-servers">Look up patient records</h3>
-<p>Your app can search a hospital&rsquo;s FHIR R4 server for patients, encounters, observations and orders, or find a patient on an HL7 v2 server (IHE PDQ):</p>
+<p>Once an administrator approved it for the server, your signed app can search a hospital&rsquo;s FHIR R4 server for patients, encounters, observations and orders, or find a patient on an HL7 v2 server (IHE PDQ):</p>
 <pre><code>import fhir, hl7
 page = fhir.remote_search("ehr", "Observation", {"patient": "p1"})
 patients, more = hl7.remote_patients("mpi", family="SMITH")</code></pre>
@@ -194,10 +194,10 @@ out = results.send("ehr-main", patient="p1", family="Miller", birth="1980-01-31"
 # out.outcome: "accepted", "refused", "not-sent" or
 # "unknown" (may have arrived: do not send again)</code></pre>
 <ul>
-<li><strong>You sign the app, the hospital allows it.</strong> An administrator approves each app for one server: <code>medical app allow ward-round ask server=ehr --by &hellip;</code>. Whoever can use the app can then ask, without a sign-in. A changed app needs a new approval, and one command takes it back.</li>
+<li><strong>You sign the app, the hospital allows it.</strong> An administrator approves each app for one server: <code>medical app allow ward-round ask server=ehr --by &hellip;</code>. Whoever can use the app can then ask, without a sign-in. Raw records (<code>fhir.remote_search()</code>, <code>hl7.remote_patients()</code>) are a separate approval, <code>search</code>. A changed app needs a new approval, and one command takes it back.</li>
 <li><strong>A clinician confirms each send</strong> on the device&rsquo;s own panel, with patient and values in view. Your app gets the outcome, never the password.</li>
 <li><strong>Sending on its own</strong> is a separate approval, <code>send-unattended</code>. The message then marks the values as not checked by a person, and your app answers for who wears the sensor.</li>
-<li><strong>The agent can do the same</strong> once it is approved, for requests typed at the device: &ldquo;Send the readings of patient p1, Miller, born 1980-01-31, from Oximeter-4 to ehr-main&rdquo;.</li>
+<li><strong>The agent can ask and send too</strong> once it is approved, for requests typed at the device: &ldquo;Send the readings of patient p1, Miller, born 1980-01-31, from Oximeter-4 to ehr-main&rdquo;.</li>
 </ul>
 <p>Experimental. Asking needs an image built with <code>MEDICAL_REMOTE=1</code>; sending is not in any board image yet. Tested in QEMU with test servers, made-up patients and scripted model replies, not on a board or with a real EHR. <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/app-medical-access.md">Guide: sign, approve and run</a> &middot; <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/nxtools/ward-round/main.py">Example app</a></p>
 <h3 id="try-hospital">Try the look-ups on a board</h3>

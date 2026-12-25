@@ -860,6 +860,11 @@ impl<const N: usize> FlowTable<N> {
 /// (`llm*` resources: the model paths record tokens and timing themselves).
 pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
     let has = |prefixes: &[&str]| prefixes.iter().any(|p| resource.starts_with(p));
+    // The count of a script's refused calls that got no row each
+    // (`refusals::MORE_TARGETS`): nothing was exchanged, whatever the action.
+    if resource == "refused/targets-without-a-row" {
+        return None;
+    }
     match action {
         // AuthAttempt/Success/Failure, session and MFA lifecycle.
         0..=2 | 10..=15 | 26..=28 => Some(("auth", Dir::In)),
@@ -951,9 +956,10 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         37 if has(&["send/"]) => None,
         // An app or the agent was refused before anything was asked or sent
         // (`med_app_svc`, 2026-12-24).
-        37 if has(&["app/refused"]) => None,
-        // One question of an approved app; its look-ups have their own rows.
-        37 if has(&["app/ask"]) => Some(("clinical", Dir::Local)),
+        37 if has(&["app/refused", "app/limits"]) => None,
+        // One question or raw look-up of an approved app; what is asked of the
+        // server has its own rows.
+        37 if has(&["app/ask", "app/search"]) => Some(("clinical", Dir::Local)),
         37 if has(&["dicom/retrieve"]) => Some(("dicom-retrieve", Dir::Out)),
         37 => Some(("medstream", Dir::In)),
         // Redundancy group (39): leader changes, fences and peers lost or

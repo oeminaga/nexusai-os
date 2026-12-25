@@ -117,7 +117,7 @@ def _boot1_audit(con):
     """Every boot-1 run wrote APP_RUN start/end rows and both chains verify.
     Staging is ~1,000 audited `writehex` commands in a burst: before the
     2026-11-04 pressure drain (audit::flush_if_pressured) that overflowed the
-    32-slot persist queue, dropped rows and broke the persisted chain."""
+    persist queue of that time, dropped rows and broke the persisted chain."""
     out = con.run("audit verify", timeout=120)
     assert "audit: in-memory chain OK" in out, out[-500:]
     assert "audit: persisted chain OK" in out, f"persisted audit chain broke under the staging burst: {out[-500:]}"

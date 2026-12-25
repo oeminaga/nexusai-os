@@ -4171,6 +4171,11 @@ pub extern "C" fn kmain() -> ! {
     if let Some(note) = kernel::med_app_svc::boot_restore() {
         kernel::console_log::status_note(note);
     }
+    // Their calls of the last hour: a restart is no new allowance.
+    #[cfg(feature = "medical-remote")]
+    if let Some(note) = kernel::med_app_svc::limits_restore() {
+        kernel::console_log::status_note(note);
+    }
     boot_module_step(&mut uart, "nexusai: loading module config", 75);
 
     if kernel::fs::create_dir_path("/models").is_ok() {

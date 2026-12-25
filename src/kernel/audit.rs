@@ -25,7 +25,7 @@
 //! forks under benign concurrency (security review LOG-003 CRITICAL #5).
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -45,7 +45,7 @@ pub fn current_tick() -> u32 {
     TICK_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AuditAction {
     AuthAttempt = 0,
@@ -214,6 +214,11 @@ pub enum AuditAction {
     /// and the fact snapshot.  Never an argument, a request or a value.
     /// Append-only value.
     WorldCheck = 41,
+    /// Rows that never reached the chain file (2026-12-24, UCF LOG-003):
+    /// `resource` = `audit/rows-lost`, result Failure, `data_hash` = how many.
+    /// Stands in the file where they are missing; written by the flusher, so
+    /// it is in the file only, not in the ring.  Append-only value.
+    RowsLost = 42,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -269,6 +274,7 @@ impl AuditAction {
             Self::Redundancy => "REDUNDANCY",
             Self::Detect => "DETECT",
             Self::WorldCheck => "WORLD_CHECK",
+            Self::RowsLost => "ROWS_LOST",
         }
     }
 }
@@ -346,6 +352,14 @@ pub enum ChainError {
     BrokenAt(usize),
 }
 
+/// A row the chain file does not have yet.
+enum Unsaved {
+    /// So many entries were overwritten first.
+    Lost(u32),
+    /// Write counter, entry and wall stamp.
+    Entry(usize, AuditEntry, u64),
+}
+
 /// Circular buffer audit log.
 ///
 /// The reserve / read-predecessor / write-entry sequence in `log()` is
@@ -361,6 +375,13 @@ pub struct AuditLog {
     stamps: [UnsafeCell<u64>; MAX_AUDIT_ENTRIES],
     /// Absolute write counter; slot index = head % `MAX_AUDIT_ENTRIES`.
     head: AtomicUsize,
+    /// Write counter of the oldest entry that is not in the chain file yet:
+    /// the ring itself is the queue of the flusher (2026-12-24).
+    saved: AtomicUsize,
+    /// Entries overwritten before they were in the file and for which no
+    /// `RowsLost` row stands there yet; `dropped` counts them for the boot.
+    lost: AtomicU32,
+    dropped: AtomicU32,
     /// Serialises every appender with `verify_chain` so the chain cannot be
     /// observed mid-update.
     lock: AtomicBool,
@@ -385,6 +406,9 @@ impl AuditLog {
             entries: [NONE; MAX_AUDIT_ENTRIES],
             stamps: [ZERO; MAX_AUDIT_ENTRIES],
             head: AtomicUsize::new(0),
+            saved: AtomicUsize::new(0),
+            lost: AtomicU32::new(0),
+            dropped: AtomicU32::new(0),
             lock: AtomicBool::new(false),
         }
     }
@@ -450,6 +474,13 @@ impl AuditLog {
                     None => [0u8; CHAIN_HASH_BYTES],
                 }
             };
+            // The place of an entry the flusher has not written: that one is
+            // lost for the file, and counted.
+            if abs - self.saved.load(Ordering::Relaxed) >= PENDING_CAP {
+                self.saved.store(abs + 1 - PENDING_CAP, Ordering::Release);
+                self.lost.fetch_add(1, Ordering::Relaxed);
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
             let idx = abs % MAX_AUDIT_ENTRIES;
             // SAFETY: lock held — exclusive access to this slot.
             unsafe {
@@ -457,7 +488,6 @@ impl AuditLog {
                 *self.stamps[idx].get() = stamp;
             }
             self.head.store(abs + 1, Ordering::Release);
-            persist_enqueue(&entry, stamp);
         });
         // Interaction log (2026-12-09, UCF LOG-007): rows that are an
         // exchange with the outside world get a mirror line there, so that
@@ -470,6 +500,50 @@ impl AuditLog {
             entry.result as u8,
             entry.data_hash,
         );
+    }
+
+    /// Entries not in the chain file yet.
+    fn unsaved(&self) -> usize {
+        // `saved` first: it never passes `head`.
+        let saved = self.saved.load(Ordering::Acquire);
+        self.head.load(Ordering::Acquire).saturating_sub(saved)
+    }
+
+    /// What the chain file needs next: the row for lost entries, which are
+    /// all older than `saved`, before the entry at `saved`.
+    fn next_unsaved(&self) -> Option<Unsaved> {
+        self.with_lock(|| {
+            let lost = self.lost.load(Ordering::Relaxed);
+            if lost > 0 {
+                return Some(Unsaved::Lost(lost));
+            }
+            let abs = self.saved.load(Ordering::Relaxed);
+            if abs >= self.head.load(Ordering::Relaxed) {
+                return None;
+            }
+            let slot = abs % MAX_AUDIT_ENTRIES;
+            // SAFETY: lock held — no concurrent writer to this slot.
+            let (entry, stamp) = unsafe { (*self.entries[slot].get(), *self.stamps[slot].get()) };
+            entry.map(|e| Unsaved::Entry(abs, e, stamp))
+        })
+    }
+
+    /// `row` is in the chain file.
+    fn mark_saved(&self, row: &Unsaved) {
+        self.with_lock(|| match *row {
+            Unsaved::Lost(n) => {
+                self.lost.fetch_sub(n, Ordering::Relaxed);
+            }
+            Unsaved::Entry(abs, ..) => {
+                if self.saved.load(Ordering::Relaxed) == abs {
+                    self.saved.store(abs + 1, Ordering::Release);
+                } else {
+                    // Overwritten and counted while it was being written.
+                    self.lost.fetch_sub(1, Ordering::Relaxed);
+                    self.dropped.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+        });
     }
 
     /// Walk the audit log chronologically and verify every `prev_entry_hash`
@@ -670,19 +744,40 @@ pub fn audit_log(
 //
 // The in-memory ring alone cannot meet the audit-trail retention bar: a
 // power cut loses everything, and ring wraparound overwrites the genesis the
-// chain is anchored to.  Every entry is therefore also queued (length-
-// prefixed serialised bytes) and drained to an append-only file by
+// chain is anchored to.  Every entry is therefore also appended to a file by
 // `flush_pending`, called from the low-frequency service task under the same
-// idle gating as `logging::flush_pending_limited`.  A 32-byte sidecar
+// idle gating as `logging::flush_pending_limited`, and under pressure from the
+// service pump and a script's file calls.
+//
+// The queue is the ring itself (2026-12-24): `AuditLog::saved` is the oldest
+// entry the file does not have.  The 32-slot copy it replaces overflowed under a
+// script that made refusals or file reads in a loop, and each dropped row broke
+// the saved chain.  Now a row is lost only when 4096 others follow it before the
+// file could be written.  Such a loss is a row of its own in the file
+// (`RowsLost`, how many), in the place of the missing ones.
+//
+// The file links its rows itself: `prev` is the hash of the row before it IN THE
+// FILE, set when the row is written.  Without a loss that is the hash the ring
+// has.  After one the ring's hash names a row nobody can read, so a row linked
+// at log time would look like tampering; the verifier needs no exception for a
+// loss, and still finds every removed or altered row.
+//  A 32-byte sidecar
 // (`audit.seed`) records the hash of the last entry known to be in the file;
 // the next boot seeds its in-memory genesis from it, so the hash chain is
-// continuous across power cycles.  The sidecar is always written BEFORE new
-// appends and only ever references an entry already in the file — a crash
-// mid-flush can orphan tail bytes but never fabricates a link.
+// continuous across power cycles.  The sidecar only ever references an entry
+// already in a file — a crash mid-flush can orphan tail bytes but never
+// fabricates a link.  It is written before each batch, before the rename of a
+// rotation and after the first row of a new file (2026-12-24: a rotation inside
+// a batch left it naming a row of `.prev`, and a power cut then read as
+// MISMATCH).
 //
 // Rotation keeps one `.prev` generation (bounded ~2× ROTATE_BYTES); cross-
 // file verification is host-side tooling's concern.
 
+/// Resource of the row that stands for lost ones.
+pub const ROWS_LOST: &str = "audit/rows-lost";
+/// Resource of the row about a rotation without a sidecar.
+pub const SEED_NOT_WRITTEN: &str = "audit/seed-not-written";
 /// Append-only chain file and its rotation/seed companions.
 const AUDIT_CHAIN_PATH: &str = "/var/log/audit.chain";
 const AUDIT_CHAIN_PREV_PATH: &str = "/var/log/audit.chain.prev";
@@ -690,25 +785,39 @@ const AUDIT_SEED_PATH: &str = "/var/log/audit.seed";
 const AUDIT_FORMAT_PATH: &str = "/var/log/audit.format";
 /// Rotate the chain file at 256 KiB (fs block budget is finite on flash).
 const AUDIT_CHAIN_ROTATE_BYTES: usize = 256 * 1024;
-/// Pending-queue depth; each slot holds a 2-byte length + serialised entry.
-pub const PENDING_CAP: usize = 32;
+/// Rotate here also when the sidecar cannot be written: a folder of that name
+/// (`/var` is the operator's) must not let the file fill the volume.
+const AUDIT_CHAIN_HARD_BYTES: usize = 2 * AUDIT_CHAIN_ROTATE_BYTES;
+/// Entries that can wait for the chain file: the whole ring.
+pub const PENDING_CAP: usize = MAX_AUDIT_ENTRIES;
+/// Waiting entries at which the file is written regardless of the idle gates.
+/// A power cut loses what waits, so far below `PENDING_CAP`.
+pub const FLUSH_AT: usize = 16;
+/// Rows written by one `flush_if_pressured`: a backlog must not hold the caller.
+const FLUSH_STEP: usize = 64;
+/// Pause after a refused write (full or failed volume): the rows still wait, and
+/// every pass of the service loop would try again.
+const RETRY_MS: u64 = 5_000;
 
-/// Queue depth at which the persist queue is drained regardless of the
+/// Is the persist queue to be drained regardless of the
 /// idle / typing gates (2026-11-04): those gates kept the drainer away for a
-/// whole console burst, so more than `PENDING_CAP` audited events dropped rows
+/// whole console burst, so more audited events than the queue held dropped rows
 /// from the persisted trail — a gap `audit verify` then reported as a
 /// MISMATCH (HIPAA §164.312(b): the trail must be complete).  Audit
 /// integrity outranks a few milliseconds of keystroke latency.
 pub fn persist_pressure(len: usize) -> bool {
-    len >= PENDING_CAP / 2
+    len >= FLUSH_AT
 }
 
 /// Drain the persist queue now if it is under pressure.  Task context only
-/// (never from an IRQ handler or with an fs lock held): the service loop and
-/// the console dispatcher call it.
+/// (never from an IRQ handler or with an fs lock held): the service loop, the
+/// console dispatcher, a script's file calls and the pump origins that may write
+/// files call it.
 pub fn flush_if_pressured() {
-    if persist_pressure(PENDING_LEN.load(Ordering::Acquire)) {
-        flush_pending(PENDING_CAP);
+    if persist_pressure(AUDIT_LOG.unsaved())
+        && crate::kernel::wallclock::monotonic_ms() >= RETRY_AT_MS.load(Ordering::Relaxed)
+    {
+        flush_pending(FLUSH_STEP);
     }
 }
 /// Serialised record size: 2-byte LE length + `MAX_AUDIT_ENTRY_BYTES` payload.
@@ -719,13 +828,10 @@ const PENDING_REC_BYTES: usize = MAX_AUDIT_ENTRY_BYTES + 2;
 struct SyncCell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for SyncCell<T> {}
 
-static PENDING: SyncCell<[[u8; PENDING_REC_BYTES]; PENDING_CAP]> =
-    SyncCell(UnsafeCell::new([[0u8; PENDING_REC_BYTES]; PENDING_CAP]));
-static PENDING_HEAD: AtomicUsize = AtomicUsize::new(0);
-static PENDING_LEN: AtomicUsize = AtomicUsize::new(0);
-/// Entries dropped because the pending queue was full (fs behind).  A non-
-/// zero value means the persisted trail has gaps — surface it, don't hide it.
-static PERSIST_DROPPED: AtomicU32 = AtomicU32::new(0);
+/// A rotation without a sidecar has its row; until the sidecar is written again.
+static SEED_FAILURE_SAID: AtomicBool = AtomicBool::new(false);
+/// No pressured flush before this, see `RETRY_MS`.
+static RETRY_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// Re-entrancy guard for the flush path (fs → log → fs would deadlock the
 /// chain spinlock otherwise).
 static IN_FLUSH: AtomicBool = AtomicBool::new(false);
@@ -737,7 +843,8 @@ static SEED_SET: AtomicBool = AtomicBool::new(false);
 /// Approximate size of the active chain file (mirrors logging.rs practice of
 /// avoiding a stat per append).
 static CHAIN_BYTES: AtomicUsize = AtomicUsize::new(0);
-/// Hash of the last entry the flusher appended this boot.  Written to the
+/// Hash of the last row in the chain file (at boot the adopted seed): the link
+/// of the next one.  Written to the
 /// sidecar at the START of each flush batch so the sidecar always references
 /// an entry already present in the file.
 static LAST_PERSISTED_HASH: SyncCell<[u8; CHAIN_HASH_BYTES]> =
@@ -754,28 +861,6 @@ fn genesis_prev() -> [u8; CHAIN_HASH_BYTES] {
     }
 }
 
-/// Queue a serialised copy of `entry` for the flusher.  Called from
-/// `AuditLog::log()` while the chain lock is held, so the pending ring needs
-/// no synchronisation of its own beyond the atomics' ordering.
-fn persist_enqueue(entry: &AuditEntry, wall_stamp: u64) {
-    let len = PENDING_LEN.load(Ordering::Relaxed);
-    if len >= PENDING_CAP {
-        PERSIST_DROPPED.fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-    let mut rec = [0u8; PENDING_REC_BYTES];
-    let mut payload = [0u8; MAX_AUDIT_ENTRY_BYTES];
-    let n = entry.serialize_for_chain(wall_stamp, &mut payload);
-    rec[..2].copy_from_slice(&(n as u16).to_le_bytes());
-    rec[2..2 + n].copy_from_slice(&payload[..n]);
-    let slot = (PENDING_HEAD.load(Ordering::Relaxed) + len) % PENDING_CAP;
-    // SAFETY: chain lock held — exclusive access to the pending ring.
-    unsafe {
-        (*PENDING.0.get())[slot] = rec;
-    }
-    PENDING_LEN.store(len + 1, Ordering::Release);
-}
-
 /// One-time boot hook: adopt any persisted chain seed and size, then arm
 /// the flusher.  Must run after `fs::init` (errors are tolerated — a missing
 /// sidecar simply means this boot starts a fresh chain segment).
@@ -788,13 +873,24 @@ pub fn init_persist() {
     // before each flush batch, so after a boot's final flush it lags the file
     // by that batch — linking to it broke the persisted chain at every boot
     // boundary.  The sidecar remains the fallback for an empty chain file
-    // (e.g. right after rotation).
+    // (e.g. right after rotation), and the older file's last row that for a
+    // sidecar that cannot be read.
     let mut seed = [0u8; CHAIN_HASH_BYTES];
     let adopted =
         chain_tail_hash().or_else(|| match fs::read_file_path(AUDIT_SEED_PATH, &mut seed) {
-            Ok(n) if n == CHAIN_HASH_BYTES => Some(seed),
-            _ => None,
+            // Up to release 70e7cd1b a rotation did not write the sidecar first, so
+            // after a power cut it can name an earlier row of the older file.
+            // One that names no row there is kept: rows are gone, and the
+            // broken start must show it.
+            Ok(n) if n == CHAIN_HASH_BYTES => {
+                Some(tail_hash_if_holding(AUDIT_CHAIN_PREV_PATH, &seed).unwrap_or(seed))
+            }
+            _ => tail_hash_of(AUDIT_CHAIN_PREV_PATH),
         });
+    // SAFETY: single-threaded boot context.
+    unsafe {
+        *LAST_PERSISTED_HASH.0.get() = adopted.unwrap_or([0u8; CHAIN_HASH_BYTES]);
+    }
     if let Some(seed) = adopted {
         // SAFETY: single-threaded boot context.
         unsafe {
@@ -803,11 +899,9 @@ pub fn init_persist() {
         SEED_SET.store(true, Ordering::Release);
         // Rows logged before the first init this boot (the RNG health check)
         // linked to an all-zero genesis and were never persisted (the flusher
-        // is not armed yet): tie them to the adopted seed and rebuild their
-        // queued copies.  Never on a repeat call — those rows may be on disk.
+        // is not armed yet): tie them to the adopted seed.  Never on a repeat call — those rows may be on disk.
         if !PERSIST_ENABLED.load(Ordering::Acquire) {
             AUDIT_LOG.relink_from(seed);
-            requeue_unpersisted();
         }
     }
     // Chain record v2 (wall stamp, UCF TIME-001) is not byte-compatible with
@@ -821,6 +915,7 @@ pub fn init_persist() {
     );
     if !is_v2 {
         if fs::resolve_path(AUDIT_CHAIN_PATH).ok().flatten().is_some() {
+            write_seed_sidecar();
             let _ = fs::delete_path(AUDIT_CHAIN_PREV_PATH);
             let _ = fs::rename_path(AUDIT_CHAIN_PATH, AUDIT_CHAIN_PREV_PATH);
         }
@@ -844,10 +939,9 @@ pub fn init_persist() {
 /// row until reboot — no parent), the chain size restarts, the format marker
 /// is written, and the rows still queued for the RAM volume are discarded so
 /// the caller's rows about the format are the FIRST rows of the new file.
-/// Returns `(rows this boot logged, rows discarded from the queue)` for
-/// those rows (counts only).  The in-RAM chain keeps its links: the new
-/// file's first record links to the last RAM-session row, and
-/// `verify_persisted` checks links inside the file only.
+/// Returns `(rows this boot logged, rows that reach no file: discarded from
+/// the queue, or lost before)` for those rows (counts only).  The in-RAM chain keeps its links; the new file's
+/// first record links to zero, like that of a first boot.
 pub fn restart_persist_after_volume_format() -> (u32, u32) {
     use crate::kernel::fs;
     // Degraded final review m-1 (2026-11-27): the sidecar must never name a
@@ -882,9 +976,11 @@ pub fn restart_persist_after_volume_format() -> (u32, u32) {
     );
     CHAIN_BYTES.store(0, Ordering::Relaxed);
     let discarded = AUDIT_LOG.with_lock(|| {
-        let n = PENDING_LEN.load(Ordering::Relaxed);
-        PENDING_HEAD.store(0, Ordering::Relaxed);
-        PENDING_LEN.store(0, Ordering::Relaxed);
+        let n = AUDIT_LOG.unsaved() + AUDIT_LOG.lost.load(Ordering::Relaxed) as usize;
+        AUDIT_LOG
+            .saved
+            .store(AUDIT_LOG.head.load(Ordering::Relaxed), Ordering::Release);
+        AUDIT_LOG.lost.store(0, Ordering::Relaxed);
         n
     });
     let logged = AUDIT_LOG.head.load(Ordering::Acquire);
@@ -913,7 +1009,22 @@ pub fn flush_and_anchor_after_volume_format(max_flush: usize) {
 /// Rows queued and not yet in the chain file (degraded-review m-2: the
 /// mount report is acknowledged only once its row is on the volume).
 pub fn pending_rows() -> usize {
-    PENDING_LEN.load(Ordering::Acquire)
+    AUDIT_LOG.unsaved() + usize::from(AUDIT_LOG.lost.load(Ordering::Acquire) > 0)
+}
+
+/// Before a planned restart or power off, from the main loop: writes what
+/// waits, for five seconds at most and not into a volume that takes nothing.
+pub fn flush_before_power_off() {
+    let end = crate::kernel::wallclock::monotonic_ms() + RETRY_MS;
+    let mut waiting = pending_rows();
+    while waiting > 0 && crate::kernel::wallclock::monotonic_ms() < end {
+        flush_pending(FLUSH_STEP);
+        let left = pending_rows();
+        if left >= waiting {
+            break;
+        }
+        waiting = left;
+    }
 }
 
 /// The genesis link this boot adopted (diagnostics / host tests).
@@ -925,20 +1036,46 @@ pub fn adopted_seed() -> Option<[u8; CHAIN_HASH_BYTES]> {
 /// when the file is missing, empty or malformed.  A torn final record (power
 /// cut mid-append) is ignored: the last COMPLETE record is the chain's tail.
 pub fn chain_tail_hash() -> Option<[u8; CHAIN_HASH_BYTES]> {
+    tail_hash_of(AUDIT_CHAIN_PATH)
+}
+
+fn tail_hash_of(path: &str) -> Option<[u8; CHAIN_HASH_BYTES]> {
+    last_and_held(path, None).0
+}
+
+/// The hash of the last row, when a row with the hash `named` is in the file.
+fn tail_hash_if_holding(
+    path: &str,
+    named: &[u8; CHAIN_HASH_BYTES],
+) -> Option<[u8; CHAIN_HASH_BYTES]> {
+    let (last, held) = last_and_held(path, Some(named));
+    last.filter(|_| held)
+}
+
+/// The hash of the file's last row, and whether one of its rows has the hash
+/// `named`.
+fn last_and_held(
+    path: &str,
+    named: Option<&[u8; CHAIN_HASH_BYTES]>,
+) -> (Option<[u8; CHAIN_HASH_BYTES]>, bool) {
     use crate::kernel::fs;
     const CHUNK: usize = 4096;
-    let Ok((_, size)) = fs::stat_path(AUDIT_CHAIN_PATH) else {
-        return None;
+    let Ok((_, size)) = fs::stat_path(path) else {
+        return (None, false);
     };
-    let size = usize::try_from(size).ok()?;
+    let Ok(size) = usize::try_from(size) else {
+        return (None, false);
+    };
+    let mut held = false;
     let mut seg = [0u8; CHUNK + PENDING_REC_BYTES];
     let mut carry = 0usize;
     let mut offset = 0usize;
     let mut last: Option<[u8; CHAIN_HASH_BYTES]> = None;
     while offset < size {
         let want = (size - offset).min(CHUNK);
-        let n = fs::read_file_chunk_path(AUDIT_CHAIN_PATH, offset, &mut seg[carry..carry + want])
-            .ok()?;
+        let Ok(n) = fs::read_file_chunk_path(path, offset, &mut seg[carry..carry + want]) else {
+            return (None, false);
+        };
         if n == 0 {
             break;
         }
@@ -948,7 +1085,7 @@ pub fn chain_tail_hash() -> Option<[u8; CHAIN_HASH_BYTES]> {
         while i + 2 <= total {
             let plen = u16::from_le_bytes([seg[i], seg[i + 1]]) as usize;
             if plen == 0 || plen > MAX_AUDIT_ENTRY_BYTES {
-                return last; // malformed length prefix: stop at the last good record
+                return (last, held); // malformed length prefix: stop at the last good record
             }
             if i + 2 + plen > total {
                 break;
@@ -956,41 +1093,20 @@ pub fn chain_tail_hash() -> Option<[u8; CHAIN_HASH_BYTES]> {
             let digest = crate::kernel::crypto::sha256(&seg[i + 2..i + 2 + plen]);
             let mut h = [0u8; CHAIN_HASH_BYTES];
             h.copy_from_slice(&digest);
+            held |= named == Some(&h);
             last = Some(h);
             i += 2 + plen;
         }
         seg.copy_within(i..total, 0);
         carry = total - i;
     }
-    last
+    (last, held)
 }
 
-/// Rebuild the persist queue from the ring after `relink_from` changed the
-/// queued entries' links.  Boot only, before the flusher is armed.
-fn requeue_unpersisted() {
-    AUDIT_LOG.with_lock(|| {
-        PENDING_HEAD.store(0, Ordering::Relaxed);
-        PENDING_LEN.store(0, Ordering::Relaxed);
-        let abs_head = AUDIT_LOG.head.load(Ordering::Acquire);
-        for slot in 0..abs_head.min(MAX_AUDIT_ENTRIES) {
-            // SAFETY: chain lock held — exclusive access to the ring.
-            let (entry, stamp) = unsafe {
-                (
-                    *AUDIT_LOG.entries[slot].get(),
-                    *AUDIT_LOG.stamps[slot].get(),
-                )
-            };
-            if let Some(e) = entry {
-                persist_enqueue(&e, stamp);
-            }
-        }
-    });
-}
-
-/// Number of entries dropped from the persistence queue (observability for
-/// the mgmt API / CLI; gaps in the durable trail must be visible).
+/// Entries of this boot that never reached the chain file (observability for
+/// the mgmt API / CLI).  A refused write drops nothing: its rows wait.
 pub fn persist_dropped_count() -> u32 {
-    PERSIST_DROPPED.load(Ordering::Relaxed)
+    AUDIT_LOG.dropped.load(Ordering::Relaxed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1015,25 +1131,43 @@ pub struct PersistedVerdict {
     /// legitimately lag one flush batch (the sidecar is written BEFORE each
     /// batch and only references entries already in the file).
     pub seed_matches_tail: bool,
-    /// The seed sidecar equals the hash of some record in the file.
+    /// The seed sidecar equals the hash of some record in the file, or of the
+    /// last one in `.prev` with the first record here linked to it: a power cut
+    /// right after a rotation.
     pub seed_found: bool,
+    /// The first record links to something else than the last one of `.prev`:
+    /// rows are missing between the files or were cut off here.
+    pub start_broken: bool,
+    /// The sidecar was there and holds a hash.
+    pub seed_readable: bool,
     /// Undecodable trailing bytes (crash mid-append orphans a partial tail
     /// record — tolerated, but surfaced).
     pub trailing_bytes: usize,
 }
 
 impl PersistedVerdict {
-    /// Overall integrity verdict: every decodable in-file link verified and
+    /// Overall integrity verdict: every decodable in-file link verified, the
+    /// file goes on where `.prev` ends (rows cut off at the start leave the
+    /// other links and the sidecar as they are, 2026-12-24) and
     /// the sidecar anchors to a record in the file (or the file/sidecar are
     /// simply absent/empty — a fresh first boot is not a tamper signal).
     pub fn is_ok(&self) -> bool {
         if !self.present {
             return true;
         }
-        if !self.chain_ok {
+        if !self.chain_ok || self.start_broken {
             return false;
         }
         self.records == 0 || self.seed_found || self.seed_matches_tail
+    }
+
+    /// Not OK, and nothing shows a change either: every link holds, but the
+    /// sidecar is missing or unreadable, so altered or missing last rows would
+    /// not show (2026-12-24: the file also rotates when the sidecar cannot be
+    /// written, and an old one is then removed).  A readable sidecar that names
+    /// no row here is never this: the row it names was cut off or altered.
+    pub fn is_unanchored(&self) -> bool {
+        !self.is_ok() && self.chain_ok && !self.start_broken && !self.seed_readable
     }
 }
 
@@ -1053,12 +1187,15 @@ pub fn verify_persisted() -> PersistedVerdict {
         chain_ok: true,
         seed_matches_tail: false,
         seed_found: false,
+        start_broken: false,
+        seed_readable: false,
         trailing_bytes: 0,
     };
 
     let mut seed = [0u8; CHAIN_HASH_BYTES];
     let seed_read =
         matches!(fs::read_file_path(AUDIT_SEED_PATH, &mut seed), Ok(n) if n == CHAIN_HASH_BYTES);
+    verdict.seed_readable = seed_read;
 
     let Ok((_, size)) = fs::stat_path(AUDIT_CHAIN_PATH) else {
         return verdict;
@@ -1069,6 +1206,7 @@ pub fn verify_persisted() -> PersistedVerdict {
     let mut carry_len = 0usize;
     let mut offset = 0usize;
     let mut prev_hash: Option<[u8; CHAIN_HASH_BYTES]> = None;
+    let mut first_link: Option<[u8; CHAIN_HASH_BYTES]> = None;
     let mut last_hash = [0u8; CHAIN_HASH_BYTES];
     let mut have_last = false;
 
@@ -1105,6 +1243,10 @@ pub fn verify_persisted() -> PersistedVerdict {
                 if rec[14..46] != p {
                     verdict.chain_ok = false;
                 }
+            } else {
+                let mut link = [0u8; CHAIN_HASH_BYTES];
+                link.copy_from_slice(&rec[14..46]);
+                first_link = Some(link);
             }
             if seed_read && hash == seed {
                 verdict.seed_found = true;
@@ -1121,6 +1263,15 @@ pub fn verify_persisted() -> PersistedVerdict {
     }
     verdict.trailing_bytes = carry_len;
     verdict.seed_matches_tail = seed_read && have_last && last_hash == seed;
+    // The link alone is not enough: the first rows of the file could have been
+    // cut off up to the row the sidecar names.
+    let older = tail_hash_of(AUDIT_CHAIN_PREV_PATH);
+    if seed_read && first_link == Some(seed) && older == Some(seed) {
+        verdict.seed_found = true;
+    }
+    verdict.start_broken = first_link.is_some_and(|link| {
+        link != [0u8; CHAIN_HASH_BYTES] && older.is_some_and(|tail| tail != link)
+    });
     verdict
 }
 
@@ -1152,7 +1303,12 @@ pub fn log_boot_chain_verdict() {
         (
             crate::kernel::logging::LogOutcome::Failure,
             alloc::format!(
-                "MISMATCH-rec={}-trail={}",
+                "{}-rec={}-trail={}",
+                if verdict.is_unanchored() {
+                    "NOT-ANCHORED"
+                } else {
+                    "MISMATCH"
+                },
                 verdict.records,
                 verdict.trailing_bytes
             ),
@@ -1169,18 +1325,21 @@ pub fn log_boot_chain_verdict() {
 }
 
 /// Rewrite the seed sidecar to the last hash known to be in the chain file.
-/// Delete+create because the fs has no truncate; 32 bytes, cheap.
-fn write_seed_sidecar() {
+/// One commit: a cut leaves the old one or the new one.  False: not written.
+fn write_seed_sidecar() -> bool {
     use crate::kernel::fs;
 
     // SAFETY: flush path is serialised by IN_FLUSH.
     let hash = unsafe { *LAST_PERSISTED_HASH.0.get() };
     if hash == [0u8; CHAIN_HASH_BYTES] && fs::resolve_path(AUDIT_SEED_PATH).ok().flatten().is_none()
     {
-        return; // nothing persisted yet and no stale sidecar — stay silent
+        return true; // nothing persisted yet and no stale sidecar — stay silent
     }
-    let _ = fs::delete_path(AUDIT_SEED_PATH);
-    let _ = fs::create_file_path(AUDIT_SEED_PATH, &hash);
+    let written = fs::upsert_file_path(AUDIT_SEED_PATH, &hash).is_ok();
+    if written {
+        SEED_FAILURE_SAID.store(false, Ordering::Relaxed);
+    }
+    written
 }
 
 fn rotate_chain_if_needed(incoming: usize) {
@@ -1190,10 +1349,35 @@ fn rotate_chain_if_needed(incoming: usize) {
     if approx.saturating_add(incoming) < AUDIT_CHAIN_ROTATE_BYTES {
         return;
     }
+    // The next boot links to it when the new file is still empty.  Without it
+    // the file grows on, and the next row tries again, up to the hard limit.
+    let mut seeded = write_seed_sidecar();
+    if !seeded {
+        if approx.saturating_add(incoming) < AUDIT_CHAIN_HARD_BYTES {
+            return;
+        }
+        // An old sidecar would name a row that leaves with the file, which
+        // reads as a cut.  An empty folder of that name goes the same way.
+        let _ = fs::delete_path(AUDIT_SEED_PATH);
+        seeded = write_seed_sidecar();
+    }
     let _ = fs::delete_path(AUDIT_CHAIN_PREV_PATH);
-    let _ = fs::rename_path(AUDIT_CHAIN_PATH, AUDIT_CHAIN_PREV_PATH);
+    if fs::rename_path(AUDIT_CHAIN_PATH, AUDIT_CHAIN_PREV_PATH).is_err()
+        && fs::resolve_path(AUDIT_CHAIN_PATH).ok().flatten().is_some()
+    {
+        return;
+    }
     let _ = fs::create_file_path(AUDIT_CHAIN_PATH, b"");
     CHAIN_BYTES.store(0, Ordering::Relaxed);
+    if !seeded && !SEED_FAILURE_SAID.swap(true, Ordering::Relaxed) {
+        audit_log(
+            0,
+            AuditAction::DataWrite,
+            SEED_NOT_WRITTEN,
+            AuditResult::Failure,
+            0,
+        );
+    }
 }
 
 /// Drain up to `max_flush` pending entries to the chain file.  Runs on the
@@ -1211,40 +1395,55 @@ pub fn flush_pending(max_flush: usize) {
     // Sidecar first: it must only ever reference entries already in the file.
     write_seed_sidecar();
     for _ in 0..max_flush {
-        let rec = AUDIT_LOG.with_lock(|| {
-            let len = PENDING_LEN.load(Ordering::Relaxed);
-            if len == 0 {
-                return None;
-            }
-            let head = PENDING_HEAD.load(Ordering::Relaxed);
-            // SAFETY: chain lock held — exclusive access to the pending ring.
-            let rec = unsafe { (*PENDING.0.get())[head] };
-            PENDING_HEAD.store((head + 1) % PENDING_CAP, Ordering::Release);
-            PENDING_LEN.store(len - 1, Ordering::Release);
-            Some(rec)
-        });
-        let Some(rec) = rec else { break };
-        let payload_len = u16::from_le_bytes([rec[0], rec[1]]) as usize;
-        if payload_len == 0 || payload_len > MAX_AUDIT_ENTRY_BYTES {
-            continue; // defensive: never write a malformed record
-        }
-        rotate_chain_if_needed(payload_len + 2);
+        let Some(row) = AUDIT_LOG.next_unsaved() else {
+            break;
+        };
+        let (mut entry, stamp) = match row {
+            Unsaved::Entry(_, entry, stamp) => (entry, stamp),
+            Unsaved::Lost(n) => (
+                AuditEntry {
+                    timestamp: current_tick(),
+                    user_id: 0,
+                    action: AuditAction::RowsLost,
+                    resource: ROWS_LOST,
+                    result: AuditResult::Failure,
+                    data_hash: n,
+                    prev_entry_hash: [0u8; CHAIN_HASH_BYTES],
+                },
+                crate::kernel::wallclock::audit_stamp(),
+            ),
+        };
+        // SAFETY: flush path is serialised by IN_FLUSH.
+        entry.prev_entry_hash = unsafe { *LAST_PERSISTED_HASH.0.get() };
+        let mut payload = [0u8; MAX_AUDIT_ENTRY_BYTES];
+        let n = entry.serialize_for_chain(stamp, &mut payload);
+        let mut rec = [0u8; PENDING_REC_BYTES];
+        rec[..2].copy_from_slice(&(n as u16).to_le_bytes());
+        rec[2..2 + n].copy_from_slice(&payload[..n]);
+        rotate_chain_if_needed(n + 2);
         if fs::resolve_path(AUDIT_CHAIN_PATH).ok().flatten().is_none() {
             let _ = fs::create_file_path(AUDIT_CHAIN_PATH, b"");
         }
-        if fs::append_file_path(AUDIT_CHAIN_PATH, &rec[..2 + payload_len]).is_err() {
-            // Re-queue is not attempted (ordering hazard); count as dropped
-            // so the gap is visible.
-            PERSIST_DROPPED.fetch_add(1, Ordering::Relaxed);
+        if fs::append_file_path(AUDIT_CHAIN_PATH, &rec[..2 + n]).is_err() {
+            // An append is one commit: nothing of it is in the file, and the
+            // row stays the next one.
+            RETRY_AT_MS.store(
+                crate::kernel::wallclock::monotonic_ms() + RETRY_MS,
+                Ordering::Relaxed,
+            );
             break;
         }
-        CHAIN_BYTES.fetch_add(payload_len + 2, Ordering::Relaxed);
-        // Track the hash of what is now the last entry in the file; the NEXT
-        // flush writes it to the sidecar (see ordering invariant above).
-        let digest = crate::kernel::crypto::sha256(&rec[2..2 + payload_len]);
+        let is_first = CHAIN_BYTES.fetch_add(n + 2, Ordering::Relaxed) == 0;
+        // The link of the next row; the NEXT flush also writes it to the
+        // sidecar (see ordering invariant above).
+        let digest = crate::kernel::crypto::sha256(&payload[..n]);
         // SAFETY: flush path is serialised by IN_FLUSH.
         unsafe {
             (*LAST_PERSISTED_HASH.0.get()).copy_from_slice(&digest);
+        }
+        AUDIT_LOG.mark_saved(&row);
+        if is_first {
+            write_seed_sidecar();
         }
     }
     IN_FLUSH.store(false, Ordering::Release);

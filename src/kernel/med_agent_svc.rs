@@ -389,6 +389,25 @@ pub fn ask(
     r
 }
 
+/// One raw look-up of an app (owner decision, 2026-12-24).  What it got may go
+/// into the app's own chat with the model, as an answer of [`ask`] may.
+pub fn raw_read<T>(call: &Counted, run: impl FnOnce(Who) -> Result<T, Fail>) -> Result<T, Fail> {
+    let r = run(Who::Search(call.caller()));
+    if r.is_ok() {
+        ANSWERED.store(true, Ordering::Relaxed);
+        llm_engine::set_records_held(true);
+    }
+    call.row(
+        "app/search",
+        if matches!(r, Ok(_) | Err(Fail::NoMore)) {
+            AuditResult::Success
+        } else {
+            AuditResult::Failure
+        },
+    );
+    r
+}
+
 fn ask_inner(
     call: &Counted,
     question: &str,
@@ -496,9 +515,10 @@ impl Io for Alone<'_> {
     }
 }
 
-/// An app that may ask has ended: its own chat with the model may have held
-/// what it was told (`python.rs execute_app`).
+/// An app that may ask or search has ended: its own chat with the model may
+/// have held what it was told (`python.rs execute_app`).
 pub fn app_ended() {
+    remote::forget_app_searches();
     forget();
     clear_caches();
     llm_engine::set_records_held(false);

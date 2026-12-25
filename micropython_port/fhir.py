@@ -129,9 +129,16 @@ def kept(resource_type, resource_id=None, query=""):
 
 # ── A hospital's FHIR server (2026-12-23) ───────────────────────────────────
 #
-# Read-only.  An administrator enters the server (`medical remote add fhir`)
-# and switches remote reading on; an agent-started script is always refused
-# (OSError EPERM).  The kernel signs in, checks the server's certificate and
+# Read-only, and for a signed app only (2026-12-24): the manifest has the
+# capability `records-search`, and an Admin approved the app for this server,
+# `medical app allow <app> search server=<name>`.  Everybody else, the prompt,
+# an unsigned script and whatever the agent started, gets OSError (EPERM); its
+# second argument says what is missing.  At most 60 calls per hour, every page
+# is one.  An administrator enters the server (`medical remote add fhir`) and
+# switches remote reading on.  These are raw records: nothing checks what the
+# app makes of them; records.ask() gives checked answers.
+#
+# PATIENT DATA: never print, log or save it.  The kernel signs in, checks the server's certificate and
 # refuses an answer about another patient.  Failures raise ValueError(reason).
 #
 # Every number in an answer is a str with the characters the server sent
@@ -163,7 +170,7 @@ def remote_search(server, resource_type, params):
 
 
 def remote_next(server):
-    """The next page of the last search a script made there, or None.
+    """The next page of the last search this app made there, or None.
 
     None too after a search that failed: ask again, do not go on.
     """

@@ -529,7 +529,7 @@ Console verbs (2026-10-23, LOG-001/LOG-003):
 
 | Command | Effect |
 |---|---|
-| `audit verify` | Re-verify the in-RAM hash chain (`verify_chain`) AND the persisted `/var/log/audit.chain` segment against its seed sidecar; prints `audit: persisted chain OK` or a MISMATCH warning |
+| `audit verify` | Re-verify the in-RAM hash chain (`verify_chain`) AND the persisted `/var/log/audit.chain` segment against its seed sidecar; prints `audit: persisted chain OK`, a MISMATCH warning (`start=BROKEN`: rows are missing at the start of the file, seen while `audit.chain.prev` is there; after an update also when the earlier release had lost rows at a change of files, until the file has changed once more), or NOT ANCHORED: the links hold, but `audit.seed` is missing or unreadable, so changed or missing last rows would not show |
 | `log stats` | Queue depths, drop counters and file sizes for the three logging tiers (event log, console tee, audit chain) |
 | `log show console [n]` | Tail the persisted console transcript `/var/log/console.log` (force-flushes pending lines first) |
 | `log show event [n]` | Tail the structured event log (`audit.log` in `/var/log`); of a command typed over SSH it holds the command word only |
@@ -538,7 +538,7 @@ Console verbs (2026-10-23, LOG-001/LOG-003):
 Every CLI verb — UART console and SSH exec sessions alike — is recorded in
 the hash chain as a `CONSOLE_COMMAND` entry at dispatch (CRC32 of the
 command line only; lines with a secret hash as zero and never reach
-history or chat). Everything the local console prints is additionally
+history or chat; `vitals export` lines hash as zero and stay out of history). Everything the local console prints is additionally
 teed into `/var/log/console.log` (64 KiB rotation to `console.log.1`);
 keystroke echo is never teed, and lines bearing credential tokens are
 persisted only as a redaction marker. Each boot also verifies the persisted
@@ -548,8 +548,8 @@ verdict. Evidence: `make test-log-storage`.
 **Commands typed over SSH.** The event log keeps the command word only: no
 argument, file name or sign-in (`make test-sshd`); a line that is no command
 is `chat`. Rows of a changed setting still name the app, package or workflow. Before 2026-12-24 it kept
-up to 64 characters of the line. An update leaves `/var/log/audit.log` and its
-rotated copy as they are, so after updating change any password that was typed
+up to 64 characters of the line. An update leaves the event log (`audit.log` in
+`/var/log`) and its rotated copy as they are, so after updating change any password that was typed
 over SSH, and handle those two files as patient data if a patient's name was
 typed. The command history (`/var/log/console-command-history.log`) still keeps
 ordinary lines as typed, without sign-ins.
@@ -884,6 +884,7 @@ readings, per server:
 
 ```
 medical app allow <app|agent> ask|send|send-unattended server=<name> --by ...
+medical app allow <app> search server=<name> --by ...
 medical app list
 medical app remove <app|agent> --by ...
 ```
@@ -892,7 +893,9 @@ With `send`, the panel "Release results" opens on the display and the local
 console, and a Clinician checks patient and values and types `yes`. With
 `send-unattended` nobody checks; the message says so. **`ask` needs no sign-in:**
 anyone who can use the app, or for the agent anyone at the local console, can
-read patient records. The agent's answers appear on the serial console. A changed app or server
+read patient records. `search` gives an app raw records (`fhir.remote_*`,
+`hl7.remote_patients`), not checked answers; no other script gets them, nor does
+the agent. The agent's answers appear on the serial console. A changed app or server
 entry needs a new approval. Without the agent's approval nothing changes in
 chat. With it, name the patient by id or with the birth date: a line with only
 a surname goes to the normal chat. Guide:

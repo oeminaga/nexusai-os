@@ -724,6 +724,14 @@ path = "tests/real_modules.rs"
 harness = true
 required-features = ["host-unit-tests"]
 
+# 2026-12-24: the audit queue and a script's refusals (UCF LOG-003).  Apart from
+# real_modules: it fills the global ring.
+[[test]]
+name = "audit_queue_tests"
+path = "tests/audit_queue_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
 [[test]]
 name = "hid_digitizer_tests"
 path = "tests/hid_digitizer_tests.rs"

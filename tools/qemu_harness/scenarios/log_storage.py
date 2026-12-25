@@ -55,6 +55,7 @@ ASSERTIONS = [
 FORBIDDEN = [
     (r"chain BROKEN", "in-memory audit chain broken"),
     (r"persisted chain MISMATCH", "persisted audit chain mismatch"),
+    (r"persisted chain NOT ANCHORED", "persisted audit chain without its seed"),
     (r"credential token\].*hunter2", "redaction leak"),
 ]
 

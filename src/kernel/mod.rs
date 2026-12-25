@@ -502,8 +502,9 @@ pub mod ota_health;
 pub mod ota_probation;
 pub mod ota_required_mask;
 pub mod rec_fmt;
+/// The one table of them, and their rows.
+pub mod refusal_svc;
 /// Repeated refusals of a script as one audit row with a count (2026-12-24).
-#[cfg(feature = "medical-remote")]
 pub mod refusals;
 pub mod sensor_bind;
 pub mod sensor_profile;

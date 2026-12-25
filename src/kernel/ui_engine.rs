@@ -605,10 +605,8 @@ fn run_action(e: &mut Engine, action: Action) {
         Action::Export => {
             let case = super::vitals::export_case_name();
             match super::vitals::export(0, &case) {
-                Ok(path) => super::console_log::status_note(&alloc::format!(
-                    "vitals: exported {}",
-                    super::private_line::shown(&path)
-                )),
+                // To the log without the file's name.
+                Ok(_) => super::console_log::status_note("vitals: record exported"),
                 Err(why) => e.queue.push_back(error_event(case, why)),
             }
         }

@@ -26,8 +26,7 @@ EVENTS = 40
 ROTATED = ("audit.log", "console.log", "audit.chain", "interaction.log")
 
 # Words are numbers here: the script itself would be a hit otherwise.  It prints
-# places and numbers only.  A few files a run and few modules: each file is two
-# audit rows, a module six, and the queue holds 32 while a script runs.
+# places and numbers only.
 _LOOK = """
 import os
 words = [bytes(w) for w in %s]

@@ -838,7 +838,8 @@ pub fn export_rules(path: &str) -> Result<usize, FirewallError> {
         aarch64::counter_value(),
         "firewall",
         "export-rules",
-        path,
+        // Not the path: the caller chose it.
+        "rules-file",
         LogOutcome::Success,
         "rules exported",
     );

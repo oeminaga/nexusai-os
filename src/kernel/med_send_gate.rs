@@ -7,11 +7,14 @@
 
 use super::hl7_store;
 use super::ieee11073_obs as obs;
+use super::med_ask::Stayed;
 pub use super::med_remote::Stored;
 use super::med_remote::{self, LinkFail, Unread};
-use super::med_send::{self as rules, Bad, Codes, Conf, Dest, DeviceId, Entry, Left, Mode, Raw};
+use super::med_send::{
+    self as rules, Bad, Before, Codes, Conf, Dest, DeviceId, Entry, Left, Mode, Raw,
+};
 use super::med_send_flow::{
-    Checked, Listed, NoPatient, Offer, Outbox, Outcome, Pending, ANSWER_MS,
+    Checked, Listed, NoPatient, Offer, Outbox, Outcome, Pending, To, ANSWER_MS,
 };
 use super::med_send_hl7;
 use crate::kernel::time_civil;
@@ -371,15 +374,52 @@ pub fn listed(store: &hl7_store::Store) -> Vec<Listed> {
         .collect()
 }
 
-/// A stamped value of `r` went to a production EHR, or may have.
-fn sent_before(o: &Outbox, of: &Offer, r: &rules::Reading) -> bool {
-    let same = |p: &rules::Part| o.used_reading(&of.device, p.mdc, &p.value, r.at_unix);
-    r.stamped && r.parts.iter().any(same)
+/// A stamped value of `r` went to a production EHR, or may have.  Only when
+/// all of them surely did, for this patient at this server, is `r` already
+/// sent.
+fn sent_before(o: &Outbox, of: &Offer, r: &rules::Reading, to: Option<&To>) -> Option<Left> {
+    if !r.stamped {
+        return None;
+    }
+    let of = |p: &rules::Part| o.before_reading(&of.device, p.mdc, &p.value, r.at_unix, to);
+    let parts: Vec<Option<Before>> = r.parts.iter().map(of).collect();
+    if parts.iter().all(Option::is_none) {
+        return None;
+    }
+    let sure = parts.iter().all(|b| *b == Some(Before::Accepted));
+    Some(if sure { Left::Used } else { Left::Unsure })
+}
+
+/// What was left out of a set, apart by whether it can matter to anybody
+/// (owner, 2026-12-24): a reading that is in the EHR and one that is too old
+/// to be sent are settled.  The number: everything else, which a person has
+/// to look at.
+#[must_use]
+pub fn stayed(left: &[(Left, usize)]) -> (Stayed, usize) {
+    let (mut settled, mut open) = (Stayed::default(), 0);
+    for (why, n) in left {
+        match why {
+            Left::Used => settled.sent += n,
+            Left::Old => settled.old += n,
+            // By name: a new reason has to be put on one side on purpose.
+            Left::Clock
+            | Left::BadStamp
+            | Left::NoOffset
+            | Left::NotANumber
+            | Left::Person
+            | Left::NoCode
+            | Left::HalfPressure
+            | Left::Unsure
+            | Left::Repeat => open += n,
+        }
+    }
+    (settled, open)
 }
 
 /// What the labelled devices have to offer.  Besides the record numbers
 /// (`offered`), a stamped value that was sent before is left out by its
-/// content: a device that uploads it again gives it a new number.
+/// content: a device that uploads it again gives it a new number.  `to` =
+/// whom the set is for; without it nothing is called already sent.
 #[must_use]
 pub fn offers(
     records: &[(DeviceId, Vec<Raw>)],
@@ -387,13 +427,25 @@ pub fn offers(
     codes: &Codes,
     now_unix: u64,
     outbox: &Outbox,
+    to: Option<&To>,
 ) -> Vec<Offer> {
     let mut out = Vec::new();
     for (device, label) in &c.labels {
         let Some((_, raw)) = records.iter().find(|(d, _)| d == device) else {
             continue;
         };
-        let used = |n| outbox.used(n);
+        // The content first: the record that was sent may be gone from the
+        // store, and a copy that is too old to be offered is not looked at
+        // again below.
+        let open = |r: &Raw| {
+            let of = |(mdc, at)| outbox.before_reading(device, mdc, &r.value, at, to);
+            rules::known_by(r, c.offset_min).and_then(of) == Some(Before::Unsure)
+        };
+        let open: Vec<u64> = raw.iter().filter(|r| open(r)).map(|r| r.number).collect();
+        let used = |n| match outbox.before(n, to) {
+            _ if open.contains(&n) => Some(Before::Unsure),
+            known => known,
+        };
         let (readings, left) = rules::offered(raw, codes, c.offset_min, now_unix, &used);
         let mut offer = Offer {
             device: *device,
@@ -401,15 +453,10 @@ pub fn offers(
             readings: Vec::new(),
             left,
         };
-        let (gone, kept): (Vec<_>, Vec<_>) = readings
-            .into_iter()
-            .partition(|r| sent_before(outbox, &offer, r));
-        offer.readings = kept;
-        let n: usize = gone.iter().map(|r| r.numbers.len()).sum();
-        if n > 0 {
-            match offer.left.iter_mut().find(|(l, _)| *l == Left::Used) {
-                Some((_, c)) => *c += n,
-                None => offer.left.push((Left::Used, n)),
+        for r in readings {
+            match sent_before(outbox, &offer, &r, to) {
+                Some(why) => rules::add(&mut offer.left, why, r.numbers.len()),
+                None => offer.readings.push(r),
             }
         }
         out.push(offer);
@@ -894,7 +941,20 @@ mod tests {
             &codes,
             NOW.unix,
             out,
+            Some(&here()),
         )
+    }
+
+    fn whose(id: &str) -> Subject {
+        Subject {
+            id: id.into(),
+            authority: "HOSP".into(),
+            ..Subject::default()
+        }
+    }
+
+    fn here() -> To {
+        To::new("ehr".into(), &whose("1"))
     }
 
     /// One release of everything `offers` holds, made the only way there is.
@@ -906,7 +966,7 @@ mod tests {
             "ehr",
             mode,
             7,
-            Subject::default(),
+            whose("1"),
             offers,
             Some(60),
             NOW.unix,
@@ -931,6 +991,7 @@ mod tests {
             body: b"x".to_vec(),
             numbers: r.readings.iter().flat_map(|x| x.numbers.clone()).collect(),
             values: sent_values(r),
+            to: alloc::sync::Arc::new(To::new("ehr".into(), &r.subject)),
             checked: r.checked,
         }
     }
@@ -1011,8 +1072,12 @@ mod tests {
             s.record(&[1; 32], ident, &all, NOW.ms);
             let got = offers_of(&s, &out);
             assert_eq!(got[0].readings.is_empty(), gone, "{mode:?}");
-            let left = got[0].left.contains(&(Left::Used, 2));
-            assert_eq!(left, gone, "both parts are counted");
+            // Both parts are counted, and only an accepted one is "sent".
+            let why = match outcome {
+                Outcome::Unknown => Left::Unsure,
+                _ => Left::Used,
+            };
+            assert_eq!(got[0].left.contains(&(why, 2)), gone, "{outcome:?}");
             // The lock on the offset covers all of that time.
             let until = offset_locked_until(mode, &outcome, true, NOW);
             assert_eq!(until.is_some(), gone);
@@ -1028,14 +1093,108 @@ mod tests {
                     ms: ms - 1,
                 };
                 expire(&mut out, before);
-                assert!(sent_before(&out, &first[0], again), "still known");
+                assert!(
+                    sent_before(&out, &first[0], again, None).is_some(),
+                    "still known"
+                );
+                // An open send is remembered longer; a settled one is not.
                 expire(&mut out, late);
-                assert!(!sent_before(&out, &first[0], again), "expired");
+                let open = outcome == Outcome::Unknown;
+                let known = sent_before(&out, &first[0], again, None);
+                assert_eq!(known, open.then_some(Left::Unsure));
+                out.discard(1);
+                expire(&mut out, late);
+                assert!(
+                    sent_before(&out, &first[0], again, None).is_none(),
+                    "expired"
+                );
             }
         }
         // Without a stamp there is no content to know again.
         let until = offset_locked_until(Mode::Production, &Outcome::Accepted, false, NOW);
         assert_eq!(until, None);
+    }
+
+    /// The whole way of the agent's question, from the store to the count.
+    #[test]
+    fn a_set_for_somebody_else_leaves_a_doubt() {
+        let codes = codes_parse(CODES_JSON).unwrap();
+        let spo2 = obs::Obs {
+            time: at_one(),
+            ..o(19384, 544, 970)
+        };
+        let s = store_of(&[(1, &[spo2], NOW.ms)]);
+        let first = offers_of(&s, &Outbox::new());
+        let mut out = Outbox::new();
+        let p = pending(&release(first, Mode::Production), &out);
+        settle(&mut out, p, &Outcome::Accepted, NOW);
+        let left = |to: Option<&To>| {
+            let all = records(&s, NOW.unix, NOW.ms);
+            let got = offers(&all, &conf(), &codes, NOW.unix, &out, to);
+            assert!(got[0].readings.is_empty(), "never offered twice");
+            stayed(&got[0].left)
+        };
+        assert_eq!(left(Some(&here())), (Stayed { sent: 1, old: 0 }, 0));
+        let other = To::new("ehr".into(), &whose("2"));
+        assert_eq!(left(Some(&other)), (Stayed::default(), 1), "patient");
+        let other = To::new("ehr two".into(), &whose("1"));
+        assert_eq!(left(Some(&other)), (Stayed::default(), 1), "server");
+        assert_eq!(left(None), (Stayed::default(), 1));
+    }
+
+    /// The device's store dropped the record of a send without an answer, and
+    /// the copy that came later is too old by now, even past the 35 minutes.
+    #[test]
+    fn an_old_copy_of_an_open_send_stays_a_doubt() {
+        let codes = codes_parse(CODES_JSON).unwrap();
+        let spo2 = obs::Obs {
+            time: at_one(),
+            ..o(19384, 544, 970)
+        };
+        let first = offers_of(&store_of(&[(1, &[spo2], NOW.ms)]), &Outbox::new());
+        let r = release(first, Mode::Production);
+        // Other numbers than those that were sent.
+        let mut s = store_of(&[(2, &[o(19384, 544, 960)][..], NOW.ms); 5]);
+        let ident = obs::AgentIdent {
+            sys_id: [1; 8],
+            dev_config_id: 700,
+        };
+        s.record(&[1; 32], ident, &[spo2], NOW.ms + 10 * 60_000);
+        for (outcome, want) in [
+            (Outcome::Unknown, (Stayed::default(), 1)),
+            (Outcome::Accepted, (Stayed { sent: 0, old: 1 }, 0)),
+        ] {
+            let mut out = Outbox::new();
+            let p = pending(&r, &out);
+            settle(&mut out, p, &outcome, NOW);
+            for min in [26, 60] {
+                let t = Now {
+                    unix: NOW.unix + min * 60,
+                    ms: NOW.ms + min * 60_000,
+                };
+                expire(&mut out, t);
+                let all = records(&s, t.unix, t.ms);
+                out.forget_below(oldest(&all));
+                let got = offers(&all, &conf(), &codes, t.unix, &out, Some(&here()));
+                assert_eq!(stayed(&got[0].left), want, "{outcome:?} {min}");
+            }
+        }
+    }
+
+    /// Of the reasons only two are settled; each other one asks a person.
+    #[test]
+    fn only_sent_and_old_readings_are_settled() {
+        for why in Left::ALL {
+            let want = match why {
+                Left::Used => (Stayed { sent: 3, old: 0 }, 0),
+                Left::Old => (Stayed { sent: 0, old: 3 }, 0),
+                _ => (Stayed::default(), 3),
+            };
+            assert_eq!(stayed(&[(why, 3)]), want, "{why:?}");
+        }
+        let all = Left::ALL.map(|l| (l, 2));
+        assert_eq!(stayed(&all), (Stayed { sent: 2, old: 2 }, 18));
+        assert_eq!(stayed(&[]), (Stayed::default(), 0));
     }
 
     #[test]

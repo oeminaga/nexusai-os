@@ -4742,6 +4742,14 @@ test-python-fresh: ## QEMU: a reset leaves nothing of an earlier Python script, 
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py python_fresh --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/python-fresh-serial.log
 
+.PHONY: test-audit-queue
+test-audit-queue: ## QEMU: the audit trail of a busy script - 200 refusals of two kinds are a few rows and a count, all 60 reads have a row, the saved chain verifies, also after a restart; a plan the agent starts under a capture parks no question, nor does one whose question a pipe cut off; the name of an exported record stands in no file of /var/log; fault-injection build; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython DEV_FEATURE=fault-injection,agent-control DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py audit_queue --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/audit-queue-serial.log
+
 .PHONY: test-app-identity
 test-app-identity: ## QEMU: a signed Python app (/opt/nxapps/<name>.py.nsmf) runs with exactly its manifest's rights in a fresh interpreter, twice and after a reboot; changed or added code, bad signature, wrong name and a taken id are refused; nothing of it stays, also after an exception or an abort; agent origin kept; medical app: an Admin approves an app or the agent per right and server, for this code and this server entry, a damaged list approves nobody; fault-injection + lab-no-mfa build; not in test-qemu-ci
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
@@ -5262,7 +5270,7 @@ test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - of
 	@$(PYTHON) tools/qemu_harness/run_scenario.py bt --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
 
 .PHONY: test-medical-remote
-test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, Python, two boots, damaged settings and keys; then agent look-ups in a clinician's session with scripted model replies; not in test-qemu-ci
+test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, a signed app with the right search and who may not (prompt, unsigned, other right, agent, approval removed), two boots, damaged settings and keys; then agent look-ups in a clinician's session with scripted model replies; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \

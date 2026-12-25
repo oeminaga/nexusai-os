@@ -370,8 +370,9 @@ event list, and no patient identity.
 
 Every export writes a chained audit row (`medical/records`); a refused export
 (ACL deny, file exists, write failure) writes a failure row. A second log row
-`medical.record.export` carries the file path and the full SHA-256 of the
-content; see it with `log show event`. Writes follow the operator file ACL
+`medical.record.export` carries the folder, the size and the full SHA-256 of the
+content, not the name you gave the file; see it with `log show event`. To find
+the row of a file, compare the SHA-256 of a copy. Writes follow the operator file ACL
 (`fs acl check /var/medical/records/x.txt`).
 
 ## 7a. Settings (units, display, limits)

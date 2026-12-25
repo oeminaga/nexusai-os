@@ -415,7 +415,8 @@ def run(kernel, log, cpu_args):
             time.sleep(16)
             qmp.tap("tab")
             qmp.tap("ret")
-            con.expect(r"vitals: exported /var/medical/records/case\w+\.txt", 30)
+            # No file name: the notice goes to the console log too (2026-12-24).
+            con.expect(r"vitals: record exported\s", 30)
             qmp.tap("esc")
             con.expect(r" % ", 60)
             out = con.run("ls /var/medical/records", timeout=60)

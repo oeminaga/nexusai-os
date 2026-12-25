@@ -379,7 +379,13 @@ fn audit_rows_that_are_interactions_are_mirrored_and_the_rest_are_not() {
     }
     // `medical app` (2026-12-24): a refused call exchanged nothing.
     assert_eq!(audit_mirror(37, "app/refused-approval"), None);
-    assert_eq!(audit_mirror(37, "app/ask"), Some(("clinical", Dir::Local)));
+    assert_eq!(audit_mirror(37, "app/refused-agent"), None);
+    for action in 0..=60 {
+        assert_eq!(audit_mirror(action, "refused/targets-without-a-row"), None);
+    }
+    for what in ["app/ask", "app/search"] {
+        assert_eq!(audit_mirror(37, what), Some(("clinical", Dir::Local)));
+    }
     assert_eq!(
         audit_mirror(37, "remote/app-fhir"),
         Some(("remote-read", Dir::Out))

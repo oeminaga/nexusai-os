@@ -790,13 +790,31 @@ pub enum Left {
     NoCode,
     /// A blood pressure value whose partners are missing or cannot be told.
     HalfPressure,
+    /// Filed for this patient by this server: it said so, and the device's
+    /// own time tells that it is this very reading.
     Used,
+    /// It was in a production send, but not all of that is certain.
+    Unsure,
     Repeat,
+}
+
+/// What is known of a record that was in a production send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Before {
+    /// The server this set is for accepted it, for the same patient, at the
+    /// first try or at a retry.
+    Accepted,
+    /// Accepted by another server or for another patient, or it is not known
+    /// yet whom the set is for.
+    Elsewhere,
+    /// No clear answer came.  It stays so when the send was discarded: what
+    /// the person found in the EHR is not known here.
+    Unsure,
 }
 
 impl Left {
     /// The order the reasons are listed in.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Old,
         Self::Clock,
         Self::BadStamp,
@@ -806,6 +824,7 @@ impl Left {
         Self::NoCode,
         Self::HalfPressure,
         Self::Used,
+        Self::Unsure,
         Self::Repeat,
     ];
 }
@@ -863,11 +882,10 @@ struct Fit<'a> {
 
 impl Fit<'_> {
     fn part(&self) -> Part {
-        const MDC_PART_SCADA: u32 = 2;
         Part {
             loinc: self.row.loinc.clone(),
             also: self.row.also.clone(),
-            mdc: (MDC_PART_SCADA << 16) | u32::from(self.raw.code),
+            mdc: mdc(self.raw.code),
             name: self.row.name.clone(),
             value: self.raw.value.clone(),
             ucum: self.ucum.into(),
@@ -932,13 +950,82 @@ fn ambiguous(all: &[Raw], one: &Raw, code: u16) -> bool {
         .is_some_and(|first| of.any(|r| !same_reading(first, r)))
 }
 
-fn add(left: &mut Vec<(Left, usize)>, why: Left, n: usize) {
+/// Adds `n` records to the count of `why`.
+pub fn add(left: &mut Vec<(Left, usize)>, why: Left, n: usize) {
     if n == 0 {
         return;
     }
     match left.iter_mut().find(|(l, _)| *l == why) {
         Some((_, c)) => *c += n,
         None => left.push((why, n)),
+    }
+}
+
+/// The number of a code in its partition, as FHIR writes it.
+fn mdc(code: u16) -> u32 {
+    const MDC_PART_SCADA: u32 = 2;
+    (MDC_PART_SCADA << 16) | u32::from(code)
+}
+
+/// The code and the time under which a stamped record is remembered once it
+/// was sent.  Whether the stamp fits the time of receipt does not matter: a
+/// late copy of a sent reading is still a copy.
+#[must_use]
+pub fn known_by(r: &Raw, offset_min: Option<i16>) -> Option<(u32, u64)> {
+    let local = r.time.filter(|_| !r.bad_stamp).and_then(wall_unix)?;
+    let at = local.checked_add_signed(-i64::from(offset_min?) * 60)?;
+    Some((mdc(r.code), at))
+}
+
+/// The records of one device that were in a production send.
+struct Sent<'a> {
+    accepted: Vec<&'a Raw>,
+    elsewhere: Vec<&'a Raw>,
+    unsure: Vec<&'a Raw>,
+}
+
+impl<'a> Sent<'a> {
+    fn of(raw: &'a [Raw], before: &dyn Fn(u64) -> Option<Before>) -> Self {
+        let which = |b| raw.iter().filter(move |r| before(r.number) == Some(b));
+        Self {
+            accepted: which(Before::Accepted).collect(),
+            elsewhere: which(Before::Elsewhere).collect(),
+            unsure: which(Before::Unsure).collect(),
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &&'a Raw> {
+        let certain = self.accepted.iter().chain(&self.elsewhere);
+        certain.chain(&self.unsure)
+    }
+
+    /// The record itself was in a send.
+    fn holds(&self, r: &Raw) -> bool {
+        self.all().any(|s| s.number == r.number)
+    }
+
+    /// The record, or the same reading under another number, was in a send
+    /// that is not known to have arrived.
+    fn may_have(&self, r: &Raw) -> bool {
+        let mut all = self.unsure.iter();
+        all.any(|s| s.number == r.number || same_reading(r, s))
+    }
+
+    /// Every one of `all` was in a send, under whatever number.
+    fn repeats(&self, all: &[&Raw]) -> bool {
+        all.iter().all(|r| self.all().any(|s| same_reading(r, s)))
+    }
+
+    /// What to say of `all`, which were in a send.  "Already sent" lets the
+    /// agent go on without a person, so each of them has to be certain; an
+    /// unstamped reading never is (`same_reading`).
+    fn why(&self, all: &[&Raw]) -> Left {
+        let sure = |r: &&Raw| self.accepted.iter().any(|s| same_reading(r, s));
+        if all.iter().all(sure) {
+            Left::Used
+        } else {
+            Left::Unsure
+        }
     }
 }
 
@@ -950,7 +1037,7 @@ fn pressure<'f, 'a>(
     fits: &'f [Fit<'a>],
     at: usize,
     codes: &Codes,
-    used: &dyn Fn(u64) -> bool,
+    sent: &Sent<'_>,
     left: &mut Vec<(Left, usize)>,
 ) -> Option<Vec<&'f Fit<'a>>> {
     let one = fits.get(at)?.raw;
@@ -969,8 +1056,9 @@ fn pressure<'f, 'a>(
         add(left, Left::HalfPressure, group.len());
         return None;
     };
-    if group.iter().any(|x| used(x.raw.number)) {
-        add(left, Left::Used, group.len());
+    if group.iter().any(|x| sent.holds(x.raw)) {
+        let all: Vec<&Raw> = group.iter().map(|x| x.raw).collect();
+        add(left, sent.why(&all), group.len());
         return None;
     }
     let mut members = alloc::vec![s, d];
@@ -982,38 +1070,41 @@ fn pressure<'f, 'a>(
 /// The readings of one device a clinician may choose from, in the order of
 /// `raw`, and how many records were left out for which reason.
 ///
-/// `used` says whether a record was already sent, or may have been.
+/// `before` says what is known of a record that was in a production send.
 pub fn offered(
     raw: &[Raw],
     codes: &Codes,
     offset_min: Option<i16>,
     now_unix: u64,
-    used: &dyn Fn(u64) -> bool,
+    before: &dyn Fn(u64) -> Option<Before>,
 ) -> (Vec<Reading>, Vec<(Left, usize)>) {
+    // A device that uploads a sent reading again gives it a new number.  It
+    // must not be filed twice, so every sent record is remembered here, also
+    // one too old to be offered itself.
+    let sent = Sent::of(raw, before);
     let mut left = Vec::new();
     let mut fits: Vec<Fit<'_>> = Vec::new();
     for r in raw {
         match fit(r, codes, offset_min, now_unix) {
             Ok(f) => fits.push(f),
+            // Too old settles a reading, a send without an answer does not:
+            // somebody still has to look for it in the EHR.
+            Err(Left::Old) if sent.may_have(r) => add(&mut left, Left::Unsure, 1),
             Err(why) => add(&mut left, why, 1),
         }
     }
-    // A device that uploads a sent reading again gives it a new number.  It
-    // must not be filed twice, so every used record is remembered here, also
-    // one too old to be offered itself.
-    let sent: Vec<&Raw> = raw.iter().filter(|r| used(r.number)).collect();
     let mut kept: Vec<Vec<&Raw>> = Vec::new();
     let mut out = Vec::new();
     let [_, _, mean] = codes.pressure;
     for (i, f) in fits.iter().enumerate() {
         let is_bp = codes.pressure.contains(&f.raw.code);
         let members = if is_bp {
-            match pressure(raw, &fits, i, codes, used, &mut left) {
+            match pressure(raw, &fits, i, codes, &sent, &mut left) {
                 Some(m) => m,
                 None => continue,
             }
-        } else if used(f.raw.number) {
-            add(&mut left, Left::Used, 1);
+        } else if sent.holds(f.raw) {
+            add(&mut left, sent.why(&[f.raw]), 1);
             continue;
         } else {
             alloc::vec![f]
@@ -1026,7 +1117,13 @@ pub fn offered(
             .filter(|r| !is_bp || r.code != mean)
             .collect();
         let all_in = |have: &[&Raw]| own.iter().all(|r| have.iter().any(|h| same_reading(r, h)));
-        if all_in(&sent) || kept.iter().any(|k| all_in(k)) {
+        if sent.repeats(&own) {
+            // The mean counts here: one that was not sent is not "sent".
+            let all: Vec<&Raw> = members.iter().map(|m| m.raw).collect();
+            add(&mut left, sent.why(&all), members.len());
+            continue;
+        }
+        if kept.iter().any(|k| all_in(k)) {
             add(&mut left, Left::Repeat, members.len());
             continue;
         }
@@ -1485,6 +1582,14 @@ mod tests {
         offset: Option<i16>,
         used: &dyn Fn(u64) -> bool,
     ) -> (Vec<u64>, Vec<(Left, usize)>) {
+        run_before(raw, offset, &|n| used(n).then_some(Before::Accepted))
+    }
+
+    fn run_before(
+        raw: &[Raw],
+        offset: Option<i16>,
+        used: &dyn Fn(u64) -> Option<Before>,
+    ) -> (Vec<u64>, Vec<(Left, usize)>) {
         let codes = codes_parse(CODES_JSON).unwrap();
         let (r, left) = offered(raw, &codes, offset, NOW, used);
         (r.into_iter().flat_map(|r| r.numbers).collect(), left)
@@ -1685,7 +1790,7 @@ mod tests {
         );
         assert_eq!(
             run_used(&[spo2(1), spo2(2)], None, &|n| n == 1),
-            (alloc::vec![2], alloc::vec![(Left::Used, 1)])
+            (alloc::vec![2], alloc::vec![(Left::Unsure, 1)])
         );
         // Counts add up, in one fixed order.
         let old = |n| Raw {
@@ -1712,7 +1817,7 @@ mod tests {
                 rx_unix: now,
                 ..spo2(1)
             }];
-            let (r, left) = offered(&raw, &codes, None, now, &|_| false);
+            let (r, left) = offered(&raw, &codes, None, now, &|_| None);
             (r.len(), left)
         };
         for unset in [0, 60, first - 1] {
@@ -1724,7 +1829,7 @@ mod tests {
             finite: false,
             ..spo2(2)
         };
-        let (r, left) = offered(&[spo2(1), nan], &codes, None, 0, &|_| false);
+        let (r, left) = offered(&[spo2(1), nan], &codes, None, 0, &|_| None);
         assert!(r.is_empty());
         assert_eq!(left, [(Left::Clock, 2)]);
     }
@@ -1737,7 +1842,7 @@ mod tests {
                 value: v.into(),
                 ..spo2(1)
             }];
-            let (r, left) = offered(&raw, &codes, None, NOW, &|_| false);
+            let (r, left) = offered(&raw, &codes, None, NOW, &|_| None);
             (r.first().map(|r| r.parts[0].value.clone()), left)
         };
         for good in ["0", "97", "97.0", "36.50", "0.5", "-1", "-0.25", "100"] {
@@ -1796,7 +1901,7 @@ mod tests {
                 value: "16".into(),
                 ..spo2(1)
             }];
-            let (r, _) = offered(&raw, &codes, None, NOW, &|_| false);
+            let (r, _) = offered(&raw, &codes, None, NOW, &|_| None);
             assert_eq!(r.first().map(|r| r.parts[0].ucum.as_str()), Some("/min"));
         }
         // It counts breaths, not heart beats.
@@ -1815,7 +1920,7 @@ mod tests {
             rx_unix: NOW - 7,
             ..spo2(4)
         };
-        let (r, left) = offered(&[raw, spo2(5)], &codes, None, NOW, &|_| false);
+        let (r, left) = offered(&[raw, spo2(5)], &codes, None, NOW, &|_| None);
         assert!(left.is_empty());
         assert_eq!(
             r[0],
@@ -1849,7 +1954,7 @@ mod tests {
                 rx_unix: rx,
                 ..spo2(1)
             };
-            let (r, left) = offered(&[raw], &codes, Some(offset), rx, &|_| false);
+            let (r, left) = offered(&[raw], &codes, Some(offset), rx, &|_| None);
             (r.first().map(|r| (r.at_unix, r.stamped)), left)
         };
         assert_eq!(
@@ -1898,7 +2003,7 @@ mod tests {
         let mut raw = cuff(1, 7, ["120", "80", "93"]);
         // The store lists newest first; the parts still come out in order.
         raw.reverse();
-        let (r, left) = offered(&raw, &codes, None, NOW, &|_| false);
+        let (r, left) = offered(&raw, &codes, None, NOW, &|_| None);
         assert!(left.is_empty());
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].panel.as_deref(), Some("85354-9"));
@@ -1946,7 +2051,7 @@ mod tests {
         // Already sent: the whole pressure, not the part that was looked up.
         assert_eq!(
             run_used(&cuff(1, 7, ["120", "80", "93"]), None, &|n| n == 2),
-            (Vec::new(), alloc::vec![(Left::Used, 3)])
+            (Vec::new(), alloc::vec![(Left::Unsure, 3)])
         );
     }
 
@@ -1962,7 +2067,7 @@ mod tests {
         ]
         .concat();
         let codes = codes_parse(CODES_JSON).unwrap();
-        let (r, left) = offered(&raw, &codes, Some(0), NOW, &|_| false);
+        let (r, left) = offered(&raw, &codes, Some(0), NOW, &|_| None);
         assert!(left.is_empty());
         let numbers: Vec<_> = r.iter().map(|r| r.numbers.clone()).collect();
         assert_eq!(numbers, [[1, 2, 3], [4, 5, 6]]);
@@ -2044,7 +2149,7 @@ mod tests {
         };
         assert_eq!(
             run_used(&[again, first], Some(0), &|n| n == 1),
-            (Vec::new(), alloc::vec![(Left::Old, 1), (Left::Repeat, 1)])
+            (Vec::new(), alloc::vec![(Left::Old, 1), (Left::Used, 1)])
         );
         let raw = [
             cuff(4, 8, ["120", "80", "93"]),
@@ -2053,7 +2158,64 @@ mod tests {
         .concat();
         assert_eq!(
             run_used(&stamped(raw, NOW), Some(0), &|n| n <= 3),
-            (Vec::new(), alloc::vec![(Left::Used, 3), (Left::Repeat, 3)])
+            (Vec::new(), alloc::vec![(Left::Used, 6)])
         );
+    }
+
+    /// "Already sent" lets the agent send the rest without a person, so it is
+    /// said only of a stamped reading the server accepted.
+    #[test]
+    fn already_sent_is_said_only_when_certain() {
+        use Before::{Accepted, Unsure};
+        let of = |raw: &[Raw], b: fn(u64) -> Option<Before>| run_before(raw, Some(0), &b).1;
+        let one = |n, rx| Raw {
+            time: Some(stamp(NOW - 700)),
+            rx_unix: rx,
+            ..spo2(n)
+        };
+        let new = one(1, NOW - 600);
+        assert_eq!(of(&[new.clone()], |_| Some(Accepted)), [(Left::Used, 1)]);
+        assert_eq!(of(&[new.clone()], |_| Some(Unsure)), [(Left::Unsure, 1)]);
+        // Another patient or server: not sent as far as this set goes.
+        let away = |_| Some(Before::Elsewhere);
+        assert_eq!(of(&[new.clone()], away), [(Left::Unsure, 1)]);
+        assert_eq!(of(&[one(1, NOW - 901)], away), [(Left::Old, 1)]);
+        let copies = [one(1, NOW - 600), one(2, NOW - 500)];
+        let first = |n| (n == 1).then_some(Before::Elsewhere);
+        assert_eq!(of(&copies, first), [(Left::Unsure, 2)], "still blocked");
+        // Without a stamp it may be another reading with the same digits.
+        assert_eq!(of(&[spo2(1)], |_| Some(Accepted)), [(Left::Unsure, 1)]);
+        // Too old: only a send without an answer still matters, and it does
+        // under a new number too.
+        let old = one(1, NOW - 901);
+        assert_eq!(of(&[old.clone()], |_| None), [(Left::Old, 1)]);
+        assert_eq!(of(&[old.clone()], |_| Some(Accepted)), [(Left::Old, 1)]);
+        assert_eq!(of(&[old.clone()], |_| Some(Unsure)), [(Left::Unsure, 1)]);
+        let first = |n| (n == 1).then_some(Unsure);
+        let copies = [old, one(2, NOW - 901), one(3, NOW - 600)];
+        assert_eq!(of(&copies, first), [(Left::Unsure, 3)]);
+        // A pressure is certain only as a whole.
+        let bp = stamped(cuff(1, 7, ["120", "80", "93"]), NOW);
+        assert_eq!(of(&bp, |_| Some(Accepted)), [(Left::Used, 3)]);
+        assert_eq!(
+            of(&bp, |n| (n < 3).then_some(Accepted)),
+            [(Left::Unsure, 3)]
+        );
+        let mixed = |n| Some(if n == 2 { Unsure } else { Accepted });
+        assert_eq!(of(&bp, mixed), [(Left::Unsure, 3)]);
+        // Uploaded again, now with a mean that was never sent.
+        let short = cuff(1, 7, ["120", "80", "93"])[..2].to_vec();
+        let again = [short, cuff(4, 8, ["120", "80", "93"])].concat();
+        let known = |n| (n < 3).then_some(Accepted);
+        assert_eq!(
+            of(&stamped(again, NOW), known),
+            [(Left::Used, 2), (Left::Unsure, 3)]
+        );
+        // Every other reason stays what it is.
+        let nan = Raw {
+            finite: false,
+            ..new
+        };
+        assert_eq!(of(&[nan], |_| Some(Accepted)), [(Left::NotANumber, 1)]);
     }
 }

@@ -34,7 +34,7 @@ Windows and the MTP identity: MTP and mass storage share VID/PID and serial; mas
   Result: ____  Notes:
 - [ ] 12. Unplug the cable (the change is refused while the gadget runs), `usb share transport mtp --by <admin> ...`, replug: the MTP storage of G3 appears (fallback still works). Unplug again, set it back to `msc`, replug: the drive returns.
   Result: ____  Notes:
-- [ ] 13. `audit verify` passes, and `USB_EXPORT` rows exist once per file per session (released rows cite the manifest sha256; home rows cite path and size).
+- [ ] 13. `audit verify` passes, and `USB_EXPORT` rows exist once per file per session (released rows cite the manifest sha256; home rows cite `home:<number>`, kind and size, never a path, since 2026-12-24).
   Result: ____  Notes:
 - [ ] 14. `/var/log/console.log` (`log show`) after the run contains no recording names, sha256 values or passphrase from the selftests.
   Result: ____  Notes:

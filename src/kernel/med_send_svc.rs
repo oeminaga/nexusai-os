@@ -22,18 +22,19 @@
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::med_app::Right;
 use super::med_app_svc::{count, gate as app_gate, Alone, Counted, Pass};
-use super::med_ask::{Came, Doubt, Facts, JUSTIFIED};
+use super::med_ask::{Came, Doubt, Facts, Stayed, JUSTIFIED};
 use super::med_link::{self, Keys, Link, Running};
 use super::med_remote::{self, LinkFail, Trust};
 use super::med_send::{self as rules, Bad, Codes, Conf, Dest, DeviceId, Entry, Mode};
 use super::med_send_flow::{
     self as flow, App, Checked, Claim, Flow, NoPatient, Offer, Outbox, Outcome, Pending, Release,
-    Step,
+    Step, To,
 };
 use super::med_send_gate::{self as gate, Have, Now, SendFail, Stored};
 use super::release_panel_ui as panel;
 use super::{fs, hl7_msg, med_send_fhir as fhir, med_send_hl7, wallclock};
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use spin::Mutex;
 use zeroize::Zeroize;
@@ -310,6 +311,12 @@ pub fn set_offset(min: i16) -> Result<(), &'static str> {
     if wallclock::monotonic_ms() < STATE.lock().offset_locked_ms {
         return Err(
             "refused - results were sent in the last 35 minutes; with another offset the same readings could be sent twice",
+        );
+    }
+    // After that time only the open sends still have to be recognised.
+    if STATE.lock().outbox.stamps_open() {
+        return Err(
+            "refused - a send is not confirmed; check the EHR, then medical send retry or discard (medical send status)",
         );
     }
     change(|c| {
@@ -774,9 +781,22 @@ fn find_patient(
 }
 
 /// What the labelled devices offer at `t`, for one state of the settings.
-fn offers_at(s: &mut State, codes: &Codes, records: &[Recorded], t: Now) -> Vec<Offer> {
+/// `to` = whom the set is for, `None` while nobody was named.
+fn offers_at(
+    s: &mut State,
+    codes: &Codes,
+    records: &[Recorded],
+    t: Now,
+    to: Option<&To>,
+) -> Vec<Offer> {
     s.outbox.forget_below(gate::oldest(records));
-    gate::offers(records, &s.conf, codes, t.unix, &s.outbox)
+    gate::offers(records, &s.conf, codes, t.unix, &s.outbox, to)
+}
+
+/// The entry of `dest` as it is now, for [`To`]; empty when it is gone, which
+/// is no server at all.
+fn server_text(s: &State, dest: &str) -> String {
+    gate::approved_text(&s.conf, dest).unwrap_or_default()
 }
 
 type Recorded = (DeviceId, Vec<rules::Raw>);
@@ -804,7 +824,8 @@ pub fn start(dest: &str, patient: &str, user: u32) -> Result<Step, SendFail> {
     let (subject, session) = find_patient(&entry, lookup.as_ref(), keys, patient, user, None)?;
     let t = now().ok_or(SendFail::NoClock)?;
     let mut s = STATE.lock();
-    let offers = offers_at(&mut s, &codes, &records, t);
+    let to = To::new(server_text(&s, &entry.name), &subject);
+    let offers = offers_at(&mut s, &codes, &records, t, Some(&to));
     let (open, step) = Flow::start(
         &entry.name,
         mode,
@@ -826,7 +847,7 @@ pub fn start(dest: &str, patient: &str, user: u32) -> Result<Step, SendFail> {
 fn may_send(right: Right) -> Result<(), SendFail> {
     match right {
         Right::Send | Right::Unattended => Ok(()),
-        Right::Ask => Err(SendFail::NotAllowed),
+        Right::Ask | Right::Search => Err(SendFail::NotAllowed),
     }
 }
 
@@ -839,7 +860,7 @@ pub fn offered(pass: &Pass) -> Result<Vec<Offer>, SendFail> {
     ready(&mut STATE.lock(), pass.server(), &codes, first)?;
     let t = first.ok_or(SendFail::NoClock)?;
     let records = records_at(t);
-    Ok(offers_at(&mut STATE.lock(), &codes, &records, t))
+    Ok(offers_at(&mut STATE.lock(), &codes, &records, t, None))
 }
 
 /// Look the patient up and hold the three things the app said against the
@@ -904,23 +925,29 @@ pub enum Pick<'a> {
 
 /// Choose the readings of `device` out of what the store holds now, not out
 /// of what [`offered`] once said.  The number: readings of the device that
-/// could go and were not chosen.
-fn named(open: Flow, device: &str, pick: Pick<'_>) -> Result<(Flow, usize), SendFail> {
+/// could go and were not chosen.  `stayed` gets the values that do not go
+/// along ([`gate::stayed`]), also when there is nothing to choose.
+fn named(
+    open: Flow,
+    device: &str,
+    pick: Pick<'_>,
+    stayed: &mut (Stayed, usize),
+) -> Result<(Flow, usize), SendFail> {
     let codes = codes()?;
     let t = now().ok_or(SendFail::NoClock)?;
     let app = open.app();
     let records = records_at(t);
     let (offers, offset_min) = {
         let mut s = STATE.lock();
-        let offers = offers_at(&mut s, &codes, &records, t);
+        let to = open.to(server_text(&s, open.dest()));
+        let offers = offers_at(&mut s, &codes, &records, t, Some(&to));
         (offers, s.conf.offset_min)
     };
-    let own = || {
-        offers
-            .iter()
-            .filter(|o| o.device.short() == device)
-            .flat_map(|o| &o.readings)
-    };
+    let of = || offers.iter().filter(|o| o.device.short() == device);
+    let own = || of().flat_map(|o| &o.readings);
+    *stayed = of()
+        .next()
+        .map_or_else(Default::default, |o| gate::stayed(&o.left));
     let all: Vec<u64>;
     let numbers = match pick {
         Pick::Numbers(n) => n,
@@ -944,11 +971,13 @@ fn named(open: Flow, device: &str, pick: Pick<'_>) -> Result<(Flow, usize), Send
 
 /// What an app hears of one call ([`app_send`]).
 pub enum AppSent {
-    Done(Sent),
+    /// With what stayed behind when nobody looked at the agent's set.
+    Done(Sent, Stayed),
     /// The gate said no; nothing was sent.
     NotAllowed(String),
-    /// A reading cannot be sent; nothing was sent.
-    NotOffered,
+    /// A reading cannot be sent; nothing was sent.  With what stayed behind
+    /// (`med_ask::nothing_to_send`), for the agent without a person only.
+    NotOffered(Stayed, usize),
 }
 
 /// What the agent's reasons rest on (`med_ask::justify`): the set as it would
@@ -958,11 +987,14 @@ fn facts(open: &Flow, came: Came, dropped: usize) -> Facts {
     let same = labels
         .iter()
         .filter(|(_, l)| l.eq_ignore_ascii_case(open.label()));
+    // Both from one list, the one the set itself was made of.
+    let (stayed, other) = gate::stayed(open.left());
     Facts {
         came,
         devices_with_label: same.count(),
         unstamped: usize::from(!open.all_stamped()),
-        left_out: dropped + open.left().iter().map(|(_, n)| *n).sum::<usize>(),
+        stayed,
+        left_out: dropped + other,
     }
 }
 
@@ -984,13 +1016,29 @@ pub fn app_send(
         Err(n) => return no(n),
     };
     let (standing, alone, agent) = (call.standing(), call.alone(), call.is_agent());
-    let (open, dropped) = match prepare(call, claim).and_then(|f| named(f, device, pick)) {
+    let user = call.caller().user();
+    let mut left = <(Stayed, usize)>::default();
+    let picked = prepare(call, claim).and_then(|f| named(f, device, pick, &mut left));
+    // A person sees on the panel what does not go along.
+    if !matches!(alone, Alone::Agent(_)) {
+        left = Default::default();
+    }
+    let (mut stayed, other) = left;
+    let count_rows = |s: Stayed| {
+        for (what, n) in s.rows() {
+            row(user, what, AuditResult::Success, n);
+        }
+    };
+    let (open, dropped) = match picked {
         Ok(f) => f,
         Err(f) => {
             drop_session();
             return match f {
-                SendFail::NotOffered => AppSent::NotOffered,
-                f => AppSent::Done(not_sent(server, message(f))),
+                SendFail::NotOffered => {
+                    count_rows(stayed);
+                    AppSent::NotOffered(stayed, other)
+                }
+                f => AppSent::Done(not_sent(server, message(f)), Stayed::default()),
             };
         }
     };
@@ -1008,6 +1056,7 @@ pub fn app_send(
         Alone::Agent(a) => match a.justify(&facts(&open, came, dropped)) {
             Ok((proof, why)) => {
                 decided(JUSTIFIED);
+                count_rows(stayed);
                 med_link::tell("The agent sends these results; nobody checks them:");
                 for l in open.lines(wallclock::monotonic_ms()) {
                     med_link::tell(&l);
@@ -1022,6 +1071,7 @@ pub fn app_send(
                     "A person has to confirm it: {}.",
                     Doubt::as_str(doubt)
                 ));
+                stayed = Stayed::default();
                 None
             }
         },
@@ -1040,7 +1090,7 @@ pub fn app_send(
             if let Some(app) = app {
                 app_row(app, "send/app-cancelled", AuditResult::Denied);
             }
-            return AppSent::Done(not_sent(server, why.into()));
+            return AppSent::Done(not_sent(server, why.into()), stayed);
         }
     };
     if let Err(n) = standing.holds() {
@@ -1061,7 +1111,7 @@ pub fn app_send(
             super::med_send_cli::tell(&sent, false, &mut crate::drivers::uart::Uart::new());
         }
     }
-    AppSent::Done(sent)
+    AppSent::Done(sent, stayed)
 }
 
 /// The sign-in at the server and the entry belong to one release.
@@ -1216,12 +1266,14 @@ fn send(r: Release) -> Sent {
             fhir_body(&r, &e)?
         };
         // Last, because from here on `settle` gives the readings back.
-        if !STATE.lock().outbox.begin(&r) {
+        let mut s = STATE.lock();
+        if !s.outbox.begin(&r) {
             return Err(SendFail::Taken);
         }
-        Ok((e, keys, body, reference))
+        let to = To::new(server_text(&s, &r.dest), &r.subject);
+        Ok((e, keys, body, reference, to))
     });
-    let (e, keys, body, control) = match made {
+    let (e, keys, body, control, to) = match made {
         Ok(m) => m,
         Err(f) => {
             sent.why = message(f);
@@ -1260,6 +1312,7 @@ fn send(r: Release) -> Sent {
         body,
         numbers: flow::numbers(&r),
         values: flow::sent_values(&r),
+        to: Arc::new(to),
         checked: r.checked,
     };
     gate::settle(&mut s.outbox, pending, &sent.outcome, t);

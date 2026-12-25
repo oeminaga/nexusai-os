@@ -96,17 +96,23 @@ says `patient=`, or `patient=NOT STATED`. A text longer than 400 characters
 ends in `[CUT]`. `next` continues only your own last search, and only if that
 search succeeded.
 
-From a device script:
+From a signed app that an Admin approved for this server
+(`medical app allow <app> search server=<name> --by ...`, see
+[the guide](app-medical-access.md)):
 
 ```python
 import fhir, hl7
 page = fhir.remote_search("ehr", "Observation", {"patient": "p1"})
 while page:
     for entry in page.get("entry", []):
-        print(entry["resource"]["id"])
+        show(entry["resource"])      # your app's own window; the console is logged
     page = fhir.remote_next("ehr")   # numbers are text: float("4.10")
 patients, more = hl7.remote_patients("mpi", family="SMITH")
 ```
+
+The Python prompt, unsigned scripts and everything the agent started are refused
+with `OSError` (EPERM) and a text that says what is missing. At most 60 calls an
+hour, every page is one.
 
 ## Ask the agent
 
@@ -195,9 +201,8 @@ Outside a session the agent has no access unless an Admin approved it:
 `medical app allow agent ask server=<name> --by ...`. It then takes questions
 about a patient at the ordinary prompt; which lines it recognises, and which go
 to the normal chat, is in [the guide](app-medical-access.md#the-agent).
-The Python look-ups above (`fhir.remote_search`, `hl7.remote_patients`) need no
-approval: while `medical remote` is on, an unsigned script that a person starts
-can use them. They refuse a script the agent started.
+The Python look-ups above (`fhir.remote_search`, `hl7.remote_patients`) need an
+approval of their own, `search`, and are not for the agent.
 
 ## Questions from an app
 

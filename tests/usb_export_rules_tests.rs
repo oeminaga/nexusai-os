@@ -363,17 +363,62 @@ fn plain_export_allows_over_4gib() {
 }
 
 #[test]
-fn long_audit_paths_are_hashed() {
-    let short = "/rec/a.wav";
-    assert_eq!(audit_path_field(short), short);
-    let at64 = "x".repeat(64);
-    assert_eq!(audit_path_field(&at64), at64);
-    let long = format!("/rec/{}", "y".repeat(80));
-    let f = audit_path_field(&long);
-    assert_eq!(f.len(), 18);
-    assert!(f.starts_with("p:"));
-    assert!(f[2..].bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(f, audit_path_field(&long));
+fn the_event_log_gets_the_kind_of_a_file_and_never_its_name() {
+    assert_eq!(file_kind("/rec/tanaka_miller.WAV"), "wav");
+    assert_eq!(file_kind("tanaka.txt"), "txt");
+    // A made-up extension is a piece of the name.
+    assert_eq!(file_kind("scan.tanaka"), "other");
+    assert_eq!(file_kind("/var/tanaka.d/scan"), "none");
+    assert_eq!(file_kind(""), "none");
+    assert_eq!(
+        file_event_detail("/rec/tanaka.wav", Some(17), "via:msc"),
+        "kind:wav/size:17/via:msc"
+    );
+    assert_eq!(file_event_detail("tanaka", None, ""), "kind:none");
+    for name in [
+        "/rec/tanaka",
+        "tanaka.wav",
+        "x.tanaka",
+        ".tanaka",
+        "a.b.tanaka",
+    ] {
+        let d = file_event_detail(name, Some(u64::MAX), "err:not-found");
+        assert!(!d.contains("tanaka"), "{d}");
+    }
+    // The log cuts a field at 64 bytes.
+    let d = file_event_detail(
+        "a.mjpeg",
+        Some(9_999_999_999),
+        "via:msc/read-by:host/encrypted",
+    );
+    assert!(d.len() <= 64, "{d}");
+}
+
+/// The glue is not built for the host: its text is checked.  `chain_text` may
+/// name the file (it goes into the chained row's checksum alone).
+#[test]
+fn no_event_of_the_export_gets_a_file_name() {
+    let src = include_str!("../src/kernel/usb_export.rs");
+    let body = src
+        .split("fn file_event(")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("file_event");
+    let log = body.split("log_line(").nth(1).expect("the log line");
+    assert!(!log.contains("chain_text"), "{log}");
+    assert!(!src.contains("audit_path_field"));
+    for (action, at_least) in [
+        ("\"export\"", 1),
+        ("\"unexport\"", 1),
+        ("\"object_read\"", 2),
+    ] {
+        let n = src
+            .split("file_event(")
+            .skip(2)
+            .filter(|call| call.split(");").next().is_some_and(|c| c.contains(action)))
+            .count();
+        assert!(n >= at_least, "{action}: {n}");
+    }
 }
 
 #[test]

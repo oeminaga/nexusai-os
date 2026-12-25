@@ -264,6 +264,12 @@ pub fn apply_filters(input: &[u8], filters: &[Filter<'_>]) -> Vec<u8> {
     out
 }
 
+/// Did the filters keep every line of `input`?  A question in it was shown whole
+/// then, with the reasons above it.
+pub fn prints_all(input: &[u8], printed: &[u8]) -> bool {
+    apply_filters(input, &[]) == printed
+}
+
 /// IPv4 address block of an interface.
 #[derive(Debug, Clone, Copy)]
 pub struct Inet {

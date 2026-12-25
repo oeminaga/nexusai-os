@@ -13,8 +13,11 @@ specifications and sharing no code with the kernel:
 Proves: off and empty at boot; no change without an Admin, nothing for the
 agent, a clinician reads but changes nothing; read, search, next page, one
 page over a ended token; an answer about another patient, a wrong pin and a
-server that signs in elsewhere are refused and nothing is shown; Python reads
-through the same door; the hospital's servers see only GET, the sign-in and
+server that signs in elsewhere are refused and nothing is shown; a signed app
+reads through the same door once an Admin gave it the right `search` for the
+server (2026-12-24), and nobody else does: not the prompt, an unsigned app, one
+with only the right `ask`, one started by the agent, or the same app after the
+approval is gone or the hour's calls are used up; the hospital's servers see only GET, the sign-in and
 one query type; values are not in the console log; boot 2 still holds servers
 and keys.  On a volume whose settings and key files are damaged nothing is
 read or written over, across a restart, until an Admin resets them.
@@ -41,14 +44,113 @@ NO_CONF, NO_KEYS = "the saved settings could not be read", "the saved keys could
 UNSAVED = "the keys are NOT saved"
 
 
-PY = ("import fhir, hl7; b=fhir.remote_search('ehr','Observation',{'patient':'p1'}); "
-      "print('PY obs', len(b['entry']), b['entry'][0]['resource']['valueQuantity']['value']); n=fhir.remote_next('ehr'); print('PY next', len(n['entry'])); "
-      "print('PY end', fhir.remote_next('ehr')); print('PY read', fhir.remote_read('ehr','Patient','p1')['gender']); "
-      "p,m=hl7.remote_patients('mpi', family='TESTPERSON'); print('PY hl7', len(p), p[0]['sex'], m)")
+# What /sandbox/<name>/mode.txt names, one after the other.  Nothing of a record
+# is printed: the console has a log.
+APP = '''
+import fhir, hl7
+
+def flow():
+    b = fhir.remote_search('ehr', 'Observation', {'patient': 'p1'})
+    print('PY obs', len(b['entry']), b['entry'][0]['resource']['valueQuantity']['value'] == '4.10')
+    print('PY next', len(fhir.remote_next('ehr')['entry']))
+    print('PY end', fhir.remote_next('ehr'))
+    print('PY read', fhir.remote_read('ehr', 'Patient', 'p1')['id'] == 'p1')
+
+def pdq():
+    p, more = hl7.remote_patients('mpi', family='TESTPERSON')
+    print('PY hl7', len(p), p[0]['family'] == 'TESTPERSON', more)
+
+def lost():
+    # A search that failed takes the next page of the one before with it.
+    print('PY first', len(fhir.remote_search('ehr', 'Observation', {'patient': 'p1'})['entry']))
+    try:
+        fhir.remote_search('ehr', 'Observation', {'patient': 'mixed'})
+    except ValueError as e:
+        print('PY mixed', e)
+    print('PY after', fhir.remote_next('ehr'))
+
+def often():
+    n = 0
+    while n < 70:
+        try:
+            fhir.remote_next('ehr')
+        except OSError as e:
+            print('PY often', 0 < n < 60, *e.args)
+            return
+        n += 1
+    print('PY often never')
+
+JOBS = {
+    'search': lambda: fhir.remote_search('ehr', 'Patient', {'family': 'TESTPERSON'}),
+    'read': lambda: fhir.remote_read('ehr', 'Patient', 'p1'),
+    'next': lambda: fhir.remote_next('ehr'),
+    'mpi': lambda: hl7.remote_patients('mpi', family='TESTPERSON'),
+    'flow': flow, 'pdq': pdq, 'lost': lost, 'often': often,
+}
+with open('/sandbox/%s/mode.txt') as f:
+    jobs = f.read().split()
+for job in jobs:
+    try:
+        JOBS[job]()
+        print('PY ran', job)
+    except Exception as e:
+        print('PY refused', job, type(e).__name__, *e.args)
+print('PY done')
+'''
+EVERY = "search read next mpi"
+# Name, script id, capabilities; without an id there is no manifest.
+APPS = (("seeker", 49, "audit-write,fs-read,records-ask,records-search"),
+        ("asker", 50, "audit-write,fs-read,records-ask"), ("plain", None, ""))
+SIGNED = "only a signed app with the right search, approved by an Admin, may do this"
 
 
 def _try(call):
     return "exec(%r)" % f"import fhir\ntry:\n {call}\n print('PY ran')\nexcept Exception as e:\n print('PY refused', repr(e))"
+
+
+def _stage(image, root):
+    subprocess.run([sys.executable, os.path.join(REPO, "tools/stage_nexusai_fs_image.py"),
+                    "--image", image, "--image-size", "64M", "--source-dir", root,
+                    "--guest-dir", "/", "--fs-encryption", "true",
+                    "--fs-key-persistence-strategy", "provisioned-hmac",
+                    "--fs-key-seed", os.path.join(REPO, ".state/fs_key_seed.bin")], check=True, cwd=REPO)
+
+
+def _apps(tmp):
+    """A volume with a throwaway trust anchor and the apps: the anchor must be
+    there before the first boot."""
+    p = lambda n: os.path.join(tmp, n)
+
+    def tool(name, *args):
+        r = subprocess.run([sys.executable, os.path.join(REPO, "tools", name), *args], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+    def put(path, data):
+        path = os.path.join(p("volume"), path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+
+    def got(path):
+        with open(path, "rb") as fh:
+            return fh.read()
+
+    tool("sign_sandbox_manifest.py", "keygen", "--priv-out", p("a.priv"), "--pub-out", p("a.pub"))
+    tool("sign_ota_manifest.py", "keygen", "--algorithm", "ml-dsa-65", "--out", p("pq.pem"))
+    put("nexusai-ops/keys/sandbox.pub.raw", got(p("a.pub")))
+    put("nexusai-ops/keys/sandbox_mldsa65.pub", got(p("pq.pub")))
+    for name, script_id, caps in APPS:
+        put(f"sandbox/{name}/main.py", (APP % name).encode())
+        put(f"sandbox/{name}/mode.txt", EVERY.encode())
+        if script_id is None:
+            continue
+        os.makedirs(p(name))
+        with open(os.path.join(p(name), "main.py"), "w") as fh:
+            fh.write(APP % name)
+        tool("py_app.py", "sign", p(name), "--key", p("a.priv"), "--pq-key", p("pq.pem"), "--script-id",
+             str(script_id), "--version", "1", "--caps", caps, "--out", p(name + ".nsmf"))
+        put(f"opt/nxapps/{name}.py.nsmf", got(p(name + ".nsmf")))
+    return p("volume")
 
 
 def run(kernel, log, cpu_args):
@@ -67,9 +169,7 @@ def run(kernel, log, cpu_args):
     pdq_port = pdq_server(h, p("pdq.pem"), p("device.pem"), stop)
 
     disk = os.path.join(REPO, ".state", "medical-remote-test.img")
-    with open(disk, "wb") as fh:
-        fh.truncate(128 * 1024 * 1024)
-
+    _stage(disk, _apps(tmp))
 
     def machine(image):
         return qemu_virt_argv(kernel, cpu_args=cpu_args, mem="2048M", extra=[
@@ -93,6 +193,9 @@ def run(kernel, log, cpu_args):
 
             def r(name, line, timeout=SLOW):
                 out[name] = con.run(line, timeout)
+                # Writes the queued console lines: the queue holds 64, and a line
+                # that fell out of it would not be looked at in the logs below.
+                con.run("log show console 1", 30)
                 return out[name]
 
             r("clock", "date")
@@ -113,7 +216,29 @@ def run(kernel, log, cpu_args):
             open(p("device.pem"), "w").write(re.sub(r"\r", "", pem) + "\n")
             r("off", f"medical remote test ehr {NURSE}")
             before = len(h.seen)
-            r("pyoff", "python -c " + _try("fhir.remote_read('ehr','Patient','p1')"), 120)
+
+            def app(name, who, jobs, prefix=""):
+                con.run(f"write /sandbox/{who}/mode.txt {jobs}", 30)
+                r(name, f"{prefix}app run {who}")
+
+            def may(name, who, server):
+                con.run(f"medical app allow {who} search server={server} {BY}", SLOW, expect=r"Type yes to approve this")
+                r(name, "yes")
+
+            # Nobody may yet: neither the switch nor a server is reached.
+            r("pyprompt", "python -c " + _try("fhir.remote_read('ehr','Patient','p1')"), 120)
+            r("pyplain", "app run plain")
+            r("pyrun", "python run /sandbox/plain/main.py")
+            r("pyasker", "app run asker")
+            r("allowask", f"medical app allow seeker ask server=ehr {BY}")
+            r("pyseeker", "app run seeker")
+            r("allowagent", f"medical app allow agent search server=ehr {BY}")
+            r("allownurse", f"medical app allow seeker search server=ehr {NURSE}")
+            con.run(f"medical app allow seeker search server=ehr {BY}", SLOW, expect=r"Type yes to approve this")
+            r("allowno", "no")
+            r("unallowed", "medical app list", 60)
+            may("allow", "seeker", "ehr")
+            app("pyoff", "seeker", "search")
             r("on", f"medical remote on {BY}")
             r("test", f"medical remote test ehr {NURSE}")
             r("search", f"medical remote read ehr Patient family=TESTPERSON {NURSE}")
@@ -135,8 +260,23 @@ def run(kernel, log, cpu_args):
             asked = len(h.queries)
             r("pdqwrong", f"medical remote patient wrong family=TESTPERSON {NURSE}")
             out["wrong_queries"] = len(h.queries) - asked
-            r("py", "python -c " + PY, 240)
-            r("pyagent", "fault as-agent python -c " + _try("fhir.remote_read('ehr','Patient','p1')"), 120)
+            asked = len(h.seen) + len(h.queries)
+            app("pyserver", "seeker", "mpi")
+            app("pyagent", "seeker", EVERY, prefix="fault as-agent ")
+            r("pyagentprompt", "fault as-agent python -c " + _try("fhir.remote_read('ehr','Patient','p1')"), 120)
+            app("pyplain2", "plain", EVERY)
+            app("pyasker2", "asker", EVERY)
+            out["refused_requests"] = len(h.seen) + len(h.queries) - asked
+            app("py", "seeker", "flow")
+            app("pylost", "seeker", "lost")
+            app("pynew", "seeker", "next")  # another run: the search ended with the app
+            may("allowmpi", "seeker", "mpi")
+            app("pypdq", "seeker", "pdq")
+            app("pyoften", "seeker", "often")
+            r("pyremove", f"medical app remove seeker search server=ehr {BY}")
+            asked = len(h.seen)
+            app("pyremoved", "seeker", "search read next")
+            out["removed_requests"] = len(h.seen) - asked
             h.elsewhere = True
             r("elsewhere", f"medical remote test ehr {NURSE}")
             h.elsewhere = False
@@ -152,6 +292,9 @@ def run(kernel, log, cpu_args):
         with QemuConsole(argv, log + ".boot2") as con:
             boot(con)
             out["status2"] = con.run("medical remote list", 60)
+            # Another program under the same name; the approval for `mpi` is there.
+            con.run("append /sandbox/seeker/main.py #", 30)
+            out["changed"] = con.run("app run seeker", SLOW)
             out["read2"] = con.run(f"medical remote read ehr Patient/p1 {NURSE}", SLOW)
             out["remove"] = con.run(f"medical remote remove ehr {BY}", SLOW)
             out["gone"] = con.run(f"medical remote read ehr Patient/p1 {NURSE}", SLOW)
@@ -165,11 +308,7 @@ def run(kernel, log, cpu_args):
             fh.write("lost\n")
         with open(os.path.join(conf, "remote_key.bin"), "wb") as fh:
             fh.write(b"NXRMKEY1" + b"\x01" * 40)
-        subprocess.run([sys.executable, os.path.join(REPO, "tools/stage_nexusai_fs_image.py"),
-                        "--image", p("damaged.img"), "--image-size", "64M", "--source-dir", p("staging"),
-                        "--guest-dir", "/", "--fs-encryption", "true",
-                        "--fs-key-persistence-strategy", "provisioned-hmac",
-                        "--fs-key-seed", os.path.join(REPO, ".state/fs_key_seed.bin")], check=True, cwd=REPO)
+        _stage(p("damaged.img"), p("staging"))
         with QemuConsole(machine(p("damaged.img")), log + ".damaged") as con:
             boot(con)
             for name, line in [
@@ -182,7 +321,6 @@ def run(kernel, log, cpu_args):
                 ("d_on", f"medical remote on {BY}"), ("d_off", f"medical remote off {BY}"),
                 ("d_add", f"{ehr} {BY}"), ("d_remove", f"medical remote remove ehr {BY}"),
                 ("d_key", f"medical remote key {BY}"),
-                ("d_py", "python -c " + _try("fhir.remote_read('ehr','Patient','p1')")),
             ]:
                 out[name] = con.run(line, SLOW)
         # The same volume again: the refused changes wrote nothing.
@@ -228,7 +366,7 @@ def run(kernel, log, cpu_args):
         ("admin", "user: lab active"), ("nurse", "user: nurse active"),
         ("status0", "off, 0 server(s), read-only, agent look-ups off"), ("nosign", "sign-in required"), ("agent", "refused"),
         ("add", "server added"), ("addnurse", "role Clinician may not"), ("addhl7", "server added"),
-        ("addbad", "server added"), ("off", "switched off"), ("pyoff", "PY refused"), ("on", "medical remote: on"),
+        ("addbad", "server added"), ("off", "switched off"), ("on", "medical remote: on"),
         ("test", "accepts the device's sign-in"),
         ("search", "family=TESTPERSON"), ("read", "given=ZEBRANAME"), ("obs", "4.10 mmol/L  lab range=3.6 to 5.2 mmol/L: within"),
         ("obs", "general adult range=3.5 to 5.0 mmol/L (ABIM 2026-01)"), ("obs", "American Board of Internal Medicine"),
@@ -240,13 +378,31 @@ def run(kernel, log, cpu_args):
         ("pdq", "id=MRN-77 authority=HOSP family=TESTPERSON given=ZEBRANAME birth=19800101 sex=F"),
         ("pdqnone", "answers patient queries"),
         ("pdqwrong", "server certificate refused (not the certificate entered)"),
-        ("py", "PY obs 2 4.10"), ("py", "PY next 1"), ("py", "PY end None"), ("py", "PY read female"),
-        ("py", "PY hl7 1 F False"), ("pyagent", "PY refused"), ("elsewhere", "another machine"),
+        *((n, f"PY refused {job} OSError 1 {SIGNED}") for n in ("pyplain", "pyrun", "pyplain2")
+          for job in EVERY.split()),
+        *((n, f"PY refused {job} OSError 1 {why}") for n, why in [
+            ("pyasker", "the app's manifest has no right records-search"),
+            ("pyasker2", "the app's manifest has no right records-search"),
+            ("pyagent", "not for the agent or an app it started")] for job in EVERY.split()),
+        ("pyprompt", "PY refused"), ("pyprompt", SIGNED),
+        ("pyagentprompt", "PY refused"), ("pyagentprompt", "not for the agent"),
+        ("allowask", "approved: seeker ask"), ("allowagent", "the agent cannot have the right search"),
+        ("allownurse", "role Clinician may not"), ("allowno", "Cancelled; nothing was approved"), ("unallowed", "seeker ask server=ehr"),
+        *((n, f"PY refused {job} OSError 1 not approved (medical app allow seeker search server=ehr)")
+          for n in ("pyseeker", "pyremoved") for job in ("search", "read", "next")),
+        ("pyseeker", "not approved (medical app allow seeker search server=mpi)"),
+        ("pyserver", "not approved (medical app allow seeker search server=mpi)"),
+        ("allow", "approved: seeker search server=ehr"), ("allowmpi", "approved: seeker search server=mpi"),
+        ("pyoff", "PY refused search OSError 1 switched off (medical remote on)"),
+        ("py", "PY obs 2 True"), ("py", "PY next 1"), ("py", "PY end None"), ("py", "PY read True"),
+        ("pylost", "PY first 2"), ("pylost", "another patient's record"), ("pylost", "PY after None"),
+        ("pynew", "PY ran next"), ("pypdq", "PY hl7 1 True False"),
+        ("pyoften", "PY often True 1 too often: at most 60 per hour"),
+        ("pyremove", "1 approval(s) of seeker removed"), ("elsewhere", "another machine"),
         ("status2", "on, 3 server(s)"), ("read2", "id=p1"), ("remove", "server removed"), ("gone", "no such server"),
         ("d_u2", "user: lab active"), ("d_u4", "user: nurse active"),
         ("d_status", "off, 0 server(s)"), ("d_status", NO_CONF), ("d_status", NO_KEYS),
         *((n, NO_CONF) for n in ("d_test", "d_read", "d_on", "d_off", "d_add", "d_remove")), ("d_key", NO_KEYS),
-        ("d_py", "PY refused"), ("d_py", NO_CONF),
         ("d2_status", NO_CONF), ("d2_status", NO_KEYS), ("d2_nurse", "role Clinician may not"),
         ("d2_agent", "refused"), ("d2_still", NO_CONF),
         ("d2_reset", "settings are empty and reading is off"), ("d2_after", "off, 0 server(s)"), ("d2_after", NO_KEYS),
@@ -265,6 +421,11 @@ def run(kernel, log, cpu_args):
         hasnt(name, UNSAVED)
     for name in ("d2_lost2", "d2_renew", "d3_key"):
         hasnt(name, "new keys made")
+    for name in ("pyprompt", "pyplain", "pyrun", "pyasker", "pyseeker", "pyoff", "pyserver", "pyagent",
+                 "pyagentprompt", "pyplain2", "pyasker2", "pyremoved", "changed"):
+        hasnt(name, "PY ran")
+    hasnt("changed", "PY refused")  # it never starts
+    hasnt("unallowed", "seeker search")
     hasnt("mixed", "Potassium")
     hasnt("history", "FORGOTSIGNIN")
     hasnt("afterfail", "Potassium")
@@ -277,6 +438,7 @@ def run(kernel, log, cpu_args):
         wrong.append(f"the keys changed between the failed and the later save: {shown}")
     assert not wrong, "\n".join(wrong) + f"\nhost: {h.problems}"
     assert out["wrong_queries"] == 0, "a query went to a server whose certificate does not match"
+    assert out["refused_requests"] == 0 and out["removed_requests"] == 0, "a refused app reached a server"
     assert before == 0, f"traffic while switched off: {h.seen[:before]}"
     assert not [x for x in h.problems if not x.startswith("pdq")], h.problems
     # Read-only, from the hospital's side.

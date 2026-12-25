@@ -133,7 +133,8 @@ sign-in of an Admin: user name, password and one-time code.
    own time, this setting can not be changed. The device recognises a reading it
    already sent partly by that time. With another offset, the same reading
    uploaded again would look new and could be filed twice. Wait, then change
-   it.
+   it. The change is also refused while such a send is not confirmed; check the
+   EHR first, then a clinician uses `medical send retry` or `discard`.
 
 4. Give each measuring device a label that staff recognise, such as
    `Oximeter-Room-4`. A device without a label is not offered. A label has 1

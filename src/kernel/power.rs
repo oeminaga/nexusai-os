@@ -48,11 +48,24 @@ pub fn poll() {
     if crate::arch::aarch64::counter_value() < DEADLINE_TICKS.load(Ordering::Acquire) {
         return;
     }
+    keep_rows();
     match action_raw {
         1 => shutdown_now(),
         2 => crate::kernel::fault::safe_reset(crate::kernel::fault_policy::ResetReason::Operator),
         _ => {}
     }
+}
+
+/// What waits for a file in `/var/log` would be gone (2026-12-24).  Only here,
+/// for a planned action from the main loop, where a file write is legal: a panic
+/// or watchdog reset never waits for the medium.
+fn keep_rows() {
+    crate::kernel::refusal_svc::end();
+    // Before the audit queue: it adds rows there.
+    crate::kernel::interaction_svc::flush(usize::MAX);
+    crate::kernel::audit::flush_before_power_off();
+    crate::kernel::logging::flush_pending_limited(usize::MAX);
+    crate::kernel::console_log::flush_pending_limited(usize::MAX);
 }
 
 fn shutdown_now() {

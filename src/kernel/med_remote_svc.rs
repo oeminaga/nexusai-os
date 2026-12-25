@@ -6,11 +6,10 @@
 //! * OFF until an Admin switches it on.  Every server is entered by an Admin
 //!   together with its certificate's or its CA's SHA-256.
 //! * The agent only as [`Who::Agent`]: its own switch, off until an Admin
-//!   turns it on, inside a clinician's session (`med_agent_svc`).  A script
-//!   needs `Capability::MedStream` and the switch, like any other reader of
-//!   received patient data, and never runs for the agent.  A signed app an
-//!   Admin approved for the server is [`Who::App`], which takes a call that
-//!   went through `med_app_svc::gate` and `count` (2026-12-24).
+//!   turns it on, inside a clinician's session (`med_agent_svc`).  No script:
+//!   a signed app an Admin approved for the server is [`Who::App`] (its
+//!   questions) or [`Who::Search`] (raw records).  Both take a call that went
+//!   through `med_app_svc::gate` and `count` (2026-12-24).
 //! * Classical TLS 1.3 is accepted only on `med_link` connections, those of
 //!   `medical remote` and `medical send` (owner decision 2026-12-23;
 //!   `tls_client::PeerPolicy`), hybrid key exchange first.
@@ -29,7 +28,6 @@ use super::med_link::{self, Keys, Link, LinkFail, Running};
 use super::med_remote::{
     self as rules, Asked, Page, Peer, Refused, Rt, Server, Stored, Unread, Url,
 };
-use super::refusals::{Kind, Refusal};
 use super::{fs, wallclock};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -184,8 +182,7 @@ struct Token {
 
 struct Next {
     server: String,
-    /// The person (or a script) whose search it is: nobody continues
-    /// another's.
+    /// The person or app whose search it is: nobody continues another's.
     who: Who,
     path: String,
     asked: Asked,
@@ -292,6 +289,15 @@ pub fn set_agent(on: bool) -> Result<(), &'static str> {
 /// The session, or an app's call, is over: nobody goes on with its searches.
 pub fn forget_searches(who: Who) {
     STATE.lock().next.retain(|n| n.who != who);
+}
+
+/// No app goes on with a search of its own: it has ended, or it asked for
+/// something else, whatever became of that call.
+pub fn forget_app_searches() {
+    STATE
+        .lock()
+        .next
+        .retain(|n| !matches!(n.who, Who::Search(_)));
 }
 
 pub fn add(server: Server) -> Result<(), &'static str> {
@@ -436,18 +442,22 @@ fn row(what: &'static str, result: AuditResult, n: u32) {
     super::logging::flush_if_pressured();
 }
 
-/// Device user of the running request; 0 = a script.
+/// Audit user of the running request (`Who`).
 static CALLER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Who asks: a signed-in person at the console, the agent in that
-/// clinician's session, a script `script_allowed` let in, or an app (also the
-/// agent itself) an Admin approved for this server (2026-12-24).
+/// clinician's session, or an app (also the agent itself) an Admin approved for
+/// this server (2026-12-24).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     Person(u32),
     Agent(u32),
-    Script,
+    /// The device's look-ups for a question (`records.ask`, the agent).
     App(Caller),
+    /// An app's own raw search.  Apart from [`Who::App`]: a question between
+    /// two pages would end the search, and `None` for the next page would pass
+    /// for "that was all".
+    Search(Caller),
 }
 
 fn begin(name: &str, who: Who) -> Result<(Running, Server, Keys), Fail> {
@@ -486,16 +496,15 @@ fn recorded<T>(
     CALLER.store(
         match who {
             Who::Person(id) | Who::Agent(id) => id,
-            Who::App(caller) => caller.user(),
-            Who::Script => 0,
+            Who::App(caller) | Who::Search(caller) => caller.user(),
         },
         Ordering::Relaxed,
     );
     let (connect, what) = match (who, what) {
         (Who::Agent(_), "remote/hl7") => ("remote/agent-connect", "remote/agent-hl7"),
         (Who::Agent(_), _) => ("remote/agent-connect", "remote/agent-fhir"),
-        (Who::App(_), "remote/hl7") => ("remote/app-connect", "remote/app-hl7"),
-        (Who::App(_), _) => ("remote/app-connect", "remote/app-fhir"),
+        (Who::App(_) | Who::Search(_), "remote/hl7") => ("remote/app-connect", "remote/app-hl7"),
+        (Who::App(_) | Who::Search(_), _) => ("remote/app-connect", "remote/app-fhir"),
         _ => ("remote/connect", what),
     };
     row(
@@ -702,50 +711,4 @@ pub fn test(name: &str, who: Who) -> Result<&'static str, Fail> {
         t.zeroize();
         Ok(("connected; the server accepts the device's sign-in", 0))
     })
-}
-
-// ── Scripts ─────────────────────────────────────────────────────────────────
-
-/// `med_chan_svc::kept_read_allowed` for this door: never the agent, the
-/// `MedStream` capability, the operator's switch.
-pub fn script_allowed() -> Result<(), i32> {
-    // No server is known here: the hash is the script.
-    let script = super::sandbox::current_script();
-    let note = |kind, what, again| {
-        super::med_app_svc::note_refusal(Refusal {
-            user: 0,
-            script,
-            kind,
-            what,
-            again,
-            hash: script,
-        });
-    };
-    let refuse = |what, again| {
-        note(Kind::Medical, what, again);
-        Err(super::med_chan_svc::EPERM)
-    };
-    if super::python::script_origin_is_agent() {
-        return refuse("remote/refused-agent", "remote/refused-agent-again");
-    }
-    // The row of `check_or_audit`, but counted when a script asks in a loop.
-    if !super::sandbox::check(super::sandbox::Capability::MedStream) {
-        note(Kind::Capability, "remote/script", "remote/script-again");
-        return refuse(
-            "remote/refused-capability",
-            "remote/refused-capability-again",
-        );
-    }
-    if stored().0 != Stored::Good {
-        // The request itself is refused with the reason, for the script to show.
-        let _ = refuse(
-            "remote/refused-unreadable",
-            "remote/refused-unreadable-again",
-        );
-        return Ok(());
-    }
-    if !is_on() {
-        return refuse("remote/refused-off", "remote/refused-off-again");
-    }
-    Ok(())
 }

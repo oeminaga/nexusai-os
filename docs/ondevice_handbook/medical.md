@@ -25,10 +25,10 @@ Feature-gated; the `medical-device` build bundle pulls in
 - `medical send`: a Clinician releases recent 11073 measurements to a
   hospital EHR (HL7 v2 or FHIR). Experimental, off by default, only in builds
   with `medical-send`. The operator handbook has the steps.
-- `medical app allow <app|agent> ask|send|send-unattended server=<name>`: an
-  Admin lets a signed app or the agent ask or send; `medical app list`,
+- `medical app allow <app|agent> ask|search|send|send-unattended server=<name>`:
+  an Admin lets a signed app or the agent ask, search or send; `medical app list`,
   `remove`. `ask` needs no sign-in; with `send-unattended`
-  no clinician checks.
+  no clinician checks. `search` = raw records, for a signed app only.
 - Change notices: `fhir.open()` tells a Python app which kept records
   changed, `fhir.kept()` reads them; needs `medstream enable mllp` or
   `ieee11073`.

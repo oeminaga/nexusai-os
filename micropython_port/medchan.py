@@ -151,7 +151,8 @@ def proto(op, data=b""):
 
 
 def proto_remote(op, server, words, params):
-    """Ask a hospital's server (2026-12-23); used by fhir.py and hl7.py."""
+    """Ask a hospital's server; used by fhir.py and hl7.py.  For a signed app
+    with an Admin's approval of the right `search` (2026-12-24)."""
     parts = [server] + words
     for k in params:
         v = params[k]
@@ -161,7 +162,14 @@ def proto_remote(op, server, words, params):
     for p in parts:
         if "\x1f" in p:
             raise ValueError("control character in a search")
-    return proto(op, "\x1f".join(parts))
+    raw = proto(op, "\x1f".join(parts))
+    # The device says why it refused; a reply with records never starts so.
+    if raw[:6] == b"t=none":
+        why = "refused"
+        for rec in records(raw):
+            why = rec.get("reason") or why
+        raise OSError(1, why)  # EPERM
+    return raw
 
 
 def records(raw):

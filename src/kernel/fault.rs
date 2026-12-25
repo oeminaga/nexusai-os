@@ -694,6 +694,17 @@ fn inject(args: &[u8], uart: &mut Uart) {
                 "fault: writes of the approvals work"
             });
         }
+        // The hourly counts do not reach their file (2026-12-24).
+        #[cfg(feature = "medical-remote")]
+        b"med-app-count-fail" | b"med-app-count-ok" => {
+            let on = kind == b"med-app-count-fail";
+            crate::kernel::med_app_svc::FAIL_COUNT.store(on, core::sync::atomic::Ordering::Relaxed);
+            uart.write_line(if on {
+                "fault: writes of the hourly counts fail"
+            } else {
+                "fault: writes of the hourly counts work"
+            });
+        }
         #[cfg(feature = "medical-send")]
         b"med-send-drop" => {
             let name = core::str::from_utf8(trim(rest)).unwrap_or("");

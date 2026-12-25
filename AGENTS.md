@@ -132,9 +132,25 @@ Current release state: **release gate open**. See
     `docs/development/driver-certification.md`.
   - Security: `security.rs`, `keystore.rs`, `crypto.rs`, `crypto_backend.rs`,
     `tls.rs`, `ssh.rs`, `sshd.rs`, `firewall.rs`, `rbac.rs`, `audit.rs`
-    (hash chain + `verify_persisted` on-device verifier, `audit verify`),
+    (hash chain + `verify_persisted` on-device verifier, `audit verify`;
+    since 2026-12-24 the ring of 4096 rows is the flusher's queue and the
+    FILE's links are set when a row is written, so a loss is one row
+    `audit/rows-lost` with the number, never a break.  Refusals a script can
+    repeat go through `refusal_svc::refused` (pure `refusals.rs`: 32 different
+    targets with a row, then one a minute, a count and the number of targets
+    without a row; a new name goes into its table), never `audit_log`; a row of
+    an ALLOWED action is never merged: write it, then `flush_if_pressured`
+    where a file write is legal.  The seed sidecar is written before a rename
+    and after the first row of a new file: a cut at any step verifies.  When it
+    cannot be written the file rotates at 512 KiB all the same (one row
+    `audit/seed-not-written` per outage, verdict NOT ANCHORED, never OK).
+    `make test-audit-queue`),
     `attestation.rs`, `disk_crypto.rs`.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
+    which never get a path or name a person chose, nor an unsalted hash of
+    one, on every build (2026-12-24): kind, size, result, the content's
+    SHA-256 or a number the device made (`usb_export::file_event`,
+    `cli::command_word`),
     `console_log.rs` + pure leaf `console_line.rs` (UART console tee →
     `/var/log/console.log`; hooks `Uart::write_line`/`write` only, never the
     `write_byte` echo path — 2026-10-23 LOG-001), CLI `log stats|show`.
@@ -535,7 +551,9 @@ Current release state: **release gate open**. See
     as `<device-output>`, data not instructions; plan-mode evidence = last
     round's excerpts only, the executor caps each at 256 bytes).  A new
     changing step is HELD (`console: stopped: needs-operator`, typed `yes`)
-    unless autonomy is `full`.  An approval / missing-argument question
+    unless autonomy is `full`.  Under a capture only the operator's own
+    request may be held (`cli.rs own_request`): the question of a plan an app
+    or the agent started would stand in their capture alone.  An approval / missing-argument question
     re-runs the whole request, so it is held only before any loop step ran
     (`may_hold_rerun`); later the loop stops `needs-operator` and says to
     `agent approve <tool>` / give the argument and type the request again.
@@ -1064,8 +1082,8 @@ Current release state: **release gate open**. See
     every `.py` / `.mpy` of the folder, 64 files, 2 MiB) and `app_ids.rs`, glue
     `app_identity.rs`, `python.rs execute_app`.  Fail closed: a manifest that
     does not fit refuses the start; none = the common identity as before, which
-    never holds `records-ask` (14), `results-send` (15) or `results-unattended`
-    (16).  A signed app starts in a FRESH interpreter, its memory is
+    never holds `records-ask` (14), `results-send` (15), `results-unattended`
+    (16) or `records-search` (17).  A signed app starts in a FRESH interpreter, its memory is
     overwritten at the end, and it imports only OS modules and its own signed
     files.  Not covered by the signature: data files, `rag.load`, text given to
     `exec`.  Signer `tools/py_app.py digest|sign`, `nxdev app push-py`.
@@ -1428,8 +1446,9 @@ Current release state: **release gate open**. See
     READ-ONLY by construction: keep it so - a write is a new owner decision.
     Off by default; Admin enters each server with a certificate or CA
     SHA-256; the verb refuses agent-ORIGIN lines and scripts always (an approved
-    app or agent goes through `records` / `med_ask`, below); `fhir.remote_*` works
-    for any script a person started while the switch is on (`script_allowed`).  `tls_client::PeerPolicy` is the ONLY door to
+    app or agent goes through `records` / `med_ask`, below); `fhir.remote_*` and
+    `hl7.remote_patients` are for a signed app with the approved right `search`
+    (owner, 2026-12-24), never the prompt, an unsigned script or the agent.  `tls_client::PeerPolicy` is the ONLY door to
     classical TLS 1.3 besides `ALLOW_CLASSICAL`; `dns::resolve_vouched`,
     `net::tcp_connect_vouched` and `https_request_to_peer` skip the outbound
     allow-list because the Admin's entry is the permission - no other caller.
@@ -1561,11 +1580,22 @@ Current release state: **release gate open**. See
     leaf `med_app.rs`, glue `med_app_svc.rs`, verb `medical app
     list|allow|remove|reset` (`med_app_cli.rs`; Admin, local console, never
     agent, script or SSH), kernel-written `/etc/agentic/medical/apps.conf`.
-    Rights `ask`, `send`, `send-unattended`, each per app AND server, bound to
-    the code digest and the whole server entry.  `med_app_svc` checks the
-    approval, counts the call (60 asks / 30 sends an hour) and returns one proof
-    (`Counted`), which the engines take: never add a second way in.  Refusals of
-    a script go through `refusals.rs` (one row, then a count).  `ask` needs
+    Rights `ask`, `send`, `send-unattended`, `search`, each per app AND server,
+    bound to the code digest and the whole server entry.  `med_app_svc` checks the
+    approval, counts the call (60 asks / 30 sends / 60 raw look-ups an hour, each
+    page is one, three counts apart; per app NAME, never the script id; `Rate`, no
+    live count evicted; saved BEFORE the call goes out in kernel-only
+    `/etc/agentic/medical/limits.db`, not savable = refused; a restart adds the time
+    off by the wall clock; unset / earlier / over 31 days later = only the saved age
+    counts (written with each call and every 10 min by `limits_tick`), damaged =
+    used up for an hour; the RTC is written only in `time_service::set_rtc`, after
+    `clock_set` says the ages are saved, never write it elsewhere; a new kind = one
+    `Kind`, same format) and returns one proof (`Counted`), which the engines take:
+    never add a second way in.  `search` = raw records (`med_agent_svc::raw_read`,
+    `Who::Search`; QEMU-tested, board-untested): not part of `ask` nor the
+    other way round, a typed `yes` after its one-sentence warning, and never the
+    agent's, not even through an approved app it started (`No::NotForAgent`).
+    Refusals of a script go through `refusal_svc` (first rows, then counts).  `ask` needs
     no sign-in; `records.ask` prints nothing, the agent's answer and the release
     panel show on the serial console (`write_echo`): say both where an Admin
     reads it.  The gate
@@ -1588,6 +1618,14 @@ Current release state: **release gate open**. See
     carry values the operator typed, hears `answered` / `not answered`, and
     always opens the panel.  Without a `yes` goes only an order typed as one
     line, with `send-unattended`, when `med_ask::justify` finds no doubt.
+    Values already sent or older than 15 minutes are no doubt, only counted
+    (`med_send_gate::stayed`, rows `send/agent-stayed-sent|-old`; host-tested
+    only); `Left::Used` is said only of a stamped value that THIS server entry
+    accepted for THIS patient (`med_send_flow::To`, RAM only, never printed or
+    logged), all else that was in a send is `Left::Unsure` and opens the
+    panel; an open production send is remembered past the 35 minutes and
+    blocks a new `utc-offset`.  A new
+    `Left` reason is a doubt unless the owner decides otherwise.
     Guide `docs/development/app-medical-access.md`, UCF `AC-019`, risk
     `R-047`, hazard `H-20` (provisional, never sign it off).
     Access tokens on the FHIR patient routes (2026-12-23, `smart-on-fhir` +
@@ -2445,6 +2483,8 @@ or link for a host target**, so testing is split into three layers:
    make test-cli                 # CLI + storage lifecycle over a serial pipe
    make test-log-storage         # persisted console tee + per-verb audit +
                                  # on-device chain verification (LOG-001/003)
+   make test-audit-queue         # 200 refusals and 60 reads of one script: a count, every read
+                                 # row, a whole chain after a restart; not in test-qemu-ci
    make test-cert-bundle         # two-boot offline trust-bundle gate: seq 1 -> 2,
                                  # rollback/wrong-group/bad-signature refusals,
                                  # recipients + audit rows, seq 2 restored at boot 2
