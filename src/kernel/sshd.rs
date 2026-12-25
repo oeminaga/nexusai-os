@@ -919,7 +919,9 @@ fn dispatch_exec(sess: &mut Session, cmd: &str, ch_num: sunset::ChanNum) {
         0,
         "ssh-session",
         "session-exec",
-        cmd,
+        // The command word alone: the rest can hold a password, or name a
+        // file or a patient.
+        crate::kernel::cli::command_word(cmd),
         logging::LogOutcome::Success,
         "command-dispatched",
     );
@@ -1779,7 +1781,8 @@ fn poll_inner(mode: SshdMode) {
                                     0,
                                     "ssh-subsystem",
                                     "subsystem-request",
-                                    &subsystem,
+                                    // Not the name: the client chose it.
+                                    "other",
                                     logging::LogOutcome::Denied,
                                     "unsupported-subsystem",
                                 );
@@ -1998,7 +2001,8 @@ fn poll_inner(mode: SshdMode) {
                                                 0,
                                                 "ssh-shell",
                                                 "shell-command",
-                                                cmd_str,
+                                                // The word alone, as for an exec.
+                                                crate::kernel::cli::command_word(cmd_str),
                                                 logging::LogOutcome::Info,
                                                 "interactive",
                                             );

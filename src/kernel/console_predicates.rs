@@ -2956,6 +2956,46 @@ mod remote_key_history_tests {
         assert!(route < f.find("args_of_a_command(").expect("args"));
     }
 
+    /// The event log gets the command word of a line typed over SSH and nothing
+    /// else a client sent: each argument of every log call in `sshd.rs` is a
+    /// literal or one of the kernel's own words below.
+    #[test]
+    fn no_event_of_the_ssh_server_holds_what_the_client_sent() {
+        const OWN: &str = "LogOutcome logging Success Failure Denied Info if else \
+            public algorithm reason verdict label initial_listen_port 0 is_real";
+        let src = include_str!("sshd.rs");
+        let calls = src.split("logging::log_").skip(1);
+        assert!(calls.clone().count() > 30);
+        assert!(!src.contains("log_event("));
+        for call in calls {
+            let call = call.split(");\n").next().expect("call");
+            let args = call.split_once('(').expect("arguments").1;
+            let code: alloc::vec::Vec<&str> = args
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(""))
+                .collect();
+            let code = code
+                .concat()
+                .replace("crate::kernel::cli::command_word(cmd)", "")
+                .replace("crate::kernel::cli::command_word(cmd_str)", "")
+                .replace("pw.is_empty()", "");
+            // Every other piece is a string literal.
+            for w in code.split('"').step_by(2) {
+                for w in w.split(|c: char| !c.is_alphanumeric() && c != '_') {
+                    assert!(
+                        w.is_empty() || OWN.split(' ').any(|o| o == w),
+                        "{w}: {code}"
+                    );
+                }
+            }
+        }
+        // The row the console itself writes of the same line.
+        let src = include_str!("cli.rs");
+        let row = src.split("\"console-verb\",").nth(1).expect("row");
+        let row = row.split(");\n").next().expect("call");
+        assert!(row.contains("map_or(\"chat\", command_word)"), "{row}");
+    }
+
     /// The console wiring: history, the pending questions and the one
     /// function every chat route goes through all use the rule.
     #[test]

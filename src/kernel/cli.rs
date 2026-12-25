@@ -7849,7 +7849,7 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     // command name, else `chat` — never an argument, never free text.
     if let Ok(line) = core::str::from_utf8(trimmed) {
         kernel::interaction_svc::console_command(
-            kernel::interaction_log::console_verb(line, |w| is_known_command_name(w.as_bytes())),
+            command_word(line),
             state.audit_principal,
             data_hash,
         );
@@ -7874,14 +7874,13 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
     if !is_known_command_name(verb) && is_about_a_patient(trimmed) {
         return;
     }
-    if let Ok(verb) = core::str::from_utf8(verb) {
-        kernel::logging::log_system(
-            u64::from(crate::kernel::audit::current_tick()),
-            "console-verb",
-            kernel::logging::LogOutcome::Info,
-            verb,
-        );
-    }
+    // Any other line by the word `chat`: its first word can be a path or a name.
+    kernel::logging::log_system(
+        u64::from(crate::kernel::audit::current_tick()),
+        "console-verb",
+        kernel::logging::LogOutcome::Info,
+        core::str::from_utf8(trimmed).map_or("chat", command_word),
+    );
 }
 
 fn history_push_inner(state: &mut CliState, command: &[u8], mode: u8, persist: bool) {
@@ -12158,6 +12157,12 @@ fn is_known_command_name(name: &[u8]) -> bool {
     CLI_COMMAND_NAMES
         .iter()
         .any(|candidate| equals_ascii_case(name, candidate))
+}
+
+/// The word an event log may hold of a line: a command of this console, else
+/// `chat`.
+pub fn command_word(line: &str) -> &str {
+    kernel::interaction_log::console_verb(line, |w| is_known_command_name(w.as_bytes()))
 }
 
 fn is_natural_language_leading_word(word: &[u8]) -> bool {

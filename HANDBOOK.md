@@ -532,7 +532,7 @@ Console verbs (2026-10-23, LOG-001/LOG-003):
 | `audit verify` | Re-verify the in-RAM hash chain (`verify_chain`) AND the persisted `/var/log/audit.chain` segment against its seed sidecar; prints `audit: persisted chain OK` or a MISMATCH warning |
 | `log stats` | Queue depths, drop counters and file sizes for the three logging tiers (event log, console tee, audit chain) |
 | `log show console [n]` | Tail the persisted console transcript `/var/log/console.log` (force-flushes pending lines first) |
-| `log show event [n]` | Tail the structured event log (`audit.log` in `/var/log`) |
+| `log show event [n]` | Tail the structured event log (`audit.log` in `/var/log`); of a command typed over SSH it holds the command word only |
 | `console notices [on|off]` | Gate boot/background status notes (`nexusai:`/`console:`/`sshd:` init, DHCP/ARP progress, SMP online, USB HID probes, LLM warm): off (default) = log-only to `/var/log/console.log`, on = also printed on the console. In-memory only; test images that grep the serial transcript build with `NEXUSAI_CONSOLE_NOTICES=1` (2026-10-27) |
 
 Every CLI verb — UART console and SSH exec sessions alike — is recorded in
@@ -544,6 +544,15 @@ keystroke echo is never teed, and lines bearing credential tokens are
 persisted only as a redaction marker. Each boot also verifies the persisted
 chain segment and logs a `persisted-chain-verify` security event with the
 verdict. Evidence: `make test-log-storage`.
+
+**Commands typed over SSH.** The event log keeps the command word only: no
+argument, file name or sign-in (`make test-sshd`); a line that is no command
+is `chat`. Rows of a changed setting still name the app, package or workflow. Before 2026-12-24 it kept
+up to 64 characters of the line. An update leaves `/var/log/audit.log` and its
+rotated copy as they are, so after updating change any password that was typed
+over SSH, and handle those two files as patient data if a patient's name was
+typed. The command history (`/var/log/console-command-history.log`) still keeps
+ordinary lines as typed, without sign-ins.
 
 ### Networking commands
 

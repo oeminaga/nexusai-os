@@ -14,6 +14,11 @@ that sshd.rs accepts >=0x80 bytes and backspaces whole codepoints.  The
 admin key path arrives via NEXUSAI_TEST_SSH_ADMIN_KEY (same contract as
 test-sshd-pqc). The authorised session also uploads and downloads a nonempty
 binary file, pinning SFTP STAT, chunk READ and byte-exact round-trip behavior.
+
+What a client types stays out of the event log (2026-12-24): a sign-in line and
+a file name typed in the shell, a command given to `ssh` and the name of an
+unknown subsystem leave the command word at most.  All of /var/log is fetched
+and searched for them.
 """
 import os
 import re
@@ -25,6 +30,14 @@ from harness import QemuConsole, free_tcp_port, qemu_virt_argv
 
 UTF8_TEXT = "héllo 日本語"
 UTF8_PATH = "/var/ssh_i18n.txt"
+
+# Made-up words of a sign-in: in no file of /var/log.
+SIGN_IN = ("zquser41", "Zqkey42x", "804231")
+# Names of files: not in the event log (the history keeps such a line).
+SHELL_FILE, EXEC_FILE, SUBSYSTEM = "zqname43", "zqname44", "zqname45"
+# A first word that is no command (a name, a password at the wrong prompt),
+# and a path that only a tab separates from its command.
+SHELL_FIRST, EXEC_FIRST, TAB_FILE = "zqfirst46", "zqfirst47", "zqname48"
 
 
 def ssh_attempt(port: int, key: str) -> int:
@@ -59,7 +72,9 @@ def ssh_utf8_session(port: int, key: str) -> tuple[int, str, str]:
         # a failed login exits long before this and the writes below just hit
         # a closed pipe.
         time.sleep(6)
-        for line in (f'write {UTF8_PATH} "{UTF8_TEXT}"\n', f"cat {UTF8_PATH}\n", "exit\n"):
+        for line in (f'write {UTF8_PATH} "{UTF8_TEXT}"\n', f"cat {UTF8_PATH}\n",
+                     f"cat /var/{SHELL_FILE}\n", f"user list --by {' '.join(SIGN_IN)}\n",
+                     f"{SHELL_FIRST} potassium\n", "exit\n"):
             try:
                 proc.stdin.write(line)
                 proc.stdin.flush()
@@ -104,6 +119,45 @@ def sftp_binary_roundtrip(port: int, key: str) -> None:
         assert actual == payload, f"SFTP download changed {len(actual)} bytes; want {len(payload)}"
 
 
+def typed_words_stay_out_of_the_logs(con, port: int, key: str) -> None:
+    """After `ssh_utf8_session`: two more ways a client sends text, then every
+    file of /var/log comes here over SFTP, byte for byte."""
+    options = ["-i", key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+               "-o", "PreferredAuthentications=publickey",
+               "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+               "-o", "ConnectTimeout=60", "-o", "LogLevel=ERROR"]
+    for extra in ([f"cat /var/{EXEC_FILE}"], [f"{EXEC_FIRST} potassium"],
+                  [f"cat\t/var/{TAB_FILE}"], ["-s", SUBSYSTEM]):
+        flags = extra[:-1]
+        subprocess.run(["ssh", *flags, "-p", str(port), *options, "admin@127.0.0.1", extra[-1]],
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    con.run("log show event 1", timeout=120)  # writes the queues out
+    con.run("log stats", timeout=60)
+    with tempfile.TemporaryDirectory(prefix="nexusai-ssh-logs-") as tmp:
+        subprocess.run(["sftp", "-P", str(port), *options, "-b", "-", "admin@127.0.0.1"],
+                       input=f"-get -r /var/log {tmp}/log\n".encode(), capture_output=True, timeout=300)
+        files = {}
+        for folder, _, names in os.walk(tmp):
+            for name in names:
+                with open(os.path.join(folder, name), "rb") as fh:
+                    files[name] = fh.read()
+    events = b"".join(data for name, data in files.items() if name.startswith("audit.log"))
+    for row in (b"action=shell-command target=user ", b"action=shell-command target=cat ",
+                b"action=session-exec target=cat ", b"action=subsystem-request target=other ",
+                b"action=shell-command target=chat ", b"action=session-exec target=chat "):
+        assert row in events, f"no event with {row!r}: {sorted(files)} {events[-1500:]!r}"
+    # The control: a line that is kept stands in the history that was fetched.
+    history = files.get("console-command-history.log", b"")
+    assert SHELL_FILE.encode() in history, f"the history was not fetched: {sorted(files)}"
+    for name in ("console.log", "interaction.log"):
+        assert name in files, f"{name} was not fetched: {sorted(files)}"
+    for word in SIGN_IN:
+        found = [name for name, data in files.items() if word.encode() in data]
+        assert not found, f"{word} of the sign-in line stands in {found}"
+    for word in (SHELL_FILE, EXEC_FILE, SUBSYSTEM, SHELL_FIRST, EXEC_FIRST, TAB_FILE):
+        assert word.encode() not in events, f"{word} stands in the event log"
+
+
 def wait_listening(con, timeout: float) -> None:
     # KEYS (2026-09-29): the listener opens only once DHCP is up AND the
     # ssh-admin role key (0xD606) is provisioned — the Make target bakes one
@@ -144,6 +198,7 @@ def run(kernel, log, cpu_args):
             # brute-force attempts below throttle 10.0.2.2, the only slirp
             # source IP, which would also block this login.
             utf8_rc, utf8_out, utf8_err = ssh_utf8_session(port, admin_key)
+            typed_words_stay_out_of_the_logs(con, port, admin_key)
             sftp_binary_roundtrip(port, admin_key)
             sftp_binary_roundtrip(port, admin_key)
             sftp_binary_roundtrip(port, admin_key)
