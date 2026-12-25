@@ -144,6 +144,8 @@ Current release state: **release gate open**. See
     and after the first row of a new file: a cut at any step verifies.  When it
     cannot be written the file rotates at 512 KiB all the same (one row
     `audit/seed-not-written` per outage, verdict NOT ANCHORED, never OK).
+    Its four files in `/var/log` are kernel-written only since 2026-12-24
+    (`fs_write_policy::KERNEL_ONLY_WRITE_FILES`), readable as before.
     `make test-audit-queue`),
     `attestation.rs`, `disk_crypto.rs`.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),

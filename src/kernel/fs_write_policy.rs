@@ -104,7 +104,13 @@ pub const DEFAULT_ACL: &[(&str, &str)] = &[
 /// exact path, or the path as a folder at a component boundary
 /// (`/etc` covers `/etc/x` but never `/etcx`); this is what keeps the
 /// `/agent-chat.py` file entry from also matching `/agent-chat.py.bak`.
+///
+/// The file system takes `/var//x` for `/var/x`, so the rules do too
+/// (2026-12-25: a `deny` was passed that way).  A trailing `/` stays: it is
+/// how the folder itself matches its folder prefix.
 pub fn effective_access(entries: &[AclEntry], path: &str) -> Access {
+    let plain = collapsed(path);
+    let path = plain.as_str();
     let mut best: Option<usize> = None;
     for (i, e) in entries.iter().enumerate() {
         let p = e.prefix.as_str();
@@ -201,6 +207,14 @@ pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     // server reads are the kernel's own words.
     "/etc/agentic/mdm.state",
     "/var/nxmdm/report.txt",
+    // The hash chain of the audit trail (2026-12-24, UCF LOG-003): its links
+    // show a change, they do not stop one, and a whole file can be removed.
+    // The format mark is with them because the boot changes files when it is
+    // gone, which drops the older one.
+    "/var/log/audit.chain",
+    "/var/log/audit.chain.prev",
+    "/var/log/audit.seed",
+    "/var/log/audit.format",
 ];
 
 /// Folders only the kernel writes into (reads stay open: nothing in them
@@ -239,6 +253,18 @@ fn canonical(path: &str) -> String {
     out
 }
 
+/// An absolute path with `//` collapsed and one trailing `/` kept.
+pub fn collapsed(path: &str) -> String {
+    if !path.starts_with('/') {
+        return String::from(path);
+    }
+    let mut plain = canonical(path);
+    if path.ends_with('/') && plain != "/" {
+        plain.push('/');
+    }
+    plain
+}
+
 /// Parent folder of an absolute path (`/var/t/a.txt` -> `/var/t`, `/x` ->
 /// `/`); `None` for relative, root, empty or trailing-slash paths.  Used by
 /// the writable `open()` pre-flight (`python::nexusai_fs_write_precheck`).
@@ -265,8 +291,12 @@ fn kernel_only_write_target(path: &str) -> bool {
             || (inner.starts_with(outer) && inner.as_bytes().get(outer.len()) == Some(&b'/'))
     };
     c == "/"
-        || KERNEL_ONLY_PATHS.iter().any(|k| within(&c, k))
-        || KERNEL_ONLY_WRITE_FILES.iter().any(|k| within(&c, k))
+        // Also below the name: `mkdir <file>/x` makes a folder of that name
+        // while the file is not there (2026-12-25).
+        || KERNEL_ONLY_PATHS
+            .iter()
+            .chain(KERNEL_ONLY_WRITE_FILES)
+            .any(|k| within(&c, k) || within(k, &c))
         // The folder, anything inside it, and any ancestor (mv / rm -r of
         // an ancestor would move or remove it).
         || KERNEL_ONLY_WRITE_DIRS.iter().any(|d| within(d, &c) || within(&c, d))
@@ -363,7 +393,7 @@ pub fn parse_acl_line(line: &str) -> Option<AclEntry> {
     }
     Some(AclEntry {
         access,
-        prefix: String::from(prefix),
+        prefix: collapsed(prefix),
     })
 }
 

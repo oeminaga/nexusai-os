@@ -861,12 +861,44 @@ fn genesis_prev() -> [u8; CHAIN_HASH_BYTES] {
     }
 }
 
+/// Up to release bc955cdd anybody could make a folder with one of these
+/// names, or a file with that of the folder, which stops the audit files;
+/// now nobody but the kernel can take it away.
+fn free_the_names() {
+    use crate::kernel::fs;
+    use fs::NodeType::{Directory, File};
+    for (path, wrong) in [
+        ("/var/log", File),
+        (AUDIT_CHAIN_PATH, Directory),
+        (AUDIT_CHAIN_PREV_PATH, Directory),
+        (AUDIT_SEED_PATH, Directory),
+        (AUDIT_FORMAT_PATH, Directory),
+    ] {
+        if matches!(fs::stat_path(path), Ok((is, _)) if is == wrong) {
+            let free = (0..100)
+                .map(|n| alloc::format!("{path}.old{n}"))
+                .find(|to| matches!(fs::resolve_path(to), Ok(None)));
+            let aside = free.is_some_and(|to| fs::rename_path(path, &to).is_ok());
+            if !aside {
+                audit_log(
+                    0,
+                    AuditAction::DataWrite,
+                    "audit/name-taken",
+                    AuditResult::Failure,
+                    0,
+                );
+            }
+        }
+    }
+}
+
 /// One-time boot hook: adopt any persisted chain seed and size, then arm
 /// the flusher.  Must run after `fs::init` (errors are tolerated — a missing
 /// sidecar simply means this boot starts a fresh chain segment).
 pub fn init_persist() {
     use crate::kernel::fs;
 
+    free_the_names();
     let _ = fs::create_dir_path("/var/log");
     // The link for this boot's first entry is the hash of the LAST record
     // actually in audit.chain (2026-11-04).  The seed sidecar is written

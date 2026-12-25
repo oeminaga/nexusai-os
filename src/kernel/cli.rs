@@ -35013,6 +35013,9 @@ fn handle_pip_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliSt
             uart.write_line("pip install: invalid source path");
             return;
         };
+        if !console_read_permitted(uart, b"pip install", source_path) {
+            return;
+        }
 
         let Ok((node_type, file_size)) = kernel::fs::stat_path(source_path) else {
             uart.write_line("pip install: source path not found");
@@ -47445,6 +47448,9 @@ fn llm_prompt_read_file(
     };
     if path_str.is_empty() {
         uart.write_line(LLM_PROMPT_SET_USAGE);
+        return None;
+    }
+    if !console_read_permitted(uart, b"llm prompt", path_str) {
         return None;
     }
     let mut buf = alloc::vec![0u8; kernel::prompts::PROMPT_MAX_BYTES];
@@ -62966,6 +62972,42 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     );
 }
 
+/// The file a `grpc call` answer goes to: `None` when none was named, `Err`
+/// (already said on the console) when the path is bad or closed for writing.
+fn grpc_answer_file<'a>(
+    resp_path: &[u8],
+    uart: &mut drivers::uart::Uart,
+    state: &CliState,
+    buf: &'a mut [u8; CLI_PATH_MAX],
+) -> Result<Option<&'a str>, ()> {
+    if resp_path.is_empty() {
+        return Ok(None);
+    }
+    let Ok(path) = resolve_cli_path(state, resp_path, buf) else {
+        uart.write_line("grpc: bad response path");
+        return Err(());
+    };
+    if !console_write_permitted(uart, b"grpc", path) {
+        return Err(());
+    }
+    Ok(Some(path))
+}
+
+/// Saves the answer of a `grpc call` in `file`, or prints it.
+fn write_grpc_answer(file: Option<&str>, body: &[u8], uart: &mut drivers::uart::Uart) {
+    let Some(path) = file else {
+        uart.write_line("grpc call: ok");
+        write_bytes(uart, body);
+        return;
+    };
+    if kernel::fs::upsert_file_path(path, body).is_ok() {
+        audit_fs_mutation(b"grpc", path, false);
+        uart.write_line("grpc call: ok (response written to file)");
+    } else {
+        uart.write_line("grpc call: ok (the response could not be saved)");
+    }
+}
+
 /// `grpc [status|call <target> <method> <req-path> <resp-path>]` -- unary gRPC
 /// calls with request and response bodies read from and written to files.
 fn handle_grpc_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliState) {
@@ -63008,6 +63050,9 @@ fn handle_grpc_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliS
                 uart.write_line("grpc: bad request path");
                 return;
             };
+            if !console_read_permitted(uart, b"grpc", path) {
+                return;
+            }
             if let Ok(n) = kernel::fs::read_file_path(path, &mut req_buf) {
                 &req_buf[..n]
             } else {
@@ -63016,25 +63061,18 @@ fn handle_grpc_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliS
             }
         };
 
+        // Before the call: the answer replaces a file (2026-12-24, it could be
+        // one of the system's).
+        let mut resp_buf = [0u8; CLI_PATH_MAX];
+        let Ok(resp_file) = grpc_answer_file(resp_path, uart, state, &mut resp_buf) else {
+            return;
+        };
+
         if keep_from_models(rest, uart) || keep_from_models(req_body, uart) {
             return;
         }
         match kernel::grpc_client::unary_unary(target_str, method_str, req_body) {
-            Ok(resp) => {
-                if resp_path.is_empty() {
-                    uart.write_line("grpc call: ok");
-                    write_bytes(uart, &resp.body);
-                } else {
-                    let mut path_buf = [0u8; CLI_PATH_MAX];
-                    match resolve_cli_path(state, resp_path, &mut path_buf) {
-                        Ok(path) => {
-                            let _ = kernel::fs::write_file_chunk_path(path, 0, &resp.body);
-                            uart.write_line("grpc call: ok (response written to file)");
-                        }
-                        Err(()) => uart.write_line("grpc call: ok (bad response path, not saved)"),
-                    }
-                }
-            }
+            Ok(resp) => write_grpc_answer(resp_file, &resp.body, uart),
             Err(kernel::grpc_client::GrpcClientError::NoNetwork) => {
                 uart.write_line("grpc call: no network");
             }
@@ -70853,20 +70891,13 @@ fn handle_fs_acl_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                     return;
                 };
             let access = kernel::fs_acl::effective(path_str);
+            let (read, write) = kernel::fs_acl::operator_rights(path_str);
             uart.write_line(&alloc::format!(
                 "fs acl: {} -> {} (read {}, write {})",
                 path_str,
                 access.label(),
-                if access == kernel::fs_write_policy::Access::Deny {
-                    "denied"
-                } else {
-                    "allowed"
-                },
-                if access == kernel::fs_write_policy::Access::Rw {
-                    "allowed"
-                } else {
-                    "denied"
-                },
+                if read { "allowed" } else { "denied" },
+                if write { "allowed" } else { "denied" },
             ));
         }
         b"set" => {
@@ -76065,6 +76096,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             return;
         };
 
+        if !console_read_permitted(uart, name, path_str) {
+            return;
+        }
         match load_file_bytes(path_str) {
             Ok(data) => write_file_head(uart, &data, line_count),
             Err(_) => uart.write_line("head: read failed"),
@@ -76088,6 +76122,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             return;
         };
 
+        if !console_read_permitted(uart, name, path_str) {
+            return;
+        }
         match load_file_bytes(path_str) {
             Ok(data) => write_file_tail(uart, &data, line_count),
             Err(_) => uart.write_line("tail: read failed"),
@@ -76104,6 +76141,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             return;
         };
 
+        if !console_read_permitted(uart, name, path_str) {
+            return;
+        }
         match load_file_bytes(path_str) {
             Ok(data) => write_wc_counts(uart, path_str.as_bytes(), &data),
             Err(_) => uart.write_line("wc: read failed"),
@@ -76194,7 +76234,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             return;
         };
 
-        if !console_write_permitted(uart, name, dst_path) {
+        if !console_read_permitted(uart, name, src_path)
+            || !console_write_permitted(uart, name, dst_path)
+        {
             return;
         }
 

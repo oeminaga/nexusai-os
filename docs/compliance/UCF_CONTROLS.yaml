@@ -915,7 +915,7 @@ controls:
     iec_81001_5_1: ["5.4.6"]
     fda_premarket: ["VI.F"]
   implementation: |
-    `src/kernel/audit.rs` — each AuditEntry carries the full SHA-256 of its predecessor, appends are serialised, `verify_chain()` walks the retained RAM chain, and entries are appended to /var/log/audit.chain. In the file each row is linked to the row before it in the file, set when it is written. `src/kernel/refusals.rs`, `src/kernel/refusal_svc.rs` — repeated refusals of a script are the first rows (32 different targets per user, script and reason, then one a minute), a count, and how many different targets have no row (a lower bound, at most 1024).
+    `src/kernel/audit.rs` — each AuditEntry carries the full SHA-256 of its predecessor, appends are serialised, `verify_chain()` walks the retained RAM chain, and entries are appended to /var/log/audit.chain. In the file each row is linked to the row before it in the file, set when it is written. Only the kernel writes, renames or removes the audit files (`src/kernel/fs_write_policy.rs` KERNEL_ONLY_WRITE_FILES: console, SFTP, scripts, apps and EL0 processes are refused whatever the file access table says); erasing the whole volume still removes them, and a signed native EL1 driver runs with kernel rights. `src/kernel/refusals.rs`, `src/kernel/refusal_svc.rs` — repeated refusals of a script are the first rows (32 different targets per user, script and reason, then one a minute), a count, and how many different targets have no row (a lower bound, at most 1024).
   test_procedure: |
     1. Tamper with one entry in mid-stream → hash chain verification must detect.
     2. Verify offsite store has continuous coverage.

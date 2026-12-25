@@ -410,6 +410,10 @@ it with `fs acl list` / `fs acl check <path>` / `fs acl set <ro|rw|deny>
 everything else `ro`. The table persists in `/etc/agentic/fs_acl.conf`
 (writable only by the kernel — the ACL cannot be edited around the audited
 verb). OTA and the audited config stores write through their own channels.
+System files stay closed whatever the table says: the audit files
+`audit.chain`, `audit.chain.prev`, `audit.seed` and `audit.format` in
+`/var/log` can be read but not written, renamed or removed, and neither can
+the folder `/var/log` itself. `fs acl check` shows it.
 
 | Command | Effect |
 |---|---|
@@ -522,7 +526,9 @@ Tested in QEMU, not on a board.
 
 The audit log is a hash-chained file at `/var/log/audit.chain` (rotated
 to `audit.chain.prev`, seed in `audit.seed`), stamped with wall-clock time
-(TIME-001). From Python, `_audit.count()` and `_audit.export(n)` return the
+(TIME-001). Only the system writes these files. `format fs CONFIRM` still
+erases them with the volume, and a signed native (EL1) driver has the rights
+of the system. From Python, `_audit.count()` and `_audit.export(n)` return the
 in-RAM ring (RbacChange capability).
 
 Console verbs (2026-10-23, LOG-001/LOG-003):

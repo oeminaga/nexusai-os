@@ -60510,6 +60510,38 @@ mod fs_write_policy_tests {
         }
     }
 
+    /// 2026-12-24: the audit trail is readable and only the kernel's to
+    /// change, also through a folder above it and under any ACL entry.
+    #[test]
+    fn audit_files_are_written_by_the_kernel_only() {
+        let mut t = defaults();
+        t.push(parse_acl_line("rw /").unwrap());
+        for name in ["chain", "chain.prev", "seed", "format"] {
+            let path = format!("/var/log/audit.{name}");
+            t.push(parse_acl_line(&format!("rw {path}")).unwrap());
+            assert!(operator_read_allowed(&t, &path), "{path}");
+            for spelt in [
+                format!("{path}/x"),
+                format!("{path}/x/y"),
+                path.clone(),
+                format!("{path}/"),
+                format!("/var//log/audit.{name}"),
+            ] {
+                assert!(!operator_write_allowed(&t, &spelt), "{spelt}");
+            }
+        }
+        for above in ["/var/log", "/var/log/", "/var", "/"] {
+            assert!(!operator_write_allowed(&t, above), "{above}");
+        }
+        for other in [
+            "/var/log/notes.txt",
+            "/var/log/audit.chain.txt",
+            "/var/log/app",
+        ] {
+            assert!(operator_write_allowed(&defaults(), other), "{other}");
+        }
+    }
+
     /// Device users (review 2026-11-16 #7): `/etc/agentic/users.db` is
     /// kernel-only whatever the operator ACL says — an `fs acl set rw
     /// /etc/agentic` must not let an operator read the wrapped secrets, flip
@@ -60587,6 +60619,23 @@ mod fs_write_policy_tests {
             assert!(!operator_write_allowed(&t, path), "{path:?} must be denied");
             assert!(!operator_read_allowed(&t, path), "{path:?} must be denied");
         }
+    }
+
+    /// 2026-12-25: the file system collapses `//`, so a rule must too.
+    #[test]
+    fn a_rule_holds_for_every_spelling_the_file_system_takes() {
+        let mut t = defaults();
+        t.push(parse_acl_line("deny /var/ward/").unwrap());
+        for path in ["/var//ward/x", "//var/ward/x", "/var/ward//x", "/var/ward/"] {
+            assert!(!operator_read_allowed(&t, path), "{path}");
+            assert!(!operator_write_allowed(&t, path), "{path}");
+        }
+        assert!(!operator_read_allowed(&t, "/lost+found/"));
+        assert!(operator_write_allowed(&t, "/var//other/x"));
+        assert!(!operator_write_allowed(&t, "var/x"));
+        // The rule itself, typed or saved that way.
+        t.push(parse_acl_line("deny /var//room/").unwrap());
+        assert!(!operator_read_allowed(&t, "/var/room/x"));
     }
 
     #[test]

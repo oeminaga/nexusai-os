@@ -164,7 +164,7 @@ local restrictions, then re-apply the ones still needed.
 
 ## 9. Testing and limits
 
-`make test-cert-bundle` (QEMU, real Ed25519 mTLS clients against FHIR 8443)
+`make test-cert-bundle` (QEMU, real ML-DSA-65 mTLS clients against FHIR 8443)
 covers: grant, ungranted client refused, `zt add` refused with the bundle line,
 revoke by fingerprint with a live keep-alive session closed, revoke by serial,
 local `zt rev-add`, `zt unrestrict` refused without sign-in, `version-downgrade`,

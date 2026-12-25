@@ -201,6 +201,17 @@ pub fn effective(path: &str) -> Access {
     with_table(|t| fs_write_policy::effective_access(t, path))
 }
 
+/// Whether the operator may read and write `path`, system files included
+/// (they are closed whatever the table says), for `fs acl check`.
+pub fn operator_rights(path: &str) -> (bool, bool) {
+    with_table(|t| {
+        (
+            fs_write_policy::operator_read_allowed(t, path),
+            fs_write_policy::operator_write_allowed(t, path),
+        )
+    })
+}
+
 /// The full merged table (defaults + overrides), for `acl list`.
 pub fn list() -> Vec<AclEntry> {
     with_table(<[AclEntry]>::to_vec)
@@ -251,9 +262,10 @@ pub fn set(access: Access, prefix: &str) -> Result<(), &'static str> {
 /// removed (the deny-by-default posture is not operator-negotiable through
 /// this verb).  `remove` after an override re-asserts the default.
 pub fn remove(prefix: &str) -> Result<(), &'static str> {
+    let prefix = &fs_write_policy::collapsed(prefix);
     let removed = with_table_mut(|table| {
         let before = table.len();
-        table.retain(|e| e.prefix != prefix || is_default_entry(e));
+        table.retain(|e| e.prefix != *prefix || is_default_entry(e));
         before - table.len()
     });
     if removed == 0 {

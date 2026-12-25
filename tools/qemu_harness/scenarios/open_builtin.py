@@ -72,7 +72,8 @@ def run(kernel, log, cpu_args):
         # fail.  Each cause now has its own errno; an overwrite is one commit.
         wt_acl = con.run("python -c import _os; _os.write_text('/etc/wt.txt', 'x')", timeout=120)
         wt_dir = con.run("python -c import _os; _os.write_text('/var/no-such-dir/wt.txt', 'x')", timeout=120)
-        wt_isd = con.run("python -c import _os; _os.write_text('/var/log', 'x')", timeout=120)
+        con.run("mkdir /var/ob-dir", timeout=60)
+        wt_isd = con.run("python -c import _os; _os.write_text('/var/ob-dir', 'x')", timeout=120)
         wt_ovr = con.run(
             "python -c import _os; [_os.write_text('/var/wt.txt', _os.read_text('/var/wt.txt') + str(i) if i else 'L') for i in range(4)]; print('WT', _os.read_text('/var/wt.txt'))",
             timeout=120,

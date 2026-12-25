@@ -1146,10 +1146,10 @@ That is enough for the built-in health and device-status services.
 
 Health-check example from the NexusAI OS CLI:
 ```bash
-grpc call 10.0.2.15:50051 /grpc.health.v1.Health/Check - /tmp/health.resp
+grpc call 10.0.2.15:50051 /grpc.health.v1.Health/Check - /var/health.resp
 ```
 
-Download `/tmp/health.resp` from NexusAI OS, then decode it on the host:
+Download `/var/health.resp` from NexusAI OS, then decode it on the host:
 ```bash
 python3 tools/grpc_proto_helper.py decode-health-check-response --input .state/health.resp
 ```
@@ -1164,7 +1164,7 @@ Expected response:
 
 Device-status example:
 ```bash
-grpc call 10.0.2.15:50051 /nexusai.device.v1.DeviceInfo/GetStatus - /tmp/device.resp
+grpc call 10.0.2.15:50051 /nexusai.device.v1.DeviceInfo/GetStatus - /var/device.resp
 ```
 
 Then decode the downloaded response on the host:
@@ -1179,7 +1179,7 @@ python3 tools/grpc_proto_helper.py encode-health-check --service grpc.health.v1.
 
 Upload it to NexusAI OS and call:
 ```bash
-grpc call 10.0.2.15:50051 /grpc.health.v1.Health/Check /tmp/health.req /tmp/health.resp
+grpc call 10.0.2.15:50051 /grpc.health.v1.Health/Check /var/health.req /var/health.resp
 ```
 
 MicroPython can use the same client path:

@@ -399,10 +399,8 @@ fn a_planned_restart_writes_what_waits_and_not_into_a_dead_volume() {
 }
 
 const SEED: &str = "/var/log/audit.seed";
-const IN_SEED: &str = "/var/log/audit.seed/x";
 
-/// `/var` is the operator's: a folder with the sidecar's name stays there for
-/// good.  The file still rotates, at twice the size, one row says so, and the
+/// The sidecar cannot be written for as long as the volume is up.  The file still rotates, at twice the size, one row says so, and the
 /// verdict is neither OK nor a claim that somebody changed something.
 #[test]
 fn a_sidecar_that_can_never_be_written_does_not_let_the_file_grow() {
@@ -411,7 +409,7 @@ fn a_sidecar_that_can_never_be_written_does_not_let_the_file_grow() {
     read(0);
     flush();
     let _ = fs::delete_path(SEED);
-    fs::create_dir_path(IN_SEED).unwrap();
+    fs::set_upsert_never(Some(SEED));
     let said = |rows: &[Row]| {
         let of = |r: &&Row| r.name == audit::SEED_NOT_WRITTEN;
         rows.iter().filter(of).map(|r| r.result).collect::<Vec<_>>()
@@ -474,13 +472,12 @@ fn a_sidecar_that_can_never_be_written_does_not_let_the_file_grow() {
     assert!(!v.is_ok() && !v.is_unanchored(), "cut: {v:?}");
     put(&good);
 
-    // The folder is gone: OK again, and the next streak has its own row.
-    fs::delete_path(IN_SEED).unwrap();
-    fs::delete_path(SEED).unwrap();
+    // It can be written: OK again, and the next streak has its own row.
+    fs::set_upsert_never(None);
     flush();
     assert!(audit::verify_persisted().is_ok());
     fs::delete_path(SEED).unwrap();
-    fs::create_dir_path(IN_SEED).unwrap();
+    fs::set_upsert_never(Some(SEED));
     let older = fs::get(PREV);
     while fs::get(PREV) == older {
         read(7);
@@ -647,6 +644,61 @@ fn an_empty_folder_in_place_of_the_sidecar_goes_at_the_limit() {
     flush();
     assert!(audit::verify_persisted().is_ok());
     assert!(rows().iter().all(|r| r.name != audit::SEED_NOT_WRITTEN));
+    fs::reset();
+}
+
+/// A folder an operator could make before the names were the kernel's: the next
+/// start moves it aside with what is in it.
+#[test]
+fn a_folder_in_place_of_an_audit_file_is_moved_aside() {
+    for path in [CHAIN, PREV, SEED, "/var/log/audit.format"] {
+        let _g = start();
+        let _ = fs::delete_path(path);
+        fs::create_dir_path(path).unwrap();
+        fs::create_file_path(&format!("{path}/x"), b"mine").unwrap();
+        // A name that is taken is no way to keep the folder there.
+        fs::create_file_path(&format!("{path}.old0"), b"taken").unwrap();
+        audit::init_persist();
+        assert_eq!(fs::get(&format!("{path}.old1/x")).unwrap(), b"mine");
+        rotate();
+        flush();
+        assert!(audit::verify_persisted().is_ok(), "{path}");
+        assert!(fs::get(CHAIN).is_some() && fs::get(PREV).is_some());
+        fs::reset();
+    }
+}
+
+/// With no free name the folder stays, and a row says so.
+#[test]
+fn a_folder_that_cannot_be_moved_aside_has_a_row() {
+    let _g = start();
+    fs::create_dir_path(PREV).unwrap();
+    for n in 0..100 {
+        fs::create_file_path(&format!("{PREV}.old{n}"), b"").unwrap();
+    }
+    audit::init_persist();
+    flush();
+    assert_eq!(
+        rows()
+            .iter()
+            .filter(|r| r.name == "audit/name-taken")
+            .count(),
+        1
+    );
+    fs::reset();
+}
+
+/// The same for a file where the folder of the logs belongs.
+#[test]
+fn a_file_in_place_of_the_log_folder_is_moved_aside() {
+    let _g = start();
+    fs::reset();
+    fs::create_file_path("/var/log", b"mine").unwrap();
+    audit::init_persist();
+    assert_eq!(fs::get("/var/log.old0").unwrap(), b"mine");
+    read(1);
+    flush();
+    assert!(fs::get(CHAIN).is_some_and(|c| !c.is_empty()));
     fs::reset();
 }
 

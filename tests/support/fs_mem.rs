@@ -463,6 +463,19 @@ pub fn read_file_chunk_path(path: &str, offset: usize, out: &mut [u8]) -> Result
 }
 pub fn rename_path(old: &str, new: &str) -> Result<(), FsError> {
     let mut s = state();
+    if s.files.contains_key(new) || is_dir(&s, new) {
+        return Err(FsError::AlreadyExists);
+    }
+    if is_dir(&s, old) {
+        let moved = |k: &String| match k.strip_prefix(old) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{new}{rest}"),
+            _ => k.clone(),
+        };
+        s.files = s.files.iter().map(|(k, v)| (moved(k), v.clone())).collect();
+        s.dirs = s.dirs.keys().map(|k| (moved(k), ())).collect();
+        s.committed();
+        return Ok(());
+    }
     let d = s.files.remove(old).ok_or(FsError::NotFound)?;
     s.files.insert(new.to_string(), d);
     s.committed();

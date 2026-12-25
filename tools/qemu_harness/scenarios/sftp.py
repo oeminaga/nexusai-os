@@ -212,6 +212,16 @@ def run(kernel, log, cpu_args):
             sftp.refused("get /var/sftp/nothing.bin /dev/null")
             sftp.refused("ls /var/sftp/nothing")
             sftp.refused(f"put {files[1]} /etc/sftp-not-allowed")
+            # The audit files are the system's (2026-12-24): read, never changed.
+            sftp.ok(f"get /var/log/audit.chain {root / 'chain.bin'}")
+            assert (root / "chain.bin").stat().st_size > 0
+            for name in ("audit.chain", "audit.chain.prev", "audit.seed", "audit.format"):
+                for line in (f"put {files[1]} /var/log/{name}", f"reput {files[4095]} /var/log/{name}",
+                             f"rm /var/log/{name}", f"rename /var/log/{name} /var/sftp/taken",
+                             f"rename /var/sftp/f1.bin /var/log/{name}", f"mkdir /var/log/{name}",
+                             f"mkdir /var/log/{name}/x"):
+                    sftp.refused(line)
+            sftp.refused("rename /var/log /var/log2")
             sftp.refused(f"put {files[1]} /var/sftp/no-such-dir/x.bin")
             sftp.refused("mkdir /etc/sftp-not-allowed")
             sftp.refused("rmdir /var/sftp/dir2")          # not empty

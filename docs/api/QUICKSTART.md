@@ -51,7 +51,7 @@ have a real OID assigned for scope binding. See
 ```bash
 # Liveness is served by gRPC on port 50051, not by the HTTPS port.
 # From the device console (see README › gRPC Client Example):
-grpc call <device-ip>:50051 /grpc.health.v1.Health/Check - /tmp/health.resp
+grpc call <device-ip>:50051 /grpc.health.v1.Health/Check - /var/health.resp
 ```
 
 If this fails: device is offline, hostname is wrong, or the device's

@@ -213,6 +213,9 @@ fn tool_file_read(params_json: &str, _now_ticks: u64) -> ToolResult {
             "file_read: missing \"path\"",
         );
     };
+    if !crate::kernel::fs_acl::read_allowed(path) {
+        return ToolResult::denied("file_read: denied by ACL");
+    }
     let max = json_get_u64(params_json, "max_bytes")
         .unwrap_or(MAX_TOOL_PAYLOAD as u64)
         .min(MAX_TOOL_PAYLOAD as u64) as usize;
@@ -243,6 +246,9 @@ fn tool_file_write(params_json: &str, _now_ticks: u64) -> ToolResult {
             "file_write: missing \"path\" or \"content\"",
         );
     };
+    if !crate::kernel::fs_acl::write_allowed(path) {
+        return ToolResult::denied("file_write: denied by ACL");
+    }
     let data = content.as_bytes();
     let result = if json_get_bool(params_json, "append").unwrap_or(false) {
         match fs::append_file_path(path, data) {

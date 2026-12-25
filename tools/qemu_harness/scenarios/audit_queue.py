@@ -139,6 +139,57 @@ def _no_name_in_the_logs(con, when, controls=True):
         assert n or not controls, f"{when}: the export stands not in {start}: {files}"
 
 
+FILES = ("audit.chain", "audit.chain.prev", "audit.seed", "audit.format")
+TRY = f"""
+import os, _os
+def no(what, f):
+    try:
+        f()
+        print('TRY open', what)
+    except OSError:
+        pass
+for name in {FILES!r}:
+    p = '/var/log/' + name
+    no('w ' + name, lambda: open(p, 'w'))
+    no('a ' + name, lambda: open(p, 'a'))
+    no('text ' + name, lambda: _os.write_text(p, 'x'))
+    no('remove ' + name, lambda: os.remove(p))
+    no('from ' + name, lambda: os.rename(p, '/var/x'))
+    no('to ' + name, lambda: os.rename('/sandbox/rows.py', p))
+    no('mkdir ' + name, lambda: os.mkdir(p))
+    no('below ' + name, lambda: os.mkdir(p + '/x'))
+no('folder', lambda: os.rename('/var/log', '/var/log2'))
+print('TRY read', len(open('/var/log/audit.chain', 'rb').read()) > 0)
+"""
+
+
+def _only_the_system_writes_it(con):
+    con.run("fs acl set rw /var/log/audit.chain", 60)
+    for name in FILES:
+        path = "/var/log/" + name
+        for line in (f"write {path} x", f"append {path} x", f"writehex {path} 00", f"appendhex {path} 00",
+                     f"rm {path}", f"mv {path} /var/x", f"mv {NOTE} {path}", f"cp {NOTE} {path}",
+                     f"mkdir {path}", f"mkdir {path}/x", f"rmdir {path}", f"grpc call 10.0.2.2:1 /a.b/C - {path}"):
+            out = con.run(line, 60)
+            assert "denied by write policy" in out, f"{line}: {out[-300:]}"
+    for line in ("mv /var/log /var/log2", "rm /var/log"):
+        assert "denied by write policy" in con.run(line, 60), line
+    out = con.run("fs acl check /var/log/audit.chain", 60)
+    assert "read allowed, write denied" in out, out[-300:]
+    out = con.run("python run /sandbox/try.py", SLOW)
+    assert "TRY open" not in out and "TRY read True" in out, out[-900:]
+    con.run("fs acl remove /var/log/audit.chain", 60)
+    # Files that hold secrets are not read by a copy either.
+    key = "/etc/agentic/users.db"
+    for line in (f"cp {key} /var/x", f"head {key}", f"tail {key}", f"wc {key}",
+                 f"llm prompt set synthesis.gate --from-file {key}", f"grpc call 10.0.2.2:1 /a.b/C {key}"):
+        out = con.run(line, 60)
+        assert "denied by ACL" in out, f"{line}: {out[-300:]}"
+    # The other logs stay as they were.
+    con.run("write /var/log/notes.txt mine", 60)
+    assert "mine" in con.run("cat /var/log/notes.txt", 60)
+
+
 def _record_name(con):
     con.run("vitals sim start normal", SLOW)
     out = con.run(f"vitals export {NAME}", 120)
@@ -247,3 +298,7 @@ def run(kernel, log, cpu_args):
         _check_loop(_saved(con, "boot 2"), "boot 2")
         # The event log is small: the row itself may have gone by now.
         _no_name_in_the_logs(con, "boot 2", controls=False)
+        # Last: refused attempts would be in the counts above.
+        stage(con, "/sandbox/try.py", TRY.encode())
+        _only_the_system_writes_it(con)
+        _saved(con, "after the attempts")

@@ -3,9 +3,9 @@
 
 Makes, under ``--dir`` (all disposable, under .state/):
 
-  tls/server.key + server.crt   device TLS identity (Ed25519, self-signed),
+  tls/server.key + server.crt   device TLS identity (ML-DSA-65, self-signed),
                                 baked into the kernel via NEXUSAI_TLS_*_PATH
-  tls/client-{a,b,c,d}.key/.crt four Ed25519 mTLS client certificates with
+  tls/client-{a,b,c,d}.key/.crt four ML-DSA-65 mTLS client certificates with
                                 fixed serials; client C's certificate is also
                                 listed as a bundle CA so the board can match a
                                 serial revocation against its issuer
@@ -34,11 +34,10 @@ import json
 import pathlib
 import shlex
 import subprocess
+import sys
 
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.x509.oid import NameOID
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from sign_ota_manifest import mldsa_keygen  # noqa: E402
 
 # session.rs: SCOPE_FHIR_READ (1 << 16) | SCOPE_FHIR_GRAPHQL (1 << 18).
 FHIR_MASK = 0x50000
@@ -46,28 +45,17 @@ SERIALS = {"a": 0x5A0001, "b": 0x5A0002, "c": 0x5A0003, "d": 0x5A0004}
 
 
 def cert(dirp: pathlib.Path, name: str, cn: str, serial: int) -> bytes:
-    key = Ed25519PrivateKey.generate()
-    now = datetime.datetime.now(datetime.timezone.utc)
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
-    crt = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(subject)
-        .public_key(key.public_key())
-        .serial_number(serial)
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=3650))
-        .sign(key, None)
-    )
-    keyp = dirp / f"{name}.key"
-    keyp.write_bytes(key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption()))
+    """A self-signed ML-DSA-65 identity, the only signature scheme a default
+    build takes from a TLS client (2026-12-03); an Ed25519 one gets a 401."""
+    keyp, crtp, derp = (dirp / f"{name}{ext}" for ext in (".key", ".crt", ".der"))
+    mldsa_keygen(keyp, None)
     keyp.chmod(0o600)
-    (dirp / f"{name}.crt").write_bytes(crt.public_bytes(serialization.Encoding.PEM))
-    der = crt.public_bytes(serialization.Encoding.DER)
-    (dirp / f"{name}.der").write_bytes(der)
-    return der
+    subprocess.run(["openssl", "req", "-new", "-x509", "-key", str(keyp), "-subj", f"/CN={cn}",
+                    "-set_serial", f"{serial:#x}", "-days", "3650", "-out", str(crtp)],
+                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["openssl", "x509", "-in", str(crtp), "-outform", "DER", "-out", str(derp)],
+                   check=True)
+    return derp.read_bytes()
 
 
 def main() -> int:
