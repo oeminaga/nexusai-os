@@ -12617,6 +12617,8 @@ fn console_search_files(uart: &mut drivers::uart::Uart, needle: &[u8]) {
             break;
         }
 
+        // Nothing from a closed folder; a rule may open one further down.
+        let shown = core::str::from_utf8(&dir_path).is_ok_and(kernel::fs_acl::read_allowed);
         let mut entries = [kernel::fs::DirListEntry::empty(); SEARCH_DIR_ENTRIES_MAX];
         let Ok(count) = kernel::fs::list_dir(dir_inode, &mut entries) else {
             continue;
@@ -12639,7 +12641,7 @@ fn console_search_files(uart: &mut drivers::uart::Uart, needle: &[u8]) {
                 path.extend_from_slice(name);
             }
 
-            if contains_ascii_case(name, needle) {
+            if shown && contains_ascii_case(name, needle) {
                 write_line_bytes(uart, &path);
                 matches += 1;
                 if matches >= SEARCH_MATCH_MAX {
@@ -34438,6 +34440,9 @@ fn handle_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mu
             uart.write_line("python run: invalid path");
             return;
         };
+        if !console_read_permitted(uart, b"python run", path) {
+            return;
+        }
         // Before the folder scope is touched: it is the running script's
         // (2026-12-24, a signed app keeps its own to the end).
         if kernel::python::interpreter_busy() {
@@ -34537,6 +34542,9 @@ fn handle_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mu
                 }
 
                 if let Some(file_path) = found_path {
+                    if !console_read_permitted(uart, b"python", file_path) {
+                        return;
+                    }
                     let mut content = alloc::vec![0u8; CLI_SCRIPT_MAX];
                     let len = match kernel::fs::read_file_path(file_path, &mut content) {
                         Ok(len) => len,
@@ -39602,6 +39610,20 @@ fn handle_rec_source(rest: &[u8], uart: &mut drivers::uart::Uart) {
     }
 }
 
+/// The access rules for one `rec` line (2026-12-25: the verbs built their own
+/// `/rec/<name>` and asked no gate, so a closed folder was open here, received
+/// images in `/rec/dicom` included).
+fn rec_permitted(sub: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) -> bool {
+    let name = rec_arg_name(rest).map_or("", |(name, _)| name);
+    let path = alloc::format!("/rec/{name}");
+    match sub {
+        b"list" => console_read_permitted(uart, b"rec", "/rec"),
+        b"cat" | b"sync" | b"finalize" => console_read_permitted(uart, b"rec", &path),
+        b"create" | b"append" | b"rm" => console_write_permitted(uart, b"rec", &path),
+        _ => true,
+    }
+}
+
 fn handle_rec_command(args: &[u8], uart: &mut drivers::uart::Uart, local_console: bool) {
     // USB recording export (2026-11-16, feature usb-mtp): `rec export|
     // unexport|exported` — the deliberate "may leave the device" step.
@@ -39639,6 +39661,9 @@ fn handle_rec_command(args: &[u8], uart: &mut drivers::uart::Uart, local_console
     }
     if sub == b"source" {
         handle_rec_source(rest, uart);
+        return;
+    }
+    if !rec_permitted(sub, rest, uart) {
         return;
     }
     match sub {
@@ -42346,6 +42371,9 @@ fn handle_video_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cli
             uart.write_line("video mjpeg: invalid path");
             return;
         };
+        if !console_read_permitted(uart, b"video mjpeg", path) {
+            return;
+        }
         let Ok(cli_opts) = parse_video_cli_options(opt_bytes) else {
             uart.write_line("video mjpeg: invalid option (use --overlay-progress/--no-overlay-progress/--clear/--no-clear)");
             return;
@@ -42388,6 +42416,9 @@ fn handle_video_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cli
             uart.write_line("video mp3: invalid path");
             return;
         };
+        if !console_read_permitted(uart, b"video mp3", path) {
+            return;
+        }
 
         let mut content = alloc::vec![0u8; CLI_VIDEO_MAX];
         let len = match kernel::fs::read_file_path(path, &mut content) {
@@ -42456,6 +42487,9 @@ fn handle_video_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cli
             uart.write_line("video raw: invalid path");
             return;
         };
+        if !console_read_permitted(uart, b"video raw", path) {
+            return;
+        }
 
         let mut content = alloc::vec![0u8; CLI_VIDEO_MAX];
         let len = match kernel::fs::read_file_path(path, &mut content) {
@@ -42941,6 +42975,9 @@ fn run_ai_nxgraph_run(args: &[u8], uart: &mut drivers::uart::Uart) {
         uart.write_line("ai nxgraph run: invalid path (not utf-8)");
         return;
     };
+    if !console_read_permitted(uart, b"ai nxgraph run", path_str) {
+        return;
+    }
     let Ok(bytes) = load_file_bytes(path_str) else {
         write_bytes(uart, b"ai nxgraph run: cannot read ");
         uart.write_line(path_str);
@@ -44633,6 +44670,17 @@ fn vision_failed(uart: &mut drivers::uart::Uart, why: &str) {
 const VISION_SYSTEM: &str =
     "You are NexusAI OS clinical-grade vision assistant. Describe what you see in 2-4 short sentences, plain ASCII, no markdown. Flag anything that looks clinically urgent.";
 
+/// Prompt defaults to a generic description ask when omitted — lets the
+/// model-callable `vision` tool work with a single argument and gives
+/// operators a quick `vision <path>` shortcut for ad-hoc inspection.
+fn vision_prompt(raw: &[u8]) -> Option<&str> {
+    if raw.is_empty() {
+        Some("Describe this image.")
+    } else {
+        core::str::from_utf8(raw).ok()
+    }
+}
+
 /// `vision <image-path> [prompt]` -- run the vision model over an image on
 /// disk.
 fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
@@ -44651,17 +44699,13 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         vision_failed(uart, "vision: path must be valid utf-8");
         return;
     };
-    // Prompt defaults to a generic description ask when omitted — lets the
-    // model-callable `vision` tool work with a single argument and gives
-    // operators a quick `vision <path>` shortcut for ad-hoc inspection.
-    let prompt = if prompt_raw.is_empty() {
-        "Describe this image."
-    } else {
-        let Ok(p) = core::str::from_utf8(prompt_raw) else {
-            vision_failed(uart, "vision: prompt must be valid utf-8");
-            return;
-        };
-        p
+    if !console_read_permitted(uart, b"vision", path) {
+        mark_command_failed();
+        return;
+    }
+    let Some(prompt) = vision_prompt(prompt_raw) else {
+        vision_failed(uart, "vision: prompt must be valid utf-8");
+        return;
     };
 
     // Size check via stat — avoid allocating a 5 MiB Vec only to find
@@ -49684,6 +49728,10 @@ fn handle_rag_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             uart.write_line("rag: invalid path");
             return;
         };
+        if !console_read_permitted(uart, b"rag", path_str) {
+            mark_command_failed();
+            return;
+        }
         let before = kernel::rag::chunk_count();
         if kernel::rag::build_from_file(path_str) {
             let added = kernel::rag::chunk_count() - before;
@@ -50598,6 +50646,10 @@ fn execute_dag_command(
         uart.write_line("dag: bad path");
         return;
     };
+    if !console_read_permitted(uart, b"dag", path) {
+        mark_command_failed();
+        return;
+    }
     let mut buf = alloc::vec![0u8; tg::MAX_MANIFEST_BYTES];
     let len = match kernel::fs::read_file_path(path, &mut buf) {
         Ok(len) => len,
@@ -56927,6 +56979,10 @@ fn handle_agent_skill_command(
                 note_agent_action(now, label, false, "bad-path");
                 return;
             };
+            if !console_read_permitted(uart, b"agent skill", path) {
+                note_agent_action(now, label, false, "read-denied");
+                return;
+            }
             let mut buf = alloc::vec![0u8; kernel::agent_manifest::SKILL_PACKAGE_MAX_BYTES];
             let len = match kernel::fs::read_file_path(path, &mut buf) {
                 Ok(len) => len,
@@ -57379,6 +57435,9 @@ fn handle_model_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cli
             uart.write_line("model inspect: invalid model path");
             return;
         };
+        if !console_read_permitted(uart, b"model inspect", model_path) {
+            return;
+        }
 
         let mut assignments = [kernel::onnx::OpAssignment::empty(); 32];
         let inspect_result = if verbose || json {
@@ -57450,6 +57509,9 @@ fn handle_model_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cli
     };
 
     let model_path = resolved_model_path.unwrap_or(model_arg);
+    if !console_read_permitted(uart, b"model run", model_path) {
+        return;
+    }
     let start = crate::arch::aarch64::counter_value();
 
     match kernel::onnx::run_model_path(model_path, input) {
@@ -57513,6 +57575,9 @@ fn handle_openvino_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
             uart.write_line("openvino inspect: invalid model path");
             return;
         };
+        if !console_read_permitted(uart, b"openvino inspect", model_path) {
+            return;
+        }
         let core = kernel::openvino::Core::new();
         match core.read_model(model_path) {
             Ok(model) => {
@@ -57556,6 +57621,9 @@ fn handle_openvino_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
             uart.write_line("openvino run: invalid model path");
             return;
         };
+        if !console_read_permitted(uart, b"openvino run", model_path) {
+            return;
+        }
         let Ok(device_str) = core::str::from_utf8(device_bytes) else {
             uart.write_line("openvino run: invalid device name");
             return;
@@ -61593,6 +61661,9 @@ fn handle_camera_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &Cl
             uart.write_line("camera inject: invalid path");
             return;
         };
+        if !console_read_permitted(uart, b"camera inject", path_str) {
+            return;
+        }
 
         // Determine dimensions first
         let (w, h) = if !mode_bytes.is_empty() {
@@ -63233,6 +63304,11 @@ fn handle_ota_install_command(rest: &[u8], uart: &mut drivers::uart::Uart) {
         uart.write_line("ota install: paths must be ASCII");
         return;
     };
+    if !console_read_permitted(uart, b"ota install", artifact_path)
+        || !console_read_permitted(uart, b"ota install", image_path)
+    {
+        return;
+    }
 
     let Ok((node_type, artifact_size)) = kernel::fs::stat_path(artifact_path) else {
         uart.write_line("ota install: artifact path not found");
@@ -64034,7 +64110,8 @@ fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
         #[cfg(feature = "wasm-apps")]
         handle_app_command(args, uart);
         let mut found = false;
-        if let Ok(Some(dir)) = kernel::fs::resolve_path("/sandbox") {
+        let listed = kernel::fs_acl::read_allowed("/sandbox");
+        if let (true, Ok(Some(dir))) = (listed, kernel::fs::resolve_path("/sandbox")) {
             let mut entries = [kernel::fs::DirListEntry::empty(); 64];
             let count = kernel::fs::list_dir(dir, &mut entries).unwrap_or(0);
             for e in entries.iter().take(count) {
@@ -71904,7 +71981,7 @@ fn write_fs_status(uart: &mut drivers::uart::Uart) {
     let d = kernel::fs::detached_report();
     if d.reattached > 0 || d.still_detached > 0 || d.checkpoint_dropped > 0 {
         uart.write_line(&alloc::format!(
-            "FS detached reattached={} still_detached={} checkpoint_left_out={} (see /lost+found)",
+            "FS detached reattached={} still_detached={} checkpoint_left_out={} (fs acl set ro /lost+found/, then ls /lost+found)",
             d.reattached,
             d.still_detached,
             d.checkpoint_dropped
@@ -74459,6 +74536,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
                         uart.write_line("rtos exec: usage rtos exec <elf-path> [args...]");
                         return;
                     };
+                    if !console_read_permitted(uart, b"rtos exec", path) {
+                        return;
+                    }
                     match kernel::fs::stat_path(path) {
                         Ok((kernel::fs::NodeType::File, size))
                             if size > 0 && size <= 4 * 1024 * 1024 =>
@@ -75967,6 +76047,11 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             uart.write_line("ls: invalid path");
             return;
         };
+        // A closed folder keeps its names too (owner, 2026-12-25).
+        if !console_read_permitted(uart, b"ls", path_str) {
+            mark_command_failed();
+            return;
+        }
         match kernel::fs::resolve_path(path_str) {
             Ok(Some(inode)) => {
                 let mut entries = [kernel::fs::DirListEntry::empty(); CLI_LS_MAX];
@@ -76062,6 +76147,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             uart.write_line("stat: invalid path");
             return;
         };
+        if !console_read_permitted(uart, name, path_str) {
+            return;
+        }
 
         match kernel::fs::stat_path(path_str) {
             Ok((node_type, size)) => {
@@ -76364,6 +76452,19 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         if !console_write_permitted(uart, name, old_str)
             || !console_write_permitted(uart, name, new_str)
         {
+            return;
+        }
+        if kernel::fs_acl::folder_move_refused(old_str, new_str) {
+            crate::kernel::audit::audit_log(
+                0,
+                crate::kernel::audit::AuditAction::CapabilityDeny,
+                "console_write",
+                crate::kernel::audit::AuditResult::Denied,
+                kernel::audit_path::path_hash(old_str),
+            );
+            uart.write_line(
+                "mv: refused: an access rule applies inside this folder (see `fs acl list`)",
+            );
             return;
         }
         // Acting for the agent, a folder never moves into /sandbox: it
@@ -77417,6 +77518,9 @@ fn complete_path_token(uart: &mut drivers::uart::Uart, state: &mut CliState, tok
     let Ok(dir_canonical) = resolve_cli_path(state, dir_typed, &mut dir_buf) else {
         return;
     };
+    if !kernel::fs_acl::read_allowed(dir_canonical) {
+        return;
+    }
     let Ok(Some(dir_inode)) = kernel::fs::resolve_path(dir_canonical) else {
         return;
     };

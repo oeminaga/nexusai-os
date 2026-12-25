@@ -7509,6 +7509,24 @@ mod persistence_policy_tests {
         // m-11: /lost+found is denied by default (read and write).
         assert!(!crate::kernel_fs_acl::read_allowed("/lost+found/x.12"));
         assert!(!crate::kernel_fs_acl::write_allowed("/lost+found/x.12"));
+        // Opened and closed again: closed after a restart too (2026-12-25).
+        use crate::kernel_fs_acl::{read_allowed, reload, set, write_allowed};
+        use crate::kernel_fs_write_policy::Access;
+        for (access, read, write) in [
+            (Access::Rw, true, true),
+            (Access::Deny, false, false),
+            (Access::Ro, true, false),
+            (Access::Deny, false, false),
+        ] {
+            set(access, "/lost+found/").unwrap();
+            for _ in 0..2 {
+                assert_eq!(read_allowed("/lost+found/x.12"), read, "{access:?}");
+                assert_eq!(write_allowed("/lost+found/x.12"), write, "{access:?}");
+                reload();
+            }
+        }
+        fs::reset();
+        reload();
     }
 }
 

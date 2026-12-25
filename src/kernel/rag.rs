@@ -383,6 +383,10 @@ fn index_bytes_impl(path_label: &[u8], data: &[u8], ephemeral: bool, by_script: 
 /// Read `path` from the kernel filesystem and add its content to the index.
 /// Returns `true` when at least one new chunk was inserted.
 pub fn build_from_file(path: &str) -> bool {
+    // Python reaches this without a console gate (`fs acl`, 2026-12-25).
+    if !crate::kernel::fs_acl::read_allowed(path) {
+        return false;
+    }
     let mut buf = [0u8; FILE_READ_MAX];
     match fs::read_file_path(path, &mut buf) {
         Ok(0) | Err(_) => false,

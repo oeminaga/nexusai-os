@@ -229,10 +229,13 @@ impl SftpSession {
         // ACL (2026-10-20): reads blocked only by explicit `deny` entries;
         // writes confined to the writable roots.  Gate at OPEN, not at
         // READ/WRITE: the handle created below is what those handlers trust.
-        if read_mode && !sftp_read_permitted(&path) {
+        // A handle opened for nothing still answers FSTAT, so it needs the
+        // read rule as well (2026-12-25).
+        let writes = write_mode || create || truncate;
+        if (read_mode || !writes) && !sftp_read_permitted(&path) {
             return Ok(sftp_read_denied(request_id));
         }
-        if (write_mode || create || truncate) && !sftp_write_permitted(&path) {
+        if writes && !sftp_write_permitted(&path) {
             return Ok(sftp_write_denied(request_id));
         }
 
@@ -465,6 +468,10 @@ impl SftpSession {
 
         let path = normalize_path(&String::from_utf8_lossy(filename));
 
+        // Size and existence are content of a closed folder (2026-12-25).
+        if !sftp_read_permitted(&path) {
+            return Ok(sftp_read_denied(request_id));
+        }
         match fs::stat_path(&path) {
             Ok((node_type, size)) => {
                 let attrs = FileAttrs {
@@ -650,6 +657,10 @@ impl SftpSession {
         // Batch uploaders repeat `-mkdir` for every parent. An existing
         // directory is already the requested end state, so succeed without a
         // write or requiring write access to its parent (notably `/opt`).
+        // A closed folder is not told apart from a missing one.
+        if !sftp_read_permitted(&path) {
+            return Ok(sftp_write_denied(request_id));
+        }
         if matches!(fs::stat_path(&path), Ok((fs::NodeType::Directory, _))) {
             return Ok(encode_status(request_id, SSH_FX_OK, "OK"));
         }
@@ -760,16 +771,13 @@ impl SftpSession {
         // file with content failed "Source not found", and a directory could
         // not be renamed at all.  EFS2 renames a node in place - no copy, and
         // nothing between "destination written" and "source deleted".
-        let source_is_dir = match fs::stat_path(&oldpath) {
-            Ok((node_type, _)) => node_type == fs::NodeType::Directory,
-            Err(_) => {
-                return Ok(encode_status(
-                    request_id,
-                    SSH_FX_NO_SUCH_FILE,
-                    "Source not found",
-                ))
-            }
-        };
+        if fs::stat_path(&oldpath).is_err() {
+            return Ok(encode_status(
+                request_id,
+                SSH_FX_NO_SUCH_FILE,
+                "Source not found",
+            ));
+        }
         // A directory carries its whole subtree, and ACL entries are path
         // prefixes: the gate above judged only the two names.  Moving a
         // directory that has an entry below it (a `deny` or `ro` folder
@@ -777,7 +785,7 @@ impl SftpSession {
         // their entry, and moving one onto a path with entries below it
         // would put files under rules they were never checked against.
         // Refuse both (commit security review, 2026-12-08).
-        if source_is_dir && (acl_entry_below(&oldpath) || acl_entry_below(&newpath)) {
+        if crate::kernel::fs_acl::folder_move_refused(&oldpath, &newpath) {
             crate::kernel::audit::audit_log(
                 0,
                 crate::kernel::audit::AuditAction::CapabilityDeny,
@@ -887,25 +895,6 @@ fn normalize_path(path: &str) -> String {
         out.push('/');
     }
     out
-}
-
-/// True when an ACL entry or a kernel-only directory covers something
-/// inside `dir` (a canonical path from `normalize_path`) that the check of
-/// the name `dir` itself did not see: any entry below it, and the FOLDER
-/// form of an entry on it.  A folder prefix `/a/b/` matches `/a/b/x` but
-/// not the name `/a/b` (`fs_write_policy::effective_access`), so
-/// `write_allowed("/a/b")` passes while every file inside is denied - the
-/// first version of this check required a strictly longer prefix and let
-/// exactly that directory be renamed (second security review, 2026-12-08).
-fn acl_entry_below(dir: &str) -> bool {
-    let mut base = String::from(dir.trim_end_matches('/'));
-    base.push('/');
-    crate::kernel::fs_acl::list()
-        .iter()
-        .any(|e| e.prefix.starts_with(base.as_str()))
-        || crate::kernel::fs_write_policy::KERNEL_ONLY_WRITE_DIRS
-            .iter()
-            .any(|d| d.starts_with(base.as_str()))
 }
 
 /// Write-policy gate for the SFTP surface (2026-10-20, operator

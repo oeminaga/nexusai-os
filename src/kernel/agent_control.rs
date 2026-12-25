@@ -1287,7 +1287,13 @@ fn execute_threat_scan(now_ticks: u64, security_pressure: &mut u32) {
         total_findings,
     );
     if let Some(first_match) = summary.first_match.as_deref() {
-        let _ = write!(&mut reason, " sample={first_match}");
+        // The reason is readable in the journal: a closed folder keeps its names.
+        let shown = if super::fs_acl::read_allowed(first_match) {
+            first_match
+        } else {
+            "(closed)"
+        };
+        let _ = write!(&mut reason, " sample={shown}");
     }
 
     let outcome = if total_findings > 0 {

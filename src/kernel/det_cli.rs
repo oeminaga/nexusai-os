@@ -65,8 +65,13 @@ pub fn app_args(
     }
     let path = format!("/sandbox/{name}/detect.args");
     let mut buf = [0u8; 512];
-    let text = match super::fs::read_file_path(&path, &mut buf) {
-        Ok(n) if n < buf.len() => core::str::from_utf8(&buf[..n]).ok(),
+    let read = if super::fs_acl::read_allowed(&path) {
+        super::fs::read_file_path(&path, &mut buf).ok()
+    } else {
+        None
+    };
+    let text = match read {
+        Some(n) if n < buf.len() => core::str::from_utf8(&buf[..n]).ok(),
         _ => None,
     };
     let line = text

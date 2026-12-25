@@ -74,6 +74,43 @@ def run(kernel, log, cpu_args):
         wt_dir = con.run("python -c import _os; _os.write_text('/var/no-such-dir/wt.txt', 'x')", timeout=120)
         con.run("mkdir /var/ob-dir", timeout=60)
         wt_isd = con.run("python -c import _os; _os.write_text('/var/ob-dir', 'x')", timeout=120)
+        # 2026-12-25: a closed folder cannot be renamed out from under its
+        # rule, nor can a folder above it; with the rule gone both can.
+        for line in ("mkdir /var/ob-a", "mkdir /var/ob-a/ward", "write /var/ob-a/ward/ob-secret closedtext",
+                     "fs acl set deny /var/ob-a/ward/"):
+            con.run(line, timeout=60)
+        for line in ("ls /var/ob-a/ward", "ls -l /var/ob-a/ward/", "stat /var/ob-a/ward/ob-secret"):
+            out = con.run(line, timeout=60)
+            assert "denied by ACL" in out, f"{line}: not refused: {out.strip()[-300:]}"
+        for call in ("listdir('/var/ob-a/ward')", "stat('/var/ob-a/ward/ob-secret')"):
+            out = con.run(f"python -c import _os; print('LIST', _os.{call})", timeout=120)
+            assert "OSError" in out and not re.search(r"(?m)^LIST", out), f"{call}: {out.strip()[-300:]}"
+        for line in ("rag build", "vision", "model inspect", "python run", "video mjpeg"):
+            out = con.run(f"{line} /var/ob-a/ward/ob-secret", timeout=60)
+            assert "denied by ACL" in out, f"{line}: not refused: {out.strip()[-300:]}"
+        assert "ward" in con.run("ls /var/ob-a", timeout=60), "the folder above stays listed"
+        # `rec` builds its own path in /rec: the same rules hold there.
+        for line in ("rec create obrec", "fs acl set deny /rec/"):
+            con.run(line, timeout=60)
+        for line in ("rec list", "rec cat obrec", "rec rm obrec", "rec create obrec2"):
+            out = con.run(line, timeout=60)
+            assert "denied by" in out and "obrec:" not in out, f"{line}: not refused: {out.strip()[-300:]}"
+        con.run("fs acl remove /rec/", timeout=60)
+        assert "obrec" in con.run("rec list", timeout=60), "open again"
+        con.run("rec rm obrec", timeout=60)
+        mv_py = "python -c import _os; _os.rename('{}', '/var/ob-b'); print('MOVED')"
+        for src in ("/var/ob-a/ward", "/var/ob-a"):
+            for line in (f"mv {src} /var/ob-b", mv_py.format(src)):
+                out = con.run(line, timeout=120)
+                assert re.search(r"denied by write policy|mv: refused|OSError", out), (
+                    f"{line}: not refused: {out.strip()[-300:]}")
+                assert not re.search(r"(?m)^MOVED", out), out[-300:]
+        for path in ("/var/ob-b/ob-secret", "/var/ob-b/ward/ob-secret", "/var/ob-a/ward/ob-secret"):
+            out = con.run(f"cat {path}", timeout=60)
+            assert "closedtext" not in out, f"{path} was read: {out.strip()[-300:]}"
+        con.run("fs acl remove /var/ob-a/ward/", timeout=60)
+        con.run("mv /var/ob-a /var/ob-b", timeout=60)
+        assert "closedtext" in con.run("cat /var/ob-b/ward/ob-secret", timeout=60), "no move after the rule was removed"
         wt_ovr = con.run(
             "python -c import _os; [_os.write_text('/var/wt.txt', _os.read_text('/var/wt.txt') + str(i) if i else 'L') for i in range(4)]; print('WT', _os.read_text('/var/wt.txt'))",
             timeout=120,

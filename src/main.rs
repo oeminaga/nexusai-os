@@ -358,7 +358,8 @@ fn report_fs_mount_outcome_line(uart: &mut drivers::uart::Uart) {
     // efs2-followup-review F-1/F-4 (2026-11-26): directories an older
     // kernel let `mv` detach from the root are re-attached.  Counts and
     // inode ids ONLY: names can be PHI and this line is tee'd to the
-    // persisted console.log (`ls /lost+found` shows them to the operator).
+    // persisted console.log (`fs acl set ro /lost+found/`, then `ls`, shows
+    // them to the operator).
     let d = kernel::fs::detached_report();
     if d.reattached > 0 || d.still_detached > 0 {
         let mut line = alloc::format!(

@@ -158,6 +158,9 @@ fn read_code(name: &str) -> Result<(Code, String), &'static str> {
     let mut folders = alloc::vec![String::new()];
     while let Some(prefix) = folders.pop() {
         let path = alloc::format!("{root}/{prefix}");
+        if !crate::kernel::fs_acl::read_allowed(path.trim_end_matches('/')) {
+            return Err(UNREADABLE);
+        }
         for e in list_folder(path.trim_end_matches('/'))? {
             let rel = alloc::format!("{prefix}{}", entry_name(&e)?);
             if e.node_type == fs::NodeType::Directory {
@@ -178,7 +181,11 @@ fn read_code(name: &str) -> Result<(Code, String), &'static str> {
     let mut main = None;
     let mut files = Vec::with_capacity(found.len());
     for (path, size) in found {
-        let bytes = read_file(&alloc::format!("{root}/{path}"), size)?.ok_or(UNREADABLE)?;
+        let full = alloc::format!("{root}/{path}");
+        if !crate::kernel::fs_acl::read_allowed(&full) {
+            return Err(UNREADABLE);
+        }
+        let bytes = read_file(&full, size)?.ok_or(UNREADABLE)?;
         files.push(CodeFile {
             size: u32::try_from(bytes.len()).map_err(|_| UNREADABLE)?,
             sha256: sha256(&bytes),

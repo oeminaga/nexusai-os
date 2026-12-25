@@ -781,8 +781,9 @@ pub fn clear_all() -> usize {
 
 fn read_header(path: &str, out: &mut [u8; MODEL_HEADER_MAX_BYTES]) -> Result<usize, OvError> {
     match kernel::fs::resolve_path(path) {
-        Ok(Some(_)) => {}
-        Ok(None) | Err(_) => return Err(OvError::PathNotFound),
+        // A closed file is not a model anyone may load (`fs acl`, 2026-12-25).
+        Ok(Some(_)) if kernel::fs_acl::read_allowed(path) => {}
+        _ => return Err(OvError::PathNotFound),
     }
     match kernel::fs::read_file_path(path, out) {
         Ok(len) => Ok(len),

@@ -2980,7 +2980,12 @@ with `pip install pre-commit && pre-commit install`.
   `fs_write_policy::app_program_target` = any `.py`/`.mpy` under `/sandbox`,
   everything in `/opt/nxapps`; `fs_acl::agent_dir_move_refused` for a folder
   renamed into `/sandbox` - a new rename site must call it); app data files
-  stay writable.
+  stay writable. Rules are path prefixes, so since 2026-12-25 no folder with a
+  rule inside it moves (`fs_acl::folder_move_refused`, part of
+  `rename_allowed`) and a `deny` / `ro` folder rule covers the folder's own
+  name. Names count as content: a new verb that lists a folder asks
+  `read_allowed` (`ls`, `stat`, Tab, file search, `rec`, SFTP STAT, `os.listdir`
+  do), and so does one that opens a file by path (models, videos, scripts).
 - Compliance cross-walk files (`docs/compliance/COMPLIANCE_*_CONTROLS.md`) are **generated**
   from the UCF — do not edit by hand; regenerate with
   `python3 tools/compliance/ucf_export.py --emit`.

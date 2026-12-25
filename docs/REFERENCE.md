@@ -661,7 +661,8 @@ filesystem ACL (`src/kernel/fs_write_policy.rs` engine +
 everything else is `ro`.  Manage per-file/per-folder permissions with
 `fs acl list` / `fs acl check <path>` / `fs acl set <ro|rw|deny> <prefix>` /
 `fs acl remove <prefix>` — longest matching prefix wins, `deny` also
-blocks reads, and the table persists in `/etc/agentic/fs_acl.conf`
+blocks reads, a folder with a rule inside it cannot be renamed or moved,
+and the table persists in `/etc/agentic/fs_acl.conf`
 (kernel-written only; unreachable from the console write verbs).
 All changes and denials are audit-logged (`fs_acl` / `console_write` /
 `console_read` / `sftp_write` / `sftp_read`).

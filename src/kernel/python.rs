@@ -865,6 +865,16 @@ pub(crate) mod mp_ffi {
         if !crate::kernel::med_chan_svc::script_store_access(path_str, None) {
             return -1;
         }
+        // Operator FS ACL (2026-12-25), as in `nexusai_fs_listdir`.
+        if !crate::kernel::fs_acl::read_allowed(path_str) {
+            crate::kernel::refusal_svc::refused(
+                u32::MAX,
+                crate::kernel::audit::AuditAction::CapabilityDeny,
+                "fs_stat",
+                path_hash,
+            );
+            return -1;
+        }
 
         let result = if crate::kernel::fs::stat_path(path_str).is_ok() {
             crate::kernel::audit::AuditResult::Success
@@ -1796,6 +1806,16 @@ pub(crate) mod mp_ffi {
         if !crate::kernel::med_chan_svc::script_store_access(path_str, None) {
             return -1;
         }
+        // Operator FS ACL (2026-12-25): a closed folder keeps its names too.
+        if !crate::kernel::fs_acl::read_allowed(path_str) {
+            crate::kernel::refusal_svc::refused(
+                u32::MAX,
+                crate::kernel::audit::AuditAction::CapabilityDeny,
+                "fs_listdir",
+                path_hash,
+            );
+            return -1;
+        }
 
         let inode = match crate::kernel::fs::resolve_path(path_str) {
             Ok(Some(idx)) => idx,
@@ -2175,6 +2195,9 @@ pub(crate) mod mp_ffi {
     /// Parse enforces the record/arena budgets (nxgraph.rs MAX_*), so a
     /// hostile or truncated file is rejected before any arena allocation.
     fn load_nxgraph_model(path_str: &str) -> Option<crate::kernel::nxgraph::NxModel> {
+        if !crate::kernel::fs_acl::read_allowed(path_str) {
+            return None;
+        }
         let (node_type, size) = crate::kernel::fs::stat_path(path_str).ok()?;
         if node_type != crate::kernel::fs::NodeType::File {
             return None;
@@ -18077,7 +18100,9 @@ fn call_builtin(
                     "open: write/append modes unsupported here — use kernel::fs",
                 ));
             }
-            if !crate::kernel::med_chan_svc::script_store_access(&path, Some(1)) {
+            if !crate::kernel::med_chan_svc::script_store_access(&path, Some(1))
+                || !crate::kernel::fs_acl::read_allowed(&path)
+            {
                 return Err(format!("open: not allowed for '{path}'"));
             }
             let mut buf = [0u8; READ_CAP];

@@ -3181,6 +3181,14 @@ mod kernel {
         }
     }
 
+    // `onnx` asks the read gate before a model is opened; the real table is
+    // tested in `tests/real_modules.rs`.
+    pub mod fs_acl {
+        pub fn read_allowed(_path: &str) -> bool {
+            true
+        }
+    }
+
     pub mod fs {
         use std::sync::Mutex;
         use std::vec::Vec;
@@ -60636,6 +60644,59 @@ mod fs_write_policy_tests {
         // The rule itself, typed or saved that way.
         t.push(parse_acl_line("deny /var//room/").unwrap());
         assert!(!operator_read_allowed(&t, "/var/room/x"));
+    }
+
+    /// 2026-12-25: a closed folder's own name is closed too, and a folder
+    /// with a rule inside it is known, so neither can be renamed away.
+    #[test]
+    fn a_closed_folder_cannot_be_moved_out_from_under_its_rule() {
+        let mut t = defaults();
+        t.push(parse_acl_line("deny /var/a/ward/").unwrap());
+        t.push(parse_acl_line("ro /var/plan/").unwrap());
+        for name in ["/var/a/ward", "/var/a/ward/", "/var//a/ward", "/lost+found"] {
+            assert!(!operator_read_allowed(&t, name), "{name}");
+            assert!(!operator_write_allowed(&t, name), "{name}");
+        }
+        assert!(operator_read_allowed(&t, "/var/plan"));
+        assert!(!operator_write_allowed(&t, "/var/plan"));
+        // The USB copy of a recording follows the recording's rule.
+        assert!(operator_read_allowed(&t, "/export/scan1"));
+        t.push(parse_acl_line("deny /rec/").unwrap());
+        for copy in ["/export/scan1", "//export//scan1"] {
+            assert!(!operator_read_allowed(&t, copy), "{copy}");
+        }
+        assert!(operator_read_allowed(&t, "/export"));
+        // Not even where someone made /export writable: a copy or the folder
+        // could be moved away from the rule.
+        t.push(parse_acl_line("rw /export").unwrap());
+        assert!(!operator_write_allowed(&t, "/export/scan1"));
+        t.retain(|e| e.prefix != "/export");
+        assert!(rule_inside(&t, "/export") && rule_inside(&t, "/"));
+        t.retain(|e| e.prefix != "/rec/" || e.access != Access::Deny);
+        assert!(!rule_inside(&t, "/export"));
+        for near in ["/var/a", "/var/a/wards", "/var/planned"] {
+            assert!(operator_write_allowed(&t, near), "{near}");
+        }
+        for dir in [
+            "/var/a",
+            "/var//a/",
+            "/var/a/ward",
+            "/var/plan",
+            "/var",
+            "/",
+        ] {
+            assert!(rule_inside(&t, dir), "{dir}");
+        }
+        for dir in ["/var/a/wards", "/var/a/ward/x", "/var/b", "/var/pla"] {
+            assert!(!rule_inside(&t, dir), "{dir}");
+        }
+        // Opened again by a later rule for the same folder: the name is as
+        // before.  An `rw` root's own name was never open.
+        t.push(parse_acl_line("rw /var/a/ward/").unwrap());
+        assert!(operator_write_allowed(&t, "/var/a/ward"));
+        t.push(parse_acl_line("deny /var/a/ward/").unwrap());
+        assert!(!operator_read_allowed(&t, "/var/a/ward"));
+        assert!(!operator_write_allowed(&t, "/var"));
     }
 
     #[test]

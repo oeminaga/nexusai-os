@@ -1315,7 +1315,11 @@ fn read_whole(path: &str, cap: usize) -> Result<Option<Vec<u8>>, &'static str> {
 
 /// `<name>.wasm` bytes, `Ok(None)` if no such app.
 pub fn load_module(name: &str) -> Result<Option<Vec<u8>>, &'static str> {
-    read_whole(&app_path(name, ".wasm"), wasi_shim::MODULE_SIZE_MAX)
+    let path = app_path(name, ".wasm");
+    if !crate::kernel::fs_acl::read_allowed(&path) {
+        return Err("closed by an access rule (see `fs acl list`)");
+    }
+    read_whole(&path, wasi_shim::MODULE_SIZE_MAX)
 }
 
 /// `<name>.nsmf` bytes, `Ok(None)` if the app is unsigned.
@@ -1342,7 +1346,9 @@ pub fn list_apps() -> Vec<(String, u64)> {
             continue;
         };
         if let Some(stem) = n.strip_suffix(".wasm") {
-            if wasi_shim::valid_app_name(stem) {
+            if wasi_shim::valid_app_name(stem)
+                && crate::kernel::fs_acl::read_allowed(&app_path(stem, ".wasm"))
+            {
                 out.push((String::from(stem), e.size));
             }
         }

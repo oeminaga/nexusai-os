@@ -87,6 +87,12 @@ fn load_locked(table: &mut Vec<AclEntry>) {
     }
 }
 
+/// Forget the table, as a restart does.
+#[cfg(test)]
+pub fn reload() {
+    *TABLE.lock() = None;
+}
+
 fn with_table<R>(f: impl FnOnce(&[AclEntry]) -> R) -> R {
     let mut guard = TABLE.lock();
     if guard.is_none() {
@@ -146,14 +152,28 @@ pub fn agent_dir_move_refused(old_path: &str, new_path: &str) -> bool {
         )
 }
 
+/// A folder with a rule inside it never moves, nor does a folder move onto
+/// such a name (`fs_write_policy::rule_inside`); the operator removes the rule
+/// first.  A source that cannot be inspected counts as a folder.
+pub fn folder_move_refused(old_path: &str, new_path: &str) -> bool {
+    with_table(|t| {
+        fs_write_policy::rule_inside(t, old_path) || fs_write_policy::rule_inside(t, new_path)
+    }) && !matches!(
+        crate::kernel::fs::stat_path(old_path),
+        Ok((crate::kernel::fs::NodeType::File, _))
+    )
+}
+
 /// The ONE gate for a rename (commit security review 2026-12-13): both
-/// names writable, and not a folder the agent moves into `/sandbox`.  Every
+/// names writable, no rule inside a folder that moves (2026-12-25), and not a
+/// folder the agent moves into `/sandbox`.  Every
 /// rename site asks this (console `mv`, the Python FFI, the Wasm
 /// `path_rename`, `SYS_FS_RENAME`, SFTP) - a new one must too, so the
 /// folder rule cannot be forgotten on a sibling path.
 pub fn rename_allowed(old_path: &str, new_path: &str) -> bool {
     write_allowed(old_path)
         && write_allowed(new_path)
+        && !folder_move_refused(old_path, new_path)
         && !agent_dir_move_refused(old_path, new_path)
 }
 
@@ -242,8 +262,13 @@ pub fn set(access: Access, prefix: &str) -> Result<(), &'static str> {
         return Err("invalid access level or prefix");
     };
     with_table_mut(|table| {
-        table.retain(|e| !(e.prefix == entry.prefix && e.access == entry.access));
-        table.push(entry.clone());
+        // One operator entry per prefix: `persist` leaves out what equals a
+        // default, so an older `rw` left in the file came back at the next
+        // start after `deny` closed the folder again (2026-12-25).
+        table.retain(|e| e.prefix != entry.prefix || is_default_entry(e));
+        if !table.contains(&entry) {
+            table.push(entry.clone());
+        }
     });
     let result = with_table(persist);
     match result {

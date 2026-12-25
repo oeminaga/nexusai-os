@@ -4553,8 +4553,8 @@ impl FileSystem {
         // own subtree (`mv /a /a/b/a`).  That detached a cycle from the root;
         // it still mounted, but the next wrap's checkpoint could not place
         // it and the volume formatted.  Console `mv`, the Python/Wasm/syscall
-        // rename and `rename_path` callers all land here; SFTP rename is
-        // copy + delete of a file and cannot move a directory.
+        // rename and `rename_path` callers and SFTP
+        // all land here.
         if self.inode_ref(child)?.node_type == NodeType::Directory
             && self.dir_within(dst_parent_inode, child)
         {
@@ -6914,7 +6914,8 @@ pub fn mount_outcome() -> MountOutcome {
 /// detached, first inode ids, entries a checkpoint left out this boot)`.
 /// Inode ids only — directory names can be PHI and every place this is
 /// reported (boot line tee'd to console.log, audit row) is persisted; the
-/// names are visible to an operator who lists `/lost+found`.
+/// names are visible to an operator who opens `/lost+found` (`fs acl set ro
+/// /lost+found/`) and lists it.
 pub struct DetachedReport {
     pub reattached: u32,
     pub still_detached: u32,

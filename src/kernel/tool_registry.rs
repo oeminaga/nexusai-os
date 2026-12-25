@@ -278,6 +278,9 @@ fn tool_file_list(params_json: &str, _now_ticks: u64) -> ToolResult {
     use crate::kernel::fs;
 
     let path = json_get_str(params_json, "path").unwrap_or("/");
+    if !crate::kernel::fs_acl::read_allowed(path) {
+        return ToolResult::denied("file_list: denied by ACL");
+    }
     let inode = match fs::resolve_path(path) {
         Ok(Some(id)) => id,
         Ok(None) => {

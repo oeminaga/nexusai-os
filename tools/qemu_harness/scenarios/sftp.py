@@ -198,12 +198,12 @@ def run(kernel, log, cpu_args):
             sftp.refused("rename /var/sftp/dir2 /var/sftp/dir3")
             sftp.refused("get /var/sftp/dir2/sub/x.bin /dev/null")
             con.run("fs acl remove /var/sftp/dir2/sub", expect=r".", timeout=60)
-            # The folder form of a rule on the directory itself: it covers
-            # every file inside but not the directory's own name.
+            # The folder form of a rule on the directory itself.
             con.run("fs acl set deny /var/sftp/dir2/", expect=r".", timeout=60)
             assert "deny" in con.run("fs acl check /var/sftp/dir2/sub/x.bin", expect=r".", timeout=60)
             sftp.refused("rename /var/sftp/dir2 /var/sftp/dir3")
             sftp.refused("get /var/sftp/dir2/sub/x.bin /dev/null")
+            sftp.refused("ls -l /var/sftp/dir2/sub/x.bin")
             con.run("fs acl remove /var/sftp/dir2/", expect=r".", timeout=60)
             sftp.ok("rename /var/sftp/dir2 /var/sftp/dir3", "rename /var/sftp/dir3 /var/sftp/dir2")
 

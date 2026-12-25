@@ -106,16 +106,26 @@ pub const DEFAULT_ACL: &[(&str, &str)] = &[
 /// `/agent-chat.py` file entry from also matching `/agent-chat.py.bak`.
 ///
 /// The file system takes `/var//x` for `/var/x`, so the rules do too
-/// (2026-12-25: a `deny` was passed that way).  A trailing `/` stays: it is
-/// how the folder itself matches its folder prefix.
+/// (2026-12-25: a `deny` was passed that way).
+///
+/// A `deny` or `ro` FOLDER prefix also covers the folder's own name
+/// (`/var/ward` for `deny /var/ward/`): with the name open, `mv` took the
+/// folder out from under its rule.  An `rw` one does not - `rw /var/` never
+/// lets anyone rename `/var` - and neither does an entry a later one of the
+/// same prefix replaces.
 pub fn effective_access(entries: &[AclEntry], path: &str) -> Access {
     let plain = collapsed(path);
     let path = plain.as_str();
     let mut best: Option<usize> = None;
     for (i, e) in entries.iter().enumerate() {
         let p = e.prefix.as_str();
-        let hit = if p.ends_with('/') {
+        let hit = if let Some(name) = p.strip_suffix('/') {
             path.starts_with(p)
+                || (path == name
+                    && e.access != Access::Rw
+                    && !entries[i + 1..]
+                        .iter()
+                        .any(|later| later.prefix == e.prefix))
         } else {
             path == p
                 || (path.len() > p.len() && path.starts_with(p) && path.as_bytes()[p.len()] == b'/')
@@ -131,6 +141,26 @@ pub fn effective_access(entries: &[AclEntry], path: &str) -> Access {
         }
     }
     best.map_or(Access::Ro, |i| entries[i].access)
+}
+
+/// True when a rule applies inside the folder `dir`, or is the folder form of
+/// `dir` itself.  Rules are path prefixes, so a folder that moves carries its
+/// files out from under them, and one that moves ONTO such a name puts files
+/// under rules they were never checked against.  SFTP refused both since
+/// 2026-12-08; every rename site does since 2026-12-25
+/// (`fs_acl::folder_move_refused`).
+pub fn rule_inside(entries: &[AclEntry], dir: &str) -> bool {
+    let mut base = canonical(dir);
+    if base != "/" {
+        base.push('/');
+    }
+    // The copies in `/export` follow the rules of `/rec` (`copy_of_closed`).
+    let holds_copies = "/export/".starts_with(&base);
+    entries.iter().any(|e| {
+        let closes_recordings = e.access == Access::Deny
+            && ("/rec/".starts_with(&e.prefix) || e.prefix.starts_with("/rec/"));
+        e.prefix.starts_with(&base) || (holds_copies && closes_recordings)
+    }) || KERNEL_ONLY_WRITE_DIRS.iter().any(|d| d.starts_with(&base))
 }
 
 /// Segment-level hygiene: dot segments and control bytes are rejected
@@ -365,14 +395,26 @@ pub fn operator_write_allowed(entries: &[AclEntry], path: &str) -> bool {
     path_segments_clean(path)
         && !kernel_only_write_target(path)
         && effective_access(entries, path) == Access::Rw
+        && !copy_of_closed(entries, path)
 }
 
 /// Read gate for operator read paths (cat, editor open, md view, script
 /// run, SFTP open-read/opendir).  Only an explicit `deny` blocks a read.
+/// `/export/<name>` is the copy `rec export` makes of `/rec/<name>`: a rule
+/// that closes the recording closes the copy too (2026-12-25).
 pub fn operator_read_allowed(entries: &[AclEntry], path: &str) -> bool {
     path_segments_clean(path)
         && !kernel_only_path(path)
         && effective_access(entries, path) != Access::Deny
+        && !copy_of_closed(entries, path)
+}
+
+fn copy_of_closed(entries: &[AclEntry], path: &str) -> bool {
+    canonical(path)
+        .strip_prefix("/export/")
+        .is_some_and(|name| {
+            effective_access(entries, &alloc::format!("/rec/{name}")) == Access::Deny
+        })
 }
 
 /// Parse one `<access> <prefix>` line.  Returns None for blank/comment/

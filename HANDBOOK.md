@@ -414,6 +414,16 @@ System files stay closed whatever the table says: the audit files
 `audit.chain`, `audit.chain.prev`, `audit.seed` and `audit.format` in
 `/var/log` can be read but not written, renamed or removed, and neither can
 the folder `/var/log` itself. `fs acl check` shows it.
+A `deny` or `ro` rule on a folder also covers the folder's own name, and a
+folder with a rule inside it cannot be renamed or moved: remove the rule first.
+`deny` hides the names in a folder as well: `ls`, `stat`, Tab completion, the
+file search, `rec`, SFTP and Python show nothing from it, and no command opens a
+file there (models, videos, scripts, `rag`). A closed recording is not exported,
+and a copy made before is no longer read or served. Its name stays visible in
+`ls /export`, and on a USB drive already connected until `usb share refresh`.
+With certificates one closed recording blocks new USB sessions until you
+`rec unexport` it; a running one ends when that recording or the index is read.
+A file you open inside a closed folder can be read by its path but is not listed.
 
 | Command | Effect |
 |---|---|
@@ -1219,8 +1229,8 @@ A flashed Orange Pi 5B image comes up with no operator steps:
    volume; `flash_device.py --wipe-fs-volume`, `make flash
    WIPE_FS_VOLUME=1`, destroys it after a typed WIPE).  A
    failed SD medium reads `medium-unavailable` (OTA refused).
-   `/lost+found/` is `deny` by default (`fs acl set /lost+found/ rw` to
-   clean up).  `fs migrate CONFIRM` is refused while an OTA candidate is
+   `/lost+found/` is `deny` by default, its listing too (`fs acl set ro
+   /lost+found/` to look, `rw` to clean up).  `fs migrate CONFIRM` is refused while an OTA candidate is
    armed or on probation, not only when the BCB shows the trial; the boot
    suggests it only after the OTA reconcile found no trial.  A skeleton
    board whose BCB the kernel cannot read defers the v6 migration for 3

@@ -172,6 +172,10 @@ static mut MODEL_CACHE: [CachedModel; MODEL_CACHE_SLOTS] = [
 pub fn load_model(path: &str) -> Result<usize, OnnxError> {
     // Safety: single-threaded cooperative kernel — the model cache is only driven from the sequential model-session path.
     let cache = unsafe { &mut MODEL_CACHE };
+    // A rule set after the model was loaded counts as well.
+    if !kernel::fs_acl::read_allowed(path) {
+        return Err(OnnxError::PathNotFound);
+    }
     // Return existing slot if the same path is already loaded.
     for (i, slot) in cache.iter().enumerate() {
         if slot.active && &slot.path[..slot.path_len] == path.as_bytes() {
@@ -354,8 +358,9 @@ fn run_model_bytes(path: &str, model: &[u8], input: &[u8]) -> Result<InferenceOu
 
 fn read_model(path: &str, out: &mut [u8; ONNX_MODEL_MAX_BYTES]) -> Result<usize, OnnxError> {
     match kernel::fs::resolve_path(path) {
-        Ok(Some(_)) => {}
-        Ok(None) | Err(_) => return Err(OnnxError::PathNotFound),
+        // A closed file is not a model anyone may load (`fs acl`, 2026-12-25).
+        Ok(Some(_)) if kernel::fs_acl::read_allowed(path) => {}
+        _ => return Err(OnnxError::PathNotFound),
     }
 
     match kernel::fs::read_file_path(path, out) {

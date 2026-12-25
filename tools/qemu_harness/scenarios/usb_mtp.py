@@ -73,6 +73,9 @@ def _events(con, *actions):
     con.expect(rf"(?m)^{mark}\s*$", 120)
     con.expect(PROMPT, 60)
     out = con.transcript()[start:]
+    if any(f"action={a}" not in out for a in actions):
+        # The file may have rotated since: the row is then the end of the old one.
+        out += con.run("tail -n 12 /var/log/audit.log.1", timeout=60)
     for a in actions:
         assert f"action={a}" in out, f"no {a} event in audit.log: {out[-1500:]}"
     for f in FORBIDDEN:
@@ -155,10 +158,20 @@ def run(kernel, log, cpu_args):
         # Only Admin / Clinician export; the sha256 is recorded at export.
         out = _run(con, f"rec export scan1 --by pat1 {p_pw} {p.fresh()}")
         _expect_in(out, "usb: role not allowed to export", "patient exported")
+        # A closed recording folder (`fs acl`) is not exported.
+        _run(con, "fs acl set deny /rec/", 60)
+        out = _run(con, f"rec export scan1 --by nurse1 {n_pw} {n.fresh()}")
+        _expect_in(out, "rec: denied by ACL", "closed recording exported")
+        _run(con, "fs acl remove /rec/", 60)
         out = _run(con, f"rec export scan1 --by nurse1 {n_pw} {n.fresh()}")
         _expect_in(out, f"rec: exported scan1 sha256 {sha}", "export")
         assert sha in _events(con, "export"), "export event without the sha256"
         _expect_in(_run(con, "rec exported", 60), "scan1", "rec exported")
+        # A rule set after the export hides the copy as well.
+        _run(con, "fs acl set deny /rec/", 60)
+        assert "scan1" not in _run(con, "rec exported", 60), "closed export listed"
+        _expect_in(_run(con, "cat /export/scan1", 60), "denied by ACL", "closed copy read")
+        _run(con, "fs acl remove /rec/", 60)
 
         # Part B: no storage before sign-in.
         out = _selftest(con)

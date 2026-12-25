@@ -117,6 +117,8 @@ pub enum ExportError {
     RoleNotAllowed,
     NotAdmin,
     NotFound,
+    /// The access rules (`fs acl`) close the recording (2026-12-25).
+    Closed,
     BadName,
     AlreadyExported,
     NotExported,
@@ -148,6 +150,7 @@ impl ExportError {
             Self::RoleNotAllowed => "role",
             Self::NotAdmin => "not_admin",
             Self::NotFound => "not_found",
+            Self::Closed => "acl",
             Self::BadName => "bad_name",
             Self::AlreadyExported => "already_exported",
             Self::NotExported => "not_exported",
@@ -175,6 +178,7 @@ impl ExportError {
             // Same wording as `user_store::UserError::NotAdmin`.
             Self::NotAdmin => "user: needs an admin",
             Self::NotFound => "rec: no such recording",
+            Self::Closed => "rec: denied by ACL (see `fs acl list`)",
             Self::BadName => "rec: name not exportable (A-Z a-z 0-9 . _ -, at most 64)",
             Self::AlreadyExported => "rec: already exported",
             Self::NotExported => "rec: not exported",
@@ -516,6 +520,19 @@ fn export_path(name: &str) -> String {
     format!("{EXPORT_DIR}/{name}")
 }
 
+/// May this export be shown and served?  The copy follows its own rule and
+/// that of its recording (`fs_write_policy::operator_read_allowed`).
+fn export_open(name: &str) -> bool {
+    crate::kernel::fs_acl::read_allowed(&export_path(name))
+}
+
+/// Certificate mode serves the whole set or nothing: its index names every
+/// recording, so one closed recording stops all of it.
+#[cfg(feature = "cert-bundle")]
+fn cert_set_open(manifest: &[ExportEntry]) -> bool {
+    manifest.iter().all(|e| export_open(&e.name))
+}
+
 /// One chain row + one structured event.  `detail` never carries a
 /// password, code or passphrase.  `/var/log/audit.log` caps each field at
 /// 64 bytes and maps anything outside `[A-Za-z0-9-_.:/]` to '_' (logging
@@ -755,7 +772,9 @@ fn check_cert_sizes(manifest: &[ExportEntry]) -> Result<(), ExportError> {
 fn outcome<T>(r: &Result<T, ExportError>) -> AuditResult {
     match r {
         Ok(_) => AuditResult::Success,
-        Err(ExportError::RoleNotAllowed | ExportError::NotAdmin) => AuditResult::Denied,
+        Err(ExportError::RoleNotAllowed | ExportError::NotAdmin | ExportError::Closed) => {
+            AuditResult::Denied
+        }
         Err(_) => AuditResult::Failure,
     }
 }
@@ -768,6 +787,9 @@ pub fn export(name: &str, by: &VerifiedUser) -> Result<ExportEntry, ExportError>
         may_export(by)?;
         if !rules::valid_export_name(name) {
             return Err(ExportError::BadName);
+        }
+        if !export_open(name) {
+            return Err(ExportError::Closed);
         }
         if s.manifest.iter().any(|e| e.name == name) {
             return Err(ExportError::AlreadyExported);
@@ -984,11 +1006,12 @@ pub fn reset(by: &VerifiedUser) -> Result<usize, ExportError> {
     r
 }
 
-/// (name, size, sha256) of every export, in manifest order.
+/// (name, size, sha256) of every export no access rule closes, in manifest order.
 pub fn exported() -> Vec<(String, u64, [u8; 32])> {
     with(|s| {
         s.manifest
             .iter()
+            .filter(|e| export_open(&e.name))
             .map(|e| (e.name.clone(), e.size, e.sha256))
             .collect()
     })
@@ -1650,6 +1673,10 @@ fn entry_in(manifest: &[ExportEntry], live: &Live, handle: u32) -> Option<Export
     // The exact export this handle was issued for (I-1: a re-export of the
     // same name is a different object and never resolves here).
     let e = &manifest[live.handles.lookup(handle, manifest)?];
+    // A rule set after the export stops the serving too.
+    if !export_open(&e.name) {
+        return None;
+    }
     match fs::stat_path(&export_path(&e.name)) {
         Ok((fs::NodeType::File, n)) if n == e.size => Some(e.clone()),
         _ => None,
@@ -2295,7 +2322,8 @@ fn msc_fill(manifest: &[ExportEntry], live: &mut Live, id: u32, off: u64, buf: &
     }
     #[cfg(feature = "cert-bundle")]
     if live.mode == ExportMode::Cert && id == CERT_INDEX_HANDLE {
-        return matches!(read_cert(live, id, off, buf), Ok(n) if n == buf.len());
+        return cert_set_open(manifest)
+            && matches!(read_cert(live, id, off, buf), Ok(n) if n == buf.len());
     }
     let Some(e) = entry_in(manifest, live, id) else {
         return false;
@@ -2624,6 +2652,9 @@ fn read_object(handle: u32, gen: u64, offset: u64, out: &mut [u8]) -> Result<usi
                 let live = s.session.as_ref().ok_or(ExportError::NoSession)?;
                 cert_object_label(&s.manifest, live, handle)
             };
+            if !cert_set_open(&s.manifest) {
+                return Err(fail_session(s, object, ExportError::Closed));
+            }
             let live = s.session.as_mut().ok_or(ExportError::NoSession)?;
             live.last_s = now_s();
             match read_cert(live, handle, offset, out) {
@@ -2774,8 +2805,14 @@ fn ordered_cert_entries(
                 ExportError::NotExported,
             )
         })?;
-        let entry = entry_in(manifest, live, handle)
-            .ok_or_else(|| (cert_rules::neutral_name(position), ExportError::NotExported))?;
+        let entry = entry_in(manifest, live, handle).ok_or_else(|| {
+            let why = if cert_set_open(manifest) {
+                ExportError::NotExported
+            } else {
+                ExportError::Closed
+            };
+            (cert_rules::neutral_name(position), why)
+        })?;
         out.push((handle, entry));
     }
     Ok(out)
