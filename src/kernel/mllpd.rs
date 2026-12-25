@@ -689,17 +689,22 @@ unsafe fn service_conn(s: &mut MllpdServerState, ci: usize) {
 ///
 /// `too_large`: over the decoder's 4 MiB limit, `frame` is only its first
 /// bytes (the MSH segment); refused with AR whoever is listening.
+///
+/// `frame` is owned and MOVES into the held message: a copy would be a second
+/// allocation of up to 4 MiB that cannot fail softly, so a client could panic
+/// the kernel under heap pressure (security review 2026-12-25).  Growth in the
+/// decoder is fallible and closes the connection.
 unsafe fn handle_mllp_frame(
     s: &mut MllpdServerState,
     ci: usize,
-    frame: &[u8],
+    frame: Vec<u8>,
     too_large: bool,
 ) -> bool {
     let tick = metrics::uptime_ticks();
 
     // `parsed` must outlive the &str borrows taken from its fields below —
     // match on a reference so the ParsedMsh is not dropped at the arm end.
-    let parsed = hl7::parse_msh(frame);
+    let parsed = hl7::parse_msh(&frame);
     let parse_ok = parsed.is_ok();
     if let Err(e) = &parsed {
         // Content-free error class to the LOCAL audit log only —
@@ -801,7 +806,7 @@ unsafe fn handle_mllp_frame(
             let mut ack_label = if parse_ok { "AA" } else { "AE" };
             let mut typed: Option<hl7_msg::Typed> = None;
             if parse_ok && !reader {
-                match hl7_msg::parse(frame) {
+                match hl7_msg::parse(&frame) {
                     Ok(Some(t)) => typed = Some(t),
                     Ok(None) => {
                         // Still AA: AR can make an interface engine stop
@@ -862,7 +867,7 @@ unsafe fn handle_mllp_frame(
                     ),
                     Err(_) => None,
                 };
-                let from = hl7_msg::source(frame, wallclock::now_unix_secs());
+                let from = hl7_msg::source(&frame, wallclock::now_unix_secs());
                 // An app that asked for FHIR notices learns which resources
                 // this message changed (`fhir.open()`, 2026-12-23).
                 #[cfg(feature = "fhir-r4")]
@@ -984,7 +989,7 @@ unsafe fn handle_mllp_frame(
             let msg = med_chan::Msg {
                 conn: conn_id(s, ci),
                 peer: conn_peer(s, ci),
-                data: frame.to_vec(),
+                data: frame,
             };
             s.conns[ci].hold.arm(med_chan::Hold {
                 msg,
@@ -1027,7 +1032,7 @@ unsafe fn handle_mllp_frame(
             let msg = med_chan::Msg {
                 conn: conn_id(s, ci),
                 peer: conn_peer(s, ci),
-                data: frame.to_vec(),
+                data: frame,
             };
             s.conns[ci].hold.arm(med_chan::Hold {
                 msg,
@@ -1131,7 +1136,7 @@ unsafe fn drain_frames(s: &mut MllpdServerState, ci: usize) -> bool {
         } else {
             break;
         };
-        if !handle_mllp_frame(s, ci, &frame, too_large) {
+        if !handle_mllp_frame(s, ci, frame, too_large) {
             return false;
         }
     }
