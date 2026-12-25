@@ -66,7 +66,7 @@
 //       · not taken within med_chan::ACK_HOLD_MS (5 s), or the reader closes
 //         or the script ends first → MSA-1 AE, MSA-3 = fixed "Receiver busy";
 //         the held message is zeroed.  Original-mode senders retry.
-//       · larger than med_chan::MLLP_RECV_MAX (1 MiB) → MSA-1 AR, MSA-3 =
+//       · larger than med_chan::MLLP_RECV_MAX (4 MiB) → MSA-1 AR, MSA-3 =
 //         fixed "Message too large" (permanent; the sender must not retry).
 //       · MSH-9 message code ACK (the peer answering a script-originated
 //         message) → delivered to the script, NOTHING is sent back (an ACK
@@ -160,6 +160,9 @@ const ACK_TEXT_BUSY: &str = "Receiver busy";
 /// `mllp::MLLP_MAX_MESSAGE_BYTES`.  Sent with AR (permanent) so the sender does
 /// not retry forever.
 const ACK_TEXT_TOO_LARGE: &str = "Message too large";
+
+// One size limit for senders, whether or not a script is attached (2026-12-25).
+const _: () = assert!(med_chan::MLLP_RECV_MAX == mllp::MLLP_MAX_MESSAGE_BYTES);
 
 /// TLS transmit-buffer bytes the outbound drain always leaves free, so a
 /// kernel ACK (~200 bytes + record overhead) can never overflow `tx_buf`

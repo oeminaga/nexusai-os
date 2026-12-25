@@ -157,7 +157,10 @@ medstream status
   moment `recv()` returns the message, so `AA` means "a script has it".
 - If no `recv()` takes the message within 5 seconds, or the script closes or
   ends first, the sender gets `AE` with the text `Receiver busy` and retries.
-- A message over 1 MiB gets `AR` with the text `Message too large`.
+- A message over 4 MiB gets `AR` with the text `Message too large`, with or
+  without a script. A message of that size needs one free block as large in the
+  Python heap (32 MiB): if there is none, `recv()` raises `MemoryError`, the
+  message is not taken, and a later `recv()` can still take it within the 5 seconds.
 - When the script sends a message, the peer's ACK arrives through `recv()`
   like any other message. The kernel does not answer an ACK.
 

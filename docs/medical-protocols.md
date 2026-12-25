@@ -585,7 +585,7 @@ MSA-3 is always one of these fixed texts, never text taken from the message.
 | `AE` | Invalid field value | processed type; a date/time field is not a date/time |
 | `AE` | Receiver busy | out of memory; or a script is attached and did not take the message in 5 s |
 | `AR` | Message exceeds limits | processed type; over a limit in §5.5, or a second PID |
-| `AR` | Message too large | a script is attached and the message is over 1 MiB |
+| `AR` | Message too large | the message is over 4 MiB, with or without a script attached |
 
 `AE` on a processed type means the message is malformed; `AR` means the same
 bytes will never be accepted.  While the device clock is unset no ACK can be

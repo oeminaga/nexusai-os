@@ -184,7 +184,7 @@ with fhir.open() as ch:
                     print(r.get('valueQuantity'))</code></pre>
 <p>The operating system keeps the connection, the encryption and the replies. One app at a time can use each channel, once an administrator has switched it on.</p>
 <ul>
-<li><strong>HL7 senders wait for your app.</strong> The device acknowledges a message when your app takes it. After 5 seconds the sender gets AE &ldquo;Receiver busy&rdquo;; a message over 1 MiB gets AR &ldquo;Message too large&rdquo;.</li>
+<li><strong>HL7 senders wait for your app.</strong> The device acknowledges a message when your app takes it. After 5 seconds the sender gets AE &ldquo;Receiver busy&rdquo;; a message over 4 MiB gets AR &ldquo;Message too large&rdquo;.</li>
 <li><strong>Choose one way to read HL7.</strong> While an app holds <code>mllp.open()</code>, the device keeps no HL7 records itself, so <code>fhir.open()</code> has nothing to report about them.</li>
 <li><strong>Your app decides what to show and when to alert.</strong> The built-in processing will never raise an alarm or put received values on the built-in monitor screens.</li>
 </ul>

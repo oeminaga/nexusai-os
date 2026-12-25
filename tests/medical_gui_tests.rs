@@ -7917,7 +7917,7 @@ mod med_chan_tests {
     /// and get NO answer (an AA for an ACK loops between two endpoints).
     #[test]
     fn mllp_plan_peer_ack_after_the_reader_left_is_dropped() {
-        let cap = 1_048_576;
+        let cap = MLLP_RECV_MAX;
         assert_eq!(
             mllp_plan(true, false, 10, true, true, cap),
             MllpPlan::DropAck
@@ -7954,7 +7954,7 @@ mod med_chan_tests {
 
     #[test]
     fn mllp_plan_table() {
-        let cap = 1 << 20;
+        let cap = MLLP_RECV_MAX;
         assert_eq!(
             mllp_plan(false, true, 10, false, false, cap),
             MllpPlan::AckNow
@@ -7968,7 +7968,7 @@ mod med_chan_tests {
             MllpPlan::DeliverNoAck
         );
         assert_eq!(
-            mllp_plan(true, true, 1_048_577, false, false, cap),
+            mllp_plan(true, true, cap + 1, false, false, cap),
             MllpPlan::RefuseTooLarge
         );
         assert_eq!(

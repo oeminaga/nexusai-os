@@ -20,6 +20,9 @@ What it proves (design: docs/superpowers/specs/
   5. nobody takes the message: AE "Receiver busy" after the hold; a script
      stopped with Ctrl-C mid-hold gives the same
   5b. three messages sent without waiting: the script gets all, each is AA
+  5c. two messages of exactly 4 MiB, one after the other, reach the script
+     byte for byte; one byte more is AR "Message too large" and the script
+     sees nothing of it, only the next message
   6. a client without a certificate never reaches the script
   7. IEEE 11073: one PRST APDU is delivered; the RORS is unchanged
   7b. fhir.open(): refused with the switches off; an admission and an 11073
@@ -137,6 +140,22 @@ print('MS three got=' + ','.join(ids))
 print('MS three done')
 time.sleep(1)
 ch.close()
+"""
+
+MS_LARGE = """\
+import mllp, hashlib, binascii
+ch = mllp.open()
+print('MS large ready')
+for n in range(3):
+    m = ch.recv(timeout=300)
+    if m is None:
+        print('MS large %d none' % n)
+        break
+    h = str(binascii.hexlify(hashlib.sha256(m.data).digest()), 'ascii')
+    print('MS large %d len=%d sha=%s.' % (n, len(m.data), h))
+    m = None
+ch.close()
+print('MS large done')
 """
 
 MS_NONE = """\
@@ -292,6 +311,14 @@ def framed(payload: bytes) -> bytes:
     return bytes([SB]) + payload + bytes([EB, CR])
 
 
+def large_hl7(ctrl: str, size: int) -> bytes:
+    """A result of exactly `size` bytes, like one with an embedded PDF."""
+    head = HOST_HL7.replace(b"|C1|", b"|%s|" % ctrl.encode()) + b"OBX|9|ED|PDF||^AP^^Base64^"
+    fill = b"".join(hashlib.sha256(b"%s%d" % (ctrl.encode(), i)).hexdigest().encode()
+                    for i in range((size - len(head)) // 64 + 1))
+    return head + fill[:size - len(head) - 1] + b"\r"
+
+
 def read_frame(tls: ssl.SSLSocket, timeout: float) -> bytes:
     tls.settimeout(timeout)
     buf = b""
@@ -339,6 +366,7 @@ def main() -> int:
             ("/var/ms_echo.py", MS_ECHO),
             ("/var/ms_hold.py", MS_HOLD),
             ("/var/ms_three.py", MS_THREE),
+            ("/var/ms_large.py", MS_LARGE),
             ("/var/ms_none.py", MS_NONE),
             ("/var/ms_phd.py", MS_PHD),
             ("/var/ms_dicom.py", MS_DICOM),
@@ -484,6 +512,36 @@ def main() -> int:
         suite.check("the script got all three, in order", "MS three got=T1,T2,T3" in out, out[-200:])
         at = [acks.find(b"MSA|AA|" + i.encode()) for i in ids]
         suite.check("each was answered AA, in order", -1 not in at and at == sorted(at), repr(acks[-160:]))
+
+        print("== medstream: 5c the size limit ==")
+        limit = 4 * 1024 * 1024
+        m = g.mark()
+        g.send("python run /var/ms_large.py")
+        g.wait("MS large ready", 60, m)
+        msgs = [large_hl7("L1", limit), large_hl7("L2", limit)]
+        with mllp_conn() as tls:
+            for n, msg in enumerate(msgs):
+                t0 = time.time()
+                tls.settimeout(300)
+                tls.sendall(framed(msg))
+                ack = read_frame(tls, 300)
+                suite.check(f"4 MiB message {n + 1}: AA", b"MSA|AA|L%d" % (n + 1) in ack, repr(ack[:160]))
+                g.wait(f"MS large {n} len=", 60, m)
+                want = f"MS large {n} len={limit} sha={hashlib.sha256(msg).hexdigest()}."
+                time.sleep(1)
+                suite.check(f"4 MiB message {n + 1} is intact in the script", want in g.since(m), g.since(m)[-200:])
+                print(f"     ({time.time() - t0:.1f} s)")
+            tls.settimeout(300)
+            tls.sendall(framed(large_hl7("L3", limit + 1)))
+            ack = read_frame(tls, 300)
+            suite.check("one byte more: AR / Message too large",
+                        b"MSA|AR|L3" in ack and b"Message too large" in ack, repr(ack[:160]))
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 30)
+            suite.check("the same connection goes on: AA", b"MSA|AA|C1" in ack, repr(ack[:160]))
+        out = g.wait("MS large done", 60, m)
+        suite.check("the script got the next message, not the refused one",
+                    f"MS large 2 len={len(HOST_HL7)} " in out, out[-300:])
 
         print("== medstream: 6 client without a certificate ==")
         m = g.mark()

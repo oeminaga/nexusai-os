@@ -291,8 +291,11 @@ pub const TLS_RECORD_OVERHEAD: usize = 64;
 pub const MLLP_SEND_MAX: usize = 64 * 1024;
 /// Largest APDU a script may send on 11073 (the length field is 16 bit).
 pub const PHD_SEND_MAX: usize = 64 * 1024;
-/// Largest MLLP message deliverable to a script (the decoder accepts 4 MiB).
-pub const MLLP_RECV_MAX: usize = 1 << 20;
+/// Largest MLLP message deliverable to a script: all the decoder accepts
+/// (`mllp::MLLP_MAX_MESSAGE_BYTES`, held equal by an assertion in `mllpd`).
+/// 1 MiB until 2026-12-25, which refused results with an embedded PDF that the
+/// listener itself takes.
+pub const MLLP_RECV_MAX: usize = 4 * 1024 * 1024;
 /// How long the kernel holds an MLLP ACK for a reader before "Receiver busy".
 pub const ACK_HOLD_MS: u64 = 5000;
 /// Inbound ring bounds for 11073 and DICOM.

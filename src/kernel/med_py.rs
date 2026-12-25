@@ -57,7 +57,7 @@ pub const OP_APP_SEND: u32 = 14;
 pub const OP_APP_OPEN: u32 = 15;
 
 /// Largest input a script may hand in (a stored DICOM object can be large,
-/// but only its head is read; the HL7 listener's own cap is 1 MiB).
+/// but only its head is read; the HL7 listener's own cap is 4 MiB).
 pub const MAX_INPUT: usize = 8 * 1024 * 1024;
 
 #[allow(dead_code)]
