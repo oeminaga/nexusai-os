@@ -783,7 +783,7 @@ impl SftpSession {
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "sftp_write",
                 crate::kernel::audit::AuditResult::Denied,
-                crate::kernel::crypto::crc32(oldpath.as_bytes()),
+                crate::kernel::audit_path::path_hash_if(false, &oldpath),
             );
             return Ok(encode_status(
                 request_id,
@@ -924,7 +924,7 @@ fn sftp_write_permitted(path: &str) -> bool {
             crate::kernel::audit::AuditAction::CapabilityDeny,
             "sftp_write",
             crate::kernel::audit::AuditResult::Denied,
-            crate::kernel::crypto::crc32(path.as_bytes()),
+            crate::kernel::audit_path::path_hash_if(false, path),
         );
     }
     ok
@@ -949,7 +949,7 @@ fn sftp_read_permitted(path: &str) -> bool {
             crate::kernel::audit::AuditAction::CapabilityDeny,
             "sftp_read",
             crate::kernel::audit::AuditResult::Denied,
-            crate::kernel::crypto::crc32(path.as_bytes()),
+            crate::kernel::audit_path::path_hash_if(false, path),
         );
     }
     ok
@@ -977,7 +977,7 @@ fn sftp_audit_mutation(path: &str, delete: bool) {
         },
         if delete { "sftp_delete" } else { "sftp_write" },
         crate::kernel::audit::AuditResult::Success,
-        crate::kernel::crypto::crc32(path.as_bytes()),
+        crate::kernel::audit_path::path_hash_if(false, path),
     );
 }
 

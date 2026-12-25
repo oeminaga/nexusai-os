@@ -2402,7 +2402,9 @@ fn run_background_job(kind: BackgroundJobKind, now_ticks: u64) -> bool {
             success
         }
         BackgroundJobKind::WeatherCache => {
-            let _ = super::weather::get_weather("default");
+            // The device's own request, also in the middle of a line about a
+            // patient (2026-12-24).
+            let _ = super::private_line::own_request(|| super::weather::get_weather("default"));
             WEATHER_UPDATE_COUNT.fetch_add(1, Ordering::AcqRel);
             LAST_WEATHER_UPDATE_TICK.store(now_ticks, Ordering::Release);
             true

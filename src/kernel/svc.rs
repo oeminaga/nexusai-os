@@ -149,6 +149,9 @@ pub fn service_pump(origin: PumpOrigin) {
     // Operator-connected sensor source (2026-11-30): same contract, one
     // atomic load when nothing is bound.
     crate::kernel::sensor_svc::tick();
+    // Counts of repeated refusals (2026-12-24): queues at most a few audit rows.
+    #[cfg(feature = "medical-remote")]
+    crate::kernel::med_app_svc::refusals_tick();
     // Bluetooth (2026-12-19): link supervision and the protocol's 30 s
     // timers must keep going through a long inference, so every origin
     // pumps it; one atomic load when the switch is off; the bond file is

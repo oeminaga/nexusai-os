@@ -8,6 +8,7 @@
 
 use super::hl7_msg::{Patient, PatientId, Txt};
 use super::ieee11073_obs::RECS_PER_AGENT;
+use super::med_app_svc::Unattended;
 use super::med_send::{DeviceId, Left, Mode, Reading, MAX_AGE_S};
 use crate::kernel::time_civil;
 use alloc::format;
@@ -46,6 +47,10 @@ pub enum NoPatient {
     NoName,
     OtherAuthority,
     Disagree,
+    /// An app named an id, a family name and a birth date that are not one
+    /// patient's (2026-12-24).  Which of them is wrong is never said: an app
+    /// could try until it fits.
+    OtherPerson,
     /// The server answered, but not in a way that can be read.  Not the same
     /// as "no such patient".
     Unreadable,
@@ -66,7 +71,33 @@ impl NoPatient {
             }
             Self::OtherAuthority => "this ID belongs to another issuer",
             Self::Disagree => "two records of this patient differ in birth date or sex",
+            Self::OtherPerson => {
+                "no patient has this ID, family name and birth date together in the hospital's record"
+            }
             Self::Unreadable => "the patient data received could not be read",
+        }
+    }
+
+    /// What an app hears that named an ID, a family name and a birth date
+    /// (2026-12-24).  `records` are the family names and birth dates of the
+    /// records with that ID.  "Deceased" or "discharged" is a fact about a
+    /// person: it is said only to a caller who had all three right.  A number
+    /// nobody has, or a record without a name, would say which part is wrong.
+    #[must_use]
+    pub fn for_claim(self, c: &Claim<'_>, records: &[(String, String)]) -> Self {
+        let known = !records.is_empty() && records.iter().all(|(f, b)| c.is_person(f, b));
+        match self {
+            Self::Several
+            | Self::Inactive
+            | Self::Deceased
+            | Self::Discharged
+            | Self::Disagree
+            | Self::Unreadable
+                if known =>
+            {
+                self
+            }
+            _ => Self::OtherPerson,
         }
     }
 }
@@ -362,6 +393,74 @@ pub fn agree(s: &Subject, list: &[Listed], authority: &str) -> Result<(), NoPati
     list_fits(s, &[authority, &s.authority, &s.authority_oid], list)
 }
 
+/// Whom an app means (2026-12-24).  A wrong number alone must not reach
+/// another patient, so there are three things to get wrong at once.
+#[derive(Clone, Copy)]
+pub struct Claim<'a> {
+    pub id: &'a str,
+    pub family: &'a str,
+    /// YYYY-MM-DD
+    pub birth: &'a str,
+}
+
+impl Claim<'_> {
+    /// Before a server is asked: a missing part, or a birth date in another
+    /// form, fits nobody.
+    #[must_use]
+    pub fn whole(&self) -> bool {
+        let digits: String = self.birth.chars().filter(|c| *c != '-').collect();
+        !self.id.is_empty()
+            && self.id.len() <= 128
+            && !self.id.chars().any(char::is_control)
+            && !matches!(self.family.trim(), "" | "\"\"")
+            && whole_day(&digits)
+            && self.birth == day(&digits)
+    }
+
+    /// A record with this family name and birth date (YYYYMMDD).  Letters are
+    /// compared without case, everything else as it is: `Muller` may be
+    /// another person than `Müller`.
+    #[must_use]
+    pub fn is_person(&self, family: &str, birth: &str) -> bool {
+        let small = |t: &str| t.trim().to_lowercase();
+        let family = small(family);
+        // Two blanks, or two delete marks, are equal and nobody's name.
+        !matches!(family.as_str(), "" | "\"\"")
+            && small(self.family) == family
+            && whole_day(birth)
+            && self.birth == day(birth)
+    }
+}
+
+/// The hospital's record says all three.
+pub fn claim_fits(c: &Claim<'_>, s: &Subject) -> Result<(), NoPatient> {
+    if !s.id.is_empty() && c.id == s.id && c.is_person(&s.family, &s.birth) {
+        Ok(())
+    } else {
+        Err(NoPatient::OtherPerson)
+    }
+}
+
+/// The family names and birth dates of all records with `id` of `authority`,
+/// for [`NoPatient::for_claim`]; what cannot be read is empty.
+#[must_use]
+pub fn persons(
+    id: &str,
+    authority: &str,
+    list: &[Listed],
+    looked_up: Option<&[Patient]>,
+) -> Vec<(String, String)> {
+    let known: Vec<&Patient> = match looked_up {
+        Some(found) => found.iter().collect(),
+        None => list.iter().map(|l| &l.patient).collect(),
+    };
+    known
+        .into_iter()
+        .filter(|p| issued(p, id, authority).is_some())
+        .map(|p| (said(&p.family).into(), birth_digits(p).into()))
+        .collect()
+}
+
 /// `Debug` that prints the named fields only: what is left out is patient
 /// data, and `{:?}` ends in logs and panic texts.
 macro_rules! debug_without_data {
@@ -380,8 +479,8 @@ debug_without_data! {
     Subject {}
     Listed { discharged }
     Offer { left }
-    Release { dest, mode, user }
-    Flow { dest, mode, user, stage }
+    Release { dest, mode, checked, app }
+    Flow { dest, mode, user, app, stage }
     SentValue {}
     Pending { n, dest, mode }
 }
@@ -411,12 +510,36 @@ pub struct Offer {
     pub left: Vec<(Left, usize)>,
 }
 
-/// What the clinician released: exactly what was shown.
+/// Who looked at the patient and the values before they went out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// The user who typed `yes`.
+    Clinician(u32),
+    /// The message has to say so, and is never final.
+    Nobody,
+}
+
+/// What a result says that nobody checked (HL7 NTE-3, FHIR `note`).
+pub const NOT_CHECKED: &str = "Sent automatically by a monitoring device; not checked by a person.";
+
+/// The app, or the agent, a send is made for (2026-12-24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct App {
+    /// `app_ids::audit_user`.
+    pub user: u32,
+    /// Covers its code, the right and the server; for the app's audit rows,
+    /// because the number of an app can be used again.
+    pub hash: u32,
+}
+
+/// What was released: exactly what was shown, or named by an app.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Release {
     pub dest: String,
     pub mode: Mode,
-    pub user: u32,
+    pub checked: Checked,
+    /// `None`: a clinician at the console.
+    pub app: Option<App>,
     pub subject: Subject,
     /// Tells the device apart in [`sent_values`]; never sent or shown.
     pub device_id: DeviceId,
@@ -446,7 +569,9 @@ enum Stage {
 pub struct Flow {
     dest: String,
     mode: Mode,
+    /// Who began it: the clinician, or the app itself.
     user: u32,
+    app: Option<App>,
     subject: Subject,
     /// Devices with something to send.  After the first answer only the
     /// chosen one, after the second only the chosen readings.
@@ -495,7 +620,9 @@ fn day(birth: &str) -> String {
     }
 }
 
-fn value(r: &Reading) -> String {
+/// The value with its unit, as every list shows it.
+#[must_use]
+pub fn value(r: &Reading) -> String {
     let one = |p: &super::med_send::Part| format!("{} {}", p.value, p.ucum);
     let all: Vec<String> = match r.parts.as_slice() {
         [p] => alloc::vec![one(p)],
@@ -516,7 +643,8 @@ fn time_is(r: &Reading) -> &'static str {
     }
 }
 
-fn why(l: Left) -> &'static str {
+#[must_use]
+pub fn why(l: Left) -> &'static str {
     match l {
         Left::Old => "older than 15 minutes",
         Left::Clock => "device time does not fit",
@@ -567,6 +695,36 @@ fn pick_many(line: &str, of: usize) -> Result<Vec<usize>, &'static str> {
     Ok(out)
 }
 
+/// A reading an app named cannot be sent: not offered now, another device's,
+/// or named twice.  Nothing was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotOffered;
+
+/// Why a set was not released.  Nothing was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotReleased {
+    /// The two minutes are over.
+    Late,
+    /// No reading was named yet.
+    NotNamed,
+    /// The proof belongs to another call, or the set to no app.
+    OtherCall,
+    /// The one who said yes is an app or the agent.
+    NotAPerson,
+}
+
+impl NotReleased {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Late => "no answer within 2 minutes",
+            Self::NotNamed => "no readings were named",
+            Self::OtherCall => "this call may not release the set",
+            Self::NotAPerson => "only a clinician may confirm the set",
+        }
+    }
+}
+
 fn over(why: &str) -> (Option<Flow>, Step) {
     (None, Step::Ended(format!("{why}; nothing was sent")))
 }
@@ -598,6 +756,7 @@ impl Flow {
             dest: dest.into(),
             mode,
             user,
+            app: None,
             subject,
             offers,
             stage: Stage::Device,
@@ -621,6 +780,10 @@ impl Flow {
     pub fn answer(mut self, line: &str, now_ms: u64) -> (Option<Flow>, Step) {
         if self.expired(now_ms) {
             return over("No answer within 2 minutes");
+        }
+        // A typed line would make the app the clinician who released it.
+        if self.app.is_some() {
+            return over(CANCELLED);
         }
         // A mistyped number is not a decision to stop, and is not told as one.
         if line.trim() == "cancel" {
@@ -657,7 +820,8 @@ impl Flow {
                     let release = Release {
                         dest: self.dest,
                         mode: self.mode,
-                        user: self.user,
+                        checked: Checked::Clinician(self.user),
+                        app: None,
                         subject: self.subject,
                         device_id: o.device,
                         label: o.label,
@@ -667,6 +831,174 @@ impl Flow {
                 }
                 _ => over(CANCELLED),
             },
+        }
+    }
+
+    /// A send of `app` for a patient who was looked up (2026-12-24).  It holds
+    /// no readings yet: [`Flow::named`] takes them from the store of that
+    /// moment.
+    #[must_use]
+    pub fn prepared(dest: &str, mode: Mode, app: App, subject: Subject, now_ms: u64) -> Self {
+        Self {
+            dest: dest.into(),
+            mode,
+            user: app.user,
+            app: Some(app),
+            subject,
+            offers: Vec::new(),
+            stage: Stage::Device,
+            offset_min: None,
+            start_unix: 0,
+            start_ms: now_ms,
+            deadline_ms: now_ms.saturating_add(ANSWER_MS),
+        }
+    }
+
+    /// Whom the audit rows of this set name besides the clinician.
+    #[must_use]
+    pub fn app(&self) -> Option<App> {
+        self.app
+    }
+
+    #[must_use]
+    pub fn dest(&self) -> &str {
+        &self.dest
+    }
+
+    /// Every chosen reading has the measuring device's own time.  `false`
+    /// while none is chosen.  For the agent's reasons (spec section 7a).
+    #[must_use]
+    pub fn all_stamped(&self) -> bool {
+        self.chosen()
+            .is_some_and(|o| o.readings.iter().all(|r| r.stamped))
+    }
+
+    /// The chosen device's label; empty while nothing is chosen.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        self.chosen().map_or("", |o| &o.label)
+    }
+
+    /// What the chosen device has besides and why it is not offered; empty
+    /// while nothing is chosen.
+    #[must_use]
+    pub fn left(&self) -> &[(Left, usize)] {
+        self.chosen().map_or(&[], |o| &o.left)
+    }
+
+    fn chosen(&self) -> Option<&Offer> {
+        match self.stage {
+            Stage::Confirm => self.offers.last(),
+            _ => None,
+        }
+    }
+
+    /// Choose the readings `numbers` of `device` ([`DeviceId::short`]) out of
+    /// `offers`, which are made now, at (Unix time, uptime).  A reading is
+    /// named by the first of its record numbers.  All of them or none: the
+    /// rest of a set nobody asked for must not go out.
+    pub fn named(
+        mut self,
+        offers: Vec<Offer>,
+        offset_min: Option<i16>,
+        (now_unix, now_ms): (u64, u64),
+        device: &str,
+        numbers: &[u64],
+    ) -> Result<Flow, NotOffered> {
+        let mut of = offers.into_iter().filter(|o| o.device.short() == device);
+        let (Some(mut offer), None) = (of.next(), of.next()) else {
+            return Err(NotOffered);
+        };
+        let first = |r: &Reading| r.numbers.first().copied();
+        let twice = |(i, n): (usize, &u64)| numbers.iter().skip(i + 1).any(|m| m == n);
+        if numbers.is_empty() || numbers.iter().enumerate().any(twice) {
+            return Err(NotOffered);
+        }
+        offer
+            .readings
+            .retain(|r| first(r).is_some_and(|n| numbers.contains(&n)));
+        if offer.readings.len() != numbers.len() {
+            return Err(NotOffered);
+        }
+        self.offers = alloc::vec![offer];
+        self.stage = Stage::Confirm;
+        self.offset_min = offset_min;
+        (self.start_unix, self.start_ms) = (now_unix, now_ms);
+        self.asked(now_ms);
+        Ok(self)
+    }
+
+    /// A question about this set is shown now: two minutes for its answer.
+    /// A set that is late already stays late.
+    pub fn asked(&mut self, now_ms: u64) {
+        if !self.expired(now_ms) {
+            self.deadline_ms = now_ms.saturating_add(ANSWER_MS);
+        }
+    }
+
+    /// The patient, the device and every value with its time, as the console
+    /// shows them before its last question ([`Flow::question`]).  Patient
+    /// data.  Empty while nothing was named.
+    #[must_use]
+    pub fn lines(&self, now_ms: u64) -> Vec<String> {
+        match self.stage {
+            Stage::Confirm => self.summary(now_ms),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Says when it is a test.
+    #[must_use]
+    pub fn question(&self) -> &'static str {
+        match self.mode {
+            Mode::Test => "This is a TEST. Type yes to send.",
+            Mode::Production => "Type yes to send.",
+        }
+    }
+
+    /// The clinician `user`, who has signed in, typed `yes` to what
+    /// [`Flow::lines`] gave.
+    pub fn confirmed(self, user: u32, now_ms: u64) -> Result<Release, NotReleased> {
+        // An audit row's numbers from 0x8000_0000 on are apps and the agent
+        // (2026-12-24): neither may stand there as the clinician.
+        if user >= 0x8000_0000 || self.app.is_some_and(|a| a.user == user) {
+            return Err(NotReleased::NotAPerson);
+        }
+        self.release(Checked::Clinician(user), now_ms)
+    }
+
+    /// Release the set without anybody's `yes`.  `pass` is the proof that an
+    /// Admin approved exactly this app for exactly this server.
+    pub fn unattended(self, pass: &Unattended, now_ms: u64) -> Result<Release, NotReleased> {
+        let of = App {
+            user: pass.user(),
+            hash: pass.hash(),
+        };
+        if self.app != Some(of) || self.dest != pass.server() {
+            return Err(NotReleased::OtherCall);
+        }
+        self.release(Checked::Nobody, now_ms)
+    }
+
+    fn release(mut self, checked: Checked, now_ms: u64) -> Result<Release, NotReleased> {
+        if self.expired(now_ms) {
+            return Err(NotReleased::Late);
+        }
+        if self.app.is_none() {
+            return Err(NotReleased::OtherCall);
+        }
+        match (self.stage, self.offers.pop()) {
+            (Stage::Confirm, Some(o)) => Ok(Release {
+                dest: self.dest,
+                mode: self.mode,
+                checked,
+                app: self.app,
+                subject: self.subject,
+                device_id: o.device,
+                label: o.label,
+                readings: o.readings,
+            }),
+            _ => Err(NotReleased::NotNamed),
         }
     }
 
@@ -755,6 +1087,12 @@ impl Flow {
     }
 
     fn ask_yes(&self, now_ms: u64) -> Vec<String> {
+        let mut out = self.summary(now_ms);
+        out.push(self.question().into());
+        out
+    }
+
+    fn summary(&self, now_ms: u64) -> Vec<String> {
         let s = &self.subject;
         let mut out = alloc::vec![format!(
             "Send to {} for {}, born {}, ID {},",
@@ -775,10 +1113,6 @@ impl Flow {
                 ));
             }
         }
-        out.push(match self.mode {
-            Mode::Test => "This is a TEST. Type yes to send.".into(),
-            Mode::Production => "Type yes to send.".into(),
-        });
         out
     }
 }
@@ -835,6 +1169,12 @@ pub fn sent_values(r: &Release) -> Vec<SentValue> {
         .collect()
 }
 
+/// The record numbers in a release.
+#[must_use]
+pub fn numbers(r: &Release) -> Vec<u64> {
+    r.readings.iter().flat_map(|x| x.numbers.clone()).collect()
+}
+
 /// A send whose outcome is not known, with the bytes a retry repeats.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pending {
@@ -848,6 +1188,8 @@ pub struct Pending {
     pub numbers: Vec<u64>,
     /// [`sent_values`] of the release.
     pub values: Vec<SentValue>,
+    /// Before a retry the clinician is told when nobody looked at the values.
+    pub checked: Checked,
 }
 
 #[derive(Debug)]
@@ -857,6 +1199,10 @@ pub struct Outbox {
     used: Vec<u64>,
     /// The stamped values of those, and until what uptime each is remembered.
     values: Vec<(SentValue, u64)>,
+    /// What is on its way right now, in test mode too ([`Outbox::begin`]).
+    flying: (Vec<u64>, Vec<SentValue>),
+    /// Every number in `used` that was forgotten is below this one.
+    forgotten: u64,
     /// Highest `n` ever kept.
     last_n: u32,
 }
@@ -874,6 +1220,8 @@ impl Outbox {
             pending: Vec::new(),
             used: Vec::new(),
             values: Vec::new(),
+            flying: (Vec::new(), Vec::new()),
+            forgotten: 0,
             last_n: 0,
         }
     }
@@ -893,10 +1241,29 @@ impl Outbox {
         self.last_n.saturating_add(1)
     }
 
+    /// Take the readings of `r` for one try, right before anything goes out;
+    /// [`Outbox::first`] gives them back.  `false`: another release sent one
+    /// of them since the list was made, or is sending it (2026-12-24, when an
+    /// app could release beside the console).
+    pub fn begin(&mut self, r: &Release) -> bool {
+        let (numbers, values) = (numbers(r), sent_values(r));
+        let taken = |n: &u64| *n < self.forgotten || self.used(*n) || self.flying.0.contains(n);
+        let known =
+            |v: &SentValue| self.values.iter().any(|(k, _)| k == v) || self.flying.1.contains(v);
+        if numbers.iter().any(taken) || values.iter().any(known) {
+            return false;
+        }
+        self.flying.0.extend(numbers);
+        self.flying.1.extend(values);
+        true
+    }
+
     /// The outcome of the first try, made at uptime `now_ms`.  A send that is
     /// settled later by a retry or [`Outbox::discard`] has been entered here.
     pub fn first(&mut self, p: Pending, o: &Outcome, now_ms: u64) {
         self.expire(now_ms);
+        self.flying.0.retain(|n| !p.numbers.contains(n));
+        self.flying.1.retain(|v| !p.values.contains(v));
         // A test uses nothing up: the readings still have to reach the EHR.
         if p.mode == Mode::Production && matches!(o, Outcome::Accepted | Outcome::Unknown) {
             for n in &p.numbers {
@@ -959,6 +1326,11 @@ impl Outbox {
     /// Records below `oldest_kept` are gone from the device's store (of all
     /// devices) and cannot be offered again; this keeps `used` bounded.
     pub fn forget_below(&mut self, oldest_kept: u64) {
+        // A release that was opened before may still hold one of them.
+        let gone = self.used.iter().filter(|n| **n < oldest_kept).max();
+        if let Some(n) = gone {
+            self.forgotten = self.forgotten.max(n.saturating_add(1));
+        }
         self.used.retain(|n| *n >= oldest_kept);
     }
 
@@ -1093,6 +1465,7 @@ mod tests {
                 NoName,
                 OtherAuthority,
                 Disagree,
+                OtherPerson,
                 Unreadable,
             ];
             // Never to be taken for "there is no such patient".
@@ -1674,7 +2047,8 @@ mod tests {
             Release {
                 dest: "ehr-main".into(),
                 mode: Mode::Production,
-                user: 7,
+                checked: Checked::Clinician(7),
+                app: None,
                 subject: who(),
                 device_id: oximeter().device,
                 label: "Oximeter-Room-4".into(),
@@ -2034,6 +2408,395 @@ mod tests {
         assert_eq!(r.subject, s);
     }
 
+    // ── A release from named readings (2026-12-24) ──────────────────────────
+
+    const APP: App = App {
+        user: 0x8000_0021,
+        hash: 5,
+    };
+
+    fn claim<'a>(id: &'a str, family: &'a str, birth: &'a str) -> Claim<'a> {
+        Claim { id, family, birth }
+    }
+
+    #[test]
+    fn three_things_must_fit() {
+        let of = |family: &str| Subject {
+            family: family.into(),
+            ..who()
+        };
+        let fits = |typed: &str, record: &str| {
+            claim_fits(&claim("12345", typed, "1980-01-01"), &of(record))
+        };
+        for (typed, record) in [
+            ("smith", "SMITH"),
+            ("SMITH", "smith"),
+            (" Smith ", "SMITH"),
+            ("müller", "MÜLLER"),
+            ("Smith-Jones", "SMITH-JONES"),
+            // The last letter has two small forms; the whole word decides.
+            ("Παππάς", "ΠΑΠΠΆΣ"),
+        ] {
+            assert_eq!(fits(typed, record), Ok(()), "{typed} {record}");
+        }
+        let no = Err(NoPatient::OtherPerson);
+        for (typed, record) in [
+            ("Smyth", "SMITH"),
+            ("Smith-Jones", "Smith"),
+            ("Smith", "Smith-Jones"),
+            ("Smith Jones", "Smith-Jones"),
+            ("müller", "MULLER"),
+            ("mueller", "MÜLLER"),
+            ("", "SMITH"),
+            ("SMITH", ""),
+            // Two blanks, or two of HL7's delete marks, are equal and nobody.
+            ("", ""),
+            (" ", " "),
+            ("\"\"", "\"\""),
+        ] {
+            assert_eq!(fits(typed, record), no, "{typed:?} {record:?}");
+        }
+        for birth in [
+            "1980-01-02",
+            "1980-01-01 ",
+            "19800101",
+            "1980-1-1",
+            "01.01.1980",
+            "",
+        ] {
+            assert_eq!(claim_fits(&claim("12345", "smith", birth), &who()), no);
+        }
+        for id in ["12346", "", " 12345", "012345"] {
+            assert_eq!(claim_fits(&claim(id, "smith", "1980-01-01"), &who()), no);
+        }
+        // Equal texts that are no day.
+        for birth in ["", "1980", "19801301"] {
+            let s = Subject {
+                birth: birth.into(),
+                ..who()
+            };
+            for typed in ["", "1980", "1980-13-01", "--"] {
+                assert_eq!(claim_fits(&claim("12345", "smith", typed), &s), no);
+            }
+        }
+    }
+
+    #[test]
+    fn half_a_claim_asks_no_server() {
+        assert!(claim("12345", "Smith", "1980-02-29").whole());
+        for (id, family, birth) in [
+            ("", "Smith", "1980-01-01"),
+            ("12345", " ", "1980-01-01"),
+            ("12345", "\"\"", "1980-01-01"),
+            ("12345", "Smith", ""),
+            ("12345", "Smith", "19800101"),
+            ("12345", "Smith", "1980-0101"),
+            ("12345", "Smith", "1981-02-29"),
+            ("12345", "Smith", "1980-01-01T00:00"),
+        ] {
+            assert!(!claim(id, family, birth).whole(), "{id} {family} {birth}");
+        }
+    }
+
+    /// An app hears the same whether the number, the name or the day is
+    /// wrong, or missing in the record; and an ID alone tells it nothing
+    /// about the person (2026-12-24).
+    #[test]
+    fn an_id_alone_tells_an_app_nothing_about_a_person() {
+        use NoPatient::*;
+        let r = |f: &str, b: &str| (String::from(f), String::from(b));
+        let c = claim("12345", "smith", "1980-01-01");
+        let states = [
+            Several, Inactive, Deceased, Discharged, Disagree, Unreadable,
+        ];
+        for e in states {
+            assert_eq!(e.for_claim(&c, &[r("SMITH", "19800101")]), e);
+            for other in [
+                &[][..],
+                &[r("Jones", "19800101")],
+                &[r("Smith", "19800102")],
+                &[r("Smith", "")],
+                &[r("Smith", "19800101"), r("Jones", "19800101")],
+            ] {
+                assert_eq!(e.for_claim(&c, other), OtherPerson, "{e:?}");
+            }
+        }
+        for e in [NotFound, OtherAuthority, NoBirth, NoName, OtherPerson] {
+            assert_eq!(e.for_claim(&c, &[r("Smith", "19800101")]), OtherPerson);
+        }
+    }
+
+    #[test]
+    fn a_death_is_told_only_with_the_right_name_and_day() {
+        let found = [pat(|p| p.dead = tx("Y"))];
+        let heard = |family, birth| {
+            let c = claim("12345", family, birth);
+            subject("12345", "HOSP", &[], Some(&found[..]))
+                .map(|_| ())
+                .map_err(|e| e.for_claim(&c, &persons("12345", "HOSP", &[], Some(&found[..]))))
+        };
+        assert_eq!(heard("Smith", "1980-01-01"), Err(NoPatient::Deceased));
+        assert_eq!(heard("Jones", "1980-01-01"), Err(NoPatient::OtherPerson));
+        assert_eq!(heard("Smith", "1980-01-02"), Err(NoPatient::OtherPerson));
+    }
+
+    fn prepared(mode: Mode) -> Flow {
+        Flow::prepared("ehr-main", mode, APP, who(), MS)
+    }
+
+    /// An id goes into a request to the hospital's server.
+    #[test]
+    fn an_id_that_is_no_id_fits_nobody() {
+        let long = "1".repeat(129);
+        for id in [&long, "123\n45", "\u{7f}1", "1\u{85}2"] {
+            assert!(!claim(id, "Smith", "1980-01-01").whole(), "{id:?}");
+        }
+        assert!(claim(&long[1..], "Smith", "1980-01-01").whole());
+    }
+
+    #[test]
+    fn an_app_is_never_the_clinician() {
+        let named = || name(&cuff().device, &[4]).unwrap();
+        for user in [APP.user, 0x8000_0000, 0x8000_0031, u32::MAX] {
+            let r = named().confirmed(user, MS);
+            assert_eq!(r.err(), Some(NotReleased::NotAPerson), "{user:#x}");
+        }
+        assert!(named().confirmed(0x7fff_ffff, MS).is_ok());
+        // Also when the app's number is a small one.
+        let app = App { user: 9, ..APP };
+        let f = Flow::prepared("ehr-main", Mode::Test, app, who(), MS);
+        let f = f.named(
+            alloc::vec![cuff()],
+            None,
+            (NOW, MS),
+            &cuff().device.short(),
+            &[4],
+        );
+        assert_eq!(
+            f.unwrap().confirmed(9, MS).err(),
+            Some(NotReleased::NotAPerson)
+        );
+    }
+
+    #[test]
+    fn a_named_flow_says_what_it_rests_on() {
+        assert_eq!(prepared(Mode::Test).dest(), "ehr-main");
+        assert!(!prepared(Mode::Test).all_stamped() && prepared(Mode::Test).left().is_empty());
+        for (o, stamped) in [(oximeter(), false), (cuff(), true)] {
+            let mut o = o;
+            o.left = alloc::vec![(Left::Old, 2)];
+            for r in &mut o.readings {
+                r.stamped = stamped;
+            }
+            let (id, n) = (o.device.short(), o.readings[0].numbers[0]);
+            let f = prepared(Mode::Test).named(alloc::vec![o], None, (NOW, MS), &id, &[n]);
+            let f = f.unwrap();
+            assert_eq!(f.all_stamped(), stamped);
+            assert_eq!(f.left(), [(Left::Old, 2)]);
+        }
+    }
+
+    fn name(device: &DeviceId, readings: &[u64]) -> Result<Flow, NotOffered> {
+        let store = alloc::vec![oximeter(), cuff()];
+        prepared(Mode::Production).named(store, Some(0), (NOW, MS), &device.short(), readings)
+    }
+
+    fn by_app(server: &str, app: App) -> Unattended {
+        Unattended::for_test(app.user, app.hash, server)
+    }
+
+    #[test]
+    fn named_readings_must_be_offered() {
+        let (ox, bp) = (oximeter().device, cuff().device);
+        for (device, readings) in [
+            (&ox, &[][..]),
+            (&ox, &[9]),
+            // One that is not there spoils the whole set.
+            (&ox, &[1, 9]),
+            (&ox, &[1, 1]),
+            // Another device's.
+            (&ox, &[4]),
+            (&ox, &[1, 4]),
+            (&bp, &[1]),
+            // The second number of a pressure names nothing.
+            (&bp, &[5]),
+            (&bp, &[4, 5]),
+        ] {
+            assert_eq!(name(device, readings).err(), Some(NotOffered));
+        }
+        for device in ["", "Oximeter-Room-4", &ox.short()[..11]] {
+            let f = prepared(Mode::Test);
+            let r = f.named(alloc::vec![oximeter()], None, (NOW, MS), device, &[1]);
+            assert_eq!(r.err(), Some(NotOffered), "{device:?}");
+        }
+        // Used or gone since: the store of this moment decides.
+        let mut now = oximeter();
+        now.readings.remove(0);
+        for store in [alloc::vec![now], Vec::new()] {
+            let f = prepared(Mode::Test);
+            let r = f.named(store, None, (NOW, MS), &ox.short(), &[1]);
+            assert_eq!(r.err(), Some(NotOffered));
+        }
+        assert!(name(&bp, &[4]).is_ok());
+    }
+
+    #[test]
+    fn what_is_shown_is_what_a_clinician_releases() {
+        let f = name(&oximeter().device, &[3, 1]).unwrap();
+        assert_eq!(
+            f.lines(MS),
+            [
+                "Send to ehr-main for SMITH, ANNA, born 1980-01-01, ID 12345,",
+                "from Oximeter-Room-4:",
+                "  SpO2 97.0 %   received 10:42",
+                "  pulse rate 72 /min   received 10:44",
+            ]
+        );
+        assert_eq!(f.question(), "Type yes to send.");
+        let r = f.confirmed(9, MS).unwrap();
+        let all = oximeter().readings;
+        assert_eq!(
+            r,
+            Release {
+                dest: "ehr-main".into(),
+                mode: Mode::Production,
+                checked: Checked::Clinician(9),
+                app: Some(APP),
+                subject: who(),
+                device_id: oximeter().device,
+                label: "Oximeter-Room-4".into(),
+                readings: alloc::vec![all[0].clone(), all[2].clone()],
+            }
+        );
+    }
+
+    #[test]
+    fn unattended_needs_the_proof_of_this_very_call() {
+        let named = || name(&cuff().device, &[4]).unwrap();
+        let r = named().unattended(&by_app("ehr-main", APP), MS).unwrap();
+        assert_eq!((r.checked, r.app), (Checked::Nobody, Some(APP)));
+        // Remembered exactly like a confirmed one.
+        let c = named().confirmed(9, MS).unwrap();
+        assert!(sent_values(&r) == sent_values(&c) && !sent_values(&r).is_empty());
+        assert_eq!(r.readings, c.readings);
+        for wrong in [
+            by_app("other", APP),
+            by_app("ehr-main", App { user: 1, ..APP }),
+            by_app("ehr-main", App { hash: 6, ..APP }),
+        ] {
+            let e = named().unattended(&wrong, MS).err();
+            assert_eq!(e, Some(NotReleased::OtherCall));
+        }
+    }
+
+    #[test]
+    fn late_or_unnamed_is_not_released() {
+        let proof = by_app("ehr-main", APP);
+        let named = || name(&oximeter().device, &[1]).unwrap();
+        let (last, late) = (MS + ANSWER_MS, MS + ANSWER_MS + 1);
+        assert!(named().confirmed(9, last).is_ok());
+        assert!(named().unattended(&proof, last).is_ok());
+        assert_eq!(named().confirmed(9, late).err(), Some(NotReleased::Late));
+        let r = named().unattended(&proof, late);
+        assert_eq!(r.err(), Some(NotReleased::Late));
+        // Each question has its own two minutes, but a late one stays late.
+        let mut f = named();
+        f.asked(last);
+        assert!(f.clone().confirmed(9, last + ANSWER_MS).is_ok());
+        f.asked(last + ANSWER_MS + 1);
+        let r = f.confirmed(9, last + ANSWER_MS + 1);
+        assert_eq!(r.err(), Some(NotReleased::Late));
+        // Naming readings does not revive one either.
+        let store = alloc::vec![oximeter()];
+        let f =
+            prepared(Mode::Test).named(store, None, (NOW, late), &oximeter().device.short(), &[1]);
+        assert_eq!(f.unwrap().confirmed(9, late).err(), Some(NotReleased::Late));
+        // Nothing was named.
+        let f = || prepared(Mode::Test);
+        assert!(f().lines(MS).is_empty());
+        assert_eq!(f().confirmed(9, MS).err(), Some(NotReleased::NotNamed));
+        let r = f().unattended(&proof, MS);
+        assert_eq!(r.err(), Some(NotReleased::NotNamed));
+        // The two ways of asking do not mix: a typed line never releases an
+        // app's set, which would name the app as the clinician.
+        for l in ["yes", "1"] {
+            assert!(ended(&named().answer(l, MS)), "{l}");
+        }
+        let (f, _) = begin(Mode::Production, alloc::vec![oximeter()], Some(0));
+        let (f, _) = say(say(f, "1").0, "1");
+        assert_eq!(f.confirmed(9, MS).err(), Some(NotReleased::OtherCall));
+    }
+
+    #[test]
+    fn a_named_flow_prints_no_patient_data() {
+        let f = name(&cuff().device, &[4]).unwrap();
+        let mut all = format!("{f:?}");
+        all += &format!("{:?}", f.confirmed(9, MS));
+        for secret in ["SMITH", "ANNA", "12345", "1980", "120"] {
+            assert!(!all.contains(secret), "{secret}: {all}");
+        }
+    }
+
+    /// Between the list and the release another send may have taken a reading,
+    /// or be under way with it.
+    #[test]
+    fn two_sends_never_share_a_reading() {
+        let make = |mode, o: Offer| Release {
+            dest: "ehr-main".into(),
+            mode,
+            checked: Checked::Nobody,
+            app: Some(APP),
+            subject: who(),
+            device_id: o.device,
+            label: o.label,
+            readings: o.readings,
+        };
+        let entry = |r: &Release| Pending {
+            values: sent_values(r),
+            numbers: numbers(r),
+            ..pending(1, r.mode, &[])
+        };
+        for mode in [Mode::Production, Mode::Test] {
+            for o in [oximeter(), cuff()] {
+                let (mut b, r) = (Outbox::new(), make(mode, o.clone()));
+                assert!(b.begin(&r));
+                assert!(!b.begin(&r), "under way");
+                // One of them is enough.
+                let mut one = r.clone();
+                one.readings.truncate(1);
+                assert!(!b.begin(&one));
+                b.first(entry(&r), &Outcome::NotSent, MS);
+                assert!(b.begin(&r), "free again");
+                b.first(entry(&r), &Outcome::Accepted, MS);
+                assert_eq!(b.begin(&r), mode == Mode::Test, "used up");
+            }
+        }
+        // Uploaded again under a new number.
+        let (mut b, r) = (Outbox::new(), make(Mode::Production, cuff()));
+        let mut again = r.clone();
+        again.readings[0].numbers = alloc::vec![40, 41];
+        assert!(b.begin(&r) && !b.begin(&again));
+        b.first(entry(&r), &Outcome::Unknown, MS);
+        assert!(!b.begin(&again));
+        // The store dropped the record while another release still held it.
+        let (mut b, r) = (Outbox::new(), make(Mode::Production, oximeter()));
+        assert!(b.begin(&r));
+        b.first(entry(&r), &Outcome::Accepted, MS);
+        b.forget_below(100);
+        assert!(!b.used(1) && !b.begin(&r));
+        let mut new = r.clone();
+        new.readings.truncate(1);
+        new.readings[0].numbers = alloc::vec![100];
+        assert!(b.begin(&new));
+        // A refused `begin` holds nothing back.
+        let mut b = Outbox::new();
+        assert!(b.begin(&new));
+        let mut both = r.clone();
+        both.readings[0].numbers = alloc::vec![100];
+        assert!(!b.begin(&both));
+        assert!(b.begin(&make(Mode::Test, oximeter())));
+    }
+
     // ── Outcomes ────────────────────────────────────────────────────────────
 
     fn pending(n: u32, mode: Mode, numbers: &[u64]) -> Pending {
@@ -2045,6 +2808,7 @@ mod tests {
             body: b"MSH".to_vec(),
             numbers: numbers.to_vec(),
             values: Vec::new(),
+            checked: Checked::Clinician(7),
         }
     }
 
@@ -2121,7 +2885,8 @@ mod tests {
             let r = Release {
                 dest: "ehr-main".into(),
                 mode,
-                user: 1,
+                checked: Checked::Clinician(1),
+                app: None,
                 subject: who(),
                 device_id: o.device,
                 label: o.label,

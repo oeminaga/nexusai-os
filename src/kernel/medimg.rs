@@ -1047,6 +1047,24 @@ pub fn with_image<R>(handle: i32, f: impl FnOnce(&MedicalImage) -> R) -> Option<
     })
 }
 
+/// Remove every image and overwrite its pixels (interpreter reset,
+/// 2026-12-24): handles are small numbers, so the next script could read an
+/// earlier one's images by trying them.
+pub fn registry_clear() {
+    IMAGE_REGISTRY.with_mut(|r| {
+        for i in 0..IMAGE_REGISTRY_SIZE {
+            if r.used[i] {
+                // SAFETY: used[i] == true guarantees the slot is initialised.
+                unsafe {
+                    r.images[i].assume_init_mut().data.zeroize();
+                    r.images[i].assume_init_drop();
+                }
+                r.used[i] = false;
+            }
+        }
+    });
+}
+
 /// Remove the image at `handle` from the registry, freeing the slot.
 /// `false` for an unknown handle.
 ///

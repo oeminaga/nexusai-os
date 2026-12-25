@@ -2,7 +2,6 @@
 # Format: <path> <OWNER-WORKSTREAM> <why it is not mounted yet>
 # Delete the line in the commit that mounts the file (tests/real_modules.rs pattern).
 src/kernel/uaccess.rs KERNEL needs vm::ProcessPageTable + arch shims; tests/kernel_unit_tests.rs:8747 is a hand mirror
-src/kernel/sandbox/manifest.rs AGENT depends on sandbox/mod.rs + crypto_backend
 src/kernel/ai_memory.rs AI depends on python.rs + security_config
 src/kernel/weather.rs NETSTK depends on cli.rs + virtio_input + metrics
 src/kernel/disk_crypto.rs EFS2 keystore is mountable since Task 9; mount with the EFS2 at-rest work

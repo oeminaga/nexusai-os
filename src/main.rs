@@ -3609,6 +3609,8 @@ pub extern "C" fn kmain() -> ! {
         // After the ops bundle set the sandbox trust anchor (SBX-001).
         kernel::wasm_app::boot_install_manifests();
     }
+    // Signed Python apps (2026-12-24), in every build.
+    kernel::app_identity::boot_install_manifests();
     // Example apps (2026-12-12, feature example-apps): after the app store
     // roots exist; writes only what is absent.
     #[cfg(feature = "example-apps")]
@@ -4162,6 +4164,11 @@ pub extern "C" fn kmain() -> ! {
     // Destinations for results (2026-12-23): the same rule, own files.
     #[cfg(feature = "medical-send")]
     if let Some(note) = kernel::med_send_svc::boot_restore() {
+        kernel::console_log::status_note(note);
+    }
+    // Approved apps (2026-12-24): a list that does not read approves nobody.
+    #[cfg(feature = "medical-remote")]
+    if let Some(note) = kernel::med_app_svc::boot_restore() {
         kernel::console_log::status_note(note);
     }
     boot_module_step(&mut uart, "nexusai: loading module config", 75);
@@ -5826,6 +5833,9 @@ pub extern "C" fn kmain() -> ! {
                 kernel::net::poll();
             }
         }
+        // No command runs here.  Not in `cli::poll()`: a wait of an SSH
+        // command calls that in the middle of its line (2026-12-24).
+        kernel::private_line::reset();
         kernel::cli::poll();
         {
             let now = arch::aarch64::counter_value();

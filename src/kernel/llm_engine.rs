@@ -657,6 +657,9 @@ pub enum EngineErrorCode {
     /// Require-resident policy refused a load that could not hold the
     /// whole pack in RAM (heap exhaustion or budget/2 < pack).
     PackNotResident = 14,
+    /// The operator's line names a patient, and this is not the patient turn
+    /// (`private_line`, 2026-12-24).
+    NamesPatient = 15,
 }
 
 impl EngineErrorCode {
@@ -677,6 +680,7 @@ impl EngineErrorCode {
             Self::TimedOut => "timed-out",
             Self::Cancelled => "cancelled",
             Self::PackNotResident => "pack-not-resident",
+            Self::NamesPatient => "names-a-patient",
         }
     }
 }
@@ -23338,7 +23342,7 @@ pub fn load_manifest_path_with_progress(
     // Audit each pack-load attempt with the manifest path's CRC32 as a stable
     // fingerprint (never the manifest body or any pack contents). Start record
     // is logged before the gate so even FeatureDisabled paths leave a trail.
-    let path_hash = crate::kernel::crypto::crc32(path.as_bytes());
+    let path_hash = crate::kernel::audit_path::path_hash(path);
     crate::kernel::audit::AUDIT_LOG.log(crate::kernel::audit::AuditEntry {
         timestamp: 0,
         user_id: u32::MAX,
@@ -24295,8 +24299,24 @@ where
 /// The running inference holds patient data (2026-12-23, `infer_private`).
 static INFER_PRIVATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The app that runs was given patient records (2026-12-24, `records.py`):
+/// what it hands to the model may hold them, whatever it says it is.
+static RECORDS_HELD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Set by `med_agent_svc` from an app's first answer to the end of its run.
+pub fn set_records_held(held: bool) {
+    RECORDS_HELD.store(held, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Then every inference is a private one, and no prompt may leave the device
+/// (`llm_remote`).
+pub fn records_held() -> bool {
+    RECORDS_HELD.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// No text, hash, cache or snapshot of this prompt.
 fn infer_is_private() -> bool {
-    INFER_PRIVATE.load(core::sync::atomic::Ordering::Relaxed)
+    INFER_PRIVATE.load(core::sync::atomic::Ordering::Relaxed) || records_held()
 }
 
 /// Inference over patient records (`med_agent_svc`): no text for the
@@ -24374,6 +24394,11 @@ where
     P: FnMut(usize) -> Result<(), EngineErrorCode>,
     T: FnMut(&[u8]),
 {
+    // Before a cache, a digest or the interaction log sees the prompt
+    // (2026-12-24).  An app that holds records runs private in any case.
+    if !infer_is_private() && crate::kernel::private_line::refuse() {
+        return Err(EngineErrorCode::NamesPatient);
+    }
     // Memory rate (2026-12-18): decode is bound by DRAM bytes per second,
     // and an open HDMI camera keeps its capture DMA writing every frame.
     // Stop it for the inference; the next camera read starts it again.

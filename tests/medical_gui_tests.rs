@@ -4648,6 +4648,33 @@ mod agent_access_tests {
         }
     }
 
+    /// 2026-12-24: who may use patient records is an Admin's decision, also
+    /// about the agent itself.
+    #[test]
+    fn agent_never_reaches_medical_app() {
+        for a in [
+            "app",
+            "app list",
+            "APP allow agent ask server=x",
+            "app reset",
+        ] {
+            assert_eq!(agent_access("medical", a), A::Never, "{a}");
+        }
+    }
+
+    /// 2026-12-24: the agent's own two forms, which its approval opens; the
+    /// second changes something outside the device and keeps the full tier of
+    /// a command nobody classified.
+    #[test]
+    fn the_agents_own_medical_forms() {
+        assert_eq!(agent_access("medical", "ask x patient=1"), A::Staged);
+        assert_eq!(
+            agent_access("medical", "send prepare patient=1"),
+            A::Unclassified
+        );
+        assert_eq!(agent_access("medical", "send prepared"), A::Never);
+    }
+
     /// 2026-12-23: a result reaches a patient's record only by a clinician.
     #[test]
     fn agent_never_reaches_medical_send() {

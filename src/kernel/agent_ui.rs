@@ -15,11 +15,11 @@ use crate::kernel::font;
 use alloc::string::String;
 
 // ARGB theme.
-const BG: u32 = 0xFF0F_1420;
-const PANEL: u32 = 0xFF1B_2436;
-const ACCENT: u32 = 0xFF4C_A0FF;
-const TEXT: u32 = 0xFFEA_EEF5;
-const HINT: u32 = 0xFF7C_879B;
+pub(crate) const BG: u32 = 0xFF0F_1420;
+pub(crate) const PANEL: u32 = 0xFF1B_2436;
+pub(crate) const ACCENT: u32 = 0xFF4C_A0FF;
+pub(crate) const TEXT: u32 = 0xFFEA_EEF5;
+pub(crate) const HINT: u32 = 0xFF7C_879B;
 
 // PC scancodes (Linux key codes from virtio_input).
 const KEY_ESC: u16 = 1;
@@ -133,7 +133,7 @@ fn now_ticks() -> u64 {
 /// `unicode_width::char_width` (CJK/wide chars occupy two cells) and every
 /// slice lands on a UTF-8 char boundary — the old byte-window logic could
 /// split a multi-byte codepoint at the wrap column and panic.
-fn for_each_wrapped<F: FnMut(&str)>(body: &str, cols: usize, mut f: F) {
+pub(crate) fn for_each_wrapped<F: FnMut(&str)>(body: &str, cols: usize, mut f: F) {
     let cols = cols.max(8);
     for raw in body.split('\n') {
         if raw.is_empty() {

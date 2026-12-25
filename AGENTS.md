@@ -1057,6 +1057,19 @@ Current release state: **release gate open**. See
     from the workspace), `make app-build|app-sign`, signer
     `tools/sign_sandbox_manifest.py`.  Guide `docs/development/rust-apps.md`;
     spec `docs/superpowers/specs/2026-11-04-wasm-rust-apps-design.md`.
+  - Signed Python apps (2026-12-24, QEMU-tested, board-untested): `app run
+    <name>` of `/sandbox/<name>/main.py` with `/opt/nxapps/<name>.py.nsmf`
+    gets an identity of its own with EXACTLY the manifest's rights (ids 32..63,
+    shared with Wasm apps and drivers).  Pure leaves `app_code.rs` (digest over
+    every `.py` / `.mpy` of the folder, 64 files, 2 MiB) and `app_ids.rs`, glue
+    `app_identity.rs`, `python.rs execute_app`.  Fail closed: a manifest that
+    does not fit refuses the start; none = the common identity as before, which
+    never holds `records-ask` (14), `results-send` (15) or `results-unattended`
+    (16).  A signed app starts in a FRESH interpreter, its memory is
+    overwritten at the end, and it imports only OS modules and its own signed
+    files.  Not covered by the signature: data files, `rag.load`, text given to
+    `exec`.  Signer `tools/py_app.py digest|sign`, `nxdev app push-py`.
+    `make test-app-identity`, `test-python-fresh`, `test-py-app` (host).
   - Rattle apps (2026-12-21, EXPERIMENTAL, QEMU-tested, board-untested): apps
     written in Anthropic's Rattle (research preview) run in the UNCHANGED Wasm
     sandbox.  Host only: `tools/rattle_app.py` (three sha256-pinned unofficial
@@ -1414,7 +1427,9 @@ Current release state: **release gate open**. See
     `fhir.remote_*` / `hl7.remote_patients` (`_medchan.proto` ops 9, 10).
     READ-ONLY by construction: keep it so - a write is a new owner decision.
     Off by default; Admin enters each server with a certificate or CA
-    SHA-256; agent-ORIGIN lines and scripts are always refused.  `tls_client::PeerPolicy` is the ONLY door to
+    SHA-256; the verb refuses agent-ORIGIN lines and scripts always (an approved
+    app or agent goes through `records` / `med_ask`, below); `fhir.remote_*` works
+    for any script a person started while the switch is on (`script_allowed`).  `tls_client::PeerPolicy` is the ONLY door to
     classical TLS 1.3 besides `ALLOW_CLASSICAL`; `dns::resolve_vouched`,
     `net::tcp_connect_vouched` and `https_request_to_peer` skip the outbound
     allow-list because the Admin's entry is the permission - no other caller.
@@ -1479,8 +1494,18 @@ Current release state: **release gate open**. See
     `make agent-records-bench-host GGUF=<file>` = the same code and three
     question sets with `llama-server`, about a minute: use it to compare
     prompts, then confirm in QEMU.
-    The general planner, agent-origin lines and
-    Python have NO access: never route a session through them.  The model runs
+    The general planner, workflows and unsigned Python have NO access to these
+    questions: never route a session through them.  A
+    signed app an Admin approved (2026-12-24, QEMU only, `import records`)
+    asks through `med_agent_svc::ask`, which takes a `med_app_svc::Counted`:
+    one question that names the patient by id or name AND birth date, one
+    server, no session.  The answer always carries the time of its record
+    (`with_times`): no list of time words is complete.  Another time, highest /
+    lowest, and orders or stays with any time = records and a note, no answer.
+    Every line of a turn has a kind (`med_agent::Shown`);
+    the console prints them all, an app gets them sorted, and a dropped model
+    sentence reaches neither.  The console text is held by
+    `tests/fixtures/med_agent/console.txt`.  `make test-app-records`.  The model runs
     through `llm_engine::infer_private` (no text, hash, prompt cache or prefix
     store; a new cache or log of prompts must ask `infer_is_private`, as the
     tokenizer's memo and word cache do), then
@@ -1506,10 +1531,10 @@ Current release state: **release gate open**. See
     `med_send_cli.rs`, check order and outcome text in the pure leaf
     `med_send_gate.rs`; connection code shared with `medical remote` in
     `med_link.rs`.  Source is the 11073 store only - never relay received
-    HL7 / DICOM / FHIR data, never monitor-screen values.  A person releases
+    HL7 / DICOM / FHIR data, never monitor-screen values.  With the verb a person releases
     every set (Clinician; Admin only configures), only the word `yes` sends,
     no automatic retry, and a send that may have arrived is never shown as
-    not sent.  Never agent, script or remote.  Own config, keys and client id
+    not sent.  The verb: never agent, script or remote.  Own config, keys and client id
     (reading permission is not sending permission; `medical remote` stays
     read-only).  Patient data only through `write_echo`, in no log.  Nobody
     but the clinical reviewer fills `review` in
@@ -1522,6 +1547,49 @@ Current release state: **release gate open**. See
     that is not UTF-8 stops the send; `utc-offset` is locked 35 minutes after
     a production send of stamped readings (double-filing guard).  Guide `docs/development/medical-send.md`,
     UCF `AC-018`, risk `R-045`, hazard `H-19`.
+    Apps send through `med_send_svc::app_send` only (2026-12-24, QEMU, test
+    mode, `import results`): gate, count, patient check, readings, then the
+    device's panel or the proof of an unattended approval, the gate again,
+    release.  Pure leaf `release_panel.rs` (what is shown when, what a key
+    does), glue `release_panel_ui.rs` (display 0 and the console, `write_echo`
+    only).  Patient and values are handed to the panel after a clinician
+    signed in, never before.  While it is open `vga::is_private()` is true: a
+    new reader of the screen's pixels must check it.  `make test-app-results`;
+    apps and agent end to end: `make test-app-medical`.
+    Approvals (2026-12-24, QEMU + host, board-untested; spec
+    `docs/superpowers/specs/2026-12-24-app-medical-access-design.md`): pure
+    leaf `med_app.rs`, glue `med_app_svc.rs`, verb `medical app
+    list|allow|remove|reset` (`med_app_cli.rs`; Admin, local console, never
+    agent, script or SSH), kernel-written `/etc/agentic/medical/apps.conf`.
+    Rights `ask`, `send`, `send-unattended`, each per app AND server, bound to
+    the code digest and the whole server entry.  `med_app_svc` checks the
+    approval, counts the call (60 asks / 30 sends an hour) and returns one proof
+    (`Counted`), which the engines take: never add a second way in.  Refusals of
+    a script go through `refusals.rs` (one row, then a count).  `ask` needs
+    no sign-in; `records.ask` prints nothing, the agent's answer and the release
+    panel show on the serial console (`write_echo`): say both where an Admin
+    reads it.  The gate
+    is asked again right before a send, so `remove` stops a running app.
+    `results-unattended` never includes `results-send`.
+    The agent is the reserved app name `agent`: pure leaf `med_ask.rs` (what a
+    typed line is, the parts of a send, `from_typed`, `justify`), glue
+    `med_ask_svc.rs`, `cli.rs patient_line` = local console, before history,
+    audit text, chat and planner, only while an approval exists.  One rule,
+    `med_ask::names_patient`, says that a line is about a patient (a
+    superset of what the look-up accepts; in doubt private; tables and a
+    systematic host test hold it).  A surname alone, a bare number and a value
+    from an earlier Python line are NOT recognised and go to chat - the guide
+    lists the limits, never claim more.  `private_line.rs` is on for the length
+    of such a line: inference, remote model, HTTPS and console log refuse or
+    withhold it.  A new command that hands text to a model or the network calls
+    `cli.rs keep_from_models` first (a host test lists the callers).  An
+    approvals file that cannot be read refuses such lines.  The model
+    never supplies patient, birth date, device or server: a plan step may only
+    carry values the operator typed, hears `answered` / `not answered`, and
+    always opens the panel.  Without a `yes` goes only an order typed as one
+    line, with `send-unattended`, when `med_ask::justify` finds no doubt.
+    Guide `docs/development/app-medical-access.md`, UCF `AC-019`, risk
+    `R-047`, hazard `H-20` (provisional, never sign it off).
     Access tokens on the FHIR patient routes (2026-12-23, `smart-on-fhir` +
     `mllp`; host + QEMU tested, tokens of a real Keycloak server on the host,
     board-untested): the device is the RESOURCE SERVER only - the hospital's
@@ -2563,6 +2631,23 @@ or link for a host target**, so testing is split into three layers:
                                  # change, agent refusal, restart; not in test-qemu-ci
    make test-smart-keycloak      # host, Docker: tokens of a real Keycloak server against the
                                  # device's token check; not in CI
+   make test-py-app              # host: signer and push plan of signed Python apps
+   make test-python-fresh        # `app run` of a signed app starts in a fresh interpreter;
+                                 # nothing of the prompt or the last app is left
+   make test-app-identity        # signed Python app: rights of its manifest and no others,
+                                 # changed / added / foreign code refused; not in test-qemu-ci
+   make test-app-records         # a signed, approved app asks about a patient (`import records`):
+                                 # answer with its records, wrong figure dropped, name alone and
+                                 # wrong server refused before any request, nothing in a log;
+                                 # scripted model replies, not in test-qemu-ci
+   make test-app-results         # a signed, approved app sends readings to an EHR (`import results`):
+                                 # the device's panel on console and keyboard, cancelled, wrong
+                                 # role, typed ahead, held Enter, approval taken back, unattended;
+                                 # test mode, not in test-qemu-ci
+   make test-app-medical         # apps and the agent, end to end (FHIR and HL7): one app asks and
+                                 # sends, panel over gui / NXUI windows and display 1, lost answer
+                                 # settled, agent per server and from a plan, no trace, two boots;
+                                 # scripted model, test mode, not in test-qemu-ci
    make test-medical-remote      # reading from a hospital's FHIR (SMART Backend Services) and HL7
                                  # (PDQ) servers: host servers check the proof and certificate, wrong
                                  # pin / other patient / agent refused, paging, Python, two boots;

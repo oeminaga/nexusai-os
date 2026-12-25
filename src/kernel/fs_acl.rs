@@ -17,7 +17,6 @@ use alloc::vec::Vec;
 use spin::Mutex;
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG, CHAIN_HASH_BYTES};
-use crate::kernel::crypto;
 use crate::kernel::fs;
 use crate::kernel::fs_write_policy::{self, Access, AclEntry};
 
@@ -33,14 +32,15 @@ const ACL_MAX_BYTES: usize = 16 * 1024;
 /// None = not loaded yet; first access loads from the FS.
 static TABLE: Mutex<Option<Vec<AclEntry>>> = Mutex::new(None);
 
-fn log_audit(action: AuditAction, result: AuditResult, bytes: &[u8]) {
+/// `what` holds the path of the entry.
+fn log_audit(action: AuditAction, result: AuditResult, what: &str) {
     AUDIT_LOG.log(AuditEntry {
         timestamp: 0,
         user_id: u32::MAX,
         action,
         resource: "fs_acl",
         result,
-        data_hash: crypto::crc32(bytes),
+        data_hash: crate::kernel::audit_path::path_hash(what),
         prev_entry_hash: [0u8; CHAIN_HASH_BYTES],
     });
 }
@@ -80,7 +80,7 @@ fn load_locked(table: &mut Vec<AclEntry>) {
                 log_audit(
                     AuditAction::ConfigChange,
                     AuditResult::Failure,
-                    alloc::format!("acl load: {skipped} malformed line(s) skipped").as_bytes(),
+                    &alloc::format!("acl load: {skipped} malformed line(s) skipped"),
                 );
             }
         }
@@ -227,11 +227,7 @@ fn persist(table: &[AclEntry]) -> Result<(), &'static str> {
 pub fn set(access: Access, prefix: &str) -> Result<(), &'static str> {
     let line = alloc::format!("{} {}", access.label(), prefix);
     let Some(entry) = fs_write_policy::parse_acl_line(&line) else {
-        log_audit(
-            AuditAction::ConfigChange,
-            AuditResult::Failure,
-            line.as_bytes(),
-        );
+        log_audit(AuditAction::ConfigChange, AuditResult::Failure, &line);
         return Err("invalid access level or prefix");
     };
     with_table_mut(|table| {
@@ -241,19 +237,11 @@ pub fn set(access: Access, prefix: &str) -> Result<(), &'static str> {
     let result = with_table(persist);
     match result {
         Ok(()) => {
-            log_audit(
-                AuditAction::ConfigChange,
-                AuditResult::Success,
-                line.as_bytes(),
-            );
+            log_audit(AuditAction::ConfigChange, AuditResult::Success, &line);
             Ok(())
         }
         Err(e) => {
-            log_audit(
-                AuditAction::ConfigChange,
-                AuditResult::Failure,
-                line.as_bytes(),
-            );
+            log_audit(AuditAction::ConfigChange, AuditResult::Failure, &line);
             Err(e)
         }
     }
@@ -272,10 +260,6 @@ pub fn remove(prefix: &str) -> Result<(), &'static str> {
         return Err("no operator entry for that prefix");
     }
     with_table(persist)?;
-    log_audit(
-        AuditAction::ConfigChange,
-        AuditResult::Success,
-        prefix.as_bytes(),
-    );
+    log_audit(AuditAction::ConfigChange, AuditResult::Success, prefix);
     Ok(())
 }

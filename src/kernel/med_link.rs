@@ -148,6 +148,13 @@ fn scalar<const N: usize>(ok: impl Fn(&[u8; N]) -> bool) -> Option<[u8; N]> {
     None
 }
 
+/// A line on the local console, in no log.
+pub fn tell(line: &str) {
+    let mut uart = crate::drivers::uart::Uart::new();
+    uart.write_echo(line.as_bytes());
+    uart.write_echo(b"\r\n");
+}
+
 /// A new pair of keys with its certificate; needs the clock.
 pub fn make_keys() -> Result<Keys, LinkFail> {
     let now = wallclock::now_unix_secs().ok_or(LinkFail::NoClock)?;
@@ -341,6 +348,7 @@ impl Link {
         *self.verdict.lock() = None;
         self.arrived = false;
         let got = self.http_once(to, path, method, headers, body);
+        keep_events();
         let accepted = matches!(*self.verdict.lock(), Some(Ok(())));
         self.arrived = match &got {
             Ok(_) => true,
@@ -457,6 +465,7 @@ impl Link {
             .ok_or_else(|| self.why(LinkFail::Connect))?;
         let got = self.mllp_on(slot, host, &frame);
         net::client_close(slot);
+        keep_events();
         got
     }
 
@@ -545,6 +554,7 @@ impl Link {
             .ok_or_else(|| self.why(LinkFail::Connect))?;
         let got = self.handshake_on(slot, host);
         net::client_close(slot);
+        keep_events();
         got
     }
 
@@ -592,6 +602,13 @@ impl Link {
             }
         }
     }
+}
+
+/// A connection adds about 18 events and the queue holds 64: one send lost up
+/// to 12 while an app ran (QEMU run, 2026-12-24).  As `med_send_svc::keep_rows`,
+/// every caller runs in the console dispatcher, where file writes are legal.
+fn keep_events() {
+    super::logging::flush_if_pressured();
 }
 
 /// `token_url` and `parse_token` give these three; `Answer` cannot come.

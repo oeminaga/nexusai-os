@@ -18,6 +18,8 @@
 //!  10 `REMOTE_HL7`     server, `k=v`s -> patients found on that server
 //!  11 `FHIR_KEPT`      `/fhir/<Type>[/<id>|?query]` -> the kept records as the
 //!                      FHIR endpoint gives them, numbers as text (2026-12-23)
+//!  12 `APP_ASK`        server, question -> the answer about one patient, what
+//!                      it rests on, or why there is none (2026-12-24)
 //!
 //! 1..5 are pure transforms of bytes the script already holds: no gate.
 //! 6, 7, 8 and 11 hand out PATIENT DATA other peers sent, so they take the script
@@ -25,7 +27,8 @@
 //! an agent-origin script, `Capability::MedStream`, and the operator's
 //! `medstream enable <listener>` switch) and write one audit row with the
 //! row count.  9 and 10 ask a hospital's server an Admin entered; their gate
-//! and audit are `med_remote_svc`'s.  Nothing here is logged or teed: values go to the script only.
+//! and audit are `med_remote_svc`'s.  12 to 15 are for signed apps an Admin approved
+//! (`med_app_svc::gate`).  Nothing here is logged or teed: values go to the script only.
 //!
 //! Replies 3..7 use the flat record format of `rec_fmt`.  A parse refusal is
 //! a single record `t=error` with a fixed reason; the shims raise `ValueError`
@@ -49,6 +52,10 @@ pub const OP_DICOM_KEPT: u32 = 8;
 pub const OP_REMOTE_FHIR: u32 = 9;
 pub const OP_REMOTE_HL7: u32 = 10;
 pub const OP_FHIR_KEPT: u32 = 11;
+pub const OP_APP_ASK: u32 = 12;
+pub const OP_APP_OFFERED: u32 = 13;
+pub const OP_APP_SEND: u32 = 14;
+pub const OP_APP_OPEN: u32 = 15;
 
 /// Largest input a script may hand in (a stored DICOM object can be large,
 /// but only its head is read; the HL7 listener's own cap is 1 MiB).
@@ -78,6 +85,10 @@ pub fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
         OP_REMOTE_FHIR => remote_fhir(data),
         OP_REMOTE_HL7 => remote_hl7(data),
         OP_FHIR_KEPT => fhir_kept(data),
+        OP_APP_ASK => app_ask(data),
+        OP_APP_OFFERED => app_offered(data),
+        OP_APP_SEND => app_send(data),
+        OP_APP_OPEN => app_open(),
         _ => Err(EINVAL),
     }
 }
@@ -159,6 +170,230 @@ fn remote_fhir(_: &[u8]) -> Result<Vec<u8>, i32> {
 
 #[cfg(not(feature = "medical-remote"))]
 fn remote_hl7(_: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
+}
+
+// ── A signed app's question about a patient (2026-12-24) ────────────────────
+
+#[cfg(feature = "medical-remote")]
+fn no_answer(kind: &str, reason: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    begin(&mut out, "none");
+    field(&mut out, "kind", kind);
+    field(&mut out, "reason", reason);
+    out
+}
+
+/// No reason below holds a word of the question or of a record: an app may
+/// print an exception.
+#[cfg(feature = "medical-remote")]
+fn app_ask(data: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::med_agent::By;
+    use super::med_agent_svc::{ask, Stopped};
+    use super::med_app::Right;
+    use super::med_app_svc::{count, explain, gate};
+    let words = remote_words(data)?;
+    let [server, question] = words.as_slice() else {
+        return Err(EINVAL);
+    };
+    let question = question.trim();
+    if question.is_empty() || question.chars().any(char::is_control) {
+        return Err(EINVAL);
+    }
+    let call = match gate(Right::Ask, server).and_then(count) {
+        Ok(c) => c,
+        Err(no) => return Ok(no_answer("not-allowed", &explain(no, Right::Ask, server))),
+    };
+    let mut uart = crate::drivers::uart::Uart::new();
+    let mut cancel = || super::cli::cooperative_busy_check_cancel(&mut uart);
+    let a = match ask(&call, question, &mut cancel) {
+        Ok(a) => a,
+        Err(Stopped::Cancelled) => return Ok(no_answer("cancelled", "")),
+        Err(Stopped::Unavailable(why)) => return Ok(no_answer("unavailable", &why)),
+    };
+    // All of it at once: a vector that grows leaves its old copies in freed
+    // memory.  `python.rs` zeroes this one after the script has its own.
+    let texts = [&a.answer, &a.patient].into_iter().flatten();
+    let room: usize = texts
+        .chain(&a.records)
+        .chain(&a.notes)
+        .map(|l| l.len() + 24)
+        .sum();
+    let mut out = Vec::with_capacity(room + 64);
+    begin(&mut out, "answer");
+    if let (Some(by), Some(text)) = (a.by, &a.answer) {
+        field(
+            &mut out,
+            "by",
+            match by {
+                By::Model => "model",
+                By::Device => "device",
+            },
+        );
+        field(&mut out, "text", text);
+    }
+    if let Some(p) = &a.patient {
+        field(&mut out, "patient", p);
+    }
+    for (kind, lines) in [("record", &a.records), ("note", &a.notes)] {
+        for l in lines {
+            begin(&mut out, kind);
+            field(&mut out, "text", l);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "medical-send")]
+fn no_send(kind: &str, reason: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    begin(&mut out, "none");
+    field(&mut out, "kind", kind);
+    field(&mut out, "reason", reason);
+    out
+}
+
+/// What could be sent now: values and device labels, no patient.
+#[cfg(feature = "medical-send")]
+fn app_offered(data: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::med_app_svc::{explain, gate_any_send};
+    use super::{med_send_flow as flow, med_send_svc as svc, time_civil};
+    let words = remote_words(data)?;
+    let [server] = words.as_slice() else {
+        return Err(EINVAL);
+    };
+    let pass = match gate_any_send(server) {
+        Ok(p) => p,
+        Err((no, right)) => return Ok(no_send("not-allowed", &explain(no, right, server))),
+    };
+    let offers = match svc::offered(&pass) {
+        Ok(o) => o,
+        Err(f) => return Ok(no_send("not-allowed", &svc::message(f))),
+    };
+    svc::offered_row(&pass);
+    let mut out = Vec::new();
+    for o in &offers {
+        begin(&mut out, "device");
+        field(&mut out, "device", &o.device.short());
+        field(&mut out, "label", &o.label);
+        for r in &o.readings {
+            let Some(n) = r.numbers.first().and_then(|n| i64::try_from(*n).ok()) else {
+                continue;
+            };
+            begin(&mut out, "reading");
+            field_num(&mut out, "n", n);
+            field(&mut out, "name", &r.name);
+            field(&mut out, "value", &flow::value(r));
+            field_bytes(&mut out, "at", &time_civil::iso8601_utc(r.at_unix));
+            field_num(&mut out, "stamped", i64::from(r.stamped));
+        }
+        for (why, n) in &o.left {
+            begin(&mut out, "left");
+            field(&mut out, "reason", flow::why(*why));
+            field_num(&mut out, "count", i64::try_from(*n).unwrap_or(i64::MAX));
+        }
+    }
+    Ok(out)
+}
+
+/// `why` holds the device's own words only: never a server's text, a name or
+/// a value.
+#[cfg(feature = "medical-send")]
+fn app_send(data: &[u8]) -> Result<Vec<u8>, i32> {
+    use super::med_app::Right;
+    use super::med_send_flow::{Claim, Outcome};
+    use super::med_send_svc::{app_send, AppSent, Pick};
+    let words = remote_words(data)?;
+    let [server, how, id, family, birth, device, numbers @ ..] = words.as_slice() else {
+        return Err(EINVAL);
+    };
+    let right = match *how {
+        "confirm" => Right::Send,
+        "unattended" => Right::Unattended,
+        _ => return Err(EINVAL),
+    };
+    let numbers: Result<Vec<u64>, _> = numbers.iter().map(|n| n.parse()).collect();
+    let numbers = numbers.map_err(|_| EINVAL)?;
+    let claim = Claim { id, family, birth };
+    let head = alloc::vec![
+        alloc::format!(
+            "The app {} wants to send results to {server}.",
+            super::med_app_svc::caller_name()
+        ),
+        "A clinician signs in to see the patient and the values.".into(),
+    ];
+    let sent = match app_send(
+        right,
+        server,
+        &claim,
+        device,
+        Pick::Numbers(&numbers),
+        head,
+        // Only looked at for the agent, which is no app.
+        super::med_ask::Came::PlanStep,
+    ) {
+        AppSent::Done(s) => s,
+        AppSent::NotAllowed(why) => return Ok(no_send("not-allowed", &why)),
+        AppSent::NotOffered => {
+            let why = super::med_send_gate::SendFail::NotOffered.as_str();
+            return Ok(no_send("not-offered", why));
+        }
+    };
+    let (word, why) = match &sent.outcome {
+        Outcome::Accepted => ("accepted", alloc::string::String::new()),
+        // The code is `AE`, `AR` or an HTTP status.
+        Outcome::Refused(code) => ("refused", alloc::format!("the server refused it ({code})")),
+        Outcome::NotSent => ("not-sent", sent.why.clone()),
+        Outcome::Unknown => (
+            "unknown",
+            alloc::format!(
+                "no clear answer; a clinician checks the EHR, then medical send retry|discard {}",
+                sent.n
+            ),
+        ),
+    };
+    let mut out = Vec::new();
+    begin(&mut out, "sent");
+    field(&mut out, "outcome", word);
+    field(&mut out, "reference", &sent.reference);
+    field(&mut out, "why", &why);
+    if sent.outcome == Outcome::Unknown {
+        field_num(&mut out, "n", i64::from(sent.n));
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "medical-send")]
+fn app_open() -> Result<Vec<u8>, i32> {
+    use super::med_app::Right;
+    use super::med_app_svc::{explain, gate_open_count};
+    if let Err(no) = gate_open_count() {
+        return Ok(no_send("not-allowed", &explain(no, Right::Send, "")));
+    }
+    let n = super::med_send_svc::unconfirmed();
+    let mut out = Vec::new();
+    begin(&mut out, "unconfirmed");
+    field_num(&mut out, "n", i64::try_from(n).unwrap_or(i64::MAX));
+    Ok(out)
+}
+
+#[cfg(not(feature = "medical-send"))]
+fn app_offered(_: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
+}
+
+#[cfg(not(feature = "medical-send"))]
+fn app_send(_: &[u8]) -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
+}
+
+#[cfg(not(feature = "medical-send"))]
+fn app_open() -> Result<Vec<u8>, i32> {
+    Err(ENODEV)
+}
+
+#[cfg(not(feature = "medical-remote"))]
+fn app_ask(_: &[u8]) -> Result<Vec<u8>, i32> {
     Err(ENODEV)
 }
 

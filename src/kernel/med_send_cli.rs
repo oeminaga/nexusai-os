@@ -66,7 +66,7 @@ fn show(uart: &mut Uart, line: &str) {
     uart.write_echo(b"\r\n");
 }
 
-fn refused(user: u32, why: &'static str) {
+pub(super) fn refused(user: u32, why: &'static str) {
     audit_log(user, AuditAction::MedStream, why, AuditResult::Denied, 0);
 }
 
@@ -196,12 +196,19 @@ fn take(step: Step, uart: &mut Uart) -> bool {
     }
 }
 
-fn tell(s: &Sent, retry: bool, uart: &mut Uart) {
+/// The outcome, on the wire only.
+pub(super) fn tell(s: &Sent, retry: bool, uart: &mut Uart) {
+    // The reference finds a patient's result in the EHR.
+    show(uart, &told(s, retry));
+}
+
+/// What became of a send, as one line for a person.
+pub(super) fn told(s: &Sent, retry: bool) -> String {
     let at = gate::clock(
         wallclock::now_unix_secs().unwrap_or(0),
         svc::conf().offset_min,
     );
-    let line = gate::told(Told {
+    gate::told(Told {
         dest: &s.dest,
         outcome: &s.outcome,
         why: &s.why,
@@ -210,9 +217,7 @@ fn tell(s: &Sent, retry: bool, uart: &mut Uart) {
         mode: s.mode,
         n: s.n,
         retry,
-    });
-    // The reference finds a patient's result in the EHR.
-    show(uart, &line);
+    })
 }
 
 fn ask_discard(n: &str, user: u32, uart: &mut Uart) -> bool {
@@ -280,6 +285,8 @@ pub fn idle(uart: &mut Uart, typing: bool, held: Option<&HeldAsk>) {
             let asked = *ASKED.lock();
             asked.map_or((Question::Results, None), |(q, ms)| (q, Some(ms)))
         }
+        HeldAsk::AppApproval => (Question::Approval, super::med_app_cli::open_until()),
+        HeldAsk::PatientPart => (Question::Results, super::med_ask_svc::open_until()),
         HeldAsk::SignIn { .. } => (Question::SignIn, None),
         _ => (Question::Other, None),
     });
@@ -289,7 +296,7 @@ pub fn idle(uart: &mut Uart, typing: bool, held: Option<&HeldAsk>) {
         uart.write_line("");
     }
     if let Some(text) = due.expired {
-        if matches!(question, Some((Question::SignIn, _))) {
+        if matches!(question, Some((Question::SignIn | Question::Approval, _))) {
             uart.write_line(text);
         } else {
             say(uart, text);
@@ -324,13 +331,9 @@ fn status(uart: &mut Uart) {
         &alloc::format!("{} result set(s) not confirmed", open.len()),
     );
     for o in &open {
-        uart.write_line(&alloc::format!(
-            "  {}  {} ({}), {} reading(s), {}",
-            o.n,
-            o.dest,
-            o.mode.as_str(),
-            o.readings,
-            gate::clock(o.at_unix, c.offset_min)
+        let at = gate::clock(o.at_unix, c.offset_min);
+        uart.write_line(&gate::open_line(
+            o.n, &o.dest, o.mode, o.readings, &at, o.checked,
         ));
     }
 }

@@ -62,6 +62,14 @@ pub struct Event {
     pub handler: String,
 }
 
+impl Event {
+    /// Overwrite the names before the memory is freed.
+    fn forget(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.id);
+        zeroize::Zeroize::zeroize(&mut self.handler);
+    }
+}
+
 struct Engine {
     app: App,
     native_draw: bool,
@@ -440,6 +448,73 @@ pub fn close(h: u32) {
     MONITOR_SURFACE.store(false, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// Close every window (interpreter reset, 2026-12-24): the scripts that held
+/// their handles are gone, and a window keeps what was typed into it.
+///
+/// Texts and pictures of the windows, the words of a drawing over a live
+/// picture and their rasterised bitmaps (one can be a patient's name) are
+/// overwritten before they are freed.  Not overwritten: the screen and the
+/// overlay plane's own buffers (switched off here, erased before the plane
+/// is shown again), and copies already freed.
+///
+/// `false` = a worker core still paints a drawing after 500 ms: its words
+/// are still in memory, ask again.
+pub fn close_all() -> bool {
+    let handles = ENGINES.lock().as_ref().map(Slots::handles);
+    for h in handles.unwrap_or_default() {
+        if let Some(e) = ENGINES.lock().as_mut().and_then(|s| s.get_mut(h)) {
+            e.app.forget_values();
+            for ev in &mut e.queue {
+                ev.forget();
+            }
+            if let Some((a, b, c)) = &mut e.usb.shown {
+                for t in [a, b, c] {
+                    zeroize::Zeroize::zeroize(t);
+                }
+            }
+        }
+        close(h);
+    }
+    live_camera_closed();
+    // Again, whatever the switch says: `live_keep_off` looks at it first.
+    forget_live_keep();
+    forget_words()
+}
+
+/// The words `layer_route` keeps besides the drawing shown (`layer_off`):
+/// the job of a worker core and the cache of rasterised texts.
+fn forget_words() -> bool {
+    use super::bg_job;
+    use zeroize::Zeroize;
+    let mut st = LAYER.lock();
+    if st.job.is_some() {
+        let hz = crate::arch::aarch64::counter_frequency_hz().max(1);
+        let start = crate::arch::aarch64::counter_value();
+        while !bg_job::poll_done_on(bg_job::SLOT_OVERLAY) {
+            if crate::arch::aarch64::counter_value().wrapping_sub(start) >= hz / 2 {
+                // The job and its bitmaps stay the worker's.
+                return false;
+            }
+            core::hint::spin_loop();
+        }
+        if let Some(mut job) = st.job.take() {
+            job.overlay.forget();
+            // Painted for nobody: that buffer is erased before its next use.
+            st.wipe[job.idx] = true;
+        }
+        st.job_dead = false;
+    }
+    drop(st);
+    // The worker let go of its bitmaps, so the cache is their only owner.
+    for ((mut text, ..), mut bmp) in core::mem::take(&mut WORD_CACHE.lock().items) {
+        text.zeroize();
+        if let Some(b) = alloc::sync::Arc::get_mut(&mut bmp) {
+            b.px.zeroize();
+        }
+    }
+    true
+}
+
 /// What one poll read: the inputs, and the state an idle doze compares
 /// against (`idle_wait` wakes as soon as the mouse differs from it or a key
 /// is pending).
@@ -530,9 +605,10 @@ fn run_action(e: &mut Engine, action: Action) {
         Action::Export => {
             let case = super::vitals::export_case_name();
             match super::vitals::export(0, &case) {
-                Ok(path) => {
-                    super::console_log::status_note(&alloc::format!("vitals: exported {path}"))
-                }
+                Ok(path) => super::console_log::status_note(&alloc::format!(
+                    "vitals: exported {}",
+                    super::private_line::shown(&path)
+                )),
                 Err(why) => e.queue.push_back(error_event(case, why)),
             }
         }
@@ -2114,12 +2190,15 @@ static LIVE_KEEP_ON: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 pub fn live_keep(inner: Rect, overlay: Option<&super::ui_overlay::Overlay>, cover: bool) {
     let f = crate::arch::aarch64::counter_frequency_hz();
     let until = crate::arch::aarch64::counter_value().wrapping_add(f * 150 / 1000);
-    *LIVE_KEEP.lock() = Some(LiveKeep {
+    let mut g = LIVE_KEEP.lock();
+    drop_live_keep(&mut g);
+    *g = Some(LiveKeep {
         inner,
         overlay: overlay.cloned(),
         cover,
         until,
     });
+    drop(g);
     LIVE_KEEP_ON.store(true, core::sync::atomic::Ordering::Release);
 }
 
@@ -2127,7 +2206,21 @@ pub fn live_keep(inner: Rect, overlay: Option<&super::ui_overlay::Overlay>, cove
 /// is gone.
 pub fn live_keep_off() {
     if LIVE_KEEP_ON.swap(false, core::sync::atomic::Ordering::AcqRel) {
-        *LIVE_KEEP.lock() = None;
+        forget_live_keep();
+    }
+}
+
+fn forget_live_keep() {
+    drop_live_keep(&mut LIVE_KEEP.lock());
+}
+
+/// The one way a kept picture ends: the words of its drawing (one can be a
+/// patient's name) are overwritten, also when the VM hook gives up or the
+/// next picture takes its place (2026-12-24).
+fn drop_live_keep(keep: &mut Option<LiveKeep>) {
+    LIVE_KEEP_ON.store(false, core::sync::atomic::Ordering::Release);
+    if let Some(mut o) = keep.take().and_then(|k| k.overlay) {
+        o.forget();
     }
 }
 
@@ -2151,8 +2244,7 @@ pub fn live_hook_frame() {
     };
     let stop = crate::arch::aarch64::counter_value() > k.until || !live_dma::direct();
     if stop {
-        *g = None;
-        LIVE_KEEP_ON.store(false, Ordering::Release);
+        drop_live_keep(&mut g);
         return;
     }
     let Some(slot) = camera::read_hdmi_slot_nowait() else {
@@ -2180,8 +2272,7 @@ pub fn live_hook_frame() {
     if shown {
         live_stats::drew(0, live_stats::us().saturating_sub(t0));
     } else {
-        *g = None;
-        LIVE_KEEP_ON.store(false, Ordering::Release);
+        drop_live_keep(&mut g);
     }
 }
 
@@ -2263,7 +2354,9 @@ static LAYER_REFUSED: core::sync::atomic::AtomicBool = core::sync::atomic::Atomi
 fn layer_off() {
     LAYER_REFUSED.store(false, core::sync::atomic::Ordering::Relaxed);
     let mut st = LAYER.lock();
-    st.shown = None;
+    if let Some((mut o, _)) = st.shown.take() {
+        o.forget();
+    }
     st.boxes = [Vec::new(), Vec::new()];
     st.wipe = [true, true];
     st.to_show = None;

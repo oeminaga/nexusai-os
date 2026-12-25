@@ -667,6 +667,41 @@ pub unsafe fn esim_delete_profile(index: usize) -> bool {
 
 // ── Network registration ─────────────────────────────────────────────────────
 
+/// The operator's access point name while a script's is in force
+/// (2026-12-24).
+static mut APN_BEFORE_SCRIPT: Option<([u8; 64], usize)> = None;
+
+/// [`set_apn`] for a script: undone by [`forget_script_apn`].
+///
+/// # Safety
+/// As for [`set_apn`].
+pub unsafe fn set_apn_by_script(apn: &str) {
+    // Safety: same statics contract as `set_apn`.
+    unsafe {
+        let before = (*core::ptr::addr_of!(APN_BEFORE_SCRIPT)).unwrap_or((APN, APN_LEN));
+        set_apn(apn);
+        APN_BEFORE_SCRIPT = Some(before);
+    }
+}
+
+/// Interpreter reset: the access point decides which network carries a later
+/// script's data.  The operator's name is put back; a data connection made
+/// since is closed, because it may run over the script's.  Only then: a
+/// connection a script opened over the operator's own access point stays.
+pub fn forget_script_apn() {
+    // Safety: same statics contract as `set_apn`.
+    unsafe {
+        let Some((apn, len)) = (*core::ptr::addr_of_mut!(APN_BEFORE_SCRIPT)).take() else {
+            return;
+        };
+        APN = apn;
+        APN_LEN = len;
+    }
+    if is_connected() {
+        disconnect();
+    }
+}
+
 /// Set the APN for PDP context activation.
 pub unsafe fn set_apn(apn: &str) {
     let bytes = apn.as_bytes();
@@ -674,6 +709,8 @@ pub unsafe fn set_apn(apn: &str) {
     // touched from the sequential console path; copy_len is bounded by
     // APN.len().
     unsafe {
+        // The operator's word replaces whatever a script had set.
+        APN_BEFORE_SCRIPT = None;
         let copy_len = bytes.len().min(APN.len());
         APN[..copy_len].copy_from_slice(&bytes[..copy_len]);
         APN_LEN = copy_len;

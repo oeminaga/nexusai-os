@@ -2073,8 +2073,10 @@ pub mod hw {
     /// Camera the un-indexed API (`state`, `read_frame_rgb`, `set_mode`,
     /// `camera` verbs, Python) talks to: 0 / 1, or `SEL_AUTO` = the only
     /// one present (camera 0 when both are).  RAM-only.
-    const SEL_AUTO: u8 = 0xFF;
-    static SEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(SEL_AUTO);
+    /// A script's choice lasts until the interpreter reset (2026-12-24).
+    const SEL_AUTO: usize = 0xFF;
+    static SEL: crate::kernel::script_marks::Choice =
+        crate::kernel::script_marks::Choice::new(SEL_AUTO);
 
     /// Is camera `k` claimed?
     pub fn present(k: usize) -> bool {
@@ -2082,25 +2084,41 @@ pub mod hw {
     }
     /// The camera the un-indexed API uses right now.
     pub fn current() -> Option<usize> {
-        let s = SEL.load(core::sync::atomic::Ordering::Relaxed) as usize;
+        let s = SEL.get();
         if s < CAMS && present(s) {
             return Some(s);
         }
         (0..CAMS).find(|&k| present(k))
     }
+    /// [`select`] for a script: undone by `forget_script_selection`.
+    pub fn select_by_script(k: Option<usize>) -> bool {
+        let ok = k.is_none_or(|k| k < CAMS);
+        if ok {
+            SEL.set_by_script(k.unwrap_or(SEL_AUTO));
+        }
+        ok
+    }
+
+    /// Interpreter reset: a later script must not read another camera than
+    /// the operator chose because an earlier one pinned it.
+    pub fn forget_script_selection() {
+        SEL.forget_script();
+    }
+
+    /// The operator took over the USB camera a script chose: the reset must
+    /// not switch the reads to another one.
+    pub fn keep_selection() {
+        SEL.keep();
+    }
+
     /// `Some(k)` pins the un-indexed API to camera `k`; `None` = automatic.
     pub fn select(k: Option<usize>) -> bool {
-        match k {
-            Some(k) if k >= CAMS => false,
-            Some(k) => {
-                SEL.store(k as u8, core::sync::atomic::Ordering::Relaxed);
-                true
-            }
-            None => {
-                SEL.store(SEL_AUTO, core::sync::atomic::Ordering::Relaxed);
-                true
-            }
+        // The operator's word replaces whatever a script had chosen.
+        let ok = k.is_none_or(|k| k < CAMS);
+        if ok {
+            SEL.set(k.unwrap_or(SEL_AUTO));
         }
+        ok
     }
     pub fn state_of(k: usize) -> Option<&'static UvcState> {
         if k < CAMS {
@@ -5000,6 +5018,11 @@ pub mod host_stub {
     pub fn select(_k: Option<usize>) -> bool {
         false
     }
+    pub fn select_by_script(_k: Option<usize>) -> bool {
+        false
+    }
+    pub fn forget_script_selection() {}
+    pub fn keep_selection() {}
     pub fn state_of(_k: usize) -> Option<&'static UvcState> {
         None
     }
@@ -5072,8 +5095,9 @@ pub mod host_stub {
 
 #[cfg(not(target_os = "none"))]
 pub use host_stub::{
-    camera_info_of, current, diag_snapshot_of, frame_ready_ticks, park_idle, parked_of, present,
-    print_controls, read_frame_rgb_of, select, state_of, xhci_state, CAMS,
+    camera_info_of, current, diag_snapshot_of, forget_script_selection, frame_ready_ticks,
+    keep_selection, park_idle, parked_of, present, print_controls, read_frame_rgb_of, select,
+    select_by_script, state_of, xhci_state, CAMS,
 };
 #[cfg(not(target_os = "none"))]
 pub use host_stub::{
@@ -5082,6 +5106,7 @@ pub use host_stub::{
 };
 #[cfg(target_os = "none")]
 pub use hw::{
-    camera_info_of, current, diag_snapshot_of, frame_ready_ticks, park_idle, parked_of, present,
-    print_controls, read_frame_rgb_of, select, state_of, xhci_state, CAMS,
+    camera_info_of, current, diag_snapshot_of, forget_script_selection, frame_ready_ticks,
+    keep_selection, park_idle, parked_of, present, print_controls, read_frame_rgb_of, select,
+    select_by_script, state_of, xhci_state, CAMS,
 };

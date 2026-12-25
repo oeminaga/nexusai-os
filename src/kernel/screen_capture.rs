@@ -21,6 +21,7 @@
 //! path.  The console session copy is taken AFTER `console_log`'s
 //! credential redaction, so it never holds more than `console.log` does.
 
+use super::private_line::{active, shown_if};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -56,6 +57,8 @@ pub const CONSOLE_PNG_MAX_LINES: usize = 500;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CaptureError {
     NoDisplay,
+    /// The device's own panel is on the screen (2026-12-24).
+    Private,
     TooWide,
     Busy,
     NotRunning,
@@ -69,6 +72,7 @@ impl CaptureError {
     pub fn describe(self) -> &'static str {
         match self {
             CaptureError::NoDisplay => "no display",
+            CaptureError::Private => "the screen shows a sign-in or patient data",
             CaptureError::TooWide => "display mode too wide",
             CaptureError::Busy => "already running",
             CaptureError::NotRunning => "not running",
@@ -139,6 +143,9 @@ impl FrameJob {
     }
 
     fn start(out: Vec<u8>) -> Result<FrameJob, CaptureError> {
+        if vga::is_private() {
+            return Err(CaptureError::Private);
+        }
         let st = vga::status();
         let (w, h) = (st.mode_width, st.mode_height);
         if w == 0 || h == 0 {
@@ -239,12 +246,17 @@ impl FrameJob {
 
 struct ShotJob {
     path: String,
+    private: bool,
     created: bool,
     frame: FrameJob,
 }
 
 struct RecJob {
     path: String,
+    /// Started by a line about a patient (2026-12-24): the job goes on after
+    /// it, and what it says then goes to the console log, so without the path
+    /// (`private_line::shown_if`).
+    private: bool,
     interval_ms: u64,
     start_ms: u64,
     next_ms: u64,
@@ -271,7 +283,7 @@ struct RecJob {
 impl RecJob {
     fn summary(&self, end_ms: u64) -> RecSummary {
         RecSummary {
-            path: self.path.clone(),
+            path: String::from(shown_if(self.private, &self.path)),
             frames: self.frames,
             skipped: self.skipped,
             bytes: self.bytes,
@@ -305,6 +317,7 @@ struct SrcJob {
 
 struct ConsoleRec {
     path: String,
+    private: bool,
     start_ms: u64,
     pending: String,
     lines: u32,
@@ -314,6 +327,7 @@ struct ConsoleRec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecSummary {
+    /// For the console: "(name withheld)" when a private line gave it.
     pub path: String,
     pub frames: u32,
     pub skipped: u32,
@@ -402,13 +416,13 @@ pub fn take_notice() -> Option<String> {
     }
 }
 
-fn audit_saved(path: &str) {
+fn audit_saved(private: bool, path: &str) {
     super::audit::audit_log(
         0,
         super::audit::AuditAction::DataWrite,
         "capture",
         super::audit::AuditResult::Success,
-        super::crypto::crc32(path.as_bytes()),
+        super::audit_path::path_hash_if(private, path),
     );
 }
 
@@ -472,6 +486,7 @@ pub fn shot_screen_start(path: &str) -> Result<(usize, usize), CaptureError> {
     super::fs::upsert_file_path(path, &[]).map_err(CaptureError::Fs)?;
     st.shot = Some(ShotJob {
         path: String::from(path),
+        private: active(),
         created: true,
         frame,
     });
@@ -509,11 +524,11 @@ pub fn shot_screen_blocking(path: &str) -> Result<(usize, usize, u64), CaptureEr
             super::audit::AuditAction::DataWrite,
             "capture",
             super::audit::AuditResult::Failure,
-            super::crypto::crc32(path.as_bytes()),
+            super::audit_path::path_hash(path),
         );
         return Err(e);
     }
-    audit_saved(path);
+    audit_saved(active(), path);
     Ok((frame.w, frame.h, bytes))
 }
 
@@ -521,9 +536,10 @@ pub fn shot_screen_blocking(path: &str) -> Result<(usize, usize, u64), CaptureEr
 #[must_use]
 pub fn shot_status() -> Option<(String, usize, usize)> {
     let st = STATE.try_lock()?;
-    st.shot
-        .as_ref()
-        .map(|j| (j.path.clone(), j.frame.row, j.frame.h))
+    st.shot.as_ref().map(|j| {
+        let path = String::from(shown_if(j.private, &j.path));
+        (path, j.frame.row, j.frame.h)
+    })
 }
 
 /// Start a screen recording; returns its path.
@@ -551,6 +567,7 @@ pub fn screen_start(rate: Rate, secs: Option<u32>, path: &str) -> Result<String,
     let now = now_ms();
     st.rec = Some(RecJob {
         path: String::from(path),
+        private: active(),
         interval_ms: 1000 / u64::from(fps),
         start_ms: now,
         next_ms: now,
@@ -581,7 +598,7 @@ pub fn screen_stop() -> Result<RecSummary, CaptureError> {
     }
     let end = now_ms();
     let _ = rec_close(&mut job, end);
-    audit_saved(&job.path);
+    audit_saved(job.private, &job.path);
     Ok(job.summary(end))
 }
 
@@ -603,6 +620,7 @@ pub fn console_start(path: &str) -> Result<String, CaptureError> {
     ensure_dir(path);
     st.console = Some(ConsoleRec {
         path: String::from(path),
+        private: active(),
         start_ms: now_ms(),
         pending: String::new(),
         lines: 0,
@@ -623,9 +641,9 @@ pub fn console_stop() -> Result<RecSummary, CaptureError> {
     let mut c = st.console.take().ok_or(CaptureError::NotRunning)?;
     CONSOLE_ON.store(false, Ordering::Release);
     console_flush(&mut c)?;
-    audit_saved(&c.path);
+    audit_saved(c.private, &c.path);
     Ok(RecSummary {
-        path: c.path,
+        path: String::from(shown_if(c.private, &c.path)),
         frames: c.lines,
         skipped: CONSOLE_DROPPED.load(Ordering::Relaxed),
         bytes: c.bytes,
@@ -718,7 +736,7 @@ pub fn save_console_text(path: &str, lines: usize) -> Result<u64, CaptureError> 
     let text = console_tail(lines);
     ensure_dir(path);
     super::fs::upsert_file_path(path, &text).map_err(CaptureError::Fs)?;
-    audit_saved(path);
+    audit_saved(active(), path);
     Ok(text.len() as u64)
 }
 
@@ -758,7 +776,7 @@ pub fn save_console_png(path: &str, lines: usize) -> Result<(usize, usize, u64),
     let png = png_enc::encode_rgb(w as u32, h as u32, &rgb).map_err(CaptureError::Png)?;
     ensure_dir(path);
     super::fs::upsert_file_path(path, &png).map_err(CaptureError::Fs)?;
-    audit_saved(path);
+    audit_saved(active(), path);
     Ok((w, h, png.len() as u64))
 }
 
@@ -785,6 +803,7 @@ pub fn source_start(fps: u16, secs: Option<u32>, path: &str) -> Result<String, C
     st.src = Some(SrcJob {
         rec: RecJob {
             path: String::from(path),
+            private: active(),
             interval_ms: 1000 / u64::from(fps),
             start_ms: now,
             next_ms: now,
@@ -829,9 +848,9 @@ pub fn source_stop() -> Result<RecSummary, CaptureError> {
         // and the chain sidecar covers only the complete frames.
     }
     src_write_chain(&job);
-    audit_saved(&job.rec.path);
+    audit_saved(job.rec.private, &job.rec.path);
     if job.overlay_created {
-        audit_saved(&job.overlay_path);
+        audit_saved(job.rec.private, &job.overlay_path);
     }
     Ok(job.rec.summary(now_ms()))
 }
@@ -848,9 +867,9 @@ fn src_stopped(job: &SrcJob, end_ms: u64, why: &str) {
         "rec source: stopped {}: {why}",
         job.rec.summary(end_ms).text()
     ));
-    audit_saved(&job.rec.path);
+    audit_saved(job.rec.private, &job.rec.path);
     if job.overlay_created {
-        audit_saved(&job.overlay_path);
+        audit_saved(job.rec.private, &job.overlay_path);
     }
 }
 
@@ -949,14 +968,14 @@ fn src_write_chain(job: &SrcJob) {
     let path = format!("{}.chain", job.rec.path);
     let text = screen_rec_fmt::chain_sidecar(job.chained, &job.chain_done);
     if super::fs::upsert_file_path(&path, text.as_bytes()).is_ok() {
-        audit_saved(&path);
+        audit_saved(job.rec.private, &path);
         // Signed only once the chain file is down: the `.sig` covers exactly
         // the bytes a reader finds in `.chain`.
         let sig_path = format!("{}.sig", job.rec.path);
         if super::fs::upsert_file_path(&sig_path, rec_key::sidecar(text.as_bytes()).as_bytes())
             .is_ok()
         {
-            audit_saved(&sig_path);
+            audit_saved(job.rec.private, &sig_path);
         }
     }
 }
@@ -1084,7 +1103,7 @@ fn rec_stopped(job: &RecJob, end_ms: u64, why: &str) {
         "rec screen: stopped {}: {why}",
         job.summary(end_ms).text()
     ));
-    audit_saved(&job.path);
+    audit_saved(job.private, &job.path);
 }
 
 fn rec_step(job: &mut RecJob, deadline: u64) -> Result<(), CaptureError> {
@@ -1131,6 +1150,11 @@ fn rec_step(job: &mut RecJob, deadline: u64) -> Result<(), CaptureError> {
 /// Advance background jobs.  Called from `svc::service_pump` for origins
 /// that are never inside an FS call (see module doc).
 pub fn tick() {
+    // A running job waits for the panel to go and goes on with the restored
+    // screen.
+    if vga::is_private() {
+        return;
+    }
     if IN_TICK.swap(true, Ordering::Acquire) {
         return;
     }
@@ -1150,19 +1174,20 @@ fn tick_inner() {
 
     if let Some(job) = st.shot.as_mut() {
         let path = job.path.clone();
+        let shown = shown_if(job.private, &path);
         let created = &mut job.created;
         let mut sink = |d: &[u8]| write_piece(&path, created, d);
         match job.frame.step(deadline, &mut sink) {
             Ok(false) => {}
             Ok(true) => {
                 let (w, h) = (job.frame.w, job.frame.h);
-                audit_saved(&path);
+                audit_saved(job.private, &path);
                 let size = super::fs::stat_path(&path).map_or(0, |(_, s)| s);
-                notice(format!("shot: saved {path} {w}x{h} {size} bytes"));
+                notice(format!("shot: saved {shown} {w}x{h} {size} bytes"));
                 st.shot = None;
             }
             Err(e) => {
-                notice(format!("shot: failed {path}: {}", e.describe()));
+                notice(format!("shot: failed {shown}: {}", e.describe()));
                 // Only a file this job created (or reserved) is removed —
                 // never an operator's existing file (final review).
                 if job.created {
@@ -1230,7 +1255,8 @@ fn tick_inner() {
     if let Some(c) = st.console.as_mut() {
         if c.pending.len() >= 4096 || (!c.pending.is_empty() && now % 1000 < 60) {
             if let Err(e) = console_flush(c) {
-                notice(format!("rec console: stopped {}: {}", c.path, e.describe()));
+                let path = shown_if(c.private, &c.path);
+                notice(format!("rec console: stopped {path}: {}", e.describe()));
                 CONSOLE_ON.store(false, Ordering::Release);
                 st.console = None;
             }

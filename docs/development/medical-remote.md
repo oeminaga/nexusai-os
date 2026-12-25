@@ -3,8 +3,9 @@
 The device can look records up on a hospital's own servers: FHIR R4 with
 SMART Backend Services sign-in, and HL7 v2 patient queries (IHE PDQ) over
 mutual TLS. It only reads. It is off until an administrator sets it up, and
-answers are not stored on the device. The agent can look records up only in a
-session that a clinician opens (see "Ask the agent").
+answers are not stored on the device. The agent looks records up in a session
+that a clinician opens (see "Ask the agent"), or with an approval of its own
+([medical access for apps and the agent](app-medical-access.md)).
 
 Tested in QEMU against the test servers of this repository (`make
 test-medical-remote`). Not yet run on a board or against a hospital's system.
@@ -190,7 +191,22 @@ being typed when the session ends is thrown away, never run as a command.
   freed is not cleared until it is used again.
 - **Turning it off.** `medical remote agent off --by <admin> ...`.
 
-The agent of ordinary chat, scripts and workflows has no access.
+Outside a session the agent has no access unless an Admin approved it:
+`medical app allow agent ask server=<name> --by ...`. It then takes questions
+about a patient at the ordinary prompt; which lines it recognises, and which go
+to the normal chat, is in [the guide](app-medical-access.md#the-agent).
+The Python look-ups above (`fhir.remote_search`, `hl7.remote_patients`) need no
+approval: while `medical remote` is on, an unsigned script that a person starts
+can use them. They refuse a script the agent started.
+
+## Questions from an app
+
+A signed app can ask the same kind of question with `import records`
+([reference](../python_api/records.md)). An Admin approves the app for one
+server first: `medical app allow <app> ask server=<name> --by ...`. An app has
+no session: every question names the patient by id, or by name and birth date.
+While a clinician's session is open, an app is refused. How to sign, approve
+and run one: [medical access for your app](app-medical-access.md).
 
 ## Reference ranges
 

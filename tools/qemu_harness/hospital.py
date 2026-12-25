@@ -49,6 +49,7 @@ SYS_LOINC = "http://loinc.org"
 SYS_MDC = "urn:iso:std:iso:11073:10101"
 SYS_UCUM = "http://unitsofmeasure.org"
 PANEL_PRESSURE = "85354-9"
+AUTOMATIC = "not checked by a person"
 
 
 # ── Certificates ────────────────────────────────────────────────────────────
@@ -130,7 +131,7 @@ def _quantity_fault(item, where):
     return None
 
 
-def entry_fault(entry):
+def entry_fault(entry, statuses=("final",)):
     """Why a transaction entry does not have the shape of spec section 7, or None.
     Raises on a malformed structure; the caller reports that too."""
     req, res = entry["request"], entry["resource"]
@@ -144,8 +145,11 @@ def entry_fault(entry):
         return f"ifNoneExist {req.get('ifNoneExist')!r} (encoded, version 4 UUID expected)"
     if token not in [f"{i.get('system')}|{i.get('value')}" for i in res.get("identifier", [])]:
         return "the resource does not carry the identifier of ifNoneExist"
-    if res.get("resourceType") != "Observation" or res.get("status") != "final":
+    if res.get("resourceType") != "Observation" or res.get("status") not in statuses:
         return f"{res.get('resourceType')} status {res.get('status')}"
+    # Nobody released it: the two marks belong together (spec section 6, 2026-12-24).
+    if (res["status"] == "preliminary") != any(AUTOMATIC in n.get("text", "") for n in res.get("note", [])):
+        return f"status {res['status']} does not fit its note"
     if not any(c.get("code") == "vital-signs" for cat in res.get("category", []) for c in cat.get("coding", [])):
         return "category is not vital-signs"
     if not re.fullmatch(r"Patient/[A-Za-z0-9.\-]{1,64}", res.get("subject", {}).get("reference", "")):
@@ -194,11 +198,13 @@ class Hospital:
         self.transaction = True
         # Sending
         self.identifier_results = {}  # "system|value" -> [Patient, ...]
+        self.statuses = ("final",)  # of a stored Observation; an unattended send is "preliminary"
         self.script = []        # one per transaction: "ok" (also when empty), "drop", or an HTTP status
         self.bundles = []       # raw bytes of every transaction body
         self.observations = []  # stored; numbers are Decimal, so "36.50" stays
         self._ids = {}          # identifier token -> location
         self.returned = set()   # "Patient/<id>" an identifier search has answered with
+        self.namesakes = []     # reading: further Patients a search by name (and birth date) finds
         # PDQ: patient ID -> [PID segment, ...]; [] = not found.  Unlisted IDs
         # behave as before: TESTPERSON is found, anything else is not.
         self.pdq = {}
@@ -284,6 +290,11 @@ class Hospital:
             return json.dumps(b)
         if url.path == "/fhir/r4/Patient" and q.get("family", [""])[0].upper() == "TESTPERSON":  # FHIR: any case
             return bundle([patient])
+        if url.path == "/fhir/r4/Patient" and "family" in q:
+            found = [r for r in self.namesakes if r["name"][0]["family"].upper() == q["family"][0].upper()
+                     and q.get("birthdate", [r["birthDate"]]) == [r["birthDate"]]]
+            if found:
+                return bundle(found)
         if url.path in ("/fhir/r4/Encounter", "/fhir/r4/ServiceRequest") and q.get("patient") == ["p1"]:
             subject = {"subject": {"reference": "Patient/p1"}}
             if url.path.endswith("Encounter"):
@@ -311,7 +322,7 @@ class Hospital:
             if doc.get("resourceType") != "Bundle" or doc.get("type") != "transaction" or not doc.get("entry"):
                 fault = "not a transaction Bundle with entries"
             else:
-                fault = next((f for f in map(entry_fault, doc["entry"]) if f), None)
+                fault = next((f for f in (entry_fault(e, self.statuses) for e in doc["entry"]) if f), None)
             if not fault:  # right shape, wrong patient: the fault that matters most
                 stray = [e["resource"]["subject"]["reference"] for e in doc["entry"]]
                 stray = [r for r in stray if r not in self.returned]

@@ -135,7 +135,10 @@ prints `console: stopped: <label>`. The same label is in
 A re-plan can add a state-changing step the operator never saw. When a step
 that changes state is new (not in a plan the operator already read), the loop
 prints `console: stopped: needs-operator` and asks `world: type yes to run
-this plan`. The run continues after a typed `yes`; any other line cancels it;
+this plan`. If the reason above the prompt does not show the command as it
+will run, a line `world: hold: in full: <command>` does. A plan with a step
+about a patient is not held while its output is captured (SSH, a pipe): it
+ends `needs-operator`, to be typed at the console. The run continues after a typed `yes`; any other line cancels it;
 an agent-origin `yes` is refused. A held-then-resumed run leaves TWO trace
 entries (the hold, then the end). With autonomy `full` nothing is held: the
 operator already gave the agent full autonomy. Risk R-042 in

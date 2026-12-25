@@ -159,7 +159,7 @@ def run(kernel, log, cpu_args):
             r".* boot=1 req=[1-9]\d*",
             stats), stats
         assert re.search(
-            r"log: io stores file=ok outages=0 held-bytes=0 backup=not-built collector=not-built",
+            r"log: io stores file=ok repairs=0 outages=0 held-bytes=0 backup=not-built collector=not-built",
             stats), stats
 
         everything = con.run("log io 200", timeout=120)

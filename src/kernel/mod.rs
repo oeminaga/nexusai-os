@@ -25,6 +25,7 @@ pub mod arabic;
 pub mod attestation;
 pub mod audio_out;
 pub mod audit;
+pub mod audit_path;
 pub mod audit_record;
 pub mod auth;
 pub mod autonomous;
@@ -403,6 +404,11 @@ pub unsafe extern "C" fn nexusai_memagent_register_region(
 #[no_mangle]
 pub unsafe extern "C" fn nexusai_memagent_set_activity(_code: u32) {}
 pub mod answer_policy;
+// The signed digest of a Python app's code (2026-12-24), pure.
+pub mod app_code;
+// A signed Python app and the script ids of apps and drivers (2026-12-24).
+pub mod app_identity;
+pub mod app_ids;
 pub mod block_dev;
 pub mod int8_sym_quant;
 #[cfg(feature = "medical-remote")]
@@ -411,6 +417,19 @@ pub mod lab_ref;
 pub mod med_agent;
 #[cfg(feature = "medical-remote")]
 pub mod med_agent_svc;
+/// Which signed app, and whether the agent, may use patient records at which
+/// hospital server (2026-12-24): rules, saved approvals + gate, console verb.
+#[cfg(feature = "medical-remote")]
+pub mod med_app;
+#[cfg(feature = "medical-remote")]
+pub mod med_app_cli;
+#[cfg(feature = "medical-remote")]
+pub mod med_app_svc;
+/// The agent in front of patient records and results (2026-12-24, pure).
+#[cfg(feature = "medical-remote")]
+pub mod med_ask;
+#[cfg(feature = "medical-remote")]
+pub mod med_ask_svc;
 pub mod med_chan;
 pub mod med_chan_svc;
 /// One connection to a hospital's server (2026-12-23): keys, TLS, MLLP, HTTPS,
@@ -483,6 +502,9 @@ pub mod ota_health;
 pub mod ota_probation;
 pub mod ota_required_mask;
 pub mod rec_fmt;
+/// Repeated refusals of a script as one audit row with a count (2026-12-24).
+#[cfg(feature = "medical-remote")]
+pub mod refusals;
 pub mod sensor_bind;
 pub mod sensor_profile;
 pub mod sensor_svc;
@@ -535,6 +557,7 @@ pub mod pointer_idle;
 pub mod power;
 /// PQC-4a (2026-10-11): FIPS 204 ML-DSA-65 verification for hybrid OTA signatures.
 pub mod pqc_sig;
+pub mod private_line;
 pub mod process;
 pub mod process_launch;
 pub mod prompt_cache;
@@ -554,6 +577,12 @@ pub mod rag_chunker;
 pub mod rag_kg;
 pub mod rbac;
 pub mod recovery_engine;
+/// What a clinician sees and types before an app's results are sent
+/// (2026-12-24), and its screen, keyboard and serial line.
+#[cfg(feature = "medical-send")]
+pub mod release_panel;
+#[cfg(feature = "medical-send")]
+pub mod release_panel_ui;
 pub mod render3d;
 pub mod repl_block;
 pub mod req_buf;
@@ -569,6 +598,8 @@ pub mod screensaver;
 /// Idle-screen screensaver policy (2026-12-06): pure leaf, glue is
 /// `screensaver::idle_tick`.
 pub mod screensaver_idle;
+/// Whose link, camera and theme an interpreter reset may touch (2026-12-24).
+pub mod script_marks;
 pub mod security;
 pub mod security_config;
 pub mod server_pin;
@@ -658,6 +689,7 @@ pub mod wallclock;
 pub mod weather;
 pub mod web_search;
 pub mod webhook;
+pub mod webhook_registry;
 pub mod wifi_svc;
 pub mod wifi_ux;
 pub mod wm;

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import os
 import pathlib
 import shlex
@@ -30,6 +32,7 @@ class FakeDevice:
         self.config = {}
         self.commands = []
         self.corrupt_reads = False
+        self.no_listing = False
 
     def run(self, argv, input=None, capture_output=False, check=False):
         assert capture_output and not check
@@ -43,7 +46,19 @@ class FakeDevice:
     def _result(self, stdout="", returncode=0):
         return self.nxdev.ProcessResult(returncode, stdout.encode(), b"")
 
+    def _list(self, line, folder):
+        """The lines OpenSSH's sftp prints for `ls -lan` of an absolute path."""
+        rest = {path[len(folder) + 1:] for path in self.files if path.startswith(folder + "/")}
+        out = f"sftp> {line}\n"
+        if not rest or self.no_listing:
+            return out + f'Can\'t ls: "{folder}" not found\n'
+        for name in sorted({".", ".."} | {path.split("/")[0] for path in rest}):
+            kind = "-rw-r--r--" if name in rest else "drwxr-xr-x"
+            out += f"{kind}    ? 0        0               9 Jan  1  1970 {folder}/{name}\n"
+        return out
+
     def _sftp(self, batch):
+        listing = ""
         try:
             for line in batch.decode().splitlines():
                 words = shlex.split(line)
@@ -57,9 +72,12 @@ class FakeDevice:
                     if self.corrupt_reads:
                         data += b"corrupt"
                     pathlib.Path(words[2]).write_bytes(data)
+                elif operation == "-ls":
+                    assert words[1] == "-lan"
+                    listing += self._list(line, words[2])
                 else:
                     return self._result("unknown operation", 1)
-            return self._result()
+            return self._result(listing)
         except (OSError, KeyError) as error:
             return self._result(str(error), 1)
 
@@ -194,6 +212,59 @@ def main() -> None:
                 raise AssertionError("symlinked tool upload was accepted")
             (tool / "link.py").unlink()
 
+        # 2026-12-24: a signed Python app = the folder + its manifest.
+        manifest = root / "any.nsmf"
+        manifest.write_bytes(b"NSMF" + bytes(3421))
+        device = FakeDevice(nxdev)
+        assert _invoke(nxdev, device, ["app", "push-py", "ward", str(tool), "--manifest", str(manifest)]) == 0
+        assert device.files["/sandbox/ward/main.py"] == b"print('hello')\n"
+        assert device.files["/sandbox/ward/nested/helper.py"] == b"VALUE = 6\n"
+        assert device.files["/opt/nxapps/ward.py.nsmf"] == manifest.read_bytes()
+        device = FakeDevice(nxdev)
+        assert _invoke(nxdev, device, ["app", "push-py", "ward", str(tool)]) == 0
+        assert sorted(device.files) == ["/sandbox/ward/main.py", "/sandbox/ward/nested/helper.py"]
+
+        # Code of an older version is not in the new manifest, so the device
+        # refuses the app: it is named, and nothing is deleted (2026-12-24).
+        def push(device, *arguments):
+            out = io.StringIO()
+            with contextlib.redirect_stderr(out):
+                code = _invoke(nxdev, device, ["app", *arguments])
+            return code, out.getvalue()
+
+        signed = ["push-py", "ward", str(tool), "--manifest", str(manifest)]
+        device = FakeDevice(nxdev)
+        assert push(device, *signed) == (0, "")
+        kept = {"/sandbox/ward/old.py": b"1", "/sandbox/ward/lib/.x/deep.mpy": b"2",
+                "/sandbox/ward/data.json": b"{}", "/sandbox/wards/other.py": b"3"}
+        device.files.update(kept)
+        code, text = push(device, *signed)
+        assert code == 3
+        assert "refused" in text
+        named = [line.strip() for line in text.splitlines() if line.startswith("  ")]
+        assert named == ["rm /sandbox/ward/lib/.x/deep.mpy", "rm /sandbox/ward/old.py"], text
+        assert all(device.files[path] == data for path, data in kept.items())
+        assert not any(command.startswith("rm") for command in device.commands)
+        # Pushed without one: the manifest on the device still decides.
+        code, text = push(device, "push-py", "ward", str(tool))
+        assert code == 0 and "  rm /opt/nxapps/ward.py.nsmf" in text, text
+        # With no manifest at all old code does no harm to the start.
+        del device.files["/opt/nxapps/ward.py.nsmf"]
+        code, text = push(device, "push-py", "ward", str(tool))
+        assert code == 0 and "  rm /sandbox/ward/old.py" in text and "refused" not in text, text
+        device.no_listing = True
+        code, text = push(device, *signed)
+        assert code == 0 and "could not be listed" in text, text
+        manifest.write_bytes(b"no manifest")
+        for bad in (("ward", str(tool / "nested"), None), ("ward", str(tool / "main.py"), None),
+                    ("Ward", str(tool), None), ("ward", str(tool), str(manifest))):
+            try:
+                nxdev.py_app_plan(*bad)
+            except nxdev.NxdevError:
+                pass
+            else:
+                raise AssertionError(f"accepted {bad}")
+
         device = FakeDevice(nxdev)
         assert _invoke(nxdev, device, ["tool", "push", "demo", str(tool), "--run"]) == 0
         assert device.files["/sandbox/demo/main.py"] == b"print('hello')\n"
@@ -208,6 +279,11 @@ def main() -> None:
             ["app", "push", "hello", str(wasm), "--run", "--", "--exit", "7"],
         ) == 7
         assert device.files["/opt/nxapps/hello.wasm"] == wasm.read_bytes()
+        code, text = push(device, "push", "hello", str(wasm))
+        assert (code, text) == (0, "")
+        device.files["/opt/nxapps/hello.nsmf"] = b"of the version before"
+        code, text = push(device, "push", "hello", str(wasm))
+        assert code == 0 and "  rm /opt/nxapps/hello.nsmf" in text, text
         assert _invoke(nxdev, device, ["app", "run", "hello", "--", "--trap"]) == 1
         assert _invoke(nxdev, device, ["app", "run", "hello"]) == 0
         assert _invoke(nxdev, device, ["app", "list"]) == 0

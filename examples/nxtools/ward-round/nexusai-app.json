@@ -1,0 +1,11 @@
+{
+  "name": "ward-round",
+  "task": "ask the hospital's records for a patient's last potassium and send the readings of a connected device to the same patient after a clinician confirmed them",
+  "template": "",
+  "libraries": [
+    "ui",
+    "records",
+    "results"
+  ],
+  "skills": []
+}

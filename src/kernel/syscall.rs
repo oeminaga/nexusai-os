@@ -397,7 +397,7 @@ fn enforce_el0_fs_acl(syscall_nr: u64, regs: &SavedRegisters) -> bool {
             action: crate::kernel::audit::AuditAction::CapabilityDeny,
             resource: "el0_fs_acl",
             result: crate::kernel::audit::AuditResult::Denied,
-            data_hash: crate::kernel::crypto::crc32(path.as_bytes()),
+            data_hash: crate::kernel::audit_path::path_hash(path),
             prev_entry_hash: [0u8; 32],
         });
     }

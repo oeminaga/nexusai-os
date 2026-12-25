@@ -72,6 +72,11 @@ Rules:
   of raising; the module's page says which.
 - Put no password, API key or real patient data in the source. Sample content
   is a placeholder and must read as one.
+- Patient records in a Python app (`import records`) and sending readings to an
+  EHR (`import results`) need a signed app and an Admin's approval per server;
+  follow `docs/development/app-medical-access.md`. Show `notes` and `records`
+  beside the answer, never print patient data, never send again after
+  `"unknown"`. Do not add `results-unattended` unless the user asks for it.
 - An app cannot give itself a permission, start the detector or enable a
   medical listener. Those are the operator's actions on the device.
 

@@ -7169,6 +7169,196 @@ fn hold_send_question(uart: &mut drivers::uart::Uart, state: &mut CliState) {
     state.held_ask = Some(kernel::console_predicates::HeldAsk::SendResults);
 }
 
+/// `medical app` has shown what sending without a clinician means: the next
+/// typed line is the Admin's answer (2026-12-24).  Discards first, as
+/// [`hold_send_question`].
+#[cfg(feature = "medical-remote")]
+fn hold_app_question(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    discard_typed_input(uart, state).fill(0);
+    state.held_ask = Some(kernel::console_predicates::HeldAsk::AppApproval);
+}
+
+/// The agent asks for a part of the patient, the device or the server of a
+/// send (2026-12-24).  Discards first, as [`hold_send_question`].
+#[cfg(feature = "medical-send")]
+fn hold_patient_question(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    discard_typed_input(uart, state).fill(0);
+    state.held_ask = Some(kernel::console_predicates::HeldAsk::PatientPart);
+}
+
+/// Would the console run this line as the command it begins with?  Many names
+/// of commands also begin a sentence ("Status of patient 12345?", "write the
+/// last potassium of ...", review 2026-12-24), and a line about a patient must
+/// not get past the agent's rule for that.
+#[cfg(feature = "medical-remote")]
+fn runs_as_command(line: &[u8]) -> bool {
+    let line = trim_spaces(line);
+    let (name, args) = split_once_space(line);
+    if console_script_shorthand(name) {
+        return true;
+    }
+    if !is_known_command_name(name) || should_route_known_command_to_chat(name, args, line) {
+        return false;
+    }
+    kernel::console_predicates::args_of_a_command(name, args)
+}
+
+/// The one rule for a line that names a patient (`med_ask::names_patient`)
+/// while the agent may have to do with patients: no history, no hash, no
+/// text capture, no chat, planner or remote model (2026-12-24).  From every
+/// origin.  A real command still runs.
+fn is_about_a_patient(line: &[u8]) -> bool {
+    kernel::audit_path::is_private(line)
+}
+
+/// The length of a line that may name a patient (`private_line`).  At its end
+/// the operator reads why, when a way out of the device refused and the
+/// command did not say it.
+struct PrivateLine(kernel::private_line::Scope);
+
+fn private_line(line: &[u8]) -> PrivateLine {
+    PrivateLine(kernel::private_line::enter(is_about_a_patient(line)))
+}
+
+impl Drop for PrivateLine {
+    fn drop(&mut self) {
+        if self.0.untold() {
+            drivers::uart::Uart::new().write_line(kernel::private_line::REFUSAL);
+        }
+        let n = self.0.withheld();
+        if n > 0 {
+            kernel::console_log::tee_line(&alloc::format!(
+                "{} ({n} lines)",
+                kernel::private_line::WITHHELD_NOTE
+            ));
+        }
+    }
+}
+
+/// `true`: this text names a patient and goes to no model and no server, local
+/// or remote; the operator was told how to ask.  First in every command that
+/// hands text on, before it is mixed into a prompt (2026-12-24; a host test
+/// lists the callers of a model).
+fn keep_from_models(text: &[u8], uart: &mut drivers::uart::Uart) -> bool {
+    if !is_about_a_patient(text) {
+        return false;
+    }
+    kernel::private_line::told();
+    mark_command_failed();
+    uart.write_line(kernel::private_line::REFUSAL);
+    true
+}
+
+/// How the records of a plan keep a step: one about a patient without its
+/// values, told from another by a number (2026-12-24).
+fn step_kept(cmd: &str) -> alloc::string::String {
+    #[cfg(feature = "medical-remote")]
+    return kernel::med_ask_svc::step_kept(cmd);
+    #[cfg(not(feature = "medical-remote"))]
+    cmd.into()
+}
+
+/// May this step of a plan say something about a patient, or bring it back?
+/// Judged for each step: the line that started the plan can name nobody
+/// (2026-12-24).
+fn step_is_private(cmd: &str) -> bool {
+    #[cfg(feature = "medical-remote")]
+    if kernel::med_ask::is_step(cmd) {
+        return true;
+    }
+    is_about_a_patient(cmd.as_bytes())
+}
+
+/// The scope of a plan, from its banner to its last line: one step about a
+/// patient, as written or as it runs, keeps all of it out of the log (the
+/// repair notes and the question before a `yes` repeat arguments).  Not over a
+/// call of a model, which would be refused (2026-12-24).
+fn private_plan(manifest: &kernel::taskgraph::DagManifest) -> PrivateLine {
+    let private = manifest
+        .steps
+        .iter()
+        .any(|s| step_is_private(&s.cmd) || step_is_private(&step_as_run(&s.cmd)));
+    PrivateLine(kernel::private_line::enter_plan(private))
+}
+
+/// A private step in a record: its verb, without its arguments.
+fn step_hidden(cmd: &str) -> alloc::string::String {
+    #[cfg(feature = "medical-remote")]
+    return kernel::med_ask::step_hidden(cmd);
+    // Without it no line and no step is private.
+    #[cfg(not(feature = "medical-remote"))]
+    cmd.into()
+}
+
+/// The agent has an approval, and the chat may go to a remote model: a line
+/// with only a patient's name is no private one (2026-12-24).
+fn warn_names_go_out(uart: &mut drivers::uart::Uart) {
+    #[cfg(feature = "medical-remote")]
+    if console_remote_chat_enabled() && kernel::med_app_cli::agent_is_approved() {
+        uart.write_line(kernel::med_app_cli::NAME_GOES_OUT);
+    }
+    #[cfg(not(feature = "medical-remote"))]
+    let _ = uart;
+}
+
+/// A typed line about a patient's records, or an order to send readings, when
+/// an Admin approved the agent for it (2026-12-24, `med_ask_svc`): worked on
+/// here, before history, audit text, chat and planner see it.  `false`: an
+/// ordinary line, and nothing happened.
+#[cfg(feature = "medical-remote")]
+fn patient_line(uart: &mut drivers::uart::Uart, state: &mut CliState) -> bool {
+    use kernel::med_ask_svc::{self as agent, End};
+    let taken = {
+        let line = &state.line[..state.len];
+        if !state.local_console
+            || runs_as_command(line)
+            || kernel::med_agent_svc::takes_lines()
+            || kernel::python::script_origin_is_agent()
+            || line_is_private_reply(state)
+            || kernel::console_predicates::line_carries_credential(line)
+        {
+            return false;
+        }
+        let Ok(text) = core::str::from_utf8(line) else {
+            return false;
+        };
+        match agent::wants(text) {
+            None => return false,
+            Some(w) => (
+                zeroize::Zeroizing::new(alloc::string::String::from(text)),
+                w,
+            ),
+        }
+    };
+    let (line, wanted) = taken;
+    state.line.fill(0);
+    state.clear_active_line();
+    // The line answers no other question that was open.
+    state.held_ask = None;
+    state.spell_pending = None;
+    state.gui_unclear_pending = None;
+    if state.world_pending.take().is_some() {
+        uart.write_line("world: held plan cancelled");
+    }
+    let _busy = CliBusyGuard::enter();
+    // The rows every typed line has, without a word of it.
+    let _request = kernel::interaction_svc::request_scope();
+    crate::kernel::audit::audit_log(
+        state.audit_principal,
+        crate::kernel::audit::AuditAction::ConsoleCommand,
+        crate::kernel::audit::resources::CONSOLE,
+        crate::kernel::audit::AuditResult::Success,
+        0,
+    );
+    kernel::interaction_svc::console_command("medical", state.audit_principal, 0);
+    let _typed = agent::typed(line.as_bytes());
+    if agent::line(&line, wanted) == End::Open {
+        #[cfg(feature = "medical-send")]
+        hold_patient_question(uart, state);
+    }
+    true
+}
+
 /// Discard what was typed and not read yet, wherever it waits.  Returned is
 /// the start of a line whose Enter has not come (one typed during a turn
 /// lost its Enter in `drain_busy_console_input` and counts as such).
@@ -7282,6 +7472,7 @@ fn should_store_history(command: &[u8]) -> bool {
         || near_secret_command(command).is_some()
         || kernel::console_predicates::remote_model_line_is_private(command)
         || kernel::console_predicates::line_carries_credential(command)
+        || is_about_a_patient(command)
     {
         return false;
     }
@@ -7356,7 +7547,18 @@ fn near_secret_command(line: &[u8]) -> Option<(&'static [u8], &'static [u8])> {
 /// model).  Checked at the top of `handle_console_chat`, the one function
 /// every chat route goes through (security review 2026-12-22).
 fn never_chat(line: &[u8]) -> bool {
-    kernel::console_predicates::line_carries_credential(line) || near_secret_command(line).is_some()
+    kernel::console_predicates::line_carries_credential(line)
+        || near_secret_command(line).is_some()
+        || is_about_a_patient(line)
+}
+
+/// Why such a line went nowhere.
+fn never_chat_refusal(line: &[u8]) -> &'static str {
+    if is_about_a_patient(line) {
+        kernel::private_line::REFUSAL
+    } else {
+        NEVER_CHAT_REFUSAL
+    }
 }
 
 const NEVER_CHAT_REFUSAL: &str =
@@ -7668,6 +7870,10 @@ fn audit_console_command(state: &CliState, cmd: &[u8]) {
         return;
     }
     let (verb, _) = split_once_space(trimmed);
+    // The first word of a sentence about a patient can be the name.
+    if !is_known_command_name(verb) && is_about_a_patient(trimmed) {
+        return;
+    }
     if let Ok(verb) = core::str::from_utf8(verb) {
         kernel::logging::log_system(
             u64::from(crate::kernel::audit::current_tick()),
@@ -7808,6 +8014,7 @@ fn history_down(uart: &mut drivers::uart::Uart, state: &mut CliState) {
 /// stored as ONE history entry when it fits a `CLI_MAX_LINE` slot (skipped
 /// silently when it does not — a truncated record is worse than none).
 fn repl_submit_line(state: &mut CliState, line: &[u8], uart: &mut drivers::uart::Uart) {
+    let _private = private_line(line);
     let input_str = core::str::from_utf8(line).unwrap_or("");
     let trimmed = input_str.trim();
 
@@ -7833,37 +8040,19 @@ fn repl_submit_line(state: &mut CliState, line: &[u8], uart: &mut drivers::uart:
         return;
     }
 
-    // A whitespace-only continuation line IS the blank line that ends the
-    // block (2026-10-22).  The auto-indent prefill below fills the line
-    // buffer with spaces, so the "blank" Enter arrives containing the
-    // prefill; appending it verbatim would leave the candidate ending in
-    // spaces, and needs_more_input (which terminates a compound block only
-    // on a trailing '\n') would keep the block open forever.  CPython and
-    // MicroPython both treat a whitespace-only line as the terminating
-    // blank, so it is folded to empty for candidate construction.  With NO
-    // pending block the line keeps the single-line path (MicroPython no-op).
-    let effective_line: &[u8] =
-        if state.repl_block_len > 0 && !line.is_empty() && line.iter().all(u8::is_ascii_whitespace)
-        {
-            b""
-        } else {
-            line
-        };
-
     // Candidate = accumulated block + '\n' + this line.  needs_more_input
     // takes &str; console input should be UTF-8 but may not be — an invalid
     // candidate is treated as a complete line and handed to the execute path
     // (which prints `python: invalid utf8`), never unwrapped.
     let mut candidate = [0u8; REPL_BLOCK_MAX + CLI_MAX_LINE + 1];
-    let mut cand_len = 0usize;
-    if state.repl_block_len > 0 {
-        candidate[..state.repl_block_len]
-            .copy_from_slice(&state.repl_block[..state.repl_block_len]);
-        candidate[state.repl_block_len] = b'\n';
-        cand_len = state.repl_block_len + 1;
-    }
-    candidate[cand_len..cand_len + effective_line.len()].copy_from_slice(effective_line);
-    cand_len += effective_line.len();
+    let cand_len = kernel::repl_block::candidate(
+        &state.repl_block[..state.repl_block_len],
+        line,
+        &mut candidate,
+    );
+    // The blank line that runs a block names nobody, a line before it may
+    // (review, 2026-12-24).
+    let _private = private_line(&candidate[..cand_len]);
 
     let candidate_text = core::str::from_utf8(&candidate[..cand_len]);
     let needs_more = match candidate_text {
@@ -8043,7 +8232,7 @@ fn console_write_permitted(uart: &mut drivers::uart::Uart, verb: &[u8], path: &s
         crate::kernel::audit::AuditAction::CapabilityDeny,
         "console_write",
         crate::kernel::audit::AuditResult::Denied,
-        crate::kernel::crypto::crc32(path.as_bytes()),
+        kernel::audit_path::path_hash(path),
     );
     write_bytes(uart, verb);
     // degraded-review I-2 (2026-11-27): say WHY when it is persistence-OFF.
@@ -8068,7 +8257,7 @@ fn console_read_permitted(uart: &mut drivers::uart::Uart, verb: &[u8], path: &st
         crate::kernel::audit::AuditAction::CapabilityDeny,
         "console_read",
         crate::kernel::audit::AuditResult::Denied,
-        crate::kernel::crypto::crc32(path.as_bytes()),
+        kernel::audit_path::path_hash(path),
     );
     write_bytes(uart, verb);
     uart.write_line(": denied by ACL (see `fs acl list`)");
@@ -8090,7 +8279,7 @@ fn audit_fs_mutation(verb: &[u8], path: &str, delete: bool) {
         },
         if delete { "fs_delete" } else { "fs_write" },
         crate::kernel::audit::AuditResult::Success,
-        crate::kernel::crypto::crc32(path.as_bytes()),
+        kernel::audit_path::path_hash(path),
     );
 }
 
@@ -9584,7 +9773,7 @@ impl EditUi {
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "console_write",
                 crate::kernel::audit::AuditResult::Denied,
-                crate::kernel::crypto::crc32(target.as_bytes()),
+                kernel::audit_path::path_hash(target),
             );
             mark_command_failed();
             self.set_message(&[
@@ -10506,6 +10695,13 @@ impl EditUi {
         buf: &mut kernel::editor::EditorBuffer,
         job: &EditAiJob,
     ) -> EditAiOutcome {
+        // The request and the text around it (2026-12-24).
+        if is_about_a_patient(job.user.as_bytes()) {
+            return EditAiOutcome::Failed(
+                b"This names a patient: not given to a model (medical ask, at the console)"
+                    .to_vec(),
+            );
+        }
         let started = self.timer.ticks();
         let paint_ticks = timeout_interval_ticks(&self.timer, EDIT_AI_PAINT_MS);
         let second_ticks = timeout_interval_ticks(&self.timer, 1_000);
@@ -14452,6 +14648,10 @@ fn handle_skill_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                     return;
                 }
             };
+            // Goes into later prompts, as do `memory set` and `llm prompt set`.
+            if keep_from_models(rest, uart) {
+                return;
+            }
             match crate::kernel::agent_skills::skill_add(name, content) {
                 Ok(()) => {
                     uart.write(b"skill: added ");
@@ -14506,6 +14706,9 @@ fn handle_skill_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 /// `genesis [list|create|...]` -- agent environment management via
 /// `kernel::agent_genesis`.
 fn handle_genesis_command(args: &[u8], uart: &mut drivers::uart::Uart) {
+    if keep_from_models(args, uart) {
+        return;
+    }
     let (sub, rest) = split_once_space(trim_spaces(args));
     match sub {
         b"list" => {
@@ -14718,6 +14921,9 @@ fn handle_memory_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             // shell-quoting).  Trim a single leading space if present
             // so `set k value` and `set k  value` behave the same.
             let value = trim_spaces(raw_value);
+            if !phi && keep_from_models(rest, uart) {
+                return;
+            }
             match crate::kernel::ai_memory::set(UID, key, value, phi) {
                 Ok(()) => uart.write_line("memory: stored"),
                 Err(e) => write_memory_err(uart, e),
@@ -23267,6 +23473,9 @@ fn synth_gate_probe_on(
     on_planner: bool,
     gui_requested: bool,
 ) -> Option<SynthGateVerdict> {
+    if keep_from_models(user_prompt.as_bytes(), uart) {
+        return None;
+    }
     let (arch_kind, tokenizer_kind) = if on_planner {
         kernel::llm_engine::planner_arch_kinds()
     } else {
@@ -24015,6 +24224,9 @@ fn script_clarify_question(
     request: &str,
     now: u64,
 ) -> Option<alloc::string::String> {
+    if keep_from_models(request.as_bytes(), uart) {
+        return None;
+    }
     let system = kernel::prompts::get("synthesis.clarify");
     if system.is_empty() || !kernel::llm_engine::is_loaded() {
         return None;
@@ -24085,6 +24297,9 @@ fn run_local_python_synthesis_attempt(
     retry_feedback: Option<&str>,
     gate_reqs: Option<&kernel::synth_gate::Requirements>,
 ) {
+    if keep_from_models(task_desc, uart) {
+        return;
+    }
     let local_system = build_local_python_system_instruction(gui_requested);
     // Reuse the remote user-prompt builder — its content is generic
     // task-framing, not remote-specific.  Repair attempts carry the
@@ -25609,7 +25824,7 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         {
             return ConsoleDelegationTier::Advisory;
         }
-        if subcmd == b"command" || subcmd == b"exec" {
+        if kernel::console_predicates::runs_the_rest(b"agent", subcmd) {
             return console_delegation_required_tier(trim_spaces(rest));
         }
         if subcmd == b"skill" {
@@ -27428,7 +27643,7 @@ fn console_plan_dag_candidate(prompt: &[u8]) -> bool {
 /// ordered branch list and the rules that govern it.
 fn handle_console_chat(prompt: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
     if never_chat(prompt) {
-        uart.write_line(NEVER_CHAT_REFUSAL);
+        uart.write_line(never_chat_refusal(prompt));
         return;
     }
     // Counted here, around the many-exit body, so `execute_command_impl`
@@ -27443,7 +27658,7 @@ fn handle_console_chat_turn(prompt: &[u8], uart: &mut drivers::uart::Uart, state
     // `machine` I2C/SPI calls inside are autonomy-tier gated (hw_bus_ffi).
     let _agent_origin = kernel::python::agent_origin_scope();
     let prompt = trim_spaces(prompt);
-    if prompt.is_empty() {
+    if prompt.is_empty() || keep_from_models(prompt, uart) {
         return;
     }
 
@@ -32368,7 +32583,8 @@ fn world_step_gate(step: &str) -> kernel::world_state::Gate {
 ///   tool with a bad argument or `plan_step: false`); `plan-error` (cycle,
 ///   unknown `needs`) and `awaiting-argument` (the step as written cannot
 ///   run; the held question stays the operator's) -> `NotACommand`.
-///   `awaiting-confirm` yields no record: the caller reads `PlanRun.aborted`.
+///   `awaiting-confirm`, and `needs-confirm` for a private plan under a
+///   capture, yield no record: the caller reads `PlanRun.aborted`.
 /// * `extra_hold` (the loop's own "ask first" reasons): when non-empty the
 ///   plan is held exactly like a world-model `Confirm` - the same
 ///   `WorldPendingPlan`, the same `yes` - even when the world model would
@@ -32441,14 +32657,13 @@ fn console_execute_plan_dag_rows(
 
     // The plan-level refusal record (see the doc above): the first step as
     // the model authored it, before tool-name rendering rewrites it.
-    let first_cmd = manifest
-        .steps
-        .first()
-        .map(|s| s.cmd.clone())
-        .unwrap_or_default();
+    let (first_cmd, first_tier) = manifest.steps.first().map_or_else(
+        || (alloc::string::String::new(), loop_step_tier(b"")),
+        |s| (step_kept(&s.cmd), loop_step_tier(s.cmd.as_bytes())),
+    );
     let refused = |r: Refusal| {
         alloc::vec![StepRecord {
-            tier: loop_step_tier(first_cmd.as_bytes()),
+            tier: first_tier,
             cmd: first_cmd.clone(),
             end: StepEnd::Refused(r),
             excerpt: alloc::string::String::new(),
@@ -32466,6 +32681,7 @@ fn console_execute_plan_dag_rows(
         }
     }
 
+    let _private = private_plan(&manifest);
     let Ok(dag_plan) = tg::plan(&manifest) else {
         console_plan_dag_abort(uart, now, "plan-error");
         return (
@@ -32479,30 +32695,21 @@ fn console_execute_plan_dag_rows(
     // runs.  Uses the step commands before tool-name rendering (first word
     // = tool).  Advisory unless `agent world enforce on`, and then only a
     // known-false precondition (FAIL) refuses; unknown facts never do.
-    // With loop reasons to add (2026-12-17) the model's lines are kept back
-    // so its prompt can be printed once, after every reason; without them
-    // they print as they come, exactly as before.  A confirmed re-run never
-    // holds for the loop's reasons either (`world_confirmed`, as `pre_run`).
+    // Its lines print first, then the loop's reasons, then the one prompt.  A
+    // confirmed re-run never holds for the loop's reasons either
+    // (`world_confirmed`, as `pre_run`).
     let extra = !extra_hold.is_empty() && !state.world_confirmed;
-    let mut kept_lines: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
     let world_pre = {
         let steps: alloc::vec::Vec<&str> = manifest.steps.iter().map(|s| s.cmd.as_str()).collect();
         let confirmed = state.world_confirmed;
         let gates: alloc::vec::Vec<_> = steps.iter().map(|s| world_step_gate(s)).collect();
-        let mut line = |l: &str| {
-            if extra {
-                kept_lines.push(alloc::string::String::from(l));
-            } else {
-                uart.write_line(l);
-            }
-        };
         let verdict = kernel::world_state::pre_run(
             &steps,
             &dag_plan.order,
             &gates,
             confirmed,
             extra,
-            &mut line,
+            &mut |l| uart.write_line(l),
         );
         let world_asks = matches!(
             verdict,
@@ -32510,9 +32717,6 @@ fn console_execute_plan_dag_rows(
                 | kernel::world_state::PreRunVerdict::ConfirmBare
         );
         if matches!(verdict, kernel::world_state::PreRunVerdict::Refuse) {
-            for l in &kept_lines {
-                uart.write_line(l);
-            }
             console_plan_dag_abort(uart, now, "world-refused");
             return (
                 PlanRun::aborted("world-refused"),
@@ -32522,12 +32726,6 @@ fn console_execute_plan_dag_rows(
         }
         if world_asks || extra {
             if extra {
-                for l in kept_lines
-                    .iter()
-                    .filter(|l| l.as_str() != kernel::world_state::CONFIRM_PROMPT)
-                {
-                    uart.write_line(l);
-                }
                 for l in extra_hold {
                     // Reasons name model-authored commands: the loop's one
                     // neutralize rule (C0/DEL/C1, U+2028/9, chat markers;
@@ -32536,8 +32734,24 @@ fn console_execute_plan_dag_rows(
                     kernel::agent_loop::neutralize(l, &mut clean);
                     uart.write_line(&clean);
                 }
-                uart.write_line(kernel::world_state::CONFIRM_PROMPT);
             }
+            // Who captures may be a tool call of a model: it gets no argument
+            // of a private step.  Any other plan is held as at the console, an
+            // operator over SSH reads it and answers.
+            if drivers::uart::is_intercept_active() && kernel::private_line::active() {
+                uart.write_line(
+                    "world: not run: a step is about a patient, this plan needs a yes, and its output is captured; type the request at the console",
+                );
+                record_held_plan_answer(kernel::world_state::Decision::Cancel, &manifest);
+                note_agent_action(now, "agent-plan", false, "needs-confirm");
+                return (
+                    PlanRun::aborted("needs-confirm"),
+                    alloc::vec::Vec::new(),
+                    alloc::vec::Vec::new(),
+                );
+            }
+            console_hold_in_full(&manifest, world_asks, uart);
+            uart.write_line(kernel::world_state::CONFIRM_PROMPT);
             // Held, not run: the next console line answers (see
             // `execute_command`).  The plan is kept as authored, before
             // tool-name rendering, and re-runs through this function.
@@ -32712,7 +32926,7 @@ fn console_execute_plan_dag_rows(
             let i = i as usize;
             let step = manifest.steps.get(i)?;
             Some(StepRecord {
-                cmd: step.cmd.clone(),
+                cmd: step_kept(&step.cmd),
                 tier: loop_step_tier(step.cmd.as_bytes()),
                 end: step_ends.get(i).copied().unwrap_or(StepEnd::Skipped),
                 excerpt: step_excerpts.get(i).cloned().unwrap_or_default(),
@@ -32747,7 +32961,7 @@ fn console_execute_plan_dag_rows(
                 // The RENDERED command (`console_render_plan_step_commands`
                 // already ran above), so the synthesis and the fallback
                 // listing name the device verb that really executed.
-                s.cmd.clone(),
+                step_kept(&s.cmd),
                 report
                     .outcomes
                     .get(i)
@@ -33126,6 +33340,9 @@ fn console_try_plan_dag(
     state: &mut CliState,
     now: u64,
 ) -> bool {
+    if keep_from_models(prompt_str.as_bytes(), uart) {
+        return true;
+    }
     // Reentrancy guard mirrors `dag run`/`agent skill run` (see the
     // `state.dag_run_active` field doc): a plan-DAG attempt reaches the
     // same shared executor, so it must refuse just as eagerly rather than
@@ -33267,6 +33484,7 @@ fn console_plan_turn_banner(
     uart: &mut drivers::uart::Uart,
     now: u64,
 ) {
+    let _private = private_plan(manifest);
     let verbose = agent_plan_verbose();
     let compact = plan_turn_compact();
     if compact {
@@ -33403,6 +33621,34 @@ fn loop_rendered_step(cmd: &str) -> Option<alloc::string::String> {
     };
     let spec = kernel::agent_tools::find(&name.replace('-', "_"))?;
     kernel::agent_tools::render_command(&spec, arg)
+}
+
+/// The command a step of a plan becomes; as written when there is no such tool.
+fn step_as_run(cmd: &str) -> alloc::string::String {
+    loop_rendered_step(cmd).unwrap_or_else(|| cmd.into())
+}
+
+/// Before a `yes` is asked for: every step whose reasons show anything else
+/// than what will run, in full.  The world model names the tool, the loop's
+/// records hide the arguments of a private step or turn (2026-12-24).
+fn console_hold_in_full(
+    manifest: &kernel::taskgraph::DagManifest,
+    world_asks: bool,
+    uart: &mut drivers::uart::Uart,
+) {
+    for s in &manifest.steps {
+        let runs = step_as_run(&s.cmd);
+        let shown = if world_asks {
+            s.cmd.split_whitespace().next().unwrap_or("").into()
+        } else {
+            step_kept(&runs)
+        };
+        if shown != runs {
+            let mut full = alloc::string::String::from("world: hold: in full: ");
+            kernel::agent_loop::neutralize(&runs, &mut full);
+            uart.write_line(&full);
+        }
+    }
 }
 
 /// The steps of `m` at `keep` (indices, in order).  `needs` are renumbered;
@@ -33615,6 +33861,8 @@ fn console_loop_rounds(
                 break Stop::NoProgress;
             }
         };
+        // To the end of this round; the next one asks the author again.
+        let _private = private_plan(&manifest);
         // What still runs: a command that already passed is not run again
         // (the router author re-plans the whole request every round); step
         // mode takes only the first.  An author with nothing left to run
@@ -33624,10 +33872,15 @@ fn console_loop_rounds(
             .iter()
             .map(|s| loop_rendered_step(&s.cmd))
             .collect();
-        let cmds: alloc::vec::Vec<&str> = rendered
+        // As the records keep them (`step_kept`).
+        let kept_cmds: alloc::vec::Vec<alloc::string::String> = rendered
             .iter()
             .zip(&manifest.steps)
-            .map(|(r, s)| r.as_deref().unwrap_or(s.cmd.as_str()))
+            .map(|(r, s)| step_kept(r.as_deref().unwrap_or(s.cmd.as_str())))
+            .collect();
+        let cmds: alloc::vec::Vec<&str> = kept_cmds
+            .iter()
+            .map(alloc::string::String::as_str)
             .collect();
         // The router's read-only pick for a one-part request runs before
         // the model's (2026-12-22, `agent_registry::request_match`).
@@ -33760,7 +34013,13 @@ fn console_loop_absorb(
     // either way, and the loop never re-plans over it.
     if matches!(
         run.aborted,
-        Some("awaiting-approval" | "awaiting-argument" | "needs-approval" | "needs-argument")
+        Some(
+            "awaiting-approval"
+                | "awaiting-argument"
+                | "needs-approval"
+                | "needs-argument"
+                | "needs-confirm"
+        )
     ) {
         return Some(kernel::agent_loop::Stop::NeedsOperator);
     }
@@ -33858,7 +34117,10 @@ fn console_loop_confirm(
     let held: alloc::vec::Vec<alloc::string::String> = manifest
         .steps
         .iter()
-        .map(|s| loop_rendered_step(&s.cmd).unwrap_or_else(|| s.cmd.clone()))
+        .map(|s| {
+            let cmd = loop_rendered_step(&s.cmd);
+            step_kept(cmd.as_deref().unwrap_or(&s.cmd))
+        })
         .collect();
     // The parked state decides (2026-12-18, final review item 1): a held
     // round after steps already ran must not leave a question that re-runs
@@ -34138,6 +34400,13 @@ fn handle_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mu
             uart.write_line("python run: invalid path");
             return;
         };
+        // Before the folder scope is touched: it is the running script's
+        // (2026-12-24, a signed app keeps its own to the end).
+        if kernel::python::interpreter_busy() {
+            kernel::python::mark_last_script_failed();
+            uart.write_line("python: interpreter busy");
+            return;
+        }
 
         if let Some(app_id) = sandbox_extract_app_id_from_path(path) {
             if sandbox_activate_scope_for_app(state, app_id).is_err() {
@@ -42752,6 +43021,10 @@ fn handle_ai_request(rest: &[u8], uart: &mut drivers::uart::Uart, state: &mut Cl
         uart.write_line("ai request: usage ai request \"<description>\"");
         return;
     }
+    // Goes to a model, and `ai list` prints it.
+    if keep_from_models(desc, uart) {
+        return;
+    }
     let mut esc_buf = [0u8; MAX_ESCAPED_LEN + 4];
     let n = escape_for_python_single_quote(desc, &mut esc_buf);
     let Ok(escaped) = core::str::from_utf8(&esc_buf[..n]) else {
@@ -43860,6 +44133,9 @@ fn handle_net_http3_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             return;
         }
         let path = if path.is_empty() { "/" } else { path };
+        if keep_from_models(args, uart) {
+            return;
+        }
         match kernel::http3_client::probe(host, path) {
             Ok(line) => uart.write_line(&line),
             Err(e) => {
@@ -44313,11 +44589,15 @@ fn vision_failed(uart: &mut drivers::uart::Uart, why: &str) {
     mark_command_failed();
 }
 
+const VISION_SYSTEM: &str =
+    "You are NexusAI OS clinical-grade vision assistant. Describe what you see in 2-4 short sentences, plain ASCII, no markdown. Flag anything that looks clinically urgent.";
+
 /// `vision <image-path> [prompt]` -- run the vision model over an image on
 /// disk.
 fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
-    const VISION_SYSTEM: &str =
-        "You are NexusAI OS clinical-grade vision assistant. Describe what you see in 2-4 short sentences, plain ASCII, no markdown. Flag anything that looks clinically urgent.";
+    if keep_from_models(args, uart) {
+        return;
+    }
 
     let trimmed = trim_spaces(args);
     let (path_raw, prompt_raw) = split_once_space(trimmed);
@@ -44434,6 +44714,9 @@ fn handle_vision_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 /// (int8/int4/auto plus the `SmoothQuant` toggle), `profile`, `budget`, and the
 /// `context-limit` / `output-limit` tuning knobs.
 fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    if keep_from_models(args, uart) {
+        return;
+    }
     // `mut` (2026-09-18): `llm reload` rewrites these to fall through into
     // the open branch — reload is exactly unload + `llm open selected`.
     let (mut subcmd, mut rest) = split_once_space(trim_spaces(args));
@@ -44446,6 +44729,7 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
 
     if subcmd == b"remote" {
         handle_llm_remote_command(rest, uart, now);
+        warn_names_go_out(uart);
         return;
     }
 
@@ -46060,6 +46344,7 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             note_agent_action(now, "llm-priority", true, target.label());
             write_bytes(uart, b"llm: priority=");
             uart.write_line(target.label());
+            warn_names_go_out(uart);
         } else {
             note_agent_action(now, "llm-priority", false, "cli");
             uart.write_line("llm: priority update failed (runtime not initialised?)");
@@ -47846,7 +48131,7 @@ fn handle_nexusos_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, sta
         return;
     }
 
-    if subcmd == b"shell" || subcmd == b"command" || subcmd == b"exec" {
+    if kernel::console_predicates::runs_the_rest(b"nexusos-agent", subcmd) {
         let shell_rest = trim_spaces(rest);
         if shell_rest.is_empty() {
             uart.write_line("nexusos-agent shell: usage nexusos-agent shell <command...>");
@@ -49289,6 +49574,9 @@ fn handle_handbook_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
 /// `rag [status|build <path>|query <terms>|answer <question>|save|load|clear|
 /// graph ...]` -- the retrieval index and its persistence.
 fn handle_rag_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    if keep_from_models(args, uart) {
+        return;
+    }
     let (subcmd, rest) = split_once_space(trim_spaces(args));
     let now = crate::arch::aarch64::counter_value();
 
@@ -49482,7 +49770,7 @@ fn handle_rag_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
         let top_is_handbook = plen >= kernel::handbook::PATH_PREFIX.len()
             && pbuf[..kernel::handbook::PATH_PREFIX.len()]
                 == *kernel::handbook::PATH_PREFIX.as_bytes();
-        if top_is_handbook && !kernel::llm_remote::is_configured() {
+        if top_is_handbook && !console_remote_chat_enabled() {
             print_handbook_matches(
                 uart,
                 q,
@@ -49543,8 +49831,9 @@ fn handle_rag_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
         let mut out_buf = [0u8; 2048];
 
         // Prefer remote inference when configured (for vLLM/OpenAI-compatible
-        // deployments) and persist the resulting answer in /var/log.
-        if kernel::llm_remote::is_configured() {
+        // deployments) and persist the resulting answer in /var/log.  Not
+        // against `llm priority` (2026-12-24).
+        if console_remote_chat_enabled() {
             uart.write_line("rag: generating answer via remote llm...");
             // Stream the answer live so the operator sees retrieval-
             // augmented output word-by-word — context-augmented prompts
@@ -50456,6 +50745,14 @@ fn execute_dag_manifest_via_console(
                 .copied()
                 .unwrap_or(1);
             let started = crate::arch::aarch64::counter_value();
+            // A step about a patient is shown without its values (2026-12-24).
+            let run_cmd = cmd;
+            // From here on nothing of a private one goes to the console log,
+            // and all that is kept of its output is one fixed word.
+            let private = kernel::private_line::line_active() || step_is_private(run_cmd);
+            let _private = PrivateLine(kernel::private_line::enter(private));
+            #[cfg(feature = "medical-remote")]
+            let cmd = kernel::med_ask::step_shown(run_cmd);
             if self.compact {
                 // `id` is often generated (`sk1s3`, spliced skill steps):
                 // the command that runs is the name the operator can read.
@@ -50472,7 +50769,7 @@ fn execute_dag_manifest_via_console(
                 write_bytes(uart, b" ... ");
             }
 
-            if !console_authorize_delegated_command(cmd.as_bytes(), uart, self.now) {
+            if !console_authorize_delegated_command(run_cmd.as_bytes(), uart, self.now) {
                 if let Some(slot) = self.ends.get_mut(step_index as usize) {
                     *slot = kernel::agent_loop::StepEnd::Refused(kernel::agent_loop::Refusal::Tier);
                 }
@@ -50559,10 +50856,36 @@ fn execute_dag_manifest_via_console(
             // sanitized excerpt of this attempt's captured output.  Built
             // from `delta` / `captured_owned` below, whichever branch ran.
             let mut step_excerpt = alloc::string::String::new();
+            // What a hospital's record says goes to the screen, not into the
+            // capture: it must not steer the plan, and `dag output`, the
+            // summary and the next model call read what is captured.  All they
+            // get is one fixed word.
+            #[cfg(feature = "medical-remote")]
+            if kernel::med_ask::is_step(run_cmd) && !drivers::uart::is_intercept_active() {
+                uart.write(b"\r\n");
+                let outer_failed = take_command_failed();
+                execute_command_impl(run_cmd.as_bytes(), uart, state);
+                let ok = !take_command_failed();
+                if outer_failed {
+                    mark_command_failed();
+                }
+                let word = kernel::med_ask::told_to_model(ok);
+                uart.write_line(&alloc::format!("dag: {id} {cmd}: {word}"));
+                if let Some(slot) = self.outputs.get_mut(step_index as usize) {
+                    *slot = word.as_bytes().to_vec();
+                }
+                if let Some(slot) = self.excerpts.get_mut(step_index as usize) {
+                    *slot = word.into();
+                }
+                if let Some(slot) = self.ends.get_mut(step_index as usize) {
+                    *slot = loop_step_end(!ok, ok);
+                }
+                return if ok { Ok(()) } else { Err(()) };
+            }
             if drivers::uart::is_intercept_active() {
                 let mark = drivers::uart::intercept_mark();
                 let outer_failed = take_command_failed();
-                execute_command_impl(cmd.as_bytes(), uart, state);
+                execute_command_impl(run_cmd.as_bytes(), uart, state);
                 let command_failed = take_command_failed();
                 if outer_failed {
                     mark_command_failed();
@@ -50584,6 +50907,11 @@ fn execute_dag_manifest_via_console(
                 if let Some(slot) = self.outputs.get_mut(step_index as usize) {
                     *slot = delta.to_vec();
                 }
+                // Who captures may be a tool call of a model.
+                if private {
+                    drivers::uart::intercept_truncate(mark);
+                    uart.write_line(kernel::private_line::STEP_WITHHELD);
+                }
                 if expect_hit {
                     uart.write_line("ok");
                 } else {
@@ -50594,7 +50922,7 @@ fn execute_dag_manifest_via_console(
             } else {
                 drivers::uart::intercept_begin();
                 let outer_failed = take_command_failed();
-                execute_command_impl(cmd.as_bytes(), uart, state);
+                execute_command_impl(run_cmd.as_bytes(), uart, state);
                 let command_failed = take_command_failed();
                 if outer_failed {
                     mark_command_failed();
@@ -50685,6 +51013,14 @@ fn execute_dag_manifest_via_console(
                 if let Some(slot) = self.outputs.get_mut(step_index as usize) {
                     *slot = captured_owned;
                 }
+            }
+            #[cfg(feature = "medical-remote")]
+            if private {
+                let word = kernel::med_ask::told_to_model(expect_hit);
+                if let Some(slot) = self.outputs.get_mut(step_index as usize) {
+                    *slot = word.as_bytes().to_vec();
+                }
+                step_excerpt = word.into();
             }
             if let Some(slot) = self.excerpts.get_mut(step_index as usize) {
                 *slot = step_excerpt;
@@ -50810,6 +51146,10 @@ fn execute_dag_manifest_via_console(
                     .steps
                     .get(idx as usize)
                     .map_or("?", |s| s.cmd.as_str());
+                let private = kernel::private_line::line_active() || step_is_private(cmd);
+                let _private = PrivateLine(kernel::private_line::enter(private));
+                #[cfg(feature = "medical-remote")]
+                let cmd = kernel::med_ask::step_shown(cmd);
                 let mut row = alloc::string::String::new();
                 kernel::console_view::render_step_row(
                     kernel::console_view::StepMark::Skipped,
@@ -50877,13 +51217,28 @@ fn execute_dag_manifest_via_console(
             "failed"
         },
     );
+    // `dag output` is a line of its own and names nobody: a command that does,
+    // and every one of a private line, is kept without its arguments.  Their
+    // outputs are one fixed word since the step ran (2026-12-24).
+    let private_turn = kernel::private_line::line_active();
+    let cmds = manifest
+        .steps
+        .iter()
+        .map(|s| {
+            if private_turn || step_is_private(&s.cmd) {
+                step_hidden(&s.cmd)
+            } else {
+                alloc::string::String::from(s.cmd.as_str())
+            }
+        })
+        .collect();
     state.last_dag_run = Some(DagLastRun {
         name: manifest.name.clone(),
         step_ids: manifest.steps.iter().map(|s| s.id.clone()).collect(),
         outcomes: report.outcomes.clone(),
         attempts: report.attempts.clone(),
         finished_ticks: crate::arch::aarch64::counter_value(),
-        cmds: manifest.steps.iter().map(|s| s.cmd.clone()).collect(),
+        cmds,
         order: dag_plan.order.clone(),
         outputs,
     });
@@ -51239,6 +51594,33 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
         uart.write_line("medical remote: not in this build");
         return;
     }
+    // The agent's own two (2026-12-24): typed, or a step of a plan.
+    if subcmd == b"ask"
+        || (subcmd == b"send" && split_once_space(trim_spaces(rest)).0 == b"prepare")
+    {
+        #[cfg(feature = "medical-remote")]
+        {
+            use kernel::med_ask_svc::{command, End};
+            let person = state.local_console && may_hold_question(state);
+            let as_text = |b| core::str::from_utf8(b).unwrap_or("");
+            let end = if state.local_console {
+                command(as_text(subcmd), as_text(trim_spaces(rest)), person)
+            } else {
+                uart.write_line("medical: denied: only at the local console");
+                End::Not
+            };
+            if end != End::Answered {
+                mark_command_failed();
+            }
+            #[cfg(feature = "medical-send")]
+            if end == End::Open {
+                hold_patient_question(uart, state);
+            }
+        }
+        #[cfg(not(feature = "medical-remote"))]
+        uart.write_line("medical ask: not in this build");
+        return;
+    }
     if subcmd == b"send" {
         #[cfg(feature = "medical-send")]
         {
@@ -51251,6 +51633,18 @@ fn handle_medical_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &m
         }
         #[cfg(not(feature = "medical-send"))]
         uart.write_line("medical send: not in this build");
+        return;
+    }
+    if subcmd == b"app" {
+        #[cfg(feature = "medical-remote")]
+        {
+            let typed = state.local_console && may_hold_question(state);
+            if kernel::med_app_cli::handle(trim_spaces(rest), uart, typed) {
+                hold_app_question(uart, state);
+            }
+        }
+        #[cfg(not(feature = "medical-remote"))]
+        uart.write_line("medical app: not in this build");
         return;
     }
 
@@ -53033,6 +53427,9 @@ const PLAYBOOK_AUTHOR_CATALOG_K: usize = 10;
 /// under `.agents/nexusai/`, which would stale the KV seed).
 fn playbook_create(arg: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState, now: u64) {
     const SYSTEM: &str = include_str!("../../assets/agent/playbook_author.txt");
+    if keep_from_models(arg, uart) {
+        return;
+    }
     let text = core::str::from_utf8(arg).unwrap_or("").trim();
     let (name, body) = match text.strip_prefix("--name ") {
         Some(rest) => {
@@ -53208,6 +53605,10 @@ fn handle_agent_channel(rest: &[u8], uart: &mut drivers::uart::Uart, now: u64) {
         }
         b"send" => {
             let (channel, text) = arg.split_once(' ').unwrap_or((arg, ""));
+            // Kept in the ring: a later `read` prints it, also to a planner.
+            if keep_from_models(text.as_bytes(), uart) {
+                return;
+            }
             let by_operator = !kernel::python::script_origin_is_agent();
             match kernel::agent_registry::channel_send(
                 channel,
@@ -53701,6 +54102,9 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         if verb == b"run" {
             let request = core::str::from_utf8(trim_spaces(request)).unwrap_or("");
             let has_author = plan_author_now() != PlanAuthorNow::Router;
+            if keep_from_models(request.as_bytes(), uart) {
+                return;
+            }
             if request.is_empty() {
                 uart.write_line("world: usage agent world run <request>");
             } else if !has_author
@@ -53875,7 +54279,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         return;
     }
 
-    if subcmd == b"command" || subcmd == b"exec" {
+    if kernel::console_predicates::runs_the_rest(b"agent", subcmd) {
         let command = trim_spaces(rest);
         if command.is_empty() {
             uart.write_line("agent: usage agent command <cli-command...>");
@@ -54737,6 +55141,10 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
                 return;
             }
 
+            // Saved, printed by `show` and read by the planner.
+            if keep_from_models(json_arg, uart) {
+                return;
+            }
             let json_body = trim_spaces(&json_arg[from_json_prefix.len()..]);
             if json_body.is_empty() {
                 uart.write_line("agent: workflow json payload is required");
@@ -55620,6 +56028,9 @@ fn handle_agent_plan_command(
     state: &mut CliState,
     now: u64,
 ) {
+    if keep_from_models(args, uart) {
+        return;
+    }
     let (action, action_rest) = split_once_space(trim_spaces(args));
     if action == b"warm" {
         // Manually seed the KV prefix cache with the byte-stable plan
@@ -56276,6 +56687,10 @@ fn handle_agent_tool_command(args: &[u8], uart: &mut drivers::uart::Uart, now: u
             } else {
                 "agent-tool-edit"
             };
+            // Descriptions and examples go into the planner's catalog.
+            if keep_from_models(rest, uart) {
+                return;
+            }
             if !agent_skill_authorize(ConsoleDelegationTier::Staged, uart) {
                 note_agent_action(now, label, false, "denied");
                 return;
@@ -62563,6 +62978,9 @@ fn handle_grpc_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &CliS
             }
         };
 
+        if keep_from_models(rest, uart) || keep_from_models(req_body, uart) {
+            return;
+        }
         match kernel::grpc_client::unary_unary(target_str, method_str, req_body) {
             Ok(resp) => {
                 if resp_path.is_empty() {
@@ -63520,21 +63938,12 @@ fn startup_app_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> boo
     true
 }
 
-/// A name `app run` may resolve to a Python app: the `wasi_shim` app-name
-/// rule (kept here so the verb works without feature `wasm-apps`).
-fn app_python_name_ok(name: &[u8]) -> bool {
-    !name.is_empty()
-        && name.len() <= 24
-        && name
-            .iter()
-            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-}
-
 /// Python apps under the `app` verb (2026-12-12).  `app run <name>` with no
 /// option and no Wasm app of that name runs `/sandbox/<name>/main.py` as
 /// the SAME command an operator would type (`python run ...`), so every
 /// gate on that path applies unchanged; `app list` adds the Python apps
-/// after the Wasm ones.  Returns `false` when the Wasm handler should
+/// after the Wasm ones.  An app with a manifest of its own runs under its own
+/// identity instead (2026-12-24, `app_identity`).  Returns `false` when the Wasm handler should
 /// answer (which it does for `app list` in every case).
 fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) -> bool {
     let (sub, rest) = split_once_space(trim_spaces(args));
@@ -63547,13 +63956,12 @@ fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             let mut entries = [kernel::fs::DirListEntry::empty(); 64];
             let count = kernel::fs::list_dir(dir, &mut entries).unwrap_or(0);
             for e in entries.iter().take(count) {
-                let n = &e.name[..e.name_len as usize];
-                if e.node_type == kernel::fs::NodeType::File || !app_python_name_ok(n) {
-                    continue;
-                }
-                let Ok(n) = core::str::from_utf8(n) else {
+                let Ok(n) = core::str::from_utf8(&e.name[..e.name_len as usize]) else {
                     continue;
                 };
+                if e.node_type == kernel::fs::NodeType::File || !kernel::app_code::valid_name(n) {
+                    continue;
+                }
                 let path = alloc::format!("/sandbox/{n}/main.py");
                 if matches!(kernel::fs::resolve_path(&path), Ok(Some(_))) {
                     found = true;
@@ -63567,23 +63975,65 @@ fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
         }
         return true;
     }
-    if sub != b"run" || !app_python_name_ok(rest) {
-        return false;
-    }
     let Ok(name) = core::str::from_utf8(rest) else {
         return false;
     };
+    if sub != b"run" || !kernel::app_code::valid_name(name) {
+        return false;
+    }
     let wasm = alloc::format!("/opt/nxapps/{name}.wasm");
     if matches!(kernel::fs::resolve_path(&wasm), Ok(Some(_))) {
         return false;
     }
     let path = alloc::format!("/sandbox/{name}/main.py");
-    if !matches!(kernel::fs::resolve_path(&path), Ok(Some(_))) {
+    // A signed app that lost its main.py is refused with that reason.
+    if !matches!(kernel::fs::resolve_path(&path), Ok(Some(_)))
+        && !kernel::app_identity::has_manifest(name)
+    {
         return false;
     }
-    let cmd = build_prefixed_command(b"python run", path.as_bytes());
-    execute_command_impl(&cmd, uart, state);
+    // Before `resolve`, which installs the manifest and may move the rights of
+    // the very app that is running (2026-12-24).
+    if kernel::app_identity::has_manifest(name)
+        && (kernel::agent_cmd_bridge::in_session() || kernel::python::interpreter_busy())
+    {
+        kernel::python::mark_last_script_failed();
+        uart.write_line("app: refused - another Python script is running");
+        return true;
+    }
+    match kernel::app_identity::resolve(name) {
+        Ok(kernel::app_identity::Launch::Plain) => {
+            let cmd = build_prefixed_command(b"python run", path.as_bytes());
+            execute_command_impl(&cmd, uart, state);
+        }
+        Ok(own) => run_signed_python_app(name, own, uart, state),
+        Err(why) => {
+            kernel::python::mark_last_script_failed();
+            uart.write_line(&alloc::format!("app: refused - {why}"));
+        }
+    }
     true
+}
+
+/// The console side of a run under an app's own identity (2026-12-24): the
+/// same gate and the same folder scope as `python run /sandbox/<name>/...`.
+/// The caller has checked that no script runs: its scope would be replaced.
+fn run_signed_python_app(
+    name: &str,
+    launch: kernel::app_identity::Launch,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) {
+    if sandbox_activate_scope_for_app(state, name).is_err() {
+        kernel::python::mark_last_script_failed();
+        uart.write_line("app: refused - its folder scope could not be set");
+        return;
+    }
+    kernel::python::execute_app(launch, state.get_python_env(), uart);
+    kernel::python::sandbox_enable(false);
+    kernel::python::sandbox_clear_active_app_id();
+    kernel::python::sandbox_reset_usage();
+    state.sandbox_active_profile = None;
 }
 
 /// `app run|list|info` (2026-11-04): host-compiled wasm32-wasip1 Rust apps in
@@ -65368,7 +65818,7 @@ fn monitor_save(name: &str, uart: &mut drivers::uart::Uart) {
         action: kernel::audit::AuditAction::ConfigChange,
         resource: "medical/presets",
         result: kernel::audit::AuditResult::Success,
-        data_hash: kernel::crypto::crc32(data.as_bytes()),
+        data_hash: kernel::audit_path::path_hash(&data),
         prev_entry_hash: [0u8; kernel::audit::CHAIN_HASH_BYTES],
     });
     uart.write_line(&alloc::format!("monitor: saved {name}"));
@@ -65425,6 +65875,12 @@ fn monitor_open(
     uart: &mut drivers::uart::Uart,
     state: &mut CliState,
 ) {
+    // Before anything is taken from it: the screen could not open, but the
+    // running script would lose its camera (2026-12-24).
+    if kernel::python::interpreter_busy() {
+        uart.write_line("monitor: a script is still running; stop it with Ctrl-C, then try again");
+        return;
+    }
     let Some(required) = manifest_required(manifest) else {
         uart.write_line("monitor: bad-manifest: needs a \"required\" string list");
         return;
@@ -65526,6 +65982,9 @@ fn monitor_open(
         .iter()
         .any(|n| n.kind == kernel::ui_markup::Kind::Camera && n.attr("src").is_some());
     let mut camera_opened = false;
+    if wants_camera {
+        drivers::camera::undo_script_camera();
+    }
     if wants_camera && drivers::camera::info().is_none() {
         camera_opened = drivers::camera::open_hdmi(0, 0, 0) || drivers::camera::open(1280, 720, 30);
         match drivers::camera::info() {
@@ -65714,6 +66173,9 @@ fn handle_weather_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 /// `configure` and `key` are excluded from CLI history (API-key secrecy —
 /// same rule as `llm remote key`).
 fn handle_web_search_command(args: &[u8], uart: &mut drivers::uart::Uart) {
+    if keep_from_models(args, uart) {
+        return;
+    }
     let trimmed = trim_spaces(args);
     let (subcmd, rest) = split_once_space(trimmed);
 
@@ -72864,7 +73326,7 @@ fn handle_listen_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mu
         } else {
             crate::kernel::audit::AuditResult::Failure
         },
-        crate::kernel::crypto::crc32(path.as_bytes()),
+        kernel::audit_path::path_hash(path),
     );
     match r {
         Ok(rep) => {
@@ -72999,6 +73461,8 @@ fn listen_talk(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState
             Some(
                 kernel::console_predicates::HeldAsk::SignIn { .. }
                     | kernel::console_predicates::HeldAsk::SendResults
+                    | kernel::console_predicates::HeldAsk::AppApproval
+                    | kernel::console_predicates::HeldAsk::PatientPart
                     | kernel::console_predicates::HeldAsk::Approve { .. }
             )
         ) {
@@ -73053,6 +73517,9 @@ fn listen_talk(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState
         uart.write_echo(b"you: ");
         uart.write_echo(said.as_bytes());
         uart.write_echo(b"\r\n");
+        if keep_from_models(said.as_bytes(), uart) {
+            continue;
+        }
         if act {
             // A dialogue the console is in the middle of (a held question, a
             // guided workflow) takes the line as its answer; otherwise the
@@ -73288,6 +73755,9 @@ fn listen_talk_act(
         user.push_str(line);
         user.push_str("\nDevice output: ");
         user.push_str(plain);
+        if keep_from_models(user.as_bytes(), uart) {
+            return (String::from("Done."), true);
+        }
         let mut out = alloc::vec![0u8; 2048];
         uart.write_echo(b"ai:  ");
         let r = speech_turn::answer_live(
@@ -73558,7 +74028,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "safety", " safety status — link to the safety MCU (ICU monitor): state, MCU firmware, frame counters, the MCU's alarm list. Read-only: alarms are paused and settings confirmed on the MCU's own keys");
     #[cfg(feature = "redundancy-group")]
     write_help_family(uart, "group", " group status|log — redundancy group: this device's member number, role (leader or standby), whether it owns the outputs, the other members. group step-down|takeover --by <admin> <pw> <code> moves the outputs (local console only)");
-    write_help_family(uart, "medical", " medical config show | set <key> <value> | reset [<key>] — per-device settings: units (units.pressure|co2|temperature|glucose), display.*, sim.scenario, demo.scenario, tighten-only limit.<signal>[.<part>].lo|hi; also medical status and medical remote help (read from a hospital's FHIR/HL7 server) and medical send help (a clinician sends device measurements to an EHR)");
+    write_help_family(uart, "medical", " medical config show | set <key> <value> | reset [<key>] — per-device settings: units (units.pressure|co2|temperature|glucose), display.*, sim.scenario, demo.scenario, tighten-only limit.<signal>[.<part>].lo|hi; also medical status and medical remote help (read from a hospital's FHIR/HL7 server) and medical send help (a clinician sends device measurements to an EHR) and medical app help (an Admin approves an app, or the agent, per right and server) and medical ask <question> | medical send prepare patient=<id> family=<name> birth=<date> device=<label> server=<name> (the agent, once it is approved)");
     write_help_family(uart, "monitor", " monitor <preset> [demo] [changes…] — monitoring window (demo: runs the preset's demo scenario while it is open, labelled DEMO); monitor <words…> routes to a preset; monitor list; monitor last [demo]; monitor save <name>. Presets from /etc/agentic/medical/presets or /var/medical/presets (policy-checked, display only; ESC closes)");
     // Demo tour in `help` (2026-11-07): each preset names its own demo
     // scenario; the full table is docs/medical-gui.md section 2a.
@@ -73741,7 +74211,16 @@ fn detect_app(name: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState)
         uart.write_line("detect app: detection is already on - detect off first");
         return;
     }
-    if drivers::camera::info().is_none() {
+    // Before the camera is touched: it may be the running script's (2026-12-24).
+    if kernel::python::interpreter_busy() {
+        uart.write_line(
+            "detect app: a script is still running; stop it with Ctrl-C, then try again",
+        );
+        return;
+    }
+    drivers::camera::undo_script_camera();
+    let camera_opened = drivers::camera::info().is_none();
+    if camera_opened {
         let open: &[u8] = if drivers::camera::hdmi_connected() {
             b"camera hdmi"
         } else {
@@ -73753,13 +74232,18 @@ fn detect_app(name: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState)
     let on = alloc::format!("detect on {on_args}");
     uart.write_line(&alloc::format!("detect app: {on}"));
     execute_command_impl(on.as_bytes(), uart, state);
-    if !kernel::det_svc::is_on() {
+    if kernel::det_svc::is_on() {
+        let run = build_prefixed_command(b"app run", name.as_bytes());
+        execute_command_impl(&run, uart, state);
+        execute_command_impl(b"detect off", uart, state);
+    } else {
         uart.write_line("detect app: the detector did not start; the app is not run");
-        return;
     }
-    let run = build_prefixed_command(b"app run", name.as_bytes());
-    execute_command_impl(&run, uart, state);
-    execute_command_impl(b"detect off", uart, state);
+    // Opened for this app only.  Left as the operator's, the next interpreter
+    // reset opened it again after the app had released it (2026-12-24).
+    if camera_opened {
+        drivers::camera::close();
+    }
 }
 
 fn execute_command_impl(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
@@ -76045,8 +76529,12 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
     } else if name == b"calc" {
         handle_calc_command(args, uart);
     } else if name == b"echo" {
-        let body = args;
-        write_line_bytes(uart, body);
+        if kernel::private_line::line_active() {
+            uart.write_echo(args);
+            uart.write_echo(b"\r\n");
+        } else {
+            write_line_bytes(uart, args);
+        }
     } else if name == b"clear" || name == b"cls" {
         write_bytes(uart, b"\x1b[2J\x1b[H");
     } else if name == b"whoami" {
@@ -76242,6 +76730,7 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     if cmd.is_empty() {
         return;
     }
+    let _private = private_line(cmd);
     // Who typed this line?  Read BEFORE any handler enters its own
     // agent-origin scope (chat turns and skill runs do, for what they
     // execute); an agent-origin re-entry clears it for the rest of the turn.
@@ -76286,6 +76775,18 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
         if matches!(held, Some(kernel::console_predicates::HeldAsk::SendResults)) {
             if kernel::med_send_cli::reply(cmd, uart) {
                 hold_send_question(uart, state);
+            }
+            return;
+        }
+        #[cfg(feature = "medical-remote")]
+        if matches!(held, Some(kernel::console_predicates::HeldAsk::AppApproval)) {
+            kernel::med_app_cli::reply(cmd, uart);
+            return;
+        }
+        #[cfg(feature = "medical-send")]
+        if matches!(held, Some(kernel::console_predicates::HeldAsk::PatientPart)) {
+            if kernel::med_ask_svc::reply(cmd) == kernel::med_ask_svc::End::Open {
+                hold_patient_question(uart, state);
             }
             return;
         }
@@ -76433,9 +76934,9 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     let known_command = is_known_command_name(first_word);
     if !known_command
         && !console_script_shorthand(first_word)
-        && kernel::console_predicates::line_carries_credential(cmd)
+        && (kernel::console_predicates::line_carries_credential(cmd) || is_about_a_patient(cmd))
     {
-        uart.write_line(NEVER_CHAT_REFUSAL);
+        uart.write_line(never_chat_refusal(cmd));
         return;
     }
     // A secret-bearing line is never the answer to a pending question: a
@@ -77874,6 +78375,8 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
             uart.write_byte(b'\n');
             let line_len = state.len;
 
+            #[cfg(feature = "medical-remote")]
+            let taken = matches!(state.mode, CliMode::Normal) && patient_line(uart, state);
             match state.mode {
                 // An agent session of `medical remote` has the console
                 // (2026-12-23): the line goes there before history, audit
@@ -77882,6 +78385,8 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
                 CliMode::Normal if state.local_console && kernel::med_agent_svc::takes_lines() => {
                     records_session_line(uart, state);
                 }
+                #[cfg(feature = "medical-remote")]
+                CliMode::Normal if taken => {}
                 CliMode::Normal => {
                     let mut cmd = [0u8; CLI_MAX_LINE];
                     if line_len > 0 {
@@ -77896,6 +78401,10 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
                             kernel::speech_policy::note_console_press();
                         }
                         let _busy_guard = CliBusyGuard::enter();
+                        // What a plan step may say of a patient.
+                        #[cfg(feature = "medical-remote")]
+                        let _typed = (state.local_console && !line_is_private_reply(state))
+                            .then(|| kernel::med_ask_svc::typed(&cmd[..line_len]));
                         execute_command(&cmd[..line_len], uart, state);
                         announce_signin_question(uart, state);
                     }
@@ -78133,6 +78642,15 @@ fn poll_primary() {
                     uart.write_echo(&state.line[..state.len]);
                     private = kernel::med_agent_svc::takes_lines();
                 }
+            }
+            // The agent waits for a part of a patient (2026-12-24): the same,
+            // until nobody can answer it any more.
+            #[cfg(feature = "medical-send")]
+            {
+                private |= matches!(
+                    state.held_ask,
+                    Some(kernel::console_predicates::HeldAsk::PatientPart)
+                ) && !kernel::med_ask_svc::closed();
             }
             let ran = !private
                 && beside_private_question(state, |state| mdm_tick(&mut uart, state));

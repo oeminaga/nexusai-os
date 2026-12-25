@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use super::hl7_msg;
 use super::med_remote::hl7_escape;
 use super::med_send::{Mode, Reading};
-use super::med_send_flow::{Outcome, Release, Subject};
+use super::med_send_flow::{Checked, Outcome, Release, Subject, NOT_CHECKED};
 
 /// OBR-4.  Written from memory: on the clinical reviewer's list with the rows
 /// of `assets/medical/send_codes.json`.
@@ -104,10 +104,26 @@ fn value_type(v: &str) -> &'static str {
     }
 }
 
-/// OBX segments of one reading, each with the note on its time.  OBX-4 is the
+/// OBR-25 and OBX-11.  Final only when a clinician released it; `R` is "not
+/// verified" in both tables, 0123 and 0085 (2026-12-24).
+fn status(c: Checked) -> &'static str {
+    match c {
+        Checked::Clinician(_) => "F",
+        Checked::Nobody => "R",
+    }
+}
+
+/// OBX segments of one reading, each with the notes on it.  OBX-4 is the
 /// reading's number in this message: it holds the parts of one blood pressure
 /// together and two readings of the same kind apart.
-fn observations(out: &mut String, r: &Reading, sub_id: usize, set_id: &mut usize, device: &str) {
+fn observations(
+    out: &mut String,
+    r: &Reading,
+    checked: Checked,
+    sub_id: usize,
+    set_id: &mut usize,
+    device: &str,
+) {
     let (sub_id, at) = (alloc::format!("{sub_id}"), dtm(r.at_unix));
     for p in &r.parts {
         *set_id += 1;
@@ -123,16 +139,18 @@ fn observations(out: &mut String, r: &Reading, sub_id: usize, set_id: &mut usize
                 // The digits as the device sent them: 36.50 stays 36.50.
                 (5, &esc(&p.value)),
                 (6, &alloc::format!("{}^^UCUM", esc(&p.ucum))),
-                // Final: a clinician released it.
-                (11, "F"),
+                (11, status(checked)),
                 (14, &at),
                 (18, device),
             ],
         );
-        if !r.stamped {
-            // After every part: an NTE belongs to the OBX before it, and an
-            // EHR may file systolic and diastolic apart.
-            segment(out, "NTE", 1, &[(1, "1"), (3, RECEIPT_NOTE)]);
+        // After every part: an NTE belongs to the OBX before it, and an EHR
+        // may file systolic and diastolic apart.
+        let received = (!r.stamped).then_some(RECEIPT_NOTE);
+        let alone = (checked == Checked::Nobody).then_some(NOT_CHECKED);
+        for (i, note) in received.into_iter().chain(alone).enumerate() {
+            let n = alloc::format!("{}", i + 1);
+            segment(out, "NTE", 1, &[(1, &n), (3, note)]);
         }
     }
 }
@@ -218,12 +236,12 @@ pub fn oru_r01(
             (3, &control),
             (4, PANEL),
             (7, &earliest.map(dtm).unwrap_or_default()),
-            (25, "F"),
+            (25, status(r.checked)),
         ],
     );
     let (device, mut set_id) = (esc(&r.label), 0);
     for (i, reading) in r.readings.iter().enumerate() {
-        observations(&mut out, reading, i + 1, &mut set_id, &device);
+        observations(&mut out, reading, r.checked, i + 1, &mut set_id, &device);
     }
     Ok(out.into_bytes())
 }
@@ -306,7 +324,8 @@ mod tests {
         Release {
             dest: "ehr-main".into(),
             mode: Mode::Test,
-            user: 7,
+            checked: Checked::Clinician(7),
+            app: None,
             subject: Subject {
                 id: "12345".into(),
                 authority: "HOSP".into(),
@@ -580,6 +599,68 @@ mod tests {
         let msg = wire(&r);
         assert!(msg.ends_with(&format!("|BP-Cart-2\rNTE|1||{NOTE}\r")));
         assert_eq!(segs(&msg, "NTE").len(), 4);
+    }
+
+    /// The bytes of a release a clinician confirmed, written by the code of
+    /// 2026-12-23, before anything else than a clinician could release: a
+    /// send without one must not have changed them (2026-12-24).
+    #[test]
+    fn a_confirmed_message_is_what_it_was() {
+        let mut r = release();
+        r.readings[1].stamped = false;
+        let msg = wire(&r);
+        assert!(!msg.contains('\n'));
+        // One segment per line: the repository keeps no CR.
+        let was = include_str!("../../tests/fixtures/med_send/confirmed.hl7");
+        assert_eq!(msg.replace('\r', "\n"), was);
+    }
+
+    const AUTO: &str = "Sent automatically by a monitoring device; not checked by a person.";
+
+    /// `R`: "not verified" in HL7 table 0085 and 0123 (2026-12-24).
+    #[test]
+    fn unattended_is_never_final() {
+        let mut r = release();
+        r.checked = Checked::Nobody;
+        let msg = wire(&r);
+        let order: Vec<_> = msg.split_terminator('\r').map(|s| &s[..3]).collect();
+        assert_eq!(order[..4], ["MSH", "PID", "PV1", "OBR"]);
+        assert_eq!(order[4..], ["OBX", "NTE"].repeat(5));
+        assert_eq!(segs(&msg, "NTE"), vec![["NTE", "1", "", AUTO]; 5]);
+        let got = parsed(&msg);
+        assert_eq!(got.reports[0].status.show(), "R");
+        assert_eq!(got.reports[0].obx.len(), 5);
+        assert!(got.reports[0].obx.iter().all(|o| o.status.show() == "R"));
+        // Nothing else differs from the confirmed message.
+        let mut seen = msg.replace(&format!("NTE|1||{AUTO}\r"), "");
+        seen = seen
+            .replace("|||||R|||", "|||||F|||")
+            .replace("|R\rOBX|1|", "|F\rOBX|1|");
+        assert_eq!(seen, wire(&release()));
+        // In production too.
+        r.mode = Mode::Production;
+        assert!(segs(&wire(&r), "OBX").iter().all(|o| o[11] == "R"));
+    }
+
+    #[test]
+    fn an_unstamped_unattended_reading_says_both() {
+        let mut r = release();
+        r.checked = Checked::Nobody;
+        r.readings[1].stamped = false;
+        let msg = wire(&r);
+        let all: Vec<_> = msg
+            .split_terminator('\r')
+            .filter(|s| s.starts_with("OBX") || s.starts_with("NTE"))
+            .map(|s| if s.starts_with("OBX") { "OBX" } else { s })
+            .collect();
+        let (time, auto) = (format!("NTE|1||{RECEIPT_NOTE}"), format!("NTE|1||{AUTO}"));
+        let auto2 = format!("NTE|2||{AUTO}");
+        let half = ["OBX", time.as_str(), auto2.as_str()];
+        let mut want = vec!["OBX", &auto];
+        want.extend(half.repeat(3));
+        want.extend(["OBX", &auto]);
+        assert_eq!(all, want);
+        assert_eq!(parsed(&msg).reports[0].obx.len(), 5);
     }
 
     #[test]

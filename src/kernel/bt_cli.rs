@@ -460,7 +460,7 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
                 return uart
                     .write_line("bt: usage bt connect <aa:bb:cc:dd:ee:ff | #n from `bt devices`>");
             };
-            match svc::connect(&addr) {
+            match svc::connect(&addr, false) {
                 Ok(c) => uart.write_line(&alloc::format!(
                     "bt: connected, connection {c} ({})",
                     addr_text(&addr)

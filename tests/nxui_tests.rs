@@ -1061,7 +1061,9 @@ mod runtime {
     #[test]
     fn slot_table_evicts_oldest() {
         let mut t: Slots<u8> = Slots::new();
+        assert!(t.handles().is_empty());
         let h: Vec<u32> = (1..=5).map(|v| t.insert(v)).collect();
+        assert_eq!(t.handles(), [h[4], h[1], h[2], h[3]]);
         assert!(t.get_mut(h[0]).is_none());
         assert_eq!(t.get_mut(h[1]).copied(), Some(2));
         assert_eq!(t.remove(h[2]), Some(3));
@@ -1069,6 +1071,10 @@ mod runtime {
         assert!(t.get_mut(h[2]).is_none());
         assert_eq!(t.get_mut(h6).copied(), Some(6));
         assert!(t.get_mut(0xFFFF_FFFF).is_none());
+        for h in t.handles() {
+            assert!(t.remove(h).is_some());
+        }
+        assert!(t.is_empty());
     }
 
     #[test]
@@ -3318,6 +3324,30 @@ mod set_action {
         assert_eq!(a.set("cam", "stretch"), Err("bad-value"));
         assert_eq!(a.set("cam", "clear"), Ok(()));
         assert!(a.frame(c).is_none());
+    }
+
+    /// An interpreter reset overwrites what a window holds before its memory
+    /// is freed (2026-12-24, app medical access): typed text, rows, drawings,
+    /// pictures and the document itself.
+    #[test]
+    fn forget_values_empties_what_a_script_or_person_put_in() {
+        let mut a = app(
+            "window\n  input #name \"Name\"\n  label #who \"Nobody\"\n  camera #cam src=hdmi h=200\n",
+        );
+        a.set("name", "Miller").unwrap();
+        a.set("who", "Miller, bed 2").unwrap();
+        a.set("cam", "overlay:text 10 10 #fff 2 Miller").unwrap();
+        assert_eq!(a.get("name").as_deref(), Some("Miller"));
+        let (n, w, c) = (
+            a.doc().find("name").unwrap(),
+            a.doc().find("who").unwrap(),
+            a.doc().find("cam").unwrap(),
+        );
+        a.forget_values();
+        assert_eq!(a.value_at(n), "");
+        assert_eq!(a.value_at(w), "");
+        assert!(a.overlay(c).is_none());
+        assert!(a.doc().nodes.iter().all(|n| n.text.is_empty()));
     }
 
     #[test]

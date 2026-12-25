@@ -32,6 +32,7 @@ use wasmi::{
     Store, StoreLimits, StoreLimitsBuilder, Val, ValType,
 };
 
+use crate::kernel::app_identity;
 use crate::kernel::sandbox::capability::{
     self as sandbox_caps, Capability, CapabilitySet, ScriptId, NO_SCRIPT,
 };
@@ -1365,9 +1366,10 @@ pub fn boot_init() {
 // Signed grants (UCF SBX-001)
 // ---------------------------------------------------------------------------
 
-/// An installed app grant: which app owns which script id, and which exact
-/// manifest bytes produced it (a changed `.nsmf` file is installed afresh,
-/// and must then carry a higher manifest_version).
+/// An installed app grant: the rights of an app and which exact manifest
+/// bytes produced them (a changed `.nsmf` file is installed afresh, and must
+/// then carry a higher manifest_version).  Who owns the script id is kept in
+/// `app_ids`, for Python apps and drivers too (2026-12-24).
 struct Grant {
     name: String,
     script: ScriptId,
@@ -1376,18 +1378,6 @@ struct Grant {
 }
 
 static GRANTS: spin::Mutex<Vec<Grant>> = spin::Mutex::new(Vec::new());
-
-fn manifest_error(e: crate::kernel::sandbox::ManifestError) -> &'static str {
-    use crate::kernel::sandbox::ManifestError as M;
-    match e {
-        M::Malformed => "manifest malformed",
-        M::TrustAnchorMissing => "no sandbox trust anchor provisioned",
-        M::InvalidSignature => "manifest signature invalid",
-        M::ReplayedVersion => "manifest version not newer than the installed one",
-        M::InvalidScriptId => "manifest script id invalid",
-        M::RegistryFull => "capability registry full",
-    }
-}
 
 /// Install `<name>.nsmf` once.  App-specific rules first: the id must be in
 /// the app range 32..=63, must not belong to another app, and must not be a
@@ -1398,7 +1388,7 @@ pub fn install_manifest(
 ) -> Result<(ScriptId, CapabilitySet), &'static str> {
     let id = wasi_shim::manifest_script_id(bytes).ok_or("manifest malformed")?;
     if !wasi_shim::app_id_in_range(id) {
-        return Err("manifest script id outside the app range 32..63");
+        return Err(app_identity::ID_RANGE);
     }
     let sha = crate::kernel::crypto::sha256(bytes);
     let mut grants = GRANTS.lock();
@@ -1408,15 +1398,15 @@ pub fn install_manifest(
     {
         return Ok((g.script, g.caps));
     }
-    if grants.iter().any(|g| g.script == id && g.name != name) {
-        return Err("manifest script id already used by another app");
-    }
-    let ours = grants.iter().any(|g| g.script == id);
-    if !ours && sandbox_caps::is_registered(id) {
-        return Err("manifest script id owned by a non-app grant");
-    }
+    let owner = alloc::format!("wasm:{name}");
+    app_identity::may_install(id, &owner)?;
     let (script, caps) =
-        crate::kernel::sandbox::manifest::install(bytes).map_err(manifest_error)?;
+        crate::kernel::sandbox::manifest::install(bytes).map_err(app_identity::manifest_error)?;
+    app_identity::installed_under(
+        id,
+        &owner,
+        grants.iter().find(|g| g.name == name).map(|g| g.script),
+    )?;
     grants.retain(|g| g.name != name);
     grants.push(Grant {
         name: String::from(name),

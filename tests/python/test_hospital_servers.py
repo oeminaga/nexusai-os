@@ -300,6 +300,32 @@ def test_faulty_entry_stores_nothing(send, bad, why):
     assert not send.h.observations and why in send.h.problems[0]
 
 
+def test_a_send_nobody_checked_is_preliminary_and_says_so(send):
+    said = [{"text": f"Sent automatically; {hospital.AUTOMATIC}."}]
+    send.h.statuses = ("final", "preliminary")
+    assert send.post(transaction(entry(1, status="preliminary", note=said)))[0] == 200
+    for n, change in ((2, {"status": "preliminary"}), (3, {"note": said})):
+        assert send.post(transaction(entry(n, **change)))[0] == 400
+    assert len(send.h.observations) == 1 and len(send.h.problems) == 2
+
+
+def test_two_patients_with_one_name(pki):
+    f = Fhir(pki)
+    try:
+        f.sign_in("system/Patient.read")
+        f.h.namesakes = [hospital.patient_resource(SYSTEM, v, rid=v, family="TWIN", birth=b)
+                         for v, b in (("t1", "1970-01-01"), ("t2", "1970-01-01"), ("t3", "1971-01-01"))]
+
+        def ids(query):
+            status, body = f.request("GET", f"/fhir/r4/Patient?{query}")
+            return [e["resource"]["id"] for e in json.loads(body)["entry"]] if status == 200 else status
+        assert ids("family=twin&birthdate=1970-01-01") == ["t1", "t2"]
+        assert ids("family=TWIN") == ["t1", "t2", "t3"]
+        assert ids("family=TESTPERSON") == ["p1"] and ids("family=other") == 404
+    finally:
+        f.close()
+
+
 def test_scripted_refusal_and_lost_reply(send):
     send.h.script = [422, 503, "drop"]
     body = transaction(entry(1))

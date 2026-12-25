@@ -710,6 +710,11 @@ where
     clear_abort_request();
     // An Admin entered this server by hand (`https_request_to_peer`).
     let vouched = peer.is_some();
+    // Search terms, a webhook, a cloud upload of a line that names a patient
+    // (2026-12-24).  A hospital's server is one an Admin entered.
+    if !vouched && crate::kernel::private_line::refuse() {
+        return Err(CloudClientError::PolicyDenied);
+    }
 
     if !net::is_up() {
         return Err(CloudClientError::NoNetwork);

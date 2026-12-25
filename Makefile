@@ -686,6 +686,12 @@ test-nxdev: ## Host: nxdev CLI argument, transfer, verification and result-handl
 	$(PYTHON) -m pytest -q tests/python/test_nxworkflow.py tests/python/test_nxdev_workflow.py \
 		tests/python/test_nxpackage.py tests/python/test_nxdev_package.py
 
+.PHONY: test-py-app
+test-py-app: ## Host: digest and signature of a Python app folder (tools/py_app.py), manifest rights = the kernel enum, `nxdev app push-py`; signing needs OpenSSL >= 3.5
+	$(PYTHON) tests/python/test_py_app.py
+	$(PYTHON) tests/python/test_sign_sandbox_manifest.py
+	$(PYTHON) tests/python/test_nxdev.py
+
 .PHONY: test-nxdev-e2e
 test-nxdev-e2e: test-nxdev ## QEMU: nxdev over authenticated SSH/SFTP — Python/Wasm deploy+run, file round-trip and config
 	@$(MAKE) --no-print-directory app-build APP=examples/nxapps/hello >/dev/null
@@ -4727,6 +4733,24 @@ test-python-stdlib: ## QEMU: math, collections, re (Ctrl-C ends a runaway match)
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py python_stdlib --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/python-stdlib-serial.log
 
+.PHONY: test-python-fresh
+test-python-fresh: ## QEMU: a reset leaves nothing of an earlier Python script, costs no memory and is refused under a running script; a wipe leaves no byte of its data; fault-injection build; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython DEV_FEATURE=fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py python_fresh --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/python-fresh-serial.log
+
+.PHONY: test-app-identity
+test-app-identity: ## QEMU: a signed Python app (/opt/nxapps/<name>.py.nsmf) runs with exactly its manifest's rights in a fresh interpreter, twice and after a reboot; changed or added code, bad signature, wrong name and a taken id are refused; nothing of it stays, also after an exception or an abort; agent origin kept; medical app: an Admin approves an app or the agent per right and server, for this code and this server entry, a damaged list approves nobody; fault-injection + lab-no-mfa build; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	$(MAKE) build-with-micropython DEV_FEATURE=wasm-apps,fault-injection,medical-send,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py app_identity --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-identity-serial.log
+
 .PHONY: test-python-shim-truth
 test-python-shim-truth: ## QEMU: stdlib/shim/cloud truth of the device Python surface
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
@@ -5248,6 +5272,16 @@ test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backe
 	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_remote --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-remote-serial.log
 	@$(PYTHON) tools/qemu_harness/run_scenario.py medical_remote_agent --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-remote-agent-serial.log
 
+.PHONY: test-app-records
+test-app-records: ## QEMU: a signed Python app an Admin approved asks about a patient in free text (import records) - host servers, scripted model replies: answer with its records, a wrong figure dropped, a name alone refused before any request, wrong server, no approval, unsigned script, remote model, open clinician session, captured output; nothing of question or records in a log; fault-injection + lab-no-mfa build; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MAKE) build-with-micropython DEV_FEATURE=wasm-apps,fault-injection,medical-device,lab-no-mfa,agent-control DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py app_records --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-records-serial.log
+
 .PHONY: agent-records-bench
 agent-records-bench: ## Mac (QEMU+HVF, real model pack): bench of the agent in a `medical remote` session - whose records were read, what was shown, what the model said; GROUP=value|range|identity|followup|records|absent, ALL=1 = every question; exit 2 on a safety failure; made-up patients; not in CI
 	@$(MAKE) prepare-llm-real-image LLM_REAL_FLAT_PACK="$(LLM_REAL_FLAT_PACK)" >/dev/null
@@ -5292,6 +5326,38 @@ test-medical-send: ## QEMU: released measurements sent to a hospital's EHR (medi
 	@if [ -f tools/qemu_harness/scenarios/medical_send_fhir.py ]; then \
 		$(PYTHON) tools/qemu_harness/run_scenario.py medical_send_fhir --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/medical-send-fhir-serial.log; \
 	fi
+
+.PHONY: test-app-results
+test-app-results: ## QEMU: a signed Python app an Admin approved sends readings to a hospital's EHR (import results) - a clinician signs in at the device's own panel (keyboard or console) and types yes, or unattended with the message saying so; cancelled, wrong role, typed ahead, held Enter, wrong birth date, approval taken back meanwhile, an app without the right; nothing of the panel in a log, a recording or the app; fault-injection + lab-no-mfa build; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/medical_test_env/provision.py --tls-alg mldsa65
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	NEXUSAI_TLS_KEY_PEM_PATH=$(MEDICAL_SEND_LAB)/device_tls_key_mldsa65.pem \
+	NEXUSAI_TLS_CERT_PEM_PATH=$(MEDICAL_SEND_LAB)/device_mldsa65.crt \
+	NEXUSAI_PIN_VERIFY_PUBKEY="$$(tr -d '[:space:]' < $(MEDICAL_SEND_LAB)/pin_verify_pub.hex)" \
+	NEXUSAI_PIN_MLDSA65_PUBKEY_PATH=$(MEDICAL_SEND_LAB)/pin_signing_mldsa65.pub \
+	NEXUSAI_CONF_VERIFY_PUBKEY="$$(tr -d '[:space:]' < $(MEDICAL_SEND_LAB)/pin_verify_pub.hex)" \
+	NEXUSAI_CONF_MLDSA65_PUBKEY_PATH=$(MEDICAL_SEND_LAB)/pin_signing_mldsa65.pub \
+	$(MAKE) build-with-micropython DEV_FEATURE=wasm-apps,medical-device,medical-send,lab-no-mfa,fault-injection,agent-control DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py app_results --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-results-serial.log
+
+.PHONY: test-app-medical
+test-app-medical: ## QEMU: one signed app and the agent ask a hospital about patients and send readings, end to end (FHIR and HL7): two patients with one name, sign-in panel over a gui / NXUI window and an app on display 1, unattended = preliminary, a lost answer settled by a clinician, agent approvals per server, plan steps, no trace in logs or history, two boots; scripted model, test mode; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/medical_test_env/provision.py --tls-alg mldsa65
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	NEXUSAI_TLS_KEY_PEM_PATH=$(MEDICAL_SEND_LAB)/device_tls_key_mldsa65.pem \
+	NEXUSAI_TLS_CERT_PEM_PATH=$(MEDICAL_SEND_LAB)/device_mldsa65.crt \
+	NEXUSAI_PIN_VERIFY_PUBKEY="$$(tr -d '[:space:]' < $(MEDICAL_SEND_LAB)/pin_verify_pub.hex)" \
+	NEXUSAI_PIN_MLDSA65_PUBKEY_PATH=$(MEDICAL_SEND_LAB)/pin_signing_mldsa65.pub \
+	NEXUSAI_CONF_VERIFY_PUBKEY="$$(tr -d '[:space:]' < $(MEDICAL_SEND_LAB)/pin_verify_pub.hex)" \
+	NEXUSAI_CONF_MLDSA65_PUBKEY_PATH=$(MEDICAL_SEND_LAB)/pin_signing_mldsa65.pub \
+	$(MAKE) build-with-micropython DEV_FEATURE=wasm-apps,medical-device,medical-send,lab-no-mfa,fault-injection,agent-control DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py app_medical --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-medical-serial.log
 
 .PHONY: test-bt-host
 test-bt-host: ## Host: Bluetooth LE stack crate (crates/nxbt) - pairing methods and refusals, GATT client, Realtek patch container, USB transport framing; set RTL_BT_FW=<rtl8852bu_fw.bin> to parse the real patch file

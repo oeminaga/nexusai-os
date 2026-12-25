@@ -83,6 +83,19 @@ pub struct Overlay {
     pub shapes: Vec<Shape>,
 }
 
+impl Overlay {
+    /// Overwrite the words before the memory is freed (interpreter reset,
+    /// 2026-12-24): a label can be a patient's name.
+    pub fn forget(&mut self) {
+        for s in &mut self.shapes {
+            if let Shape::Text { text, .. } = s {
+                zeroize::Zeroize::zeroize(text);
+            }
+        }
+        self.shapes.clear();
+    }
+}
+
 /// `#rgb` or `#rrggbb` as opaque ARGB.
 fn color(tok: &str) -> Option<u32> {
     let hex = tok.strip_prefix('#')?;

@@ -3,8 +3,11 @@
 The device can send measurements from IEEE 11073 devices (for example a pulse
 oximeter or a blood pressure monitor) to a hospital's electronic health record
 (EHR). It uses HL7 v2 or FHIR R4, two common standards for health data. A
-clinician checks the patient and the values, then releases them. Nothing is
-sent by itself.
+clinician checks the patient and the values, then releases them. An Admin can
+also approve a signed app or the agent to prepare a set or, as a separate
+permission, to send without a clinician
+([medical access for apps and the agent](app-medical-access.md)). Without such an
+approval nothing is sent by itself.
 
 **Experimental.** It has been tested on the host (a development computer) and
 in QEMU (the emulator used for testing) against test servers from this
@@ -17,10 +20,12 @@ medical codes has not been reviewed by anyone.
 
 - It sends measurements that arrived in the last 15 minutes. The age is checked
   when the list of readings is made.
-- A person at the device's own console releases each set, for one patient and
-  one measuring device.
+- With `medical send results` a person at the device's own console releases each
+  set, for one patient and one measuring device.
 - It is off until an administrator switches it on.
-- An AI agent, a script or a remote user can not use it.
+- An AI agent, a script or a remote user can not use these commands. A signed
+  app and the agent send only with an Admin's approval, and the same checks of
+  patient, readings and server apply. A set nobody checked says so in the message.
 - It does not pass on messages or images the device received from other
   systems. It does not send values from monitor screens, the simulator or
   connected sensors.
@@ -499,4 +504,5 @@ The logs never hold a patient ID, a value, a measurement time or a message ID.
 The audit row is written before the first packet leaves, if the file system
 accepts the write.
 
-Rules and tests: control `AC-018`, risk `R-045`, hazard `H-19`.
+Rules and tests: control `AC-018`, risk `R-045`, hazard `H-19`; for apps and the
+agent `AC-019`, `R-047`, `H-20`.

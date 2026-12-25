@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "py/builtin.h"
+#include "py/objmodule.h"
 #include "py/compile.h"
 #include "py/gc.h"
 #include "py/lexer.h"
@@ -59,6 +60,8 @@
 #include "cloud_src.h"
 #include "fhir_py_src.h"
 #include "hl7_py_src.h"
+#include "records_py_src.h"
+#include "results_py_src.h"
 #include "mllp_py_src.h"
 #include "medchan_py_src.h"
 #include "bluetooth_py_src.h"
@@ -123,6 +126,31 @@ static char *gc_heap_ptr = NULL;
 #if MICROPY_ENABLE_PYSTACK
 static uint8_t *pystack_ptr = NULL;
 #endif
+
+// ─── Buffers of the natives ──────────────────────────────────────────────────
+// Results are built here before they become Python strings: model answers,
+// console output, OMOP rows of a patient.  They were `static` inside each
+// native until 2026-12-24.  They stand in ONE object so that
+// nexusai_micropython_reset() can clear them all: a script never sees them,
+// but patient data must not outlive the app that read it.  A new native with
+// a static result buffer puts it here, never inside the function.
+#define NEXUSAI_DISP_MAX_MODES 48
+static struct {
+    char os_run[4096];
+    unsigned char llm_chat[8192];
+    unsigned char llm_vision[8192];
+    unsigned char omop_condition[1024];
+    unsigned char omop_drug[1024];
+    unsigned char omop_ddl[16384];
+    unsigned char omop_ddl_fk[4096];
+    unsigned char omop_person[1024];
+    unsigned char omop_measurement[1024];
+    uint8_t skill_get[4096];
+    uint8_t skill_list[4096];
+    uint8_t genesis_list[2048];
+    uint8_t genesis_spawn[16384];
+    unsigned int display_rows[NEXUSAI_DISP_MAX_MODES * 7];
+} nx_native_buf;
 
 // ─── Rust allocator bridge ───────────────────────────────────────────────────
 // Implemented in src/kernel/python.rs as #[no_mangle] extern "C" functions.
@@ -904,9 +932,39 @@ static bool fs_join_import_path(const char *root, const char *path, char *out, s
     return true;
 }
 
+// A signed app under its own identity (2026-12-24, src/kernel/app_identity.rs):
+// the folder it imports from (0 = the common rules hold), and the check of the
+// bytes just read against the signed list.
+extern unsigned int nexusai_app_import_root(unsigned char *out, unsigned int out_len);
+extern int nexusai_app_import_allowed(const unsigned char *path, unsigned int path_len,
+    const unsigned char *data, unsigned int data_len);
+
+// `root` receives the app's folder.
+static bool app_own_root(char *root, size_t root_len) {
+    unsigned int n = nexusai_app_import_root((unsigned char *)root, (unsigned int)(root_len - 1));
+    root[n] = '\0';
+    return n != 0;
+}
+
+static bool app_is_own(void) {
+    char root[64];
+    return app_own_root(root, sizeof(root));
+}
+
 static bool fs_resolve_import_path(const char *path, char *resolved, size_t resolved_len,
     bool *is_dir_out, unsigned int *size_out) {
     const char *roots[] = { "", "/packages", "/lib" };
+
+    char own[64];
+    if (app_own_root(own, sizeof(own))) {
+        // Its own folder and nothing else, whatever `sys.path` says.
+        size_t n = strlen(own);
+        if (path[0] == '/' && (strncmp(path, own, n) != 0 || path[n] != '/')) {
+            return false;
+        }
+        return fs_join_import_path(own, path, resolved, resolved_len)
+            && nexusai_fs_stat((const unsigned char *)resolved, (unsigned int)strlen(resolved), is_dir_out, size_out) == 0;
+    }
 
     if (path[0] == '/') {
         if (!fs_join_import_path("", path, resolved, resolved_len)) {
@@ -991,6 +1049,8 @@ static const vmod_entry_t VMODS[] = {
     VMOD("hl7",                    hl7_py_src),
     VMOD("mllp",                   mllp_py_src),
     VMOD("medchan",                medchan_py_src),
+    VMOD("records",                records_py_src),
+    VMOD("results",                results_py_src),
     VMOD("bluetooth",              bluetooth_py_src),
     VMOD("ieee11073",              ieee11073_py_src),
     VMOD("dicom",                  dicom_py_src),
@@ -1030,6 +1090,8 @@ static const vmod_entry_t *vmod_lookup(const char *base) {
 static const vmod_entry_t *vmod_select(const char *base, const char *path) {
     const vmod_entry_t *vm = vmod_lookup(base);
     if (vm == NULL || !vm->fs_first) return vm;
+    // A signed app gets the OS module: its rights are used through it.
+    if (app_is_own()) return vm;
     char file[256], resolved[256];
     size_t n = strlen(path);
     bool has_ext = n > 3 && strcmp(path + n - 3, ".py") == 0;
@@ -1044,6 +1106,16 @@ static const vmod_entry_t *vmod_select(const char *base, const char *path) {
     return vm;
 }
 
+// A module built into the interpreter that a file of the same name would
+// replace (`json`, `random`, ...): the import system asks the file system
+// first.  By name, without starting the module.
+static bool is_builtin_module(const char *name) {
+    qstr q = qstr_find_strn(name, strlen(name));
+    return q != MP_QSTRnull
+        && (mp_map_lookup((mp_map_t *)&mp_builtin_module_map, MP_OBJ_NEW_QSTR(q), MP_MAP_LOOKUP) != NULL
+            || mp_map_lookup((mp_map_t *)&mp_builtin_extensible_module_map, MP_OBJ_NEW_QSTR(q), MP_MAP_LOOKUP) != NULL);
+}
+
 // Called by MicroPython's import system to check if a module exists.
 mp_import_stat_t mp_import_stat(const char *path) {
     import_diag_emit("stat", path);
@@ -1056,6 +1128,11 @@ mp_import_stat_t mp_import_stat(const char *path) {
     // Embedded modules (VMODS; the GUI bootstrap trio sits first so widget
     // startup walks the fewest strcmp calls), then the filesystem.
     if (vmod_select(base, path)) return MP_IMPORT_STAT_FILE;
+    // A signed app's own file never stands in for an OS module.  "Not here"
+    // makes the import system take the built-in one.  By the last part of the
+    // name, like the embedded modules above, so `pkg/json.py` is out too: this
+    // side cannot tell a package from a folder the app put into `sys.path`.
+    if (app_is_own() && is_builtin_module(base)) return MP_IMPORT_STAT_NO_EXIST;
 
     char resolved[256];
     bool is_dir = false;
@@ -1106,6 +1183,13 @@ mp_lexer_t *mp_lexer_new_from_file(qstr filename) {
         if (rc != 0) {
             m_del(char, buf, alloc_len);
             mp_raise_OSError(MP_ENOENT);
+        }
+        // The bytes in hand, not the file: it may change in between.  `execfile`
+        // comes through here as well.
+        if (!nexusai_app_import_allowed((const unsigned char *)resolved, (unsigned int)strlen(resolved),
+                (const unsigned char *)buf, bytes_read)) {
+            m_del(char, buf, alloc_len);
+            mp_raise_msg_varg(&mp_type_ImportError, MP_ERROR_TEXT("%s is not the file that was signed"), filename_str);
         }
         return mp_lexer_new_from_str_len(filename, buf, bytes_read, alloc_len);
     }
@@ -3098,8 +3182,6 @@ extern int nexusai_disp_modes(unsigned int *link, unsigned int *rows, unsigned i
 extern int nexusai_disp_policy(unsigned char *out, unsigned int cap);
 extern int nexusai_disp_set_mode(const unsigned char *text, unsigned int len);
 
-#define NEXUSAI_DISP_MAX_MODES 48
-
 /* _display.info() -> (width, height, refresh_hz, generation) */
 static mp_obj_t display_info(void) {
     unsigned int v[4] = {0, 0, 0, 0};
@@ -3120,8 +3202,7 @@ MP_DEFINE_CONST_FUN_OBJ_0(display_info_obj, display_info);
  * monitor's EDID did not answer. */
 static mp_obj_t display_modes(void) {
     unsigned int link[3] = {0, 0, 0};
-    static unsigned int rows[NEXUSAI_DISP_MAX_MODES * 7];
-    int n = nexusai_disp_modes(link, rows, NEXUSAI_DISP_MAX_MODES);
+    int n = nexusai_disp_modes(link, nx_native_buf.display_rows, NEXUSAI_DISP_MAX_MODES);
     if (n == -1) {
         mp_raise_OSError(MP_ENODEV);
     }
@@ -3137,7 +3218,7 @@ static mp_obj_t display_modes(void) {
     for (int i = 0; i < n; i++) {
         mp_obj_t r[7];
         for (int k = 0; k < 7; k++) {
-            r[k] = mp_obj_new_int_from_uint(rows[i * 7 + k]);
+            r[k] = mp_obj_new_int_from_uint(nx_native_buf.display_rows[i * 7 + k]);
         }
         mp_obj_list_append(list, mp_obj_new_tuple(7, r));
     }
@@ -4300,17 +4381,16 @@ MP_DEFINE_CONST_FUN_OBJ_2(os_write_text_obj, os_write_text);
 static mp_obj_t os_run(mp_obj_t cmd_obj) {
     size_t cmd_len;
     const char *cmd = mp_obj_str_get_data(cmd_obj, &cmd_len);
-    static char out_buf[4096];
     size_t written = 0;
     int rc = nexusai_os_run((const unsigned char *)cmd, cmd_len,
-                            (unsigned char *)out_buf, sizeof(out_buf), &written);
+                            (unsigned char *)nx_native_buf.os_run, sizeof(nx_native_buf.os_run), &written);
     if (rc == -1) { mp_raise_ValueError(MP_ERROR_TEXT("no active agent session")); }
     if (rc == -2) { mp_raise_ValueError(MP_ERROR_TEXT("blocked: interpreter/gui re-entry")); }
     if (rc == -3) { mp_raise_ValueError(MP_ERROR_TEXT("denied: autonomy tier")); }
     if (rc == -4) { mp_raise_ValueError(MP_ERROR_TEXT("bad command")); }
     mp_obj_t items[2];
     items[0] = mp_obj_new_int(rc);
-    items[1] = mp_obj_new_str(out_buf, written);
+    items[1] = mp_obj_new_str(nx_native_buf.os_run, written);
     return mp_obj_new_tuple(2, items);
 }
 MP_DEFINE_CONST_FUN_OBJ_1(os_run_obj, os_run);
@@ -4871,6 +4951,8 @@ extern int nexusai_llm_is_remote_active(void);
  * Returns the model's reply text. On failure raises RuntimeError with one of:
  *   "_llm.chat: not configured"  (no API key / endpoint)
  *   "_llm.chat: call failed"     (network / parse error)
+ *   "_llm.chat: this app holds patient records; ..."  (`records.ask`
+ *                                 answered it and a remote model is active)
  *   "_llm.chat: invalid input"   (invalid Python argument / utf-8 / pointer)
  *
  * Buffer is 8 KiB — enough for a single MicroPython tool source. Caller can
@@ -4894,11 +4976,10 @@ static mp_obj_t llm_chat(size_t n_args, const mp_obj_t *args) {
         user_str = mp_obj_str_get_data(args[1], &user_len);
         max_tokens = (n_args >= 3) ? (unsigned int)mp_obj_get_int(args[2]) : 2048u;
     }
-    static unsigned char out[8192];
     audio_call_begin(n_args >= 4 ? args[3] : mp_const_none);
     int n = nexusai_llm_chat((const unsigned char *)sys_str, (unsigned int)sys_len,
                              (const unsigned char *)user_str, (unsigned int)user_len,
-                             max_tokens, out, (unsigned int)sizeof(out));
+                             max_tokens, nx_native_buf.llm_chat, (unsigned int)sizeof(nx_native_buf.llm_chat));
     audio_call_end(NULL);
     if (n == -2) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.chat: not configured"));
@@ -4906,10 +4987,13 @@ static mp_obj_t llm_chat(size_t n_args, const mp_obj_t *args) {
     if (n == -3) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.chat: call failed"));
     }
+    if (n == -6) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.chat: this app holds patient records; a remote model may not be used"));
+    }
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.chat: invalid input"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.llm_chat, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(llm_chat_obj, 1, 4, llm_chat);
 
@@ -4948,12 +5032,11 @@ static mp_obj_t llm_vision_chat(size_t n_args, const mp_obj_t *args) {
     const char *image_buf = mp_obj_str_get_data(args[2], &image_len);
     const char *mime_str  = mp_obj_str_get_data(args[3], &mime_len);
     unsigned int max_tokens = (n_args >= 5) ? (unsigned int)mp_obj_get_int(args[4]) : 1024u;
-    static unsigned char out[8192];
     int n = nexusai_llm_vision_chat((const unsigned char *)sys_str, (unsigned int)sys_len,
                                     (const unsigned char *)user_str, (unsigned int)user_len,
                                     (const unsigned char *)image_buf, (unsigned int)image_len,
                                     (const unsigned char *)mime_str, (unsigned int)mime_len,
-                                    max_tokens, out, (unsigned int)sizeof(out));
+                                    max_tokens, nx_native_buf.llm_vision, (unsigned int)sizeof(nx_native_buf.llm_vision));
     if (n == -2) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.vision_chat: not configured"));
     }
@@ -4966,10 +5049,13 @@ static mp_obj_t llm_vision_chat(size_t n_args, const mp_obj_t *args) {
     if (n == -5) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.vision_chat: permission denied"));
     }
+    if (n == -6) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.vision_chat: this app holds patient records; a remote model may not be used"));
+    }
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_llm.vision_chat: invalid input"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.llm_vision, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(llm_vision_chat_obj, 4, 5, llm_vision_chat);
 
@@ -5214,14 +5300,13 @@ static mp_obj_t omop_fhir_condition_to_condition_occurrence(size_t n_args, const
     if (args[5] != mp_const_none) {
         end_date = mp_obj_str_get_data(args[5], &end_len);
     }
-    static unsigned char out[1024];
     int n = nexusai_omop_fhir_condition_to_condition_occurrence_json(
         condition_occurrence_id, person_id,
         (const unsigned char *)code,        (unsigned int)code_len,
         (const unsigned char *)code_system, (unsigned int)sys_len,
         (const unsigned char *)start_date,  (unsigned int)start_len,
         (const unsigned char *)end_date,    (unsigned int)end_len,
-        out, (unsigned int)sizeof(out));
+        nx_native_buf.omop_condition, (unsigned int)sizeof(nx_native_buf.omop_condition));
     if (n == -1) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_condition_to_condition_occurrence_json: invalid input"));
     }
@@ -5231,7 +5316,7 @@ static mp_obj_t omop_fhir_condition_to_condition_occurrence(size_t n_args, const
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_condition_to_condition_occurrence_json: failed"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.omop_condition, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(omop_fhir_condition_to_condition_occurrence_obj, 6, 6, omop_fhir_condition_to_condition_occurrence);
 
@@ -5273,7 +5358,6 @@ static mp_obj_t omop_fhir_medication_to_drug_exposure(size_t n_args, const mp_ob
     if (args[6] != mp_const_none) {
         days_supply = mp_obj_get_int(args[6]);
     }
-    static unsigned char out[1024];
     int n = nexusai_omop_fhir_medication_to_drug_exposure_json(
         drug_exposure_id, person_id,
         (const unsigned char *)code,        (unsigned int)code_len,
@@ -5281,7 +5365,7 @@ static mp_obj_t omop_fhir_medication_to_drug_exposure(size_t n_args, const mp_ob
         (const unsigned char *)start_date,  (unsigned int)start_len,
         (const unsigned char *)end_date,    (unsigned int)end_len,
         days_supply,
-        out, (unsigned int)sizeof(out));
+        nx_native_buf.omop_drug, (unsigned int)sizeof(nx_native_buf.omop_drug));
     if (n == -1) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_medication_to_drug_exposure_json: invalid input"));
     }
@@ -5291,7 +5375,7 @@ static mp_obj_t omop_fhir_medication_to_drug_exposure(size_t n_args, const mp_ob
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_medication_to_drug_exposure_json: failed"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.omop_drug, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(omop_fhir_medication_to_drug_exposure_obj, 7, 7, omop_fhir_medication_to_drug_exposure);
 
@@ -5304,15 +5388,14 @@ MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(omop_fhir_medication_to_drug_exposure_obj, 7
  *   # then: psql nexusai_omop -f /tmp/cdm.sql
  */
 static mp_obj_t omop_ddl_all_postgres(void) {
-    static unsigned char out[16384];
-    int n = nexusai_omop_ddl_all_postgres(out, (unsigned int)sizeof(out));
+    int n = nexusai_omop_ddl_all_postgres(nx_native_buf.omop_ddl, (unsigned int)sizeof(nx_native_buf.omop_ddl));
     if (n == -2) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.ddl_all_postgres: output overflow"));
     }
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.ddl_all_postgres: failed"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.omop_ddl, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_0(omop_ddl_all_postgres_obj, omop_ddl_all_postgres);
 
@@ -5323,15 +5406,14 @@ MP_DEFINE_CONST_FUN_OBJ_0(omop_ddl_all_postgres_obj, omop_ddl_all_postgres);
  * — the standard OHDSI pattern).
  */
 static mp_obj_t omop_ddl_foreign_keys_postgres(void) {
-    static unsigned char out[4096];
-    int n = nexusai_omop_ddl_foreign_keys_postgres(out, (unsigned int)sizeof(out));
+    int n = nexusai_omop_ddl_foreign_keys_postgres(nx_native_buf.omop_ddl_fk, (unsigned int)sizeof(nx_native_buf.omop_ddl_fk));
     if (n == -2) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.ddl_foreign_keys_postgres: output overflow"));
     }
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.ddl_foreign_keys_postgres: failed"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.omop_ddl_fk, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_0(omop_ddl_foreign_keys_postgres_obj, omop_ddl_foreign_keys_postgres);
 
@@ -5350,13 +5432,12 @@ static mp_obj_t omop_fhir_patient_to_person(size_t n_args, const mp_obj_t *args)
     const char *fhir_id = mp_obj_str_get_data(args[1], &id_len);
     const char *gender = mp_obj_str_get_data(args[2], &gender_len);
     int year_of_birth = mp_obj_get_int(args[3]);
-    static unsigned char out[1024];
     int n = nexusai_omop_fhir_patient_to_person_json(
         person_id,
         (const unsigned char *)fhir_id, (unsigned int)id_len,
         (const unsigned char *)gender,  (unsigned int)gender_len,
         year_of_birth,
-        out, (unsigned int)sizeof(out));
+        nx_native_buf.omop_person, (unsigned int)sizeof(nx_native_buf.omop_person));
     if (n == -1) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_patient_to_person_json: invalid input"));
     }
@@ -5366,7 +5447,7 @@ static mp_obj_t omop_fhir_patient_to_person(size_t n_args, const mp_obj_t *args)
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_patient_to_person_json: failed"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.omop_person, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(omop_fhir_patient_to_person_obj, 4, 4, omop_fhir_patient_to_person);
 
@@ -5400,7 +5481,6 @@ static mp_obj_t omop_fhir_observation_to_measurement(size_t n_args, const mp_obj
     }
     const char *unit = mp_obj_str_get_data(args[5], &unit_len);
     const char *date = mp_obj_str_get_data(args[6], &date_len);
-    static unsigned char out[1024];
     int n = nexusai_omop_fhir_observation_to_measurement_json(
         measurement_id, person_id,
         (const unsigned char *)code,     (unsigned int)code_len,
@@ -5408,7 +5488,7 @@ static mp_obj_t omop_fhir_observation_to_measurement(size_t n_args, const mp_obj
         value_present, value_bits,
         (const unsigned char *)unit,     (unsigned int)unit_len,
         (const unsigned char *)date,     (unsigned int)date_len,
-        out, (unsigned int)sizeof(out));
+        nx_native_buf.omop_measurement, (unsigned int)sizeof(nx_native_buf.omop_measurement));
     if (n == -1) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_observation_to_measurement_json: invalid input"));
     }
@@ -5418,7 +5498,7 @@ static mp_obj_t omop_fhir_observation_to_measurement(size_t n_args, const mp_obj
     if (n < 0) {
         mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("_omop.fhir_observation_to_measurement_json: failed"));
     }
-    return mp_obj_new_str((const char *)out, (size_t)n);
+    return mp_obj_new_str((const char *)nx_native_buf.omop_measurement, (size_t)n);
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(omop_fhir_observation_to_measurement_obj, 7, 7, omop_fhir_observation_to_measurement);
 
@@ -9416,21 +9496,19 @@ static MP_DEFINE_CONST_FUN_OBJ_2(skill_add_obj, skill_add_py);
 
 static mp_obj_t skill_get_py(mp_obj_t name_obj) {
     mp_uint_t name_len; const char *name_ptr = mp_obj_str_get_data(name_obj, &name_len);
-    static uint8_t skill_get_buf[4096];
     uint32_t out_len = 0;
     int32_t rc = nexusai_skill_get((const uint8_t *)name_ptr, (uint32_t)name_len,
-                                    skill_get_buf, sizeof(skill_get_buf), &out_len);
+                                    nx_native_buf.skill_get, sizeof(nx_native_buf.skill_get), &out_len);
     if (rc != 0) return mp_const_none;
-    return mp_obj_new_str((const char *)skill_get_buf, (size_t)out_len);
+    return mp_obj_new_str((const char *)nx_native_buf.skill_get, (size_t)out_len);
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(skill_get_obj, skill_get_py);
 
 static mp_obj_t skill_list_py(void) {
-    static uint8_t skill_list_buf[4096];
     uint32_t out_len = 0;
-    int32_t rc = nexusai_skill_list(skill_list_buf, sizeof(skill_list_buf), &out_len);
+    int32_t rc = nexusai_skill_list(nx_native_buf.skill_list, sizeof(nx_native_buf.skill_list), &out_len);
     if (rc != 0) return mp_const_none;
-    return mp_obj_new_str((const char *)skill_list_buf, (size_t)out_len);
+    return mp_obj_new_str((const char *)nx_native_buf.skill_list, (size_t)out_len);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(skill_list_obj, skill_list_py);
 
@@ -9475,24 +9553,22 @@ static mp_obj_t genesis_env_create_py(mp_obj_t name_obj, mp_obj_t desc_obj) {
 static MP_DEFINE_CONST_FUN_OBJ_2(genesis_env_create_obj, genesis_env_create_py);
 
 static mp_obj_t genesis_env_list_py(void) {
-    static uint8_t genesis_list_buf[2048];
     uint32_t out_len = 0;
-    int32_t rc = nexusai_genesis_env_list(genesis_list_buf, sizeof(genesis_list_buf), &out_len);
+    int32_t rc = nexusai_genesis_env_list(nx_native_buf.genesis_list, sizeof(nx_native_buf.genesis_list), &out_len);
     if (rc != 0) return mp_const_none;
-    return mp_obj_new_str((const char *)genesis_list_buf, (size_t)out_len);
+    return mp_obj_new_str((const char *)nx_native_buf.genesis_list, (size_t)out_len);
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(genesis_env_list_obj, genesis_env_list_py);
 
 static mp_obj_t genesis_env_spawn_py(mp_obj_t env_obj, mp_obj_t task_obj) {
     mp_uint_t env_len; const char *env_ptr = mp_obj_str_get_data(env_obj, &env_len);
     mp_uint_t task_len; const char *task_ptr = mp_obj_str_get_data(task_obj, &task_len);
-    static uint8_t genesis_spawn_buf[16384];
     uint32_t out_len = 0;
     int32_t rc = nexusai_genesis_env_spawn((const uint8_t *)env_ptr, (uint32_t)env_len,
                                             (const uint8_t *)task_ptr, (uint32_t)task_len,
-                                            genesis_spawn_buf, sizeof(genesis_spawn_buf), &out_len);
+                                            nx_native_buf.genesis_spawn, sizeof(nx_native_buf.genesis_spawn), &out_len);
     if (rc != 0) return mp_const_none;
-    return mp_obj_new_str((const char *)genesis_spawn_buf, (size_t)out_len);
+    return mp_obj_new_str((const char *)nx_native_buf.genesis_spawn, (size_t)out_len);
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(genesis_env_spawn_obj, genesis_env_spawn_py);
 
@@ -9580,7 +9656,12 @@ int nexusai_micropython_init(void) {
     // confound rather than a detector — and it is explicitly "remove once root
     // cause found".  gc_guard_lo/hi stay NULL so nexusai_gc_canary_check() is an
     // automatic no-op.)
-    unsigned char *gc_raw = (unsigned char *)nexusai_alloc_frames(MICROPY_GC_HEAP_SIZE);
+    // Memory of an earlier start is used again (2026-12-24): after a reset
+    // that failed half-way a second start must not take another 33 MiB.
+    unsigned char *gc_raw = (unsigned char *)gc_heap_ptr;
+    if (!gc_raw) {
+        gc_raw = (unsigned char *)nexusai_alloc_frames(MICROPY_GC_HEAP_SIZE);
+    }
     if (!gc_raw) {
         return 0; /* heap alloc failed — mp_initialized stays 0 */
     }
@@ -9609,7 +9690,9 @@ int nexusai_micropython_init(void) {
     // because mp_init zeros MP_STATE_THREAD which holds the pystack_*
     // pointers.  mp_pystack_init writes pystack_start/cur/end into the
     // current thread state.
-    pystack_ptr = (uint8_t *)nexusai_alloc_frames(MICROPY_PYSTACK_SIZE);
+    if (!pystack_ptr) {
+        pystack_ptr = (uint8_t *)nexusai_alloc_frames(MICROPY_PYSTACK_SIZE);
+    }
     if (pystack_ptr) {
         mp_pystack_init(pystack_ptr, pystack_ptr + MICROPY_PYSTACK_SIZE);
     }
@@ -9623,12 +9706,6 @@ int nexusai_micropython_init(void) {
     nexusai_gc_canary_check("post_init");
     mp_initialized = 1;
     return 1;
-}
-
-void nexusai_micropython_deinit(void) {
-    if (!mp_initialized) return;
-    mp_deinit();
-    mp_initialized = 0;
 }
 
 // Returns true if the given exception object is a SystemExit (raised by sys.exit()).
@@ -9806,6 +9883,10 @@ static void nexusai_after_vm_abort(void) {
     nexusai_clear_last_exc_text();
 }
 
+// Top-level execs on the stack (file scope since 2026-12-24: the reset below
+// is refused while one runs).
+static volatile int nexusai_exec_depth = 0;
+
 static MP_NOINLINE int nexusai_micropython_exec_inner(
     const char *src,
     unsigned int src_len,
@@ -9824,7 +9905,6 @@ static MP_NOINLINE int nexusai_micropython_exec_inner(
     // top-level exec starts clean.  Depth-guarded so a nested exec (none today,
     // but the FFI surface is large) can never reset a live parent's pystack.
 #if MICROPY_ENABLE_PYSTACK
-    static volatile int nexusai_exec_depth = 0;
     if (nexusai_exec_depth == 0 && MP_STATE_THREAD(pystack_start) != NULL) {
         MP_STATE_THREAD(pystack_cur) = MP_STATE_THREAD(pystack_start);
     }
@@ -9895,6 +9975,144 @@ static MP_NOINLINE int nexusai_micropython_exec_inner(
     nexusai_exec_depth--;
 #endif
     return rc;
+}
+
+// ─── A fresh interpreter on the same memory (2026-12-24) ────────────────────
+// A signed app runs between two resets: nothing an earlier unsigned script
+// left behind (patched modules, sys.modules, sys.path, callbacks, a chosen
+// random seed) may reach it, and nothing of it may stay.
+//
+// The list below is complete by construction: it is every writable symbol
+// (.data / .bss) of libmicropython.a, `aarch64-elf-nm libmicropython.a`.  A
+// new writable static in this port must be added here with its decision.
+//
+// Cleared by every reset:
+//   mp_state_ctx            ALL interpreter state: loaded modules, __main__,
+//                           sys.path / sys.argv, qstr pools, pending exception,
+//                           scheduler queue, nlr chain, GC tables, pystack
+//                           cursor.  Zeroed whole = the state at boot; mp_init
+//                           alone leaves e.g. the scheduler queue as it was.
+//   nexusai_gen_pins, nexusai_gen_pin_depth   generators being resumed
+//   audio_tick_cb, audio_tick_exc             Python callback / kept exception
+//   audio_tick_depth, audio_call_active       left set by a VM abort
+//   nexusai_gc_lock_pending                   armed for the next exec
+//   nexusai_nlr_ring, nexusai_prot_ring (+ _i) hold pointers into qstr pools
+//   nexusai_last_exc_type / _text (+ _len)    text of a script's exception
+//   nx_native_buf, nxui_big / _a / _b / _c, nxui_dirty_buf,
+//   barcode_modules, barcode_text             results of natives (may be PHI)
+//   yasmarang_* (extmod/modrandom.c)          reseeded: the module seeds once
+//                           per boot (`seeded`), so a script's random.seed(1)
+//                           would fix the numbers of every later app
+// Kept, on purpose:
+//   gc_heap_ptr, pystack_ptr   the memory itself, reused
+//   mp_initialized             stays 1 (0 only while the reset works)
+//   nexusai_exec_depth         0 here, or the reset is refused
+//   gc_guard_lo / _hi          always NULL since 2026-06-03, not heap memory
+//   gc_canary_reports, reported*   "print this at most n times" counters
+//   vm_hook_divisor, steps     loop counters for the VM hook
+//   mp_sys_executable_obj      the constant empty string of a stock module
+//   seeded                     see yasmarang_*
+// Modules written in C are not on the list because they cannot be patched:
+// their dicts are const tables (`is_fixed`), a store raises AttributeError.
+//
+// Memory of the old heap is not overwritten here (nexusai_micropython_wipe
+// does that); it is unreachable, the new allocation table is empty.
+
+extern const mp_obj_module_t mp_module_random;
+
+static void nexusai_mp_drop_statics(void) {
+    extern void *nexusai_gen_pins[32];
+    extern int nexusai_gen_pin_depth;
+    memset(nexusai_gen_pins, 0, sizeof(void *) * 32);
+    nexusai_gen_pin_depth = 0;
+    audio_tick_cb = MP_OBJ_NULL;
+    audio_tick_exc = MP_OBJ_NULL;
+    audio_tick_depth = 0;
+    audio_call_active = 0;
+    nexusai_gc_lock_pending = 0;
+    memset(nexusai_nlr_ring, 0, sizeof(nexusai_nlr_ring));
+    nexusai_nlr_ring_i = 0;
+    memset(nexusai_prot_ring, 0, sizeof(nexusai_prot_ring));
+    nexusai_prot_ring_i = 0;
+    memset(nexusai_last_exc_type, 0, sizeof(nexusai_last_exc_type));
+    memset(nexusai_last_exc_text, 0, sizeof(nexusai_last_exc_text));
+    nexusai_last_exc_text_len = 0;
+    memset(&nx_native_buf, 0, sizeof(nx_native_buf));
+    memset(nxui_big, 0, sizeof(nxui_big));
+    memset(nxui_a, 0, sizeof(nxui_a));
+    memset(nxui_b, 0, sizeof(nxui_b));
+    memset(nxui_c, 0, sizeof(nxui_c));
+    memset(nxui_dirty_buf, 0, sizeof(nxui_dirty_buf));
+    memset(barcode_modules, 0, sizeof(barcode_modules));
+    memset(barcode_text, 0, sizeof(barcode_text));
+    memset(&mp_state_ctx, 0, sizeof(mp_state_ctx));
+}
+
+static MP_NOINLINE int nexusai_mp_restart(bool wipe) {
+    if (!mp_initialized) {
+        return nexusai_micropython_init();
+    }
+    if (nexusai_exec_depth != 0) {
+        return 0; // a script is on the stack: its frames are in this memory
+    }
+    mp_deinit();
+    mp_initialized = 0;
+    nexusai_mp_drop_statics();
+    if (wipe) {
+        memset(gc_heap_ptr, 0, MICROPY_GC_HEAP_SIZE);
+        memset(pystack_ptr, 0, MICROPY_PYSTACK_SIZE);
+        // The compiler must not drop the stores as dead.
+        __asm__ volatile("" : : "r"(gc_heap_ptr), "r"(pystack_ptr) : "memory");
+    }
+    gc_init(gc_heap_ptr, gc_heap_ptr + MICROPY_GC_HEAP_SIZE);
+    mp_stack_ctrl_init();
+    mp_init();
+    mp_pystack_init(pystack_ptr, pystack_ptr + MICROPY_PYSTACK_SIZE);
+    nlr_buf_t nlr;
+    if (nlr_push(&nlr) == 0) {
+        mp_call_function_0(mp_load_attr(MP_OBJ_FROM_PTR(&mp_module_random), MP_QSTR_seed));
+        nlr_pop();
+    } else {
+        return 0; // not ready: mp_initialized stays 0, every exec refuses
+    }
+    mp_initialized = 1;
+    return 1;
+}
+
+// 1 = a fresh interpreter is ready.  0 = refused (a script is running) or the
+// heap could not be allocated.
+int nexusai_micropython_reset(void) {
+    return nexusai_mp_restart(false);
+}
+
+// The same, with the whole heap and Python stack overwritten first, so that
+// no patient data an app read stays in memory.
+int nexusai_micropython_wipe(void) {
+    return nexusai_mp_restart(true);
+}
+
+// How often `needle` stands in the memory the interpreter owns (heap, Python
+// stack, native buffers).  Only the test verb `fault inject python-find` calls it.
+unsigned int nexusai_micropython_find(const unsigned char *needle, unsigned int len) {
+    const struct { const void *p; size_t n; } area[] = {
+        { gc_heap_ptr, MICROPY_GC_HEAP_SIZE },
+        { pystack_ptr, MICROPY_PYSTACK_SIZE },
+        { &nx_native_buf, sizeof(nx_native_buf) },
+        { nexusai_last_exc_text, sizeof(nexusai_last_exc_text) },
+    };
+    unsigned int hits = 0;
+    for (size_t a = 0; a < MP_ARRAY_SIZE(area); a++) {
+        const unsigned char *p = area[a].p;
+        if (p == NULL || len == 0 || len > area[a].n) {
+            continue;
+        }
+        for (size_t i = 0; i + len <= area[a].n; i++) {
+            if (p[i] == needle[0] && memcmp(p + i, needle, len) == 0) {
+                hits++;
+            }
+        }
+    }
+    return hits;
 }
 
 // Execute a UTF-8 Python source string.

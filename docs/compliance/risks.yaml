@@ -960,13 +960,13 @@ risks:
   likelihood: 2
   impact: 4
   inherent: 8
-  current_controls: ["off by default; servers entered only by an Admin at the local console with the certificate or CA fingerprint, never permissive (AC-016)", "Admin or Clinician sign-in per read at the console; scripts need the MedStream capability and the switch; agent-origin commands and scripts refused", "agent look-ups off by default, allowed by an Admin, only in a Clinician's session of 5 to 60 minutes, on-device model only, at most six per question, only people named in the question, every look-up built by the device; the device prints the records and marks the model's sentence, and drops one with a figure no record holds or that rates a value", "read-only requests and read scopes only; a search must name a patient or a record", "an answer with another patient or record is refused whole", "keys made on the device for this purpose, kernel-only file, renewable by an Admin", "audit rows naming the user, the server (hash) and the record count; no search value or record content in any log", "the laboratory's own reference range comes first; a general one is labelled with its source and never compared with the value", "answers are not stored"]
+  current_controls: ["off by default; servers entered only by an Admin at the local console with the certificate or CA fingerprint, never permissive (AC-016)", "Admin or Clinician sign-in per read at the console; scripts need the MedStream capability and the switch; agent-origin commands and scripts refused; a signed app or the agent asks only with an approval under AC-019", "agent look-ups off by default; in a Clinician's session of 5 to 60 minutes, or with an Admin's approval under AC-019 (R-047), without a sign-in; on-device model only, at most six per question, only people named in the question, every look-up built by the device; the device prints the records and marks the model's sentence, and drops one with a figure no record holds or that rates a value", "read-only requests and read scopes only; a search must name a patient or a record", "an answer with another patient or record is refused whole", "keys made on the device for this purpose, kernel-only file, renewable by an Admin", "audit rows naming the user, the server (hash) and the record count; no search value or record content in any log", "the laboratory's own reference range comes first; a general one is labelled with its source and never compared with the value", "answers are not stored"]
   current_control_effectiveness: 0.5
   residual: 4
   patient_safety: false
   treatment: mitigate
   treatment_action: "Implemented 2026-12-23 (host-tested, QEMU make test-medical-remote; NOT board-verified, never run against a hospital system). Remaining: a run against a hospital's test server, a client certificate issued by the hospital's CA, a privacy review of the minimum-necessary position, also for agent sessions. Known limits: the check of the model's sentence covers figures of the results asked about and words that rate a value, not meaning (make agent-records-bench measures it with made-up patients); the general reference ranges have had no clinical review; an open session is not bound to the person who opened it; the terminal keeps its own screen text. The residual score is the author's estimate, not an accepted residual risk."
-  controls_planned: ["AC-016"]
+  controls_planned: ["AC-016", "AC-019"]
   owner: security-engineering
   target_date: 2027-Q1
   status: open
@@ -1004,7 +1004,7 @@ risks:
   likelihood: 2
   impact: 4
   inherent: 8
-  current_controls: ["controls of AC-018, built and checked on the host and in QEMU in test mode only: a Clinician releases every set and only the word yes sends", "the patient must be found by a system, with name and birth date shown; ambiguity or disagreement sends nothing; HL7 production needs a patient query server", "15-minute age limit, 5-minute device clock check, readings withheld when the time cannot be trusted; a time of receipt is marked as such in the message", "only reviewed codes and units in production mode; values are never converted", "test mode by default", "outcome shown as accepted, refused, not delivered or not confirmed; no automatic retry; a retry sends the same IDs", "audit row before the first packet and one with the outcome"]
+  current_controls: ["controls of AC-018, built and checked on the host and in QEMU in test mode only: with the commands a Clinician releases every set and only the word yes sends; sends of an app or the agent are covered by AC-019 (R-047)", "the patient must be found by a system, with name and birth date shown; ambiguity or disagreement sends nothing; HL7 production needs a patient query server", "15-minute age limit, 5-minute device clock check, readings withheld when the time cannot be trusted; a time of receipt is marked as such in the message", "only reviewed codes and units in production mode; values are never converted", "test mode by default", "outcome shown as accepted, refused, not delivered or not confirmed; no automatic retry; a retry sends the same IDs", "audit row before the first packet and one with the outcome"]
   current_control_effectiveness: 0.5
   residual: 4
   patient_safety: true
@@ -1037,3 +1037,25 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-24: recorded with the finished agent world model."
+
+- id: R-047
+  title: An app or the agent sends results nobody checked, or of another person, or misleads with an answer from the records
+  asset: Patient records in a hospital's EHR, patient data shown on the device, and clinicians' sign-ins
+  threat: values of another person are filed for a patient without anyone looking; an answer about the wrong patient or an incomplete one is relied on; a sign-in is stolen by a window that imitates the device's panel
+  vulnerability: the device cannot know who wears a sensor; with `send-unattended` no person looks; a script can draw a window that looks like the sign-in panel; the signature does not cover data files, `rag.load` or text given to `exec`; an app can store an answer itself; a name that is also a laboratory or ordinary word is not always compared with the record; a line with only a surname, or with a number that nothing marks as a patient's, is not recognised and goes to the normal chat, its history and a selected remote model; a patient's id that an earlier Python line put in a variable is not seen and can reach a remote model; an answer can be of another time than the question meant, which only the time in the answer shows; an approved app or agent answers without a sign-in; answers of the agent and the send panel are readable on the serial console
+  threat_actor: none (human or system error); a careless or hostile app author whose app was signed and approved
+  attack_pattern: wrong-patient filing; unverified data in the record; user-interface imitation; disclosure through chat
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["controls of AC-019, built and checked on the host and in QEMU in test mode only: signed code, and an Admin's approval per right and server that ends when the app or the server entry changes", "id, family name and birth date must all fit one record before anything is sent", "a clinician confirms on the device's own panel unless a separate approval removes this; that approval says what it means and needs a typed yes", "unattended values are marked as not verified in the message, with a fixed note", "the agent never fills in patient, birth date or device, and any doubt opens the panel", "questions with a word that is not understood are refused; answers are checked against the records and carry the time of their record", "with an approval of the agent, a line recognised as one about a patient is kept from history, logs, chat and remote models", "limits per hour; audit rows for each question and send"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "Built 2026-12-24; tested on the host and in QEMU with test servers from the repository, made-up patients, scripted model replies and test mode only. Not tested: a board, a real EHR, a real 11073 device, a real model behind records.ask, production mode. Limits that remain by design: the app answers for who wears the sensor; the device cannot prevent a script from imitating the sign-in panel, so only apps whose code the hospital knows should be approved. Remaining: acceptance of this risk and of H-20, intended-use and privacy review, a trial with a hospital's test system. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["AC-019"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-24: recorded with medical access for apps and the agent. The id R-046 belongs to the agent's plan check. NexusAI hosts nothing and holds no key of the hospital."

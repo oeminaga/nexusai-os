@@ -11,7 +11,9 @@
 use super::json_lite::{self, Value};
 use super::med_remote::{id_ok, percent, under, LinkFail, Url};
 use super::med_send::Part;
-use super::med_send_flow::{agree, named, Listed, NoPatient, Outcome, Release, Subject};
+use super::med_send_flow::{
+    agree, named, Checked, Claim, Listed, NoPatient, Outcome, Release, Subject, NOT_CHECKED,
+};
 use crate::kernel::time_civil;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -170,6 +172,18 @@ fn names(r: &Value) -> (String, String) {
         .unwrap_or_default()
 }
 
+/// Byte for byte, on one and the same entry.  A number the hospital marks as
+/// `old` may belong to somebody else by now.
+fn identifier<'a>(r: &'a Value, idsystem: &str, id: &str) -> Option<&'a Value> {
+    list(r, "identifier").iter().find(|i| {
+        !idsystem.is_empty()
+            && !id.is_empty()
+            && str_of(i, "system") == Some(idsystem)
+            && str_of(i, "value") == Some(id)
+            && str_of(i, "use") != Some("old")
+    })
+}
+
 /// The one patient of a search answer.  The server may ignore a parameter and
 /// answer with others, so the identifier is looked for on the record itself.
 ///
@@ -208,18 +222,8 @@ pub fn read_patient(body: &str, idsystem: &str, id: &str) -> Result<Subject, NoP
     if !is_kind(r, "Patient") || mode(e).is_some_and(|m| m != "match") {
         return Err(NoPatient::NotFound);
     }
-    // Byte for byte, on one and the same entry.  A number the hospital marks
-    // as `old` may belong to somebody else by now.
-    let mine = array(r, "identifier")?
-        .iter()
-        .find(|i| {
-            !idsystem.is_empty()
-                && !id.is_empty()
-                && str_of(i, "system") == Some(idsystem)
-                && str_of(i, "value") == Some(id)
-                && str_of(i, "use") != Some("old")
-        })
-        .ok_or(NoPatient::NotFound)?;
+    array(r, "identifier")?;
+    let mine = identifier(r, idsystem, id).ok_or(NoPatient::NotFound)?;
     let fhir_id = str_of(r, "id")
         .filter(|i| id_ok(i))
         .ok_or(NoPatient::Unreadable)?;
@@ -295,6 +299,25 @@ pub fn subject(
         agree(&s, list, a)?;
     }
     Ok(s)
+}
+
+/// `e`, which [`subject`] gave, as an app hears it that named `c`.  An answer
+/// that is no list of patients says nothing about a person and stays so.
+#[must_use]
+pub fn for_claim(e: NoPatient, c: &Claim<'_>, body: &str, idsystem: &str, id: &str) -> NoPatient {
+    let bundle = parse(body).filter(|v| is_kind(v, "Bundle"));
+    let Some(v) = bundle.filter(|v| str_of(v, "type") == Some("searchset")) else {
+        return NoPatient::Unreadable;
+    };
+    let patients = list(&v, "entry").iter().filter_map(|e| e.get("resource"));
+    let records: Vec<(String, String)> = patients
+        .filter(|r| is_kind(r, "Patient") && identifier(r, idsystem, id).is_some())
+        .map(|r| {
+            let birth = str_of(r, "birthDate").and_then(whole_date);
+            (names(r).0, birth.unwrap_or_default())
+        })
+        .collect();
+    e.for_claim(c, &records)
 }
 
 // ── Sign-in ─────────────────────────────────────────────────────────────────
@@ -481,6 +504,11 @@ pub fn bundle(r: &Release, uuids: &[[u8; 16]], device: &str) -> Result<Vec<u8>, 
     {
         return Err(BAD_UUID);
     }
+    // Final only when a clinician released it (2026-12-24).
+    let (status, alone) = match r.checked {
+        Checked::Clinician(_) => ("final", None),
+        Checked::Nobody => ("preliminary", Some(NOT_CHECKED)),
+    };
     let mut o = String::from("{\"resourceType\":\"Bundle\",\"type\":\"transaction\",\"entry\":[");
     for (i, (x, u)) in r.readings.iter().zip(uuids).enumerate() {
         if i > 0 {
@@ -491,7 +519,7 @@ pub fn bundle(r: &Release, uuids: &[[u8; 16]], device: &str) -> Result<Vec<u8>, 
             o,
             "{{\"fullUrl\":\"{urn}\",\"resource\":{{\"resourceType\":\"Observation\",\
              \"identifier\":[{{\"system\":\"{SYS_URI}\",\"value\":\"{urn}\"}}],\
-             \"status\":\"final\",\"category\":[{{\"coding\":[{{\"system\":\"{SYS_CATEGORY}\",\
+             \"status\":\"{status}\",\"category\":[{{\"coding\":[{{\"system\":\"{SYS_CATEGORY}\",\
              \"code\":\"vital-signs\",\"display\":\"Vital Signs\"}}]}}],"
         );
         if let Some(panel) = &x.panel {
@@ -514,10 +542,15 @@ pub fn bundle(r: &Release, uuids: &[[u8; 16]], device: &str) -> Result<Vec<u8>, 
         o.push('"');
         // `effectiveDateTime` reads as the time of measurement; without the
         // device's own stamp it is not, and the reader has to know.
-        if !x.stamped {
-            o.push_str(",\"note\":[{\"text\":");
-            quoted(&mut o, RECEIVED);
-            o.push_str("}]");
+        let received = (!x.stamped).then_some(RECEIVED);
+        for (i, note) in received.into_iter().chain(alone).enumerate() {
+            o.push_str(if i == 0 { ",\"note\":[" } else { "," });
+            o.push_str("{\"text\":");
+            quoted(&mut o, note);
+            o.push('}');
+        }
+        if received.or(alone).is_some() {
+            o.push(']');
         }
         o.push_str(",\"device\":{");
         if !device.is_empty() {
@@ -644,7 +677,7 @@ pub fn may_create(granted: &str) -> bool {
 mod tests {
     use super::super::med_remote::parse_url;
     use super::super::med_send::{Mode, Part, Reading};
-    use super::super::med_send_flow::{NoPatient, Outcome, Release, Subject};
+    use super::super::med_send_flow::{Checked, NoPatient, Outcome, Release, Subject};
     use super::*;
     use alloc::format;
     use alloc::string::ToString;
@@ -942,7 +975,8 @@ mod tests {
         Release {
             dest: "main".into(),
             mode: Mode::Test,
-            user: 7,
+            checked: Checked::Clinician(7),
+            app: None,
             subject: Subject {
                 family: "SECRETNAME".into(),
                 fhir_id: Some("p-1".into()),
@@ -1074,6 +1108,54 @@ mod tests {
         let v = json_lite::parse(&raw).unwrap();
         assert!(at(&v, "entry.0.resource.note").is_some());
         assert!(at(&v, "entry.2.resource.note").is_none());
+    }
+
+    /// As `med_send_hl7`: written by the code of 2026-12-23 (2026-12-24).
+    #[test]
+    fn a_confirmed_bundle_is_what_it_was() {
+        let mut r = release();
+        r.readings[1].stamped = false;
+        let raw = String::from_utf8(bundle(&r, &IDS, "").unwrap()).unwrap();
+        let was = include_str!("../../tests/fixtures/med_send/confirmed.json");
+        assert_eq!(format!("{raw}\n"), was);
+    }
+
+    const AUTO: &str = "Sent automatically by a monitoring device; not checked by a person.";
+
+    #[test]
+    fn unattended_is_never_final() {
+        let mut r = release();
+        r.checked = Checked::Nobody;
+        let raw = String::from_utf8(bundle(&r, &IDS, "").unwrap()).unwrap();
+        assert!(!raw.contains("final"));
+        let v = json_lite::parse(&raw).unwrap();
+        let entries = at(&v, "entry").unwrap().as_arr().unwrap();
+        assert_eq!(entries.len(), 3);
+        for e in entries {
+            assert_eq!(txt(e, "resource.status"), "preliminary");
+            let notes = at(e, "resource.note").unwrap().as_arr().unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(txt(e, "resource.note.0.text"), AUTO);
+        }
+        // Nothing else differs from the confirmed one.
+        let seen = raw
+            .replace("preliminary", "final")
+            .replace(&format!(r#","note":[{{"text":"{AUTO}"}}]"#), "");
+        assert_eq!(seen.into_bytes(), bundle(&release(), &IDS, "").unwrap());
+    }
+
+    #[test]
+    fn an_unstamped_unattended_reading_says_both() {
+        let mut r = release();
+        r.checked = Checked::Nobody;
+        r.readings[1].stamped = false;
+        let raw = String::from_utf8(bundle(&r, &IDS, "").unwrap()).unwrap();
+        let v = json_lite::parse(&raw).unwrap();
+        let notes = at(&v, "entry.1.resource.note").unwrap().as_arr().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!(txt(&v, "entry.1.resource.note.0.text"), RECEIVED);
+        assert_eq!(txt(&v, "entry.1.resource.note.1.text"), AUTO);
+        assert_eq!(raw.matches(AUTO).count(), 3);
     }
 
     #[test]
@@ -1308,6 +1390,41 @@ mod tests {
         assert_eq!(none, Err(NoPatient::NotFound), "the list finds nobody");
     }
 
+    /// An ID alone tells an app nothing about the person (2026-12-24).
+    #[test]
+    fn a_state_is_told_only_with_the_right_name_and_day() {
+        const ID: &str = "0012345678901";
+        let c = |family, birth| Claim {
+            id: ID,
+            family,
+            birth,
+        };
+        let heard = |body: &str, c: &Claim<'_>| {
+            let e = read(body).unwrap_err();
+            for_claim(e, c, body, SYS, ID)
+        };
+        let right = c("müller", "1961-02-28");
+        for (more, state) in [
+            (r#","deceasedBoolean":true"#, NoPatient::Deceased),
+            (r#","active":false"#, NoPatient::Inactive),
+            (r#","link":[{"type":"new"}]"#, NoPatient::Unreadable),
+        ] {
+            let body = one(&person(&format!("{BORN}{more}")));
+            assert_eq!(heard(&body, &right), state);
+            for wrong in [c("Muller", "1961-02-28"), c("Müller", "1961-02-27")] {
+                assert_eq!(heard(&body, &wrong), NoPatient::OtherPerson, "{more}");
+            }
+        }
+        let p = person(BORN);
+        let two = found(&format!(r#"{{"resource":{p}}},{{"resource":{p}}}"#), "");
+        assert_eq!(heard(&two, &right), NoPatient::Several);
+        assert_eq!(heard(&two, &c("X", "1961-02-28")), NoPatient::OtherPerson);
+        // The server's own count speaks about a patient it did not send.
+        let hidden = found("", r#","total":1"#);
+        assert_eq!(heard(&hidden, &right), NoPatient::OtherPerson);
+        assert_eq!(heard("{}", &right), NoPatient::Unreadable);
+    }
+
     #[test]
     fn uuids_are_version_4() {
         let raw: Vec<u8> = (0..48).collect();
@@ -1377,15 +1494,22 @@ mod tests {
         r.label = "bed-4".into();
         r.readings[0].stamped = false;
         r.readings[1].stamped = false;
-        let raw = String::from_utf8(bundle(&r, &IDS, "").unwrap()).unwrap();
-        std::fs::write(format!("{dir}/bundle.json"), &raw).unwrap();
-        let mut n = 0;
-        for e in raw.split(r#""resource":"#).skip(1) {
-            let one = e.split(r#","request":"#).next().unwrap();
-            assert!(json_lite::parse(one).is_ok());
-            std::fs::write(format!("{dir}/observation-{n}.json"), one).unwrap();
-            n += 1;
+        // The form nobody checked as well (2026-12-24).
+        for (kind, checked) in [
+            ("", Checked::Clinician(7)),
+            ("unattended-", Checked::Nobody),
+        ] {
+            r.checked = checked;
+            let raw = String::from_utf8(bundle(&r, &IDS, "").unwrap()).unwrap();
+            std::fs::write(format!("{dir}/{kind}bundle.json"), &raw).unwrap();
+            let mut n = 0;
+            for e in raw.split(r#""resource":"#).skip(1) {
+                let one = e.split(r#","request":"#).next().unwrap();
+                assert!(json_lite::parse(one).is_ok());
+                std::fs::write(format!("{dir}/{kind}observation-{n}.json"), one).unwrap();
+                n += 1;
+            }
+            assert_eq!(n, r.readings.len());
         }
-        assert_eq!(n, r.readings.len());
     }
 }

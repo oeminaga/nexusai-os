@@ -988,6 +988,7 @@ pub fn infer_diag_with_progress<F>(
 where
     F: FnMut(),
 {
+    may_leave()?;
     let call = InteractionCall::begin("chat", &[system.as_bytes(), user.as_bytes()]);
     let result = infer_diag_with_progress_impl(system, user, max_tokens, out, progress);
     if let Ok(n) = result {
@@ -1001,6 +1002,19 @@ where
     }
     call.end(result);
     result
+}
+
+/// While an app holds patient records, or the operator's line names a
+/// patient, no prompt goes to a remote model (2026-12-24).  First in all three entry points, so it covers every caller,
+/// and before the interaction log takes a digest or the text.
+fn may_leave() -> Result<(), &'static str> {
+    if crate::kernel::llm_engine::records_held() {
+        return Err("patient-records-stay-on-the-device");
+    }
+    if crate::kernel::private_line::refuse() {
+        return Err("names-a-patient");
+    }
+    Ok(())
 }
 
 /// Interaction-log bracket around one remote model call (2026-12-09, UCF
@@ -1481,6 +1495,7 @@ where
     F: FnMut(),
     G: FnMut(&[u8]),
 {
+    may_leave()?;
     let call = InteractionCall::begin("stream", &[system.as_bytes(), user.as_bytes()]);
     let result =
         infer_streaming_with_progress_impl(system, user, max_tokens, out, progress, on_token);
@@ -1911,6 +1926,7 @@ pub fn infer_vision_diag(
     max_tokens: usize,
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
+    may_leave()?;
     let call = InteractionCall::begin("vision", &[system.as_bytes(), user.as_bytes(), image]);
     let result = infer_vision_diag_impl(system, user, image, mime, max_tokens, out);
     if let Ok(n) = result {

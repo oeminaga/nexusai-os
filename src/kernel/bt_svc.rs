@@ -40,6 +40,8 @@ use nxbt::{Addr, Bond, Env, Event, Gatt, Host, Io, IoCap, Pkt, Refused, State, U
 use spin::Mutex;
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG, CHAIN_HASH_BYTES};
+#[cfg(feature = "micropython")]
+use crate::kernel::script_marks::ResetProblem;
 use crate::kernel::svc_policy::PumpOrigin;
 use crate::kernel::{crypto, fs, wallclock};
 
@@ -244,6 +246,12 @@ struct GattRes {
     done: Option<Result<(), u8>>,
 }
 
+/// Links scripts made, for the interpreter reset (2026-12-24).  Kept here
+/// and not in `bt_ffi`, because only the stack's own events see a link end
+/// by the peer or by the operator before its number is given out again.
+static SCRIPT_LINKS: crate::kernel::script_marks::LinkMarks =
+    crate::kernel::script_marks::LinkMarks::new();
+
 struct Shared {
     seen: Vec<Seen>,
     bonds: Vec<Bond>,
@@ -257,6 +265,39 @@ struct Shared {
     notes_dropped: u32,
     notices: VecDeque<String>,
     failed: Option<(u16, u8)>,
+}
+
+impl Shared {
+    /// What one connection left here.
+    fn forget_conn(&mut self, conn: u8) {
+        self.notes.retain(|n| n.0 != conn);
+        if let Some(g) = self.gatt.get_mut(conn as usize) {
+            *g = GattRes::default();
+        }
+        if let Some(p) = self.pair.get_mut(conn as usize) {
+            *p = Pairing::Idle;
+        }
+    }
+
+    /// The host stopped and forgot every link without reporting one ended
+    /// (unplugged, failed, started again).  Whoever waits gets an answer.
+    fn links_gone(&mut self) {
+        for i in 0..MAX_CONN {
+            let pairing = matches!(
+                self.pair[i],
+                Pairing::Running | Pairing::Confirm(_) | Pairing::Show(_) | Pairing::Ask
+            );
+            self.forget_conn(i as u8);
+            self.gatt[i].done = Some(Err(nxbt::att::err::TIMEOUT));
+            if pairing {
+                self.pair[i] = Pairing::Failed(nxbt::smp_reason::UNSPECIFIED);
+            }
+        }
+        self.drop_conn = None;
+        // 0x16 = ended by the local side.
+        self.conn_result = Some(Err(0x16));
+        SCRIPT_LINKS.all_gone();
+    }
 }
 
 struct Ctx<'a> {
@@ -320,6 +361,7 @@ impl Io for Ctx<'_> {
             Event::Ready { .. } => {}
             Event::Failed { opcode, status } => {
                 sh.failed = Some((opcode, status));
+                sh.links_gone(); // the host stopped itself
                 sh.note(alloc::format!(
                     "bt: the controller stopped answering (command 0x{opcode:04x}, status 0x{status:02x}); `bt off` then `bt on` restarts it"
                 ));
@@ -337,13 +379,18 @@ impl Io for Ctx<'_> {
                 }
             }
             Event::Connected { conn, addr } => {
+                SCRIPT_LINKS.began(conn);
                 sh.conn_result = Some(Ok(conn));
                 sh.pair[conn as usize] = Pairing::Idle;
                 sh.gatt[conn as usize] = GattRes::default();
                 crate::kernel::interaction_svc::bt_link(&addr_text(&addr), "connect");
             }
-            Event::ConnectFailed { status } => sh.conn_result = Some(Err(status)),
+            Event::ConnectFailed { status } => {
+                SCRIPT_LINKS.attempt_over();
+                sh.conn_result = Some(Err(status));
+            }
             Event::Disconnected { conn, reason } => {
+                SCRIPT_LINKS.ended(conn);
                 let i = conn as usize;
                 if sh.gatt[i].done.is_none() {
                     sh.gatt[i].done = Some(Err(nxbt::att::err::TIMEOUT));
@@ -509,6 +556,7 @@ impl Svc {
     /// Look for a controller and begin its bring-up.
     fn bring_up(&mut self) {
         self.host.stop();
+        self.sh.links_gone();
         self.sh.failed = None;
         self.sh.seen.clear();
         self.link = Link::detect();
@@ -583,6 +631,7 @@ impl Svc {
         if !self.link.alive() {
             // Unplugged: every connection and pairing in progress is gone.
             self.host.stop();
+            self.sh.links_gone();
             self.loader = None;
             self.link = Link::None;
             self.phase = Phase::NoController;
@@ -770,18 +819,20 @@ fn up<R>(f: impl FnOnce(&mut Svc) -> Result<R, BtError>) -> Result<R, BtError> {
     })
 }
 
-/// Wait (the pump keeps running) until `check` gives an answer.
+/// Wait (the pump keeps running) until `check` gives an answer.  Switched off
+/// meanwhile = `Off` at once: nobody is left who could answer (2026-12-24).
 fn wait<R>(timeout_ms: u64, mut check: impl FnMut(&mut Svc) -> Option<R>) -> Result<R, BtError> {
     let mut out = None;
     crate::kernel::svc::wait_until(timeout_ms, || {
         if let Some(mut g) = BT.try_lock() {
-            if let Some(s) = g.as_mut() {
-                out = check(s);
-            }
+            out = match g.as_mut() {
+                Some(s) => check(s).map(Ok),
+                None => Some(Err(BtError::Off)),
+            };
         }
         out.is_some()
     });
-    out.ok_or(BtError::Timeout)
+    out.unwrap_or(Err(BtError::Timeout))
 }
 
 // ── Switch ──────────────────────────────────────────────────────────────────
@@ -837,6 +888,7 @@ pub fn set_enabled(on: bool, user_id: u32) -> bool {
             let reset = nxbt::hci::cmd(nxbt::hci::opcode::RESET, &[]);
             s.link.send(Pkt::Cmd, &reset.0[..reset.1]);
             s.host.stop();
+            s.sh.links_gone();
         }
         *g = None;
     }
@@ -963,22 +1015,32 @@ pub fn scan(secs: u64) -> Result<Vec<Seen>, BtError> {
     Ok(seen())
 }
 
-pub fn connect(addr: &Addr) -> Result<u8, BtError> {
+/// `by_script`: the link goes with the script, however late it comes up.
+pub fn connect(addr: &Addr, by_script: bool) -> Result<u8, BtError> {
     up(|s| {
         s.sh.conn_result = None;
         s.env_host(|h, e| h.connect(addr, e))
-            .map_err(BtError::Stack)
+            .map_err(BtError::Stack)?;
+        // Only now, with the lock still held: a refused request must not
+        // claim the attempt that is already on its way.
+        SCRIPT_LINKS.attempt(by_script);
+        Ok(())
     })?;
     match wait(10_000, |s| s.sh.conn_result.take()) {
         Ok(Ok(conn)) => Ok(conn),
         Ok(Err(status)) => Err(BtError::Hci(status)),
+        Err(BtError::Off) => Err(BtError::Off),
         Err(_) => {
             // Not there: withdraw the attempt, and take its answer.
             let _ = with(|s| {
                 let _ = s.env_host(|h, e| h.connect_cancel(e));
                 Ok(())
             });
-            let _ = wait(2_000, |s| s.sh.conn_result.take());
+            if let Ok(Ok(late)) = wait(2_000, |s| s.sh.conn_result.take()) {
+                // It came up after all, and the caller is told it did not:
+                // nobody would know or close this link (2026-12-24).
+                let _ = disconnect(late);
+            }
             Err(BtError::Timeout)
         }
     }
@@ -989,7 +1051,57 @@ pub fn disconnect(conn: u8) -> Result<(), BtError> {
         s.env_host(|h, e| h.disconnect(conn, e))
             .map_err(BtError::Stack)
     })?;
-    wait(3_000, |s| s.host.conn(conn).is_none().then_some(()))
+    // Past the link's own limit: a peer out of reach never confirms, and the
+    // controller gives up after the supervision time (5 s, `le_create_conn`).
+    wait(6_000, |s| s.host.conn(conn).is_none().then_some(()))
+}
+
+/// Close a link and say whether it is gone, whatever ended it.  A stack that
+/// is off or not up has no link a script could use; a busy one is not asked,
+/// so it counts as still open.
+#[cfg(feature = "micropython")]
+fn close_link(conn: u8) -> bool {
+    let _ = disconnect(conn);
+    match up(|s| Ok(s.host.conn(conn).is_none())) {
+        Ok(gone) => gone,
+        Err(BtError::Off | BtError::NotUp(_)) => true,
+        Err(_) => false,
+    }
+}
+
+/// Interpreter reset: end what scripts connected, and drop what their devices
+/// sent, whatever ended the link.  Empty = all of it is gone.
+#[cfg(feature = "micropython")]
+pub fn forget_script_links() -> Vec<ResetProblem> {
+    let mut problems = Vec::new();
+    // The attempt first: the link it may still become is closed below.
+    if SCRIPT_LINKS.attempt_is_script() {
+        let _ = up(|s| {
+            s.env_host(|h, e| h.connect_cancel(e))
+                .map_err(BtError::Stack)
+        });
+        let _ = wait(6_000, |_| (!SCRIPT_LINKS.attempt_is_script()).then_some(()));
+        if SCRIPT_LINKS.attempt_is_script() {
+            problems.push(ResetProblem::LinkAttempt);
+        }
+    }
+    if let Err(c) = SCRIPT_LINKS.close_all(close_link) {
+        problems.push(ResetProblem::Link(c));
+    }
+    let cleared = SCRIPT_LINKS.drop_traces(|c| {
+        // Off = the state went with the stack.
+        matches!(
+            with(|s| {
+                s.sh.forget_conn(c);
+                Ok(())
+            }),
+            Ok(()) | Err(BtError::Off)
+        )
+    });
+    if !cleared {
+        problems.push(ResetProblem::BluetoothBusy);
+    }
+    problems
 }
 
 fn pair_wait(conn: u8) -> Result<Pairing, BtError> {

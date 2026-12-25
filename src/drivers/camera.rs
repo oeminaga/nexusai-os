@@ -16,7 +16,7 @@
 // consistently with the rest of the driver layer (see vga.rs).
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 // ─── Public constants ─────────────────────────────────────────────────────────
 pub const CAM_MAX_WIDTH: usize = 3840;
@@ -187,6 +187,77 @@ pub fn main_frame_intact() -> bool {
     BUF_WRITES.load(Ordering::Acquire) == MAIN_WRITE.load(Ordering::Acquire)
 }
 
+/// What is needed to open the camera again as it is.
+#[derive(Clone, Copy, PartialEq)]
+struct Setup {
+    backend: CameraBackend,
+    width: usize,
+    height: usize,
+    fps: u32,
+}
+
+/// Whose the open camera is (2026-12-24).
+static OWNER: crate::kernel::script_marks::CameraOwner<Setup> =
+    crate::kernel::script_marks::CameraOwner::new();
+
+fn setup_now() -> Option<Setup> {
+    let i = info()?;
+    let hdmi = i.backend == CameraBackend::Rk3588HdmiRx;
+    // 0 = the source's own (`open_hdmi`): it may send another mode by then.
+    let own_size = hdmi && (i.width, i.height) == (i.src_width, i.src_height);
+    Some(Setup {
+        backend: i.backend,
+        width: if own_size { 0 } else { i.width },
+        height: if own_size { 0 } else { i.height },
+        fps: if hdmi && i.fps == i.src_fps { 0 } else { i.fps },
+    })
+}
+
+fn reopen(s: Setup) -> bool {
+    match s.backend {
+        CameraBackend::None => false,
+        CameraBackend::Rk3588HdmiRx => open_hdmi(s.width, s.height, s.fps),
+        CameraBackend::UsbUvc => open_usb(s.width, s.height, s.fps),
+        CameraBackend::HostStream => open_host_stream(s.width, s.height, s.fps),
+        b => open_with_backend(s.width, s.height, s.fps, b),
+    }
+}
+
+/// Run a script's open or close: undone by [`undo_script_camera`].
+pub fn by_script<R>(act: impl FnOnce() -> R) -> R {
+    OWNER.by_script(setup_now, act)
+}
+
+/// The operator's `detect on source=view` analyses the camera that is open,
+/// whoever opened it: it is the operator's now, as it is.  With a USB camera
+/// that includes which one; when another camera is open, a script's USB choice
+/// has no part in the picture and still ends with the script.  `detect on
+/// source=camera` opens its own and drops a script's choice first
+/// (`det_svc.rs`).
+pub fn take_over_from_script() {
+    #[cfg(feature = "usb-uvc")]
+    if info().is_some_and(|i| i.backend == CameraBackend::UsbUvc) {
+        crate::drivers::usb_uvc::keep_selection();
+    }
+    OWNER.operators();
+}
+
+/// Nothing a script chose for the camera survives (interpreter reset, and
+/// before `monitor` / `detect app` look for an open one): the operator's
+/// USB camera choice and camera come back with their own settings, a camera
+/// only a script had opened is closed.  One that cannot be opened again is
+/// said here, for every caller: it was the operator's, and it is gone.
+pub fn undo_script_camera() {
+    // First: it decides which USB camera is opened again.
+    #[cfg(feature = "usb-uvc")]
+    crate::drivers::usb_uvc::forget_script_selection();
+    if !OWNER.undo_script(reopen, close) {
+        crate::drivers::uart::Uart::new().write_line(
+            "camera: a script had changed the open camera and it could not be opened again; it is closed (type camera open)",
+        );
+    }
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /// Open the camera at the requested width × height @ fps.
@@ -249,6 +320,7 @@ pub fn hdmi_connected() -> bool {
 }
 
 fn open_with_backend(width: usize, height: usize, fps: u32, backend: CameraBackend) -> bool {
+    OWNER.operators();
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let s = unsafe { CAMERA.state_mut() };
     // A running HDMI RX DMA writes into the shared buffer: stop it before
@@ -492,6 +564,7 @@ pub fn frame_buf() -> &'static [u8] {
 
 /// Close the camera and free the internal state.
 pub fn close() {
+    OWNER.operators();
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let s = unsafe { CAMERA.state_mut() };
     // Whatever the backend now (2026-12-16 review): `camera inject` and the
@@ -579,6 +652,7 @@ pub fn open_host_stream(width: usize, height: usize, fps: u32) -> bool {
     if width == 0 || height == 0 || width > CAM_MAX_WIDTH || height > CAM_MAX_HEIGHT {
         return false;
     }
+    OWNER.operators();
     // Safety: CAMERA accessor contract (single-threaded cooperative kernel — see state_mut).
     let s = unsafe { CAMERA.state_mut() };
     if s.backend == CameraBackend::Rk3588HdmiRx {

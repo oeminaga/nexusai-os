@@ -19,7 +19,7 @@ this one.
 
 | Call | Returns | Notes |
 |---|---|---|
-| `register(endpoint_id, url)` | `True` / `False` | `url` up to 512 bytes |
+| `register(endpoint_id, url)` | `True` / `False` | `url` up to 512 bytes; `False` for an id that is registered (unregister it first) |
 | `unregister(endpoint_id)` | `True` / `False` | |
 | `count()` | int | Registered endpoints |
 | `send(endpoint_id, event_type, payload, user_id=0)` | `True` / `False` | `payload`: bytes or text; a dict, list or tuple is sent as JSON |

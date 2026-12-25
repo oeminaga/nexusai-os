@@ -132,8 +132,11 @@ must not be overclaimed:
   feature `medical-send`, in no bundle and no board image, off at first boot.
   A Clinician at the local console releases recent IEEE 11073 readings for
   one patient, as a FHIR R4 transaction of Observations (SMART Backend
-  Services sign-in) or as HL7 v2.5.1 `ORU^R01` over MLLP; nothing is sent
-  automatically, and the agent and scripts are refused. Unconfirmed sends are
+  Services sign-in) or as HL7 v2.5.1 `ORU^R01` over MLLP. A signed app or the
+  agent sends only after an Admin approved it for the server; a Clinician
+  confirms, except under the separate approval `send-unattended`, where nobody
+  checks and the message says so (`docs/development/app-medical-access.md`,
+  risk R-047 and hazard H-20 not accepted). Unconfirmed sends are
   held in RAM only and are lost at a restart. Never run against a real EHR or a real 11073
   device, not on a board; the guide says how far it is tested. Classical TLS
   1.3 is accepted for entered destinations, as for `medical remote`.

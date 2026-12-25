@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use crate::kernel::console_line::{
     contains_sensitive, status_note_to_console, LineAssembler, TEE_LINE_CAP,
 };
-use crate::kernel::fs;
+use crate::kernel::{fs, private_line};
 
 const LOG_DIR: &str = "/var/log";
 const CONSOLE_LOG_PATH: &str = "/var/log/console.log";
@@ -122,6 +122,16 @@ static TEE: TeeGlobal = TeeGlobal::new();
 /// Mirror console output into the persistent log queue. Called from
 /// `Uart::write_line`/`Uart::write` after the bytes hit the wire.
 pub fn tee(bytes: &[u8]) {
+    // What a line about a patient prints may repeat it (2026-12-24).
+    if private_line::withhold(bytes) {
+        if private_line::long() {
+            tee_line(&alloc::format!(
+                "{}, it goes on",
+                private_line::WITHHELD_NOTE
+            ));
+        }
+        return;
+    }
     if IN_TEE.swap(true, Ordering::Acquire) {
         TEE_DROPPED.fetch_add(1, Ordering::Relaxed);
         return;
@@ -314,9 +324,15 @@ pub fn set_notices_enabled(on: bool) {
 /// reproduces the framing of a teed `write_line` exactly — a CRLF would be
 /// stripped to the same line, and pre-heap lines land in the early ring just
 /// like early UART output does.
+///
+/// Only the kernel's own notices come this way, so they stand in the log also
+/// while a line about a patient is worked on (2026-12-24): a name or a path in
+/// one goes through `private_line::shown`.
 pub fn tee_line(line: &str) {
-    tee(line.as_bytes());
-    tee(b"\n");
+    private_line::own_notice(|| {
+        tee(line.as_bytes());
+        tee(b"\n");
+    });
 }
 
 /// Status-note choke point (2026-10-27): UART `write_line` (auto-teed) when
@@ -326,7 +342,7 @@ pub fn tee_line(line: &str) {
 /// module.
 pub fn status_note(msg: &str) {
     if status_note_to_console(notices_enabled()) {
-        crate::drivers::uart::Uart::new().write_line(msg);
+        private_line::own_notice(|| crate::drivers::uart::Uart::new().write_line(msg));
     } else {
         tee_line(msg);
     }

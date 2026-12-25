@@ -1,0 +1,12 @@
+MSH|^~\&|NEXUSAI|DEVICE|EHR|H1|20261223104500+0000||ORU^R01^ORU_R01|NX0123456789abcdef|T|2.5.1||||||UNICODE UTF-8
+PID|1||12345^^^HOSP&1.2.3&ISO^MR||SMITH^ANNA||19800101|F
+PV1|1|U|||||||||||||||||V77
+OBR|1||NX0123456789abcdef|85353-1^Vital signs^LN|||20261223104100+0000||||||||||||||||||F
+OBX|1|NM|59408-5^SpO2^LN|1|97.0|%^^UCUM|||||F|||20261223104200+0000||||BP-Cart-2
+OBX|2|NM|8480-6^systolic^LN|2|120|mm[Hg]^^UCUM|||||F|||20261223104100+0000||||BP-Cart-2
+NTE|1||Time of receipt by the monitoring device; the measuring device sent no time.
+OBX|3|NM|8462-4^diastolic^LN|2|80|mm[Hg]^^UCUM|||||F|||20261223104100+0000||||BP-Cart-2
+NTE|1||Time of receipt by the monitoring device; the measuring device sent no time.
+OBX|4|NM|8478-0^mean^LN|2|93|mm[Hg]^^UCUM|||||F|||20261223104100+0000||||BP-Cart-2
+NTE|1||Time of receipt by the monitoring device; the measuring device sent no time.
+OBX|5|NM|8310-5^body temperature^LN|3|36.50|Cel^^UCUM|||||F|||20261223104300+0000||||BP-Cart-2

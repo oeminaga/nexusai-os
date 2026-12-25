@@ -521,7 +521,8 @@ fn export_path(name: &str) -> String {
 /// 64 bytes and maps anything outside `[A-Za-z0-9-_.:/]` to '_' (logging
 /// `sanitize_field`), so the sha256 rides in `target` (exactly 64 hex
 /// chars) and `detail` stays a compact `a:b/c:d` string; the chain row's
-/// `data_hash` is the CRC32 of `target` + " " + `detail`.
+/// `data_hash` is the CRC32 of `target` + " " + `detail`, 0 when they name a
+/// patient (`audit_path`).
 fn event(
     user_id: u32,
     user: &str,
@@ -546,7 +547,8 @@ fn event(
         AuditAction::UsbExport,
         resource,
         result,
-        crate::kernel::crypto::crc32(format!("{target} {detail}").as_bytes()),
+        // A file of the shared drive may be named after a patient.
+        crate::kernel::audit_path::path_hash_if(false, &format!("{target} {detail}")),
     );
     let actor = if user == "auto(cert)" {
         String::from(user)
@@ -1219,7 +1221,8 @@ fn start_session_inner(by: Option<&VerifiedUser>) -> Result<Option<String>, Expo
         if mode == ExportMode::Cert {
             if let Err((object, error)) = prepare_cert_objects(&mut live, &s.manifest) {
                 crate::kernel::console_log::status_note(&format!(
-                    "usb: export preparation failed for {object}: {}",
+                    "usb: export preparation failed for {}: {}",
+                    crate::kernel::private_line::shown(&object),
                     error.message()
                 ));
                 failure_noted = true;
@@ -1348,7 +1351,8 @@ fn end(s: &mut Svc, reason: EndReason) -> bool {
 /// never a valid result, and a later refresh cannot resurrect the session.
 fn fail_session(s: &mut Svc, object: String, error: ExportError) -> ExportError {
     crate::kernel::console_log::status_note(&format!(
-        "usb: export preparation failed for {object}: {}",
+        "usb: export preparation failed for {}: {}",
+        crate::kernel::private_line::shown(&object),
         error.message()
     ));
     let Some(live) = s.session.take() else {

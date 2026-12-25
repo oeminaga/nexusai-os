@@ -795,7 +795,7 @@ not on a board. Python reference:
 `medical remote` looks records up on a hospital's FHIR server (SMART Backend
 Services sign-in) or HL7 v2 patient-query server. It only reads, it is off
 until an Admin sets it up, and answers are not stored on the device. The agent
-looks records up only in a session a Clinician opens.
+looks records up in a session a Clinician opens, or with an approval.
 
 1. `medical remote key --by <admin> <password> <code>` makes the device's
    keys. Give the public halves to the hospital.
@@ -839,8 +839,7 @@ Experimental: tested on the host and in QEMU against test servers from this
 repository, with made-up data and in test mode only; production mode not tested
 end to end; no real EHR, 11073 device or board. In no ready-made image (feature
 `medical-send`). `medical send` sends recent 11073
-measurements over HL7 v2 or FHIR R4. It is off until an Admin sets it up, and
-the agent cannot use it.
+measurements over HL7 v2 or FHIR R4. It is off until an Admin sets it up.
 
 1. An Admin makes the device's keys (`medical send key --by ...`) and has the
    hospital register them, enters the servers
@@ -868,6 +867,27 @@ the agent cannot use it.
 New entries are in test mode. Production mode needs a reviewed code table,
 which does not exist yet. Guide:
 [docs/development/medical-send.md](docs/development/medical-send.md).
+
+#### Medical access for apps and the agent
+
+An Admin can let a signed app, or the agent, ask a hospital's records or send
+readings, per server:
+
+```
+medical app allow <app|agent> ask|send|send-unattended server=<name> --by ...
+medical app list
+medical app remove <app|agent> --by ...
+```
+
+With `send`, the panel "Release results" opens on the display and the local
+console, and a Clinician checks patient and values and types `yes`. With
+`send-unattended` nobody checks; the message says so. **`ask` needs no sign-in:**
+anyone who can use the app, or for the agent anyone at the local console, can
+read patient records. The agent's answers appear on the serial console. A changed app or server
+entry needs a new approval. Without the agent's approval nothing changes in
+chat. With it, name the patient by id or with the birth date: a line with only
+a surname goes to the normal chat. Guide:
+[docs/development/app-medical-access.md](docs/development/app-medical-access.md).
 
 #### Connecting a sensor to a monitor screen
 

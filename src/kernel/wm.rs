@@ -428,7 +428,10 @@ const THEMES: [Theme; 6] = [
     THEME_SOLARIZED,
 ];
 
-static THEME_INDEX: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(1);
+/// The builtin theme.  The operator changes it on the desktop (Alt+T, the
+/// context menu), a script through `_gui`; a script's goes with the script.
+static THEME_INDEX: crate::kernel::script_marks::Choice =
+    crate::kernel::script_marks::Choice::new(1);
 
 /// Get the currently active theme.
 #[inline]
@@ -440,7 +443,7 @@ pub fn theme() -> &'static Theme {
         if CUSTOM_THEME_ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
             &CUSTOM_THEME
         } else {
-            &THEMES[THEME_INDEX.load(core::sync::atomic::Ordering::Relaxed) % THEMES.len()]
+            &THEMES[THEME_INDEX.get() % THEMES.len()]
         }
     }
 }
@@ -448,18 +451,27 @@ pub fn theme() -> &'static Theme {
 /// Cycle to the next theme. Returns the new theme name.
 /// Disables custom theme during cycling.
 pub fn cycle_theme() -> &'static str {
-    CUSTOM_THEME_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
-    let cur = THEME_INDEX.load(core::sync::atomic::Ordering::Relaxed);
-    let next = (cur + 1) % THEMES.len();
-    THEME_INDEX.store(next, core::sync::atomic::Ordering::Relaxed);
-    request_full_redraw();
+    let next = (theme_index() + 1) % THEMES.len();
+    set_theme(next);
     THEMES[next].name
+}
+
+/// [`cycle_theme`] for a script: undone by [`forget_script_state`].
+pub fn cycle_theme_by_script() {
+    set_theme_by_script(theme_index() + 1);
 }
 
 /// Set a specific theme by index (0..5). Disables custom theme.
 pub fn set_theme(idx: usize) {
     CUSTOM_THEME_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
-    THEME_INDEX.store(idx % THEMES.len(), core::sync::atomic::Ordering::Relaxed);
+    THEME_INDEX.set(idx % THEMES.len());
+    request_full_redraw();
+}
+
+/// [`set_theme`] for a script: undone by [`forget_script_state`].
+pub fn set_theme_by_script(idx: usize) {
+    CUSTOM_THEME_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+    THEME_INDEX.set_by_script(idx % THEMES.len());
     request_full_redraw();
 }
 
@@ -470,7 +482,7 @@ pub fn theme_count() -> usize {
 
 /// Get the index of the currently selected built-in theme.
 pub fn theme_index() -> usize {
-    THEME_INDEX.load(core::sync::atomic::Ordering::Relaxed) % THEMES.len()
+    THEME_INDEX.get() % THEMES.len()
 }
 
 /// Deactivate the custom theme (revert to built-in theme).
@@ -550,7 +562,7 @@ pub fn set_custom_theme_color(field: u32, color: u32) {
     unsafe {
         if !CUSTOM_THEME_ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
             // First custom colour: copy current built-in theme as base
-            let cur = THEME_INDEX.load(core::sync::atomic::Ordering::Relaxed);
+            let cur = THEME_INDEX.get();
             CUSTOM_THEME = THEMES[cur % THEMES.len()];
             CUSTOM_THEME.name = "Custom";
             CUSTOM_THEME_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -644,6 +656,39 @@ static mut USER_STRINGS: [[u8; USER_STRING_LEN]; MAX_USER_STRINGS] =
     [[0u8; USER_STRING_LEN]; MAX_USER_STRINGS];
 static mut USER_STRING_LENS: [usize; MAX_USER_STRINGS] = [0; MAX_USER_STRINGS];
 static USER_STRING_NEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Forget what scripts changed here through `_gui` (interpreter reset,
+/// 2026-12-24): the custom colours, running animations, scroll positions, the
+/// pointer gesture and - when no desktop runs that still shows them - the
+/// window and icon titles.  A script's builtin theme gives way to the
+/// operator's.
+pub fn forget_script_state() {
+    CUSTOM_THEME_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+    THEME_INDEX.forget_script();
+    let idle_touch = TouchPoint {
+        x: 0,
+        y: 0,
+        frame: 0,
+    };
+    // Safety: single-threaded cooperative kernel — these GUI statics are only touched from the primary-core GUI/console path; the titles are 'static strs only a session holds, and there is none.
+    unsafe {
+        CUSTOM_THEME = THEME_DARK;
+        ANIM_STATES = [AnimState::idle(); MAX_ANIMS];
+        SCROLL_STATES = [ScrollState {
+            offset: 0,
+            velocity: 0,
+            max_offset: 0,
+            active: false,
+        }; MAX_SCROLL_VIEWS];
+        TOUCH_START = idle_touch;
+        TOUCH_CURRENT = idle_touch;
+        TOUCH_DOWN = false;
+        if gui_session().is_none() {
+            USER_STRINGS = [[0u8; USER_STRING_LEN]; MAX_USER_STRINGS];
+            USER_STRING_LENS = [0; MAX_USER_STRINGS];
+        }
+    }
+}
 
 /// Copy a string into a static buffer and return a &'static str.
 /// Uses a rotating pool of 16 slots.

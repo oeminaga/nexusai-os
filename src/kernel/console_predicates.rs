@@ -1964,6 +1964,15 @@ pub enum HeldAsk {
     /// `med_send_cli`; the answer says something about a patient and is as
     /// private as a sign-in, whatever it holds.
     SendResults,
+    /// `medical app allow ... send-unattended` has shown what it means and
+    /// waits for the Admin's `yes` (2026-12-24); the question itself is in
+    /// `med_app_cli`.  As private as the other two: a line that is an
+    /// Admin's decision must not be taken from a chat, a voice or an agent.
+    AppApproval,
+    /// The agent was told to send readings and asks for the part of the
+    /// patient, device or server that the line did not say (2026-12-24); the
+    /// question itself is in `med_ask_svc`.  The answer is patient data.
+    PatientPart,
 }
 
 impl HeldAsk {
@@ -1972,7 +1981,10 @@ impl HeldAsk {
     /// given by voice, never run as a command.
     #[must_use]
     pub fn is_private(&self) -> bool {
-        matches!(self, Self::SignIn { .. } | Self::SendResults)
+        matches!(
+            self,
+            Self::SignIn { .. } | Self::SendResults | Self::AppApproval | Self::PatientPart
+        )
     }
 }
 
@@ -2011,7 +2023,10 @@ pub fn held_ask_answer(ask: &HeldAsk, reply: &[u8]) -> HeldAnswer {
         }
         // Never asked here: a sign-in line must not come back as a chat
         // request or a printed command (see the variant).
-        HeldAsk::SignIn { .. } | HeldAsk::SendResults => HeldAnswer::Declined,
+        HeldAsk::SignIn { .. }
+        | HeldAsk::SendResults
+        | HeldAsk::AppApproval
+        | HeldAsk::PatientPart => HeldAnswer::Declined,
         HeldAsk::SkillParam { command, param } => {
             // `k=v` tokens are split on spaces, so a value is one word.
             if reply.is_empty() || reply.contains(&b' ') || reply.contains(&b'=') {
@@ -2150,6 +2165,35 @@ pub fn starts_like_remote_key_command(line: &[u8]) -> bool {
             .is_some_and(|w| !llm_remote_verb_is_public(trim_ascii_punctuation(w)))
 }
 
+/// Do these arguments belong to the command `name`, or go on a sentence that
+/// begins with the same word ("Vitals of patient 12345", 2026-12-24)?  Asked
+/// only for a line that names a patient, after the console's own routing.
+pub fn args_of_a_command(name: &[u8], args: &[u8]) -> bool {
+    /// Their arguments are any text; the routing knows them.
+    const FREE_TEXT: &str = "echo append write say barcode calc grep sed python rag llm edit";
+    /// Words of a sentence, no argument of a command.
+    const PLAIN: &str = "of for the me is a my about all with from patient patients patient's";
+    const MEDICAL: &str = "config remote ask send app status fhir hl7 dicom ieee11073 ieee summary";
+    const VITALS: &str = "sim event export status show source";
+    let is_in = |w: &[u8], list: &str| list.split(' ').any(|x| equals_ascii_case(w, x.as_bytes()));
+    let mut words = args
+        .split(u8::is_ascii_whitespace)
+        .filter(|w| !w.is_empty());
+    if is_in(name, FREE_TEXT) {
+        true
+    } else if is_in(name, "date history") {
+        false
+    } else if is_in(name, "find") {
+        words.any(|w| matches!(w[0], b'/' | b'.' | b'-'))
+    } else if is_in(name, "medical") {
+        words.next().is_some_and(|w| is_in(w, MEDICAL))
+    } else if is_in(name, "vitals") {
+        words.next().is_none_or(|w| is_in(w, VITALS))
+    } else {
+        !words.take(2).any(|w| is_in(w, PLAIN))
+    }
+}
+
 /// True when `line` holds a credential whatever its first word is: a sign-in
 /// (`--by <user> <password> <code>`, also with a mistyped or auto-corrected
 /// dash), a remote-model key command, or `group key <hex>`.  The one rule for
@@ -2186,12 +2230,28 @@ pub fn line_carries_credential(line: &[u8]) -> bool {
     // A patient's name or number to look up on a hospital's server, typed
     // without the sign-in (2026-12-23): same rule, a CRC of a name and a birth
     // date in the audit row can be guessed.
-    // `medical send results <name> patient=<id>` is the same case.
+    // `medical send results <name> patient=<id>` is the same case, and every
+    // `medical app` line but `list` carries a sign-in, also when its dashes
+    // were forgotten (2026-12-24).  `medical ask <question>` names a patient,
+    // whatever its first word: only a verb typed exactly has a public form,
+    // `ask` in a slip of the finger is near `app`.
+    let near = |list: &[&[u8]]| list.iter().any(|v| near_secret_verb(second, v));
+    let exact = [b"app".as_slice(), b"remote", b"send"]
+        .iter()
+        .any(|v| equals_ascii_case(second, v));
+    let public = (exact && equals_ascii_case(third, b"list"))
+        || (near(&[b"remote", b"send"]) && equals_ascii_case(third, b"status"));
     let remote_read = near_secret_verb(first, b"medical")
-        && (near_secret_verb(second, b"remote") || near_secret_verb(second, b"send"))
-        && !equals_ascii_case(third, b"status")
-        && !equals_ascii_case(third, b"list");
-    if remote_read {
+        && near(&[b"app", b"ask", b"remote", b"send"])
+        && !public;
+    // The same behind another command, whatever its name or path is
+    // (`agent command medical ask ...`, `nexusos-agent command ...`).
+    let through_agent = words.windows(3).any(|w| {
+        near_secret_verb(w[0], b"medical")
+            && (equals_ascii_case(w[1], b"ask")
+                || (near_secret_verb(w[1], b"send") && near_secret_verb(w[2], b"prepare")))
+    });
+    if remote_read || through_agent {
         return true;
     }
     let agent_remote = bounded_edit_distance_ascii(first, b"agent", 1).is_some()
@@ -2201,6 +2261,18 @@ pub fn line_carries_credential(line: &[u8]) -> bool {
             .any(|v| equals_ascii_case(third, v))
         && !more.is_empty();
     group_key || agent_remote
+}
+
+/// Does `<name> <sub> ...` run what follows as a command of its own?  The one
+/// list for the dispatcher, the autonomy tier and `med_ask::step_shown`
+/// (2026-12-24): a label may only stand for the verb that runs.
+#[must_use]
+pub fn runs_the_rest(name: &[u8], sub: &[u8]) -> bool {
+    match name {
+        b"agent" => matches!(sub, b"command" | b"exec"),
+        b"nexusos-agent" => matches!(sub, b"shell" | b"command" | b"exec"),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -2230,6 +2302,11 @@ mod remote_key_history_tests {
             "medical send results ehr-main patient=12345",
             "Medcal SEND results ehr patient=1",
             "medical sned retry 1",
+            // The dashes of `--by` forgotten (2026-12-24).
+            "medical app allow ward send server=ehr by admin pw 123456",
+            "medical app remove ward admin pw 123456",
+            "Medcal APP reset by admin pw 123456",
+            "medical ap allow ward ask server=ehr admin pw 123456",
         ] {
             assert!(line_carries_credential(line.as_bytes()), "{line}");
         }
@@ -2244,6 +2321,9 @@ mod remote_key_history_tests {
             "medical remote status",
             "medical send status",
             "medical send list",
+            "medical ask",
+            "medical app list",
+            "medical app",
             "medical hl7 census",
             "the agent remote control is broken",
             "how does fs salvage work",
@@ -2287,7 +2367,7 @@ mod remote_key_history_tests {
         assert!(audit.contains("if line_is_private_reply(state) {\n        return;"));
         assert!(body("\nfn history_push_inner(", 300).contains("|| line_is_private_reply(state)"));
         // Taken before the held plan, the wizard and every other route.
-        let run = body("\nfn execute_command(", 6000);
+        let run = body("\nfn execute_command(", 6600);
         let taken = run
             .find("if line_is_private_reply(state) {")
             .expect("taken");
@@ -2312,6 +2392,568 @@ mod remote_key_history_tests {
         assert_eq!(src.matches("close_records_input(").count(), 3);
         assert_eq!(src.matches(set).count(), 1);
         assert_eq!(src.matches("hold_send_question(").count(), 3);
+    }
+
+    /// The Admin's `yes` to an app that sends without a clinician
+    /// (2026-12-24): the same rules as the question of `medical send`.
+    #[test]
+    fn app_approval_answer_is_private() {
+        assert!(HeldAsk::AppApproval.is_private());
+        for l in ["yes", "medical app list"] {
+            let got = held_ask_answer(&HeldAsk::AppApproval, l.as_bytes());
+            assert_eq!(got, HeldAnswer::Declined);
+        }
+        let src = include_str!("cli.rs");
+        let body = |head: &str, len: usize| {
+            let at = src.find(head).expect(head);
+            &src[at..at + len]
+        };
+        let run = body("\nfn execute_command(", 6600);
+        let taken = run
+            .find("if line_is_private_reply(state) {")
+            .expect("taken");
+        let reply = run.find("med_app_cli::reply(cmd, uart)").expect("reply");
+        let next = run.find("state.world_pending.take()").expect("next route");
+        assert!(taken < reply && reply < next);
+        // A `yes` typed before the warning was shown approves nothing.
+        let hold = body("\nfn hold_app_question(", 400);
+        let set = "state.held_ask = Some(kernel::console_predicates::HeldAsk::AppApproval)";
+        let first = hold.find("discard_typed_input(uart, state)");
+        assert!(first.is_some() && first < hold.find(set));
+        assert_eq!(src.matches(set).count(), 1);
+        assert_eq!(src.matches("hold_app_question(").count(), 2);
+    }
+
+    /// No line that names a patient reaches a model or the network but in the
+    /// patient turn (review, 2026-12-24): every function of the console that
+    /// calls one asks `keep_from_models` first, or stands here with the
+    /// reason why no operator line gets there.
+    const REVIEWED_MODEL_CALLERS: &[(&str, &str)] = &[
+        ("records_session_line", "the patient turn: infer_private"),
+        ("diagnose_kernel_fault", "a fault record of the device"),
+        ("handle_llm_remote_command", "fixed text: ping"),
+        ("handle_rag_graph_command", "chunks of the index"),
+        (
+            "console_try_handle_tool_call_react",
+            "the tools of a chat turn, which asked",
+        ),
+        ("console_streaming_infer", "inner step, its callers asked"),
+        ("infer_streaming_notice", "inner step, its callers asked"),
+        (
+            "infer_with_progress_notice",
+            "inner step, its callers asked",
+        ),
+        (
+            "console_plan_infer",
+            "console_try_plan_dag and `agent plan` asked",
+        ),
+        ("console_plan_infer_local", "as console_plan_infer"),
+        ("playbook_author_reply", "playbook_create asked"),
+    ];
+
+    #[test]
+    fn every_caller_of_a_model_keeps_patients_from_it() {
+        const CALLS: [&str; 10] = [
+            "llm_remote::infer",
+            "llm_engine::infer_",
+            "speech_turn::answer_live",
+            "web_search::search(",
+            "agent_genesis::env_spawn(",
+            "console_streaming_infer(",
+            "infer_streaming_notice(",
+            "infer_with_progress_notice(",
+            "grpc_client::unary",
+            "http3_client::probe(",
+        ];
+        let src = include_str!("cli.rs");
+        let mut in_impl = false;
+        let mut found: alloc::vec::Vec<(&str, bool, bool)> = alloc::vec::Vec::new();
+        for l in src.lines() {
+            // A function, or a method (four spaces) but no function within
+            // one.
+            let head = l
+                .trim_start_matches("pub ")
+                .trim_start_matches("pub(crate) ");
+            in_impl = (in_impl || l.starts_with("impl")) && l != "}";
+            let head = if in_impl {
+                l.strip_prefix("    ").unwrap_or(head)
+            } else {
+                head
+            };
+            if let Some(f) = head.strip_prefix("fn ") {
+                let name = f.split(['(', '<']).next().unwrap_or("");
+                found.push((name, false, false));
+                continue;
+            }
+            let l = l.trim_start();
+            if l.starts_with("//") {
+                continue;
+            }
+            if let Some(f) = found.last_mut() {
+                // The guard has to stand before the first call.
+                let asks = l.contains("keep_from_models(") || l.contains("is_about_a_patient(");
+                if asks && !f.1 {
+                    f.2 = true;
+                }
+                f.1 |= CALLS.iter().any(|c| l.contains(c));
+            }
+        }
+        let callers = || found.iter().filter(|f| f.1);
+        assert!(callers().count() > 15, "{}", callers().count());
+        let open: alloc::vec::Vec<&str> = callers()
+            .filter(|f| !f.2 && !REVIEWED_MODEL_CALLERS.iter().any(|r| r.0 == f.0))
+            .map(|f| f.0)
+            .collect();
+        assert!(open.is_empty(), "neither guarded nor reviewed: {open:#?}");
+        // `rag answer` follows `llm priority` as the chat does.
+        let rag = src.find("\nfn handle_rag_command(").expect("rag");
+        let end = src
+            .find("\nfn handle_rag_graph_command(")
+            .expect("rag graph");
+        assert!(!src[rag..end].contains("llm_remote::is_configured()"));
+        for (f, why) in REVIEWED_MODEL_CALLERS {
+            assert!(!why.is_empty());
+            assert!(callers().any(|c| c.0 == *f), "{f} calls no model any more");
+        }
+    }
+
+    /// What a console verb keeps can be printed, or read by a model, long after
+    /// the line that brought it: the text is judged before it is stored (final
+    /// review, 2026-12-24).
+    #[test]
+    fn a_verb_that_stores_text_judges_it_first() {
+        let src = include_str!("cli.rs");
+        for (from, stores) in [
+            (
+                "\nfn handle_agent_channel(",
+                "agent_registry::channel_send(",
+            ),
+            (
+                "\nfn handle_agent_tool_command(",
+                "agent_registry::write_tool(",
+            ),
+            (
+                "workflow_action == b\"create\"\n",
+                "extract_json_string_field(",
+            ),
+            ("\nfn handle_ai_request(", "run_inline_python("),
+            ("\nfn playbook_create(", "playbook_author_reply("),
+            (
+                "        b\"add\" => {\n            let (name_bytes, content",
+                "skill_add(",
+            ),
+            ("crate::kernel::ai_memory::get(", "ai_memory::set(UID"),
+            ("\nfn handle_llm_command(", "handle_llm_prompt_command("),
+            ("\nfn handle_rag_command(", "rag::chunk_count("),
+        ] {
+            let at = src.find(from).unwrap_or_else(|| panic!("{from}"));
+            let store = src[at..].find(stores).unwrap_or_else(|| panic!("{stores}"));
+            assert!(
+                src[at..at + store].contains("keep_from_models("),
+                "{stores} stores what nobody judged"
+            );
+        }
+        // The last run of a plan is printed by a later line, which names
+        // nobody: a private step or turn leaves the verb and one fixed word.
+        let kept = src.find("state.last_dag_run = Some(DagLastRun {").unwrap();
+        let before = &src[kept - 900..kept];
+        assert!(before.contains("step_hidden(&s.cmd)"), "{before}");
+        assert!(before.contains("private_turn || step_is_private(&s.cmd)"));
+        assert!(!src[kept..kept + 900].contains("s.cmd.clone()"));
+    }
+
+    /// Both ways a step of a plan runs, captured by itself or under another
+    /// capture: a private one, or any in a private turn, runs within the
+    /// private scope and leaves one word (security scan, 2026-12-24).
+    #[test]
+    fn a_private_step_leaves_one_word_whoever_captures_it() {
+        let src = include_str!("cli.rs");
+        let f = &src[src.find("\nfn execute_dag_manifest_via_console(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        let at = |x: &str| f.find(x).unwrap_or_else(|| panic!("{x}"));
+        let judged = at("private_line::line_active() || step_is_private(run_cmd)");
+        let scope = at("kernel::private_line::enter(private)");
+        assert!(judged < scope && scope < at("render_step_running("));
+        // After both branches, so neither can store what it captured.
+        let word = f.rfind("*slot = word.as_bytes().to_vec();").unwrap();
+        assert!(word > f.rfind("*slot = captured_owned;").unwrap());
+        assert!(word > at("*slot = delta.to_vec();"));
+        // A capture around the run is told that something is missing.
+        let cut = at("drivers::uart::intercept_truncate(mark);");
+        let said = at("uart.write_line(kernel::private_line::STEP_WITHHELD);");
+        assert!(cut < said && said < word);
+        let excerpt = f.rfind("*slot = step_excerpt;").unwrap();
+        assert!(f[..excerpt].contains("step_excerpt = word.into();"));
+    }
+
+    /// A `yes` is asked in one place, for the loop's reasons and the world
+    /// model's alike: after the commands in full, and for a private plan never
+    /// where they go to a capture.  Others are held there too: that is an
+    /// operator over SSH (re-review, 2026-12-24).
+    #[test]
+    fn a_yes_is_asked_for_what_runs_and_no_capture_gets_a_private_plan() {
+        let src = include_str!("cli.rs");
+        let rows = &src[src.find("\nfn console_execute_plan_dag_rows(").unwrap()..];
+        let rows = &rows[..rows.find("\n}\n").unwrap()];
+        let at = |x: &str| rows.find(x).unwrap_or_else(|| panic!("{x}"));
+        let captured =
+            at("if drivers::uart::is_intercept_active() && kernel::private_line::active() {");
+        assert_eq!(rows.matches("is_intercept_active()").count(), 1);
+        assert!(at("let _private = private_plan(&manifest);") < captured);
+        let ends = at("PlanRun::aborted(\"needs-confirm\")");
+        let full = at("console_hold_in_full(&manifest, world_asks, uart);");
+        let ask = at("write_line(kernel::world_state::CONFIRM_PROMPT)");
+        let held = at("state.world_pending = Some(");
+        assert!(captured < ends && ends < full && full < ask && ask < held);
+        assert_eq!(src.matches("CONFIRM_PROMPT").count(), 1);
+        assert!(!include_str!("world_state.rs").contains("out(CONFIRM_PROMPT)"));
+        let absorb = &src[src.find("\nfn console_loop_absorb(").unwrap()..];
+        let stop = absorb.find("Stop::NeedsOperator").unwrap();
+        assert!(absorb[..stop].contains("\"needs-confirm\""));
+        // What is shown decides, not the kind of step.
+        let f = &src[src.find("\nfn console_hold_in_full(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        assert!(f.contains("if shown != runs {") && !f.contains("step_is_private"));
+        assert!(f.contains("step_kept(&runs)"));
+    }
+
+    /// The repair notes, the hold and the run of a plan with one private step
+    /// are in no log; the model's next call is outside of it.
+    #[test]
+    fn a_plan_with_a_private_step_is_private_from_its_banner_on() {
+        let src = include_str!("cli.rs");
+        let f = |head: &str| {
+            let f = &src[src.find(head).unwrap_or_else(|| panic!("{head}"))..];
+            &f[..f.find("\n}\n").unwrap()]
+        };
+        let before = |f: &str, a: &str, b: &str| {
+            let a = f.find(a).unwrap_or_else(|| panic!("{a}"));
+            assert!(a < f.find(b).unwrap_or_else(|| panic!("{b}")));
+        };
+        let own = "let _private = private_plan(";
+        before(f("\nfn console_plan_turn_banner("), own, "uart.write_line");
+        before(
+            f("\nfn console_execute_plan_dag_rows("),
+            own,
+            "tg::plan(&manifest)",
+        );
+        assert!(!f("\nfn console_execute_plan_dag_records(").contains(own));
+        let rounds = f("\nfn console_loop_rounds(");
+        before(rounds, "console_plan_turn(", own);
+        before(rounds, own, "let rendered:");
+        assert!(f("\nfn private_plan(").contains("enter_plan("));
+    }
+
+    /// The dispatcher and the rule for a medical step unwrap the same words.
+    #[test]
+    fn one_list_of_the_commands_that_run_another() {
+        for (name, sub) in [
+            ("agent", "command"),
+            ("agent", "exec"),
+            ("nexusos-agent", "shell"),
+            ("nexusos-agent", "command"),
+            ("nexusos-agent", "exec"),
+        ] {
+            assert!(runs_the_rest(name.as_bytes(), sub.as_bytes()));
+        }
+        assert!(!runs_the_rest(b"agent", b"shell") && !runs_the_rest(b"rm", b"exec"));
+        let src = include_str!("cli.rs");
+        assert_eq!(src.matches("runs_the_rest(b\"agent\", subcmd)").count(), 2);
+        assert_eq!(
+            src.matches("runs_the_rest(b\"nexusos-agent\", subcmd)")
+                .count(),
+            1
+        );
+        assert!(!src.contains("subcmd == b\"exec\""));
+    }
+
+    /// Refusals of a script are counted, or a loop drowns the rows of others;
+    /// and no row is written under the lock of that count (2026-12-24).
+    #[test]
+    fn refusals_of_a_script_are_counted_and_written_without_a_lock() {
+        let id = include_str!("app_identity.rs");
+        let f = &id[id.find("\npub fn import_allowed(").unwrap()..];
+        assert!(f.contains("med_app_svc::note_refusal("));
+        // The row of its own is for a build without the count.
+        let own = f.find("audit_log(").expect("own row");
+        assert!(f[..own].contains("#[cfg(not(feature = \"medical-remote\"))]"));
+        let svc = include_str!("med_app_svc.rs");
+        for head in [
+            "\npub fn note_refusal(",
+            "\npub fn refusals_tick(",
+            "\npub fn refusals_end(",
+        ] {
+            let f = &svc[svc.find(head).unwrap()..];
+            let f = &f[..f.find("\n}\n").unwrap()];
+            let unlocked = f.rfind("drop(table)").unwrap_or_else(|| panic!("{head}"));
+            assert!(f.find("(refusal_row)").unwrap() > unlocked, "{head}");
+        }
+    }
+
+    /// A send that did not go out names the mode of its entry: "TEST:" in
+    /// front of a production entry was wrong (2026-12-24).
+    #[test]
+    fn a_send_that_did_not_go_out_has_the_mode_of_its_entry() {
+        let src = include_str!("med_send_svc.rs");
+        let f = &src[src.find("\nfn not_sent(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        assert!(f.contains("mode: conf().mode_of(server)"), "{f}");
+    }
+
+    /// What a caller forgets, the sinks refuse: they ask the flag that
+    /// `execute_command` sets for such a line.
+    #[test]
+    fn the_sinks_ask_whether_the_line_is_private() {
+        for (file, src, head, len) in [
+            ("cli", include_str!("cli.rs"), "\nfn execute_command(", 1500),
+            ("cli", include_str!("cli.rs"), "\nfn repl_submit_line(", 500),
+            ("cli", include_str!("cli.rs"), "\nfn keep_from_models(", 700),
+            (
+                "llm_engine",
+                include_str!("llm_engine.rs"),
+                "\nfn infer_with_progress_control_inner<",
+                1300,
+            ),
+            (
+                "llm_remote",
+                include_str!("llm_remote.rs"),
+                "\nfn may_leave(",
+                500,
+            ),
+            (
+                "https_client",
+                include_str!("https_client.rs"),
+                "\nfn https_request_impl<",
+                2_400,
+            ),
+            (
+                "console_log",
+                include_str!("console_log.rs"),
+                "\npub fn tee(",
+                300,
+            ),
+        ] {
+            let at = src.find(head).unwrap_or_else(|| panic!("{file}: {head}"));
+            let end = src.len().min(at + len);
+            assert!(src[at..end].contains("private_line"), "{file}: {head}");
+        }
+    }
+
+    /// A recording goes on after the line that started it, and what it says
+    /// then goes to the console log: never the path as it is (2026-12-24).
+    #[test]
+    fn a_capture_says_no_path_of_a_private_line() {
+        let src = include_str!("screen_capture.rs");
+        let starts = src.matches("private: active(),").count();
+        let jobs = ["ShotJob {", "RecJob {", "ConsoleRec {"];
+        let made: usize = jobs
+            .iter()
+            .map(|j| {
+                src.matches(&alloc::format!("Some({j}")).count()
+                    + src.matches(&alloc::format!("rec: {j}")).count()
+            })
+            .sum();
+        assert_eq!((starts, made), (4, 4));
+        for said in src.split("notice(").skip(1) {
+            let said = &said[..said.find(");").unwrap_or(said.len())];
+            assert!(!said.contains(".path"), "{said}");
+            assert!(
+                !said.contains("{path}") || said.contains("rec console: stopped"),
+                "{said}"
+            );
+        }
+        assert!(src.contains("let path = shown_if(c.private, &c.path);"));
+        assert!(!src.contains("path: self.path.clone()") && !src.contains("path: c.path"));
+        // Nor its hash: the job's own flag stands for the line that is over.
+        assert!(src.contains("audit_path::path_hash_if(private, path)"));
+    }
+
+    /// A name can be guessed from the hash of a path that holds it: every row
+    /// asks the one helper, which looks at the line and at the path itself
+    /// (2026-12-24).
+    #[test]
+    fn an_audit_row_has_no_hash_of_a_private_path() {
+        let helper = include_str!("audit_path.rs");
+        assert!(helper.contains("path_hash_if(crate::kernel::private_line::active(), path)"));
+        assert!(helper.contains("if private || is_private(path.as_bytes()) {\n        0\n"));
+        assert!(helper.contains("crate::kernel::med_ask_svc::is_private(line)"));
+        for (file, src, rows) in [
+            ("cli", include_str!("cli.rs"), 6),
+            ("python", include_str!("python.rs"), 16),
+            ("screen_capture", include_str!("screen_capture.rs"), 2),
+            ("sftp", include_str!("sftp.rs"), 4),
+            ("syscall", include_str!("syscall.rs"), 1),
+            ("llm_engine", include_str!("llm_engine.rs"), 1),
+            ("app_identity", include_str!("app_identity.rs"), 1),
+            ("fs_acl", include_str!("fs_acl.rs"), 1),
+            ("vitals", include_str!("vitals.rs"), 1),
+            ("usb_export", include_str!("usb_export.rs"), 1),
+        ] {
+            let asked = src.matches("audit_path::path_hash").count();
+            assert!(asked >= rows, "{file}: {asked}");
+            for of in [
+                "path",
+                "rust_path",
+                "path_str",
+                "old_p",
+                "new_p",
+                "oldpath",
+                "newpath",
+                "target",
+                "p.as_bytes",
+                "&path",
+            ] {
+                for hash in ["crc32", "sha256"] {
+                    let raw = alloc::format!("{hash}({of}");
+                    assert!(!src.contains(&raw), "{file}: {raw}");
+                }
+            }
+        }
+    }
+
+    /// A block of Python runs on its blank line: the whole text is judged
+    /// before both ways to run it (2026-12-24;
+    /// `a_block_of_python_is_judged_as_a_whole`).
+    #[test]
+    fn python_runs_after_the_whole_block_was_judged() {
+        let src = include_str!("cli.rs");
+        let f = &src[src.find("\nfn repl_submit_line(").unwrap()..];
+        let f = &f[..f.find("\n}\n").unwrap()];
+        let judged = f
+            .find("let _private = private_line(&candidate[..cand_len]);")
+            .unwrap();
+        for run in ["execute_repl_line(", "execute_repl_block("] {
+            assert!(f.find(run).unwrap() > judged, "{run}");
+        }
+    }
+
+    /// The agent and patient records (2026-12-24): the line is taken before
+    /// history, and the answer to its question before every chat route.
+    #[test]
+    fn a_line_about_a_patient_is_private() {
+        assert!(HeldAsk::PatientPart.is_private());
+        let got = held_ask_answer(&HeldAsk::PatientPart, b"12345");
+        assert_eq!(got, HeldAnswer::Declined);
+        for l in [
+            "medical ask potassium of patient=1",
+            "Medical ask potassium of patient=1",
+            "medical send prepare patient=1",
+            "agent command medical ask potassium of patient=1",
+            "agent command medical send prepare patient=1",
+            // Review, 2026-12-24.
+            "medical ask list labs of patient=1",
+            "medical ask status of patient=1",
+            "medical asp list patient=1",
+            "medical akp list patient=1",
+            "nexusos-agent command medical ask potassium of patient=1",
+            "/bin/agent command medical ask potassium of patient=1",
+            "x agent command medical send prepare patient=1",
+        ] {
+            assert!(line_carries_credential(l.as_bytes()), "{l}");
+        }
+        for l in [
+            "medical app list",
+            "medical remote list",
+            "medical send list",
+            "medical send status",
+            "medical remote status",
+            "how do I ask for medical advice",
+        ] {
+            assert!(!line_carries_credential(l.as_bytes()), "{l}");
+        }
+        let src = include_str!("cli.rs");
+        let body = |head: &str, len: usize| {
+            let at = src.find(head).expect(head);
+            &src[at..at + len]
+        };
+        // The one rule stands at the three places that keep or pass on a line.
+        assert!(body("\nfn should_store_history(", 600).contains("is_about_a_patient(command)"));
+        assert!(body("\nfn never_chat(", 300).contains("is_about_a_patient(line)"));
+        assert!(src.contains("if !is_known_command_name(verb) && is_about_a_patient(trimmed)"));
+        // What is worked on here leaves rows without its text.
+        let taken = body("\nfn patient_line(", 3400);
+        assert!(taken.contains("request_scope()") && taken.contains("ConsoleCommand"));
+        // The records of a plan are built without the values of such a step:
+        // no command of the manifest is copied as it is.
+        let rows = body("\nfn console_execute_plan_dag_rows(", 16_000);
+        assert!(!rows.contains(".cmd.clone()"), "a raw command in a record");
+        assert_eq!(rows.matches("step_kept(").count(), 3);
+        let confirm = body("\nfn console_loop_confirm(", 900);
+        assert!(confirm.contains("step_kept(") && !confirm.contains(".cmd.clone()"));
+        assert!(src.contains("let kept_cmds:"));
+        // Nobody can answer any more: the waiting jobs go on.
+        assert!(src.contains("&& !kernel::med_ask_svc::closed()"));
+        let enter = body("&& patient_line(uart, state);", 1500);
+        assert!(enter.contains("history_push("), "taken first");
+        let run = body("\nfn execute_command(", 6600);
+        let reply = run.find("med_ask_svc::reply(cmd)").expect("reply");
+        assert!(reply < run.find("state.world_pending.take()").expect("next route"));
+        let hold = body("\nfn hold_patient_question(", 400);
+        let set = "state.held_ask = Some(kernel::console_predicates::HeldAsk::PatientPart)";
+        let first = hold.find("discard_typed_input(uart, state)");
+        assert!(first.is_some() && first < hold.find(set));
+        assert_eq!(src.matches(set).count(), 1);
+    }
+
+    /// Taken for a patient's line by the rule and refused: the operator reads
+    /// why first, and no server was asked (2026-12-24).
+    #[test]
+    fn a_line_taken_by_mistake_is_explained_before_any_request() {
+        let src = include_str!("med_ask_svc.rs");
+        let ask = &src[src.find("\nfn ask(").unwrap()..];
+        let ask = &ask[..ask.find("\n}\n").unwrap()];
+        let at = |x: &str| ask.find(x).unwrap_or_else(|| panic!("{x}"));
+        assert_eq!(ask.matches("mistaken(taken)").count(), 2);
+        let refusal = at("refusal_alone(");
+        let said = refusal + ask[refusal..].find("mistaken(taken)").unwrap();
+        assert!(said < refusal + ask[refusal..].find("agent: {why}").unwrap());
+        assert!(said < at(".and_then(count)") && said < at("med_agent_svc::ask("));
+        // "show errors 2026-12-20" reads like a name with a birth date and is
+        // looked up: said there too, when nobody was found.
+        assert!(at("mistaken(taken && a.found_nobody())") < at("a.records.iter()"));
+        assert!(
+            src.contains("Take::Ask => ask(line, true)") && src.contains("return ask(args, false)")
+        );
+    }
+
+    #[test]
+    fn a_sentence_that_begins_like_a_command_is_none() {
+        let fits = |l: &str| {
+            let (name, args) = l.split_once(' ').unwrap_or((l, ""));
+            args_of_a_command(name.as_bytes(), args.as_bytes())
+        };
+        for l in [
+            "Vitals of patient 12345",
+            "Medical history of Miller, born 1980-01-31",
+            "Status of patient 12345",
+            "Date of birth of patient 12345",
+            "History of patient 12345",
+            "find the potassium of Miller, born 1980-01-31",
+            "Monitor patient 12345",
+            "log all results of patient 12345",
+        ] {
+            assert!(!fits(l), "{l}");
+        }
+        for l in [
+            "dag run --brief patient=p1",
+            "medical remote read ehr Patient/p1",
+            "medical ask potassium of patient=p1",
+            "vitals show",
+            "find /rec patient=1",
+            "cat /rec/patient 12",
+            "nexusos-agent command medical ask x",
+            "echo the patient 12345",
+        ] {
+            assert!(fits(l), "{l}");
+        }
+        // The routing of the console comes first.
+        let src = include_str!("cli.rs");
+        let at = src.find("\nfn runs_as_command(").expect("fn");
+        let f = &src[at..at + 700];
+        let route = f
+            .find("should_route_known_command_to_chat(")
+            .expect("route");
+        assert!(route < f.find("args_of_a_command(").expect("args"));
     }
 
     /// The console wiring: history, the pending questions and the one

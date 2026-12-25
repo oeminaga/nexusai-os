@@ -127,6 +127,12 @@ mod kernel_tls_hello_ext;
 mod kernel_tls_pqc;
 #[path = "../src/kernel/vision_preprocess.rs"]
 mod kernel_vision_preprocess;
+// Whose link, camera and theme a reset may touch (2026-12-24, pure).
+#[path = "../src/kernel/script_marks.rs"]
+mod kernel_script_marks;
+// The webhook table an interpreter reset empties (2026-12-24, pure).
+#[path = "../src/kernel/webhook_registry.rs"]
+mod kernel_webhook_registry;
 #[path = "support/fs_mem.rs"]
 mod support_fs_mem;
 // TIME (UCF TIME-001): audit.rs chain v2 encodes through audit_record.rs
@@ -154,6 +160,10 @@ mod kernel_cert_sync_policy;
 use kernel_x509_spki as x509_spki;
 #[path = "../src/kernel/fs_acl.rs"]
 mod kernel_fs_acl;
+// Its audit rows ask it for the hash of a path.
+#[allow(dead_code)]
+#[path = "../src/kernel/audit_path.rs"]
+mod kernel_audit_path;
 // fs_acl asks it "is this the DICOM store" (pure leaf).
 #[allow(dead_code)]
 #[path = "../src/kernel/med_chan.rs"]
@@ -198,6 +208,15 @@ pub mod kernel_hybrid_sig;
 mod kernel_identity_material;
 #[path = "../src/kernel/pqc_sig.rs"]
 pub mod kernel_pqc_sig;
+// Signed capability manifests (UCF SBX-001), 2026-12-24: the inline tests had
+// never run.  Mounted beside the real capability registry they install into.
+#[path = "."]
+mod kernel_sandbox_host {
+    #[path = "../src/kernel/sandbox/capability.rs"]
+    pub mod capability;
+    #[path = "../src/kernel/sandbox/manifest.rs"]
+    pub mod manifest;
+}
 
 // ── Production import paths (`crate::kernel::…`) ────────────────────────────
 mod kernel {
@@ -207,6 +226,18 @@ mod kernel {
     };
     pub mod audit {
         pub use super::super::kernel_audit::*;
+    }
+    pub mod sandbox {
+        pub use super::super::kernel_sandbox_host::capability;
+    }
+    /// The one primitive `sandbox/manifest.rs` needs, for classical (v1)
+    /// manifests; `crypto_backend.rs` itself pulls in the hardware backends.
+    pub mod crypto_backend {
+        pub fn ed25519_verify(pk: &[u8; 32], msg: &[u8; 32], sig: &[u8; 64]) -> bool {
+            use ed25519_dalek::{Signature, VerifyingKey};
+            VerifyingKey::from_bytes(pk)
+                .is_ok_and(|vk| vk.verify_strict(msg, &Signature::from_bytes(sig)).is_ok())
+        }
     }
     pub mod crypto {
         pub use super::super::kernel_crypto::*;
@@ -222,6 +253,15 @@ mod kernel {
     }
     pub mod fs_acl {
         pub use super::super::kernel_fs_acl::*;
+    }
+    pub mod audit_path {
+        pub use super::super::kernel_audit_path::*;
+    }
+    /// No line of the console is worked on here.
+    pub mod private_line {
+        pub fn active() -> bool {
+            false
+        }
     }
     pub mod med_chan {
         pub use super::super::kernel_med_chan::*;
@@ -7318,12 +7358,14 @@ mod persistence_policy_tests {
         // resume (the commands the operator confirmed).  The step-mode drop
         // before the step cap went away on 2026-12-21.  Third (2026-12-22):
         // `console_try_device_question` reads the tier of a typed question's
-        // tool, then hands tool NAMES to the gated executor.  None runs what it
+        // tool, then hands tool NAMES to the gated executor.  Fourth
+        // (2026-12-24): `step_as_run`, for the hold that prints what will run
+        // and for `private_plan`, which only judges it.  None runs what it
         // renders; a NEW caller must be reviewed for that and counted here.
         assert_eq!(
             cli.matches("loop_rendered_step(").count()
                 - cli.matches("fn loop_rendered_step(").count(),
-            3,
+            4,
             "loop_rendered_step has a new caller"
         );
         let f = cli.split("fn map_tool_name_to_command(").nth(1).unwrap();
@@ -7423,6 +7465,18 @@ mod persistence_policy_tests {
         origin(false);
         assert_eq!(refused, [true; 4]);
         assert_eq!(kept, [true; 4]);
+    }
+
+    /// 0 for a job of a line that names a patient.  (The path itself is judged
+    /// only with `medical-remote`, which no host test is built with:
+    /// `med_ask::a_path_named_after_a_patient_is_about_one` has the rule.)
+    #[test]
+    fn a_private_line_leaves_no_hash_of_a_path() {
+        use crate::kernel_audit_path::{path_hash, path_hash_if};
+        let crc = crate::kernel_crypto::crc32(b"/rec/a.png");
+        assert_eq!(path_hash_if(true, "/rec/a.png"), 0);
+        assert_eq!(path_hash_if(false, "/rec/a.png"), crc);
+        assert_eq!(path_hash("/rec/a.png"), crc);
     }
 
     #[test]

@@ -591,6 +591,88 @@ pub fn mjpeg_stream_close() {
     }
 }
 
+/// Core 1 is between its last look at the active flags and the end of a
+/// frame, so the buffers are its own (2026-12-24).  `DEMO_STREAM_WRITE_SEQ`
+/// cannot say that: the worker reads the flags before it makes the counter
+/// odd, and the close functions set it to 0 whether or not it had ended.
+static STREAM_WORKER_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Close every stream and overwrite the frames (interpreter reset,
+/// 2026-12-24).  The buffers are static: a later script that opened a raw
+/// stream of the same size and committed it without an upload was shown the
+/// earlier script's pictures.
+///
+/// All streams are switched off first, then core 1 gets 500 ms to end its
+/// frame.  `false` = it did not: NOTHING was overwritten (it may still be
+/// writing) and the reset fails.  The byte counts stay, so the next call
+/// tries again.
+pub fn stream_forget_all() -> bool {
+    let used = [
+        &DEMO_STREAM_BYTES,
+        &RAW_STREAM_TOTAL_BYTES,
+        &MJPEG_STREAM_TOTAL_BYTES,
+    ];
+    if used.iter().all(|b| b.load(Ordering::Acquire) == 0) {
+        return true;
+    }
+    RAW_STREAM_ACTIVE.store(false, Ordering::SeqCst);
+    DEMO_STREAM_ACTIVE.store(false, Ordering::SeqCst);
+    MJPEG_STREAM_ACTIVE.store(false, Ordering::SeqCst);
+    // Pairs with the worker's fence: either it sees the flags off, or this
+    // sees it busy.
+    core::sync::atomic::fence(Ordering::SeqCst);
+    crate::arch::aarch64::signal_event();
+    let hz = core::cmp::max(1, crate::arch::aarch64::counter_frequency_hz());
+    let start = crate::arch::aarch64::counter_value();
+    while STREAM_WORKER_BUSY.load(Ordering::SeqCst) {
+        if crate::arch::aarch64::counter_value().wrapping_sub(start) >= hz / 2 {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    mjpeg_stream_close();
+    demo_stream_close();
+    raw_stream_close();
+    for b in used {
+        b.store(0, Ordering::Release);
+    }
+    RAW_STREAM_FRAME_COUNT.store(0, Ordering::Release);
+    // Safety: every stream is off and core 1 is not busy; it looks at the
+    // flags again before it touches a buffer, so core 0 is the only user.
+    unsafe {
+        for (p, n) in [
+            (
+                core::ptr::addr_of_mut!(RAW_STREAM_SOURCE).cast::<u8>(),
+                RAW_STREAM_MAX_BYTES,
+            ),
+            (
+                core::ptr::addr_of_mut!(MJPEG_STREAM_SOURCE).cast::<u8>(),
+                MJPEG_STREAM_MAX_BYTES,
+            ),
+            (
+                core::ptr::addr_of_mut!(DEMO_STREAM_BUFFER).cast::<u8>(),
+                DEMO_STREAM_MAX_BYTES,
+            ),
+            (
+                core::ptr::addr_of_mut!(BLIT_SNAPSHOT).cast::<u8>(),
+                DEMO_STREAM_MAX_BYTES,
+            ),
+            (
+                core::ptr::addr_of_mut!(JPEG_DECODE_SCRATCH).cast::<u8>(),
+                DEMO_STREAM_MAX_BYTES,
+            ),
+            (
+                core::ptr::addr_of_mut!(MJPEG_SCRATCH).cast::<u8>(),
+                SCRATCH_BYTES,
+            ),
+        ] {
+            core::ptr::write_bytes(p, 0, n);
+            crate::arch::aarch64::flush_data_cache_range(p as usize, p as usize + n);
+        }
+    }
+    true
+}
+
 pub fn demo_stream_read(out: &mut [u8]) -> Option<usize> {
     if !DEMO_STREAM_ACTIVE.load(Ordering::Acquire)
         && !RAW_STREAM_ACTIVE.load(Ordering::Acquire)
@@ -711,6 +793,45 @@ pub fn demo_stream_blit(x: usize, y: usize) -> bool {
     false
 }
 
+/// `STREAM_WORKER_BUSY` while it lives: the frame code leaves its loop pass
+/// in several places.
+struct WorkerBusy;
+
+impl WorkerBusy {
+    fn enter() -> Self {
+        STREAM_WORKER_BUSY.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for WorkerBusy {
+    fn drop(&mut self) {
+        STREAM_WORKER_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The next frame of the raw stream; `false` = there is none, and the stream is
+/// switched off.
+///
+/// # Safety
+/// Only within [`demo_stream_worker_loop`], while `DEMO_STREAM_WRITE_SEQ` is odd.
+unsafe fn copy_raw_frame(frame_bytes: usize) -> bool {
+    let total_bytes = RAW_STREAM_TOTAL_BYTES.load(Ordering::Acquire) as usize;
+    let frame_count = RAW_STREAM_FRAME_COUNT.load(Ordering::Acquire);
+    if total_bytes < frame_bytes || frame_count == 0 {
+        RAW_STREAM_ACTIVE.store(false, Ordering::Release);
+        return false;
+    }
+    let frame_index = RAW_STREAM_FRAME_INDEX.fetch_add(1, Ordering::AcqRel) % frame_count;
+    let src_start = frame_index as usize * frame_bytes;
+    let src_end = src_start + frame_bytes;
+    // Safety: the caller is the single producer and holds the seqlock.
+    unsafe {
+        DEMO_STREAM_BUFFER[..frame_bytes].copy_from_slice(&RAW_STREAM_SOURCE[src_start..src_end]);
+    }
+    true
+}
+
 pub fn demo_stream_worker_loop() -> ! {
     STREAM_WORKER_ALIVE.store(true, Ordering::Release);
     let counter_hz = core::cmp::max(1, crate::arch::aarch64::counter_frequency_hz());
@@ -744,6 +865,18 @@ pub fn demo_stream_worker_loop() -> ! {
             continue;
         }
 
+        // From here the buffers are this core's (`stream_forget_all`).  The
+        // flags again after saying so: a reset may have switched the streams
+        // off since the top of the loop.
+        let busy = WorkerBusy::enter();
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if demo_active != DEMO_STREAM_ACTIVE.load(Ordering::SeqCst)
+            || raw_active != RAW_STREAM_ACTIVE.load(Ordering::SeqCst)
+            || mjpeg_active != MJPEG_STREAM_ACTIVE.load(Ordering::SeqCst)
+        {
+            continue;
+        }
+
         let start_seq = DEMO_STREAM_WRITE_SEQ
             .load(Ordering::Relaxed)
             .wrapping_add(1)
@@ -752,19 +885,10 @@ pub fn demo_stream_worker_loop() -> ! {
         // Safety: stream buffers are accessed under the DEMO_STREAM_WRITE_SEQ seqlock protocol (odd-while-writing); single producer, single consumer.
         unsafe {
             if raw_active {
-                let total_bytes = RAW_STREAM_TOTAL_BYTES.load(Ordering::Acquire) as usize;
-                let frame_count = RAW_STREAM_FRAME_COUNT.load(Ordering::Acquire);
-                if total_bytes < frame_bytes || frame_count == 0 {
-                    RAW_STREAM_ACTIVE.store(false, Ordering::Release);
+                if !copy_raw_frame(frame_bytes) {
                     DEMO_STREAM_WRITE_SEQ.store(start_seq.wrapping_add(1), Ordering::Release);
                     continue;
                 }
-                let frame_index =
-                    RAW_STREAM_FRAME_INDEX.fetch_add(1, Ordering::AcqRel) % frame_count;
-                let src_start = frame_index as usize * frame_bytes;
-                let src_end = src_start + frame_bytes;
-                DEMO_STREAM_BUFFER[..frame_bytes]
-                    .copy_from_slice(&RAW_STREAM_SOURCE[src_start..src_end]);
             } else if mjpeg_active {
                 let total_bytes = MJPEG_STREAM_TOTAL_BYTES.load(Ordering::Acquire) as usize;
                 if total_bytes == 0 {
@@ -816,6 +940,7 @@ pub fn demo_stream_worker_loop() -> ! {
             );
         }
         DEMO_STREAM_WRITE_SEQ.store(start_seq.wrapping_add(1), Ordering::Release);
+        drop(busy);
         last_frame_tick = crate::arch::aarch64::counter_value();
 
         // Keep the buffer readable (seq even) for a minimum window so the

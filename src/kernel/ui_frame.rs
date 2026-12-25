@@ -38,6 +38,14 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Overwrite the picture before its memory is freed (interpreter reset,
+    /// 2026-12-24).
+    pub fn forget(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.rgb);
+        self.w = 0;
+        self.h = 0;
+    }
+
     /// Build from `data`: `channels` 1 = gray, 3 = RGB888.
     pub fn new(
         data: &[u8],

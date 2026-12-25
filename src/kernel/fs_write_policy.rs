@@ -188,6 +188,9 @@ pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     // Destinations, device labels and `utc-offset` of `medical send`
     // (2026-12-23): an edit could send a patient's results elsewhere.
     "/etc/agentic/medical/send.conf",
+    // Which app may ask or send at which server (2026-12-24): a line here is
+    // an Admin's approval; only `medical app` writes it.
+    "/etc/agentic/medical/apps.conf",
     // Agent loop settings (2026-12-17): mode and budgets change what an
     // agent may do unattended; only `agent loop mode|budget` writes them.
     "/etc/agentic/loop.conf",

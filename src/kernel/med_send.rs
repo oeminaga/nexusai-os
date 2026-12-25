@@ -431,6 +431,14 @@ pub struct Conf {
 }
 
 impl Conf {
+    /// The mode a message about the entry `name` is shown with.  Test for one
+    /// that is gone or receives no results: nothing went to a production entry.
+    #[must_use]
+    pub fn mode_of(&self, name: &str) -> Mode {
+        let entry = self.entries.iter().find(|e| e.name == name);
+        entry.and_then(|e| e.dest.mode()).unwrap_or(Mode::Test)
+    }
+
     /// Limits and names used twice.  Call it before saving a change: a file
     /// that breaks one of these does not read back, and unreadable means off.
     pub fn check(&self) -> Result<(), Bad> {
@@ -1074,6 +1082,17 @@ mod tests {
     }
 
     // ── Entries and the saved file ──────────────────────────────────────────
+
+    #[test]
+    fn the_mode_is_that_of_the_entry() {
+        let c = conf();
+        for e in &c.entries {
+            assert_eq!(c.mode_of(&e.name), e.dest.mode().unwrap_or(Mode::Test));
+        }
+        let modes: Vec<Mode> = c.entries.iter().map(|e| c.mode_of(&e.name)).collect();
+        assert!(modes.contains(&Mode::Production), "{modes:?}");
+        assert_eq!(c.mode_of("nobody"), Mode::Test);
+    }
 
     #[test]
     fn entries_round_trip() {

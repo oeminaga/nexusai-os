@@ -765,6 +765,9 @@ pub fn clear_all() -> usize {
     let pool = unsafe { &mut REQUEST_POOL };
     for slot in pool.iter_mut() {
         if slot.active {
+            // An input may be a patient's image (2026-12-24).
+            slot.input.fill(0);
+            core::hint::black_box(slot.input.as_ptr());
             *slot = RequestSlot::empty();
             count += 1;
         }

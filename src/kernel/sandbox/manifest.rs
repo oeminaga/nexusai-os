@@ -177,6 +177,15 @@ fn check_and_advance_version(script_id: ScriptId, version: u32) -> bool {
 // Public API
 // ---------------------------------------------------------------------------
 
+/// What a manifest with a valid signature says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub script_id: ScriptId,
+    pub caps: CapabilitySet,
+    pub version: u32,
+    pub source_hash: [u8; 32],
+}
+
 /// Verify and install a signed manifest, registering its `script_id` with
 /// the encoded capability set on success.  Replaces any previous
 /// registration of the same `script_id`.
@@ -192,6 +201,51 @@ pub(crate) fn install_with_policy(
     bytes: &[u8],
     allow_classical: bool,
 ) -> Result<(ScriptId, CapabilitySet), ManifestError> {
+    let m = verify_with_policy(bytes, allow_classical).map_err(|(e, script_id, version)| {
+        emit_audit(script_id, false, version);
+        e
+    })?;
+
+    if !check_and_advance_version(m.script_id, m.version) {
+        emit_audit(m.script_id, false, m.version);
+        return Err(ManifestError::ReplayedVersion);
+    }
+
+    // Refresh-install: drop any prior registration so the new caps replace
+    // (not augment) the old set.  Then register the new entry, binding the
+    // manifest's `source_hash` so the loader can later verify the script
+    // bytes actually match.
+    revoke_script(m.script_id);
+    register_script_with_hash(m.script_id, m.caps, m.source_hash)
+        .map_err(|_| ManifestError::RegistryFull)?;
+
+    emit_audit(m.script_id, true, m.version);
+    Ok((m.script_id, m.caps))
+}
+
+/// Everything [`install`] checks before it changes something, and nothing
+/// else (2026-12-24): no registration, no version step, no audit row.  For a
+/// caller that must know what a file says before - or without - giving rights.
+/// Whether the version is new enough: [`is_newer`].
+pub fn verify(bytes: &[u8]) -> Result<Verified, ManifestError> {
+    verify_with_policy(bytes, crate::kernel::crypto_policy::ALLOW_CLASSICAL).map_err(|(e, _, _)| e)
+}
+
+/// Would [`install`] accept this version for this id?
+pub fn is_newer(script_id: ScriptId, version: u32) -> bool {
+    with_version_table(|tbl| {
+        tbl.iter()
+            .find(|s| s.occupied && s.script_id == script_id)
+            .map_or_else(|| tbl.iter().any(|s| !s.occupied), |s| version > s.version)
+    })
+}
+
+/// The error comes with the id and version an audit row names (0 = not read).
+fn verify_with_policy(
+    bytes: &[u8],
+    allow_classical: bool,
+) -> Result<Verified, (ManifestError, ScriptId, u32)> {
+    const UNREAD: (ManifestError, ScriptId, u32) = (ManifestError::Malformed, NO_SCRIPT, 0);
     let format_version = u16::from_le_bytes([
         bytes.get(4).copied().unwrap_or(0),
         bytes.get(5).copied().unwrap_or(0),
@@ -199,22 +253,15 @@ pub(crate) fn install_with_policy(
     let signature_bytes = match format_version {
         FORMAT_VERSION_HYBRID => HYBRID_SIG_BYTES,
         FORMAT_VERSION if allow_classical => SIGNATURE_BYTES,
-        _ => {
-            emit_audit(NO_SCRIPT, false, 0);
-            return Err(ManifestError::Malformed);
-        }
+        _ => return Err(UNREAD),
     };
-    if bytes.len() != HEADER_BYTES + signature_bytes {
-        emit_audit(NO_SCRIPT, false, 0);
-        return Err(ManifestError::Malformed);
-    }
-    if &bytes[0..4] != MAGIC {
-        emit_audit(NO_SCRIPT, false, 0);
-        return Err(ManifestError::Malformed);
+    if bytes.len() != HEADER_BYTES + signature_bytes || &bytes[0..4] != MAGIC {
+        return Err(UNREAD);
     }
     let manifest_version = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
     let script_id = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
     let caps_bits = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let refuse = |e: ManifestError| (e, script_id, manifest_version);
     // SBX-001 sandbox-bypass mitigation: bytes[20..52] = SHA-256 of the
     // Python source bytes the manifest is bound to.  The signed
     // `manifest_version` covers this field, so an attacker who steals one
@@ -225,13 +272,11 @@ pub(crate) fn install_with_policy(
     source_hash.copy_from_slice(&bytes[20..52]);
 
     if script_id == NO_SCRIPT {
-        emit_audit(script_id, false, manifest_version);
-        return Err(ManifestError::InvalidScriptId);
+        return Err(refuse(ManifestError::InvalidScriptId));
     }
 
     let Some(pubkey) = trust_anchor_key() else {
-        emit_audit(script_id, false, manifest_version);
-        return Err(ManifestError::TrustAnchorMissing);
+        return Err(refuse(ManifestError::TrustAnchorMissing));
     };
 
     // Both formats sign SHA-256(bytes[0..HEADER_BYTES]); the version is inside
@@ -246,37 +291,25 @@ pub(crate) fn install_with_policy(
             crate::kernel::security::KeyRole::SandboxManifestVerify,
             |pq_pk| verify_hybrid(&pubkey, pq_pk, &digest, &sig),
         )
-        .ok_or(ManifestError::TrustAnchorMissing)?
+        .ok_or(refuse(ManifestError::TrustAnchorMissing))?
     } else {
         let mut sig = [0u8; SIGNATURE_BYTES];
         sig.copy_from_slice(&bytes[HEADER_BYTES..]);
         ed25519_verify(&pubkey, &digest, &sig)
     };
     if !signature_valid {
-        emit_audit(script_id, false, manifest_version);
-        return Err(ManifestError::InvalidSignature);
+        return Err(refuse(ManifestError::InvalidSignature));
     }
 
-    if !check_and_advance_version(script_id, manifest_version) {
-        emit_audit(script_id, false, manifest_version);
-        return Err(ManifestError::ReplayedVersion);
-    }
-
-    // CapabilitySet::from_bits masks reserved bits, so a malicious
-    // forward-compat-bit grant degrades to an empty cap rather than an
-    // unknown future capability.
-    let caps = CapabilitySet::from_bits(caps_bits);
-
-    // Refresh-install: drop any prior registration so the new caps replace
-    // (not augment) the old set.  Then register the new entry, binding the
-    // manifest's `source_hash` so the loader can later verify the script
-    // bytes actually match.
-    revoke_script(script_id);
-    register_script_with_hash(script_id, caps, source_hash)
-        .map_err(|_| ManifestError::RegistryFull)?;
-
-    emit_audit(script_id, true, manifest_version);
-    Ok((script_id, caps))
+    Ok(Verified {
+        script_id,
+        // CapabilitySet::from_bits masks reserved bits, so a malicious
+        // forward-compat-bit grant degrades to an empty cap rather than an
+        // unknown future capability.
+        caps: CapabilitySet::from_bits(caps_bits),
+        version: manifest_version,
+        source_hash,
+    })
 }
 
 #[inline]
@@ -301,8 +334,13 @@ fn emit_audit(script_id: ScriptId, ok: bool, version: u32) {
 
 /// Test-only helper — clear the trust anchor and version table so unit
 /// tests start from a clean slate.  Not exposed in production builds.
+/// The guard keeps other tests of this file out: all of it is global state
+/// (2026-12-24, when a host crate first ran them, side by side).
 #[cfg(test)]
-pub fn reset_for_tests() {
+#[must_use]
+pub fn reset_for_tests() -> spin::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: spin::Mutex<()> = spin::Mutex::new(());
+    let guard = ONE_AT_A_TIME.lock();
     TRUST_ANCHOR_SET.store(false, Ordering::Release);
     // SAFETY: we serialise via the spin-lock; tests call this single-threaded.
     unsafe {
@@ -315,7 +353,6 @@ pub fn reset_for_tests() {
             slot.version = 0;
         }
     });
-    crate::kernel::security::__test_reset_registry();
     let pq_pk = crate::kernel::pqc_sig::public_mldsa65(&[5u8; 32]);
     crate::kernel::security::provision_pq_anchor(
         crate::kernel::security::KeyRole::SandboxManifestVerify,
@@ -324,6 +361,7 @@ pub fn reset_for_tests() {
         &pq_pk,
     )
     .unwrap();
+    guard
 }
 
 #[cfg(test)]
@@ -371,7 +409,7 @@ mod tests {
 
     #[test]
     fn install_succeeds_with_valid_signature() {
-        reset_for_tests();
+        let _one = reset_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
         let m = sign_manifest(&sk, 1, 5, 0x07);
@@ -382,7 +420,7 @@ mod tests {
 
     #[test]
     fn install_rejects_tampered_signature() {
-        reset_for_tests();
+        let _one = reset_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
         let mut m = sign_manifest(&sk, 1, 5, 0x07);
@@ -393,7 +431,7 @@ mod tests {
 
     #[test]
     fn install_rejects_replay() {
-        reset_for_tests();
+        let _one = reset_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
         let m1 = sign_manifest(&sk, 5, 9, 0x01);
@@ -405,8 +443,22 @@ mod tests {
     }
 
     #[test]
+    fn verify_and_is_newer_change_nothing() {
+        let _one = reset_for_tests();
+        let sk = fixed_signing_key();
+        set_manifest_pubkey(&sk.verifying_key().to_bytes());
+        let m = sign_manifest(&sk, 5, 12, 0x01);
+        for _ in 0..2 {
+            assert_eq!(verify(&m).map(|v| (v.script_id, v.version)), Ok((12, 5)));
+            assert!(is_newer(12, 5));
+        }
+        assert!(install(&m).is_ok());
+        assert!(verify(&m).is_ok() && !is_newer(12, 5) && is_newer(12, 6));
+    }
+
+    #[test]
     fn install_refuses_when_trust_anchor_missing() {
-        reset_for_tests();
+        let _one = reset_for_tests();
         let sk = fixed_signing_key();
         let m = sign_manifest(&sk, 1, 7, 0x01);
         assert_eq!(install(&m), Err(ManifestError::TrustAnchorMissing));
@@ -414,7 +466,7 @@ mod tests {
 
     #[test]
     fn install_rejects_zero_script_id() {
-        reset_for_tests();
+        let _one = reset_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
         let m = sign_manifest(&sk, 1, 0, 0x01);
@@ -429,7 +481,7 @@ mod tests {
     #[test]
     fn install_propagates_source_hash_to_registry() {
         use crate::kernel::sandbox::capability::{clear_registry_for_tests, verify_source_hash};
-        reset_for_tests();
+        let _one = reset_for_tests();
         clear_registry_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
@@ -460,7 +512,7 @@ mod tests {
     #[test]
     fn install_keeps_per_script_source_bindings_independent() {
         use crate::kernel::sandbox::capability::{clear_registry_for_tests, verify_source_hash};
-        reset_for_tests();
+        let _one = reset_for_tests();
         clear_registry_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
@@ -498,7 +550,7 @@ mod tests {
     #[test]
     fn install_zero_source_hash_blocks_loader_binding() {
         use crate::kernel::sandbox::capability::{clear_registry_for_tests, verify_source_hash};
-        reset_for_tests();
+        let _one = reset_for_tests();
         clear_registry_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
@@ -523,7 +575,7 @@ mod tests {
 
     #[test]
     fn classical_manifest_requires_migration_override() {
-        reset_for_tests();
+        let _one = reset_for_tests();
         let sk = fixed_signing_key();
         set_manifest_pubkey(&sk.verifying_key().to_bytes());
         let mut m = sign_manifest(&sk, 1, 41, 0x01);
@@ -541,7 +593,7 @@ mod tests {
         use crate::kernel::sandbox::capability::{
             clear_registry_for_tests, verify_source_hash, NO_SCRIPT,
         };
-        reset_for_tests();
+        let _one = reset_for_tests();
         clear_registry_for_tests();
 
         assert_eq!(

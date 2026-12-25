@@ -10,7 +10,9 @@ use super::ieee11073_obs as obs;
 pub use super::med_remote::Stored;
 use super::med_remote::{self, LinkFail, Unread};
 use super::med_send::{self as rules, Bad, Codes, Conf, Dest, DeviceId, Entry, Left, Mode, Raw};
-use super::med_send_flow::{Listed, NoPatient, Offer, Outbox, Outcome, Pending, ANSWER_MS};
+use super::med_send_flow::{
+    Checked, Listed, NoPatient, Offer, Outbox, Outcome, Pending, ANSWER_MS,
+};
 use super::med_send_hl7;
 use crate::kernel::time_civil;
 use alloc::string::String;
@@ -86,12 +88,25 @@ pub enum SendFail {
     ModeChanged,
     /// Anything else of the entry changed since the patient was looked up.
     Changed,
+    /// An app named a reading that is not offered now (2026-12-24).
+    NotOffered,
+    /// Another release sent a reading of this one since, or is sending it.
+    Taken,
+    /// The call was let through for something else than sending.
+    NotAllowed,
     /// The message could not be made.
     Message(&'static str),
     Link(LinkFail),
 }
 
 impl SendFail {
+    /// Something did not work, and the call itself was in order: `Failure` in
+    /// an audit row, not `Denied` (2026-12-24).
+    #[must_use]
+    pub fn is_fault(self) -> bool {
+        matches!(self, Self::Link(_) | Self::TryAgain | Self::Full)
+    }
+
     /// `Link` has its texts in `med_remote_svc`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -126,6 +141,11 @@ impl SendFail {
                 "the entry was changed between test and production after the question; start again"
             }
             Self::Changed => "the destination was changed after the patient was looked up",
+            Self::NotOffered => {
+                "a reading is not offered: older than 15 minutes, already sent, of another device, or named twice"
+            }
+            Self::Taken => "a reading was sent, or is being sent, by another release; start again",
+            Self::NotAllowed => "this call may not send results",
             Self::Message(m) => m,
             Self::Link(LinkFail::Busy) => {
                 "another exchange with a hospital's server is running, try again"
@@ -240,6 +260,22 @@ pub fn lookup<'a>(c: &'a Conf, e: &Entry) -> Result<Option<&'a Entry>, SendFail>
         .find(|x| x.name == *name && matches!(x.dest, Dest::Pdq { .. }))
         .map(Some)
         .ok_or(SendFail::NoLookup)
+}
+
+/// What an approval of an app (`med_app`) is bound to: the entry with its
+/// `mode`, and the patient server it names, because that one decides whose
+/// results they are.  `None`: no such entry, one that receives no results, or
+/// one whose patient server is gone (2026-12-24).
+#[must_use]
+pub fn approved_text(c: &Conf, name: &str) -> Option<String> {
+    let e = find(c, name).ok()?;
+    e.dest.mode()?;
+    let mut out = rules::render_entry(e);
+    if let Some(l) = lookup(c, e).ok()? {
+        out.push('\n');
+        out.push_str(&rules::render_entry(l));
+    }
+    Some(out)
 }
 
 /// `medical send test`: may this entry be tried at all.
@@ -436,6 +472,26 @@ pub fn clock(unix: u64, offset_min: Option<i16>) -> String {
     alloc::format!("{:02}:{:02}{z}", t.hour, t.minute)
 }
 
+/// One unconfirmed send in `medical send status`.
+#[must_use]
+pub fn open_line(
+    n: u32,
+    dest: &str,
+    mode: Mode,
+    readings: usize,
+    at: &str,
+    checked: Checked,
+) -> String {
+    let note = match checked {
+        Checked::Clinician(_) => "",
+        Checked::Nobody => ", not checked by a person",
+    };
+    alloc::format!(
+        "  {n}  {dest} ({}), {readings} reading(s), {at}{note}",
+        mode.as_str()
+    )
+}
+
 /// One try, as the clinician is told about it.
 #[derive(Clone, Copy, Debug)]
 pub struct Told<'a> {
@@ -497,6 +553,8 @@ pub enum Question {
     /// Which device, which readings, `yes`.
     Results,
     Discard,
+    /// `medical app allow ... send-unattended` (2026-12-24).
+    Approval,
     /// Another command's sign-in question.
     SignIn,
     Other,
@@ -510,6 +568,7 @@ impl Question {
         match self {
             Self::Results => Some("No answer within 2 minutes; nothing was sent."),
             Self::Discard => Some("No answer within 2 minutes; nothing was discarded."),
+            Self::Approval => Some("No answer within 2 minutes; nothing was approved."),
             Self::SignIn => Some(
                 "No answer within 2 minutes; nothing was changed. The sign-in question is still open.",
             ),
@@ -872,7 +931,41 @@ mod tests {
             body: b"x".to_vec(),
             numbers: r.readings.iter().flat_map(|x| x.numbers.clone()).collect(),
             values: sent_values(r),
+            checked: r.checked,
         }
+    }
+
+    #[test]
+    fn a_busy_device_is_no_refusal() {
+        for f in [
+            SendFail::Link(LinkFail::Busy),
+            SendFail::Link(LinkFail::Answer),
+            SendFail::TryAgain,
+            SendFail::Full,
+        ] {
+            assert!(f.is_fault(), "{f:?}");
+        }
+        for f in [
+            SendFail::Patient(NoPatient::OtherPerson),
+            SendFail::Off,
+            SendFail::NotAllowed,
+            SendFail::NotOffered,
+        ] {
+            assert!(!f.is_fault(), "{f:?}");
+        }
+    }
+
+    /// Before a retry the clinician sees which set nobody looked at; the line
+    /// of a confirmed set is as it was.
+    #[test]
+    fn an_unattended_open_send_says_so() {
+        let line = |c| open_line(3, "ehr", Mode::Test, 2, "10:45", c);
+        let was = "  3  ehr (test), 2 reading(s), 10:45";
+        assert_eq!(line(Checked::Clinician(7)), was);
+        assert_eq!(
+            line(Checked::Nobody),
+            format!("{was}, not checked by a person")
+        );
     }
 
     #[test]

@@ -1950,7 +1950,13 @@ mod service {
                 Trigger::Scheduled,
                 configured_target().as_ref(),
                 identity_ready(),
-                &mut |target, path| https_fetch(target, path, SCHEDULED_BUDGET_MS, true),
+                // May begin while a line about a patient is worked on: the
+                // address is the configured one, nothing is sent (2026-12-24).
+                &mut |target, path| {
+                    crate::kernel::private_line::own_request(|| {
+                        https_fetch(target, path, SCHEDULED_BUDGET_MS, true)
+                    })
+                },
             )
         };
         let result = crate::kernel::cli::with_background_input(

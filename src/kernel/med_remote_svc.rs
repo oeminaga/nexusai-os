@@ -8,7 +8,9 @@
 //! * The agent only as [`Who::Agent`]: its own switch, off until an Admin
 //!   turns it on, inside a clinician's session (`med_agent_svc`).  A script
 //!   needs `Capability::MedStream` and the switch, like any other reader of
-//!   received patient data, and never runs for the agent.
+//!   received patient data, and never runs for the agent.  A signed app an
+//!   Admin approved for the server is [`Who::App`], which takes a call that
+//!   went through `med_app_svc::gate` and `count` (2026-12-24).
 //! * Classical TLS 1.3 is accepted only on `med_link` connections, those of
 //!   `medical remote` and `medical send` (owner decision 2026-12-23;
 //!   `tls_client::PeerPolicy`), hybrid key exchange first.
@@ -22,10 +24,12 @@
 
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::hl7_msg;
+use super::med_app_svc::Caller;
 use super::med_link::{self, Keys, Link, LinkFail, Running};
 use super::med_remote::{
     self as rules, Asked, Page, Peer, Refused, Rt, Server, Stored, Unread, Url,
 };
+use super::refusals::{Kind, Refusal};
 use super::{fs, wallclock};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -117,6 +121,19 @@ pub fn unread_text(u: Unread) -> &'static str {
         Unread::Unmounted => {
             "the file system did not mount, so the saved settings and keys are not known; restart the device (fs check says more)"
         }
+    }
+}
+
+impl Fail {
+    /// The server gave no answer to the question itself, now; trying again
+    /// or a person's hand may help.  `false`: it answered, and the answer was
+    /// no, or not one to show.
+    #[must_use]
+    pub fn is_outage(self) -> bool {
+        !matches!(
+            self,
+            Self::Refused(_) | Self::Hl7Answer | Self::NoMore | Self::Http(400..=499)
+        )
     }
 }
 
@@ -272,9 +289,9 @@ pub fn set_agent(on: bool) -> Result<(), &'static str> {
     save_conf()
 }
 
-/// The session is over: nobody goes on with its searches.
-pub fn forget_agent(user: u32) {
-    STATE.lock().next.retain(|n| n.who != Who::Agent(user));
+/// The session, or an app's call, is over: nobody goes on with its searches.
+pub fn forget_searches(who: Who) {
+    STATE.lock().next.retain(|n| n.who != who);
 }
 
 pub fn add(server: Server) -> Result<(), &'static str> {
@@ -410,18 +427,27 @@ pub fn public_keys(renew: bool) -> Result<PublicKeys, Fail> {
 fn row(what: &'static str, result: AuditResult, n: u32) {
     let user = CALLER.load(Ordering::Relaxed);
     audit_log(user, AuditAction::MedStream, what, result, n);
+    // Written out at once, before the link is used and before the answer is
+    // given: a power cut must not lose who read what.  Events only under
+    // pressure (a request has about 18, the queue holds 64).  As in
+    // `med_send_svc::keep_rows`: every caller runs in the console dispatcher,
+    // also below a running script, where file writes are legal (2026-12-24).
+    super::audit::flush_pending(super::audit::PENDING_CAP);
+    super::logging::flush_if_pressured();
 }
 
 /// Device user of the running request; 0 = a script.
 static CALLER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Who asks: a signed-in person at the console, the agent in that
-/// clinician's session, or a script the gate let in.
+/// clinician's session, a script `script_allowed` let in, or an app (also the
+/// agent itself) an Admin approved for this server (2026-12-24).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     Person(u32),
     Agent(u32),
     Script,
+    App(Caller),
 }
 
 fn begin(name: &str, who: Who) -> Result<(Running, Server, Keys), Fail> {
@@ -460,6 +486,7 @@ fn recorded<T>(
     CALLER.store(
         match who {
             Who::Person(id) | Who::Agent(id) => id,
+            Who::App(caller) => caller.user(),
             Who::Script => 0,
         },
         Ordering::Relaxed,
@@ -467,6 +494,8 @@ fn recorded<T>(
     let (connect, what) = match (who, what) {
         (Who::Agent(_), "remote/hl7") => ("remote/agent-connect", "remote/agent-hl7"),
         (Who::Agent(_), _) => ("remote/agent-connect", "remote/agent-fhir"),
+        (Who::App(_), "remote/hl7") => ("remote/app-connect", "remote/app-hl7"),
+        (Who::App(_), _) => ("remote/app-connect", "remote/app-fhir"),
         _ => ("remote/connect", what),
     };
     row(
@@ -559,7 +588,15 @@ pub fn fhir(name: &str, want: &Want<'_>, who: Who) -> Result<Answer, Fail> {
                 got => break got?,
             }
         };
-        let page = rules::check_answer(&body, &asked, base)?;
+        let page = match rules::check_answer(&body, &asked, base) {
+            Ok(p) => p,
+            Err(e) => {
+                // It may be another patient's record: nobody gets it.
+                let mut body = body;
+                body.zeroize();
+                return Err(e.into());
+            }
+        };
         let mut s = STATE.lock();
         s.next.retain(|n| n.server != server.name || n.who != who);
         if let Some(path) = &page.next {
@@ -672,23 +709,43 @@ pub fn test(name: &str, who: Who) -> Result<&'static str, Fail> {
 /// `med_chan_svc::kept_read_allowed` for this door: never the agent, the
 /// `MedStream` capability, the operator's switch.
 pub fn script_allowed() -> Result<(), i32> {
-    let refuse = |why| {
-        audit_log(0, AuditAction::MedStream, why, AuditResult::Denied, 0);
+    // No server is known here: the hash is the script.
+    let script = super::sandbox::current_script();
+    let note = |kind, what, again| {
+        super::med_app_svc::note_refusal(Refusal {
+            user: 0,
+            script,
+            kind,
+            what,
+            again,
+            hash: script,
+        });
+    };
+    let refuse = |what, again| {
+        note(Kind::Medical, what, again);
         Err(super::med_chan_svc::EPERM)
     };
     if super::python::script_origin_is_agent() {
-        return refuse("remote/refused-agent");
+        return refuse("remote/refused-agent", "remote/refused-agent-again");
     }
-    if !super::sandbox::check_or_audit(super::sandbox::Capability::MedStream, "remote/script") {
-        return refuse("remote/refused-capability");
+    // The row of `check_or_audit`, but counted when a script asks in a loop.
+    if !super::sandbox::check(super::sandbox::Capability::MedStream) {
+        note(Kind::Capability, "remote/script", "remote/script-again");
+        return refuse(
+            "remote/refused-capability",
+            "remote/refused-capability-again",
+        );
     }
     if stored().0 != Stored::Good {
         // The request itself is refused with the reason, for the script to show.
-        let _ = refuse("remote/refused-unreadable");
+        let _ = refuse(
+            "remote/refused-unreadable",
+            "remote/refused-unreadable-again",
+        );
         return Ok(());
     }
     if !is_on() {
-        return refuse("remote/refused-off");
+        return refuse("remote/refused-off", "remote/refused-off-again");
     }
     Ok(())
 }

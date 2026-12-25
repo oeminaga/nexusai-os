@@ -933,8 +933,19 @@ pub fn on(cfg: &Config) -> Result<(), OnError> {
     let mut hdmi: Option<HdmiCap> = None;
     let (w, h) = match cfg.source {
         Source::Synthetic { w, h } => (w, h),
-        Source::Camera => open_camera()?,
-        Source::View => view_size()?,
+        Source::Camera => {
+            // The detector's camera is the operator's: which USB one it is
+            // must not hang on a script's choice, or the next interpreter
+            // reset would switch a running detection to the other one.
+            #[cfg(feature = "usb-uvc")]
+            crate::drivers::usb_uvc::forget_script_selection();
+            open_camera()?
+        }
+        Source::View => {
+            // The operator uses the open camera, whoever opened it.
+            crate::drivers::camera::take_over_from_script();
+            view_size()?
+        }
         #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
         Source::Hdmi => {
             let cap = HdmiCap::open()?;

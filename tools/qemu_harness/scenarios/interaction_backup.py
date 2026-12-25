@@ -143,7 +143,7 @@ def run(kernel, log, cpu_args):
         con.run("net status", timeout=60)
         con.run("echo marker-text-7731", timeout=60)
         stats = con.run("log io stats", timeout=60)
-        assert re.search(r"stores file=ok outages=0 held-bytes=0 backup=ok collector=ok", stats), stats
+        assert re.search(r"stores file=ok repairs=0 outages=0 held-bytes=0 backup=ok collector=ok", stats), stats
         assert re.search(r"flag=clear times=0 text=on text-records=[1-9]", stats), stats
         assert re.search(r"collector region sectors=32766 ", stats), stats
         cfg = con.run("log io config", timeout=60)
@@ -171,7 +171,7 @@ def run(kernel, log, cpu_args):
         con.run("log io 1", timeout=60)  # a read drains the queue: one write attempt
         after = con.run("log io stats", timeout=60)
         con.wait_transcript(r"interaction log: cannot write the log file", timeout=60)
-        assert re.search(r"stores file=FAILING outages=1 held-bytes=[1-9]\d* backup=ok", after), after
+        assert re.search(r"stores file=FAILING repairs=\d+ outages=1 held-bytes=[1-9]\d* backup=ok", after), after
         assert re.search(r"^io seq=\d+ .*chan=console .*what=storage note=command",
                          con.transcript(), re.M), "held rows were not printed on the console"
         # Writes work again: the held rows land, in order, chain intact.
@@ -179,7 +179,7 @@ def run(kernel, log, cpu_args):
         con.run("log io 1", timeout=60)
         back = con.run("log io stats", timeout=60)
         con.wait_transcript(r"interaction log: log file is writable again", timeout=60)
-        assert re.search(r"stores file=ok outages=1 held-bytes=0 backup=ok", back), back
+        assert re.search(r"stores file=ok repairs=\d+ outages=1 held-bytes=0 backup=ok", back), back
         verify = con.run("log io verify", timeout=120)
         assert re.search(r"interaction\.log lines=\d+ chain OK", verify), verify
         assert re.search(r"backup region lines=\d+ device-breaks=0 chain OK", verify), verify

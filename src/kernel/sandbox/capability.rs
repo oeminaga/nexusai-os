@@ -119,10 +119,22 @@ pub enum Capability {
     /// `bt_ffi`.  The `HwBus` pattern: the console script set holds it, any
     /// other app only through a signed NSMF grant.  SOC 2 CC6.1.
     Bluetooth = 13,
+    /// Ask about patients on a hospital's record server that an Admin
+    /// approved for this app (2026-12-24, `medical app allow`).  This
+    /// one and the next two come ONLY from a signed manifest and never
+    /// belong in the console script set: that set runs what any operator or
+    /// the agent types.  HIPAA 164.312(a)(1), SOC 2 CC6.1.
+    RecordsAsk = 14,
+    /// Propose measured results for sending to a hospital; a clinician
+    /// releases them (2026-12-24).
+    ResultsSend = 15,
+    /// Send without a person's yes where an Admin allowed it for that server
+    /// (2026-12-24).  A right of its own: neither includes the other.
+    ResultsUnattended = 16,
 }
 
 // Compile-time guard: every Capability variant must fit in the u32 bitset.
-const _: () = assert!((Capability::Bluetooth as u8) < 32);
+const _: () = assert!((Capability::ResultsUnattended as u8) < 32);
 
 impl Capability {
     /// Bit index for the bitset.
@@ -154,7 +166,7 @@ impl CapabilitySet {
         Self(0)
     }
 
-    /// Set with all 10 currently-defined capabilities granted.  **Test-only**:
+    /// Set with all currently-defined capabilities granted.  **Test-only**:
     /// production code must never grant blanket capabilities — the signed
     /// manifest installer will emit a precise set per script.
     #[cfg(test)]
@@ -173,7 +185,10 @@ impl CapabilitySet {
                 | Capability::Microphone.bit()
                 | Capability::AmbientListen.bit()
                 | Capability::MedStream.bit()
-                | Capability::Bluetooth.bit(),
+                | Capability::Bluetooth.bit()
+                | Capability::RecordsAsk.bit()
+                | Capability::ResultsSend.bit()
+                | Capability::ResultsUnattended.bit(),
         )
     }
 
@@ -234,7 +249,10 @@ impl CapabilitySet {
             | Capability::Microphone.bit()
             | Capability::AmbientListen.bit()
             | Capability::MedStream.bit()
-            | Capability::Bluetooth.bit();
+            | Capability::Bluetooth.bit()
+            | Capability::RecordsAsk.bit()
+            | Capability::ResultsSend.bit()
+            | Capability::ResultsUnattended.bit();
         Self(bits & VALID_MASK)
     }
 }

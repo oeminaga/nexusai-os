@@ -17,7 +17,7 @@ rebuilt `.wasm` must be re-signed.
          4     2  format_version   = 1
          6     2  reserved         = 0
          8     4  manifest_version (strictly increasing per script_id)
-        12     4  script_id        (Wasm apps: 32..63)
+        12     4  script_id        (Wasm and Python apps: 32..63)
         16     4  caps_bits        (Capability repr order, below)
         20    32  source_hash      (SHA-256 of the script / Wasm module bytes)
         52    64  signature        (Ed25519 over SHA-256 of bytes [0..52])
@@ -85,6 +85,12 @@ CAPS = {
     # 2026-12-19: the Bluetooth radio from a script (`bluetooth` module);
     # the Admin switch `bt on` must also be on, pairing is never a script's.
     "bluetooth": 13,
+    # 2026-12-24 (app medical access), only ever from a signed manifest: ask a
+    # hospital's record server, propose results for sending, send them without
+    # a person's yes where an Admin allowed it.
+    "records-ask": 14,
+    "results-send": 15,
+    "results-unattended": 16,
 }
 
 

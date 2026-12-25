@@ -1548,9 +1548,11 @@ talk to the device. Since 2026-12-23 the device can also ask (feature
 
 - Off by default. An administrator enters each server at the local console
   with the SHA-256 of its certificate or its CA.
-- The agent looks up only in a time-limited session that a Clinician opens,
-  after an Admin allowed it (`medical remote agent on`), with the on-device
-  model only, and only people the Clinician named.
+- The agent looks up in a time-limited session that a Clinician opens, after an
+  Admin allowed it (`medical remote agent on`), or with an approval of its own.
+  A signed app needs an approval too to ask in plain words
+  (`docs/development/app-medical-access.md`). On-device model only, and only
+  people named in the question.
 - Read-only: `medical remote` can build a GET, the token request and the one
   HL7 query, nothing else. Sending results is a separate function (§10.1).
 - TLS 1.3 only. The post-quantum key exchange is offered first; classical
@@ -1573,7 +1575,7 @@ Experimental (feature `medical-send`): off by default and not in the
 ready-made images. Never run against a real EHR or a board; the guide says how
 far it is tested.
 
-A Clinician at the local console picks one IEEE 11073 device and readings
+With `medical send results`, a Clinician at the local console picks one IEEE 11073 device and readings
 received in the last 15 minutes, checks the patient and the values, and types
 `yes`. The readings go to a FHIR R4 server as one transaction of
 `Observation` resources (conditional create, SMART Backend Services sign-in),
@@ -1585,7 +1587,9 @@ The answer is accepted, refused or not known; there is no automatic retry. A
 send that is not known is announced again at the idle console until a retry is
 accepted or a clinician discards it. It is held in RAM only: a restart loses it,
 and the EHR is then the place to check. Sending has its own saved servers,
-keys and switch, and refuses the agent, scripts and remote callers. Saved
+keys and switch. The commands refuse the agent, scripts and remote callers; a
+signed app or the agent sends only with an Admin's approval
+(`docs/development/app-medical-access.md`). Saved
 settings that cannot be read switch sending off; `medical send reset` empties
 them. TLS rules are those of `medical remote` above.
 

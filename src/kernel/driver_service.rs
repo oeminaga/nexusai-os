@@ -89,6 +89,18 @@ fn preflight_registry(desc: &DriverDesc) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A driver's name in the table of script ids it shares with the apps.
+fn id_owner(name: &str) -> String {
+    alloc::format!("driver:{name}")
+}
+
+/// After the grant is installed; the checks before that already refused an
+/// id somebody holds (2026-12-24).
+fn claim(desc: &DriverDesc) -> Result<(), &'static str> {
+    super::app_ids::claim_id(desc.script_id, &id_owner(&desc.name))
+        .map_err(|_| "driver: script id is already granted to an app")
+}
+
 pub fn install(package: &[u8], manifest_bytes: &[u8]) -> Result<DriverDesc, &'static str> {
     let desc = match parse_package(package) {
         Ok(desc) => desc,
@@ -171,7 +183,13 @@ fn install_inner(
     manifest_bytes: &[u8],
 ) -> Result<DriverDesc, &'static str> {
     if desc.native_el1 {
-        return super::el1_service::install(desc.clone(), package, manifest_bytes);
+        // Before its code is mapped and started: an id somebody holds must
+        // not be found out about afterwards (2026-12-24).
+        super::app_ids::may_claim(desc.script_id, &id_owner(&desc.name))
+            .map_err(|_| "driver: script id is already granted to an app")?;
+        let installed = super::el1_service::install(desc.clone(), package, manifest_bytes)?;
+        claim(desc)?;
+        return Ok(installed);
     }
     preflight_registry(desc)?;
     if manifest_bytes.len() < 52 {
@@ -204,6 +222,7 @@ fn install_inner(
     }
     capability::verify_source_hash(script_id, package)
         .map_err(|_| "driver: package hash does not match its manifest")?;
+    claim(desc)?;
     REGISTRY
         .lock()
         .install(desc.clone())
@@ -218,11 +237,12 @@ pub fn list() -> Vec<DriverDesc> {
 }
 
 pub fn remove(name: &str) -> Result<(), &'static str> {
-    if super::el1_service::list()
+    if let Some(desc) = super::el1_service::list()
         .iter()
-        .any(|desc| desc.name == name)
+        .find(|desc| desc.name == name)
     {
         super::el1_service::remove(name)?;
+        super::app_ids::release_id(desc.script_id, &id_owner(name));
         audit(
             super::audit::AuditAction::ConfigChange,
             "driver_remove",
@@ -241,6 +261,7 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
         script_id
     };
     capability::revoke_script(script_id);
+    super::app_ids::release_id(script_id, &id_owner(name));
     PNP_TRACKER.lock().remove(name);
     audit(
         super::audit::AuditAction::ConfigChange,
@@ -283,7 +304,8 @@ pub fn install_named(name: &str) -> Result<DriverDesc, &'static str> {
     )?;
     if package.len() < 4 || &package[..4] != b"\x7fELF" {
         super::console_log::status_note(&alloc::format!(
-            "driver: {name} malformed package len={} prefix={:02x?}",
+            "driver: {} malformed package len={} prefix={:02x?}",
+            super::private_line::shown(name),
             package.len(),
             &package[..package.len().min(4)]
         ));

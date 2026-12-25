@@ -837,6 +837,25 @@ pub fn mode_generation() -> usize {
     MODE_GENERATION.load(Ordering::Acquire)
 }
 
+/// Something else had the screen: NXUI windows and the desktop draw
+/// themselves again in full (2026-12-24, the release panel).
+pub fn screen_was_taken() {
+    bump_mode_generation();
+}
+
+/// Nobody may copy the screen now: it shows a sign-in or patient data that
+/// goes into no recording (2026-12-24, `kernel::release_panel_ui`).
+static PRIVATE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_private(on: bool) {
+    PRIVATE.store(on, Ordering::Release);
+}
+
+#[must_use]
+pub fn is_private() -> bool {
+    PRIVATE.load(Ordering::Acquire)
+}
+
 fn bump_mode_generation() {
     MODE_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
@@ -1129,6 +1148,15 @@ pub fn begin_frame() {
     DISPLAYS.with_display_mut(active(), |state| {
         state.batch_active = true;
     });
+}
+
+/// Forget a batch frame a script left open, on every display, without
+/// presenting what it drew (interpreter reset, 2026-12-24): under an open
+/// frame no later drawing reaches the screen.
+pub fn drop_open_frames() {
+    for id in 0..MAX_DISPLAYS {
+        DISPLAYS.with_display_mut(id, |state| state.batch_active = false);
+    }
 }
 
 /// End a batch frame: flush once and re-enable per-call flushing.
@@ -4655,6 +4683,9 @@ pub fn with_active_handoff<R>(f: impl FnOnce(usize, usize, u32, u32) -> R) -> Op
 }
 
 pub fn read_row_rgb888(row: usize, out: &mut [u8]) -> Result<usize, ()> {
+    if is_private() {
+        return Err(());
+    }
     DISPLAYS.with_display_ref(active(), |state| {
         if use_direct_handoff_fb(state) {
             let fb = state.handoff.unwrap();

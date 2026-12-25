@@ -17,6 +17,7 @@ use super::plan_summary;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
+use zeroize::Zeroize as _;
 
 /// Three parts at `---`: the name, the kinds of records, the answer.
 /// Outside `.agents/nexusai/`: no KV seed depends on it.
@@ -181,7 +182,7 @@ impl Step {
 
 /// Words that point back to the patient of the last question.
 /// Not "the patient": "the potassium of the patient Miller" names another.
-const SAME_PATIENT: [&str; 12] = [
+pub(super) const SAME_PATIENT: [&str; 12] = [
     "his",
     "her",
     "hers",
@@ -223,7 +224,7 @@ fn holds(text: &str, phrase: &str) -> bool {
 }
 
 /// Words of a question without the marks around them.
-fn bare(question: &str) -> impl Iterator<Item = &str> {
+pub(super) fn bare(question: &str) -> impl Iterator<Item = &str> {
     question
         .split_whitespace()
         .map(|w| w.trim_matches([',', ';', ':', '?', '!', '.', '(', ')', '"', '\'']))
@@ -235,7 +236,7 @@ fn digits(s: &str) -> bool {
 }
 
 /// `1980-01-31`, `1980/01/31`, `1980.01.31` or `19800131`, as the first.
-fn iso_day(w: &str) -> Option<String> {
+pub(super) fn iso_day(w: &str) -> Option<String> {
     let d: String = w.chars().filter(char::is_ascii_digit).collect();
     let b = w.as_bytes();
     let dashed = b.len() == 10 && matches!(b[4], b'-' | b'/' | b'.') && b[7] == b[4];
@@ -244,7 +245,7 @@ fn iso_day(w: &str) -> Option<String> {
 }
 
 /// A month by name, alone or in "31-Jan-1980"; how many digits are with it.
-fn month_in(w: &str) -> Option<usize> {
+pub(super) fn month_in(w: &str) -> Option<usize> {
     let letters: String = w
         .chars()
         .filter(|c| c.is_alphabetic())
@@ -299,15 +300,13 @@ const DATE_OF_A_VALUE: [&str; 10] = [
     "on", "since", "from", "before", "after", "at", "until", "to", "by", "between",
 ];
 
+/// The word that says that a date is a birth date.
+pub(super) const BIRTH: [&str; 5] = ["born", "birth", "birthdate", "birthday", "dob"];
+
 /// Where a birth date stands in the words of the question, and the word that
 /// begins it ("born", or the date itself).
-fn birth_at(w: &[&str]) -> Result<Option<(usize, usize, String)>, ()> {
-    let key = |x: &str| {
-        matches!(
-            &*x.to_ascii_lowercase(),
-            "born" | "birth" | "birthdate" | "birthday" | "dob"
-        )
-    };
+pub(super) fn birth_at(w: &[&str]) -> Result<Option<(usize, usize, String)>, ()> {
+    let key = |x: &str| BIRTH.contains(&&*x.to_ascii_lowercase());
     for (i, x) in w.iter().enumerate() {
         let near = (i.saturating_sub(3)..i).find(|&k| key(w[k]));
         let before = i
@@ -397,7 +396,7 @@ fn without_birth(question: &str) -> String {
 }
 
 /// Before a name, whatever word it is.
-const TITLES: [&str; 5] = ["mr", "mrs", "ms", "miss", "mister"];
+pub(super) const TITLES: [&str; 5] = ["mr", "mrs", "ms", "miss", "mister"];
 
 /// Words before a comma or a colon that begin a question and are no name.
 const LEAD_IN: [&str; 14] = [
@@ -432,7 +431,7 @@ const OWNERS: [&str; 8] = [
 /// Words that may be a person's name: not ordinary ones, or one that is
 /// written or used like a name ("Mr Day", "WHITE", "Long: their CRP",
 /// "may and their CRP").
-fn possible_names(question: &str) -> Vec<&str> {
+pub(super) fn possible_names(question: &str) -> Vec<&str> {
     let w: Vec<(&str, &str)> = question
         .split_whitespace()
         .filter_map(|raw| bare(raw).next().map(|b| (raw, b)))
@@ -511,17 +510,132 @@ fn others<'a>(question: &'a str, server: &Server, line: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// A patient the clinician named by id or number: no model needed.
+/// [`others`], for a turn nobody watches: a name has to be in a value of the
+/// record.  "Given" is a name too, and `given=` holds it only as a label.
+fn strangers<'a>(question: &'a str, server: &Server, line: &str, proof: Proof) -> Vec<&'a str> {
+    if proof == Proof::Seen {
+        return others(question, server, line);
+    }
+    let mut values = values_of(line);
+    let out = others(question, server, &values)
+        .into_iter()
+        // No words of the list, but [`sex_fits`] has compared them.  "Ms Girl"
+        // is a name.
+        .filter(|n| !matches!(*n, "boy" | "girl" | "boy's" | "girl's"))
+        .collect();
+    values.zeroize();
+    out
+}
+
+/// The values of a record line without their labels.
+fn values_of(line: &str) -> String {
+    let words: Vec<&str> = line
+        .split_whitespace()
+        .map(|p| p.split_once('=').map_or(p, |(_, v)| v))
+        .collect();
+    words.join(" ")
+}
+
+/// A word that says a sex: is it the male one?  "His potassium" says it too
+/// (2026-12-24).
+fn sex_word(w: &str) -> Option<bool> {
+    let w = w.to_lowercase();
+    Some(match w.strip_suffix("'s").unwrap_or(&w) {
+        "male" | "man" | "boy" | "mr" | "mister" | "he" | "him" | "his" => true,
+        "female" | "woman" | "girl" | "mrs" | "ms" | "miss" | "she" | "her" | "hers" => false,
+        _ => return None,
+    })
+}
+
+/// The record confirms the sex the question says (2026-12-24).  A record
+/// without one, or with neither of the two, confirms nothing.  "Male or
+/// female?" says none.
+fn sex_fits(question: &str, line: &str) -> bool {
+    let w: Vec<&str> = bare(question).collect();
+    let said = |i: usize| w.get(i).and_then(|x| sex_word(x));
+    let or = |i: usize| w.get(i).is_some_and(|x| x.eq_ignore_ascii_case("or"));
+    let sep = if line.contains("  ") { "  " } else { " " };
+    let on_record = line
+        .split(sep)
+        .find_map(|p| p.strip_prefix("gender=").or_else(|| p.strip_prefix("sex=")))
+        .and_then(|g| match g.trim() {
+            "male" | "M" => Some(true),
+            "female" | "F" => Some(false),
+            _ => None,
+        });
+    (0..w.len()).all(|i| {
+        let Some(male) = said(i) else {
+            return true;
+        };
+        let either = (or(i + 1) && said(i + 2) == Some(!male))
+            || (i >= 2 && or(i - 1) && said(i - 2) == Some(!male));
+        either || on_record == Some(male)
+    })
+}
+
+/// An id or a number of a patient in a question.
+pub(super) struct Id<'a> {
+    /// Which of the words of [`bare`].
+    pub(super) at: usize,
+    /// `patient=45`, which cannot be an age; not "patient 45".
+    written: bool,
+    /// A record number, not the server's own id.
+    number: bool,
+    pub(super) value: &'a str,
+}
+
+impl Id<'_> {
+    /// Written as `id=77`.
+    pub(super) fn written(&self) -> bool {
+        self.written
+    }
+
+    /// The same number in the same form (2026-12-24): "mrn=77" is not
+    /// `patient=77`.
+    pub(super) fn same(&self, o: &Id<'_>) -> bool {
+        (self.written, self.number, self.value) == (o.written, o.number, o.value)
+    }
+}
+
+/// Before a number that is no patient's: "monitor 2", "job id=5".
+const THING: &str =
+    "monitor room bed ward floor station screen display window page step line item \
+    slot port camera channel version form gui layout template unit bay usb hdmi \
+    job task process pid service session workflow plan run build event rule request device sensor \
+    model skill tool thread user group container script app file error log ticket issue";
+
+/// "monitor 2", "job id=5", "the job with id 5": the number of a thing.  Not
+/// "ward of id=5", nor "device patient=5".
+pub(super) fn of_a_thing(w: &[&str], i: usize) -> bool {
+    let one_of = |l: &str, x: &str| l.split_whitespace().any(|y| y == x);
+    let word = |i: usize| {
+        w.get(i)
+            .map_or_else(String::new, |x| x.to_ascii_lowercase())
+    };
+    let own = word(i);
+    if own
+        .split_once('=')
+        .is_some_and(|(k, _)| matches!(k, "patient" | "mrn"))
+    {
+        return false;
+    }
+    let skip = "id no nr num number identifier with the a is";
+    let before = (0..i).rev().map(word).find(|x| !one_of(skip, x));
+    before.is_some_and(|x| one_of(THING, x.strip_suffix("'s").unwrap_or(&x)))
+}
+
+/// Every patient the question names by id or number.
 /// Not "bed number 7", and not "the patient 45 years old".
-fn typed_id(question: &str, server: &Server) -> Option<Step> {
+pub(super) fn ids(question: &str) -> Vec<Id<'_>> {
+    let mut out = Vec::new();
     let w: Vec<&str> = bare(question).collect();
     let low = |i: Option<usize>| {
         i.and_then(|i| w.get(i))
             .map_or_else(String::new, |x| x.to_ascii_lowercase())
     };
     for (i, x) in w.iter().enumerate() {
-        let (key, v) = match x.split_once('=') {
-            Some((k, v)) => (k.to_ascii_lowercase(), v),
+        let (written, key, v) = match x.split_once('=') {
+            Some((k, v)) => (true, k.to_ascii_lowercase(), v),
             None if digits(x) && iso_day(x).is_none() => {
                 let next = low(Some(i + 1));
                 let counted = [
@@ -537,7 +651,7 @@ fn typed_id(question: &str, server: &Server) -> Option<Step> {
                 {
                     continue;
                 }
-                (key, *x)
+                (false, key, *x)
             }
             None => continue,
         };
@@ -546,17 +660,518 @@ fn typed_id(question: &str, server: &Server) -> Option<Step> {
         if v.is_empty() || !(number || matches!(key.as_str(), "patient" | "id" | "_id")) {
             continue;
         }
-        let one = |k: &str| alloc::vec![(String::from(k), String::from(v))];
-        return Some(Step {
-            server: server.name.clone(),
-            what: match (server.kind() == "hl7", number) {
-                (true, _) => What::Patients(one("id")),
-                (false, true) => What::Search(Rt::Patient, one("identifier")),
-                (false, false) => What::Read(Rt::Patient, v.into()),
-            },
+        out.push(Id {
+            at: i,
+            written,
+            number,
+            value: v,
         });
     }
-    None
+    out
+}
+
+/// A patient the clinician named by id or number: no model needed.
+fn typed_id(question: &str, server: &Server) -> Option<Step> {
+    let id = ids(question).into_iter().next()?;
+    let one = |k: &str| alloc::vec![(String::from(k), String::from(id.value))];
+    Some(Step {
+        server: server.name.clone(),
+        what: match (server.kind() == "hl7", id.number) {
+            (true, _) => What::Patients(one("id")),
+            (false, true) => What::Search(Rt::Patient, one("identifier")),
+            (false, false) => What::Read(Rt::Patient, id.value.into()),
+        },
+    })
+}
+
+/// `born=1980-01-31` as "born 1980-01-31", which the rest of a turn reads, and
+/// the apostrophe of a word processor as the plain one.
+pub(super) fn spelled_out(question: &str) -> String {
+    let mut plain = question.replace('\u{2019}', "'");
+    let words: Vec<String> = plain
+        .split_whitespace()
+        .map(|raw| {
+            let Some(w) = bare(raw).next() else {
+                return raw.into();
+            };
+            match w.split_once('=') {
+                Some((k, d))
+                    if BIRTH.contains(&&*k.to_ascii_lowercase()) && iso_day(d).is_some() =>
+                {
+                    raw.replace(w, &alloc::format!("born {d}"))
+                }
+                _ => raw.into(),
+            }
+        })
+        .collect();
+    plain.zeroize();
+    words.join(" ")
+}
+
+/// "the last 3 days", "in 24h": a number that counts time, and its unit in
+/// small letters; "24H" is the same (2026-12-24).  Not
+/// one that only has a unit: "and 46h" may be a bed.  An age is none either:
+/// it cannot be compared without the day of today.
+fn counts(w: &[&str], i: usize) -> Option<&'static str> {
+    const UNITS: [&str; 13] = [
+        "h", "hour", "hours", "day", "days", "week", "weeks", "month", "months", "year", "years",
+        "time", "times",
+    ];
+    const SPAN: [&str; 8] = [
+        "last", "past", "previous", "first", "for", "in", "within", "over",
+    ];
+    let low = |i: usize| {
+        w.get(i)
+            .map_or_else(String::new, |x| x.to_ascii_lowercase())
+    };
+    let own = low(i);
+    let unit = own.trim_start_matches(digit);
+    if !(1..=3).contains(&(own.len() - unit.len())) {
+        return None;
+    }
+    let (unit, next) = if unit.is_empty() {
+        (low(i + 1), low(i + 2))
+    } else {
+        (unit.into(), low(i + 1))
+    };
+    let before = i.checked_sub(1).map_or_else(String::new, low);
+    // "over 72 years" may be an age.
+    let span = SPAN.contains(&&*before)
+        && (!unit.starts_with("year") || matches!(&*before, "last" | "past" | "previous"));
+    // "2 weeks ago" says by itself what it counts.
+    let span = span || (next == "ago" && !unit.starts_with("time"));
+    UNITS
+        .into_iter()
+        .find(|u| *u == unit && next != "old" && span)
+}
+
+/// "72 hours", "2 weeks ago", "maximum potassium": no name.  The first two:
+/// the word belongs to a count of time.  The word
+/// list, which the console shares, does not hold these two, so
+/// [`possible_names`] takes them for names (2026-12-24).
+fn time_word(w: &[&str], i: usize) -> bool {
+    // A number alone, or one with its unit.
+    let counted = |back: usize, alone: bool| {
+        i.checked_sub(back).is_some_and(|k| {
+            counts(w, k).is_some() && w[k].bytes().all(|b| b.is_ascii_digit()) == alone
+        })
+    };
+    match w.get(i).map(|x| x.to_ascii_lowercase()).as_deref() {
+        Some("hours") => counted(1, true),
+        // "48h ago", "2 weeks ago"
+        Some("ago") => counted(1, false) || counted(2, true),
+        // "The maximum potassium": not in the list either.
+        Some("maximum" | "minimum") => {
+            w.get(i + 1).is_some_and(|x| medicine(x))
+                && i.checked_sub(1)
+                    .is_none_or(|k| !TITLES.contains(&&*w[k].to_ascii_lowercase()))
+        }
+        _ => false,
+    }
+}
+
+/// "May I see", "the orders of patient=45 may be open".  Any other "may" is
+/// the month: "this may be open" could be either, and is.
+fn may_is_verb(w: &[(&str, &str)], i: usize) -> bool {
+    let low = |k: Option<usize>| {
+        k.and_then(|k| w.get(k))
+            .map_or_else(String::new, |x| x.1.to_ascii_lowercase())
+    };
+    let before = low(i.checked_sub(1));
+    // A mark behind it parts it from its verb.
+    if w[i].0 != w[i].1
+        || DATE_OF_A_VALUE.contains(&&*before)
+        || matches!(
+            &*before,
+            "in" | "last"
+                | "during"
+                | "this"
+                | "that"
+                | "next"
+                | "for"
+                | "of"
+                | "within"
+                | "over"
+                | "early"
+                | "earlier"
+                | "late"
+                | "later"
+                | "past"
+                | "previous"
+                | "first"
+                | "the"
+                | "or"
+        )
+        || (digits(&before) && !before.contains('='))
+    {
+        return false;
+    }
+    match &*low(Some(i + 1)) {
+        "i" | "we" | "you" | "he" | "she" | "it" | "they" => true,
+        // "Orders of april and may be open"
+        "be" | "have" | "need" | "show" | "mean" => {
+            before != "and"
+                && i.checked_sub(1)
+                    .is_some_and(|k| !w[k].0.ends_with([',', ';', ':', '.', '?', '!']))
+        }
+        _ => false,
+    }
+}
+
+/// The question with [`time_word`]s the word list knows: what is looked at
+/// for a name.  And: does it count time?  One reading decides both that a span
+/// is accepted and that it gets no sentence.
+fn without_time_words(question: &str) -> (String, bool) {
+    let both: Vec<(&str, &str)> = question
+        .split_whitespace()
+        .filter_map(|raw| bare(raw).next().map(|b| (raw, b)))
+        .collect();
+    let w: Vec<&str> = both.iter().map(|x| x.1).collect();
+    let mut timed = false;
+    let words: Vec<String> = both
+        .iter()
+        .enumerate()
+        .map(|(i, (raw, b))| {
+            // "This may" has no number that would make it a month.
+            timed |= counts(&w, i).is_some()
+                || (b.eq_ignore_ascii_case("may") && !may_is_verb(&both, i));
+            if time_word(&w, i) {
+                let known = match &*b.to_ascii_lowercase() {
+                    "ago" => "before",
+                    "hours" => "days",
+                    _ => "highest",
+                };
+                raw.replace(b, known)
+            } else {
+                (*raw).into()
+            }
+        })
+        .collect();
+    (words.join(" "), timed)
+}
+
+/// `2026-12-20`, a day there is.
+fn dashed_day(w: &str) -> bool {
+    let p: Vec<&str> = w.split('-').collect();
+    let [y, m, d] = p.as_slice() else {
+        return false;
+    };
+    if (y.len(), m.len(), d.len()) != (4, 2, 2) {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) else {
+        return false;
+    };
+    let last = match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    (1..=last).contains(&d)
+}
+
+/// One letter that is no initial: "a", "I", "K" and "vitamin D" (2026-12-24).
+/// The word list holds them, so [`possible_names`] passes "D. Miller" over.
+/// `person`: does that word name the patient?
+fn letter_understood(w: &[(&str, &str)], i: usize, id: Option<usize>, person: &[bool]) -> bool {
+    /// Next to the pronoun.
+    const I_DO: [&str; 16] = [
+        "do", "can", "should", "may", "could", "would", "did", "have", "must", "will", "need",
+        "want", "see", "know", "get", "give",
+    ];
+    let (raw, x) = w[i];
+    let near = |k: Option<usize>| k.is_some_and(|k| person.get(k) == Some(&true));
+    let low = |k: Option<usize>| {
+        k.and_then(|k| w.get(k))
+            .map_or_else(String::new, |x| x.1.to_ascii_lowercase())
+    };
+    // "mrn=777 - K": a dash or a slash between them parts nothing.
+    let word = |k: &usize| w[*k].1.contains(char::is_alphanumeric);
+    let before = (0..i).rev().find(word);
+    let mut after = (i + 1..w.len()).find(word);
+    // "K the Miller"
+    if low(after) == "the" {
+        after = after.map(|k| k + 1);
+    }
+    let last = i + 1 == w.len();
+    if raw.contains('.') && !last {
+        return false;
+    }
+    if matches!(x, "b" | "B" | "d" | "D") {
+        return low(before) == "vitamin";
+    }
+    if near(before) || near(after) || (id.is_some() && id == before) {
+        return false;
+    }
+    match x {
+        "a" => !last && raw == x,
+        // "A new potassium of ..."
+        "A" => i == 0 && !last && raw == x,
+        "I" | "i" => {
+            raw == x && (I_DO.contains(&&*low(before)) || I_DO.contains(&&*low(Some(i + 1))))
+        }
+        "K" | "k" => !raw.contains('.'),
+        _ => false,
+    }
+}
+
+/// A word that makes the question one about somebody else than the patient it
+/// names: "not Miller", "next to patient=45", "Miller's family" (2026-12-24).
+fn relates(w: &[(&str, &str)], i: usize, person: &[bool]) -> bool {
+    let low = |k: usize| {
+        w.get(k)
+            .map_or_else(String::new, |x| x.1.to_ascii_lowercase())
+    };
+    // "after Miller", "after the patient"
+    let someone = |k: usize| {
+        person.get(k) == Some(&true)
+            || matches!(&*low(k), "patient" | "patients" | "one" | "person" | "him")
+    };
+    let before = |k: usize| i.checked_sub(k).map_or_else(String::new, low);
+    let own = low(i);
+    match own.strip_suffix("'s").unwrap_or(&own) {
+        // "the woman in her room", "a patient of Miller's ward"; to be asked
+        // for is "which room", or "what is her room" with nothing behind it.
+        "room" | "ward" | "bed" => {
+            let asked = matches!(&*before(1), "his" | "her" | "their")
+                && before(2) == "is"
+                && matches!(&*before(3), "what" | "which")
+                && i.checked_sub(3).is_some_and(|k| asks_from(w, k))
+                && (i + 1 == w.len() || w[i].0.ends_with([',', '?']) || low(i + 1) == "and");
+            !asked
+                && (matches!(&*before(1), "his" | "her" | "their" | "same")
+                    || before(1).ends_with("'s"))
+        }
+        // "Potassium of patient=45, the latest one?": of the values.
+        "one"
+            if i + 1 == w.len()
+                && matches!(&*before(1), "latest" | "newest")
+                && before(2) == "the"
+                && i.checked_sub(3).is_some_and(|k| {
+                    w[k].0.ends_with(',') && w[..=k].iter().any(|x| medicine(x.1))
+                }) =>
+        {
+            false
+        }
+        // "the previous patient", "the last female patient", "her patient":
+        // an app turn knows no other one.
+        "patient" | "patients" | "one" | "person" | "man" | "woman" | "boy" | "girl" | "male"
+        | "female" => {
+            let k = if sex_word(&before(1)).is_some() && !matches!(&*before(1), "his" | "her") {
+                2
+            } else {
+                1
+            };
+            matches!(
+                &*before(k),
+                "previous"
+                    | "earlier"
+                    | "last"
+                    | "latest"
+                    | "recent"
+                    | "newest"
+                    | "first"
+                    | "second"
+                    | "older"
+                    | "oldest"
+                    | "his"
+                    | "her"
+                    | "their"
+                    | "yesterday's"
+            )
+        }
+        "not" | "no" | "without" | "other" | "others" | "another" | "both" | "doctor" | "dr" => {
+            true
+        }
+        "family" => low(i + 1) != "name",
+        "next" => !matches!(
+            &*low(i + 1),
+            "visit"
+                | "visits"
+                | "test"
+                | "tests"
+                | "order"
+                | "orders"
+                | "admission"
+                | "exam"
+                | "examination"
+        ),
+        "before" | "after" | "than" | "like" | "as" | "to" | "by" | "versus" | "between" => {
+            someone(i + 1)
+                || (matches!(
+                    &*low(i + 1),
+                    "the" | "a" | "this" | "that" | "mr" | "mrs" | "ms" | "miss" | "mister"
+                ) && someone(i + 2))
+        }
+        _ => false,
+    }
+}
+
+/// Does a question of its own begin at this word?  Not "the woman in what is
+/// her room".
+fn asks_from(w: &[(&str, &str)], i: usize) -> bool {
+    i.checked_sub(1).is_none_or(|k| {
+        w[k].0.ends_with([',', ':', ';', '?', '.']) || w[k].1.eq_ignore_ascii_case("and")
+    })
+}
+
+/// "What is the birth date?", "what is the date of birth for patient=45?",
+/// "when was patient=45 born?": it is asked for, so there is none to compare.
+/// Nothing may follow: "what is the birth date today" is not understood.
+fn birth_asked(w: &[(&str, &str)], i: usize, id: Option<usize>) -> bool {
+    let low = |i: Option<usize>| {
+        i.and_then(|i| w.get(i))
+            .map_or_else(String::new, |x| x.1.to_ascii_lowercase())
+    };
+    let back = |k: usize| low(i.checked_sub(k));
+    if low(Some(i)) == "born" {
+        return i + 1 == w.len()
+            && (matches!(&*back(1), "he" | "she") || (id.is_some() && id == i.checked_sub(1)))
+            && back(2) == "was"
+            && back(3) == "when"
+            && i.checked_sub(3).is_some_and(|k| asks_from(w, k));
+    }
+    let from = (0..i).rev().find(|&k| {
+        !matches!(
+            &*low(Some(k)),
+            "date" | "of" | "the" | "his" | "her" | "their"
+        )
+    });
+    let is = from.filter(|&k| low(Some(k)) == "is");
+    let what = from
+        .filter(|&k| low(Some(k)) == "what's")
+        .or_else(|| {
+            is.and_then(|k| k.checked_sub(1))
+                .filter(|&k| low(Some(k)) == "what")
+        })
+        .is_some_and(|k| asks_from(w, k));
+    let to = if low(Some(i + 1)) == "date" { i + 1 } else { i };
+    what && (to + 1 == w.len() || (low(Some(to + 1)) == "for" && id == Some(to + 2)))
+}
+
+/// The first word that could tell who is meant and that no rule reads
+/// (2026-12-24).  Nobody watches the turn of an app, so what is not
+/// understood is not passed over: "patient=45 pid=777" is two people.  Words
+/// of letters are left to [`possible_names`], but for a single letter and a
+/// word that points to somebody else.  Everything else has to be the one id,
+/// the birth date, the day of a value, a count or a laboratory word.
+fn not_understood<'a>(question: &'a str, id: Option<&Id<'_>>, server: &str) -> Option<&'a str> {
+    let both: Vec<(&str, &str)> = question
+        .split_whitespace()
+        .filter_map(|raw| bare(raw).next().map(|b| (raw, b)))
+        .collect();
+    let w: Vec<&str> = both.iter().map(|x| x.1).collect();
+    let low = |i: Option<usize>| {
+        i.and_then(|i| w.get(i))
+            .map_or_else(String::new, |x| x.to_ascii_lowercase())
+    };
+    let key = |i: usize| BIRTH.contains(&&*low(Some(i)));
+    let birth = birth_at(&w).ok().flatten().map(|(from, at, _)| (from, at));
+    // "birth date on record since 1950-02-02": a word for a birth without its
+    // date, so another date in the question may be that one.
+    let stray_birth =
+        (0..w.len()).any(|i| key(i) && birth.is_none_or(|(from, at)| i < from || i > at));
+    // "born today", "born may": the birth of somebody, and no date was read
+    // that could be compared.  "The birth date of ..." asks for it.
+    let read_birth = |i: usize| {
+        birth.is_some_and(|(from, at)| {
+            (from..at).contains(&i)
+                && (i + 1..at).all(|k| {
+                    key(k)
+                        || matches!(
+                            &*low(Some(k)),
+                            "date" | "day" | "of" | "is" | "was" | "the" | "on"
+                        )
+                })
+        })
+    };
+    let asks_birth = |i: usize| {
+        low(Some(i)) != "born"
+            && (low(Some(i + 1)) == "of"
+                || low(Some(i + 1)) == "and"
+                || (low(Some(i + 1)) == "date" && matches!(&*low(Some(i + 2)), "of" | "and")))
+    };
+    let names = possible_names(question);
+    let named: Vec<bool> = (0..w.len())
+        .map(|i| names.contains(&w[i]) && !time_word(&w, i))
+        .collect();
+    let person: Vec<bool> = (0..w.len())
+        .map(|i| id.is_some_and(|d| d.at == i) || named[i])
+        .collect();
+    let medical = WORDS.split_once("---").map_or("", |x| x.1);
+    let understood = |i: usize| {
+        let x = w[i];
+        if x.eq_ignore_ascii_case(server) {
+            return true;
+        }
+        if key(i) && !read_birth(i) && !asks_birth(i) && !birth_asked(&both, i, id.map(|d| d.at)) {
+            return false;
+        }
+        if let Some((from, _)) = birth.filter(|b| b.1 == i) {
+            // Eight digits are a birth date only when the question says so:
+            // "mrn 12345678" is a number.
+            let number = matches!(
+                &*low(i.checked_sub(1)),
+                "patient" | "id" | "mrn" | "number" | "identifier"
+            );
+            return iso_day(x).is_some_and(|d| dashed_day(&d))
+                && (x.len() == 10 || (from < i && !number));
+        }
+        if id.is_some_and(|d| d.at == i) {
+            // A comma means "or" in a search.
+            return x.bytes().all(|b| b.is_ascii_graphic())
+                && !of_a_thing(&w, i)
+                && id.is_some_and(|d| !d.value.contains([',', ';', '=']));
+        }
+        let mark = |c: char| {
+            matches!(
+                c,
+                '-' | '\u{2013}'
+                    | '\u{2014}'
+                    | '.'
+                    | ','
+                    | ';'
+                    | '\''
+                    | '\u{2019}'
+                    | '_'
+                    | '/'
+                    | '('
+                    | ')'
+                    | '?'
+                    | '!'
+                    | '%'
+                    | '&'
+                    | '+'
+            )
+        };
+        // Also a digit or an equals sign of another script.
+        if !x
+            .chars()
+            .all(|c| digit(c) || (c.is_alphabetic() && !c.is_numeric()) || mark(c))
+        {
+            return false;
+        }
+        // "-K" and "K-" are that letter too, and never a word of their own.
+        let core = x.strip_suffix("'s").or_else(|| x.strip_suffix("'S"));
+        let core = core.unwrap_or(x);
+        let core = core.trim_matches(|c: char| !c.is_alphanumeric());
+        if core.chars().count() == 1 && core.starts_with(char::is_alphabetic) {
+            return x.starts_with(char::is_alphabetic)
+                && !x.ends_with(['-', '/', '_'])
+                && letter_understood(&both, i, id.map(|d| d.at), &named);
+        }
+        if !digits(x) {
+            return !relates(&both, i, &person);
+        }
+        let before = low(i.checked_sub(1));
+        let own = x.to_ascii_lowercase();
+        let own = own.strip_suffix("'s").unwrap_or(&own);
+        let day = dashed_day(x) && DATE_OF_A_VALUE.contains(&&*before) && !stray_birth;
+        day || medical.split_whitespace().any(|m| m == own) || counts(&w, i).is_some()
+    };
+    (0..w.len()).find(|&i| !understood(i)).map(|i| w[i])
 }
 
 /// The id was written as `patient=<id>`, so it cannot be an age.
@@ -590,6 +1205,19 @@ fn same_patient(question: &str, last: &Patient) -> bool {
         && born_fits(question, &last.line)
 }
 
+/// The birth date of a patient line, digits only; empty = none on record.
+fn birth_on(line: &str) -> String {
+    // The HL7 line has single spaces.
+    let sep = if line.contains("  ") { "  " } else { " " };
+    line.split(sep)
+        .find_map(|p| p.strip_prefix("birth="))
+        .unwrap_or("")
+        .chars()
+        .take_while(|c| digit(*c) || *c == '-')
+        .filter(char::is_ascii_digit)
+        .collect()
+}
+
 /// A birth date in the question is the one on record, when both are known.
 fn born_fits(question: &str, line: &str) -> bool {
     let d = match born(question) {
@@ -597,16 +1225,7 @@ fn born_fits(question: &str, line: &str) -> bool {
         Born::Unsaid => return true,
         Born::Unclear => return false,
     };
-    // The HL7 line has single spaces.
-    let sep = if line.contains("  ") { "  " } else { " " };
-    let on_record: String = line
-        .split(sep)
-        .find_map(|p| p.strip_prefix("birth="))
-        .unwrap_or("")
-        .chars()
-        .take_while(|c| digit(*c) || *c == '-')
-        .filter(char::is_ascii_digit)
-        .collect();
+    let on_record = birth_on(line);
     on_record.is_empty() || d.replace('-', "") == on_record
 }
 
@@ -637,13 +1256,102 @@ pub struct Found {
     pub more: bool,
 }
 
+/// Freed memory is not cleared: the records would stay in it.
+impl Drop for Found {
+    fn drop(&mut self) {
+        self.lines.zeroize();
+    }
+}
+
 /// What a turn needs from the device.  Every text may hold patient data.
 pub trait Io {
     /// One reply of the on-device model; `Err` = why there is none.
     fn model(&mut self, system: &str, user: &str) -> Result<String, String>;
     /// `Err` = the message for the clinician.
     fn look_up(&mut self, step: &Step) -> Result<Found, String>;
-    fn show(&mut self, line: &str);
+    fn show(&mut self, kind: Shown, line: &str);
+}
+
+/// What a line of a turn is.  A clinician reads all of them in order; an app
+/// is given them sorted ([`Asked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// One record as it was read.
+    Record,
+    /// The patient the answer is about.
+    Patient,
+    /// The newest value of a result that was asked for.
+    Newest,
+    /// The model's sentence, after the checks.
+    Model,
+    /// The device's own sentence.
+    Device,
+    /// Look-ups, limits, refusals, the notice about reference ranges.
+    Note,
+}
+
+/// Who worded the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    Model,
+    Device,
+}
+
+/// What one question gives to a caller that is not a screen (2026-12-24).
+/// PATIENT DATA: zeroed when it goes.
+#[derive(Debug, Default)]
+pub struct Asked {
+    pub answer: Option<String>,
+    pub by: Option<By>,
+    pub patient: Option<String>,
+    pub records: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+impl Asked {
+    /// No record of anybody was read.
+    #[must_use]
+    pub fn found_nobody(&self) -> bool {
+        self.patient.is_none() && self.records.is_empty()
+    }
+
+    pub fn add(&mut self, kind: Shown, line: &str) {
+        match kind {
+            Shown::Record => self.records.push(line.trim_start().into()),
+            Shown::Patient => {
+                self.patient = Some(line.strip_prefix("patient: ").unwrap_or(line).into());
+            }
+            Shown::Newest | Shown::Note => {
+                self.notes
+                    .extend(line.lines().map(|l| l.trim_start().into()));
+            }
+            Shown::Model | Shown::Device => {
+                let (by, label) = if kind == Shown::Model {
+                    (By::Model, "agent: ")
+                } else {
+                    (By::Device, "device: ")
+                };
+                // Under the sentence stands what was read, in brackets.
+                let (text, read) = line.rsplit_once("\n  (").unwrap_or((line, ""));
+                self.by = Some(by);
+                let text = text.strip_prefix(label).unwrap_or(text);
+                self.answer = Some(text.replace("\n  ", " "));
+                if !read.is_empty() {
+                    self.notes
+                        .push(read.strip_suffix(')').unwrap_or(read).into());
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.answer.zeroize();
+        self.patient.zeroize();
+        self.records.zeroize();
+        self.notes.zeroize();
+    }
 }
 
 /// The value after `id=` of a patient line.
@@ -669,6 +1377,14 @@ struct Done {
     part: bool,
     /// Results as shown, those that are void left out.
     results: Vec<String>,
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.cmd.zeroize();
+        self.text.zeroize();
+        self.results.zeroize();
+    }
 }
 
 /// The name in the model's reply: its first words that stand in the question
@@ -842,13 +1558,14 @@ fn name(question: &str, io: &mut dyn Io) -> Option<String> {
                 }
             }
             Err(why) => {
-                io.show(&why);
+                io.show(Shown::Note, &why);
                 return None;
             }
         }
         user.push_str("\nReply only with the family name, as in the question.");
     }
     io.show(
+        Shown::Note,
         "no patient found in your question; name the patient as on record, or give patient=<id>",
     );
     None
@@ -860,7 +1577,10 @@ fn patient_step(question: &str, server: &Server, io: &mut dyn Io) -> Option<Step
         Born::Unsaid => None,
         Born::On(d) => Some(d),
         Born::Unclear => {
-            io.show("write the birth date like this: born 1980-01-31");
+            io.show(
+                Shown::Note,
+                "write the birth date like this: born 1980-01-31",
+            );
             return None;
         }
     };
@@ -900,14 +1620,17 @@ fn look(
     io: &mut dyn Io,
 ) -> Option<Found> {
     *made += 1;
-    io.show(&alloc::format!("look-up: {}", step.show()));
+    io.show(Shown::Note, &alloc::format!("look-up: {}", step.show()));
     let mut found = io.look_up(step);
     // Not every server sorts, and a strict one refuses.
     if let (Err(why), What::Search(rt, p)) = (&found, &step.what) {
         let plain: Params = p.iter().filter(|(k, _)| k != "_sort").cloned().collect();
         if plain.len() < p.len() && *made < MAX_LOOKUPS {
             *made += 1;
-            io.show(&alloc::format!("  {why}; asking again without sorting"));
+            io.show(
+                Shown::Note,
+                &alloc::format!("  {why}; asking again without sorting"),
+            );
             found = io.look_up(&Step {
                 server: step.server.clone(),
                 what: What::Search(*rt, plain),
@@ -917,15 +1640,15 @@ fn look(
     let found = match found {
         Ok(f) => f,
         Err(why) => {
-            io.show(&alloc::format!("stopped: {why}"));
+            io.show(Shown::Note, &alloc::format!("stopped: {why}"));
             return None;
         }
     };
     for l in &found.lines {
-        io.show(&alloc::format!("  {l}"));
+        io.show(Shown::Record, &alloc::format!("  {l}"));
     }
     if found.lines.is_empty() {
-        io.show("  no records");
+        io.show(Shown::Note, "  no records");
     }
     let used: usize = done.iter().map(|d| d.text.len()).sum();
     let (text, part) = for_model(&found.lines, question, RECORDS_MAX.saturating_sub(used));
@@ -952,17 +1675,115 @@ pub fn turn(
     servers: &[Server],
     io: &mut dyn Io,
 ) -> Option<Patient> {
+    run(question, last, servers, Proof::Seen, io)
+}
+
+/// One question of an app, or of the agent outside a session (2026-12-24): it
+/// stands alone, at this one server, and no clinician is there to notice a
+/// namesake.  So the question holds the patient's id or birth date, and the
+/// record found has to confirm it.
+///
+/// An id is one that is written `patient=<id>`: the 45 in "patient 45,
+/// female" may be an age, and then the record is a stranger's.  And a word
+/// that is not understood is refused, not passed over (`not_understood`).
+pub fn turn_alone(question: &str, server: &Server, io: &mut dyn Io) {
+    let mut spelled = spelled_out(question);
+    alone(&spelled, server, io);
+    spelled.zeroize();
+}
+
+/// Would [`turn_alone`] look this question up, at some server?  From the
+/// question alone; a word it does not understand may be the server's name
+/// (2026-12-24).
+pub(super) fn looked_up(question: &str) -> bool {
+    let ids = ids(question);
+    let odd = not_understood(question, ids.first(), "");
+    let server = odd.filter(|w| !w.contains([':', '=']));
+    refusal(question, server.unwrap_or("")).is_none()
+}
+
+/// Why [`turn_alone`] would refuse this question before it looks anything up.
+/// From the question alone.
+pub fn refusal_alone(question: &str, server: &Server) -> Option<String> {
+    refusal(
+        &zeroize::Zeroizing::new(spelled_out(question)),
+        &server.name,
+    )
+}
+
+fn refusal(question: &str, server: &str) -> Option<String> {
+    let ids = ids(question);
+    if ids.len() > 1 {
+        return Some(
+            "more than one id in the question; ask about one patient: patient=<id>".into(),
+        );
+    }
+    if let Some(w) = not_understood(question, ids.first(), server) {
+        return Some(alloc::format!("not understood: {w}; name one patient by patient=<id>, or by the name and the birth date (born 1980-01-31), without an initial, an age, another person, number or sign"));
+    }
+    if !ids.iter().any(|i| i.written) && matches!(born(question), Born::Unsaid) {
+        return Some("a name alone or a number is not enough here; add the birth date (born 1980-01-31) or write the id as patient=<id>".into());
+    }
+    None
+}
+
+fn alone(question: &str, server: &Server, io: &mut dyn Io) {
+    if let Some(why) = refusal(question, &server.name) {
+        return io.show(Shown::Note, &why);
+    }
+    let by_id = ids(question).iter().any(|i| i.written);
+    let proof = if by_id { Proof::Id } else { Proof::Birth };
+    run(question, None, core::slice::from_ref(server), proof, io);
+}
+
+/// What tells that the record found is the patient meant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    /// A clinician reads the record on the screen.
+    Seen,
+    /// The id, and every name in the question is in the record.
+    Id,
+    /// The birth date, which the record has to have, and every name.
+    Birth,
+}
+
+fn run(
+    question: &str,
+    last: Option<&Patient>,
+    servers: &[Server],
+    proof: Proof,
+    io: &mut dyn Io,
+) -> Option<Patient> {
     let last = last.filter(|p| same_patient(question, p));
     let Some(server) = server_for(question, last, servers) else {
-        io.show("no server is entered");
+        io.show(Shown::Note, "no server is entered");
         return None;
     };
     let mut done: Vec<Done> = Vec::new();
     let mut made = 0;
+    // Only in a turn nobody watches: a clinician's turn stays as it was.
+    let (naming, timed) = if proof == Proof::Seen {
+        (question.into(), false)
+    } else {
+        without_time_words(question)
+    };
+    let naming = zeroize::Zeroizing::new(naming);
+    let timed = timed || (proof != Proof::Seen && time_without_date(question, false));
+    // "Ago" is a time no result is looked for (`ANOTHER_TIME`); "72 hours",
+    // "3days" and "during surgery" are in no list: the newest value would pass
+    // for one of that time.
+    let checked = zeroize::Zeroizing::new(if timed {
+        alloc::format!("{question} ago")
+    } else {
+        question.into()
+    });
     let person = Rt::Patient.name();
     let last = last.filter(|p| p.server == server.name && typed_id(question, server).is_none());
     let patient = if let Some(p) = last {
-        io.show(&alloc::format!("same patient as before: {}", p.line));
+        io.show(
+            Shown::Note,
+            &alloc::format!("same patient as before: {}", p.line),
+        );
         done.push(Done {
             cmd: alloc::format!("{} Patient/{}", p.server, p.id),
             kind: person,
@@ -973,7 +1794,7 @@ pub fn turn(
         });
         p.clone()
     } else {
-        let step = patient_step(question, server, io)?;
+        let step = patient_step(&naming, server, io)?;
         let found = look(&step, person, question, &mut done, &mut made, io)?;
         let family = match &step.what {
             What::Search(_, p) | What::Patients(p) => {
@@ -985,35 +1806,77 @@ pub fn turn(
         let named: Vec<&String> = found
             .lines
             .iter()
-            .filter(|l| family.is_none_or(|f| bare(f).all(|w| holds(l, w))))
+            .filter(|l| {
+                let mut values = values_of(l);
+                let l: &str = if proof == Proof::Seen { l } else { &values };
+                let fits = family.is_none_or(|f| bare(f).all(|w| holds(l, w)));
+                values.zeroize();
+                fits
+            })
             .collect();
         match named.as_slice() {
             [] if found.lines.is_empty() => {
-                io.show("no such patient on that server; to be sure, give patient=<id>");
+                io.show(
+                    Shown::Note,
+                    "no such patient on that server; to be sure, give patient=<id>",
+                );
                 return None;
             }
             [] => {
-                io.show("another name than you typed; if that is the right person, ask again with patient=<id>");
+                io.show(Shown::Note, "another name than you typed; if that is the right person, ask again with patient=<id>");
                 return None;
             }
             [one] if !born_fits(question, one) => {
-                io.show("that person has another birth date than you typed");
+                io.show(
+                    Shown::Note,
+                    "that person has another birth date than you typed",
+                );
+                return None;
+            }
+            [one]
+                if proof != Proof::Seen
+                    && birth_on(one).is_empty()
+                    && !matches!(born(question), Born::Unsaid) =>
+            {
+                io.show(
+                    Shown::Note,
+                    "that record has no birth date to compare; ask again with patient=<id> and without the birth date",
+                );
+                return None;
+            }
+            [one] if proof != Proof::Seen && !sex_fits(question, one) => {
+                io.show(
+                    Shown::Note,
+                    "the record has another sex than you typed, or none; check the id, or ask without it",
+                );
+                return None;
+            }
+            // A clinician sees the name of `patient=45`; an app does not.
+            [one]
+                if proof != Proof::Seen
+                    && family.is_none()
+                    && !strangers(&naming, server, one, proof).is_empty() =>
+            {
+                io.show(Shown::Note, &alloc::format!(
+                    "not in the record of the patient with that id: {}; check the id, or ask without a name or a word the device does not know",
+                    strangers(&naming, server, one, proof).join(", ")
+                ));
                 return None;
             }
             // "Miller, patient 45 F": is 45 the id or the age?
             [one]
                 if family.is_none()
                     && !typed_equals(question)
-                    && !others(question, server, one).is_empty() =>
+                    && !strangers(&naming, server, one, proof).is_empty() =>
             {
-                io.show("the patient with that number has another name than you typed, or the question has a word the device does not know; ask again with patient=<id>");
+                io.show(Shown::Note, "the patient with that number has another name than you typed, or the question has a word the device does not know; ask again with patient=<id>");
                 return None;
             }
             // "Tom Miller", and the only Miller there is Ann.
-            [one] if family.is_some() && !others(question, server, one).is_empty() => {
-                io.show(&alloc::format!(
+            [one] if family.is_some() && !strangers(&naming, server, one, proof).is_empty() => {
+                io.show(Shown::Note, &alloc::format!(
                     "not in the record of that patient: {}; if this is the right person, ask again with patient=<id>",
-                    others(question, server, one).join(", ")
+                    strangers(&naming, server, one, proof).join(", ")
                 ));
                 return None;
             }
@@ -1023,18 +1886,21 @@ pub fn turn(
                 line: (*one).clone(),
             },
             _ => {
-                io.show("several patients match; ask again with the id: patient=<id>");
+                io.show(
+                    Shown::Note,
+                    "several patients match; ask again with the id: patient=<id>",
+                );
                 return None;
             }
         }
     };
     if typed_equals(question) {
-        let o = others(question, server, &patient.line);
+        let o = strangers(&naming, server, &patient.line, proof);
         if !o.is_empty() {
-            io.show(&alloc::format!(
-                "not in the record of that patient: {}",
-                o.join(", ")
-            ));
+            io.show(
+                Shown::Note,
+                &alloc::format!("not in the record of that patient: {}", o.join(", ")),
+            );
         }
     }
     let keep = Some(patient.clone());
@@ -1067,7 +1933,7 @@ pub fn turn(
                 k
             }
             Err(why) => {
-                io.show(&why);
+                io.show(Shown::Note, &why);
                 return keep;
             }
         }
@@ -1097,7 +1963,7 @@ pub fn turn(
             break;
         }
     }
-    let (known, short) = facts(question, &patient, &done);
+    let (mut known, short) = facts(&checked, &patient, &done);
     if let Some(d) = done.last_mut().filter(|_| short) {
         d.part = true;
     }
@@ -1106,9 +1972,14 @@ pub fn turn(
     // A 1.5B model keeps to what it reads last.
     let _ = write!(user, "Question: {}\n\n{}", without_birth(question), part(3));
     match io.model(part(2), &user) {
-        Ok(text) => answer(question, &text, &patient, &done, io),
-        Err(why) => io.show(&why),
+        Ok(mut text) => {
+            answer(&checked, &text, &patient, &done, proof, io);
+            text.zeroize();
+        }
+        Err(why) => io.show(Shown::Note, &why),
     }
+    known.zeroize();
+    user.zeroize();
     keep
 }
 
@@ -1124,8 +1995,19 @@ const STAY: [&str; 6] = [
 
 /// Does the question hold a word of medicine (`WORDS`)?
 fn medical(question: &str) -> bool {
+    bare(question).any(medicine)
+}
+
+/// One word of it.
+pub(super) fn medicine(w: &str) -> bool {
     let words = WORDS.split_once("---").map_or("", |x| x.1);
-    bare(question).any(|w| words.split_whitespace().any(|m| w.eq_ignore_ascii_case(m)))
+    words.split_whitespace().any(|m| w.eq_ignore_ascii_case(m))
+}
+
+/// An everyday word of a question (`WORDS`), whatever the case.
+pub(super) fn ordinary(w: &str) -> bool {
+    let words = WORDS.split_once("---").map_or("", |x| x.0);
+    words.split_whitespace().any(|m| w.eq_ignore_ascii_case(m))
 }
 
 /// "electrolytes" in the question asks for the sodium too.
@@ -1169,14 +2051,26 @@ fn show_newest(asked: &[&str], done: &[Done], io: &mut dyn Io) {
             o.push_str("  ");
             o.push_str(p);
         }
-        io.show(&o);
+        io.show(Shown::Newest, &o);
     }
     if lab_ref::needs_notice(done.iter().flat_map(|d| &d.results).map(String::as_str)) {
-        io.show(lab_ref::NOTICE);
+        io.show(Shown::Note, lab_ref::NOTICE);
     }
 }
 
 const NEWEST_SHOWN: usize = 6;
+
+/// Said to an app whose question names a time (`time_named`).
+const NOT_COMPARED: &str = "your question names a time; the device does not compare orders and stays with a time, see the days in the records";
+
+/// Said to an app when no whole answer with its time can be given.
+const NOT_DATED: &str =
+    "the time of the record could not be given with the model's text; the text is left out";
+
+/// Said to an app that asks for the highest or lowest value.
+const NOT_RANKED: &str = "the device does not compare values with each other; the highest or lowest one is for you to find in the records";
+
+const NO_RESULT: &str = "your question names a time the device has no result for, or cannot place; the model's text is left out";
 
 const NO_MATCH: &str = "the model's text did not match the records and is left out";
 
@@ -1787,6 +2681,289 @@ fn days_read(question: &str, patient: &str, asked: &[&str], done: &[Done]) -> Op
         .filter(|days| days.iter().all(|d| !of_day(d, asked, done).is_empty()))
 }
 
+/// Not about a stay itself: "the admission labs", "orders of the last visit".
+const NO_STAY: [&str; 23] = [
+    "order",
+    "orders",
+    "ordered",
+    "request",
+    "requests",
+    "requested",
+    "result",
+    "results",
+    "value",
+    "values",
+    "lab",
+    "labs",
+    "laboratory",
+    "level",
+    "levels",
+    "test",
+    "tests",
+    "reading",
+    "readings",
+    "measurement",
+    "measurements",
+    "finding",
+    "findings",
+];
+
+/// Another time without a date: "during surgery", "in the past", "at that
+/// time", "the orders of the last visit".  "Recently" asks for the newest
+/// value, but an old order would pass for a recent one: a time of `stays` and
+/// orders only.
+fn time_without_date(question: &str, stays: bool) -> bool {
+    let w: Vec<(&str, &str)> = question
+        .split_whitespace()
+        .filter_map(|raw| bare(raw).next().map(|b| (raw, b)))
+        .collect();
+    let low = |k: Option<usize>| {
+        k.and_then(|k| w.get(k))
+            .map_or_else(String::new, |x| x.1.to_ascii_lowercase())
+    };
+    let of_it = medical(question) || NO_STAY.iter().any(|x| holds(question, x));
+    (0..w.len()).any(|i| {
+        let before = low(i.checked_sub(1));
+        match &*low(Some(i)) {
+            "during" | "past" | "next" | "later" | "older" | "then" => true,
+            "recent" | "recently" | "lately" => stays,
+            // "How old is patient=45?"
+            "old" => !matches!(&*before, "how" | "years"),
+            // "What time was she admitted?", "at this time", "with date and
+            // time".  "The time of the CT" is one, unless it is asked for:
+            // "what is the time of the potassium".
+            "time" | "times" => {
+                let joined = matches!(&*before, "and" | "with")
+                    || (low(Some(i + 1)) == "and" && low(Some(i + 2)) == "date");
+                if low(Some(i + 1)) == "of" {
+                    let from = (0..i)
+                        .rev()
+                        .find(|&k| !matches!(&*low(Some(k)), "the" | "and" | "date" | "day"));
+                    let back = |n: usize| low(from.and_then(|k| k.checked_sub(n)));
+                    !(back(0) == "what's"
+                        || (matches!(&*back(0), "is" | "was") && back(1) == "what"))
+                } else {
+                    !joined && !matches!(&*before, "what" | "which" | "many" | "this")
+                }
+            }
+            // "When was it measured?", "tell me when it was measured"; not
+            // "when she was worse, what was it?".
+            "when" => {
+                let asks = asks_from(&w, i)
+                    && matches!(
+                        &*low(Some(i + 1)),
+                        "was" | "were" | "is" | "are" | "did" | "has"
+                    );
+                let told = matches!(
+                    &*before,
+                    "me" | "us" | "know" | "tell" | "show" | "see" | "say" | "check" | "find"
+                ) && (i + 1..w.len()).any(|k| {
+                    matches!(
+                        &*low(Some(k)),
+                        "measured" | "admitted" | "discharged" | "ordered" | "done" | "tested"
+                    )
+                });
+                !asks && !told
+            }
+            "stay" if before == "this" => false,
+            "surgery" | "visit" | "visits" | "stay" | "stays" | "exam" | "exams"
+            | "examination" | "treatment" => {
+                let to = (0..i).rev().map(|k| low(Some(k))).find(|x| {
+                    !matches!(
+                        x.as_str(),
+                        "the"
+                            | "a"
+                            | "an"
+                            | "my"
+                            | "his"
+                            | "her"
+                            | "their"
+                            | "this"
+                            | "that"
+                            | "last"
+                            | "latest"
+                            | "newest"
+                            | "new"
+                            | "current"
+                            | "same"
+                    )
+                });
+                of_it
+                    || to.is_some_and(|x| {
+                        DATE_OF_A_VALUE.contains(&x.as_str())
+                            || matches!(x.as_str(), "in" | "within" | "over" | "with")
+                    })
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The most an app is given as an answer, in bytes.
+const ANSWER_LEN: usize = 1024;
+
+const NO_TIME: &str = "the record has no time";
+
+/// The day and time of a record: of a value, the start of a stay, the day of
+/// an order.  Empty: it has none.  `None`: what stands there is no time.
+fn time_of(line: &str) -> Option<String> {
+    let of = |line: &str| {
+        line.split("  ").find_map(|p| {
+            ["time=", "from=", "authored="]
+                .iter()
+                .find_map(|k| p.strip_prefix(k).map(String::from))
+        })
+    };
+    // Judged as the server sent it: the short form has no seconds.
+    match of(line) {
+        None => Some(String::new()),
+        Some(t) => is_time(&t).then(|| of(&short_times(line)))?,
+    }
+}
+
+/// A year, a month or a day as a server may give it, or a day with its clock
+/// time and zone: one there can be (2026-12-24).
+fn is_time(t: &str) -> bool {
+    let two = |x: &str, most: u32| {
+        x.len() == 2 && x.chars().all(digit) && x.parse::<u32>().is_ok_and(|n| n <= most)
+    };
+    let (day, rest) = t.split_once(['T', ' ']).unwrap_or((t, ""));
+    // The year or the month alone: filled up to a whole day.
+    if !matches!(day.len(), 4 | 7 | 10) || !day.chars().all(|c| digit(c) || c == '-') {
+        return false;
+    }
+    let whole = alloc::format!("{day}{}", "-01-01".get(day.len() - 4..).unwrap_or(""));
+    if !dashed_day(&whole) || !("1900".."2100").contains(&&whole[..4]) {
+        return false;
+    }
+    if day.len() == t.len() {
+        return true;
+    }
+    let at = rest.find(|c: char| !digit(c) && c != ':' && c != '.');
+    let (clock, zone) = rest.split_at(at.unwrap_or(rest.len()));
+    let (clock, part) = clock.split_once('.').unwrap_or((clock, "0"));
+    let c: Vec<&str> = clock.split(':').collect();
+    let clock = match c.as_slice() {
+        [h, m] => two(h, 23) && two(m, 59),
+        // 60 is a leap second.
+        [h, m, s] => two(h, 23) && two(m, 59) && two(s, 60),
+        _ => false,
+    };
+    let zone = zone.strip_prefix(' ').unwrap_or(zone);
+    let off = zone
+        .strip_prefix(['+', '-'])
+        .and_then(|z| z.split_once(':'));
+    let zone =
+        matches!(zone, "" | "Z" | "UTC") || off.is_some_and(|(h, m)| two(h, 14) && two(m, 59));
+    day.len() == 10 && clock && zone && !part.is_empty() && part.chars().all(digit)
+}
+
+/// The model's sentence with the time of each record it speaks of, from the
+/// records and never from the model (2026-12-24): words of time in a question
+/// are too many to know them all, so the reader of an app has to see of when
+/// the answer is.  `None`: it cannot be told, or not in one piece, or the
+/// sentence holds these words itself: an order can have any name.
+fn with_times(text: &str, told: &[&str]) -> Option<String> {
+    let said = text.to_lowercase();
+    let said: Vec<&str> = said
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let said = said.join(" ");
+    if ["record of", "records of", NO_TIME]
+        .iter()
+        .any(|w| said.contains(w))
+    {
+        return None;
+    }
+    let mut all: Vec<(String, String)> = Vec::new();
+    for l in told {
+        let place = l.split("  ").find_map(|p| p.strip_prefix("location="));
+        let one = (quoted(place.unwrap_or_else(|| result_name(l))), time_of(l)?);
+        if !all.contains(&one) {
+            all.push(one);
+        }
+    }
+    let of = |t: &str| {
+        if t.is_empty() {
+            String::from(NO_TIME)
+        } else {
+            alloc::format!("record of {t}")
+        }
+    };
+    let first = all.first().map_or("", |x| &x.1);
+    let times = if all.iter().all(|x| x.1 == first) {
+        of(first)
+    } else {
+        let each: Vec<String> = all
+            .iter()
+            .map(|(name, t)| alloc::format!("{name}: {}", of(t)))
+            .collect();
+        each.join("; ")
+    };
+    let out = alloc::format!("{} ({times})", text.trim_end());
+    (out.len() <= ANSWER_LEN).then_some(out)
+}
+
+/// The question asks for the highest or the lowest value.  The newest one,
+/// which is all the device tells, may be another.
+fn ranks(question: &str) -> bool {
+    ["highest", "lowest", "maximum", "minimum"]
+        .iter()
+        .any(|w| holds(question, w))
+}
+
+/// Does a question of an app name a time that orders and stays would have to
+/// be of (2026-12-24)?  Nothing compares them with it, so they are no answer
+/// then.  "When was she admitted?" names none: it asks for the stay itself.
+fn time_named(question: &str, patient: &str, done: &[Done]) -> bool {
+    /// Before "admission" they make a time of it.
+    const THEN: [&str; 7] = ["during", "in", "within", "over", "than", "around", "upon"];
+    // "The recent results" are the newest ones; an order or a stay that was
+    // read beside them is still no recent one.
+    let results = (medical(question) || NO_STAY.iter().any(|w| holds(question, w)))
+        && ![
+            "order",
+            "orders",
+            "ordered",
+            "request",
+            "requests",
+            "requested",
+        ]
+        .iter()
+        .chain(&STAY)
+        .any(|w| holds(question, w))
+        && !done.iter().any(|d| d.kind == Rt::ServiceRequest.name());
+    if time_without_date(question, !results) {
+        return true;
+    }
+    if let Some(days) = days_asked(question, patient) {
+        return !days.is_empty();
+    }
+    if medical(question)
+        || NO_STAY.iter().any(|w| holds(question, w))
+        || done.iter().any(|d| d.kind == Rt::ServiceRequest.name())
+    {
+        return true;
+    }
+    let w: Vec<String> = bare(question).map(str::to_lowercase).collect();
+    let of_the_stay = |i: usize| {
+        let before = w[..i]
+            .iter()
+            .rev()
+            .find(|x| !matches!(x.as_str(), "the" | "his" | "her" | "their"));
+        STAY.contains(&w[i].as_str())
+            && before.is_none_or(|b| {
+                !DATE_OF_A_VALUE.contains(&b.as_str()) && !THEN.contains(&b.as_str())
+            })
+    };
+    let rest: Vec<&str> = (0..w.len())
+        .filter(|&i| !of_the_stay(i))
+        .map(|i| w[i].as_str())
+        .collect();
+    days_asked(&rest.join(" "), patient).is_none_or(|days| !days.is_empty())
+}
+
 /// Was the patient admitted, or is it a visit?
 fn inpatient(line: &str) -> bool {
     line.split("  ")
@@ -1839,6 +3016,12 @@ fn tokens(t: &str) -> Vec<String> {
 /// of current ones may be listed together.  A rule for what is right: status
 /// words, days and places of two records make a sentence that sounds right.
 fn one_record(text: &str, patient: &str, done: &[Done]) -> bool {
+    told_by(text, patient, done).is_some()
+}
+
+/// The stays and orders a sentence that passes [`one_record`] speaks of; none
+/// when it speaks of a value or of the patient.
+fn told_by<'a>(text: &str, patient: &str, done: &'a [Done]) -> Option<Vec<&'a str>> {
     let lines: Vec<&str> = done
         .iter()
         .filter(|d| matches!(d.kind, "Encounter" | "ServiceRequest"))
@@ -1846,7 +3029,7 @@ fn one_record(text: &str, patient: &str, done: &[Done]) -> bool {
         .filter(|l| l.starts_with("id="))
         .collect();
     if lines.is_empty() {
-        return true;
+        return Some(Vec::new());
     }
     // Not the birth date: it is no day of a stay.
     let who: Vec<String> = patient
@@ -1874,10 +3057,12 @@ fn one_record(text: &str, patient: &str, done: &[Done]) -> bool {
             "since",
             "stay",
         ];
-        return !other.iter().any(|w| holds(text, w)) && said.iter().all(|w| results.contains(w));
+        let only =
+            !other.iter().any(|w| holds(text, w)) && said.iter().all(|w| results.contains(w));
+        return only.then(Vec::new);
     }
     if said.is_empty() {
-        return false;
+        return None;
     }
     let admitted = ["admitted", "admission"].iter().any(|w| holds(text, w));
     let status = |l: &str| -> String {
@@ -1919,7 +3104,8 @@ fn one_record(text: &str, patient: &str, done: &[Done]) -> bool {
                         .any(|f| f.iter().eq(told.iter().copied()))
             })
     };
-    let one = lines.iter().any(|l| {
+    let whole = |l: &&&str| {
+        let l: &str = l;
         let own = tokens(l);
         let st = status(l);
         let told = !prohibited(l)
@@ -1932,33 +3118,87 @@ fn one_record(text: &str, patient: &str, done: &[Done]) -> bool {
             && (!admitted || inpatient(l))
             && days_fit(l)
             && in_order(l)
-    });
+    };
+    let one: Vec<&str> = lines.iter().filter(whole).copied().collect();
     // Several names or places, each as a whole: no "X-ray right knee" from an
     // X-ray of the left and an MRI of the right one.
+    let names_of = |l: &str| -> Vec<Vec<String>> {
+        l.split("  ")
+            .filter_map(|p| match p.split_once('=') {
+                None => Some(p),
+                Some(("location", v)) => Some(v),
+                _ => None,
+            })
+            .map(tokens)
+            .filter(|n| !n.is_empty())
+            .collect()
+    };
     let mut names: Vec<Vec<String>> = lines
         .iter()
         .filter(|l| current(l))
-        .flat_map(|l| l.split("  "))
-        .filter_map(|p| match p.split_once('=') {
-            None => Some(p),
-            Some(("location", v)) => Some(v),
-            _ => None,
-        })
-        .map(tokens)
-        .filter(|n| !n.is_empty())
+        .flat_map(|l| names_of(l))
         .collect();
     names.sort_by_key(|n| core::cmp::Reverse(n.len()));
     let mut at = 0;
+    let mut named: Vec<&Vec<String>> = Vec::new();
     while at < all.len() {
         if let Some(n) = names.iter().find(|n| all[at..].starts_with(n)) {
             at += n.len();
+            named.push(n);
         } else if PLAIN.contains(&all[at].as_str()) || who.contains(&all[at]) {
             at += 1;
         } else {
-            return one;
+            return (!one.is_empty()).then_some(one);
         }
     }
-    one || !admitted
+    if !one.is_empty() {
+        return Some(one);
+    }
+    let of_them = |l: &&&str| current(l) && names_of(l).iter().any(|n| named.contains(&n));
+    (!admitted).then(|| lines.iter().filter(of_them).copied().collect())
+}
+
+/// The results a sentence that passed the checks speaks of: of each name the
+/// record of the day the question or the sentence says, else the newest.
+fn values_of_text<'a>(text: &str, days: &[String], done: &'a [Done]) -> Vec<&'a str> {
+    let mut all = cited(text, done);
+    all.sort_by_key(|l| core::cmp::Reverse(when(l)));
+    let day = |l: &str| {
+        let t = l.split("  ").find_map(|p| p.strip_prefix("time="));
+        t.and_then(|t| t.get(..10)).map(String::from)
+    };
+    let said = |l: &str| {
+        l.split("  ")
+            .filter_map(|p| p.strip_prefix("value="))
+            .filter_map(|v| numbers(v).next())
+            .any(|n| numbers(text).any(|t| t == n))
+    };
+    let mut out: Vec<&str> = Vec::new();
+    for l in &all {
+        let name = result_name(l);
+        if out.iter().any(|o| result_name(o) == name) {
+            continue;
+        }
+        let same = || all.iter().copied().filter(|x| result_name(x) == name);
+        let of_day: Vec<&str> = same()
+            .filter(|x| {
+                day(x).is_some_and(|d| {
+                    days.contains(&d) || (days.is_empty() && text.contains(d.as_str()))
+                })
+            })
+            .collect();
+        if of_day.is_empty() {
+            // Two of the same time: the one whose value is told.
+            let newest = when(l);
+            let told = same().find(|x| when(x) == newest && said(x));
+            out.push(told.unwrap_or(l));
+        } else if of_day.iter().any(|x| said(x)) {
+            out.extend(of_day.into_iter().filter(|x| said(x)));
+        } else {
+            out.extend(of_day);
+        }
+    }
+    out
 }
 
 /// Whose value a sentence tells: each result it names with value and time,
@@ -2257,16 +3497,26 @@ fn stays_and_orders(question: &str, done: &[Done]) -> Vec<String> {
 /// The model's text is left out; the device words the records instead.
 fn left_out(why: &str, read: &str, worded: &[String], io: &mut dyn Io) {
     if worded.is_empty() {
-        return io.show(&alloc::format!("{why}\n  ({read})"));
+        return io.show(Shown::Note, &alloc::format!("{why}\n  ({read})"));
     }
-    io.show(why);
-    io.show(&alloc::format!(
-        "device: {}\n  (written by the device from the records; {read})",
-        worded.join("\n  ")
-    ));
+    io.show(Shown::Note, why);
+    io.show(
+        Shown::Device,
+        &alloc::format!(
+            "device: {}\n  (written by the device from the records; {read})",
+            worded.join("\n  ")
+        ),
+    );
 }
 
-fn answer(question: &str, text: &str, patient: &Patient, done: &[Done], io: &mut dyn Io) {
+fn answer(
+    question: &str,
+    text: &str,
+    patient: &Patient,
+    done: &[Done],
+    proof: Proof,
+    io: &mut dyn Io,
+) {
     let steps: Vec<plan_summary::Step<'_>> = done
         .iter()
         .map(|d| plan_summary::Step {
@@ -2283,12 +3533,15 @@ fn answer(question: &str, text: &str, patient: &Patient, done: &[Done], io: &mut
     // "No." to "is it normal?" was wrong and had nothing to check it by
     // (Qwen2.5-1.5B): only what follows is looked at.
     let clean = without_yes_no(&clean);
-    io.show(&alloc::format!("patient: {}", patient.line));
+    io.show(Shown::Patient, &alloc::format!("patient: {}", patient.line));
     let asked = newest(question, done);
     show_newest(&asked, done, io);
     let results = done.iter().any(|d| d.kind == Rt::Observation.name());
     if results && asked.is_empty() && medical(question) {
-        io.show("no result was read under the name in your question; see the results above");
+        io.show(
+            Shown::Note,
+            "no result was read under the name in your question; see the results above",
+        );
     }
     let cut = !clean.trim_end().ends_with(['.', '!', '?']);
     // "Nothing on record" means little when nobody looked: say what was read.
@@ -2315,20 +3568,47 @@ fn answer(question: &str, text: &str, patient: &Patient, done: &[Done], io: &mut
         ""
     };
     let read = alloc::format!("read: {read}{more}{part}; the records above count");
+    // Nobody sees the records beside the answer of an app.
+    let alone = proof != Proof::Seen;
+    if alone && ranks(question) {
+        return left_out(NOT_RANKED, &read, &[], io);
+    }
     let mut worded = in_device_words(question, &asked, &patient.line, done);
-    if worded.is_empty() {
+    // A clinician sees the days of the records on the screen; an app's reader
+    // has only the answer.
+    let of_a_time = alone && time_named(question, &patient.line, done);
+    if worded.is_empty() && !of_a_time {
         worded = stays_and_orders(question, done);
+        // A record with a time has it in its words.
+        for l in worded.iter_mut().filter(|_| alone) {
+            if !["from \"", "authored \""].iter().any(|k| l.contains(k)) {
+                let _ = write!(l, " ({NO_TIME})");
+            }
+        }
     }
     let rates = judges(&clean, done);
-    let Some(days) = days_read(question, &patient.line, &asked, done)
-        .or_else(|| cited(&clean, done).is_empty().then(Vec::new))
-    else {
-        return left_out(
-            "your question names a time the device has no result for, or cannot place; the model's text is left out",
-            &read,
-            &worded,
-            io,
-        );
+    let days = days_read(question, &patient.line, &asked, done);
+    let uncited = cited(&clean, done).is_empty();
+    // Not about a value asked for: then about an order, a stay, or anything.
+    if of_a_time && (uncited || asked.is_empty()) {
+        // The order may be of that very day, and stands in the records.
+        let other = done
+            .iter()
+            .any(|d| matches!(d.kind, "Encounter" | "ServiceRequest"));
+        if other {
+            io.show(Shown::Note, NOT_COMPARED);
+        }
+        let why = if other && asked.is_empty() && !medical(question) {
+            "the model's text is left out"
+        } else if days.is_some() {
+            NO_MATCH
+        } else {
+            NO_RESULT
+        };
+        return left_out(why, &read, &worded, io);
+    }
+    let Some(days) = days.or_else(|| uncited.then(Vec::new)) else {
+        return left_out(NO_RESULT, &read, &worded, io);
     };
     let ok = match days.as_slice() {
         [] => repeats(&clean, &asked, &patient.line, None),
@@ -2359,6 +3639,7 @@ fn answer(question: &str, text: &str, patient: &Patient, done: &[Done], io: &mut
             io,
         );
     }
+    // Before `values_of_text`: that finds the record of a true sentence, it checks none.
     let empty = days.len() > 1
         || !one_record(&clean, &patient.line, done)
         || (!rates && !plainly(&clean, &patient.line, done));
@@ -2368,10 +3649,30 @@ fn answer(question: &str, text: &str, patient: &Patient, done: &[Done], io: &mut
     }
     match plan_summary::check(&clean, question, &steps, cut) {
         Ok(t) => {
-            let of = values_told(&t, done);
-            io.show(&alloc::format!(
-                "agent: {t}\n  (written by the model; {of}{read})"
-            ));
+            // Before the times are in it: their figures are no values.
+            let of = values_told(t, done);
+            let mut dated = zeroize::Zeroizing::new(String::new());
+            if alone {
+                let mut told = values_of_text(t, &days, done);
+                if told.is_empty() {
+                    told = told_by(t, &patient.line, done).unwrap_or_default();
+                }
+                // Of no record that was read for it: then the patient's own.
+                let own = tokens(&patient.line);
+                let of_patient = done.iter().all(|d| d.kind == Rt::Patient.name())
+                    || tokens(t)
+                        .iter()
+                        .all(|w| PLAIN.contains(&w.as_str()) || own.contains(w));
+                match with_times(t, &told).filter(|_| !told.is_empty() || of_patient) {
+                    Some(d) => *dated = d,
+                    None => return left_out(NOT_DATED, &read, &worded, io),
+                }
+            }
+            let t = if alone { dated.as_str() } else { t };
+            io.show(
+                Shown::Model,
+                &alloc::format!("agent: {t}\n  (written by the model; {of}{read})"),
+            );
         }
         Err(_) => left_out(NO_MATCH, &read, &worded, io),
     }
@@ -2427,6 +3728,7 @@ mod tests {
         asked: Vec<String>,
         prompts: Vec<String>,
         screen: Vec<String>,
+        kinds: Vec<Shown>,
     }
 
     impl Io for Fake {
@@ -2449,18 +3751,133 @@ mod tests {
                 })
                 .ok_or_else(|| "refused by the server".into())
         }
-        fn show(&mut self, line: &str) {
+        fn show(&mut self, kind: Shown, line: &str) {
             self.screen.push(line.into());
+            self.kinds.push(kind);
         }
     }
 
     impl Fake {
         fn ask(&mut self, q: &str, last: Option<&Patient>) -> Option<Patient> {
-            turn(q, last, &servers(), self)
+            let before = self.screen.len();
+            let p = turn(q, last, &servers(), self);
+            CONSOLE.with_borrow_mut(|c| {
+                if let Some(c) = c {
+                    c.push_str(&std::format!("> {q}\n"));
+                    for l in &self.screen[before..] {
+                        c.push_str(l);
+                        c.push('\n');
+                    }
+                }
+            });
+            p
+        }
+        /// An app's question, and what the app is given.
+        fn app(&mut self, q: &str) -> Asked {
+            let from = self.screen.len();
+            turn_alone(q, &servers()[0], self);
+            let mut a = Asked::default();
+            for (k, l) in self.kinds[from..].iter().zip(&self.screen[from..]) {
+                a.add(*k, l);
+            }
+            a
         }
         fn saw(&self) -> String {
             self.screen.join("\n")
         }
+    }
+
+    std::thread_local! {
+        /// What the turns of this thread showed, while it is recorded.
+        static CONSOLE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Told before the question is counted (2026-12-24): how to ask it, and
+    /// nothing for one that can go on.
+    #[test]
+    fn a_question_that_cannot_go_on_is_refused_with_a_way_out() {
+        for q in [
+            "results of patient 12345",
+            "Status of patient 12345?",
+            "write a python script that plots glucose for patient 12345",
+            "Last potassium of patient=1 and patient=2?",
+            "Last potassium of TESTPERSON?",
+        ] {
+            let why = refusal_alone(q, &servers()[0]).expect(q);
+            assert!(why.contains("patient=<id>"), "{q}: {why}");
+        }
+        for q in ["results of patient 12345", "Status of patient 12345?"] {
+            let why = refusal_alone(q, &servers()[0]).expect(q);
+            assert!(why.starts_with("a name alone or a number"), "{q}: {why}");
+        }
+        for q in [
+            "Last potassium of patient=1?",
+            "Last potassium of TESTPERSON, born 1980-01-01?",
+            "patient=p1: what is the birth date?",
+            "What is the date of birth for patient=p1?",
+            "When was patient=p1 born?",
+            "Potassium of patient=p1, the latest one?",
+            "What is her room, patient=p1, and potassium?",
+        ] {
+            assert_eq!(refusal_alone(q, &servers()[0]), None, "{q}");
+        }
+    }
+
+    /// Every line the turns of the tests below put on a clinician's screen,
+    /// as it was before lines had a kind (2026-12-24): an app's questions
+    /// share this code and must not change what a clinician reads.
+    /// `MED_AGENT_CONSOLE=write` writes the file anew; on purpose only.
+    #[test]
+    fn the_console_text_did_not_change() {
+        let turns: &[fn()] = &[
+            a_question_finds_the_patient_then_the_value,
+            only_a_name_from_the_question_is_looked_up,
+            an_ordinary_word_is_not_a_name,
+            a_longer_name_or_another_birth_date_stops_the_turn,
+            the_newest_valid_result_is_shown_even_without_a_range,
+            a_server_that_cannot_sort_is_asked_again,
+            a_figure_belongs_to_the_result_that_is_named,
+            a_record_cannot_bring_in_another_patient,
+            several_or_no_patients_stop_the_turn,
+            the_last_patient_is_kept_only_for_a_question_that_says_so,
+            an_answer_needs_figures_of_the_records,
+            the_device_words_the_record_when_the_model_does_not,
+            the_device_shows_value_and_range_and_the_model_may_repeat_it,
+            a_value_of_a_day_is_repeated_with_its_day,
+            a_result_left_out_by_the_model_is_worded_by_the_device,
+            a_time_without_a_result_has_no_answer,
+            a_stay_or_an_order_keeps_its_status,
+            no_line_of_a_server_ends_the_prompt,
+            a_result_with_two_values_or_a_mark_is_not_simplified,
+            a_rating_is_only_accepted_in_one_form,
+            an_admission_is_a_stay,
+            a_stay_does_not_keep_the_results_from_being_read,
+            another_given_name_stops_the_turn,
+            a_number_that_may_be_an_age_does_not_replace_the_name,
+            the_model_does_not_rate_a_value,
+            a_lab_value_taken_for_an_order_is_still_found,
+            a_turn_ends,
+            a_typed_birth_date_is_always_part_of_the_search,
+            a_typed_id_or_number_needs_no_model,
+            the_model_reads_the_fitting_and_newest_records_first,
+        ];
+        CONSOLE.set(Some(String::new()));
+        for t in turns {
+            t();
+        }
+        let now = CONSOLE.take().unwrap();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/med_agent/console.txt"
+        );
+        if std::env::var("MED_AGENT_CONSOLE").as_deref() == Ok("write") {
+            std::fs::write(path, &now).unwrap();
+        }
+        let then = std::fs::read_to_string(path).unwrap();
+        for (i, (now, then)) in now.lines().zip(then.lines()).enumerate() {
+            assert_eq!(now, then, "line {}", i + 1);
+        }
+        assert_eq!(now, then);
     }
 
     /// `tools/med_agent_bench.py --host`: this file with a real model and the
@@ -2506,7 +3923,7 @@ mod tests {
                 })
                 .map_err(|_| "refused".into())
         }
-        fn show(&mut self, line: &str) {
+        fn show(&mut self, _: Shown, line: &str) {
             self.call("/show", line);
         }
     }
@@ -2543,6 +3960,1282 @@ mod tests {
             id: "p1".into(),
             line: P1.into(),
         }
+    }
+
+    #[test]
+    fn every_line_has_a_kind() {
+        let mut io = ann(&["Miller", "RESULTS", "The last potassium was 4.10 mmol/L."]);
+        io.ask("Last potassium of the patient Miller?", None);
+        let is = |start: &str| {
+            let i = io.screen.iter().position(|l| l.starts_with(start));
+            io.kinds[i.expect(start)]
+        };
+        for (start, kind) in [
+            ("look-up: ", Shown::Note),
+            ("  id=p1", Shown::Record),
+            ("  id=o1", Shown::Record),
+            ("patient: ", Shown::Patient),
+            ("newest read: ", Shown::Newest),
+            ("agent: ", Shown::Model),
+        ] {
+            assert_eq!(is(start), kind, "{start}");
+        }
+        let mut io = ann(&["Miller", "RESULTS", "It is fine."]);
+        io.ask("Last potassium of the patient Miller?", None);
+        let i = io.screen.iter().position(|l| l.starts_with("device: "));
+        assert_eq!(io.kinds[i.unwrap()], Shown::Device);
+        // The text left out is said to be left out, and is no model line.
+        assert!(!io.kinds.contains(&Shown::Model));
+    }
+
+    const BORN: &str = "Last potassium of Miller, born 1980-01-01?";
+    const FIND_BORN: &str = "ehr Patient family=Miller birthdate=1980-01-01";
+
+    fn ann_born(replies: &[&'static str], line: &'static str) -> Fake {
+        let mut io = ann(replies);
+        io.found.push((FIND_BORN, vec![line], false));
+        io
+    }
+
+    #[test]
+    fn an_app_is_given_the_answer_and_what_it_rests_on() {
+        let say = "The last potassium was 4.10 mmol/L.";
+        let mut io = ann_born(&["Miller", "RESULTS", say], P1);
+        let a = io.app(BORN);
+        assert_eq!(
+            a.answer.as_deref(),
+            Some(&*std::format!("{say} (the record has no time)"))
+        );
+        assert_eq!(a.by, Some(By::Model));
+        assert_eq!(a.patient.as_deref(), Some(P1));
+        assert_eq!(a.records, [P1, K]);
+        for part in ["newest read: ", "read: Patient, Observation"] {
+            assert!(a.notes.iter().any(|n| n.contains(part)), "{part}");
+        }
+    }
+
+    #[test]
+    fn an_answer_about_nobody_is_told_from_one_about_a_patient() {
+        for (found, nobody) in [(vec![], true), (vec![P1], false), (vec![P1, P1], false)] {
+            let mut io = ann(&["Miller", "RESULTS", "x"]);
+            io.found.push((FIND_BORN, found, false));
+            let a = io.app(BORN);
+            assert_eq!(a.found_nobody(), nobody, "{:?}", a.notes);
+        }
+    }
+
+    #[test]
+    fn a_dropped_sentence_is_never_the_answer() {
+        for say in ["The potassium is 9.9 mmol/L.", "It is fine.", "No."] {
+            let mut io = ann_born(&["Miller", "RESULTS", say], P1);
+            let a = io.app(BORN);
+            assert_eq!(a.by, Some(By::Device), "{say}");
+            assert!(a.answer.as_deref().unwrap().contains("4.10 mmol/L"));
+            assert!(!std::format!("{a:?}").contains(say), "{say}: {a:?}");
+        }
+        // Nothing the device could word either: no answer at all.
+        let mut io = ann_born(&["Miller", "RESULTS", "The troponin is 12."], P1);
+        let a = io.app("Troponin of Miller, born 1980-01-01?");
+        assert_eq!((a.by, a.answer.as_deref()), (None, None));
+        assert!(!std::format!("{a:?}").contains("is 12"), "{a:?}");
+    }
+
+    #[test]
+    fn an_app_turn_knows_no_earlier_patient() {
+        let mut io = ann(&["Miller", "RESULTS", "x"]);
+        io.app("Potassium of patient=p1");
+        let (asked, prompts) = (io.asked.len(), io.prompts.len());
+        assert!(asked > 0);
+        for q in ["What is their potassium?", "Potassium of this patient?"] {
+            let a = io.app(q);
+            assert_eq!((a.patient.as_ref(), a.by), (None, None), "{q}");
+            assert!(a.records.is_empty() && !a.notes.is_empty());
+        }
+        assert_eq!((io.asked.len(), io.prompts.len()), (asked, prompts));
+    }
+
+    #[test]
+    fn an_app_must_name_more_than_a_name() {
+        // A name alone, or a date that is no birth date: nothing is asked,
+        // neither the server nor the model.
+        for q in [
+            "Last potassium of Miller?",
+            "Potassium of Ann Miller on 2026-12-20",
+            "Potassium of Miller, born in 1980",
+            "Miller, is the patient 45 years old?",
+        ] {
+            let mut io = ann(&["Miller", "RESULTS", "x"]);
+            let a = io.app(q);
+            assert!(io.asked.is_empty() && io.prompts.is_empty(), "{q}");
+            assert!(a.answer.is_none() && a.notes[0].contains("born 1980-01-31"));
+        }
+        // The record has to confirm the birth date.
+        for line in [
+            "id=p1  family=Miller  given=Ann  gender=female",
+            "id=p1  family=Miller  given=Ann  birth=1980  gender=female",
+            "id=p1  family=Miller  given=Ann  birth=1981-01-01",
+        ] {
+            let mut io = ann_born(&["Miller", "RESULTS", "x"], line);
+            let a = io.app(BORN);
+            assert_eq!(io.asked, [FIND_BORN], "{line}: no results are read");
+            assert!(a.patient.is_none() && a.answer.is_none(), "{line}");
+        }
+        // The id finds the same record.
+        let mut io = ann(&["RESULTS", "The last potassium was 4.10 mmol/L."]);
+        io.found[2].1 = vec!["id=p1  family=Miller  given=Ann  gender=female"];
+        let a = io.app("Last potassium of patient=p1?");
+        assert_eq!(a.by, Some(By::Model), "{a:?}");
+        // A clinician sees the record and may ask by name.
+        let mut io = ann(&["Miller", "RESULTS", "x"]);
+        assert!(io.ask("Last potassium of Miller?", None).is_some());
+    }
+
+    #[test]
+    fn an_id_of_an_app_question_is_one_and_written_as_an_id() {
+        const S45: &str = "id=45  family=Stranger  given=Pat  birth=1945-05-05  gender=female";
+        let with = |replies: &[&'static str]| {
+            let mut io = ann(replies);
+            io.found.push(("ehr Patient/45", vec![S45], false));
+            io.found
+                .push(("ehr Patient identifier=777", vec![P1], false));
+            io
+        };
+        // Is 45 the age?  And whose record is it with two ids?  Nothing is
+        // asked, neither the server nor the model.
+        for (q, why) in [
+            ("Potassium of the patient 45, female", "born 1980-01-31"),
+            ("Potassium of patient 45", "born 1980-01-31"),
+            ("patient 45 F, mrn=777: potassium", "more than one id"),
+            ("mrn=777, patient 45, potassium?", "more than one id"),
+            ("Potassium of patient=p1 and patient=p2", "more than one id"),
+            ("Potassium of patient=p1,patient=p2", "not understood"),
+            ("Potassium of mrn=777,778", "not understood"),
+            (
+                "patient 45 and patient 46, born 1945-05-05: potassium",
+                "more than one id",
+            ),
+        ] {
+            let mut io = with(&["RESULTS", "x"]);
+            let a = io.app(q);
+            assert!(io.asked.is_empty() && io.prompts.is_empty(), "{q}");
+            assert!(a.answer.is_none() && a.notes[0].contains(why), "{q}: {a:?}");
+        }
+        // The record of the id is somebody else's: no results are read.
+        for q in [
+            "Potassium of Miller, patient=45",
+            "Potassium of Ann Miller (patient=45)",
+            "patient=45: potassium of Mr White",
+            "Potassium of Miller, patient 45, born 1945-05-05",
+            "Potassium of patient=45, born 1980-01-01",
+            "Potassium of patient 45, born 1980-01-01",
+        ] {
+            let mut io = with(&["RESULTS", "x"]);
+            let a = io.app(q);
+            assert_eq!(io.asked, ["ehr Patient/45"], "{q}");
+            assert!(a.answer.is_none() && a.patient.is_none(), "{q}: {a:?}");
+            assert!(!a.notes.is_empty(), "{q}");
+        }
+        for q in [
+            "Potassium of patient=p1?",
+            "Last potassium of Ann Miller, patient=p1",
+            "Potassium of patient=p1, female?",
+            "patient=p1's potassium",
+            "Is the potassium of patient=p1, who is female, normal?",
+            "What was the potassium of Miller, mrn=777, on 2026-12-20?",
+            "Potassium of patient=p1, born 1980-01-01",
+        ] {
+            let mut io = with(&["RESULTS", "x"]);
+            let a = io.app(q);
+            assert_eq!(a.patient.as_deref(), Some(P1), "{q}: {a:?}");
+        }
+        // The birth date tells that 45 is the id.
+        let mut io = with(&["RESULTS", "x"]);
+        io.app("Potassium of patient 45, born 1945-05-05");
+        assert_eq!(io.asked[1], "ehr Observation patient=45 _sort=-date");
+    }
+
+    /// `ann`, with the search by birth date, by a record number, and records
+    /// for whatever else a question might wrongly be read as.
+    fn app_ann() -> Fake {
+        let mut io = ann_born(&["Miller", "RESULTS", "x"], P1);
+        for step in ["ehr Patient/45", "ehr Patient identifier=777"] {
+            io.found.push((step, vec![P1], false));
+        }
+        io
+    }
+
+    #[test]
+    fn an_app_question_with_a_word_not_understood_is_refused() {
+        for q in [
+            "patient=45 name=Miller",
+            "patient=45 family=Miller",
+            "patient=45 dob:1980-01-31",
+            "patient=45 and 46",
+            "patient=45 and patient =46",
+            "patient=45 and patient= 46",
+            "patient=45 or patient = 46",
+            "patient=45 mrn =777",
+            "patient=45 (MRN:777)",
+            "patient=45 MRN: 777",
+            "patient=45 pid=777",
+            "patient=45 patient_id=777",
+            "patient=45 #777",
+            "patient=45 dob=31.01.1980",
+            "patient=45 born 31.01.1980",
+            "patient=45, bed 4",
+            "patient=45 \u{664}\u{666}",
+            "patient=45 \u{ff14}\u{ff16}",
+            "patient=45 patient\u{ff1d}Stone",
+            "patient=45 patient\u{a0}46",
+            "patient=45\u{a0}patient\u{a0}=\u{a0}46",
+            "patient=45 \"mrn=777\"",
+            "patient=45 \u{201c}mrn=777\u{201d}",
+            "\u{201c}patient=45\u{201d}",
+            "patient=45 'pid 777'",
+            "patient=\u{664}\u{665}",
+            "patient=45 born 1980-01-01 and 1950-02-02",
+            "Miller, born 1980-01-01, 46",
+            "Miller, born 1980-01-01, pid=777",
+            "patient=45, a male",
+            "Miller, born 1980-01-01, dob=1950-02-02",
+            "D. Miller, born 1980-01-01",
+            "B Miller, born 1980-01-01",
+            "K. Miller, patient=p1",
+            "K Miller, patient=p1",
+            "Miller K., mrn=777",
+            "Miller K, mrn=777",
+            "Miller I, patient=45",
+            "I. Miller, patient=45",
+            "a. miller, patient=45",
+            "a miller, patient=45",
+            "mrn=777 B",
+            "mrn=777 A",
+            "mrn=777 a",
+            "mrn=777 K",
+            "vitamin D. Miller, patient=45",
+            "patient=45 to 12345678",
+            "patient=45 to 19800101",
+            "patient=45 on 2026-13-01",
+            "patient=45 on 2026-02-30",
+            "patient=45, birth date on record since 1950-02-02",
+            "patient=45, on 1950-02-02 born",
+            "Miller, born 1980-01-01, on 1950-02-02 born",
+            "patient=45, not Miller",
+            "patient=45 (not the one born 1980-01-01)",
+            "the woman next to patient=45",
+            "Miller's family, patient=45",
+            "Miller's doctor, patient=45",
+            "the other patient, not patient=45",
+            "another patient than patient=45",
+            "the patient after patient=45",
+            "the patient before Miller, patient=45",
+            "a patient in the same room as patient=45",
+            "patient=45 and 46h",
+            "patient=45, 45 years old",
+            "patient=45, a 45-year-old female",
+            "patient=45, 45 yo",
+            "patient=45, 72y",
+            "patient=45, 45yo",
+            "patient=45, in 45 years old",
+            "patient=45, over 72 years",
+            "patient=45, mrn 12345678",
+            "mrn 12345678",
+        ] {
+            let mut io = app_ann();
+            let a = io.app(&std::format!("Potassium of {q}"));
+            assert!(io.asked.is_empty() && io.prompts.is_empty(), "{q}");
+            assert!(a.answer.is_none() && a.notes.len() == 1, "{q}: {a:?}");
+        }
+        // The note is about the number, not about a birth date.
+        let a = app_ann().app("Potassium of patient=45, mrn 12345678");
+        assert!(a.notes[0].contains("not understood: 12345678"), "{a:?}");
+        // These need the record: it is read, the results are not.
+        for q in [
+            "patient=45, given name Given",
+            "Mr Given, patient=45",
+            "Ms Girl, patient=45",
+            "Mrs Woman, patient=45",
+            "patient=45, male",
+            "the man patient=45",
+            "the boy patient=45",
+            "Mr Miller, patient=45",
+            "Mr. Miller, born 1980-01-01",
+        ] {
+            let mut io = app_ann();
+            let a = io.app(&std::format!("Potassium of {q}"));
+            assert_eq!(io.asked.len(), 1, "{q}: {a:?}");
+            assert!(a.answer.is_none() && a.patient.is_none(), "{q}: {a:?}");
+        }
+        // A sex the record does not confirm.
+        for (sex, girl, boy) in [
+            ("  gender=female", true, false),
+            ("  gender=male", false, true),
+            ("  gender=other", false, false),
+            ("  gender=unknown", false, false),
+            ("", false, false),
+        ] {
+            let line: &'static str =
+                std::format!("id=45  family=Miller  given=Ann  birth=1980-01-01{sex}").leak();
+            for (who, ok) in [
+                ("female", girl),
+                ("woman", girl),
+                ("Mrs Miller", girl),
+                ("Ms Miller", girl),
+                ("girl", girl),
+                ("male", boy),
+                ("man", boy),
+                ("Mr Miller", boy),
+                ("boy", boy),
+                ("Miller", true),
+            ] {
+                let mut io = app_ann();
+                io.found.insert(0, ("ehr Patient/45", vec![line], false));
+                let a = io.app(&std::format!("Potassium of the {who}, patient=45"));
+                assert_eq!(io.asked.len() > 1, ok, "{who} {line}: {a:?}");
+            }
+        }
+        assert_eq!(sex_word("MAN'S"), Some(true));
+        // The line of a patient query server.
+        assert!(sex_fits("a man", "id=1 family=A B sex=M"));
+        assert!(!sex_fits("a man", "id=1 family=A B sex=F"));
+        assert!(!sex_fits("a man", "id=1 family=A B sex=U"));
+        let a = app_ann().app("Potassium of patient=45 pid=777");
+        assert!(a.notes[0].contains("not understood: pid=777"), "{a:?}");
+        // Another birth date than the record's, or none on record.
+        for q in ["born=1980-01-31", "birthdate=1980-01-31", "dob=1980-01-31"] {
+            for line in [P1, "id=45  family=Miller  given=Ann"] {
+                let mut io = app_ann();
+                io.found.insert(0, ("ehr Patient/45", vec![line], false));
+                let a = io.app(&std::format!("Potassium of patient=45 {q}"));
+                assert_eq!(io.asked, ["ehr Patient/45"], "{q}");
+                assert!(a.patient.is_none(), "{q}: {a:?}");
+            }
+        }
+        for q in [
+            "Potassium of patient=p1 born=1980-01-01",
+            "Potassium of patient=p1, birth=1980-01-01?",
+            "Potassium of Miller, dob=1980-01-01",
+            "Potassium of \"patient=p1\"",
+            "Potassium and vitamin B12 of patient=p1",
+            "Potassium of (patient=p1), T3, T4 & HbA1c?",
+            "Potassium of patient=p1 over the last 3 days",
+            "Potassium of a woman, patient=p1",
+            "Potassium of the girl patient=p1",
+            "Do I have to worry about the potassium of patient=p1?",
+            "Should I worry? Potassium of patient=p1",
+            "Does patient=p1 have a potassium?",
+            "Vitamin D and vitamin b of patient=p1, and the potassium",
+            "What is the K of patient=p1?",
+            "K of Miller, born 1980-01-01",
+            "Miller\u{2019}s potassium, born 1980-01-01",
+            "Potassium of Mrs Miller, born 1980-01-01",
+            "Potassium of patient=p1 in the last 24h",
+            "Potassium before the surgery of patient=p1",
+            "Potassium of patient=p1 since 2026-12-20",
+            "Is patient=p1 male or female, and the potassium?",
+            "Family name and potassium of patient=p1",
+            "When is the next visit of patient=p1, and the potassium?",
+            "Is the potassium of patient=p1 higher than normal?",
+            "Potassium of Miller, born 1980-01-01 on 2026-12-20",
+            "ehr: potassium of patient=p1",
+        ] {
+            let mut io = app_ann();
+            let a = io.app(q);
+            assert!(io.asked.iter().any(|s| s == LABS), "{q}: {a:?}");
+        }
+    }
+
+    /// Points left open by the review of 2026-12-24.
+    #[test]
+    fn an_app_question_that_points_elsewhere_is_refused() {
+        for q in [
+            // A letter beside the id or the name, whatever stands between.
+            "mrn=777 - K",
+            "mrn=777 / K",
+            "mrn=777 \u{2013} K",
+            "mrn=777 & K",
+            "mrn=777 -K",
+            "mrn=777 K-",
+            "mrn=777 K'S",
+            "K - Miller, patient=45",
+            "K the Miller, patient=45",
+            "K the Miller, born 1980-01-01",
+            // A birth without a birth date that was read.
+            "patient=45, born today",
+            "patient=45, born may",
+            "patient=45, born",
+            "patient=45, birthday today",
+            "patient=45, date of birth may",
+            "patient=45, born today, born 1980-01-01",
+            "Miller, born 1980-01-01, born today",
+            // Somebody else.
+            "the woman in her room, patient=45",
+            "the woman in what is her room, patient=45",
+            "patient=45 and what is her room patient",
+            "the previous patients, patient=45",
+            "the previous patients' ward, patient=45",
+            "the last female patients, patient=45",
+            "her patients, patient=45",
+            "somebody like the patients, patient=45",
+            "the latest one, patient=45",
+            "patient=45 and the latest one",
+            "patient=45, the previous one",
+            "patient=45, the latest one before",
+            "patient=45, when was the patient born",
+            "patient=45, what is the birth date today",
+            "patient=45, what is the birth date for Stone",
+            "patient=45, the birth date",
+            "the patient in Miller's room, patient=45",
+            "a patient of patient=45's ward",
+            "the previous patient, patient=45",
+            "the last patient, patient=45",
+            "the previous female patient, patient=45",
+            "her patient, patient=45",
+            "the woman in HER Room, patient=45",
+            "the woman in MILLER'S room, patient=45",
+            "the Previous Patient, patient=45",
+            "patient=45, BORN Today",
+            // No clear span of time.
+            "patient=45, 72 hours",
+            "patient=45 and 46 hours",
+        ] {
+            let mut io = app_ann();
+            let a = io.app(&std::format!("Potassium of {q}"));
+            assert!(io.asked.is_empty() && io.prompts.is_empty(), "{q}");
+            assert!(a.answer.is_none() && a.notes.len() == 1, "{q}: {a:?}");
+        }
+        // The word alone could be a name: the results are not read.
+        for q in ["hours", "ago", "Mr Hours", "Mr ago, 2 weeks ago"] {
+            let mut io = app_ann();
+            let a = io.app(&std::format!("Potassium of {q}, patient=45"));
+            assert!(io.asked.len() <= 1 && a.patient.is_none(), "{q}: {a:?}");
+        }
+        for q in [
+            "What is the birth date of patient=p1, and the potassium?",
+            "Date of birth and potassium of Miller, date of birth: 1980-01-01",
+            "Which room is patient=p1 in, and the potassium?",
+            "Potassium and K of patient=p1",
+            "Previous potassium of patient=p1",
+            "Potassium of my patient, patient=p1",
+            // The birth date, the room or the latest value is asked for.
+            "patient=p1: potassium, and what is the birth date?",
+            "Show the potassium, and what is the date of birth for patient=p1?",
+            "Show the potassium, and what's the birthday of patient=p1?",
+            "Show the potassium, and when was patient=p1 born?",
+            "patient=p1: potassium, and when was she born?",
+            "What is her room, patient=p1, and potassium?",
+            "patient=p1: potassium, and what is her room?",
+            "Potassium of patient=p1, the latest one?",
+        ] {
+            let mut io = app_ann();
+            let a = io.app(q);
+            assert!(io.asked.iter().any(|s| s == LABS), "{q}: {a:?}");
+        }
+    }
+
+    #[test]
+    fn he_and_she_are_compared_with_the_record_of_an_app_question() {
+        for (sex, she, he) in [
+            ("  gender=female", true, false),
+            ("  gender=male", false, true),
+            ("  gender=other", false, false),
+            ("", false, false),
+        ] {
+            let line: &'static str =
+                std::format!("id=45  family=Miller  given=Ann  birth=1980-01-01{sex}").leak();
+            for (q, ok) in [
+                ("patient=45: what is her potassium?", she),
+                ("patient=45: does she have a potassium?", she),
+                ("patient=45: is the potassium hers?", she),
+                ("patient=45: what is his potassium?", he),
+                ("patient=45: what is HIS potassium?", he),
+                ("patient=45: what is Her potassium?", false),
+                ("patient=45: does he have a potassium?", he),
+                ("patient=45: the potassium for him?", he),
+                ("patient=45: what is their potassium?", true),
+                ("patient=45: what is his or her potassium?", true),
+            ] {
+                let mut io = app_ann();
+                io.found.insert(0, ("ehr Patient/45", vec![line], false));
+                let a = io.app(q);
+                assert_eq!(io.asked.len() > 1, ok, "{q} {line}: {a:?}");
+            }
+        }
+    }
+
+    /// Hours and weeks back are read, and like "the last 3 days" they get no
+    /// sentence: the newest value would pass for one of that time.
+    #[test]
+    fn an_app_question_may_say_hours_and_ago() {
+        let say = "The last potassium was 4.10 mmol/L.";
+        for (span, who) in [
+            ("over the last 72 hours", "patient=p1"),
+            ("in the last 24h", "patient=p1"),
+            ("in the last 24H", "patient=p1"),
+            ("in the last 72Hours", "patient=p1"),
+            ("in the last 24 HOURS", "patient=p1"),
+            ("in the last 3days", "patient=p1"),
+            ("2 weeks AGO", "patient=p1"),
+            ("2 weeks ago", "patient=p1"),
+            ("72 hours ago", "patient=p1"),
+            ("48h ago", "patient=p1"),
+            ("2 weeks ago", "Miller, born 1980-01-01"),
+            ("within 72 hours", "Miller, born 1980-01-01"),
+        ] {
+            let mut io = app_ann();
+            io.replies = if who.starts_with("patient") {
+                vec!["RESULTS", say]
+            } else {
+                vec!["Miller", "RESULTS", say]
+            };
+            let a = io.app(&std::format!("Potassium of {who}, {span}?"));
+            assert!(
+                a.patient.is_some() && a.records.contains(&K.into()),
+                "{a:?}"
+            );
+            assert!(a.answer.is_none(), "{span}: {a:?}");
+            assert!(
+                a.notes.iter().any(|n| n.contains("names a time")),
+                "{span}: {a:?}"
+            );
+            // The model reads the question as it was asked.
+            assert!(io.prompts.last().unwrap().contains(span), "{span}");
+        }
+        // The word is never offered as the name.
+        let mut io = app_ann();
+        io.replies = vec!["ago", "ago", "ago"];
+        let a = io.app("Potassium 2 weeks ago, born 1980-01-01");
+        assert!(io.asked.is_empty() && a.patient.is_none(), "{a:?}");
+    }
+
+    /// Orders and stays have times too: one from outside the time asked for
+    /// must not pass for the answer (review of 2026-12-24).
+    #[test]
+    fn orders_and_stays_of_another_time_are_no_answer_for_an_app() {
+        const ORDER: &str = "id=s1  status=active  Chest X-ray  authored=2026-01-05";
+        const STAY: &str = "id=e1  status=in-progress  class=IMP  location=Ward 3  from=2026-01-05";
+        let ask = |q: &str, kind: &'static str, say: &'static str| {
+            let mut io = app_ann();
+            io.replies = vec![kind, say];
+            for (step, line) in [
+                ("ehr ServiceRequest patient=p1", ORDER),
+                ("ehr Encounter patient=p1", STAY),
+            ] {
+                io.found.push((step, vec![line], false));
+            }
+            let a = io.app(q);
+            assert!(a.patient.is_some(), "{q}: {a:?}");
+            a
+        };
+        let order = "A Chest X-ray is ordered.";
+        let stay = "The patient is in Ward 3.";
+        for span in [
+            "in the last 72 hours",
+            "2 weeks ago",
+            "in the last 3 days",
+            "in the last 24h",
+            "this week",
+            "yesterday",
+            "in may",
+            "on 2026-12-20",
+            "since 2026-12-20",
+            "at admission",
+        ] {
+            // The model's sentence, and the device's own when that is dropped.
+            for say in [order, "x"] {
+                let q = std::format!("Which orders of patient=p1 {span}?");
+                let a = ask(&q, "ORDERS", say);
+                assert!(a.answer.is_none() && a.by.is_none(), "{q}: {a:?}");
+                assert!(a.records.contains(&ORDER.into()), "{q}: {a:?}");
+                assert!(a.notes.iter().any(|n| n.contains("names a time")), "{a:?}");
+            }
+            for say in [stay, "x"] {
+                for q in [
+                    std::format!("Where was patient=p1 {span}?"),
+                    std::format!("Was patient=p1 admitted {span}?"),
+                ] {
+                    let a = ask(&q, "STAYS", say);
+                    assert!(a.answer.is_none() && a.by.is_none(), "{q}: {a:?}");
+                    assert!(a.records.contains(&STAY.into()), "{q}: {a:?}");
+                }
+            }
+        }
+        // A result of the day named says nothing about an order of that day.
+        let mut io = app_ann();
+        io.replies = vec!["RESULTS ORDERS", order];
+        io.found
+            .push(("ehr ServiceRequest patient=p1", vec![ORDER], false));
+        let k = "id=o1  patient=Patient/p1  status=final  Potassium  value=4.10 mmol/L  time=2026-12-20T08:00:00Z";
+        io.found.insert(0, (LABS, vec![k], false));
+        let a = io.app("Potassium and orders of patient=p1 on 2026-12-20?");
+        assert_eq!(a.by, Some(By::Device), "{a:?}");
+        let told = a.answer.as_deref().unwrap();
+        assert!(told.contains("4.10") && !told.contains("X-ray"), "{told}");
+        // Without a time, and with the words of a stay itself.
+        for (q, kind, say) in [
+            ("Which orders of patient=p1?", "ORDERS", order),
+            ("Where is patient=p1?", "STAYS", stay),
+            ("When was patient=p1 admitted?", "STAYS", stay),
+            ("Is patient=p1 discharged?", "RESULTS", stay),
+            ("What was the admission of patient=p1?", "STAYS", stay),
+        ] {
+            assert_eq!(ask(q, kind, say).by, Some(By::Model), "{q}");
+            let a = ask(q, kind, "x");
+            assert_eq!(a.by, Some(By::Device), "{q}");
+            assert!(a.answer.as_deref().unwrap().contains("2026-01-05"), "{a:?}");
+        }
+    }
+
+    /// An app's question to a server with one result, one order, one stay.
+    fn of_all_kinds(q: &str, kind: &'static str, say: &'static str) -> Asked {
+        let mut io = app_ann();
+        io.replies = vec![kind, say];
+        for (step, line) in [
+            (
+                "ehr ServiceRequest patient=p1",
+                "id=s1  status=active  Chest X-ray  authored=2026-01-05",
+            ),
+            (
+                "ehr Encounter patient=p1",
+                "id=e1  status=in-progress  class=IMP  location=Ward 3  from=2026-01-05",
+            ),
+        ] {
+            io.found.push((step, vec![line], false));
+        }
+        io.app(q)
+    }
+
+    const SAY: [(&str, &str); 3] = [
+        ("RESULTS", "The last potassium was 4.10 mmol/L."),
+        ("ORDERS", "A Chest X-ray is ordered."),
+        ("STAYS", "The patient is in Ward 3."),
+    ];
+
+    /// "May" is the month unless it is clearly the verb.
+    #[test]
+    fn may_is_a_time_for_an_app_unless_it_is_the_verb() {
+        for span in [
+            "this may",
+            "from may",
+            "for may",
+            "of may",
+            "by may",
+            "since may",
+            "next may",
+            "last may",
+            "in may",
+            "until may",
+            "may",
+            "early may",
+            "in may, i ask",
+        ] {
+            for ((kind, say), what) in SAY.into_iter().zip([
+                "What was the potassium of patient=p1",
+                "Which orders of patient=p1",
+                "Where was patient=p1",
+            ]) {
+                for say in [say, "x"] {
+                    let q = std::format!("{what} {span}?");
+                    let a = of_all_kinds(&q, kind, say);
+                    assert!(a.answer.is_none() && a.by.is_none(), "{q}: {a:?}");
+                }
+            }
+        }
+        for (q, n) in [
+            ("may I see the potassium of patient=p1?", 0),
+            ("Potassium of patient=p1, may I see it?", 0),
+            ("The potassium of patient=p1 may be high?", 0),
+            ("Which orders of patient=p1 may be open?", 1),
+            ("Which orders of patient=p1 may I see?", 1),
+            ("may I know where patient=p1 is?", 2),
+        ] {
+            let a = of_all_kinds(q, SAY[n].0, SAY[n].1);
+            assert_eq!(a.by, Some(By::Model), "{q}: {a:?}");
+        }
+    }
+
+    /// A time without a date: the present order or stay is no answer to it.
+    #[test]
+    fn orders_and_stays_of_a_time_without_a_date_are_no_answer_for_an_app() {
+        for span in [
+            "during surgery",
+            "during the last visit",
+            "at the last visit",
+            "in the last stay",
+            "in the past",
+            "on the previous stay",
+            "at the first admission",
+            "before the operation",
+            "after surgery",
+            "when in surgery",
+            "at that time",
+            "last time",
+            "recently",
+            "lately",
+            "later",
+            "then",
+            "on the next visit",
+        ] {
+            for ((kind, say), what) in SAY[1..]
+                .iter()
+                .zip(["Which orders of patient=p1", "Where was patient=p1"])
+            {
+                for say in [say, "x"] {
+                    let q = std::format!("{what} {span}?");
+                    let a = of_all_kinds(&q, kind, say);
+                    assert!(a.answer.is_none() && a.by.is_none(), "{q}: {a:?}");
+                }
+            }
+        }
+        for (q, n) in [
+            ("Which orders of the last visit of patient=p1?", 1),
+            ("The previous orders of patient=p1?", 1),
+            ("The old orders of patient=p1?", 1),
+            ("The past stays of patient=p1?", 2),
+            ("The previous stay of patient=p1?", 2),
+            ("When is the next visit of patient=p1?", 2),
+            // A value is no answer to it either.
+            ("Where was patient=p1 during surgery?", 0),
+        ] {
+            let a = of_all_kinds(q, SAY[n].0, SAY[n].1);
+            assert!(a.answer.is_none() && a.by.is_none(), "{q}: {a:?}");
+        }
+        for (q, n) in [
+            ("When was patient=p1 admitted?", 2),
+            ("Is patient=p1 admitted?", 2),
+            ("Is patient=p1 admitted for surgery?", 2),
+            ("Tell me when patient=p1 was admitted", 2),
+            ("What time was patient=p1 admitted?", 2),
+            ("patient=p1: when was she admitted?", 2),
+            ("Which orders are open now for patient=p1?", 1),
+        ] {
+            let a = of_all_kinds(q, SAY[n].0, SAY[n].1);
+            assert_eq!(a.by, Some(By::Model), "{q}: {a:?}");
+        }
+    }
+
+    /// The newest value is no answer to it either; "recent" asks for it.
+    #[test]
+    fn a_value_of_a_time_without_a_date_is_no_answer_for_an_app() {
+        let say = SAY[0].1;
+        for q in [
+            "Potassium of patient=p1 during surgery?",
+            "Potassium of patient=p1 during the last visit?",
+            "Potassium of patient=p1 at the last visit?",
+            "Potassium of patient=p1 in the last stay?",
+            "Potassium of patient=p1 in the past?",
+            "Potassium of patient=p1 at that time?",
+            "Potassium of patient=p1 last time?",
+            "Potassium of patient=p1 when in surgery?",
+            "The last potassium of patient=p1 during surgery?",
+            "The past potassium of patient=p1?",
+            "The potassium of the last visit of patient=p1?",
+            "The older potassium of patient=p1?",
+            "What was the potassium of patient=p1 then?",
+            "Electrolytes of patient=p1 during surgery?",
+            "Results of the last visit of patient=p1?",
+        ] {
+            // The model's sentence, and the device's own when that is dropped.
+            for say in [say, "x", "The potassium was high."] {
+                let a = of_all_kinds(q, "RESULTS", say);
+                assert!(a.answer.is_none() && a.by.is_none(), "{q}: {a:?}");
+                assert!(a.records.contains(&K.into()), "{q}: {a:?}");
+                assert!(a.notes.iter().any(|n| n == NO_RESULT), "{q}: {a:?}");
+            }
+        }
+        for q in [
+            "Potassium of patient=p1?",
+            "The last potassium of patient=p1?",
+            "The latest potassium of patient=p1?",
+            "The newest potassium of patient=p1?",
+            "The recent potassium of patient=p1?",
+            "The most recent potassium of patient=p1?",
+            "What was the potassium of patient=p1 recently?",
+            "What was the potassium of patient=p1 lately?",
+            "Potassium of patient=p1, the latest one?",
+            "When was the potassium of patient=p1 measured?",
+            "What time was the potassium of patient=p1 measured?",
+        ] {
+            for (say, by) in [(say, By::Model), ("x", By::Device)] {
+                let a = of_all_kinds(q, "RESULTS", say);
+                assert_eq!(a.by, Some(by), "{q}: {a:?}");
+                assert!(a.answer.as_deref().unwrap().contains("4.10"), "{q}: {a:?}");
+            }
+        }
+        // Named by no result: the model's sentence names it.
+        for q in [
+            "The recent results of patient=p1?",
+            "Recent labs of patient=p1?",
+            "The latest results of patient=p1?",
+        ] {
+            assert_eq!(of_all_kinds(q, "RESULTS", say).by, Some(By::Model), "{q}");
+        }
+        for (q, n) in [
+            ("The recent orders of patient=p1?", 1),
+            ("The recent chest x-ray of patient=p1?", 1),
+            ("Which ward and labs of patient=p1 recently?", 2),
+        ] {
+            let a = of_all_kinds(q, SAY[n].0, SAY[n].1);
+            assert!(a.answer.is_none(), "{q}: {a:?}");
+        }
+    }
+
+    /// An app's question about these records.
+    fn of_records(q: &str, kind: &'static str, say: &'static str, lines: &[&'static str]) -> Asked {
+        let mut io = app_ann();
+        io.replies = vec![kind, say];
+        for (step, sign) in [
+            (LABS, "value="),
+            ("ehr ServiceRequest patient=p1", "id=s"),
+            ("ehr Encounter patient=p1", "id=e"),
+        ] {
+            let l = lines.iter().copied().filter(|l| l.contains(sign)).collect();
+            io.found.insert(0, (step, l, false));
+        }
+        io.app(q)
+    }
+
+    /// Whatever the question meant, the reader sees of when the answer is.
+    #[test]
+    fn an_answer_for_an_app_carries_the_time_of_its_record() {
+        const NEW: &str =
+            "id=o1  status=final  Potassium  value=4.10 mmol/L  time=2026-12-20T08:00:00Z";
+        const OLD: &str =
+            "id=o2  status=final  Potassium  value=5.30 mmol/L  time=2026-12-18T07:00:00Z";
+        const NA: &str = "id=o3  status=final  Sodium  value=139 mmol/L  time=2026-12-19";
+        const NA_SAME: &str =
+            "id=o3  status=final  Sodium  value=139 mmol/L  time=2026-12-20T08:00:00Z";
+        const ODD: &str = "id=o1  status=final  Potassium  value=4.10 mmol/L  time=today, as said";
+        const XRAY: &str = "id=s1  status=active  Chest X-ray  authored=2026-01-05T09:30:00+01:00";
+        const MRI: &str = "id=s2  status=active  MRI head  authored=2026-01-07";
+        const BARE: &str = "id=s1  status=active  Chest X-ray";
+        const STAY: &str = "id=e1  status=in-progress  class=IMP  location=Ward 3  from=2026-01-05";
+        const PAST: &str =
+            "id=e2  status=finished  class=IMP  location=Ward 9  from=2025-03-01  to=2025-03-04";
+        const NOWHEN: &str = "id=e1  status=in-progress  class=IMP  location=Ward 3";
+        let k = "What is the potassium of patient=p1?";
+        let o = "Which orders of patient=p1?";
+        let w = "Where is patient=p1?";
+        let last = "The last potassium was 4.10 mmol/L.";
+        let ward = "The patient is in Ward 3.";
+        for (q, kind, say, lines, end) in [
+            (k, "RESULTS", last, &[NEW, OLD][..], " (record of 2026-12-20 08:00 UTC)"),
+            (k, "RESULTS", last, &[OLD, NEW], " (record of 2026-12-20 08:00 UTC)"),
+            (
+                "Potassium of patient=p1 on 2026-12-18?",
+                "RESULTS",
+                "The potassium was 5.30 mmol/L.",
+                &[NEW, OLD],
+                " (record of 2026-12-18 07:00 UTC)",
+            ),
+            (
+                "Potassium and sodium of patient=p1?",
+                "RESULTS",
+                "The potassium is 4.10 mmol/L and the sodium is 139 mmol/L.",
+                &[NEW, OLD, NA],
+                " (\"Potassium\": record of 2026-12-20 08:00 UTC; \"Sodium\": record of 2026-12-19)",
+            ),
+            (
+                "Potassium and sodium of patient=p1?",
+                "RESULTS",
+                "The potassium is 4.10 mmol/L and the sodium is 139 mmol/L.",
+                &[NEW, NA_SAME],
+                " (record of 2026-12-20 08:00 UTC)",
+            ),
+            (k, "RESULTS", last, &[K], " (the record has no time)"),
+            (
+                o,
+                "ORDERS",
+                "A Chest X-ray is ordered.",
+                &[XRAY, MRI],
+                " (record of 2026-01-05 09:30 +01:00)",
+            ),
+            (
+                o,
+                "ORDERS",
+                "A Chest X-ray and an MRI head are ordered.",
+                &[XRAY, MRI],
+                " (\"Chest X-ray\": record of 2026-01-05 09:30 +01:00; \"MRI head\": record of 2026-01-07)",
+            ),
+            (o, "ORDERS", "A Chest X-ray is ordered.", &[BARE], " (the record has no time)"),
+            (w, "STAYS", ward, &[STAY, PAST], " (record of 2026-01-05)"),
+            (w, "STAYS", ward, &[NOWHEN], " (the record has no time)"),
+        ] {
+            let a = of_records(q, kind, say, lines);
+            assert_eq!(a.by, Some(By::Model), "{q}: {a:?}");
+            assert_eq!(a.answer.as_deref(), Some(&*std::format!("{say}{end}")), "{q}");
+        }
+        // The figures of a time are no values: 20 is not told by a "2026-12-20".
+        let a = of_records(
+            k,
+            "RESULTS",
+            last,
+            &[
+                NEW,
+                "id=o4  status=final  Potassium  value=20 mmol/L  time=2026-12-01",
+            ],
+        );
+        assert!(!a.notes.join(" ").contains("\"20 mmol/L\" is of"), "{a:?}");
+        // The device's own sentence has it, and has it once.
+        for (q, kind, lines, day) in [
+            (k, "RESULTS", &[NEW, OLD][..], "2026-12-20 08:00"),
+            (k, "RESULTS", &[K], "(no time given)"),
+            (o, "ORDERS", &[XRAY], "2026-01-05 09:30"),
+            (o, "ORDERS", &[BARE], "(the record has no time)"),
+            (w, "STAYS", &[STAY], "2026-01-05"),
+            (w, "STAYS", &[NOWHEN], "(the record has no time)"),
+        ] {
+            let a = of_records(q, kind, "x", lines);
+            assert_eq!(a.by, Some(By::Device), "{q}: {a:?}");
+            let told = a.answer.as_deref().unwrap();
+            assert_eq!(told.matches(day).count(), 1, "{q}: {told}");
+            assert!(!told.contains("record of"), "{q}: {told}");
+        }
+        // A time that is none is not passed on, and not hidden.
+        let a = of_records(k, "RESULTS", last, &[ODD]);
+        assert!(
+            a.answer.is_none() && !a.notes.join(" ").contains("(record of"),
+            "{a:?}"
+        );
+        // The patient's own record.
+        let a = of_records(
+            "How old is patient=p1?",
+            "PERSON",
+            "She was born 1980-01-01.",
+            &[],
+        );
+        assert!(
+            a.answer
+                .as_deref()
+                .unwrap()
+                .ends_with(". (the record has no time)"),
+            "{a:?}"
+        );
+    }
+
+    /// Text and times are whole, or there is no answer.
+    #[test]
+    fn an_answer_that_does_not_fit_is_none() {
+        let long = "x".repeat(ANSWER_LEN - 10);
+        assert_eq!(
+            with_times("Short.", &[K]).as_deref(),
+            Some("Short. (the record has no time)")
+        );
+        assert_eq!(with_times(&long, &[K]), None);
+    }
+
+    /// The end of an answer is the device's.  An order can be named like it
+    /// by the server, and the model copies the name.
+    #[test]
+    fn a_sentence_that_holds_the_device_text_is_none() {
+        for t in [
+            "A Chest X-ray (record of 2026-12-24) is ordered.",
+            "A Chest X-ray (Record  of 2026-12-24) is ordered.",
+            "A Chest X-ray, records of 2026-12-24, is ordered.",
+            "A scan is ordered (the record has no time).",
+            "A scan is ordered, THE RECORD HAS\u{a0}NO TIME.",
+            "A scan is ordered (record\tof 2026-12-24).",
+        ] {
+            assert_eq!(with_times(t, &[K]), None, "{t}");
+        }
+        assert!(with_times("The potassium on record is 4.10 mmol/L.", &[K]).is_some());
+        let a = of_records(
+            "Which orders of patient=p1?",
+            "ORDERS",
+            "A MRI (record of 2026-12-24) is ordered.",
+            &["id=s1  status=active  MRI (record of 2026-12-24)  authored=2019-01-05"],
+        );
+        assert!(a.by != Some(By::Model), "{a:?}");
+    }
+
+    /// The device passes on a day and a clock time there are, or none.
+    #[test]
+    fn a_time_there_is_not_is_no_time_of_a_record() {
+        let of = |t: &str| time_of(&alloc::format!("K  value=4  time={t}"));
+        for (t, told) in [
+            ("2026-12-20", "2026-12-20"),
+            ("2024-02-29", "2024-02-29"),
+            ("2026-12-20T08:00:00Z", "2026-12-20 08:00 UTC"),
+            ("2026-12-20T23:59:59.123+01:00", "2026-12-20 23:59 +01:00"),
+            ("2026-12-20T08:00:00-05:00", "2026-12-20 08:00 -05:00"),
+            ("2026-12-20 08:00", "2026-12-20 08:00"),
+            // FHIR allows both.
+            ("2026-12", "2026-12"),
+            ("2026", "2026"),
+        ] {
+            assert_eq!(of(t).as_deref(), Some(told), "{t}");
+        }
+        for t in [
+            "2026-13-20",
+            "2026-02-30",
+            "2026-00-10",
+            "0026-12-20",
+            "9999-12-20",
+            "2026-12-20T24:10:00Z",
+            "2026-12-20T08:61:00Z",
+            "2026-12-20T08:00:99Z",
+            "2026-12-20T08:00:00+99:00",
+            "2026-12-20T08:00:00CUT",
+            "2026-12-20 08:00 08:00",
+            "2026-12T08:00:00Z",
+            "2026-13",
+            "2026-",
+            "2026-+1-05",
+            "202",
+            "12",
+            "4.10",
+            "08:00",
+            "2026-12-20 ",
+            "2026-12-20 -",
+            "20261220",
+            "\u{e9}\u{e9}26",
+            "",
+        ] {
+            assert_eq!(of(t), None, "{t}");
+        }
+        assert_eq!(time_of("K  value=4").as_deref(), Some(""));
+    }
+
+    /// What the clean-up review found between the words of time.
+    #[test]
+    fn an_app_question_with_time_of_or_when_needs_the_moment_asked_for() {
+        let asked = [
+            ("What was the potassium of patient=p1", 0),
+            ("Which orders of patient=p1", 1),
+            ("Where was patient=p1", 2),
+        ];
+        for (what, n) in asked {
+            for span in [
+                "at the time of the CT",
+                "at the time of the biopsy",
+                "at the time of the MRI",
+                "at the time of the problem",
+                "the time of the biopsy",
+                ", when she was worse",
+                "when it was critical",
+            ] {
+                for say in [SAY[n].1, "x"] {
+                    let q = std::format!("{what} {span}?");
+                    let a = of_all_kinds(&q, SAY[n].0, say);
+                    assert!(a.answer.is_none(), "{q}: {a:?}");
+                }
+            }
+        }
+        for say in [SAY[0].1, "x"] {
+            for q in [
+                "When it was critical, what was the potassium of patient=p1?",
+                "When she was worse, what was the potassium of patient=p1?",
+                "Show me when she was worse the potassium of patient=p1",
+            ] {
+                let a = of_all_kinds(q, "RESULTS", say);
+                assert!(a.answer.is_none(), "{q}: {a:?}");
+            }
+            for q in [
+                "What is the time of the last potassium of patient=p1?",
+                "What was the date and time of the potassium of patient=p1?",
+                "When was the potassium of patient=p1 measured?",
+                "Tell me when the potassium of patient=p1 was measured",
+                "Potassium of patient=p1 at this time?",
+                "Potassium of patient=p1 in this stay?",
+                "Potassium of patient=p1 with date and time?",
+                "Date and time and value of the potassium of patient=p1?",
+            ] {
+                let a = of_all_kinds(q, "RESULTS", say);
+                assert!(a.answer.is_some(), "{q}: {a:?}");
+            }
+        }
+        for (q, n) in [
+            ("What is the time of admission of patient=p1?", 2),
+            ("Which orders of patient=p1 with date and time?", 1),
+            ("Which orders of patient=p1 at this time?", 1),
+            ("Which orders of patient=p1 in this stay?", 1),
+            ("Where is patient=p1 at this time?", 2),
+            ("Where is patient=p1 in this stay?", 2),
+        ] {
+            for say in [SAY[n].1, "x"] {
+                let a = of_all_kinds(q, SAY[n].0, say);
+                assert!(a.answer.is_some(), "{q}: {a:?}");
+            }
+        }
+    }
+
+    /// The newest value may be another one than the highest.
+    #[test]
+    fn an_app_question_for_the_highest_value_gets_the_records_only() {
+        for q in [
+            "The highest potassium of patient=p1?",
+            "The lowest potassium of patient=p1?",
+            "What is the maximum potassium of patient=p1?",
+            "What is the minimum potassium of patient=p1?",
+            "Maximum potassium of patient=p1?",
+            "Highest potassium of patient=p1 on 2026-12-20?",
+        ] {
+            for say in ["The highest potassium was 4.10 mmol/L.", SAY[0].1, "x"] {
+                let a = of_all_kinds(q, "RESULTS", say);
+                assert!(
+                    a.answer.is_none() && a.records.contains(&K.into()),
+                    "{q}: {a:?}"
+                );
+                let notes = a.notes.join("\n");
+                assert!(notes.contains(NOT_RANKED), "{q}: {notes}");
+                assert!(!notes.contains("names a time"), "{q}: {notes}");
+            }
+        }
+        // Still names.
+        for q in [
+            "Potassium of Mr Maximum, patient=p1",
+            "Potassium of Maximum, patient=p1",
+        ] {
+            assert!(
+                of_all_kinds(q, "RESULTS", SAY[0].1).patient.is_none(),
+                "{q}"
+            );
+        }
+    }
+
+    /// The order may well be of the day asked for: it is among the records.
+    #[test]
+    fn the_note_says_that_orders_and_stays_are_not_compared_with_a_time() {
+        for (q, n) in [
+            ("Which orders of patient=p1 on 2026-01-05?", 1),
+            ("Which orders of patient=p1 during surgery?", 1),
+            ("Where was patient=p1 on 2026-01-05?", 2),
+            ("Where was patient=p1 in the past?", 2),
+        ] {
+            let a = of_all_kinds(q, SAY[n].0, SAY[n].1);
+            assert!(a.answer.is_none() && a.records.len() >= 2, "{q}: {a:?}");
+            let notes = a.notes.join("\n");
+            assert!(notes.contains(NOT_COMPARED), "{q}: {notes}");
+            for wrong in ["has no result for", "did not match"] {
+                assert!(!notes.contains(wrong), "{q}: {notes}");
+            }
+        }
+        // About a value the old note is right.
+        let a = of_all_kinds(
+            "Potassium of patient=p1 on 2026-01-05?",
+            "RESULTS",
+            SAY[0].1,
+        );
+        let notes = a.notes.join("\n");
+        assert!(notes.contains("has no result for") && !notes.contains(NOT_COMPARED));
+    }
+
+    /// A fragment that contradicts the record, at every place of a good
+    /// question: the results are never read.
+    #[test]
+    fn no_place_in_an_app_question_hides_another_patient() {
+        const BAD: [&str; 64] = [
+            "he",
+            "his",
+            "him",
+            "born today",
+            "born may",
+            "in her room",
+            "previous patient",
+            "46 hours",
+            "patient=46",
+            "patient = 46",
+            "patient =46",
+            "patient 46",
+            "and 46",
+            "46",
+            "id 46",
+            "mrn=778",
+            "MRN:778",
+            "MRN: 778",
+            "mrn 778",
+            "pid=778",
+            "patient_id=778",
+            "name=Stone",
+            "name:Stone",
+            "family=Stone",
+            "Stone",
+            "stone",
+            "Mr White",
+            "born=1950-02-02",
+            "dob=1950-02-02",
+            "dob:1950-02-02",
+            "born 1950-02-02",
+            "born 02.02.1950",
+            "1950-02-02",
+            "bed 4",
+            "#46",
+            "\"patient=46\"",
+            "\u{201c}patient=46\u{201d}",
+            "patient\u{a0}46",
+            "\u{ff14}\u{ff16}",
+            "p2",
+            "B",
+            "D",
+            "B.",
+            "D.",
+            "K.",
+            "I",
+            "I.",
+            "E",
+            "not",
+            "other",
+            "another",
+            "next to",
+            "family",
+            "Given",
+            "doctor",
+            "45 years old",
+            "45-year-old",
+            "72y",
+            "and 46h",
+            "to 12345678",
+            "12345678",
+            "male",
+            "man",
+            "Mr",
+        ];
+        for good in [
+            "Last potassium of patient=p1?",
+            "What was the potassium of Miller, mrn=777, on 2026-12-20?",
+            "Is the potassium of patient=p1, who is female, normal?",
+            "Potassium and vitamin B12 of Ann Miller, born 1980-01-01, please",
+            "Potassium of patient=p1 born=1980-01-01 over the last 3 days",
+            "Potassium of patient=p1, the latest one?",
+            "What is her room, patient=p1, and potassium?",
+            "Show the potassium, and what is the date of birth for patient=p1?",
+            "Show the potassium, and when was patient=p1 born?",
+        ] {
+            let mut io = app_ann();
+            let a = io.app(good);
+            assert!(io.asked.iter().any(|s| s == LABS), "{good}: {a:?}");
+            let w: Vec<&str> = good.split(' ').collect();
+            for bad in BAD {
+                for at in 0..=w.len() {
+                    let after = at.checked_sub(1).map_or("", |k| w[k]);
+                    // "vitamin D", and "Given" as the first word, are English.
+                    if (after == "vitamin" && matches!(bad, "B" | "D"))
+                        || (at == 0 && bad == "Given")
+                        // "Last 46 hours" is a time.
+                        || (bad == "46 hours" && matches!(after, "Last" | "last" | "over"))
+                    {
+                        continue;
+                    }
+                    let q = [&w[..at], &[bad], &w[at..]].concat().join(" ");
+                    let mut io = app_ann();
+                    let a = io.app(&q);
+                    assert!(
+                        !io.asked.iter().any(|s| s.contains("Observation")),
+                        "{q}: {a:?}"
+                    );
+                    assert!(a.answer.is_none() && a.patient.is_none(), "{q}: {a:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_turn_stays_at_its_server() {
+        let mut io = ann(&["Miller"]);
+        // `mpi` is another server the device knows; here it is only a word.
+        io.app("mpi: potassium of patient=p1");
+        assert!(!io.asked.is_empty());
+        assert!(io.asked.iter().all(|a| a.starts_with("ehr ")));
     }
 
     #[test]
@@ -3964,6 +6657,18 @@ mod tests {
         ] {
             let (a, s) = asked(q);
             assert!(a.is_empty() && s.contains("born 1980-01-31"), "{q}");
+        }
+    }
+
+    /// What an app or the agent may not ask ("job id=5"), a clinician may as
+    /// before: the record is read on the screen (2026-12-24).
+    #[test]
+    fn a_session_still_takes_every_typed_id() {
+        for q in ["potassium of job id=5", "labs of the device with id 5"] {
+            let mut io = ann(&[]);
+            io.ask(q, None);
+            assert_eq!(io.asked, ["ehr Patient/5"], "{q}");
+            assert!(refusal_alone(q, &servers()[0]).is_some(), "{q}");
         }
     }
 

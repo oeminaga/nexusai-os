@@ -10,11 +10,12 @@
 //! - Comprehensive audit logging for all transmissions
 
 use alloc::vec::Vec;
-use core::fmt;
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG};
 use crate::kernel::crypto;
 use zeroize::Zeroize;
+
+pub use super::webhook_registry::*;
 
 // ─── Content format ────────────────────────────────────────────────────────────
 
@@ -48,100 +49,11 @@ impl ContentFormat {
 const WEBHOOK_SIGNING_KEY_LABEL: &[u8] = b"nexusai-webhook-signing-v1";
 const WEBHOOK_PAYLOAD_KEY_LABEL: &[u8] = b"nexusai-webhook-payload-v1";
 
-/// Maximum number of registered webhook endpoints.
-pub const MAX_WEBHOOKS: usize = 16;
-
-/// Maximum webhook URL length.
-pub const MAX_URL_LEN: usize = 512;
-
 /// Maximum webhook payload size (10 MB).
 pub const MAX_PAYLOAD_SIZE: usize = 10 * 1024 * 1024;
 
-/// Maximum retry attempts before permanent failure.
-pub const MAX_RETRIES: usize = 5;
-
 /// Initial retry delay (milliseconds).
 pub const INITIAL_RETRY_DELAY_MS: u32 = 1000;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WebhookError {
-    InvalidUrl,
-    InvalidPayload,
-    TlsNotSupported,
-    TlsVersionMismatch,
-    EncryptionFailed,
-    SigningFailed,
-    HttpError,
-    Timeout,
-    RetryExhausted,
-    InvalidHostname,
-    CertificateInvalid,
-    ConnectionFailed,
-    /// Outbound destination blocked by `net_policy::NET_POLICY` (UCF NET-001).
-    PolicyDenied,
-}
-
-impl fmt::Display for WebhookError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Self::InvalidUrl => write!(f, "Invalid webhook URL"),
-            Self::InvalidPayload => write!(f, "Invalid payload"),
-            Self::TlsNotSupported => write!(f, "TLS required but not available"),
-            Self::TlsVersionMismatch => write!(f, "TLS version mismatch (require 1.3)"),
-            Self::EncryptionFailed => write!(f, "Payload encryption failed"),
-            Self::SigningFailed => write!(f, "HMAC signing failed"),
-            Self::HttpError => write!(f, "HTTP request failed"),
-            Self::Timeout => write!(f, "Connection timeout"),
-            Self::RetryExhausted => write!(f, "Max retries exceeded"),
-            Self::InvalidHostname => write!(f, "Invalid hostname"),
-            Self::CertificateInvalid => write!(f, "TLS certificate invalid"),
-            Self::ConnectionFailed => write!(f, "Connection failed"),
-            Self::PolicyDenied => write!(f, "Outbound denied by net policy"),
-        }
-    }
-}
-
-/// Webhook encryption mode.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum EncryptionMode {
-    None = 0,      // No encryption (HIPAA: only for development)
-    AesGcm256 = 1, // AES-256-GCM encryption
-}
-
-impl EncryptionMode {
-    pub fn from_u32(v: u32) -> Self {
-        match v {
-            1 => Self::AesGcm256,
-            _ => Self::None,
-        }
-    }
-}
-
-/// HTTP method for webhook delivery.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum HttpMethod {
-    Post = 0,
-    Put = 1,
-    Patch = 2,
-}
-
-impl HttpMethod {
-    pub fn from_u32(v: u32) -> Self {
-        match v {
-            1 => Self::Put,
-            2 => Self::Patch,
-            _ => Self::Post,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Post => "POST",
-            Self::Put => "PUT",
-            Self::Patch => "PATCH",
-        }
-    }
-}
 
 /// HTTP status code for webhook delivery result.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,71 +87,6 @@ impl HttpStatus {
 
     pub fn is_success(self) -> bool {
         matches!(self, Self::Ok | Self::Created | Self::Accepted)
-    }
-}
-
-/// Webhook endpoint configuration.
-#[derive(Clone)]
-pub struct WebhookEndpoint {
-    pub id: u32,                    // Unique endpoint ID
-    pub url: [u8; MAX_URL_LEN],     // HTTPS URL
-    pub url_len: usize,             // Actual URL length
-    pub encryption: EncryptionMode, // Payload encryption: None or AES-GCM
-    pub method: HttpMethod,         // HTTP method: POST/PUT/PATCH
-    pub active: bool,               // Enable/disable delivery
-    pub tls_verify_cert: bool,      // Verify TLS certificate
-    pub max_retries: u32,           // Max retry attempts (default: 5)
-    pub timeout_secs: u32,          // Connection timeout (default: 30s)
-    pub created_at: u32,            // Creation timestamp
-}
-
-impl WebhookEndpoint {
-    /// Create new webhook endpoint.
-    pub fn new(id: u32, url: &[u8]) -> Result<Self, WebhookError> {
-        if url.is_empty() || url.len() > MAX_URL_LEN {
-            return Err(WebhookError::InvalidUrl);
-        }
-
-        // Require HTTPS scheme.
-        if !url.starts_with(b"https://") {
-            return Err(WebhookError::TlsNotSupported);
-        }
-
-        // Reject CR, LF, and NUL bytes — they enable HTTP header injection attacks.
-        if url.iter().any(|&b| b == b'\r' || b == b'\n' || b == 0) {
-            return Err(WebhookError::InvalidHostname);
-        }
-
-        // Require a non-empty hostname after the scheme.
-        let host_start = b"https://".len();
-        let host_end = url[host_start..]
-            .iter()
-            .position(|&b| b == b'/' || b == b':' || b == b'?')
-            .map_or(url.len(), |p| host_start + p);
-        if host_end <= host_start {
-            return Err(WebhookError::InvalidHostname);
-        }
-
-        let mut url_arr = [0u8; MAX_URL_LEN];
-        url_arr[..url.len()].copy_from_slice(url);
-
-        Ok(Self {
-            id,
-            url: url_arr,
-            url_len: url.len(),
-            encryption: EncryptionMode::AesGcm256, // Default: encrypt payloads
-            method: HttpMethod::Post,
-            active: true,
-            tls_verify_cert: true,
-            max_retries: MAX_RETRIES as u32,
-            timeout_secs: 30,
-            created_at: 0, // Kernel sets this
-        })
-    }
-
-    /// Get URL as string slice.
-    pub fn url_str(&self) -> &str {
-        core::str::from_utf8(&self.url[..self.url_len]).unwrap_or("")
     }
 }
 
@@ -301,85 +148,6 @@ pub struct WebhookResult {
     pub retry_count: u32, // Retries before success
     pub latency_ms: u32,  // Delivery time (ms)
     pub timestamp: u32,   // Delivery attempt time
-}
-
-/// Webhook delivery manager (registry and delivery logic).
-pub struct WebhookManager {
-    pub endpoints: [Option<WebhookEndpoint>; MAX_WEBHOOKS],
-    pub endpoint_count: usize,
-}
-
-impl WebhookManager {
-    /// Create new webhook manager.
-    pub const fn new() -> Self {
-        Self {
-            endpoints: [
-                None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-                None, None,
-            ],
-            endpoint_count: 0,
-        }
-    }
-
-    /// Register webhook endpoint.
-    pub fn register(&mut self, id: u32, url: &[u8]) -> Result<u32, WebhookError> {
-        if self.endpoint_count >= MAX_WEBHOOKS {
-            return Err(WebhookError::InvalidUrl); // No space
-        }
-
-        let endpoint = WebhookEndpoint::new(id, url)?;
-
-        // Find first empty slot
-        for slot in &mut self.endpoints[..] {
-            if slot.is_none() {
-                *slot = Some(endpoint);
-                self.endpoint_count += 1;
-                return Ok(id);
-            }
-        }
-
-        Err(WebhookError::InvalidUrl)
-    }
-
-    /// Unregister webhook endpoint.
-    pub fn unregister(&mut self, id: u32) -> Result<(), WebhookError> {
-        for slot in &mut self.endpoints[..] {
-            if let Some(ep) = slot {
-                if ep.id == id {
-                    *slot = None;
-                    self.endpoint_count = self.endpoint_count.saturating_sub(1);
-                    return Ok(());
-                }
-            }
-        }
-
-        Err(WebhookError::InvalidUrl)
-    }
-
-    /// Get endpoint by ID.
-    pub fn get_endpoint(&self, id: u32) -> Option<&WebhookEndpoint> {
-        self.endpoints.iter().find_map(|slot| {
-            if let Some(ep) = slot {
-                if ep.id == id {
-                    return Some(ep);
-                }
-            }
-            None
-        })
-    }
-
-    /// List all active endpoints.
-    pub fn list_endpoints(&self) -> [Option<u32>; MAX_WEBHOOKS] {
-        let mut result = [None; MAX_WEBHOOKS];
-        for (i, slot) in self.endpoints.iter().enumerate() {
-            if let Some(ep) = slot {
-                if ep.active {
-                    result[i] = Some(ep.id);
-                }
-            }
-        }
-        result
-    }
 }
 
 /// Global webhook manager (statically allocated).

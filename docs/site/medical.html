@@ -178,10 +178,28 @@ patients, more = hl7.remote_patients("mpi", family="SMITH")</code></pre>
 <li><strong>Checked answers:</strong> a sentence from the model appears only if it passes the device&rsquo;s checks against the records. Otherwise the device writes one itself where it can, marked <code>device:</code>.</li>
 <li><strong>Reference ranges:</strong> the laboratory&rsquo;s own, or a general adult range with its source. A clinician has not reviewed the general ranges yet.</li>
 <li><strong>Private:</strong> only a model on the device is used, it looks up only the people you name, and questions and answers are not stored.</li>
-<li><strong>Controlled access:</strong> an administrator adds each server and turns free-text requests on. A clinician then signs in and opens a session of up to an hour. The agent of ordinary chat has no access.</li>
+<li><strong>Controlled access:</strong> an administrator adds each server and turns free-text requests on. A clinician then signs in and opens a session of up to an hour with <code>medical remote session start 15</code>.</li>
 </ul>
 <p>Looking up is read-only and off by default. An answer that contains another patient is refused whole, and every request leaves an audit row without names or values. The connection uses TLS 1.3 and the SMART Backend Services sign-in for FHIR, or mutual TLS for HL7 v2. It offers the post-quantum key exchange first and accepts classical certificates and key exchange, because most hospital servers have nothing else. Servers that offer only TLS 1.2, or accept only client certificates they issued themselves, do not work yet.</p>
 <p>Tested on the host and in QEMU against test servers from the repository, not yet against a hospital system or on a board. <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/medical-remote.md">How to set up a server</a></p>
+<h3 id="app-access">Ask and send from your app</h3>
+<p>Your Python app can put a question about a patient to the hospital&rsquo;s records, and send a device&rsquo;s readings back to the patient&rsquo;s record:</p>
+<pre><code>import records, results
+r = records.ask("Last potassium of Miller, patient=p1, born 1980-01-31?", server="ehr")
+show(r.answer, r.records, r.notes)      # show() is your app&rsquo;s own window
+
+d = results.offered("ehr-main")[0]      # the first connected device; the list can be empty
+out = results.send("ehr-main", patient="p1", family="Miller", birth="1980-01-31",
+                   device=d.device, readings=[x.n for x in d.readings])
+# out.outcome: "accepted", "refused", "not-sent" or
+# "unknown" (may have arrived: do not send again)</code></pre>
+<ul>
+<li><strong>You sign the app, the hospital allows it.</strong> An administrator approves each app for one server: <code>medical app allow ward-round ask server=ehr --by &hellip;</code>. Whoever can use the app can then ask, without a sign-in. A changed app needs a new approval, and one command takes it back.</li>
+<li><strong>A clinician confirms each send</strong> on the device&rsquo;s own panel, with patient and values in view. Your app gets the outcome, never the password.</li>
+<li><strong>Sending on its own</strong> is a separate approval, <code>send-unattended</code>. The message then marks the values as not checked by a person, and your app answers for who wears the sensor.</li>
+<li><strong>The agent can do the same</strong> once it is approved, for requests typed at the device: &ldquo;Send the readings of patient p1, Miller, born 1980-01-31, from Oximeter-4 to ehr-main&rdquo;.</li>
+</ul>
+<p>Experimental. Asking needs an image built with <code>MEDICAL_REMOTE=1</code>; sending is not in any board image yet. Tested in QEMU with test servers, made-up patients and scripted model replies, not on a board or with a real EHR. <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/app-medical-access.md">Guide: sign, approve and run</a> &middot; <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/nxtools/ward-round/main.py">Example app</a></p>
 <h3 id="try-hospital">Try the look-ups on a board</h3>
 <p>You need an Orange Pi 5B or 5 Plus, a microSD card, a USB serial adapter and a Mac or Linux computer on the same network. The computer plays the hospital, with made-up patients. Allow about an hour, plus the time to build the image.</p>
 <ol class="steps">
@@ -197,7 +215,7 @@ make flash BOARD=orangepi-5-plus DEV=1 MEDICAL_REMOTE=1 LAB_NO_MFA=1</code></pre
 <h3 id="send-results">Send results to an EHR</h3>
 <p>A clinician can send readings from an IEEE 11073 device to the hospital&rsquo;s EHR with <code>medical send</code>. This is experimental: off by default, not in the ready-made images, and tested in QEMU against test servers only.</p>
 <ul>
-<li><strong>A person releases every set.</strong> The clinician picks the patient, the device and the readings, checks them together and types <code>yes</code>. Apps and the agent cannot send, and nothing is sent or retried automatically.</li>
+<li><strong>The clinician releases the set.</strong> They pick the patient, the device and the readings, check them together and type <code>yes</code>. Nothing is retried automatically. Apps and the agent need <a href="#app-access">an approval of their own</a>.</li>
 <li><strong>The patient is confirmed first</strong> by the FHIR server itself, or for HL7 the admission list or the hospital&rsquo;s patient query. Only readings received in the last 15 minutes are offered.</li>
 <li><strong>The console says what happened:</strong> accepted, refused or not known. An unconfirmed send is brought up again until a restart clears it; after that, check the EHR.</li>
 <li><strong>Test mode comes first.</strong> Production mode stays closed until a clinical reviewer has signed the table of measurement codes; an HL7 destination also needs the hospital&rsquo;s patient query.</li>

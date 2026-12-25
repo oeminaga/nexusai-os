@@ -187,7 +187,7 @@ class SshClient:
         except OSError as error:
             raise NxdevError(f"could not start ssh: {error}") from error
 
-    def sftp(self, commands: list[str]) -> None:
+    def sftp(self, commands: list[str]) -> ProcessResult:
         batch = ("\n".join(commands) + "\n").encode("utf-8")
         result = self._run(
             [
@@ -202,6 +202,7 @@ class SshClient:
         if result.returncode != 0:
             self._print_result(result)
             raise NxdevError(f"SFTP transfer failed (exit {result.returncode})")
+        return result
 
 
 def validate_command(command: str) -> None:
@@ -385,6 +386,81 @@ def wasm_plan(name: str, module_path: str, manifest_path: str | None) -> Transfe
         tuple(sorted(set(plan.directories + manifest_plan.directories))),
         plan.uploads + manifest_plan.uploads,
     )
+
+
+def py_app_plan(name: str, folder: str, manifest_path: str | None) -> TransferPlan:
+    """A Python app: its folder, and with a manifest its own identity (2026-12-24)."""
+    validate_app_name(name)
+    source = pathlib.Path(folder).expanduser()
+    if source.is_symlink() or not (source / "main.py").is_file():
+        raise NxdevError(f"a Python app is a folder with main.py: {source}")
+    plan = directory_plan(str(source), f"/sandbox/{name}")
+    if not manifest_path:
+        return plan
+    manifest = local_file(manifest_path)
+    with manifest.open("rb") as stream:
+        if stream.read(4) != b"NSMF":
+            raise NxdevError(f"not a signed manifest (tools/py_app.py sign): {manifest}")
+    manifest_plan = file_plan(str(manifest), f"/opt/nxapps/{name}.py.nsmf")
+    return TransferPlan(
+        tuple(sorted(set(plan.directories + manifest_plan.directories))),
+        plan.uploads + manifest_plan.uploads,
+    )
+
+
+def list_remote(client: SshClient, folders: list[str]) -> list[tuple[str, bool]]:
+    """(path, is a folder) of every entry; a folder that is not there has none.
+    Over SFTP: the console's `ls` stops after 16 entries."""
+    batch = [f"-ls -lan {sftp_quote(folder)}" for folder in folders]
+    text = client.sftp(batch).stdout.decode("utf-8", "replace")
+    found = []
+    for line in text.splitlines():
+        for folder in folders:
+            match = re.fullmatch(rf"([-d])[-rwx]{{9}} .*? {re.escape(folder)}/([^/]+)", line)
+            if match and match.group(2) not in (".", ".."):
+                found.append((f"{folder}/{match.group(2)}", match.group(1) == "d"))
+                break
+    return found
+
+
+def warn_about_leftovers(client: SshClient, name: str, plan: TransferPlan) -> int:
+    """Code of an older version stays on the device beside the new files, and a
+    signed app with one file too many is refused (2026-12-24).  Said here with
+    the command to remove it; never removed, it may be somebody's work."""
+    root = f"/sandbox/{name}"
+    pushed = {item.remote for item in plan.uploads}
+    code: list[str] = []
+    folders = [root]
+    while folders:
+        entries = list_remote(client, folders)
+        folders = [path for path, is_folder in entries if is_folder]
+        code += [path for path, is_folder in entries
+                 if not is_folder and path.endswith((".py", ".mpy"))]
+    if f"{root}/main.py" not in code:
+        print(f"nxdev: warning: {root} could not be listed; code of an older version may still be there",
+              file=sys.stderr)
+        return 0
+    old = sorted(set(code) - pushed)
+    if not old:
+        return 0
+    signed = f"/opt/nxapps/{name}.py.nsmf" in pushed
+    print(f"nxdev: warning: {root} holds code that was not in this push"
+          + ("; the signed app is refused until it is removed on the device:" if signed
+             else ", probably of an older version. To remove it on the device:"),
+          file=sys.stderr)
+    for path in old:
+        print(f"  rm {path}", file=sys.stderr)
+    return 3 if signed else 0
+
+
+def warn_about_manifest(client: SshClient, manifest: str, plan: TransferPlan) -> None:
+    """A push without a manifest leaves an earlier one in force."""
+    if manifest in {item.remote for item in plan.uploads}:
+        return
+    if (manifest, False) in list_remote(client, [manifest.rsplit("/", 1)[0]]):
+        print("nxdev: warning: the device keeps an earlier manifest of this app; if the code is not what it"
+              " was signed for, the app is refused. Push the new manifest, or on the device:\n"
+              f"  rm {manifest}", file=sys.stderr)
 
 
 def driver_plan(name: str, package_path: str, manifest_path: str) -> TransferPlan:
@@ -848,7 +924,7 @@ def build_parser() -> argparse.ArgumentParser:
     tool_run.add_argument("name")
     tool_commands.add_parser("list", help="list sandbox tool directories")
 
-    app = commands.add_parser("app", help="manage a sandboxed Wasm app")
+    app = commands.add_parser("app", help="manage sandboxed Wasm apps and Python app folders")
     app_commands = app.add_subparsers(dest="app_command", required=True)
     app_push = app_commands.add_parser("push", help="upload a .wasm and optional signed .nsmf manifest")
     app_push.add_argument("name")
@@ -858,6 +934,11 @@ def build_parser() -> argparse.ArgumentParser:
     app_push.add_argument("--time", type=app_time, default=60, help="run time limit in seconds (default: 60)")
     app_push.add_argument("--no-verify", action="store_true")
     app_push.add_argument("arguments", nargs="*", help="app arguments; put them after --")
+    app_push_py = app_commands.add_parser("push-py", help="upload a Python app folder and optional signed manifest")
+    app_push_py.add_argument("name")
+    app_push_py.add_argument("folder", help="folder with main.py")
+    app_push_py.add_argument("--manifest", help="manifest of tools/py_app.py sign, made for this folder and name")
+    app_push_py.add_argument("--no-verify", action="store_true")
     app_run = app_commands.add_parser("run", help="run an installed Wasm app")
     app_run.add_argument("name")
     app_run.add_argument("--time", type=app_time, default=60)
@@ -979,12 +1060,15 @@ def dispatch(args: argparse.Namespace, client: SshClient) -> int:
         return client.exec("ls /sandbox").returncode
     if args.command == "app":
         if args.app_command == "push":
-            push_plan(
-                client,
-                wasm_plan(args.name, args.module, args.manifest),
-                verify=not args.no_verify,
-            )
+            plan = wasm_plan(args.name, args.module, args.manifest)
+            push_plan(client, plan, verify=not args.no_verify)
+            warn_about_manifest(client, f"/opt/nxapps/{args.name}.nsmf", plan)
             return run_app(client, args.name, args.time, args.arguments) if args.run else 0
+        if args.app_command == "push-py":
+            plan = py_app_plan(args.name, args.folder, args.manifest)
+            push_plan(client, plan, verify=not args.no_verify)
+            warn_about_manifest(client, f"/opt/nxapps/{args.name}.py.nsmf", plan)
+            return warn_about_leftovers(client, args.name, plan)
         if args.app_command == "run":
             return run_app(client, args.name, args.time, args.arguments)
         if args.app_command == "info":

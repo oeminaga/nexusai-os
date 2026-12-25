@@ -10,10 +10,18 @@
 //! The model runs through `llm_engine::infer_private`, which keeps no prompt,
 //! no hash and no cache entry.  Audit rows: the switch, start and end, one
 //! row per typed line (hash 0) and two per look-up, with the clinician's id.
+//!
+//! [`ask`] (2026-12-24) is the same turn for a signed app, or for the agent
+//! outside a session, that an Admin approved for one server: no session, no
+//! patient of an earlier question, no other server, and the lines go to the
+//! caller instead of the screen.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::llm_engine::{self, EngineErrorCode};
-use super::med_agent::{self as rules, Found, Io, Session, State, Step, Tick, Typed, What};
+use super::med_agent::{
+    self as rules, Asked, Found, Io, Session, Shown, State, Step, Tick, Typed, What,
+};
+use super::med_app_svc::Counted;
 use super::med_remote::Stored;
 use super::med_remote_cli::patient_line;
 use super::med_remote_svc::{self as remote, Fail, Want, Who};
@@ -23,14 +31,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
+use zeroize::Zeroize;
 
 static STATE: Mutex<State> = Mutex::new(State::Closed);
 /// The engine was busy when a session ended: its working memory is zeroed at
 /// the next idle moment.
 static FORGET: AtomicBool = AtomicBool::new(false);
+/// An app was given an answer, and the model's caches were not cleared since.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
 
 const ANSWER_MAX: usize = 1024;
 pub const MAX_TOKENS: usize = 96;
+const REMOTE_MODEL: &str = "a remote model is active; agent look-ups use the on-device model only (llm priority local-only)";
 
 /// The console's inference with its spinner and Ctrl-C.
 pub type Infer<'a> = dyn FnMut(&mut Uart, &str, &mut [u8]) -> Result<usize, EngineErrorCode> + 'a;
@@ -43,14 +55,14 @@ fn row(user: u32, result: AuditResult) {
     audit_log(user, AuditAction::MedStream, "remote/session", result, 0);
 }
 
-fn remote_model() -> bool {
+pub(super) fn remote_model() -> bool {
     super::llm_remote::is_configured() && super::llm_runtime::priority().allows_remote()
 }
 
 /// Asked at the start and before every look-up.
 fn refusal(user: u32) -> Option<String> {
     if remote_model() {
-        return Some("refused - a remote model is active; agent look-ups use the on-device model only (llm priority local-only)".into());
+        return Some(alloc::format!("refused - {REMOTE_MODEL}"));
     }
     if remote::stored().0 == Stored::Good {
         if !remote::is_on() {
@@ -127,7 +139,7 @@ pub fn takes_lines() -> bool {
 /// [`idle`] has something to do.
 #[must_use]
 pub fn wants_idle() -> bool {
-    FORGET.load(Ordering::Relaxed) || takes_lines()
+    FORGET.load(Ordering::Relaxed) || ANSWERED.load(Ordering::Relaxed) || takes_lines()
 }
 
 fn forget() {
@@ -136,7 +148,7 @@ fn forget() {
 
 fn over(user: u32) {
     row(user, AuditResult::Success);
-    remote::forget_agent(user);
+    remote::forget_searches(Who::Agent(user));
     forget();
 }
 
@@ -145,6 +157,7 @@ pub fn idle(uart: &mut Uart, typing: bool) -> bool {
     if FORGET.load(Ordering::Relaxed) {
         forget();
     }
+    clear_caches();
     let (tick, user, takes) = {
         let mut s = STATE.lock();
         let user = if let State::Open(o) = &*s { o.user } else { 0 };
@@ -242,6 +255,54 @@ pub fn line(cmd: &[u8], uart: &mut Uart, infer: &mut Infer<'_>) {
     }
 }
 
+/// One reply of the model; `infer` runs it.  The prompt and the reply buffer
+/// are zeroed: freed memory is not cleared, and the records are in both.
+fn reply(
+    system: &str,
+    user: &str,
+    infer: impl FnOnce(&str, &mut [u8]) -> Result<usize, EngineErrorCode>,
+) -> Result<String, EngineErrorCode> {
+    let mut prompt = llm_engine::format_chat_prompt(system, user);
+    let mut out = alloc::vec![0u8; ANSWER_MAX];
+    let r = infer(&prompt, &mut out)
+        .map(|n| String::from_utf8_lossy(out.get(..n).unwrap_or(&[])).into_owned());
+    prompt.zeroize();
+    out.zeroize();
+    r
+}
+
+fn model_text(e: EngineErrorCode) -> String {
+    match e {
+        EngineErrorCode::Cancelled => String::from("cancelled"),
+        e => alloc::format!("the model could not answer ({})", e.label()),
+    }
+}
+
+fn fetch(step: &Step, who: Who) -> Result<Found, Fail> {
+    let fhir = |want: &Want<'_>| {
+        remote::fhir(&step.server, want, who).map(|mut a| {
+            // The whole answer as the server sent it: only the lines go on.
+            a.body.zeroize();
+            Found {
+                more: a.page.next.is_some(),
+                lines: a.page.lines,
+            }
+        })
+    };
+    fn refs(p: &rules::Params) -> Vec<(&str, &str)> {
+        p.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+    match &step.what {
+        What::Read(rt, id) => fhir(&Want::Read(*rt, id)),
+        What::Search(rt, p) => fhir(&Want::Search(*rt, &refs(p))),
+        What::Next => fhir(&Want::Next),
+        What::Patients(p) => remote::patients(&step.server, &refs(p), who).map(|f| Found {
+            lines: f.patients.iter().map(patient_line).collect(),
+            more: f.more,
+        }),
+    }
+}
+
 struct Turn<'a, 'b> {
     user: u32,
     uart: &'a mut Uart,
@@ -257,20 +318,10 @@ impl Io for Turn<'_, '_> {
         if !llm_engine::status().loaded {
             return Err("no model is loaded; end the session, then: llm open selected".into());
         }
-        let prompt = llm_engine::format_chat_prompt(system, user);
-        let mut out = alloc::vec![0u8; ANSWER_MAX];
-        let r = (self.infer)(self.uart, &prompt, &mut out)
-            .map(|n| String::from_utf8_lossy(&out[..n]).into_owned())
-            .map_err(|e| match e {
-                EngineErrorCode::Cancelled => String::from("cancelled"),
-                e => alloc::format!("the model could not answer ({})", e.label()),
-            });
-        // Freed memory is not cleared: the records leave these two here.
-        let mut prompt = prompt.into_bytes();
-        prompt.fill(0);
-        out.fill(0);
-        core::hint::black_box((&prompt, &out));
-        r
+        reply(system, user, |prompt, out| {
+            (self.infer)(self.uart, prompt, out)
+        })
+        .map_err(model_text)
     }
 
     fn look_up(&mut self, step: &Step) -> Result<Found, String> {
@@ -281,34 +332,187 @@ impl Io for Turn<'_, '_> {
         if !matches!(&*STATE.lock(), State::Open(s) if now < s.until_ms) {
             return Err("the agent session is over (time)".into());
         }
-        let who = Who::Agent(self.user);
-        let fhir = |want: &Want<'_>| {
-            remote::fhir(&step.server, want, who).map(|a| Found {
-                more: a.page.next.is_some(),
-                lines: a.page.lines,
-            })
-        };
-        fn refs(p: &rules::Params) -> Vec<(&str, &str)> {
-            p.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
-        }
-        match &step.what {
-            What::Read(rt, id) => fhir(&Want::Read(*rt, id)),
-            What::Search(rt, p) => fhir(&Want::Search(*rt, &refs(p))),
-            What::Next => fhir(&Want::Next),
-            What::Patients(p) => remote::patients(&step.server, &refs(p), who).map(|f| Found {
-                lines: f.patients.iter().map(patient_line).collect(),
-                more: f.more,
-            }),
-        }
-        .map_err(Fail::message)
+        fetch(step, Who::Agent(self.user)).map_err(Fail::message)
     }
 
-    fn show(&mut self, line: &str) {
+    fn show(&mut self, _: Shown, line: &str) {
         // VALUES: untee'd.
         for l in line.split('\n') {
             self.uart.write_echo(l.as_bytes());
             self.uart.write_echo(b"\r\n");
         }
+    }
+}
+
+// ── One question of an app or of the agent (2026-12-24) ─────────────────────
+
+/// As long as an inference at the console may take.
+const MODEL_MS: u64 = 600_000;
+
+/// Why there is no answer at all.  Neither holds a word of the question or of
+/// a record: an app may print it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// Ctrl-C.
+    Cancelled,
+    /// Not now, and why.
+    Unavailable(String),
+}
+
+/// One question, on its own, at the server the call was approved for.  What
+/// the rules have to say about the question itself (no such patient, a name
+/// alone) is in the notes; `Err` is about the device or the server.
+pub fn ask(
+    call: &Counted,
+    question: &str,
+    cancel: &mut dyn FnMut() -> bool,
+) -> Result<Asked, Stopped> {
+    let r = ask_inner(call, question, cancel);
+    // On every way out, also without an inference: the app's next own chat
+    // would start from these rows.
+    remote::forget_searches(Who::App(call.caller()));
+    forget();
+    if r.is_ok() {
+        ANSWERED.store(true, Ordering::Relaxed);
+        if super::app_identity::running().is_some() {
+            llm_engine::set_records_held(true);
+        }
+    }
+    call.row(
+        "app/ask",
+        if r.is_ok() {
+            AuditResult::Success
+        } else {
+            AuditResult::Failure
+        },
+    );
+    r
+}
+
+fn ask_inner(
+    call: &Counted,
+    question: &str,
+    cancel: &mut dyn FnMut() -> bool,
+) -> Result<Asked, Stopped> {
+    let not_now = |why: &str| Err(Stopped::Unavailable(why.into()));
+    if takes_lines() {
+        return not_now("a clinician's agent session is open; ask again when it has ended");
+    }
+    if remote_model() {
+        return not_now(REMOTE_MODEL);
+    }
+    if !have_model() {
+        return not_now("no model is loaded (llm open selected)");
+    }
+    let Some(server) = remote::servers()
+        .into_iter()
+        .find(|s| s.name == call.server())
+    else {
+        return Err(Stopped::Unavailable(Fail::NoServer.message()));
+    };
+    let mut io = Alone {
+        call,
+        cancel,
+        asked: Asked::default(),
+        stopped: None,
+    };
+    rules::turn_alone(question, &server, &mut io);
+    // Half an answer is none: what was read before it is dropped, zeroed.
+    match io.stopped {
+        Some(why) => Err(why),
+        None => Ok(io.asked),
+    }
+}
+
+/// The turn of [`ask`]: lines are collected, not shown.
+struct Alone<'a> {
+    call: &'a Counted,
+    cancel: &'a mut dyn FnMut() -> bool,
+    asked: Asked,
+    stopped: Option<Stopped>,
+}
+
+impl Alone<'_> {
+    /// The text goes to the notes, which nobody gets then.
+    fn stop(&mut self, why: Stopped) -> String {
+        self.stopped = Some(why);
+        String::from("stopped")
+    }
+}
+
+impl Io for Alone<'_> {
+    fn model(&mut self, system: &str, user: &str) -> Result<String, String> {
+        #[cfg(feature = "fault-injection")]
+        if let Some(r) = script::next() {
+            return Ok(r);
+        }
+        if remote_model() {
+            return Err(self.stop(Stopped::Unavailable(REMOTE_MODEL.into())));
+        }
+        let cancel = &mut *self.cancel;
+        let started = wallclock::monotonic_ms();
+        reply(system, user, |prompt, out| {
+            let ticks = crate::drivers::timer::Timer::new().ticks();
+            llm_engine::infer_private(prompt, MAX_TOKENS, ticks, out, |_| {
+                if cancel() {
+                    return Err(EngineErrorCode::Cancelled);
+                }
+                if wallclock::monotonic_ms().saturating_sub(started) > MODEL_MS {
+                    return Err(EngineErrorCode::TimedOut);
+                }
+                Ok(())
+            })
+        })
+        .map_err(|e| {
+            self.stop(match e {
+                EngineErrorCode::Cancelled => Stopped::Cancelled,
+                e => Stopped::Unavailable(model_text(e)),
+            })
+        })
+    }
+
+    fn look_up(&mut self, step: &Step) -> Result<Found, String> {
+        // The turn asks once more without sorting: not after a Ctrl-C.
+        if self.stopped == Some(Stopped::Cancelled) || (self.cancel)() {
+            return Err(self.stop(Stopped::Cancelled));
+        }
+        if step.server != self.call.server() {
+            return Err(self.stop(Stopped::Unavailable(Fail::NoServer.message())));
+        }
+        self.stopped = None;
+        fetch(step, Who::App(self.call.caller())).map_err(|e| {
+            if e == Fail::Cancelled {
+                self.stop(Stopped::Cancelled)
+            } else if e.is_outage() {
+                self.stop(Stopped::Unavailable(e.message()))
+            } else {
+                e.message()
+            }
+        })
+    }
+
+    fn show(&mut self, kind: Shown, line: &str) {
+        self.asked.add(kind, line);
+    }
+}
+
+/// An app that may ask has ended: its own chat with the model may have held
+/// what it was told (`python.rs execute_app`).
+pub fn app_ended() {
+    forget();
+    clear_caches();
+    llm_engine::set_records_held(false);
+}
+
+/// A chat with records in it fills neither cache (`records_held`); this is
+/// for one that does all the same.  Tried again from [`idle`] when an
+/// inference was running.
+fn clear_caches() {
+    // The prefix store first: it is the one that can be busy, and each clear
+    // of the other writes an audit row.
+    if ANSWERED.load(Ordering::Relaxed) && llm_engine::llm_kvmemo_clear().is_some() {
+        llm_engine::llm_prompt_cache_clear();
+        ANSWERED.store(false, Ordering::Relaxed);
     }
 }
 
@@ -318,6 +522,7 @@ impl Io for Turn<'_, '_> {
 pub mod script {
     use alloc::string::String;
     use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicBool, Ordering};
     use spin::Mutex;
 
     pub(super) static REPLIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -334,9 +539,45 @@ pub mod script {
             .push(String::from_utf8_lossy(&bytes).into_owned());
     }
 
+    pub fn clear() {
+        REPLIES.lock().clear();
+    }
+
     /// `fault inject med-agent-seconds <n>`: length of the next session.
     pub fn seconds(n: u64) {
         *SECONDS.lock() = Some(n);
+    }
+
+    static OPEN: AtomicBool = AtomicBool::new(false);
+    static REMOTE: AtomicBool = AtomicBool::new(false);
+
+    pub fn arm_remote() {
+        REMOTE.store(true, Ordering::Release);
+    }
+
+    pub fn arm_open() {
+        OPEN.store(true, Ordering::Release);
+    }
+
+    /// From the VM hook: a script is on the stack.
+    pub fn tick() {
+        if REMOTE.load(Ordering::Relaxed)
+            && super::llm_engine::records_held()
+            && REMOTE.swap(false, Ordering::AcqRel)
+        {
+            let _ = crate::kernel::llm_remote::configure_openai_compatible(
+                "10.0.2.2",
+                "sk-test-key",
+                Some("m"),
+            );
+        }
+        if OPEN.load(Ordering::Relaxed) && OPEN.swap(false, Ordering::AcqRel) {
+            *super::STATE.lock() = super::State::Open(super::Session {
+                user: 0,
+                until_ms: super::wallclock::monotonic_ms() + 300_000,
+                patient: None,
+            });
+        }
     }
 
     pub(super) fn next() -> Option<String> {

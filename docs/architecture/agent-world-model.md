@@ -32,8 +32,9 @@ QEMU-tested only. No fact, row or estimate has been seen on a board.
    staged (now off)`. This is the tier table itself, not a prediction, so the
    operator reads it before the plan starts and not half-way through.
 4. A step marked `irreversible`, or one that fails more often than it works,
-   holds the plan until the operator types `yes`. A `yes` that comes from the
-   agent is refused.
+   holds the plan until the operator types `yes`. The lines before the prompt
+   name the tool; `world: hold: in full: <command>` shows what it will run. A
+   `yes` that comes from the agent is refused.
 5. After the run the declared effects are compared with a new snapshot. An
    effect that did not happen is a `drift`. An effect declared `eventually` is
    looked at again when its window (10 s) ends.

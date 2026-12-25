@@ -135,6 +135,8 @@ pub enum AuditAction {
     /// code & 0xFFFFFF, see `wasi_shim::run_end_word`).  The full SHA-256,
     /// name, script id, caps, fuel and peak memory go in the matching
     /// structured log event (actor `app`, action `run`).
+    /// `app_boot_install`, Denied (2026-12-24): a signed Python app was left
+    /// out at boot; nothing ran.
     AppRun = 33,
     /// An app opened a hardware header bus through `machine.I2C` /
     /// `machine.SPI` (2026-11-04, I2C/SPI app access; SOC 2 CC6.1/CC7.2,

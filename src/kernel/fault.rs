@@ -626,6 +626,88 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::interaction_svc::fault_fail_file(true);
             uart.write_line("fault: interaction log file writes now fail");
         }
+        // The interpreter starts fresh (2026-12-24, `make test-python-fresh`).
+        #[cfg(feature = "micropython")]
+        b"python-reset" | b"python-wipe" => {
+            use crate::kernel::python;
+            let wipe = kind == b"python-wipe";
+            let word = if wipe { "wipe" } else { "reset" };
+            // What was there before, so that a test sees something go.
+            let was = u8::from(python::background_app_active());
+            let was_taint = u8::from(python::bg_taint());
+            let ok = if wipe {
+                python::wipe_heap()
+            } else {
+                python::reset_interpreter()
+            };
+            if ok {
+                let f = crate::kernel::frame_allocator::frame_stats();
+                let h = crate::kernel::allocator::heap_stats();
+                uart.write_line(&alloc::format!(
+                    "fault: python-{word} ok heap={} frames={} bg={was}>{} taint={was_taint}>{}",
+                    h.bytes_allocated.saturating_sub(h.bytes_freed),
+                    f.frames_allocated.saturating_sub(f.frames_freed),
+                    u8::from(python::background_app_active()),
+                    u8::from(python::bg_taint()),
+                ));
+            } else {
+                uart.write_line(&alloc::format!(
+                    "fault: python-{word} refused - {}",
+                    python::last_reset_problem().unwrap_or_default()
+                ));
+            }
+        }
+        #[cfg(feature = "micropython")]
+        b"python-reset-busy" => {
+            crate::kernel::python::arm_reset_probe();
+            uart.write_line("fault: the next script tries to reset its own interpreter");
+        }
+        // The gate of `medical app` for this line's origin, or from inside the
+        // next script (2026-12-24, `make test-app-identity`).
+        #[cfg(feature = "medical-remote")]
+        b"med-app-gate" | b"med-app-probe" => {
+            use crate::kernel::med_app_svc::probe;
+            let what = core::str::from_utf8(rest).unwrap_or("");
+            if kind == b"med-app-gate" {
+                probe::run(what);
+            } else {
+                probe::arm(what);
+                uart.write_line("fault: the next script meets the gate");
+            }
+        }
+        // The approvals of app `rest` go while the next release panel asks.
+        #[cfg(feature = "medical-send")]
+        b"med-app-drop" => {
+            let app = core::str::from_utf8(trim(rest)).unwrap_or("");
+            crate::kernel::med_app_svc::probe::drop_at_question(app);
+            uart.write_line("fault: the approvals go while the next panel asks");
+        }
+        // The list of approvals does not reach its file, and a `medical send`
+        // entry goes away while a question about it is open (2026-12-24).
+        #[cfg(feature = "medical-remote")]
+        b"med-app-save-fail" | b"med-app-save-ok" => {
+            let on = kind == b"med-app-save-fail";
+            crate::kernel::med_app_svc::FAIL_SAVE.store(on, core::sync::atomic::Ordering::Relaxed);
+            uart.write_line(if on {
+                "fault: writes of the approvals fail"
+            } else {
+                "fault: writes of the approvals work"
+            });
+        }
+        #[cfg(feature = "medical-send")]
+        b"med-send-drop" => {
+            let name = core::str::from_utf8(trim(rest)).unwrap_or("");
+            uart.write_line(match crate::kernel::med_send_svc::remove(name) {
+                Ok(()) => "fault: med-send-drop done",
+                Err(_) => "fault: med-send-drop: no such entry",
+            });
+        }
+        // Never prints what it found, only how often.
+        #[cfg(feature = "micropython")]
+        b"python-find" => uart.write_line(&alloc::format!(
+            "fault: python-find {}",
+            crate::kernel::python::find_in_heap(rest)
+        )),
         // `fs check` / `fs repair` (2026-12-18, `make test-fs-check`): one
         // committed log record damaged on the medium under a mounted volume.
         b"fs-log-damage" => match crate::kernel::fs::fault_damage_log_slot() {
@@ -719,6 +801,24 @@ fn inject(args: &[u8], uart: &mut Uart) {
         b"med-agent-say" => {
             crate::kernel::med_agent_svc::script::say(core::str::from_utf8(trim(rest)).unwrap_or(""));
             uart.write_line("fault: the session's model will say that");
+        }
+        // A session that opens while a script runs, which no console line can do
+        // (2026-12-24, `make test-app-records`); `end` closes it.
+        #[cfg(feature = "medical-remote")]
+        b"med-agent-open" => {
+            crate::kernel::med_agent_svc::script::arm_open();
+            uart.write_line("fault: an agent session opens inside the next script");
+        }
+        // A remote model that is set up while an app holds an answer.
+        #[cfg(feature = "medical-remote")]
+        b"med-agent-remote" => {
+            crate::kernel::med_agent_svc::script::arm_remote();
+            uart.write_line("fault: a remote model is set up after the next app's first answer");
+        }
+        #[cfg(feature = "medical-remote")]
+        b"med-agent-clear" => {
+            crate::kernel::med_agent_svc::script::clear();
+            uart.write_line("fault: no scripted reply is left");
         }
         #[cfg(feature = "medical-remote")]
         b"med-agent-seconds" => {
@@ -870,7 +970,7 @@ fn inject(args: &[u8], uart: &mut Uart) {
             });
         }
         _ => uart.write_line(
-            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok>",
+            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>>",
         ),
     }
 }

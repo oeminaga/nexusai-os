@@ -111,6 +111,9 @@ struct RagChunk {
     /// Never persisted (see `HANDBOOK_PATH_PREFIX)`: rebuilt from the kernel
     /// image at boot instead of restored from a potentially stale save.
     ephemeral: bool,
+    /// Put in by a script (2026-12-24): a reset of the interpreter takes it
+    /// out again, see `forget_script_chunks`.
+    by_script: bool,
 }
 
 impl RagChunk {
@@ -125,6 +128,7 @@ impl RagChunk {
             prev_same_path: INVALID_CHUNK_LINK,
             next_same_path: INVALID_CHUNK_LINK,
             ephemeral: false,
+            by_script: false,
         }
     }
 }
@@ -323,16 +327,16 @@ fn count_occurrences(haystack: &[u8], needle: &[u8]) -> u32 {
 /// Split `data` into overlapping ~CHUNK_TEXT_LEN-byte segments at word
 /// boundaries and add each as a chunk labelled `path_label`.
 pub fn index_bytes(path_label: &[u8], data: &[u8]) {
-    index_bytes_impl(path_label, data, false);
+    index_bytes_impl(path_label, data, false, false);
 }
 
 /// Like [`index_bytes`] but the chunks are never persisted — used by the
 /// compiled-in handbook, which re-indexes from the kernel image at boot.
 pub fn index_bytes_ephemeral(path_label: &[u8], data: &[u8]) {
-    index_bytes_impl(path_label, data, true);
+    index_bytes_impl(path_label, data, true, false);
 }
 
-fn index_bytes_impl(path_label: &[u8], data: &[u8], ephemeral: bool) {
+fn index_bytes_impl(path_label: &[u8], data: &[u8], ephemeral: bool, by_script: bool) {
     if data.is_empty() {
         return;
     }
@@ -362,6 +366,7 @@ fn index_bytes_impl(path_label: &[u8], data: &[u8], ephemeral: bool) {
                 chunk.path[..path_len as usize].copy_from_slice(&path_label[..path_len as usize]);
                 chunk.path_len = path_len;
                 chunk.ephemeral = ephemeral;
+                chunk.by_script = by_script;
                 refresh_chunk_derived(chunk);
             }
             if let Some(prev_idx) = last_same_path {
@@ -658,7 +663,15 @@ pub fn chunk_text(idx: usize, out: &mut [u8]) -> usize {
 /// Handbook chunks are NEVER written: they are rebuilt from the kernel
 /// image at boot (see `HANDBOOK_PATH_PREFIX`), so persisting them only
 /// risks restoring stale text over a newer build.
+///
+/// For the operator: what a script put in stays out, or a planted document
+/// would come back at every boot (2026-12-24).  `rag.save()` of a script
+/// writes its own chunks too.
 pub fn save_index() -> bool {
+    save_index_of(false)
+}
+
+fn save_index_of(scripts_too: bool) -> bool {
     let mut buf: Vec<u8> = Vec::with_capacity(INDEX_HEADER_SIZE + MAX_CHUNKS * CHUNK_SERIAL_SIZE);
 
     STORE.acquire();
@@ -668,6 +681,7 @@ pub fn save_index() -> bool {
         let chunks = &*STORE.chunks.get();
         let is_persistable = |c: &RagChunk| {
             !(c.ephemeral
+                || c.by_script && !scripts_too
                 || c.path_len as usize >= HANDBOOK_PATH_PREFIX.len()
                     && c.path[..HANDBOOK_PATH_PREFIX.len()] == *HANDBOOK_PATH_PREFIX)
         };
@@ -767,6 +781,7 @@ pub fn load_index() -> bool {
             out_idx += 1;
         }
         *store_count = out_idx;
+        SCRIPT_REPLACED_INDEX.store(false, Ordering::Release);
         rebuild_derived_locked(*store_count, chunks);
     }
     STORE.release();
@@ -778,6 +793,7 @@ pub fn load_index() -> bool {
 /// the knowledge-graph entity table + expansion graph and resets the
 /// expansion mode to `Det`.
 pub fn clear_index() {
+    SCRIPT_REPLACED_INDEX.store(false, Ordering::Release);
     STORE.acquire();
     // Safety: the RagStore spinlock is held (acquire above); count/chunks are only touched under it.
     unsafe {
@@ -785,6 +801,73 @@ pub fn clear_index() {
     }
     STORE.release();
     kg_clear();
+}
+
+/// A script emptied or reloaded the index: the operator's content is gone
+/// from RAM.
+static SCRIPT_REPLACED_INDEX: AtomicBool = AtomicBool::new(false);
+
+/// Take out what scripts indexed (interpreter reset, 2026-12-24, app medical
+/// access): a planted document must not answer a later app's question, and an
+/// app's text must not answer a later script's.  The operator's chunks and
+/// the handbook stay.
+///
+/// `true` = a script had emptied or reloaded the index as a whole, and it is
+/// now empty: the caller loads the saved index and the handbook again.
+///
+/// The operator then loses more than the script's: "as a whole" includes
+/// what the operator indexed AFTER the script's clear or load and did not
+/// save.  Loading replaces the index, so keeping those chunks would need a
+/// merge with the saved ones (left as it is, review 2026-12-24).
+///
+/// The knowledge graph is made again from the texts that stay: links the
+/// language model had added to it are lost, the operator's too.
+///
+/// What a script stored with `rag.save()` is in the saved index file, like
+/// any file it wrote; that is not undone here.
+pub fn forget_script_chunks() -> bool {
+    let replaced = SCRIPT_REPLACED_INDEX.swap(false, Ordering::AcqRel);
+    STORE.acquire();
+    // Safety: the RagStore spinlock is held (acquire above); count/chunks are only touched under it.
+    let removed = unsafe {
+        let count = &mut *STORE.count.get();
+        let chunks = &mut *STORE.chunks.get();
+        let old = *count;
+        let mut kept = 0usize;
+        for i in 0..old {
+            if replaced || chunks[i].by_script {
+                continue;
+            }
+            if kept != i {
+                chunks[kept] = chunks[i];
+            }
+            kept += 1;
+        }
+        for c in &mut chunks[kept..old] {
+            *c = RagChunk::empty();
+        }
+        if kept != old {
+            // Links are indices.  The embeddings moved with their chunks.
+            for i in 0..kept {
+                chunks[i].prev_same_path = INVALID_CHUNK_LINK;
+                chunks[i].next_same_path = INVALID_CHUNK_LINK;
+                if i > 0 && same_path(&chunks[i - 1], &chunks[i]) {
+                    chunks[i - 1].next_same_path = u16::try_from(i).unwrap_or(INVALID_CHUNK_LINK);
+                    chunks[i].prev_same_path = u16::try_from(i - 1).unwrap_or(INVALID_CHUNK_LINK);
+                }
+            }
+        }
+        *count = kept;
+        old - kept
+    };
+    STORE.release();
+    if replaced {
+        kg_clear();
+    } else if removed > 0 {
+        // The graph names chunks by index and holds words of their texts.
+        kg_rebuild();
+    }
+    replaced
 }
 
 /// Return the number of chunks currently in the in-memory index.
@@ -1205,7 +1288,7 @@ pub unsafe extern "C" fn nexusai_rag_index_text(
         unsafe { core::slice::from_raw_parts(data_ptr, data_len as usize) }
     };
     let before = chunk_count();
-    index_bytes(path, data);
+    index_bytes_impl(path, data, false, true);
     (chunk_count().saturating_sub(before)) as i32
 }
 
@@ -1352,6 +1435,7 @@ pub unsafe extern "C" fn nexusai_rag_chunk_text(
 #[no_mangle]
 pub unsafe extern "C" fn nexusai_rag_clear() {
     clear_index();
+    SCRIPT_REPLACED_INDEX.store(true, Ordering::Release);
 }
 
 /// FFI: current chunk count in the RAG index.
@@ -1363,11 +1447,15 @@ pub unsafe extern "C" fn nexusai_rag_count() -> u32 {
 /// FFI: persist the in-memory RAG index to disk. Returns 1 on success, 0 on failure.
 #[no_mangle]
 pub unsafe extern "C" fn nexusai_rag_save() -> i32 {
-    i32::from(save_index())
+    i32::from(save_index_of(true))
 }
 
 /// FFI: restore the persisted RAG index from disk. Returns 1 on success, 0 on failure.
 #[no_mangle]
 pub unsafe extern "C" fn nexusai_rag_load() -> i32 {
-    i32::from(load_index())
+    let ok = load_index();
+    if ok {
+        SCRIPT_REPLACED_INDEX.store(true, Ordering::Release);
+    }
+    i32::from(ok)
 }

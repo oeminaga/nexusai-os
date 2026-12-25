@@ -235,8 +235,14 @@ pub fn agent_access(verb: &str, args: &str) -> AgentAccess {
             // agent reads them only in a clinician's session, whose turn has
             // no console command at all (`med_agent_svc`);
             // `send`: what goes into a patient's record is a clinician's
-            // decision (2026-12-23).
-            ("config", "set" | "reset") | ("remote" | "send", _) => AgentAccess::Never,
+            // decision (2026-12-23);
+            // `app`: an Admin approves apps, and the agent itself.
+            // `ask`, `send prepare` (2026-12-24): the agent's own, with that
+            // approval and with the values the operator typed (`med_ask_svc`).
+            // The approval is the permission; the tier comes on top.
+            ("ask", _) => AgentAccess::Staged,
+            ("send", "prepare") => AgentAccess::Unclassified,
+            ("config", "set" | "reset") | ("remote" | "send" | "app", _) => AgentAccess::Never,
             // Protocol status (2026-12-22): listener state and counts.  Every
             // other form (`hl7 census`, `ieee11073 measurements`, `fhir ping`)
             // shows received patient data or talks to a peer: not here.

@@ -71,6 +71,33 @@ fn starts_with_word(input: &[u8], head: &[u8]) -> bool {
     }
 }
 
+/// What a new line makes of the open block: the block, `\n`, the line; the
+/// length of it in `out`.  This whole text is what runs, so it is what is
+/// judged (`cli.rs private_line`, 2026-12-24).
+///
+/// A whitespace-only continuation line IS the blank line that ends the block
+/// (2026-10-22).  The console's auto-indent prefill fills the line buffer with
+/// spaces, so the "blank" Enter arrives containing the prefill; appending it
+/// verbatim would leave the candidate ending in spaces, and
+/// [`needs_more_input`] (which terminates a compound block only on a trailing
+/// `\n`) would keep the block open forever.  `CPython` and `MicroPython` both
+/// treat a whitespace-only line as the terminating blank, so it is folded to
+/// empty.  With NO pending block the line stays as it is (`MicroPython` no-op).
+pub fn candidate(block: &[u8], line: &[u8], out: &mut [u8]) -> usize {
+    let blank = line.iter().all(u8::is_ascii_whitespace);
+    let parts: [&[u8]; 3] = match (block.is_empty(), blank) {
+        (true, _) => [b"", b"", line],
+        (false, true) => [block, b"\n", b""],
+        (false, false) => [block, b"\n", line],
+    };
+    let mut len = 0;
+    for (to, from) in out.iter_mut().zip(parts.into_iter().flatten()) {
+        *to = *from;
+        len += 1;
+    }
+    len
+}
+
 /// True when the accumulated REPL input is not yet a complete statement
 /// and the console must keep reading lines.  Faithful port of
 /// `mp_repl_continue_with_input` (py/repl.c:56-155).

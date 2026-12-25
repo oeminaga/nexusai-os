@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -20,6 +21,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tools"))
+import sign_sandbox_manifest
 from sign_ota_manifest import mldsa_verify
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
@@ -94,6 +96,16 @@ class SignSandboxManifestTests(unittest.TestCase):
                      "--caps", name, "--module", str(self.module), "--out", str(out))
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(struct.unpack_from("<I", out.read_bytes(), 16)[0], 1 << bit, name)
+
+    def test_caps_are_exactly_the_kernel_enum(self) -> None:
+        # 2026-12-24: a name with a wrong bit would sign another right.
+        rs = (REPO / "src/kernel/sandbox/capability.rs").read_text()
+        body = re.search(r"pub enum Capability \{(.*?)\n\}", rs, re.S)[1]
+        enum = {re.sub(r"(?<!^)(?=[A-Z])", "-", n).lower(): int(v)
+                for n, v in re.findall(r"^    ([A-Z]\w*) = (\d+),$", body, re.M)}
+        self.assertEqual(sign_sandbox_manifest.CAPS, enum)
+        for name, bit in (("records-ask", 14), ("results-send", 15), ("results-unattended", 16)):
+            self.assertEqual(enum.get(name), bit)
 
     def test_unknown_cap_and_zero_script_id_are_refused(self) -> None:
         r = _run("sign", "--priv", str(self.priv), "--mldsa-key", str(self.pq), "--script-id", "40", "--version", "1",

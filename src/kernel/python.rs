@@ -144,6 +144,160 @@ pub(crate) mod mp_ffi {
     use core::slice;
     use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+    use crate::kernel::script_marks::ResetProblem;
+
+    /// Rest of a multi-byte key `nexusai_uart_read_byte` hands out byte by byte.
+    static mut KB_BUF: [u8; 4] = [0u8; 4];
+    static mut KB_LEN: usize = 0;
+    static mut KB_POS: usize = 0;
+    /// Placement and mode of the last frame `nexusai_display_frame_fit` drew.
+    static FIT_LAST_PLACE: AtomicU64 = AtomicU64::new(0);
+    static FIT_LAST_GEN: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    /// Overwrite pixels before their memory is freed.
+    fn forget_pixels(px: &mut [u32]) {
+        px.fill(0);
+        // Keeps the stores: the compiler may drop them before a free.
+        core::hint::black_box(px.as_ptr());
+    }
+
+    /// Kernel side of `reset_interpreter` (2026-12-24): what scripts keep
+    /// outside the interpreter's own memory.  The caller holds the exec slot,
+    /// so no script and no keep-alive poll runs.
+    ///
+    /// Cleared, in this order: the signed-in user and session token; the
+    /// background app (its flag, the agent taint of its handlers, the bus
+    /// handles and the do-not-interrupt mark `end_exec` keeps for it); medical
+    /// message channels; webhooks; the inference precision; Bluetooth links a
+    /// script made; a script's access point name, USB camera choice and
+    /// builtin theme, for which the operator's come back (the data connection
+    /// is closed only when a script had changed the name; one a script opened
+    /// over the operator's stays); the camera: the operator's comes back with
+    /// its own source, size and rate, one only a script opened is closed; queued
+    /// speech, a running recording and playback; what a script put into the search index (when it had emptied
+    /// or reloaded the whole index: see `rag::forget_script_chunks` for what
+    /// the operator loses); NXUI windows with the words of live drawings; an
+    /// open frame, the drawing display, the pointer and the hardware bar;
+    /// native GUI caches (hit test, widget and scene pixels, colours, present
+    /// rectangles) and what `_gui` set in the window manager; the picture on a
+    /// second screen; GL
+    /// contexts; video streams with their frames; medical images, graphs,
+    /// `OpenVINO` / ONNX models and tensors; rest of a pressed key; last
+    /// placement of a fitted frame.
+    ///
+    /// Kept.  The question for each: can a script with the common capability
+    /// set change it, and does it change what a later script's own code does
+    /// or where its data goes?  Twice yes belongs in the list above.
+    /// - Not a script's to change: sandbox switch, quota and app id (the
+    ///   launcher sets them), the agent-origin mark of the CURRENT call, the
+    ///   operator's poll switch and autostop budget; firewall (armed by the
+    ///   operator only); LLM host, Wi-Fi network and agent settings (need
+    ///   `RbacChange`, which console scripts do not hold); an operator's open
+    ///   camera (`detect app` opens it before the app starts), Bluetooth link.
+    /// - A script can change it, but it decides neither: the audio volume (how
+    ///   loud the device is; speech sets its own); screen mode, second-screen
+    ///   mode, camera fit / follow / direct (how a picture is shown); Wi-Fi
+    ///   mode, Wi-Fi and cellular off (a later send fails or takes the other
+    ///   link this device already has; joining a network needs `RbacChange`).
+    /// - Files, or stores a script asks for by name, under their own access
+    ///   rules: `/sandbox`, memories, skills, genesis environments, the SAVED
+    ///   search index, received patient data.
+    ///
+    /// A new static a script can fill belongs in one of the two lists.
+    ///
+    /// The answer is empty when all of it is done.  Else the reset failed and
+    /// the next one tries again: another core still works on a script's
+    /// pictures or words after a bounded wait, so they were not overwritten,
+    /// or a Bluetooth link or connection attempt of a script did not end.
+    #[must_use]
+    pub(super) fn drop_script_state() -> alloc::vec::Vec<ResetProblem> {
+        let mut problems = alloc::vec::Vec::new();
+        sandbox_clear_active_user_id();
+        sandbox_clear_active_session_token();
+        BG_GUI_APP_ACTIVE.store(false, Ordering::Release);
+        // No handler of the old apps is left, whoever planted it.
+        super::BG_AGENT_TAINT.store(false, Ordering::Release);
+        crate::kernel::hw_bus_ffi::close_all();
+        crate::kernel::live_content::set_do_not_interrupt(false);
+        crate::kernel::med_chan_svc::close_all_for_script_exit();
+        // SAFETY: kernel-only accessor on the single console path.
+        unsafe { crate::kernel::webhook::webhook_manager_mut() }.clear();
+        crate::kernel::onnx::set_inference_precision(crate::drivers::npu::TensorPrecision::DEFAULT);
+        problems.extend(crate::kernel::bt_ffi::forget_script_links());
+        #[cfg(any(
+            feature = "modem-quectel",
+            feature = "modem-simcom",
+            feature = "modem-generic-at"
+        ))]
+        crate::drivers::cellular_modem::forget_script_apn();
+        crate::drivers::camera::undo_script_camera();
+        if crate::kernel::rag::forget_script_chunks() {
+            // A script had emptied or replaced the whole index.
+            let _ = crate::kernel::rag::load_index();
+            let _ = crate::kernel::handbook::ensure_indexed();
+        }
+        if !crate::kernel::ui_engine::close_all() {
+            problems.push(ResetProblem::Drawing);
+        }
+        // SAFETY: FFI bodies without pointer arguments, called on the console
+        // path like the script would; the statics below are owned by it.
+        unsafe {
+            // Whatever `nexusai_audio_state` says: it is a constant 0 with the
+            // 5B's codec, and a microphone left open is the worst thing to
+            // miss.  Each stop refuses when there is nothing to stop.
+            #[cfg(feature = "codec-es8388")]
+            crate::drivers::audio_es8388::live_stop();
+            let _ = nexusai_audio_record_stop();
+            let _ = nexusai_audio_play_stop();
+            nexusai_gui_cursor_overlay_clear();
+            auto_pointer_end_exec();
+            let _ = nexusai_gui_hwbar_off();
+            crate::drivers::vga::drop_open_frames();
+            crate::drivers::vga::set_active_display(0);
+            GUI_FRAME_PRESENTED.store(false, Ordering::Release);
+            FRAME_RECT_COUNT = 0;
+            HITTEST = alloc::vec::Vec::new();
+            for e in &mut *core::ptr::addr_of_mut!(WIDGET_CACHE) {
+                forget_pixels(&mut e.data);
+            }
+            WIDGET_CACHE = alloc::vec::Vec::new();
+            if let Some(px) = &mut *core::ptr::addr_of_mut!(SCENE_CACHE) {
+                forget_pixels(px);
+            }
+            SCENE_CACHE = None;
+            SCENE_CACHE_W = 0;
+            SCENE_CACHE_H = 0;
+            GUI_THEME = [0; 32];
+            KB_BUF = [0; 4];
+            KB_LEN = 0;
+            KB_POS = 0;
+        }
+        FIT_LAST_PLACE.store(0, Ordering::Relaxed);
+        FIT_LAST_GEN.store(usize::MAX, Ordering::Relaxed);
+        crate::kernel::wm::forget_script_state();
+        if let Ok((_, w, h)) = crate::kernel::screen2::info() {
+            let (w, h) = (w as i64, h as i64);
+            if crate::kernel::screen2::fill_rect(0, 0, w, h, 0).is_ok() {
+                let _ = crate::kernel::screen2::flip();
+            }
+        }
+        // Both do nothing without a context.
+        crate::kernel::render3d::gl_shutdown();
+        crate::kernel::gles2::gl_shutdown();
+        if !crate::kernel::video::stream_forget_all() {
+            problems.push(ResetProblem::Video);
+        }
+        crate::kernel::medimg::registry_clear();
+        for slot in GRAPH_TABLE.lock().iter_mut() {
+            if let Some((_, reserved)) = slot.take() {
+                sandbox_release_memory(reserved);
+            }
+        }
+        crate::kernel::openvino::clear_all();
+        crate::kernel::onnx::clear_all();
+        problems
+    }
+
     const SANDBOX_STORAGE_ROOT: &str = "/sandbox";
     const SANDBOX_DEFAULT_MEMORY_LIMIT_BYTES: usize = 8 * 1024 * 1024;
     const SANDBOX_APP_ID_MAX: usize = 24;
@@ -410,6 +564,14 @@ pub(crate) mod mp_ffi {
     // ── C symbols defined in micropython_port/nexusai_mp.c ────────────────────
     extern "C" {
         pub fn nexusai_micropython_init() -> i32;
+        /// Fresh interpreter on the same memory (2026-12-24); 1 = ready, 0 =
+        /// refused (a script is on the stack) or no memory.
+        pub fn nexusai_micropython_reset() -> i32;
+        /// The same, with the heap and the Python stack overwritten first.
+        pub fn nexusai_micropython_wipe() -> i32;
+        /// Hits of a byte string in the interpreter's memory (test verb).
+        #[cfg(feature = "fault-injection")]
+        pub fn nexusai_micropython_find(needle: *const u8, len: u32) -> u32;
         pub fn nexusai_micropython_exec(src: *const u8, src_len: u32) -> i32;
         pub fn nexusai_micropython_exec_single(src: *const u8, src_len: u32) -> i32;
         pub fn nexusai_micropython_exec_repl(src: *const u8, src_len: u32) -> i32;
@@ -522,9 +684,6 @@ pub(crate) mod mp_ffi {
         // arrows/Home/End as VT100 sequences), so the REPL line editor treats
         // them exactly like serial input; multi-byte sequences are buffered
         // and returned one byte per call.
-        static mut KB_BUF: [u8; 4] = [0u8; 4];
-        static mut KB_LEN: usize = 0;
-        static mut KB_POS: usize = 0;
         loop {
             if KB_POS < KB_LEN {
                 let b = KB_BUF[KB_POS];
@@ -610,6 +769,13 @@ pub(crate) mod mp_ffi {
     /// here).  Returns svc_policy::HookAction as i32.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_vm_hook(stack_used_bytes: u64) -> i32 {
+        #[cfg(feature = "fault-injection")]
+        super::reset_probe_tick();
+        #[cfg(all(feature = "fault-injection", feature = "medical-remote"))]
+        {
+            crate::kernel::med_app_svc::probe::tick();
+            crate::kernel::med_agent_svc::script::tick();
+        }
         crate::kernel::svc::vm_hook(stack_used_bytes as usize) as i32
     }
 
@@ -674,7 +840,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: traversal/control-byte rejection is a
             // capability-class denial, not a benign FS error.  Emit
@@ -742,7 +908,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -807,7 +973,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -919,7 +1085,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -1014,7 +1180,7 @@ pub(crate) mod mp_ffi {
                 crate::kernel::audit::AuditAction::CapabilityDeny,
                 "fs_write_precheck",
                 crate::kernel::audit::AuditResult::Denied,
-                crate::kernel::crypto::crc32(rust_path),
+                crate::kernel::audit_path::path_hash(path_str),
             );
             // m-3 (2026-11-27): `open()` raises the storage-OFF text too.
             if path_is_safe(path_str)
@@ -1047,7 +1213,7 @@ pub(crate) mod mp_ffi {
         ) {
             return false;
         }
-        let path_hash = crate::kernel::crypto::crc32(path_str.as_bytes());
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) || !crate::kernel::fs_acl::write_allowed(path_str) {
             crate::kernel::audit::audit_log(
                 u32::MAX,
@@ -1101,7 +1267,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -1166,6 +1332,38 @@ pub(crate) mod mp_ffi {
                 -1
             }
         }
+    }
+
+    /// The folder the running app imports from, or 0 when the common import
+    /// rules hold (2026-12-24, `app_identity::import_root`).
+    ///
+    /// # Safety
+    /// `out` points to `out_len` writable bytes.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_app_import_root(out: *mut u8, out_len: u32) -> u32 {
+        let Some(root) = crate::kernel::app_identity::import_root() else {
+            return 0;
+        };
+        // An app name is at most 24 bytes, the C buffer holds 63.
+        let n = root.len().min(out_len as usize);
+        slice::from_raw_parts_mut(out, n).copy_from_slice(&root.as_bytes()[..n]);
+        n as u32
+    }
+
+    /// May these bytes, just read from `path`, be run as code?
+    ///
+    /// # Safety
+    /// Both pointers are readable for their lengths.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_app_import_allowed(
+        path: *const u8,
+        path_len: u32,
+        data: *const u8,
+        data_len: u32,
+    ) -> i32 {
+        let path = core::str::from_utf8(slice::from_raw_parts(path, path_len as usize));
+        let data = slice::from_raw_parts(data, data_len as usize);
+        i32::from(path.is_ok_and(|p| crate::kernel::app_identity::import_allowed(p, data)))
     }
 
     fn write_agent_ask_response(out_buf: *mut u8, out_buf_len: u32, text: &str) -> i32 {
@@ -1406,7 +1604,8 @@ pub(crate) mod mp_ffi {
         };
         // data_hash mixes both paths so the audit entry is distinct from a
         // single-path operation on either endpoint.
-        let path_hash = crate::kernel::crypto::crc32(old_p) ^ crate::kernel::crypto::crc32(new_p);
+        let path_hash = crate::kernel::audit_path::path_hash(old_str)
+            ^ crate::kernel::audit_path::path_hash(new_str);
         if !path_is_safe(old_str) || !path_is_safe(new_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -1501,7 +1700,8 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             _ => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(old_p) ^ crate::kernel::crypto::crc32(new_p);
+        let path_hash = crate::kernel::audit_path::path_hash(old_str)
+            ^ crate::kernel::audit_path::path_hash(new_str);
         if !path_is_safe(old_str) || !path_is_safe(new_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -1596,7 +1796,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         if !path_is_safe(path_str) {
             // SBX-001 / IMPORTANT #7: capability-class denial on traversal.
             crate::kernel::audit::audit_log(
@@ -2697,7 +2897,7 @@ pub(crate) mod mp_ffi {
             Ok(s) => s,
             Err(_) => return -1,
         };
-        let path_hash = crate::kernel::crypto::crc32(rust_path);
+        let path_hash = crate::kernel::audit_path::path_hash(path_str);
         let sig_path = alloc::format!("{}.sig", path_str);
         if !path_is_safe(path_str)
             || !path_is_safe(&sig_path)
@@ -2775,7 +2975,7 @@ pub(crate) mod mp_ffi {
             crate::kernel::audit::AuditAction::ConfigChange,
             "sklearn_model_save",
             crate::kernel::audit::AuditResult::Success,
-            crate::kernel::crypto::crc32(rust_path),
+            crate::kernel::audit_path::path_hash(path_str),
         );
         0
     }
@@ -3519,7 +3719,8 @@ pub(crate) mod mp_ffi {
     /// Returns 0 on success, -1 if the resolution is unsupported.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_cam_open(w: u32, h: u32, fps: u32) -> i32 {
-        if crate::drivers::camera::open(w as usize, h as usize, fps) {
+        use crate::drivers::camera;
+        if camera::by_script(|| camera::open(w as usize, h as usize, fps)) {
             0
         } else {
             -1
@@ -3530,7 +3731,8 @@ pub(crate) mod mp_ffi {
     /// Returns 0 on success, -1 when HDMI RX is unavailable or has no locked input.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_cam_open_hdmi(w: u32, h: u32, fps: u32) -> i32 {
-        if crate::drivers::camera::open_hdmi(w as usize, h as usize, fps) {
+        use crate::drivers::camera;
+        if camera::by_script(|| camera::open_hdmi(w as usize, h as usize, fps)) {
             0
         } else {
             -1
@@ -3541,7 +3743,8 @@ pub(crate) mod mp_ffi {
     /// Returns 0 on success, -1 when no UVC device has claimed a controller.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_cam_open_usb(w: u32, h: u32, fps: u32) -> i32 {
-        if crate::drivers::camera::open_usb(w as usize, h as usize, fps) {
+        use crate::drivers::camera;
+        if camera::by_script(|| camera::open_usb(w as usize, h as usize, fps)) {
             0
         } else {
             -1
@@ -3563,7 +3766,7 @@ pub(crate) mod mp_ffi {
                     return -1;
                 }
             }
-            if crate::drivers::usb_uvc::select(pick) {
+            if crate::drivers::usb_uvc::select_by_script(pick) {
                 return 0;
             }
         }
@@ -3679,7 +3882,7 @@ pub(crate) mod mp_ffi {
     /// Close the camera.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_cam_close() {
-        crate::drivers::camera::close();
+        crate::drivers::camera::by_script(crate::drivers::camera::close);
     }
 
     /// Fill camera metadata into caller-supplied pointers.
@@ -3822,9 +4025,6 @@ pub(crate) mod mp_ffi {
         fit: u32,
     ) -> i32 {
         use crate::kernel::img_ops::{fit_rect, Fit};
-        use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-        static LAST_PLACE: AtomicU64 = AtomicU64::new(0);
-        static LAST_GEN: AtomicUsize = AtomicUsize::new(usize::MAX);
         let needed = (w as usize).saturating_mul(h as usize).saturating_mul(3);
         if ptr.is_null() || (len as usize) < needed {
             return -1;
@@ -3846,8 +4046,8 @@ pub(crate) mod mp_ffi {
             | ((r.w as u64 & 0xFFFF) << 32)
             | ((r.h as u64 & 0xFFFF) << 48);
         let gen = crate::drivers::vga::mode_generation();
-        let moved = LAST_PLACE.swap(place, Ordering::Relaxed) != place;
-        let remoded = LAST_GEN.swap(gen, Ordering::Relaxed) != gen;
+        let moved = FIT_LAST_PLACE.swap(place, Ordering::Relaxed) != place;
+        let remoded = FIT_LAST_GEN.swap(gen, Ordering::Relaxed) != gen;
         if (moved || remoded) && (r.w < dw || r.h < dh) {
             crate::drivers::vga::clear(0xFF00_0000);
         }
@@ -4474,7 +4674,7 @@ pub(crate) mod mp_ffi {
                     crate::kernel::audit::AuditAction::CapabilityDeny,
                     "stt_listen_py",
                     crate::kernel::audit::AuditResult::Denied,
-                    crate::kernel::crypto::crc32(p.as_bytes()),
+                    crate::kernel::audit_path::path_hash(p),
                 );
                 return -4;
             }
@@ -4491,7 +4691,7 @@ pub(crate) mod mp_ffi {
                 } else {
                     crate::kernel::audit::AuditResult::Failure
                 },
-                crate::kernel::crypto::crc32(p.as_bytes()),
+                crate::kernel::audit_path::path_hash(p),
             );
             match r {
                 Ok(_) => {
@@ -6439,7 +6639,7 @@ pub(crate) mod mp_ffi {
             None => return -1,
         };
         let apn_str = core::str::from_utf8(&bytes[..nul]).unwrap_or("");
-        crate::drivers::cellular_modem::set_apn(apn_str);
+        crate::drivers::cellular_modem::set_apn_by_script(apn_str);
         0
     }
 
@@ -9330,14 +9530,14 @@ pub(crate) mod mp_ffi {
     /// Set the active built-in theme by index (0..theme_count-1).
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_gui_set_theme(idx: u32) {
-        crate::kernel::wm::set_theme(idx as usize);
+        crate::kernel::wm::set_theme_by_script(idx as usize);
         crate::kernel::wm::gui_mark_dirty();
     }
 
     /// Cycle to the next built-in theme. Returns new theme index.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_gui_cycle_theme() -> u32 {
-        crate::kernel::wm::cycle_theme();
+        crate::kernel::wm::cycle_theme_by_script();
         crate::kernel::wm::gui_mark_dirty();
         crate::kernel::wm::theme_index() as u32
     }
@@ -11523,11 +11723,14 @@ pub(crate) mod mp_ffi {
     }
 
     /// Free a buffer allocated by `nexusai_fhir_build_observation`,
-    /// `nexusai_fhir_build_bundle_raw`, or `nexusai_hl7_build_oru_r01`.
+    /// `nexusai_fhir_build_bundle_raw`, `nexusai_hl7_build_oru_r01` or
+    /// `nexusai_medproto_call`.  Zeroed first (2026-12-24): most of them hold
+    /// patient data, and freed memory is not cleared.
     #[no_mangle]
     pub unsafe extern "C" fn nexusai_fhir_free_buffer(ptr: *mut u8, len: u32) {
         if !ptr.is_null() {
             let slice = core::slice::from_raw_parts_mut(ptr, len as usize);
+            zeroize::Zeroize::zeroize(&mut *slice);
             drop(alloc::boxed::Box::from_raw(slice as *mut [u8]));
         }
     }
@@ -11740,11 +11943,21 @@ pub(crate) mod mp_ffi {
             core::slice::from_raw_parts(data, data_len as usize)
         };
         match crate::kernel::med_py::call(op, input) {
-            Ok(v) => {
+            Ok(mut v) => {
                 let Ok(len) = u32::try_from(v.len()) else {
                     return -svc::EINVAL;
                 };
-                let boxed: alloc::boxed::Box<[u8]> = v.into_boxed_slice();
+                // Shrinking a vector may move it and leave the reply in freed
+                // memory (2026-12-24): the answers about patients are copied
+                // and the vector zeroed; a DICOM reply is large and is not.
+                let boxed: alloc::boxed::Box<[u8]> = if op >= crate::kernel::med_py::OP_REMOTE_FHIR
+                {
+                    let b = alloc::boxed::Box::from(v.as_slice());
+                    zeroize::Zeroize::zeroize(&mut v);
+                    b
+                } else {
+                    v.into_boxed_slice()
+                };
                 *out_ptr = alloc::boxed::Box::into_raw(boxed) as *mut u8;
                 *out_len = len;
                 0
@@ -12620,6 +12833,26 @@ pub(crate) mod mp_ffi {
         let priority = crate::kernel::llm_runtime::priority();
         let remote_allowed =
             priority.allows_remote() && crate::kernel::llm_remote::is_configured_cached();
+        // An app that was given patient records (2026-12-24): no digest of
+        // what it says in any row, and no remote model.  Refused, not quietly
+        // answered by the local one: the app has to know.
+        let held =
+            crate::kernel::llm_engine::records_held() || crate::kernel::private_line::active();
+        let prompt_hash = if held {
+            0
+        } else {
+            crate::kernel::crypto::crc32(user_bytes)
+        };
+        if held && remote_allowed {
+            crate::kernel::audit::audit_log(
+                u32::MAX,
+                crate::kernel::audit::AuditAction::DataExport,
+                "agent_os_llm_chat",
+                crate::kernel::audit::AuditResult::Denied,
+                0,
+            );
+            return -6;
+        }
         // NetworkOut and agent autonomy gate the remote/export-capable path.
         // A local-only call neither leaves the device nor executes an agent
         // action, so requiring those gates made ordinary `_llm.chat()` fail
@@ -12644,14 +12877,13 @@ pub(crate) mod mp_ffi {
                 crate::kernel::audit::AuditAction::DataExport,
                 "agent_os_llm_chat",
                 crate::kernel::audit::AuditResult::Denied,
-                crate::kernel::crypto::crc32(user_bytes),
+                prompt_hash,
             );
             return -2;
         }
 
         let out = slice::from_raw_parts_mut(out_buf, out_buf_len as usize);
         let cap = max_tokens.min(8192) as usize;
-        let prompt_hash = crate::kernel::crypto::crc32(user_bytes);
         let now = crate::drivers::timer::Timer::new().ticks();
 
         let try_remote_first = remote_allowed && priority.remote_first();
@@ -12688,12 +12920,12 @@ pub(crate) mod mp_ffi {
             // Use the loaded model's native instruct template.  Plain
             // system-newline-user text makes Qwen emit punctuation/control
             // garbage even though the NPU inference itself succeeds.
-            let combined = crate::kernel::llm_engine::format_chat_prompt(sys_str, user_str);
+            let mut combined = crate::kernel::llm_engine::format_chat_prompt(sys_str, user_str);
             // The script's tick (`_llm.chat(..., tick)`, 2026-12-14) runs at
             // every progress step, between two tokens; a tick that raised
             // stops the answer here and the native re-raises it.
             let stopped = core::cell::Cell::new(false);
-            if let Ok(n) = crate::kernel::llm_engine::infer_with_progress_control(
+            let answered = crate::kernel::llm_engine::infer_with_progress_control(
                 combined.as_str(),
                 cap,
                 now,
@@ -12705,7 +12937,11 @@ pub(crate) mod mp_ffi {
                     }
                     Ok(())
                 },
-            ) {
+            );
+            if held {
+                zeroize::Zeroize::zeroize(&mut combined);
+            }
+            if let Ok(n) = answered {
                 return n as i32;
             }
             if stopped.get() {
@@ -12868,6 +13104,10 @@ pub(crate) mod mp_ffi {
             || image_len == 0
         {
             return -1;
+        }
+        // An app that was given patient records (2026-12-24).
+        if crate::kernel::llm_engine::records_held() || crate::kernel::private_line::active() {
+            return -6;
         }
         if !crate::kernel::sandbox::check_or_audit(
             crate::kernel::sandbox::Capability::NetworkOut,
@@ -14205,7 +14445,11 @@ pub use self::micropython_impl::*;
 
 #[cfg(feature = "micropython")]
 mod micropython_impl {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
     use crate::drivers;
+    use crate::kernel::script_marks::{problem_text, ResetProblem};
     use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
     static MP_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -14312,6 +14556,10 @@ mod micropython_impl {
         // app keeps it, like the `machine` handles above.
         if !super::mp_ffi::background_gui_app_active() {
             crate::kernel::live_content::set_do_not_interrupt(false);
+            // Not after every poll of a background app: each would be a first
+            // refusal again.  Its counts are written once a minute.
+            #[cfg(feature = "medical-remote")]
+            crate::kernel::med_app_svc::refusals_end();
         }
         let outcome = crate::kernel::svc::script_end();
         MP_EXEC_BUSY.store(false, Ordering::Release);
@@ -14402,6 +14650,139 @@ mod micropython_impl {
         }
     }
 
+    /// A fresh interpreter on the same memory (2026-12-24, app medical
+    /// access): nothing an earlier script left - names, patched modules,
+    /// `sys.modules`, callbacks, a background app, native handles - reaches
+    /// the next one.  The C half and its list of statics:
+    /// `nexusai_mp_restart` in `micropython_port/nexusai_mp.c`; the kernel
+    /// half: `mp_ffi::drop_script_state`.
+    ///
+    /// `false` = no fresh interpreter: a script is running (its frames are in
+    /// this memory), there is no memory, or something of an earlier script did
+    /// not end in time (`drop_script_state`).  The caller must then not run
+    /// anything that relies on one, and tells the operator
+    /// [`last_reset_problem`].  The old heap is unreachable afterwards
+    /// but not overwritten, see [`wipe_heap`].
+    pub fn reset_interpreter() -> bool {
+        restart(false)
+    }
+
+    /// A fresh interpreter whose earlier memory is also overwritten: for the
+    /// end of a run with an identity of its own.  Not for every reset: it
+    /// writes 33 MiB.
+    ///
+    /// Overwritten: the interpreter's whole heap and Python stack, the C
+    /// result buffers, native GUI pixels, texts of NXUI windows and live
+    /// drawings, video frames, `OpenVINO` inputs, the LLM prompt cache.
+    /// NOT overwritten, so this is no proof that no patient data is left in
+    /// RAM: the kernel stack, kernel-heap blocks already freed (the script's
+    /// source, copies FFI calls made), the model's KV rows and prefix blocks
+    /// of a prompt, the screen and the overlay plane's buffers.
+    ///
+    /// `false` = not done, or not completely; the reasons are those of
+    /// [`reset_interpreter`].
+    pub fn wipe_heap() -> bool {
+        restart(true)
+    }
+
+    /// Why the last reset or wipe answered `false`, and what to do about it;
+    /// `None` after one that worked.
+    static LAST_RESET: spin::Mutex<Vec<ResetProblem>> = spin::Mutex::new(Vec::new());
+
+    pub fn last_reset_problem() -> Option<String> {
+        problem_text(&LAST_RESET.lock())
+    }
+
+    fn restart(wipe: bool) -> bool {
+        let problems = restart_problems(wipe);
+        // One source for the answer and its reason: never `false` without.
+        let ok = problems.is_empty();
+        *LAST_RESET.lock() = problems;
+        ok
+    }
+
+    fn restart_problems(wipe: bool) -> Vec<ResetProblem> {
+        if MP_EXEC_BUSY
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return alloc::vec![ResetProblem::ScriptRunning];
+        }
+        // The first start takes the memory, without charging an app's quota.
+        let _ = PythonEnv::new();
+        let on_screen = super::mp_ffi::background_gui_app_active();
+        BACKGROUND_GUI_POLL_ENABLED.store(false, Ordering::Release);
+        disarm_generated_gui_autostop();
+        // First the interpreter: nothing may run the old one's callbacks
+        // while their handles are being closed.
+        // SAFETY: the exec slot is held, so no script is on the stack; the C
+        // side checks that again.
+        let ready = MP_INITIALIZED.load(Ordering::Acquire)
+            && unsafe {
+                if wipe {
+                    super::mp_ffi::nexusai_micropython_wipe() != 0
+                } else {
+                    super::mp_ffi::nexusai_micropython_reset() != 0
+                }
+            };
+        MP_INITIALIZED.store(ready, Ordering::Release);
+        let mut problems = super::mp_ffi::drop_script_state();
+        if !ready {
+            problems.push(ResetProblem::NoInterpreter);
+        }
+        if wipe {
+            // Questions and answers of `_llm.chat`, kept for exact repeats.
+            let _ = crate::kernel::llm_engine::llm_prompt_cache_clear();
+        }
+        MP_EXEC_BUSY.store(false, Ordering::Release);
+        if on_screen {
+            // The app that was closed no longer repaints its last picture.
+            crate::drivers::vga::restore_logo_screen_after_gui_exit();
+        }
+        problems
+    }
+
+    /// `fault inject python-reset-busy` armed the probe.
+    #[cfg(feature = "fault-injection")]
+    static RESET_PROBE: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(feature = "fault-injection")]
+    pub fn arm_reset_probe() {
+        RESET_PROBE.store(true, Ordering::Release);
+    }
+
+    /// From the VM hook, so with a script on the stack: both halves of the
+    /// reset must refuse.
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn reset_probe_tick() {
+        if !RESET_PROBE.load(Ordering::Relaxed) || !RESET_PROBE.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let kernel = !reset_interpreter();
+        // SAFETY: the C side refuses while a script is on the stack - that is
+        // what is being tested.
+        let c = kernel && unsafe { super::mp_ffi::nexusai_micropython_reset() } == 0;
+        drivers::uart::Uart::new().write_line(&alloc::format!(
+            "fault: python-reset-busy refused kernel={} c={}",
+            u8::from(kernel),
+            u8::from(c)
+        ));
+    }
+
+    /// Does a background app own the screen? (test verb)
+    #[cfg(feature = "fault-injection")]
+    pub fn background_app_active() -> bool {
+        super::mp_ffi::background_gui_app_active()
+            || BACKGROUND_GUI_POLL_ENABLED.load(Ordering::Acquire)
+    }
+
+    /// Hits of `needle` in the interpreter's memory (test verb).
+    #[cfg(feature = "fault-injection")]
+    pub fn find_in_heap(needle: &[u8]) -> u32 {
+        // SAFETY: valid pointer and length; the C side only reads.
+        unsafe { super::mp_ffi::nexusai_micropython_find(needle.as_ptr(), needle.len() as u32) }
+    }
+
     pub fn sandbox_enable(enabled: bool) {
         super::mp_ffi::sandbox_set_enabled(enabled);
     }
@@ -14439,6 +14820,21 @@ mod micropython_impl {
         uart: &mut drivers::uart::Uart,
         exec: unsafe extern "C" fn(*const u8, u32) -> i32,
     ) {
+        execute_as(
+            crate::kernel::sandbox::DEFAULT_SCRIPT_ID,
+            source,
+            uart,
+            exec,
+        );
+    }
+
+    /// One script from start to end under the rights of `script`.
+    fn execute_as(
+        script: crate::kernel::sandbox::ScriptId,
+        source: &str,
+        uart: &mut drivers::uart::Uart,
+        exec: unsafe extern "C" fn(*const u8, u32) -> i32,
+    ) {
         if !begin_exec() {
             super::PY_LAST_SCRIPT_FAILED.store(true, Ordering::Release);
             uart.write_line("python: interpreter busy");
@@ -14451,7 +14847,7 @@ mod micropython_impl {
         }
         let exec_len = owned_source.len();
         owned_source.push(0);
-        crate::kernel::sandbox::set_current_script(crate::kernel::sandbox::DEFAULT_SCRIPT_ID);
+        crate::kernel::sandbox::set_current_script(script);
         let rc = unsafe { exec(owned_source.as_ptr(), exec_len as u32) };
         crate::kernel::sandbox::clear_current_script();
         // Medical message channels (2026-12-06): a script that ended — also
@@ -14503,6 +14899,102 @@ mod micropython_impl {
         // CLI-launched scripts share the canonical loader script_id 1, which
         // is registered with a default capability set on first call.
         execute_with_ffi(source, uart, super::mp_ffi::nexusai_micropython_exec);
+    }
+
+    /// The memory of an earlier signed app could not be overwritten after its
+    /// run: it must be before the next one (2026-12-24).
+    static WIPE_PENDING: AtomicBool = AtomicBool::new(false);
+
+    fn wipe_after_app() -> bool {
+        let done = wipe_heap();
+        WIPE_PENDING.store(!done, Ordering::Release);
+        done
+    }
+
+    /// Why the last reset failed, for the end of a message: without it the
+    /// operator cannot tell a camera that hangs from missing memory.
+    fn reset_why() -> String {
+        last_reset_problem().map_or_else(String::new, |p| alloc::format!(" ({p})"))
+    }
+
+    /// `app run` (2026-12-24, UCF SBX-001).  A signed app runs alone: a fresh
+    /// interpreter before it, its own rights and import rule while it runs,
+    /// its memory overwritten after it.  What ends the run - the last line, an
+    /// exception, Ctrl-C, the script budget - does not matter: all of them
+    /// come back here from the one `exec` call.
+    ///
+    /// The code that runs is the text that was hashed, never the file again.
+    pub fn execute_app(
+        launch: crate::kernel::app_identity::Launch,
+        _env: &mut PythonEnv,
+        uart: &mut drivers::uart::Uart,
+    ) {
+        use crate::kernel::app_identity::{self, Launch};
+        let Launch::Own(app, code, main) = launch else {
+            // An app without a manifest is `python run`, the caller's path.
+            super::PY_LAST_SCRIPT_FAILED.store(true, Ordering::Release);
+            return;
+        };
+        let refuse = |uart: &mut drivers::uart::Uart, why: &str| {
+            super::PY_LAST_SCRIPT_FAILED.store(true, Ordering::Release);
+            uart.write_line(&alloc::format!("app: refused - {why}"));
+        };
+        if interpreter_busy() || app_identity::running().is_some() {
+            refuse(uart, "another Python script is running");
+            return;
+        }
+        if super::mp_ffi::background_gui_app_active() {
+            uart.write_line("app: the background app is stopped");
+        }
+        uart.write_line(&alloc::format!(
+            "app: {} starts in a fresh interpreter; variables of the Python prompt are gone",
+            app.name
+        ));
+        let fresh = if WIPE_PENDING.load(Ordering::Acquire) {
+            wipe_after_app()
+        } else {
+            reset_interpreter()
+        };
+        if !fresh {
+            refuse(
+                uart,
+                &alloc::format!("no fresh interpreter could be made{}", reset_why()),
+            );
+            return;
+        }
+        if super::script_origin_is_agent() {
+            // The reset cleared the mark on handlers of old apps; what this
+            // run could leave behind would be the agent's.
+            super::bg_taint_apply(crate::kernel::hw_bus_policy::BgEvent::AgentScopeEnded);
+        }
+        // The reset gave memory back that the app's quota had not counted.
+        sandbox_reset_usage();
+        let (name, script) = (app.name.clone(), app.script);
+        #[cfg(feature = "medical-remote")]
+        let asks = app
+            .caps
+            .contains(crate::kernel::sandbox::capability::Capability::RecordsAsk);
+        let Some(identity) = app_identity::begin(app, code) else {
+            refuse(uart, "another app is running");
+            return;
+        };
+        execute_as(script, &main, uart, super::mp_ffi::nexusai_micropython_exec);
+        drop(identity);
+        #[cfg(feature = "medical-remote")]
+        if asks {
+            crate::kernel::med_agent_svc::app_ended();
+        }
+        if super::mp_ffi::background_gui_app_active() {
+            uart.write_line(&alloc::format!(
+                "app: {name} cannot stay in the background; it was closed"
+            ));
+        }
+        if !wipe_after_app() {
+            uart.write_line(&alloc::format!(
+                "app: the memory of this run could not be overwritten{}; no signed app starts before it was",
+                reset_why()
+            ));
+        }
     }
 
     pub fn execute_script_wrapped_single_input(
@@ -14849,6 +15341,11 @@ mod micropython_impl {
         prefix: &str,
         out_suggestions: &mut [Option<([u8; 32], usize)>; 16],
     ) -> usize {
+        // A running script keeps its identity: this sets the common one and
+        // clears it afterwards (2026-12-24).
+        if interpreter_busy() {
+            return 0;
+        }
         // Use MicroPython's live-namespace autocomplete.
         // The multi-match listing is printed C-side via mp_plat_print →
         // nexusai_uart_write_bytes, which requires the AuditWrite capability
@@ -15586,6 +16083,16 @@ pub fn interpreter_busy() -> bool {
     false
 }
 
+/// The fallback interpreter knows no import rule: a signed app does not run.
+#[cfg(not(feature = "micropython"))]
+pub fn execute_app(
+    _launch: crate::kernel::app_identity::Launch,
+    _env: &mut PythonEnv,
+    uart: &mut crate::drivers::uart::Uart,
+) {
+    uart.write_line("app: refused - signed Python apps need a build with MicroPython");
+}
+
 #[cfg(not(feature = "micropython"))]
 pub fn begin_foreground_gui_session() {}
 
@@ -15639,6 +16146,24 @@ pub fn set_background_gui_polling_allowed(_allowed: bool) {}
 
 #[cfg(not(feature = "micropython"))]
 pub fn poll_background_gui(_uart: &mut drivers::uart::Uart) {}
+
+/// The fallback interpreter cannot start fresh: a caller that needs it must
+/// refuse to run (2026-12-24).
+#[cfg(not(feature = "micropython"))]
+pub fn reset_interpreter() -> bool {
+    false
+}
+
+#[cfg(not(feature = "micropython"))]
+pub fn wipe_heap() -> bool {
+    false
+}
+
+#[cfg(not(feature = "micropython"))]
+pub fn last_reset_problem() -> Option<alloc::string::String> {
+    use crate::kernel::script_marks::{problem_text, ResetProblem};
+    problem_text(&[ResetProblem::NotBuilt])
+}
 
 #[cfg(not(feature = "micropython"))]
 pub fn gc_canary_check(_label: &str) {}

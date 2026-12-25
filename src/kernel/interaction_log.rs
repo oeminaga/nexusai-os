@@ -949,6 +949,11 @@ pub fn audit_mirror(action: u8, resource: &str) -> Option<(&'static str, Dir)> {
         37 if has(&["send/lookup"]) => Some(("remote-read", Dir::Out)),
         37 if has(&["send/test"]) => Some(("fetch", Dir::Out)),
         37 if has(&["send/"]) => None,
+        // An app or the agent was refused before anything was asked or sent
+        // (`med_app_svc`, 2026-12-24).
+        37 if has(&["app/refused"]) => None,
+        // One question of an approved app; its look-ups have their own rows.
+        37 if has(&["app/ask"]) => Some(("clinical", Dir::Local)),
         37 if has(&["dicom/retrieve"]) => Some(("dicom-retrieve", Dir::Out)),
         37 => Some(("medstream", Dir::In)),
         // Redundancy group (39): leader changes, fences and peers lost or

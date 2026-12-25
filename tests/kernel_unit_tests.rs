@@ -1354,6 +1354,60 @@ use kernel_json_lite as json_lite;
 mod med_agent;
 use kernel_agentv2_host::plan_summary;
 
+#[path = "../src/kernel/private_line.rs"]
+mod private_line;
+
+// 2026-12-24: which bytes are a signed Python app (the signed digest text);
+// tests inline, against the same fixtures as `tests/python/test_py_app.py`.
+#[allow(dead_code)]
+#[path = "../src/kernel/app_code.rs"]
+mod app_code;
+// 2026-12-24: one owner per script id (Wasm, Python, drivers); tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/app_ids.rs"]
+mod app_ids;
+mod sandbox {
+    pub(crate) use super::kernel_capability as capability;
+}
+// 2026-12-24: which app may do what at which hospital server; tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/med_app.rs"]
+mod med_app;
+// 2026-12-24: refusals of a script in a loop, counted; tests inline.
+#[path = "../src/kernel/refusals.rs"]
+mod refusals;
+// 2026-12-24: when the agent may send without a person; tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/med_ask.rs"]
+mod med_ask;
+
+/// Stand-in for the proof that `med_app_svc` alone makes from a counted call
+/// (2026-12-24): it holds what was approved and decides nothing, and that
+/// file (locks, saved list, audit) cannot be mounted here.
+#[allow(dead_code)]
+mod med_app_svc {
+    pub struct Unattended {
+        user: u32,
+        hash: u32,
+        server: String,
+    }
+    impl Unattended {
+        pub fn for_test(user: u32, hash: u32, server: &str) -> Self {
+            let server = server.into();
+            Self { user, hash, server }
+        }
+        pub fn user(&self) -> u32 {
+            self.user
+        }
+        pub fn hash(&self) -> u32 {
+            self.hash
+        }
+        pub fn server(&self) -> &str {
+            &self.server
+        }
+    }
+}
+
 // 2026-12-23: sending to a hospital's EHR; reaches `med_remote`, `json_lite`
 // and `ieee11073_obs` as `super::`, tests inline.
 #[allow(dead_code)]
@@ -1373,6 +1427,10 @@ mod med_send_gate;
 #[allow(dead_code)]
 #[path = "../src/kernel/med_send_hl7.rs"]
 mod med_send_hl7;
+// 2026-12-24: the panel in front of an app's results, tests inline.
+#[allow(dead_code)]
+#[path = "../src/kernel/release_panel.rs"]
+mod release_panel;
 
 // 2026-12-13: DICOM worklist items from the kept HL7 orders; reaches the
 // two HL7 modules above as `super::`, tests inline.
@@ -5016,6 +5074,83 @@ mod handbook_tests {
         // And the content is actually searchable.
         let mut hits = [0usize; kernel_rag::MAX_TOP_K];
         assert!(kernel_rag::query(b"llm route", 3, &mut hits) > 0);
+        kernel_rag::clear_index();
+    }
+
+    /// The operator's `rag save` keeps what the operator indexed; a script's
+    /// own `rag.save()` keeps its own too (final review, 2026-12-24).
+    #[test]
+    fn the_operators_save_leaves_script_chunks_out() {
+        let _guard = super::PROCESS_TEST_LOCK.lock().unwrap();
+        let fill = || {
+            kernel_rag::clear_index();
+            kernel_rag::index_bytes(b"/op.txt", b"the operator's own document");
+            let (path, text) = (b"/app.txt", b"planted by an app");
+            // SAFETY: valid pointers and lengths of live slices.
+            unsafe {
+                kernel_rag::nexusai_rag_index_text(
+                    path.as_ptr(),
+                    path.len() as u32,
+                    text.as_ptr(),
+                    text.len() as u32,
+                );
+            }
+        };
+        fill();
+        assert!(kernel_rag::save_index());
+        assert_eq!(kernel_rag::chunk_count(), 2, "only the file leaves it out");
+        assert!(kernel_rag::load_index());
+        assert_eq!(kernel_rag::chunk_count(), 1);
+        assert!(kernel_rag::has_path_prefix(b"/op.txt"));
+        fill();
+        // SAFETY: no arguments.
+        assert_eq!(unsafe { kernel_rag::nexusai_rag_save() }, 1);
+        assert!(kernel_rag::load_index());
+        assert_eq!(kernel_rag::chunk_count(), 2);
+        kernel_rag::clear_index();
+    }
+
+    /// Interpreter reset (2026-12-24, app medical access): what a script put
+    /// into the index goes, the operator's documents stay; after a script
+    /// emptied the index the caller is told to restore it.
+    #[test]
+    fn a_reset_takes_script_chunks_out_of_the_index_only() {
+        let _guard = super::PROCESS_TEST_LOCK.lock().unwrap();
+        let by_script = |path: &[u8], text: &[u8]| {
+            // SAFETY: valid pointers and lengths of live slices.
+            unsafe {
+                kernel_rag::nexusai_rag_index_text(
+                    path.as_ptr(),
+                    path.len() as u32,
+                    text.as_ptr(),
+                    text.len() as u32,
+                )
+            }
+        };
+        kernel_rag::clear_index();
+        assert!(!kernel_rag::forget_script_chunks());
+        kernel_rag::index_bytes(b"/docs/a.txt", b"pump maintenance interval");
+        assert!(by_script(b"/planted", b"zebrafish planted answer") > 0);
+        kernel_rag::index_bytes(b"/docs/b.txt", b"battery exchange interval");
+        assert!(!kernel_rag::forget_script_chunks());
+        assert_eq!(kernel_rag::chunk_count(), 2);
+        assert!(!kernel_rag::has_path_prefix(b"/planted"));
+        let mut hits = [0usize; kernel_rag::MAX_TOP_K];
+        // The hashed embedding finds something for any word, but never the
+        // planted text.
+        let mut text = [0u8; 256];
+        for i in 0..kernel_rag::query(b"zebrafish planted", 3, &mut hits) {
+            let n = kernel_rag::chunk_text(hits[i], &mut text);
+            assert!(!text[..n].starts_with(b"zebrafish"));
+        }
+        assert!(kernel_rag::query(b"battery", 3, &mut hits) > 0);
+        let mut path = [0u8; 64];
+        let n = kernel_rag::chunk_path(hits[0], &mut path);
+        assert_eq!(&path[..n], b"/docs/b.txt");
+        // SAFETY: no arguments.
+        unsafe { kernel_rag::nexusai_rag_clear() };
+        assert!(kernel_rag::forget_script_chunks(), "restore is needed");
+        assert!(!kernel_rag::forget_script_chunks(), "asked for once");
         kernel_rag::clear_index();
     }
 
@@ -9537,9 +9672,9 @@ mod capability_sandbox_tests {
     //! (set by the loader, never by FFI) — the security-review fix for
     //! CRITICAL #7 (caller-supplied script_id spoof).
     use super::kernel_capability::{
-        check, clear_current_script, clear_registry_for_tests, is_registered, register_script,
-        register_script_with_hash, revoke_script, set_current_script, verify_source_hash,
-        Capability, CapabilitySet, Error, NO_SCRIPT,
+        check, check_for_script, clear_current_script, clear_registry_for_tests, is_registered,
+        register_script, register_script_with_hash, revoke_script, set_current_script,
+        verify_source_hash, Capability, CapabilitySet, Error, NO_SCRIPT,
     };
     use sha2::{Digest, Sha256};
     use std::sync::Mutex;
@@ -9572,6 +9707,35 @@ mod capability_sandbox_tests {
         let s = CapabilitySet::from_iter([Capability::HwBus]);
         assert!(s.contains(Capability::HwBus));
         assert!(!s.contains(Capability::RbacChange));
+    }
+
+    /// 2026-12-24 (app medical access): the three rights an app can only get
+    /// from a signed manifest - no console script may ever hold them.
+    #[test]
+    fn medical_app_rights_are_never_in_the_common_set() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_registry_for_tests();
+        for (cap, bit) in [
+            (Capability::RecordsAsk, 14),
+            (Capability::ResultsSend, 15),
+            (Capability::ResultsUnattended, 16),
+        ] {
+            assert_eq!(cap as u8, bit);
+            let only = CapabilitySet::from_iter([cap]);
+            assert_eq!(
+                CapabilitySet::from_bits(1 << bit),
+                only,
+                "a manifest can grant it"
+            );
+            assert!(CapabilitySet::all().contains(cap));
+            // The set used while the default script is not registered yet.
+            assert!(!check_for_script(1, cap));
+        }
+        // `register_default_script` cannot be mounted here: its text.
+        let common = include_str!("../src/kernel/sandbox/mod.rs");
+        assert!(common.contains("Capability::FsRead"));
+        assert!(!common.contains("RecordsAsk") && !common.contains("Capability::Results"));
+        clear_registry_for_tests();
     }
 
     #[test]
@@ -60330,7 +60494,12 @@ mod fs_write_policy_tests {
             access: Access::Rw,
             prefix: "/etc/agentic/medical".into(),
         });
-        for path in [key, "/etc/agentic/medical/send.conf"] {
+        // `apps.conf` (2026-12-24): a line in it is an Admin's approval.
+        for path in [
+            key,
+            "/etc/agentic/medical/send.conf",
+            "/etc/agentic/medical/apps.conf",
+        ] {
             assert!(!operator_write_allowed(&open, path), "{path}");
         }
     }
@@ -91181,6 +91350,63 @@ mod agent_loop_under_test;
 
 mod agent_loop_tests {
     use super::agent_loop_under_test::*;
+
+    /// A failed step about a patient: nothing the loop writes, asks or puts
+    /// into the next prompt holds a value of it (review, 2026-12-24).
+    #[test]
+    fn a_patient_step_leaves_no_value_in_the_loop() {
+        let raw = [
+            "medical ask potassium of patient=4711, Miller, born 1980-01-31",
+            "medical send prepare patient=4711 family=Miller birthdate=1980-01-31 device=Cart-2",
+            "medical ask potassium of patient=4712",
+        ];
+        let kept: Vec<String> = raw
+            .iter()
+            .zip(1..)
+            .map(|(c, n)| super::med_ask::step_kept(c, false, n))
+            .collect();
+        assert_ne!(kept[0], kept[2], "two patients stay two steps");
+        let mut st = LoopState::new("run the plan", Mode::Step, Budget::DEFAULT);
+        st.round = 1;
+        for (c, end) in kept.iter().zip([
+            StepEnd::Failed,
+            StepEnd::Refused(Refusal::Policy),
+            StepEnd::Failed,
+        ]) {
+            st.records.push(rec(c, end, 1));
+        }
+        let mut out = String::new();
+        render_evidence(&st.records, 256, &mut out);
+        render_transcript(&st.records, 256, false, &mut out);
+        let t = TraceEntry {
+            mode: Mode::Step,
+            rounds: 1,
+            records: st.records.clone(),
+            stop: Stop::NoProgress,
+        };
+        render_trace_lines(&t, &mut out);
+        render_trace_json(&t, &mut out);
+        let steps: Vec<&str> = kept.iter().map(String::as_str).collect();
+        let proposed: Vec<(&str, Tier)> = steps.iter().map(|c| (*c, Tier::Full)).collect();
+        st.round = 2;
+        let held = confirm_reasons(&mut st, &proposed, false);
+        assert!(!held.is_empty(), "a changing step is held");
+        out.push_str(&held.join("\n"));
+        for i in 0..steps.len() {
+            out.push_str(&step_reason(
+                &st.records,
+                &steps,
+                &[&[], &[], &[]],
+                i,
+                &[],
+                true,
+            ));
+        }
+        assert!(out.contains("medical ask [1]"));
+        for v in ["471", "Miller", "1980", "Cart", "potassium"] {
+            assert!(!out.contains(v), "{v} in {out}");
+        }
+    }
 
     fn rec(cmd: &str, end: StepEnd, round: u8) -> StepRecord {
         StepRecord {

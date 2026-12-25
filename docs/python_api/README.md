@@ -105,6 +105,8 @@ Each module file uses the same layout:
 |--------|---------|
 | [fhir](fhir.md) | FHIR R4 resource builders, checks against the device's profile, read-only look-ups on a hospital's FHIR server |
 | [hl7](hl7.md) | HL7 v2 message builder and parser, the listener's kept census, orders and results, patient look-ups on a hospital's HL7 server |
+| [records](records.md) | A signed, approved app asks a hospital's records about one patient in plain words ([guide](../development/app-medical-access.md)) |
+| [results](results.md) | A signed, approved app sends a device's readings to a patient's record in a hospital's EHR ([guide](../development/app-medical-access.md)) |
 | [mllp](mllp.md) | MLLP framing + HL7 ACK construction |
 | [dicom](dicom.md) | Stored DICOM objects: list, find, read, load the image; association and C-ECHO request builders |
 | [ieee11073](ieee11073.md) | IEEE 11073-20601 PHD message builder (AARQ / PRST / RLRQ) |

@@ -1165,13 +1165,16 @@ controls:
     WebAssembly (feature `wasm-apps`): an app gets no capability unless an
     Ed25519-signed manifest bound to the SHA-256 of its exact module grants
     one, and a manifest that fails verification refuses the run.
+    Since 2026-12-24 a Python app (`app run <name>`) with a signed manifest runs under an
+    identity of its own with exactly the rights of that manifest. The signature covers all
+    its code files; a manifest that does not fit refuses the start.
   frameworks:
     soc2: [CC6.1]
     iso_27001: [A.8.22, A.8.31]
     iec_81001_5_1: ["5.4.1", "5.4.5"]
     fda_premarket: ["VI.D"]
   implementation: |
-    `src/kernel/sandbox/{capability,manifest}.rs` capability bitset and Ed25519-signed, replay-protected manifest installer; FFI thunks in `src/kernel/python.rs` call check_or_audit() before privileged operations. Wasm apps: `src/kernel/wasm_app.rs` (wasmi interpreter, fuel/time/memory limits, WASI preview-1 subset; file imports pass the FsRead/FsWrite gate AND the operator FS ACL inside `/sandbox/<app>/`), pure guest-input rules in `src/kernel/wasi_shim.rs`, signer `tools/sign_sandbox_manifest.py`, per-run `APP_RUN` audit rows.
+    `src/kernel/sandbox/{capability,manifest}.rs` capability bitset and Ed25519-signed, replay-protected manifest installer; FFI thunks in `src/kernel/python.rs` call check_or_audit() before privileged operations. Wasm apps: `src/kernel/wasm_app.rs` (wasmi interpreter, fuel/time/memory limits, WASI preview-1 subset; file imports pass the FsRead/FsWrite gate AND the operator FS ACL inside `/sandbox/<app>/`), pure guest-input rules in `src/kernel/wasi_shim.rs`, signer `tools/sign_sandbox_manifest.py`, per-run `APP_RUN` audit rows. Signed Python apps: `src/kernel/app_code.rs` (digest), `src/kernel/app_ids.rs`, `src/kernel/app_identity.rs`, signer `tools/py_app.py`; a fresh interpreter for each signed app.
   test_procedure: |
     1. Attempt unauthorized syscall from sandbox → must be rejected.
     2. Verify capability declaration enforced at script load time.
@@ -1182,12 +1185,14 @@ controls:
     - "tests/wasi_shim_tests.rs"
     - "tests/python/test_sign_sandbox_manifest.py"
     - "make test-wasm-app (tools/qemu_harness/scenarios/wasm_app.py)"
+    - "make test-app-identity (tools/qemu_harness/scenarios/app_identity.py)"
+    - "tests/python/test_py_app.py"
   frequency: continuous
   automation_status: planned
   customer_inheritable: true
   current_state:
     status: partial
-    notes: "src/kernel/sandbox/{capability,manifest}.rs + nexusai_mp.c FFI gating in src/kernel/python.rs — Capability bitset enforced via per-CPU CURRENT_SCRIPT (set by loader, never by FFI). FFI thunks (fs_read/write/stat/listdir/rename/copy/mkdir/remove, agent_run/ask, webhook_*, uart_write_bytes) call check_or_audit() before privileged operation. register_script is pub(crate); production grants flow through Ed25519-signed manifests via sandbox::manifest::install (versioned, replay-protected, audit-logged). Scripts are bounded: Ctrl-C/KeyboardInterrupt, per-exec wall-clock budget (agent-generated default 30 s) with uncatchable abort escalation, native-recursion cap (src/kernel/svc.rs, src/kernel/svc_policy.rs, micropython_port/mpconfigport.h). Partial: every script runs as the single DEFAULT_SCRIPT_ID identity, the manifest installer has no caller, path scoping is off by default and the default identity lacks FsWrite (python-runtime-gui-01/05/v02; AGENT and PYGUI workstreams). 2026-11-04: Wasm apps are the first production caller of manifest::install + verify_source_hash (boot install of /opt/nxapps/*.nsmf, app ids 32..63, fail-closed refusal); QEMU-verified, board verification pending."
+    notes: "src/kernel/sandbox/{capability,manifest}.rs + nexusai_mp.c FFI gating in src/kernel/python.rs — Capability bitset enforced via per-CPU CURRENT_SCRIPT (set by loader, never by FFI). FFI thunks (fs_read/write/stat/listdir/rename/copy/mkdir/remove, agent_run/ask, webhook_*, uart_write_bytes) call check_or_audit() before privileged operation. register_script is pub(crate); production grants flow through Ed25519-signed manifests via sandbox::manifest::install (versioned, replay-protected, audit-logged). Scripts are bounded: Ctrl-C/KeyboardInterrupt, per-exec wall-clock budget (agent-generated default 30 s) with uncatchable abort escalation, native-recursion cap (src/kernel/svc.rs, src/kernel/svc_policy.rs, micropython_port/mpconfigport.h). Partial: scripts without a signed manifest share the single DEFAULT_SCRIPT_ID identity (signed Python apps have their own since 2026-12-24, QEMU-tested), path scoping is off by default and the default identity lacks FsWrite (python-runtime-gui-01/05/v02; AGENT and PYGUI workstreams). 2026-11-04: Wasm apps are the first production caller of manifest::install + verify_source_hash (boot install of /opt/nxapps/*.nsmf, app ids 32..63, fail-closed refusal); QEMU-verified, board verification pending."
     references: ["src/kernel/sandbox/mod.rs", "src/kernel/sandbox/capability.rs", "tests/kernel_unit_tests.rs", "src/kernel/svc.rs", "src/kernel/svc_policy.rs", "src/kernel/wasm_app.rs", "src/kernel/wasi_shim.rs", "docs/development/rust-apps.md"]
   remediation:
     sub_project: SP-2
@@ -2632,7 +2637,8 @@ controls:
     comes first, and no other caller can reach a server through this entry;
     (2) reading needs an Admin or Clinician sign-in at the local console, or a device
     script with the MedStream capability while the switch is on; agent-origin commands and
-    scripts are refused. The agent looks up only in a session (2026-12-23, owner decision):
+    scripts are refused. A signed app, and the agent outside a session, ask only with an
+    approval under AC-019. Otherwise the agent looks up in a session (2026-12-23, owner decision):
     a second switch, off by default, set by an Admin; opened by a Clinician for 5 to 60
     minutes at the local console; on-device model only, no look-up while a remote model is
     active; only people the Clinician named; the device builds every look-up, the model has
@@ -2759,7 +2765,7 @@ controls:
     effort_pd: 5
     notes: "Board run; a run with a hospital's test server and record system; decide whether the DICOM worklist and C-GET need a matching limit (R-041, R-044)."
 - id: AC-018
-  title: A person releases measurements to a hospital's EHR
+  title: Controlled release of measurements to a hospital's EHR
   family: Access Control
   type: preventive
   owner: security-engineering
@@ -2767,12 +2773,13 @@ controls:
     Design approved 2026-12-23. The device can send recent
     IEEE 11073 measurements to a hospital's EHR over HL7 v2 (ORU^R01) or FHIR R4
     (Observation). Rules:
-    (1) off at first boot; feature `medical-send`, in no bundle and no board image; local
-    console only; agent origin, scripts and intercepted output are refused before the
-    sign-in is read;
-    (2) an Admin configures; only a Clinician releases, retries or discards;
-    (3) a person chooses device and readings, sees patient and values, and only the word
-    `yes` sends; no automatic retry; received HL7, DICOM or FHIR data is never relayed;
+    (1) off at first boot; feature `medical-send`, in no bundle and no board image; the
+    commands work at the local console only and refuse agent origin, scripts and
+    intercepted output before the sign-in is read; a signed app or the agent sends only
+    with an Admin's approval under AC-019;
+    (2) an Admin configures; with the commands only a Clinician releases, retries or discards;
+    (3) with the commands a person chooses device and readings, sees patient and values,
+    and only the word `yes` sends (without a person: only AC-019 rule 5); no automatic retry; received HL7, DICOM or FHIR data is never relayed;
     (4) the patient must be found by a system (PDQ server, admission list or FHIR
     server), never by the typed ID alone; any ambiguity or disagreement sends nothing,
     and so does a name, birth date, sex or death note that cannot be read (only UTF-8);
@@ -2832,6 +2839,84 @@ controls:
     target_quarter: 2027-Q1
     effort_pd: 10
     notes: "An end-to-end test of production mode; clinical review of the code table; acceptance of R-045 and H-19; intended-use and privacy review; a trial with a hospital's test system; board run."
+- id: AC-019
+  title: An Admin approves an app or the agent for patient records and EHR sends
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Since 2026-12-24 a signed Python app, or the device's agent under the reserved name
+    `agent`, can ask a hospital's records about a patient (over AC-016) and send readings
+    to an EHR (over AC-018). Rules:
+    (1) an app needs a manifest signed with a key the device trusts that names the right
+    (`records-ask`, `results-send`, `results-unattended`); the signature covers every code
+    file of the app, and an unsigned or changed app has none of these rights;
+    (2) in addition an Admin approves each right for one server at the local console;
+    never an agent, a script or a remote user; a changed app or server entry ends the
+    approval; removing it also stops a running app;
+    (3) a question names one patient by id, or by name and birth date; a word that is not
+    understood refuses it; on-device model only; the answer is checked against the records
+    and carries the time of its record; a question about another time, or for the highest
+    or lowest value, gets the records without an answer. Nobody signs in for a question: the
+    Admin's approval stands for that, so anyone who can use the app, or for the agent
+    anyone at the local console, can read. `records.ask` prints nothing; the agent's
+    answers and the release panel appear on the local serial console;
+    (4) a send names id, family name and birth date, and all three must fit one record.
+    A Clinician signs in at the device's own panel, sees patient and values, and only the
+    word `yes` sends. The app gets none of the keys;
+    (5) only the separate right `send-unattended` sends without a person. The message then
+    marks the values as not verified, with a fixed note;
+    (6) the agent never supplies patient, birth date, device or server itself. A step of a
+    plan always opens the panel. An order typed as one line goes without a person only
+    with `send-unattended` and when the device finds no doubt. While the agent has an
+    approval, a line recognised as one about a patient is kept from history, logs, the chat
+    and every other model, and commands that hand text to a model or the network refuse it;
+    (7) hourly limits; no automatic retry; audit rows with the app's number, a hash of the
+    server's name, counts and outcome, never a question, name, id or value; repeated equal
+    refusals of a script are counted in one row.
+  frameworks:
+    soc2: [CC6.1, CC6.3, CC7.2]
+    iso_27001: [A.5.15, A.5.18, A.8.3, A.8.15]
+    hipaa: ["164.308(a)(4)", "164.312(a)(1)", "164.312(b)", "164.312(d)", "164.502(b)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-2]
+  implementation: |
+    src/kernel/app_code.rs, src/kernel/app_ids.rs, src/kernel/app_identity.rs (identity),
+    src/kernel/med_app.rs, src/kernel/med_app_svc.rs, src/kernel/med_app_cli.rs (approvals),
+    src/kernel/med_agent.rs, src/kernel/med_agent_svc.rs (questions),
+    src/kernel/med_send_svc.rs, src/kernel/release_panel.rs, src/kernel/release_panel_ui.rs
+    (sends), src/kernel/med_ask.rs, src/kernel/med_ask_svc.rs (agent),
+    src/kernel/private_line.rs (private lines), src/kernel/refusals.rs (counted refusals),
+    micropython_port/records.py, micropython_port/results.py, tools/py_app.py.
+  test_procedure: |
+    1. Host: `make test-py-app`, and the tests inside the modules above, run through
+       tests/kernel_unit_tests.rs.
+    2. QEMU: `make test-app-identity`, `make test-python-fresh`, `make test-app-records`,
+       `make test-app-results`, `make test-app-medical` (end to end). Test servers from this repository, made-up patients,
+       scripted model replies, sends in test mode only.
+    Not covered: a board, a real EHR, a real 11073 device, a real model behind
+    `records.ask`, production mode.
+  evidence_artifact:
+    - "tests/kernel_unit_tests.rs"
+    - "tools/qemu_harness/scenarios/app_identity.py"
+    - "tools/qemu_harness/scenarios/app_records.py"
+    - "tools/qemu_harness/scenarios/app_results.py"
+    - "tools/qemu_harness/scenarios/app_medical.py"
+    - "tools/qemu_harness/scenarios/python_fresh.py"
+    - "docs/development/app-medical-access.md"
+    - "docs/superpowers/specs/2026-12-24-app-medical-access-design.md"
+  frequency: per-release
+  automation_status: semi
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Built 2026-12-24; host and QEMU tests only. Never used with a real EHR, a real 11073 device or a board. Known limits: a question needs no sign-in; the serial console shows the agent's answers; the approvals do not cover `fhir.remote_*` and `hl7.remote_patients`, which an unsigned script that a person starts can use while `medical remote` is on (AC-016); the device cannot know who wears a sensor; a script can imitate the sign-in panel; a line is judged by its words alone: one with only a surname, or with a number that nothing marks as a patient's, is not recognised and goes to the normal chat, with its history and a selected remote model; a value that an earlier Python line put in a variable is not seen and can reach a remote model; chat turns and memory facts from before the approval, `memory set-phi`, text an app writes, files read by `rag build` and raw sockets are not covered; `vitals export` and reads from the USB drive (home scope) write the file's path to /var/log/audit.log, so no file may be named after a patient; a script that makes the sandbox refuse things in a loop, or that reads more than about 12 files in one run, can overflow the audit queue, and then rows are lost and the saved chain shows a break (older behaviour, a fix follows); a harmless line can be held back or become a patient search at the approved server; not every word for another time is known, so the time in the answer has to be read."
+    references: ["docs/development/app-medical-access.md", "docs/python_api/records.md", "docs/python_api/results.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 10
+    notes: "Acceptance of R-047 and H-20 by the owner; intended-use and privacy review; a trial with a hospital's test system; board run."
 - id: CR-010
   title: Client revocation propagation from certsvc to the board listeners
   family: Cryptography

@@ -15,11 +15,11 @@ Control status generated from `docs/compliance/UCF_CONTROLS.yaml` (reviewed 2026
 
 | Status | Controls | Share |
 |---|---:|---:|
-| implemented | 15 | 23% |
-| partial | 48 | 73% |
-| gap | 3 | 5% |
+| implemented | 15 | 22% |
+| partial | 49 | 73% |
+| gap | 3 | 4% |
 | n/a | 0 | 0% |
-| **total** | **66** | |
+| **total** | **67** | |
 <!-- END GENERATED: ucf-status-summary -->
 
 ## TL;DR

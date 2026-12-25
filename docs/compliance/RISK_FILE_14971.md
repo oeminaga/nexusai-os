@@ -107,6 +107,7 @@ The following hazards are relevant to NexusAI OS as defined in `IEC62304_SOFTWAR
 | H-17 | Voice interface mishears, misspeaks or acts on the wrong speech (DRAFT 2026-12-10) | A transcript, a spoken answer or a voice-started action differs from what was said or meant | Wrong information used or wrong action taken → delayed or inappropriate treatment; privacy harm | — (none yet) |
 | H-18 | Conversational / ambient AI gives wrong, outdated or unsafe content (DRAFT 2026-12-10) | A language-model answer, summary or suggestion is believed, or the AI listens or records where it should not | Wrong clinical decision; privacy harm; cascade into H-15 | — (none yet) |
 | H-19 | Measurement sent to an EHR reaches the wrong record or is wrongly believed sent (PROVISIONAL 2026-12-23) | A result released with `medical send` is filed under the wrong patient, filed twice, carries a wrong time or unit, or did not arrive although staff believe it did | Treatment based on another patient's or a wrong value; a needed value missing | R-045 |
+| H-20 | An app or the agent files results nobody checked, or misleads with an answer from the records (PROVISIONAL 2026-12-24) | An approved app or the agent sends values of another person without a clinician looking, or an answer about the wrong patient or an incomplete one is relied on | Treatment based on another patient's or an unchecked value | R-047 |
 ---
 
 ## 5. Per-hazard records
@@ -458,13 +459,29 @@ Added 2026-12-10 with real-time detection M1 (`detect`, `src/kernel/det_svc.rs`,
 - **Hazardous situations:** (1) filed under the wrong patient; (2) filed twice without anyone noticing; (3) wrong time or unit; (4) a failed or unconfirmed send believed to have succeeded.
 - **Severity (provisional):** **4 Critical** (worst credible: treatment based on a value of another patient). Probability is not evaluated.
 - **Risk-control measures (AC-018):**
-  1. A Clinician releases every set; readings are never pre-selected; only `yes` sends.
+  1. With the commands a Clinician releases every set; readings are never pre-selected; only `yes` sends. Sends of an app or the agent: H-20.
   2. The patient is confirmed by a system and shown with name and birth date; any ambiguity or disagreement sends nothing.
   3. Readings are offered only when recent, with a trustworthy time, a known code and unit, and a labelled device; values are not converted; a time of receipt is marked as such in the message.
   4. Production mode needs a clinically reviewed code table; HL7 production also needs a patient query server.
   5. A send that may have arrived is shown as `NOT CONFIRMED`; a retry keeps the same IDs; no automatic retry.
 - **Residual limits:** an unstamped old reading uploaded late is not detectable; a reading without its own time that the measuring device uploads again looks new and is offered again, also after acceptance or discard and without a restart, so it can be filed twice; after a change to summer time with an old `utc-offset`, a stored reading uploaded about an hour late is sent an hour too late; after a restart the device no longer knows unconfirmed sends or what it sent, so the EHR has to be checked by hand; the reminder about them shows on the local console only; one deceased, unidentified record on the admission list can stop every release; an HL7 receiver that does not drop repeated message IDs can file a retry twice; the clinician can still release for the wrong patient if the check is not read.
 - **Open:** review of the code table, probability and residual evaluation, verification of the controls, usability of the confirmation, a hospital trial, sign-off.
+
+### 5.14 H-20 — Medical access for apps and the agent (PROVISIONAL, 2026-12-24)
+
+**PROVISIONAL - PROPOSED BY THE AUTHOR, AN AI ASSISTANT. NOT SIGNED OFF, NOT ACCEPTED.** Added with `docs/superpowers/specs/2026-12-24-app-medical-access-design.md`. Built and tested on the host and in QEMU with test servers from this repository, made-up patients, scripted model replies and sends in test mode only. Not used on a board, with a real EHR or with a real 11073 device; no real model was tested behind `records.ask`.
+
+- **Hazardous situations:** (1) values of another person are filed because the sensor changed its wearer and nobody looked; (2) unchecked values are read as checked ones; (3) an answer from the records concerns another patient, is incomplete or not the newest, and is relied on; (4) a clinician releases without reading the panel.
+- **Severity (provisional):** **4 Critical** (worst credible: treatment based on a value of another patient). Probability is not evaluated.
+- **Risk-control measures (AC-019, with AC-016 and AC-018):**
+  1. Only a signed app, or the agent, that an Admin approved for this right and server.
+  2. Id, family name and birth date must all fit one record; one patient and one device per send; readings at most 15 minutes old.
+  3. A Clinician confirms on the device's own panel. Sending without one is a separate approval whose text says that nobody checks.
+  4. Unattended values carry `R` (HL7) or `preliminary` (FHIR) and a fixed note.
+  5. The agent takes patient, birth date and device only from what a person typed. A step of a plan always opens the panel, and so does any doubt.
+  6. A question that is not fully understood is refused; an answer is checked against the records, carries the time of its record and comes with the records and notes. A question about another time, or for the highest or lowest value, gets the records without an answer. "He", "her" and the like must fit the sex on record.
+- **Residual limits:** the device cannot know who wears the sensor; whether the EHR shows the mark of an unchecked value is up to the EHR; an app may hide the notes; a script can imitate the sign-in panel; a name that is also a laboratory or ordinary word is not always compared; not every word for another time is known, so only the time in the answer shows that it is of another moment; a line to the agent that is not recognised as one about a patient goes to the normal chat, and an id in a Python variable is not seen; an approved app or agent answers without a sign-in; answers of the agent and the send panel are readable on the serial console.
+- **Open:** probability and residual evaluation, verification of the controls, usability of the panel, intended-use and privacy review, a hospital trial, sign-off.
 
 ---
 
@@ -487,6 +504,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 | H-17 Voice interface | DRAFT (§5.11): transcripts never audited; Ctrl-C; remote-model refusal in `audio.talk` unless `allow_remote=True` | Labeling, training, usability study (all open) |
 | H-18 Conversational / ambient AI | DRAFT (§5.12): answer-policy LOW CONFIDENCE warning, did-you-mean held for y/n, agent policies and approvals (H-15), interaction log metadata only | Labeling that it is not a clinical source; BA agreement before text capture; validation (all open) |
 | H-19 Sending measurements to an EHR | PROVISIONAL (§5.13): AC-018, host and QEMU tests in test mode only, not verified | Clinician training to check patient and values; code-table review; sign-off (all open) |
+| H-20 Medical access for apps and the agent | PROVISIONAL (§5.14): AC-019, AC-016, AC-018, SBX-001; host and QEMU tests in test mode only, not verified | Site decides who may approve and which apps; training to read the panel; labeling for unattended sends; sign-off (all open) |
 
 (UCF control IDs marked **(planned)** are tracked as gap items in `UCF_CONTROLS.yaml` and in the SP-2/SP-3 readiness program.)
 
@@ -494,7 +512,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 
 ## 7. Residual-risk acceptance
 
-After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12) and H-19 (§5.13), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18 and H-19 are AI-drafted and unreviewed).
+After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12), H-19 (§5.13) and H-20 (§5.14), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18, H-19 and H-20 are AI-drafted and unreviewed).
 
 Per ISO 14971:2019 §8, the executive responsible for risk management acknowledges and accepts the overall residual risk. Acceptance is **deferred to organizational bootstrap**:
 
@@ -555,6 +573,7 @@ Per IEC 81001-5-1:2021 §4.6, the cybersecurity risk register (`docs/compliance/
 | R-036 — External header device misbehaves, or an app writes the wrong device on a hardware bus | false | H-03, H-15 |
 | R-040 — AI detection overlay misleads the operator (missed, false, stale or mismatched result) | **true** | H-16 |
 | R-045 — A result is sent to an EHR wrongly, twice, or believed sent when it was not | **true** | H-19 |
+| R-047 — An app or the agent sends results nobody checked, or of another person, or misleads with an answer from the records | **true** | H-20 |
 
 When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determines whether a new hazard or an update to an existing hazard is required here.
 
@@ -585,3 +604,4 @@ When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determ
 | 2026-09-29 | 1.1 | Truth pass (docs/OS_GAP_REVIEW_2026-09-29.md platform-boot-time-power-v01, medical-protocols-compliance-15/v01): H-03 credits the FAULT watchdog / crash record (AVL-001) only as QEMU-verified and keeps the residual open until board verification; H-02 at-rest measure corrected to the EFS2 cipher; nine nonexistent UCF ids replaced by real controls; §10 titles aligned with risks.yaml; H-09 … H-15 identified, evaluation pending. |
 | 2026-12-10 | 1.2 | H-16 AI detection overlay misleads the operator added (provisional, not signed off); R-040 cross-referenced. |
 | 2026-12-23 | 1.3 | H-19 sending measurements to an EHR added (provisional, not signed off); R-045 cross-referenced. |
+| 2026-12-24 | 1.4 | H-20 medical access for apps and the agent added (provisional, not signed off); R-047 cross-referenced. |

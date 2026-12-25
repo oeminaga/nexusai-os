@@ -22,6 +22,8 @@
 
 use alloc::vec::Vec;
 
+use crate::kernel::script_marks::ResetProblem;
+
 const EPERM: i32 = 1;
 const EIO: i32 = 5;
 const EACCES: i32 = 13;
@@ -42,6 +44,16 @@ pub const OP_READ: u32 = 7;
 pub const OP_WRITE: u32 = 8;
 pub const OP_WRITE_COMMAND: u32 = 9;
 pub const OP_NOTE: u32 = 10;
+
+/// Interpreter reset: close the links scripts made and drop what waits on
+/// them, so that no later script reads an earlier one's device by its number.
+/// A link the operator made with `bt connect` stays.  Up to 6 s per link.
+pub fn forget_script_links() -> Vec<ResetProblem> {
+    #[cfg(feature = "bluetooth")]
+    return crate::kernel::bt_svc::forget_script_links();
+    #[cfg(not(feature = "bluetooth"))]
+    Vec::new()
+}
 
 #[cfg(not(feature = "bluetooth"))]
 fn call(_op: u32, _data: &[u8]) -> Result<Vec<u8>, i32> {
@@ -122,9 +134,12 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
         OP_CONNECT => {
             let text = core::str::from_utf8(data).map_err(|_| EINVAL)?;
             let addr = parse_addr(text).ok_or(EINVAL)?;
-            out.push(svc::connect(&addr).map_err(errno)?);
+            let c = svc::connect(&addr, true).map_err(errno)?;
+            out.push(c);
         }
-        OP_DISCONNECT => svc::disconnect(conn()?).map_err(errno)?,
+        OP_DISCONNECT => {
+            svc::disconnect(conn()?).map_err(errno)?;
+        }
         OP_SERVICES => {
             for s in svc::services(conn()?).map_err(errno)? {
                 rec::begin(&mut out, "service");

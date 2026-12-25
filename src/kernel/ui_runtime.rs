@@ -460,6 +460,36 @@ impl App {
         }
     }
 
+    /// Overwrite every text and picture this window holds, before its memory
+    /// is freed (interpreter reset, 2026-12-24): what was typed, rows,
+    /// drawings, camera pictures, the document.  The window is unusable
+    /// afterwards.  Copies made earlier (an event, a returned value, a
+    /// string that was replaced) are not reached.
+    pub fn forget_values(&mut self) {
+        use zeroize::Zeroize;
+        for s in self.state.iter_mut().chain(self.initial.iter_mut()) {
+            match s {
+                State::Text(t) => t.zeroize(),
+                State::Rows(rows) => rows.zeroize(),
+                _ => {}
+            }
+        }
+        for f in self.frames.iter_mut().flatten() {
+            f.forget();
+        }
+        self.frames.fill_with(|| None);
+        for o in self.overlays.iter_mut().flatten() {
+            o.forget();
+        }
+        self.overlays.fill_with(|| None);
+        for n in &mut self.doc.nodes {
+            n.text.zeroize();
+            for (_, v) in &mut n.attrs {
+                v.zeroize();
+            }
+        }
+    }
+
     fn clear(&mut self) {
         for i in 0..self.state.len() {
             if matches!(
@@ -1332,6 +1362,16 @@ impl<T> Slots<T> {
         entry.0 = (entry.0 + 1) & 0x00FF_FFFF;
         entry.1 = Some((self.seq, value));
         u32::try_from(slot).unwrap_or(0) | (entry.0 << 8)
+    }
+
+    /// The handles in use, to close them all (interpreter reset, 2026-12-24).
+    pub fn handles(&self) -> Vec<u32> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, v))| v.is_some())
+            .map(|(i, (generation, _))| u32::try_from(i).unwrap_or(0) | (generation << 8))
+            .collect()
     }
 
     fn index(&self, h: u32) -> Option<usize> {

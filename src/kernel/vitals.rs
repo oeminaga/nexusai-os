@@ -711,13 +711,12 @@ pub fn export(bed: usize, case: &str) -> Result<String, &'static str> {
     use super::vitals_bus::{record_path, RECORDS_DIR};
     let path = record_path(case).ok_or("bad-case-name")?;
     let fail = |why: &'static str| -> Result<String, &'static str> {
-        let d = super::crypto::sha256(path.as_bytes());
         audit_log(
             0,
             AuditAction::DataWrite,
             "medical/records",
             AuditResult::Failure,
-            u32::from_be_bytes([d[0], d[1], d[2], d[3]]),
+            super::audit_path::path_hash(&path),
         );
         export_log(&path, super::logging::LogOutcome::Failure, why);
         Err(why)

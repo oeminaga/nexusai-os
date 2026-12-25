@@ -550,13 +550,7 @@ pub fn mirror_audit(action: u8, user_id: u32, resource: &str, result: u8, data_h
     };
     let mut r = il::Record::new(dir, outcome);
     r.chan = il::Field::new(chan);
-    match user_id {
-        0 => r.actor = il::Field::new("kernel"),
-        u32::MAX => r.actor = il::Field::new("system"),
-        n => {
-            let _ = write!(r.actor, "user{n}");
-        }
-    }
+    r.actor = il::Field::new(&crate::kernel::app_ids::actor(user_id));
     r.what = il::Field::new(resource);
     r.note = il::Field::new("audit");
     r.sum = data_hash;

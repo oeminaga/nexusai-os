@@ -1,4 +1,9 @@
 import _fhir
+# Up here (2026-12-24): each `import json` looks for a file of that name first,
+# six refused look-ups with two audit rows each in an app's sandbox.  In a loop
+# of calls that overflowed the audit queue.
+import json
+import medchan
 
 
 def _b(value):
@@ -43,8 +48,6 @@ def profile():
     """The StructureDefinition (dict) of the profile the device's own
     DeviceDefinition follows: what GET /fhir/StructureDefinition/
     nexusai-device-definition serves."""
-    import json
-    import medchan
     return json.loads(str(medchan.proto(medchan.FHIR_PROFILE), "utf-8"))
 
 
@@ -53,8 +56,6 @@ def validate(resource):
     wrapper) against that profile with the checker behind
     POST /fhir/DeviceDefinition/$validate.  Returns the OperationOutcome
     (dict).  Nothing is stored."""
-    import json
-    import medchan
     if isinstance(resource, dict):
         resource = json.dumps(resource)
     return json.loads(str(medchan.proto(medchan.FHIR_VALIDATE, resource), "utf-8"))
@@ -78,14 +79,12 @@ class Changes:
     """Which FHIR resources changed.  One reader at a time."""
 
     def __init__(self):
-        import medchan
         self._ch = medchan.open(medchan.FHIR)
 
     def recv(self, timeout=None):
         """What one HL7 message or 11073 report changed, or None after
         ``timeout`` seconds: a list of dicts with "event" (created, updated
         or removed), "resourceType" and "id".  Read one with kept()."""
-        import json
         m = self._ch.recv(timeout)
         return None if m is None else json.loads(str(m.data, "utf-8"))["changes"]
 
@@ -114,8 +113,6 @@ def kept(resource_type, resource_id=None, query=""):
     """One kept resource (dict; None when there is none), or without an id a
     searchset Bundle, e.g. kept("Observation", query="code=8867-4").
     Numbers are str, as in remote_read()."""
-    import json
-    import medchan
     path = "/fhir/" + resource_type
     if resource_id is not None:
         path += "/" + resource_id
@@ -141,8 +138,6 @@ def kept(resource_type, resource_id=None, query=""):
 # ("4.10"): a device float has about seven digits.  Use float() to compute.
 
 def _remote(server, words, params):
-    import json
-    import medchan
     raw = medchan.proto_remote(medchan.REMOTE_FHIR, server, words, params)
     if not raw:
         return None

@@ -294,7 +294,8 @@ decode from Python, and everything on a board.
 The other direction, reading from a hospital's own servers, is in
 `docs/development/medical-remote.md`. Sending 11073 measurements to a
 hospital's EHR, after a clinician releases them, is in
-`docs/development/medical-send.md` (experimental).
+`docs/development/medical-send.md` (experimental). How an app or the agent gets
+permission for both is in `docs/development/app-medical-access.md`.
 
 ## 7. Open decisions
 

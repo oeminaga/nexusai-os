@@ -7,8 +7,10 @@
 //!
 //! * OFF until an Admin switches it on.  Own settings, own keys: permission
 //!   to read (`medical remote`) never becomes permission to send.
-//! * Nothing is sent without a [`Release`], and only [`Flow`] makes one, from
-//!   a clinician's typed `yes`.  Nothing is ever sent again by itself.
+//! * Nothing is sent without a [`Release`], and only [`Flow`] makes one: from
+//!   a clinician's typed `yes`, or from the proof that an Admin approved an
+//!   app for sending without one (2026-12-24).  Nothing is ever sent again by
+//!   itself.
 //! * A failed exchange is "not sent" only when the connection promises that
 //!   nothing arrived; everything else is "not known" and is kept.
 //! * Unconfirmed sends and an open release live in RAM only.
@@ -18,13 +20,18 @@
 //!   printed whole.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
+use super::med_app::Right;
+use super::med_app_svc::{count, gate as app_gate, Alone, Counted, Pass};
+use super::med_ask::{Came, Doubt, Facts, JUSTIFIED};
 use super::med_link::{self, Keys, Link, Running};
 use super::med_remote::{self, LinkFail, Trust};
 use super::med_send::{self as rules, Bad, Codes, Conf, Dest, DeviceId, Entry, Mode};
 use super::med_send_flow::{
-    self as flow, Flow, NoPatient, Outbox, Outcome, Pending, Release, Step,
+    self as flow, App, Checked, Claim, Flow, NoPatient, Offer, Outbox, Outcome, Pending, Release,
+    Step,
 };
 use super::med_send_gate::{self as gate, Have, Now, SendFail, Stored};
+use super::release_panel_ui as panel;
 use super::{fs, hl7_msg, med_send_fhir as fhir, med_send_hl7, wallclock};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -140,11 +147,20 @@ fn row(user: u32, what: &'static str, result: AuditResult, n: usize) {
     keep_rows();
 }
 
+/// What became of an app's send.  In front of or besides the rows of the
+/// exchange, which name the clinician when one released it (2026-12-24).
+fn app_row(app: App, what: &'static str, result: AuditResult) {
+    audit_log(app.user, AuditAction::MedStream, what, result, app.hash);
+    keep_rows();
+}
+
 /// Writes the waiting audit rows out.  An exchange adds rows of its own, and
 /// a queue that overflows loses one for good (QEMU run, 2026-12-23).  Every
-/// caller runs in the console dispatcher, where file writes are legal.
+/// caller runs in the console dispatcher, also below a running app, where
+/// file writes are legal.
 fn keep_rows() {
     super::audit::flush_pending(super::audit::PENDING_CAP);
+    super::logging::flush_if_pressured();
 }
 
 /// Before the first packet to `e`.
@@ -566,6 +582,7 @@ fn fhir_patient(
     keys: Keys,
     id: &str,
     user: u32,
+    claim: Option<&Claim<'_>>,
 ) -> Result<(flow::Subject, Session), SendFail> {
     let Dest::Fhir {
         base,
@@ -605,7 +622,10 @@ fn fhir_patient(
         _ => AuditResult::Success,
     };
     row(user, "send/lookup", result, usize::from(found.is_ok()));
-    Ok((found.map_err(SendFail::Patient)?, session))
+    let found = found.map_err(|e| {
+        SendFail::Patient(claim.map_or(e, |c| fhir::for_claim(e, c, &body, idsystem, id)))
+    });
+    Ok((found?, session))
 }
 
 /// The transaction of a release and what finds it in the EHR.
@@ -696,6 +716,75 @@ fn fhir_test(e: &Entry, keys: Keys, user: u32) -> Result<&'static str, SendFail>
     })
 }
 
+/// Everything that can be checked before a server is asked: the destination
+/// and its patient server.
+fn ready(
+    s: &mut State,
+    dest: &str,
+    codes: &Codes,
+    t: Option<Now>,
+) -> Result<(Entry, Option<Entry>), SendFail> {
+    s.files()?;
+    if let Some(t) = t {
+        gate::expire(&mut s.outbox, t);
+    }
+    let have = Have {
+        clock: t.is_some(),
+        keys: s.keys.is_some(),
+        room: s.outbox.has_room(),
+        reviewed: codes.reviewed,
+    };
+    let entry = gate::ready(&s.conf, dest, have)?.clone();
+    let lookup = gate::lookup(&s.conf, &entry)?.cloned();
+    Ok((entry, lookup))
+}
+
+/// The patient `id` as the hospital knows them, and at a FHIR server the
+/// sign-in the release goes on with.  With a `claim`, what is wrong with a
+/// record is told only when the claim fits that record.
+fn find_patient(
+    entry: &Entry,
+    lookup: Option<&Entry>,
+    keys: Keys,
+    id: &str,
+    user: u32,
+    claim: Option<&Claim<'_>>,
+) -> Result<(flow::Subject, Option<Session>), SendFail> {
+    let Dest::Hl7 { authority, .. } = &entry.dest else {
+        let (subject, session) = fhir_patient(entry, keys, id, user, claim)?;
+        return Ok((subject, Some(session)));
+    };
+    // Before any packet, or a busy list would waste the lookup.
+    super::mllpd::with_records(|_| ()).ok_or(SendFail::TryAgain)?;
+    let found = match lookup {
+        Some(pdq) => Some(look_up(pdq, keys, id, user).map_err(|f| match f {
+            // Who the others are is not known, so nothing can be compared.
+            SendFail::MorePatients if claim.is_some() => SendFail::Patient(NoPatient::OtherPerson),
+            f => f,
+        })?),
+        None => None,
+    };
+    // Once more: a death may have been reported during the lookup.
+    let list = super::mllpd::with_records(gate::listed).ok_or(SendFail::TryAgain)?;
+    let subject = flow::subject(id, authority, &list, found.as_deref()).map_err(|e| {
+        let heard = |c| e.for_claim(c, &flow::persons(id, authority, &list, found.as_deref()));
+        SendFail::Patient(claim.map_or(e, heard))
+    });
+    Ok((subject?, None))
+}
+
+/// What the labelled devices offer at `t`, for one state of the settings.
+fn offers_at(s: &mut State, codes: &Codes, records: &[Recorded], t: Now) -> Vec<Offer> {
+    s.outbox.forget_below(gate::oldest(records));
+    gate::offers(records, &s.conf, codes, t.unix, &s.outbox)
+}
+
+type Recorded = (DeviceId, Vec<rules::Raw>);
+
+fn records_at(t: Now) -> Vec<Recorded> {
+    super::ieee11073d::with_measurements(|store, ms| gate::records(store, t.unix, ms))
+}
+
 /// Find the patient and ask the first question.
 pub fn start(dest: &str, patient: &str, user: u32) -> Result<Step, SendFail> {
     let codes = codes()?;
@@ -703,18 +792,7 @@ pub fn start(dest: &str, patient: &str, user: u32) -> Result<Step, SendFail> {
     let (entry, lookup, keys) = {
         let mut s = STATE.lock();
         (s.flow, s.pinned, s.session) = (None, None, None);
-        s.files()?;
-        if let Some(t) = first {
-            gate::expire(&mut s.outbox, t);
-        }
-        let have = Have {
-            clock: first.is_some(),
-            keys: s.keys.is_some(),
-            room: s.outbox.has_room(),
-            reviewed: codes.reviewed,
-        };
-        let entry = gate::ready(&s.conf, dest, have)?.clone();
-        let lookup = gate::lookup(&s.conf, &entry)?.cloned();
+        let (entry, lookup) = ready(&mut s, dest, &codes, first)?;
         (entry, lookup, s.keys.clone().ok_or(SendFail::NoKey)?)
     };
     let t = first.ok_or(SendFail::NoClock)?;
@@ -722,27 +800,11 @@ pub fn start(dest: &str, patient: &str, user: u32) -> Result<Step, SendFail> {
     let mode = mode.ok_or(SendFail::Entry(Bad::NotADestination))?;
     // Copied before any packet: the listener runs while this device waits for
     // the hospital, and may drop a device or a reading meanwhile.
-    let records =
-        super::ieee11073d::with_measurements(|store, ms| gate::records(store, t.unix, ms));
-    let (subject, session) = if let Dest::Hl7 { authority, .. } = &entry.dest {
-        // Before any packet, or a busy list would waste the lookup.
-        super::mllpd::with_records(|_| ()).ok_or(SendFail::TryAgain)?;
-        let found = match &lookup {
-            Some(pdq) => Some(look_up(pdq, keys, patient, user)?),
-            None => None,
-        };
-        // Once more: a death may have been reported during the lookup.
-        let list = super::mllpd::with_records(gate::listed).ok_or(SendFail::TryAgain)?;
-        let subject = flow::subject(patient, authority, &list, found.as_deref());
-        (subject.map_err(SendFail::Patient)?, None)
-    } else {
-        let (subject, session) = fhir_patient(&entry, keys, patient, user)?;
-        (subject, Some(session))
-    };
+    let records = records_at(t);
+    let (subject, session) = find_patient(&entry, lookup.as_ref(), keys, patient, user, None)?;
     let t = now().ok_or(SendFail::NoClock)?;
     let mut s = STATE.lock();
-    s.outbox.forget_below(gate::oldest(&records));
-    let offers = gate::offers(&records, &s.conf, &codes, t.unix, &s.outbox);
+    let offers = offers_at(&mut s, &codes, &records, t);
     let (open, step) = Flow::start(
         &entry.name,
         mode,
@@ -757,6 +819,278 @@ pub fn start(dest: &str, patient: &str, user: u32) -> Result<Step, SendFail> {
     s.pinned = open.is_some().then_some(entry);
     s.flow = open;
     Ok(step)
+}
+
+// ── A release for an app or the agent (2026-12-24) ──────────────────────────
+
+fn may_send(right: Right) -> Result<(), SendFail> {
+    match right {
+        Right::Send | Right::Unattended => Ok(()),
+        Right::Ask => Err(SendFail::NotAllowed),
+    }
+}
+
+/// What could be sent to the server of `pass` now.  Asks no server and
+/// leaves an open release alone.
+pub fn offered(pass: &Pass) -> Result<Vec<Offer>, SendFail> {
+    may_send(pass.right())?;
+    let codes = codes()?;
+    let first = now();
+    ready(&mut STATE.lock(), pass.server(), &codes, first)?;
+    let t = first.ok_or(SendFail::NoClock)?;
+    let records = records_at(t);
+    Ok(offers_at(&mut STATE.lock(), &codes, &records, t))
+}
+
+/// Look the patient up and hold the three things the app said against the
+/// hospital's record.  One counted call is one try, whatever comes of it:
+/// that is why `call` is used up.  [`named`] goes on.
+pub fn prepare(call: Counted, claim: &Claim<'_>) -> Result<Flow, SendFail> {
+    let app = App {
+        user: call.caller().user(),
+        hash: call.hash(),
+    };
+    prepare_for(&call, app, claim)
+        // One word for every reason: a row must not say what did not fit.
+        .inspect_err(|f| {
+            let result = if f.is_fault() {
+                AuditResult::Failure
+            } else {
+                AuditResult::Denied
+            };
+            app_row(app, "send/app-refused", result);
+        })
+}
+
+fn prepare_for(call: &Counted, app: App, claim: &Claim<'_>) -> Result<Flow, SendFail> {
+    may_send(call.right())?;
+    if !claim.whole() {
+        return Err(SendFail::Patient(NoPatient::OtherPerson));
+    }
+    let codes = codes()?;
+    let first = now();
+    let (entry, lookup, keys) = {
+        let mut s = STATE.lock();
+        (s.flow, s.pinned, s.session) = (None, None, None);
+        let (entry, lookup) = ready(&mut s, call.server(), &codes, first)?;
+        (entry, lookup, s.keys.clone().ok_or(SendFail::NoKey)?)
+    };
+    let mode = entry.dest.mode();
+    let mode = mode.ok_or(SendFail::Entry(Bad::NotADestination))?;
+    let (subject, session) = find_patient(
+        &entry,
+        lookup.as_ref(),
+        keys,
+        claim.id,
+        app.user,
+        Some(claim),
+    )?;
+    flow::claim_fits(claim, &subject).map_err(SendFail::Patient)?;
+    let open = Flow::prepared(&entry.name, mode, app, subject, wallclock::monotonic_ms());
+    let mut s = STATE.lock();
+    s.session = session;
+    s.pinned = Some(entry);
+    Ok(open)
+}
+
+/// Which readings of one device.
+#[derive(Clone, Copy)]
+pub enum Pick<'a> {
+    /// By the record numbers [`offered`] gave.
+    Numbers(&'a [u64]),
+    /// All that can be sent now: the agent chooses none.
+    All,
+}
+
+/// Choose the readings of `device` out of what the store holds now, not out
+/// of what [`offered`] once said.  The number: readings of the device that
+/// could go and were not chosen.
+fn named(open: Flow, device: &str, pick: Pick<'_>) -> Result<(Flow, usize), SendFail> {
+    let codes = codes()?;
+    let t = now().ok_or(SendFail::NoClock)?;
+    let app = open.app();
+    let records = records_at(t);
+    let (offers, offset_min) = {
+        let mut s = STATE.lock();
+        let offers = offers_at(&mut s, &codes, &records, t);
+        (offers, s.conf.offset_min)
+    };
+    let own = || {
+        offers
+            .iter()
+            .filter(|o| o.device.short() == device)
+            .flat_map(|o| &o.readings)
+    };
+    let all: Vec<u64>;
+    let numbers = match pick {
+        Pick::Numbers(n) => n,
+        Pick::All => {
+            all = own().filter_map(|r| r.numbers.first().copied()).collect();
+            &all
+        }
+    };
+    let dropped = own()
+        .filter(|r| !r.numbers.iter().any(|n| numbers.contains(n)))
+        .count();
+    let got = open.named(offers, offset_min, (t.unix, t.ms), device, numbers);
+    got.map_err(|flow::NotOffered| {
+        if let Some(app) = app {
+            app_row(app, "send/app-not-offered", AuditResult::Denied);
+        }
+        SendFail::NotOffered
+    })
+    .map(|f| (f, dropped))
+}
+
+/// What an app hears of one call ([`app_send`]).
+pub enum AppSent {
+    Done(Sent),
+    /// The gate said no; nothing was sent.
+    NotAllowed(String),
+    /// A reading cannot be sent; nothing was sent.
+    NotOffered,
+}
+
+/// What the agent's reasons rest on (`med_ask::justify`): the set as it would
+/// go out now.  `dropped`: readings that could go and were not chosen.
+fn facts(open: &Flow, came: Came, dropped: usize) -> Facts {
+    let labels = conf().labels;
+    let same = labels
+        .iter()
+        .filter(|(_, l)| l.eq_ignore_ascii_case(open.label()));
+    Facts {
+        came,
+        devices_with_label: same.count(),
+        unstamped: usize::from(!open.all_stamped()),
+        left_out: dropped + open.left().iter().map(|(_, n)| *n).sum::<usize>(),
+    }
+}
+
+/// One send of an app or of the agent, from the gate to the outcome.
+/// `head` = the panel's first lines: who asks.  `came` is about the agent
+/// only.
+pub fn app_send(
+    right: Right,
+    server: &str,
+    claim: &Claim<'_>,
+    device: &str,
+    pick: Pick<'_>,
+    mut head: Vec<String>,
+    came: Came,
+) -> AppSent {
+    let no = |n| AppSent::NotAllowed(super::med_app_svc::explain(n, right, server));
+    let call = match app_gate(right, server).and_then(count) {
+        Ok(c) => c,
+        Err(n) => return no(n),
+    };
+    let (standing, alone, agent) = (call.standing(), call.alone(), call.is_agent());
+    let (open, dropped) = match prepare(call, claim).and_then(|f| named(f, device, pick)) {
+        Ok(f) => f,
+        Err(f) => {
+            drop_session();
+            return match f {
+                SendFail::NotOffered => AppSent::NotOffered,
+                f => AppSent::Done(not_sent(server, message(f))),
+            };
+        }
+    };
+    let app = open.app();
+    // An app's approval is enough; the agent says first why no person is
+    // needed, from what the device knows now.  A doubt asks a person.
+    let decided = |word| {
+        if let Some(app) = app {
+            app_row(app, word, AuditResult::Success);
+        }
+    };
+    let proof = match alone {
+        Alone::No => None,
+        Alone::App(proof) => Some(proof),
+        Alone::Agent(a) => match a.justify(&facts(&open, came, dropped)) {
+            Ok((proof, why)) => {
+                decided(JUSTIFIED);
+                med_link::tell("The agent sends these results; nobody checks them:");
+                for l in open.lines(wallclock::monotonic_ms()) {
+                    med_link::tell(&l);
+                }
+                med_link::tell("Why no yes is needed:");
+                why.iter().for_each(|l| med_link::tell(l));
+                Some(proof)
+            }
+            Err(doubt) => {
+                decided(doubt.row());
+                head.push(alloc::format!(
+                    "A person has to confirm it: {}.",
+                    Doubt::as_str(doubt)
+                ));
+                None
+            }
+        },
+    };
+    let asked = proof.is_none();
+    let released = match proof {
+        Some(proof) => open
+            .unattended(&proof, wallclock::monotonic_ms())
+            .map_err(flow::NotReleased::as_str),
+        None => panel::ask(open, head),
+    };
+    let r = match released {
+        Ok(r) => r,
+        Err(why) => {
+            drop_session();
+            if let Some(app) = app {
+                app_row(app, "send/app-cancelled", AuditResult::Denied);
+            }
+            return AppSent::Done(not_sent(server, why.into()));
+        }
+    };
+    if let Err(n) = standing.holds() {
+        drop_session();
+        if asked {
+            let why = "Nothing was sent: the approval was taken back or changed meanwhile.";
+            med_link::tell(why);
+            panel::outcome(why);
+        }
+        return no(n);
+    }
+    let sent = release(r);
+    if asked {
+        // The panel ended with "confirmed", which is no outcome.
+        panel::outcome(&super::med_send_cli::told(&sent, false));
+        // The agent's caller says it itself.
+        if !agent {
+            super::med_send_cli::tell(&sent, false, &mut crate::drivers::uart::Uart::new());
+        }
+    }
+    AppSent::Done(sent)
+}
+
+/// The sign-in at the server and the entry belong to one release.
+fn drop_session() {
+    let mut s = STATE.lock();
+    (s.pinned, s.session) = (None, None);
+}
+
+fn not_sent(server: &str, why: String) -> Sent {
+    Sent {
+        outcome: Outcome::NotSent,
+        reference: String::new(),
+        why,
+        dest: server.into(),
+        mode: conf().mode_of(server),
+        n: 0,
+    }
+}
+
+/// The row of an app that looked at what could be sent.
+pub fn offered_row(pass: &Pass) {
+    audit_log(
+        pass.user(),
+        AuditAction::MedStream,
+        "send/app-offered",
+        AuditResult::Success,
+        pass.hash(),
+    );
+    keep_rows();
 }
 
 /// The line typed after a question, as typed.  [`Step::Send`] goes to
@@ -841,9 +1175,27 @@ fn destination(name: &str) -> Result<(Entry, Keys), SendFail> {
     Ok((e, s.keys.clone().ok_or(SendFail::NoKey)?))
 }
 
-/// Send what the clinician released.
+/// Send what was released.
 #[must_use]
 pub fn release(r: Release) -> Sent {
+    let (app, checked) = (r.app, r.checked);
+    let sent = send(r);
+    if let Some(app) = app {
+        let what = match checked {
+            Checked::Clinician(_) => "send/app-confirmed",
+            Checked::Nobody => "send/app-unattended",
+        };
+        let result = match &sent.outcome {
+            Outcome::Accepted => AuditResult::Success,
+            Outcome::Refused(_) => AuditResult::Denied,
+            _ => AuditResult::Failure,
+        };
+        app_row(app, what, result);
+    }
+    sent
+}
+
+fn send(r: Release) -> Sent {
     let mut sent = Sent {
         outcome: Outcome::NotSent,
         reference: String::new(),
@@ -854,15 +1206,20 @@ pub fn release(r: Release) -> Sent {
     };
     let made = destination(&r.dest).and_then(|(e, keys)| {
         gate::pinned(STATE.lock().pinned.take().as_ref(), &e, r.mode)?;
-        let Dest::Hl7 { app, facility, .. } = &e.dest else {
-            let (body, reference) = fhir_body(&r, &e)?;
-            return Ok((e, keys, body, reference));
+        let (body, reference) = if let Dest::Hl7 { app, facility, .. } = &e.dest {
+            let control = control_id();
+            let t = now().ok_or(SendFail::NoClock)?;
+            let body = med_send_hl7::oru_r01(&r, app, facility, &control, t.unix)
+                .map_err(SendFail::Message)?;
+            (body, control)
+        } else {
+            fhir_body(&r, &e)?
         };
-        let control = control_id();
-        let t = now().ok_or(SendFail::NoClock)?;
-        let body = med_send_hl7::oru_r01(&r, app, facility, &control, t.unix)
-            .map_err(SendFail::Message)?;
-        Ok((e, keys, body, control))
+        // Last, because from here on `settle` gives the readings back.
+        if !STATE.lock().outbox.begin(&r) {
+            return Err(SendFail::Taken);
+        }
+        Ok((e, keys, body, reference))
     });
     let (e, keys, body, control) = match made {
         Ok(m) => m,
@@ -871,7 +1228,11 @@ pub fn release(r: Release) -> Sent {
             return sent;
         }
     };
-    (sent.outcome, sent.why) = deliver(&e, keys, &body, &control, r.readings.len(), r.user);
+    let user = match (r.checked, r.app) {
+        (Checked::Clinician(u), _) => u,
+        (Checked::Nobody, app) => app.map_or(u32::MAX, |a| a.user),
+    };
+    (sent.outcome, sent.why) = deliver(&e, keys, &body, &control, r.readings.len(), user);
     // The clock was set a moment ago and cannot be unset.
     let t = now().unwrap_or(Now {
         unix: 0,
@@ -897,8 +1258,9 @@ pub fn release(r: Release) -> Sent {
         mode: r.mode,
         reference: control.clone(),
         body,
-        numbers: r.readings.iter().flat_map(|x| x.numbers.clone()).collect(),
+        numbers: flow::numbers(&r),
         values: flow::sent_values(&r),
+        checked: r.checked,
     };
     gate::settle(&mut s.outbox, pending, &sent.outcome, t);
     drop(s);
@@ -1000,6 +1362,7 @@ pub struct Open {
     pub readings: usize,
     pub at_unix: u64,
     pub reference: String,
+    pub checked: Checked,
 }
 
 #[must_use]
@@ -1016,6 +1379,7 @@ pub fn open_sends() -> Vec<Open> {
                 readings: t.readings,
                 at_unix: t.at_unix,
                 reference: p.reference.clone(),
+                checked: p.checked,
             })
         })
         .collect()

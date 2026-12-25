@@ -365,9 +365,29 @@ fn audit_rows_that_are_interactions_are_mirrored_and_the_rest_are_not() {
         Some(("remote-read", Dir::Out))
     );
     assert_eq!(audit_mirror(37, "send/test"), Some(("fetch", Dir::Out)));
-    for quiet in ["send/start", "send/discard", "send/refused-role"] {
+    for quiet in [
+        "send/start",
+        "send/discard",
+        "send/refused-role",
+        "send/app-confirmed",
+        "send/app-refused",
+        "send/app-offered",
+        "send/app-cancelled",
+        "send/app-not-offered",
+    ] {
         assert_eq!(audit_mirror(37, quiet), None, "{quiet}");
     }
+    // `medical app` (2026-12-24): a refused call exchanged nothing.
+    assert_eq!(audit_mirror(37, "app/refused-approval"), None);
+    assert_eq!(audit_mirror(37, "app/ask"), Some(("clinical", Dir::Local)));
+    assert_eq!(
+        audit_mirror(37, "remote/app-fhir"),
+        Some(("remote-read", Dir::Out))
+    );
+    assert_eq!(
+        audit_mirror(6, "medical/app-approvals"),
+        Some(("clinical", Dir::Local))
+    );
     assert_eq!(
         audit_mirror(6, "medical/send-switch"),
         Some(("clinical", Dir::Local))

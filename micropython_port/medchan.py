@@ -131,6 +131,10 @@ DICOM_KEPT = 8
 REMOTE_FHIR = 9
 REMOTE_HL7 = 10
 FHIR_KEPT = 11
+APP_ASK = 12
+APP_OFFERED = 13
+APP_SEND = 14
+APP_OPEN = 15
 
 _INT_KEYS = (
     "ids_sent", "has_obr", "value_omitted", "value_len", "value_more", "age_s",
