@@ -195,7 +195,8 @@ cleanup() {
         wait "$QEMU_PID" 2>/dev/null || true
     fi
     if [ -n "$CAT_PID" ]; then
-        exec 7>&- 2>/dev/null || true
+        # In braces: `exec ... 2>/dev/null` would silence the script for good.
+        { exec 7>&-; } 2>/dev/null || true
         kill "$CAT_PID" >/dev/null 2>&1 || true
     fi
 }
@@ -497,6 +498,24 @@ elif [ "${E2E_ADVERSARIAL:-0}" != "1" ]; then
     # Loud, not silent: a runner with OpenSSL < 3.5 (ubuntu-24.04 ships 3.0)
     # produces no post-quantum evidence at all.
     echo "run_e2e: SKIP - PQC-3 group probes need host OpenSSL >= 3.5 (have: $(openssl version 2>/dev/null))" >&2
+fi
+
+# A failed liveness run asks the guest before it is stopped: a console that
+# answers while the listeners do not is another fault than a guest that hangs.
+if [ "$CLIENT_RC" -ne 0 ] && [ "${E2E_LIVENESS:-0}" = "1" ]; then
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        echo "run_e2e: after the failure: QEMU has exited (see $QEMU_LOG)" >&2
+    else
+        m=$(mark); guest 'svc status\nnet status\nsshd status\n'
+        if wait_serial 'svc: fs format' 30 "$m"; then
+            echo "run_e2e: after the failure: the console answers" >&2
+        else
+            echo "run_e2e: after the failure: the console does NOT answer" >&2
+        fi
+        sleep 3
+    fi
+    echo "run_e2e: end of the serial log:" >&2
+    tail -n 80 "$SERIAL_LOG" >&2
 fi
 
 cleanup

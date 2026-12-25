@@ -493,6 +493,8 @@ jobs:
             test-*.log
             .state/*serial*.log
             .state/medical_test_env/logs/
+          # `.state` starts with a dot: without this the step skips it silently.
+          include-hidden-files: true
 
   qemu-platform:
     runs-on: ubuntu-24.04-arm
@@ -541,6 +543,8 @@ jobs:
             test-*.log
             .state/*serial*.log
             .state/medical_test_env/logs/
+          # `.state` starts with a dot: without this the step skips it silently.
+          include-hidden-files: true
 
   python-suites:
     runs-on: ubuntu-24.04-arm
