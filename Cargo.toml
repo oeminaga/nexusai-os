@@ -595,6 +595,9 @@ nxcert-bundle = { path = "crates/nxcert-bundle", version = "0.1.0", optional = t
 # Redundancy group protocol crate (2026-12-09, no_std, no deps): linked only
 # under `redundancy-group`.  Also a dev-dependency below for the host tests.
 nxgroup = { path = "crates/nxgroup", version = "0.1.0", optional = true }
+# Management profile (2026-12-25, `nxmdm 2`, no_std + alloc, no deps): formats
+# and decisions shared with server/certsvc.  In every build: `mdm` is a base verb.
+nxmdm = { path = "crates/nxmdm", version = "0.1.0" }
 # Bluetooth LE central host stack (2026-12-19, no_std, no deps, no alloc):
 # linked only under `bluetooth`.  Also a dev-dependency below (host tests).
 nxbt = { path = "crates/nxbt", version = "0.1.0", optional = true }

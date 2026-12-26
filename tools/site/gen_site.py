@@ -866,6 +866,7 @@ network:
 <li><strong>Start.</strong> In VS Code, <a href="get-started.html#new-app">New App</a> creates a project from a screen template, with a brief for your coding assistant. Or edit the <a href="{R}examples/vendor-image/apps/acme-welcome/main.py">example app</a>.</li>
 <li><strong>Try it.</strong> <code>make run</code> starts NexusAI OS in QEMU on your computer. After a <a href="{R}docs/development/remote-developer-tool.md">one-time SSH key setup</a>, send the app to it, or to a board, without building an image:
 <pre><code>python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run</code></pre></li>
+<li><strong>Say how it recovers.</strong> A small file beside it, <a href="{R}docs/development/app-profile.md"><code>app.profile</code></a>, tells the device to start your app again after a crash or a hang, and how much of its state to keep.</li>
 <li><strong>Ship it.</strong> Keep the app in your <code>apps</code> folder, name it as <code>startup_app</code> and build the image.</li>
 </ol>
 <p>Apps run in a sandbox and keep their files in their own folder. The <a href="{R}docs/development/APP_DEVELOPMENT.md">app guide</a> covers the available modules, and the <a href="{R}docs/python_api/README.md">Python reference</a> every function. Your app's source stays in your own folder; you do not have to add it to this project.</p>

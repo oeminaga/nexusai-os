@@ -16,6 +16,29 @@ pub fn mark_last_script_failed() {
     PY_LAST_SCRIPT_FAILED.store(true, core::sync::atomic::Ordering::Release);
 }
 
+/// `svc_policy::StopReason` of the last script that ran.
+static LAST_STOP: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Forget how earlier scripts ended, before a launch that may be refused.
+pub fn clear_last_end() {
+    LAST_STOP.store(0, core::sync::atomic::Ordering::Release);
+    PY_LAST_SCRIPT_FAILED.store(false, core::sync::atomic::Ordering::Release);
+}
+
+/// How the last script ended.  Ctrl-C is a person closing it, not a crash.
+pub fn last_end() -> crate::kernel::startup_conf::End {
+    use crate::kernel::startup_conf::End;
+    use crate::kernel::svc_policy::StopReason;
+    let stop = LAST_STOP.load(core::sync::atomic::Ordering::Acquire);
+    if stop == StopReason::Hang as u8 {
+        End::Hang
+    } else if stop == StopReason::CtrlC as u8 || !last_script_failed() {
+        End::Exit
+    } else {
+        End::Crash
+    }
+}
+
 pub fn last_script_failed() -> bool {
     PY_LAST_SCRIPT_FAILED.load(core::sync::atomic::Ordering::Acquire)
 }
@@ -14553,10 +14576,21 @@ mod micropython_impl {
         o: crate::kernel::svc_policy::ScriptOutcome,
     ) {
         use crate::kernel::svc_policy::StopReason;
+        super::LAST_STOP.store(o.reason as u8, Ordering::Release);
         match (o.reason, o.aborted) {
             (StopReason::None, _) => return,
             (StopReason::CtrlC, false) => uart.write_line("python: interrupted (Ctrl-C)"),
             (StopReason::CtrlC, true) => uart.write_line("python: aborted (second Ctrl-C)"),
+            (StopReason::Hang, _) => {
+                uart.write_line("python: stopped: no sign of life (`on-hang` in app.profile)");
+                crate::kernel::audit::audit_log(
+                    0,
+                    crate::kernel::audit::AuditAction::AppRun,
+                    "app_hang",
+                    crate::kernel::audit::AuditResult::Failure,
+                    crate::kernel::app_state::hang_s().unwrap_or(0),
+                );
+            }
             (StopReason::Budget, aborted) => {
                 let ms = o.budget_ms.unwrap_or(0);
                 if aborted {
@@ -14749,8 +14783,7 @@ mod micropython_impl {
         ));
     }
 
-    /// Does a background app own the screen? (test verb)
-    #[cfg(feature = "fault-injection")]
+    /// Does a background app own the screen?
     pub fn background_app_active() -> bool {
         super::mp_ffi::background_gui_app_active()
             || BACKGROUND_GUI_POLL_ENABLED.load(Ordering::Acquire)
@@ -14895,6 +14928,46 @@ mod micropython_impl {
     /// operator cannot tell a camera that hangs from missing memory.
     fn reset_why() -> String {
         last_reset_problem().map_or_else(String::new, |p| alloc::format!(" ({p})"))
+    }
+
+    /// An unsigned app that keeps a state (2026-12-25) also gets a fresh
+    /// interpreter.  `false` = it could not be made; the app may then run, but
+    /// must not get its state.
+    pub fn fresh_for_state(name: &str, uart: &mut drivers::uart::Uart) -> bool {
+        if super::mp_ffi::background_gui_app_active() {
+            uart.write_line("app: the background app is stopped");
+        }
+        let fresh = if WIPE_PENDING.load(Ordering::Acquire) {
+            wipe_after_app()
+        } else {
+            reset_interpreter()
+        };
+        uart.write_line(&if fresh {
+            alloc::format!(
+                "app: {name} starts in a fresh interpreter; variables of the Python prompt are gone"
+            )
+        } else {
+            alloc::format!(
+                "app: {name} runs without its state: no fresh interpreter could be made{}",
+                reset_why()
+            )
+        });
+        fresh
+    }
+
+    /// After that run: nothing of it is left for the next script.
+    pub fn wipe_after_state(name: &str, uart: &mut drivers::uart::Uart) {
+        if super::mp_ffi::background_gui_app_active() {
+            uart.write_line(&alloc::format!(
+                "app: {name} cannot stay in the background; it was closed"
+            ));
+        }
+        if !wipe_after_app() {
+            uart.write_line(&alloc::format!(
+                "app: the memory of this run could not be overwritten{}",
+                reset_why()
+            ));
+        }
     }
 
     /// `app run` (2026-12-24, UCF SBX-001).  A signed app runs alone: a fresh
@@ -16088,6 +16161,11 @@ pub fn foreground_gui_session_active() -> bool {
     false
 }
 
+#[cfg(not(feature = "micropython"))]
+pub fn background_app_active() -> bool {
+    false
+}
+
 // Non-micropython stubs for the generated-GUI autostop (2026-10-28); the
 // real ones live in micropython_impl next to the session fns.
 #[cfg(not(feature = "micropython"))]
@@ -16127,6 +16205,14 @@ pub fn set_background_gui_polling_allowed(_allowed: bool) {}
 
 #[cfg(not(feature = "micropython"))]
 pub fn poll_background_gui(_uart: &mut drivers::uart::Uart) {}
+
+#[cfg(not(feature = "micropython"))]
+pub fn fresh_for_state(_name: &str, _uart: &mut crate::drivers::uart::Uart) -> bool {
+    false
+}
+
+#[cfg(not(feature = "micropython"))]
+pub fn wipe_after_state(_name: &str, _uart: &mut crate::drivers::uart::Uart) {}
 
 /// The fallback interpreter cannot start fresh: a caller that needs it must
 /// refuse to run (2026-12-24).

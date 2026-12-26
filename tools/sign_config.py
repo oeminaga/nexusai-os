@@ -11,6 +11,7 @@ Ed25519 and ML-DSA-65. The legacy 152-byte Ed25519-only version-1 record require
 
 Roles: pin-manifest (tag 3, device slot 0xD605)
        config       (tag 6, device slot 0xD607)
+       management   (tag 11, device slots 0xD609 and, for a key change, 0xD60A)
 
   sign_config.py keygen --out KEY.pem
   sign_config.py pubkey-hex (--key KEY.pem | --openssh id_ed25519.pub)
@@ -44,7 +45,7 @@ ED25519_SIG_BYTES = 64
 MLDSA65_SIG_BYTES = 3309
 RECORD_BYTES = 152
 RECORD_BYTES_HYBRID = PREFIX_BYTES + ED25519_SIG_BYTES + MLDSA65_SIG_BYTES
-ROLE_TAGS = {"pin-manifest": 3, "config": 6}
+ROLE_TAGS = {"pin-manifest": 3, "config": 6, "management": 11}
 
 
 def _crypto():

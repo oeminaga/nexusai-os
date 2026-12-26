@@ -5465,6 +5465,11 @@ fn current_aff0() -> u8 {
 
 struct InferGuard;
 
+/// A model is answering right now, on any core.
+pub fn inference_running() -> bool {
+    INFER_LOCK.load(Ordering::Acquire)
+}
+
 impl InferGuard {
     /// Try to acquire the inference lock. Bounded by `INFER_LOCK_WAIT_SECS`
     /// of wall-clock time (read from `CNTPCT_EL0`). Returns `TimedOut` on

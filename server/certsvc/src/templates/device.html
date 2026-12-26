@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{% if let Some(id) = device.device_id %}{{ id }}{% else %}{{ device.name }}{% endif %}</h1>
+<p class="muted">Board {{ device.name }}, serial <code>{{ device.board_serial }}</code>{% if !device.is_active %}, deactivated: it cannot check in{% endif %}. Last seen: {% if let Some(at) = device.last_seen_at %}{{ at }}{% else %}never{% endif %}.</p>
+
+<section class="card">
+  <h2>What the device reported</h2>
+  {% if let Some(report) = device.report %}
+  <dl>
+    <dt>Received</dt><dd>{{ report.received_at }}</dd>
+    <dt>Applied profile</dt><dd>seq {{ report.seq }}{% if device.behind() %}{% if let Some(seq) = device.offered_seq %}. Seq {{ seq }} is approved and waits for the device{% endif %}{% endif %}</dd>
+    <dt>Console lock</dt><dd>{{ report.lock }}</dd>
+    <dt>As the profile wants it</dt><dd>{% if report.compliant %}yes{% else %}<strong>no</strong>{% endif %}</dd>
+    <dt>Startup app</dt><dd>{% if let Some(app) = report.startup %}{{ app }}{% else %}none{% endif %}</dd>
+    <dt>OS version</dt><dd>{{ report.os }}</dd>
+  </dl>
+  {% if !report.notes.is_empty() %}<ul>{% for note in report.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+  {% else %}
+  <p>No report under this device id yet.{% if device.device_id.is_some() && device.last_seen_at.is_some() %} If the board keeps checking in and none arrives, the id here is not the one in its image.{% endif %}{% if let Some(seq) = device.offered_seq %} Seq {{ seq }} is approved and waits for the device.{% endif %}</p>
+  {% endif %}
+  <p class="muted">The lock keeps people off the device's console. It does not protect the data of a stolen device.</p>
+</section>
+
+{% if is_admin %}
+<section class="card">
+  <h2>Device id</h2>
+  <p class="muted">The id built into the device's image (<code>DEVICE_ID</code>). Without one here the board is not managed.</p>
+  <form method="post" action="{{ page.tenant_root }}/devices/{{ device.board_id }}/device-id">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="device-id">Device id</label><input id="device-id" name="device_id" maxlength="24" autocomplete="off" value="{% if let Some(id) = device.device_id %}{{ id }}{% endif %}"></div>
+    <button type="submit">Save device id</button>
+  </form>
+</section>
+{% if device.device_id.is_some() && device.is_active %}
+<section class="card">
+  <h2>Upload a profile</h2>
+  <p class="muted">Paste the text file <code>tools/nxmdm.py sign</code> writes next to the profile (<code>.upload</code>). An approver independent of you must approve it before the device gets it.</p>
+  <form method="post" action="{{ page.tenant_root }}/devices/{{ device.board_id }}/profiles">
+    <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+    <div class="field"><label for="profile">Signed profile</label><textarea id="profile" name="profile" required rows="8" spellcheck="false"></textarea></div>
+    <button type="submit">Upload for approval</button>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+
+<section class="card">
+  <h2>Profiles</h2>
+  {% if profiles.is_empty() %}<p>No profiles.</p>{% endif %}
+  {% for profile in profiles %}
+  <article>
+    <h3>Seq {{ profile.seq }}: {{ profile.status }}</h3>
+    <p class="muted">Uploaded {{ profile.uploaded_at }} by {{ profile.uploader }}{% if let Some(at) = profile.decided_at %}; decided {{ at }}{% if let Some(by) = profile.decider %} by {{ by }}{% endif %}{% endif %}{% if let Some(at) = profile.withdrawn_at %}; withdrawn {{ at }}{% endif %}. {% if profile.run_out %}<strong>Ran out {{ profile.expires }}: a device refuses it.</strong>{% else %}Runs out {{ profile.expires }}.{% endif %} {% if let Some(at) = profile.fetched_at %}First fetched by the device {{ at }}.{% else %}Not fetched by the device.{% endif %}</p>
+    <ul>{% for line in profile.lines %}<li>{% if line.careful %}<strong class="error">{{ line.text }}</strong>{% else %}{{ line.text }}{% endif %}</li>{% endfor %}</ul>
+    <p class="muted">SHA-256 of the file <code>{{ profile.sha256 }}</code></p>
+    {% if let Some(reason) = profile.refusal_reason %}<p>Refused: {{ reason }}</p>{% endif %}
+    {% if is_approver && profile.is_pending() %}
+      {% if blocked.contains(&profile.uploaded_by) %}
+      <p class="not-approvable">Not yours to approve: your account and the uploader's were enrolled by each other or by the same person. Another independent approver can approve it.</p>
+      {% else %}
+      <form method="post" action="{{ page.tenant_root }}/devices/{{ device.board_id }}/profiles/{{ profile.id }}/approve">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button type="submit">Approve for the device</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ page.tenant_root }}/devices/{{ device.board_id }}/profiles/{{ profile.id }}/refuse">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <label for="reason-{{ profile.id }}">Reason for refusing</label>
+        <input id="reason-{{ profile.id }}" name="reason" required maxlength="256">
+        <button type="submit">Refuse</button>
+      </form>
+    {% endif %}
+    {% if is_admin && profile.can_withdraw() %}
+      <form method="post" action="{{ page.tenant_root }}/devices/{{ device.board_id }}/profiles/{{ profile.id }}/withdraw">
+        <input type="hidden" name="csrf_token" value="{{ page.csrf_token }}">
+        <button class="secondary" type="submit">Withdraw</button>
+      </form>
+      <p class="hint">Withdrawing stops handing it out. It does not undo it on a device that already fetched it: for that, upload a new profile. No older profile is offered instead.</p>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+
+<section class="card">
+  <h2>History of the device's reports</h2>
+  {% if history.is_empty() %}<p>Nothing yet.</p>{% endif %}
+  <ul>{% for change in history %}<li><span class="muted">{{ change.at }}</span> {{ change.outcome }}</li>{% endfor %}</ul>
+</section>
+{% endblock %}

@@ -602,6 +602,14 @@ pub fn screen_stop() -> Result<RecSummary, CaptureError> {
     Ok(job.summary(end))
 }
 
+/// Any recording of the screen, a camera source or the console; `None` while
+/// the service is busy.
+#[must_use]
+pub fn recording() -> Option<bool> {
+    let st = STATE.try_lock()?;
+    Some(st.rec.is_some() || st.src.is_some() || CONSOLE_ON.load(Ordering::Acquire))
+}
+
 #[must_use]
 pub fn screen_status() -> Option<RecSummary> {
     let st = STATE.try_lock()?;

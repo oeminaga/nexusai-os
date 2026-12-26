@@ -1277,6 +1277,9 @@ pub fn audio_record_stop() -> bool {
     // Safety: GlobalAudio accessor contract (single-threaded cooperative kernel — see dev_mut).
     unsafe { AUDIO.dev_mut() }.record_stop().is_ok()
 }
+pub fn audio_recording() -> bool {
+    AUDIO.dev_ref().recording
+}
 /// Bytes of 16-bit LE PCM written to `buf` (not frames: the caller's frame
 /// size depends on the channel count it asked `audio_init` for).
 pub fn audio_read_samples(buf: &mut [u8]) -> usize {

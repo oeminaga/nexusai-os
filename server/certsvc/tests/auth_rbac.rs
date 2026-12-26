@@ -2627,3 +2627,138 @@ async fn zt_client_routes_rbac_matrix() -> TestResult {
     })
     .await
 }
+
+/// Device management (`nxmdm 2`, migration 0023): admins and approvers of
+/// the tenant read; an admin sets the device id, uploads and withdraws; an
+/// approver decides; every change needs the CSRF token.  What an upload must
+/// hold is `tests/mdm_admin.rs`.
+#[tokio::test]
+async fn device_routes_rbac_matrix() -> TestResult {
+    with_scratch(|pool| async move {
+        let world = insert_world(&pool).await;
+        let app = app(&pool);
+        let (a, board) = (world.a.id, world.a.resources.board);
+        let profile = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO mdm_profiles \
+             (id, tenant_id, board_id, device_id, seq, body, signature, uploaded_by) \
+             VALUES ($1, $2, $3, 'bed', 1, $4, 'test-only', $5)",
+        )
+        .bind(profile)
+        .bind(a)
+        .bind(board)
+        .bind(
+            "nxmdm 2\ndevice bed\nseq 1\nexpires 2099-01-01T00:00Z\nlock on # <b>x</b>\nend\n"
+                .as_bytes(),
+        )
+        .bind(world.a.admin.id)
+        .execute(&pool)
+        .await?;
+        let admin = login(&app, &world.a.admin).await;
+        let approver = login(&app, &world.a.approver).await;
+        let other_admin = login(&app, &world.b.admin).await;
+        let other_approver = login(&app, &world.b.approver).await;
+        let operator = login(&app, &world.operator).await;
+
+        let list = format!("tenants/{a}/devices");
+        let one = format!("{list}/{board}");
+        for path in [&list, &one] {
+            for path in [format!("/portal/{path}"), format!("/portal/api/{path}")] {
+                for (who, cookies, status) in [
+                    ("admin", &admin, StatusCode::OK),
+                    ("approver", &approver, StatusCode::OK),
+                    ("other admin", &other_admin, StatusCode::NOT_FOUND),
+                    ("operator", &operator, StatusCode::FORBIDDEN),
+                ] {
+                    let response = get(&app, &path, Some(cookies)).await;
+                    assert_eq!(response.status(), status, "{who} GET {path}");
+                }
+            }
+        }
+        // A board of another tenant is not found under one's own.
+        let foreign = format!("/portal/tenants/{}/devices/{board}", world.b.id);
+        let response = get(&app, &foreign, Some(&other_admin)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        // The approver sees the content in words and the button; the admin
+        // the upload form; names are escaped, comments never shown.
+        let page = format!("/portal/{one}");
+        let seen = body_text(get(&app, &page, Some(&approver)).await).await;
+        assert!(seen.contains("LOCKS the device&#39;s console"), "{seen}");
+        assert!(seen.contains(&format!("/profiles/{profile}/approve")));
+        assert!(!seen.contains("<script>board-name") && !seen.contains("x&lt;"));
+        assert!(!seen.contains("name=\"device_id\""));
+        let seen = body_text(get(&app, &page, Some(&admin)).await).await;
+        assert!(seen.contains("name=\"device_id\""));
+        assert!(!seen.contains(&format!("/profiles/{profile}/approve")));
+        assert!(seen.contains(&format!("/profiles/{profile}/withdraw")));
+
+        // Changes: role, tenant, then CSRF.
+        let admins = [
+            ("approver", &approver, StatusCode::FORBIDDEN),
+            ("operator", &operator, StatusCode::FORBIDDEN),
+            ("other admin", &other_admin, StatusCode::NOT_FOUND),
+        ];
+        let approvers = [
+            ("admin", &admin, StatusCode::FORBIDDEN),
+            ("operator", &operator, StatusCode::FORBIDDEN),
+            ("other approver", &other_approver, StatusCode::NOT_FOUND),
+        ];
+        let decision = |word| format!("{one}/profiles/{profile}/{word}");
+        for (path, right, others) in [
+            (format!("{one}/device-id"), &admin, &admins),
+            (format!("{one}/profiles"), &admin, &admins),
+            (decision("withdraw"), &admin, &admins),
+            (decision("approve"), &approver, &approvers),
+            (decision("refuse"), &approver, &approvers),
+        ] {
+            let fields = [("device_id", "bed"), ("profile", "x"), ("reason", "x")];
+            let form = format!("/portal/{path}");
+            let api = format!("/portal/api/{path}");
+            for (who, cookies, status) in others {
+                let fields = Some(form_with_csrf(cookies, &fields));
+                let response = request(&app, "POST", &form, Some(cookies), fields).await;
+                assert_eq!(response.status(), *status, "{who} POST {form}");
+                let body = serde_json::json!({
+                    "csrf_token": cookies.csrf_token,
+                    "device_id": "bed", "profile": "x", "reason": "x"
+                });
+                let response = json_post(&app, &api, cookies, body).await;
+                assert_eq!(response.status(), *status, "{who} POST {api}");
+            }
+            let fields = Some("device_id=bed&profile=x&reason=x".to_owned());
+            let response = request(&app, "POST", &form, Some(right), fields).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "no CSRF {form}");
+            let body = serde_json::json!({
+                "csrf_token": "wrong", "device_id": "bed", "profile": "x", "reason": "x"
+            });
+            let response = json_post(&app, &api, right, body).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "wrong CSRF {api}");
+        }
+        let left: (String, i64) = sqlx::query_as(
+            "SELECT status, (SELECT count(*) FROM mdm_boards) FROM mdm_profiles WHERE id = $1",
+        )
+        .bind(profile)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(left, ("pending".to_owned(), 0), "nothing changed");
+
+        // The right people, through the pages.
+        let fields = form_with_csrf(&admin, &[("device_id", "bed")]);
+        let path = format!("/portal/{one}/device-id");
+        let response = request(&app, "POST", &path, Some(&admin), Some(fields)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let fields = form_with_csrf(&admin, &[("profile", &"A+/".repeat(16_000))]);
+        let path = format!("/portal/{one}/profiles");
+        let response = request(&app, "POST", &path, Some(&admin), Some(fields)).await;
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let fields = form_with_csrf(&approver, &[("reason", "not now")]);
+        let path = format!("/portal/{}", decision("refuse"));
+        let response = request(&app, "POST", &path, Some(&approver), Some(fields)).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let seen = body_text(get(&app, &page, Some(&admin)).await).await;
+        assert!(seen.contains("Refused: not now"), "{seen}");
+        Ok(())
+    })
+    .await
+}

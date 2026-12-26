@@ -830,6 +830,16 @@ async fn mtls_request(
     configuration: ClientConfig,
     path: &str,
 ) -> Result<HttpResponse, Box<dyn std::error::Error>> {
+    mtls_send(address, configuration, "GET", path, b"").await
+}
+
+async fn mtls_send(
+    address: std::net::SocketAddr,
+    configuration: ClientConfig,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<HttpResponse, Box<dyn std::error::Error>> {
     let connector = TlsConnector::from(Arc::new(configuration));
     let stream = tokio::net::TcpStream::connect(address).await?;
     let mut stream = connector
@@ -837,10 +847,15 @@ async fn mtls_request(
         .await?;
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+                 Content-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
         )
         .await?;
+    stream.write_all(body).await?;
     stream.flush().await?;
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await?;
@@ -3828,6 +3843,144 @@ async fn bundle_is_v2_and_reverifies() -> TestResult {
                 vec![<[u8; 32]>::from(Sha256::digest(&revoked.der))]
             );
         }
+        Ok(())
+    })
+    .await
+}
+
+/// `nxmdm 2` over the board listener: what a board is offered and what of its
+/// report is kept.
+#[tokio::test]
+async fn a_board_gets_its_approved_profile_and_leaves_its_report() -> TestResult {
+    with_owner(|pool, owner| async move {
+        let world = make_world(&pool, Uuid::new_v4()).await;
+        let (board, issued) = world.board(&pool, 31, "MDM-0001").await;
+        let (address, server) = start_board_api(&pool, &world.ca).await?;
+        let send = |method: &'static str, path: &'static str, body: Vec<u8>| {
+            let tls = client_tls(
+                &world.ca.der,
+                Some((&issued.certificate, &issued.key, &world.ca)),
+            );
+            async move { mtls_send(address, tls, method, path, &body).await.unwrap() }
+        };
+        let profile = |after| send("GET", after, Vec::new());
+        const FROM_0: &str = "/v1/boards/self/profile?after=0";
+        const FROM_5: &str = "/v1/boards/self/profile?after=5";
+        const REPORT: &str = "/v1/boards/self/report";
+        let report = |device: &str, seq: u32, lock: &str| {
+            format!(
+                "nxmdm-report 2\ndevice {device}\nos 1.0\nprofile-seq {seq}\nlast-command 0\n\
+                 lock {lock}\nstartup none\ncompliant yes\nend\n"
+            )
+            .into_bytes()
+        };
+
+        // Nobody set this board up for management.
+        assert_eq!(profile(FROM_0).await.status, StatusCode::NOT_FOUND);
+        let answer = send("POST", REPORT, report("bed2", 0, "off")).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        sqlx::query("INSERT INTO mdm_boards (tenant_id, board_id, device_id) VALUES ($1, $2, 'bed2')")
+            .bind(world.tenant)
+            .bind(board)
+            .execute(&pool)
+            .await?;
+
+        let mut people = Vec::new();
+        for _ in 0..2 {
+            let email = insert_user(&owner, Some(world.tenant), Role::HospitalAdmin, "x").await;
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = $1")
+                .bind(email)
+                .fetch_one(&pool)
+                .await?;
+            people.push(id);
+        }
+        for (seq, status) in [(4i64, "approved"), (5, "approved"), (6, "pending")] {
+            sqlx::query(
+                "INSERT INTO mdm_profiles (tenant_id, board_id, device_id, seq, body, signature, \
+                                           uploaded_by, status, decided_by) \
+                 VALUES ($1, $2, 'bed2', $3, $4, $5, $6, $7, \
+                         CASE WHEN $7 = 'approved' THEN $8::uuid END)",
+            )
+            .bind(world.tenant)
+            .bind(board)
+            .bind(seq)
+            .bind(format!("profile {seq}").into_bytes())
+            .bind(b"signature".to_vec())
+            .bind(people[0])
+            .bind(status)
+            .bind(people[1])
+            .execute(&pool)
+            .await?;
+        }
+        // The newest approved one, whole; not the one that waits.
+        for _ in 0..2 {
+            let answer = profile(FROM_0).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert_eq!(
+                nxmdm::sync::unpack(&answer.body),
+                Some((&b"profile 5"[..], &b"signature"[..]))
+            );
+        }
+        assert_eq!(profile(FROM_5).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            profile("/v1/boards/self/profile?after=x").await.status,
+            StatusCode::BAD_REQUEST
+        );
+        // Withdrawn: a board that has it is not told to go back or to err.
+        sqlx::query(
+            "UPDATE mdm_profiles SET status = 'withdrawn', withdrawn_by = $2, withdrawn_at = now() \
+             WHERE tenant_id = $1 AND seq = 5",
+        )
+        .bind(world.tenant)
+        .bind(people[0])
+        .execute(&pool)
+        .await?;
+        assert_eq!(profile(FROM_5).await.status, StatusCode::NO_CONTENT);
+        // Nor does one that never had it get the one before.
+        assert_eq!(profile(FROM_0).await.status, StatusCode::NO_CONTENT);
+
+        // The database refuses what the pages must never do.
+        for refused in [
+            "UPDATE mdm_profiles SET body = 'x' WHERE seq = 4",
+            "UPDATE mdm_profiles SET status = 'pending' WHERE seq = 5",
+            "UPDATE mdm_profiles SET status = 'refused', refusal_reason = 'x' WHERE seq = 4",
+            "UPDATE mdm_profiles SET status = 'approved', decided_by = uploaded_by WHERE seq = 6",
+            "DELETE FROM mdm_report_history",
+        ] {
+            assert!(sqlx::query(refused).execute(&pool).await.is_err(), "{refused}");
+        }
+
+        for (body, want) in [
+            (report("bed3", 5, "off"), StatusCode::BAD_REQUEST),
+            (b"hello".to_vec(), StatusCode::BAD_REQUEST),
+            (vec![b'a'; 32 * 1024 + 1], StatusCode::PAYLOAD_TOO_LARGE),
+            (report("bed2", 5, "off"), StatusCode::NO_CONTENT),
+            (report("bed2", 5, "off"), StatusCode::NO_CONTENT),
+            (report("bed2", 5, "on"), StatusCode::NO_CONTENT),
+        ] {
+            assert_eq!(send("POST", REPORT, body).await.status, want);
+        }
+        let kept: String =
+            sqlx::query_scalar("SELECT body FROM mdm_reports WHERE tenant_id = $1 AND board_id = $2")
+                .bind(world.tenant)
+                .bind(board)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(kept.as_bytes(), report("bed2", 5, "on"));
+        // One row per change, not per request.
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit WHERE tenant_id = $1 AND action LIKE 'mdm%' ORDER BY chain_seq",
+        )
+        .bind(world.tenant)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, ["mdm_profile_fetched", "mdm_report", "mdm_report"]);
+
+        set_board_active(&pool, world.tenant, board, false).await;
+        assert_eq!(profile(FROM_0).await.status, StatusCode::FORBIDDEN);
+        let answer = send("POST", REPORT, report("bed2", 5, "off")).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN);
+        server.abort();
         Ok(())
     })
     .await

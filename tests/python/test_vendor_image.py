@@ -103,8 +103,23 @@ class VendorImageTests(unittest.TestCase):
         (self.dir / "apps/acme-welcome/notes.txt").write_text("private")
         spec = self.load()
         vi.prepare(spec, self.tmp / "w")
-        self.assertEqual([f.name for f in (self.tmp / "w/apps/acme-welcome").iterdir()], ["main.py"])
+        self.assertEqual(sorted(f.name for f in (self.tmp / "w/apps/acme-welcome").iterdir()),
+                         ["app.profile", "main.py"])
         self.assertEqual(vi.plan(spec, self.tmp / "w")[1]["NEXUSAI_VENDOR_APPS_DIR"], str(self.tmp / "w/apps"))
+
+    def test_the_vendor_sets_how_the_startup_app_behaves(self):
+        app = self.dir / "apps/acme-welcome"
+        (app / "app.profile").write_text("nxapp 1\nname acme-welcome\nversion 1\non-crash restart\nend\n")
+        spec = self.load(startup_keep=True)
+        vi.prepare(spec, self.tmp / "w")
+        self.assertTrue((self.tmp / "w/apps/acme-welcome/app.profile").is_file())
+        self.assertEqual(vi.plan(spec, self.tmp)[1]["NEXUSAI_STARTUP_KEEP"], "1")
+        self.assertIn("crash=restart", vi.summary(spec))
+        self.assertEqual(vi.plan(self.load(), self.tmp)[1]["NEXUSAI_STARTUP_KEEP"], "")
+        self.refused("needs a startup_app", startup_app=None, startup_keep=True)
+        self.refused("true or false", startup_keep="yes")
+        (app / "app.profile").write_text("nxapp 1\nname other\nversion 1\nend\n")
+        self.refused("app.profile: line 2: not the name of the app's folder")
 
     def test_refusals(self):
         self.refused("unknown setting 'fetures'", fetures=1)

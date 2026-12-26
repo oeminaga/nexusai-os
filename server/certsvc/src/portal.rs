@@ -325,6 +325,8 @@ pub fn router(state: AppState) -> Router {
         )
         // Users, operators, account requests and own account (gate I6).
         .merge(users_portal::protected_router())
+        // Device management, nxmdm 2.
+        .merge(crate::mdm_portal::router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_session,

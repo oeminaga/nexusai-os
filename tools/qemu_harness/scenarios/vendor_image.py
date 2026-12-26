@@ -22,3 +22,6 @@ def run(kernel, log, cpu_args):
         assert "acme-welcome" in out, out[-400:]
         out = con.run("startup status", timeout=60)
         assert "app run acme-welcome" in out, out[-300:]
+        assert "after a crash" in out, f"the app's profile does not count: {out[-300:]}"
+        out = con.run("app profile acme-welcome", timeout=60)
+        assert "on-crash restart" in out and "on-exit stop" in out, out[-300:]

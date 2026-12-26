@@ -20,6 +20,11 @@ pub const MAX_FILES: usize = 64;
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_PATH: usize = 255;
 
+/// How the OS treats the app (`app_profile`).  Signed with the code when it is
+/// there, so a changed setting is a changed app; never code itself.  The text
+/// of an app without one is what it was before 2026-12-25.
+pub const PROFILE: &str = "app.profile";
+
 /// First line of the signed text; a change of the form needs a new word, so
 /// that no old signature covers a new meaning.
 const HEADER: &str = "nxapp-py-1";
@@ -65,6 +70,12 @@ pub fn is_code(path: &str) -> bool {
     path.ends_with(".py") || path.ends_with(".mpy")
 }
 
+/// What the signature covers: code anywhere in the folder and the one profile
+/// at its top.
+pub fn is_signed(path: &str) -> bool {
+    is_code(path) || path == PROFILE
+}
+
 /// Printable ASCII without space and backslash, so that no path can forge or
 /// blur a line of the signed text, and only plain relative components, so
 /// that no listed path leaves the folder or names one file twice.
@@ -80,7 +91,10 @@ impl Code {
         if files.len() > MAX_FILES {
             return Err(BadCode::TooMany);
         }
-        if !files.iter().all(|f| good_path(&f.path) && is_code(&f.path)) {
+        if !files
+            .iter()
+            .all(|f| good_path(&f.path) && is_signed(&f.path))
+        {
             return Err(BadCode::BadPath);
         }
         // u64: at most 64 sizes of 32 bits cannot wrap it.
@@ -120,6 +134,11 @@ impl Code {
 
     /// May an import run these bytes: only under the path they were signed at.
     pub fn allows(&self, rel_path: &str, sha256: &[u8; 32]) -> bool {
+        is_code(rel_path) && self.lists(rel_path, sha256)
+    }
+
+    /// Are these the signed bytes of that file?
+    pub fn lists(&self, rel_path: &str, sha256: &[u8; 32]) -> bool {
         self.files
             .iter()
             .any(|f| f.path == rel_path && f.sha256 == *sha256)
@@ -175,6 +194,24 @@ mod tests {
             hex(b"a")
         );
         assert_eq!(c.text(), want);
+    }
+
+    #[test]
+    fn a_profile_is_signed_and_never_code() {
+        let c = Code::new("ward", vec![f("main.py", b"a"), f(PROFILE, b"p")]).unwrap();
+        let want = format!(
+            "nxapp-py-1\nward\napp.profile 1 {}\nmain.py 1 {}\n",
+            hex(b"p"),
+            hex(b"a")
+        );
+        assert_eq!(c.text(), want);
+        assert!(c.lists(PROFILE, &sha(b"p")) && !c.lists(PROFILE, &sha(b"q")));
+        assert!(!c.allows(PROFILE, &sha(b"p")));
+        // Only the one at the top of the folder.
+        assert_eq!(
+            refusal(vec![f("main.py", b"a"), f("lib/app.profile", b"p")]),
+            Some(BadCode::BadPath)
+        );
     }
 
     #[test]
@@ -311,6 +348,15 @@ mod tests {
         assert_eq!(
             hex(helpers.text().as_bytes()),
             "fe9cdb791daf9474f31f203747ffdab3cb757966327098d569b122e2d9b19c99"
+        );
+        let ward = Code::new(
+            "ward",
+            vec![fx!("ward", "main.py"), fx!("ward", "app.profile")],
+        )
+        .unwrap();
+        assert_eq!(
+            hex(ward.text().as_bytes()),
+            "27edd27f232818fdc81efd0c31acbb7b825a7e56744f31e138be60d202f384a0"
         );
     }
 }

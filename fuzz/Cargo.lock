@@ -145,6 +145,7 @@ dependencies = [
  "libfuzzer-sys",
  "nxcert-bundle",
  "nxgroup",
+ "nxmdm",
  "nxsafe-core",
  "nxsafe-link",
  "sha2",
@@ -156,6 +157,10 @@ version = "0.1.0"
 
 [[package]]
 name = "nxgroup"
+version = "0.1.0"
+
+[[package]]
+name = "nxmdm"
 version = "0.1.0"
 
 [[package]]

@@ -802,6 +802,9 @@ impl TcpServer {
     }
 
     pub fn ip_on_close(&mut self, ip: [u8; 4]) {
+        // Every way an established connection ends passes here, also a reset
+        // of one that had been silent for long.
+        note_medical_client(self.listen_port);
         for e in &mut self.ip_track {
             if e.ip == ip {
                 if e.established > 0 {
@@ -2447,6 +2450,7 @@ fn handle_tcp(
             let ip = server.conns[idx].remote_ip;
             server.ip_on_established(ip);
             server.conns[idx].state = TcpState::Established;
+            note_medical_client(server.listen_port);
             // Important 8: HIPAA audit — log successful inbound connect.
             audit_tcp_established(ip, net.our_ip, server.listen_port);
             // Interaction log (UCF LOG-007): one open row now, the close
@@ -2460,6 +2464,7 @@ fn handle_tcp(
         }
 
         TcpState::Established | TcpState::CloseWait => {
+            note_medical_client(server.listen_port);
             let c = &mut server.conns[idx];
 
             // ── Loss recovery: advance snd_una / drop ACKed bytes ─────────
@@ -4000,6 +4005,43 @@ fn dispatch_udp(dst_port: u16, src_ip: [u8; 4], payload: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// Listeners of `fhir.rs`, `mllpd.rs`, `dicom_scp.rs` and `ieee11073d.rs`.
+const MEDICAL_PORTS: [u16; 4] = [8443, 2575, 11112, 11073];
+
+/// Counter value when a medical client last sent something, 0 = never.
+static MEDICAL_SEEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn note_medical_client(port: u16) {
+    if MEDICAL_PORTS.contains(&port) {
+        MEDICAL_SEEN.store(
+            crate::arch::aarch64::counter_value(),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
+/// Is an HL7, DICOM, 11073 or FHIR client connected, or was one heard within
+/// `secs`?  Asked before an unattended restart (`mdm_svc`, 2026-12-25).
+pub fn medical_client_within(secs: u64) -> bool {
+    for srv in ensure_servers().iter().copied().filter(|p| !p.is_null()) {
+        // Safety: a registered server is a live heap TcpServer; the net stack and this reader both run cooperatively on the primary core.
+        let srv = unsafe { &*srv };
+        if MEDICAL_PORTS.contains(&srv.listen_port)
+            && srv
+                .conns
+                .iter()
+                .any(|c| !matches!(c.state, TcpState::Closed | TcpState::Done))
+        {
+            return true;
+        }
+    }
+    let seen = MEDICAL_SEEN.load(core::sync::atomic::Ordering::Relaxed);
+    seen != 0
+        && crate::arch::aarch64::counter_value().saturating_sub(seen)
+            / crate::arch::aarch64::counter_frequency_hz().max(1)
+            < secs
 }
 
 /// Interaction-log sweep (UCF LOG-007): is there still a TCP connection

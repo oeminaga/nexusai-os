@@ -328,7 +328,7 @@ code.
 
 ## Implementation status (v0.5; SSH and gRPC rows re-checked against the code 2026-12-13)
 
-Not covered by this page: signed management profiles (`nxmdm 1`, a signed
+Not covered by this page: signed management profiles (`nxmdm 2`, a signed
 text file applied on the device without a server or network check-in), see
 `docs/development/mdm.md`.
 

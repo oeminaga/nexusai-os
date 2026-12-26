@@ -123,31 +123,47 @@ pub(crate) fn load_verified_with_cap_policy(
         Err(SignedConfError::Missing) => return Err(SignedConfError::SigMissing),
         Err(e) => return Err(e),
     };
+    let path_hash = fmt::sha256(path.as_bytes());
+    // The next key only when the current one does not verify the file, and
+    // always a whole pair: never Ed25519 of one and ML-DSA-65 of the other.
+    let accepted = match (
+        verify_with_role(&body, &sig, path, &path_hash, role, allow_classical),
+        role.successor(),
+    ) {
+        (Err(first), Some(next)) => {
+            verify_with_role(&body, &sig, path, &path_hash, next, allow_classical)
+                .map_err(|_| first)?
+        }
+        (verdict, _) => verdict?,
+    };
+    record_floor(path_hash, accepted);
+    Ok(body)
+}
+
+/// One signature record against the key pair of exactly one role.
+fn verify_with_role(
+    body: &[u8],
+    sig: &[u8],
+    path: &str,
+    path_hash: &[u8; 32],
+    role: KeyRole,
+    allow_classical: bool,
+) -> Result<fmt::Accepted, SignedConfError> {
     let key = security::find_role_key(role, KeyAlgorithm::Ed25519)
         .ok_or(SignedConfError::KeyUnprovisioned)?;
     let vk = ed25519_dalek::VerifyingKey::from_bytes(&key.material)
         .map_err(|_| SignedConfError::KeyUnprovisioned)?;
-    let path_hash = fmt::sha256(path.as_bytes());
-    let accepted = match sig.get(4) {
+    let tag = role.signature_tag();
+    match sig.get(4) {
         Some(&fmt::SIG_VERSION_HYBRID) => security::with_role_pq_anchor(role, |pq_pk| {
-            fmt::verify_detached_hybrid(
-                &body,
-                &sig,
-                path,
-                role as u8,
-                floor_for(&path_hash),
-                &vk,
-                pq_pk,
-            )
+            fmt::verify_detached_hybrid(body, sig, path, tag, floor_for(path_hash), &vk, pq_pk)
         })
-        .ok_or(SignedConfError::KeyUnprovisioned)??,
+        .ok_or(SignedConfError::KeyUnprovisioned)?,
         Some(&fmt::SIG_VERSION) if allow_classical => {
-            fmt::verify_detached(&body, &sig, path, role as u8, floor_for(&path_hash), &vk)?
+            fmt::verify_detached(body, sig, path, tag, floor_for(path_hash), &vk)
         }
-        _ => return Err(SignedConfError::UnsupportedVersion),
-    };
-    record_floor(path_hash, accepted);
-    Ok(body)
+        _ => Err(SignedConfError::UnsupportedVersion),
+    }
 }
 
 /// DEV/BENCH builds only (feature `dev-config-overrides`): read a policy file

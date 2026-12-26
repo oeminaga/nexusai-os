@@ -239,8 +239,16 @@ gets `403` immediately even inside that window. A database error while
 reloading the trust refuses every connection until the next reload attempt
 2 s later (fail closed):
 
+Use an ML-DSA-65 key for this listener. Devices built with default settings
+accept only the X25519MLKEM768 key exchange and an ML-DSA-65 server
+certificate (since 2026-12-03). With an RSA or ECDSA certificate the service
+still starts, but logs `event=board_listener_classical_certificate`: only
+devices built with `NEXUSAI_ALLOW_CLASSICAL=1` can then connect. The
+certificate each board presents is still ECDSA P-256. The commands below need
+OpenSSL 3.5 or newer, and a `curl` linked to it (the `curl` of macOS is not):
+
 ```bash
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
+openssl req -x509 -newkey ML-DSA-65 -nodes -days 30 \
   -subj /CN=localhost -addext subjectAltName=DNS:localhost \
   -keyout $W/board-service.key.pem -out $W/board-service.crt.pem
 kill %1; wait %1 2>/dev/null || true
@@ -537,6 +545,41 @@ enforces on its mTLS listeners:
 - `zt_client_history` and `zt_revoked_fps` are write-once (trigger and
   insert-only grants); `zt_clients` has a column-level UPDATE grant, so the
   serving role cannot rewrite a client's id, tenant or creation time.
+
+## Device management (`nxmdm 2`)
+
+2026-12-26, migration 0023; `src/mdm.rs` (board side), `src/mdm_admin.rs` and
+`src/mdm_portal.rs` (hospital side), formats from `crates/nxmdm`, the crate the
+device uses. Guide for the people who use it: `docs/development/mdm.md`.
+
+- **The service holds public keys only.** The hospital signs; the device checks
+  and decides. Whoever controls the service can hold a profile back, offer an
+  older signed one (which a device refuses) and show wrong pages, but cannot
+  make a device do anything the hospital did not sign.
+- **Console:** `certsvc mdm-key register <tenant-uuid> <ed25519-hex>
+  <mldsa65-public-key-file>` with the serving login. The file has the raw 1952
+  bytes. Audited `mdm_key_registered` on the tenant's and the system chain. One
+  key never serves two tenants, not even a replaced one.
+- **Board listener:** `GET /v1/boards/self/profile?after=<seq>` (200 profile and
+  signature, 204 nothing newer, 404 no approved profile) and `POST
+  /v1/boards/self/report` (204; 404 when the board has no device id, 400 for a
+  report that cannot be read or names another device).
+- **Portal:** `/portal/tenants/<id>/devices` and its JSON twins, for admins and
+  approvers of the tenant. Upload and withdraw: admin. Approve and refuse: an
+  approver other than the uploader; approving also needs independence over
+  invites (`users::inviter_related`). There is no tenant setting for it, and the
+  table refuses an approval by the uploader.
+- **At approval everything is checked again:** device id, signature against the
+  key registered now, expiry, the uploader's account, no newer approved one.
+- An uploaded profile never changes (trigger and column grants); the reports'
+  history is write-once.
+- Audit rows: `mdm_key_registered`, `mdm_device_id_set`,
+  `mdm_profile_uploaded|approved|refused|withdrawn|expired|cancelled|fetched`,
+  `mdm_report` (only when the outcome changed).
+
+Tests: `tests/mdm_admin.rs`, `device_routes_rbac_matrix` in `tests/auth_rbac.rs`,
+the board routes in `tests/bundles.rs`, and with a real kernel in QEMU `make
+test-mdm-sync` (local, Docker).
 
 ## Users
 
@@ -1073,10 +1116,11 @@ Built (host and Docker tests):
   job, and `tools/compliance/generate_sbom.sh` (a certsvc SBOM). Licences
   (owner decision 2026-11-28: certsvc is HOSTED ONLY -- NexusAI runs it and
   never ships a binary or image; the GPL's conditions attach to
-  distribution, not to running a server). The DEFAULT build uses ring as
-  the TLS provider (`src/tls.rs`, feature `tls-ring`; ring is
+  distribution, not to running a server). The DEFAULT build uses aws-lc-rs
+  as the TLS provider (`src/tls.rs`, feature `tls-aws-lc`; ring before
+  2026-12-25, which has no post-quantum algorithms). `aws-lc-sys` is partly
   Apache-2.0-only, acceptable only because nothing ships: one commented
-  deny exception, which also covers the dev-dependency rcgen). For when
+  deny exception, which also covers the dev-dependency rcgen. For when
   certsvc must be shipped, a ring-free build exists:
   `cargo build --no-default-features --features tls-rustcrypto` (Docker:
   `--build-arg CERTSVC_CARGO_FLAGS="--no-default-features --features
@@ -1088,15 +1132,15 @@ Built (host and Docker tests):
   `NexusAI patch:`; rebase it by hand on every sqlx update; upstream sqlx
   0.8.6 and 0.9.1 offer rustls only with ring or aws-lc-rs).
   `scripts/ring-free-check.sh` (CI job `certsvc`, `ci-local.sh`) builds and
-  compiles the tests of both variants and fails if `cargo tree -i ring -e
-  normal` is not empty for the ring-free one. `sync_wrapper` is our own
+  compiles the tests of both variants and fails if ring, aws-lc-rs or
+  aws-lc-sys is in the normal graph of the ring-free one. `sync_wrapper` is our own
   clean-room crate (`third_party/sync_wrapper`) in both builds.
   `webpki-roots` (CDLA-Permissive-2.0) is a permissive data licence, no
   GPL conflict. Six advisory ignores
   (RUSTSEC-2026-0374 basic-toml, RUSTSEC-2026-0387 crypto-bigint,
   RUSTSEC-2023-0071 rsa 0.9 Marvin: certsvc's own rsa 0.9 code holds no
   RSA private key and only verifies RSA signatures; an RSA board-listener
-  key, if configured, is signed with by the TLS provider -- ring by default,
+  key, if configured, is signed with by the TLS provider -- aws-lc-rs by default,
   the patched rsa 0.10.0 in the ring-free build, RUSTSEC-2025-0134 rustls-pemfile,
   RUSTSEC-2026-0459 libsqlite3-sys, lockfile-only, RUSTSEC-2024-0436
   paste unmaintained: a build-time proc-macro of rustls-rustcrypto, in the
@@ -1132,8 +1176,8 @@ Still open (these block a production or pilot deployment):
 ## Known limitations
 
 - **TLS provider.** The default build runs every TLS link -- the board
-  mTLS listener, the OpenBao client, a TLS PostgreSQL link -- on ring
-  (hosted only, see "Supply chain"). The opt-in ring-free build
+  mTLS listener, the OpenBao client, a TLS PostgreSQL link -- on
+  aws-lc-rs (hosted only, see "Supply chain"). The opt-in ring-free build
   (`--no-default-features --features tls-rustcrypto`) runs them on
   `rustls-rustcrypto` 0.1.0-pre.0 (pinned exactly), whose README states,
   verbatim: "USE THIS AT YOUR OWN RISK! DO NOT USE THIS IN PRODUCTION" and
@@ -1145,17 +1189,15 @@ Still open (these block a production or pilot deployment):
   secret (§7.4.2, a MUST; low impact in TLS 1.3, where the signed
   transcript stops a man-in-the-middle from using it), and
   `confidentiality_limit: u64::MAX` on every AEAD suite, so rustls never
-  forces a key update (§5.5 limits AES-GCM to 2^24.5 records). It offers
-  the same cipher suites, key-exchange groups (X25519, P-256, P-384 -- no
-  X25519MLKEM768, which ring does not offer either) and signature schemes
-  as ring; unlike ring it does not refuse RSA signature keys below 2048
+  forces a key update (§5.5 limits AES-GCM to 2^24.5 records). It has
+  no post-quantum algorithms (no X25519MLKEM768, no ML-DSA), so since
+  2026-12-25 the whole service refuses to start while `CERTSVC_BOARD_TLS_*`
+  is set; without them it serves the portal only. It also does not refuse RSA signature keys below 2048
   bits on verification, and it does not accept the RSA PKCS#1 algorithm
   identifiers with absent NULL parameters. The board listener accepts a
-  PEM private key in PKCS#8, PKCS#1 (RSA) or SEC1 (EC) form: RSA, ECDSA
-  P-256/P-384 or Ed25519; an RSA key signs through the `rsa` crate (0.10.0)
-  in the ring-free build. The ring-free build is proven by the host and
-  Docker tests (the board-facing listener against the tests' rustls client
-  only); see docs/PRODUCTION_READINESS.md for `make test-cert-sync` on it.
+  PEM private key: ML-DSA-65 in PKCS#8 form (what default devices need), and
+  for migration devices RSA, ECDSA P-256/P-384 or Ed25519 in PKCS#8, PKCS#1
+  (RSA) or SEC1 (EC) form.
 - **PostgreSQL TLS** was tested against a fake SSLRequest/TLS server only
   (`tests/db_tls.rs`); the Compose PostgreSQL runs without TLS.
 - **`verify-full` also trusts public CAs** (pre-existing, upstream sqlx

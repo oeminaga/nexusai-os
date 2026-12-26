@@ -858,6 +858,19 @@ fn inject(args: &[u8], uart: &mut Uart) {
                 "fault: medical key file writes work"
             });
         }
+        // One or both copies of the kept state (2026-12-25, `make test-mdm-lock`).
+        b"mdm-state-damage" => {
+            crate::kernel::mdm_svc::fault_damage(trim(rest) == b"both");
+            uart.write_line("fault: management state damaged and read again");
+        }
+        // Both quiet times of the unattended restart (2026-12-25, `make test-mdm`).
+        b"mdm-quiet-seconds" => {
+            let n = core::str::from_utf8(trim(rest))
+                .ok()
+                .and_then(|t| t.parse().ok());
+            crate::kernel::mdm_svc::fault_quiet_seconds(n.unwrap_or(0));
+            uart.write_line("fault: quiet times of an unattended restart set");
+        }
         // The model's replies and the length of an agent session (2026-12-23).
         #[cfg(feature = "medical-remote")]
         b"med-agent-say" => {

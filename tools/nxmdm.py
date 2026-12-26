@@ -1,48 +1,62 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Write, check and sign a NexusAI device management profile (`nxmdm 1`).
+"""Write, check and sign a NexusAI device management profile (`nxmdm 2`).
 
-    nxmdm.py new   --device ID|'*' --seq N [--startup APP|off] [--require APP ...]
+    nxmdm.py new   --device ID|'*' --seq N [--days 30] [--startup APP|keep:APP|off]
+                   [--lock on|off] [--require APP[=SHA256] ...]
                    [--command '<id> reboot|run-app APP' ...] --out FILE
     nxmdm.py check FILE
     nxmdm.py sign  FILE --key KEY.pem [--mldsa-key PQ.pem] [--allow-classical]
-    nxmdm.py report FILE          # read a device report (nxmdm-report 1)
+    nxmdm.py report FILE          # read a device report (nxmdm-report 2)
     nxmdm.py fleet  FLEET [--push PROFILE] [--csv OUT]   # every device's report, as a table
 
-`check` mirrors the device parser (src/kernel/mdm_doc.rs); the two are held
-together by tests/fixtures/mdm/.  `sign` writes FILE.sig for the device path
-/var/nxmdm/incoming/profile.conf with the profile's `seq` as the counter.
-Deliver both files to that folder (for example with `nxdev push`); the
-device applies the profile at its next idle prompt and answers in
-/var/nxmdm/report.txt.
+`check` mirrors the device parser (crates/nxmdm); the two are held together
+by tests/fixtures/mdm/.  `sign` writes FILE.sig for the device path
+/var/nxmdm/incoming/profile.conf with the profile's `seq` as the counter, and
+FILE.upload with both in one text.  With a management service: paste
+FILE.upload into the device's page; the device fetches it once a second person
+has approved it.  Without one: deliver FILE and FILE.sig to that folder (for
+example with `nxdev push`); the device applies the profile at its next idle
+prompt and answers in /var/nxmdm/report.txt.
 
-The signing key is the device's config-signing key.  Keep it offline.
+A profile runs out after --days (at most 365).  A profile with commands names
+one device.  The signing key is the site's management key, baked into its
+devices' images; it is not the config-signing key.  Keep it offline.
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import datetime
 import pathlib
 import re
+import struct
 import subprocess
 import sys
 
 DEVICE_PATH = "/var/nxmdm/incoming/profile.conf"
 REPORT_PATH = "/var/nxmdm/report.txt"
 MAX_COMMANDS, MAX_REQUIRED, MAX_BYTES, NAME_MAX = 8, 16, 4096, 24
+DEFAULT_DAYS, MAX_DAYS = 30, 365
+TIME_FORM = "%Y-%m-%dT%H:%MZ"
+SPACE = " \t\n\x0c\r"
+DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z\Z")
 NAME = re.compile(r"[a-z0-9_-]{1,%d}\Z" % NAME_MAX)
 NUMBER = re.compile(r"[0-9]{1,19}\Z")
 
 
 class Refusal(Exception):
-    """A stable code (MD01..MD08) and what it means."""
+    """A stable code and what it means."""
 
     TEXT = {
-        "MD01": "first line is not `nxmdm 1`",
+        "MD01": "first line is not `nxmdm 2`",
         "MD02": "no `end` line, or text after it",
         "MD03": "a line this version does not know",
-        "MD04": "a value is not a valid name or number",
+        "MD04": "a value is not a valid name, number, digest or time",
         "MD05": "a required line is missing, repeated or out of order",
         "MD06": "too many commands or required apps, or the file is too large",
+        "MD12": "a profile for every device (`*`) may not carry commands or a lock line",
     }
 
     def __init__(self, code: str) -> None:
@@ -62,15 +76,33 @@ def _name(text: str) -> str:
     return text
 
 
+def _time(text: str) -> datetime.datetime:
+    """`YYYY-MM-DDTHH:MMZ`, UTC, from 1970 on; the one spelling the device reads."""
+    if not TIME.match(text) or text < "1970":
+        raise Refusal("MD04")
+    try:
+        return datetime.datetime.strptime(text, TIME_FORM).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        raise Refusal("MD04") from None
+
+
+def read_profile(path: str) -> dict:
+    """The file's own bytes: no newline is changed before the device sees it."""
+    try:
+        return parse(pathlib.Path(path).read_bytes().decode())
+    except UnicodeDecodeError:
+        raise Refusal("MD01") from None
+
+
 def parse(text: str) -> dict:
     """The device's parse, line for line."""
     if len(text.encode()) > MAX_BYTES:
         raise Refusal("MD06")
-    lines = [line.split("#", 1)[0].strip() for line in text.splitlines()]
-    if not lines or lines[0] != "nxmdm 1":
+    lines = [line.split("#", 1)[0].strip(SPACE) for line in text.split("\n")]
+    if not lines or lines[0] != "nxmdm 2":
         raise Refusal("MD01")
-    device = seq = startup = None
-    required: list[str] = []
+    device = seq = expires = startup = lock = None
+    required: dict[str, str | None] = {}
     commands: list[tuple[int, str, str | None]] = []
     ended_at = None
     for index, line in enumerate(lines[1:], start=1):
@@ -79,29 +111,45 @@ def parse(text: str) -> dict:
         if line == "end":
             ended_at = index
             break
-        words = line.split()
+        words = re.split(f"[{SPACE}]+", line)
         key, rest = words[0], words[1:]
         if key == "device" and len(rest) == 1:
+            value = rest[0] if rest[0] == "*" else _name(rest[0])
             if device is not None:
                 raise Refusal("MD05")
-            device = rest[0] if rest[0] == "*" else _name(rest[0])
+            device = value
         elif key == "seq" and len(rest) == 1:
+            value = _number(rest[0], 2**64 - 1)
+            if value == 0:  # the state of a device that has applied nothing
+                raise Refusal("MD04")
             if seq is not None:
                 raise Refusal("MD05")
-            seq = _number(rest[0], 2**64 - 1)
-            if seq == 0:  # the state of a device that has applied nothing
-                raise Refusal("MD04")
-        elif key == "startup" and (rest == ["off"] or (len(rest) == 2 and rest[0] == "app")):
+            seq = value
+        elif key == "expires" and len(rest) == 1:
+            when = _time(rest[0])
+            if expires is not None:
+                raise Refusal("MD05")
+            expires = when
+        elif key == "startup" and (rest == ["off"] or (len(rest) == 2 and rest[0] in ("app", "keep"))):
+            value = "off" if rest == ["off"] else ("keep:" if rest[0] == "keep" else "") + _name(rest[1])
             if startup is not None:
                 raise Refusal("MD05")
-            startup = "off" if rest == ["off"] else _name(rest[1])
-        elif key == "require" and len(rest) == 2 and rest[0] == "app":
+            startup = value
+        elif key == "lock" and rest in (["on"], ["off"]):
+            if lock is not None:
+                raise Refusal("MD05")
+            lock = rest[0]
+        elif key == "require" and rest[:1] == ["app"] and (
+                len(rest) == 2 or (len(rest) == 4 and rest[2] == "sha256")):
             app = _name(rest[1])
-            if len(required) >= MAX_REQUIRED:
-                raise Refusal("MD06")
+            digest = rest[3] if len(rest) == 4 else None
+            if digest is not None and not DIGEST.match(digest):
+                raise Refusal("MD04")
             if app in required:
                 raise Refusal("MD05")
-            required.append(app)
+            if len(required) >= MAX_REQUIRED:
+                raise Refusal("MD06")
+            required[app] = digest
         elif key == "command" and rest:
             ident = _number(rest[0], 2**32 - 1)
             verb = rest[1:]
@@ -120,18 +168,31 @@ def parse(text: str) -> dict:
             raise Refusal("MD03")
     if ended_at is None or any(lines[ended_at + 1:]):
         raise Refusal("MD02")
-    if device is None or seq is None:
+    if device is None or seq is None or expires is None:
         raise Refusal("MD05")
-    return {"device": device, "seq": seq, "startup": startup, "required": required,
-            "commands": commands}
+    if device == "*" and (commands or lock):
+        raise Refusal("MD12")
+    return {"device": device, "seq": seq, "expires": expires, "startup": startup, "lock": lock,
+            "required": required, "commands": commands}
 
 
 def render(device: str, seq: int, startup: str | None, required: list[str],
-           commands: list[str] | None = None) -> str:
-    lines = ["nxmdm 1", f"device {device}", f"seq {seq}"]
+           commands: list[str] | None = None, *, days: int = DEFAULT_DAYS,
+           lock: str | None = None) -> str:
+    """`required` entries are `APP` or `APP=SHA256`."""
+    if not 1 <= days <= MAX_DAYS:
+        raise ValueError(f"--days must be 1 to {MAX_DAYS}")
+    end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)
+    lines = ["nxmdm 2", f"device {device}", f"seq {seq}", f"expires {end.strftime(TIME_FORM)}"]
     if startup:
-        lines.append("startup off" if startup == "off" else f"startup app {startup}")
-    lines += [f"require app {app}" for app in required]
+        keep = startup.startswith("keep:")
+        lines.append("startup off" if startup == "off" else
+                     f"startup {'keep' if keep else 'app'} {startup.removeprefix('keep:')}")
+    if lock:
+        lines.append(f"lock {lock}")
+    for need in required:
+        app, _, digest = need.partition("=")
+        lines.append(f"require app {app}" + (f" sha256 {digest}" if "=" in need else ""))
     lines += [f"command {command}" for command in commands or []]
     lines += ["end", ""]
     return "\n".join(lines)
@@ -139,16 +200,19 @@ def render(device: str, seq: int, startup: str | None, required: list[str],
 
 def parse_report(text: str) -> dict:
     lines = text.splitlines()
-    if not lines or lines[0] != "nxmdm-report 1" or lines[-1] != "end":
-        raise ValueError("not a complete nxmdm-report 1")
-    out: dict = {"apps": {}, "missing": []}
+    if not lines or lines[0] != "nxmdm-report 2" or lines[-1] != "end":
+        raise ValueError("not a complete nxmdm-report 2")
+    out: dict = {"apps": {}, "missing": [], "different": [], "commands": []}
     for line in lines[1:-1]:
         key, _, value = line.partition(" ")
         if key == "app":
-            name, _, kind = value.partition(" ")
-            out["apps"][name] = kind
-        elif key == "missing":
-            out["missing"].append(value)
+            name, kind, digest = value.split(" ")
+            out["apps"][name] = (kind, digest)
+        elif key in ("missing", "different"):
+            out[key].append(value)
+        elif key == "command":
+            ident, status, action = value.split(" ", 2)
+            out["commands"].append((int(ident), status, action))
         else:
             out[key] = value
     return out
@@ -173,6 +237,14 @@ def parse_fleet(text: str) -> list[dict]:
     return out
 
 
+def upload_text(profile: bytes, signature: bytes) -> str:
+    """Both files as one text for the service's upload field: the body the
+    device later gets (`pack` in crates/nxmdm/src/sync.rs) in base64."""
+    packed = b"NXMP0001" + struct.pack("<II", len(profile), len(signature)) + profile + signature
+    return ("-----BEGIN NXMDM PROFILE-----\n" + base64.encodebytes(packed).decode()
+            + "-----END NXMDM PROFILE-----\n")
+
+
 def fleet_row(device: dict, report: dict | None, error: str = "") -> list[str]:
     """One line of the fleet table.  A report that names another device is
     an error, never that device's row."""
@@ -180,7 +252,10 @@ def fleet_row(device: dict, report: dict | None, error: str = "") -> list[str]:
         error, report = f"report is from {report.get('device')}", None
     if report is None:
         return [device["device"], device["host"], "-", "-", "-", "-", error or "no report"]
-    notes = [f"missing {name}" for name in report["missing"]]
+    notes = [f"{key} {name}" for key in ("missing", "different") for name in report[key]]
+    notes += [f"command {ident} {status}" for ident, status, _ in report["commands"] if status != "done"]
+    if report.get("lock", "off") != "off":
+        notes.append("locked" if report["lock"] == "on" else "unlocked at the device")
     if "profile-refused" in report:
         notes.append(f"refused {report['profile-refused']}")
     return [device["device"], device["host"], report.get("os", "-"), report.get("profile-seq", "-"),
@@ -219,7 +294,7 @@ def fleet(args) -> int:
     devices = parse_fleet(pathlib.Path(args.fleet_file).read_text())
     ssh = [part for flag in ("user", "identity", "known_hosts") if getattr(args, flag)
            for part in ("--" + flag.replace("_", "-"), getattr(args, flag))]
-    target = parse(pathlib.Path(args.push).read_text())["device"] if args.push else None
+    target = read_profile(args.push)["device"] if args.push else None
     folder = pathlib.Path(args.out)
     folder.mkdir(parents=True, exist_ok=True)
     rows = []
@@ -248,8 +323,12 @@ def main(argv: list[str] | None = None) -> int:
     new = sub.add_parser("new")
     new.add_argument("--device", required=True)
     new.add_argument("--seq", type=int, required=True)
-    new.add_argument("--startup")
-    new.add_argument("--require", action="append", default=[])
+    new.add_argument("--startup", metavar="APP|keep:APP|off",
+                     help="keep:APP starts the app again whenever it ends")
+    new.add_argument("--days", type=int, default=DEFAULT_DAYS, help=f"runs out after this many days (1 to {MAX_DAYS})")
+    new.add_argument("--lock", choices=("on", "off"), help="close or open the device's own console")
+    new.add_argument("--require", action="append", default=[], metavar="APP[=SHA256]",
+                     help="SHA256: `py_app.py digest` of a Python app, of the file for a Wasm app")
     new.add_argument("--command", action="append", default=[],
                      help="'<id> reboot' or '<id> run-app <name>'; ids rise, each runs once")
     new.add_argument("--out", required=True)
@@ -274,37 +353,48 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "new":
-            text = render(args.device, args.seq, args.startup, args.require, args.command)
+            text = render(args.device, args.seq, args.startup, args.require, args.command, days=args.days,
+                          lock=args.lock)
             parse(text)
             pathlib.Path(args.out).write_text(text)
             print(f"nxmdm: wrote {args.out}")
         elif args.cmd == "check":
-            doc = parse(pathlib.Path(args.file).read_text())
+            doc = read_profile(args.file)
             print(f"nxmdm: ok - device {doc['device']} seq {doc['seq']} "
-                  f"startup {doc['startup'] or 'unchanged'} "
+                  f"expires {doc['expires'].strftime(TIME_FORM)} "
+                  f"startup {doc['startup'] or 'unchanged'} lock {doc['lock'] or 'unchanged'} "
                   f"{len(doc['required'])} required app(s) {len(doc['commands'])} command(s)")
         elif args.cmd == "sign":
-            doc = parse(pathlib.Path(args.file).read_text())
+            doc = read_profile(args.file)
+            left = doc["expires"] - datetime.datetime.now(datetime.timezone.utc)
+            if not datetime.timedelta(0) < left <= datetime.timedelta(days=MAX_DAYS, minutes=1):
+                raise ValueError(f"expires must be in the future and at most {MAX_DAYS} days away")
             cmd = [sys.executable, str(pathlib.Path(__file__).with_name("sign_config.py")), "sign",
                    "--key", args.key, "--file", args.file, "--device-path", DEVICE_PATH,
-                   "--role", "config", "--counter", str(doc["seq"])]
+                   "--role", "management", "--counter", str(doc["seq"])]
             if args.mldsa_key:
                 cmd += ["--mldsa-key", args.mldsa_key]
             if args.allow_classical:
                 cmd.append("--allow-classical")
             subprocess.run(cmd, check=True)
-            print(f"nxmdm: signed for {DEVICE_PATH} (push {args.file} as profile.conf and its .sig)")
+            body, signature = (pathlib.Path(args.file + end).read_bytes() for end in ("", ".sig"))
+            pathlib.Path(args.file + ".upload").write_text(upload_text(body, signature))
+            print(f"nxmdm: signed for {DEVICE_PATH}: upload the text in {args.file}.upload to the service, "
+                  f"or push {args.file} as profile.conf and its .sig")
         elif args.cmd == "fleet":
             return fleet(args)
         else:
             doc = parse_report(pathlib.Path(args.file).read_text())
             print(f"device {doc.get('device')}  os {doc.get('os')}  profile-seq {doc.get('profile-seq')}  "
-                  f"compliant {doc.get('compliant')}")
-            for name in doc["missing"]:
-                print(f"  missing app {name}")
+                  f"lock {doc.get('lock')}  compliant {doc.get('compliant')}")
+            for key in ("missing", "different"):
+                for name in doc[key]:
+                    print(f"  {key} app {name}")
+            for ident, status, action in doc["commands"]:
+                print(f"  command {ident} {action}: {status}")
             if "profile-refused" in doc:
                 print(f"  last profile refused: {doc['profile-refused']}")
-    except Refusal as err:
+    except (Refusal, ValueError) as err:
         print(f"nxmdm: refused - {err}", file=sys.stderr)
         return 1
     return 0

@@ -175,6 +175,15 @@ pub fn idle(uart: &mut Uart, typing: bool) -> bool {
     takes
 }
 
+/// The device was locked (`mdm_svc::locked`): an open session ends, so that it
+/// is not there for whoever types first after the lock.
+pub fn close() {
+    let was = core::mem::replace(&mut *STATE.lock(), State::Closed);
+    if let State::Open(o) = was {
+        over(o.user);
+    }
+}
+
 /// The session is over and part of a line was typed for it: that line goes
 /// the way of one that was being typed when the time ran out.
 pub fn lapse(uart: &mut Uart) {

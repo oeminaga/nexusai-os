@@ -77,6 +77,9 @@ fails as `identity-not-ready` before any connection.
    Every answer is logged (`client-cert-sent:*` / `client-cert-empty:*`), never
    key material. A pin mismatch ends the handshake before any client
    certificate is sent.
+   A default build offers only X25519MLKEM768 and accepts only an ML-DSA-65
+   server certificate, so the service needs an ML-DSA-65 key on its board
+   listener. The device's own client certificate is still ECDSA P-256.
 6. Status classes (`cert_sync_policy::classify`): 200 with a body is a
    candidate bundle; 204 means up to date; 404 means no bundle yet; 403
    (`server-refused-403`) and 400 (`bad-request-400`) are refusals; 5xx

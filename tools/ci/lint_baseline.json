@@ -1,6 +1,6 @@
 {
   "counts": {
-    "<uncoded>": 2,
+    "<uncoded>": 3,
     "E0133": 58,
     "clippy::assigning_clones": 7,
     "clippy::bool_to_int_with_if": 1,

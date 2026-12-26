@@ -636,7 +636,7 @@ controls:
   customer_inheritable: true
   current_state:
     status: partial
-    notes: "Real procedural doc at docs/compliance/KEY_CEREMONY.md (378 lines). Roles (CO + ≥3 custodians + witness + recorder), 8-step ceremony, annual rehearsal, rotation cadence (root 5yr/intermediate 1yr/leaf per-release), revocation procedure. First ceremony deferred until SP-1 (~Q3 2026); software-resident dev keys flagged in risks.yaml. Device key-role slot map and the 2026-09-29 slot-0xD604 rotation duty: docs/security/KEY_ROLES.md. Partial: no ceremony or recovery rehearsal has been performed; the production root is still the compile-time provisioning seed (storage-fs-ota-08; ROT workstream)."
+    notes: "Real procedural doc at docs/compliance/KEY_CEREMONY.md (378 lines). Roles (CO + ≥3 custodians + witness + recorder), 8-step ceremony, annual rehearsal, rotation cadence (root 5yr/intermediate 1yr/leaf per-release), revocation procedure. First ceremony deferred until SP-1 (~Q3 2026); software-resident dev keys flagged in risks.yaml. Device key-role slot map and the 2026-09-29 slot-0xD604 rotation duty: docs/security/KEY_ROLES.md. Partial: no ceremony or recovery rehearsal has been performed; the production root is still the compile-time provisioning seed (storage-fs-ota-08; ROT workstream). Management profiles have a key role of their own since 2026-12-25 (slots 0xD609/0xF70D, next pair 0xD60A/0xF70E): each site keeps the private halves, a device takes either whole pair and never a mix (tests/real_modules.rs, make test-mdm; QEMU only)."
     references: ["docs/compliance/KEY_CEREMONY.md", "docs/security/KEY_ROLES.md"]
   remediation:
     sub_project: SP-2
@@ -1151,6 +1151,46 @@ controls:
     effort_pd: 10
 
 # Sandbox & isolation (SP-2)
+- id: AVL-003
+  title: Declared recovery of the operator application
+  family: Availability & Fault Response
+  type: corrective
+  owner: platform-engineering
+  description: |
+    A vendor declares per application (app.profile) what the device does when
+    it is closed, crashes or gives no sign of life, and how much of its state
+    is kept.  The device restarts it without giving up, hands a restored
+    state back only together with the time of saving, sets a state aside that
+    keeps the application down, and writes it to storage only after an Admin
+    of the site allowed it for exactly this code.
+  frameworks:
+    iso_14971: ["7.1"]
+    iec_62304: ["5.3.3"]
+    soc2: [A1.2]
+  implementation: |
+    src/kernel/app_profile.rs (format), src/kernel/app_state_policy.rs and
+    src/kernel/app_state.rs (state, permission, audit rows),
+    src/kernel/startup_conf.rs (restart rules), src/kernel/svc_policy.rs
+    (hang limit), src/kernel/fs_write_policy.rs (KERNEL_ONLY_DIRS),
+    micropython_port/app.py.  Guide docs/development/app-profile.md.
+  test_procedure: |
+    1. cargo test --target host-tuple --test kernel_unit_tests app_
+    2. python3 -m unittest tests/python/test_app_profile.py
+    3. make test-app-profile (two boots, power cut between them)
+  evidence_artifact:
+    - "make test-app-profile transcript (.state/app-profile-serial.log)"
+  frequency: per-release
+  automation_status: semi-automated
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "QEMU only; no board run. Python applications only. Whether an application shows the time of a restored value is the vendor's duty and is not enforced; hazard entry in RISK_FILE_14971.md is open."
+    references: ["src/kernel/app_state.rs", "src/kernel/app_profile.rs", "tools/qemu_harness/scenarios/app_profile.py"]
+  remediation:
+    sub_project: SP-2
+    target_quarter: 2027-Q1
+    effort_pd: 3
+
 # ============================================================
 - id: SBX-001
   title: MicroPython capability sandbox
@@ -2205,7 +2245,7 @@ controls:
   customer_inheritable: false
   current_state:
     status: partial
-    notes: "Host and Docker tests; not deployed; CI runner run pending (updated 2026-11-27). Built and tested against a non-dev OpenBao 2.4.0 (server/certsvc/scripts/test-hardened.sh): AppRole with renewal, pinned CA, root-policy refusal, provisioning split from a verify-only serving start, audited issuer registration, the published least-privilege policy; graceful shutdown (server/certsvc/scripts/test.sh, server/certsvc/tests/shutdown.rs); supply chain for server/certsvc/Cargo.lock (server/certsvc/scripts/supply-chain.sh: cargo-deny + cargo-audit, one ignore list). Still open: production seal/KMS auto-unseal, HA, backups and the HSM root ceremony (operations runbook, Plan C design call 9, KEY-002); the serving token can decrypt the ML-DSA wrapping key (bundle signing needs the seed in memory); the database URL is used as given, so sqlx's default sslmode=prefer can fall back to plaintext (verify-full not enforced under prod); six advisory ignores with a written reason (RUSTSEC-2023-0071 rsa 0.9: certsvc's own rsa 0.9 code holds no RSA private key, an RSA board-listener key signs through the TLS provider, ring by default or the patched rsa 0.10.0 in the ring-free build; RUSTSEC-2024-0436 paste, a build-time proc-macro of rustls-rustcrypto, optional tls-rustcrypto feature only) pending the rsa 0.10 / p256 0.14 migration; licences: owner decision 2026-11-28 that certsvc is hosted only (never shipped as a binary or image); the DEFAULT TLS provider is ring (Apache-2.0-only, acceptable under the hosted-only decision; one commented deny exception, also covering the dev-only rcgen); an opt-in ring-free build (--no-default-features --features tls-rustcrypto: rustls-rustcrypto 0.1.0-pre.0, vendored sqlx-core 0.8.6 with a provider-less rustls feature) exists for when certsvc must be shipped, and server/certsvc/scripts/ring-free-check.sh (CI job certsvc) asserts cargo tree -i ring -e normal is empty for it; rustls-rustcrypto self-describes as 'DO NOT USE THIS IN PRODUCTION' and lacks the RFC 8446 all-zero X25519 check and the AEAD confidentiality limit; the own clean-room sync_wrapper is used in both builds; make test-cert-sync (QEMU and Docker, no board) passed on the ring-free build on 2026-11-28; webpki-roots (CDLA-Permissive-2.0) is a permissive data licence with no GPL conflict. A process death (not a signal) during a revocation's OpenBao phase still leaves OpenBao revocations certsvc never recorded; the only trace is the `certificate_revocation_started` row."
+    notes: "Host and Docker tests; not deployed; CI runner run pending (updated 2026-11-27). Built and tested against a non-dev OpenBao 2.4.0 (server/certsvc/scripts/test-hardened.sh): AppRole with renewal, pinned CA, root-policy refusal, provisioning split from a verify-only serving start, audited issuer registration, the published least-privilege policy; graceful shutdown (server/certsvc/scripts/test.sh, server/certsvc/tests/shutdown.rs); supply chain for server/certsvc/Cargo.lock (server/certsvc/scripts/supply-chain.sh: cargo-deny + cargo-audit, one ignore list). Still open: production seal/KMS auto-unseal, HA, backups and the HSM root ceremony (operations runbook, Plan C design call 9, KEY-002); the serving token can decrypt the ML-DSA wrapping key (bundle signing needs the seed in memory); the database URL is used as given, so sqlx's default sslmode=prefer can fall back to plaintext (verify-full not enforced under prod); six advisory ignores with a written reason (RUSTSEC-2023-0071 rsa 0.9: certsvc's own rsa 0.9 code holds no RSA private key, an RSA board-listener key signs through the TLS provider, aws-lc-rs by default or the patched rsa 0.10.0 in the ring-free build; RUSTSEC-2024-0436 paste, a build-time proc-macro of rustls-rustcrypto, optional tls-rustcrypto feature only) pending the rsa 0.10 / p256 0.14 migration; licences: owner decision 2026-11-28 that certsvc is hosted only (never shipped as a binary or image); the DEFAULT TLS provider is aws-lc-rs since 2026-12-25 (ring before; it brings X25519MLKEM768 and ML-DSA-65 to the board listener, which default devices require; aws-lc-sys is partly Apache-2.0-only, acceptable under the hosted-only decision; one commented deny exception, also covering the dev-only rcgen); an opt-in ring-free build (--no-default-features --features tls-rustcrypto: rustls-rustcrypto 0.1.0-pre.0, vendored sqlx-core 0.8.6 with a provider-less rustls feature) exists for when certsvc must be shipped, and server/certsvc/scripts/ring-free-check.sh (CI job certsvc) asserts that ring and aws-lc are absent from its normal graph; that build has no post-quantum algorithms, so the whole service refuses to start while CERTSVC_BOARD_TLS_* is set, and without them it serves the portal only; rustls-rustcrypto self-describes as 'DO NOT USE THIS IN PRODUCTION' and lacks the RFC 8446 all-zero X25519 check and the AEAD confidentiality limit; the own clean-room sync_wrapper is used in both builds; make test-cert-sync (QEMU and Docker, no board) passed on the ring-free build on 2026-11-28, before devices required post-quantum TLS; webpki-roots (CDLA-Permissive-2.0) is a permissive data licence with no GPL conflict. A process death (not a signal) during a revocation's OpenBao phase still leaves OpenBao revocations certsvc never recorded; the only trace is the `certificate_revocation_started` row."
     references: ["server/certsvc/src/signer.rs", "server/certsvc/src/bundles.rs", "server/certsvc/src/config.rs", "server/certsvc/src/issuance.rs", "server/certsvc/README.md"]
   remediation:
     sub_project: SP-4
@@ -2943,6 +2983,76 @@ controls:
     target_quarter: 2027-Q1
     effort_pd: 10
     notes: "Acceptance of R-047 and H-20 by the owner; intended-use and privacy review; a trial with a hospital's test system; board run."
+- id: AC-020
+  title: Signed management profiles, approved by a second person, control unattended devices
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Since 2026-12-26 a hospital can manage its devices with signed profiles (`nxmdm 2`):
+    startup app, required apps, a lock of the device's console and one-time commands
+    (restart, run an installed app). Rules:
+    (1) the hospital signs with its own management key (Ed25519 and ML-DSA-65, both
+    checked). The key is baked into its images, is not the key for configuration files or
+    updates, and its private halves stay offline with the hospital. A device without one
+    takes no profile;
+    (2) a profile names one device, rises in number and runs out after at most 365 days.
+    A profile for every device may not carry commands or a lock. An older, foreign,
+    changed or expired one is refused whole and changes nothing;
+    (3) in the certificate service an admin uploads and an independent approver, never the
+    uploader, approves every profile. No tenant setting turns that off. The approver reads
+    the parsed content with lock and restart marked. Signature, device, number and expiry
+    are checked at upload and again at approval. The service holds public keys only;
+    (4) a device fetches over the mutually authenticated board listener and checks
+    everything itself; a deactivated board is refused;
+    (5) the device restarts by itself only when it is clearly idle; anything it cannot
+    read counts as in use, and then the command waits for a person at its console;
+    (6) a locked console takes only status, restart, unlock and the start of the set
+    startup app. An open patient screen, listeners and alarms go on. An Admin unlocks at
+    the device; the agent and remote sessions cannot;
+    (7) no command runs twice: it is saved as started before it runs;
+    (8) the report holds names, versions, digests and states, never patient data. Audit
+    rows on the device for each profile, command and unlock, and in the hospital's chain
+    for each key, upload, decision, withdrawal, fetch and changed report.
+  frameworks:
+    soc2: [CC6.1, CC6.3, CC7.2, CC8.1]
+    iso_27001: [A.5.15, A.8.9, A.8.15, A.8.32]
+    hipaa: ["164.308(a)(4)", "164.312(a)(1)", "164.312(b)", "164.312(c)(1)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-4, PR.DS-6]
+  implementation: |
+    crates/nxmdm (file, report, state, exchange format), src/kernel/mdm_svc.rs,
+    src/kernel/mdm_sync.rs, server/certsvc/src/mdm.rs, server/certsvc/src/mdm_admin.rs,
+    server/certsvc/src/mdm_portal.rs, server/certsvc/migrations/0023_device_management.sql,
+    tools/nxmdm.py.
+  test_procedure: |
+    1. Host: `cargo test -p nxmdm`, tests/python/test_nxmdm.py, `make test-certsvc`
+       (server/certsvc/tests/mdm_admin.rs, device_routes_rbac_matrix, the board routes in
+       server/certsvc/tests/bundles.rs, grants in server/certsvc/tests/privilege.rs).
+    2. QEMU: `make test-mdm`, `make test-mdm-lock`, and with the real service in Docker
+       `make test-mdm-sync`.
+    Not covered: a board, a hospital's deployment, the refusal of `mdm sync` over SSH,
+    a run of the fuzz target.
+  evidence_artifact:
+    - "crates/nxmdm/tests/rules.rs"
+    - "server/certsvc/tests/mdm_admin.rs"
+    - "tools/qemu_harness/scenarios/mdm.py"
+    - "tools/qemu_harness/scenarios/mdm_lock.py"
+    - "tools/qemu_harness/scenarios/mdm_sync.py"
+    - "docs/development/mdm.md"
+    - "docs/superpowers/specs/2026-12-25-nxmdm-2-design.md"
+  frequency: per-release
+  automation_status: semi
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Built 2026-12-25 and 2026-12-26; host and QEMU tests only, never run on a board. Known limits: the idle check is no proof that no patient depends on the device; the lock does not protect the data of a stolen device; a device without an Admin account can only be unlocked by a profile; withdrawing does not reach a device that already fetched the profile; a profile pushed over SSH has no second person behind it, only the signature; the device's own certificate is classical (P-256 or RSA), the key exchange and the server's certificate are post-quantum by default; no remote wipe."
+    references: ["docs/development/mdm.md", "docs/evidence/board/2026-12-26-mdm-g1.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Acceptance of R-048 and H-21 by the owner; board run; site guidance on keeping the management key."
 - id: CR-010
   title: Client revocation propagation from certsvc to the board listeners
   family: Cryptography

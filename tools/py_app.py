@@ -35,6 +35,7 @@ import stat
 import sys
 from pathlib import Path
 
+import app_profile
 import sign_sandbox_manifest
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -86,7 +87,7 @@ def _code_files(root: str, prefix: str = "") -> list[tuple[str, str, int]]:
                 raise SystemExit(f"py_app: {ascii(rel)} is a symlink; copy the file into the app")
             if stat.S_ISDIR(st.st_mode):
                 found += _code_files(e.path, rel + "/")
-            elif rel.endswith((".py", ".mpy")):
+            elif rel.endswith((".py", ".mpy")) or rel == app_profile.FILE:
                 if not stat.S_ISREG(st.st_mode):
                     raise SystemExit(f"py_app: {ascii(rel)} is not a regular file")
                 if not _good_path(rel):
@@ -114,6 +115,10 @@ def text(folder: str) -> bytes:
         raise SystemExit("py_app: the code is larger than 2 MiB")
     if not any(rel == "main.py" for rel, _, _ in files):
         raise SystemExit("py_app: no main.py in the app folder")
+    try:
+        app_profile.check_folder(Path(root))
+    except app_profile.Bad as e:
+        raise SystemExit(f"py_app: {app_profile.FILE}: {e}") from None
     lines = ["nxapp-py-1", name]
     # The paths are ASCII, so str order is byte order, as on the device.
     for rel, path, _ in sorted(files):
@@ -143,6 +148,8 @@ def _hidden_by_os(signed: bytes) -> list[tuple[str, str]]:
     found = []
     for line in signed.decode("ascii").splitlines()[2:]:
         rel = line.split(" ", 1)[0]
+        if rel == app_profile.FILE:
+            continue
         # Folders too: a package `json/` is hidden like a `json.py`.
         for part in rel.rsplit(".", 1)[0].split("/"):
             if part in OS_MODULES:

@@ -215,6 +215,8 @@ pub fn idle_tick() {
         || h <= 1
         || super::python::interpreter_busy()
         || super::python::foreground_gui_session_active()
+        // Between two runs of an app whose profile says `screensaver off`.
+        || super::app_state::screen_held()
         || super::wm::gui_active_window() != usize::MAX;
     if !blocked {
         let gen = vga::mode_generation();

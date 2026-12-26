@@ -1017,19 +1017,19 @@ mod service {
         })
     }
 
-    fn identity_ready() -> bool {
+    pub fn identity_ready() -> bool {
         // `scheme()` is `Some` only while the identity status is Ready.
         crate::kernel::device_identity::scheme().is_some()
     }
 
     /// A check-in never starts while one is running (tick path: no blocking
-    /// lock anywhere).
+    /// lock anywhere).  Shared with the management check-in (`mdm_sync`).
     static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 
-    struct SyncGuard;
+    pub struct SyncGuard;
 
     impl SyncGuard {
-        fn try_enter() -> Option<Self> {
+        pub fn try_enter() -> Option<Self> {
             SYNC_RUNNING
                 .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
@@ -1274,7 +1274,7 @@ mod service {
     /// Wall-clock budget for an operator-run `cert sync`, on top of the
     /// per-phase deadlines inside `https_client` (handshake 10 s, response
     /// 30 s).  The operator asked for it and can Ctrl-C it.
-    const OPERATOR_BUDGET_MS: u64 = 45_000;
+    pub const OPERATOR_BUDGET_MS: u64 = 45_000;
     /// Budget for an UNREQUESTED scheduled check-in (review I2): it holds the
     /// console, so it is cut short.  15 s covers a LAN check-in (normally
     /// < 1 s) and a slow WAN round trip with ample margin.  Since fix round 2
@@ -1282,12 +1282,37 @@ mod service {
     /// honour the abort flag too, so the budget bounds the whole attempt
     /// (plus DNS for a named host).  A board whose service needs longer
     /// still gets it from `cert sync`.
-    const SCHEDULED_BUDGET_MS: u64 = 15_000;
+    pub const SCHEDULED_BUDGET_MS: u64 = 15_000;
 
     #[cfg(not(test))]
     fn https_fetch(
         target: &SyncTarget,
         path: &str,
+        budget_ms: u64,
+        scheduled: bool,
+    ) -> Result<HttpReply, FetchError> {
+        let ask = Ask {
+            path,
+            post: None,
+            cap: SYNC_RESPONSE_CAP,
+        };
+        exchange(target, &ask, budget_ms, scheduled)
+    }
+
+    /// One request to the check-in host.
+    #[cfg(not(test))]
+    pub struct Ask<'a> {
+        pub path: &'a str,
+        /// `Some`: a POST with this text.
+        pub post: Option<&'a str>,
+        /// Of the raw response.
+        pub cap: usize,
+    }
+
+    #[cfg(not(test))]
+    pub fn exchange(
+        target: &SyncTarget,
+        ask: &Ask<'_>,
         budget_ms: u64,
         scheduled: bool,
     ) -> Result<HttpReply, FetchError> {
@@ -1319,15 +1344,18 @@ mod service {
         if scheduled && safety_display_active() {
             return Err(FetchError::Aborted);
         }
-        let headers: [(&str, &str); 1] = [("Accept", "application/octet-stream")];
+        let headers: [(&str, &str); 1] = [match ask.post {
+            None => ("Accept", "application/octet-stream"),
+            Some(_) => ("Content-Type", "text/plain; charset=utf-8"),
+        }];
         let request = CloudRequest {
-            method: b"GET",
+            method: if ask.post.is_some() { b"POST" } else { b"GET" },
             host: target.host,
-            path,
+            path: ask.path,
             headers: &headers,
-            body: &[],
+            body: ask.post.unwrap_or("").as_bytes(),
         };
-        let opts = https::ConnectOptions::mtls(target.port).with_max_response(SYNC_RESPONSE_CAP);
+        let opts = https::ConnectOptions::mtls(target.port).with_max_response(ask.cap);
         let start = wallclock::monotonic_ms();
         let mut cancelled = false;
         https::clear_abort_request();
@@ -1413,7 +1441,7 @@ mod service {
     }
 
     #[cfg(not(test))]
-    fn has_address() -> bool {
+    pub fn has_address() -> bool {
         crate::kernel::net::is_up() && crate::kernel::net::ipv4_config().addr != [0; 4]
     }
 
@@ -1932,8 +1960,23 @@ mod service {
         None
     }
 
+    /// When the last background check-in ended (0 = none yet), and how long an
+    /// open app is left alone after it.
     #[cfg(not(test))]
-    fn run_scheduled(site: policy::Site, owner: policy::InputOwner) {
+    static BACKGROUND_END_SECS: core::sync::atomic::AtomicU64 =
+        core::sync::atomic::AtomicU64::new(0);
+    #[cfg(not(test))]
+    const GUI_REST_SECS: u64 = 60;
+
+    /// Run a check-in nobody asked for: typed input is kept, the console is
+    /// marked busy, the stack it used is measured.
+    #[cfg(not(test))]
+    pub fn in_background<R>(
+        site: policy::Site,
+        owner: policy::InputOwner,
+        notice: &'static str,
+        run: impl FnOnce() -> R,
+    ) -> R {
         let site_label = match site {
             policy::Site::MainLoop => "main-loop",
             policy::Site::GuiIdle { .. } => "gui-idle",
@@ -1941,11 +1984,38 @@ mod service {
         };
         let headroom = stack_probe::headroom();
         let start_sp = stack_probe::paint();
+        let main_loop = site == policy::Site::MainLoop;
+        let result = crate::kernel::cli::with_background_input(
+            owner == policy::InputOwner::Window,
+            main_loop,
+            notice,
+            || {
+                if main_loop {
+                    // At the prompt nothing marks the console busy yet; a
+                    // foreground app's own command already does.
+                    crate::kernel::cli::with_console_busy(run)
+                } else {
+                    run()
+                }
+            },
+        );
+        BACKGROUND_END_SECS.store(wallclock::monotonic_secs().max(1), Ordering::Relaxed);
+        if let Some(start_sp) = start_sp {
+            note_stack_sample(StackSample {
+                site: site_label,
+                headroom,
+                peak: stack_probe::peak_since(start_sp),
+            });
+        }
+        result
+    }
+
+    #[cfg(not(test))]
+    fn run_scheduled(site: policy::Site, owner: policy::InputOwner) {
         crate::kernel::console_log::status_note(
             "cert: background check-in running (Ctrl-C cancels)",
         );
-        let main_loop = site == policy::Site::MainLoop;
-        let run = || {
+        let result = in_background(site, owner, BACKGROUND_NOTICE, || {
             run_sync(
                 Trigger::Scheduled,
                 configured_target().as_ref(),
@@ -1958,28 +2028,7 @@ mod service {
                     })
                 },
             )
-        };
-        let result = crate::kernel::cli::with_background_input(
-            owner == policy::InputOwner::Window,
-            main_loop,
-            BACKGROUND_NOTICE,
-            || {
-                if main_loop {
-                    // At the prompt nothing marks the console busy yet; a
-                    // foreground app's own command already does.
-                    crate::kernel::cli::with_console_busy(run)
-                } else {
-                    run()
-                }
-            },
-        );
-        if let Some(start_sp) = start_sp {
-            note_stack_sample(StackSample {
-                site: site_label,
-                headroom,
-                peak: stack_probe::peak_since(start_sp),
-            });
-        }
+        });
         match result {
             Ok(SyncResult::Installed(summary)) => {
                 crate::kernel::console_log::status_note(&alloc::format!(
@@ -2060,23 +2109,29 @@ mod service {
                 crate::drivers::uart::is_intercept_active(),
             ),
         );
-        if configured_target().is_none() || provisioned().is_none() {
+        if configured_target().is_none() {
             return;
         }
-        let (cli_busy, python_busy, gui_busy) = crate::kernel::cli::input_gate_state();
-        let gates = policy::ConsoleGates {
-            command_running: cli_busy,
-            python_busy,
-            python_gui: gui_busy,
-            wm_window_focused: crate::kernel::wm::gui_active_window() != usize::MAX,
-            line_in_progress,
-            input_pending,
-            sync_running: SYNC_RUNNING.load(Ordering::Acquire),
-            safety_display_active: safety_display_active(),
-            live: live_now(),
-            input_idle_secs: input_idle_secs(),
+        // Asked again for the second check-in: the first takes seconds.
+        let gates = || {
+            let (cli_busy, python_busy, gui_busy) = crate::kernel::cli::input_gate_state();
+            policy::ConsoleGates {
+                command_running: cli_busy,
+                python_busy,
+                python_gui: gui_busy,
+                wm_window_focused: crate::kernel::wm::gui_active_window() != usize::MAX,
+                line_in_progress: crate::kernel::cli::console_line_in_progress(),
+                input_pending: crate::kernel::cli::console_input_pending(),
+                sync_running: SYNC_RUNNING.load(Ordering::Acquire),
+                safety_display_active: safety_display_active(),
+                live: live_now(),
+                input_idle_secs: input_idle_secs(),
+            }
         };
-        let _ = scheduled_step(policy::Site::MainLoop, gates);
+        if provisioned().is_some() {
+            let _ = scheduled_step(policy::Site::MainLoop, gates());
+        }
+        crate::kernel::mdm_sync::scheduled(policy::Site::MainLoop, &gates);
     }
 
     /// Once-per-second rate limit for the nested sites (they are called per
@@ -2143,13 +2198,12 @@ mod service {
         if crate::drivers::uart::is_intercept_active()
             || crate::kernel::svc::nested_pump_active()
             || configured_target().is_none()
-            || provisioned().is_none()
             || SYNC_RUNNING.load(Ordering::Acquire)
             || !nested_slot(&GUI_IDLE_LAST_MS)
         {
             return;
         }
-        let gates = policy::ConsoleGates {
+        let gates = || policy::ConsoleGates {
             command_running: true,
             python_busy: crate::kernel::python::interpreter_busy(),
             python_gui: true,
@@ -2166,12 +2220,25 @@ mod service {
         };
         let headroom = stack_probe::headroom();
         let max_peak = MAX_STACK_PEAK.load(Ordering::Acquire);
-        let stack = policy::gui_stack_verdict(
-            headroom,
-            max_peak,
-            GUI_STACK_LATCHED.load(Ordering::Acquire),
-        );
-        let held = scheduled_step(policy::Site::GuiIdle { stack }, gates);
+        let site = || policy::Site::GuiIdle {
+            stack: policy::gui_stack_verdict(
+                headroom,
+                MAX_STACK_PEAK.load(Ordering::Acquire),
+                GUI_STACK_LATCHED.load(Ordering::Acquire),
+            ),
+        };
+        // Two check-ins with a slow service would hold the app twice as long.
+        let rested = || {
+            let end = BACKGROUND_END_SECS.load(Ordering::Relaxed);
+            end == 0 || wallclock::monotonic_secs().saturating_sub(end) >= GUI_REST_SECS
+        };
+        let mut held = None;
+        if rested() && provisioned().is_some() {
+            held = scheduled_step(site(), gates());
+        }
+        if rested() {
+            crate::kernel::mdm_sync::scheduled(site(), &gates);
+        }
         // Say once per suspension why a due check-in cannot run here, with
         // the measured numbers.
         if held == Some(policy::DeferReason::StackHeadroom) {
@@ -2208,17 +2275,19 @@ mod service {
         if SYNC_RUNNING.load(Ordering::Acquire)
             || !nested_slot(&NESTED_LAST_MS)
             || configured_target().is_none()
-            || provisioned().is_none()
         {
             return;
         }
-        let gates = policy::ConsoleGates {
+        let gates = || policy::ConsoleGates {
             command_running: true,
             safety_display_active: safety_display_active(),
             live: live_now(),
             ..policy::ConsoleGates::default()
         };
-        let _ = scheduled_step(policy::Site::Nested, gates);
+        if provisioned().is_some() {
+            let _ = scheduled_step(policy::Site::Nested, gates());
+        }
+        crate::kernel::mdm_sync::scheduled(policy::Site::Nested, &gates);
     }
 
     fn sync_state_text(state: SyncState) -> String {
@@ -2795,7 +2864,10 @@ pub use service::{
     SYNC_RESPONSE_CAP,
 };
 #[cfg(not(test))]
-pub use service::{gui_idle_tick, note_nested, reassert_sync_destination, tick};
+pub use service::{
+    exchange, gui_idle_tick, has_address, identity_ready, in_background, note_nested,
+    reassert_sync_destination, tick, Ask, SyncGuard, OPERATOR_BUDGET_MS, SCHEDULED_BUDGET_MS,
+};
 #[cfg(test)]
 pub use service::{
     hold_acceptance_for_test, hold_active_for_test, hold_pending_for_test, next_sync_due_for_test,

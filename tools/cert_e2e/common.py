@@ -674,6 +674,8 @@ def genkey(path: Path, key_type: str) -> None:
         pem = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
     elif key_type == "rsa3072":
         pem = openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:3072")
+    elif key_type == "mldsa65":
+        pem = openssl("genpkey", "-algorithm", "ML-DSA-65")
     else:
         raise E2EError(f"unknown key type {key_type}")
     write_private(path, pem)
@@ -723,13 +725,18 @@ def host_target() -> str:
 def mkbundle_path() -> Path:
     """Build (no-op when fresh) and return the dev-only mkbundle example.
 
-    Uses CARGO_TARGET_DIR when set, else the MAIN checkout's target dir (for
-    a git worktree: next to the common .git dir), so a worktree reuses the
-    warm cache instead of starting a cold build; never runs while another
-    cargo process is active.
+    Uses CARGO_TARGET_DIR when set, else this checkout's own target dir, else
+    the MAIN checkout's (for a git worktree: next to the common .git dir), so
+    a fresh worktree reuses the warm cache.  Only the shared one waits for
+    other cargo processes: another session's builds have nothing to do with
+    a directory of our own.
     """
     target_dir = os.environ.get("CARGO_TARGET_DIR")
+    shared = False
+    if not target_dir and (REPO / "target").is_dir():
+        target_dir = str(REPO / "target")
     if not target_dir:
+        shared = True
         common_dir = subprocess.run(["git", "rev-parse", "--path-format=absolute",
                                      "--git-common-dir"], cwd=REPO, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
@@ -738,7 +745,7 @@ def mkbundle_path() -> Path:
     host = host_target()
     binary = Path(target_dir) / host / "debug" / "examples" / "mkbundle"
     for attempt in range(120):
-        busy = subprocess.run(["pgrep", "-x", "cargo"], stdout=subprocess.DEVNULL).returncode == 0
+        busy = shared and subprocess.run(["pgrep", "-x", "cargo"], stdout=subprocess.DEVNULL).returncode == 0
         if not busy:
             break
         if attempt == 0:
@@ -756,6 +763,9 @@ def mkbundle_path() -> Path:
 
 
 def require_tools() -> None:
-    for tool in ("docker", "openssl", "curl"):
+    for tool in ("docker", "openssl"):
         if shutil.which(tool) is None:
             raise E2EError(f"{tool} not found on PATH")
+    # The host probes talk to an ML-DSA-65 server certificate.
+    if ssl.OPENSSL_VERSION_INFO < (3, 5):
+        raise E2EError(f"this Python uses {ssl.OPENSSL_VERSION}; OpenSSL 3.5+ is needed for ML-DSA")

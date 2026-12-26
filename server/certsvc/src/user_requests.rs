@@ -839,6 +839,7 @@ async fn cancel_requests_of(
     let mut certificate_requests = 0_u64;
     let mut policy_requests = 0_u64;
     let mut zt_requests = 0_u64;
+    let mut mdm_profiles = 0_u64;
     if let Some(tenant_id) = target.tenant_id {
         sqlx::query("SELECT 1 FROM policies WHERE tenant_id = $1 FOR UPDATE")
             .bind(tenant_id)
@@ -917,6 +918,32 @@ async fn cancel_requests_of(
                 }),
             );
         }
+        // Device profiles waiting for approval (migration 0023), same rule.
+        let cancelled = sqlx::query_as::<_, (Uuid, Uuid, i64)>(
+            "UPDATE mdm_profiles SET status = 'cancelled', decided_by = $3, decided_at = now() \
+             WHERE tenant_id = $1 AND uploaded_by = $2 AND status = 'pending' \
+             RETURNING id, board_id, seq",
+        )
+        .bind(tenant_id)
+        .bind(target.id)
+        .bind(decider)
+        .fetch_all(&mut *connection)
+        .await?;
+        for (profile_id, board_id, seq) in cancelled {
+            mdm_profiles += 1;
+            audit.on(
+                tenant_id,
+                actor_name.clone(),
+                "mdm_profile_cancelled",
+                "cancelled",
+                json!({
+                    "profile_id": profile_id,
+                    "board_id": board_id,
+                    "seq": seq,
+                    "uploaded_by": target.id,
+                }),
+            );
+        }
     }
     let closed = sqlx::query_as::<_, (Uuid, Uuid, String, String, Uuid, Option<Uuid>)>(
         "UPDATE user_requests SET \
@@ -954,6 +981,7 @@ async fn cancel_requests_of(
         "requests_cancelled": certificate_requests,
         "policy_requests_cancelled": policy_requests,
         "zt_client_requests_cancelled": zt_requests,
+        "mdm_profiles_cancelled": mdm_profiles,
         "user_requests_closed": user_requests,
     }))
 }

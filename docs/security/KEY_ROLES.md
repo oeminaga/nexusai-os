@@ -34,6 +34,8 @@ verification. Hybrid boot remains lab-only and board-unverified.
 | 0xF70C | ssh-admin-pubkey | ML-DSA-65 | public | `NEXUSAI_SSH_ADMIN_MLDSA65_PUBKEY_PATH` (raw key) | provisioning |
 | 0xD606 | ssh-admin-pubkey | Ed25519 | public | `NEXUSAI_SSH_ADMIN_PUBKEY` | migration-only provisioning |
 | 0xD607 | config-verify | Ed25519 | public | `NEXUSAI_CONF_VERIFY_PUBKEY` | OTP ceremony (ROT) |
+| 0xD609, 0xF70D | management-verify | Ed25519 + ML-DSA-65 | public | `NEXUSAI_MGMT_VERIFY_PUBKEY`, `NEXUSAI_MGMT_MLDSA65_PUBKEY_PATH` (raw key) | per site; private halves stay with the site |
+| 0xD60A, 0xF70E | management-verify-next | Ed25519 + ML-DSA-65 | public | `NEXUSAI_MGMT_NEXT_PUBKEY`, `NEXUSAI_MGMT_NEXT_MLDSA65_PUBKEY_PATH` (raw key) | same; the next pair during a key change |
 | 0xD608 | miot-ca-verify | Ed25519 | public | `NEXUSAI_MIOT_CA_PUBKEY` | migration-only provisioning |
 | 0xA510 | ssh-policy-hmac | HMAC-SHA256 | secret | derived from FS seed | same |
 | — | tls-server-identity | ML-DSA-65 (Ed25519 / P-256 migration only) | **private** | `NEXUSAI_TLS_KEY_PEM_PATH` + `NEXUSAI_TLS_CERT_PEM_PATH` | `tools/provision_device.py` bundle; hardware sealing: ROT |
@@ -58,6 +60,9 @@ Console password: ≥ 15 characters, stored only as a keyed verifier.
 with a valid detached `<file>.sig` (NXSC record, `src/kernel/signed_conf_format.rs`)
 signed by the pin-manifest key; `strict off` is refused while HIPAA mode is on.
 Sign hybrid v2 with `python3 tools/sign_config.py sign --key K.pem --mldsa-key PQ.pem --file F --device-path /etc/... --role pin-manifest`; provision the raw ML-DSA public key at 0xF707. `--allow-classical` is required for legacy v1.
+Management profiles (`/var/nxmdm/incoming/profile.conf`) use the same record with
+role `management` and the management key alone: the current pair or the next one,
+never Ed25519 of one with ML-DSA-65 of the other (`docs/development/mdm.md`).
 `/etc/agentic/hipaa-mode-override` is honoured only by `DEV_FEATURE=dev-config-overrides`
 builds. Anti-rollback floors are per boot; persisting them needs the ROT
 monotonic counter. No `peer-pins.conf` loader exists in the kernel; any future

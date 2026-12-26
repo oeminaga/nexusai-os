@@ -165,7 +165,7 @@ fn read_code(name: &str) -> Result<(Code, String), &'static str> {
             let rel = alloc::format!("{prefix}{}", entry_name(&e)?);
             if e.node_type == fs::NodeType::Directory {
                 folders.push(rel + "/");
-            } else if app_code::is_code(&rel) {
+            } else if app_code::is_signed(&rel) {
                 found.push((rel, e.size));
             }
         }
@@ -199,6 +199,24 @@ fn read_code(name: &str) -> Result<(Code, String), &'static str> {
     let main = main.ok_or(bad_code(BadCode::NoMain))?;
     let main = String::from_utf8(main).map_err(|_| "main.py is not UTF-8 text")?;
     Ok((code, main))
+}
+
+/// SHA-256 of the signed form of the app's code as it lies in the file system,
+/// signed or not (management report, 2026-12-25).
+pub fn code_digest(name: &str) -> Option<[u8; 32]> {
+    code_now(name).map(|(_, digest)| digest)
+}
+
+/// The same with the list of files it was made from.
+pub fn code_now(name: &str) -> Option<(Code, [u8; 32])> {
+    let (code, _) = read_code(name).ok()?;
+    let digest = sha256(code.text().as_bytes());
+    Some((code, digest))
+}
+
+/// SHA-256 of one whole file of at most `max` bytes.
+pub fn file_digest(path: &str, max: u64) -> Option<[u8; 32]> {
+    read_file(path, max).ok().flatten().map(|b| sha256(&b))
 }
 
 /// Is there a manifest, good or bad?  Only a clear "not found" is a no.
@@ -381,9 +399,11 @@ fn note_run(script: u32, digest: [u8; 32], what: &'static str) {
     );
 }
 
-/// The one folder a running app imports from; `None` = the common rules.
+/// The one folder a running app imports from; `None` = the common rules.  An
+/// app without a signature has one while a state is kept for it (2026-12-26).
 pub fn import_root() -> Option<String> {
-    RUNNING.lock().as_ref().map(|(app, _)| root_of(&app.name))
+    let own = RUNNING.lock().as_ref().map(|(app, _)| root_of(&app.name));
+    own.or_else(|| super::app_state::bound_app().map(|name| root_of(&name)))
 }
 
 /// May the running app execute `bytes`, just read from `path`?  Asked where
@@ -391,7 +411,7 @@ pub fn import_root() -> Option<String> {
 /// to its folder gets around it.  `true` when no app has its own identity.
 pub fn import_allowed(path: &str, bytes: &[u8]) -> bool {
     if RUNNING.lock().is_none() {
-        return true;
+        return super::app_state::code_allowed(path, bytes);
     }
     let hash = sha256(bytes);
     let asked = RUNNING.lock().as_ref().map(|(app, code)| {

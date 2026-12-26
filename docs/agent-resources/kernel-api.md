@@ -77,6 +77,7 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | Module | Exported names |
 |---|---|
 | `_agent` | `ask`, `can_manage`, `run` |
+| `_app` | `call` |
 | `_audio` | `answer`, `headphone_detected`, `init`, `listen`, `play_start`, `play_stop`, `probe`, `read_samples`, `record_start`, `record_stop`, `rms`, `say`, `say_live`, `set_volume`, `speaking`, `state`, `wait`, `write_samples` |
 | `_audit` | `count`, `export`, `log` |
 | `_bt` | `call` |

@@ -56,7 +56,7 @@ Boot 1, in order (each step names what it proves):
      the certificate in the TLS handshake (host-side probe; an HTTP 403 is
      the contract while its 2 s trust cache catches up), the board's
      check-in fails in the handshake (`tls-handshake` exactly), bundle kept.
-     The probe accepts only a TLS-level refusal (curl rc 35/56 with a TLS
+     The probe accepts only a TLS-level refusal (rc 35/56 with a TLS
      alert in its error), never a dead or restarting listener (fix round 3,
      review m-H; board side tightened in the final wave, fix3 m-8)
   8  server down -> a half-typed console line holds the due retry (Ctrl-U
@@ -565,8 +565,8 @@ def typed_during_background_check_in(con, env: dict, due_in: int) -> None:
 def revoked_refused_in_handshake(timeout: float = 30) -> tuple[float, str]:
     """Host-side mTLS probe with the board's current (revoked) certificate:
     returns the seconds until the listener refused it in the TLS handshake,
-    and curl's error.  The rule (403 only while the 2 s trust cache is warm,
-    then curl rc 35/56 WITH a TLS alert; a dead or restarting listener fails)
+    and the error.  The rule (403 only while the 2 s trust cache is warm,
+    then rc 35/56 WITH a TLS alert; a dead or restarting listener fails)
     lives in selfcheck.revoked_refused_in_handshake, shared with the
     harness's own self-check (harness review M5)."""
     sys.path.insert(0, str(E2E))
@@ -583,6 +583,9 @@ def revoked_refused_in_handshake(timeout: float = 30) -> tuple[float, str]:
 def run(kernel, log, cpu_args):
     disk = Path(os.environ["NEXUSAI_CERT_SYNC_DISK"])
     ssh_key = os.environ["NEXUSAI_TEST_SSH_ADMIN_KEY"]
+    kernel = str(kernel)
+    migration = os.environ["NEXUSAI_CERT_SYNC_MIGRATION_KERNEL"]
+    assert Path(migration).is_file(), f"migration kernel missing: {migration}"
     assert disk.is_file(), f"staged disk missing: {disk}"
     state = json.loads((OUT / "state.json").read_text())
     env = json.loads((OUT / "kernel.json").read_text())
@@ -707,7 +710,7 @@ def run(kernel, log, cpu_args):
             assert rows(audit, f"sync-refused:{label}") >= want, f"want {want} sync-refused:{label} row(s)"
         # 5e: oversize
         big = work / "oversize.bin"
-        big.write_bytes(os.urandom(262_144 + 32 * 1024))
+        big.write_bytes(os.urandom(524_288 + 32 * 1024))  # over nxcert_bundle MAX_FILE
         st = Standin("serve", "--file", str(big), "--max-requests", "1")
         try:
             out = sync(con)
@@ -875,16 +878,6 @@ def run(kernel, log, cpu_args):
         expect_in(out, "cert: bundle source file (cert load)", "offline source")
         step(f"9 portal-downloaded {offline[0].name}: offline cert load installed seq {s7}")
 
-        # ---- 10: SSH origin refused
-        rc, sout = ssh_cert_sync(ssh_port, ssh_key)
-        assert "cert: refused (local-console-only)" in sout, f"SSH cert sync (rc={rc}): {sout[-800:]}"
-        assert status_seq(con) == s7
-        step("10 cert sync over SSH: refused (local-console-only)")
-
-        # ---- 11: USB cert-mode export decrypted with service-issued keys
-        usb_export_and_decrypt(con, state, work)
-        step("11 USB cert-mode export: NX-0001 + INDEX decrypt with ws2, ws3, recovery; revoked ws1 refused")
-
         # ---- 12: audit chain
         out = crun(con, "audit verify", timeout=180)
         expect_in(out, "audit: in-memory chain OK", "in-memory chain")
@@ -900,6 +893,26 @@ def run(kernel, log, cpu_args):
             m = re.search(rf"svc: origin={origin} runs=(\d+)", out)
             assert m and int(m.group(1)) > 0, f"no {origin} pump runs: {out[-1200:]}"
         con.assert_not_transcript(r"(?i)kernel panic", "panic")
+        power_off(con)
+
+    # Steps 10 and 11 need what only a migration build (NEXUSAI_ALLOW_CLASSICAL=1)
+    # has: stock OpenSSH cannot log in with ML-DSA, and OpenSSL's CMS recipients
+    # are RSA / P-256, which default builds refuse since 2026-12-03.  Same disk,
+    # same code paths otherwise; every other step runs on the default kernel.
+    with QemuConsole([migration if a == kernel else a for a in argv], log + ".migration") as con:
+        con.boot(timeout=300)
+        assert_volume_mounted(con, "migration boot")
+        con.wait_transcript(r"nexusai: sshd initialized on port 22", 120)
+        # ---- 10: SSH origin refused
+        rc, sout = ssh_cert_sync(ssh_port, ssh_key)
+        assert "cert: refused (local-console-only)" in sout, f"SSH cert sync (rc={rc}): {sout[-800:]}"
+        assert status_seq(con) == s7
+        step("10 cert sync over SSH: refused (local-console-only) [migration kernel]")
+
+        # ---- 11: USB cert-mode export decrypted with service-issued keys
+        usb_export_and_decrypt(con, state, work)
+        step("11 USB cert-mode export: NX-0001 + INDEX decrypt with ws2, ws3, recovery; revoked ws1 refused "
+             "[migration kernel]")
         power_off(con)
 
     with QemuConsole(argv, log + ".boot2") as con:

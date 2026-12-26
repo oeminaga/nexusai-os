@@ -1,27 +1,28 @@
 //! The one rustls `CryptoProvider` of certsvc (2026-11-28 licence removal;
-//! review I1: ring is the default again).
+//! aws-lc-rs is the default since 2026-12-25, ring before).
 //!
 //! Exactly one provider is compiled in, chosen by Cargo feature:
-//! - `tls-ring` (DEFAULT): the audited ring provider.  ring is
-//!   Apache-2.0-only ("Apache-2.0 AND ISC"), which GPLv2 cannot be combined
-//!   with for distribution; that is acceptable under the owner's hosted-only
-//!   decision of 2026-11-28 (deny.toml), since nothing ships.
+//! - `tls-aws-lc` (DEFAULT): aws-lc-rs.  Default devices accept only the
+//!   X25519MLKEM768 key exchange and an ML-DSA-65 server certificate since
+//!   2026-12-03 (NIST FIPS 203 / 204; SOC 2 CC6.7); ring has neither, so
+//!   `cert sync` failed against it (measured 2026-12-25).  Parts of aws-lc
+//!   are Apache-2.0-only, which GPLv2 cannot be combined with for
+//!   distribution; that is acceptable under the owner's hosted-only decision
+//!   of 2026-11-28 (deny.toml), since nothing ships.
 //! - `tls-rustcrypto` (opt-in, `--no-default-features --features
 //!   tls-rustcrypto`): the ring-free build for when certsvc must be shipped.
 //!   `rustls-rustcrypto` 0.1.0-pre.0 (MIT side of MIT OR Apache-2.0) says
 //!   "USE THIS AT YOUR OWN RISK! DO NOT USE THIS IN PRODUCTION"; known
 //!   deviations (no all-zero X25519 check, no AEAD confidentiality limit) are
 //!   in README "Known limitations".  scripts/ring-free-check.sh (CI) asserts
-//!   ring stays out of its normal graph.
+//!   ring and aws-lc stay out of its normal graph.  It has no post-quantum
+//!   key exchange: `board_api` refuses to start the board listener on it.
 //!
 //! Every TLS user takes the provider from here: the board listener passes
 //! [`provider`] explicitly; reqwest (`rustls-tls-*-no-provider`) and sqlx
-//! (ring: its own `tls-rustls-ring-webpki`; ring-free: our patched sqlx-core,
-//! `_tls-rustls-process-default`) use the process default, which
+//! (our patched sqlx-core, `_tls-rustls-process-default`) use the process default, which
 //! [`install_default`] sets -- once, early in `main`, and again (a no-op)
 //! wherever such a client is built, so test binaries cannot forget it.
-//! Both providers offer the same suites, groups and schemes (see the README
-//! table), so the board-facing handshake does not change with the switch.
 
 use std::sync::{Arc, OnceLock};
 
@@ -30,30 +31,30 @@ use rustls::pki_types::SignatureVerificationAlgorithm;
 use x509_parser::der_parser::asn1_rs::{Any, FromDer};
 use x509_parser::prelude::X509Certificate;
 
-#[cfg(all(feature = "tls-ring", feature = "tls-rustcrypto"))]
+#[cfg(all(feature = "tls-aws-lc", feature = "tls-rustcrypto"))]
 compile_error!(
-    "certsvc: enable exactly one TLS provider -- `tls-ring` (default) OR \
+    "certsvc: enable exactly one TLS provider -- `tls-aws-lc` (default) OR \
      `tls-rustcrypto` (use `--no-default-features --features tls-rustcrypto`)"
 );
-#[cfg(not(any(feature = "tls-ring", feature = "tls-rustcrypto")))]
+#[cfg(not(any(feature = "tls-aws-lc", feature = "tls-rustcrypto")))]
 compile_error!(
-    "certsvc: no TLS provider -- enable `tls-ring` (default) or \
+    "certsvc: no TLS provider -- enable `tls-aws-lc` (default) or \
      `tls-rustcrypto` (`--no-default-features --features tls-rustcrypto`)"
 );
 
 /// Name of the compiled-in provider, for start-up logs and tests.
-#[cfg(feature = "tls-ring")]
-pub const PROVIDER_NAME: &str = "ring";
+#[cfg(feature = "tls-aws-lc")]
+pub const PROVIDER_NAME: &str = "aws-lc-rs";
 /// Name of the compiled-in provider, for start-up logs and tests.
-#[cfg(all(feature = "tls-rustcrypto", not(feature = "tls-ring")))]
+#[cfg(all(feature = "tls-rustcrypto", not(feature = "tls-aws-lc")))]
 pub const PROVIDER_NAME: &str = "rustls-rustcrypto";
 
-#[cfg(feature = "tls-ring")]
+#[cfg(feature = "tls-aws-lc")]
 fn build() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
 }
 
-#[cfg(all(feature = "tls-rustcrypto", not(feature = "tls-ring")))]
+#[cfg(all(feature = "tls-rustcrypto", not(feature = "tls-aws-lc")))]
 fn build() -> CryptoProvider {
     rustls_rustcrypto::provider()
 }

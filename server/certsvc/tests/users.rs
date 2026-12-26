@@ -1805,6 +1805,24 @@ async fn disable_revokes_sessions_and_cancels_requests() -> TestResult {
                 )
                 .await?,
             );
+            // A device profile waiting for approval (migration 0023).
+            let board: Uuid = sqlx::query_scalar(
+                "INSERT INTO boards (tenant_id, group_id, board_serial, display_name) \
+                 VALUES ($1, $1, 'cancel-board', 'Bed') RETURNING id",
+            )
+            .bind(tenant_id)
+            .fetch_one(&owner)
+            .await?;
+            let profile: Uuid = sqlx::query_scalar(
+                "INSERT INTO mdm_profiles (tenant_id, board_id, device_id, seq, body, signature, \
+                     uploaded_by) \
+                 VALUES ($1, $2, 'bed', 1, 'test-only', 'test-only', $3) RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(board)
+            .bind(second.id)
+            .fetch_one(&owner)
+            .await?;
             assert!(session_alive(&pool, &second, base + 240).await);
 
             // Disabling an admin is two-person; the operator applies it.
@@ -1824,6 +1842,7 @@ async fn disable_revokes_sessions_and_cancels_requests() -> TestResult {
                 ("requests", certificate_request),
                 ("policy_requests", policy_request),
                 ("user_requests", user_request),
+                ("mdm_profiles", profile),
             ] {
                 assert_eq!(
                     request_status(&pool, table, id).await,
@@ -1862,6 +1881,7 @@ async fn disable_revokes_sessions_and_cancels_requests() -> TestResult {
                 "request_cancelled",
                 "policy_change_cancelled",
                 "user_request_cancelled",
+                "mdm_profile_cancelled",
             ] {
                 assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
             }

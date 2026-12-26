@@ -8,11 +8,11 @@ use std::{
 };
 
 use axum::{
-    body::Body,
-    extract::{Extension, RawQuery, State},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Extension, RawQuery, State},
     http::{header, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use hyper::{server::conn::http1, service::service_fn};
@@ -25,8 +25,8 @@ use rustls::{
         danger::{ClientCertVerified, ClientCertVerifier},
         WebPkiClientVerifier,
     },
-    CertificateError, DigitallySignedStruct, DistinguishedName, RootCertStore, ServerConfig,
-    SignatureScheme,
+    CertificateError, DigitallySignedStruct, DistinguishedName, NamedGroup, RootCertStore,
+    ServerConfig, SignatureScheme,
 };
 use sqlx::{PgConnection, PgPool, Row};
 use time::OffsetDateTime;
@@ -42,6 +42,7 @@ use x509_parser::prelude::{FromDer, X509Certificate};
 use crate::{
     audit,
     bundles::{self, BuiltBundle},
+    mdm,
     model::TenantScope,
     shutdown::Shutdown,
 };
@@ -106,6 +107,9 @@ pub enum BoardApiError {
     /// The last trust reload failed; connections are refused until the next
     /// reload attempt (`TRUST_CACHE_TTL`).
     TrustUnavailable,
+    /// The compiled-in TLS provider has no X25519MLKEM768 (the ring-free
+    /// build), so no default device could connect.
+    NoPostQuantum,
 }
 
 impl fmt::Display for BoardApiError {
@@ -122,6 +126,10 @@ impl fmt::Display for BoardApiError {
             Self::TrustUnavailable => {
                 formatter.write_str("board trust state unavailable (last reload failed)")
             }
+            Self::NoPostQuantum => formatter.write_str(
+                "board listener needs X25519MLKEM768, which this build's TLS provider does not \
+                 offer; use the default build (feature tls-aws-lc)",
+            ),
         }
     }
 }
@@ -192,9 +200,21 @@ impl BoardApi {
             return Err(BoardApiError::Configuration);
         }
         let identity = Arc::new(ServerIdentity { certificates, key });
-        // The compiled-in provider (src/tls.rs: ring by default, or
+        // The compiled-in provider (src/tls.rs: aws-lc-rs by default, or
         // rustls-rustcrypto with the opt-in ring-free `tls-rustcrypto`).
         let provider = crate::tls::provider();
+        if !offers_post_quantum(&provider) {
+            return Err(BoardApiError::NoPostQuantum);
+        }
+        if !is_mldsa65(&identity.certificates[0]) {
+            // Still served: migration devices (NEXUSAI_ALLOW_CLASSICAL) accept
+            // it.  Default devices refuse the handshake, which looks like a
+            // dead service from their side, so say it here.
+            eprintln!(
+                "event=board_listener_classical_certificate detail=\"default devices accept only \
+                 an ML-DSA-65 certificate and cannot check in\""
+            );
+        }
         let (revoked, anchors) = load_trust(&pool).await?;
         let revoked = Arc::new(RwLock::new(revoked));
         // Builds once here so a bad certificate/key pair fails at start-up.
@@ -373,6 +393,22 @@ async fn load_anchors(connection: &mut PgConnection) -> Result<Vec<Vec<u8>>, sql
     .await
 }
 
+/// The one key exchange a default device offers (kernel `tls_client.rs`,
+/// 2026-12-03; NIST FIPS 203).
+fn offers_post_quantum(provider: &CryptoProvider) -> bool {
+    provider
+        .kx_groups
+        .iter()
+        .any(|group| group.name() == NamedGroup::X25519MLKEM768)
+}
+
+/// The leaf's public key is ML-DSA-65 (id-ml-dsa-65, FIPS 204).
+fn is_mldsa65(certificate: &CertificateDer<'_>) -> bool {
+    X509Certificate::from_der(certificate.as_ref()).is_ok_and(|(_, leaf)| {
+        leaf.public_key().algorithm.algorithm.to_id_string() == "2.16.840.1.101.3.4.3.18"
+    })
+}
+
 fn build_acceptor(
     identity: &ServerIdentity,
     provider: &Arc<CryptoProvider>,
@@ -479,6 +515,11 @@ struct VerifiedClientCertificate(Vec<u8>);
 fn router(pool: PgPool) -> Router {
     Router::new()
         .route("/v1/boards/self/bundle", get(board_bundle))
+        .route("/v1/boards/self/profile", get(board_profile))
+        .route(
+            nxmdm::sync::REPORT_PATH,
+            post(board_report).layer(DefaultBodyLimit::max(nxmdm::sync::MAX_REPORT)),
+        )
         .with_state(pool)
 }
 
@@ -496,18 +537,9 @@ async fn board_bundle(
             )
         }
     };
-    let identity = match map_board_identity(&pool, &certificate.0).await {
+    let identity = match identify(&pool, &certificate.0).await {
         Ok(identity) => identity,
-        Err(MappingError::Unauthenticated(status)) => {
-            return error_response(status, "board identity refused")
-        }
-        Err(MappingError::Unavailable) => {
-            return error_response(StatusCode::SERVICE_UNAVAILABLE, "board unavailable")
-        }
-        Err(MappingError::Refused(identity, reason)) => {
-            record_checkin(&pool, &identity, CheckinOutcome::Refused(reason)).await;
-            return error_response(StatusCode::FORBIDDEN, "board identity refused");
-        }
+        Err(refusal) => return refusal,
     };
     let scope = TenantScope::new(identity.tenant_id);
     let latest = match bundles::latest(&pool, scope, identity.group_id).await {
@@ -524,18 +556,8 @@ async fn board_bundle(
             "after is ahead of the latest sequence",
         );
     }
-    if let Err(error) = sqlx::query(
-        "UPDATE boards SET last_seen_at = now() \
-         WHERE tenant_id = $1 AND id = $2 AND group_id = $3 AND is_active",
-    )
-    .bind(identity.tenant_id)
-    .bind(identity.board_id)
-    .bind(identity.group_id)
-    .execute(&pool)
-    .await
-    {
-        eprintln!("event=board_last_seen_failed error={error}");
-        return error_response(StatusCode::SERVICE_UNAVAILABLE, "board unavailable");
+    if let Err(refusal) = seen(&pool, &identity).await {
+        return refusal;
     }
     if after == latest.seq {
         record_checkin(
@@ -544,15 +566,142 @@ async fn board_bundle(
             CheckinOutcome::Current { seq: latest.seq },
         )
         .await;
-        let mut response = StatusCode::NO_CONTENT.into_response();
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        response
+        no_content()
     } else {
         record_checkin(&pool, &identity, CheckinOutcome::Served { seq: latest.seq }).await;
         download_response(latest)
     }
+}
+
+/// The profile the hospital approved for this board (`nxmdm 2`).
+async fn board_profile(
+    State(pool): State<PgPool>,
+    Extension(certificate): Extension<VerifiedClientCertificate>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Ok(after) = parse_after(query.as_deref()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "after must be one unsigned sequence",
+        );
+    };
+    let identity = match identify(&pool, &certificate.0).await {
+        Ok(identity) => identity,
+        Err(refusal) => return refusal,
+    };
+    if let Err(refusal) = seen(&pool, &identity).await {
+        return refusal;
+    }
+    let board = identity.managed();
+    let offer = match mdm::offered(&pool, &board).await {
+        Ok(Some(offer)) => offer,
+        Ok(None) => return error_response(StatusCode::NOT_FOUND, "no profile"),
+        Err(error) => {
+            eprintln!("event=mdm_offer_failed error={error}");
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "profile unavailable");
+        }
+    };
+    // Also when `after` is higher: the newer one may have been withdrawn.
+    if after >= offer.seq || !offer.is_open() {
+        return no_content();
+    }
+    let Some(body) = nxmdm::sync::pack(&offer.profile, &offer.signature) else {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "profile unavailable");
+    };
+    // Never without its row: the next request comes with this `seq` and gets
+    // nothing, so the page would say "not fetched" for good.  The device asks
+    // again after an error.
+    if let Err(error) = mdm::mark_fetched(&pool, &board, &offer).await {
+        eprintln!("event=mdm_fetch_audit_failed error={error}");
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "profile unavailable");
+    }
+    let mut response = Response::new(Body::from(body));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn board_report(
+    State(pool): State<PgPool>,
+    Extension(certificate): Extension<VerifiedClientCertificate>,
+    body: Bytes,
+) -> Response {
+    let identity = match identify(&pool, &certificate.0).await {
+        Ok(identity) => identity,
+        Err(refusal) => return refusal,
+    };
+    let Some((text, report)) = std::str::from_utf8(&body)
+        .ok()
+        .and_then(|text| Some((text, nxmdm::report::parse(text)?)))
+    else {
+        return error_response(StatusCode::BAD_REQUEST, "not a report");
+    };
+    if let Err(refusal) = seen(&pool, &identity).await {
+        return refusal;
+    }
+    match mdm::store_report(&pool, &identity.managed(), text, &report).await {
+        Ok(()) => no_content(),
+        Err(mdm::ReportError::NotManaged) => {
+            error_response(StatusCode::NOT_FOUND, "board is not managed")
+        }
+        Err(mdm::ReportError::OtherDevice) => {
+            error_response(StatusCode::BAD_REQUEST, "report of another device")
+        }
+        Err(mdm::ReportError::Store(error)) => {
+            eprintln!("event=mdm_report_failed error={error}");
+            error_response(StatusCode::SERVICE_UNAVAILABLE, "report not stored")
+        }
+    }
+}
+
+/// The board behind the client certificate, or the answer that refuses it.
+async fn identify(pool: &PgPool, certificate: &[u8]) -> Result<BoardIdentity, Response> {
+    match map_board_identity(pool, certificate).await {
+        Ok(identity) => Ok(identity),
+        Err(MappingError::Unauthenticated(status)) => {
+            Err(error_response(status, "board identity refused"))
+        }
+        Err(MappingError::Unavailable) => Err(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "board unavailable",
+        )),
+        Err(MappingError::Refused(identity, reason)) => {
+            record_checkin(pool, &identity, CheckinOutcome::Refused(reason)).await;
+            Err(error_response(
+                StatusCode::FORBIDDEN,
+                "board identity refused",
+            ))
+        }
+    }
+}
+
+async fn seen(pool: &PgPool, identity: &BoardIdentity) -> Result<(), Response> {
+    sqlx::query(
+        "UPDATE boards SET last_seen_at = now() \
+         WHERE tenant_id = $1 AND id = $2 AND group_id = $3 AND is_active",
+    )
+    .bind(identity.tenant_id)
+    .bind(identity.board_id)
+    .bind(identity.group_id)
+    .execute(pool)
+    .await
+    .map(|_| ())
+    .map_err(|error| {
+        eprintln!("event=board_last_seen_failed error={error}");
+        error_response(StatusCode::SERVICE_UNAVAILABLE, "board unavailable")
+    })
+}
+
+fn no_content() -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn parse_after(query: Option<&str>) -> Result<u64, ()> {
@@ -581,6 +730,16 @@ struct BoardIdentity {
     board_id: Uuid,
     /// Canonical serial of the presented (and stored) board certificate.
     serial: String,
+}
+
+impl BoardIdentity {
+    fn managed(&self) -> mdm::Board<'_> {
+        mdm::Board {
+            tenant: self.tenant_id,
+            id: self.board_id,
+            serial: &self.serial,
+        }
+    }
 }
 
 enum MappingError {
@@ -986,5 +1145,193 @@ impl ClientCertVerifier for ServiceClientVerifier {
             || self.schemes.clone(),
             |inner| inner.supported_verify_schemes(),
         )
+    }
+}
+
+/// Post-quantum handshake of the listener configuration (2026-12-25): what a
+/// default device offers must complete, without a database.
+#[cfg(all(test, feature = "tls-aws-lc"))]
+mod tests {
+    use super::*;
+    use ml_dsa::{signature::Keypair, MlDsa65, SigningKey};
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
+    use rustls::{
+        client::danger::{ServerCertVerified, ServerCertVerifier},
+        pki_types::{PrivatePkcs8KeyDer, ServerName},
+        ClientConfig,
+    };
+    use tokio_rustls::TlsConnector;
+
+    const MLDSA65: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 3, 18];
+
+    /// Self-signed ML-DSA-65 leaf and its seed-form PKCS#8 key (rcgen 0.13
+    /// has no ML-DSA).  The signature is filler: a device pins the leaf and
+    /// never checks it; the handshake proves the key.
+    fn mldsa_identity() -> ServerIdentity {
+        let seed = [7u8; 32];
+        let key = SigningKey::<MlDsa65>::from_seed(&seed.into());
+        let public = key.verifying_key().encode();
+        let oid = yasna::models::ObjectIdentifier::from_slice(MLDSA65);
+        let name = |w: yasna::DERWriter<'_>| w.write_sequence(|_| ());
+        let time = |w: yasna::DERWriter<'_>, year: &str| {
+            w.write_tagged_implicit(yasna::tags::TAG_UTCTIME, |w| {
+                w.write_bytes(format!("{year}0101000000Z").as_bytes());
+            });
+        };
+        let certificate = yasna::construct_der(|w| {
+            w.write_sequence(|w| {
+                w.next().write_sequence(|w| {
+                    w.next()
+                        .write_tagged(yasna::Tag::context(0), |w| w.write_u8(2));
+                    w.next().write_u8(1);
+                    w.next().write_sequence(|w| w.next().write_oid(&oid));
+                    name(w.next());
+                    w.next().write_sequence(|w| {
+                        time(w.next(), "26");
+                        time(w.next(), "46");
+                    });
+                    name(w.next());
+                    w.next().write_sequence(|w| {
+                        w.next().write_sequence(|w| w.next().write_oid(&oid));
+                        w.next().write_bitvec_bytes(&public, public.len() * 8);
+                    });
+                });
+                w.next().write_sequence(|w| w.next().write_oid(&oid));
+                w.next().write_bitvec_bytes(&[0u8; 3309], 3309 * 8);
+            });
+        });
+        let inner = yasna::construct_der(|w| {
+            w.write_tagged_implicit(yasna::Tag::context(0), |w| w.write_bytes(&seed));
+        });
+        let pkcs8 = yasna::construct_der(|w| {
+            w.write_sequence(|w| {
+                w.next().write_u8(0);
+                w.next().write_sequence(|w| w.next().write_oid(&oid));
+                w.next().write_bytes(&inner);
+            });
+        });
+        ServerIdentity {
+            certificates: vec![CertificateDer::from(certificate)],
+            key: PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8)),
+        }
+    }
+
+    /// Like a device: the leaf must be the pinned one, the handshake
+    /// signature must verify with ML-DSA-65.
+    #[derive(Debug)]
+    struct Pinned(CertificateDer<'static>, Arc<CryptoProvider>);
+
+    impl ServerCertVerifier for Pinned {
+        fn verify_server_cert(
+            &self,
+            leaf: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            assert_eq!(leaf.as_ref(), self.0.as_ref());
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _: &[u8],
+            _: &CertificateDer<'_>,
+            _: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            unreachable!("TLS 1.3 only")
+        }
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.1.signature_verification_algorithms,
+            )
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![SignatureScheme::ML_DSA_65]
+        }
+    }
+
+    /// Key exchange group of a mutual handshake with a client that offers
+    /// only `group`.
+    async fn negotiated(group: NamedGroup) -> NamedGroup {
+        let ca_key = KeyPair::generate().unwrap();
+        let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca = ca.self_signed(&ca_key).unwrap();
+        let board_key = KeyPair::generate().unwrap();
+        let mut board = CertificateParams::new(Vec::<String>::new()).unwrap();
+        board
+            .distinguished_name
+            .push(DnType::OrganizationName, Uuid::from_u128(1).to_string());
+        board.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+        let board = board.signed_by(&board_key, &ca, &ca_key).unwrap();
+
+        let identity = mldsa_identity();
+        let provider = crate::tls::provider();
+        let acceptor = build_acceptor(
+            &identity,
+            &provider,
+            &[ca.der().to_vec()],
+            &Arc::new(RwLock::new(BTreeSet::new())),
+        )
+        .unwrap();
+
+        let mut device = (*provider).clone();
+        device.kx_groups.retain(|g| g.name() == group);
+        let device = Arc::new(device);
+        let client = ClientConfig::builder_with_provider(device.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned(
+                identity.certificates[0].clone(),
+                device,
+            )))
+            .with_client_auth_cert(
+                vec![board.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(board_key.serialize_der())),
+            )
+            .unwrap();
+
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let name = ServerName::try_from("localhost").unwrap();
+        let (server, client) = tokio::join!(
+            acceptor.accept(near),
+            TlsConnector::from(Arc::new(client)).connect(name, far)
+        );
+        client.unwrap();
+        let server = server.unwrap();
+        let used = server.get_ref().1.negotiated_key_exchange_group();
+        used.unwrap().name()
+    }
+
+    #[tokio::test]
+    async fn a_default_device_completes_the_mutual_handshake() {
+        let group = NamedGroup::X25519MLKEM768;
+        assert_eq!(negotiated(group).await, group);
+    }
+
+    #[tokio::test]
+    async fn a_classical_key_exchange_still_works_for_migration_devices() {
+        assert_eq!(negotiated(NamedGroup::X25519).await, NamedGroup::X25519);
+    }
+
+    #[test]
+    fn the_classical_leaf_is_told_apart() {
+        let key = KeyPair::generate().unwrap();
+        let classical = CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        assert!(!is_mldsa65(classical.der()));
+        assert!(is_mldsa65(&mldsa_identity().certificates[0]));
     }
 }

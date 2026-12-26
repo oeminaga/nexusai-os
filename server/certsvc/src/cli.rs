@@ -14,12 +14,13 @@ use sqlx::PgPool;
 
 use crate::{
     audit::{self, ChainStatus, SYSTEM_SCOPE},
+    mdm_admin::{self, SiteKey},
     model::Role,
     portal,
     users::{self, Actor},
 };
 
-pub const USAGE: &str = "usage: certsvc [migrate | openbao-provision | issuer register <tenant-uuid> <shared|sub-ca> | bootstrap --dev | dev-issuer --dev <tenant-uuid> <shared|sub-ca> | signer-public-keys <out-prefix> | user create-operator <email> | user reset <email> --break-glass | user list | audit verify --system | audit export --system <out.csv>]";
+pub const USAGE: &str = "usage: certsvc [migrate | openbao-provision | issuer register <tenant-uuid> <shared|sub-ca> | bootstrap --dev | dev-issuer --dev <tenant-uuid> <shared|sub-ca> | signer-public-keys <out-prefix> | user create-operator <email> | user reset <email> --break-glass | user list | mdm-key register <tenant-uuid> <ed25519-hex> <mldsa65-public-key-file> | audit verify --system | audit export --system <out.csv>]";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -46,6 +47,14 @@ pub enum Command {
     User(UserCommand),
     /// `certsvc audit ... --system` on the server console.
     Audit(AuditCommand),
+    /// Registers the PUBLIC halves of a hospital's device management key
+    /// (`nxmdm 2`); the hospital keeps the private ones.  A key before it is
+    /// replaced.
+    MdmKey {
+        tenant: uuid::Uuid,
+        ed25519: [u8; 32],
+        mldsa65_file: String,
+    },
 }
 
 /// The console's reader of the SYSTEM audit chain (final review I-3): the
@@ -132,8 +141,65 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         {
             Ok(Command::Audit(AuditCommand::ExportSystem(out.clone())))
         }
+        [command, action, tenant, ed25519, file]
+            if command == "mdm-key" && action == "register" =>
+        {
+            Ok(Command::MdmKey {
+                tenant: uuid::Uuid::parse_str(tenant).map_err(|error| error.to_string())?,
+                ed25519: key_from_hex(ed25519)
+                    .ok_or("the Ed25519 public key is 64 hexadecimal digits")?,
+                mldsa65_file: file.clone(),
+            })
+        }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+fn key_from_hex(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut key = [0; 32];
+    for (index, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * index..2 * index + 2], 16).ok()?;
+    }
+    Some(key)
+}
+
+/// `certsvc mdm-key register`: reads the ML-DSA-65 public key (the raw 1952
+/// bytes in the file the hospital's key tool wrote) and registers both
+/// halves.  Prints a fingerprint to compare with the hospital by phone.
+pub async fn run_mdm_key(
+    pool: &PgPool,
+    tenant: uuid::Uuid,
+    ed25519: [u8; 32],
+    mldsa65_file: &str,
+    out: &mut dyn Write,
+) -> Result<(), Box<dyn Error>> {
+    let mldsa65: [u8; 1952] = std::fs::read(mldsa65_file)
+        .map_err(|error| format!("mdm-key: cannot read the ML-DSA-65 key file: {error}"))?
+        .try_into()
+        .map_err(|_| "mdm-key: an ML-DSA-65 public key file has exactly 1952 bytes")?;
+    let key = SiteKey { ed25519, mldsa65 };
+    let scope = crate::model::TenantScope::new(tenant);
+    let replaced = mdm_admin::register_key(pool, scope, &key, "console").await?;
+    writeln!(
+        out,
+        "management key registered; fingerprint {}",
+        key.fingerprint()
+    )?;
+    writeln!(
+        out,
+        "compare it with the hospital before anybody uploads a profile"
+    )?;
+    if replaced {
+        writeln!(
+            out,
+            "notice: it replaces an older key; a profile signed with that one and not yet \
+             approved can no longer be approved"
+        )?;
+    }
+    Ok(())
 }
 
 /// Runs a console account command against `pool` (the SERVING login: the
@@ -336,6 +402,26 @@ mod tests {
             assert!(parse(&arguments(refused)).is_err(), "{refused:?}");
         }
         assert_eq!(parse(&arguments(&["serve"])), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn mdm_key_command_parses() {
+        let tenant = uuid::Uuid::new_v4();
+        let id = tenant.to_string();
+        let good = "0A".repeat(32);
+        assert_eq!(
+            parse(&arguments(&["mdm-key", "register", &id, &good, "pq.pub"])),
+            Ok(Command::MdmKey {
+                tenant,
+                ed25519: [10; 32],
+                mldsa65_file: "pq.pub".to_owned()
+            })
+        );
+        for bad in ["0A", &"0G".repeat(32), &"é".repeat(32)] {
+            assert!(parse(&arguments(&["mdm-key", "register", &id, bad, "pq.pub"])).is_err());
+        }
+        assert!(parse(&arguments(&["mdm-key", "register", "x", &good, "pq.pub"])).is_err());
+        assert!(parse(&arguments(&["mdm-key", "register", &id, &good])).is_err());
     }
 
     #[test]

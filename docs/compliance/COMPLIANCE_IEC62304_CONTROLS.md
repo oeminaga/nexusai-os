@@ -10,6 +10,7 @@
 | `LOG-005` | Log retention meeting regulatory minima | 8.2 | partial | `Storage lifecycle policy`<br>`Sample log retrieval from >6mo back` |
 | `AVL-001` | Defined fault response — watchdog, persisted crash record, safe reset / safe hold | 7.2.2, 9.1 | partial | `tools/qemu_fault_test.py transcript (.state/fault-serial.log)`<br>`Board batch transcripts (archived by SOAK)` |
 | `AVL-002` | Redundancy group — one owner of the outputs across several devices | 5.3.3, 7.2.2 | partial | `.state/group-serial-*.log and .state/group-dual-*.log (QEMU transcripts)`<br>`tools/nxgroup.py report output for the shipped declaration` |
+| `AVL-003` | Declared recovery of the operator application | 5.3.3 | partial | `make test-app-profile transcript (.state/app-profile-serial.log)` |
 | `SBX-002` | NPU DMA isolation behind the IOMMU (deny-by-default device address space) | 5.5.2 | partial | `src/kernel/iommu.rs`<br>`src/drivers/rknpu/isolation.rs`<br>`tests/kernel_unit_tests.rs` |
 | `HWB-001` | Hardware bus (I2C/SPI) access gating for apps, operators and agents | 5.5.2 | partial | `src/kernel/hw_bus_policy.rs`<br>`tools/qemu_harness/scenarios/hw_bus.py`<br>`tests/kernel_unit_tests.rs` |
 | `USB-001` | USB recording export to a PC (MTP, sign-in gated, encrypted, per-file audit) | 5.5.2 | partial | `src/kernel/usb_export.rs`<br>`tools/qemu_harness/scenarios/usb_mtp.py`<br>`tests/fixtures/zip_aes/hello.zip` |

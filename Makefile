@@ -5193,33 +5193,103 @@ MDM_TEST_DIR := $(STATE_DIR)/mdm-test
 MDM_TEST_ROOT := $(MDM_TEST_DIR)/root
 MDM_TEST_DISK := $(MDM_TEST_DIR)/disk.img
 
-.PHONY: test-mdm
-test-mdm: ## QEMU: signed management profile (nxmdm 1) - picked up by itself, startup app + command + compliance report, refusals (tampered, other device, older seq, unknown verb, agent origin, kernel-only files), a command never runs twice, reboot command and what follows it; lab key, not in test-qemu-ci
-	# 2026-12-13.  Scenario: tools/qemu_harness/scenarios/mdm.py.  Throwaway
-	# config-signing key, NEXUSAI_ALLOW_CLASSICAL=1 (Ed25519-only signature:
-	# the hybrid path is not exercised here), `fault-injection` for the
-	# test-only `fault as-agent`, `lab-no-mfa` for the one Admin sign-in.
-	# Never a shipped image.
-	$(PYTHON) -m pytest -q tests/python/test_nxmdm.py
+MDM_TEST_ENV = NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_DEVICE_ID=ward3-bed2 \
+	NEXUSAI_MGMT_VERIFY_PUBKEY="$$($(PYTHON) tools/sign_config.py pubkey-hex --key $(MDM_TEST_DIR)/mgmt.pem)" \
+	NEXUSAI_MGMT_MLDSA65_PUBKEY_PATH=$(abspath $(MDM_TEST_DIR)/mgmt-pq.pub) \
+	NEXUSAI_MGMT_NEXT_PUBKEY="$$($(PYTHON) tools/sign_config.py pubkey-hex --key $(MDM_TEST_DIR)/next.pem)" \
+	NEXUSAI_MGMT_NEXT_MLDSA65_PUBKEY_PATH=$(abspath $(MDM_TEST_DIR)/next-pq.pub) \
+	NEXUSAI_CONF_VERIFY_PUBKEY="$$($(PYTHON) tools/sign_config.py pubkey-hex --key $(MDM_TEST_DIR)/config.pem)" \
+	NEXUSAI_CONF_MLDSA65_PUBKEY_PATH=$(abspath $(MDM_TEST_DIR)/config-pq.pub)
+
+# Throwaway keys, the kernel's side of them, and the disk: shared by the two
+# management scenarios.
+define mdm_test_keys
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(MDM_TEST_DIR)
 	@mkdir -p $(MDM_TEST_ROOT)
-	@$(PYTHON) tools/sign_config.py keygen --out $(MDM_TEST_DIR)/key.pem >/dev/null
-	@$(PYTHON) tools/qemu_harness/mdm_stage.py $(MDM_TEST_ROOT) $(MDM_TEST_DIR)/key.pem
-	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
-	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
-	NEXUSAI_ALLOW_CLASSICAL=1 \
-	NEXUSAI_DEVICE_ID=ward3-bed2 \
-	NEXUSAI_CONF_VERIFY_PUBKEY="$$($(PYTHON) tools/sign_config.py pubkey-hex --key $(MDM_TEST_DIR)/key.pem)" \
-	$(MAKE) build DEV_FEATURE=example-apps,fault-injection,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@for k in mgmt next config; do \
+		$(PYTHON) tools/sign_config.py keygen --out $(MDM_TEST_DIR)/$$k.pem >/dev/null && \
+		$(PYTHON) tools/sign_ota_manifest.py keygen --algorithm ml-dsa-65 --out $(MDM_TEST_DIR)/$$k-pq.pem >/dev/null || exit 1; \
+	done
+endef
+
+define mdm_test_disk
 	@$(PYTHON) tools/stage_nexusai_fs_image.py \
 		--image $(MDM_TEST_DISK) --image-size 64M \
 		--fs-key-persistence-strategy provisioned-hmac \
 		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
 		--source-dir $(MDM_TEST_ROOT) --guest-dir /
+endef
+
+.PHONY: test-mdm
+test-mdm: ## QEMU: signed management profile (nxmdm 2) - picked up by itself, startup app + command results + report with app digests, refusals (tampered, config key, other device, older seq, run out, no clock, unknown verb, agent origin, kernel-only files), no command twice, a restart waits for a person or an idle device and any key stops it, next signing key; lab keys, not in test-qemu-ci
+	# 2026-12-13, version 2 since 2026-12-25.  Scenario:
+	# tools/qemu_harness/scenarios/mdm.py.  Throwaway keys, Ed25519 and
+	# ML-DSA-65 as a default device needs them; `fault-injection` for the
+	# test-only `fault as-agent` and the shortened quiet times, `lab-no-mfa`
+	# for the one Admin sign-in, `sensor-uart-qemu` so that the wizard opens.  Never a shipped image.
+	cargo test --locked --target $(HOST_TARGET) -p nxmdm
+	$(PYTHON) -m pytest -q tests/python/test_nxmdm.py
+	$(mdm_test_keys)
+	@$(PYTHON) tools/qemu_harness/mdm_stage.py $(MDM_TEST_ROOT) $(MDM_TEST_DIR)
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	$(MDM_TEST_ENV) \
+	$(MAKE) build DEV_FEATURE=example-apps,fault-injection,lab-no-mfa,sensor-uart-qemu DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	$(mdm_test_disk)
 	@NEXUSAI_MDM_TEST_DISK=$(MDM_TEST_DISK) \
 		$(PYTHON) tools/qemu_harness/run_scenario.py mdm --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/mdm-serial.log
+
+.PHONY: test-mdm-lock
+test-mdm-lock: ## QEMU: lock by a management profile - only status, reboot and unlock at the device's console, refused lines in no log, dialogue closed, still locked after a restart with the startup app running, Admin unlock, a damaged state file, a profile over SSH lifts it; not in test-qemu-ci
+	# 2026-12-25.  Scenario: tools/qemu_harness/scenarios/mdm_lock.py.
+	# NEXUSAI_ALLOW_CLASSICAL only because no OpenSSH client can sign in to a
+	# default build (no ssh-mldsa-65 yet); the profiles are signed with both
+	# algorithms as in test-mdm.  Never a shipped image.
+	$(mdm_test_keys)
+	@[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519
+	@[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519
+	@$(PYTHON) tools/qemu_harness/mdm_stage.py $(MDM_TEST_ROOT) $(MDM_TEST_DIR) lock
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	$(MDM_TEST_ENV) \
+	NEXUSAI_ALLOW_CLASSICAL=1 \
+	NEXUSAI_SSH_HOST_KEY_PATH=$(STATE_DIR)/sshd_host_ed25519 \
+	NEXUSAI_SSH_ADMIN_PUBKEY="$$($(PYTHON) -c 'import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split()[1])[-32:].hex())' $(STATE_DIR)/sshd_admin_ed25519.pub)" \
+	$(MAKE) build DEV_FEATURE=example-apps,fault-injection,lab-no-mfa,sensor-uart-qemu DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	$(mdm_test_disk)
+	@NEXUSAI_MDM_TEST_DISK=$(MDM_TEST_DISK) \
+		$(PYTHON) tools/qemu_harness/run_scenario.py mdm_lock --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/mdm-lock-serial.log
+
+.PHONY: test-mdm-sync
+test-mdm-sync: ## LOCAL (Docker): the management check-in vs the real certsvc dev stack - profile fetched and applied, report stored, a profile changed at the service refused by the device, a lock under an open app, lifted after a restart, a deactivated board; not in CI
+	# 2026-12-26.  Scenario: tools/qemu_harness/scenarios/mdm_sync.py.  The
+	# stack, its lock and its clean-up are those of test-cert-sync (never run
+	# both at once); throwaway keys, `fault-injection` for `fault as-agent`.
+	@command -v docker >/dev/null 2>&1 || { echo "test-mdm-sync: SKIP: docker not installed"; exit 0; }; \
+	docker info >/dev/null 2>&1 || { echo "test-mdm-sync: FAIL: the docker daemon is not running"; exit 1; }; \
+	$(MAKE) --no-print-directory mdm-sync-run
+
+.PHONY: mdm-sync-run
+mdm-sync-run:
+	$(mdm_test_keys)
+	@$(PYTHON) tools/qemu_harness/mdm_stage.py $(MDM_TEST_ROOT) $(MDM_TEST_DIR) sync
+	$(mdm_test_disk)
+	@set -e; \
+	export CERT_E2E_DIR="$(abspath $(CERT_E2E_DIR))" CERT_E2E_OWNER_PID=$$$$; \
+	cleanup() { $(PYTHON) tools/cert_e2e/stack.py down --purge >/dev/null 2>&1 || true; }; \
+	trap cleanup EXIT; \
+	cleanup; \
+	$(PYTHON) tools/cert_e2e/stack.py up; \
+	$(PYTHON) tools/cert_e2e/bootstrap.py; \
+	set -a; . "$$CERT_E2E_DIR/kernel.env"; set +a; \
+	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MDM_TEST_ENV) \
+	$(MAKE) build DEV_FEATURE=fault-injection,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null; \
+	NEXUSAI_MDM_TEST_DISK=$(MDM_TEST_DISK) \
+	NEXUSAI_MDM_TEST_PROFILES=$(abspath $(MDM_TEST_DIR))/profiles \
+		$(PYTHON) tools/qemu_harness/run_scenario.py mdm_sync --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/mdm-sync-serial.log
 
 .PHONY: test-startup-app
 test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (unknown app, agent origin, console write to the kernel-only file), boot 2 runs the chosen app by itself, boot 3 a key cancels it; changes need an Admin sign-in; lab-no-mfa + fault-injection build; not in test-qemu-ci
@@ -5229,6 +5299,16 @@ test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	$(MAKE) build DEV_FEATURE=example-apps,fault-injection,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py startup_app --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/startup-app-serial.log
+
+.PHONY: test-app-profile
+test-app-profile: ## QEMU: app.profile of an app baked in as startup app - restart after a crash and a hang, not after a close, state in memory and (allowed by an Admin) on storage over a power cut, set aside after three crashes, refusals; lab-no-mfa + fault-injection build; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_VENDOR_APPS_DIR=tests/fixtures/app_profile_app NEXUSAI_STARTUP_APP=ward-test \
+	$(MAKE) build \
+		DEV_FEATURE=example-apps,fault-injection,lab-no-mfa DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py app_profile --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-profile-serial.log
 
 .PHONY: test-vendor-image
 test-vendor-image: ## QEMU: the example vendor file's name, embedded app and startup app; not in test-qemu-ci
@@ -5445,6 +5525,8 @@ test-usb-cert: ## QEMU: USB cert mode — auth/failure matrix, neutral MSC/MTP o
 # scenario waits on the scheduled check-in status notes.
 CERT_SYNC_DISK := $(STATE_DIR)/cert-sync-disk.img
 CERT_SYNC_STAGE := $(STATE_DIR)/cert-sync-stage
+# Steps 10 and 11 only (stock ssh login, RSA / P-256 USB recipients).
+CERT_SYNC_MIGRATION_KERNEL := $(abspath $(STATE_DIR))/cert-sync-migration-kernel
 # The harness work directory (tools/cert_e2e/common.py OUT): one value for
 # the Python side and the recipe's `kernel.env` source (harness review M9).
 # Empty counts as unset there too.
@@ -5486,12 +5568,22 @@ test-cert-sync: ## LOCAL (Docker): board check-in vs the real certsvc dev stack 
 	mkdir -p $(STATE_DIR) $(CERT_SYNC_STAGE); \
 	$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"; \
 	[ -f $(STATE_DIR)/sshd_admin_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-admin -f $(STATE_DIR)/sshd_admin_ed25519; \
+	[ -f $(STATE_DIR)/sshd_host_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C nexusai-test-sshd-host -f $(STATE_DIR)/sshd_host_ed25519; \
 	$(PYTHON) tools/cert_e2e/stack.py up; \
 	$(PYTHON) tools/cert_e2e/bootstrap.py; \
 	set -a; . "$$CERT_E2E_DIR/kernel.env"; set +a; \
 	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_SSH_HOST_KEY_PATH=$(STATE_DIR)/sshd_host_ed25519 \
 	NEXUSAI_SSH_ADMIN_PUBKEY="$$($(PYTHON) -c 'import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split()[1])[-32:].hex())' $(STATE_DIR)/sshd_admin_ed25519.pub)" \
+	NEXUSAI_ALLOW_CLASSICAL=1 \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MAKE) build DEV_FEATURE=usb-mtp FAULT_FEATURE=fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null; \
+	cp $(KERNEL_ELF) $(CERT_SYNC_MIGRATION_KERNEL); \
+	$(PYTHON) tools/provision_ssh_pq.py --out-dir $(STATE_DIR); \
+	NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_SSH_ADMIN_MLDSA65_PUBKEY_PATH=$(abspath $(STATE_DIR)/sshd_admin_mldsa65.pub) \
 	NEXUSAI_CONSOLE_NOTICES=1 \
 	$(MAKE) build DEV_FEATURE=usb-mtp FAULT_FEATURE=fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null; \
 	echo "cert e2e placeholder" > $(CERT_SYNC_STAGE)/README; \
@@ -5501,6 +5593,7 @@ test-cert-sync: ## LOCAL (Docker): board check-in vs the real certsvc dev stack 
 		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
 		--source-dir $(CERT_SYNC_STAGE) --guest-dir /var/certsync; \
 	NEXUSAI_CERT_SYNC_DISK=$(CERT_SYNC_DISK) \
+	NEXUSAI_CERT_SYNC_MIGRATION_KERNEL=$(CERT_SYNC_MIGRATION_KERNEL) \
 	NEXUSAI_TEST_SSH_ADMIN_KEY=$(STATE_DIR)/sshd_admin_ed25519 \
 	CMS_CHECK_OPENSSL=$(USB_CERT_OPENSSL) \
 	$(PYTHON) tools/qemu_harness/run_scenario.py cert_sync --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/cert-sync-serial.log
@@ -7664,6 +7757,16 @@ export NEXUSAI_USB_GADGET
 STARTUP_APP ?=
 NEXUSAI_STARTUP_APP ?= $(STARTUP_APP)
 export NEXUSAI_STARTUP_APP
+# STARTUP_KEEP=1: start that app again whenever it ends (2026-12-25).
+STARTUP_KEEP ?=
+NEXUSAI_STARTUP_KEEP ?= $(STARTUP_KEEP)
+export NEXUSAI_STARTUP_KEEP
+# VENDOR_APPS=<folder>: your own apps, one sub-folder each with main.py and,
+# if you want, app.profile (2026-12-25: what happens when it ends, crashes or
+# hangs).  `make flash VENDOR_APPS=my-product/apps STARTUP_APP=ward-monitor`.
+VENDOR_APPS ?=
+NEXUSAI_VENDOR_APPS_DIR ?= $(VENDOR_APPS)
+export NEXUSAI_VENDOR_APPS_DIR
 # Wi-Fi network baked into the image (2026-12-20, 5 Plus): `make flash
 # BOARD=orangepi-5-plus WIFI_SSID=<name> WIFI_PASSWORD=<password>`, or
 # WIFI_PASSWORD_FILE=<file whose first line is the password> to keep it out

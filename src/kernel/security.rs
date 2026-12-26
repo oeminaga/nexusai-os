@@ -61,6 +61,11 @@ pub enum KeyRole {
     TlsServerIdentity = 8,
     NetPolicyVerify = 9,
     SandboxManifestVerify = 10,
+    /// The site's management profiles (`nxmdm 2`, 2026-12-25), nothing else.
+    ManagementVerify = 11,
+    /// The key the site changes to next.  A slot of its own, but a signature
+    /// names it as [`Self::ManagementVerify`]: see `signature_tag`.
+    ManagementVerifyNext = 12,
 }
 
 impl KeyRole {
@@ -76,6 +81,8 @@ impl KeyRole {
             Self::TlsServerIdentity => "tls-server-identity",
             Self::NetPolicyVerify => "net-policy-verify",
             Self::SandboxManifestVerify => "sandbox-manifest-verify",
+            Self::ManagementVerify => "management-verify",
+            Self::ManagementVerifyNext => "management-verify-next",
         }
     }
 
@@ -90,12 +97,37 @@ impl KeyRole {
                 | Self::MiotCaVerify
                 | Self::NetPolicyVerify
                 | Self::SandboxManifestVerify
+                | Self::ManagementVerify
+                | Self::ManagementVerifyNext
         )
     }
 
     /// Roles allowed to verify detached signed-config records (C-SIGNEDCONF).
     pub const fn signs_config_files(self) -> bool {
-        matches!(self, Self::PinManifestVerify | Self::ConfigVerify)
+        matches!(
+            self,
+            Self::PinManifestVerify
+                | Self::ConfigVerify
+                | Self::ManagementVerify
+                | Self::ManagementVerifyNext
+        )
+    }
+
+    /// The role byte inside a detached signature.  A site signs with one role
+    /// name, whichever of its two keys the image holds as current.
+    pub const fn signature_tag(self) -> u8 {
+        match self {
+            Self::ManagementVerifyNext => Self::ManagementVerify as u8,
+            role => role as u8,
+        }
+    }
+
+    /// Where to look when this role's own key does not verify a file.
+    pub const fn successor(self) -> Option<Self> {
+        match self {
+            Self::ManagementVerify => Some(Self::ManagementVerifyNext),
+            _ => None,
+        }
     }
 
     /// ML-DSA-65 anchor assigned to this role, when the role signs artifacts.
@@ -108,6 +140,8 @@ impl KeyRole {
             Self::NetPolicyVerify => Some(SLOT_NET_POLICY_VERIFY_MLDSA65),
             Self::SandboxManifestVerify => Some(SLOT_SANDBOX_MANIFEST_VERIFY_MLDSA65),
             Self::SshAdminPubkey => Some(SLOT_SSH_ADMIN_PUBKEY_MLDSA65),
+            Self::ManagementVerify => Some(SLOT_MANAGEMENT_VERIFY_MLDSA65),
+            Self::ManagementVerifyNext => Some(SLOT_MANAGEMENT_VERIFY_NEXT_MLDSA65),
             _ => None,
         }
     }
@@ -122,8 +156,10 @@ pub const SLOT_PIN_MANIFEST_VERIFY: u32 = 0xD605;
 pub const SLOT_SSH_ADMIN_PUBKEY: u32 = 0xD606;
 pub const SLOT_CONFIG_VERIFY: u32 = 0xD607;
 pub const SLOT_MIOT_CA_VERIFY: u32 = 0xD608;
+pub const SLOT_MANAGEMENT_VERIFY: u32 = 0xD609;
+pub const SLOT_MANAGEMENT_VERIFY_NEXT: u32 = 0xD60A;
 pub const SLOT_OTA_VERIFY_P256: u32 = 0xE705;
-pub const SLOT_COUNT: usize = 10;
+pub const SLOT_COUNT: usize = 12;
 
 /// FIPS 204 ML-DSA-65 public key size.
 pub const MLDSA65_PUBKEY_BYTES: usize = 1952;
@@ -134,8 +170,10 @@ pub const SLOT_MIOT_CA_VERIFY_MLDSA65: u32 = 0xF709;
 pub const SLOT_NET_POLICY_VERIFY_MLDSA65: u32 = 0xF70A;
 pub const SLOT_SANDBOX_MANIFEST_VERIFY_MLDSA65: u32 = 0xF70B;
 pub const SLOT_SSH_ADMIN_PUBKEY_MLDSA65: u32 = 0xF70C;
+pub const SLOT_MANAGEMENT_VERIFY_MLDSA65: u32 = 0xF70D;
+pub const SLOT_MANAGEMENT_VERIFY_NEXT_MLDSA65: u32 = 0xF70E;
 /// Large-key anchors (post-quantum public keys) beside the 32-byte slots.
-pub const PQ_ANCHOR_COUNT: usize = 7;
+pub const PQ_ANCHOR_COUNT: usize = 9;
 /// `registry_status()` rows: the 32-byte slots followed by the anchors.
 pub const REGISTRY_STATUS_COUNT: usize = SLOT_COUNT + PQ_ANCHOR_COUNT;
 
@@ -216,6 +254,8 @@ pub struct KeyRegistry {
 }
 
 impl KeyRegistry {
+    // A table, built at compile time into the static below: not a stack array.
+    #[allow(clippy::large_stack_arrays, clippy::too_many_lines)]
     pub const fn new() -> Self {
         Self {
             slots: [
@@ -265,6 +305,16 @@ impl KeyRegistry {
                     KeyRole::MiotCaVerify,
                 ),
                 TrustedKey::empty(
+                    SLOT_MANAGEMENT_VERIFY,
+                    KeyAlgorithm::Ed25519,
+                    KeyRole::ManagementVerify,
+                ),
+                TrustedKey::empty(
+                    SLOT_MANAGEMENT_VERIFY_NEXT,
+                    KeyAlgorithm::Ed25519,
+                    KeyRole::ManagementVerifyNext,
+                ),
+                TrustedKey::empty(
                     SLOT_OTA_VERIFY_P256,
                     KeyAlgorithm::EcdsaP256,
                     KeyRole::OtaVerify,
@@ -305,6 +355,16 @@ impl KeyRegistry {
                     SLOT_SSH_ADMIN_PUBKEY_MLDSA65,
                     KeyAlgorithm::MlDsa65,
                     KeyRole::SshAdminPubkey,
+                ),
+                PqAnchor::empty(
+                    SLOT_MANAGEMENT_VERIFY_MLDSA65,
+                    KeyAlgorithm::MlDsa65,
+                    KeyRole::ManagementVerify,
+                ),
+                PqAnchor::empty(
+                    SLOT_MANAGEMENT_VERIFY_NEXT_MLDSA65,
+                    KeyAlgorithm::MlDsa65,
+                    KeyRole::ManagementVerifyNext,
                 ),
             ],
             revoked: 0,

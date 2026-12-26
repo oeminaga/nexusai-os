@@ -1,0 +1,11 @@
+[package]
+name = "nxmdm"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "GPL-2.0-only"
+publish = false
+description = "NexusAI OS management profile (nxmdm 2): formats and decisions shared by the device and the certificate service"
+
+# `core` and `alloc` only.
+[dependencies]

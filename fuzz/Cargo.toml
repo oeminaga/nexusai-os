@@ -19,6 +19,7 @@ sha2 = { version = "0.10", default-features = false }
 # (it is a standalone no_std library, not a #[path]-mounted kernel leaf).
 nxsafe-link = { path = "../crates/nxsafe-link" }
 nxgroup = { path = "../crates/nxgroup" }
+nxmdm = { path = "../crates/nxmdm" }
 nxsafe-core = { path = "../crates/nxsafe-core" }
 nxcert-bundle = { path = "../crates/nxcert-bundle" }
 hmac = { version = "0.12", default-features = false }
@@ -98,6 +99,12 @@ doc = false
 [[bin]]
 name = "nxgroup_frame"
 path = "fuzz_targets/nxgroup_frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "mdm_profile"
+path = "fuzz_targets/mdm_profile.rs"
 test = false
 doc = false
 

@@ -60,7 +60,7 @@
     .field { display: grid; gap: var(--space-2); margin-bottom: var(--space-4); }
     label, legend { font-weight: 650; }
     input, select, button, summary { min-height: 44px; }
-    input, select {
+    input, select, textarea {
       width: 100%;
       max-width: 42rem;
       border: 1px solid var(--color-border);
@@ -129,11 +129,12 @@
         <a href="{{ page.tenant_root }}/boards">Boards</a>
         <a href="{{ page.tenant_root }}/policy">Policy</a>
         <a href="{{ page.tenant_root }}/zt-clients">Clients</a>
+        <a href="{{ page.tenant_root }}/devices">Devices</a>
         <a href="{{ page.tenant_root }}/audit">Audit</a>
         <a href="{{ page.tenant_root }}/users">Users</a>
         <a href="{{ page.tenant_root }}/user-requests">Account requests</a>
         {% endif %}
-        {% if page.show_approver_nav %}<a href="{{ page.tenant_root }}/requests">Request queue</a><a href="{{ page.tenant_root }}/policy">Policy</a><a href="{{ page.tenant_root }}/zt-clients">Clients</a><a href="{{ page.tenant_root }}/user-requests">Account requests</a>{% endif %}
+        {% if page.show_approver_nav %}<a href="{{ page.tenant_root }}/requests">Request queue</a><a href="{{ page.tenant_root }}/policy">Policy</a><a href="{{ page.tenant_root }}/zt-clients">Clients</a><a href="{{ page.tenant_root }}/devices">Devices</a><a href="{{ page.tenant_root }}/user-requests">Account requests</a>{% endif %}
         <a href="/portal/account">Account</a>
       </nav>
       <div class="account">

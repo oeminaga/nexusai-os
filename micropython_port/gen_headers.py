@@ -48,6 +48,7 @@ MODULES = [
     ('medchan.py',    'medchan_py_src'),
     ('records.py',    'records_py_src'),
     ('results.py',    'results_py_src'),
+    ('app.py',        'app_py_src'),
     ('bluetooth.py',  'bluetooth_py_src'),
     ('ieee11073.py',  'ieee11073_py_src'),
     ('dicom.py',      'dicom_py_src'),

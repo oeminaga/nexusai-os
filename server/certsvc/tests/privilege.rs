@@ -20,9 +20,11 @@ use uuid::Uuid;
 /// Derived from migrations 0005 (blanket SIUD on 0001-0004 tables, then the
 /// audit carve-out), 0007, 0011, 0012, 0014, 0016 (user_invites), 0017
 /// (the tenants_visible view), 0019 (user_requests, break_glass_events)
-/// 0020 (no DELETE on users) and 0022 (zero-trust clients; history and
+/// 0020 (no DELETE on users), 0022 (zero-trust clients; history and
 /// revoked fingerprints insert-only; zt_clients UPDATE is column-level only,
-/// `zt_clients_identity_columns_are_not_updatable`).  A new table without a row
+/// `zt_clients_identity_columns_are_not_updatable`) and 0023 (device
+/// management; report history insert-only, an uploaded profile's content is
+/// not updatable).  A new table without a row
 /// here, or a grant that changes, fails `grants_match_expected_table`: grants
 /// are reviewed, never inherited (design ruling 5).
 const EXPECTED: &[(&str, &str)] = &[
@@ -37,6 +39,11 @@ const EXPECTED: &[(&str, &str)] = &[
     ("certificates", "DELETE,INSERT,SELECT,UPDATE"),
     ("issuing_cas", "DELETE,INSERT,SELECT,UPDATE"),
     ("login_throttle", "DELETE,INSERT,SELECT,UPDATE"),
+    ("mdm_boards", "DELETE,INSERT,SELECT,UPDATE"),
+    ("mdm_keys", "INSERT,SELECT"),     // + column-level UPDATE
+    ("mdm_profiles", "INSERT,SELECT"), // + column-level UPDATE, see below
+    ("mdm_report_history", "INSERT,SELECT"),
+    ("mdm_reports", "INSERT,SELECT,UPDATE"),
     ("policies", "DELETE,INSERT,SELECT,UPDATE"),
     ("policy_requests", "INSERT,SELECT,UPDATE"),
     ("renewal_reminders", "DELETE,INSERT,SELECT,UPDATE"),
@@ -599,7 +606,8 @@ async fn security_definer_functions_are_not_executable_by_the_service() -> TestR
 }
 
 /// Migration 0022 fix round 1: the serving role may not rewrite a client's
-/// id, tenant or creation time (column-level UPDATE grant).
+/// id, tenant or creation time (column-level UPDATE grant).  The same holds
+/// for a management profile and a signing key (0023).
 #[tokio::test]
 async fn zt_clients_identity_columns_are_not_updatable() -> TestResult {
     TestDb::new()
@@ -608,6 +616,9 @@ async fn zt_clients_identity_columns_are_not_updatable() -> TestResult {
             for statement in [
                 "UPDATE zt_clients SET tenant_id = gen_random_uuid()",
                 "UPDATE zt_clients SET created_at = now()",
+                "UPDATE mdm_profiles SET body = 'x'",
+                "UPDATE mdm_profiles SET uploaded_by = gen_random_uuid()",
+                "UPDATE mdm_keys SET ed25519 = 'x'",
             ] {
                 assert_database_code(sqlx::query(statement).execute(&pool).await, "42501");
             }

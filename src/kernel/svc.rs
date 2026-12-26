@@ -185,6 +185,8 @@ pub fn service_pump(origin: PumpOrigin) {
         // The audit trail (2026-12-24): while a script or window runs, the
         // service task that writes it out does not.
         crate::kernel::audit::flush_if_pressured();
+        // The state the running app saved last (2026-12-25).
+        crate::kernel::app_state::tick();
         // The apps' hourly counts (2026-12-24): one look a second.
         #[cfg(feature = "medical-remote")]
         crate::kernel::med_app_svc::limits_tick();
@@ -718,6 +720,9 @@ pub fn script_begin(budget_ms: Option<u64>) {
         if let Some(ms) = cpu_budget {
             SCRIPT = SCRIPT.with_cpu_budget_ms(ms);
         }
+        if let Some(s) = crate::kernel::app_state::hang_s() {
+            SCRIPT = SCRIPT.with_hang(s);
+        }
     }
     LAST_HOOK_CHECK.store(0, Ordering::Relaxed);
     // A Ctrl-C posted for an earlier script is not this one's (review m-D).
@@ -757,10 +762,16 @@ pub fn script_budget_exceeded() -> bool {
     unsafe { SCRIPT.budget_exceeded(now()) }
 }
 
+/// `app.alive()`.
+pub fn note_alive() {
+    // Safety: SCRIPT is owned by the python exec lifecycle (begin/end on the single-threaded console); this call site runs on that path.
+    unsafe { SCRIPT.note_alive(now()) }
+}
+
 /// `input()` wait path (python.rs `nexusai_uart_read_byte`).
 pub fn take_input_interrupt() -> bool {
     // Safety: SCRIPT is owned by the python exec lifecycle (begin/end on the single-threaded console); this call site runs on that path.
-    unsafe { SCRIPT.take_input_interrupt(now()) }
+    unsafe { SCRIPT.take_input_interrupt(now(), freq()) }
 }
 
 /// Last console input byte was a CR (shared by the console line editor and

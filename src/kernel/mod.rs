@@ -98,8 +98,10 @@ pub mod user_store_codec;
 pub mod cms_env;
 #[cfg(all(feature = "usb-mtp", feature = "cert-bundle"))]
 pub mod cms_recipients;
-pub mod mdm_doc;
+pub mod lock_screen;
 pub mod mdm_svc;
+#[cfg(feature = "cert-bundle")]
+pub mod mdm_sync;
 #[cfg(feature = "usb-mtp")]
 pub mod mtp_bulk;
 #[cfg(feature = "usb-mtp")]
@@ -356,6 +358,10 @@ pub mod bt_ffi;
 #[cfg(feature = "bluetooth")]
 pub mod bt_svc;
 pub mod startup_conf;
+// How the OS treats a vendor's app, and the state it keeps (2026-12-25).
+pub mod app_profile;
+pub mod app_state;
+pub mod app_state_policy;
 pub mod syntax;
 pub mod tcp_timers;
 pub mod udp_mailbox;

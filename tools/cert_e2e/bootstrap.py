@@ -8,9 +8,9 @@ database writes, no pre-baked bundle):
     OpenBao-held signer PUBLIC keys; `mkbundle keygen` makes a dev root and
     `mkbundle signer` signs the signer certificate.  Root private seeds stay
     in ceremony/ on the host; the container gets signer.bin + root .pub only.
- 2. Board-service TLS identity: a dev P-256 CA and a P-256 leaf (SAN
-    IP:10.0.2.2, IP:127.0.0.1, DNS:localhost) — the kernel TLS client accepts
-    only Ed25519 / ECDSA-P-256 server leaves.  Pin = SHA-256(leaf DER), the
+ 2. Board-service TLS identity: a dev P-256 CA and an ML-DSA-65 leaf (SAN
+    IP:10.0.2.2, IP:127.0.0.1, DNS:localhost) — a default kernel accepts only
+    ML-DSA-65 server leaves (2026-12-03).  Pin = SHA-256(leaf DER), the
     hash `server_pin::verify_handshake_pin` computes (ServerPinKind::LeafCertSha256).
  3. Operator (`certsvc bootstrap --dev`), certsvc in portal mode, the
     operator creates two tenants in the portal (the main one + a second one
@@ -82,7 +82,7 @@ def board_service_identity() -> str:
             "-subj", "/CN=NexusAI cert-e2e DEV board-service CA (disposable)",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", str(ca_crt))
-    genkey(key, "p256")
+    genkey(key, "mldsa65")
     make_csr(key, csr, "certsvc-e2e board service (DEV)")
     ext = sdir / "leaf.ext"
     ext.write_text(f"subjectAltName=IP:{GUEST_HOST_ALIAS},IP:127.0.0.1,DNS:localhost\n"
@@ -102,7 +102,7 @@ def board_service_identity() -> str:
     for name in ("board-service.crt.pem", "board-service.key.pem"):
         shutil.copyfile(sdir / name, out("to-service", name))
         out("to-service", name).chmod(0o644)
-    log(f"board-service TLS leaf (ECDSA P-256) pin sha256(leaf DER) = {pin}")
+    log(f"board-service TLS leaf (ML-DSA-65) pin sha256(leaf DER) = {pin}")
     return pin
 
 

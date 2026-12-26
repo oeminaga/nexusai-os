@@ -17,25 +17,24 @@ path = "src/main.rs"
 # TLS crypto provider (2026-11-28; review I1 of the licence removal).
 # Exactly ONE of the two features below is enabled; both or neither is a
 # compile_error! in src/tls.rs, the single place that selects the provider.
-# - `tls-ring` (DEFAULT): the audited ring provider for every TLS user
-#   (rustls, tokio-rustls, reqwest, sqlx).  ring is Apache-2.0-only; fine
+# - `tls-aws-lc` (DEFAULT since 2026-12-25; ring before): aws-lc-rs for every
+#   TLS user (rustls, tokio-rustls, reqwest, sqlx).  It has X25519MLKEM768 and
+#   ML-DSA-65, the only key exchange and server signature a default device
+#   accepts since 2026-12-03; ring has neither.  Partly Apache-2.0-only; fine
 #   under the owner's hosted-only decision of 2026-11-28 (deny.toml).
 # - `tls-rustcrypto` (opt-in, ring-free, for when certsvc must be SHIPPED):
 #   `--no-default-features --features tls-rustcrypto`.  rustls-rustcrypto
 #   0.1.0-pre.0 (self-described "DO NOT USE THIS IN PRODUCTION", README
 #   "Known limitations") + the vendored provider-less sqlx-core.  CI asserts
-#   `cargo tree -i ring -e normal` is empty for it (scripts/ring-free-check.sh).
+#   ring and aws-lc are absent from it (scripts/ring-free-check.sh).  It has no
+#   post-quantum key exchange, so the service refuses to start
+#   while a board listener is configured.
 [features]
-# Exactly ONE of tls-ring / tls-rustcrypto: `--all-features` is a deliberate
+# Exactly ONE of tls-aws-lc / tls-rustcrypto: `--all-features` is a deliberate
 # compile_error! (src/tls.rs).  Ring-free: --no-default-features --features tls-rustcrypto.
-default = ["tls-ring"]
-tls-ring = [
-  "rustls/ring",
-  "tokio-rustls/ring",
-  "reqwest/rustls-tls",
-  "sqlx/tls-rustls-ring-webpki",
-]
-tls-rustcrypto = ["dep:rustls-rustcrypto", "dep:sqlx-core"]
+default = ["tls-aws-lc"]
+tls-aws-lc = ["rustls/aws-lc-rs", "rustls/prefer-post-quantum"]
+tls-rustcrypto = ["dep:rustls-rustcrypto"]
 
 [dependencies]
 argon2 = "0.5"
@@ -47,6 +46,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ml-dsa = { version = "0.1", features = ["zeroize"] }
 nxcert-bundle = { path = "../../crates/nxcert-bundle", features = ["alloc"] }
+nxmdm = { path = "../../crates/nxmdm" }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-webpki-roots-no-provider"] }
@@ -60,11 +60,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "time", "uuid"] }
-# `tls-rustcrypto` only, not used directly: enables the provider-less rustls
+# Not used directly: enables the provider-less rustls
 # TLS of our patched sqlx-core (third_party/sqlx-core, `NexusAI patch:`),
 # which uses the process-default provider src/tls.rs installs.  Exact pin =
 # the vendored copy (patched in for both builds, see [patch.crates-io]).
-sqlx-core = { version = "=0.8.6", default-features = false, features = ["_tls-rustls-process-default"], optional = true }
+sqlx-core = { version = "=0.8.6", default-features = false, features = ["_tls-rustls-process-default"] }
 time = { version = "0.3", features = ["formatting", "serde"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
@@ -80,7 +80,7 @@ zeroize = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-rcgen = "0.13"
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde_urlencoded = "0.7"
 yasna = "0.5"
 

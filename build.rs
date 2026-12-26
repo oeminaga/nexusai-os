@@ -27,6 +27,9 @@ mod build_support;
 // Neither leaf carries crate attributes or `crate::` imports, so `#[path]`
 // inclusion works unchanged.
 #[allow(dead_code)]
+#[path = "src/kernel/app_profile.rs"]
+mod app_profile;
+#[allow(dead_code)]
 #[path = "src/drivers/edid_modes.rs"]
 mod edid_modes;
 #[allow(dead_code)] // build.rs only walks path/body; topic/blurb serve the kernel
@@ -388,6 +391,11 @@ fn generate_branding(out_dir: &Path) {
         (
             "NEXUSAI_SSH_ADMIN_MLDSA65_PUBKEY_PATH",
             "SSH_ADMIN_MLDSA65_PUBKEY",
+        ),
+        ("NEXUSAI_MGMT_MLDSA65_PUBKEY_PATH", "MGMT_MLDSA65_PUBKEY"),
+        (
+            "NEXUSAI_MGMT_NEXT_MLDSA65_PUBKEY_PATH",
+            "MGMT_NEXT_MLDSA65_PUBKEY",
         ),
     ]
     .map(|(env_name, const_name)| {
@@ -1812,6 +1820,7 @@ fn main() {
     // STARTUP_APP=<name>` -> kernel::startup_cli::BAKED.  A name only (the
     // app-name rule), never a command line.
     println!("cargo:rerun-if-env-changed=NEXUSAI_STARTUP_APP");
+    println!("cargo:rerun-if-env-changed=NEXUSAI_STARTUP_KEEP");
     if let Ok(v) = std::env::var("NEXUSAI_STARTUP_APP") {
         let v = v.trim();
         if !v.is_empty() {
@@ -1824,6 +1833,9 @@ fn main() {
                 "NEXUSAI_STARTUP_APP must be an app name (a-z 0-9 - _, at most 24), got {v:?}"
             );
             println!("cargo:rustc-env=NEXUSAI_STARTUP_APP_DEFAULT={v}");
+            if std::env::var("NEXUSAI_STARTUP_KEEP").is_ok_and(|k| k.trim() == "1") {
+                println!("cargo:rustc-env=NEXUSAI_STARTUP_KEEP_DEFAULT=1");
+            }
             println!("cargo:warning=startup app baked into the image: {v}");
         }
     }
@@ -2201,12 +2213,16 @@ fn main() {
     //   NEXUSAI_SSH_ADMIN_PUBKEY    → 0xD606 SshAdminPubkey
     //   NEXUSAI_CONF_VERIFY_PUBKEY  → 0xD607 ConfigVerify
     //   NEXUSAI_MIOT_CA_PUBKEY      → 0xD608 MiotCaVerify
+    //   NEXUSAI_MGMT_VERIFY_PUBKEY  → 0xD609 ManagementVerify
+    //   NEXUSAI_MGMT_NEXT_PUBKEY    → 0xD60A ManagementVerifyNext
     for name in [
         "NEXUSAI_OTA_TRUSTED_PUBKEY",
         "NEXUSAI_PIN_VERIFY_PUBKEY",
         "NEXUSAI_SSH_ADMIN_PUBKEY",
         "NEXUSAI_CONF_VERIFY_PUBKEY",
         "NEXUSAI_MIOT_CA_PUBKEY",
+        "NEXUSAI_MGMT_VERIFY_PUBKEY",
+        "NEXUSAI_MGMT_NEXT_PUBKEY",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
         if let Ok(key) = std::env::var(name) {
@@ -2580,7 +2596,14 @@ fn generate_example_apps(out_dir: &Path) {
             for entry in entries.flatten() {
                 let file = entry.file_name().to_string_lossy().into_owned();
                 let small = entry.metadata().is_ok_and(|m| m.len() <= 256 * 1024);
-                if (file.ends_with(".nxg") || file == "detect.args")
+                if file == app_profile::FILE {
+                    // A mistake here would show only on the finished device.
+                    let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                    if let Err(bad) = app_profile::parse(&text, name) {
+                        panic!("app {name}: app.profile line {}: {}", bad.line, bad.why);
+                    }
+                }
+                if (file.ends_with(".nxg") || file == "detect.args" || file == app_profile::FILE)
                     && file.len() <= 32
                     && small
                     && is_plain_file(&entry.path())

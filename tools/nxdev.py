@@ -435,7 +435,7 @@ def warn_about_leftovers(client: SshClient, name: str, plan: TransferPlan) -> in
         entries = list_remote(client, folders)
         folders = [path for path, is_folder in entries if is_folder]
         code += [path for path, is_folder in entries
-                 if not is_folder and path.endswith((".py", ".mpy"))]
+                 if not is_folder and (path.endswith((".py", ".mpy")) or path == f"{root}/app.profile")]
     if f"{root}/main.py" not in code:
         print(f"nxdev: warning: {root} could not be listed; code of an older version may still be there",
               file=sys.stderr)

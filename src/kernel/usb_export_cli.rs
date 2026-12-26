@@ -237,6 +237,11 @@ pub fn window_view() -> StatusView {
 /// announces success only when a complete medium is ready; there is never a
 /// sign-in-window or unencrypted fallback.
 pub fn note_pc_attached() {
+    // Locked by the management (2026-12-25): no new share, and no window that
+    // opens for this attach once the lock is lifted.
+    if crate::kernel::mdm_svc::locked() {
+        return;
+    }
     if usb_export::automatic_cert_msc() {
         let _ = usb_export::start_auto_cert_session();
         return;

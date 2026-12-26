@@ -1059,3 +1059,25 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-24: recorded with medical access for apps and the agent. The id R-046 belongs to the agent's plan check. NexusAI hosts nothing and holds no key of the hospital."
+
+- id: R-048
+  title: A management profile restarts or locks a device somebody depends on, or is signed by the wrong person
+  asset: Availability of a bedside device and control over its configuration
+  threat: a restart ends monitoring of a patient; a locked console cannot be used in an emergency; whoever has the hospital's management key locks, restarts or reconfigures its devices
+  vulnerability: the device cannot know whether a patient depends on it, only whether it is in use; a profile acts on its signature alone, without a sign-in at the device; a profile pushed over SSH has no second person; a device without an Admin account or without a set clock can only be unlocked by a profile
+  threat_actor: none (human error); a person who has the management key; an insider in the hospital
+  attack_pattern: wrong device or wrong moment; misuse of a signing key
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["controls of AC-020, checked on the host and in QEMU only: a key of the hospital's own with two algorithms, kept offline; one device per profile, rising numbers, an end date", "in the service an independent second person approves every profile and sees lock and restart marked", "a restart by itself only after 10 minutes without input and with no app, patient screen, recording, session, client connection of the last 15 minutes or unconfirmed send; what cannot be read counts as in use; a 10-second notice that any key stops", "the lock leaves an open patient screen, listeners and alarms alone, and the startup app still starts after a restart", "an Admin unlocks at the device; a signed profile unlocks from afar", "the key can be changed with a pair for the next one in the image"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "Built 2026-12-25 and 2026-12-26; tested on the host and in QEMU, never on a board. Limits that remain by design: the idle check is no proof, so a site must not send a restart to a device on which a patient may depend; the lock does not protect a stolen device; whoever has the key needs no second person when pushing over SSH. Remaining: acceptance of this risk and of H-21, a board run, site guidance on the key and on when to lock. The residual score is the author's estimate, not an accepted residual risk."
+  controls_planned: ["AC-020"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-26: recorded with device management. The hospital holds the signing key; the certificate service holds public keys only."

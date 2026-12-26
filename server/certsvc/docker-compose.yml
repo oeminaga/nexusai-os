@@ -15,6 +15,7 @@ x-certsvc-build: &certsvc-build
   dockerfile: Dockerfile
   additional_contexts:
     nxcert_bundle: ../../crates/nxcert-bundle
+    nxmdm: ../../crates/nxmdm
 
 # Every image is pinned as name:tag@sha256:<multi-arch INDEX digest> (index
 # lists linux/arm64 and linux/amd64; checked 2026-11-27 with `docker buildx

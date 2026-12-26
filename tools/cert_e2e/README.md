@@ -9,8 +9,8 @@ host-made CSR, and every bundle is built and signed by the certsvc scheduler.
 `mkbundle` is used only for the offline root → signer ceremony, as in
 `server/certsvc/README.md`.
 
-Python 3 standard library, the `openssl` CLI (3.5+, for the ML-DSA-65
-re-check), `curl` and Docker Compose.  Nothing here is product code.
+Python 3 standard library linked to OpenSSL 3.5+ (for ML-DSA-65 server
+certificates), the `openssl` CLI (3.5+) and Docker Compose.  Nothing here is product code.
 
 ## Scripts
 
@@ -121,13 +121,12 @@ hostile/              other-tenant.nxcb, rollback.nxcb, badsig.nxcb, mldsa-badsi
 The pin is SHA-256 over the board-service **leaf certificate DER**, lowercase
 hex — what `server_pin::verify_handshake_pin` hashes
 (`ServerPinKind::LeafCertSha256`, `src/kernel/server_pin.rs`), not the SPKI.
-The leaf is ECDSA P-256 (the kernel TLS client accepts Ed25519 / P-256 only),
-issued by a per-run dev CA.
+The leaf is ML-DSA-65 (a default kernel accepts no other server key), issued by a per-run dev CA.
 
 ## selfcheck
 
-`selfcheck.py` runs `down --purge` → `up` → `bootstrap.py`, then with `curl`
-as the board: check-in `after=0` → 200 NXCB (parsed; root → signer → bundle
+`selfcheck.py` runs `down --purge` → `up` → `bootstrap.py`, then with Python's
+TLS client as the board: check-in `after=0` → 200 NXCB (parsed; root → signer → bundle
 Ed25519 + ML-DSA-65 re-verified with OpenSSL; tenant, group, 3 workstations +
 1 recovery, board identity), `after=<seq>` → 204, `after=<seq+1>` → 400;
 `latest-seq`, `download-bundle` (bytes equal the check-in), `revoke-recipient
@@ -144,8 +143,8 @@ check-in 200 then 204); the portal's audit CSV export (chain head
 `verified`) carries exactly the `board_checkin` rows `first_seen`,
 `bundle_served` ×2, `refused` (retired certificate), `refused` (inactive
 board), `bundle_served`, and does not grow on three more 204 polls;
-`revoke-board` (seq +1, the board is refused at the TLS handshake — curl rc
-35/56 with a TLS alert, a dead listener fails — and no audit row is written);
+`revoke-board` (seq +1, the board is refused at the TLS handshake — return
+code 35/56 with a TLS alert, a dead listener fails — and no audit row is written);
 then `down --purge`.
 About 40 s on a warm Docker build cache.
 

@@ -749,6 +749,7 @@ dependencies = [
  "nxbt",
  "nxcert-bundle",
  "nxgroup",
+ "nxmdm",
  "nxsafe-core",
  "nxsafe-link",
  "p256",
@@ -807,6 +808,10 @@ dependencies = [
  "hmac 0.12.1",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "nxmdm"
+version = "0.1.0"
 
 [[package]]
 name = "nxsafe-core"

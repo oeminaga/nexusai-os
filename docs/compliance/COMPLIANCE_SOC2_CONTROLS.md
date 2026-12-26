@@ -34,6 +34,7 @@
 | `MON-001` | Centralized log aggregation + SIEM-style alerting | CC7.2, CC7.3, CC7.4 | partial | `SIEM alert rule export`<br>`Last 30 days of fired alerts` |
 | `AVL-001` | Defined fault response — watchdog, persisted crash record, safe reset / safe hold | A1.2 | partial | `tools/qemu_fault_test.py transcript (.state/fault-serial.log)`<br>`Board batch transcripts (archived by SOAK)` |
 | `AVL-002` | Redundancy group — one owner of the outputs across several devices | A1.2 | partial | `.state/group-serial-*.log and .state/group-dual-*.log (QEMU transcripts)`<br>`tools/nxgroup.py report output for the shipped declaration` |
+| `AVL-003` | Declared recovery of the operator application | A1.2 | partial | `make test-app-profile transcript (.state/app-profile-serial.log)` |
 | `SBX-001` | MicroPython capability sandbox | CC6.1 | partial | `src/kernel/sandbox/capability.rs`<br>`src/kernel/sandbox/manifest.rs`<br>`Sandbox escape test suite` |
 | `SBX-002` | NPU DMA isolation behind the IOMMU (deny-by-default device address space) | CC6.1 | partial | `src/kernel/iommu.rs`<br>`src/drivers/rknpu/isolation.rs`<br>`tests/kernel_unit_tests.rs` |
 | `HWB-001` | Hardware bus (I2C/SPI) access gating for apps, operators and agents | CC6.1, CC8.1 | partial | `src/kernel/hw_bus_policy.rs`<br>`tools/qemu_harness/scenarios/hw_bus.py`<br>`tests/kernel_unit_tests.rs` |
@@ -56,6 +57,7 @@
 | `AC-017` | Access tokens from the hospital's SMART server on remote patient reads | CC6.1, CC6.6, CC7.2 | partial | `tests/smart_rs_tests.rs`<br>`tools/medical_test_env/smart_e2e.py`<br>`tools/fhir_check/keycloak.py` |
 | `AC-018` | Controlled release of measurements to a hospital's EHR | CC6.1, CC6.6, CC7.2 | partial | `tests/kernel_unit_tests.rs`<br>`tools/qemu_harness/scenarios/medical_send.py`<br>`tools/qemu_harness/scenarios/medical_send_fhir.py` |
 | `AC-019` | An Admin approves an app or the agent for patient records and EHR sends | CC6.1, CC6.3, CC7.2 | partial | `tests/kernel_unit_tests.rs`<br>`tools/qemu_harness/scenarios/app_identity.py`<br>`tools/qemu_harness/scenarios/app_records.py` |
+| `AC-020` | Signed management profiles, approved by a second person, control unattended devices | CC6.1, CC6.3, CC7.2, CC8.1 | partial | `crates/nxmdm/tests/rules.rs`<br>`server/certsvc/tests/mdm_admin.rs`<br>`tools/qemu_harness/scenarios/mdm.py` |
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | CC6.1, CC6.2, CC6.6 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `PRIV-003` | HIPAA business-associate determination for the certificate service | CC9.2 | gap | `Legal determination memo on business-associate status (pending)`<br>`docs/superpowers/specs/2026-11-24-certificate-service-design.md` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | CC7.2, CC7.3 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |

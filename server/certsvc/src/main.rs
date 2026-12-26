@@ -70,6 +70,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
         pool.close().await;
         return result;
     }
+    if let Command::MdmKey {
+        tenant,
+        ed25519,
+        mldsa65_file,
+    } = &command
+    {
+        // Public keys only, with the serving login like the account commands.
+        let pool = db::connect(config.database_url()).await?;
+        check_serving_login(&pool, config.environment()).await?;
+        let out = &mut std::io::stdout();
+        let result = cli::run_mdm_key(&pool, *tenant, *ed25519, mldsa65_file, out).await;
+        pool.close().await;
+        return result;
+    }
     if let Command::Audit(audit_command) = &command {
         // The console's reader of the system audit chain (final review I-3),
         // with the serving login like the account commands.

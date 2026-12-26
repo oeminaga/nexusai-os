@@ -1,6 +1,6 @@
-"""tools/nxmdm.py is the host mirror of src/kernel/mdm_doc.rs: both must give
+"""tools/nxmdm.py is the host mirror of crates/nxmdm: both must give
 the verdicts in tests/fixtures/mdm/expect.txt (the Rust side is
-`mdm_doc_tests` in tests/kernel_unit_tests.rs)."""
+crates/nxmdm/tests/rules.rs)."""
 import pathlib
 import sys
 
@@ -16,9 +16,8 @@ CASES = [line.split() for line in (FIXTURES / "expect.txt").read_text().splitlin
 
 @pytest.mark.parametrize("name,want", CASES)
 def test_fixture_verdict(name, want):
-    text = (FIXTURES / f"{name}.conf").read_text()
     try:
-        nxmdm.parse(text)
+        nxmdm.read_profile(FIXTURES / f"{name}.conf")
         got = "ok"
     except nxmdm.Refusal as err:
         got = err.code
@@ -30,19 +29,49 @@ def test_every_fixture_is_listed():
 
 
 def test_new_round_trips_and_report_reads():
-    text = nxmdm.render("ward3-bed2", 4, "door-alert", ["hello"])
+    digest = "ab" * 32
+    text = nxmdm.render("ward3-bed2", 4, "door-alert", ["hello", f"tally={digest}"], days=2)
     doc = nxmdm.parse(text)
     assert doc["device"] == "ward3-bed2" and doc["seq"] == 4
-    assert doc["startup"] == "door-alert" and doc["required"] == ["hello"]
-    report = ("nxmdm-report 1\ndevice ward3-bed2\nos 0.7.0\nprofile-seq 4\nlast-command 0\n"
-              "startup door-alert\napp door-alert python\nmissing hello\ncompliant no\nend\n")
-    got = nxmdm.parse_report(report)
-    assert got["compliant"] == "no" and got["missing"] == ["hello"]
-    assert got["apps"] == {"door-alert": "python"}
+    assert doc["startup"] == "door-alert" and doc["required"] == {"hello": None, "tally": digest}
+    report = nxmdm.parse_report(
+        "nxmdm-report 2\ndevice ward3-bed2\nos 0.7.0\nprofile-seq 4\nlast-command 2\n"
+        f"startup door-alert\ncommand 2 needs-person reboot\napp door-alert python {digest}\n"
+        "missing hello\ndifferent door-alert\ncompliant no\nend\n")
+    assert report["missing"] == ["hello"] and report["different"] == ["door-alert"]
+    assert report["apps"] == {"door-alert": ("python", digest)}
+    assert report["commands"] == [(2, "needs-person", "reboot")]
+
+
+def test_an_app_to_keep_running():
+    text = nxmdm.render("a", 1, "keep:door-alert", [])
+    assert "\nstartup keep door-alert\n" in text
+    assert nxmdm.parse(text)["startup"] == "keep:door-alert"
+
+
+def test_the_time_a_profile_may_last():
+    for days in (0, 366):
+        with pytest.raises(ValueError):
+            nxmdm.render("a", 1, None, [], days=days)
+
+
+def test_an_expired_profile_is_not_signed(tmp_path, capsys):
+    old = tmp_path / "old.conf"
+    old.write_text("nxmdm 2\ndevice a\nseq 1\nexpires 2020-01-01T00:00Z\nend\n")
+    assert nxmdm.main(["sign", str(old), "--key", "none.pem"]) == 1
+    assert "future" in capsys.readouterr().err
+
+
+def test_the_upload_text():
+    # The same bytes as `upload_text_survives_a_browser` in
+    # server/certsvc/src/mdm_admin.rs.
+    text = nxmdm.upload_text(b"nxmdm 2\n", b"sig")
+    assert text == ("-----BEGIN NXMDM PROFILE-----\nTlhNUDAwMDEIAAAAAwAAAG54bWRtIDIKc2ln\n"
+                    "-----END NXMDM PROFILE-----\n")
 
 
 def test_new_writes_commands():
-    text = nxmdm.render("*", 2, None, [], ["1 run-app hello", "2 reboot"])
+    text = nxmdm.render("a", 2, None, [], ["1 run-app hello", "2 reboot"])
     assert [c[0] for c in nxmdm.parse(text)["commands"]] == [1, 2]
 
 
@@ -52,10 +81,17 @@ def test_fleet_file_and_rows():
     for bad in ("ward3-bed1\n", "a 1 2 3\n", "a h 70000\n", "a h\na h2\n"):
         with pytest.raises(ValueError):
             nxmdm.parse_fleet(bad)
-    report = nxmdm.parse_report("nxmdm-report 1\ndevice ward3-bed2\nos 0.7.0\nprofile-seq 4\n"
-                                "startup door-alert\nmissing hello\nprofile-refused MD08\ncompliant no\nend\n")
+    report = nxmdm.parse_report("nxmdm-report 2\ndevice ward3-bed2\nos 0.7.0\nprofile-seq 4\n"
+                                "startup door-alert\nmissing hello\nprofile-refused MD08 older-seq\ncompliant no\nend\n")
     row = nxmdm.fleet_row(fleet[1], report)
-    assert row[3:6] == ["4", "door-alert", "no"] and row[6] == "missing hello, refused MD08"
+    assert row[3:6] == ["4", "door-alert", "no"] and row[6] == "missing hello, refused MD08 older-seq"
     # A report from another device is never shown as this one's.
     assert nxmdm.fleet_row(fleet[0], report)[5:] == ["-", "report is from ward3-bed2"]
     assert nxmdm.fleet_row(fleet[0], None, "unreachable")[6] == "unreachable"
+
+
+def test_a_lock_is_written_and_shown():
+    assert nxmdm.parse(nxmdm.render("a", 2, None, [], lock="on"))["lock"] == "on"
+    row = nxmdm.fleet_row({"device": "a", "host": "h"}, nxmdm.parse_report(
+        "nxmdm-report 2\ndevice a\nlock off local\ncompliant yes\nend\n"))
+    assert row[6] == "unlocked at the device"

@@ -1,8 +1,8 @@
 # HOSTED ONLY (owner licence decision 2026-11-28): this image may run only on
 # NexusAI's own infrastructure; never push it to a public registry or hand it
 # to a customer while it links Apache-2.0-only crates.  The DEFAULT image
-# links ring (the TLS provider, Apache-2.0-only; src/tls.rs), so the rule is
-# in force for it.  The ring-free image, for when certsvc must be shipped:
+# links aws-lc-sys (the TLS provider, partly Apache-2.0-only; src/tls.rs), so
+# the rule is in force for it.  The ring-free image, for when certsvc must be shipped:
 #   docker build --build-arg CERTSVC_CARGO_FLAGS="--no-default-features --features tls-rustcrypto" ...
 # (rustls-rustcrypto 0.1.0-pre.0, "DO NOT USE THIS IN PRODUCTION" by its own
 # README -- see README "Known limitations"; CI checks that build stays
@@ -21,7 +21,8 @@ COPY third_party third_party
 COPY src src
 COPY migrations migrations
 COPY --from=nxcert_bundle . /workspace/crates/nxcert-bundle
-# Empty = the default (ring) build; see the header for the ring-free flags.
+COPY --from=nxmdm . /workspace/crates/nxmdm
+# Empty = the default (aws-lc-rs) build; see the header for the ring-free flags.
 ARG CERTSVC_CARGO_FLAGS=""
 RUN cargo build --locked --release $CERTSVC_CARGO_FLAGS \
     && cp "target/$(rustc -vV | sed -n 's/^host: //p')/release/certsvc" /certsvc

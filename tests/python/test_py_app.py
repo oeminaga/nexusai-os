@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.serialization import (  # noqa: E402
 TOOL = REPO / "tools" / "py_app.py"
 FIXTURES = REPO / "tests" / "fixtures" / "py_app"
 ONE = "910f00b97ef38d162af8222ea70a0e8c1e6884c07c7f5879694930fbd60d2a16"
+WARD = "27edd27f232818fdc81efd0c31acbb7b825a7e56744f31e138be60d202f384a0"
 HELPERS = "fe9cdb791daf9474f31f203747ffdab3cb757966327098d569b122e2d9b19c99"
 
 
@@ -67,7 +68,7 @@ class _Folder(unittest.TestCase):
 
 class DigestTests(_Folder):
     def test_fixtures_match_the_kernel(self) -> None:
-        for name, want in (("one", ONE), ("helpers", HELPERS)):
+        for name, want in (("one", ONE), ("helpers", HELPERS), ("ward", WARD)):
             r = _run("digest", str(FIXTURES / name))
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout, want + "\n", name)
@@ -209,6 +210,7 @@ class SignTests(_Folder):
         self.assertGreater(len(native), 30)
         native = [n for n in native if not n.startswith("_")]
         want = {n for n in embedded if not n.startswith("_")} | set(native)
+        want.discard("app")  # an app's own app.py goes first, also in a signed app
         self.assertEqual(py_app.OS_MODULES - py_app.STOCK_MODULES, want - py_app.STOCK_MODULES)
 
     def test_script_id_range(self) -> None:

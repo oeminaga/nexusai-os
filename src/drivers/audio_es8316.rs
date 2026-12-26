@@ -544,6 +544,9 @@ pub fn audio_state_code() -> u32 {
         AudioState::Fault => 4,
     }
 }
+pub fn audio_recording() -> bool {
+    AUDIO.dev_ref().state() == AudioState::Recording
+}
 
 /// Probe the codec on I2C and return true if the ES8316 is present.
 pub fn audio_probe() -> bool {

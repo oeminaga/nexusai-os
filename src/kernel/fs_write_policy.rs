@@ -213,6 +213,11 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
     "/etc/agentic/medical/limits.db",
 ];
 
+/// Folders of which everything is as closed as [`KERNEL_ONLY_PATHS`].  Saved
+/// states of apps (2026-12-25): they may hold patient data, and only the app
+/// that saved one gets it back.
+pub const KERNEL_ONLY_DIRS: &[&str] = &["/etc/agentic/appstate"];
+
 /// Files only the kernel writes (reads stay open).  `/etc/agentic/iolog.conf`
 /// (2026-12-09 security review): the interaction-log level and channels
 /// decide whether content is captured at all; only the Admin-signed-in
@@ -236,6 +241,7 @@ pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     // Device management (2026-12-13): the replay state and the report the
     // server reads are the kernel's own words.
     "/etc/agentic/mdm.state",
+    "/etc/agentic/mdm.state.copy",
     "/var/nxmdm/report.txt",
     // The hash chain of the audit trail (2026-12-24, UCF LOG-003): its links
     // show a change, they do not stop one, and a whole file can be removed.
@@ -310,6 +316,10 @@ pub fn parent_dir(path: &str) -> Option<&str> {
 pub fn kernel_only_path(path: &str) -> bool {
     let c = canonical(path);
     KERNEL_ONLY_PATHS.iter().any(|k| c == *k)
+        || KERNEL_ONLY_DIRS.iter().any(|d| {
+            c.strip_prefix(d)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
 }
 
 /// True when `path` is a kernel-only file or one of its ancestor folders —
@@ -329,7 +339,10 @@ fn kernel_only_write_target(path: &str) -> bool {
             .any(|k| within(&c, k) || within(k, &c))
         // The folder, anything inside it, and any ancestor (mv / rm -r of
         // an ancestor would move or remove it).
-        || KERNEL_ONLY_WRITE_DIRS.iter().any(|d| within(d, &c) || within(&c, d))
+        || KERNEL_ONLY_WRITE_DIRS
+            .iter()
+            .chain(KERNEL_ONLY_DIRS)
+            .any(|d| within(d, &c) || within(&c, d))
 }
 
 /// Where the programs an operator launches by name live (security review
@@ -339,7 +352,7 @@ fn kernel_only_write_target(path: &str) -> bool {
 /// could write the file an operator then runs with rights the agent does
 /// not have.  True for a path whose mutation changes such a program:
 ///
-/// - any Python source or bytecode file (`.py`, `.mpy`) under `/sandbox`, at
+/// - any Python source or bytecode file (`.py`, `.mpy`) and `app.profile` under `/sandbox`, at
 ///   any depth, and `/sandbox` itself.  Not `main.py` alone (push review
 ///   2026-12-13): an app may `import` a module that lies next to it, so a
 ///   planted `helper.py` is as much the app's code as `main.py` is;
@@ -368,7 +381,9 @@ pub fn app_program_target(path: &str) -> bool {
         Some("var") => matches!(parts.next(), None | Some("nxmdm" | "nxsmart")),
         Some("sandbox") => parts.last().is_none_or(|last| {
             let lower = last.to_ascii_lowercase();
-            lower.ends_with(".py") || lower.ends_with(".mpy")
+            // `app.profile` (2026-12-25) says when the device starts the app
+            // again and whether its state goes to storage.
+            lower.ends_with(".py") || lower.ends_with(".mpy") || lower == "app.profile"
         }),
         _ => false,
     }

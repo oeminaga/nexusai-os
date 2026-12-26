@@ -395,6 +395,8 @@ pub enum StopReason {
     None,
     CtrlC,
     Budget,
+    /// No sign of life for as long as the app's profile allows (2026-12-25).
+    Hang,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,6 +431,10 @@ pub struct ScriptRun {
     cpu_budget_ms: Option<u64>,
     wait_started: Option<u64>,
     wait_spent: u64,
+    /// `on-hang` of an app the device itself started: seconds, last sign of
+    /// life.
+    hang_s: Option<u32>,
+    alive_at: u64,
 }
 
 impl ScriptRun {
@@ -448,6 +454,8 @@ impl ScriptRun {
             cpu_budget_ms: None,
             wait_started: None,
             wait_spent: 0,
+            hang_s: None,
+            alive_at: 0,
         }
     }
 
@@ -493,6 +501,24 @@ impl ScriptRun {
     pub fn with_cpu_budget_ms(mut self, ms: u64) -> Self {
         self.cpu_budget_ms = Some(ms);
         self
+    }
+
+    /// Stop the run after `secs` seconds without [`Self::note_alive`].
+    pub fn with_hang(mut self, secs: u32) -> Self {
+        self.hang_s = Some(secs);
+        self.alive_at = self.started;
+        self
+    }
+
+    pub fn note_alive(&mut self, now: u64) {
+        self.alive_at = now;
+    }
+
+    fn hung(&self, now: u64, freq_hz: u64) -> bool {
+        self.active
+            && self.hang_s.is_some_and(|s| {
+                now.wrapping_sub(self.alive_at) >= ms_to_ticks(u64::from(s) * 1000, freq_hz)
+            })
     }
 
     /// The script entered / left the blocking `input()` wait (python.rs
@@ -584,7 +610,7 @@ impl ScriptRun {
             return HookAction::Interrupt;
         }
         if self.interrupts > 0 {
-            if self.reason != StopReason::Budget {
+            if !matches!(self.reason, StopReason::Budget | StopReason::Hang) {
                 return HookAction::Continue;
             }
             if now.wrapping_sub(self.first_interrupt) >= ms_to_ticks(ABORT_GRACE_MS, freq_hz) {
@@ -606,20 +632,28 @@ impl ScriptRun {
             self.mark_interrupt(now, StopReason::Budget);
             return HookAction::Interrupt;
         }
+        if self.hung(now, freq_hz) {
+            self.mark_interrupt(now, StopReason::Hang);
+            return HookAction::Interrupt;
+        }
         HookAction::Continue
     }
 
     /// `input()` wait path: true → `nexusai_uart_read_byte` returns Ctrl-C and
     /// `MicroPython`'s `input()` raises `KeyboardInterrupt`.
-    pub fn take_input_interrupt(&mut self, now: u64) -> bool {
+    pub fn take_input_interrupt(&mut self, now: u64, freq_hz: u64) -> bool {
         if !self.active {
             return false;
         }
         if self.interrupts > 0 {
-            return self.reason == StopReason::Budget;
+            return matches!(self.reason, StopReason::Budget | StopReason::Hang);
         }
         if self.budget_exceeded(now) {
             self.mark_interrupt(now, StopReason::Budget);
+            return true;
+        }
+        if self.hung(now, freq_hz) {
+            self.mark_interrupt(now, StopReason::Hang);
             return true;
         }
         false

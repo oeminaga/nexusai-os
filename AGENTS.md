@@ -1079,6 +1079,26 @@ Current release state: **release gate open**. See
     × three OpenSSL 3 keys, INDEX independence, refresh and unplug/eject;
     fault-injection-only attach/transfer hooks are never shipped.  G5 in
     `docs/evidence/board/2026-11-25-usb-cert-g5.md` is board-pending.
+  - App profile (2026-12-25, QEMU-tested, board-untested; Python apps only):
+    `/sandbox/<name>/app.profile` (`nxapp 1`) = the vendor's rules for the
+    startup app: restart after exit / crash / hang, state none | memory | disk,
+    screensaver.  Pure leaves `app_profile.rs` (also compiled by `build.rs`,
+    mirror `tools/app_profile.py`, shared cases `tests/fixtures/app_profile/`),
+    `app_state_policy.rs`, `startup_conf::Restart`; glue `app_state.rs`,
+    Python `micropython_port/app.py` (`_app.call`).  It gives no rights and
+    never picks the startup app; `keep` (hospital, Admin, image) comes before
+    it.  `on-hang` counts only in a run the device started (`svc_policy`
+    `with_hang` / `note_alive`).  State is bound to the code digest, lies in
+    `/etc/agentic/appstate` (`KERNEL_ONLY_DIRS`), goes to storage only after an
+    Admin's `app state allow` for that code - never let the image or the vendor
+    allow it - and is on no console, log or report; `restore()` returns it only
+    WITH its time.  Three failures right after a restore set it aside.
+    `launch_startup_app` refuses code the management profile does not name.
+    This Python has no big integers: a literal over 62 bits raises on the
+    device and passes every host test.  Vendor: `vendor.yaml` `startup_app` /
+    `startup_keep`, or `make flash VENDOR_APPS=<dir> STARTUP_APP= STARTUP_KEEP=1`.
+    `make test-app-profile`; guide `docs/development/app-profile.md`; UCF
+    `AVL-003`.
   - Wasm apps (2026-11-04, feature `wasm-apps`, default-off in Cargo; in the
     5B LLM images since 2026-12-12 via `LLM_BOARD_FEATURE`, together with
     `example-apps`: build.rs embeds `examples/nxtools/*/main.py` and
@@ -1954,34 +1974,69 @@ Current release state: **release gate open**. See
     Guide `docs/development/redundancy-group.md`, spec
     `docs/superpowers/specs/2026-12-09-redundancy-group-design.md`, UCF
     `AVL-002`.  `make test-group-single|test-group|test-group-dual`.
-  - Management profiles (`nxmdm 1`, 2026-12-13; QEMU-tested, board-untested):
-    one signed text file sets the startup app, lists required apps and
-    carries one-time commands (`reboot`, `run-app <name>`; NO `lock`/`wipe` -
-    owner decision pending, a signed file with either is refused MD03).  Pure
-    leaf `mdm_doc.rs` (parser, refusals `MD01`..`MD10`, `accept`, `pending`,
-    report text), glue `mdm_svc.rs` (`/var/nxmdm/incoming/profile.conf` +
-    `.sig` verified by `signed_conf` ConfigVerify bound to that path; state
-    `/etc/agentic/mdm.state` and `/var/nxmdm/report.txt` are kernel-only
-    files; the state is saved BEFORE a command runs so a reboot command
-    never loops; a pair that fails to verify on the automatic path is judged
-    only at the second look - body and signature arrive as two files).
-    Only a profile with a HIGHER seq than the applied one sets anything
-    or runs a command (`mdm_doc::is_new`; the applied file stays in the
-    folder and must not undo an Admin's later `startup` change); `/var/nxmdm`
-    is closed to agent-origin writes (`fs_write_policy::app_program_target`).
-    Looked at every 5 s from the local console's idle prompt (`cli.rs
-    mdm_tick`) and at boot; applied on the SIGNATURE ALONE, no sign-in
-    (unlike packages) - that is the point of unattended management, keep it
-    stated.  Console `mdm status|report|apply` (apply refused for agent
-    origin).  Device id baked by `make flash DEVICE_ID=<id>`
-    (`NEXUSAI_DEVICE_ID`), `unset` accepts only `device *`.  `signed_conf`
-    keeps its own counter floor per path, apart from `seq`.  Host
-    `tools/nxmdm.py new|check|sign|report|fleet` (mirror parser, fixtures
-    `tests/fixtures/mdm/`; `fleet` = reports of many devices over nxdev, not
-    run against a live device).  No server, no network check-in, no
-    third-party MDM enrollment.  Needs a persistent FS key to survive a
-    reboot.  Guide `docs/development/mdm.md`; `make test-mdm` (lab key,
-    Ed25519-only).
+  - Management profiles (`nxmdm 2`, 2026-12-25; first version 2026-12-13;
+    QEMU-tested, board-untested): one signed text file sets the startup app,
+    lists required apps (optionally with a digest) and carries one-time
+    commands (`reboot`, `run-app <name>`) and `lock on|off`; NO `wipe` (MD03).  Every format and decision is the crate
+    `crates/nxmdm` (`no_std` + alloc, no deps, no clock, no I/O): `profile.rs`
+    (`MD01`..`MD13`), `state.rs` (command states), `idle.rs` (when a device may
+    restart by itself), `report.rs`; fuzz target `mdm_profile`.  Glue
+    `mdm_svc.rs`: `/var/nxmdm/incoming/profile.conf` + `.sig` verified by
+    `signed_conf` with `KeyRole::ManagementVerify` bound to that path - the
+    SITE's own key, current pair or next pair, never a mix, never the config
+    key.  `/etc/agentic/mdm.state` and `/var/nxmdm/report.txt` are kernel-only
+    files.  Rules to keep: `started` is saved BEFORE a command runs (none runs
+    twice; an app found started after a power cut is `unknown`); only a HIGHER
+    seq sets or runs anything, so an Admin's later `startup` change stays; no
+    clock = nothing applied and nothing started; an image that forgets its
+    state takes no command (MD13).  Restart without a person ONLY when
+    `clearly_idle` says so: every fact is an `Option`, `None` = in use, and a
+    new way of using the device needs a new field in `InUse` filled in
+    `mdm_svc::in_use`.  Lock (same day): the LOCAL console only, never SSH;
+    `cli.rs locked_line` takes a typed line before history, audit text, open
+    questions and chat and never calls `execute_command`; the words are
+    `nxmdm::lock::typed`, exact.  A new idle job or window that starts by itself
+    asks `mdm_svc::locked()` first; a running app is never closed or covered
+    (`lock_screen.rs` draws on the idle screen only) and the startup app still
+    starts, also by `startup run` typed there (that app and no other).
+    `startup keep <app>` (profile, Admin verb, `STARTUP_KEEP=1`): started again
+    whenever it ends, 5 s growing to 60 s, never given up (`cli.rs
+    startup_keep_tick`, rules in `startup_conf.rs`); the wait is spent at the
+    idle prompt so SSH, profiles and Ctrl-C (holds it until 2 minutes without a
+    key - the way to `mdm unlock`, keep it) are served.  It does not see an app
+    that hangs, and saves nothing for the app.  State in two files, `mdm.state.copy` written first; neither
+    readable = NOT locked and no profile (MD09) until `mdm reset`.  `mdm
+    unlock|reset`: Admin sign-in at the device, never agent or SSH.  `run-app`
+    refuses code other than a digest the profile names; the startup app does
+    not (it may be a monitor).  Never write that the lock protects data on a
+    stolen device.  Never write that this proves no patient depends on the
+    device.  Otherwise `needs-person`: `mdm reboot` at the local console.  Any
+    key in the 10 s notice stops it (`cli.rs mdm_reboot`).  Looked at every
+    5 s from the idle prompt (`mdm_tick`); applied on the SIGNATURE ALONE, no
+    sign-in (unlike packages) - keep it stated.  Agent: `mdm status` only,
+    `/var/nxmdm` closed to its writes (`fs_write_policy::app_program_target`).
+    Device id baked by `make flash DEVICE_ID=<id>`.  Host `tools/nxmdm.py
+    new|check|sign|report|fleet` (mirror parser, fixtures `tests/fixtures/mdm/`;
+    `fleet` not run against a live device).
+    Check-in (2026-12-26, feature `cert-bundle`; QEMU, board-untested):
+    `mdm_sync.rs` fetches the profile and leaves the report at certsvc
+    (`/v1/boards/self/profile|report`), on the target, pin, identity, gates and
+    `SyncGuard` of `cert_bundle_svc` (its hooks call `mdm_sync::scheduled`),
+    with its own timetable (`nxmdm::sync`, also the parcel format and the
+    answer codes, shared with the server).  What the service sends goes where
+    a pushed profile goes and is judged the same way - never trust it more.
+    At the idle prompt `mdm_tick` applies it; under an open app `mdm_sync`
+    does (a lock must not wait for the app's end), commands never.  Server:
+    `server/certsvc/src/mdm.rs`, migration 0023; the service holds public
+    keys only.  `mdm sync` = local console, not the agent.  Pages (same day):
+    `mdm_admin.rs` (rules) + `mdm_portal.rs` (`/portal/tenants/<t>/devices`, JSON
+    twins), upload = the text `nxmdm.py sign` writes to `<file>.upload`, key =
+    `certsvc mdm-key register`.  Two people ALWAYS, no tenant setting; everything
+    is checked again at approval; a page says what the device REPORTED, never that
+    a lock or a profile is active before that; `device *` is refused there.
+    Provisional UCF `AC-020`, risk `R-048`, hazard `H-21` - never sign them off.
+    Guide `docs/development/mdm.md`; `make test-mdm|test-mdm-lock` (lab keys, hybrid),
+    `make test-mdm-sync` (Docker).
   - Bluetooth Low Energy (2026-12-19, feature `bluetooth`, default-off, in
     no board bundle; host + QEMU tested against a SIMULATED controller, the
     5 Plus USB transport is written but has NEVER RUN on a board, never
@@ -2185,7 +2240,9 @@ Current release state: **release gate open**. See
   SIGTERM drain (`src/shutdown.rs`); supply chain
   `deny.toml` + `scripts/supply-chain.sh` (one ignore list; hosted only,
   never shipped — owner decision 2026-11-28; TLS provider chosen in
-  `src/tls.rs`: ring by DEFAULT (one deny exception, also dev-only rcgen),
+  `src/tls.rs`: aws-lc-rs by DEFAULT since 2026-12-25 (ring before; one deny exception,
+  also dev-only rcgen), because default devices accept only X25519MLKEM768 +
+  an ML-DSA-65 leaf on the board listener;
   opt-in ring-free `--no-default-features --features tls-rustcrypto` =
   rustls-rustcrypto 0.1.0-pre.0, self-described "DO NOT USE THIS IN
   PRODUCTION", + vendored `third_party/sqlx-core`, kept ring-free by
@@ -2645,10 +2702,16 @@ or link for a host target**, so testing is split into three layers:
                                  # numeric-comparison pairing typed at the console, protected
                                  # read, notification, Python module, forget, audit rows; no
                                  # radio; not in test-qemu-ci (`make test-bt-host` = the crate)
-   make test-mdm                 # signed management profile (nxmdm 1): picked up by itself,
-                                 # startup app + command + report, refusals (tampered, other
-                                 # device, older seq, unknown verb, agent, kernel-only files),
-                                 # no command twice, reboot command; lab key, not in test-qemu-ci
+   make test-mdm                 # signed management profile (nxmdm 2): picked up by itself,
+                                 # command results, refusals (config key, other device, run out,
+                                 # no clock, agent), a restart waits for a person or an idle
+                                 # device, a key stops it, next key; lab keys, not in test-qemu-ci
+   make test-mdm-lock            # lock by a management profile: what the console still takes,
+                                 # refused lines in no log, restart, Admin unlock, damaged
+                                 # state, lifted by a profile over SSH; not in test-qemu-ci
+   make test-mdm-sync            # LOCAL (Docker): management check-in vs the real certsvc: fetched and
+                                 # applied, report stored, changed at the service = refused by the
+                                 # device, lock under an open app, lifted after a restart; not in CI
    make test-app-new             # app project from the editor's New App command
                                  # (tools/vscode-nexusai/src/app.js: GUI template at the
                                  # kernel defaults in assets/gui_templates/defaults.json,
@@ -2775,7 +2838,7 @@ or link for a host target**, so testing is split into three layers:
 
 Fuzzing: `cd fuzz && cargo fuzz run dicom_parser` (also `fhir_parser`,
 `hl7_parser`, `webhook_url`, `safety_link_frame`, `safety_core_events`,
-`cert_bundle`, `x509_cert_info`, `font_pack`, `dicom_file`; from `fuzz/`
+`cert_bundle`, `x509_cert_info`, `font_pack`, `dicom_file`, `mdm_profile`; from `fuzz/`
 pass `--target host-tuple` to plain `cargo check`); runs nightly in CI (`fuzz-nightly.yml`).
 
 ## Lint, format, and CI gates

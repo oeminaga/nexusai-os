@@ -46,6 +46,10 @@ pub fn audio_record_start() -> bool {
 pub fn audio_record_stop() -> bool {
     codec::audio_record_stop()
 }
+/// Is the microphone open?
+pub fn audio_recording() -> bool {
+    codec::audio_recording()
+}
 /// Bytes of 16-bit LE PCM read into `buf` (channel count as initialised).
 pub fn audio_read_bytes(buf: &mut [u8]) -> usize {
     #[cfg(feature = "codec-es8388")]

@@ -62,6 +62,7 @@
 #include "hl7_py_src.h"
 #include "records_py_src.h"
 #include "results_py_src.h"
+#include "app_py_src.h"
 #include "mllp_py_src.h"
 #include "medchan_py_src.h"
 #include "bluetooth_py_src.h"
@@ -1051,6 +1052,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD("medchan",                medchan_py_src),
     VMOD("records",                records_py_src),
     VMOD("results",                results_py_src),
+    VMOD_FS_FIRST("app",           app_py_src),
     VMOD("bluetooth",              bluetooth_py_src),
     VMOD("ieee11073",              ieee11073_py_src),
     VMOD("dicom",                  dicom_py_src),
@@ -1091,7 +1093,9 @@ static const vmod_entry_t *vmod_select(const char *base, const char *path) {
     const vmod_entry_t *vm = vmod_lookup(base);
     if (vm == NULL || !vm->fs_first) return vm;
     // A signed app gets the OS module: its rights are used through it.
-    if (app_is_own()) return vm;
+    // `app` (2026-12-25) gives no rights and is a name apps signed before it
+    // use for a file of their own: that file goes first there too.
+    if (app_is_own() && strcmp(base, "app") != 0) return vm;
     char file[256], resolved[256];
     size_t n = strlen(path);
     bool has_ext = n > 3 && strcmp(path + n - 3, ".py") == 0;
@@ -8862,6 +8866,48 @@ const mp_obj_module_t mp_module_medchan = {
     .globals = (mp_obj_dict_t *)&medchan_module_globals,
 };
 MP_REGISTER_MODULE(MP_QSTR__medchan, mp_module_medchan);
+
+// ─── _app native module (2026-12-25) ───────────────────────────────────────
+//
+// Saved state and sign of life for app.py: call(op, data) -> bytes.  Every
+// rule is in kernel/app_state.rs.
+extern int nexusai_app_call(unsigned int op, const unsigned char *data,
+    unsigned int data_len, unsigned char **out_ptr, unsigned int *out_len);
+
+static mp_obj_t app_call(mp_obj_t op_obj, mp_obj_t data_obj) {
+    mp_buffer_info_t data;
+    mp_get_buffer_raise(data_obj, &data, MP_BUFFER_READ);
+    unsigned char *out = NULL;
+    unsigned int out_len = 0;
+    int rc = nexusai_app_call((unsigned int)mp_obj_get_int(op_obj),
+        data.buf, (unsigned int)data.len, &out, &out_len);
+    if (rc != 0) mp_raise_OSError(-rc);
+    // The kernel buffer goes back also when bytes() raises.
+    nlr_buf_t nlr;
+    mp_obj_t result = mp_const_none;
+    if (nlr_push(&nlr) == 0) {
+        result = mp_obj_new_bytes(out, out_len);
+        nlr_pop();
+        nexusai_fhir_free_buffer(out, out_len);
+    } else {
+        nexusai_fhir_free_buffer(out, out_len);
+        nlr_jump(nlr.ret_val);
+    }
+    return result;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(app_call_obj, app_call);
+
+static const mp_rom_map_elem_t app_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__app) },
+    { MP_ROM_QSTR(MP_QSTR_call), MP_ROM_PTR(&app_call_obj) },
+};
+MP_DEFINE_CONST_DICT(app_module_globals, app_module_globals_table);
+
+const mp_obj_module_t mp_module_app = {
+    .base = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&app_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__app, mp_module_app);
 
 // ─── _bt native module (2026-12-19) ────────────────────────────────────────
 //

@@ -83,20 +83,20 @@ exceptions = [
   # clean-room crate (third_party/sync_wrapper, GPL-2.0-only, publish = false,
   # so [licenses.private] skips it) through [patch.crates-io].
   #
-  # ring: the DEFAULT TLS provider (src/tls.rs, feature `tls-ring`) under
+  # aws-lc-rs / aws-lc-sys: the DEFAULT TLS provider since 2026-12-25
+  # (src/tls.rs, feature `tls-aws-lc`; ring before) under
   # the OWNER DECISION of 2026-11-28: certsvc is HOSTED ONLY.  GPL-2.0's
   # conditions attach to distribution (s.1-3), not to running a server; a
-  # build that links ring must never leave NexusAI's own infrastructure.
-  # The repository's source contains none of ring's code (cargo fetches it).
-  # ring also comes in through rcgen 0.13, a DEV-dependency (test PKI; not
-  # linked into the service binary or the image).
+  # build that links aws-lc must never leave NexusAI's own infrastructure.
+  # The repository's source contains none of aws-lc's code (cargo fetches it).
+  # rcgen 0.13, a DEV-dependency (test PKI), uses the same crate.
   # For when certsvc must be SHIPPED, the ring-free build exists:
   # `--no-default-features --features tls-rustcrypto` (rustls-rustcrypto,
   # vendored provider-less sqlx-core, x509-parser without `verify`).  This
   # file runs all-features = true and cannot tell the builds apart, so
   # scripts/ring-free-check.sh (CI job `certsvc`, ci-local) asserts that
-  # `cargo tree -i ring -e normal` is empty for that build.
-  { crate = "ring", allow = ["Apache-2.0"] },            # 0.17.14, "Apache-2.0 AND ISC" (ISC already allowed)
+  # neither ring nor aws-lc is in that build's normal graph.
+  { crate = "aws-lc-sys", allow = ["Apache-2.0"] },
   # Not part of the GPL problem: CDLA-Permissive-2.0 is a permissive DATA
   # licence (the Mozilla CA root list as Rust constants); no copyleft or
   # patent clause that conflicts with GPL-2.0.  Owner decision 2026-11-28.

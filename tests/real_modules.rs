@@ -208,6 +208,11 @@ pub mod kernel_hybrid_sig;
 mod kernel_identity_material;
 #[path = "../src/kernel/pqc_sig.rs"]
 pub mod kernel_pqc_sig;
+// Signed configuration files and their key roles (2026-12-25).
+#[path = "../src/kernel/signed_conf.rs"]
+mod kernel_signed_conf;
+#[path = "../src/kernel/signed_conf_format.rs"]
+pub mod kernel_signed_conf_format;
 // Signed capability manifests (UCF SBX-001), 2026-12-24: the inline tests had
 // never run.  Mounted beside the real capability registry they install into.
 #[path = "."]
@@ -222,7 +227,7 @@ mod kernel_sandbox_host {
 mod kernel {
     pub use super::{
         kernel_crypto_policy as crypto_policy, kernel_hybrid_sig as hybrid_sig,
-        kernel_pqc_sig as pqc_sig,
+        kernel_pqc_sig as pqc_sig, kernel_signed_conf_format as signed_conf_format,
     };
     pub mod audit {
         pub use super::super::kernel_audit::*;
@@ -1228,6 +1233,89 @@ mod rng_health_audit_tests {
             row.data_hash, 2,
             "data_hash carries HealthState::Tripped (2)"
         );
+    }
+}
+
+mod management_key_tests {
+    use crate::kernel::security::{self, KeyAlgorithm, KeyRole};
+    use crate::kernel::{fs, hybrid_sig, pqc_sig, signed_conf_format as fmt};
+    use crate::kernel_signed_conf::load_verified_with_cap_policy;
+
+    const PATH: &str = "/var/nxmdm/incoming/profile.conf";
+    const CURRENT: [u8; 32] = [0x51; 32];
+    const NEXT: [u8; 32] = [0x52; 32];
+    const CONFIG: [u8; 32] = [0x53; 32];
+
+    fn provision(role: KeyRole, ed_slot: u32, pq_slot: u32, seed: &[u8; 32]) {
+        let ed = ed25519_dalek::SigningKey::from_bytes(seed).verifying_key();
+        security::provision_trusted_key(role, ed_slot, KeyAlgorithm::Ed25519, &ed.to_bytes())
+            .unwrap();
+        security::provision_pq_anchor(
+            role,
+            pq_slot,
+            KeyAlgorithm::MlDsa65,
+            &pqc_sig::public_mldsa65(seed),
+        )
+        .unwrap();
+    }
+
+    fn load(role: KeyRole, tag: u8, n: u64, ed: &[u8; 32], pq: &[u8; 32]) -> bool {
+        let body = b"nxmdm 2";
+        let prefix = fmt::build_signed_prefix_hybrid(body, PATH, tag, n);
+        let mut sig = prefix.to_vec();
+        sig.extend_from_slice(&hybrid_sig::sign_hybrid(ed, pq, &prefix));
+        fs::put(PATH, body);
+        fs::put(&format!("{PATH}.sig"), &sig);
+        load_verified_with_cap_policy(PATH, role, 4096, false).is_ok()
+    }
+
+    /// A site's current key, or its next one, and nothing in between.
+    #[test]
+    fn a_profile_needs_one_whole_management_key_pair() {
+        let _fs = fs::serial();
+        // The sandbox tests keep their key in the same registry.
+        let _keys = crate::kernel_sandbox_host::manifest::reset_for_tests();
+        fs::reset();
+        security::__test_reset_registry();
+        let role = KeyRole::ManagementVerify;
+        let tag = role as u8;
+        assert_eq!(KeyRole::ManagementVerifyNext.signature_tag(), tag);
+        provision(
+            KeyRole::ConfigVerify,
+            security::SLOT_CONFIG_VERIFY,
+            security::SLOT_CONFIG_VERIFY_MLDSA65,
+            &CONFIG,
+        );
+        assert!(!load(role, tag, 1, &CONFIG, &CONFIG), "no key provisioned");
+        provision(
+            role,
+            security::SLOT_MANAGEMENT_VERIFY,
+            security::SLOT_MANAGEMENT_VERIFY_MLDSA65,
+            &CURRENT,
+        );
+        assert!(load(role, tag, 1, &CURRENT, &CURRENT));
+        assert!(!load(role, tag, 2, &NEXT, &NEXT), "no next key provisioned");
+        provision(
+            KeyRole::ManagementVerifyNext,
+            security::SLOT_MANAGEMENT_VERIFY_NEXT,
+            security::SLOT_MANAGEMENT_VERIFY_NEXT_MLDSA65,
+            &NEXT,
+        );
+        assert!(load(role, tag, 2, &NEXT, &NEXT));
+        assert!(load(role, tag, 3, &CURRENT, &CURRENT));
+        assert!(!load(role, tag, 4, &CURRENT, &NEXT), "a mix of two pairs");
+        assert!(!load(role, tag, 4, &NEXT, &CURRENT), "a mix of two pairs");
+        // The floor holds across both pairs.
+        assert!(!load(role, tag, 2, &NEXT, &NEXT), "an older counter");
+        // Neither key does the other's work.
+        let config = KeyRole::ConfigVerify;
+        assert!(load(config, config as u8, 4, &CONFIG, &CONFIG));
+        assert!(!load(role, tag, 5, &CONFIG, &CONFIG));
+        assert!(!load(role, config as u8, 5, &CONFIG, &CONFIG));
+        assert!(!load(config, config as u8, 5, &CURRENT, &CURRENT));
+        assert!(!load(role, config as u8, 5, &CURRENT, &CURRENT));
+        security::__test_reset_registry();
+        fs::reset();
     }
 }
 

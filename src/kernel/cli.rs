@@ -34471,7 +34471,12 @@ fn handle_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mu
                 return;
             }
         };
-        if let Ok(script) = core::str::from_utf8(&content[..len]) {
+        // An app that keeps a state: these bytes, not the ones its digest was
+        // made from a moment ago, are what runs (2026-12-26).
+        if !kernel::app_state::code_allowed(path, &content[..len]) {
+            kernel::python::mark_last_script_failed();
+            uart.write_line("app: refused - main.py changed while the app was starting");
+        } else if let Ok(script) = core::str::from_utf8(&content[..len]) {
             kernel::python::execute_script(script, state.get_python_env(), uart);
         } else {
             kernel::python::mark_last_script_failed();
@@ -63943,55 +63948,292 @@ fn handle_ping_command(args: &[u8], uart: &mut drivers::uart::Uart) {
 /// management profile again.
 static CLI_MDM_NEXT_CHECK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// Run what a verified management profile asked for.  Commands run here, at
-/// the console's idle point and in file order - never from the pump, never
-/// under a foreground app.
+/// Say what the management service decided and run what it started.  Commands
+/// run here, at the console's idle point and in file order - never from the
+/// pump, never under a foreground app.  True = something was printed.
 fn mdm_run(
     outcome: kernel::mdm_svc::Outcome,
     uart: &mut drivers::uart::Uart,
     state: &mut CliState,
+    by_person: bool,
 ) -> bool {
-    use kernel::mdm_doc::Action;
+    use kernel::mdm_svc::Outcome;
+    use nxmdm::{Action, Status};
     match outcome {
-        kernel::mdm_svc::Outcome::Nothing => false,
-        kernel::mdm_svc::Outcome::Refused(r) => {
-            uart.write_line("");
-            uart.write_line(&alloc::format!("mdm: profile refused ({})", r.code()));
-            true
-        }
-        kernel::mdm_svc::Outcome::Applied { seq, commands } => {
+        Outcome::Nothing => return false,
+        Outcome::Refused(r) => {
             uart.write_line("");
             uart.write_line(&alloc::format!(
-                "mdm: profile seq {seq} applied, {} command(s)",
-                commands.len()
+                "mdm: profile refused ({} {})",
+                r.code(),
+                r.word()
             ));
-            for c in commands {
-                match c.action {
-                    Action::RunApp(app) => {
-                        kernel::mdm_svc::audit_command(c.id, "run-app");
-                        uart.write_line(&alloc::format!("mdm: command {} run-app {app}", c.id));
-                        let cmd = build_prefixed_command(b"app run", app.as_bytes());
-                        execute_command(&cmd, uart, state);
-                    }
-                    Action::Reboot => {
-                        kernel::mdm_svc::audit_command(c.id, "reboot");
-                        let secs = kernel::mdm_doc::REBOOT_DELAY_S;
-                        uart.write_line(&alloc::format!(
-                            "mdm: command {} reboot in {secs} s",
-                            c.id
-                        ));
-                        let freq = crate::arch::aarch64::counter_frequency_hz();
-                        crate::kernel::power::schedule_reboot(secs.saturating_mul(freq));
-                    }
-                }
-            }
-            true
         }
+        Outcome::Applied { seq, commands } => {
+            uart.write_line("");
+            uart.write_line(&alloc::format!(
+                "mdm: profile seq {seq} applied, {commands} command(s)"
+            ));
+            kernel::lock_screen::refresh();
+        }
+        Outcome::NeedsPerson { id, why } => {
+            uart.write_line("");
+            uart.write_line(&alloc::format!(
+                "mdm: command {id} reboot waits ({why}): when it is safe, type `mdm reboot` here"
+            ));
+        }
+        Outcome::Locked(c) => {
+            uart.write_line("");
+            uart.write_line(&alloc::format!(
+                "mdm: command {} {} not run: the device is locked",
+                c.id,
+                c.action.text()
+            ));
+        }
+        Outcome::Start(c) => match &c.action {
+            Action::RunApp(app) if kernel::mdm_svc::other_code(app) => {
+                uart.write_line("");
+                uart.write_line(&alloc::format!(
+                    "mdm: command {} run-app {app} not run: its code is not the code the profile names",
+                    c.id
+                ));
+                kernel::mdm_svc::finish(&c, Status::Failed);
+            }
+            Action::RunApp(app) => {
+                uart.write_line("");
+                uart.write_line(&alloc::format!("mdm: command {} run-app {app}", c.id));
+                let cmd = build_prefixed_command(b"app run", app.as_bytes());
+                // Failed until a run ended well: an app that is missing or
+                // refused never gets as far as clearing this.
+                kernel::python::mark_last_script_failed();
+                execute_command(&cmd, uart, state);
+                let status = if kernel::python::last_script_failed() {
+                    Status::Failed
+                } else {
+                    Status::Done
+                };
+                kernel::mdm_svc::finish(&c, status);
+            }
+            Action::Reboot => mdm_reboot(&c, uart, state, by_person),
+        },
+    }
+    true
+}
+
+/// The notice before a management restart.  Any key stops it, and so does
+/// anything that begins to use the device while nobody agreed.
+fn mdm_reboot(
+    c: &nxmdm::Command,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+    by_person: bool,
+) {
+    let secs = nxmdm::profile::REBOOT_DELAY_S;
+    uart.write_line("");
+    uart.write_line(&alloc::format!(
+        "mdm: command {} reboot in {secs} s - press any key to stop it",
+        c.id
+    ));
+    // The Enter that was typed is not a key against the restart.
+    while uart.read_byte_nonblocking().is_some() {}
+    while drivers::virtio_input::pop_key_event().is_some() {}
+    let timer = drivers::timer::Timer::new();
+    let deadline = timer
+        .ticks()
+        .saturating_add(timeout_interval_ticks(&timer, secs * 1000));
+    let mut stopped = None;
+    while stopped.is_none() && timer.ticks() < deadline {
+        kernel::svc::service_pump(kernel::svc::PumpOrigin::MainLoop);
+        drivers::virtio_input::poll_all_foreground_gui();
+        if uart.read_byte_nonblocking().is_some()
+            || drivers::virtio_input::pop_key_event().is_some_and(|k| k.pressed)
+        {
+            while uart.read_byte_nonblocking().is_some() {}
+            kernel::screensaver::record_activity();
+            stopped = Some("by a key");
+        } else if !by_person
+            && nxmdm::idle::clearly_idle(&kernel::mdm_svc::in_use(Some(mdm_foreground(state))))
+                .is_err()
+        {
+            stopped = Some("the device is in use");
+        }
+        timer.delay_ms(20);
+    }
+    if let Some(why) = stopped {
+        uart.write_line(&alloc::format!("mdm: restart stopped: {why}"));
+        kernel::mdm_svc::finish(c, nxmdm::Status::NeedsPerson);
+        return;
+    }
+    uart.write_line("mdm: restarting");
+    crate::kernel::power::schedule_reboot(0);
+}
+
+/// Is there more at the console than the bare prompt?
+fn mdm_foreground(state: &CliState) -> bool {
+    state.len != 0
+        || state.deferred_len != 0
+        || !matches!(state.mode, CliMode::Normal)
+        || state.held_ask.is_some()
+        || state.world_pending.is_some()
+        || state.spell_pending.is_some()
+        || state.gui_unclear_pending.is_some()
+        || state.sensor_wizard.active()
+        || !matches!(state.guided_agent.kind, GuidedToolKind::None)
+        || kernel::python::background_app_active()
+        || kernel::python::foreground_gui_session_active()
+        || kernel::python::interpreter_busy()
+        // Also in the seconds between two runs of it.
+        || STARTUP_KEPT.load(AtomicOrdering::Acquire)
+}
+
+/// The device's own console, locked by the management (2026-12-25).  SSH is
+/// never locked: an administrator repairs the device through it.
+fn console_locked(state: &CliState) -> bool {
+    state.local_console && kernel::mdm_svc::locked()
+}
+
+const LOCKED_HINT: &str =
+    "locked by management - here: mdm status, mdm reboot, mdm unlock --by <user> <password> <code>, startup run";
+
+/// The lock has just come, by a profile, over SSH or from before a restart:
+/// say so once and close what would take the next line as its answer.
+fn lock_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+    let locked = kernel::mdm_svc::locked();
+    if CLOSED.swap(locked, AtomicOrdering::AcqRel) == locked || !locked {
+        return;
+    }
+    close_dialogues(uart, state);
+    #[cfg(feature = "medical-remote")]
+    kernel::med_agent_svc::close();
+    // One that waits for the idle prompt would hold up a background app.
+    #[cfg(feature = "usb-mtp")]
+    cancel_usb_share_window();
+    state.clear_active_line();
+    uart.write_line("");
+    uart.write_line(LOCKED_HINT);
+}
+
+/// Drop every dialogue, held question and open Python prompt.
+fn close_dialogues(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    state.mode = CliMode::Normal;
+    state.repl_block.fill(0);
+    state.repl_block_len = 0;
+    state.held_ask = None;
+    state.spell_pending = None;
+    state.gui_unclear_pending = None;
+    state.signin_announce = false;
+    state.guided_agent.clear();
+    state.sensor_wizard = kernel::sensor_wizard::Wizard::default();
+    if let Some(pending) = state.world_pending.take() {
+        record_held_plan_answer(kernel::world_state::Decision::Cancel, &pending.manifest);
+        uart.write_line("world: held plan cancelled");
     }
 }
 
-/// Idle-prompt hook: every few seconds, see whether a profile was delivered.
-fn mdm_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> bool {
+/// A line typed at a locked device.  It never reaches `execute_command`: no
+/// correction, pipe, dialogue or chat route sees it, nor does history.
+fn locked_line(uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    use nxmdm::lock::Typed;
+    let line = zeroize::Zeroizing::new(state.line[..state.len].to_vec());
+    state.clear_active_line();
+    if trim_spaces(&line).is_empty() {
+        return;
+    }
+    close_dialogues(uart, state);
+    let _busy = CliBusyGuard::enter();
+    let typed = core::str::from_utf8(&line).map_or(Typed::Refused, nxmdm::lock::typed);
+    let verb: &[u8] = match typed {
+        Typed::Status => b"status",
+        Typed::Reboot => b"reboot",
+        Typed::Unlock => split_once_space(trim_spaces(&line)).1,
+        Typed::StartApp => b"run",
+        Typed::Help | Typed::Refused => b"",
+    };
+    // One row per typed line, as for any other, without a word of it.
+    kernel::audit::flush_if_pressured();
+    kernel::audit::audit_log(
+        state.audit_principal,
+        kernel::audit::AuditAction::ConsoleCommand,
+        kernel::audit::resources::CONSOLE,
+        if typed == Typed::Refused {
+            kernel::audit::AuditResult::Denied
+        } else {
+            kernel::audit::AuditResult::Success
+        },
+        0,
+    );
+    if verb.is_empty() {
+        uart.write_line(LOCKED_HINT);
+    } else if typed == Typed::StartApp {
+        startup_run(uart, state);
+    } else {
+        handle_mdm_command(verb, uart, state);
+    }
+}
+
+/// `mdm unlock` and `mdm reset <seq> <last command id>`: an Admin, here.
+fn mdm_admin_verb(args: &[u8], uart: &mut drivers::uart::Uart, local_console: bool) {
+    const USAGE: &str = "mdm: usage mdm unlock --by <user> <password> <code> | mdm reset <seq> <last-command> --by ...";
+    use kernel::mdm_svc;
+    let toks: alloc::vec::Vec<&str> = core::str::from_utf8(args)
+        .unwrap_or("")
+        .split_ascii_whitespace()
+        .collect();
+    let (toks, by) = kernel::user_cli::split_by(&toks);
+    let numbers = match toks {
+        ["unlock"] => None,
+        ["reset", seq, last] => match (seq.parse::<u64>(), last.parse::<u32>()) {
+            (Ok(seq), Ok(last)) => Some((seq, last)),
+            _ => return uart.write_line(USAGE),
+        },
+        _ => return uart.write_line(USAGE),
+    };
+    if !local_console {
+        uart.write_line("mdm: denied: only at the device's own console; send a profile instead");
+        mdm_svc::audit_denied(u32::MAX, "remote");
+        mark_command_failed();
+        return;
+    }
+    let admin = match kernel::user_cli::admin_sign_in(by) {
+        Ok(user) => user,
+        Err(e) => {
+            uart.write_line(match e {
+                kernel::user_store::UserError::ClockUnset => {
+                    "mdm: denied: the clock is not set, so the code cannot be checked; set it over SSH or connect the network"
+                }
+                kernel::user_store::UserError::Locked => {
+                    "mdm: denied: too many wrong attempts for this user, try again in 5 minutes"
+                }
+                _ => "mdm: denied: sign in with --by <admin> <password> <code>",
+            });
+            mdm_svc::audit_denied(u32::MAX, "sign-in");
+            mark_command_failed();
+            return;
+        }
+    };
+    match numbers {
+        None => match mdm_svc::unlock(admin.id) {
+            Ok(true) => uart.write_line("mdm: unlocked; a newer profile can lock the device again"),
+            Ok(false) => uart.write_line(
+                "mdm: unlocked, but NOT saved: after a restart the device may be locked again",
+            ),
+            Err(()) => uart.write_line("mdm: the device is not locked"),
+        },
+        Some((seq, last)) => match mdm_svc::start_over(admin.id, seq, last) {
+            Ok(()) => uart.write_line(&alloc::format!(
+                "mdm: new state: only a profile above seq {seq} is taken, and commands above {last}"
+            )),
+            Err(why) => uart.write_line(&alloc::format!("mdm: {why}")),
+        },
+    }
+}
+
+/// Idle-prompt hook: every few seconds, see whether a profile was delivered
+/// and whether a command may start.  `asked`: a question waits for an answer,
+/// also one that is put aside for the length of this call.
+fn mdm_tick(uart: &mut drivers::uart::Uart, state: &mut CliState, asked: bool) -> bool {
+    static LINE_SINCE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
     let now = crate::arch::aarch64::counter_value();
     if now < CLI_MDM_NEXT_CHECK.load(AtomicOrdering::Acquire) {
         return false;
@@ -64001,45 +64243,98 @@ fn mdm_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> bool {
         now.saturating_add(freq.saturating_mul(5)),
         AtomicOrdering::Release,
     );
-    mdm_run(kernel::mdm_svc::check(false), uart, state)
+    // Never on top of a line somebody is typing; one that is left there, or
+    // kept there for minutes, does not keep a profile and with it a lock away.
+    if state.len == 0 {
+        LINE_SINCE.store(0, AtomicOrdering::Release);
+    } else {
+        let since = match LINE_SINCE.load(AtomicOrdering::Acquire) {
+            0 => {
+                LINE_SINCE.store(now, AtomicOrdering::Release);
+                now
+            }
+            t => t,
+        };
+        let open_s = now.saturating_sub(since) / freq.max(1);
+        if open_s < 180 && kernel::mdm_svc::input_quiet_s() < 60 {
+            return false;
+        }
+    }
+    let said = mdm_run(kernel::mdm_svc::check(false), uart, state, false);
+    let foreground = asked || mdm_foreground(state);
+    let next = kernel::mdm_svc::step(|| kernel::mdm_svc::in_use(Some(foreground)));
+    mdm_run(next, uart, state, false) || said
 }
 
-/// `mdm status|report|apply` (2026-12-13, `kernel::mdm_svc`).
+/// `mdm status|report|sync|apply|reboot|unlock|reset` (2026-12-13, `kernel::mdm_svc`).
 fn handle_mdm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
-    match trim_spaces(args) {
+    let verb = trim_spaces(args);
+    // The signature decides what is applied; the agent may read, and not
+    // choose WHEN a profile or a restart takes effect.
+    if !matches!(verb, b"" | b"status") && kernel::python::script_origin_is_agent() {
+        uart.write_line("mdm: denied: an agent may read `mdm status` and nothing else");
+        mark_command_failed();
+        return;
+    }
+    match verb {
         b"" | b"status" => {
             uart.write_line(&alloc::format!(
                 "mdm: device {}  profile {}",
                 kernel::mdm_svc::device_id(),
                 kernel::mdm_svc::PROFILE_PATH
             ));
-            for line in kernel::mdm_svc::report_text().lines() {
+            for line in kernel::mdm_svc::status_text().lines() {
                 uart.write_line(line);
             }
+            if let Some(note) = kernel::mdm_svc::state_note() {
+                uart.write_line(note);
+            }
+            #[cfg(feature = "cert-bundle")]
+            uart.write_line(&kernel::mdm_sync::status_line());
+        }
+        #[cfg(feature = "cert-bundle")]
+        b"sync" => {
+            if !state.local_console {
+                uart.write_line("mdm: denied: a check-in is started at the device's own console");
+                mark_command_failed();
+                return;
+            }
+            kernel::mdm_sync::now(uart, &mut |uart| {
+                let _ = mdm_run(kernel::mdm_svc::check(true), uart, state, false);
+            });
         }
         b"report" => {
-            let ok = kernel::mdm_svc::write_report();
-            for line in kernel::mdm_svc::report_text().lines() {
+            for line in kernel::mdm_svc::status_text().lines() {
                 uart.write_line(line);
             }
-            uart.write_line(if ok {
+            uart.write_line(if kernel::mdm_svc::write_report() {
                 "mdm: report written to /var/nxmdm/report.txt"
             } else {
                 "mdm: report NOT written"
             });
         }
+        // Its commands follow at the idle prompt.
         b"apply" => {
-            // The signature decides what is applied; the agent still may
-            // not choose WHEN a profile's commands (a reboot) run.
-            if kernel::python::script_origin_is_agent() {
-                uart.write_line("mdm: denied: a profile is applied by the operator or by itself, never by an agent");
-                return;
-            }
-            if !mdm_run(kernel::mdm_svc::check(true), uart, state) {
-                uart.write_line("mdm: no profile delivered (push profile.conf and profile.conf.sig to /var/nxmdm/incoming)");
+            if !mdm_run(kernel::mdm_svc::check(true), uart, state, false) {
+                uart.write_line("mdm: no new profile (push profile.conf and profile.conf.sig to /var/nxmdm/incoming)");
             }
         }
-        _ => uart.write_line("mdm: usage mdm status | report | apply"),
+        // No sign-in: whoever is at this console can already type `reboot`.
+        b"reboot" => {
+            if !state.local_console {
+                uart.write_line(
+                    "mdm: denied: a waiting restart is confirmed at the device's own console",
+                );
+                mark_command_failed();
+            } else if !mdm_run(kernel::mdm_svc::person_agrees(), uart, state, true) {
+                uart.write_line("mdm: no restart is waiting");
+            }
+        }
+        _ if matches!(split_once_space(verb).0, b"unlock" | b"reset") => {
+            mdm_admin_verb(verb, uart, state.local_console);
+        }
+        _ => uart
+            .write_line("mdm: usage mdm status | report | sync | apply | reboot | unlock | reset"),
     }
 }
 
@@ -64051,15 +64346,48 @@ static CLI_STARTUP_APP_PENDING: AtomicBool = AtomicBool::new(true);
 /// the operator had typed `app run <name>` (operator origin, the same
 /// gates).  A cancel window comes first: any key on the UART or the
 /// keyboard skips the launch, so an app that misbehaves can never lock the
-/// device out.  The app is not restarted when it ends.  Returns true when
+/// device out.  The app is not restarted when it ends, unless it is to be
+/// kept (`startup_keep_tick`) or somebody types `startup run`.  Returns true when
 /// something ran (the caller reprints the prompt state).
 fn startup_app_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> bool {
-    if !CLI_STARTUP_APP_PENDING.swap(false, AtomicOrdering::AcqRel) {
-        return false;
+    let boot = CLI_STARTUP_APP_PENDING.swap(false, AtomicOrdering::AcqRel);
+    let now = crate::arch::aarch64::counter_value();
+    STARTUP_NEXT_LOOK.store(
+        now.saturating_add(crate::arch::aarch64::counter_frequency_hz()),
+        AtomicOrdering::Release,
+    );
+    let choice = kernel::startup_cli::effective_app();
+    let (mut again, mut hold) = (false, false);
+    if let Some((name, keep)) = &choice {
+        use kernel::startup_conf::End;
+        let (rules, no_saver) = startup_rules(name, *keep);
+        let mut ran = STARTUP_RAN.lock();
+        if boot && rules.on_exit {
+            // It is to run whatever happens: a stray key at boot must not keep
+            // it away, so it starts like after an end.
+            *ran = Some((name.clone(), End::Exit));
+        }
+        again = *keep
+            || ran
+                .as_ref()
+                .is_some_and(|(n, end)| n == name && rules.after(*end));
+        hold = again && no_saver;
     }
-    let Some(name) = kernel::startup_cli::effective_app() else {
+    kernel::app_state::hold_screen(hold);
+    let keep = again;
+    STARTUP_KEPT.store(keep, AtomicOrdering::Release);
+    let asked = STARTUP_RUN_NOW.swap(false, AtomicOrdering::AcqRel);
+    let Some((name, _)) = choice.filter(|_| boot || asked || keep) else {
+        STARTUP_NEXT_AT.store(0, AtomicOrdering::Release);
         return false;
     };
+    if asked {
+        launch_startup_app(&name, uart, state);
+        return true;
+    }
+    if keep {
+        return startup_keep_tick(&name, now, uart, state);
+    }
     if !kernel::startup_cli::app_exists(&name) {
         uart.write_line(&alloc::format!(
             "startup: app {name} is not installed, nothing runs (`startup status`)"
@@ -64069,8 +64397,12 @@ fn startup_app_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> boo
     let secs = kernel::startup_conf::CANCEL_WINDOW_S;
     // The prompt is already on this line.
     uart.write_line("");
+    // On a locked device a stray key must not keep a monitor from coming back:
+    // nobody there could start it again.
+    let locked = console_locked(state);
     uart.write_line(&alloc::format!(
-        "startup: running app {name} in {secs} s - press any key to cancel"
+        "startup: running app {name} in {secs} s - press {} to cancel",
+        if locked { "Ctrl-C" } else { "any key" }
     ));
     while uart.read_byte_nonblocking().is_some() {}
     let timer = drivers::timer::Timer::new();
@@ -64080,9 +64412,14 @@ fn startup_app_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> boo
     while timer.ticks() < deadline {
         kernel::svc::service_pump(kernel::svc::PumpOrigin::MainLoop);
         drivers::virtio_input::poll_all_foreground_gui();
-        if uart.read_byte_nonblocking().is_some()
-            || drivers::virtio_input::pop_key_event().is_some_and(|k| k.pressed)
-        {
+        let cancelled = if locked {
+            let (mut buf, mut len, mut pos) = ([0u8; 4], 0, 0);
+            next_console_input_byte(uart, &mut buf, &mut len, &mut pos) == Some(0x03)
+        } else {
+            uart.read_byte_nonblocking().is_some()
+                || drivers::virtio_input::pop_key_event().is_some_and(|k| k.pressed)
+        };
+        if cancelled {
             while uart.read_byte_nonblocking().is_some() {}
             uart.write_line("startup: cancelled by a key");
             kernel::startup_cli::audit_launch(kernel::audit::AuditResult::Denied, "cancelled");
@@ -64090,13 +64427,204 @@ fn startup_app_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> boo
         }
         timer.delay_ms(20);
     }
+    launch_startup_app(&name, uart, state);
+    true
+}
+
+/// `startup run` was typed; the idle prompt does it.
+static STARTUP_RUN_NOW: AtomicBool = AtomicBool::new(false);
+/// The startup app is one to keep running.
+static STARTUP_KEPT: AtomicBool = AtomicBool::new(false);
+/// Ctrl-C at the prompt while a kept app was about to start.
+static STARTUP_HELD: AtomicBool = AtomicBool::new(false);
+/// Counter values: next look at the setting, next start of a kept app (0 =
+/// none planned), last start.
+static STARTUP_NEXT_LOOK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static STARTUP_NEXT_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static STARTUP_LAST_START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Runs in a row that ended early.
+static STARTUP_SHORT_RUNS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn startup_tick_due() -> bool {
+    CLI_STARTUP_APP_PENDING.load(AtomicOrdering::Acquire)
+        || STARTUP_RUN_NOW.load(AtomicOrdering::Acquire)
+        || crate::arch::aarch64::counter_value() >= STARTUP_NEXT_LOOK.load(AtomicOrdering::Acquire)
+}
+
+/// The device itself starts an app right now.
+static STARTUP_LAUNCHING: AtomicBool = AtomicBool::new(false);
+/// The startup app that ran last in this boot, and how it ended.
+static STARTUP_RAN: spin::Mutex<Option<(alloc::string::String, kernel::startup_conf::End)>> =
+    spin::Mutex::new(None);
+/// A start was refused because of its code; one audit row, not one a minute.
+static STARTUP_REFUSED: AtomicBool = AtomicBool::new(false);
+
+fn startup_launching() -> bool {
+    STARTUP_LAUNCHING.load(AtomicOrdering::Acquire)
+}
+
+/// Did the run that just ended crash or hang?
+fn app_run_failed() -> bool {
+    kernel::python::last_end() != kernel::startup_conf::End::Exit
+}
+
+/// When the startup app starts again, and whether it holds the screen.
+fn startup_rules(name: &str, keep: bool) -> (kernel::startup_conf::Restart, bool) {
+    // A Wasm app has no profile yet.
+    let profile = (!kernel::startup_cli::is_wasm(name))
+        .then(|| kernel::app_state::settings(name).ok().flatten())
+        .flatten();
+    (
+        kernel::startup_conf::Restart::of(keep, profile.as_ref().map(|p| p.restart)),
+        profile.is_some_and(|p| !p.screensaver),
+    )
+}
+
+/// The management profile names the code of this app and something else lies on
+/// the device (commit review 2026-12-25: `run-app` refused it, this did not).
+fn startup_code_refused(name: &str, uart: &mut drivers::uart::Uart) -> bool {
+    if !kernel::mdm_svc::other_code(name) {
+        STARTUP_REFUSED.store(false, AtomicOrdering::Release);
+        return false;
+    }
+    if !STARTUP_REFUSED.swap(true, AtomicOrdering::AcqRel) {
+        kernel::startup_cli::audit_launch(kernel::audit::AuditResult::Denied, "other-code");
+    }
+    uart.write_line(&alloc::format!(
+        "startup: app {name} is not started: its code is not the one the management profile names"
+    ));
+    true
+}
+
+fn launch_startup_app(name: &str, uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    use kernel::startup_conf::End;
+    if startup_code_refused(name, uart) {
+        STARTUP_LAST_START.store(0, AtomicOrdering::Release);
+        *STARTUP_RAN.lock() = Some((name.into(), End::Crash));
+        let freq = crate::arch::aarch64::counter_frequency_hz();
+        STARTUP_NEXT_AT.store(
+            crate::arch::aarch64::counter_value().saturating_add(freq.saturating_mul(60)),
+            AtomicOrdering::Release,
+        );
+        return;
+    }
+    STARTUP_NEXT_AT.store(0, AtomicOrdering::Release);
+    STARTUP_HELD.store(false, AtomicOrdering::Release);
+    STARTUP_LAST_START.store(
+        crate::arch::aarch64::counter_value(),
+        AtomicOrdering::Release,
+    );
+    kernel::audit::flush_if_pressured();
     kernel::startup_cli::audit_launch(
         kernel::audit::AuditResult::Success,
         &alloc::format!("run {name}"),
     );
     let cmd = build_prefixed_command(b"app run", name.as_bytes());
+    kernel::python::clear_last_end();
+    STARTUP_LAUNCHING.store(true, AtomicOrdering::Release);
     execute_command(&cmd, uart, state);
+    STARTUP_LAUNCHING.store(false, AtomicOrdering::Release);
+    *STARTUP_RAN.lock() = Some((name.into(), kernel::python::last_end()));
+}
+
+/// A kept startup app (2026-12-25, owner: it runs whatever happens) is not
+/// running: plan its next start, or start it.  It never gives up.  The wait is
+/// spent at the idle prompt, so that SSH, a delivered profile and Ctrl-C are
+/// served between two runs of an app that keeps failing.
+fn startup_keep_tick(
+    name: &str,
+    now: u64,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) -> bool {
+    use kernel::startup_conf;
+    // It may itself go on in the background.
+    if kernel::python::background_app_active() {
+        STARTUP_NEXT_AT.store(0, AtomicOrdering::Release);
+        return false;
+    }
+    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let plan = |secs: u64| {
+        STARTUP_NEXT_AT.store(
+            now.saturating_add(freq.saturating_mul(secs)).max(1),
+            AtomicOrdering::Release,
+        );
+    };
+    let at = STARTUP_NEXT_AT.load(AtomicOrdering::Acquire);
+    if at == 0 {
+        let last = STARTUP_LAST_START.swap(0, AtomicOrdering::AcqRel);
+        let short = if last != 0 && now.saturating_sub(last) / freq < startup_conf::SHORT_RUN_S {
+            STARTUP_SHORT_RUNS
+                .load(AtomicOrdering::Acquire)
+                .saturating_add(1)
+        } else {
+            0
+        };
+        STARTUP_SHORT_RUNS.store(short, AtomicOrdering::Release);
+        let secs = startup_conf::restart_delay_s(short);
+        plan(secs);
+        // A profile that came while the app ran is looked at first.
+        CLI_MDM_NEXT_CHECK.store(0, AtomicOrdering::Release);
+        uart.write_line("");
+        uart.write_line(&alloc::format!(
+            "startup: app {name} starts in {secs} s - press Ctrl-C to hold it"
+        ));
+        return true;
+    }
+    let line_open = state.len != 0
+        || state.deferred_len != 0
+        || !matches!(state.mode, CliMode::Normal)
+        || state.held_ask.is_some()
+        || state.world_pending.is_some()
+        || state.spell_pending.is_some()
+        || state.gui_unclear_pending.is_some()
+        || !matches!(state.guided_agent.kind, GuidedToolKind::None)
+        || state.sensor_wizard.active();
+    let quiet = startup_conf::quiet_needed_s(STARTUP_HELD.load(AtomicOrdering::Acquire), line_open);
+    if now < at || (quiet != 0 && kernel::mdm_svc::input_quiet_s() < quiet) {
+        return false;
+    }
+    if !kernel::startup_cli::app_exists(name) {
+        plan(60);
+        uart.write_line("");
+        uart.write_line(&alloc::format!(
+            "startup: app {name} is not installed; next try in 60 s"
+        ));
+        return true;
+    }
+    close_dialogues(uart, state);
+    state.clear_active_line();
+    uart.write_line("");
+    uart.write_line(&alloc::format!("startup: running app {name}"));
+    launch_startup_app(name, uart, state);
     true
+}
+
+/// `startup run`: start the startup app again.  No sign-in and also on a locked
+/// device (owner, 2026-12-25): it starts the one app that was chosen for this
+/// device and nothing else.
+fn startup_run(uart: &mut drivers::uart::Uart, state: &CliState) {
+    if kernel::python::script_origin_is_agent() || !state.local_console {
+        uart.write_line("startup: denied: only a person at the device's own console starts it");
+        mark_command_failed();
+        return;
+    }
+    match kernel::startup_cli::effective_app() {
+        None => uart.write_line("startup: no startup app is set"),
+        Some((name, _)) if !kernel::startup_cli::app_exists(&name) => {
+            uart.write_line(&alloc::format!("startup: app {name} is not installed"));
+        }
+        Some(_) if kernel::python::background_app_active() => {
+            uart.write_line("startup: an app is still open");
+        }
+        Some((name, _)) if startup_code_refused(&name, uart) => {}
+        Some((name, _)) => {
+            uart.write_line(&alloc::format!("startup: running app {name}"));
+            STARTUP_RUN_NOW.store(true, AtomicOrdering::Release);
+            return;
+        }
+    }
+    mark_command_failed();
 }
 
 /// Python apps under the `app` verb (2026-12-12).  `app run <name>` with no
@@ -64109,6 +64637,11 @@ fn startup_app_tick(uart: &mut drivers::uart::Uart, state: &mut CliState) -> boo
 fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) -> bool {
     let (sub, rest) = split_once_space(trim_spaces(args));
     let rest = trim_spaces(rest);
+    if matches!(sub, b"profile" | b"state") {
+        let line = core::str::from_utf8(args).unwrap_or("");
+        kernel::app_state::handle(line, uart, state.local_console);
+        return true;
+    }
     if sub == b"list" {
         #[cfg(feature = "wasm-apps")]
         handle_app_command(args, uart);
@@ -64166,7 +64699,25 @@ fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
     match kernel::app_identity::resolve(name) {
         Ok(kernel::app_identity::Launch::Plain) => {
             let cmd = build_prefixed_command(b"python run", path.as_bytes());
+            let session = kernel::app_state::begin(name, None, startup_launching(), uart);
+            // The shared interpreter would leave the state to the next script,
+            // and an earlier script could wait for it (review 2026-12-25).
+            let own = session && kernel::app_state::keeps() && {
+                let fresh = kernel::python::fresh_for_state(name, uart);
+                if !fresh {
+                    kernel::app_state::keep_nothing();
+                }
+                fresh
+            };
+            kernel::python::clear_last_end();
             execute_command_impl(&cmd, uart, state);
+            let failed = app_run_failed();
+            if own {
+                kernel::python::wipe_after_state(name, uart);
+            }
+            if session {
+                kernel::app_state::end(failed, uart);
+            }
         }
         Ok(own) => run_signed_python_app(name, own, uart, state),
         Err(why) => {
@@ -64191,7 +64742,16 @@ fn run_signed_python_app(
         uart.write_line("app: refused - its folder scope could not be set");
         return;
     }
+    let signed = match &launch {
+        kernel::app_identity::Launch::Own(app, code, _) => Some((code, app.digest)),
+        kernel::app_identity::Launch::Plain => None,
+    };
+    let session = kernel::app_state::begin(name, signed, startup_launching(), uart);
+    kernel::python::clear_last_end();
     kernel::python::execute_app(launch, state.get_python_env(), uart);
+    if session {
+        kernel::app_state::end(app_run_failed(), uart);
+    }
     kernel::python::sandbox_enable(false);
     kernel::python::sandbox_clear_active_app_id();
     kernel::python::sandbox_reset_usage();
@@ -64491,6 +65051,10 @@ fn handle_app_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                 Outcome::Exited(code) => {
                     write_bytes(uart, b" exited ");
                     write_u64(uart, u64::from(code));
+                    // For who started it (`mdm_run`), as after a Python app.
+                    if code == 0 && report.write_failures == 0 {
+                        kernel::python::clear_last_script_status();
+                    }
                     if report.write_failures > 0 {
                         write_bytes(uart, b" (");
                         write_u64(uart, u64::from(report.write_failures));
@@ -76658,6 +77222,10 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
     } else if name == b"mdm" {
         handle_mdm_command(args, uart, state);
     } else if name == b"startup" {
+        if trim_spaces(args) == b"run" {
+            startup_run(uart, state);
+            return;
+        }
         // Changes carry `--by <admin> <password> <code>`: kept out of
         // history by should_store_history.
         kernel::startup_cli::handle(args, uart, state.local_console);
@@ -78545,6 +79113,9 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
         EscState::EscBracket => {
             let mut consumed = true;
             match byte {
+                // Not on a locked console: what was typed before is not for
+                // whoever stands there now.
+                b'A' | b'B' if console_locked(state) => state.esc_parse = EscState::Normal,
                 b'A' => {
                     state.esc_parse = EscState::Normal;
                     history_up(uart, state);
@@ -78613,6 +79184,13 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
         b'\r' | b'\n' => {
             uart.write_byte(b'\r');
             uart.write_byte(b'\n');
+            // Before a records session, history, audit text, an open question
+            // and chat see the line (2026-12-25).
+            if console_locked(state) {
+                locked_line(uart, state);
+                replay_deferred_console_input(uart, state);
+                return;
+            }
             let line_len = state.len;
 
             #[cfg(feature = "medical-remote")]
@@ -78669,6 +79247,8 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
         0x08 | 0x7f => {
             readline_backspace(uart, state);
         }
+        // Completion would list files.
+        b'\t' if console_locked(state) => {}
         b'\t' => {
             handle_tab_completion(uart, state);
         }
@@ -78701,6 +79281,14 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
             state.repl_block_len = 0;
             state.clear_active_line();
             uart.write(b"\r\nKeyboardInterrupt\r\n");
+            write_prompt(uart, state);
+        }
+        // The way to the prompt while a kept startup app is about to come back.
+        0x03 if state.local_console && STARTUP_NEXT_AT.load(AtomicOrdering::Acquire) != 0 => {
+            state.clear_active_line();
+            STARTUP_HELD.store(true, AtomicOrdering::Release);
+            uart.write(b"\r\n");
+            uart.write_line("startup: held - the app starts after 2 minutes without a key, or now with `startup run`");
             write_prompt(uart, state);
         }
         // ASCII printable, plus any UTF-8 multi-byte sequence byte (>= 0x80) so
@@ -78892,8 +79480,10 @@ fn poll_primary() {
                     Some(kernel::console_predicates::HeldAsk::PatientPart)
                 ) && !kernel::med_ask_svc::closed();
             }
+            lock_tick(&mut uart, state);
+            let asked = state.held_ask.is_some();
             let ran = !private
-                && beside_private_question(state, |state| mdm_tick(&mut uart, state));
+                && beside_private_question(state, |state| mdm_tick(&mut uart, state, asked));
             drop(busy_guard);
             if ran {
                 replay_deferred_console_input(&mut uart, state);
@@ -78901,6 +79491,8 @@ fn poll_primary() {
                 return;
             }
         }
+        // A profile of this very tick may have locked the device.
+        let locked = console_locked(state);
         // World model: `eventually` effects of the last plan whose window
         // has ended (2026-12-24).
         if !private {
@@ -78908,11 +79500,12 @@ fn poll_primary() {
                 kernel::console_log::status_note(&line);
             }
         }
-        // Startup app (2026-12-13): once per boot at the first idle prompt
-        // of the local console; same tick discipline as the launches below.
+        // Startup app (2026-12-13): at the first idle prompt of the local
+        // console, a kept one (2026-12-25) whenever it ended;
+        // same tick discipline as the launches below.
         if state.local_console
             && !private
-            && CLI_STARTUP_APP_PENDING.load(AtomicOrdering::Acquire)
+            && startup_tick_due()
         {
             let busy_guard = CliBusyGuard::enter();
             let ran = beside_private_question(state, |state| startup_app_tick(&mut uart, state));
@@ -78932,6 +79525,7 @@ fn poll_primary() {
         #[cfg(feature = "usb-mtp")]
         if state.local_console
             && !private
+            && !locked
             && take_pending_usb_share_window()
             && kernel::usb_export_cli::attach_wants_window()
         {
@@ -78942,7 +79536,7 @@ fn poll_primary() {
             state.tx_counter_at_last_prompt = drivers::uart::tx_counter();
             return;
         }
-        if !private && take_pending_generated_gui_launch() {
+        if !private && !locked && take_pending_generated_gui_launch() {
             // Read the generated script and hand it to execute_script
             // DIRECTLY, the same path `gui widgets` (which works
             // cleanly under the same `import gui` load) takes.
@@ -78997,7 +79591,7 @@ fn poll_primary() {
         // launch-exec tick -- same crash workaround as G2 below). Checked BEFORE
         // the G2 keep-alive so a failed launch recovers rather than being kept
         // alive.
-        else if take_recovery_after_launch() {
+        else if !locked && take_recovery_after_launch() {
             // The queued GUI launch failed at runtime. Enter recovery on this
             // later tick (never the launch-exec tick). The original NL task
             // text isn't available here (it wasn't persisted to the launch),
@@ -79029,8 +79623,9 @@ fn poll_primary() {
         }
 
         // Surface a captured kernel fault from a prior boot (one per tick).
+        // It asks a question, so on a locked device it waits.
         #[cfg(feature = "memory-agent")]
-        {
+        if !locked {
             let now = kernel::metrics::uptime_ticks();
             poll_kernel_fault(&mut uart, state, now);
         }
@@ -79058,7 +79653,7 @@ fn poll_primary() {
         }
 
         flush_background_notices(&mut uart, state);
-        if !private {
+        if !private && !locked {
             tick_scheduled_agent_jobs(&mut uart, state);
         }
 

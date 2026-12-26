@@ -33,7 +33,7 @@ against the main tenant's issuing CA from the bundle), answers
       (default 120) — the "black-holed service" the operator Ctrl-Cs.
       Prints `hostile: stalling ...` once a request has been read.
   hostile_server.py wrong-identity [--port P] [--max-connections N]
-      A throwaway self-signed P-256 leaf the kernel has NOT pinned (client
+      A throwaway self-signed ML-DSA-65 leaf the kernel has NOT pinned (client
       certificate requested, optional).  One line per connection:
       `hostile: wrong-identity handshake=<ok|failed:...> client-cert=<yes|no> (<why>) observed=msg-callback`
       — what the board disclosed before its pin check refused the server.
@@ -229,8 +229,10 @@ def stall(port: int, seconds: float) -> int:
 def wrong_identity(port: int, max_connections: int) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         key, crt = Path(tmp) / "wrong.key.pem", Path(tmp) / "wrong.crt.pem"
-        openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                "-nodes", "-keyout", str(key), "-out", str(crt), "-days", "2", "-subj",
+        # ML-DSA-65: a default device ends the handshake at a P-256 leaf before
+        # it ever looks at the pin, which is what this stand-in tests.
+        openssl("req", "-x509", "-newkey", "ML-DSA-65", "-nodes",
+                "-keyout", str(key), "-out", str(crt), "-days", "2", "-subj",
                 "/CN=cert-e2e unpinned stand-in", "-addext", "subjectAltName=IP:10.0.2.2")
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3

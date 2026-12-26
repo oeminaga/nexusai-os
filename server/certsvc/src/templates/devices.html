@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Devices</h1>
+<p class="muted">What each device last reported about itself. A profile takes effect when the device fetches it, about every 15 minutes at its idle prompt and about every 6 hours while an app is open.</p>
+<div class="table-wrap">
+<table>
+  <caption>{{ devices.len() }} boards</caption>
+  <thead><tr><th>Device</th><th>Last seen</th><th>Profile</th><th>As wanted</th><th>Console lock</th><th>Details</th></tr></thead>
+  <tbody>
+  {% for device in devices %}
+    <tr>
+      <td data-label="Device">{% if let Some(id) = device.device_id %}<code>{{ id }}</code>{% else %}Not managed{% endif %}<br><span class="muted">{{ device.name }}{% if !device.is_active %} (deactivated){% endif %}</span></td>
+      <td data-label="Last seen">{% if let Some(at) = device.last_seen_at %}{{ at }}{% else %}Never{% endif %}</td>
+      {% if let Some(report) = device.report %}
+      <td data-label="Profile">{{ report.seq }}{% if device.behind() %}{% if let Some(seq) = device.offered_seq %}; {{ seq }} is waiting for the device{% endif %}{% endif %}{% if device.waiting > 0 %}; {{ device.waiting }} to approve{% endif %}</td>
+      <td data-label="As wanted">{% if report.compliant %}Yes{% else %}<strong>No</strong>{% endif %}</td>
+      <td data-label="Console lock">{{ report.lock }}</td>
+      {% else %}
+      <td data-label="Profile">No report yet{% if device.waiting > 0 %}; {{ device.waiting }} to approve{% endif %}</td>
+      <td data-label="As wanted">Unknown</td>
+      <td data-label="Console lock">Unknown</td>
+      {% endif %}
+      <td data-label="Details"><a href="{{ page.tenant_root }}/devices/{{ device.board_id }}">View device</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

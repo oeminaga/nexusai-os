@@ -105,7 +105,7 @@ step "2 certsvc format + clippy correctness"
 (cd server/certsvc/third_party/sync_wrapper && cargo fmt --check && cargo test --locked --all-features)
 echo "ci-local: PASS fmt+clippy (+ third_party/sync_wrapper tests)"
 
-step "2b TLS provider variants (ring default + ring-free check)"
+step "2b TLS provider variants (aws-lc-rs default + ring-free check)"
 bash server/certsvc/scripts/ring-free-check.sh
 
 step "3 supply chain"

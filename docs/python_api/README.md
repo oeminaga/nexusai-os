@@ -163,6 +163,7 @@ Each module file uses the same layout:
 | [os](os.md) | POSIX-style filesystem/environment shim |
 | [utime](utime.md) | MicroPython-compatible time and ticks |
 | [nexusdoc](nexusdoc.md) | On-device instructions: RAG-backed lookup of the compiled-in handbook (`help("wlan")`) |
+| [app](app.md) | Keep an app's state over a crash or restart, and its sign of life ([guide](../development/app-profile.md)) |
 | [asyncio](asyncio.md) | `async` / `await` and a cooperative task scheduler: run, tasks, sleep, gather, wait_for, Lock / Event / Queue (one thread, no sockets) |
 | [pip](pip.md) | Package install/uninstall/query for the device VM |
 

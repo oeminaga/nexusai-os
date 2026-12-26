@@ -1469,25 +1469,46 @@ console commands or admin-gated FFI.
 `startup set <app> --by <admin> <password> <code>` starts an installed app at
 every boot; `startup off`, `startup clear` and `startup status` go with it.
 The console waits 5 seconds first: press any key to cancel, which is the way
-back in when an app misbehaves. `make flash STARTUP_APP=<name>` builds the
-choice into the image, for devices whose files do not survive a restart.
+back in when an app misbehaves. `startup run` starts it again after somebody
+closed it, also on a locked device. `startup keep <app> --by ...` starts it
+again by itself whenever it ends; Ctrl-C between two runs holds it until nobody
+has touched a key for 2 minutes. `make flash STARTUP_APP=<name>` (with
+`STARTUP_KEEP=1` to keep it running) builds the choice into the image, for devices whose files do not survive a restart.
+
+An app can bring its own rules in `app.profile`: start again after a close, a
+crash or a hang, and how much state is kept. `app profile <app>` shows them.
+State goes to storage only after `app state allow <app> --by <admin> ...`; the
+contents are never shown (docs/development/app-profile.md).
 
 ### Management profiles
 
 A management profile is one signed text file that sets the startup app, lists
-the apps that must be installed and carries one-time commands (`reboot`,
-`run-app <name>`). Put `profile.conf` and `profile.conf.sig` into
+the apps that must be installed, can lock the console and carries one-time
+commands (`reboot`, `run-app <name>`). It names an end date. Put `profile.conf` and `profile.conf.sig` into
 `/var/nxmdm/incoming/`; an idle device looks every 5 seconds and at boot.
 
 | Command | Effect |
 |---|---|
-| `mdm status` | Device id, applied sequence number, last command, compliance |
+| `mdm status` | Device id, applied sequence number, what became of each command, compliance |
 | `mdm report` | The report, also written to `/var/nxmdm/report.txt` |
 | `mdm apply` | Look at the delivered profile now |
+| `mdm sync` | Fetch the profile from the certificate service and leave the report now (device console only); about every 15 minutes by itself |
+| `mdm reboot` | Agree to a restart that waits for a person (device console only) |
+| `mdm unlock --by <user> <password> <code>` | Lift the lock (Admin, device console only; needs a set clock) |
+| `mdm reset <seq> <last-command> --by ...` | New state when neither state file can be read (Admin, device console only) |
+
+A locked console takes only `mdm status`, `mdm reboot`, `mdm unlock`,
+`startup run` and `help`.
+Running apps, the startup app, alarms, listeners and SSH go on. The lock does
+not protect the data on a stolen device.
 
 A profile is applied on its signature alone, without a sign-in on the device,
-so whoever holds the signing key can restart it: keep that key offline. There
-is no lock, no wipe and no management server. `make flash DEVICE_ID=<id>`
+so whoever holds the site's management key can restart or lock it: keep that key
+offline. The device restarts by itself only when it is clearly idle, which is
+not proof that no patient depends on it; any key stops the restart during the
+10-second notice. There is no wipe. In the certificate service's portal, **Devices** shows what each
+device last reported; an admin uploads a profile there and a second person
+approves it. `make flash DEVICE_ID=<id>`
 gives a device its name. Tested in QEMU, not on a board. Guide:
 [docs/development/mdm.md](docs/development/mdm.md).
 

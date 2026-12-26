@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Prove the cert e2e harness WITHOUT a kernel (host curl plays the board).
+"""Prove the cert e2e harness WITHOUT a kernel (host Python plays the board).
 
   selfcheck.py [--keep]
 
 From a clean state: stack.py down --purge -> up -> bootstrap.py, then
-  * mTLS check-in with curl (--cert/--key/--cacert): 200 + NXCB bytes for
+  * mTLS check-in from Python: 200 + NXCB bytes for
     after=0, 204 for after=<seq>, 400 for after=<seq+1>; the bundle is parsed
     and its root -> signer -> bundle Ed25519 + ML-DSA-65 chain re-verified on
     the host with OpenSSL; tenant/group/seq/recipients/identity checked;
@@ -15,7 +15,7 @@ From a clean state: stack.py down --purge -> up -> bootstrap.py, then
   * the audit CSV export carries one board_checkin row per outcome change
     (first_seen, bundle_served, refused, ...) and does NOT grow on repeated
     204 polls;
-  * revoke-board -> the board is refused at the TLS handshake (curl rc 35/56
+  * revoke-board -> the board is refused at the TLS handshake (rc 35/56
     with a TLS alert; a dead listener fails the check), not audited;
   * the two extra hostile files (ML-DSA-65 bundle signature, root ML-DSA-65
     signature over the signer) each break exactly one signature;
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import http.client
 import io
 import socket
 import ssl
@@ -72,36 +73,50 @@ def last_seq(output: str) -> int:
 
 
 def checkin(cert: Path, after: int, port: int | None = None) -> tuple[int, str, bytes]:
-    """curl mTLS check-in -> (curl exit code, HTTP status or '', body)."""
+    """mTLS check-in -> (exit code as curl numbers it, HTTP status or '', body)."""
     rc, code, data, _ = checkin_detail(cert, after, port)
     return rc, code, data
 
 
 def checkin_detail(cert: Path, after: int,
                    port: int | None = None) -> tuple[int, str, bytes, str]:
-    """`checkin` plus curl's stderr, so a TLS-level refusal can be told from a
-    dead listener (cert_sync step 7, fix round 3 review m-H)."""
+    """`checkin` plus the error text, so a TLS-level refusal can be told from
+    a dead listener (cert_sync step 7, fix round 3 review m-H).
+
+    Python's OpenSSL since 2026-12-25: the listener's certificate is ML-DSA-65,
+    which macOS's own curl (LibreSSL) cannot verify.  The codes stay curl's:
+    0 answered, 7 no connection, 28 timeout, 35 TLS connect error, 56 TLS
+    error while reading (TLS 1.3 reports a refused client certificate there)."""
     port = port or stack_settings()["ports"]["board"]
-    with tempfile.TemporaryDirectory() as tmp:
-        body = Path(tmp) / "body"
-        result = subprocess.run(
-            ["curl", "-sS", "--max-time", "20",
-             "--cacert", str(out("service", "board-service-ca.crt.pem")),
-             "--cert", str(cert), "--key", str(out("device", "device.key.pem")),
-             "-o", str(body), "-w", "%{http_code}",
-             f"https://127.0.0.1:{port}/v1/boards/self/bundle?after={after}"],
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        data = body.read_bytes() if body.exists() else b""
-        code = result.stdout.strip()
-        if result.returncode != 0:
-            print(f"    curl rc={result.returncode}: {result.stderr.strip()[:200]}")
-        return result.returncode, code, data, result.stderr
+    ctx = ssl.create_default_context(cafile=str(out("service", "board-service-ca.crt.pem")))
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(str(cert), str(out("device", "device.key.pem")))
+    conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=20, context=ctx)
+    rc, code, data, err = 35, "", b"", ""
+    try:
+        conn.connect()
+        rc = 56
+        conn.request("GET", f"/v1/boards/self/bundle?after={after}")
+        response = conn.getresponse()
+        data = response.read()
+        rc, code = 0, str(response.status)
+    except ssl.SSLError as error:
+        err = str(error)
+    except TimeoutError as error:
+        rc, err = 28, str(error)
+    except (OSError, http.client.HTTPException) as error:
+        rc, err = (7 if rc == 35 else 52), repr(error)
+    finally:
+        conn.close()
+    if rc != 0:
+        print(f"    check-in rc={rc}: {err[:200]}")
+    return rc, code, data, err
 
 
 def revoked_refused_in_handshake(cert: Path, timeout: float = 30) -> tuple[float, str]:
     """Seconds until the board listener refuses `cert` in the TLS handshake,
-    and curl's error.  Until then only HTTP 403 is acceptable (the listener's
-    2 s trust cache); any other answer fails.  A refusal counts only as curl
+    and the error.  Until then only HTTP 403 is acceptable (the listener's
+    2 s trust cache); any other answer fails.  A refusal counts only as
     rc 35 (TLS connect error) or 56 (receive failure) WITH a TLS alert in the
     error text — a dead or restarting listener (rc 7, 28, 52, a bare reset)
     raises instead (cert_sync step 7 uses this too)."""
@@ -111,7 +126,7 @@ def revoked_refused_in_handshake(cert: Path, timeout: float = 30) -> tuple[float
         rc, code, _, err = checkin_detail(cert, 0)
         if rc != 0 and code in ("", "000"):
             if rc not in (35, 56) or not re.search(r"(?i)alert|revoked", err):
-                raise E2EError(f"revoked certificate: not a TLS refusal (curl rc={rc}): "
+                raise E2EError(f"revoked certificate: not a TLS refusal (rc={rc}): "
                                f"{err.strip()[:300]}")
             return time.monotonic() - t0, err.strip()[:160]
         if not (rc == 0 and code == "403"):
@@ -136,8 +151,27 @@ def tls12_refused(port: int) -> bool:
         with ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), 5),
                              server_hostname="127.0.0.1"):
             return False
-    except ssl.SSLError:
-        return True
+    except ssl.SSLError as error:
+        # ML-DSA has no TLS 1.2 form, so other failures would hide a server
+        # that accepts the version: only the version alert counts.
+        if "PROTOCOL_VERSION" in (error.reason or ""):
+            return True
+        raise E2EError(f"TLS 1.2 probe failed for another reason: {error}") from error
+
+
+def anonymous_refused(port: int) -> bool:
+    ctx = ssl.create_default_context(cafile=str(out("service", "board-service-ca.crt.pem")))
+    try:
+        with ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), 10),
+                             server_hostname="127.0.0.1") as conn:
+            # TLS 1.3: the refusal arrives after the client's own handshake is
+            # done.  Send nothing, so no reset can swallow the alert.
+            conn.recv(1)
+            return False
+    except ssl.SSLError as error:
+        if "ALERT" in (error.reason or ""):
+            return True
+        raise E2EError(f"anonymous probe failed for another reason: {error}") from error
 
 
 def hostile_round(name: str, port: int, expect: bytes) -> bytes:
@@ -150,12 +184,7 @@ def hostile_round(name: str, port: int, expect: bytes) -> bytes:
             raise E2EError(f"hostile server did not start: {line!r}")
         if name == "other-tenant":  # protocol probes once, on the first round
             check(tls12_refused(port), "hostile server refuses TLS 1.2 (TLS 1.3 only)")
-            probe = subprocess.run(
-                ["curl", "-sS", "--max-time", "10",
-                 "--cacert", str(out("service", "board-service-ca.crt.pem")), "-o", "/dev/null",
-                 f"https://127.0.0.1:{port}/v1/boards/self/bundle?after=0"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            check(probe.returncode != 0, "hostile server refuses a client without a certificate")
+            check(anonymous_refused(port), "hostile server refuses a client without a certificate")
         rc, code, body = checkin(out("device", "device.current.crt.pem"), 0, port)
         served = proc.stdout.readline().strip()
         print(f"    {served}")
@@ -195,7 +224,7 @@ def selfcheck() -> None:
 
     # 1. check-in from the host, exactly as the board will
     rc, code, body = checkin(device, 0)
-    check(rc == 0 and code == "200" and body[:8] == b"NXCB0001", "check-in after=0 -> 200 NXCB")
+    check(rc == 0 and code == "200" and body[:8] in (b"NXCB0001", b"NXCB0002"), "check-in after=0 -> 200 NXCB")
     bundle = nxcb.parse(body)
     sigs = nxcb.verify(bundle, ed, ml)
     check(all(sigs.values()), f"hybrid root->signer->bundle signatures verify {sigs}")
@@ -233,7 +262,7 @@ def selfcheck() -> None:
     check(rc == 0 and code == "200" and nxcb.parse(body3).seq == seq3,
           "check-in with the RENEWED identity -> 200 seq N+2")
     rc, code, _ = checkin(old_cert, seq3)
-    NOTES.append(f"retired (pre-renewal) board certificate: curl rc={rc} HTTP {code or '-'}")
+    NOTES.append(f"retired (pre-renewal) board certificate: rc={rc} HTTP {code or '-'}")
     check(rc == 0 and code == "403", "check-in with the retired pre-renewal certificate -> 403")
 
     # 3. hostile stand-in on the real board port

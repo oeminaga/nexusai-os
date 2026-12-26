@@ -27,6 +27,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import app_profile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +53,7 @@ MODELS = {
     "qwen3-4b": ("qwen3-4b.nxllm", "QWEN3_SLOT_PACK"),
     "bitnet-2b": ("bitnet-2b-t2.nxllm", "BITNET_SLOT_PACK"),
 }
-TOP = {"vendor", "version", "board", "brand", "apps", "startup_app", "models", "network"}
+TOP = {"vendor", "version", "board", "brand", "apps", "startup_app", "startup_keep", "models", "network"}
 BRAND = {"name", "company", "model", "logo"}
 NETWORK = {"address", "gateway", "dns", "wifi"}
 
@@ -154,7 +155,7 @@ def load(path: Path, root: Path = ROOT) -> dict:
             errs.append(f"brand.logo: cannot read {b['logo']}: {e}")
 
     examples = {p.parent.name for p in (root / "examples/nxtools").glob("*/main.py")}
-    apps, apps_dir = [], None
+    apps, apps_dir, profiles = [], None, {}
     if data.get("apps"):
         apps_dir = _inside(errs, "apps", base, data["apps"])
         if not apps_dir.is_dir():
@@ -174,10 +175,21 @@ def load(path: Path, root: Path = ROOT) -> dict:
                         compile((d / "main.py").read_bytes(), f"{d.name}/main.py", "exec", dont_inherit=True)
                     except (SyntaxError, ValueError) as e:
                         errs.append(f"apps: {d.name}/main.py: {e}")
+                    try:
+                        profile = app_profile.check_folder(d)
+                        if profile:
+                            profiles[d.name] = profile
+                    except app_profile.Bad as e:
+                        errs.append(f"apps: {d.name}/{app_profile.FILE}: {e}")
                     apps.append(d.name)
     startup = data.get("startup_app")
     if startup is not None and startup not in set(apps) | examples:
         errs.append(f"startup_app: '{startup}' is neither one of your apps nor an example app")
+    keep = data.get("startup_keep", False)
+    if not isinstance(keep, bool):
+        errs.append("startup_keep: true or false")
+    elif keep and startup is None:
+        errs.append("startup_keep: needs a startup_app")
 
     models = {}
     wanted = data.get("models")
@@ -241,7 +253,7 @@ def load(path: Path, root: Path = ROOT) -> dict:
         raise Refused("\n".join(f"{path.name}: {e}" for e in errs))
     return {"slug": slug, "version": version, "board": board, "brand": brand,
             "logo": str(logo) if logo else None, "apps_dir": str(apps_dir) if apps else None,
-            "apps": apps, "startup": startup, "models": models, "static": static, "wifi": wifi,
+            "apps": apps, "profiles": profiles, "startup": startup, "keep": keep, "models": models, "static": static, "wifi": wifi,
             "sha256": hashlib.sha256(raw).hexdigest()}
 
 
@@ -277,7 +289,8 @@ def plan(spec: dict, work: Path) -> tuple[list[str], dict[str, str], str]:
         args.append("DEV_FEATURE=wasm-apps,example-apps")
     env = {"NEXUSAI_BRANDING_FILE": str(work / "branding.yaml"),
            "NEXUSAI_VENDOR_APPS_DIR": str(work / "apps") if spec["apps"] else "",
-           "NEXUSAI_STARTUP_APP": spec["startup"] or "", "NET_STATIC": spec["static"],
+           "NEXUSAI_STARTUP_APP": spec["startup"] or "",
+           "NEXUSAI_STARTUP_KEEP": "1" if spec["keep"] else "", "NET_STATIC": spec["static"],
            "NEXUSAI_WIFI_SSID": "", "NEXUSAI_WIFI_PASSWORD": "", "NEXUSAI_WIFI_PASSWORD_FILE": ""}
     if spec["wifi"]:
         env["NEXUSAI_WIFI_SSID"] = spec["wifi"]["ssid"]
@@ -295,7 +308,7 @@ def prepare(spec: dict, work: Path) -> None:
         for f in (Path(spec["apps_dir"]) / name).iterdir():
             if f.is_symlink():
                 raise Refused(f"apps: {name}/{f.name} is a link")
-            if f.is_file() and (f.name in ("main.py", "detect.args") or f.suffix == ".nxg"):
+            if f.is_file() and (f.name in ("main.py", "detect.args", app_profile.FILE) or f.suffix == ".nxg"):
                 shutil.copyfile(f, work / "apps" / name / f.name, follow_symlinks=False)
     bmp = "assets/boot_logo.bmp"
     if spec["logo"]:
@@ -314,7 +327,9 @@ def summary(spec: dict) -> str:
         f"  name      {spec['brand']['name']} ({spec['brand']['company']}), version {spec['version']}",
         f"  board     {spec['board']}",
         f"  logo      {spec['logo'] or 'the project logo'}",
-        f"  apps      {', '.join(spec['apps']) or 'none of your own'}; starts: {spec['startup'] or 'nothing'}",
+        f"  apps      {', '.join(spec['apps']) or 'none of your own'}; starts: {spec['startup'] or 'nothing'}"
+        + (", again whenever it ends" if spec["keep"] else ""),
+        *(f"  profile   {p}" for p in spec["profiles"].values()),
         f"  models    {', '.join(spec['models']) or 'none'}",
         f"  network   {spec['static'] or 'DHCP'}" + (f", Wi-Fi '{spec['wifi']['ssid']}'" if spec["wifi"] else "")])
 
@@ -342,7 +357,7 @@ def build(path: Path) -> Path:
     dst.with_suffix(".img.sha256").write_text(f"{h.hexdigest()}  {dst.name}\n")
     record = {"image": dst.name, "sha256": h.hexdigest(), "vendor_file_sha256": spec["sha256"],
               "commit": _git("rev-parse", "HEAD"), "modified_source": bool(_git("status", "--porcelain", "-uno")),
-              "models": {m: Path(p).name for m, p in spec["models"].items()}, "apps": spec["apps"],
+              "models": {m: Path(p).name for m, p in spec["models"].items()}, "apps": spec["apps"], "app_profiles": spec["profiles"],
               "contains_wifi_password": bool(spec["wifi"] and spec["wifi"]["password_file"])}
     dst.with_suffix(".json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"vendor image: {dst}\n  sha256 {h.hexdigest()}\n  write it with: sudo dd if={dst} of=/dev/<card> bs=4M")

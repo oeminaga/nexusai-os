@@ -272,9 +272,9 @@ _tls-rustls-ring-webpki = [
 ]
 # NexusAI patch (2026-11-28, certsvc licence removal): rustls with NO crypto
 # provider compiled in -- the handshake uses the process-default
-# `CryptoProvider` the application installed (certsvc: rustls-rustcrypto).
+# `CryptoProvider` the application installed (certsvc: src/tls.rs `provider`).
 # Upstream 0.8.6 (and 0.9.1) only offer ring or aws-lc-rs; ring is
-# Apache-2.0-only and aws-lc's licence set fails certsvc's allow-list.  The
+# Apache-2.0-only, aws-lc partly so (certsvc deny.toml exceptions).  The
 # ring / aws-lc-rs features above still take precedence when also enabled.
 _tls-rustls-process-default = [
     "_tls-rustls",

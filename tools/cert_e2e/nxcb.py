@@ -31,15 +31,17 @@ from pathlib import Path
 from common import E2EError, openssl
 
 MAGIC = b"NXCB0001"
+MAGIC_V2 = b"NXCB0002"  # adds client policy sections (2026-12-01)
 SIGNER_DOMAIN = b"NXCB-SIGNER-v1"
 BUNDLE_DOMAIN = b"NXCB-BUNDLE-v1"
+BUNDLE_DOMAIN_V2 = b"NXCB-BUNDLE-v2"
 ED_SIG = 64
 ML_SIG = 3309
 ED_PK = 32
 ML_PK = 1952
 SIGNER_FIELDS_LEN = 4 + 8 + 8 + 4 + ED_PK + ML_PK
 SIGNER_LEN = SIGNER_FIELDS_LEN + ED_SIG + ML_SIG
-MAX_FILE = 262_144
+MAX_FILE = 524_288
 
 # SubjectPublicKeyInfo prefixes for raw public keys (RFC 8410, FIPS 204 /
 # draft-ietf-lamps-dilithium-certificates: id-ml-dsa-65 = 2.16.840.1.101.3.4.3.18).
@@ -69,6 +71,8 @@ class Bundle:
     recipients: list = field(default_factory=list)  # (kind, name, der)
     revoked: list = field(default_factory=list)  # serial bytes
     identities: list = field(default_factory=list)  # (board_serial, der)
+    clients: list = field(default_factory=list)  # v2: (fingerprint, scope_mask, client_id)
+    revoked_fp: list = field(default_factory=list)  # v2: fingerprints
 
     @property
     def ed_sig_offset(self) -> int:
@@ -115,8 +119,9 @@ def parse(raw: bytes) -> Bundle:
     if len(raw) > MAX_FILE:
         raise E2EError("NXCB larger than MAX_FILE")
     c = _Cursor(raw)
-    if c.take(8) != MAGIC:
-        raise E2EError("not an NXCB0001 file")
+    magic = c.take(8)
+    if magic not in (MAGIC, MAGIC_V2):
+        raise E2EError("not an NXCB0001 or NXCB0002 file")
     signer = c.take(c.u32())
     if len(signer) != SIGNER_LEN:
         raise E2EError("NXCB signer section has the wrong length")
@@ -147,6 +152,11 @@ def parse(raw: bytes) -> Bundle:
     for _ in range(b.u16()):
         serial = b.take(b.u8()).decode("ascii")
         bundle.identities.append((serial, b.take(b.u16())))
+    if magic == MAGIC_V2:
+        for _ in range(b.u16()):
+            bundle.clients.append((b.take(32), b.u64(), b.u32()))
+        for _ in range(b.u16()):
+            bundle.revoked_fp.append(b.take(32))
     if b.pos != len(body):
         raise E2EError("NXCB body trailing bytes")
     return bundle
@@ -176,7 +186,8 @@ def verify(bundle: Bundle, root_ed_pk: bytes, root_ml_pk: bytes) -> dict:
     signer_msg = SIGNER_DOMAIN + bundle.signer[:SIGNER_FIELDS_LEN]
     root_ed_sig = bundle.signer[SIGNER_FIELDS_LEN:SIGNER_FIELDS_LEN + ED_SIG]
     root_ml_sig = bundle.signer[SIGNER_FIELDS_LEN + ED_SIG:]
-    bundle_msg = BUNDLE_DOMAIN + struct.pack("<I", bundle.key_id) + bundle.body
+    domain = BUNDLE_DOMAIN_V2 if bundle.raw[:8] == MAGIC_V2 else BUNDLE_DOMAIN
+    bundle_msg = domain + struct.pack("<I", bundle.key_id) + bundle.body
     return {
         "root_ed25519_over_signer": _verify_one(ED25519_SPKI_PREFIX + root_ed_pk, signer_msg, root_ed_sig),
         "root_mldsa65_over_signer": _verify_one(MLDSA65_SPKI_PREFIX + root_ml_pk, signer_msg, root_ml_sig),

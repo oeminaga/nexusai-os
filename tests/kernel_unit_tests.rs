@@ -1362,6 +1362,63 @@ mod private_line;
 #[allow(dead_code)]
 #[path = "../src/kernel/app_code.rs"]
 mod app_code;
+// 2026-12-25: how the OS treats a vendor's app, and the state it keeps.
+#[allow(dead_code)]
+#[path = "../src/kernel/app_profile.rs"]
+mod app_profile;
+#[allow(dead_code)]
+#[path = "../src/kernel/app_state_policy.rs"]
+mod app_state_policy;
+
+/// The same cases as `tests/python/test_app_profile.py`.
+#[test]
+fn app_profile_cases_match_the_host_tool() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/app_profile");
+    let expected = std::fs::read_to_string(format!("{dir}/expected.txt")).unwrap();
+    let mut seen = 0;
+    for line in expected.lines() {
+        let (case, want) = line.split_once('|').unwrap();
+        let text = std::fs::read_to_string(format!("{dir}/{case}.profile")).unwrap();
+        let word = |restart| if restart { "restart" } else { "stop" };
+        let got = match app_profile::parse(&text, "ward") {
+            Err(b) => format!("line {}: {}", b.line, b.why),
+            Ok(p) => format!(
+                "ok {} {} exit={} crash={} hang={} state={}/{} screensaver={}",
+                p.name,
+                p.version,
+                word(p.restart_on_exit),
+                word(p.restart_on_crash),
+                p.hang_s.unwrap_or(0),
+                match p.keep {
+                    app_profile::Keep::None => "none",
+                    app_profile::Keep::Memory => "memory",
+                    app_profile::Keep::Disk => "disk",
+                },
+                p.state_kib,
+                if p.screensaver { "on" } else { "off" }
+            ),
+        };
+        assert_eq!(got, want, "{case}");
+        // The last line end may be missing.
+        assert_eq!(
+            app_profile::parse(text.trim_end_matches('\n'), "ward").is_ok(),
+            want.starts_with("ok"),
+            "{case} without the last line end"
+        );
+        // A Windows editor's line ends change nothing but the size.
+        if case != "bad-large" {
+            let crlf = text.replace('\n', "\r\n");
+            assert_eq!(
+                app_profile::parse(&crlf, "ward").is_ok(),
+                want.starts_with("ok"),
+                "{case} with CRLF"
+            );
+        }
+        seen += 1;
+    }
+    let files = std::fs::read_dir(dir).unwrap().count();
+    assert_eq!(seen + 1, files, "a case without an expected line");
+}
 // 2026-12-24: one owner per script id (Wasm, Python, drivers); tests inline.
 #[allow(dead_code)]
 #[path = "../src/kernel/app_ids.rs"]
@@ -60315,191 +60372,6 @@ mod hw_bus_policy_tests {
     }
 }
 
-// ── Device management profile (src/kernel/mdm_doc.rs) ───────────────────────
-#[allow(dead_code)]
-#[path = "../src/kernel/mdm_doc.rs"]
-mod mdm_doc_under_test;
-
-mod mdm_doc_tests {
-    use super::mdm_doc_under_test::*;
-
-    fn fixture(name: &str) -> String {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mdm/");
-        std::fs::read_to_string(format!("{dir}{name}")).unwrap()
-    }
-
-    #[test]
-    fn fixtures_get_the_verdicts_the_host_tool_gives() {
-        // tests/python/test_nxmdm.py reads the same list.
-        let mut seen = 0;
-        for line in fixture("expect.txt").lines() {
-            let (name, want) = line.split_once(' ').unwrap();
-            let got = match parse(&fixture(&format!("{name}.conf"))) {
-                Ok(_) => "ok",
-                Err(r) => r.code(),
-            };
-            assert_eq!(got, want, "{name}");
-            seen += 1;
-        }
-        assert!(seen >= 15);
-    }
-
-    #[test]
-    fn full_profile_parses_to_its_parts() {
-        let p = parse(&fixture("ok_full.conf")).unwrap();
-        assert_eq!(p.device, "ward3-bed2");
-        assert_eq!(p.seq, 7);
-        assert_eq!(p.startup, Startup::App("door-alert".into()));
-        assert_eq!(p.required, ["stock-count", "hello"]);
-        assert_eq!(
-            p.commands,
-            [
-                Command {
-                    id: 12,
-                    action: Action::RunApp("door-alert".into())
-                },
-                Command {
-                    id: 13,
-                    action: Action::Reboot
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn device_and_rollback_gates() {
-        let p = parse(&fixture("ok_full.conf")).unwrap();
-        let fresh = State::default();
-        assert_eq!(accept(&p, "ward3-bed2", fresh), Ok(()));
-        assert_eq!(accept(&p, "ward3-bed3", fresh), Err(Refusal::OtherDevice));
-        assert_eq!(accept(&p, "unset", fresh), Err(Refusal::OtherDevice));
-        // The same profile again is fine; an older one is not.
-        assert_eq!(
-            accept(
-                &p,
-                "ward3-bed2",
-                State {
-                    seq: 7,
-                    last_cmd: 13
-                }
-            ),
-            Ok(())
-        );
-        assert_eq!(
-            accept(
-                &p,
-                "ward3-bed2",
-                State {
-                    seq: 8,
-                    last_cmd: 0
-                }
-            ),
-            Err(Refusal::Rollback)
-        );
-        let any = parse(&fixture("ok_min.conf")).unwrap();
-        assert_eq!(accept(&any, "whatever", fresh), Ok(()));
-    }
-
-    #[test]
-    fn a_command_runs_once_and_the_state_is_ahead_of_it() {
-        let p = parse(&fixture("ok_full.conf")).unwrap();
-        let (todo, next) = pending(&p, State::default());
-        assert_eq!(todo.len(), 2);
-        // Recorded BEFORE running: after the reboot (command 13) nothing is left.
-        assert_eq!(
-            next,
-            State {
-                seq: 7,
-                last_cmd: 13
-            }
-        );
-        let (again, same) = pending(&p, next);
-        assert!(again.is_empty());
-        assert_eq!(same, next);
-        // An older device state that has already run command 12: only the rest.
-        let (rest, _) = pending(
-            &p,
-            State {
-                seq: 6,
-                last_cmd: 12,
-            },
-        );
-        assert_eq!(rest.len(), 1);
-        // The applied profile again (same seq) is not new: no command and
-        // no state change, whatever the command counter says.
-        let applied = State {
-            seq: 7,
-            last_cmd: 0,
-        };
-        assert!(!is_new(&p, applied));
-        assert_eq!(pending(&p, applied), (Vec::new(), applied));
-        assert_eq!(rest[0].action, Action::Reboot);
-    }
-
-    #[test]
-    fn state_file_round_trips_and_a_damaged_one_is_not_a_fresh_one() {
-        let s = State {
-            seq: 9,
-            last_cmd: 4,
-        };
-        assert_eq!(parse_state(&serialize_state(s)), Some(s));
-        for bad in [
-            "",
-            "seq 9\n",
-            "seq 9\ncmd 4\n",
-            "seq 9\ncmd x\nend\n",
-            "seq 9\ncmd 4\nend\nmore\n",
-        ] {
-            assert_eq!(parse_state(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn report_names_what_is_missing_and_never_more() {
-        let apps = [
-            InstalledApp {
-                name: "door-alert".into(),
-                wasm: false,
-            },
-            InstalledApp {
-                name: "hello".into(),
-                wasm: true,
-            },
-        ];
-        let need = ["hello".to_string(), "stock-count".to_string()];
-        let text = report(
-            "ward3-bed2",
-            "0.7.0",
-            State {
-                seq: 7,
-                last_cmd: 13,
-            },
-            None,
-            Some("door-alert"),
-            &apps,
-            &need,
-        );
-        assert_eq!(
-            text,
-            "nxmdm-report 1\ndevice ward3-bed2\nos 0.7.0\nprofile-seq 7\nlast-command 13\n\
-             startup door-alert\napp door-alert python\napp hello wasm\nmissing stock-count\n\
-             compliant no\nend\n"
-        );
-        let ok = report("d", "v", State::default(), None, None, &apps, &need[..1]);
-        assert!(ok.contains("startup none\n") && ok.contains("compliant yes\n"));
-        let refused = report(
-            "d",
-            "v",
-            State::default(),
-            Some(Refusal::Rollback),
-            None,
-            &apps,
-            &[],
-        );
-        assert!(refused.contains("profile-refused MD08\n") && refused.contains("compliant no\n"));
-    }
-}
-
 // ── Startup app choice (src/kernel/startup_conf.rs) ─────────────────────────
 #[allow(dead_code)]
 #[path = "../src/kernel/startup_conf.rs"]
@@ -60537,18 +60409,64 @@ mod startup_conf_tests {
 
     #[test]
     fn saved_choice_beats_the_baked_one_and_off_means_off() {
-        assert_eq!(effective(None, None), None);
-        assert_eq!(effective(None, Some("door-alert")), Some("door-alert"));
-        assert_eq!(effective(None, Some(" door-alert\n")), Some("door-alert"));
+        let app = |saved, baked| effective(saved, baked, false);
+        assert_eq!(app(None, None), None);
+        assert_eq!(app(None, Some("door-alert")), Some(("door-alert", false)));
         assert_eq!(
-            effective(Some(Saved::App("x")), Some("door-alert")),
-            Some("x")
+            app(None, Some(" door-alert\n")),
+            Some(("door-alert", false))
         );
-        assert_eq!(effective(Some(Saved::Off), Some("door-alert")), None);
+        assert_eq!(
+            app(Some(Saved::App("x")), Some("door-alert")),
+            Some(("x", false))
+        );
+        assert_eq!(app(Some(Saved::Off), Some("door-alert")), None);
         // A baked value that is not an app name never becomes a command.
-        assert_eq!(effective(None, Some("app run x; reboot")), None);
-        assert_eq!(effective(None, Some("")), None);
+        assert_eq!(app(None, Some("app run x; reboot")), None);
+        assert_eq!(app(None, Some("")), None);
     }
+
+    #[test]
+    fn a_kept_app_is_saved_as_such_and_never_given_up() {
+        let text = serialize(Saved::Keep("ward")).unwrap();
+        assert_eq!(text, "keep ward\nend\n");
+        assert_eq!(parse(&text), Some(Saved::Keep("ward")));
+        assert_eq!(parse("keep ward\n"), None);
+        assert_eq!(parse("keep ../x\nend\n"), None);
+        assert_eq!(serialize(Saved::Keep("no spaces")), None);
+        assert_eq!(
+            effective(Some(Saved::Keep("x")), None, false),
+            Some(("x", true))
+        );
+        // The baked `keep` belongs to the baked app only.
+        assert_eq!(effective(None, Some("x"), true), Some(("x", true)));
+        assert_eq!(
+            effective(Some(Saved::App("y")), Some("x"), true),
+            Some(("y", false))
+        );
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, u32::MAX].map(restart_delay_s),
+            [5, 5, 10, 20, 40, 60, 60]
+        );
+        assert_eq!(quiet_needed_s(false, false), 0);
+        assert!(quiet_needed_s(false, true) < quiet_needed_s(true, false));
+    }
+}
+
+#[test]
+fn the_word_of_the_hospital_comes_before_the_app_profile() {
+    use startup_conf_under_test::{End, Restart};
+    let ends = |r: Restart| [End::Exit, End::Crash, End::Hang].map(|e| r.after(e));
+    assert_eq!(ends(Restart::of(true, Some((false, false)))), [true; 3]);
+    assert_eq!(
+        ends(Restart::of(false, Some((false, true)))),
+        [false, true, true]
+    );
+    assert_eq!(
+        ends(Restart::of(false, Some((true, false)))),
+        [true, false, true]
+    );
+    assert_eq!(ends(Restart::of(false, None)), [false, false, true]);
 }
 
 // ── Operator write policy (src/kernel/fs_write_policy.rs) ───────────────────
@@ -60578,6 +60496,7 @@ mod fs_write_policy_tests {
             "/sandbox/door-alert/pkg/__init__.py",
             "/sandbox/door-alert/ui.mpy",
             "/sandbox/door-alert/MAIN.PY",
+            "/sandbox/door-alert/app.profile",
             "/sandbox",
             "/sandbox/",
             "/opt/nxapps",
@@ -70595,6 +70514,31 @@ mod svc_policy_tests {
         assert_eq!(r.outcome().reason, StopReason::None);
     }
 
+    /// `on-hang` (2026-12-25): stopped after the seconds without a sign of
+    /// life, also while it waits at `input()`, and made to stop when it
+    /// swallows the interrupt.
+    #[test]
+    fn an_app_without_a_sign_of_life_is_stopped() {
+        let s = |secs: u64| secs * HZ;
+        let mut r = ScriptRun::begin(s(100), None, HZ).with_hang(30);
+        assert_eq!(r.decide(s(129), HZ, false), HookAction::Continue);
+        r.note_alive(s(129));
+        assert_eq!(r.decide(s(158), HZ, false), HookAction::Continue);
+        assert_eq!(r.decide(s(159), HZ, false), HookAction::Interrupt);
+        assert_eq!(r.outcome().reason, StopReason::Hang);
+        // Too late: a sign of life does not take the stop back.
+        r.note_alive(s(159));
+        assert_eq!(r.decide(s(159) + 1, HZ, false), HookAction::Continue);
+        let grace = ms_to_ticks(ABORT_GRACE_MS, HZ);
+        assert_eq!(r.decide(s(159) + grace, HZ, false), HookAction::Abort);
+
+        let mut waiting = ScriptRun::begin(0, None, HZ).with_hang(5);
+        assert!(!waiting.take_input_interrupt(s(4), HZ));
+        assert!(waiting.take_input_interrupt(s(5), HZ));
+        let mut plain = ScriptRun::begin(0, None, HZ);
+        assert_eq!(plain.decide(s(9999), HZ, false), HookAction::Continue);
+    }
+
     // Input-line cap (2026-10-19 endless-echo incident: a generated
     // interactive script carries no wall-clock budget BY DESIGN, so a
     // `while True: print(input())` loop never ended).  The line cap is the
@@ -70602,11 +70546,11 @@ mod svc_policy_tests {
     #[test]
     fn input_line_budget_interrupts_after_cap() {
         let mut r = ScriptRun::begin(0, None, HZ).with_input_line_budget(2);
-        assert!(!r.take_input_interrupt(0));
+        assert!(!r.take_input_interrupt(0, HZ));
         r.note_input_line(0);
-        assert!(!r.take_input_interrupt(0), "one line left");
+        assert!(!r.take_input_interrupt(0, HZ), "one line left");
         r.note_input_line(0); // cap exhausted
-        assert!(r.take_input_interrupt(0), "next read returns Ctrl-C");
+        assert!(r.take_input_interrupt(0, HZ), "next read returns Ctrl-C");
         assert_eq!(r.outcome().reason, StopReason::Budget);
         // And the VM-hook path escalates a swallowed KeyboardInterrupt as usual.
         assert_eq!(
@@ -70621,15 +70565,15 @@ mod svc_policy_tests {
         for _ in 0..200 {
             uncapped.note_input_line(0);
         }
-        assert!(!uncapped.take_input_interrupt(0));
+        assert!(!uncapped.take_input_interrupt(0, HZ));
 
         let mut bg = ScriptRun::begin_background(0).with_input_line_budget(1);
         bg.note_input_line(0);
-        assert!(!bg.take_input_interrupt(0));
+        assert!(!bg.take_input_interrupt(0, HZ));
 
         let mut idle = ScriptRun::idle();
         idle.note_input_line(0);
-        assert!(!idle.take_input_interrupt(0));
+        assert!(!idle.take_input_interrupt(0, HZ));
     }
 
     // CPU-time budget (2026-10-19, residual class of the endless-echo
@@ -70711,9 +70655,9 @@ mod svc_policy_tests {
     #[test]
     fn input_wait_honours_the_budget() {
         let mut r = ScriptRun::begin(0, Some(1500), HZ);
-        assert!(!r.take_input_interrupt(1499));
-        assert!(r.take_input_interrupt(1500));
-        assert!(r.take_input_interrupt(1600), "stays interrupted");
+        assert!(!r.take_input_interrupt(1499, HZ));
+        assert!(r.take_input_interrupt(1500, HZ));
+        assert!(r.take_input_interrupt(1600, HZ), "stays interrupted");
         assert_eq!(r.outcome().reason, StopReason::Budget);
     }
 

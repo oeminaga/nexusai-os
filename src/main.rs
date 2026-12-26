@@ -3142,7 +3142,7 @@ pub extern "C" fn kmain() -> ! {
         use kernel::security::{KeyAlgorithm, KeyRole};
         // KEYS-6 (2026-09-29 gap review [security-crypto-trust-02]): every
         // DEV/TEST public key lands in the slot of exactly ONE role.
-        let role_pubkeys: [(Option<&str>, KeyRole, u32, &str); 5] = [
+        let role_pubkeys: [(Option<&str>, KeyRole, u32, &str); 7] = [
             (
                 option_env!("NEXUSAI_OTA_TRUSTED_PUBKEY"),
                 KeyRole::OtaVerify,
@@ -3172,6 +3172,18 @@ pub extern "C" fn kmain() -> ! {
                 KeyRole::MiotCaVerify,
                 kernel::security::SLOT_MIOT_CA_VERIFY,
                 "NEXUSAI_MIOT_CA_PUBKEY",
+            ),
+            (
+                option_env!("NEXUSAI_MGMT_VERIFY_PUBKEY"),
+                KeyRole::ManagementVerify,
+                kernel::security::SLOT_MANAGEMENT_VERIFY,
+                "NEXUSAI_MGMT_VERIFY_PUBKEY",
+            ),
+            (
+                option_env!("NEXUSAI_MGMT_NEXT_PUBKEY"),
+                KeyRole::ManagementVerifyNext,
+                kernel::security::SLOT_MANAGEMENT_VERIFY_NEXT,
+                "NEXUSAI_MGMT_NEXT_PUBKEY",
             ),
         ];
         for (hex, role, slot, env_name) in role_pubkeys {
@@ -3280,6 +3292,16 @@ pub extern "C" fn kmain() -> ! {
             kernel::branding::SSH_ADMIN_MLDSA65_PUBKEY,
             kernel::security::KeyRole::SshAdminPubkey,
             "NEXUSAI_SSH_ADMIN_MLDSA65_PUBKEY_PATH",
+        ),
+        (
+            kernel::branding::MGMT_MLDSA65_PUBKEY,
+            kernel::security::KeyRole::ManagementVerify,
+            "NEXUSAI_MGMT_MLDSA65_PUBKEY_PATH",
+        ),
+        (
+            kernel::branding::MGMT_NEXT_MLDSA65_PUBKEY,
+            kernel::security::KeyRole::ManagementVerifyNext,
+            "NEXUSAI_MGMT_NEXT_MLDSA65_PUBKEY_PATH",
         ),
     ];
     for (pk, role, env_name) in pq_anchors {
@@ -5904,6 +5926,8 @@ pub extern "C" fn kmain() -> ! {
         // the WM run loop drew it, so an idle board never showed one.
         // Self-throttled; a foreground GUI is never covered.
         kernel::screensaver::idle_tick();
+        // The idle screen of a device locked by its management (2026-12-25).
+        kernel::lock_screen::tick();
 
         // Autonomous OS-manager agent — idle hook.  No-op when disabled
         // (default).  When enabled, the agent's own interval gate keeps
@@ -5912,7 +5936,10 @@ pub extern "C" fn kmain() -> ! {
         // engine lock so it cannot collide with an operator chat in
         // flight — a chat that's currently inferring causes this to
         // skip until the engine is idle.
-        if !kernel::python::interpreter_busy() && !kernel::python::foreground_gui_session_active() {
+        if !kernel::python::interpreter_busy()
+            && !kernel::python::foreground_gui_session_active()
+            && !kernel::mdm_svc::locked()
+        {
             kernel::autonomous::tick_if_due(busy_start);
         }
         {

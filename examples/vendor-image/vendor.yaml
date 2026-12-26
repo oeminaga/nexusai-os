@@ -12,6 +12,8 @@ brand:
 
 apps: apps                # folder with one sub-folder per app, each with a main.py
 startup_app: acme-welcome # opens by itself after boot; any key in the first 5 s cancels
+# startup_keep: true      # start it again whenever it ends; without this line the
+                          # app.profile in the app's folder decides
 
 # No models: the image stays small. To include some, name them:
 # models: [chat, planner, coder, speech, olmoe-2bit]

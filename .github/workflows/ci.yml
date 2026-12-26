@@ -420,8 +420,8 @@ jobs:
           cargo clippy --locked -- -D clippy::correctness
       # Both TLS provider variants build and compile their tests; the ring-free
       # one (`--no-default-features --features tls-rustcrypto`) must have no
-      # ring in its normal graph (review I2/M2, 2026-11-28).
-      - name: certsvc TLS provider variants (ring default + ring-free check)
+      # ring and no aws-lc in its normal graph (review I2/M2, 2026-11-28).
+      - name: certsvc TLS provider variants (aws-lc-rs default + ring-free check)
         run: bash server/certsvc/scripts/ring-free-check.sh
       # Our own clean-room sync_wrapper (2026-11-28, licence removal), patched
       # in through [patch.crates-io]; its own lockfile, certsvc's target dir.
