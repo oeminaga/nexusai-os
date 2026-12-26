@@ -444,6 +444,31 @@ liveness() {
         return 1
     fi
     echo "run_e2e: liveness [g] nine left SSH open, the tenth closed it"
+    echo "run_e2e: liveness [h] fast SSH guessing at the idle console, after \`fw del\`"
+    # Before 2026-12-26 the agent took a block deleted by hand for active, and
+    # an idle device counted hundreds of wrong logins without acting.
+    local id
+    id=$(tail -c +"$((m + 1))" "$SERIAL_LOG" | sed -n 's/^id=\([0-9]*\) .*agent-ssh-lockdown.*/\1/p' | head -n 1)
+    guest "fw del $id\n"; sleep 2
+    m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules' 20 "$m" || return 1
+    guest 'sshd throttle clear\n'; sleep 1
+    burst=""
+    for _ in 1 2 3 4; do
+        ( end=$((SECONDS + 20))
+          while [ "$SECONDS" -lt "$end" ]; do
+              timeout 8 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+                  -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" \
+                  -p "$SSH_MOVED_PORT" probe@127.0.0.1 true >/dev/null 2>&1 || true
+          done ) &
+        burst="$burst $!"
+    done
+    for p in $burst; do wait "$p" || true; done
+    m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+    if ! tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q ':2200 action=drop # agent-ssh-lockdown'; then
+        echo "run_e2e: liveness: fast wrong SSH logins at the idle console did not bring the block" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [h] blocked again"
     # Task 15's property: pressure accounting keeps ticking while the script
     # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1

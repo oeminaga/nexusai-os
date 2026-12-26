@@ -163,9 +163,10 @@ Current release state: **release gate open**. See
     before it; sshd reports each login result with the address,
     `agent_control::note_ssh_login`) -> the same block, from
     `agent_control::act_on_slow_guessing` in BOTH ticks.  The fast count (3)
-    acts only while a script or window runs: at the idle console it is handed
-    to the agent worker, which no shipped image starts.
-    Held by `make test-svc-liveness` steps d and g.
+    acts in both ticks too: `tick` carries it out itself when no agent worker
+    runs (no shipped image starts one; an idle device counted 333 wrong logins
+    without a block).  Test a reaction of the agent idle AND during a script.
+    Held by `make test-svc-liveness` steps d, g and h.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of
     one, on every build (2026-12-24): kind, size, result, the content's

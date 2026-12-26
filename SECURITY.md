@@ -59,6 +59,8 @@ attacks from the network while assuming physical security of the device.
 - Key-based authentication only by default (password auth disabled).
 - Post-quantum hybrid key exchange `mlkem768x25519-sha256` and ML-DSA-65 host/user authentication (`ssh-mldsa-65`) are mandatory by default. Classical KEX and Ed25519 keys are confined to an explicit `NEXUSAI_ALLOW_CLASSICAL=1` migration image. Evidence: Sunset's authenticated KEX tests and `make test-sshd-pqc` (negotiation and refusal; stock OpenSSH does not provide an ML-DSA login client).
 - Per-IP brute-force throttle: 3 failures in 300 s → 300 s lockout.
+- Agent (`staged`, `full`): 3 failures in quick succession or 10 within an hour,
+  over all addresses → SSH port closed for 15 minutes.
 - Up to 16 tracked IP slots; constant-time credential comparison.
 - Maximum 4 concurrent SSH sessions.
 - SFTP enabled for file transfer; CLI output captured per-session.

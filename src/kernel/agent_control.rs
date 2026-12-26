@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::str;
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use sha2::{Digest, Sha256};
 
 use crate::kernel::{
@@ -326,9 +326,6 @@ static JOURNAL_READY: AtomicBool = AtomicBool::new(false);
 static OBSERVED_LOG_EVENTS: AtomicU64 = AtomicU64::new(0);
 static AUTH_PRESSURE: AtomicU32 = AtomicU32::new(0);
 static SECURITY_PRESSURE: AtomicU32 = AtomicU32::new(0);
-static FIREWALL_GUARD_RULE_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
-/// The sshd port `SSH_LOCKDOWN_ACTIVE` was worked out for.
-static FIREWALL_GUARD_SSH_PORT: AtomicU16 = AtomicU16::new(0);
 /// When the agent's SSH block has had its time.  Locked by the holder of
 /// `TickRunningGuard` only.
 static SSH_BLOCK_CLOCK: spin::Mutex<firewall::AgentSshBlockClock> =
@@ -2544,24 +2541,18 @@ fn find_managed_default_drop_rule() -> Option<(u32, bool)> {
 }
 
 fn refresh_firewall_guard_state() {
-    let rule_generation = firewall::rule_generation();
-    let ssh_port = super::sshd::configured_port();
-    if FIREWALL_GUARD_RULE_GENERATION.load(Ordering::Acquire) == rule_generation
-        && FIREWALL_GUARD_SSH_PORT.load(Ordering::Acquire) == ssh_port
-    {
-        return;
-    }
+    // Worked out each time, no cache: `fw del` and `fw disable` at the console
+    // do not count as a new rule generation, so the agent took its block for
+    // active and never set it again until a restart (2026-12-26).
     // A block of the port sshd used before `sshd port` protects nothing.
     SSH_LOCKDOWN_ACTIVE.store(
-        firewall::agent_ssh_lockdown_covers(ssh_port),
+        firewall::agent_ssh_lockdown_covers(super::sshd::configured_port()),
         Ordering::Release,
     );
     DEFAULT_DROP_ACTIVE.store(
         find_managed_default_drop_rule().is_some_and(|(_, enabled)| enabled),
         Ordering::Release,
     );
-    FIREWALL_GUARD_SSH_PORT.store(ssh_port, Ordering::Release);
-    FIREWALL_GUARD_RULE_GENERATION.store(rule_generation, Ordering::Release);
 }
 
 fn classify_recent_event(event: &logging::RecentEvent) -> AgentSignal {
@@ -3343,6 +3334,18 @@ pub fn tick(now_ticks: u64) {
         ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
     // Before the pause for a person who types: that must not keep SSH open.
     act_on_slow_guessing(now_ticks);
+    // The fast count too.  Without the agent worker nothing is ever queued for
+    // it, so nothing comes back below: no shipped image starts one, and an
+    // idle device counted 333 wrong SSH logins without a block (QEMU
+    // 2026-12-26).  The same rule as during a script (`tick_pressure_only`).
+    if AUTO_REMEDIATION_ENABLED && !AGENT_WORKER_ACTIVE.load(Ordering::Acquire) {
+        auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
+        let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
+        if let Some(decision) = auth_candidate(mode, auth_pressure) {
+            execute_planner_decision(now_ticks, decision);
+            auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
+        }
+    }
 
     if user_recently_active(now_ticks) {
         return;
