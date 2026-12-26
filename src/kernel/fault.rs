@@ -660,11 +660,11 @@ fn inject(args: &[u8], uart: &mut Uart) {
         // block of 64 KiB and more is taken except one of <KiB>, until
         // `heap-release`.
         b"heap-hold" => match parse_u64(rest).and_then(|k| usize::try_from(k).ok()) {
-            Some(kib) if (64..=1 << 20).contains(&kib) => {
+            Some(kib) if (32..=1 << 20).contains(&kib) => {
                 let left = heap_hold(kib * 1024);
                 uart.write_line(&alloc::format!("fault: heap-hold largest_free={left}"));
             }
-            _ => uart.write_line("fault: usage: fault inject heap-hold <KiB to leave, 64..1048576>"),
+            _ => uart.write_line("fault: usage: fault inject heap-hold <KiB to leave, 32..1048576>"),
         },
         b"heap-release" => {
             HELD_HEAP.lock().clear();

@@ -670,6 +670,14 @@ pub enum TlsState {
 
 // ── Traffic Keys ────────────────────────────────────────────────────────────
 
+/// Room for `more` bytes in a buffer whose size the peer decides, or false.
+/// An infallible growth here let any sender reset the device while memory was
+/// short (QEMU, 2026-12-26: "memory allocation of 65536 bytes failed"); now
+/// that one session ends with `internal_error`.
+fn try_room(buf: &mut Vec<u8>, more: usize) -> bool {
+    buf.try_reserve(more).is_ok() || buf.try_reserve_exact(more).is_ok()
+}
+
 struct TrafficKeys {
     write_key: [u8; 32],
     write_iv: [u8; 12],
@@ -1013,6 +1021,11 @@ impl TlsSession {
                 return;
             }
             let take = room.min(rest.len());
+            if !try_room(&mut self.rec_pending, take) {
+                self.rec_pending = Vec::new();
+                self.send_alert(2, ALERT_INTERNAL_ERROR);
+                return;
+            }
             self.rec_pending.extend_from_slice(&rest[..take]);
             rest = &rest[take..];
             self.drain_records();
@@ -2047,6 +2060,11 @@ impl TlsSession {
                     return;
                 }
                 if self.rx_buf.len() < end {
+                    let more = end - self.rx_buf.len();
+                    if !try_room(&mut self.rx_buf, more) {
+                        self.send_alert(2, ALERT_INTERNAL_ERROR);
+                        return;
+                    }
                     self.rx_buf.resize(end, 0);
                 }
                 self.rx_buf[self.rx_len..end].copy_from_slice(content);

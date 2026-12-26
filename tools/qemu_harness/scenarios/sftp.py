@@ -261,7 +261,12 @@ def run(kernel, log, cpu_args):
                 assert time.monotonic() < deadline, "the previous SFTP session never closed"
                 time.sleep(1)
             time.sleep(2)
+            #    Not in the same instant: QEMU's port forwarding on macOS then
+            #    drops one of the two before the guest sees a packet (about 4
+            #    in 10 paired connects, 0 of 300 with the pause; packet
+            #    capture, 2026-12-26).  The transfers still overlap.
             first = sftp.start([f"put {files[1024 * 1024 + 3]} /var/sftp/a.bin", f"get /var/sftp/a.bin {root / 'a.bin'}"])
+            time.sleep(0.3)
             second = sftp.start([f"put {files[100_000]} /var/sftp/b.bin", f"get /var/sftp/b.bin {root / 'b.bin'}"])
             for process in (first, second):
                 assert process.wait(timeout=900) == 0, "one of two sessions: " + process.stdout.read().decode("utf-8", "replace")

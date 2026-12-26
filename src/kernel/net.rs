@@ -2385,6 +2385,14 @@ fn handle_tcp(
     // Without this check any off-path attacker who guesses (or sniffs) the
     // 4-tuple can tear down an established connection by spraying RSTs.
     if flags & F_RST != 0 {
+        let c = &server.conns[idx];
+        if c.state == TcpState::FinSent && c.close_with == F_RST {
+            // We reset it ourselves: both sides are done.  A challenge ACK
+            // drew the next reset of a peer whose socket was gone, one log
+            // row each, for up to 3.5 s (QEMU, 2026-12-26).
+            evict_server_connection(server, idx);
+            return;
+        }
         let expected = server.conns[idx].rcv_next;
         if seq != expected {
             // Out-of-window RST — emit a "challenge ACK" (current snd_next /

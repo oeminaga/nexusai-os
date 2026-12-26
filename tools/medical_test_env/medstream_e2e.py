@@ -724,6 +724,54 @@ def main() -> int:
         suite.check("the first reset is lost: the sender still sees the close", ack == b"", repr(ack[:160]))
         g.run("fault inject heap-release", "heap-release ok", 30)
 
+        # DICOM and 11073 out of memory in the middle of a message.  The
+        # handshake and the association come first: they need memory too.
+        def oom_peer(port: int, hello: bytes, read, msg: bytes, keep: int = 64) -> tuple[str, float]:
+            with clients.connect(host, port, clients.make_ctx(cert, key)) as tls:
+                tls.sendall(hello)
+                read(tls)
+                g.run(f"fault inject heap-hold {keep}", "largest_free=", 30)
+                t0 = time.time()
+                try:
+                    tls.settimeout(20)
+                    tls.sendall(msg)
+                    got = "answer" if tls.recv(1) else "closed"
+                except TimeoutError:
+                    got = "HUNG"
+                except OSError:
+                    got = "closed"
+                secs = time.time() - t0
+                g.run("fault inject heap-release", "heap-release ok", 30)
+                return got, secs
+
+        # The largest messages the listeners take: their buffers grow past the
+        # one free block.
+        pdu = struct.pack(">BBI", 4, 0, 65536) + b"\0" * 65536
+        apdu = clients.apdu(clients.APDU_PRST, b"\0" * 65535)
+        for name, what, peer in (
+            ("DICOM", "dicomscp", (args.dicom_port, clients.build_associate_rq_store_find(), clients.read_pdu, pdu)),
+            ("11073", "ieee11073d", (args.phd_port, clients.build_aarq(), clients.read_apdu, apdu)),
+        ):
+            got, secs = oom_peer(*peer)
+            suite.check(f"{name} out of memory: the sender sees the close at once", got == "closed" and secs < 3, f"{got} {secs:.1f} s")
+            out = g.run("log show event 60 | grep alloc-oom", "% ", 30)
+            suite.check(f"{name}: it was the out-of-memory close", re.search(rf"{what}.*alloc-oom", out) is not None, out[-400:])
+            with clients.connect(host, peer[0], clients.make_ctx(cert, key)) as tls:
+                tls.sendall(peer[1])
+                suite.check(f"{name}: a new connection works", peer[2](tls)[0] in (clients.PDU_A_ASSOCIATE_AC, clients.APDU_AARE))
+        rows = g.run("log show event 200 | grep rst-out-of-window", "% ", 30)
+        seen_rst = len(re.findall(r"action=rst-out-of-window", rows))
+        suite.check("a reset answered by a reset ends there", seen_rst == 0, f"{seen_rst} rows")
+        # A refused PDU: nobody reads the rest, so it piles up in the TLS
+        # session.  That buffer's growth ended in a panic until 2026-12-26.
+        big = struct.pack(">BBI", 4, 0, 262138) + b"\0" * 262138
+        got, secs = oom_peer(args.dicom_port, clients.build_associate_rq_store_find(), clients.read_pdu, big, 32)
+        suite.check("DICOM refused PDU, no memory for the rest: the sender is told", got != "HUNG", f"{got} {secs:.1f} s")
+        with clients.connect(host, args.dicom_port, clients.make_ctx(cert, key)) as tls:
+            tls.sendall(clients.build_associate_rq_store_find())
+            suite.check("DICOM: a new connection works after that", clients.read_pdu(tls)[0] == clients.PDU_A_ASSOCIATE_AC)
+        suite.check("the kernel did not panic", "PANIC" not in g.since(boot), g.since(boot)[-300:])
+
         # All of them are lost until the connection is forgotten (3.5 s).
         seen = []
 
