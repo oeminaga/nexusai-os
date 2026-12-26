@@ -913,3 +913,65 @@ fn world_block_is_below_tools_and_keeps_the_stable_prefix() {
     );
     assert!(!a.contains("World ("), "empty World renders nothing");
 }
+
+// ---- Device behaviour rows (2026-12-26) ----
+
+#[path = "../src/kernel/world_device.rs"]
+mod world_device;
+
+const DEVICE_FACTS: &str = include_str!("../assets/world/device_facts.json");
+
+fn device_snap(v: &Vocab, state: &str, received: u32) -> Snapshot {
+    let mut s = Snapshot::new();
+    s.set(v, "sensor.state", sym("none")).unwrap();
+    s.set(v, "peer(ieee11073).state", sym(state)).unwrap();
+    s.set(v, "peer(ieee11073).received", Value::Count(received))
+        .unwrap();
+    s
+}
+
+#[test]
+fn device_rows_follow_states_not_counts() {
+    use world_device::{Event, Recorder, BEAT_MS};
+    let v = Vocab::parse(DEVICE_FACTS).expect("shipped device_facts.json must parse");
+    let mut r = Recorder::new();
+    assert_eq!(
+        r.step(1_000, &device_snap(&v, "listening", 0)),
+        Some(Event::Start)
+    );
+    assert_eq!(r.step(2_000, &device_snap(&v, "listening", 9)), None);
+    assert_eq!(
+        r.step(3_000, &device_snap(&v, "connected", 9)),
+        Some(Event::Change)
+    );
+    let beat = 3_000 + BEAT_MS;
+    assert_eq!(r.step(beat - 1, &device_snap(&v, "connected", 50)), None);
+    assert_eq!(
+        r.step(beat, &device_snap(&v, "connected", 50)),
+        Some(Event::Beat)
+    );
+    // A state that is no longer reported is a change too.
+    let mut less = Snapshot::new();
+    less.set(&v, "sensor.state", sym("none")).unwrap();
+    assert_eq!(r.step(beat + 1_000, &less), Some(Event::Change));
+}
+
+#[test]
+fn device_row_text_matches_the_host_reader() {
+    let v = Vocab::parse(DEVICE_FACTS).unwrap();
+    // tests/python/test_device_model.py parses the same line.
+    assert_eq!(
+        world_device::format_row(
+            3000,
+            world_device::Event::Change,
+            &device_snap(&v, "connected", 9)
+        ),
+        "D1 ms=3000 ev=change | peer(ieee11073).received=9 peer(ieee11073).state=connected sensor.state=none"
+    );
+}
+
+#[test]
+fn device_vocabulary_holds_no_free_text() {
+    let v = Vocab::parse(DEVICE_FACTS).unwrap();
+    assert!(v.defs.iter().all(|d| !matches!(d.ty, FactType::Text)));
+}

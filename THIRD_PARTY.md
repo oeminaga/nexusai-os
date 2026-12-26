@@ -69,6 +69,7 @@ attributed here because `NOTICE` names only AI VOBIS LLC and Okyaz Eminaga.
 | `assets/speech` | System prompts for the spoken conversation | Project-owned |
 | `assets/tokenizer` | `common_english_words.txt` word list | Shipped with the project; no separate license file |
 | `assets/usb` | NXUI document for the USB sharing sign-in window | Project-owned |
+| `assets/world` | `device_facts.json`: the names and allowed values of the medical-device states the recorder writes | Project-owned |
 
 ## Not committed, supplied by the operator (own terms)
 

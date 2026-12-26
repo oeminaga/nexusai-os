@@ -3174,7 +3174,10 @@ controls:
     tool preconditions and effects, and the success counts are data in the image
     (`.agents/nexusai/`). A false precondition refuses a plan only with
     `agent world enforce on` (operator only, off at boot); the success estimate never
-    refuses. Guide `docs/architecture/agent-world-model.md`.
+    refuses. Guide `docs/architecture/agent-world-model.md`. An optional recorder of
+    device behaviour (`src/kernel/world_device_svc.rs`, `agent world devices`; off at boot,
+    operator only, switching audited as `world/devices`) writes states and counts, never a
+    measured value, a patient or a peer's name; nothing on the device reads its rows.
   test_procedure: |
     1. `cargo test --locked --target host-tuple --test world_model_tests`.
     2. `make test-agent-world`: facts built, tool checks, autonomy level, enforce switch.
@@ -3182,6 +3185,8 @@ controls:
        with enforce on, hold / yes / cancel, drift, audit rows, no argument text in the
        transition log. `make test-agent-loop`: an agent-origin yes is refused.
     4. `make lint-world-sam`: declared preconditions and effects against logged runs.
+    5. `make test-world-devices` and `make test-world-devices-medical`: recorder off at
+       boot, agent refused, no measured value in a row.
   evidence_artifact:
     - "src/kernel/world_state.rs"
     - "tests/world_model_tests.rs"

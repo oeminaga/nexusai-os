@@ -5,7 +5,8 @@ changes, and what is checked with that before and after a plan runs. It judges
 the agent's steps. It does not judge patients, and nothing in the alarm path
 reads it.
 
-QEMU-tested only. No fact, row or estimate has been seen on a board.
+QEMU-tested only. No fact, row or estimate has been seen on a board. How it was
+built and why: [notes](../development/world-model-notes.md).
 
 ## Parts
 
@@ -119,14 +120,58 @@ None of them holds an argument, a request, a file name or a measured value.
 `vitals.source(<bed>)` says where a bed's values come from (`sim`, `sensor-unverified`,
 `device`), never a value or a patient.
 
+## Medical device behaviour
+
+A recorder of its own shows how the OS behaves while medical devices connect,
+send and go silent. It is off at boot. The operator switches it on for a
+measurement, and a restart ends it.
+
+| Command | Effect |
+|---|---|
+| `agent world devices` | On or off, rows written and lost |
+| `agent world devices on` / `off` | Start / stop (operator only, audited `world/devices`) |
+| `agent world devices export` | Print the rows (operator only) |
+
+Once a second it looks at the bedside sensor, the source of each bed's values,
+the safety link, the HL7, DICOM and 11073 listeners (state, open connections,
+items received), the camera, the network link, the longest pause of the service
+loop, the heap and the free space. It writes a row when a state changes, and at
+least every 60 s. The list is `assets/world/device_facts.json`.
+
+Rows go to `/var/log/world_devices.log` (two files of at most 8 MiB). They hold
+states and counts: no measured value, patient, message, peer name or clock time.
+Counts over time still show how busy a ward was, so treat an exported log as
+confidential.
+
+On the host:
+
+```bash
+python3 tools/device_model.py build  export.txt --out model.json
+python3 tools/device_model.py report model.json
+python3 tools/device_model.py check  model.json new-export.txt
+```
+
+`check` exits 1 when the new log shows a change or a state the model has not
+seen, or a pause more than twice its longest. Nothing on the device reads this
+model.
+
+Limits:
+- A connection shorter than a second can fall between two looks. Its items are
+  still counted, its `connected` state may be missing.
+- An HL7 message a script took is not counted.
+- FHIR clients, USB and Bluetooth devices are not recorded.
+- Up to 10 s of rows are lost at a power cut.
+
 ## Console
 
-`agent world [show|facts|check <tool>...|run <request>|enforce [on|off]|log [on|off]|prompt [on|off]|export [rows]]`
+`agent world [show|facts|check <tool>...|run <request>|enforce [on|off]|log [on|off]|prompt [on|off]|export [rows]|devices [on|off|export]]`
 
-`enforce`, `log` and `prompt` can be changed by the operator only.
+`enforce`, `log`, `prompt` and `devices` can be changed by the operator only.
 
 ## Tests
 
 `cargo test --target host-tuple --test world_model_tests`, `make
 test-agent-world`, `make test-agent-world-run`, `make lint-world-sam`, and the
-agent-origin `yes` in `make test-agent-loop`.
+agent-origin `yes` in `make test-agent-loop`. Device rows: `make
+test-world-devices` (emulated sensor), `make test-world-devices-medical` (HL7,
+DICOM and 11073 clients over mTLS), `tests/python/test_device_model.py`.

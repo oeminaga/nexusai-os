@@ -91,7 +91,7 @@ pub(crate) fn on_core0() -> bool {
     svc_policy::pump_allowed_on_core(crate::arch::aarch64::get_core_id())
 }
 
-fn foreground_busy() -> bool {
+pub(crate) fn foreground_busy() -> bool {
     crate::kernel::python::interpreter_busy()
         || crate::kernel::python::foreground_gui_session_active()
         || crate::kernel::wm::gui_active_window() != usize::MAX
@@ -189,6 +189,11 @@ pub fn service_pump(origin: PumpOrigin) {
         #[cfg(feature = "medical-remote")]
         crate::kernel::med_app_svc::limits_tick();
     }
+    // Device behaviour recorder (2026-12-26): one atomic load when off.
+    crate::kernel::world_device_svc::tick(matches!(
+        origin,
+        PumpOrigin::MainLoop | PumpOrigin::GuiEventLoop | PumpOrigin::PythonVmHook
+    ));
     // Trust-bundle check-in (Plan D fix round 2, 2026-11-26, review N-1):
     // while a foreground command holds core 0 the main loop's
     // `cert_bundle_svc::tick` never runs.  A nested pump never RUNS a

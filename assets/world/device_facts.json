@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "limits": { "max_facts": 64, "key_bytes": 48, "value_bytes": 32 },
+  "facts": [
+    { "key": "sensor.state", "type": "enum", "values": ["none", "pending", "confirmed", "silent"], "desc": "Operator-connected bedside sensor." },
+    { "key": "vitals.source(*)", "type": "enum", "values": ["none", "sim", "device", "sensor-unverified"], "desc": "What last fed a bed. Never a value." },
+    { "key": "safety.link", "type": "enum", "values": ["up", "down", "absent"], "desc": "Safety MCU link." },
+    { "key": "peer(*).state", "type": "enum", "values": ["absent", "off", "listening", "connected"], "params": ["hl7", "dicom", "ieee11073"], "desc": "Listener for medical devices; absent = not in this build." },
+    { "key": "peer(*).clients", "type": "count", "params": ["hl7", "dicom", "ieee11073"], "desc": "Open connections." },
+    { "key": "peer(*).received", "type": "count", "params": ["hl7", "dicom", "ieee11073"], "desc": "Messages, images or reports taken since boot." },
+    { "key": "camera.open", "type": "bool", "desc": "A camera is open." },
+    { "key": "net.link", "type": "enum", "values": ["up", "down"], "desc": "Network link." },
+    { "key": "os.foreground", "type": "bool", "desc": "A script or window has the screen." },
+    { "key": "os.pump_gap_ms", "type": "count", "desc": "Longest pause between two service passes since the last row." },
+    { "key": "os.heap_used_mb", "type": "count", "desc": "Low heap in use, MiB." },
+    { "key": "fs.free_mb", "type": "count", "desc": "Free space on the volume, MiB." }
+  ]
+}

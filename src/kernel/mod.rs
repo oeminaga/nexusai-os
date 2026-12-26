@@ -379,6 +379,8 @@ pub mod view3d_shade;
 pub mod wasi_shim;
 #[cfg(feature = "wasm-apps")]
 pub mod wasm_app;
+pub mod world_device;
+pub mod world_device_svc;
 pub mod world_diff;
 pub mod world_fact;
 pub mod world_features;

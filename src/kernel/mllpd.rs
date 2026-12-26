@@ -1353,6 +1353,24 @@ pub fn with_records_mut<R>(f: impl FnOnce(&mut hl7_store::Store) -> R) -> Option
     RECORDS.try_lock().map(|mut r| f(&mut r))
 }
 
+/// Messages answered from the built-in records since boot, by count; `None`
+/// while the records are in use.  A message a script took is not in it.
+pub fn received_count() -> Option<u64> {
+    let c = RECORDS.try_lock()?.counters();
+    Some(
+        [
+            c.adt,
+            c.order_msgs,
+            c.result_msgs,
+            c.duplicates,
+            c.not_processed,
+        ]
+        .iter()
+        .map(|&n| u64::from(n))
+        .sum(),
+    )
+}
+
 /// Counts only — no patient data; safe for `status` and the console log.
 pub fn received_status_line() -> String {
     match RECORDS.try_lock() {

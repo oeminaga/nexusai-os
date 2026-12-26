@@ -380,7 +380,7 @@ pub fn cli(args: &str, gate: &dyn Fn(&str) -> Gate, out: &mut dyn FnMut(&str)) {
         }
     };
     // The checks watch the agent, so the agent may not switch them.
-    if matches!(verb, "enforce" | "log" | "prompt")
+    if matches!(verb, "enforce" | "log" | "prompt" | "devices")
         && args.split_whitespace().nth(1).is_some()
         && super::python::script_origin_is_agent()
     {
@@ -465,10 +465,10 @@ pub fn cli(args: &str, gate: &dyn Fn(&str) -> Gate, out: &mut dyn FnMut(&str)) {
             }),
             Some(_) => out("world: usage agent world enforce [on|off]"),
         },
-        "log" | "export" => log_cli(verb, it.next(), out),
+        "log" | "export" | "devices" => log_cli(verb, it.next(), out),
         "prompt" => prompt_cli(it.next(), out),
         _ => out(
-            "world: usage agent world [show|facts|check <tool>...|run <request>|enforce [on|off]|log [on|off]|export]",
+            "world: usage agent world [show|facts|check <tool>...|run <request>|enforce [on|off]|log [on|off]|export|devices [on|off|export]]",
         ),
     }
 }
@@ -1016,13 +1016,13 @@ fn log_write(e: LogEntry, post: Snapshot, out: super::world_features::Outcome, d
     let _ = fs::append_file_path(LOG_PATH, row.as_bytes());
 }
 
-/// Print every row of both generations, oldest first.  `cat` stops at its
+/// Print every row tagged `tag` of the given log generations, oldest first.  `cat` stops at its
 /// buffer cap; this streams 4 KiB chunks and splits on newlines, so a host
 /// (`tools/world_corpus/run.py`) can collect the whole log over the console.
-fn export_rows(out: &mut dyn FnMut(&str)) -> usize {
+pub fn export_rows(paths: &[&str], tag: &str, out: &mut dyn FnMut(&str)) -> usize {
     let mut rows = 0usize;
     let mut buf = [0u8; 4096];
-    for path in [LOG_PREV_PATH, LOG_PATH] {
+    for &path in paths {
         let mut off = 0usize;
         let mut carry: Vec<u8> = Vec::new();
         while let Ok(n) = fs::read_file_chunk_path(path, off, &mut buf) {
@@ -1033,7 +1033,7 @@ fn export_rows(out: &mut dyn FnMut(&str)) -> usize {
             carry.extend_from_slice(&buf[..n]);
             while let Some(nl) = carry.iter().position(|&b| b == b'\n') {
                 if let Ok(line) = core::str::from_utf8(&carry[..nl]) {
-                    if line.starts_with(super::world_features::ROW_TAG) {
+                    if line.starts_with(tag) {
                         out(line);
                         rows += 1;
                     }
@@ -1045,11 +1045,17 @@ fn export_rows(out: &mut dyn FnMut(&str)) -> usize {
     rows
 }
 
-/// `agent world log [on|off]` and `agent world export [rows]`.
+/// `agent world log [on|off]`, `agent world export [rows]` and the device
+/// recorder's verb.
 fn log_cli(verb: &str, arg: Option<&str>, out: &mut dyn FnMut(&str)) {
     match (verb, arg) {
+        ("devices", _) => super::world_device_svc::cli(arg, out),
         ("export", Some("rows")) => {
-            let n = export_rows(out);
+            let n = export_rows(
+                &[LOG_PREV_PATH, LOG_PATH],
+                super::world_features::ROW_TAG,
+                out,
+            );
             out(&alloc::format!("world: exported {n} rows"));
         }
         ("log", Some("on")) => {

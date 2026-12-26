@@ -111,6 +111,9 @@ if [ "${E2E_RECORD:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa"; fi
 # E2E_DICOM_TOOLKIT=1 (`make test-dicom-toolkit`, 2026-12-23): the Admin
 # sign-in that turns remote reads off, without a TOTP secret.
 if [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then FEATURES="medical-device,lab-no-mfa"; fi
+# E2E_WORLD_DEVICES=1 (`make test-world-devices-medical`, 2026-12-26): the
+# device behaviour recorder while the clients talk to the listeners.
+if [ "${E2E_WORLD_DEVICES:-0}" = "1" ]; then FEATURES="medical-device,agentic-os"; fi
 # KEYS: the SSH listener stays closed until the ssh-admin role key (slot
 # 0xD606) is provisioned at build time; liveness bakes in its test key the
 # same way tools/keys_test_env/ssh_identity_e2e.sh does.
@@ -179,7 +182,7 @@ QEMU_LOG="$LOG_DIR/qemu.log"
 SERIAL_ARG="file:$SERIAL_LOG"
 HOSTFWD="hostfwd=tcp::$FHIR_PORT-:8443,hostfwd=tcp::$MLLP_PORT-:2575,hostfwd=tcp::$DICOM_PORT-:11112,hostfwd=tcp::$PHD_PORT-:11073,hostfwd=tcp::$GRPC_PORT-:50051"
 CAT_PID=""
-if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_SMART:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ] || [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ]; then
+if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E_SMART:-0}" = "1" ] || [ "${E2E_RECORD:-0}" = "1" ] || [ "${E2E_DICOM_FILE_LIMIT:-0}" = "1" ] || [ "${E2E_DICOM_TOOLKIT:-0}" = "1" ] || [ "${E2E_WORLD_DEVICES:-0}" = "1" ]; then
     FIFO="$STATE_DIR/serial-fifo"
     rm -f "$FIFO.in" "$FIFO.out"
     mkfifo "$FIFO.in" "$FIFO.out"
@@ -381,6 +384,31 @@ liveness() {
     return 0
 }
 
+world_devices() {
+    local m rows="$LOG_DIR/world-devices.rows"
+    m=$(mark); guest 'agent world devices on\n'; wait_serial 'device recording on' 20 "$m" || return 1
+    sleep 2
+    run_clients mllp,dicom,ieee11073 "" || return 1
+    sleep 3
+    m=$(mark); guest 'agent world devices off\n'; wait_serial 'device recording off, .* 0 lost' 20 "$m" || return 1
+    m=$(mark); guest 'agent world devices export\n'; wait_serial 'exported [0-9]+ device rows' 60 "$m" || return 1
+    tail -c +"$((m + 1))" "$SERIAL_LOG" > "$rows"
+    "$PYTHON" tools/device_model.py build "$rows" --out "$LOG_DIR/world-devices.json" || return 1
+    "$PYTHON" - "$rows" <<'EOF'
+import sys
+sys.path.insert(0, "tools")
+import device_model
+seqs, bad = device_model.read_sequences([sys.argv[1]])
+assert bad == 0 and len(seqs) == 1, (bad, len(seqs))
+first, last = seqs[0][0]["facts"], seqs[0][-1]["facts"]
+for peer in ("hl7", "dicom", "ieee11073"):
+    assert first[f"peer({peer}).state"] == "listening", (peer, first)
+    a, b = int(first[f"peer({peer}).received"]), int(last[f"peer({peer}).received"])
+    assert b > a, (peer, a, b)
+    print(f"world-devices: {peer} received {a} -> {b}")
+EOF
+}
+
 echo "run_e2e: [5/5] running client suites"
 if [ "${E2E_ADVERSARIAL:-0}" = "1" ]; then
     set +e
@@ -393,6 +421,8 @@ if [ "${E2E_ADVERSARIAL:-0}" = "1" ]; then
     set -e
 elif [ "${E2E_LIVENESS:-0}" = "1" ]; then
     set +e; liveness; CLIENT_RC=$?; set -e
+elif [ "${E2E_WORLD_DEVICES:-0}" = "1" ]; then
+    set +e; world_devices; CLIENT_RC=$?; set -e
 elif [ "${E2E_RECORD:-0}" = "1" ]; then
     set +e
     "$PYTHON" tools/site/record_medical_listeners.py capture \

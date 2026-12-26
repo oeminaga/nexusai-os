@@ -592,6 +592,17 @@ Current release state: **release gate open**. See
     41 (`world/run|hold|confirm|cancel|refuse|drift`), tool names and verdict
     letters only.  A new fact never holds a measured value, a name or a file
     name (loader code WF09), and nothing in the alarm path reads the model.
+    Device behaviour rows (2026-12-26, QEMU-tested, board-untested): `agent
+    world devices on|off|export` (off at boot, RAM-only, operator only,
+    audited `world/devices`), pure leaf `world_device.rs` (`D1` rows: a state
+    change or a 60 s beat), glue `world_device_svc.rs` (ticked by
+    `svc::service_pump`, file writes only from FS-legal origins), vocabulary
+    `assets/world/device_facts.json` (NOT under `.agents/nexusai/`: it would
+    stale the KV seed), host `tools/device_model.py build|report|check`.
+    States and counts only, never a value, name or clock time; nothing on the
+    device reads the model.  `make
+    test-world-devices|test-world-devices-medical`; how it was all built:
+    `docs/development/world-model-notes.md`.
     `make test-agent-world|test-agent-world-run|lint-world-sam|world-corpus`;
     guide `docs/architecture/agent-world-model.md`; UCF `LOG-008`, risk
     `R-046`.

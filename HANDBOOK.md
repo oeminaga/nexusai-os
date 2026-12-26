@@ -1140,6 +1140,7 @@ report prints nothing.
 | `agent world show` / `facts` | The state now / what is tracked |
 | `agent world check <tool> [<tool> ...]` | Check tools without running them |
 | `agent world enforce on\|off` | Refuse a plan with a `FAIL` step (off at boot) |
+| `agent world devices on\|off\|export` | Record how the OS behaves with medical devices: states and counts only (off at boot) |
 
 It judges the agent's steps, never patients. Guide:
 [docs/architecture/agent-world-model.md](docs/architecture/agent-world-model.md).

@@ -6382,6 +6382,20 @@ test-agent-world-run: ## QEMU: world model on a real plan turn: pre-run FAIL (ad
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py agent_world_run --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/agent-world-run-serial.log
 
+.PHONY: test-world-devices
+test-world-devices: ## QEMU: device behaviour rows (agent world devices) from an emulated sensor, agent refused, model built by tools/device_model.py
+	# 2026-12-26.  Scenario: tools/qemu_harness/scenarios/world_devices.py.
+	# fault-injection only for `fault as-agent`; not in test-qemu-ci.
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,fault-injection >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py world_devices --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/world-devices-serial.log
+
+.PHONY: test-world-devices-medical
+test-world-devices-medical: ## QEMU: device behaviour rows while host clients send HL7, DICOM and 11073 over mTLS; model built from them
+	@E2E_WORLD_DEVICES=1 bash tools/medical_test_env/run_e2e.sh
+
 .PHONY: test-tool-failure-flags
 test-tool-failure-flags: ## QEMU: every tool run once in a failing way must set the CLI failure flag (W1 out=fail), not print an error and report ok
 	# 2026-12-02 (training track T1 prerequisite).  tools/world_corpus/failure_audit.py;
