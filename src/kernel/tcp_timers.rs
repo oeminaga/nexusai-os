@@ -83,6 +83,53 @@ pub fn synack_ack_acceptable(seg_ack: u32, snd_iss: u32) -> bool {
     seg_ack == snd_iss.wrapping_add(1)
 }
 
+/// Waits after a close was sent: 0.5 s, 1 s, 2 s.
+///
+/// WHY (2026-12-26): a close was sent once and the slot freed at the next ACK;
+/// whatever the peer still sent was then dropped without an answer, so a
+/// sender in the middle of a transfer, or one whose FIN/RST got lost, waited
+/// for its own timeout.  A closed connection now stays for up to 3.5 s: its
+/// data is acknowledged and discarded, the FIN/RST is sent again, and later
+/// segments get a reset (`reset_seq_for_unknown`).
+pub const CLOSE_INITIAL_RTO_MS: u64 = 500;
+pub const CLOSE_MAX_RETRIES: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAction {
+    Wait,
+    Resend { next_deadline: u64 },
+    Expire,
+}
+
+pub fn close_deadline(now: u64, freq_hz: u64, retries: u8) -> u64 {
+    let ms = CLOSE_INITIAL_RTO_MS << u32::from(retries.min(6));
+    now.wrapping_add(ms_ticks(ms, freq_hz))
+}
+
+pub fn close_step(now: u64, deadline: u64, retries: u8, freq_hz: u64) -> CloseAction {
+    if !reached(now, deadline) {
+        return CloseAction::Wait;
+    }
+    if retries >= CLOSE_MAX_RETRIES {
+        return CloseAction::Expire;
+    }
+    CloseAction::Resend {
+        next_deadline: close_deadline(now, freq_hz, retries + 1),
+    }
+}
+
+/// Does `ack` cover everything up to `snd_next` (our FIN included)?
+pub fn covers(ack: u32, snd_next: u32) -> bool {
+    ack.wrapping_sub(snd_next) < (1 << 31)
+}
+
+/// RFC 9293 §3.10.7.1: the sequence number of the reset that answers a segment
+/// for a connection we do not have.  `None` = stay silent: a reset is never
+/// answered, and only a segment with an ACK says which number the peer takes.
+pub fn reset_seq_for_unknown(rst: bool, has_ack: bool, seg_ack: u32) -> Option<u32> {
+    (has_ack && !rst).then_some(seg_ack)
+}
+
 pub const TEST_FRAME_LEN: usize = 14 + 20 + 20;
 
 fn csum_fold(mut sum: u32) -> u16 {

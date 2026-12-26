@@ -347,8 +347,10 @@ pub enum TcpState {
     SynRcvd,
     Established,
     CloseWait, // received FIN, we haven't sent ours yet
-    FinSent,   // we sent FIN (after CloseWait), waiting for final ACK
-    Done,      // fully closed, slot can be recycled
+    /// We sent FIN (or RST, `TcpConn::close_with`).  A server connection stays
+    /// here until both sides are closed, at most 3.5 s (`close_step`).
+    FinSent,
+    Done, // fully closed, slot can be recycled
 }
 
 pub struct TcpConn {
@@ -396,9 +398,15 @@ pub struct TcpConn {
     dup_acks: u8,
     // Half-open lifetime (2026-09-29, SVC — networking-02): opened_at for
     // oldest-first eviction, deadline + retry count for SYN-ACK retransmit.
+    // Used again for the closing lifetime (`begin_close`, 2026-12-26).
     syn_opened_at: u64,
     syn_deadline: u64,
     synack_retries: u8,
+    /// The peer's FIN arrived.
+    peer_fin: bool,
+    /// What closed it, sent again while closing: `F_FIN`, or `F_RST` (then
+    /// everything the peer still sends is answered with a reset).
+    close_with: u8,
     // Peer's advertised receive window (bytes; no window scaling is
     // negotiated) and the segment that last updated it (RFC 9293 SND.WL1 /
     // SND.WL2).  Bounds flush_tx (gap review networking-v01).
@@ -446,6 +454,8 @@ impl TcpConn {
             syn_opened_at: 0,
             syn_deadline: 0,
             synack_retries: 0,
+            peer_fin: false,
+            close_with: F_FIN,
             // Until the handshake reports the real window, behave as before
             // (bounded by the 4 KiB TX buffer).
             snd_wnd: TCP_TX_CAP as u32,
@@ -488,6 +498,8 @@ impl TcpConn {
             syn_opened_at,
             syn_deadline,
             synack_retries,
+            peer_fin,
+            close_with,
             snd_wnd,
             snd_wl1,
             snd_wl2,
@@ -519,6 +531,8 @@ impl TcpConn {
         *syn_opened_at = 0;
         *syn_deadline = 0;
         *synack_retries = 0;
+        *peer_fin = false;
+        *close_with = F_FIN;
         *snd_wnd = TCP_TX_WINDOW; // as in `empty()`
         *snd_wl1 = 0;
         *snd_wl2 = 0;
@@ -1334,10 +1348,11 @@ pub fn syn_rcvd_stats() -> (u32, u32, u32, u32) {
     )
 }
 
-fn oldest_half_open(server: &TcpServer) -> Option<usize> {
+/// The connection that has been in `state` (half-open or closing) longest.
+fn oldest_in_state(server: &TcpServer, state: TcpState) -> Option<usize> {
     let mut slots = [(false, 0u64); MAX_TCP_CONNS];
     for (i, c) in server.conns.iter().enumerate() {
-        slots[i] = (c.state == TcpState::SynRcvd, c.syn_opened_at);
+        slots[i] = (c.state == state, c.syn_opened_at);
     }
     crate::kernel::tcp_timers::pick_half_open_victim(&slots, crate::arch::aarch64::counter_value())
 }
@@ -1494,6 +1509,10 @@ fn poll_inner() {
                         }
                     }
 
+                    if server.conns[idx].state == TcpState::FinSent {
+                        poll_closing(net, server, idx, syn_freq);
+                    }
+
                     if server.conns[idx].tx_has_unsent() {
                         flush_tx(net, &mut server.conns[idx]);
                     }
@@ -1526,7 +1545,10 @@ fn poll_inner() {
                     // the flag would permanently lose the ACK/window-update,
                     // causing the remote to think window=0 forever (TCP deadlock).
                     if server.conns[idx].ack_needed
-                        && server.conns[idx].state == TcpState::Established
+                        && matches!(
+                            server.conns[idx].state,
+                            TcpState::Established | TcpState::FinSent
+                        )
                     {
                         let snd = server.conns[idx].snd_next;
                         let rcv = server.conns[idx].rcv_next;
@@ -1556,16 +1578,25 @@ fn poll_inner() {
 }
 
 fn firewall_action_for_server_conn(our_ip: [u8; 4], conn: &TcpConn) -> firewall::Action {
+    firewall_action(our_ip, conn.remote_ip, conn.remote_port, conn.local_port)
+}
+
+fn firewall_action(
+    our_ip: [u8; 4],
+    remote_ip: [u8; 4],
+    remote_port: u16,
+    local_port: u16,
+) -> firewall::Action {
     if !firewall::is_enabled() || firewall::rule_count() == 0 {
         return firewall::Action::Allow;
     }
 
     firewall::evaluate(&firewall::Packet {
-        src_ip: u32::from_be_bytes(conn.remote_ip),
+        src_ip: u32::from_be_bytes(remote_ip),
         dst_ip: u32::from_be_bytes(our_ip),
         protocol: IPPROTO_TCP,
-        src_port: conn.remote_port,
-        dst_port: conn.local_port,
+        src_port: remote_port,
+        dst_port: local_port,
     })
 }
 
@@ -1573,7 +1604,8 @@ fn evict_server_connection(server: &mut TcpServer, idx: usize) {
     let ip = server.conns[idx].remote_ip;
     match server.conns[idx].state {
         TcpState::SynRcvd => server.ip_on_syn_abort(ip),
-        TcpState::Established | TcpState::CloseWait | TcpState::FinSent => server.ip_on_close(ip),
+        // `FinSent` left the per-address count in `begin_close`.
+        TcpState::Established | TcpState::CloseWait => server.ip_on_close(ip),
         _ => {}
     }
     server.conns[idx].state = TcpState::Done;
@@ -2262,10 +2294,21 @@ fn handle_tcp(
         let mut idx = server
             .find_conn(src_ip, src_port)
             .or_else(|| server.free_slot());
+        // A new connection from the same address and port ends a closing one.
+        if let Some(i) = idx.filter(|&i| server.conns[i].state == TcpState::FinSent) {
+            evict_server_connection(server, i);
+        }
+        if idx.is_none() {
+            // Table full: a connection that is only closing yields first.
+            if let Some(victim) = oldest_in_state(server, TcpState::FinSent) {
+                evict_server_connection(server, victim);
+                idx = Some(victim);
+            }
+        }
         if idx.is_none() {
             // Table full: the oldest half-open slot yields to the new SYN, so
             // spoofed SYNs can no longer pin every slot (networking-02).
-            if let Some(victim) = oldest_half_open(server) {
+            if let Some(victim) = oldest_in_state(server, TcpState::SynRcvd) {
                 evict_server_connection(server, victim);
                 SYN_RCVD_EVICTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                 idx = Some(victim);
@@ -2310,6 +2353,8 @@ fn handle_tcp(
         let syn_now = crate::arch::aarch64::counter_value();
         c.syn_opened_at = syn_now;
         c.synack_retries = 0;
+        c.peer_fin = false;
+        c.close_with = F_FIN;
         c.syn_deadline = crate::kernel::tcp_timers::syn_rcvd_deadline(
             syn_now,
             crate::arch::aarch64::counter_frequency_hz().max(1),
@@ -2324,6 +2369,7 @@ fn handle_tcp(
     }
 
     let Some(idx) = server.find_conn(src_ip, src_port) else {
+        reset_unknown(net, src_ip, src_mac, src_port, dst_ip, dst_port, flags, ack);
         return;
     };
 
@@ -2384,28 +2430,26 @@ fn handle_tcp(
     }
 
     match server.conns[idx].state {
-        TcpState::SynRcvd
-            if flags & F_ACK != 0 => {
-                if !crate::kernel::tcp_timers::synack_ack_acceptable(ack, server.conns[idx].snd_iss)
-                {
-                    SYN_RCVD_BAD_ACKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-                    return;
-                }
-                init_peer_window(&mut server.conns[idx], seq, ack, wnd);
-                let ip = server.conns[idx].remote_ip;
-                server.ip_on_established(ip);
-                server.conns[idx].state = TcpState::Established;
-                // Important 8: HIPAA audit — log successful inbound connect.
-                audit_tcp_established(ip, net.our_ip, server.listen_port);
-                // Interaction log (UCF LOG-007): one open row now, the close
-                // row with byte totals when the sweep sees the slot gone.
-                crate::kernel::interaction_svc::tcp_open(
-                    crate::kernel::interaction_svc::Dir::In,
-                    ip,
-                    server.conns[idx].remote_port,
-                    server.listen_port,
-                );
+        TcpState::SynRcvd if flags & F_ACK != 0 => {
+            if !crate::kernel::tcp_timers::synack_ack_acceptable(ack, server.conns[idx].snd_iss) {
+                SYN_RCVD_BAD_ACKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                return;
             }
+            init_peer_window(&mut server.conns[idx], seq, ack, wnd);
+            let ip = server.conns[idx].remote_ip;
+            server.ip_on_established(ip);
+            server.conns[idx].state = TcpState::Established;
+            // Important 8: HIPAA audit — log successful inbound connect.
+            audit_tcp_established(ip, net.our_ip, server.listen_port);
+            // Interaction log (UCF LOG-007): one open row now, the close
+            // row with byte totals when the sweep sees the slot gone.
+            crate::kernel::interaction_svc::tcp_open(
+                crate::kernel::interaction_svc::Dir::In,
+                ip,
+                server.conns[idx].remote_port,
+                server.listen_port,
+            );
+        }
 
         TcpState::Established | TcpState::CloseWait => {
             let c = &mut server.conns[idx];
@@ -2462,7 +2506,8 @@ fn handle_tcp(
                         // Then send our FIN
                         send_tcp_segment(net, c, snd, rcv, F_FIN | F_ACK, &[]);
                         c.snd_next = c.snd_next.wrapping_add(1);
-                        c.state = TcpState::FinSent;
+                        c.peer_fin = true;
+                        begin_close(server, idx);
                     }
                     TcpState::CloseWait => {
                         // simultaneous close
@@ -2476,18 +2521,38 @@ fn handle_tcp(
             }
         }
 
-        TcpState::FinSent
-            // Waiting for final ACK of our FIN
-            if flags & F_ACK != 0 => {
-                let c = &mut server.conns[idx];
-                note_peer_window(c, seq, ack, wnd);
-                if process_ack(c, ack) {
-                    flush_tx(net, c);
-                }
-                let ip = server.conns[idx].remote_ip;
-                server.ip_on_close(ip);
-                server.conns[idx].state = TcpState::Done;
+        TcpState::FinSent if server.conns[idx].close_with == F_RST => {
+            // Our RST may have been lost: the peer still sends.
+            if let Some(rst) =
+                crate::kernel::tcp_timers::reset_seq_for_unknown(false, flags & F_ACK != 0, ack)
+            {
+                send_tcp_segment(net, &server.conns[idx], rst, 0, F_RST, &[]);
             }
+        }
+
+        TcpState::FinSent => {
+            // Closed on our side.  What the peer still sends is acknowledged
+            // and discarded, so a sender in the middle of a transfer gets to
+            // our FIN.  Never `process_ack` here: its go-back-n rewind of
+            // snd_next would renumber the FIN.
+            let c = &mut server.conns[idx];
+            if seq == c.rcv_next {
+                c.rcv_next = c.rcv_next.wrapping_add(payload.len() as u32);
+                if flags & F_FIN != 0 {
+                    c.rcv_next = c.rcv_next.wrapping_add(1);
+                    c.peer_fin = true;
+                }
+            }
+            let fin_acked =
+                flags & F_ACK != 0 && crate::kernel::tcp_timers::covers(ack, c.snd_next);
+            if !payload.is_empty() || flags & F_FIN != 0 {
+                let (snd, rcv) = (c.snd_next, c.rcv_next);
+                c.ack_needed = !send_tcp_segment(net, c, snd, rcv, F_ACK, &[]);
+            }
+            if fin_acked && c.peer_fin {
+                evict_server_connection(server, idx);
+            }
+        }
         _ => {}
     }
 }
@@ -2507,16 +2572,93 @@ pub fn tcp_close(net_: &mut TcpServer, idx: usize) {
         return;
     }
     let (snd, rcv) = (c.snd_next, c.rcv_next);
+    // Nobody reads this connection any more: an empty ring keeps the window
+    // open for what the peer still sends.
+    c.rx_head = 0;
+    c.rx_tail = 0;
     send_tcp_segment(net, c, snd, rcv, F_FIN | F_ACK, &[]);
     c.snd_next = c.snd_next.wrapping_add(1);
+    begin_close(net_, idx);
+}
+
+/// FIN or RST is on its way: start the closing lifetime.  The connection
+/// leaves the per-address count here, not when its slot is freed.
+fn begin_close(server: &mut TcpServer, idx: usize) {
+    if server.conns[idx].state != TcpState::FinSent {
+        let ip = server.conns[idx].remote_ip;
+        server.ip_on_close(ip);
+    }
+    let c = &mut server.conns[idx];
+    let now = crate::arch::aarch64::counter_value();
+    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
     c.state = TcpState::FinSent;
+    c.syn_opened_at = now;
+    c.synack_retries = 0;
+    c.syn_deadline = crate::kernel::tcp_timers::close_deadline(now, freq, 0);
+}
+
+/// Closing server connection: send the FIN / RST again, or let it go.
+fn poll_closing(net: &mut NetState, server: &mut TcpServer, idx: usize, freq: u64) {
+    use crate::kernel::tcp_timers::{close_step, CloseAction};
+    let now = crate::arch::aarch64::counter_value();
+    let c = &mut server.conns[idx];
+    match close_step(now, c.syn_deadline, c.synack_retries, freq) {
+        CloseAction::Wait => {}
+        CloseAction::Resend { next_deadline } => {
+            c.synack_retries = c.synack_retries.saturating_add(1);
+            c.syn_deadline = next_deadline;
+            let (snd, rcv) = (c.snd_next, c.rcv_next);
+            if c.close_with == F_RST {
+                send_tcp_segment(net, c, snd, rcv, F_RST | F_ACK, &[]);
+            } else {
+                send_tcp_segment(net, c, snd.wrapping_sub(1), rcv, F_FIN | F_ACK, &[]);
+            }
+        }
+        CloseAction::Expire => evict_server_connection(server, idx),
+    }
+}
+
+/// A segment for a connection this listener does not have (any more) is
+/// answered with a reset, so its sender stops at once.  Silent where a new
+/// connection would be dropped too: firewall, redundancy-group non-owner.
+#[allow(clippy::too_many_arguments)]
+fn reset_unknown(
+    net: &mut NetState,
+    src_ip: [u8; 4],
+    src_mac: [u8; 6],
+    src_port: u16,
+    dst_ip: [u8; 4],
+    dst_port: u16,
+    flags: u8,
+    ack: u32,
+) {
+    let Some(seq) = crate::kernel::tcp_timers::reset_seq_for_unknown(
+        flags & F_RST != 0,
+        flags & F_ACK != 0,
+        ack,
+    ) else {
+        return;
+    };
+    if group_refuses(dst_port, dst_ip)
+        || firewall_action(net.our_ip, src_ip, src_port, dst_port) != firewall::Action::Allow
+    {
+        return;
+    }
+    let to = SegAddr {
+        remote_ip: src_ip,
+        remote_mac: src_mac,
+        remote_port: src_port,
+        local_ip: dst_ip,
+        local_port: dst_port,
+    };
+    send_segment_to(net, &to, 0, seq, 0, F_RST, &[]);
 }
 
 /// Drop a connection at once (send RST) when what the peer is still sending
 /// can no longer be taken.  After `tcp_close` the rest of the peer's data is
-/// discarded without an answer, so a sender in the middle of a large message
-/// waits for its own timeout (QEMU 2026-12-26, MLLP out of memory).  Not for an
-/// ordinary close: a reset can discard a reply the peer has not read yet.
+/// taken and discarded first, so the sender of a large message learns late that
+/// it was lost.  Not for an ordinary close: a reset can discard a reply the
+/// peer has not read yet.
 pub fn tcp_abort(server: &mut TcpServer, idx: usize) {
     // Safety: NET is published once at single-threaded init (volatile pointer); the net stack runs cooperatively on the primary core.
     let net = unsafe {
@@ -2526,7 +2668,7 @@ pub fn tcp_abort(server: &mut TcpServer, idx: usize) {
         }
         &mut *ptr
     };
-    let c = &server.conns[idx];
+    let c = &mut server.conns[idx];
     if !matches!(
         c.state,
         TcpState::Established | TcpState::CloseWait | TcpState::FinSent
@@ -2535,7 +2677,8 @@ pub fn tcp_abort(server: &mut TcpServer, idx: usize) {
     }
     let (snd, rcv) = (c.snd_next, c.rcv_next);
     send_tcp_segment(net, c, snd, rcv, F_RST | F_ACK, &[]);
-    evict_server_connection(server, idx);
+    c.close_with = F_RST;
+    begin_close(server, idx);
 }
 
 // ── Send TCP segment ──────────────────────────────────────────────────────────
@@ -2740,6 +2883,49 @@ fn send_tcp_segment(
     flags: u8,
     data: &[u8],
 ) -> bool {
+    let to = SegAddr {
+        remote_ip: conn.remote_ip,
+        remote_mac: conn.remote_mac,
+        remote_port: conn.remote_port,
+        local_ip: conn_src_ip(net, conn),
+        local_port: conn.local_port,
+    };
+    let win = core::cmp::min(conn.rx_free(), 65535) as u16;
+    send_segment_to(net, &to, win, seq, ack, flags, data)
+}
+
+/// Both ends of a segment.  Apart from `TcpConn` (516 KiB) because a reset for
+/// an unknown connection has none.
+struct SegAddr {
+    remote_ip: [u8; 4],
+    remote_mac: [u8; 6],
+    remote_port: u16,
+    local_ip: [u8; 4],
+    local_port: u16,
+}
+
+/// `fault inject net-lose-close <n>`: the next `n` FIN / RST segments are lost.
+#[cfg(feature = "fault-injection")]
+pub static FAULT_LOSE_CLOSE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+fn send_segment_to(
+    net: &mut NetState,
+    conn: &SegAddr,
+    win: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    data: &[u8],
+) -> bool {
+    #[cfg(feature = "fault-injection")]
+    if flags & (F_FIN | F_RST) != 0 {
+        use core::sync::atomic::Ordering::Relaxed;
+        let left = FAULT_LOSE_CLOSE.load(Relaxed);
+        if left > 0 {
+            FAULT_LOSE_CLOSE.store(left - 1, Relaxed);
+            return true;
+        }
+    }
     // `svc selftest syn` models spoofed SYN sources, which never answer.
     // Under QEMU slirp every segment to an unknown peer is answered with a
     // RST that tears the half-open slot down before the SYN-RCVD timer can
@@ -2772,7 +2958,7 @@ fn send_tcp_segment(
     iphdr[2..4].copy_from_slice(&ip_total.to_be_bytes());
     iphdr[8] = 64; // TTL
     iphdr[9] = IPPROTO_TCP;
-    iphdr[12..16].copy_from_slice(&conn_src_ip(net, conn));
+    iphdr[12..16].copy_from_slice(&conn.local_ip);
     iphdr[16..20].copy_from_slice(&conn.remote_ip);
     let ck = ip_checksum(&mut iphdr);
     iphdr[10..12].copy_from_slice(&ck.to_be_bytes());
@@ -2788,14 +2974,13 @@ fn send_tcp_segment(
     tcp[8..12].copy_from_slice(&ack.to_be_bytes());
     tcp[12] = 0x50; // data offset = 5 (20 bytes), reserved = 0
     tcp[13] = flags;
-    let win = core::cmp::min(conn.rx_free(), 65535) as u16;
     tcp[14..16].copy_from_slice(&win.to_be_bytes()); // window
     tcp[16..18].fill(0); // checksum placeholder
     tcp[18..20].fill(0); // urgent
     if !data.is_empty() {
         tcp[TCP_HDR..TCP_HDR + data.len()].copy_from_slice(data);
     }
-    let ck = tcp_checksum(conn_src_ip(net, conn), conn.remote_ip, tcp);
+    let ck = tcp_checksum(conn.local_ip, conn.remote_ip, tcp);
     let tcp = &mut frame[tcp_start..tcp_end]; // re-borrow after ck computed
     tcp[16..18].copy_from_slice(&ck.to_be_bytes());
 

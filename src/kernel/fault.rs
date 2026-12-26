@@ -670,6 +670,13 @@ fn inject(args: &[u8], uart: &mut Uart) {
             HELD_HEAP.lock().clear();
             uart.write_line("fault: heap-release ok");
         }
+        // The next <n> outgoing FIN / RST segments are lost (2026-12-26,
+        // `make test-medstream`); 0 = none.
+        b"net-lose-close" => {
+            let n = parse_u64(rest).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+            crate::kernel::net::FAULT_LOSE_CLOSE.store(n, core::sync::atomic::Ordering::Relaxed);
+            uart.write_line(&alloc::format!("fault: net-lose-close {n}"));
+        }
         // The interpreter starts fresh (2026-12-24, `make test-python-fresh`).
         #[cfg(feature = "micropython")]
         b"python-reset" | b"python-wipe" => {
@@ -1025,7 +1032,7 @@ fn inject(args: &[u8], uart: &mut Uart) {
             });
         }
         _ => uart.write_line(
-            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>|heap-hold <KiB>|heap-release>",
+            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>|heap-hold <KiB>|heap-release|net-lose-close <n>>",
         ),
     }
 }

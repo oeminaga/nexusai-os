@@ -54,6 +54,7 @@ import re
 import ssl
 import struct
 import sys
+import threading
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -686,6 +687,59 @@ def main() -> int:
         ack = answer(large_hl7("K3", limit).replace(b"ORU^R01", b"ZZZ^Z99"))
         suite.check("memory given back: a 4 MiB message is answered AA", b"MSA|AA|K3" in ack, repr(ack[:160]))
         suite.check("the kernel did not panic", "PANIC" not in g.since(boot), g.since(boot)[-300:])
+
+        print("== medstream: 5f a sender that is cut off is told ==")
+
+        def cut_off(port: int, wait: float, during=None) -> tuple[bool, float]:
+            """Keep sending without a certificate: (saw the close, seconds)."""
+            t0 = time.time()
+            done = threading.Event()
+
+            def send() -> None:
+                try:
+                    with clients.connect(host, port, clients.make_ctx(None, None)) as tls:
+                        tls.settimeout(wait + 30)
+                        while time.time() - t0 < wait:
+                            tls.sendall(b"x" * 65536)
+                    return
+                except TimeoutError:
+                    return
+                except OSError:
+                    done.set()
+
+            threading.Thread(target=send, daemon=True).start()
+            if during:
+                during(done)
+            return done.wait(max(0.0, wait - (time.time() - t0))), time.time() - t0
+
+        for name, port in (("MLLP", args.mllp_port), ("DICOM", args.dicom_port), ("11073", args.phd_port)):
+            told_off, secs = cut_off(port, 25)
+            suite.check(f"{name}: a sender without a certificate sees the close", told_off, f"{secs:.1f} s")
+            print(f"     ({secs:.1f} s)")
+
+        # The reset of an out-of-memory close is lost once: it is sent again.
+        g.run("fault inject heap-hold 3072", "largest_free=", 30)
+        g.run("fault inject net-lose-close 1", "net-lose-close 1", 30)
+        ack = answer(large_hl7("K4", limit))
+        suite.check("the first reset is lost: the sender still sees the close", ack == b"", repr(ack[:160]))
+        g.run("fault inject heap-release", "heap-release ok", 30)
+
+        # All of them are lost until the connection is forgotten (3.5 s).
+        seen = []
+
+        def lose_all(done: threading.Event) -> None:
+            time.sleep(8)
+            seen.append(done.is_set())
+            g.run("fault inject net-lose-close 0", "net-lose-close 0", 30)
+
+        g.run("fault inject net-lose-close 1000000", "net-lose-close 1000000", 30)
+        told_off, secs = cut_off(args.mllp_port, 45, lose_all)
+        suite.check("every close is lost: the sender knows nothing yet", seen == [False], repr(seen))
+        suite.check("…and data for the forgotten connection is answered with a reset", told_off, f"{secs:.1f} s")
+        with mllp_conn() as tls:
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 30)
+        suite.check("a new connection works: AA", b"MSA|AA|C1" in ack, repr(ack[:160]))
 
         print("== medstream: 6 client without a certificate ==")
         m = g.mark()

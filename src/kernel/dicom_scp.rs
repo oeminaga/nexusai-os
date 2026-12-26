@@ -3734,7 +3734,7 @@ unsafe fn busy_close(s: &mut DicomScpServerState, ci: usize) -> bool {
 /// returns false so callers can `return oom_close(...)`.
 unsafe fn oom_close(s: &mut DicomScpServerState, ci: usize, what: &'static str) -> bool {
     let tcp_idx = s.conns[ci].conn_idx;
-    net::tcp_close(&mut s.server, tcp_idx);
+    net::tcp_abort(&mut s.server, tcp_idx);
     s.conns[ci].reset();
     logging::log_security(
         metrics::uptime_ticks(),

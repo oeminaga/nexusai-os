@@ -71073,6 +71073,37 @@ mod tcp_timers_tests {
     }
 
     #[test]
+    fn close_is_sent_three_times_then_the_slot_is_freed() {
+        let start = u64::MAX - 700; // the last waits run over the counter's end
+        let mut d = close_deadline(start, F, 0);
+        assert_eq!(d, start + 500);
+        assert_eq!(close_step(d - 1, d, 0, F), CloseAction::Wait);
+        for retries in 0..CLOSE_MAX_RETRIES {
+            let CloseAction::Resend { next_deadline } = close_step(d, d, retries, F) else {
+                panic!("retry {retries}")
+            };
+            d = next_deadline;
+        }
+        assert_eq!(d, start.wrapping_add(3500));
+        assert_eq!(close_step(d, d, CLOSE_MAX_RETRIES, F), CloseAction::Expire);
+    }
+
+    #[test]
+    fn only_an_ack_of_the_fin_ends_a_close() {
+        assert!(covers(1001, 1001));
+        assert!(!covers(1000, 1001)); // data acknowledged, the FIN not
+        assert!(covers(0, 0));
+        assert!(!covers(u32::MAX, 0)); // sequence numbers wrap
+    }
+
+    #[test]
+    fn unknown_connection_reset_takes_the_peers_number_and_never_answers_a_reset() {
+        assert_eq!(reset_seq_for_unknown(false, true, 77), Some(77));
+        assert_eq!(reset_seq_for_unknown(true, true, 77), None);
+        assert_eq!(reset_seq_for_unknown(false, false, 77), None);
+    }
+
+    #[test]
     fn synack_ack_must_match_iss_plus_one() {
         assert!(synack_ack_acceptable(1001, 1000));
         assert!(!synack_ack_acceptable(1002, 1000));
