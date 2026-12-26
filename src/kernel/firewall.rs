@@ -402,11 +402,12 @@ impl FirewallTable {
 
     pub fn evaluate(&mut self, pkt: &Packet) -> Action {
         self.stats.packets_evaluated += 1;
-        if !self.enabled {
-            self.stats.packets_allowed += 1;
-            return Action::Allow;
-        }
         for i in 0..self.count {
+            // Switched off by a person: their rules rest, the agent's SSH
+            // block does not (2026-12-26).
+            if !self.enabled && agent_ssh_lockdown_port(&self.rules[i]).is_none() {
+                continue;
+            }
             if self.rules[i].matches(pkt) {
                 let action = self.rules[i].action;
                 // Update per-rule statistics
@@ -420,7 +421,7 @@ impl FirewallTable {
                 return action;
             }
         }
-        if self.only_agent_ssh_lockdown() {
+        if !self.enabled || self.only_agent_ssh_lockdown() {
             self.stats.packets_allowed += 1;
             return Action::Allow;
         }
@@ -441,7 +442,7 @@ impl FirewallTable {
     // ── Serialise / Deserialise ───────────────────────────────────────────────
 
     /// Serialise rule table into `buf`.  Returns number of bytes written.
-    fn serialise(&self, buf: &mut [u8; MAX_POLICY_BYTES]) -> usize {
+    fn serialise(&self, enabled: bool, buf: &mut [u8; MAX_POLICY_BYTES]) -> usize {
         // 8-byte header: magic(4) + version(1) + default_policy(1) + enabled(1) + count(1)
         buf[0] = b'F';
         buf[1] = b'W';
@@ -449,7 +450,7 @@ impl FirewallTable {
         buf[3] = b'L';
         buf[4] = 1; // version
         buf[5] = self.default_policy as u8;
-        buf[6] = u8::from(self.enabled);
+        buf[6] = u8::from(enabled);
         buf[7] = self.count as u8;
         let mut off = 8;
         for i in 0..self.count {
@@ -649,7 +650,7 @@ pub fn set_default_policy(policy: DefaultPolicy) {
 pub fn set_default_policy_live(policy: DefaultPolicy) -> Result<(), FirewallError> {
     fw().default_policy = policy;
     RULE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    save_rules()?;
+    save_rules_live()?;
     logging::log_security(
         aarch64::counter_value(),
         "firewall",
@@ -697,6 +698,12 @@ pub fn set_enabled_live(on: bool) -> Result<(), FirewallError> {
 
 pub fn is_enabled() -> bool {
     fw().enabled
+}
+
+/// Something to check packets against: any rule while the firewall is on, the
+/// agent's SSH block also while a person has it off.
+pub fn is_filtering() -> bool {
+    rule_count() > 0 && (is_enabled() || agent_ssh_lockdown_in_force())
 }
 
 /// True while the only rule is the agent's SSH block: port 22 is closed and
@@ -779,18 +786,34 @@ pub fn snapshot_rules() -> ([Rule; MAX_RULES], usize) {
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 
+/// The on/off switch as it stands in the saved file.
+static SAVED_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Save the table and the switch, on a person's order.
 pub fn save_rules() -> Result<(), FirewallError> {
+    write_policy(fw().enabled)
+}
+
+/// Save after a live change of the rules.  An `fw off` nobody saved holds until
+/// the restart: the agent's SSH block must not make it permanent (2026-12-26).
+fn save_rules_live() -> Result<(), FirewallError> {
+    write_policy(fw().enabled || SAVED_ENABLED.load(Ordering::Acquire))
+}
+
+fn write_policy(enabled: bool) -> Result<(), FirewallError> {
     let mut buf = [0u8; MAX_POLICY_BYTES];
-    let len = fw().serialise(&mut buf);
-    fs::upsert_file_path(POLICY_PATH, &buf[..len])
-        .map(|_| ())
-        .map_err(|_| FirewallError::PersistFailed)
+    let len = fw().serialise(enabled, &mut buf);
+    fs::upsert_file_path(POLICY_PATH, &buf[..len]).map_err(|_| FirewallError::PersistFailed)?;
+    SAVED_ENABLED.store(enabled, Ordering::Release);
+    Ok(())
 }
 
 pub fn load_rules() -> Result<(), FirewallError> {
     let mut buf = [0u8; MAX_POLICY_BYTES];
     let n = fs::read_file_path(POLICY_PATH, &mut buf).map_err(|_| FirewallError::LoadFailed)?;
-    fw().deserialise(&buf[..n])
+    fw().deserialise(&buf[..n])?;
+    SAVED_ENABLED.store(fw().enabled, Ordering::Release);
+    Ok(())
 }
 
 // ── Hot-reload API ────────────────────────────────────────────────────────────
@@ -910,7 +933,7 @@ pub fn atomic_replace_rules(new_rules: &[Rule]) -> Result<(), FirewallError> {
     }
 
     RULE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    save_rules()?;
+    save_rules_live()?;
     logging::log_security(
         aarch64::counter_value(),
         "firewall",
@@ -929,7 +952,7 @@ pub fn atomic_replace_rules(new_rules: &[Rule]) -> Result<(), FirewallError> {
 pub fn add_rule_live(rule: Rule) -> Result<u32, FirewallError> {
     let id = fw().add_rule(rule)?;
     RULE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    save_rules()?;
+    save_rules_live()?;
     logging::log_security(
         aarch64::counter_value(),
         "firewall",
@@ -948,7 +971,7 @@ pub fn add_rule_live(rule: Rule) -> Result<u32, FirewallError> {
 pub fn remove_rule_live(rule_id: u32) -> Result<(), FirewallError> {
     fw().remove_rule(rule_id)?;
     RULE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    save_rules()?;
+    save_rules_live()?;
     logging::log_security(
         aarch64::counter_value(),
         "firewall",
@@ -967,7 +990,7 @@ pub fn remove_rule_live(rule_id: u32) -> Result<(), FirewallError> {
 pub fn set_rule_enabled(rule_id: u32, enabled: bool) -> Result<(), FirewallError> {
     fw().enable_rule(rule_id, enabled)?;
     RULE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    save_rules()?;
+    save_rules_live()?;
     let outcome = if enabled {
         LogOutcome::Success
     } else {
@@ -1002,7 +1025,7 @@ pub fn rule_generation() -> u32 {
 /// Returns the number of bytes written on success.
 pub fn export_rules(path: &str) -> Result<usize, FirewallError> {
     let mut buf = [0u8; MAX_POLICY_BYTES];
-    let len = fw().serialise(&mut buf);
+    let len = fw().serialise(fw().enabled, &mut buf);
     let written =
         fs::upsert_file_path(path, &buf[..len]).map_err(|_| FirewallError::PersistFailed)?;
     logging::log_security(

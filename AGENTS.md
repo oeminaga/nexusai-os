@@ -172,7 +172,11 @@ Current release state: **release gate open**. See
     the HL7 port closed SSH).  A new sshd login event takes a name from
     `SSH_LOGIN_ACTORS`, never one the log redacts (`ssh-password` arrived as
     REDACTED and did not count).
-    Held by `make test-svc-liveness` steps d, g, h, i and j.
+    The agent never switches the firewall on (2026-12-26): with `fw off` only
+    its SSH block filters (`firewall::is_filtering`), a person's rules rest,
+    and default-drop is a proposal.  A live save keeps the SAVED on/off state
+    (`save_rules_live`), so an unsaved `fw off` ends with the restart.
+    Held by `make test-svc-liveness` steps d, g, h, i, j and k.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of
     one, on every build (2026-12-24): kind, size, result, the content's

@@ -44391,6 +44391,8 @@ fn handle_net_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             kernel::firewall::DefaultPolicy::Allow => "allow",
             kernel::firewall::DefaultPolicy::Drop => "drop",
         });
+    } else if kernel::firewall::agent_ssh_lockdown_in_force() {
+        uart.write_line("disabled, except the agent's SSH block");
     } else {
         uart.write_line("disabled");
     }
@@ -62690,7 +62692,11 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             DefaultPolicy::Allow => "allow",
             DefaultPolicy::Drop => "drop",
         });
-        if kernel::firewall::only_agent_ssh_lockdown() {
+        if !kernel::firewall::is_enabled() {
+            if kernel::firewall::agent_ssh_lockdown_in_force() {
+                uart.write_line(FW_OFF_SSH_BLOCK_NOTE);
+            }
+        } else if kernel::firewall::only_agent_ssh_lockdown() {
             uart.write_line("fw note: the only rule is the agent's SSH block; the default policy is not applied, other ports stay open; it lifts by itself");
         }
         let s = kernel::firewall::stats();
@@ -62996,6 +63002,9 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     if subcmd == b"off" {
         kernel::firewall::set_enabled(false);
         uart.write_line("fw: disabled (pass-through)");
+        if kernel::firewall::agent_ssh_lockdown_in_force() {
+            uart.write_line(FW_OFF_SSH_BLOCK_NOTE);
+        }
         return;
     }
 
@@ -79301,6 +79310,8 @@ fn process_console_byte(uart: &mut drivers::uart::Uart, state: &mut CliState, by
         _ => {}
     }
 }
+
+const FW_OFF_SSH_BLOCK_NOTE: &str = "fw note: the agent's SSH block works although the firewall is off; it lifts by itself, `fw del <id>` lifts it now";
 
 /// One console tick, called from the scheduler loop.
 ///

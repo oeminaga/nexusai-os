@@ -560,7 +560,8 @@ After three wrong SSH logins in quick succession, or ten within an hour from any
 (`staged` or `full`) closes SSH, also on an idle device. A forgotten job with an old key every five minutes
 sets it off too. Refused HTTPS, FHIR, HL7, DICOM and 11073 clients do not count. The block closes only the port SSH is set to (`sshd port`, 22 by default): while it is the only rule, the default policy is not applied and
 the other ports stay open. It lifts by itself after 15 minutes (counted again from a restart) and comes back if the wrong logins go on.
-To lift it earlier: `fw list`, `fw del <id>`, `fw save`.
+To lift it earlier: `fw list`, `fw del <id>`, `fw save`. With the firewall switched off (`fw off`) the block works as
+well, your saved rules stay inactive, and the agent never switches the firewall back on.
 
 `llm status` now also reports the active LLM NPU backend, whether the last Q4 matvec path ran in `hardware`, `emulated`, or `unavailable` mode, and the offload versus CPU fallback counts.
 

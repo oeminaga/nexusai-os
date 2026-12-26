@@ -8385,6 +8385,55 @@ mod firewall_real_tests {
         assert!(!fw::agent_ssh_lockdown_in_force() && fw::rule_count() == 2);
     }
 
+    /// A block switched a firewall back on that a person had off, with all
+    /// their saved rules (2026-12-26).
+    #[test]
+    fn agent_ssh_lockdown_leaves_a_switched_off_firewall_off() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        fw::add_rule(rule(2575, Action::Drop, 1)).ok().unwrap();
+        fw::add_rule(rule(22, Action::Allow, 1)).ok().unwrap();
+        fw::set_enabled(false);
+        assert!(!fw::is_filtering());
+        assert!(fw::evaluate(&pkt(1, 22)) == Action::Allow);
+        fw::apply_agent_ssh_lockdown(22).ok().unwrap();
+        assert!(!fw::is_enabled() && fw::is_filtering());
+        assert!(fw::evaluate(&pkt(1, 22)) == Action::Drop);
+        // The person's rules and the default drop rest.
+        for port in [2575, 8443, 11112] {
+            assert!(fw::evaluate(&pkt(1, port)) == Action::Allow);
+        }
+        fw::lift_agent_ssh_lockdown().ok().unwrap();
+        assert!(!fw::is_enabled() && !fw::is_filtering());
+        assert!(fw::evaluate(&pkt(1, 22)) == Action::Allow);
+        fw::set_enabled(true);
+        assert!(fw::evaluate(&pkt(1, 2575)) == Action::Drop);
+        assert!(fw::evaluate(&pkt(1, 8443)) == Action::Drop);
+    }
+
+    #[test]
+    fn agent_ssh_lockdown_does_not_save_an_unsaved_off() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        fw::add_rule(rule(443, Action::Allow, 10)).ok().unwrap();
+        fw::save_rules().ok().unwrap();
+        // `fw off`, not saved: on again after the restart.
+        fw::set_enabled(false);
+        fw::apply_agent_ssh_lockdown(22).ok().unwrap();
+        assert!(!fw::is_enabled());
+        fw::load_rules().ok().unwrap();
+        assert!(fw::is_enabled() && fw::rule_count() == 2);
+        // `fw off` and `fw save`: stays off through block, lift and restart.
+        fw::set_enabled(false);
+        fw::save_rules().ok().unwrap();
+        fw::lift_agent_ssh_lockdown().ok().unwrap();
+        fw::apply_agent_ssh_lockdown(22).ok().unwrap();
+        fw::load_rules().ok().unwrap();
+        assert!(!fw::is_enabled() && fw::agent_ssh_lockdown_in_force());
+        reset();
+        fw::save_rules().ok().unwrap();
+    }
+
     #[test]
     fn firewall_allow_rule_overrides_default_drop_only_for_its_port() {
         let _g = FW_LOCK.lock().unwrap();

@@ -47,8 +47,9 @@ fw add any * * drop comment catch-all
 - `fw policy allow|drop` — default action for unmatched traffic.  This is
   the switch that decides whether a configuration mistake fails open or
   closed; keep it `drop` on medical/HIPAA deployments.
-- `fw on` / `fw off` — master switch; `off` is pass-through (nothing is
-  filtered).  Never ship `off`.
+- `fw on` / `fw off` — master switch; `off` is pass-through: your rules rest,
+  and the agent never switches it back on.  Only the agent's SSH block (see
+  Notes) works while it is off.  Never ship `off`.
 
 ## Persistence
 

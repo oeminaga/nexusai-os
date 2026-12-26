@@ -1590,7 +1590,7 @@ fn firewall_action(
     remote_port: u16,
     local_port: u16,
 ) -> firewall::Action {
-    if !firewall::is_enabled() || firewall::rule_count() == 0 {
+    if !firewall::is_filtering() {
         return firewall::Action::Allow;
     }
 
@@ -2252,7 +2252,7 @@ fn handle_tcp(
 
     // ── SYN: new connection ─────────────────────────────────────────────────
     if flags & F_SYN != 0 && flags & F_ACK == 0 {
-        if firewall::is_enabled() && firewall::rule_count() > 0 {
+        if firewall::is_filtering() {
             let action = firewall::evaluate(&firewall::Packet {
                 src_ip: u32::from_be_bytes(src_ip),
                 dst_ip: u32::from_be_bytes(net.our_ip),

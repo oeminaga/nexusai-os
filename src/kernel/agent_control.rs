@@ -1721,6 +1721,8 @@ fn security_candidate(mode: AutonomyMode, security_pressure: u32) -> Option<Plan
     match mode {
         AutonomyMode::Off => None,
         AutonomyMode::Advisory | AutonomyMode::Staged => Some(PlannerDecision::QueueDefaultDrop),
+        // With the firewall off it is a proposal only.
+        AutonomyMode::Full if !firewall::is_enabled() => Some(PlannerDecision::QueueDefaultDrop),
         AutonomyMode::Full => Some(PlannerDecision::ApplyDefaultDrop),
     }
 }
@@ -2671,15 +2673,7 @@ fn act_on_slow_guessing(now_ticks: u64) {
 
 fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
     refresh_firewall_guard_state();
-    if !firewall::is_enabled() && firewall::set_enabled_live(true).is_err() {
-        return record_policy_action(
-            now_ticks,
-            "agent-ssh-lockdown",
-            false,
-            "firewall-enable-failed",
-        );
-    }
-
+    // Works with the firewall switched off too, and leaves it off.
     match firewall::apply_agent_ssh_lockdown(super::sshd::configured_port()) {
         Ok(_) => {
             SSH_LOCKDOWN_ACTIVE.store(true, Ordering::Release);
@@ -2705,13 +2699,9 @@ fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
 
 fn enforce_default_drop(now_ticks: u64) -> bool {
     refresh_firewall_guard_state();
-    if !firewall::is_enabled() && firewall::set_enabled_live(true).is_err() {
-        return record_policy_action(
-            now_ticks,
-            "agent-default-drop",
-            false,
-            "firewall-enable-failed",
-        );
+    // A person switched it off: never back on by itself (2026-12-26).
+    if !firewall::is_enabled() {
+        return record_policy_action(now_ticks, "agent-default-drop", false, "firewall-off");
     }
 
     let result = match find_managed_default_drop_rule() {

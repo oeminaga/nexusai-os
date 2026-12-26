@@ -342,6 +342,47 @@ EOF
         fi
     done
 }
+firewall_off() {  # $1 host port of sshd
+    # A person's `fw off` holds although the agent blocks SSH, and their rules
+    # rest (2026-12-26: the block switched the firewall on, with them).
+    local m id p end burst=""
+    echo "run_e2e: liveness [k] SSH guessing with the firewall switched off"
+    guest 'fw flush\n'; sleep 1
+    m=$(mark); guest 'fw add tcp * * dport 9999 allow\n'; sleep 1
+    guest 'fw off\n'; wait_serial 'fw: disabled' 20 "$m" || return 1
+    m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    for _ in 1 2 3 4; do
+        ( end=$((SECONDS + 20))
+          while [ "$SECONDS" -lt "$end" ]; do
+              timeout 8 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+                  -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" \
+                  -p "$1" probe@127.0.0.1 true >/dev/null 2>&1 || true
+          done ) &
+        burst="$burst $!"
+    done
+    for p in $burst; do wait "$p" || true; done
+    m=$(mark); guest 'fw list\n'; wait_serial 'action=drop # agent-ssh-lockdown' 20 "$m" || return 1
+    m=$(mark); guest 'fw status\n'; wait_serial 'fw stats:' 20 "$m" || return 1
+    if ! tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'fw enabled: no'; then
+        echo "run_e2e: liveness: the agent switched the firewall back on" >&2
+        return 1
+    fi
+    m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    if timeout 15 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ConnectTimeout=8 -i "$STATE_DIR/liveness_ok_key" -p "$1" root@127.0.0.1 'sshd status' >/dev/null 2>&1; then
+        echo "run_e2e: liveness: SSH is not blocked while the firewall is off" >&2
+        return 1
+    fi
+    # Their only rule allows port 9999: with it in force these would be closed.
+    run_clients dicom,fhir "" || return 1
+    m=$(mark); guest 'fw flush\n'; wait_serial 'fw flush: ok' 20 "$m" || return 1
+    if ! ssh_answers "$1"; then
+        echo "run_e2e: liveness: SSH does not answer after the block was removed" >&2
+        return 1
+    fi
+    guest 'fw on\n'; sleep 1
+    echo "run_e2e: liveness [k] SSH closed, the rest open, the firewall still off"
+}
 wrong_passwords() {  # $1 host port
     # Three clients with three wrong passwords each, and none comes back: a new
     # connection of a locked-out address counts by itself, which would hide
@@ -559,6 +600,7 @@ liveness() {
     fi
     echo "run_e2e: liveness [h] blocked again"
     wrong_passwords "$SSH_MOVED_PORT" || return 1
+    firewall_off "$SSH_MOVED_PORT" || return 1
     # Task 15's property: pressure accounting keeps ticking while the script
     # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1
