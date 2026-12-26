@@ -14,6 +14,24 @@ pub const AUTH_FAIL_WINDOW_SECS: u64 = 300;
 pub const AUTH_LOCKOUT_SECS: u64 = 300;
 pub const AUTH_MAX_FAILURES: u8 = 3;
 
+/// The names sshd's login events carry in the event log.
+pub const SSH_LOGIN_ACTORS: [&str; 6] = [
+    "ssh-auth",
+    "ssh-password",
+    "ssh-pubkey",
+    "ssh-session",
+    "ssh-shell",
+    "ssh-subsystem",
+];
+
+/// Only these events count toward closing SSH (2026-12-26).  HTTPS, FHIR, HL7,
+/// DICOM and 11073 write refused clients to the same log: a hospital system
+/// with a wrong certificate that kept reconnecting closed SSH, and an accepted
+/// one took SSH failures back.
+pub fn is_ssh_login_event(actor: &[u8]) -> bool {
+    SSH_LOGIN_ACTORS.iter().any(|a| a.as_bytes() == actor)
+}
+
 #[derive(Copy, Clone)]
 pub struct AuthThrottleEntry {
     pub used: bool,

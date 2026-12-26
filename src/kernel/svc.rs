@@ -508,12 +508,13 @@ pub fn status_lines() -> Vec<String> {
     ));
     let (pt, pa) = crate::kernel::agent_control::pressure_only_stats();
     out.push(format!(
-        "svc: agent pressure_only_ticks={} actions={} auth_pressure={} auth_signals={} log_reentrant_drops={} slow_ssh_guesses={}/{}",
+        "svc: agent pressure_only_ticks={} actions={} auth_pressure={} auth_signals={} log_reentrant_drops={} ssh_pressure={} slow_ssh_guesses={}/{}",
         pt,
         pa,
         crate::kernel::agent_control::auth_pressure(),
         crate::kernel::agent_control::auth_signals_seen(),
         crate::kernel::logging::reentrant_drops(),
+        crate::kernel::agent_control::ssh_pressure(),
         crate::kernel::agent_control::slow_ssh_guesses(now()),
         crate::kernel::sshd_throttle::SLOW_GUESS_TRIES
     ));

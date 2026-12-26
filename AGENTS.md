@@ -166,7 +166,12 @@ Current release state: **release gate open**. See
     acts in both ticks too: `tick` carries it out itself when no agent worker
     runs (no shipped image starts one; an idle device counted 333 wrong logins
     without a block).  Test a reaction of the agent idle AND during a script.
-    Held by `make test-svc-liveness` steps d, g and h.
+    Only sshd's own events close SSH (`sshd_throttle::is_ssh_login_event` ->
+    `SSH_PRESSURE`, 2026-12-26): `AUTH_PRESSURE` counts the refused clients of
+    every listener and is for triage only (a client without a certificate at
+    the HL7 port closed SSH).  A new sshd login event takes a name from
+    `SSH_LOGIN_ACTORS`.
+    Held by `make test-svc-liveness` steps d, g, h and i.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of
     one, on every build (2026-12-24): kind, size, result, the content's

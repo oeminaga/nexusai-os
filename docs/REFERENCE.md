@@ -558,7 +558,7 @@ service sessions are also re-evaluated and evicted if the updated policy denies 
 
 After three wrong SSH logins in quick succession, or ten within an hour from any addresses, the agent
 (`staged` or `full`) closes SSH, also on an idle device. A forgotten job with an old key every five minutes
-sets it off too. The block closes only the port SSH is set to (`sshd port`, 22 by default): while it is the only rule, the default policy is not applied and
+sets it off too. Refused HTTPS, FHIR, HL7, DICOM and 11073 clients do not count. The block closes only the port SSH is set to (`sshd port`, 22 by default): while it is the only rule, the default policy is not applied and
 the other ports stay open. It lifts by itself after 15 minutes (counted again from a restart) and comes back if the wrong logins go on.
 To lift it earlier: `fw list`, `fw del <id>`, `fw save`.
 

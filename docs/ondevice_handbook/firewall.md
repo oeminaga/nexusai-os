@@ -72,7 +72,8 @@ fw add any * * drop comment catch-all
   open; the default policy applies once a person adds a rule.  The block lifts
   by itself after 15 minutes and comes back if the wrong logins go on.  Slow
   guessing counts too: ten wrong logins within an hour, from any addresses
-  (`svc status` shows the count as `slow_ssh_guesses`).  To
+  (`svc status` shows the count as `slow_ssh_guesses`).  Clients refused by HTTPS,
+  FHIR, HL7, DICOM or 11073 do not count.  To
   lift it earlier: `fw list`, `fw del <id>`, `fw save`.
 - Management-plane changes (`fw_config`, agent lockdown) auto-persist and
   are recorded in the security log (subsystem `firewall`); console `fw`

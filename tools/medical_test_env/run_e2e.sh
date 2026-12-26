@@ -295,6 +295,53 @@ ssh_answers() {  # $1 host port; three tries: a starved machine misses one
     done
     return 1
 }
+refused_elsewhere() {
+    # Clients without a certificate are refused by the HL7 and FHIR listeners.
+    # Before 2026-12-26 the agent counted them as wrong SSH logins and closed
+    # SSH: a hospital system set up wrongly did it by reconnecting.
+    local m when before after
+    for when in idle script; do
+        echo "run_e2e: liveness [i] refused HL7 and FHIR clients leave SSH open ($when)"
+        m=$(mark); guest 'svc status\n'; wait_serial 'auth_signals=[0-9]+ ' 20 "$m" || return 1
+        before=$(tail -c +"$((m + 1))" "$SERIAL_LOG" | sed -n 's/.* auth_signals=\([0-9]*\) .*/\1/p' | tail -n 1)
+        if [ "$when" = script ]; then m=$(mark); guest 'python run /var/spin.py\n'; sleep 2; fi
+        "$PYTHON" - "$MLLP_PORT" "$FHIR_PORT" <<'EOF' || return 1
+import sys, threading, time
+sys.path.insert(0, "tools/medical_test_env")
+import clients
+end = time.time() + 15
+def knock(port, data):
+    ctx = clients.make_ctx(None, None)
+    while time.time() < end:
+        try:
+            with clients.connect("127.0.0.1", port, ctx) as s:
+                s.settimeout(5)
+                s.sendall(data)
+                while s.recv(4096):
+                    pass
+        except OSError:
+            pass
+get = b"GET /fhir/metadata HTTP/1.1\r\nHost: device\r\nConnection: close\r\n\r\n"
+jobs = [(int(sys.argv[1]), b"\x0b"), (int(sys.argv[2]), get)] * 2
+threads = [threading.Thread(target=knock, args=j) for j in jobs]
+[t.start() for t in threads]
+[t.join() for t in threads]
+EOF
+        if [ "$when" = script ]; then guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1; fi
+        m=$(mark); guest 'svc status\n'; wait_serial 'auth_signals=[0-9]+ ' 20 "$m" || return 1
+        after=$(tail -c +"$((m + 1))" "$SERIAL_LOG" | sed -n 's/.* auth_signals=\([0-9]*\) .*/\1/p' | tail -n 1)
+        echo "run_e2e: liveness [i] refusals the agent saw: $((after - before))"
+        if [ "$((after - before))" -lt 10 ]; then
+            echo "run_e2e: liveness: too few refusals to say anything" >&2
+            return 1
+        fi
+        m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+        if ! tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'fw list: no rules'; then
+            echo "run_e2e: liveness: refused HL7 and FHIR clients made the agent close SSH ($when)" >&2
+            return 1
+        fi
+    done
+}
 liveness() {
     local m
     [ -f "$STATE_DIR/liveness_ok_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_ok_key"
@@ -352,6 +399,7 @@ liveness() {
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: sshd reentry_skips=[1-9]' 20 "$m" || return 1
     echo "run_e2e: liveness [d] agent SSH lockdown during a script"
     guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 2
+    refused_elsewhere || return 1
     # The block closes the port sshd is set to, not always 22 (2026-12-26).
     m=$(mark); guest 'sshd port 2200\n'; wait_serial 'sshd: port set to 2200' 20 "$m" || return 1
     if ! ssh_answers "$SSH_MOVED_PORT"; then

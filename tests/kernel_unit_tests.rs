@@ -71240,6 +71240,47 @@ mod sshd_throttle_tests {
 
     const IP: [u8; 4] = [10, 0, 2, 2];
 
+    /// Each `log_auth` call's actor argument, as written in the source.
+    fn login_event_actors(src: &str) -> Vec<&str> {
+        src.split("log_auth(")
+            .skip(1)
+            .map(|call| call.split(',').nth(1).unwrap().trim())
+            .collect()
+    }
+
+    #[test]
+    fn only_sshd_events_count_toward_the_ssh_block() {
+        let sshd = login_event_actors(include_str!("../src/kernel/sshd.rs"));
+        assert!(sshd.len() > 10);
+        for actor in sshd {
+            assert!(
+                is_ssh_login_event(actor.trim_matches('"').as_bytes()),
+                "sshd writes {actor}, which the agent would not count"
+            );
+        }
+        for src in [
+            include_str!("../src/kernel/https.rs"),
+            include_str!("../src/kernel/fhir.rs"),
+            include_str!("../src/kernel/fhir_uscore_svc.rs"),
+            include_str!("../src/kernel/smart_rs_svc.rs"),
+            include_str!("../src/kernel/mllpd.rs"),
+            include_str!("../src/kernel/dicom_scp.rs"),
+            include_str!("../src/kernel/ieee11073d.rs"),
+        ] {
+            let actors = login_event_actors(src);
+            assert!(!actors.is_empty());
+            for actor in actors {
+                assert!(
+                    !is_ssh_login_event(actor.trim_matches('"').as_bytes()),
+                    "{actor}"
+                );
+            }
+        }
+        for other in ["", "ssh", "ssh-pubkey2", "mllpd", "anon"] {
+            assert!(!is_ssh_login_event(other.as_bytes()));
+        }
+    }
+
     #[test]
     fn slow_guesses_add_up_over_an_hour() {
         // One every six minutes: ten of them span 54 minutes.

@@ -324,7 +324,11 @@ static IDLE_LOOPS: AtomicU64 = AtomicU64::new(0);
 static LAST_TICK: AtomicU64 = AtomicU64::new(0);
 static JOURNAL_READY: AtomicBool = AtomicBool::new(false);
 static OBSERVED_LOG_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Refused logins of every service: what the triage and the log review see.
 static AUTH_PRESSURE: AtomicU32 = AtomicU32::new(0);
+/// sshd's own among them (`sshd_throttle::is_ssh_login_event`): the only count
+/// that closes the SSH port.
+static SSH_PRESSURE: AtomicU32 = AtomicU32::new(0);
 static SECURITY_PRESSURE: AtomicU32 = AtomicU32::new(0);
 /// When the agent's SSH block has had its time.  Locked by the holder of
 /// `TickRunningGuard` only.
@@ -1687,8 +1691,16 @@ fn append_candidate(
     }
 }
 
-fn auth_candidate(mode: AutonomyMode, auth_pressure: u32) -> Option<PlannerDecision> {
-    if auth_pressure < AUTH_PRESSURE_THRESHOLD || SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire) {
+/// The fast count: wrong SSH logins in quick succession.
+fn auth_candidate(mode: AutonomyMode) -> Option<PlannerDecision> {
+    if SSH_PRESSURE.load(Ordering::Acquire) < AUTH_PRESSURE_THRESHOLD {
+        return None;
+    }
+    ssh_lockdown_candidate(mode)
+}
+
+fn ssh_lockdown_candidate(mode: AutonomyMode) -> Option<PlannerDecision> {
+    if SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire) {
         return None;
     }
 
@@ -1980,7 +1992,7 @@ fn process_async_remediation(now_ticks: u64) -> bool {
     let auth_pressure = ASYNC_REMEDIATE_AUTH_PRESSURE.load(Ordering::Acquire);
     let security_pressure = ASYNC_REMEDIATE_SECURITY_PRESSURE.load(Ordering::Acquire);
 
-    let auth = auth_candidate(mode, auth_pressure);
+    let auth = auth_candidate(mode);
     let security = security_candidate(mode, security_pressure);
     let mut candidates = [PlannerDecision::QueueSshLockdown; 2];
     let mut candidate_count = 0usize;
@@ -2009,7 +2021,7 @@ fn process_async_remediation(now_ticks: u64) -> bool {
     true
 }
 
-fn consume_async_remediation(now_ticks: u64, auth_pressure: u32, security_pressure: u32) {
+fn consume_async_remediation(now_ticks: u64, security_pressure: u32) {
     if ASYNC_REMEDIATE_STATE
         .compare_exchange(
             ASYNC_REMEDIATE_DONE,
@@ -2058,7 +2070,7 @@ fn consume_async_remediation(now_ticks: u64, auth_pressure: u32, security_pressu
         }
 
         let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-        if let Some(decision) = auth_candidate(mode, auth_pressure) {
+        if let Some(decision) = auth_candidate(mode) {
             execute_planner_decision(now_ticks, decision);
         }
         if let Some(decision) = security_candidate(mode, security_pressure) {
@@ -2084,6 +2096,7 @@ fn execute_planner_decision(now_ticks: u64, decision: PlannerDecision) {
                 // One block answers both counts.
                 SLOW_GUESS.lock().clear();
                 AUTH_PRESSURE.store(0, Ordering::Release);
+                SSH_PRESSURE.store(0, Ordering::Release);
             }
         }
         PlannerDecision::QueueDefaultDrop => {
@@ -2148,6 +2161,7 @@ fn append_journal_entry(now_ticks: u64, action: &str, outcome: &str, reason: &st
 
 fn clear_transient_state() {
     AUTH_PRESSURE.store(0, Ordering::Release);
+    SSH_PRESSURE.store(0, Ordering::Release);
     SECURITY_PRESSURE.store(0, Ordering::Release);
     SSH_LOCKDOWN_PROPOSED.store(false, Ordering::Release);
     DEFAULT_DROP_PROPOSED.store(false, Ordering::Release);
@@ -2626,7 +2640,7 @@ pub fn note_ssh_login(ip: [u8; 4], accepted: bool, now_sec: u64) {
     }
 }
 
-/// Slow password guessing (2026-12-26): the fast count (`AUTH_PRESSURE`) is
+/// Slow password guessing (2026-12-26): the fast count (`SSH_PRESSURE`) is
 /// back at 0 before the next guess.  Acts at once and without a model, from
 /// `tick()` too: with no agent worker (every shipped image) nothing there
 /// carries out a decision.
@@ -2638,7 +2652,7 @@ fn act_on_slow_guessing(now_ticks: u64) {
     // Whatever comes of it, the next block needs a full count again.
     SLOW_GUESS.lock().clear();
     let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-    if let Some(decision) = auth_candidate(mode, AUTH_PRESSURE_THRESHOLD) {
+    if let Some(decision) = ssh_lockdown_candidate(mode) {
         logging::log_system(
             now_ticks,
             "agent-ssh-guessing",
@@ -2748,7 +2762,7 @@ fn maybe_remediate(
         return;
     }
 
-    let auth = auth_candidate(mode, auth_pressure);
+    let auth = auth_candidate(mode);
     let security = security_candidate(mode, security_pressure);
     let mut candidates = [PlannerDecision::QueueSshLockdown; 2];
     let mut candidate_count = 0usize;
@@ -3168,6 +3182,7 @@ pub fn init(now_ticks: u64) {
     JOURNAL_READY.store(false, Ordering::Release);
     OBSERVED_LOG_EVENTS.store(0, Ordering::Release);
     AUTH_PRESSURE.store(0, Ordering::Release);
+    SSH_PRESSURE.store(0, Ordering::Release);
     SECURITY_PRESSURE.store(0, Ordering::Release);
     SSH_LOCKDOWN_PROPOSED.store(false, Ordering::Release);
     DEFAULT_DROP_PROPOSED.store(false, Ordering::Release);
@@ -3220,7 +3235,9 @@ fn ingest_recent_events(
 ) -> (u32, u32) {
     let mut auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
     let mut security_pressure = SECURITY_PRESSURE.load(Ordering::Acquire);
+    let mut ssh_pressure = SSH_PRESSURE.load(Ordering::Acquire);
     let mut saw_auth_pressure = false;
+    let mut saw_ssh_pressure = false;
     let mut saw_security_pressure = false;
     let mut observed = 0u64;
     let mut recent = [logging::RecentEvent::empty(); RECENT_EVENT_BATCH_MAX];
@@ -3239,14 +3256,22 @@ fn ingest_recent_events(
         observed = observed.wrapping_add(take as u64);
         for event in recent.iter().take(take) {
             collect_planner_events(planner_recent, planner_recent_count, event);
+            let ssh = crate::kernel::sshd_throttle::is_ssh_login_event(event.actor_bytes());
             match classify_recent_event(event) {
                 AgentSignal::AuthPressure => {
                     AUTH_SIGNALS_SEEN.fetch_add(1, Ordering::Relaxed);
                     auth_pressure = auth_pressure.saturating_add(1);
                     saw_auth_pressure = true;
+                    if ssh {
+                        ssh_pressure = ssh_pressure.saturating_add(1);
+                        saw_ssh_pressure = true;
+                    }
                 }
                 AgentSignal::AuthRecovery => {
                     auth_pressure = auth_pressure.saturating_sub(1);
+                    if ssh {
+                        ssh_pressure = ssh_pressure.saturating_sub(1);
+                    }
                 }
                 AgentSignal::SecurityPressure => {
                     security_pressure = security_pressure.saturating_add(1);
@@ -3270,11 +3295,15 @@ fn ingest_recent_events(
     if !saw_auth_pressure {
         auth_pressure = auth_pressure.saturating_sub(PRESSURE_DECAY_STEP);
     }
+    if !saw_ssh_pressure {
+        ssh_pressure = ssh_pressure.saturating_sub(PRESSURE_DECAY_STEP);
+    }
     if !saw_security_pressure {
         security_pressure = security_pressure.saturating_sub(PRESSURE_DECAY_STEP);
     }
 
     AUTH_PRESSURE.store(auth_pressure, Ordering::Release);
+    SSH_PRESSURE.store(ssh_pressure, Ordering::Release);
     SECURITY_PRESSURE.store(security_pressure, Ordering::Release);
     (auth_pressure, security_pressure)
 }
@@ -3339,9 +3368,8 @@ pub fn tick(now_ticks: u64) {
     // idle device counted 333 wrong SSH logins without a block (QEMU
     // 2026-12-26).  The same rule as during a script (`tick_pressure_only`).
     if AUTO_REMEDIATION_ENABLED && !AGENT_WORKER_ACTIVE.load(Ordering::Acquire) {
-        auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
         let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-        if let Some(decision) = auth_candidate(mode, auth_pressure) {
+        if let Some(decision) = auth_candidate(mode) {
             execute_planner_decision(now_ticks, decision);
             auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
         }
@@ -3362,7 +3390,7 @@ pub fn tick(now_ticks: u64) {
     SECURITY_PRESSURE.store(security_pressure, Ordering::Release);
 
     if AUTO_REMEDIATION_ENABLED {
-        consume_async_remediation(now_ticks, auth_pressure, security_pressure);
+        consume_async_remediation(now_ticks, security_pressure);
     }
 
     // Rate-limit LLM-driven remediation.  LLM inference is a blocking call
@@ -3526,11 +3554,10 @@ pub fn tick_pressure_only(now_ticks: u64) {
     lift_ssh_lockdown_when_due(now_ticks);
     let mut planner_recent = [logging::RecentEvent::empty(); PLANNER_RECENT_EVENT_MAX];
     let mut planner_recent_count = 0usize;
-    let (auth_pressure, _security_pressure) =
-        ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
+    let _ = ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
     if AUTO_REMEDIATION_ENABLED {
         let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-        if let Some(decision) = auth_candidate(mode, auth_pressure) {
+        if let Some(decision) = auth_candidate(mode) {
             PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
             execute_planner_decision(now_ticks, decision);
         }
@@ -3549,6 +3576,11 @@ static AUTH_SIGNALS_SEEN: AtomicU64 = AtomicU64::new(0);
 /// Auth-failure signals ingested since boot (svc status diagnostics).
 pub fn auth_signals_seen() -> u64 {
     AUTH_SIGNALS_SEEN.load(Ordering::Relaxed)
+}
+
+/// Wrong SSH logins that count toward the block (svc status).
+pub fn ssh_pressure() -> u32 {
+    SSH_PRESSURE.load(Ordering::Acquire)
 }
 
 /// Current auth-failure pressure (svc status diagnostics).
