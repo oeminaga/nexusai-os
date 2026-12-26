@@ -150,6 +150,85 @@ impl AuthThrottle {
     }
 }
 
+/// Wrong logins within `SLOW_GUESS_WINDOW_SECS` that make the agent close SSH
+/// although each came long after the one before.
+pub const SLOW_GUESS_TRIES: usize = 10;
+pub const SLOW_GUESS_WINDOW_SECS: u64 = 3600;
+/// Failures of one address this close together are one try: a client offers all its keys in
+/// one connection, and each refused key is a failure of its own.
+pub const SLOW_GUESS_SAME_TRY_SECS: u64 = 10;
+/// A login that succeeds takes back the failures of its own address this shortly
+/// before it: the keys the client offered first, or a mistyped password.
+pub const SLOW_GUESS_FORGIVE_SECS: u64 = 30;
+
+/// Wrong SSH logins of the last hour from every address together
+/// (2026-12-26).  The agent's fast count falls by one in every second without
+/// a failure, and `AuthThrottle` forgets an address after five minutes, so a
+/// guess every few minutes, or from many addresses, met neither.  RAM only.
+#[derive(Copy, Clone)]
+pub struct SlowGuess {
+    /// Oldest first: when, and from where.
+    at: [(u64, [u8; 4]); SLOW_GUESS_TRIES],
+    len: usize,
+}
+
+impl SlowGuess {
+    pub const fn new() -> Self {
+        Self {
+            at: [(0, [0; 4]); SLOW_GUESS_TRIES],
+            len: 0,
+        }
+    }
+
+    pub fn wrong(&mut self, ip: [u8; 4], now_sec: u64) {
+        self.keep(|at, _| now_sec.saturating_sub(at) < SLOW_GUESS_WINDOW_SECS);
+        // Per address: a burst from many addresses is many tries.
+        if self.at[..self.len]
+            .iter()
+            .any(|(at, from)| *from == ip && now_sec.saturating_sub(*at) < SLOW_GUESS_SAME_TRY_SECS)
+        {
+            return;
+        }
+        if self.len == SLOW_GUESS_TRIES {
+            self.at.copy_within(1.., 0);
+            self.len -= 1;
+        }
+        self.at[self.len] = (now_sec, ip);
+        self.len += 1;
+    }
+
+    /// Somebody else's login must not hide a guesser, so only `ip`'s own.
+    pub fn right(&mut self, ip: [u8; 4], now_sec: u64) {
+        self.keep(|at, from| from != ip || now_sec.saturating_sub(at) > SLOW_GUESS_FORGIVE_SECS);
+    }
+
+    /// Tries that still count.
+    pub fn tries(&mut self, now_sec: u64) -> usize {
+        self.keep(|at, _| now_sec.saturating_sub(at) < SLOW_GUESS_WINDOW_SECS);
+        self.len
+    }
+
+    pub fn reached(&mut self, now_sec: u64) -> bool {
+        self.tries(now_sec) >= SLOW_GUESS_TRIES
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    fn keep(&mut self, wanted: impl Fn(u64, [u8; 4]) -> bool) {
+        let mut kept = 0;
+        for i in 0..self.len {
+            let (at, from) = self.at[i];
+            if wanted(at, from) {
+                self.at[kept] = (at, from);
+                kept += 1;
+            }
+        }
+        self.len = kept;
+    }
+}
+
 /// Password auth is offered only with a configured password AND without the
 /// key-required policy (SSH boots key-required; AGENTS.md).
 pub fn password_auth_enabled(password_len: usize, require_key: bool) -> bool {

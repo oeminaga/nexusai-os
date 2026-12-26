@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::kernel::{
     audit, cli, firewall, fs, llm_engine, llm_remote, llm_runtime, logging, screensaver,
+    sshd_throttle::SlowGuess,
 };
 
 pub const DEFAULT_REGISTERED_AGENTS: u32 = 5;
@@ -332,6 +333,8 @@ static FIREWALL_GUARD_SSH_PORT: AtomicU16 = AtomicU16::new(0);
 /// `TickRunningGuard` only.
 static SSH_BLOCK_CLOCK: spin::Mutex<firewall::AgentSshBlockClock> =
     spin::Mutex::new(firewall::AgentSshBlockClock::new());
+/// Wrong SSH logins of the last hour (see `sshd_throttle::SlowGuess`).
+static SLOW_GUESS: spin::Mutex<SlowGuess> = spin::Mutex::new(SlowGuess::new());
 static SSH_LOCKDOWN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEFAULT_DROP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SSH_LOCKDOWN_PROPOSED: AtomicBool = AtomicBool::new(false);
@@ -2081,6 +2084,8 @@ fn execute_planner_decision(now_ticks: u64, decision: PlannerDecision) {
                 complete_queued_action();
             }
             if enforce_ssh_lockdown(now_ticks) {
+                // One block answers both counts.
+                SLOW_GUESS.lock().clear();
                 AUTH_PRESSURE.store(0, Ordering::Release);
             }
         }
@@ -2613,6 +2618,50 @@ fn lift_ssh_lockdown_when_due(now_ticks: u64) {
             "firewall-rule-failed"
         },
     );
+}
+
+/// sshd reports each login result here, with the address (the event ring that
+/// feeds the fast count has none).  Port checks, silent connections and
+/// refusals during sshd's own lockout are no login results.
+pub fn note_ssh_login(ip: [u8; 4], accepted: bool, now_sec: u64) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    let mut guesses = SLOW_GUESS.lock();
+    if accepted {
+        guesses.right(ip, now_sec);
+    } else {
+        guesses.wrong(ip, now_sec);
+    }
+}
+
+/// Slow password guessing (2026-12-26): the fast count (`AUTH_PRESSURE`) is
+/// back at 0 before the next guess.  Acts at once and without a model, from
+/// `tick()` too: with no agent worker (every shipped image) nothing there
+/// carries out a decision.
+fn act_on_slow_guessing(now_ticks: u64) {
+    let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
+    if !SLOW_GUESS.lock().reached(now_sec) {
+        return;
+    }
+    // Whatever comes of it, the next block needs a full count again.
+    SLOW_GUESS.lock().clear();
+    let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
+    if let Some(decision) = auth_candidate(mode, AUTH_PRESSURE_THRESHOLD) {
+        logging::log_system(
+            now_ticks,
+            "agent-ssh-guessing",
+            logging::LogOutcome::Info,
+            "wrong-logins-within-an-hour",
+        );
+        let _ = append_journal_entry(
+            now_ticks,
+            "agent-ssh-guessing",
+            "observed",
+            "wrong-logins-within-an-hour",
+        );
+        execute_planner_decision(now_ticks, decision);
+    }
 }
 
 fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
@@ -3292,6 +3341,8 @@ pub fn tick(now_ticks: u64) {
     let mut planner_recent_count = 0usize;
     let (mut auth_pressure, mut security_pressure) =
         ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
+    // Before the pause for a person who types: that must not keep SSH open.
+    act_on_slow_guessing(now_ticks);
 
     if user_recently_active(now_ticks) {
         return;
@@ -3481,6 +3532,13 @@ pub fn tick_pressure_only(now_ticks: u64) {
             execute_planner_decision(now_ticks, decision);
         }
     }
+    act_on_slow_guessing(now_ticks);
+}
+
+/// Wrong SSH logins that count toward `SLOW_GUESS_TRIES` (svc status).
+pub fn slow_ssh_guesses(now_ticks: u64) -> usize {
+    let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
+    SLOW_GUESS.lock().tries(now_sec)
 }
 
 static AUTH_SIGNALS_SEEN: AtomicU64 = AtomicU64::new(0);

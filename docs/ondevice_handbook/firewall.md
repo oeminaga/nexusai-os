@@ -70,7 +70,9 @@ fw add any * * drop comment catch-all
 - After repeated wrong SSH logins the agent blocks the port SSH uses (22, or the one
   set with `sshd port`; rule comment `agent-ssh-lockdown`).  While that is the only rule, all other ports stay
   open; the default policy applies once a person adds a rule.  The block lifts
-  by itself after 15 minutes and comes back if the wrong logins go on.  To
+  by itself after 15 minutes and comes back if the wrong logins go on.  Slow
+  guessing counts too: ten wrong logins within an hour, from any addresses
+  (`svc status` shows the count as `slow_ssh_guesses`).  To
   lift it earlier: `fw list`, `fw del <id>`, `fw save`.
 - Management-plane changes (`fw_config`, agent lockdown) auto-persist and
   are recorded in the security log (subsystem `firewall`); console `fw`

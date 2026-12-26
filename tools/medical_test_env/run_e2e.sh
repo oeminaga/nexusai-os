@@ -417,6 +417,33 @@ liveness() {
         return 1
     fi
     echo "run_e2e: liveness [d] the block lifted by itself and SSH answers again"
+    echo "run_e2e: liveness [g] slow SSH guessing at the idle console"
+    # Ten tries, 11 s apart: closer ones count as one.  The agent's fast count
+    # is at 0 again each time.  sshd's own lockout of the address is lifted by
+    # hand before each try, so every one is a real wrong login (2026-12-26).
+    local n
+    for n in 1 2 3 4 5 6 7 8 9 10; do
+        m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+        timeout 30 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -i "$STATE_DIR/liveness_bad_key" \
+            -p "$SSH_MOVED_PORT" probe@127.0.0.1 true >/dev/null 2>&1 || true
+        sleep 11
+        if [ "$n" = 9 ]; then
+            m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+            if ! tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'fw list: no rules'; then
+                echo "run_e2e: liveness: SSH was blocked before the tenth slow wrong login" >&2
+                return 1
+            fi
+            m=$(mark); guest 'svc status\n'
+            wait_serial 'slow_ssh_guesses=9/10' 20 "$m" || { echo "run_e2e: liveness: the nine slow wrong logins were not counted as nine" >&2; return 1; }
+        fi
+    done
+    m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+    if ! tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q ':2200 action=drop # agent-ssh-lockdown'; then
+        echo "run_e2e: liveness: ten slow wrong SSH logins did not make the agent block the SSH port" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [g] nine left SSH open, the tenth closed it"
     # Task 15's property: pressure accounting keeps ticking while the script
     # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1

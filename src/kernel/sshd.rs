@@ -2206,8 +2206,10 @@ fn poll_inner(mode: SshdMode) {
         let now_sec = monotonic_seconds();
         if auth_update > 0 {
             record_auth_success(s, remote_ip, now_sec);
+            crate::kernel::agent_control::note_ssh_login(remote_ip, true, now_sec);
         } else if auth_update < 0 {
             record_auth_failure(s, remote_ip, now_sec);
+            crate::kernel::agent_control::note_ssh_login(remote_ip, false, now_sec);
         }
     }
     for ip in preauth_expired_ips {

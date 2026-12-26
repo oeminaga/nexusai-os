@@ -157,7 +157,15 @@ Current release state: **release gate open**. See
     The block lifts by itself after 15 minutes (`AgentSshBlockClock`, RAM
     clock, full time again after a restart, also with the agent off;
     `NEXUSAI_SSH_BLOCK_SECS` bakes 60..86400).
-    Held by `make test-svc-liveness` step d.
+    Slow guessing (2026-12-26): pure `sshd_throttle::SlowGuess`, 10 wrong SSH
+    logins in an hour from all addresses together (failures of one address
+    within 10 s are one try, a login takes back its own address's of the 30 s
+    before it; sshd reports each login result with the address,
+    `agent_control::note_ssh_login`) -> the same block, from
+    `agent_control::act_on_slow_guessing` in BOTH ticks.  The fast count (3)
+    acts only while a script or window runs: at the idle console it is handed
+    to the agent worker, which no shipped image starts.
+    Held by `make test-svc-liveness` steps d and g.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of
     one, on every build (2026-12-24): kind, size, result, the content's

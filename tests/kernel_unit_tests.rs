@@ -71241,6 +71241,91 @@ mod sshd_throttle_tests {
     const IP: [u8; 4] = [10, 0, 2, 2];
 
     #[test]
+    fn slow_guesses_add_up_over_an_hour() {
+        // One every six minutes: ten of them span 54 minutes.
+        let mut g = SlowGuess::new();
+        for i in 0..9 {
+            g.wrong(IP, 1000 + i * 360);
+            assert!(!g.reached(1000 + i * 360));
+        }
+        g.wrong(IP, 1000 + 9 * 360);
+        assert!(g.reached(1000 + 9 * 360));
+        // The first one is an hour old: it no longer counts.
+        assert!(!g.reached(1000 + SLOW_GUESS_WINDOW_SECS));
+        assert_eq!(g.tries(1000 + SLOW_GUESS_WINDOW_SECS), 9);
+        g.clear();
+        assert_eq!(g.tries(5000), 0);
+        // One every seven minutes never has ten in an hour, however long.
+        for i in 0..200 {
+            g.wrong(IP, 10_000 + i * 420);
+            assert!(!g.reached(10_000 + i * 420));
+        }
+    }
+
+    #[test]
+    fn a_full_count_keeps_the_newest_tries() {
+        let mut g = SlowGuess::new();
+        for i in 0..25 {
+            g.wrong(IP, i * 60);
+        }
+        assert!(g.reached(24 * 60));
+        // The ten kept are 15..=24; the last leaves an hour after minute 24.
+        assert_eq!(g.tries(15 * 60 + SLOW_GUESS_WINDOW_SECS), 9);
+        assert_eq!(g.tries(24 * 60 + SLOW_GUESS_WINDOW_SECS), 0);
+    }
+
+    #[test]
+    fn honest_clients_do_not_add_up() {
+        let mut g = SlowGuess::new();
+        // Five keys offered in one connection, none accepted: one try.
+        for t in 100..105 {
+            g.wrong(IP, t);
+        }
+        assert_eq!(g.tries(105), 1);
+        // A steady stream is not held back by that: one try per ten seconds.
+        for t in 105..200 {
+            g.wrong(IP, t);
+        }
+        assert!(g.reached(200));
+        g.clear();
+        // A job that offers a wrong key first and then logs in, every minute.
+        for i in 0..100 {
+            g.wrong(IP, 1000 + i * 60);
+            g.right(IP, 1001 + i * 60);
+            assert_eq!(g.tries(1001 + i * 60), 0);
+        }
+        // Older failures of the same address stay.
+        g.wrong(IP, 20_000);
+        g.wrong(IP, 20_100);
+        g.right(IP, 20_131);
+        assert_eq!(g.tries(20_131), 2);
+        g.right(IP, 20_130);
+        assert_eq!(g.tries(20_131), 1);
+    }
+
+    #[test]
+    fn one_address_neither_hides_nor_merges_with_another() {
+        // A login every 20 s from elsewhere does not wipe out the guesses.
+        let mut g = SlowGuess::new();
+        for i in 0..10 {
+            g.wrong(IP, 1000 + i * 20);
+            g.right([10, 0, 2, 3], 1001 + i * 20);
+        }
+        assert!(g.reached(1200));
+        // Ten addresses in the same second are ten tries, not one.
+        g.clear();
+        for last in 0..9 {
+            g.wrong([10, 0, 3, last], 5000);
+        }
+        assert!(!g.reached(5000));
+        g.wrong([10, 0, 3, 9], 5000);
+        assert!(g.reached(5000));
+        // A login in between takes back its own only.
+        g.right([10, 0, 3, 4], 5001);
+        assert_eq!(g.tries(5001), 9);
+    }
+
+    #[test]
     fn third_failure_blocks_for_lockout_secs() {
         assert_eq!(
             (AUTH_MAX_FAILURES, AUTH_LOCKOUT_SECS, AUTH_FAIL_WINDOW_SECS),
