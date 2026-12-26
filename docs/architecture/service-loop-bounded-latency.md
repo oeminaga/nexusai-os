@@ -79,7 +79,7 @@ Appended from the board session log (see docs/superpowers/plans/2026-09-29-gap-s
   `fault::note_checkpoint` so the watchdog petter sees progress while the main loop is blocked.
 - AGENT: `agent_control::tick_pressure_only` keeps log ingestion / auth-pressure accounting running from
   nested pumps. SSH authentication failures reach the agent's auth pressure, and three close together
-  block port 22, during a script as well. `make test-svc-liveness` step d provokes the block and checks
+  block the port sshd is set to, during a script as well. `make test-svc-liveness` step d provokes the block and checks
   that the other listeners still answer (2026-12-25: before, the block closed every port).
 
 ## Operator notes (HANDBOOK is at its on-device size budget; this is the reference)

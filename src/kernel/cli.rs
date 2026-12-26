@@ -62686,7 +62686,7 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
             DefaultPolicy::Drop => "drop",
         });
         if kernel::firewall::only_agent_ssh_lockdown() {
-            uart.write_line("fw note: the only rule is the agent's SSH block; the default policy is not applied, other ports stay open");
+            uart.write_line("fw note: the only rule is the agent's SSH block; the default policy is not applied, other ports stay open; it lifts by itself");
         }
         let s = kernel::firewall::stats();
         write_bytes(uart, b"fw stats: evaluated=");

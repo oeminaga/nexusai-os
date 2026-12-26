@@ -846,6 +846,12 @@ pub fn set_port(port: u16) {
     refresh_listen_state(s);
 }
 
+/// The port sshd is set to.  Reads only: unlike `status` it never touches the
+/// listener, so the agent may ask from inside a service pump.
+pub fn configured_port() -> u16 {
+    sshd_opt().map_or(SSHD_DEFAULT_PORT, |s| s.configured_port)
+}
+
 pub fn status() -> SshdStatus {
     let Some(s) = sshd_opt() else {
         return SshdStatus {

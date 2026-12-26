@@ -156,30 +156,101 @@ impl Rule {
 pub const AGENT_SSH_LOCKDOWN_COMMENT: &[u8] = b"agent-ssh-lockdown";
 const AGENT_SSH_LOCKDOWN_PRIORITY: u16 = 5;
 
-/// The one rule the agent adds after repeated SSH login failures.
-pub fn agent_ssh_lockdown_rule() -> Rule {
+/// How long the agent's SSH block stays (owner, 2026-12-26: it lifts by
+/// itself; before, a few wrong logins closed SSH until someone was at the
+/// console).  Longer than sshd's own 5 minute lockout of an address.
+/// `NEXUSAI_SSH_BLOCK_SECS` bakes another time, 1 minute to 1 day.
+pub const AGENT_SSH_LOCKDOWN_SECS: u64 = ssh_block_secs(option_env!("NEXUSAI_SSH_BLOCK_SECS"));
+
+const fn ssh_block_secs(baked: Option<&str>) -> u64 {
+    const DEFAULT: u64 = 900;
+    let Some(text) = baked else { return DEFAULT };
+    let digits = text.as_bytes();
+    if digits.is_empty() || digits.len() > 5 {
+        return DEFAULT;
+    }
+    let mut secs = 0u64;
+    let mut i = 0;
+    while i < digits.len() {
+        if !digits[i].is_ascii_digit() {
+            return DEFAULT;
+        }
+        secs = secs * 10 + (digits[i] - b'0') as u64;
+        i += 1;
+    }
+    if secs < 60 || secs > 86_400 {
+        return DEFAULT;
+    }
+    secs
+}
+
+/// The clock of the agent's SSH block, in monotonic seconds.  RAM only: after
+/// a restart the saved block gets its full time again.
+#[derive(Copy, Clone, Default)]
+pub struct AgentSshBlockClock {
+    since: Option<u64>,
+}
+
+impl AgentSshBlockClock {
+    pub const fn new() -> Self {
+        Self { since: None }
+    }
+
+    /// The agent has just blocked SSH: the full time from here.
+    pub fn restart(&mut self, now_sec: u64) {
+        self.since = Some(now_sec);
+    }
+
+    /// True when a block that is in force has had its time.
+    pub fn due(&mut self, in_force: bool, now_sec: u64) -> bool {
+        if !in_force {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now_sec);
+        now_sec.saturating_sub(since) >= AGENT_SSH_LOCKDOWN_SECS
+    }
+}
+
+/// 0 in a rule matches every port, and sshd does not listen on it: the
+/// standard port instead.
+fn ssh_block_port(port: u16) -> u16 {
+    if port == 0 {
+        22
+    } else {
+        port
+    }
+}
+
+/// The one rule the agent adds after repeated SSH login failures.  `port` is
+/// the port sshd is set to (`sshd port`), not always 22.
+pub fn agent_ssh_lockdown_rule(port: u16) -> Rule {
+    let port = ssh_block_port(port);
     let mut rule = Rule::empty();
     rule.priority = AGENT_SSH_LOCKDOWN_PRIORITY;
     rule.protocol = Protocol::Tcp;
     rule.action = Action::Drop;
-    rule.dst_port_lo = 22;
-    rule.dst_port_hi = 22;
+    rule.dst_port_lo = port;
+    rule.dst_port_hi = port;
     let len = AGENT_SSH_LOCKDOWN_COMMENT.len();
     rule.comment[..len].copy_from_slice(AGENT_SSH_LOCKDOWN_COMMENT);
     rule.comment_len = len as u8;
     rule
 }
 
-/// The whole rule, not its comment alone: a person's rule that borrows the
+/// The port the agent's own SSH block closes, `None` for any other rule.  The
+/// whole rule counts, not its comment alone: a person's rule that borrows the
 /// comment must not switch the default policy off.
-fn is_agent_ssh_lockdown(rule: &Rule) -> bool {
-    rule.comment_str() == AGENT_SSH_LOCKDOWN_COMMENT
+fn agent_ssh_lockdown_port(rule: &Rule) -> Option<u16> {
+    let ours = rule.comment_str() == AGENT_SSH_LOCKDOWN_COMMENT
         && rule.protocol == Protocol::Tcp
         && rule.action == Action::Drop
         && rule.src_mask == 0
         && rule.dst_mask == 0
         && (rule.src_port_lo, rule.src_port_hi) == (0, 0)
-        && (rule.dst_port_lo, rule.dst_port_hi) == (22, 22)
+        && rule.dst_port_lo != 0
+        && rule.dst_port_lo == rule.dst_port_hi;
+    ours.then_some(rule.dst_port_lo)
 }
 
 // ── Packet descriptor ─────────────────────────────────────────────────────────
@@ -321,7 +392,10 @@ impl FirewallTable {
     /// without this the block closed every port of the device after three
     /// wrong logins, across restarts (QEMU 2026-12-25).
     fn only_agent_ssh_lockdown(&self) -> bool {
-        self.count > 0 && self.rules[..self.count].iter().all(is_agent_ssh_lockdown)
+        self.count > 0
+            && self.rules[..self.count]
+                .iter()
+                .all(|rule| agent_ssh_lockdown_port(rule).is_some())
     }
 
     // ── Packet evaluation ─────────────────────────────────────────────────────
@@ -629,6 +703,55 @@ pub fn is_enabled() -> bool {
 /// the default policy is not applied.
 pub fn only_agent_ssh_lockdown() -> bool {
     fw().only_agent_ssh_lockdown()
+}
+
+/// The agent's block for this SSH port is in the table and enabled.
+pub fn agent_ssh_lockdown_covers(port: u16) -> bool {
+    let port = ssh_block_port(port);
+    let table = fw();
+    table.rules[..table.count]
+        .iter()
+        .any(|rule| rule.enabled && agent_ssh_lockdown_port(rule) == Some(port))
+}
+
+/// A block of the agent is in the table and enabled, whatever its port.
+pub fn agent_ssh_lockdown_in_force() -> bool {
+    let table = fw();
+    table.rules[..table.count]
+        .iter()
+        .any(|rule| rule.enabled && agent_ssh_lockdown_port(rule).is_some())
+}
+
+/// Take the agent's own block away, live and saved.  Rules of a person stay,
+/// one that borrows the comment included.
+pub fn lift_agent_ssh_lockdown() -> Result<(), FirewallError> {
+    let (rules, count) = snapshot_rules();
+    for rule in &rules[..count] {
+        if agent_ssh_lockdown_port(rule).is_some() {
+            remove_rule_live(rule.id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Close the port sshd is set to, live and saved.  A block of an earlier port
+/// goes first: nothing listens there any more, and the table may be full.
+pub fn apply_agent_ssh_lockdown(port: u16) -> Result<u32, FirewallError> {
+    let port = ssh_block_port(port);
+    let (rules, count) = snapshot_rules();
+    let mut present = None;
+    for rule in &rules[..count] {
+        match agent_ssh_lockdown_port(rule) {
+            Some(blocked) if blocked == port => present = Some((rule.id, rule.enabled)),
+            Some(_) => remove_rule_live(rule.id)?,
+            None => {}
+        }
+    }
+    match present {
+        Some((id, true)) => Ok(id),
+        Some((id, false)) => set_rule_enabled(id, true).map(|()| id),
+        None => add_rule_live(agent_ssh_lockdown_rule(port)),
+    }
 }
 
 pub fn rule_count() -> usize {

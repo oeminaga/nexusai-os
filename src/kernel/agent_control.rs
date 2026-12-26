@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::str;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use sha2::{Digest, Sha256};
 
 use crate::kernel::{
@@ -34,7 +34,6 @@ const AVOID_INLINE_TICK_ON_CONSOLE_CORE: bool = cfg!(all(
     feature = "single_core"
 ));
 const DEFAULT_DROP_RULE_PRIORITY: u16 = 1;
-const AGENT_SSH_RULE_COMMENT: &[u8] = firewall::AGENT_SSH_LOCKDOWN_COMMENT;
 const AGENT_DEFAULT_DROP_COMMENT: &[u8] = b"agent-default-drop";
 const PLANNER_RECENT_EVENT_MAX: usize = 4;
 const PLANNER_OUTPUT_MAX: usize = 96;
@@ -327,6 +326,12 @@ static OBSERVED_LOG_EVENTS: AtomicU64 = AtomicU64::new(0);
 static AUTH_PRESSURE: AtomicU32 = AtomicU32::new(0);
 static SECURITY_PRESSURE: AtomicU32 = AtomicU32::new(0);
 static FIREWALL_GUARD_RULE_GENERATION: AtomicU32 = AtomicU32::new(u32::MAX);
+/// The sshd port `SSH_LOCKDOWN_ACTIVE` was worked out for.
+static FIREWALL_GUARD_SSH_PORT: AtomicU16 = AtomicU16::new(0);
+/// When the agent's SSH block has had its time.  Locked by the holder of
+/// `TickRunningGuard` only.
+static SSH_BLOCK_CLOCK: spin::Mutex<firewall::AgentSshBlockClock> =
+    spin::Mutex::new(firewall::AgentSshBlockClock::new());
 static SSH_LOCKDOWN_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEFAULT_DROP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SSH_LOCKDOWN_PROPOSED: AtomicBool = AtomicBool::new(false);
@@ -2523,16 +2528,6 @@ fn starts_with(bytes: &[u8], prefix: &[u8]) -> bool {
     bytes.len() >= prefix.len() && &bytes[..prefix.len()] == prefix
 }
 
-fn find_managed_ssh_rule() -> Option<(u32, bool)> {
-    let (rules, count) = firewall::snapshot_rules();
-    for rule in rules.iter().take(count) {
-        if rule.comment_str() == AGENT_SSH_RULE_COMMENT {
-            return Some((rule.id, rule.enabled));
-        }
-    }
-    None
-}
-
 fn find_managed_default_drop_rule() -> Option<(u32, bool)> {
     let (rules, count) = firewall::snapshot_rules();
     for rule in rules.iter().take(count) {
@@ -2543,36 +2538,24 @@ fn find_managed_default_drop_rule() -> Option<(u32, bool)> {
     None
 }
 
-fn scan_managed_firewall_guard_state() -> (bool, bool) {
-    let (rules, count) = firewall::snapshot_rules();
-    let mut ssh_rule_enabled = false;
-    let mut default_drop_rule_enabled = false;
-    let mut saw_ssh = false;
-    let mut saw_default_drop = false;
-    for rule in rules.iter().take(count) {
-        let comment = rule.comment_str();
-        if !saw_ssh && comment == AGENT_SSH_RULE_COMMENT {
-            ssh_rule_enabled = rule.enabled;
-            saw_ssh = true;
-        } else if !saw_default_drop && comment == AGENT_DEFAULT_DROP_COMMENT {
-            default_drop_rule_enabled = rule.enabled;
-            saw_default_drop = true;
-        }
-        if saw_ssh && saw_default_drop {
-            break;
-        }
-    }
-    (ssh_rule_enabled, default_drop_rule_enabled)
-}
-
 fn refresh_firewall_guard_state() {
     let rule_generation = firewall::rule_generation();
-    if FIREWALL_GUARD_RULE_GENERATION.load(Ordering::Acquire) == rule_generation {
+    let ssh_port = super::sshd::configured_port();
+    if FIREWALL_GUARD_RULE_GENERATION.load(Ordering::Acquire) == rule_generation
+        && FIREWALL_GUARD_SSH_PORT.load(Ordering::Acquire) == ssh_port
+    {
         return;
     }
-    let (ssh_rule_enabled, default_drop_rule_enabled) = scan_managed_firewall_guard_state();
-    SSH_LOCKDOWN_ACTIVE.store(ssh_rule_enabled, Ordering::Release);
-    DEFAULT_DROP_ACTIVE.store(default_drop_rule_enabled, Ordering::Release);
+    // A block of the port sshd used before `sshd port` protects nothing.
+    SSH_LOCKDOWN_ACTIVE.store(
+        firewall::agent_ssh_lockdown_covers(ssh_port),
+        Ordering::Release,
+    );
+    DEFAULT_DROP_ACTIVE.store(
+        find_managed_default_drop_rule().is_some_and(|(_, enabled)| enabled),
+        Ordering::Release,
+    );
+    FIREWALL_GUARD_SSH_PORT.store(ssh_port, Ordering::Release);
     FIREWALL_GUARD_RULE_GENERATION.store(rule_generation, Ordering::Release);
 }
 
@@ -2605,6 +2588,33 @@ fn classify_recent_event(event: &logging::RecentEvent) -> AgentSignal {
     }
 }
 
+/// The agent's SSH block ends by itself (2026-12-26).  Also with the agent
+/// switched off: whoever does that must not be left with a closed port.  If
+/// the wrong logins go on, the next three close it again.
+fn lift_ssh_lockdown_when_due(now_ticks: u64) {
+    let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
+    let in_force = firewall::agent_ssh_lockdown_in_force();
+    if !SSH_BLOCK_CLOCK.lock().due(in_force, now_sec) {
+        return;
+    }
+    let lifted = firewall::lift_agent_ssh_lockdown().is_ok();
+    if !lifted {
+        // Not saved: gone now, back after a restart, lifted again then.
+        SSH_BLOCK_CLOCK.lock().restart(now_sec);
+    }
+    refresh_firewall_guard_state();
+    record_policy_action(
+        now_ticks,
+        "agent-ssh-lockdown-lifted",
+        lifted,
+        if lifted {
+            "block-time-over"
+        } else {
+            "firewall-rule-failed"
+        },
+    );
+}
+
 fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
     refresh_firewall_guard_state();
     if !firewall::is_enabled() && firewall::set_enabled_live(true).is_err() {
@@ -2616,15 +2626,12 @@ fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
         );
     }
 
-    let result = match find_managed_ssh_rule() {
-        Some((rule_id, true)) => Ok(rule_id),
-        Some((rule_id, false)) => firewall::set_rule_enabled(rule_id, true).map(|()| rule_id),
-        None => firewall::add_rule_live(firewall::agent_ssh_lockdown_rule()),
-    };
-
-    match result {
+    match firewall::apply_agent_ssh_lockdown(super::sshd::configured_port()) {
         Ok(_) => {
             SSH_LOCKDOWN_ACTIVE.store(true, Ordering::Release);
+            SSH_BLOCK_CLOCK
+                .lock()
+                .restart(now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1));
             LAST_POLICY_TICK.store(now_ticks, Ordering::Release);
             record_policy_action(
                 now_ticks,
@@ -3245,6 +3252,7 @@ pub fn tick(now_ticks: u64) {
 
     LAST_TICK.store(now_ticks, Ordering::Release);
     refresh_firewall_guard_state();
+    lift_ssh_lockdown_when_due(now_ticks);
     // Background jobs always run on core 0 because the workflow functions
     // access non-thread-safe filesystem and logging globals.  The dedicated
     // agent worker (core 3) acts as a signal relay: it wakes core 0 via SEV
@@ -3460,6 +3468,8 @@ pub fn tick_pressure_only(now_ticks: u64) {
     };
     LAST_PRESSURE_TICK.store(now_ticks, Ordering::Release);
     PRESSURE_ONLY_TICKS.fetch_add(1, Ordering::AcqRel);
+    refresh_firewall_guard_state();
+    lift_ssh_lockdown_when_due(now_ticks);
     let mut planner_recent = [logging::RecentEvent::empty(); PLANNER_RECENT_EVENT_MAX];
     let mut planner_recent_count = 0usize;
     let (auth_pressure, _security_pressure) =

@@ -124,6 +124,8 @@ if [ "${E2E_LIVENESS:-0}" = "1" ]; then
     # This migration build gets a provisioned Ed25519 host key, as the other
     # SSH tests do.
     [ -f "$STATE_DIR/liveness_host_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_host_key"
+    # The agent's SSH block lifts after 15 minutes; step d waits for it.
+    export NEXUSAI_SSH_BLOCK_SECS=120
     export NEXUSAI_SSH_HOST_KEY_PATH="$STATE_DIR/liveness_host_key"
     export NEXUSAI_SSH_ADMIN_PUBKEY="$("$PYTHON" -c "import base64,sys; print(base64.b64decode(open(sys.argv[1]).read().split()[1])[-32:].hex())" "$STATE_DIR/liveness_ok_key.pub")"
 fi
@@ -172,7 +174,8 @@ PHD_PORT="$(pick_port 11073)"
 # PQC-3 (2026-10-10): the gRPC listener joins the TLS group probes.
 GRPC_PORT="$(pick_port 50051)"
 SSH_PORT=""
-if [ "${E2E_LIVENESS:-0}" = "1" ]; then SSH_PORT="$(pick_port 2222)"; fi
+SSH_MOVED_PORT=""  # where step d of the liveness run moves sshd to
+if [ "${E2E_LIVENESS:-0}" = "1" ]; then SSH_PORT="$(pick_port 2222)"; SSH_MOVED_PORT="$(pick_port 2322)"; fi
 echo "run_e2e: ports fhir=$FHIR_PORT mllp=$MLLP_PORT dicom=$DICOM_PORT phd=$PHD_PORT grpc=$GRPC_PORT"
 
 # ── 4. Boot QEMU ─────────────────────────────────────────────────────────────
@@ -189,7 +192,7 @@ if [ "${E2E_LIVENESS:-0}" = "1" ] || [ "${E2E_MEDSTREAM:-0}" = "1" ] || [ "${E2E
     cat "$FIFO.out" > "$SERIAL_LOG" &
     CAT_PID=$!
     SERIAL_ARG="pipe:$FIFO"
-    if [ -n "$SSH_PORT" ]; then HOSTFWD="$HOSTFWD,hostfwd=tcp::$SSH_PORT-:22"; fi
+    if [ -n "$SSH_PORT" ]; then HOSTFWD="$HOSTFWD,hostfwd=tcp::$SSH_PORT-:22,hostfwd=tcp::$SSH_MOVED_PORT-:2200"; fi
 fi
 QEMU_PID=""
 cleanup() {
@@ -283,6 +286,15 @@ run_clients() {  # $1 suites csv, $2 extra args
         --server-cert "$SERVER_CERT" --suites "$1" $2 2>&1 | tee -a "$LOG_DIR/clients.log"
     return "${PIPESTATUS[0]}"
 }
+ssh_answers() {  # $1 host port; three tries: a starved machine misses one
+    local try
+    for try in 1 2 3; do
+        timeout 60 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=30 -i "$STATE_DIR/liveness_ok_key" -p "$1" root@127.0.0.1 'sshd status' >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    return 1
+}
 liveness() {
     local m
     [ -f "$STATE_DIR/liveness_ok_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_ok_key"
@@ -340,42 +352,71 @@ liveness() {
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: sshd reentry_skips=[1-9]' 20 "$m" || return 1
     echo "run_e2e: liveness [d] agent SSH lockdown during a script"
     guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 2
-    # In parallel: the agent's count of failures decays by 1 per quiet 1 Hz
-    # tick, and a TCG SSH handshake takes 1-2 s, so sequential failures never
-    # reach the threshold (3).  A real brute-force burst is concurrent.  One
-    # burst does not always get there; from the third failure on sshd refuses
-    # this address, and every further connection counts, so repeat it.
+    # The block closes the port sshd is set to, not always 22 (2026-12-26).
+    m=$(mark); guest 'sshd port 2200\n'; wait_serial 'sshd: port set to 2200' 20 "$m" || return 1
+    if ! ssh_answers "$SSH_MOVED_PORT"; then
+        echo "run_e2e: liveness: SSH does not answer on the port it was moved to" >&2
+        return 1
+    fi
+    # The agent's count of failures falls by 1 in every second without one and
+    # the block needs 3.  Four logins at once are not enough: measured
+    # 2026-12-26, two of the four were counted, the count peaked at 2 and was
+    # 0 again before the next burst.  So four clients keep trying without a
+    # pause for 15 s; after its third failure sshd closes their connections
+    # at once, and each one it sees counts.
     local burst p round locked=0
-    for round in 1 2 3 4; do
+    for round in 1 2 3; do
         m=$(mark); guest 'python run /var/spin.py\n'; sleep 3
         burst=""
         for _ in 1 2 3 4; do
-            ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-                -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" -p "$SSH_PORT" probe@127.0.0.1 true >/dev/null 2>&1 &
+            ( end=$((SECONDS + 15))
+              while [ "$SECONDS" -lt "$end" ]; do
+                  timeout 8 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+                      -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" \
+                      -p "$SSH_MOVED_PORT" probe@127.0.0.1 true >/dev/null 2>&1 || true
+              done ) &
             burst="$burst $!"
         done
         # Only the probes: a bare `wait` would also wait for QEMU and the
         # serial-FIFO reader.
         for p in $burst; do wait "$p" || true; done
-        sleep 4
+        sleep 2
         guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
         m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
-        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'agent-ssh-lockdown'; then locked=1; break; fi
+        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q ':2200 action=drop # agent-ssh-lockdown'; then locked=1; break; fi
     done
     if [ "$locked" != 1 ]; then
-        echo "run_e2e: liveness: $round bursts of wrong SSH logins did not make the agent block port 22" >&2
+        echo "run_e2e: liveness: $round rounds of wrong SSH logins did not make the agent block the SSH port" >&2
         return 1
     fi
-    echo "run_e2e: liveness [d] port 22 blocked after $round burst(s); the other ports must answer"
+    echo "run_e2e: liveness [d] the SSH port (2200) blocked after $round round(s); the other ports must answer"
     if timeout 15 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-        -o ConnectTimeout=8 -i "$STATE_DIR/liveness_ok_key" -p "$SSH_PORT" root@127.0.0.1 'sshd status' >/dev/null 2>&1; then
-        echo "run_e2e: liveness: SSH still answers although port 22 is blocked" >&2
+        -o ConnectTimeout=8 -i "$STATE_DIR/liveness_ok_key" -p "$SSH_MOVED_PORT" root@127.0.0.1 'sshd status' >/dev/null 2>&1; then
+        echo "run_e2e: liveness: SSH still answers although its port is blocked" >&2
         return 1
     fi
     # The block is the first rule of the table, and with it the firewall's
     # default (drop) used to close every other port (2026-12-25).  The probes
     # after this function cover HL7, 11073 and gRPC.
     run_clients dicom,fhir "" || return 1
+    # The block lifts by itself (2026-12-26).  sshd's own 5 minute lockout of
+    # this address is cleared by hand, so an answer means the port is open.
+    local lifted=0 try
+    for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'fw list: no rules'; then lifted=1; break; fi
+        sleep 10
+    done
+    if [ "$lifted" != 1 ]; then
+        echo "run_e2e: liveness: the agent's SSH block did not lift by itself" >&2
+        return 1
+    fi
+    m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    if ! ssh_answers "$SSH_MOVED_PORT"; then
+        echo "run_e2e: liveness: SSH does not answer after its block lifted" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [d] the block lifted by itself and SSH answers again"
     # Task 15's property: pressure accounting keeps ticking while the script
     # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1

@@ -8168,7 +8168,7 @@ mod firewall_real_tests {
     fn agent_ssh_lockdown_alone_closes_only_ssh() {
         let _g = FW_LOCK.lock().unwrap();
         reset();
-        let id = fw::add_rule(fw::agent_ssh_lockdown_rule())
+        let id = fw::add_rule(fw::agent_ssh_lockdown_rule(22))
             .ok()
             .expect("add_rule");
         assert!(fw::only_agent_ssh_lockdown());
@@ -8189,7 +8189,7 @@ mod firewall_real_tests {
         for agent_first in [true, false] {
             reset();
             let mut rules = [
-                fw::agent_ssh_lockdown_rule(),
+                fw::agent_ssh_lockdown_rule(22),
                 rule(8443, Action::Allow, 100),
             ];
             if !agent_first {
@@ -8222,7 +8222,7 @@ mod firewall_real_tests {
         ];
         for edit in edits {
             reset();
-            let mut r = fw::agent_ssh_lockdown_rule();
+            let mut r = fw::agent_ssh_lockdown_rule(22);
             edit(&mut r);
             fw::add_rule(r).ok().expect("add_rule");
             assert!(!fw::only_agent_ssh_lockdown());
@@ -8236,7 +8236,7 @@ mod firewall_real_tests {
     fn agent_ssh_lockdown_is_recognised_after_a_restart() {
         let _g = FW_LOCK.lock().unwrap();
         reset();
-        fw::add_rule_live(fw::agent_ssh_lockdown_rule())
+        fw::add_rule_live(fw::agent_ssh_lockdown_rule(22))
             .ok()
             .expect("add_rule_live");
         fw::flush_rules();
@@ -8244,6 +8244,88 @@ mod firewall_real_tests {
         assert!(fw::rule_count() == 1 && fw::only_agent_ssh_lockdown());
         assert!(fw::evaluate(&pkt(12345, 22)) == Action::Drop);
         assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Allow);
+    }
+
+    #[test]
+    fn agent_ssh_lockdown_closes_the_port_sshd_is_set_to() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        let id = fw::apply_agent_ssh_lockdown(2200).ok().expect("apply");
+        assert!(fw::only_agent_ssh_lockdown());
+        assert!(fw::agent_ssh_lockdown_covers(2200) && !fw::agent_ssh_lockdown_covers(22));
+        assert!(fw::evaluate(&pkt(12345, 2200)) == Action::Drop);
+        assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Allow);
+        // Again: the same rule, also after a person disabled it.
+        assert!(fw::apply_agent_ssh_lockdown(2200).ok() == Some(id));
+        fw::enable_rule(id, false).ok().expect("enable_rule");
+        assert!(!fw::agent_ssh_lockdown_covers(2200));
+        assert!(fw::apply_agent_ssh_lockdown(2200).ok() == Some(id));
+        assert!(fw::agent_ssh_lockdown_covers(2200));
+        // Port 0 matches every port in a rule; the block never does that.
+        fw::apply_agent_ssh_lockdown(0).ok().expect("apply");
+        assert!(fw::rule_count() == 1 && fw::agent_ssh_lockdown_covers(22));
+        assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Allow);
+    }
+
+    /// sshd moved after a block: the next one replaces it and leaves the rules
+    /// of a person alone, a borrowed comment included.
+    #[test]
+    fn agent_ssh_lockdown_follows_a_moved_sshd() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        fw::apply_agent_ssh_lockdown(22).ok().expect("apply");
+        fw::add_rule(rule(8443, Action::Allow, 100))
+            .ok()
+            .expect("add_rule");
+        let mut borrowed = fw::agent_ssh_lockdown_rule(23);
+        borrowed.dst_port_hi = 24;
+        fw::add_rule(borrowed).ok().expect("add_rule");
+        fw::apply_agent_ssh_lockdown(2200).ok().expect("apply");
+        assert!(fw::rule_count() == 3);
+        assert!(fw::agent_ssh_lockdown_covers(2200) && !fw::agent_ssh_lockdown_covers(22));
+        // The table was full: the old block makes room for the new one.
+        while fw::rule_count() < fw::MAX_RULES {
+            fw::add_rule(rule(9000, Action::Allow, 200))
+                .ok()
+                .expect("add_rule");
+        }
+        fw::apply_agent_ssh_lockdown(22).ok().expect("apply");
+        assert!(fw::agent_ssh_lockdown_covers(22) && !fw::agent_ssh_lockdown_covers(2200));
+    }
+
+    /// The block ends by itself; a person's rules do not.
+    #[test]
+    fn agent_ssh_lockdown_lifts_after_its_time() {
+        let _g = FW_LOCK.lock().unwrap();
+        let secs = fw::AGENT_SSH_LOCKDOWN_SECS;
+        assert!(secs == 900);
+        let mut clock = fw::AgentSshBlockClock::new();
+        assert!(!clock.due(false, 5_000));
+        clock.restart(100);
+        assert!(!clock.due(true, 100 + secs - 1));
+        assert!(clock.due(true, 100 + secs));
+        // Found in the saved rules after a restart: the full time from then.
+        let mut clock = fw::AgentSshBlockClock::new();
+        assert!(!clock.due(true, 7));
+        assert!(!clock.due(true, 7 + secs - 1) && clock.due(true, 7 + secs));
+        // Taken away by a person and set again later: a new time.
+        assert!(!clock.due(false, 7 + secs) && !clock.due(true, 9_000));
+
+        reset();
+        fw::apply_agent_ssh_lockdown(2200).ok().expect("apply");
+        fw::add_rule(rule(23, Action::Drop, 10))
+            .ok()
+            .expect("add_rule");
+        let mut borrowed = fw::agent_ssh_lockdown_rule(24);
+        borrowed.dst_port_hi = 25;
+        fw::add_rule(borrowed).ok().expect("add_rule");
+        assert!(fw::agent_ssh_lockdown_in_force());
+        fw::lift_agent_ssh_lockdown().ok().expect("lift");
+        assert!(!fw::agent_ssh_lockdown_in_force() && fw::rule_count() == 2);
+        // Lifted in the saved file as well.
+        fw::flush_rules();
+        fw::load_rules().ok().expect("load_rules");
+        assert!(!fw::agent_ssh_lockdown_in_force() && fw::rule_count() == 2);
     }
 
     #[test]

@@ -148,11 +148,15 @@ Current release state: **release gate open**. See
     (`fs_write_policy::KERNEL_ONLY_WRITE_FILES`), readable as before.
     `make test-audit-queue`),
     `attestation.rs`, `disk_crypto.rs`.
-    Agent SSH block (2026-12-25): `firewall::agent_ssh_lockdown_rule()` closes
-    port 22 only.  `net.rs` filters from the first rule on with default Drop,
+    Agent SSH block (2026-12-25): `firewall::apply_agent_ssh_lockdown(port)`
+    closes the port sshd is set to and no other (`sshd::configured_port()`,
+    2026-12-26; a block of an earlier port is replaced at the next one).  `net.rs` filters from the first rule on with default Drop,
     so `only_agent_ssh_lockdown()` keeps the default policy off until a person
     adds a rule (before, three wrong SSH logins closed every port, across
     restarts).  A new rule the agent adds by itself needs the same thought.
+    The block lifts by itself after 15 minutes (`AgentSshBlockClock`, RAM
+    clock, full time again after a restart, also with the agent off;
+    `NEXUSAI_SSH_BLOCK_SECS` bakes 60..86400).
     Held by `make test-svc-liveness` step d.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of

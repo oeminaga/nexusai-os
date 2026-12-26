@@ -667,8 +667,9 @@ values are never written to the audit chain.
 policy exists.  Once any firewall policy is installed the default
 policy is Drop, so each medical port needs an explicit allow rule,
 e.g. `fw add tcp * * dport 2575 allow` (repeat for 8443, 11112,
-11073).  The agent's own SSH block (port 22, after repeated wrong
-logins) does not count as a policy: it leaves the medical ports open.
+11073).  The agent's own SSH block (the port SSH uses, after repeated
+wrong logins) does not count as a policy: it leaves the medical ports open
+and lifts by itself after 15 minutes.
 See `fw status / list / add` in the CLI reference.
 
 **Status:** `medical status` shows live rows for each listener
