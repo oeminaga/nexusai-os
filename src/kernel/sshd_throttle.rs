@@ -14,10 +14,11 @@ pub const AUTH_FAIL_WINDOW_SECS: u64 = 300;
 pub const AUTH_LOCKOUT_SECS: u64 = 300;
 pub const AUTH_MAX_FAILURES: u8 = 3;
 
-/// The names sshd's login events carry in the event log.
+/// The names sshd's login events carry in the event log.  The log replaces a
+/// name with a word such as "password" in it by REDACTED, so none may have one.
 pub const SSH_LOGIN_ACTORS: [&str; 6] = [
     "ssh-auth",
-    "ssh-password",
+    "ssh-pw",
     "ssh-pubkey",
     "ssh-session",
     "ssh-shell",

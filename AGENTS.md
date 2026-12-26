@@ -170,8 +170,9 @@ Current release state: **release gate open**. See
     `SSH_PRESSURE`, 2026-12-26): `AUTH_PRESSURE` counts the refused clients of
     every listener and is for triage only (a client without a certificate at
     the HL7 port closed SSH).  A new sshd login event takes a name from
-    `SSH_LOGIN_ACTORS`.
-    Held by `make test-svc-liveness` steps d, g, h and i.
+    `SSH_LOGIN_ACTORS`, never one the log redacts (`ssh-password` arrived as
+    REDACTED and did not count).
+    Held by `make test-svc-liveness` steps d, g, h, i and j.
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of
     one, on every build (2026-12-24): kind, size, result, the content's

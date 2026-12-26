@@ -1439,7 +1439,7 @@ fn poll_inner(mode: SshdMode) {
                             auth_update = -1;
                             logging::log_auth(
                                 0,
-                                "ssh-password",
+                                "ssh-pw",
                                 "password-auth",
                                 "sshd",
                                 logging::LogOutcome::Denied,
@@ -1462,7 +1462,7 @@ fn poll_inner(mode: SshdMode) {
                             auth_update = 1;
                             logging::log_auth(
                                 0,
-                                "ssh-password",
+                                "ssh-pw",
                                 "password-auth",
                                 "sshd",
                                 logging::LogOutcome::Success,
@@ -1473,7 +1473,7 @@ fn poll_inner(mode: SshdMode) {
                             auth_update = -1;
                             logging::log_auth(
                                 0,
-                                "ssh-password",
+                                "ssh-pw",
                                 "password-auth",
                                 "sshd",
                                 logging::LogOutcome::Failure,

@@ -342,6 +342,47 @@ EOF
         fi
     done
 }
+wrong_passwords() {  # $1 host port
+    # Three clients with three wrong passwords each, and none comes back: a new
+    # connection of a locked-out address counts by itself, which would hide
+    # that the passwords do not (2026-12-26).
+    local m id p round clients blocked=0
+    echo "run_e2e: liveness [j] wrong passwords, with password logins switched on"
+    m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+    id=$(tail -c +"$((m + 1))" "$SERIAL_LOG" | sed -n 's/^id=\([0-9]*\) .*agent-ssh-lockdown.*/\1/p' | head -n 1)
+    if [ -n "$id" ]; then guest "fw del $id\n"; sleep 2; fi
+    guest 'ssh key off\n'; sleep 1
+    guest 'sshd password liveness-lab-only-login\n'; sleep 1
+    m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    m=$(mark); guest 'sshd status\n'; wait_serial 'password=enabled' 20 "$m" || return 1
+    sleep 5
+    m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules' 20 "$m" || return 1
+    printf '#!/bin/sh\necho not-this-one\n' > "$STATE_DIR/askpass.sh"; chmod +x "$STATE_DIR/askpass.sh"
+    # sshd locks the address out after the third failure, and the agent's count
+    # falls in a second without one: a slow machine needs another round.
+    for round in 1 2 3 4 5; do
+        clients=""
+        for _ in 1 2 3; do
+            SSH_ASKPASS="$STATE_DIR/askpass.sh" SSH_ASKPASS_REQUIRE=force timeout 60 ssh \
+                -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=3 \
+                -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30 \
+                -p "$1" probe@127.0.0.1 true > "$LOG_DIR/ssh-password.log" 2>&1 &
+            clients="$clients $!"
+        done
+        for p in $clients; do wait "$p" || true; done
+        sleep 3
+        m=$(mark); guest 'svc status\n'; wait_serial 'slow_ssh_guesses=' 20 "$m" || return 1
+        m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'action=drop # agent-ssh-lockdown'; then blocked=1; break; fi
+        m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    done
+    guest 'sshd password off\n'; sleep 1
+    if [ "$blocked" != 1 ]; then
+        echo "run_e2e: liveness: wrong passwords did not make the agent block the SSH port" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [j] blocked after $round round(s)"
+}
 liveness() {
     local m
     [ -f "$STATE_DIR/liveness_ok_key" ] || ssh-keygen -q -t ed25519 -N '' -f "$STATE_DIR/liveness_ok_key"
@@ -517,6 +558,7 @@ liveness() {
         return 1
     fi
     echo "run_e2e: liveness [h] blocked again"
+    wrong_passwords "$SSH_MOVED_PORT" || return 1
     # Task 15's property: pressure accounting keeps ticking while the script
     # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1

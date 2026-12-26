@@ -71276,7 +71276,19 @@ mod sshd_throttle_tests {
                 );
             }
         }
-        for other in ["", "ssh", "ssh-pubkey2", "mllpd", "anon"] {
+        // What the event log would change on the way to the agent: "ssh-password"
+        // arrived as REDACTED and wrong passwords did not count.
+        for actor in SSH_LOGIN_ACTORS {
+            assert!(
+                !super::kernel_console_line::contains_sensitive(actor.as_bytes()),
+                "{actor}"
+            );
+            assert!(actor.len() <= 32, "{actor}");
+            assert!(actor
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        }
+        for other in ["", "ssh", "REDACTED", "ssh-pubkey2", "mllpd", "anon"] {
             assert!(!is_ssh_login_event(other.as_bytes()));
         }
     }
