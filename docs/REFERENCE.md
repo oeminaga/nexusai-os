@@ -556,6 +556,9 @@ firewall is enabled and at least one rule exists, so agent-managed lockdown rule
 traffic instead of only being stored in policy state. When the active ruleset changes, existing inbound TCP
 service sessions are also re-evaluated and evicted if the updated policy denies them.
 
+The agent's SSH block closes port 22 only: while it is the only rule, the default policy is not applied and
+the other ports stay open. It is saved and stays until someone removes it (`fw list`, `fw del <id>`, `fw save`).
+
 `llm status` now also reports the active LLM NPU backend, whether the last Q4 matvec path ran in `hardware`, `emulated`, or `unavailable` mode, and the offload versus CPU fallback counts.
 
 QEMU regression for the direct LLM offload primitive self-test:

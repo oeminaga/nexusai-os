@@ -152,6 +152,36 @@ impl Rule {
     }
 }
 
+/// Comment of the agent's own SSH block (`agent_control::enforce_ssh_lockdown`).
+pub const AGENT_SSH_LOCKDOWN_COMMENT: &[u8] = b"agent-ssh-lockdown";
+const AGENT_SSH_LOCKDOWN_PRIORITY: u16 = 5;
+
+/// The one rule the agent adds after repeated SSH login failures.
+pub fn agent_ssh_lockdown_rule() -> Rule {
+    let mut rule = Rule::empty();
+    rule.priority = AGENT_SSH_LOCKDOWN_PRIORITY;
+    rule.protocol = Protocol::Tcp;
+    rule.action = Action::Drop;
+    rule.dst_port_lo = 22;
+    rule.dst_port_hi = 22;
+    let len = AGENT_SSH_LOCKDOWN_COMMENT.len();
+    rule.comment[..len].copy_from_slice(AGENT_SSH_LOCKDOWN_COMMENT);
+    rule.comment_len = len as u8;
+    rule
+}
+
+/// The whole rule, not its comment alone: a person's rule that borrows the
+/// comment must not switch the default policy off.
+fn is_agent_ssh_lockdown(rule: &Rule) -> bool {
+    rule.comment_str() == AGENT_SSH_LOCKDOWN_COMMENT
+        && rule.protocol == Protocol::Tcp
+        && rule.action == Action::Drop
+        && rule.src_mask == 0
+        && rule.dst_mask == 0
+        && (rule.src_port_lo, rule.src_port_hi) == (0, 0)
+        && (rule.dst_port_lo, rule.dst_port_hi) == (22, 22)
+}
+
 // ── Packet descriptor ─────────────────────────────────────────────────────────
 pub struct Packet {
     pub src_ip: u32,
@@ -286,6 +316,14 @@ impl FirewallTable {
         self.count = 0;
     }
 
+    /// The agent's SSH block is all there is.  The default policy belongs to a
+    /// rule set a person made.  `net.rs` filters from the first rule on, so
+    /// without this the block closed every port of the device after three
+    /// wrong logins, across restarts (QEMU 2026-12-25).
+    fn only_agent_ssh_lockdown(&self) -> bool {
+        self.count > 0 && self.rules[..self.count].iter().all(is_agent_ssh_lockdown)
+    }
+
     // ── Packet evaluation ─────────────────────────────────────────────────────
 
     pub fn evaluate(&mut self, pkt: &Packet) -> Action {
@@ -307,6 +345,10 @@ impl FirewallTable {
                 }
                 return action;
             }
+        }
+        if self.only_agent_ssh_lockdown() {
+            self.stats.packets_allowed += 1;
+            return Action::Allow;
         }
         // Default policy
         self.stats.default_policy_hits += 1;
@@ -581,6 +623,12 @@ pub fn set_enabled_live(on: bool) -> Result<(), FirewallError> {
 
 pub fn is_enabled() -> bool {
     fw().enabled
+}
+
+/// True while the only rule is the agent's SSH block: port 22 is closed and
+/// the default policy is not applied.
+pub fn only_agent_ssh_lockdown() -> bool {
+    fw().only_agent_ssh_lockdown()
 }
 
 pub fn rule_count() -> usize {

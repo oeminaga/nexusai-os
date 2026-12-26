@@ -33,9 +33,8 @@ const AVOID_INLINE_TICK_ON_CONSOLE_CORE: bool = cfg!(all(
     feature = "board-local-llm",
     feature = "single_core"
 ));
-const SSH_LOCKDOWN_RULE_PRIORITY: u16 = 5;
 const DEFAULT_DROP_RULE_PRIORITY: u16 = 1;
-const AGENT_SSH_RULE_COMMENT: &[u8] = b"agent-ssh-lockdown";
+const AGENT_SSH_RULE_COMMENT: &[u8] = firewall::AGENT_SSH_LOCKDOWN_COMMENT;
 const AGENT_DEFAULT_DROP_COMMENT: &[u8] = b"agent-default-drop";
 const PLANNER_RECENT_EVENT_MAX: usize = 4;
 const PLANNER_OUTPUT_MAX: usize = 96;
@@ -2620,18 +2619,7 @@ fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
     let result = match find_managed_ssh_rule() {
         Some((rule_id, true)) => Ok(rule_id),
         Some((rule_id, false)) => firewall::set_rule_enabled(rule_id, true).map(|()| rule_id),
-        None => {
-            let mut rule = firewall::Rule::empty();
-            rule.priority = SSH_LOCKDOWN_RULE_PRIORITY;
-            rule.protocol = firewall::Protocol::Tcp;
-            rule.action = firewall::Action::Drop;
-            rule.dst_port_lo = 22;
-            rule.dst_port_hi = 22;
-            let comment_len = AGENT_SSH_RULE_COMMENT.len().min(firewall::RULE_COMMENT_LEN);
-            rule.comment[..comment_len].copy_from_slice(&AGENT_SSH_RULE_COMMENT[..comment_len]);
-            rule.comment_len = comment_len as u8;
-            firewall::add_rule_live(rule)
-        }
+        None => firewall::add_rule_live(firewall::agent_ssh_lockdown_rule()),
     };
 
     match result {

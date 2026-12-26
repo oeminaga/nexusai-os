@@ -67,6 +67,10 @@ fw add any * * drop comment catch-all
   (`agent_control` → `add_rule_live`); operator `fw` rules and agent-managed
   rules share the same table, and the `firewall` agent workflow audits the
   ruleset every 30 s.
+- After repeated wrong SSH logins the agent blocks port 22 (rule comment
+  `agent-ssh-lockdown`).  While that is the only rule, all other ports stay
+  open; the default policy applies once a person adds a rule.  The block stays
+  until someone removes it: `fw list`, `fw del <id>`, `fw save`.
 - Management-plane changes (`fw_config`, agent lockdown) auto-persist and
   are recorded in the security log (subsystem `firewall`); console `fw`
   edits are NOT logged and not persisted — use `fw save`.

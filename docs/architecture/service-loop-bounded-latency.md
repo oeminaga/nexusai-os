@@ -78,9 +78,9 @@ Appended from the board session log (see docs/superpowers/plans/2026-09-29-gap-s
 - FAULT: every listener pass issues `supervisor::heartbeat(ServiceIo)`; nested origins report
   `fault::note_checkpoint` so the watchdog petter sees progress while the main loop is blocked.
 - AGENT: `agent_control::tick_pressure_only` keeps log ingestion / auth-pressure accounting running from
-  nested pumps. Known gap (2026-09-30): SSH authentication failures do not currently reach the agent's
-  auth pressure (`svc status` shows `auth_signals=0` after confirmed sshd rejections), so the
-  SSH-lockdown ACTION is not triggered by an SSH brute force — handed to AGENT.
+  nested pumps. SSH authentication failures reach the agent's auth pressure, and three close together
+  block port 22, during a script as well. `make test-svc-liveness` step d provokes the block and checks
+  that the other listeners still answer (2026-12-25: before, the block closed every port).
 
 ## Operator notes (HANDBOOK is at its on-device size budget; this is the reference)
 - Python: Ctrl-C interrupts a running script (`KeyboardInterrupt`); a second Ctrl-C aborts it.

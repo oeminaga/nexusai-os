@@ -8161,6 +8161,91 @@ mod firewall_real_tests {
         assert!(fw::evaluate(&pkt(12345, 22)) == Action::Drop);
     }
 
+    /// Three wrong SSH logins made the agent add its port 22 rule, and as the
+    /// first rule of the table it closed every other port as well
+    /// (`test-svc-liveness` in CI, reproduced in QEMU 2026-12-25).
+    #[test]
+    fn agent_ssh_lockdown_alone_closes_only_ssh() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        let id = fw::add_rule(fw::agent_ssh_lockdown_rule())
+            .ok()
+            .expect("add_rule");
+        assert!(fw::only_agent_ssh_lockdown());
+        assert!(fw::evaluate(&pkt(12345, 22)) == Action::Drop);
+        for port in [8443, 2575, 11112, 11073, 50051] {
+            assert!(fw::evaluate(&pkt(12345, port)) == Action::Allow);
+        }
+        // A person's `fw disable` of that rule leaves nothing blocked.
+        fw::enable_rule(id, false).ok().expect("enable_rule");
+        assert!(fw::evaluate(&pkt(12345, 22)) == Action::Allow);
+        assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Allow);
+    }
+
+    /// A rule of a person puts the default policy in force, in either order.
+    #[test]
+    fn agent_ssh_lockdown_beside_a_persons_rule_keeps_the_default_drop() {
+        let _g = FW_LOCK.lock().unwrap();
+        for agent_first in [true, false] {
+            reset();
+            let mut rules = [
+                fw::agent_ssh_lockdown_rule(),
+                rule(8443, Action::Allow, 100),
+            ];
+            if !agent_first {
+                rules.reverse();
+            }
+            for r in rules {
+                fw::add_rule(r).ok().expect("add_rule");
+            }
+            assert!(!fw::only_agent_ssh_lockdown());
+            assert!(fw::evaluate(&pkt(12345, 22)) == Action::Drop);
+            assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Allow);
+            assert!(fw::evaluate(&pkt(12345, 2575)) == Action::Drop);
+        }
+    }
+
+    /// The comment alone does not make a rule the agent's: anything wider or
+    /// narrower than its port 22 block counts as a person's rule.
+    #[test]
+    fn a_rule_that_only_borrows_the_agents_comment_is_a_persons_rule() {
+        let _g = FW_LOCK.lock().unwrap();
+        let edits: [fn(&mut Rule); 5] = [
+            |r| r.action = Action::Allow,
+            |r| r.protocol = Protocol::Any,
+            |r| r.dst_port_hi = 23,
+            |r| {
+                r.src_ip = 0x0a00_0000;
+                r.src_mask = 0xff00_0000;
+            },
+            |r| r.comment[0] = b'x',
+        ];
+        for edit in edits {
+            reset();
+            let mut r = fw::agent_ssh_lockdown_rule();
+            edit(&mut r);
+            fw::add_rule(r).ok().expect("add_rule");
+            assert!(!fw::only_agent_ssh_lockdown());
+            assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Drop);
+        }
+    }
+
+    /// The rule is saved: a device locked down before the fix gets its other
+    /// ports back from the same file.
+    #[test]
+    fn agent_ssh_lockdown_is_recognised_after_a_restart() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        fw::add_rule_live(fw::agent_ssh_lockdown_rule())
+            .ok()
+            .expect("add_rule_live");
+        fw::flush_rules();
+        fw::load_rules().ok().expect("load_rules");
+        assert!(fw::rule_count() == 1 && fw::only_agent_ssh_lockdown());
+        assert!(fw::evaluate(&pkt(12345, 22)) == Action::Drop);
+        assert!(fw::evaluate(&pkt(12345, 8443)) == Action::Allow);
+    }
+
     #[test]
     fn firewall_allow_rule_overrides_default_drop_only_for_its_port() {
         let _g = FW_LOCK.lock().unwrap();

@@ -331,26 +331,44 @@ liveness() {
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: sshd reentry_skips=[1-9]' 20 "$m" || return 1
     echo "run_e2e: liveness [d] agent SSH lockdown during a script"
     guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 2
-    m=$(mark); guest 'python run /var/spin.py\n'; sleep 3
-    # In parallel: agent auth pressure decays by 1 per quiet 1 Hz tick, and a
-    # TCG SSH handshake takes 1-2 s, so sequential failures never accumulate
-    # to the threshold (3).  A real brute-force burst is concurrent.
-    local burst=""
-    for _ in 1 2 3 4; do
-        ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" -p "$SSH_PORT" probe@127.0.0.1 true >/dev/null 2>&1 &
-        burst="$burst $!"
+    # In parallel: the agent's count of failures decays by 1 per quiet 1 Hz
+    # tick, and a TCG SSH handshake takes 1-2 s, so sequential failures never
+    # reach the threshold (3).  A real brute-force burst is concurrent.  One
+    # burst does not always get there; from the third failure on sshd refuses
+    # this address, and every further connection counts, so repeat it.
+    local burst p round locked=0
+    for round in 1 2 3 4; do
+        m=$(mark); guest 'python run /var/spin.py\n'; sleep 3
+        burst=""
+        for _ in 1 2 3 4; do
+            ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o ConnectTimeout=5 -i "$STATE_DIR/liveness_bad_key" -p "$SSH_PORT" probe@127.0.0.1 true >/dev/null 2>&1 &
+            burst="$burst $!"
+        done
+        # Only the probes: a bare `wait` would also wait for QEMU and the
+        # serial-FIFO reader.
+        for p in $burst; do wait "$p" || true; done
+        sleep 4
+        guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
+        m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
+        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'agent-ssh-lockdown'; then locked=1; break; fi
     done
-    # Only the probes: a bare `wait` would also wait for QEMU and the
-    # serial-FIFO reader.
-    for p in $burst; do wait "$p" || true; done
-    sleep 4
-    guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
+    if [ "$locked" != 1 ]; then
+        echo "run_e2e: liveness: $round bursts of wrong SSH logins did not make the agent block port 22" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [d] port 22 blocked after $round burst(s); the other ports must answer"
+    if timeout 15 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o ConnectTimeout=8 -i "$STATE_DIR/liveness_ok_key" -p "$SSH_PORT" root@127.0.0.1 'sshd status' >/dev/null 2>&1; then
+        echo "run_e2e: liveness: SSH still answers although port 22 is blocked" >&2
+        return 1
+    fi
+    # The block is the first rule of the table, and with it the firewall's
+    # default (drop) used to close every other port (2026-12-25).  The probes
+    # after this function cover HL7, 11073 and gRPC.
+    run_clients dicom,fhir "" || return 1
     # Task 15's property: pressure accounting keeps ticking while the script
-    # owns core 0.  The lockdown ACTION is not asserted: SSH auth failures do
-    # not reach the agent's auth pressure (auth_signals=0 across a full run
-    # with confirmed sshd rejections + throttle trip) — pre-existing, handed
-    # to AGENT (SVC-18 ruling).
+    # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: sched overruns=' 20 "$m" || return 1
     tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -E '^svc: ' > "$LOG_DIR/svc-status.txt" || true
