@@ -23,6 +23,11 @@ What it proves (design: docs/superpowers/specs/
   5c. two messages of exactly 4 MiB, one after the other, reach the script
      byte for byte; one byte more is AR "Message too large" and the script
      sees nothing of it, only the next message
+  5d. the Python heap is full: recv() raises MemoryError, the message is kept
+     and taken once there is room; never taken, the sender gets AE
+  5e. the kernel heap is short (`fault inject heap-hold`): a message with no
+     room closes its connection, unanswered, and nothing else; a 4 MiB message
+     with room for one copy only is delivered (a second copy was a panic)
   6. a client without a certificate never reaches the script
   7. IEEE 11073: one PRST APDU is delivered; the RORS is unchanged
   7b. fhir.open(): refused with the switches off; an admission and an 11073
@@ -56,6 +61,8 @@ import clients  # noqa: E402  (the e2e TLS helpers and protocol builders)
 
 SB, EB, CR = 0x0B, 0x1C, 0x0D
 MARKER = "ZZMARKERPHI"
+# KiB `heap-hold` leaves for section 5e.
+HOLD_ONE_COPY = 8704
 PW = "Lab-Bench-Passw0rd!"
 HOST_HL7 = (
     "MSH|^~\\&|HOST|LAB|NEXUS|DEV|20261206120000||ORU^R01|C1|P|2.5\r"
@@ -156,6 +163,65 @@ for n in range(3):
     m = None
 ch.close()
 print('MS large done')
+"""
+
+# `fill` leaves no block of 64 KiB in the Python heap.
+MS_LOW = """\
+import mllp, gc, time, hashlib, binascii
+def fill():
+    hog = []
+    n = 1 << 20
+    while n >= 1 << 16:
+        try:
+            hog.append(bytearray(n))
+        except MemoryError:
+            n >>= 1
+    return hog
+def take(ch, tag):
+    errs = 0
+    while True:
+        try:
+            m = ch.recv(timeout=60 if tag == 'a' else 8)
+            break
+        except MemoryError:
+            errs += 1
+            if errs == 1:
+                print('MS low %s MemoryError' % tag)
+            if tag == 'a':
+                return
+            time.sleep(0.2)
+    if m is None:
+        print('MS low %s none errs=%d.' % (tag, errs))
+        return
+    h = str(binascii.hexlify(hashlib.sha256(m.data).digest()), 'ascii')
+    print('MS low %s len=%d sha=%s.' % (tag, len(m.data), h))
+ch = mllp.open()
+hog = fill()
+print('MS low ready')
+take(ch, 'a')
+hog = None
+gc.collect()
+take(ch, 'b')
+hog = fill()
+print('MS low full again')
+take(ch, 'c')
+hog = None
+gc.collect()
+print('MS low free again')
+take(ch, 'd')
+ch.close()
+print('MS low done')
+"""
+
+MS_ONE = """\
+import mllp, hashlib, binascii
+ch = mllp.open()
+print('MS one ready')
+m = ch.recv(timeout=60)
+h = str(binascii.hexlify(hashlib.sha256(m.data).digest()), 'ascii')
+print('MS one len=%d sha=%s.' % (len(m.data), h))
+ch.close()
+print('MS one done')
 """
 
 MS_NONE = """\
@@ -367,6 +433,8 @@ def main() -> int:
             ("/var/ms_hold.py", MS_HOLD),
             ("/var/ms_three.py", MS_THREE),
             ("/var/ms_large.py", MS_LARGE),
+            ("/var/ms_low.py", MS_LOW),
+            ("/var/ms_one.py", MS_ONE),
             ("/var/ms_none.py", MS_NONE),
             ("/var/ms_phd.py", MS_PHD),
             ("/var/ms_dicom.py", MS_DICOM),
@@ -542,6 +610,82 @@ def main() -> int:
         out = g.wait("MS large done", 60, m)
         suite.check("the script got the next message, not the refused one",
                     f"MS large 2 len={len(HOST_HL7)} " in out, out[-300:])
+
+        def told(tag: str, msg: bytes) -> str:
+            return f"MS {tag} len={len(msg)} sha={hashlib.sha256(msg).hexdigest()}."
+
+        print("== medstream: 5d the Python heap is full ==")
+        m = g.mark()
+        g.send("python run /var/ms_low.py")
+        g.wait("MS low ready", 60, m)
+        with mllp_conn() as tls:
+            msg = large_hl7("M1", limit)
+            tls.settimeout(60)
+            tls.sendall(framed(msg))
+            ack = read_frame(tls, 60)
+            out = g.wait("MS low full again", 60, m)
+            suite.check("no room: recv() raises MemoryError", "MS low a MemoryError" in out, out[-300:])
+            suite.check("room again within the hold: AA", b"MSA|AA|M1" in ack, repr(ack[:160]))
+            suite.check("the message is intact", told("low b", msg) in out, out[-300:])
+            tls.settimeout(60)
+            tls.sendall(framed(large_hl7("M2", limit)))
+            ack = read_frame(tls, 60)
+            suite.check("never room: AE / Receiver busy", b"MSA|AE|M2" in ack and b"Receiver busy" in ack, repr(ack[:160]))
+            out = g.wait("MS low free again", 60, m)
+            suite.check("the script never saw that message", "MS low c MemoryError" in out and "MS low c none" in out, out[-300:])
+            tls.sendall(framed(HOST_HL7))
+            ack = read_frame(tls, 30)
+            suite.check("the same connection goes on: AA", b"MSA|AA|C1" in ack, repr(ack[:160]))
+        out = g.wait("MS low done", 60, m)
+        suite.check("…and the script gets the next message", told("low d", HOST_HL7) in out, out[-300:])
+
+        print("== medstream: 5e the kernel heap is short ==")
+
+        def answer(msg: bytes) -> bytes:
+            """The ACK, b"" when the connection closed, b"HUNG" for neither."""
+            with mllp_conn() as tls:
+                tls.settimeout(20)
+                try:
+                    tls.sendall(framed(msg))
+                    return read_frame(tls, 20)
+                except TimeoutError:
+                    return b"HUNG"
+                except (OSError, clients.CheckFailed):
+                    return b""
+
+        boot = g.mark()
+        for reader in (False, True):
+            who = "a reader" if reader else "no reader"
+            out = g.run("fault inject heap-hold 3072", "largest_free=", 30)
+            print("     " + out.split("fault: ")[-1].splitlines()[0])
+            m = g.mark()
+            if reader:
+                g.send("python run /var/ms_one.py")
+                g.wait("MS one ready", 60, m)
+            ack = answer(large_hl7("K1", limit))
+            suite.check(f"{who}, no room for 4 MiB: no ACK", b"MSA|" not in ack, repr(ack[:160]))
+            suite.check(f"{who}, no room for 4 MiB: the sender sees the connection close", ack == b"", repr(ack[:160]))
+            ack = answer(HOST_HL7)
+            suite.check(f"{who}, still short: a small message gets AA", b"MSA|AA|C1" in ack, repr(ack[:160]))
+            if reader:
+                out = g.wait("MS one done", 60, m)
+                suite.check("the script got the small message only", told("one", HOST_HL7) in out, out[-300:])
+        # Room for the decoder to grow (2 + 4 MiB side by side), not for the
+        # finished message twice.
+        out = g.run(f"fault inject heap-hold {HOLD_ONE_COPY}", "largest_free=", 30)
+        print("     " + out.split("fault: ")[-1].splitlines()[0])
+        m = g.mark()
+        g.send("python run /var/ms_one.py")
+        g.wait("MS one ready", 60, m)
+        msg = large_hl7("K2", limit - 2)
+        ack = answer(msg)
+        suite.check("room for one copy: AA", b"MSA|AA|K2" in ack, repr(ack[:160]))
+        out = g.wait("MS one done", 60, m)
+        suite.check("…and the message is intact in the script", told("one", msg) in out, out[-300:])
+        g.run("fault inject heap-release", "heap-release ok", 30)
+        ack = answer(large_hl7("K3", limit).replace(b"ORU^R01", b"ZZZ^Z99"))
+        suite.check("memory given back: a 4 MiB message is answered AA", b"MSA|AA|K3" in ack, repr(ack[:160]))
+        suite.check("the kernel did not panic", "PANIC" not in g.since(boot), g.since(boot)[-300:])
 
         print("== medstream: 6 client without a certificate ==")
         m = g.mark()

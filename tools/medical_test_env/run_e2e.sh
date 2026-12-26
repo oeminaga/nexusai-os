@@ -202,12 +202,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# An ELF boot hands the kernel no device tree, so it sizes its heap for 4 GiB
+# (memory.rs QEMU_VIRT_RAM_SIZE).  The medstream scenario fills that heap, so
+# the memory has to be there (2026-12-25); QEMU only takes what is touched.
+GUEST_MEM=512M
+if [ "${E2E_MEDSTREAM:-0}" = "1" ]; then GUEST_MEM=4096M; fi
+
 echo "run_e2e: [3/5] booting QEMU (serial log: $SERIAL_LOG)"
 qemu-system-aarch64 \
     -M virt \
     $QEMU_CPU \
     -smp 4 \
-    -m 512M \
+    -m "$GUEST_MEM" \
     -display none \
     -monitor none \
     -device virtio-gpu-pci \

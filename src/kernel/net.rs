@@ -2512,6 +2512,32 @@ pub fn tcp_close(net_: &mut TcpServer, idx: usize) {
     c.state = TcpState::FinSent;
 }
 
+/// Drop a connection at once (send RST) when what the peer is still sending
+/// can no longer be taken.  After `tcp_close` the rest of the peer's data is
+/// discarded without an answer, so a sender in the middle of a large message
+/// waits for its own timeout (QEMU 2026-12-26, MLLP out of memory).  Not for an
+/// ordinary close: a reset can discard a reply the peer has not read yet.
+pub fn tcp_abort(server: &mut TcpServer, idx: usize) {
+    // Safety: NET is published once at single-threaded init (volatile pointer); the net stack runs cooperatively on the primary core.
+    let net = unsafe {
+        let ptr = core::ptr::read_volatile(core::ptr::addr_of!(NET));
+        if ptr.is_null() {
+            return;
+        }
+        &mut *ptr
+    };
+    let c = &server.conns[idx];
+    if !matches!(
+        c.state,
+        TcpState::Established | TcpState::CloseWait | TcpState::FinSent
+    ) {
+        return;
+    }
+    let (snd, rcv) = (c.snd_next, c.rcv_next);
+    send_tcp_segment(net, c, snd, rcv, F_RST | F_ACK, &[]);
+    evict_server_connection(server, idx);
+}
+
 // ── Send TCP segment ──────────────────────────────────────────────────────────
 
 fn flush_tx(net: &mut NetState, conn: &mut TcpConn) {

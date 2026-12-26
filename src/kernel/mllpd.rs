@@ -641,8 +641,10 @@ unsafe fn service_conn(s: &mut MllpdServerState, ci: usize) {
             if s.conns[ci].decoder.feed(&app_buf[..n]).is_err() {
                 // MllpError::Oom — the decoder already soft-reset itself.
                 // Heap exhaustion under a network-controlled input is a
-                // security event; close the offending connection.
-                net::tcp_close(&mut s.server, tcp_idx);
+                // security event; close the offending connection.  A reset,
+                // not a FIN: the sender is still in the middle of the message
+                // and must learn at once that it will not be answered.
+                net::tcp_abort(&mut s.server, tcp_idx);
                 s.conns[ci].reset();
                 logging::log_security(
                     metrics::uptime_ticks(),

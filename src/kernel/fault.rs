@@ -581,6 +581,36 @@ fn parse_u64(s: &[u8]) -> Option<u64> {
     Some(v)
 }
 
+/// Kernel heap taken by `fault inject heap-hold`; never read.
+#[cfg(feature = "fault-injection")]
+static HELD_HEAP: spin::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>> =
+    spin::Mutex::new(alloc::vec::Vec::new());
+
+/// Take the heap down to one free block of about `keep` bytes and scraps
+/// under 64 KiB.  Returns the largest block left.
+#[cfg(feature = "fault-injection")]
+fn heap_hold(keep: usize) -> usize {
+    use crate::kernel::allocator::BOOT_ALLOCATOR;
+    let block = |n: usize| {
+        let mut v: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
+        v.try_reserve_exact(n).ok().map(|()| v)
+    };
+    let mut held = HELD_HEAP.lock();
+    held.clear();
+    BOOT_ALLOCATOR.set_quiet_oom(true);
+    let kept = block(keep);
+    let mut n = 64 << 20;
+    while n >= 64 << 10 {
+        match block(n) {
+            Some(v) if held.try_reserve(1).is_ok() => held.push(v),
+            _ => n /= 2,
+        }
+    }
+    drop(kept);
+    BOOT_ALLOCATOR.set_quiet_oom(false);
+    BOOT_ALLOCATOR.largest_allocatable()
+}
+
 /// Arm the plan-step fault for one tool (`-once` or `-always`): the body of
 /// `fault inject loop-step-fail-once|-always <tool>`, also called by `agent
 /// loop bench` per corpus line (2026-12-18, eval task 3).  Touches only the
@@ -625,6 +655,20 @@ fn inject(args: &[u8], uart: &mut Uart) {
         b"io-log-file-fail" => {
             crate::kernel::interaction_svc::fault_fail_file(true);
             uart.write_line("fault: interaction log file writes now fail");
+        }
+        // The kernel heap runs short (2026-12-25, `make test-medstream`): every
+        // block of 64 KiB and more is taken except one of <KiB>, until
+        // `heap-release`.
+        b"heap-hold" => match parse_u64(rest).and_then(|k| usize::try_from(k).ok()) {
+            Some(kib) if (64..=1 << 20).contains(&kib) => {
+                let left = heap_hold(kib * 1024);
+                uart.write_line(&alloc::format!("fault: heap-hold largest_free={left}"));
+            }
+            _ => uart.write_line("fault: usage: fault inject heap-hold <KiB to leave, 64..1048576>"),
+        },
+        b"heap-release" => {
+            HELD_HEAP.lock().clear();
+            uart.write_line("fault: heap-release ok");
         }
         // The interpreter starts fresh (2026-12-24, `make test-python-fresh`).
         #[cfg(feature = "micropython")]
@@ -981,7 +1025,7 @@ fn inject(args: &[u8], uart: &mut Uart) {
             });
         }
         _ => uart.write_line(
-            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>>",
+            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>|heap-hold <KiB>|heap-release>",
         ),
     }
 }
