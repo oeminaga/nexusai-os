@@ -14250,6 +14250,75 @@ mod llm_ternary_tests {
     }
 
     #[test]
+    fn row_blocks_and_neon_quantizer_equal_the_scalar_reference() {
+        let mut state = 0x1234_5678_9abc_def1u64;
+        let mut rng = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        // Every remainder of the 4-row blocks, at the 2B model's widths and
+        // with all four codes (3 is what a damaged pack would hold).
+        for cols in [64usize, 2560, 6912] {
+            let rb = 4 + cols / 4;
+            let x: Vec<f32> = (0..cols)
+                .map(|_| ((rng() >> 40) as f32 / 8_388_608.0 - 1.0) * 37.5)
+                .collect();
+            let mut q = vec![0i8; cols];
+            let (a_scale, q_sum) = t2::quantize_input(&x, &mut q).unwrap();
+            for rows in 1..=9 {
+                let mut data: Vec<u8> = (0..rows * rb).map(|_| rng() as u8).collect();
+                for (r, row) in data.chunks_exact_mut(rb).enumerate() {
+                    row[..4].copy_from_slice(&(0.3f32 + r as f32).to_le_bytes());
+                }
+                let input = t2::Input {
+                    q: &q,
+                    a_scale,
+                    q_sum,
+                };
+                let (mut fast, mut slow) = (vec![9.0f32; rows + 1], vec![9.0f32; rows + 1]);
+                let sdot = cfg!(target_arch = "aarch64");
+                assert!(t2::matvec_rows(
+                    &data, cols, 0, rows, input, sdot, &mut fast
+                ));
+                assert!(t2::matvec_rows(
+                    &data, cols, 0, rows, input, false, &mut slow
+                ));
+                assert_eq!(fast, slow, "{cols}x{rows}");
+                assert_eq!(fast[rows], 9.0, "wrote past the rows asked for");
+            }
+        }
+        // Quantizer: tails, ties, silence, NaN, infinity, huge and tiny.
+        let special = [
+            0.0,
+            -0.0,
+            0.5,
+            1.5,
+            -2.5,
+            127.0,
+            -127.0,
+            1e-7,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+        ];
+        for len in [1usize, 15, 16, 17, 33, 64, 2560] {
+            for finite in [7, 8, special.len()] {
+                for _ in 0..50 {
+                    let x: Vec<f32> = (0..len).map(|_| special[rng() as usize % finite]).collect();
+                    let (mut a, mut b) = (vec![0i8; len], vec![0i8; len]);
+                    let fast = t2::quantize_input(&x, &mut a).unwrap();
+                    let slow = t2::quantize_input_scalar(&x, &mut b).unwrap();
+                    assert_eq!((fast.0.to_bits(), fast.1), (slow.0.to_bits(), slow.1));
+                    assert_eq!(a, b, "{x:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn extreme_row_does_not_overflow_the_kernel() {
         // FFN width of the 2B model, every code 2 (or 0) and every q +-127.
         const C: usize = 6912;

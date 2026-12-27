@@ -99,6 +99,73 @@ pub fn quantize_input(x: &[f32], q: &mut [i8]) -> Option<(f32, i32)> {
     if x.len() != q.len() || x.is_empty() || x.len() > T2_MAX_COLS {
         return None;
     }
+    #[cfg(target_arch = "aarch64")]
+    // Safety: equal lengths checked above; NEON is baseline on aarch64.
+    return Some(unsafe { quantize_input_neon(x, q) });
+    #[cfg(not(target_arch = "aarch64"))]
+    quantize_input_scalar(x, q)
+}
+
+/// NEON form of [`quantize_input_scalar`], same bits (2026-12-27).  The layer
+/// matvecs quantize about 670,000 activations per `BitNet` 2B token on ONE
+/// core while the workers wait, so this is not a detail.
+///
+/// # Safety
+/// `x.len() == q.len()`.
+#[cfg(target_arch = "aarch64")]
+unsafe fn quantize_input_neon(x: &[f32], q: &mut [i8]) -> (f32, i32) {
+    use core::arch::aarch64::{
+        vabsq_f32, vaddlvq_s8, vcombine_s16, vcombine_s8, vcvtnq_s32_f32, vdupq_n_f32, vld1q_f32,
+        vmaxnmq_f32, vmaxnmvq_f32, vmulq_f32, vqmovn_s16, vqmovn_s32, vst1q_s8,
+    };
+    let whole = x.len() / 16 * 16;
+    let xp = x.as_ptr();
+    let mut peak = [vdupq_n_f32(0.0); 4];
+    for i in (0..whole).step_by(16) {
+        for (k, peak) in peak.iter_mut().enumerate() {
+            // Safety: `i + 16 <= whole <= x.len()`.
+            *peak = vmaxnmq_f32(*peak, vabsq_f32(unsafe { vld1q_f32(xp.add(i + 4 * k)) }));
+        }
+    }
+    let mut max_abs = vmaxnmvq_f32(vmaxnmq_f32(
+        vmaxnmq_f32(peak[0], peak[1]),
+        vmaxnmq_f32(peak[2], peak[3]),
+    ));
+    for &v in &x[whole..] {
+        let a = v.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    let max_abs = if max_abs > 1e-5 { max_abs } else { 1e-5 };
+    let inv = 127.0 / max_abs;
+    let vinv = vdupq_n_f32(inv);
+    let mut sum = 0i32;
+    for i in (0..whole).step_by(16) {
+        // Safety: as above, and `q` is as long as `x`.  FCVTNS rounds to
+        // nearest-even like the scalar form; the narrowing saturates.
+        unsafe {
+            let round = |k: usize| vcvtnq_s32_f32(vmulq_f32(vld1q_f32(xp.add(i + 4 * k)), vinv));
+            let lo = vcombine_s16(vqmovn_s32(round(0)), vqmovn_s32(round(1)));
+            let hi = vcombine_s16(vqmovn_s32(round(2)), vqmovn_s32(round(3)));
+            let v = vcombine_s8(vqmovn_s16(lo), vqmovn_s16(hi));
+            vst1q_s8(q.as_mut_ptr().add(i), v);
+            sum += i32::from(vaddlvq_s8(v));
+        }
+    }
+    for (d, &v) in q[whole..].iter_mut().zip(&x[whole..]) {
+        let r = round_even_small(v * inv).clamp(-128, 127);
+        *d = r as i8;
+        sum += r;
+    }
+    (max_abs / 127.0, sum)
+}
+
+/// Reference form of [`quantize_input`], and the only one off aarch64.
+pub fn quantize_input_scalar(x: &[f32], q: &mut [i8]) -> Option<(f32, i32)> {
+    if x.len() != q.len() || x.is_empty() || x.len() > T2_MAX_COLS {
+        return None;
+    }
     let mut max_abs = 0.0f32;
     for &v in x {
         let a = v.abs();
@@ -126,71 +193,133 @@ fn code_dot_scalar(codes: &[u8], q: &[i8]) -> i32 {
         .sum()
 }
 
-/// `sdot` as an inline-asm wrapper: the `vdotq_s32` intrinsic is unstable
-/// (rust#117224); same idiom as `llm_q8::sdot`.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "dotprod")]
-#[inline]
-unsafe fn sdot(
-    acc: core::arch::aarch64::int32x4_t,
-    a: core::arch::aarch64::uint8x16_t,
-    b: core::arch::aarch64::int8x16_t,
-) -> core::arch::aarch64::int32x4_t {
-    let mut out = acc;
-    // Safety: pure register arithmetic; caller guarantees dotprod.  `a` holds
-    // codes 0..=3, so reading it as signed changes nothing.
-    unsafe {
-        core::arch::asm!(
-            "sdot {acc:v}.4s, {a:v}.16b, {b:v}.16b",
-            acc = inout(vreg) out,
-            a = in(vreg) a,
-            b = in(vreg) b,
-            options(pure, nomem, nostack),
-        );
-    }
-    out
-}
+/// Rows one kernel call works on: they share the activation loads.
+const T2_ROWS: usize = 4;
 
-/// Exact `sum code[i] * q[i]` with SDOT.
+/// Exact `sum code[i] * q[i]` with SDOT, for four rows at once.
+///
+/// Planes 1 and 2 are masked but NOT shifted down (2026-12-27): their codes
+/// enter SDOT as 4x and 16x the value, and the factor is taken out of the
+/// finished sum by one shift.  That is exact - every term is a multiple - and
+/// it saves two of the ten vector operations per group, both on the one pipe
+/// of the A76 that can shift.  Plane 3 would be 64x, which 2 * 64 takes out
+/// of the signed range, so it keeps its shift.  No lane overflows even with
+/// the unused code 3: 48 * 128 * (`T2_MAX_COLS` / 16) < 2^31.
+///
+/// One asm loop, not intrinsics: with 12 sums, 4 activation and 3 mask
+/// registers live, rustc kept the sums on the stack in the `dev` profile (a
+/// load and a store per SDOT).  Uses v0-v7 and v16-v31, none callee-saved.
 ///
 /// # Safety
-/// The CPU must implement `dotprod`; `codes.len() == q.len() / 4` and
-/// `q.len()` is a multiple of 64.
+/// The CPU must implement `dotprod`; `q.len()` is a multiple of 64 and every
+/// row has `q.len() / 4` code bytes.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod")]
-unsafe fn code_dot_sdot(codes: &[u8], q: &[i8]) -> i32 {
-    use core::arch::aarch64::{
-        vaddq_s32, vaddvq_s32, vandq_u8, vdupq_n_s32, vdupq_n_u8, vld1q_s8, vld1q_u8, vshrq_n_u8,
-    };
-    debug_assert!(q.len().is_multiple_of(T2_GROUP) && codes.len() * 4 == q.len());
-    let mask = vdupq_n_u8(3);
-    // Four chains: SDOT has a longer latency than its issue interval.
-    let mut acc = [vdupq_n_s32(0); 4];
-    let (cp, qp) = (codes.as_ptr(), q.as_ptr());
-    for g in 0..q.len() / T2_GROUP {
-        // Safety: group `g` covers 16 code bytes and 64 activations, both in
-        // bounds by the contract above; NEON loads need no alignment.
-        unsafe {
-            let c = vld1q_u8(cp.add(g * T2_GROUP_BYTES));
-            let a = qp.add(g * T2_GROUP);
-            acc[0] = sdot(acc[0], vandq_u8(c, mask), vld1q_s8(a));
-            acc[1] = sdot(
-                acc[1],
-                vandq_u8(vshrq_n_u8::<2>(c), mask),
-                vld1q_s8(a.add(16)),
-            );
-            acc[2] = sdot(
-                acc[2],
-                vandq_u8(vshrq_n_u8::<4>(c), mask),
-                vld1q_s8(a.add(32)),
-            );
-            acc[3] = sdot(acc[3], vshrq_n_u8::<6>(c), vld1q_s8(a.add(48)));
-        }
+unsafe fn code_dot4_sdot(rows: [&[u8]; T2_ROWS], q: &[i8]) -> [i32; T2_ROWS] {
+    debug_assert!(q.len().is_multiple_of(T2_GROUP));
+    debug_assert!(rows.iter().all(|r| r.len() * 4 == q.len()));
+    let mut dots = [0i32; T2_ROWS];
+    if q.is_empty() {
+        return dots;
     }
-    vaddvq_s32(vaddq_s32(
-        vaddq_s32(acc[0], acc[1]),
-        vaddq_s32(acc[2], acc[3]),
-    ))
+    // One row of one group.  v0-v3 = activations, v4-v6 = plane masks, v7 =
+    // codes, v28-v31 = planes; sums: 1x (planes 0 and 3), 4x, 16x.
+    macro_rules! row {
+        ($ptr:literal, $one:literal, $four:literal, $sixteen:literal) => {
+            concat!(
+                "ldr q7, [{",
+                $ptr,
+                "}], #16\n",
+                "and v28.16b, v7.16b, v4.16b\n",
+                "and v29.16b, v7.16b, v5.16b\n",
+                "and v30.16b, v7.16b, v6.16b\n",
+                "ushr v31.16b, v7.16b, #6\n",
+                "sdot ",
+                $one,
+                ".4s, v28.16b, v0.16b\n",
+                "sdot ",
+                $four,
+                ".4s, v29.16b, v1.16b\n",
+                "sdot ",
+                $sixteen,
+                ".4s, v30.16b, v2.16b\n",
+                "sdot ",
+                $one,
+                ".4s, v31.16b, v3.16b",
+            )
+        };
+    }
+    // Lane sums are multiples of 4 (16), so the shifts lose nothing.
+    macro_rules! finish {
+        ($one:literal, $four:literal, $sixteen:literal) => {
+            concat!(
+                "ssra ",
+                $one,
+                ".4s, ",
+                $four,
+                ".4s, #2\n",
+                "ssra ",
+                $one,
+                ".4s, ",
+                $sixteen,
+                ".4s, #4",
+            )
+        };
+    }
+    // Safety: every pass reads 64 activations and 16 code bytes per row, for
+    // `q.len() / 64` passes, in bounds by the contract; the only write is the
+    // 16 bytes of `dots`.  NEON loads need no alignment.
+    unsafe {
+        core::arch::asm!(
+            "movi v4.16b, #0x03",
+            "movi v5.16b, #0x0c",
+            "movi v6.16b, #0x30",
+            "movi v16.2d, #0",
+            "movi v17.2d, #0",
+            "movi v18.2d, #0",
+            "movi v19.2d, #0",
+            "movi v20.2d, #0",
+            "movi v21.2d, #0",
+            "movi v22.2d, #0",
+            "movi v23.2d, #0",
+            "movi v24.2d, #0",
+            "movi v25.2d, #0",
+            "movi v26.2d, #0",
+            "movi v27.2d, #0",
+            "2:",
+            "ldp q0, q1, [{q}], #32",
+            "ldp q2, q3, [{q}], #32",
+            row!("r0", "v16", "v17", "v18"),
+            row!("r1", "v19", "v20", "v21"),
+            row!("r2", "v22", "v23", "v24"),
+            row!("r3", "v25", "v26", "v27"),
+            "subs {n}, {n}, #1",
+            "b.ne 2b",
+            finish!("v16", "v17", "v18"),
+            finish!("v19", "v20", "v21"),
+            finish!("v22", "v23", "v24"),
+            finish!("v25", "v26", "v27"),
+            "addp v16.4s, v16.4s, v19.4s",
+            "addp v22.4s, v22.4s, v25.4s",
+            "addp v16.4s, v16.4s, v22.4s",
+            "str q16, [{dots}]",
+            q = inout(reg) q.as_ptr() => _,
+            r0 = inout(reg) rows[0].as_ptr() => _,
+            r1 = inout(reg) rows[1].as_ptr() => _,
+            r2 = inout(reg) rows[2].as_ptr() => _,
+            r3 = inout(reg) rows[3].as_ptr() => _,
+            n = inout(reg) q.len() / T2_GROUP => _,
+            dots = in(reg) dots.as_mut_ptr(),
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+            out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+            out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+            out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+            out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+            out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+            options(nostack),
+        );
+    }
+    dots
 }
 
 /// Quantized activation as the matvec takes it (from [`quantize_input`]).
@@ -226,33 +355,52 @@ pub fn matvec_rows(
     let Some(rows) = first.checked_add(len).and_then(|end| data.get(first..end)) else {
         return false;
     };
+    let finish = |dot: i32, scale: f32| (dot - input.q_sum) as f32 * (scale * input.a_scale);
+    #[cfg(target_arch = "aarch64")]
+    if use_sdot {
+        let mut blocks = rows.chunks_exact(rb * T2_ROWS);
+        let mut slots = out[..row_count].chunks_exact_mut(T2_ROWS);
+        for (block, slots) in (&mut blocks).zip(&mut slots) {
+            let row = |r: usize| block[r * rb..(r + 1) * rb].split_at(T2_SCALE_BYTES);
+            let split: [(&[u8], &[u8]); T2_ROWS] = core::array::from_fn(row);
+            // Safety: caller gated dotprod; `row_bytes` made `cols` a
+            // multiple of 64 and each code slice exactly `cols / 4` bytes.
+            let dots = unsafe { code_dot4_sdot(split.map(|(_, codes)| codes), input.q) };
+            for ((slot, dot), (s, _)) in slots.iter_mut().zip(dots).zip(split) {
+                *slot = finish(dot, f32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+            }
+        }
+        for (row, slot) in blocks
+            .remainder()
+            .chunks_exact(rb)
+            .zip(slots.into_remainder())
+        {
+            let (s, codes) = row.split_at(T2_SCALE_BYTES);
+            // Safety: as above.  A tile has at most three such rows, so they
+            // share the block kernel instead of having one of their own.
+            let dots = unsafe { code_dot4_sdot([codes; T2_ROWS], input.q) };
+            *slot = finish(dots[0], f32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+        }
+        return true;
+    }
     let _ = use_sdot;
     for (row, slot) in rows.chunks_exact(rb).zip(out.iter_mut()) {
         let Some((scale, codes)) = split_row(row, cols) else {
             return false;
         };
-        #[cfg(target_arch = "aarch64")]
-        let dot = if use_sdot {
-            // Safety: caller gated dotprod; `row_bytes` made `cols` a
-            // multiple of 64 and `codes` exactly `cols / 4` bytes.
-            unsafe { code_dot_sdot(codes, input.q) }
-        } else {
-            code_dot_scalar(codes, input.q)
-        };
-        #[cfg(not(target_arch = "aarch64"))]
-        let dot = code_dot_scalar(codes, input.q);
-        *slot = (dot - input.q_sum) as f32 * (scale * input.a_scale);
+        *slot = finish(code_dot_scalar(codes, input.q), scale);
     }
     true
 }
 
-/// Console selftest (`llm ternary-selftest`): a synthetic 4x192 tensor, the
+/// Console selftest (`llm ternary-selftest`): a synthetic 7x192 tensor (one
+/// block of rows and three single ones), the
 /// kernel this CPU would use against the scalar reference, bit for bit, and
 /// both against an f32 dot of the dequantized row.  Returns (max relative
 /// difference to the f32 dot in millionths, passed).
 pub fn ternary_selftest(use_sdot: bool) -> (u64, bool) {
     const COLS: usize = 192;
-    const ROWS: usize = 4;
+    const ROWS: usize = T2_ROWS + 3;
     let Some(rb) = row_bytes(COLS) else {
         return (u64::MAX, false);
     };
@@ -278,6 +426,11 @@ pub fn ternary_selftest(use_sdot: bool) -> (u64, bool) {
     let Some((a_scale, q_sum)) = quantize_input(&x, &mut q) else {
         return (u64::MAX, false);
     };
+    // The quantizer has a NEON form too: same scale, sum and values.
+    let mut q_ref = alloc::vec![0i8; COLS];
+    if quantize_input_scalar(&x, &mut q_ref) != Some((a_scale, q_sum)) || q != q_ref {
+        return (u64::MAX, false);
+    }
     let input = Input {
         q: &q,
         a_scale,
