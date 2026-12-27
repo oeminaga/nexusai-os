@@ -130,7 +130,7 @@ fn no_search(no: super::med_app::No, server: &str) -> Vec<u8> {
 fn remote_fhir(data: &[u8]) -> Result<Vec<u8>, i32> {
     use super::med_agent_svc::raw_read;
     use super::med_remote::Rt;
-    use super::med_remote_svc::{fhir, forget_app_searches, Fail, Want};
+    use super::med_remote_svc::{app_fhir, forget_app_searches, Fail, Want};
     let words = remote_words(data)?;
     let [server, what @ ..] = words.as_slice() else {
         return Err(EINVAL);
@@ -158,9 +158,10 @@ fn remote_fhir(data: &[u8]) -> Result<Vec<u8>, i32> {
         Ok(c) => c,
         Err(no) => return Ok(no_search(no, server)),
     };
-    Ok(match raw_read(&call, |who| fhir(server, &want, who)) {
+    Ok(match raw_read(&call, |call| app_fhir(call, &want)) {
         Ok(a) => super::med_remote::quote_numbers(&a.body).into_bytes(),
         Err(Fail::NoMore) => Vec::new(),
+        Err(Fail::App(no)) => no_search(no, server),
         Err(e) => error(&e.message()),
     })
 }
@@ -168,7 +169,7 @@ fn remote_fhir(data: &[u8]) -> Result<Vec<u8>, i32> {
 #[cfg(feature = "medical-remote")]
 fn remote_hl7(data: &[u8]) -> Result<Vec<u8>, i32> {
     use super::med_agent_svc::raw_read;
-    use super::med_remote_svc::patients;
+    use super::med_remote_svc::{app_patients, Fail};
     let words = remote_words(data)?;
     let [server, params @ ..] = words.as_slice() else {
         return Err(EINVAL);
@@ -182,20 +183,19 @@ fn remote_hl7(data: &[u8]) -> Result<Vec<u8>, i32> {
         Ok(c) => c,
         Err(no) => return Ok(no_search(no, server)),
     };
-    Ok(
-        match raw_read(&call, |who| patients(server, &params, who)) {
-            Ok(found) => {
-                let mut out = Vec::new();
-                begin(&mut out, "found");
-                field_num(&mut out, "more", i64::from(found.more));
-                for p in &found.patients {
-                    hl7_out::patient(&mut out, p);
-                }
-                out
+    Ok(match raw_read(&call, |call| app_patients(call, &params)) {
+        Ok(found) => {
+            let mut out = Vec::new();
+            begin(&mut out, "found");
+            field_num(&mut out, "more", i64::from(found.more));
+            for p in &found.patients {
+                hl7_out::patient(&mut out, p);
             }
-            Err(e) => error(&e.message()),
-        },
-    )
+            out
+        }
+        Err(Fail::App(no)) => no_search(no, server),
+        Err(e) => error(&e.message()),
+    })
 }
 
 #[cfg(not(feature = "medical-remote"))]

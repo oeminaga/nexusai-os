@@ -164,7 +164,9 @@ def remote_search(server, resource_type, params):
 
     params -- dict, e.g. {"patient": "p1", "code": "8867-4"}; a list value
               repeats a date parameter (["ge2026-01-01", "le2026-01-31"]).
-              Everything but Patient needs "patient" or "_id".
+              Everything but Patient needs "patient" or "_id", of a patient
+              this run has found: Patient by "_id", "identifier", or "family"
+              with a full "birthdate".  Several that fit are a ValueError.
     """
     return _remote(server, ["search", resource_type], params)
 

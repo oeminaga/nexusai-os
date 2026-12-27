@@ -905,7 +905,7 @@ readings, per server:
 
 ```
 medical app allow <app|agent> ask|send|send-unattended server=<name> --by ...
-medical app allow <app> search server=<name> --by ...
+medical app allow <app> search server=<name> [patients=<n>] --by ...
 medical app list
 medical app remove <app|agent> --by ...
 ```
@@ -915,7 +915,8 @@ console, and a Clinician checks patient and values and types `yes`. With
 `send-unattended` nobody checks; the message says so. **`ask` needs no sign-in:**
 anyone who can use the app, or for the agent anyone at the local console, can
 read patient records. `search` gives an app raw records (`fhir.remote_*`,
-`hl7.remote_patients`), not checked answers; no other script gets them, nor does
+`hl7.remote_patients`), not checked answers, of one identified patient
+at a time and at most `patients=<n>` different ones per hour (20 when left out); no other script gets them, nor does
 the agent. The agent's answers appear on the serial console. A changed app or server
 entry needs a new approval. Without the agent's approval nothing changes in
 chat. With it, name the patient by id or with the birth date: a line with only

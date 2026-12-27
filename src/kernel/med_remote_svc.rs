@@ -23,7 +23,8 @@
 
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::hl7_msg;
-use super::med_app_svc::Caller;
+use super::med_app::{No, Right};
+use super::med_app_svc::{self, Caller, Counted};
 use super::med_link::{self, Keys, Link, LinkFail, Running};
 use super::med_remote::{
     self as rules, Asked, Page, Peer, Refused, Rt, Server, Stored, Unread, Url,
@@ -66,6 +67,8 @@ pub enum Fail {
     Refused(Refused),
     /// The HL7 answer is a refusal, another query's, or malformed.
     Hl7Answer,
+    /// An app's raw look-up: not (any more) allowed.
+    App(No),
     Internal,
 }
 
@@ -101,6 +104,7 @@ impl Fail {
             Self::NoMore => "no further page",
             Self::Refused(r) => r.as_str(),
             Self::Hl7Answer => "the server refused the query or its answer does not match it",
+            Self::App(no) => return no.message("", Right::Search, ""),
             Self::Internal => "internal error",
         })
     }
@@ -130,8 +134,18 @@ impl Fail {
     pub fn is_outage(self) -> bool {
         !matches!(
             self,
-            Self::Refused(_) | Self::Hl7Answer | Self::NoMore | Self::Http(400..=499)
+            Self::Refused(_)
+                | Self::Hl7Answer
+                | Self::App(_)
+                | Self::NoMore
+                | Self::Http(400..=499)
         )
+    }
+}
+
+impl From<No> for Fail {
+    fn from(no: No) -> Self {
+        Self::App(no)
     }
 }
 
@@ -201,12 +215,16 @@ struct State {
     keys_unsaved: bool,
     tokens: Vec<Token>,
     next: Vec<Next>,
+    /// Patients the running app has identified, by server and id: only their
+    /// records may be read raw.
+    opened: Vec<(String, String)>,
 }
 
 impl State {
     fn forget(&mut self, server: &str) {
         self.tokens.retain(|t| t.server != server);
         self.next.retain(|n| n.server != server);
+        self.opened.retain(|(s, _)| s != server);
     }
 }
 
@@ -220,6 +238,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     keys_unsaved: false,
     tokens: Vec::new(),
     next: Vec::new(),
+    opened: Vec::new(),
 });
 
 #[must_use]
@@ -298,6 +317,11 @@ pub fn forget_app_searches() {
         .lock()
         .next
         .retain(|n| !matches!(n.who, Who::Search(_)));
+}
+
+/// The app has ended: the next one has identified nobody.
+pub fn forget_app_patients() {
+    STATE.lock().opened.clear();
 }
 
 pub fn add(server: Server) -> Result<(), &'static str> {
@@ -539,7 +563,108 @@ pub struct Answer {
     pub page: Page,
 }
 
+/// Everybody but an app that wants raw records: that is [`app_fhir`].
 pub fn fhir(name: &str, want: &Want<'_>, who: Who) -> Result<Answer, Fail> {
+    if matches!(who, Who::Search(_)) {
+        return Err(Fail::Internal);
+    }
+    fetch(name, want, who)
+}
+
+/// An app's raw look-up (owner decision, 2026-12-27): it finds one patient, then
+/// reads that patient's records.  It gets no list of patients: a search that
+/// fits several gives nothing, a record of anybody else is refused, and the Admin
+/// set how many different patients there may be in one hour.
+pub fn app_fhir(call: &Counted, want: &Want<'_>) -> Result<Answer, Fail> {
+    let who = Who::Search(call.caller());
+    let mut two;
+    let mut want = match *want {
+        Want::Read(rt, id) => Want::Read(rt, id),
+        Want::Search(rt, params) => Want::Search(rt, params),
+        Want::Next => Want::Next,
+    };
+    let finds = matches!(
+        want,
+        Want::Read(Rt::Patient, _) | Want::Search(Rt::Patient, _)
+    );
+    let mut named = false;
+    if let Want::Search(rt, params) = want {
+        if rt == Rt::Patient {
+            rules::identifies(params)?;
+            // Two are enough to know that it is not one.
+            two = params.to_vec();
+            two.retain(|&(k, _)| k != "_count");
+            two.push(("_count", "2"));
+            want = Want::Search(rt, &two);
+        } else if let Some(&(_, id)) = params.iter().find(|&&(k, _)| k == "patient") {
+            // Before the request: a guessed id does not reach the server.
+            let id = id.strip_prefix("Patient/").unwrap_or(id);
+            is_open(call.server(), id)?;
+            med_app_svc::patient(call, id.as_bytes())?;
+            named = true;
+        }
+    }
+    let mut answer = fetch(call.server(), &want, who)?;
+    // `named`: `check_answer` held every record against that patient.
+    let checked = if finds {
+        found_one(call, &answer.page)
+    } else if named {
+        Ok(())
+    } else {
+        all_open(call, &answer.page)
+    };
+    if finds || checked.is_err() {
+        forget_searches(who);
+    }
+    if let Err(e) = checked {
+        answer.body.zeroize();
+        return Err(e);
+    }
+    Ok(answer)
+}
+
+fn is_open(server: &str, id: &str) -> Result<(), Fail> {
+    let s = STATE.lock();
+    if s.opened.iter().any(|(o, p)| o == server && p == id) {
+        Ok(())
+    } else {
+        Err(Refused::NotOpened.into())
+    }
+}
+
+/// A patient search or read: nobody, or one patient who is open from now on.
+fn found_one(call: &Counted, page: &Page) -> Result<(), Fail> {
+    let id = match page.whose.as_slice() {
+        [] if page.next.is_none() => return Ok(()),
+        [Some(id)] if page.next.is_none() => id,
+        _ => return Err(Refused::NotUnique.into()),
+    };
+    med_app_svc::patient(call, id.as_bytes())?;
+    if is_open(call.server(), id).is_err() {
+        let open = (call.server().into(), id.clone());
+        STATE.lock().opened.push(open);
+    }
+    Ok(())
+}
+
+/// Records asked for by their own id, and further pages: whose they are is only
+/// known from the answer.  All are looked at before one is counted.
+fn all_open(call: &Counted, page: &Page) -> Result<(), Fail> {
+    let mut ids: Vec<&str> = Vec::new();
+    for id in &page.whose {
+        let id = id.as_deref().ok_or(Refused::NotOpened)?;
+        is_open(call.server(), id)?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    for id in ids {
+        med_app_svc::patient(call, id.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn fetch(name: &str, want: &Want<'_>, who: Who) -> Result<Answer, Fail> {
     // Before anything can fail: `next` after a refused or failed search for
     // one patient must never go on with the patient asked for before.
     if !matches!(want, Want::Next) {
@@ -651,8 +776,34 @@ fn bearer_token(
     Ok(value)
 }
 
-/// IHE PDQ: patients by id, name, birth date or sex.
+/// An app's raw patient query: nobody or one patient, as in [`app_fhir`].
+pub fn app_patients(call: &Counted, params: &[(&str, &str)]) -> Result<hl7_msg::Found, Fail> {
+    rules::identifies_hl7(params)?;
+    let found = query(call.server(), params, Who::Search(call.caller()))?;
+    match found.patients.as_slice() {
+        [] if !found.more => {}
+        [p] if !found.more => {
+            let [first, ..] = &p.ids;
+            let mut id = first.id.as_bytes().to_vec();
+            id.push(b'^');
+            id.extend_from_slice(first.authority.as_bytes());
+            med_app_svc::patient(call, &id)?;
+        }
+        _ => return Err(Refused::NotUnique.into()),
+    }
+    Ok(found)
+}
+
+/// IHE PDQ: patients by id, name, birth date or sex.  Not for an app's raw
+/// query: that is [`app_patients`].
 pub fn patients(name: &str, params: &[(&str, &str)], who: Who) -> Result<hl7_msg::Found, Fail> {
+    if matches!(who, Who::Search(_)) {
+        return Err(Fail::Internal);
+    }
+    query(name, params, who)
+}
+
+fn query(name: &str, params: &[(&str, &str)], who: Who) -> Result<hl7_msg::Found, Fail> {
     recorded(name, who, "remote/hl7", |server, mut link| {
         let Peer::Hl7 {
             host,

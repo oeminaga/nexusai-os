@@ -177,6 +177,10 @@ pub enum Refused {
     WrongPatient,
     WrongResource,
     NextLink,
+    /// An app's raw look-up (2026-12-27).
+    NotIdentified,
+    NotUnique,
+    NotOpened,
 }
 
 impl Refused {
@@ -206,6 +210,13 @@ impl Refused {
             Self::Answer => "the answer is not what was asked for (malformed)",
             Self::WrongPatient => "the answer holds another patient's record; nothing shown",
             Self::WrongResource => "the answer holds another record; nothing shown",
+            Self::NotIdentified => {
+                "an app looks up one patient: give the id or identifier, or family name and full birth date"
+            }
+            Self::NotUnique => "more than one patient fits; nothing was given to the app",
+            Self::NotOpened => {
+                "find the patient first (Patient by id, or by family name and birth date), then read the records"
+            }
             Self::NextLink => "the server's next-page link leaves the server; not followed",
         }
     }
@@ -685,6 +696,31 @@ fn comparable(k: &str, v: &str) -> Option<(&'static str, String)> {
     Some((k, v.into()))
 }
 
+/// May an app make this patient search (2026-12-27)?  Only one that is meant to
+/// find one person: a name, a sex or a range of birth dates makes a list of
+/// patients.  Whether it found one is looked at in the answer.
+pub fn identifies(params: &[(&str, &str)]) -> Result<(), Refused> {
+    let has = |want: &str| params.iter().any(|&(k, _)| k == want);
+    let day = params
+        .iter()
+        .any(|&(k, v)| k == "birthdate" && comparable(k, v).is_some());
+    if has("_id") || has("identifier") || (has("family") && day) {
+        Ok(())
+    } else {
+        Err(Refused::NotIdentified)
+    }
+}
+
+/// [`identifies`] for an HL7 patient query; `birth` is a whole date there.
+pub fn identifies_hl7(params: &[(&str, &str)]) -> Result<(), Refused> {
+    let has = |want: &str| params.iter().any(|&(k, _)| k == want);
+    if has("id") || (has("family") && has("birth")) {
+        Ok(())
+    } else {
+        Err(Refused::NotIdentified)
+    }
+}
+
 pub fn search_path(
     base: &Url,
     rt: Rt,
@@ -810,6 +846,8 @@ fn parse_json(s: &str) -> Result<Value, Refused> {
 pub struct Page {
     /// One line per record, no control characters.
     pub lines: Vec<String>,
+    /// The patient of each record; `None` = the record does not say.
+    pub whose: Vec<Option<String>>,
     /// Path and query of the next page, on the same server.
     pub next: Option<String>,
 }
@@ -1154,6 +1192,18 @@ fn names_patient(reference: &str, id: &str) -> bool {
         .is_some_and(|h| h.is_empty() || h.ends_with('/'))
 }
 
+/// The patient a record is about, by the server's id.
+fn whose(rt: Rt, r: &Value) -> Option<String> {
+    if rt == Rt::Patient {
+        return text(r, &["id"]).map(String::from);
+    }
+    let s = r.get("subject")?.get("reference")?.as_str()?;
+    let s = s.split("/_history/").next()?;
+    let (head, id) = s.rsplit_once('/')?;
+    let patient = head == "Patient" || head.ends_with("/Patient");
+    (patient && id_ok(id)).then(|| id.into())
+}
+
 fn check_record(asked: &Asked, r: &Value) -> Result<(), Refused> {
     if text(r, &["resourceType"]) != Some(asked.rt.name()) {
         return Err(Refused::WrongResource);
@@ -1231,13 +1281,14 @@ pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refus
         check_record(asked, &v)?;
         return Ok(Page {
             lines: alloc::vec![summary(asked.rt, &v)],
+            whose: alloc::vec![whose(asked.rt, &v)],
             next: None,
         });
     }
     if text(&v, &["resourceType"]) != Some("Bundle") || text(&v, &["type"]) != Some("searchset") {
         return Err(Refused::Answer);
     }
-    let mut lines = Vec::new();
+    let (mut lines, mut about) = (Vec::new(), Vec::new());
     for e in v.get("entry").and_then(Value::as_arr).unwrap_or(&[]) {
         let r = e.get("resource").ok_or(Refused::Answer)?;
         // A remark of the server, not a record.
@@ -1246,9 +1297,11 @@ pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refus
         }
         check_record(asked, r)?;
         lines.push(summary(asked.rt, r));
+        about.push(whose(asked.rt, r));
     }
     Ok(Page {
         lines,
+        whose: about,
         next: next_link(&v, base)?,
     })
 }
@@ -2074,5 +2127,64 @@ mod tests {
         assert_eq!(show_url(&b), "https://ehr.example/fhir");
         let t = token_url(r#"{"token_endpoint":"https://ehr.example/token/"}"#, &b).unwrap();
         assert_eq!(show_url(&t), "https://ehr.example/token/");
+    }
+
+    #[test]
+    fn an_app_looks_up_one_patient_not_a_list() {
+        let day = ("birthdate", "1980-01-01");
+        for ok in [
+            &[("_id", "p1")][..],
+            &[("identifier", "urn:x|77")],
+            &[("family", "Smith"), day],
+            &[("family", "Smith"), ("birthdate", "eq1980-01-01")],
+        ] {
+            assert_eq!(identifies(ok), Ok(()), "{ok:?}");
+        }
+        for no in [
+            &[][..],
+            &[("family", "Smith")],
+            &[("family", "Smith"), ("given", "A"), ("gender", "female")],
+            &[day],
+            &[("birthdate", "ge1900-01-01")],
+            &[("family", "Smith"), ("birthdate", "ge1900-01-01")],
+            &[("family", "Smith"), ("birthdate", "1980")],
+            &[("family", "Smith"), ("birthdate", "1980-01-01,1980-01-02")],
+            &[("name", "Smith"), day],
+        ] {
+            assert_eq!(identifies(no), Err(Refused::NotIdentified), "{no:?}");
+        }
+        let birth = ("birth", "19800101");
+        assert_eq!(identifies_hl7(&[("id", "77")]), Ok(()));
+        assert_eq!(identifies_hl7(&[("family", "SMITH"), birth]), Ok(()));
+        for no in [
+            &[("family", "SMITH")][..],
+            &[birth],
+            &[("given", "A"), birth],
+        ] {
+            assert_eq!(identifies_hl7(no), Err(Refused::NotIdentified), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_says_whose_each_record_is() {
+        let b = base();
+        let (_, rd) = read_path(&b, Rt::Observation, "o1").unwrap();
+        for (r, want) in [
+            ("Patient/p1", Some("p1")),
+            ("https://ehr.example/fhir/Patient/p1/_history/3", Some("p1")),
+            ("Group/p1", None),
+            ("XPatient/p1", None),
+            ("p1", None),
+        ] {
+            let page = check_answer(&obs(r), &rd, &b).unwrap();
+            assert_eq!(page.whose, [want.map(String::from)], "{r}");
+        }
+        // Everything an app reads raw passes the two functions that ask.
+        let svc = include_str!("med_remote_svc.rs");
+        for f in ["pub fn fhir(", "pub fn patients("] {
+            let body = &svc[svc.find(f).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("matches!(who, Who::Search(_))"), "{f}");
+        }
     }
 }

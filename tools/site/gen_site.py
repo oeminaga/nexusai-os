@@ -308,8 +308,11 @@ with fhir.open() as ch:
 <h3 id="hospital-servers">Look up patient records</h3>
 <p>Once an administrator approved it for the server, your signed app can search a hospital&rsquo;s FHIR R4 server for patients, encounters, observations and orders, or find a patient on an HL7 v2 server (IHE PDQ):</p>
 <pre><code>import fhir, hl7
-page = fhir.remote_search("ehr", "Observation", {{"patient": "p1"}})
-patients, more = hl7.remote_patients("mpi", family="SMITH")</code></pre>
+found = fhir.remote_search("ehr", "Patient", {{"family": "Smith", "birthdate": "1980-01-01"}})
+who = found["entry"][0]["resource"]["id"]
+page = fhir.remote_search("ehr", "Observation", {{"patient": who}})
+patients, more = hl7.remote_patients("mpi", family="SMITH", birth="19800101")</code></pre>
+<p>An app looks up one patient at a time, by id or by family name and full birth date, and never gets a list of patients. The administrator sets how many different patients it may read in one hour.</p>
 <p>Clinicians can ask in free text at the device: &ldquo;What is the last potassium of the patient Miller?&rdquo; The device finds the records and, where possible, answers in one sentence.</p>
 <ul>
 <li><strong>Checked answers:</strong> a sentence from the model appears only if it passes the device&rsquo;s checks against the records. Otherwise the device writes one itself where it can, marked <code>device:</code>.</li>

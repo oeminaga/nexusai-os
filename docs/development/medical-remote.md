@@ -104,13 +104,19 @@ From a signed app that an Admin approved for this server
 
 ```python
 import fhir, hl7
-page = fhir.remote_search("ehr", "Observation", {"patient": "p1"})
+found = fhir.remote_search("ehr", "Patient", {"family": "Smith", "birthdate": "1980-01-01"})
+who = found["entry"][0]["resource"]["id"]    # one patient; no "entry" = nobody
+page = fhir.remote_search("ehr", "Observation", {"patient": who})
 while page:
     for entry in page.get("entry", []):
         show(entry["resource"])      # your app's own window; the console is logged
     page = fhir.remote_next("ehr")   # numbers are text: float("4.10")
-patients, more = hl7.remote_patients("mpi", family="SMITH")
+patients, more = hl7.remote_patients("mpi", family="SMITH", birth="19800101")
 ```
+
+An app finds one patient, then reads that patient's records; it gets no list of
+patients. The Admin sets how many different patients it may read in one hour
+([the rules](app-medical-access.md)).
 
 The Python prompt, unsigned scripts and everything the agent started are refused
 with `OSError` (EPERM) and a text that says what is missing. At most 60 calls an

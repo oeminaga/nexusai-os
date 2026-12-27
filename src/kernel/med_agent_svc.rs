@@ -400,8 +400,11 @@ pub fn ask(
 
 /// One raw look-up of an app (owner decision, 2026-12-24).  What it got may go
 /// into the app's own chat with the model, as an answer of [`ask`] may.
-pub fn raw_read<T>(call: &Counted, run: impl FnOnce(Who) -> Result<T, Fail>) -> Result<T, Fail> {
-    let r = run(Who::Search(call.caller()));
+pub fn raw_read<T>(
+    call: &Counted,
+    run: impl FnOnce(&Counted) -> Result<T, Fail>,
+) -> Result<T, Fail> {
+    let r = run(call);
     if r.is_ok() {
         ANSWERED.store(true, Ordering::Relaxed);
         llm_engine::set_records_held(true);
@@ -528,6 +531,7 @@ impl Io for Alone<'_> {
 /// have held what it was told (`python.rs execute_app`).
 pub fn app_ended() {
     remote::forget_app_searches();
+    remote::forget_app_patients();
     forget();
     clear_caches();
     llm_engine::set_records_held(false);

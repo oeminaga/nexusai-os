@@ -281,6 +281,8 @@ class Hospital:
 
         if url.path == "/fhir/r4/Patient/p1":
             return json.dumps(patient)
+        if url.path == "/fhir/r4/Observation/o1":
+            return json.dumps(obs(1))
         if url.path == "/fhir/r4/Patient" and "identifier" in q:
             found = self.identifier_results.get(q["identifier"][0], [])
             self.returned.update(f"Patient/{r.get('id')}" for r in found)

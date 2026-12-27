@@ -50,6 +50,12 @@ const SENDS_PER_HOUR: usize = 30;
 /// Raw look-ups; every page is one.
 const SEARCHES_PER_HOUR: usize = 60;
 const HOUR_MS: u64 = 60 * 60 * 1000;
+/// Different patients whose raw records one app may read in one hour, when the
+/// Admin names no number (2026-12-27).  Without it an app could try one id after
+/// the other.
+pub const PATIENTS: u8 = 20;
+/// The most an Admin can allow: a patient takes a look-up at least.
+pub const PATIENTS_MAX: u8 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Right {
@@ -114,6 +120,18 @@ pub struct Approval {
     pub server: String,
     /// SHA-256 of the server's whole entry, `mode` included.
     pub entry: [u8; 32],
+    /// [`Right::Search`]: different patients in one hour, set by the Admin; 0 for
+    /// every other right.
+    pub patients: u8,
+}
+
+/// `patients=<n>` as an Admin types it and as the file has it.
+#[must_use]
+pub fn patients_word(w: &str) -> Option<u8> {
+    let n = number(w.strip_prefix("patients=")?)?;
+    u8::try_from(n)
+        .ok()
+        .filter(|n| (1..=PATIENTS_MAX).contains(n))
 }
 
 impl Approval {
@@ -128,6 +146,11 @@ impl Approval {
             && !(self.app == AGENT && self.right == Right::Search)
             && self.entry != NO_ENTRY
             && self.entry != UNREAD_ENTRY
+            && if self.right == Right::Search {
+                (1..=PATIENTS_MAX).contains(&self.patients)
+            } else {
+                self.patients == 0
+            }
     }
 }
 
@@ -204,15 +227,23 @@ impl Approvals {
                 };
             }
             let words: Vec<&str> = l.split(' ').collect();
-            let ["allow", app, right, server, digest, entry] = words.as_slice() else {
+            let ["allow", app, right, server, digest, entry, more @ ..] = words.as_slice() else {
                 return Err(bad);
+            };
+            let right = Right::from_word(right).ok_or(bad)?;
+            let patients = match more {
+                [] if right == Right::Search => PATIENTS,
+                [] => 0,
+                [w] => patients_word(w).ok_or(bad)?,
+                _ => return Err(bad),
             };
             let a = Approval {
                 app: String::from(*app),
                 digest: digest_of(digest).ok_or(bad)?,
-                right: Right::from_word(right).ok_or(bad)?,
+                right,
                 server: String::from(*server),
                 entry: digest_of(entry).ok_or(bad)?,
+                patients,
             };
             if !a.valid()
                 || out.len() >= MAX_APPROVALS
@@ -232,7 +263,7 @@ impl Approvals {
     pub fn text(&self) -> String {
         let mut o = alloc::format!("{HEADER}\n");
         for a in &self.0 {
-            let _ = writeln!(
+            let _ = write!(
                 o,
                 "allow {} {} {} {} {}",
                 a.app,
@@ -241,6 +272,12 @@ impl Approvals {
                 hex(&a.digest),
                 hex(&a.entry)
             );
+            // Only another number than the usual one: a kernel from before
+            // 2026-12-27 (the other slot) reads no list that has this word.
+            if a.right == Right::Search && a.patients != PATIENTS {
+                let _ = write!(o, " patients={}", a.patients);
+            }
+            o.push('\n');
         }
         o.push_str("end\n");
         o
@@ -276,6 +313,15 @@ impl Approvals {
     #[must_use]
     pub fn agent_may_send(&self) -> bool {
         self.0.iter().any(|a| a.app == AGENT && !a.right.reads())
+    }
+
+    /// Different patients per hour of an approval for raw records; 0 = none.
+    #[must_use]
+    pub fn patients(&self, app: &str, server: &str) -> u8 {
+        self.0
+            .iter()
+            .find(|a| a.is(app, Right::Search, server))
+            .map_or(0, |a| a.patients)
     }
 
     /// Is there an approval that fits all of this, now?
@@ -389,6 +435,8 @@ pub enum No {
     /// `medical remote` or `medical send` is switched off.
     Off,
     TooOften,
+    /// The Admin's number of different patients in one hour is reached.
+    TooManyPatients,
     /// The table of the hour's counts is full of other apps.
     TooMany,
     /// The count did not reach its file, so a restart would forget the call.
@@ -422,6 +470,7 @@ impl No {
             Self::Unreadable => ("app/refused-unreadable", "app/refused-unreadable-again"),
             Self::Off => ("app/refused-off", "app/refused-off-again"),
             Self::TooOften => ("app/refused-too-often", "app/refused-too-often-again"),
+            Self::TooManyPatients => ("app/refused-patients", "app/refused-patients-again"),
             Self::TooMany => ("app/refused-too-many", "app/refused-too-many-again"),
             Self::Uncounted => ("app/refused-uncounted", "app/refused-uncounted-again"),
         }
@@ -483,6 +532,10 @@ impl No {
             Self::TooOften => alloc::format!(
                 "too often: at most {} per hour",
                 Kind::of(right).per_hour()
+            ),
+            Self::TooManyPatients => alloc::format!(
+                "too many different patients within one hour; an Admin sets the number ({} patients=<n>)",
+                allow(app)
             ),
             Self::TooMany => alloc::format!(
                 "too many different apps: {MAX_COUNTED} called within the last hour (try again later)"
@@ -566,10 +619,12 @@ enum Kind {
     Send,
     /// Raw look-ups; every page is one.
     Search,
+    /// Different patients of the raw look-ups ([`Rate::patient`]).
+    Patients,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Ask, Self::Send, Self::Search];
+    const ALL: [Self; 4] = [Self::Ask, Self::Send, Self::Search, Self::Patients];
 
     fn of(right: Right) -> Self {
         match right {
@@ -585,6 +640,7 @@ impl Kind {
             Self::Ask => "ask",
             Self::Send => "send",
             Self::Search => "search",
+            Self::Patients => "patients",
         }
     }
 
@@ -593,6 +649,7 @@ impl Kind {
             Self::Ask => ASKS_PER_HOUR,
             Self::Send => SENDS_PER_HOUR,
             Self::Search => SEARCHES_PER_HOUR,
+            Self::Patients => PATIENTS_MAX as usize,
         }
     }
 }
@@ -616,9 +673,17 @@ impl Calls {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Known {
+    app: String,
+    /// A hash of server and patient id.
+    who: [u8; 32],
+    end: u64,
+}
+
 const LIMITS_HEADER: &str = "nxlimits 1";
-/// A full table, 60 + 30 + 60 calls for each name, is below this.
-pub const LIMITS_MAX: usize = 64 * 1024;
+/// A full table, 60 + 30 + 60 calls and 60 patients for each name, is below this.
+pub const LIMITS_MAX: usize = 96 * 1024;
 /// Longer switched off than this is taken for a wrong clock; the time off then
 /// does not count.
 const OFF_MAX_MS: u64 = 31 * 24 * HOUR_MS;
@@ -637,6 +702,9 @@ const SAVE_EVERY_MS: u64 = 10 * 60 * 1000;
 #[derive(Clone, Debug, Default)]
 pub struct Rate {
     calls: Vec<Calls>,
+    /// Who the counted patients are.  Only here, never in the file: after a
+    /// restart a patient counts once more.
+    known: Vec<Known>,
     /// Until then every limit counts as used up: the saved counts are lost.
     used_up_until: u64,
     /// Wall and monotonic clock at one moment, as the file has them.  `None` =
@@ -654,6 +722,7 @@ impl Rate {
     pub const fn new() -> Self {
         Self {
             calls: Vec::new(),
+            known: Vec::new(),
             used_up_until: 0,
             stamp: None,
             saved_ms: 0,
@@ -680,6 +749,7 @@ impl Rate {
             }
             c.ends.iter().any(|e| !e.is_empty())
         });
+        self.known.retain(|k| now_ms < k.end);
     }
 
     /// The place of `app`, a new one if there is room.
@@ -712,6 +782,36 @@ impl Rate {
             return Err(No::TooOften);
         }
         ends.push(now_ms.saturating_add(HOUR_MS));
+        Ok(())
+    }
+
+    /// Raw records of patient `who` go to `app`.  A patient counts until an hour
+    /// after the last time; a new one beyond `most` is refused.  Counted over all
+    /// servers, `most` being the number of the approval in use.
+    pub fn patient(&mut self, app: &str, who: [u8; 32], most: u8, now_ms: u64) -> Result<(), No> {
+        if now_ms < self.used_up_until {
+            return Err(No::TooOften);
+        }
+        self.drop_old(now_ms);
+        let end = now_ms.saturating_add(HOUR_MS);
+        let at = self.known.iter().position(|k| k.app == app && k.who == who);
+        let before = at.map(|i| self.known[i].end);
+        let ends = &mut self.place(app)?.ends[Kind::Patients as usize];
+        match before.and_then(|b| ends.iter().position(|e| *e == b)) {
+            Some(i) => ends[i] = end,
+            None if ends.len() >= usize::from(most.min(PATIENTS_MAX)) => {
+                return Err(No::TooManyPatients)
+            }
+            None => ends.push(end),
+        }
+        match at {
+            Some(i) => self.known[i].end = end,
+            None => self.known.push(Known {
+                app: app.into(),
+                who,
+                end,
+            }),
+        }
         Ok(())
     }
 
@@ -894,6 +994,7 @@ mod tests {
             right,
             server: server.into(),
             entry: EHR,
+            patients: if right == Right::Search { PATIENTS } else { 0 },
         }
     }
 
@@ -1294,6 +1395,69 @@ mod tests {
         // A right this kernel does not know: the whole list is unreadable.
         let newer = text.replace(" ask ", " browse ");
         assert_eq!(Approvals::parse(&newer), Err(Unread::Settings));
+    }
+
+    #[test]
+    fn the_admin_sets_the_number_of_patients() {
+        let one = |n| Approval {
+            patients: n,
+            ..approval("ward", A, Right::Search, "ehr")
+        };
+        let mut l = Approvals::new();
+        l.allow(one(PATIENTS)).unwrap();
+        // The usual number is not written: an older kernel reads the list.
+        let usual = l.text();
+        assert!(!usual.contains("patients="));
+        assert_eq!(
+            Approvals::parse(&usual).unwrap().patients("ward", "ehr"),
+            20
+        );
+        // Given again with another number: that one counts, also after a restart.
+        l.allow(one(5)).unwrap();
+        assert_eq!((l.all().len(), l.patients("ward", "ehr")), (1, 5));
+        let text = l.text();
+        assert_eq!(Approvals::parse(&text), Ok(l.clone()));
+        assert_eq!((l.patients("ward", "lab"), l.patients("x", "ehr")), (0, 0));
+        for bad in ["0", "61", "256", "+5", "", "5 patients=5", "x"] {
+            let t = text.replace("patients=5", &format!("patients={bad}"));
+            assert_eq!(Approvals::parse(&t), Err(Unread::Settings), "{bad}");
+        }
+        // It belongs to raw records alone.
+        let t = text.replace(" search ", " ask ");
+        assert_eq!(Approvals::parse(&t), Err(Unread::Settings));
+    }
+
+    #[test]
+    fn different_patients_are_counted() {
+        let who = |i: u8| [i; 32];
+        let mut r = Rate::new();
+        for i in 0..5 {
+            assert_eq!(r.patient("ward", who(i), 5, u64::from(i)), Ok(()));
+        }
+        assert_eq!(r.patient("ward", who(9), 5, 10), Err(No::TooManyPatients));
+        // The same patient again is no new one, but counts from now on.
+        for _ in 0..50 {
+            assert_eq!(r.patient("ward", who(0), 5, 1000), Ok(()));
+        }
+        assert_eq!(r.patient("other", who(9), 5, 10), Ok(()));
+        // A smaller number from the Admin holds at once.
+        assert_eq!(r.patient("other", who(1), 1, 11), Err(No::TooManyPatients));
+        // Patients 1 to 4 are an hour old, patient 0 is not.
+        let now = HOUR_MS + 10;
+        for i in 10..14 {
+            assert_eq!(r.patient("ward", who(i), 5, now), Ok(()));
+        }
+        assert_eq!(r.patient("ward", who(14), 5, now), Err(No::TooManyPatients));
+
+        // A restart keeps the count and forgets who it was.
+        let text = r.file(now, Some(WALL));
+        assert!(text.contains("calls ward patients"), "{text}");
+        let mut r = Rate::parse(&text, 0, Some(WALL)).unwrap();
+        assert_eq!(r.patient("ward", who(0), 5, 0), Err(No::TooManyPatients));
+        assert_eq!(
+            Rate::used_up(0).patient("ward", who(0), 5, 1),
+            Err(No::TooOften)
+        );
     }
 
     #[test]
@@ -1825,10 +1989,13 @@ mod tests {
             &body[..body.find("\n}\n").unwrap()]
         };
         assert_eq!(svc.matches("Ok(Counted(").count(), 1);
-        assert!(part("pub fn count(").contains("take_and_save(&pass.app, pass.right"));
-        let save = part("fn take_and_save(");
+        assert!(part("pub fn count(").contains("counted_and_saved(now, |r| r.take(&pass.app"));
+        assert!(part("pub fn patient(").contains("counted_and_saved(now, |r| r.patient(&pass.app"));
+        let save = part("fn counted_and_saved(");
         let at = |w: &str| save.find(w).expect(w);
-        assert!(at("unmounted") < at(".take(") && at(".take(") < at("save_limits("));
+        assert!(
+            at("unmounted") < at("take(&mut next)") && at("take(&mut next)") < at("save_limits(")
+        );
         assert!(at("save_limits(") < at("LIMITS.lock().rate = saved"));
         assert!(save.contains("ok_or(No::Uncounted)"));
         // One place writes the file, and only on the core that owns it.

@@ -33,7 +33,7 @@ import threading
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from harness import QemuConsole, qemu_virt_argv
-from hospital import CLIENT, HOST, Hospital, fhir_server, fingerprint, make_cert, pdq_server, save_pem
+from hospital import CLIENT, HOST, Hospital, fhir_server, fingerprint, make_cert, patient_resource, pdq_server, save_pem
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 PW = "LabPassw0rd!"
@@ -49,7 +49,42 @@ UNSAVED = "the keys are NOT saved"
 APP = '''
 import fhir, hl7
 
+BORN = {'family': 'TESTPERSON', 'birthdate': '1980-01-01'}
+
+def told(tag, call):
+    try:
+        call()
+        print('PY', tag, 'GIVEN')
+    except Exception as e:
+        print('PY', tag, type(e).__name__, *e.args)
+
+def lists():
+    # Nothing here may reach a server.
+    told('name', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'TESTPERSON'}))
+    told('range', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'T', 'birthdate': 'ge1900-01-01'}))
+    told('guess', lambda: fhir.remote_search('ehr', 'Observation', {'patient': 'p1'}))
+
+def pdqlist():
+    told('pdqname', lambda: hl7.remote_patients('mpi', family='TESTPERSON'))
+
+def stray():
+    # A record by its own id, of a patient the app did not look up.
+    told('stray', lambda: fhir.remote_read('ehr', 'Observation', 'o1'))
+    fhir.remote_read('ehr', 'Patient', 'p1')
+    print('PY known', fhir.remote_read('ehr', 'Observation', 'o1')['id'] == 'o1')
+
+def twins():
+    told('twins', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'TWIN', 'birthdate': '1990-02-02', '_count': '50'}))
+    print('PY twins next', fhir.remote_next('ehr'))
+    told('twin', lambda: fhir.remote_search('ehr', 'Observation', {'patient': 't1'}))
+
+def many():
+    # p1 and `mixed` are counted already, from earlier runs of the app.
+    fhir.remote_read('ehr', 'Patient', 'p1')
+    told('third', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'THIRD', 'birthdate': '1990-03-03'}))
+
 def flow():
+    print('PY one', len(fhir.remote_search('ehr', 'Patient', BORN)['entry']), fhir.remote_next('ehr'))
     b = fhir.remote_search('ehr', 'Observation', {'patient': 'p1'})
     print('PY obs', len(b['entry']), b['entry'][0]['resource']['valueQuantity']['value'] == '4.10')
     print('PY next', len(fhir.remote_next('ehr')['entry']))
@@ -57,11 +92,13 @@ def flow():
     print('PY read', fhir.remote_read('ehr', 'Patient', 'p1')['id'] == 'p1')
 
 def pdq():
-    p, more = hl7.remote_patients('mpi', family='TESTPERSON')
+    p, more = hl7.remote_patients('mpi', family='TESTPERSON', birth='19800101')
     print('PY hl7', len(p), p[0]['family'] == 'TESTPERSON', more)
 
 def lost():
     # A search that failed takes the next page of the one before with it.
+    fhir.remote_read('ehr', 'Patient', 'p1')
+    fhir.remote_search('ehr', 'Patient', {'family': 'MIXED', 'birthdate': '1990-01-01'})
     print('PY first', len(fhir.remote_search('ehr', 'Observation', {'patient': 'p1'})['entry']))
     try:
         fhir.remote_search('ehr', 'Observation', {'patient': 'mixed'})
@@ -85,6 +122,7 @@ JOBS = {
     'read': lambda: fhir.remote_read('ehr', 'Patient', 'p1'),
     'next': lambda: fhir.remote_next('ehr'),
     'mpi': lambda: hl7.remote_patients('mpi', family='TESTPERSON'),
+    'lists': lists, 'pdqlist': pdqlist, 'stray': stray, 'twins': twins, 'many': many,
     'flow': flow, 'pdq': pdq, 'lost': lost, 'often': often,
 }
 with open('/sandbox/%s/mode.txt') as f:
@@ -165,6 +203,9 @@ def run(kernel, log, cpu_args):
     save_pem(p("pdq.pem"), rsa_key, rsa_cert)
 
     h, stop = Hospital(), threading.Event()
+    h.namesakes = [patient_resource("urn:test", n, rid=n, family=f, birth=b) for n, f, b in (
+        ("mixed", "MIXED", "1990-01-01"), ("t1", "TWIN", "1990-02-02"), ("t2", "TWIN", "1990-02-02"),
+        ("third", "THIRD", "1990-03-03"))]
     web = fhir_server(h, p("fhir.pem"))
     pdq_port = pdq_server(h, p("pdq.pem"), p("device.pem"), stop)
 
@@ -221,8 +262,8 @@ def run(kernel, log, cpu_args):
                 con.run(f"write /sandbox/{who}/mode.txt {jobs}", 30)
                 r(name, f"{prefix}app run {who}")
 
-            def may(name, who, server):
-                con.run(f"medical app allow {who} search server={server} {BY}", SLOW, expect=r"Type yes to approve this")
+            def may(name, who, server, patients=""):
+                con.run(f"medical app allow {who} search server={server} {patients}{BY}", SLOW, expect=r"Type yes to approve this")
                 r(name, "yes")
 
             # Nobody may yet: neither the switch nor a server is reached.
@@ -267,11 +308,28 @@ def run(kernel, log, cpu_args):
             app("pyplain2", "plain", EVERY)
             app("pyasker2", "asker", EVERY)
             out["refused_requests"] = len(h.seen) + len(h.queries) - asked
+            asked = len(h.seen) + len(h.queries)
+            app("pylists", "seeker", "lists")
+            out["list_requests"] = len(h.seen) + len(h.queries) - asked
+            app("pystray", "seeker", "stray")
+            app("pytwins", "seeker", "twins")
             app("py", "seeker", "flow")
             app("pylost", "seeker", "lost")
             app("pynew", "seeker", "next")  # another run: the search ended with the app
             may("allowmpi", "seeker", "mpi")
+            asked = len(h.queries)
+            app("pypdqlist", "seeker", "pdqlist")
+            out["list_queries"] = len(h.queries) - asked
             app("pypdq", "seeker", "pdq")
+            # The Admin's number: p1, `mixed` and the HL7 patient are three.
+            for n, bad in enumerate(("patients=0", "patients=61", "patients=x")):
+                r(f"patbad{n}", f"medical app allow seeker search server=ehr {bad} {BY}")
+            r("patask", f"medical app allow seeker ask server=ehr patients=5 {BY}")
+            may("allow3", "seeker", "ehr", "patients=3 ")
+            app("pythird", "seeker", "many")
+            r("list3", "medical app list", 60)
+            may("allow4", "seeker", "ehr", "patients=4 ")
+            app("pyfourth", "seeker", "many")
             app("pyoften", "seeker", "often")
             r("pyremove", f"medical app remove seeker search server=ehr {BY}")
             asked = len(h.seen)
@@ -392,7 +450,17 @@ def run(kernel, log, cpu_args):
           for n in ("pyseeker", "pyremoved") for job in ("search", "read", "next")),
         ("pyseeker", "not approved (medical app allow seeker search server=mpi)"),
         ("pyserver", "not approved (medical app allow seeker search server=mpi)"),
-        ("allow", "approved: seeker search server=ehr"), ("allowmpi", "approved: seeker search server=mpi"),
+        ("allow", "approved: seeker search server=ehr patients=20"),
+        *(("pylists", f"PY {t} ValueError an app looks up one patient") for t in ("name", "range")),
+        ("pylists", "PY guess ValueError find the patient first"),
+        ("pypdqlist", "PY pdqname ValueError an app looks up one patient"),
+        ("pystray", "PY stray ValueError find the patient first"), ("pystray", "PY known True"),
+        ("pytwins", "PY twins ValueError more than one patient fits"), ("pytwins", "PY twins next None"),
+        ("pytwins", "PY twin ValueError find the patient first"), ("py", "PY one 1 None"),
+        *((f"patbad{n}", "patients=<n>: search only") for n in range(3)), ("patask", "patients=<n>"),
+        ("allow3", "server=ehr patients=3"), ("list3", "seeker search server=ehr patients=3"),
+        ("pythird", "PY third OSError 1 too many different patients within one hour"),
+        ("allow4", "server=ehr patients=4"), ("pyfourth", "PY third GIVEN"), ("allowmpi", "approved: seeker search server=mpi"),
         ("pyoff", "PY refused search OSError 1 switched off (medical remote on)"),
         ("py", "PY obs 2 True"), ("py", "PY next 1"), ("py", "PY end None"), ("py", "PY read True"),
         ("pylost", "PY first 2"), ("pylost", "another patient's record"), ("pylost", "PY after None"),
@@ -438,6 +506,7 @@ def run(kernel, log, cpu_args):
         wrong.append(f"the keys changed between the failed and the later save: {shown}")
     assert not wrong, "\n".join(wrong) + f"\nhost: {h.problems}"
     assert out["wrong_queries"] == 0, "a query went to a server whose certificate does not match"
+    assert out["list_requests"] == 0 and out["list_queries"] == 0, "a search for a list reached a server"
     assert out["refused_requests"] == 0 and out["removed_requests"] == 0, "a refused app reached a server"
     assert before == 0, f"traffic while switched off: {h.seen[:before]}"
     assert not [x for x in h.problems if not x.startswith("pdq")], h.problems

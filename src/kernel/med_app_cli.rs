@@ -9,7 +9,7 @@
 //! taken at the top of `cli.rs execute_command`.
 
 use super::audit::{audit_log, AuditAction, AuditResult};
-use super::med_app::{Approval, Right, AGENT, AGENT_DIGEST};
+use super::med_app::{patients_word, Approval, Right, AGENT, AGENT_DIGEST, PATIENTS};
 use super::med_app_svc as svc;
 use super::med_remote::hex;
 use super::rbac::Role;
@@ -19,13 +19,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-const USAGE: [&str; 7] = [
+const USAGE: [&str; 8] = [
     "medical app: which signed app may use patient records, per right and server",
     "  list",
-    "  allow <app> <right> server=<name>                          --by <admin> <password> <code>",
+    "  allow <app> <right> server=<name> [patients=<n>]           --by <admin> <password> <code>",
     "  remove <app> [<right>] [server=<name>]                     --by <admin> <password> <code>",
     "  reset (approvals that cannot be read)                      --by <admin> <password> <code>",
     "  <right>: ask (questions in words), search (raw records), send, send-unattended",
+    "  patients=<n>: search only, different patients per hour, 1 to 60 (20 when left out)",
     "  <app> = agent: the device's agent, not for search; servers: medical remote list (ask, search), medical send list (send)",
 ];
 
@@ -104,7 +105,7 @@ pub fn handle(args: &[u8], uart: &mut Uart, typed: bool) -> bool {
             list(uart);
             return false;
         }
-        ["allow", _, _, _] | ["remove", _, ..] | ["reset"] => {}
+        ["allow", _, _, _] | ["allow", _, "search", _, _] | ["remove", _, ..] | ["reset"] => {}
         _ => {
             for l in USAGE {
                 uart.write_line(l);
@@ -133,7 +134,9 @@ pub fn handle(args: &[u8], uart: &mut Uart, typed: bool) -> bool {
         return false;
     }
     match pos {
-        ["allow", app, right, server] => allow(app, right, server, user.id, uart),
+        ["allow", app, right, server, more @ ..] => {
+            allow(app, right, server, more.first().copied(), user.id, uart)
+        }
         ["remove", app, words @ ..] => {
             remove(app, words, user.id, uart);
             false
@@ -157,7 +160,12 @@ fn hash(a: &Approval) -> u32 {
 
 /// What an approval would be for, as things are now, and the server's entry
 /// as text.
-fn candidate(app: &str, right: Right, server: &str) -> Result<(Approval, String), String> {
+fn candidate(
+    app: &str,
+    right: Right,
+    server: &str,
+    patients: u8,
+) -> Result<(Approval, String), String> {
     if app == AGENT && right == Right::Search {
         return Err("the agent cannot have the right search (it can have ask)".into());
     }
@@ -191,19 +199,34 @@ fn candidate(app: &str, right: Right, server: &str) -> Result<(Approval, String)
         right,
         server: server.into(),
         entry: super::crypto::sha256(text.as_bytes()),
+        patients,
     };
     Ok((a, text))
 }
 
-fn allow(app: &str, right: &str, server: &str, user: u32, uart: &mut Uart) -> bool {
-    let (Some(right), Some(server)) = (Right::from_word(right), server.strip_prefix("server="))
+fn allow(
+    app: &str,
+    right: &str,
+    server: &str,
+    patients: Option<&str>,
+    user: u32,
+    uart: &mut Uart,
+) -> bool {
+    let right = Right::from_word(right);
+    let patients = match patients {
+        Some(w) => patients_word(w),
+        None if right == Some(Right::Search) => Some(PATIENTS),
+        None => Some(0),
+    };
+    let (Some(right), Some(server), Some(patients)) =
+        (right, server.strip_prefix("server="), patients)
     else {
         for l in USAGE {
             uart.write_line(l);
         }
         return false;
     };
-    let (what, text) = match candidate(app, right, server) {
+    let (what, text) = match candidate(app, right, server, patients) {
         Ok(c) => c,
         Err(why) => {
             changed(user, false, svc::row_hash(&AGENT_DIGEST, right, server));
@@ -236,7 +259,7 @@ fn allow(app: &str, right: &str, server: &str, user: u32, uart: &mut Uart) -> bo
         Right::Search => say(
             uart,
             &alloc::format!(
-                "The app gets raw patient records from {server}, not checked answers, and nobody signs in for it."
+                "The app gets raw patient records from {server}, not checked answers, and nobody signs in for it. It reads one identified patient at a time, at most {patients} different patients per hour."
             ),
         ),
         Right::Unattended => {
@@ -264,16 +287,38 @@ fn allow(app: &str, right: &str, server: &str, user: u32, uart: &mut Uart) -> bo
     true
 }
 
+/// ` patients=<n>` for raw records, nothing for the other rights.
+fn patients_text(n: u8) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        alloc::format!(" patients={n}")
+    }
+}
+
 fn approve(what: Approval, user: u32, uart: &mut Uart) {
     let row = hash(&what);
+    let patients = what.patients;
     let text = alloc::format!(
-        "approved: {} {} server={}",
+        "approved: {} {} server={}{}",
         what.app,
         what.right.word(),
-        what.server
+        what.server,
+        patients_text(patients)
     );
     let r = svc::allow(what);
     changed(user, r.is_ok(), row);
+    if r.is_ok() && patients > 0 {
+        // The number itself: another limit for the same app and server has the
+        // same hash in the row above.
+        audit_log(
+            user,
+            AuditAction::ConfigChange,
+            "medical/app-patients",
+            AuditResult::Success,
+            u32::from(patients),
+        );
+    }
     say(uart, r.err().unwrap_or(&text));
 }
 
@@ -288,7 +333,7 @@ pub fn reply(line: &[u8], uart: &mut Uart) {
         "Cancelled; nothing was approved."
     } else {
         // What the Admin read is what gets approved, or nothing.
-        let now = candidate(&p.what.app, p.what.right, &p.what.server);
+        let now = candidate(&p.what.app, p.what.right, &p.what.server, p.what.patients);
         if now.is_ok_and(|(a, _)| a == p.what) {
             return approve(p.what, p.user, uart);
         }
@@ -365,9 +410,10 @@ fn list(uart: &mut Uart) {
             hex(&a.digest).chars().take(16).collect()
         };
         uart.write_line(&alloc::format!(
-            "  {app} {} server={} digest={code} {state}",
+            "  {app} {} server={}{} digest={code} {state}",
             a.right.word(),
-            a.server
+            a.server,
+            patients_text(a.patients)
         ));
     }
 }

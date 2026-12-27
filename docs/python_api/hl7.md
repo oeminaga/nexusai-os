@@ -121,11 +121,13 @@ without `mllp` they raise `OSError` (ENODEV).
 Asks a hospital's HL7 v2 server for patients (IHE PDQ query, mutual TLS).
 
 - **query:** `id`, `family`, `given`, `birth` (YYYYMMDD), `sex` (`M`, `F`,
-  `O`, `U`); `id` or `family` is needed.
+  `O`, `U`); `id`, or `family` with `birth`, is needed (2026-12-27).
+- If several patients fit it raises `ValueError` and names nobody. The Admin sets
+  how many different patients the app may look up in one hour.
 - An answer with a patient whose `id`, `birth` or `sex` is not the one asked
   for is refused whole. Names are not compared: check them yourself.
-- **Returns** `(patients, more)`: a list of dicts like `parse()["patient"]`
-  (16 at most), and `True` when the server has more.
+- **Returns** `(patients, more)`: a list with one dict like `parse()["patient"]`,
+  or an empty one, and `False`.
 - **Needs** a signed app with the capability `records-search` that an Admin
   approved for this server (`medical app allow <app> search server=<name>`,
   `docs/development/app-medical-access.md`). At most 60 calls an hour, together

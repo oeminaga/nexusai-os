@@ -1660,6 +1660,13 @@ Current release state: **release gate open**. See
     `Who::Search`; QEMU-tested, board-untested): not part of `ask` nor the
     other way round, a typed `yes` after its one-sentence warning, and never the
     agent's, not even through an approved app it started (`No::NotForAgent`).
+    An app gets NO LIST of patients (owner, 2026-12-27): `med_remote_svc::app_fhir`
+    / `app_patients` are the only way for `Who::Search`; one patient by id or by
+    family name + full birth date, several = an error without names, then only
+    records of a patient found in this run (`State::opened`, cleared at the app's
+    end).  Different patients per hour = `patients=<n>` of the approval, set by the
+    Admin (1..60, 20 when left out), never by the app; `limits.db` holds times only,
+    never who.  The clinician's `medical remote` still searches by name.
     Refusals of a script go through `refusal_svc` (first rows, then counts).  `ask` needs
     no sign-in; `records.ask` prints nothing, the agent's answer and the release
     panel show on the serial console (`write_echo`): say both where an Admin

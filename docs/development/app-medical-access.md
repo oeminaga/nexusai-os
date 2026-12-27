@@ -195,7 +195,23 @@ refused.
 
 ```
 medical app allow ward-round search server=ehr --by <admin> <password> <code>
+medical app allow ward-round search server=ehr patients=5 --by <admin> <password> <code>
 ```
+
+An app with `search` cannot make a list of patients (2026-12-27):
+
+- **It finds one patient first:** by id or identifier, or by family name and full
+  birth date. A name alone, or a range of birth dates, is refused before
+  anything is sent.
+- **One or none:** if more than one patient fits, the app gets an error and no
+  names.
+- **Then it reads that patient's records.** Records of a patient it did not find
+  in this run are refused, also when it guesses an id.
+- **The Admin sets how many different patients** it may read in one hour:
+  `patients=<n>`, 1 to 60, or 20 when left out. To change it, approve again with
+  another number. The app cannot change it. `medical app list` shows it.
+
+A clinician at the console can still search by name alone (`medical remote`).
 
 An approval belongs to this version of the code and this entry of the server.
 Change either one, and the Admin approves again. Nobody can approve from a
@@ -224,7 +240,13 @@ apart: they use up no question and no send. Every page is a call, and so is the
 last one that returns `None`. A refused call raises `OSError` (EPERM); its second
 argument is one of the messages below. An app can no longer use a remote model
 after its first look-up. When it ends, its search ends too: `remote_next` does
-not go on in the next run.
+not go on in the next run, and the app has to find its patient again.
+
+**Different patients** are counted over all servers of the app; the number that
+holds is that of the approval in use. A patient counts until one hour after the
+last look-up. The saved file holds only times, never who it was, so after a
+restart the same patient counts once more. So does the same person on a FHIR and
+on an HL7 server.
 
 **Sending** is limited to 30 tries an hour, counted in the same way and apart.
 Id, family name and birth date must
@@ -243,7 +265,7 @@ patient exists. It cannot know who wears the sensor: the app answers for that.
 ### Limits and restarts
 
 The device saves the hourly counts of every app and of the agent beside the
-approvals. The file holds names, `ask`, `send` or `search`, and times; no question,
+approvals. The file holds names, `ask`, `send`, `search` or `patients`, and times; no question,
 patient or answer. Only the device's own software can read or write it.
 
 - **A call is saved before it goes out.** If it cannot be saved, it is refused:

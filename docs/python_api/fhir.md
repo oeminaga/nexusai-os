@@ -155,6 +155,13 @@ One `Patient`, `Encounter`, `Observation` or `ServiceRequest` as a dict.
   date: `{"patient": "p1", "date": ["ge2026-01-01", "le2026-01-31"]}`.
   Everything but `Patient` needs `patient` or `_id`; a parameter the device
   does not know is refused before anything is sent.
+- **One patient at a time (2026-12-27):** a `Patient` search needs `_id`,
+  `identifier`, or `family` with a full `birthdate`. If several patients fit it
+  raises `ValueError` and names nobody; it has no next page. Other records are
+  given only for a patient this run has found, with such a search or with
+  `remote_read(server, "Patient", id)`.
+- **Different patients per hour:** the Admin sets the number with the approval
+  (`patients=<n>`, 20 when left out). One more raises `OSError` (EPERM).
 - **Returns:** one page, the server's searchset Bundle (dict).
 
 ### `remote_next(server)`

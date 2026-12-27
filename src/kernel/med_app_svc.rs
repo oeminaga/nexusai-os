@@ -355,6 +355,8 @@ pub struct Pass {
     app: String,
     /// [`row_hash`] for the audit rows of this call.
     hash: u32,
+    /// Different patients per hour (raw records), as the Admin set it.
+    patients: u8,
 }
 
 /// A [`Pass`] that was counted against the hour's limit: what the functions
@@ -631,8 +633,14 @@ fn look(right: Right, server: &str) -> Result<Pass, Refused> {
         on: is_on(right),
     };
     let list = approvals();
+    let name = app.as_ref().map_or(rules::AGENT, |r| r.name.as_str());
+    let patients = match &list {
+        Ok(l) if right == Right::Search => l.patients(name, server),
+        _ => 0,
+    };
     match (rules::check(&asked, list.as_ref().map_err(|e| *e)), script) {
         (Ok(()), Some(script)) => Ok(Pass {
+            patients,
             user: audit_user(script),
             right,
             server: String::from(server),
@@ -694,7 +702,7 @@ pub fn caller_name() -> String {
 /// is asked of a server.
 pub fn count(pass: Pass) -> Result<Counted, No> {
     let now = wallclock::monotonic_ms();
-    match take_and_save(&pass.app, pass.right, now) {
+    match counted_and_saved(now, |r| r.take(&pass.app, pass.right, now)) {
         Ok(()) => Ok(Counted(pass)),
         Err(no) => {
             refused(pass.user, no, pass.hash);
@@ -703,9 +711,22 @@ pub fn count(pass: Pass) -> Result<Counted, No> {
     }
 }
 
+/// Raw records of patient `id` go to the app of this call: does the number of
+/// different patients the Admin set allow it?  Asked before the app gets them.
+pub fn patient(call: &Counted, id: &[u8]) -> Result<(), No> {
+    let pass = &call.0;
+    let now = wallclock::monotonic_ms();
+    let mut who = pass.server.as_bytes().to_vec();
+    who.push(0);
+    who.extend_from_slice(id);
+    let who = sha256(&who);
+    counted_and_saved(now, |r| r.patient(&pass.app, who, pass.patients, now))
+        .inspect_err(|no| refused(pass.user, *no, pass.hash))
+}
+
 /// A call counts only once it is saved: one that a restart forgets would be a
 /// new allowance.  Runs where [`note_refusal`] does: file writes are legal.
-fn take_and_save(app: &str, right: Right, now: u64) -> Result<(), No> {
+fn counted_and_saved(now: u64, take: impl FnOnce(&mut Rate) -> Result<(), No>) -> Result<(), No> {
     let mut next = {
         let l = LIMITS.lock();
         if l.unmounted {
@@ -713,7 +734,7 @@ fn take_and_save(app: &str, right: Right, now: u64) -> Result<(), No> {
         }
         l.rate.clone()
     };
-    next.take(app, right, now)?;
+    take(&mut next)?;
     let saved = save_limits(&next, now).ok_or(No::Uncounted)?;
     LIMITS.lock().rate = saved;
     Ok(())

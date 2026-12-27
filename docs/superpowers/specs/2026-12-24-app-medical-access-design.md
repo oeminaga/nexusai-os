@@ -227,10 +227,16 @@ two permissions as `records.ask`. (Owner)
   approved app the agent started is refused too. (Owner)
 - The next page belongs to the app's last search of this run. It is dropped when
   another search is asked for, also a refused one, and when the app ends. (Call)
+- No list of patients (Owner, 2026-12-27): an app finds one patient, by id or by
+  family name and full birth date, and reads only that patient's records in this
+  run. Several that fit give an error without names.
+- How many different patients one app may read in one hour is set by the Admin
+  with the approval, `patients=<n>`, never by the app (Owner). 1 to 60, 20 when
+  left out; the saved count holds times only, no patient. (Call)
 - What `medical remote` requires stays: switch, server entry, allowed searches,
   one patient per answer, read-only.
 - A refusal is `OSError` (EPERM) with the text as its second argument. (Call)
-- An approvals file from before loads unchanged. A kernel from before cannot read
+- An approvals file from before loads unchanged, with 20 patients per hour. A kernel from before cannot read
   a file with `search` in it and then approves no app. (Call)
 
 ## 7. Sending

@@ -126,9 +126,11 @@ def remote_patients(server, **query):
     """Ask a hospital's HL7 v2 server for patients (IHE PDQ query) over
     mutual TLS: ``remote_patients("mpi", family="SMITH", birth="19800101")``.
 
-    Keywords: id, family, given, birth (YYYYMMDD), sex (M F O U); id or
-    family is needed.  Returns ``(patients, more)``: dicts as in
-    parse()["patient"], and True when the server has more than it sent.
+    Keywords: id, family, given, birth (YYYYMMDD), sex (M F O U); id, or
+    family with birth, is needed.  Returns ``(patients, more)``: one dict as in
+    parse()["patient"] or none, and False.  Several patients that fit are a
+    ValueError without names; the Admin sets how many different patients the
+    app may look up in one hour.
     For a signed app only, with the capability ``records-search`` and an
     Admin's approval for this server (``medical app allow <app> search
     server=<name>``); otherwise OSError (EPERM) with what is missing.  At most
