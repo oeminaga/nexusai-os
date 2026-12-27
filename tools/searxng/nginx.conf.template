@@ -1,0 +1,23 @@
+server {
+    listen 443 ssl;
+    server_name ${SEARCH_HOST};
+
+    ssl_protocols TLSv1.3;
+    ssl_ecdh_curve X25519MLKEM768;
+    ssl_certificate /tls/chain.pem;
+    ssl_certificate_key /tls/leaf.key;
+
+    # Queries are in the request line: keep them out of the logs.
+    access_log off;
+    error_log /dev/stderr crit;
+
+    location = /search {
+        if ($http_authorization != "Bearer ${SEARCH_KEY}") { return 401; }
+        proxy_pass http://searxng:8080;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+    location / { return 404; }
+}

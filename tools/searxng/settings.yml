@@ -1,0 +1,12 @@
+# The secret key comes from SEARXNG_SECRET.
+use_default_settings: true
+general:
+  instance_name: "NexusAI search"
+search:
+  safe_search: 0
+  # The device needs json; SearXNG ships with html only.
+  formats: [html, json]
+server:
+  limiter: false          # the access key in nginx decides who may search
+  public_instance: false
+  image_proxy: false
