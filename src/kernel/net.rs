@@ -1115,10 +1115,12 @@ static ADDR_CONFLICTS: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomi
 static mut LAST_DEFEND_MS: u64 = 0;
 
 /// Probe `ip` (ARP requests with sender IP 0.0.0.0).  True when another
-/// host answered or is probing for the same address.
+/// host answered or is probing for the same address.  Without a link nobody
+/// can answer: no probe, no wait (2026-12-27; the address is announced when
+/// the link comes up, `netcfg::poll`).
 pub fn probe_address_conflict(ip: [u8; 4]) -> bool {
     use core::sync::atomic::Ordering;
-    if net_state().is_none() || ip == [0; 4] {
+    if net_state().is_none() || ip == [0; 4] || !link_is_up() {
         return false;
     }
     // Safety: single-threaded ARP probe path; DAD_WATCH is armed here and cleared after the loop.
@@ -1240,6 +1242,33 @@ pub fn link_poll() -> Option<net_route::LinkEvent> {
         ),
     }
     Some(ev)
+}
+
+/// Boot only, before the first `link_poll`: wait up to `ms` for a link and
+/// start the link monitor from what was found (no event).  For a fixed
+/// address, whose conflict probe needs the wire; DHCP does not wait
+/// (`netcfg::boot_bring_up`).
+pub fn boot_wait_link(ms: u64) -> bool {
+    let t0 = now_ms();
+    loop {
+        let Some(net) = net_state() else {
+            return false;
+        };
+        if net.link.is_up() {
+            return true;
+        }
+        if net.device.poll_link() {
+            net.link = net_route::LinkMonitor::new(true);
+            return true;
+        }
+        let t = now_ms();
+        if t.saturating_sub(t0) >= ms {
+            return false;
+        }
+        while now_ms() == t {
+            core::hint::spin_loop();
+        }
+    }
 }
 
 pub fn link_is_up() -> bool {

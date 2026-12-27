@@ -31441,6 +31441,38 @@ mod agent_scenarios_tests {
 mod console_predicates_tests {
     use super::kernel_console_predicates::*;
 
+    #[test]
+    fn only_listed_commands_run_before_the_boot_restore() {
+        for line in ["ls /rec", "  HELP", "hdmi status", "reboot"] {
+            assert!(!may_need_model(line.as_bytes()), "{line}");
+        }
+        for line in [
+            "llm status",
+            "what is wifi",
+            "app run x",
+            "python",
+            "lsx",
+            "",
+        ] {
+            assert!(may_need_model(line.as_bytes()), "{line}");
+        }
+    }
+
+    /// 2026-12-27: the restore runs after the prompt, so every way to a model
+    /// must finish it first, and the integrity gate stays the last step.
+    #[test]
+    fn the_boot_restore_is_finished_before_a_model_is_used() {
+        let cli = include_str!("../src/kernel/cli.rs");
+        let head = |f: &str| {
+            let at = cli.find(f).expect(f);
+            cli[at..].chars().take(600).collect::<String>()
+        };
+        assert!(head("\nfn execute_command(").contains("may_need_model(cmd)"));
+        assert!(head("\nfn handle_console_chat(").contains("boot_restore_settle(uart);"));
+        assert!(cli.contains("5 => boot_resident_pack_gate(uart),"));
+        assert!(cli.contains("(1..5).contains(&step)"));
+    }
+
     // ── ASCII helpers — quick sanity ────────────────────────────────────
 
     #[test]

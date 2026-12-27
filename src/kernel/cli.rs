@@ -8357,7 +8357,7 @@ fn boot_resident_pack_gate(uart: &mut drivers::uart::Uart) {
         .wrapping_sub(t0)
         .saturating_mul(1000)
         / freq;
-    uart.write_line(&alloc::format!(
+    kernel::console_log::status_note(&alloc::format!(
         "nexusai: llm integrity: primary {}, planner {} ({ms} ms)",
         resident_pack_check_label(primary),
         resident_pack_check_label(planner)
@@ -8367,6 +8367,8 @@ fn boot_resident_pack_gate(uart: &mut drivers::uart::Uart) {
             continue;
         };
         resident_pack_audit(got, false);
+        // Off the prompt line first.
+        uart.write_line("");
         uart.write_line(&alloc::format!(
             "nexusai: llm integrity: {name} weights changed in RAM after a clean load -- reloading from SD (run 'llm verify disk' on the next occurrence BEFORE any reload to locate the damage)"
         ));
@@ -22802,7 +22804,7 @@ fn synth_cold_prefill_blocked() -> bool {
 /// system prompt and skills head, and the per-request tail (routed tools,
 /// skills guidance, the user text) tokenizes as cache lookups.  Exact (cache
 /// hits equal recomputing) and a few ms; nothing is persisted or sent anywhere.
-fn pretokenize_boot(uart: &mut drivers::uart::Uart) {
+fn pretokenize_boot() -> alloc::string::String {
     let mut texts: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
     for name in kernel::agent_registry::skill_names() {
         if let Some(md) = kernel::agent_registry::skill_markdown(&name) {
@@ -22868,14 +22870,94 @@ fn pretokenize_boot(uart: &mut drivers::uart::Uart) {
     // ids; those were adopted, not BPE-tokenized (see
     // `llm_engine::adopted_prefix_id_count`).
     let adopted = kernel::llm_engine::adopted_prefix_id_count();
-    uart.write_line(&alloc::format!(
+    alloc::format!(
         "nexusai: pre-tokenized {primed} texts (skills, tools, system prompts) and {prefix_tokens} fixed prefix tokens in {ms} ms ({adopted} prefixes adopted from stored token ids)"
-    ));
+    )
 }
 
-fn prewarm_synth_boot(uart: &mut drivers::uart::Uart) {
-    prewarm_synth_kv_mode(uart, true, true);
-    prewarm_synth_kv_mode(uart, false, true);
+/// Next step of the deferred boot restore (2026-12-27); 0 = nothing left.
+static BOOT_RESTORE_NEXT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Quiet time at the prompt before a restore step starts. A step cannot be
+/// interrupted (the longest, the GUI prefix, took 1.9 s on the 5 Plus);
+/// keys typed meanwhile wait in the UART and are read after it.
+const BOOT_RESTORE_IDLE_MS: u64 = 1000;
+
+fn boot_restore_pending() -> bool {
+    BOOT_RESTORE_NEXT.load(core::sync::atomic::Ordering::Acquire) != 0
+}
+
+/// Run one step of the deferred boot restore. The step is taken off the list
+/// before it runs, so a nested call never repeats it. Progress goes to the
+/// log; only a damaged model pack still prints on the console.
+fn boot_restore_step(uart: &mut drivers::uart::Uart) {
+    use core::sync::atomic::Ordering;
+    let step = BOOT_RESTORE_NEXT.load(Ordering::Acquire);
+    let next = if (1..5).contains(&step) { step + 1 } else { 0 };
+    BOOT_RESTORE_NEXT.store(next, Ordering::Release);
+    match step {
+        1 => boot_restore_plan_prefix(uart),
+        // Synthesis system-prompt prefixes (2026-10-29).
+        2 => prewarm_synth_kv_mode(uart, true, true),
+        3 => prewarm_synth_kv_mode(uart, false, true),
+        // The fixed texts (skills, tools, system prompts), so no request
+        // re-encodes them.
+        4 => kernel::console_log::status_note(&pretokenize_boot()),
+        // Resident-pack integrity gate (2026-11-16): LAST, after every step
+        // that touches model memory, so damage from any of them is caught
+        // before the first question is answered.
+        5 => boot_resident_pack_gate(uart),
+        _ => {}
+    }
+}
+
+fn boot_restore_plan_prefix(uart: &mut drivers::uart::Uart) {
+    use crate::drivers::uart as u;
+    if !kernel::llm_engine::planner_model_loaded() && !kernel::llm_engine::is_loaded() {
+        return;
+    }
+    // Its prefill heartbeat would land on the prompt: drop it, unless
+    // somebody else's capture owns the one intercept buffer.
+    let own = !u::is_intercept_active();
+    if own {
+        u::intercept_begin();
+    }
+    prewarm_plan_kv_boot(crate::arch::aarch64::counter_value(), uart);
+    if own {
+        let _ = u::intercept_end();
+    }
+    // Without a snapshot the warm is deferred and nothing is latched: no
+    // bogus "0 tok cached" line (2026-10-19).
+    if agent_plan_prefix_warmed() {
+        let (reused, computed) = kernel::llm_engine::last_prefill_stats();
+        kernel::console_log::status_note(&alloc::format!(
+            "nexusai: llm plan-prefix warm ({} tok cached)",
+            reused + computed
+        ));
+    }
+}
+
+/// Idle prompt: one restore step, when nobody is typing.
+fn boot_restore_tick(uart: &mut drivers::uart::Uart, state: &CliState) {
+    if !boot_restore_pending() || !console_idle_state(state) {
+        return;
+    }
+    let freq = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let window = freq.saturating_mul(BOOT_RESTORE_IDLE_MS) / 1000;
+    if kernel::screensaver::recently_active(crate::arch::aarch64::counter_value(), window) {
+        return;
+    }
+    let _busy = CliBusyGuard::enter();
+    boot_restore_step(uart);
+}
+
+/// Finish the restore now: called before anything that may reach a model,
+/// which would otherwise pay a cold prefill of minutes or answer from
+/// weights the integrity gate has not checked.
+fn boot_restore_settle(uart: &mut drivers::uart::Uart) {
+    while boot_restore_pending() {
+        boot_restore_step(uart);
+    }
 }
 
 /// The synthesis prompt `agent synth warm` / the boot warm / the host-seed
@@ -23282,10 +23364,9 @@ fn prewarm_synth_kv_mode(uart: &mut drivers::uart::Uart, gui: bool, boot: bool) 
                 .wrapping_sub(t0)
                 .saturating_mul(1000)
                 / freq;
-            // Visible on purpose (one line per arm): this is the cost the baked
-            // bin replaces a 26-minute warmup with.
+            // Log only since 2026-12-27: it runs at the idle prompt now.
             let (src, read_ms, parse_ms) = kernel::llm_engine::last_restore_breakdown();
-            uart.write_line(&alloc::format!(
+            kernel::console_log::status_note(&alloc::format!(
                 "nexusai: synth prefix restored to RAM ({} arm, {} ms [{src}: read {read_ms} ms, parse {parse_ms} ms], no forward pass)",
                 if gui { "gui" } else { "plain" },
                 ms
@@ -27730,6 +27811,8 @@ fn console_plan_dag_candidate(prompt: &[u8]) -> bool {
 /// Handle one conversational turn. See the section header above for the
 /// ordered branch list and the rules that govern it.
 fn handle_console_chat(prompt: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    // `help me ...` starts like a command that needs no model.
+    boot_restore_settle(uart);
     if never_chat(prompt) {
         uart.write_line(never_chat_refusal(prompt));
         return;
@@ -54865,7 +54948,7 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         } else if action == b"tokens" {
             // Re-run the boot pre-tokenization (skills, tools, system prompts,
             // fixed prefixes) - e.g. after editing skills / tools / prompts.
-            pretokenize_boot(uart);
+            uart.write_line(&pretokenize_boot());
         } else if action == b"customize" {
             match trim_spaces(arg) {
                 b"on" => GUI_CUSTOMIZE_FIRST.store(true, AtomicOrdering::Relaxed),
@@ -77712,6 +77795,9 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
         return;
     }
     let _private = private_line(cmd);
+    if kernel::console_predicates::may_need_model(cmd) {
+        boot_restore_settle(uart);
+    }
     // Who typed this line?  Read BEFORE any handler enters its own
     // agent-origin scope (chat turns and skill runs do, for what they
     // execute); an agent-origin re-entry clears it for the rest of the turn.
@@ -78738,36 +78824,12 @@ pub fn init() {
         // (default OFF since 2026-10-03, two freeze-class incidents; with
         // no snapshot and the knob off the warm defers to the first plan
         // turn — warm-on-open, `agent plan-prewarm-open`, default ON).
-        if kernel::llm_engine::planner_model_loaded() || kernel::llm_engine::is_loaded() {
-            kernel::console_log::status_note(
-                "nexusai: llm plan-prefix warmup starting (one-time per boot)...",
-            );
-            prewarm_plan_kv_boot(crate::arch::aarch64::counter_value(), &mut uart);
-            // The deferred-cold-warm path (no snapshot, knob off) returns
-            // without latching the prefix warm — don't print a bogus
-            // "0 tok cached" stats line for it (2026-10-19).
-            if agent_plan_prefix_warmed() {
-                let (reused, computed) = kernel::llm_engine::last_prefill_stats();
-                let mut line = alloc::string::String::new();
-                let _ = write!(
-                    line,
-                    "nexusai: llm plan-prefix warm ({} tok cached)",
-                    reused + computed
-                );
-                kernel::console_log::status_note(&line);
-            }
-        }
-        // Synthesis system-prompt prefix (2026-10-29): restore, or pre-pay
-        // the cold prefill once, so the first script request skips it.
-        prewarm_synth_boot(&mut uart);
-        // Pre-tokenize the fixed texts (skills, tools, system prompts) and seed
-        // the prefix-token cache so no request re-encodes them.
-        pretokenize_boot(&mut uart);
-        // Resident-pack integrity gate (2026-11-16): LAST, after every boot
-        // step that touches model memory (planner load + staging, plan /
-        // synth KV restores, pre-tokenize), so damage from any of them is
-        // caught before the operator's first question.
-        boot_resident_pack_gate(&mut uart);
+        //
+        // 2026-12-27 (owner): this, the synthesis prefixes, the
+        // pre-tokenizing and the integrity check (about 3 s) no longer hold
+        // the prompt back - `boot_restore_tick` runs them at the idle prompt,
+        // `boot_restore_settle` before the first line that may need a model.
+        BOOT_RESTORE_NEXT.store(1, core::sync::atomic::Ordering::Release);
     }
     CLI.with_mut(|state| {
         if !state.banner_printed {
@@ -79624,7 +79686,11 @@ fn poll_primary() {
 
     CLI.with_mut(|state| {
         // Requested worker-pool check, when nobody is typing (2026-12-20).
-        pool_parity_tick(state);
+        // The deferred boot restore comes first (2026-12-27).
+        boot_restore_tick(&mut uart, state);
+        if !boot_restore_pending() {
+            pool_parity_tick(state);
+        }
         #[allow(unused_mut)]
         let mut private = false;
         // Device management (2026-12-13): a delivered profile is picked up

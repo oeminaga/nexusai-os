@@ -1492,9 +1492,8 @@ impl Rtl8125Ports {
     }
 }
 
-/// Open both ports and return them as one NIC (`Rtl8125Ports`). Waits up to
-/// 3 s for a link on either; the first port with one is active, else the
-/// left one. Nothing is halted any more (2026-12-17): a later link on either
+/// Open both ports and return them as one NIC (`Rtl8125Ports`). Does not
+/// wait for a link; the first port that has one is active, else the left. Nothing is halted any more (2026-12-17): a later link on either
 /// port is taken by the failover in `Rtl8125Ports::sample_link`.
 /// `probe_report` / `net status` say what was found.
 pub fn probe() -> Option<Rtl8125Ports> {
@@ -1519,22 +1518,11 @@ pub fn probe() -> Option<Rtl8125Ports> {
     let link = |ports: &mut [Option<Rtl8125Net>; 2], i: usize| {
         ports[i].as_mut().is_some_and(Rtl8125Net::poll_link)
     };
-    let f = crate::arch::aarch64::counter_frequency_hz();
-    let t0 = crate::arch::aarch64::counter_value();
-    let mut pick: Option<usize> = None; // 0 = left, 1 = right
-    if ports.iter().any(Option::is_some) {
-        while crate::arch::aarch64::counter_value().wrapping_sub(t0) < 3 * f {
-            if link(&mut ports, 0) {
-                pick = Some(0);
-                break;
-            }
-            if link(&mut ports, 1) {
-                pick = Some(1);
-                break;
-            }
-            delay_us(1000);
-        }
-    }
+    // One look, no wait (2026-12-27: this spun 3 s at every boot without a
+    // cable). A link that is still negotiating is taken by the failover and
+    // the link monitor, which start DHCP (`netcfg::poll`).
+    // 0 = left, 1 = right.
+    let pick = (0..2).find(|&i| link(&mut ports, i));
     rep.ports[0].2 = link(&mut ports, 0);
     rep.ports[1].2 = link(&mut ports, 1);
     // The reason names the port that was actually taken: with no link the
@@ -1543,10 +1531,10 @@ pub fn probe() -> Option<Rtl8125Ports> {
     rep.why = match (pick, ports.iter().position(Option::is_some)) {
         (Some(_), _) => "link up",
         (None, Some(0)) => {
-            "no link within 3 s: eth-left (first started port), the first port with link takes over"
+            "no link yet: eth-left (first started port), the first port with link takes over"
         }
         (None, Some(_)) => {
-            "no link within 3 s: eth-right (eth-left did not start), takes over when it links"
+            "no link yet: eth-right (eth-left did not start), takes over when it links"
         }
         (None, None) => "no port started",
     };

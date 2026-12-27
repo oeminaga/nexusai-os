@@ -5378,7 +5378,11 @@ pub extern "C" fn kmain() -> ! {
     {
         // Capture one HDMI-RX frame -> RGA scale/convert -> panel. Full-RK3588
         // only (no HDMI-in on RK3588S/5B), so this is BOOT-UNVERIFIED there.
-        if drivers::video_source::hdmi_rx_show_frame() {
+        if drivers::hdmi_rx_rk3588::boot_source_absent() {
+            kernel::console_log::status_note(
+                "video: no HDMI source (+5 V absent) - preview skipped, the receiver starts at the prompt",
+            );
+        } else if drivers::video_source::hdmi_rx_show_frame() {
             uart.write_line("video: HDMI-RX frame shown via RGA");
         } else {
             uart.write_line("video: no HDMI input / capture failed");
@@ -5395,6 +5399,7 @@ pub extern "C" fn kmain() -> ! {
     // IPv4 policy (DHCP, persisted static config, QEMU-only SLiRP fallback)
     // lives in kernel::netcfg; until 2026-09 this block adopted 10.0.2.15 on
     // every board whose DHCP was slow (gap review networking-13).
+    let net_t0 = arch::aarch64::counter_value();
     // RK3588 + net-gmac-rk3588 (Orange Pi 5B): the onboard GMAC1 + RTL8211F is
     // the NIC (clocks/pinmux/GRF/PHY-reset were programmed by
     // cru_rk3588::enable_all_peripherals → enable_gmac1, which is a hard
@@ -5430,8 +5435,16 @@ pub extern "C" fn kmain() -> ! {
     // DHCP timing/lease is a separate, much flakier signal than "the driver
     // itself came up").
     kernel::ota_probation::report(kernel::ota_health::Criterion::NET_DRIVER_UP, net_up);
+    let net_t1 = arch::aarch64::counter_value();
     if net_up {
         let net_ip = kernel::netcfg::boot_bring_up();
+        // Where the silent part of the boot goes (2026-12-27).
+        let per_ms = (arch::aarch64::counter_frequency_hz() / 1000).max(1);
+        kernel::console_log::status_note(&alloc::format!(
+            "nexusai: boot: network drivers {} ms, address {} ms",
+            net_t1.wrapping_sub(net_t0) / per_ms,
+            arch::aarch64::counter_value().wrapping_sub(net_t1) / per_ms
+        ));
         kernel::cli::emit_background_line("nexusai: net::init OK, priming ARP");
         // Default-allow the cloud LLM provider hostnames in NetPolicy at boot
         // so a fresh deployment can reach the configured endpoint without

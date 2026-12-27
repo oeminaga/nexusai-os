@@ -22,6 +22,11 @@ const BOOT_DHCP_TIMEOUT_LOOPS: u32 = 2_000_000;
 /// address until the operator retyped it (board 2026-11-21).
 const BUILD_DEFAULT_STATIC: Option<&str> = option_env!("NEXUSAI_NET_STATIC_DEFAULT");
 
+/// A fixed address waits this long at boot for a link, so its conflict
+/// probe is heard (autonegotiation takes 2-3 s).  Until 2026-12-27 the
+/// RTL8125B probe made every boot wait, cable or not.
+const BOOT_STATIC_LINK_WAIT_MS: u64 = 3_000;
+
 /// Link-local candidates tried before giving up (RFC 3927 §2.2.1 allows
 /// ten; each costs one ~1 s ARP probe at boot).
 #[cfg(feature = "soc-rk3588")]
@@ -132,6 +137,7 @@ pub fn boot_bring_up() -> [u8; 4] {
         None => (build_default_static(), ConfigSource::BuildDefault),
     };
     if let Some(cfg) = cfg {
+        let _ = net::boot_wait_link(BOOT_STATIC_LINK_WAIT_MS);
         match apply_static(&cfg, src) {
             Ok(()) => return cfg.addr,
             Err(why) => {
@@ -142,6 +148,14 @@ pub fn boot_bring_up() -> [u8; 4] {
                 crate::kernel::cli::emit_background_line(&line);
             }
         }
+    }
+    // No link (yet): three DISCOVER rounds into a dead wire only hold the
+    // boot up (2026-12-27).  `poll` starts DHCP as soon as the link is up.
+    if !net::link_is_up() {
+        crate::kernel::console_log::status_note(
+            "nexusai: no network link yet - DHCP starts when it comes up",
+        );
+        return no_lease_fallback();
     }
     if let Some(lease) = dhcp::acquire_and_bind(BOOT_DHCP_TIMEOUT_LOOPS) {
         return lease.ip;

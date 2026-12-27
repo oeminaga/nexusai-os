@@ -3814,6 +3814,26 @@ pub fn source_5v_now() -> Option<bool> {
     Some(read_pin(GpioPin::new(g.bank, g.pin)) == g.physical(true))
 }
 
+/// Boot only (2026-12-27, owner: "it should move fast"): the board has a
+/// +5 V detect pad and it says no source is plugged in. Then the boot
+/// preview is skipped: a full `init` (EDID + HPD window, PHY, 300 ms lock
+/// wait) can only end in NO LOCK. The hotplug poller arms the receiver at
+/// the idle prompt (`arm_once`), so a later plug-in is still found, as is a
+/// source this pad misses. Muxes the pads first: `configure_pins` has not
+/// run yet. BOARD-UNVERIFIED.
+#[cfg(target_os = "none")]
+pub fn boot_source_absent() -> bool {
+    let Some(rx) = crate::boards::current().hdmi_rx else {
+        return false;
+    };
+    let _ = crate::drivers::cru_rk3588::apply_pads(rx.pads);
+    HdmiRx::source_5v() == Some(false)
+}
+#[cfg(not(target_os = "none"))]
+pub fn boot_source_absent() -> bool {
+    false
+}
+
 /// The poller's debounced +5 V edge (review 2026-12-17): POWERPROVIDED
 /// follows it between inits, as mainline's 5 V IRQ -> plug-in / plug-out
 /// does (snps_hdmirx.c:2209, 2217-2235, 664). Before, only `init` and the

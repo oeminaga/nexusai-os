@@ -482,6 +482,37 @@ pub fn trim_spaces(input: &[u8]) -> &[u8] {
     &input[start..end]
 }
 
+/// Commands that never reach a language model. Only these may run before the
+/// deferred boot restore is finished (2026-12-27); any other line waits for
+/// it, so a new command is safe without an entry here.
+const MODEL_FREE_COMMANDS: &[&[u8]] = &[
+    b"cat",
+    b"clear",
+    b"date",
+    b"df",
+    b"free",
+    b"hdmi",
+    b"help",
+    b"htop",
+    b"ifconfig",
+    b"log",
+    b"ls",
+    b"net",
+    b"ps",
+    b"reboot",
+    b"stat",
+    b"status",
+    b"uptime",
+];
+
+/// May this typed line reach a model? True when in doubt.
+pub fn may_need_model(line: &[u8]) -> bool {
+    let (word, _) = split_once_space(trim_spaces(line));
+    !MODEL_FREE_COMMANDS
+        .iter()
+        .any(|c| equals_ascii_case(word, c))
+}
+
 /// Split on the first ASCII space.  Returns `(head, trim_spaces(tail))`
 /// so chained `split_once_space` calls behave intuitively on
 /// multi-space inputs.  No-space input → `(input, &[])`.

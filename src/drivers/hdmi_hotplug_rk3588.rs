@@ -249,7 +249,11 @@ pub fn reclaim_state() -> (u8, bool, u32) {
 /// Plug-detect is low: ask the EDID whether a monitor is there at all
 /// (`hdmi_hpd_level::no_monitor`), at the period of
 /// `absent_check_period_s`.  DDC only, the picture is untouched.
-fn check_monitor_absent(uart: &mut Uart, now: u64) {
+///
+/// 2026-12-27 (owner: "move to logging"): the change is a status note - the
+/// console log, the console too with `console notices on` - because it runs
+/// from the idle tick and landed in the line being typed.
+fn check_monitor_absent(now: u64) {
     use crate::drivers::hdmi_hpd_level::{absent_check_period_s, no_monitor, RECLAIM_NO_MONITOR};
     if COMMITTED_W.load(Ordering::Acquire) == 0 {
         return;
@@ -269,7 +273,7 @@ fn check_monitor_absent(uart: &mut Uart, now: u64) {
     if absent != was {
         reclaim_reason(RECLAIM_NO_MONITOR, absent);
         if RECLAIM.load(Ordering::Acquire) {
-            uart.write_line(if absent {
+            crate::kernel::console_log::status_note(if absent {
                 "nexusai: hdmi: no monitor answers - the screen picture is no longer read from memory (hdmi reclaim off keeps it)"
             } else {
                 "nexusai: hdmi: a monitor answers - the screen picture is read again"
@@ -393,7 +397,7 @@ pub fn poll(uart: &mut Uart) {
     if level_u8 == stable {
         CAND_COUNT.store(0, Ordering::Relaxed);
         if !level {
-            check_monitor_absent(uart, now);
+            check_monitor_absent(now);
         } else if RECLAIM_WHY.load(Ordering::Acquire)
             & crate::drivers::hdmi_hpd_level::RECLAIM_NO_MONITOR
             != 0
