@@ -52,7 +52,7 @@ class Service:
     def register_key(self):
         keys = pathlib.Path(os.environ["NEXUSAI_MDM_TEST_PROFILES"]).parent
         ed25519 = subprocess.run(
-            [sys.executable, str(E2E.parent / "sign_config.py"), "pubkey-hex", "--key", str(keys / "mgmt.pem")],
+            [sys.executable, str(E2E.parent / "sign_config.py"), "pubkey-hex", "--key", str(keys / "mgmt.pem")],  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host test tool; argument list, no shell
             check=True, capture_output=True, text=True).stdout.strip()
         shutil.copy(keys / "mgmt-pq.pub", self.common.OUT / "to-service" / "mgmt-pq.pub")
         said = self.common.certsvc_cli("mdm-key", "register", self.tenant, ed25519, "/e2e/mgmt-pq.pub")
