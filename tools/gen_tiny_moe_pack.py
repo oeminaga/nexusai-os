@@ -32,7 +32,7 @@ EXPERTS, EXPERT_USED, EXPERT_HIDDEN = 8, 2, 96
 VOCAB, SEQ_LEN = 128, 64
 
 
-def build(seq_len: int = SEQ_LEN) -> bytes:
+def build(seq_len: int = SEQ_LEN, family: str = "olmoe-tiny-test-q4") -> bytes:
     rng = np.random.default_rng(SEED)
 
     def rnd(*shape):
@@ -97,7 +97,7 @@ def build(seq_len: int = SEQ_LEN) -> bytes:
         max_piece_len=8,
         arch="olmoe",
         tie_embeds_override="auto",
-        family="olmoe-tiny-test-q4",
+        family=family,
         bpe_merges=[],
     )
 
@@ -111,8 +111,13 @@ def main() -> int:
         default=SEQ_LEN,
         help=f"context length in tokens (default {SEQ_LEN}; test-edit-ai needs room for a real prompt)",
     )
+    ap.add_argument(
+        "--family",
+        default="olmoe-tiny-test-q4",
+        help="family name in the pack header (test-edit-ai tells two packs apart by it)",
+    )
     args = ap.parse_args()
-    pack = build(args.seq_len)
+    pack = build(args.seq_len, args.family)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(pack)
     print(f"wrote {args.out} ({len(pack)} bytes, seed={SEED})")

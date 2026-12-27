@@ -6154,6 +6154,7 @@ test-llm-moe: ## QEMU: MoE (OLMoE arch, pack v4) load + greedy decode determinis
 		$(PYTHON) tools/qemu_harness/run_scenario.py llm_moe --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/llm-moe-serial.log
 
 EDIT_AI_PACK := $(STATE_DIR)/tiny-olmoe-ctx2k.nxllm
+EDIT_AI_CODER_PACK := $(STATE_DIR)/tiny-coder-ctx2k.nxllm
 EDIT_AI_DISK := $(STATE_DIR)/tiny-olmoe-ctx2k-disk.img
 
 .PHONY: test-edit-ai
@@ -6169,6 +6170,8 @@ test-edit-ai: ## QEMU: editor Ask-AI panel (^T) request/review/accept/undo/inter
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/gen_tiny_moe_pack.py --seq-len 2048 --out $(EDIT_AI_PACK)
+	# Second pack for the coder slot (2026-12-27): .py files must pick it.
+	@$(PYTHON) tools/gen_tiny_moe_pack.py --seq-len 2048 --family tiny-coder-test --out $(EDIT_AI_CODER_PACK)
 	@mkdir -p $(MOE_BOOT_ROOT)
 	@rm -f $(EDIT_AI_DISK)
 	@$(PYTHON) tools/stage_nexusai_fs_image.py \
@@ -6177,6 +6180,7 @@ test-edit-ai: ## QEMU: editor Ask-AI panel (^T) request/review/accept/undo/inter
 		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
 		--source-dir $(MOE_BOOT_ROOT) --guest-dir / >/dev/null
 	@$(PYTHON) tools/append_pack_to_image.py --image $(EDIT_AI_DISK) --pack $(EDIT_AI_PACK) --start-lba 65535
+	@$(PYTHON) tools/append_pack_to_image.py --image $(EDIT_AI_DISK) --pack $(EDIT_AI_CODER_PACK) --start-lba 98304
 	@NEXUSAI_LLM_MOE_DISK=$(EDIT_AI_DISK) \
 		$(PYTHON) tools/qemu_harness/run_scenario.py edit_ai --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/edit-ai-serial.log
 

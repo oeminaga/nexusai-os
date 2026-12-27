@@ -10112,6 +10112,7 @@ const EDIT_AI_HELP_LINES: &[&str] = &[
     "   /explain [question]  explain the marked lines (or the code around",
     "                        the cursor); changes nothing",
     "   /model               switch between auto, local and remote model",
+    "                        (auto: Python files use the coder model if loaded)",
     "",
     " Esc or ^C interrupts a reply. Up on an empty prompt recalls the last",
     " request. A small on-device model handles short pieces of code best.",
@@ -10119,11 +10120,22 @@ const EDIT_AI_HELP_LINES: &[&str] = &[
     " Press any key to return.",
 ];
 
-/// Which model the panel asks. `Auto` follows `llm priority` like the chat.
+/// Which model the panel asks. `Auto` = the coder slot for a Python file when
+/// a coder is loaded, else `llm priority` like the chat.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum EditAiRoute {
     Auto,
     Local,
+    Remote,
+}
+
+/// The model one request goes to, resolved from the route.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum EditAiModel {
+    /// The model the console chat uses on this device.
+    Primary,
+    /// The parked coder slot (`llm coder`), through a `CoderGuard`.
+    Coder,
     Remote,
 }
 
@@ -10149,6 +10161,8 @@ struct EditAiJob {
     user: alloc::string::String,
     max_tokens: usize,
     remote: bool,
+    /// Run on the coder slot instead of the primary.
+    coder: bool,
     /// The operator's line, shown dimmed in the prompt box while busy.
     shown: alloc::vec::Vec<u8>,
 }
@@ -10472,9 +10486,17 @@ impl EditUi {
     /// (as `llm status` prints it), or a generic word.
     fn ai_refresh_label(&mut self) {
         let mut label = alloc::vec::Vec::new();
-        match self.ai_pick_remote() {
-            Ok(true) => label.extend_from_slice(b"remote model"),
-            Ok(false) => {
+        match self.ai_pick_model() {
+            Ok(EditAiModel::Remote) => label.extend_from_slice(b"remote model"),
+            Ok(EditAiModel::Coder) => {
+                let (len, family) = kernel::llm_engine::coder_model_family();
+                label.extend_from_slice(if len == 0 {
+                    b"coder model"
+                } else {
+                    &family[..len.min(family.len())]
+                });
+            }
+            Ok(EditAiModel::Primary) => {
                 let engine = kernel::llm_engine::status();
                 let family = &engine.family[..engine.family_len.min(engine.family.len())];
                 label.extend_from_slice(if family.is_empty() {
@@ -10494,23 +10516,32 @@ impl EditUi {
         self.ai_label = label;
     }
 
-    /// Ok(true) = ask the remote model, Ok(false) = the local engine. `Auto`
-    /// follows `llm priority` exactly like the console chat; an explicit
-    /// `/model remote` still needs remote to be permitted by that policy.
-    fn ai_pick_remote(&self) -> Result<bool, &'static [u8]> {
+    /// The model a request goes to. `Auto` takes the coder slot for a Python
+    /// file (owner, 2026-12-27), also when `llm priority` puts remote first:
+    /// the file then stays on the device. It never overrides a policy that
+    /// switches local models off. Everything else follows `llm priority`
+    /// exactly like the console chat; an explicit `/model remote` still needs
+    /// remote to be permitted by that policy.
+    fn ai_pick_model(&self) -> Result<EditAiModel, &'static [u8]> {
         let remote_ok = console_remote_chat_enabled();
         let loaded = kernel::llm_engine::is_loaded();
         match self.ai_route {
-            EditAiRoute::Remote if remote_ok => Ok(true),
+            EditAiRoute::Remote if remote_ok => Ok(EditAiModel::Remote),
             EditAiRoute::Remote => Err(b"No remote model is available (see: llm remote status)"),
-            EditAiRoute::Local if loaded => Ok(false),
+            EditAiRoute::Local if loaded => Ok(EditAiModel::Primary),
             EditAiRoute::Local => Err(b"No local model is loaded (see: llm open)"),
             EditAiRoute::Auto => {
+                if kernel::editor_ai::is_python_path(&self.path)
+                    && console_local_chat_enabled()
+                    && kernel::llm_engine::coder_model_loaded()
+                {
+                    return Ok(EditAiModel::Coder);
+                }
                 let local_ok = loaded && console_local_chat_enabled();
                 if remote_ok && (console_remote_first() || !local_ok) {
-                    Ok(true)
+                    Ok(EditAiModel::Remote)
                 } else if local_ok {
-                    Ok(false)
+                    Ok(EditAiModel::Primary)
                 } else {
                     Err(b"No model available: load one (llm open) or set up llm remote")
                 }
@@ -10571,9 +10602,11 @@ impl EditUi {
         buf: &kernel::editor::EditorBuffer,
         command: kernel::editor_ai::Command<'_>,
         shown: &[u8],
-        remote: bool,
+        model: EditAiModel,
     ) -> Result<EditAiJob, alloc::vec::Vec<u8>> {
         use kernel::editor_ai::{self as ai, Command};
+        let remote = model == EditAiModel::Remote;
+        let coder = model == EditAiModel::Coder;
         let n = buf.line_count();
         let marked = self.mark_range(buf);
         let whole_indent = alloc::vec::Vec::new;
@@ -10633,8 +10666,11 @@ impl EditUi {
         } else {
             // The loaded model's own window, which can be smaller than the
             // runtime's `llm context` ceiling.
-            let ctx = (kernel::llm_engine::status().seq_len as usize)
-                .min(kernel::llm_runtime::max_context_tokens() as usize);
+            let window = {
+                let _coder = coder.then(kernel::llm_engine::CoderGuard::enter);
+                kernel::llm_engine::status().seq_len as usize
+            };
+            let ctx = window.min(kernel::llm_runtime::max_context_tokens() as usize);
             let max_tokens = (ctx / 3).clamp(16, 512);
             (
                 ctx.saturating_sub(max_tokens + 64) * 3,
@@ -10716,6 +10752,7 @@ impl EditUi {
             user,
             max_tokens,
             remote,
+            coder,
             shown: shown.to_vec(),
         })
     }
@@ -10785,6 +10822,10 @@ impl EditUi {
                 msg
             })
         } else {
+            // Held for the prompt template AND the decode, dropped with this
+            // block: the review that follows, and every other console path,
+            // sees the primary again.
+            let _coder = job.coder.then(kernel::llm_engine::CoderGuard::enter);
             let prompt = kernel::llm_engine::format_chat_prompt(&job.system, &job.user);
             // The chat path arms a sentence cap for some turns and disarms
             // it after; make sure none is left to cut code short.
@@ -11028,7 +11069,7 @@ impl EditUi {
                         EditAiRoute::Remote => EditAiRoute::Auto,
                     };
                     self.ai_refresh_label();
-                    note = Some(match self.ai_pick_remote() {
+                    note = Some(match self.ai_pick_model() {
                         Ok(_) => {
                             let mut msg = b"Model: ".to_vec();
                             msg.extend_from_slice(&self.ai_label);
@@ -11049,21 +11090,21 @@ impl EditUi {
                 Command::Ask(_) | Command::Fix(_) | Command::File(_) | Command::Explain(_) => {}
             }
 
-            let remote = match self.ai_pick_remote() {
-                Ok(remote) => remote,
+            let model = match self.ai_pick_model() {
+                Ok(model) => model,
                 Err(why) => {
                     note = Some(why.to_vec());
                     continue;
                 }
             };
-            let job = match self.ai_plan(buf, command, &input, remote) {
+            let job = match self.ai_plan(buf, command, &input, model) {
                 Ok(job) => job,
                 Err(why) => {
                     note = Some(why);
                     continue;
                 }
             };
-            if remote && !self.ai_confirm_remote(uart, &job.shown) {
+            if job.remote && !self.ai_confirm_remote(uart, &job.shown) {
                 note = Some(b"Not sent".to_vec());
                 continue;
             }
@@ -11239,7 +11280,7 @@ fn handle_edit_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut 
 
     let mut buf = kernel::editor::EditorBuffer::from_bytes(&raw);
     drop(raw);
-    if path.len() > 3 && path.as_bytes()[path.len() - 3..].eq_ignore_ascii_case(b".py") {
+    if kernel::editor_ai::is_python_path(&path) {
         // MicroPython sources: PEP 8 soft tabs + ':' block indent.
         buf.tab_spaces = 4;
     }

@@ -58,6 +58,13 @@ fn trim(text: &[u8]) -> &[u8] {
     &text[start..end]
 }
 
+/// True for a `<name>.py` path (any case). The panel's `auto` model choice
+/// sends such a file to the coder slot when one is loaded.
+pub fn is_python_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).as_bytes();
+    name.len() > 3 && name[name.len() - 3..].eq_ignore_ascii_case(b".py")
+}
+
 /// Classify one prompt-box line. Slash commands are ASCII-case-insensitive;
 /// anything not starting with `/` is a plain request.
 pub fn parse_command(input: &[u8]) -> Command<'_> {

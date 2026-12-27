@@ -17,6 +17,10 @@ What the model writes is noise by construction, so nothing here checks the
 generated text -- only that the request -> stream -> review -> accept / undo
 / interrupt loop holds together around a real engine decode.
 
+  4. with a second pack in the coder slot (`llm coder open`) the panel names
+     the coder for a `.py` file and the primary for any other file, a request
+     on the `.py` file runs, and the primary is the live model again after it.
+
 The disk image path comes from NEXUSAI_LLM_MOE_DISK (see `test-edit-ai`).
 """
 import os
@@ -26,6 +30,8 @@ from harness import QemuConsole, qemu_virt_argv
 
 DISK_ENV = "NEXUSAI_LLM_MOE_DISK"
 PACK_LBA = 65535
+CODER_LBA = 98304
+PRIMARY_FAMILY, CODER_FAMILY = "olmoe-tiny-test-q4", "tiny-coder-test"
 CTRL_C, CTRL_S, CTRL_T, CTRL_X, CTRL_Z, ESC = b"\x03", b"\x13", b"\x14", b"\x18", b"\x1a", b"\x1b"
 
 
@@ -98,3 +104,44 @@ def run(kernel, log, cpu_args):
         assert len([ln for ln in body if not ln.startswith("root@")]) == 1, (
             f"the accepted change survived the undo:\n{out}"
         )
+
+        # 4: Python files go to the coder slot, everything else does not.
+        out = ""
+        for _ in range(18):
+            out = con.run(f"llm coder open disk-blob:{CODER_LBA}", timeout=180)
+            if CODER_FAMILY in con.run("llm coder status", timeout=60):
+                break
+            time.sleep(10)
+        else:
+            raise AssertionError(f"coder pack never loaded:\n{out}")
+
+        con.send_line("edit /var/ai.py")
+        con.expect(r"x = 1", 60)
+        con.send_raw(CTRL_T)
+        name = con.expect(f"{CODER_FAMILY}|{PRIMARY_FAMILY}", 30).group(0)
+        assert name == CODER_FAMILY, f"a .py file asked {name}"
+        con.send_raw(b"write a loop\r")
+        con.expect(r"esc to interrupt", 120)
+        verdict = con.expect(
+            r"Proposed change|returned no code|model failed|took too long|Too much text", 900
+        )
+        assert verdict.group(0) == "Proposed change", (
+            f"no change from the coder: {verdict.group(0)!r}"
+        )
+        con.send_raw(b"n")
+        time.sleep(1)
+        con.send_raw(ESC)
+        time.sleep(1)
+        con.send_raw(CTRL_X)
+        out = con.run("llm status", timeout=60)
+        assert PRIMARY_FAMILY in out, f"the primary is not live after the request:\n{out}"
+
+        con.send_line("edit /var/ai.txt")
+        con.expect(r"New File", 60)
+        con.send_raw(CTRL_T)
+        name = con.expect(f"{CODER_FAMILY}|{PRIMARY_FAMILY}", 30).group(0)
+        assert name == PRIMARY_FAMILY, f"a .txt file asked {name}"
+        con.send_raw(ESC)
+        time.sleep(1)
+        con.send_raw(CTRL_X)
+        con.run("llm coder status", timeout=60)

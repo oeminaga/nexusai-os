@@ -52758,13 +52758,31 @@ mod syntax_tests {
 mod editor_ai_tests {
     use super::kernel_editor::{EditorBuffer, EDITOR_MAX_BYTES};
     use super::kernel_editor_ai::{
-        context_window, diff_lines, diff_stat, extract_code, fill_template, parse_command,
-        reindent, review_rows, wrap_text, Command, DiffOp, ReviewRow,
+        context_window, diff_lines, diff_stat, extract_code, fill_template, is_python_path,
+        parse_command, reindent, review_rows, wrap_text, Command, DiffOp, ReviewRow,
     };
     use alloc::vec::Vec;
 
     fn lines(text: &str) -> Vec<&[u8]> {
         text.split('\n').map(str::as_bytes).collect()
+    }
+
+    #[test]
+    fn editor_ai_recognises_python_files() {
+        for path in ["a.py", "/sandbox/app/main.py", "/X.PY"] {
+            assert!(is_python_path(path), "{path}");
+        }
+        for path in [
+            "",
+            ".py",
+            "/sandbox/.py",
+            "a.pyc",
+            "a.py/notes.txt",
+            "py",
+            "é",
+        ] {
+            assert!(!is_python_path(path), "{path}");
+        }
     }
 
     #[test]
