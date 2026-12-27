@@ -1102,6 +1102,9 @@ pub struct TxCfg {
     /// EAPOL at the firmware's own rate, as rtw89 sends it.  Default
     /// false: the fixed lowest rate (see `tx_data`, board 2026-12-19).
     pub eapol_fw_rate: bool,
+    /// Every data frame at this fixed rate, after a stall of the
+    /// firmware's rate on this link (`sta::TxWatch`, 2026-12-27).
+    pub data_fixed: Option<u16>,
 }
 
 impl TxCfg {
@@ -1112,6 +1115,7 @@ impl TxCfg {
         stbc: false,
         ampdu_density: 0,
         eapol_fw_rate: false,
+        data_fixed: None,
     };
 }
 
@@ -1187,6 +1191,33 @@ pub fn tx_data_reclaim() -> u32 {
     n
 }
 
+static mut WATCH: sta::TxWatch = sta::TxWatch::new();
+
+fn now_ms() -> u64 {
+    let f = crate::arch::aarch64::counter_frequency_hz().max(1);
+    crate::arch::aarch64::counter_value() / (f / 1000).max(1)
+}
+
+/// The chip holds a data frame at the firmware's rate and does not report
+/// it (`sta::TxWatch`).  Reads the report ring first, so a report that is
+/// only unread does not count.
+pub fn data_stalled() -> bool {
+    let Some(h) = hw() else {
+        return false;
+    };
+    if h.dma.ach0.busy == 0 {
+        return false;
+    }
+    // Safety: single-threaded station-layer path.
+    let w = unsafe { &mut *core::ptr::addr_of_mut!(WATCH) };
+    if !w.stalled(h.dma.ach0.busy, now_ms()) {
+        return false;
+    }
+    let m = Mmio(h.bar);
+    rpq_poll(&m, &mut h.dma);
+    w.stalled(h.dma.ach0.busy, now_ms())
+}
+
 /// Queue a data frame on ACH0 (BE queue; `rtw89_core_tx_update_data_info`
 /// with firmware rate adaptation and the station's lowest retry rate from
 /// `set_tx_cfg`). The frame is sent as given: protection is the station
@@ -1215,13 +1246,14 @@ pub fn tx_data(frame: &[u8], band_5g: bool, agg_num: u16) -> Result<(), TxError>
     let llc = usize::from(fwp::hdr_len_80211(frame[0], frame[1]));
     let eapol = frame[1] & 0x40 == 0
         && frame.get(llc..llc + 8) == Some(&[0xAA, 0xAA, 0x03, 0, 0, 0, 0x88, 0x8E]);
+    let fixed = tx_cfg().data_fixed.filter(|_| !eapol);
     tx(
         frame,
         false,
         band_5g,
         if qos_tid0 && !eapol { agg_num } else { 0 },
-        eapol && !tx_cfg().eapol_fw_rate,
-        None,
+        fixed.is_some() || (eapol && !tx_cfg().eapol_fw_rate),
+        fixed,
         eapol,
     )
     .map(|_| ())
@@ -1361,6 +1393,10 @@ fn tx(
         clean(e, 8);
     }
     r.busy |= 1 << slot;
+    if !mgmt {
+        // Safety: single-threaded station-layer path.
+        unsafe { &mut *core::ptr::addr_of_mut!(WATCH) }.queued(slot, !fixed, now_ms());
+    }
     r.wp = ((bd + 1) % r.len) as u16;
     m.w16(r.idx_reg, r.wp);
     {

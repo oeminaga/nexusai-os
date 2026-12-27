@@ -157,6 +157,11 @@ struct UpState {
     /// drop, and those reclaimed without any report.
     down_left: u32,
     down_reclaimed: u32,
+    /// `check_data_stall`: how often, frames still unreported after the
+    /// drop, and the registers at the last one (order as printed).
+    stalls: u32,
+    stall_left: u32,
+    stall_regs: [u32; 14],
     /// `set_chan` calls that reused the calibration of the same channel.
     cal_reused: u32,
     bacam_full: u32,
@@ -195,6 +200,9 @@ static mut UP: UpState = UpState {
     ra_rssi_raw: 0,
     down_left: 0,
     down_reclaimed: 0,
+    stalls: 0,
+    stall_left: 0,
+    stall_regs: [0; 14],
     cal_reused: 0,
     bacam_full: 0,
     tables_found: 0,
@@ -861,6 +869,7 @@ impl WifiHw for Radio {
             stbc: ra.stbc_cap,
             ampdu_density: info.peer.ht_cap.map_or(0, |h| (h.ampdu >> 2) & 0x7),
             eapol_fw_rate: keep,
+            data_fixed: None,
         });
         self.link = Some(Link {
             peer: info.peer,
@@ -922,6 +931,7 @@ impl WifiHw for Radio {
         self.ps.track.set_linked(false);
     }
     fn track(&mut self, now_ms: u64) {
+        self.check_data_stall();
         self.tick(now_ms);
     }
     /// `rtw89_ops_flush` for the management queue: wait (bounded by
@@ -1071,6 +1081,59 @@ impl Radio {
     /// The latest PPDU status (per-path RSSI, CFO), no MMIO.
     pub fn last_physts(&self) -> Option<crate::drivers::rtw8852b_fw::PhySts> {
         fwdl::last_physts()
+    }
+
+    /// Data frames at the firmware's rate that never come back
+    /// (`sta::TxWatch`, board 2026-12-27): record what the scheduler and the
+    /// channel-busy checks show, drop the frames (`pkt_drop_sta` freed them
+    /// on that board), and send data at a fixed legacy rate until the link
+    /// goes down.  A way round the fault, not its cause.  BOARD-UNVERIFIED.
+    fn check_data_stall(&mut self) {
+        use crate::drivers::rtw89_io::{Io, IoExt};
+        use crate::drivers::rtw89_reg as r;
+        let Some(rssi) = self.link.as_ref().map(|l| l.rssi_raw) else {
+            return;
+        };
+        let mut cfg = fwdl::tx_cfg();
+        if cfg.data_fixed.is_some() || self.scanning || !fwdl::data_stalled() {
+            return;
+        }
+        let regs = [
+            self.bus.r32(r::R_AX_SS_MACID_PAUSE_0),
+            self.bus.r32(r::R_AX_MACID_SLEEP_0),
+            self.bus.r32(r::R_AX_CTN_TXEN),
+            self.bus.r32(r::R_AX_CTN_DRV_TXEN),
+            self.bus.r32(r::R_AX_CCA_CFG_0),
+            self.bus.r32(r::R_AX_CCA_CONTROL),
+            self.bus.r32(r::R_AX_MUEDCA_EN),
+            self.bus.r32(r::R_AX_SCHEDULE_ERR_ISR),
+            self.bus.r32(r::R_AX_CMAC_ERR_ISR),
+            self.bus.r32(r::R_AX_DMAC_ERR_ISR),
+            self.bus.r32(r::R_AX_PTCL_ISR0),
+            self.bus.r32(r::R_AX_PTCL_TX_CTN_SEL),
+            self.bus.phy_r32(r::R_SEG0R_EDCCA_LVL_V1),
+            self.bus.phy_r32(r::R_SEG0R_PD_V1),
+        ];
+        let st = up();
+        st.stalls += 1;
+        st.stall_regs = regs;
+        if mac::pkt_drop_sta(&mut self.h2c).is_err() {
+            st.h2c_fail += 1;
+        }
+        st.stall_left = fwdl::tx_drain(DOWN_DRAIN_MS, true, false);
+        fwdl::tx_data_reclaim();
+        let rate = sta::stall_data_rate(rssi);
+        cfg.data_fixed = Some(rate);
+        fwdl::set_tx_cfg(cfg);
+        super::wifi_trace::push(
+            "radio STALL",
+            "data now at a fixed rate",
+            [
+                ("rate", u32::from(rate)),
+                ("unreported", st.stall_left),
+                ("", 0),
+            ],
+        );
     }
 
     /// `rtw89_track_work`, called on every Wi-Fi poll (`WifiHw::track`);
@@ -1489,6 +1552,37 @@ pub fn report(uart: &mut crate::drivers::uart::Uart) {
             st.cal_reused
         );
         uart.write_line(&t);
+        t.clear();
+        let _ = write!(
+            t,
+            "wifi hw: data stalls={} unreported={} fixed_rate={:?} (8 = 24 Mb/s, 4 = 6 Mb/s, None = firmware's rate)",
+            st.stalls, st.stall_left, cfg.data_fixed
+        );
+        uart.write_line(&t);
+        if st.stalls > 0 {
+            const NAMES: [&str; 14] = [
+                "macid_pause",
+                "macid_sleep",
+                "ctn_txen",
+                "ctn_drv_txen",
+                "cca_cfg",
+                "cca_ctl",
+                "muedca",
+                "sched_err",
+                "cmac_err",
+                "dmac_err",
+                "ptcl_isr",
+                "ptcl_ctn",
+                "edcca_lvl",
+                "pd",
+            ];
+            t.clear();
+            t.push_str("wifi hw: at the last stall:");
+            for (n, v) in NAMES.iter().zip(st.stall_regs) {
+                let _ = write!(t, " {n}=0x{v:08x}");
+            }
+            uart.write_line(&t);
+        }
     }
     let x = XTAL_TRIM
         .load(core::sync::atomic::Ordering::Relaxed)

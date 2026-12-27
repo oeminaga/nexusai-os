@@ -34,6 +34,18 @@ default. In both runs the first ping after the join failed at once and
 the next one answered; a ping or DNS lookup now probes again when an
 earlier lookup of the same neighbour gave up.
 
+2026-12-27: a board joined on 5 GHz (channel 44, 80 MHz) and got no
+address by DHCP. `wifi trace` and `wifi hw` showed why: the access point
+acknowledged every login frame, which the driver sends at a fixed rate, and
+the card never sent a data frame, for which its firmware picks the rate. The
+access point ended the link after 440 s without traffic. **The cause is not
+known.** The driver now works round it: when a data frame gets no report for
+500 ms it empties the queue and sends data at a fixed rate, 24 Mb/s with a
+good signal and 6 Mb/s with a weak one, until the link ends. That is slow,
+and has not been checked on a board. `wifi hw` prints `data stalls=` and,
+after a stall, the registers the driver read at that moment; send both lines
+with a report.
+
 ## Join from the console
 
 ```
@@ -138,7 +150,7 @@ Run these and keep the output:
 | `wifi status` | State, the last failure, and `last_join=` - the steps the last join completed (`scan,sae-commit,auth,assoc,m1,m2,m3,m4,up`) |
 | `wifi scan` | Whether the network is heard, and how many frames arrived on each channel |
 | `wifi survey` | The same with a long stay on each channel, for a network that is on the air and not in the list |
-| `wifi hw` | Radio bring-up, transmit and receive counters, the crystal trim |
+| `wifi hw` | Radio bring-up, transmit and receive counters, data stalls, the crystal trim |
 | `wifi phy` | Receive gain, Bluetooth-sharing bits, tracking and calibration results |
 | `wifi trace` | The last events of a join with their times |
 | `wifi txtest <network name>` | Whether the access point acknowledges this board's frames, per rate |

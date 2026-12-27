@@ -483,6 +483,56 @@ pub fn limit_one_stream(ra: &mut RaInfo) {
     ra.ss_num = 0;
 }
 
+/// Data frames handed to the chip at the firmware's own rate and not
+/// reported back yet.  Not in rtw89.  Board 2026-12-27 (5 Plus, 5 GHz
+/// 80 MHz): in every join the frames at a fixed legacy rate were
+/// acknowledged within 50 ms, while no data frame at the firmware's rate was
+/// ever reported, not even as failed; they sat in the chip for minutes, so
+/// DHCP got no answer.  Why the chip holds them is OPEN.
+pub struct TxWatch {
+    since: [u64; 64],
+    armed: u64,
+}
+
+/// A healthy frame is reported within its retries, well below 100 ms.
+pub const TX_STALL_MS: u64 = 500;
+
+impl TxWatch {
+    pub const fn new() -> Self {
+        TxWatch {
+            since: [0; 64],
+            armed: 0,
+        }
+    }
+    /// Slot `slot` now holds a new frame; `fw_rate` = watch it.
+    pub fn queued(&mut self, slot: usize, fw_rate: bool, now: u64) {
+        let bit = 1u64 << (slot & 63);
+        self.since[slot & 63] = now;
+        if fw_rate {
+            self.armed |= bit;
+        } else {
+            self.armed &= !bit;
+        }
+    }
+    /// `busy` = slots without a release report.  True when a watched one
+    /// has waited `TX_STALL_MS`.
+    pub fn stalled(&mut self, busy: u64, now: u64) -> bool {
+        self.armed &= busy;
+        (0..64)
+            .any(|i| self.armed & (1 << i) != 0 && now.saturating_sub(self.since[i]) >= TX_STALL_MS)
+    }
+}
+
+/// The fixed data rate after a stall: OFDM 24 Mb/s, a mandatory rate, and
+/// 6 Mb/s below -70 dBm (`rssi_raw` = 0.5 dB steps above -110 dBm).
+pub fn stall_data_rate(rssi_raw: u8) -> u16 {
+    if rssi_raw >= 80 {
+        HW_RATE_OFDM6 as u16 + 4
+    } else {
+        HW_RATE_OFDM6 as u16
+    }
+}
+
 /// `rtw89_phy_ra_assoc`: sta update + initial rate level from RSSI
 /// (`rssi_scaled >> RSSI_FACTOR`, factor 1) + update-all.
 pub fn ra_assoc(peer: &PeerCaps, op: &OpChan, macid: u8, rssi: u8) -> RaInfo {
@@ -802,6 +852,33 @@ impl TxRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tx_watch_sees_only_firmware_rate_frames_that_wait() {
+        let mut w = TxWatch::new();
+        w.queued(0, false, 1000); // EAPOL at a fixed rate
+        assert!(!w.stalled(0b1, 9000));
+        w.queued(1, true, 1000);
+        assert!(!w.stalled(0b11, 1000 + TX_STALL_MS - 1));
+        assert!(w.stalled(0b11, 1000 + TX_STALL_MS));
+        // Reported, then the slot is used again: its old age is gone.
+        assert!(!w.stalled(0b01, 5000));
+        w.queued(1, true, 5000);
+        assert!(!w.stalled(0b11, 5100));
+        // Reused by a fixed-rate frame between two looks.
+        w.queued(1, false, 5200);
+        assert!(!w.stalled(0b11, 9000));
+        w.queued(63, true, 6000);
+        assert!(w.stalled(1 << 63, 9000));
+    }
+
+    #[test]
+    fn stall_rate_is_legacy_and_follows_the_signal() {
+        assert_eq!(stall_data_rate(107), 8); // -56.5 dBm: 24 Mb/s
+        assert_eq!(stall_data_rate(80), 8);
+        assert_eq!(stall_data_rate(79), 4); // 6 Mb/s
+        assert_eq!(stall_data_rate(0), 4);
+    }
 
     #[test]
     fn rssi_scales_and_ewma() {
