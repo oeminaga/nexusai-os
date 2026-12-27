@@ -22906,7 +22906,11 @@ fn boot_restore_step(uart: &mut drivers::uart::Uart) {
         // Resident-pack integrity gate (2026-11-16): LAST, after every step
         // that touches model memory, so damage from any of them is caught
         // before the first question is answered.
-        5 => boot_resident_pack_gate(uart),
+        5 => {
+            boot_resident_pack_gate(uart);
+            // Only now may the engine generate, for any caller.
+            kernel::llm_engine::set_packs_unchecked(false);
+        }
         _ => {}
     }
 }
@@ -78829,6 +78833,7 @@ pub fn init() {
         // pre-tokenizing and the integrity check (about 3 s) no longer hold
         // the prompt back - `boot_restore_tick` runs them at the idle prompt,
         // `boot_restore_settle` before the first line that may need a model.
+        kernel::llm_engine::set_packs_unchecked(true);
         BOOT_RESTORE_NEXT.store(1, core::sync::atomic::Ordering::Release);
     }
     CLI.with_mut(|state| {

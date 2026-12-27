@@ -5954,7 +5954,10 @@ pub extern "C" fn kmain() -> ! {
             && !kernel::python::foreground_gui_session_active()
             && !kernel::mdm_svc::locked()
         {
-            kernel::autonomous::tick_if_due(busy_start);
+            // Not before the boot integrity check of the packs (2026-12-27).
+            if !kernel::llm_engine::packs_unchecked() {
+                kernel::autonomous::tick_if_due(busy_start);
+            }
         }
         {
             let now = arch::aarch64::counter_value();

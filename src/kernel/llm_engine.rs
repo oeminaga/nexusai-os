@@ -660,6 +660,9 @@ pub enum EngineErrorCode {
     /// The operator's line names a patient, and this is not the patient turn
     /// (`private_line`, 2026-12-24).
     NamesPatient = 15,
+    /// The boot integrity check of the resident packs has not finished
+    /// (`packs_unchecked`, 2026-12-27).
+    NotChecked = 16,
 }
 
 impl EngineErrorCode {
@@ -681,6 +684,7 @@ impl EngineErrorCode {
             Self::Cancelled => "cancelled",
             Self::PackNotResident => "pack-not-resident",
             Self::NamesPatient => "names-a-patient",
+            Self::NotChecked => "integrity-check-pending",
         }
     }
 }
@@ -24379,6 +24383,20 @@ pub fn forget_private() -> bool {
     true
 }
 
+/// Set by the console at boot until its resident-pack integrity gate is done
+/// (2026-12-27: the gate runs after the prompt).  While it is set no
+/// inference may generate a token, whoever asks: the console finishes the
+/// gate first (`cli::boot_restore_settle`), every other caller is refused.
+static PACKS_UNCHECKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_packs_unchecked(on: bool) {
+    PACKS_UNCHECKED.store(on, core::sync::atomic::Ordering::Release);
+}
+
+pub fn packs_unchecked() -> bool {
+    PACKS_UNCHECKED.load(core::sync::atomic::Ordering::Acquire)
+}
+
 /// Every local inference — console chat, plan authoring, script synthesis,
 /// gate probes, Python `_llm.chat` — passes through here, so this is where
 /// the interaction log gets its one row per call (2026-12-09, UCF LOG-007):
@@ -24403,6 +24421,11 @@ where
     // (2026-12-24).  An app that holds records runs private in any case.
     if !infer_is_private() && crate::kernel::private_line::refuse() {
         return Err(EngineErrorCode::NamesPatient);
+    }
+    // Fail closed: no answer from weights the boot gate has not checked.  A
+    // prefill alone (0 tokens, the restore steps) says nothing to anybody.
+    if max_tokens > 0 && packs_unchecked() {
+        return Err(EngineErrorCode::NotChecked);
     }
     // Memory rate (2026-12-18): decode is bound by DRAM bytes per second,
     // and an open HDMI camera keeps its capture DMA writing every frame.

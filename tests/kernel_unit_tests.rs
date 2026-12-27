@@ -31469,7 +31469,17 @@ mod console_predicates_tests {
         };
         assert!(head("\nfn execute_command(").contains("may_need_model(cmd)"));
         assert!(head("\nfn handle_console_chat(").contains("boot_restore_settle(uart);"));
-        assert!(cli.contains("5 => boot_resident_pack_gate(uart),"));
+        // The engine refuses every caller until the gate has returned.
+        let step = cli.find("        5 => {\n            boot_resident_pack_gate(uart);");
+        let clear = cli.find("set_packs_unchecked(false)").expect("cleared");
+        assert!(step.expect("last step") < clear);
+        assert_eq!(cli.matches("set_packs_unchecked(false)").count(), 1);
+        let engine = include_str!("../src/kernel/llm_engine.rs");
+        let at = engine
+            .find("\nfn infer_with_progress_control_inner<")
+            .expect("inner");
+        let body: String = engine[at..].chars().take(1500).collect();
+        assert!(body.contains("max_tokens > 0 && packs_unchecked()"));
         assert!(cli.contains("(1..5).contains(&step)"));
     }
 
