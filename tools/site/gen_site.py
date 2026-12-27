@@ -349,6 +349,7 @@ make flash BOARD=orangepi-5-plus DEV=1 MEDICAL_REMOTE=1 LAB_NO_MFA=1</code></pre
 <li>Tell us how it went, <a href="{GH}/issues/new?template=hardware-bringup.md">as a board report</a>.</li>
 </ol>
 <p><code>LAB_NO_MFA=1</code> lets any six digits pass as the sign-in code. Use that card for made-up data only, never with a real hospital server.</p>
+<p><strong>Test the SSH protection too:</strong> with two more build settings, one card also checks that the device blocks a computer that guesses logins and still lets others in. You need a second computer and about 20 more minutes. <a href="{R}docs/evidence/board/2026-12-27-lab-card.md">One lab card for both tests</a></p>
 <h3 id="send-results">Send results to an EHR</h3>
 <p>A clinician can send readings from an IEEE 11073 device to the hospital&rsquo;s EHR with <code>medical send</code>. This is experimental: off by default, not in the ready-made images, and {MED_SEND_TESTED}.</p>
 <ul>

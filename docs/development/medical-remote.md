@@ -23,7 +23,9 @@ make lab-hospital        # on the computer: prints what to type on the board
 without it otherwise, the ready-made ones too. `LAB_NO_MFA=1` lets any six
 digits pass as the sign-in code, so use that card for made-up data only.
 [The test sheet](../evidence/board/2026-12-24-medical-remote-agent-g1.md) has
-every step for the Orange Pi 5B and 5 Plus, with the expected answers.
+every step for the Orange Pi 5B and 5 Plus, with the expected answers. To test
+the SSH block on the same card, follow
+[one lab card for both tests](../evidence/board/2026-12-27-lab-card.md).
 
 ## What the hospital needs to provide
 

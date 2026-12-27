@@ -10,6 +10,9 @@ reads from it over FHIR and HL7, and the on-device agent answers questions
 about them. Never point this lab card at a real hospital server: it accepts any
 six digits as a sign-in code. Plan about an hour per board, plus the image build.
 
+To run it together with the test of the SSH block, use
+[one lab card for both](2026-12-27-lab-card.md).
+
 ## What you need
 
 - The board, a 32 GB microSD card, a 3.3 V USB serial adapter.
