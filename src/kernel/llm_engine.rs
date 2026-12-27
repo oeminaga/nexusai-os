@@ -24397,6 +24397,16 @@ pub fn packs_unchecked() -> bool {
     PACKS_UNCHECKED.load(core::sync::atomic::Ordering::Acquire)
 }
 
+/// Level 3 (2026-12-09): prompt and answer, sealed to the vendor's key.  Never
+/// called for a private inference; `answer` is `None` when the call failed.
+fn log_model_text(prompt: &str, answer: Option<&[u8]>) {
+    use crate::kernel::{interaction_svc::text, interaction_text::TextChan};
+    text(TextChan::Model, "prompt", &[prompt.as_bytes()]);
+    if let Some(answer) = answer {
+        text(TextChan::Model, "answer", &[answer]);
+    }
+}
+
 /// Every local inference — console chat, plan authoring, script synthesis,
 /// gate probes, Python `_llm.chat` — passes through here, so this is where
 /// the interaction log gets its one row per call (2026-12-09, UCF LOG-007):
@@ -24461,20 +24471,8 @@ where
         crate::kernel::crypto::crc32(prompt.as_bytes())
     };
     let error = result.err().map(EngineErrorCode::label);
-    // Level 3 (2026-12-09): prompt and answer, sealed to the vendor's key.
     if !private {
-        crate::kernel::interaction_svc::text(
-            crate::kernel::interaction_text::TextChan::Model,
-            "prompt",
-            &[prompt.as_bytes()],
-        );
-    }
-    if let (Ok(n), false) = (result, private) {
-        crate::kernel::interaction_svc::text(
-            crate::kernel::interaction_text::TextChan::Model,
-            "answer",
-            &[&out[..n.min(out.len())]],
-        );
+        log_model_text(prompt, result.ok().map(|n| &out[..n.min(out.len())]));
     }
     // A call refused from inside a nested service-pump step never reached
     // the engine, and ENGINE must not be read there (GlobalEngine contract).
