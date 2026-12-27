@@ -113,6 +113,7 @@ pub fn quantize_input(x: &[f32], q: &mut [i8]) -> Option<(f32, i32)> {
 /// # Safety
 /// `x.len() == q.len()`.
 #[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
 unsafe fn quantize_input_neon(x: &[f32], q: &mut [i8]) -> (f32, i32) {
     use core::arch::aarch64::{
         vabsq_f32, vaddlvq_s8, vcombine_s16, vcombine_s8, vcvtnq_s32_f32, vdupq_n_f32, vld1q_f32,
