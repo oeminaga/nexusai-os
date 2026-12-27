@@ -568,6 +568,7 @@ minutes gets its own address blocked. Refused HTTPS, FHIR, HL7, DICOM and 11073 
   (`fw ssh-allow`, `fw ssh-allow del <ip>`). Wrong logins from a listed address still block that address. Only a person at the
   local console can change the list. It is saved at once; on an image with a file system key per boot it is gone after a restart.
 - Computers behind one router share an address and are blocked together.
+- Not run on a board yet; the steps are in `docs/evidence/board/2026-12-27-ssh-block-g1.md`.
 
 With the firewall switched off (`fw off`) the blocks work as well, your saved rules stay inactive, and the agent never switches the firewall back on.
 
