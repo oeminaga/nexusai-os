@@ -829,6 +829,8 @@ pub struct WifiSta {
     eapol_too_long: bool,
     /// `set_allow_2g_40mhz`.
     allow_2g_40: bool,
+    /// `set_wide_5g`.
+    wide_5g: bool,
     /// `set_prefer_5g` (default on).
     prefer_5g: bool,
     /// Accept the AP's ADDBA requests (`wifi opt ba-rx`, default on).
@@ -952,6 +954,7 @@ impl WifiSta {
             last_join: JoinSteps(0),
             eapol_too_long: false,
             allow_2g_40: false,
+            wide_5g: false,
             prefer_5g: true,
             accept_ba_rx: true,
             blocked: [([0; 6], 0); MAX_BLOCKED],
@@ -1071,6 +1074,14 @@ impl WifiSta {
     }
     pub fn allow_2g_40mhz(&self) -> bool {
         self.allow_2g_40
+    }
+    /// Join 5 GHz at 40 / 80 MHz (`wifi opt 5g-80mhz`, default `false`:
+    /// 20 MHz - `wifi_ht::narrow_5g` says why).  Applies to the next join.
+    pub fn set_wide_5g(&mut self, on: bool) {
+        self.wide_5g = on;
+    }
+    pub fn wide_5g(&self) -> bool {
+        self.wide_5g
     }
     /// The 5 GHz preference of `better_bss` (`PREFER_5G_MIN_DBM`).  Off =
     /// a 2.4 GHz BSS of the network is taken whenever one is heard: the
@@ -1596,10 +1607,13 @@ impl WifiSta {
     fn start_auth(&mut self, hw: &mut dyn WifiHw, now: u64) {
         let Some(b) = self.target else { return };
         // Widest chandef both sides support (mac80211
-        // ieee80211_determine_ap_chan) under the station's 2.4 GHz policy;
+        // ieee80211_determine_ap_chan) under the station's width policy;
         // a radio that cannot tune it falls back to 20 MHz on the primary,
         // same PHY mode.
         let mut op = ht::select_for(b.channel, &b.caps, self.allow_2g_40);
+        if !self.wide_5g {
+            op = ht::narrow_5g(op);
+        }
         if !hw.set_chan(&op) {
             op = ht::OpChan::bw20(b.channel, op.mode);
             if !hw.set_chan(&op) && !hw.set_channel(b.channel) {

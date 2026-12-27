@@ -58613,6 +58613,9 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 (Some(b"2g-40mhz"), Some(v)) => {
                     kernel::net::with_wifi(|w, _| w.sta.set_allow_2g_40mhz(v)).is_some()
                 }
+                (Some(b"5g-80mhz"), Some(v)) => {
+                    kernel::net::with_wifi(|w, _| w.sta.set_wide_5g(v)).is_some()
+                }
                 (Some(b"5g"), Some(v)) => {
                     kernel::net::with_wifi(|w, _| w.sta.set_prefer_5g(v)).is_some()
                 }
@@ -58622,11 +58625,12 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 _ => false,
             };
             if !done {
-                uart.write_line("wifi opt: usage wifi opt [track|track-rfk|track-env|track-dig|track-cfo|track-edcca|track-idle|1ss|cal-reuse|eapol-fw-rate|2g-40mhz|5g|ba-rx on|off] (RAM-only, until the next boot; 5g off = join on 2.4 GHz when the network is there)");
+                uart.write_line("wifi opt: usage wifi opt [track|track-rfk|track-env|track-dig|track-cfo|track-edcca|track-idle|1ss|cal-reuse|eapol-fw-rate|2g-40mhz|5g-80mhz|5g|ba-rx on|off] (RAM-only, until the next boot; 5g off = join on 2.4 GHz when the network is there)");
                 return true;
             }
             let (track, reuse) = radio::opts();
             let st = kernel::net::with_wifi(|w, _| w.sta.allow_2g_40mhz());
+            let w5 = kernel::net::with_wifi(|w, _| w.sta.wide_5g());
             let p5 = kernel::net::with_wifi(|w, _| w.sta.prefer_5g());
             let barx = kernel::net::with_wifi(|w, _| w.sta.accept_ba_rx());
             let mut trackers = alloc::string::String::new();
@@ -58645,7 +58649,7 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             let _ = core::fmt::Write::write_fmt(
                 &mut l,
                 format_args!(
-                    "wifi opt: track={} [{}] while joined (default off; Linux: all on) track-idle={} (default on) 1ss={} (default on) cal-reuse={} (Linux: off) eapol-fw-rate={} (Linux: on) 2g-40mhz={} (default off) 5g={} (default on) ba-rx={} (default on)",
+                    "wifi opt: track={} [{}] while joined (default off; Linux: all on) track-idle={} (default on) 1ss={} (default on) cal-reuse={} (Linux: off) eapol-fw-rate={} (Linux: on) 2g-40mhz={} (default off) 5g-80mhz={} (default off) 5g={} (default on) ba-rx={} (default on)",
                     track,
                     trackers,
                     radio::track_idle(),
@@ -58653,6 +58657,7 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                     reuse,
                     drivers::wifi_rtl8852be_fwdl::tx_cfg().eapol_fw_rate,
                     st.unwrap_or(false),
+                    w5.unwrap_or(false),
                     p5.unwrap_or(true),
                     barx.unwrap_or(true)
                 ),

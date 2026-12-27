@@ -46,6 +46,12 @@ and has not been checked on a board. `wifi hw` prints `data stalls=` and,
 after a stall, the registers the driver read at that moment; send both lines
 with a report.
 
+Same day: on 2.4 GHz (channel 6, 20 MHz) the same board sent data without
+trouble, and on 21 December it had worked on channel 44 at 80 MHz. So the
+fault comes and goes with the wide 5 GHz channel. The station now joins
+5 GHz at 20 MHz, which is slower than 80 MHz. `wifi opt 5g-80mhz on` before a
+join goes back. Not checked on a board.
+
 ## Join from the console
 
 ```
@@ -166,7 +172,7 @@ Reading `last_join=`:
 - ends with `up`: the join worked.
 
 `wifi opt` shows its test switches (`track`, `track-idle`, `1ss`,
-`cal-reuse`, `eapol-fw-rate`, `2g-40mhz`, `5g`). They last until the next boot and are meant
+`cal-reuse`, `eapol-fw-rate`, `2g-40mhz`, `5g-80mhz`, `5g`). They last until the next boot and are meant
 for fault finding, not for normal use.
 
 ## Limits

@@ -89630,6 +89630,8 @@ mod wifi_sta_tests {
         seq: wf::SeqCounter,
         /// 802.11ax AP with an 80 MHz BSS (HT/VHT/HE elements).
         ax80: bool,
+        /// The station is expected to say it takes 20 MHz only.
+        narrow_sta: bool,
         addba_seen: u32,
         /// AKM the AP offers (with `rsn`).
         akm: Akm,
@@ -89681,6 +89683,7 @@ mod wifi_sta_tests {
                 bad_msg2: 0,
                 seq: wf::SeqCounter::default(),
                 ax80: false,
+                narrow_sta: false,
                 addba_seen: 0,
                 akm: Akm::Psk,
                 pmf: false,
@@ -90076,12 +90079,16 @@ mod wifi_sta_tests {
                             assert_ne!(v.cap & ht::VHT_CAP_SHORT_GI_80, 0);
                             assert_eq!(v.rx_mcs, 0xfffa, "VHT 2SS MCS 0-9");
                             let he = p.he_cap.expect("HE caps");
-                            assert_ne!(
-                                he.phy[0] & ht::HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G,
-                                0
+                            assert_eq!(
+                                he.phy[0] & ht::HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G
+                                    == 0,
+                                self.narrow_sta
                             );
                             assert_eq!(he.rx_mcs80, 0xfffa, "HE 2SS MCS 0-11");
-                            assert_ne!(p.ht_cap.unwrap().cap & ht::HT_CAP_SUP_WIDTH_20_40, 0);
+                            assert_eq!(
+                                p.ht_cap.unwrap().cap & ht::HT_CAP_SUP_WIDTH_20_40 == 0,
+                                self.narrow_sta
+                            );
                         }
                         // Fresh association: forget earlier keys.
                         self.ptk = None;
@@ -90846,6 +90853,30 @@ mod wifi_sta_tests {
         assert!(now >= 150 + 3 * SCAN_DWELL_MS);
     }
 
+    /// The same 80 MHz BSS with the station's default: joined at HE 20 MHz
+    /// (`wifi_ht::narrow_5g`, 2026-12-27), radio and capabilities alike.
+    #[test]
+    fn wide_5ghz_bss_is_joined_at_20mhz_by_default() {
+        let mut air = Air {
+            wide: true,
+            ..Air::default()
+        };
+        let mut ap = Ap::new(true);
+        ap.ch = 36;
+        ap.ax80 = true;
+        ap.narrow_sta = true;
+        let mut sta = WifiSta::new(STA);
+        sta.set_channels(&[1, 6, 36]);
+        let mut now = 0u64;
+        assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
+        run(&mut sta, &mut air, &mut ap, &mut now, 200);
+        assert_eq!(sta.state(), State::Connected);
+        let op = ht::OpChan::bw20(36, ht::PhyMode::He);
+        assert_eq!(sta.status().op, Some(op));
+        assert_eq!(air.op, Some(op));
+        assert_eq!(air.assoc.unwrap().op, op);
+    }
+
     /// 802.11ax AP, 80 MHz BSS on channel 36 (centre 42): the station
     /// associates at HE 80 MHz with HT/VHT/HE capability elements (checked
     /// by the AP), hands AID + caps to the radio, sets up TX and RX Block
@@ -90861,6 +90892,7 @@ mod wifi_sta_tests {
         ap.ax80 = true;
         let mut sta = WifiSta::new(STA);
         sta.set_channels(&[1, 6, 36]);
+        sta.set_wide_5g(true);
         let mut now = 0u64;
         assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", now));
         run(&mut sta, &mut air, &mut ap, &mut now, 200);
@@ -90933,6 +90965,7 @@ mod wifi_sta_tests {
         ap.ax80 = true;
         let mut sta = WifiSta::new(STA);
         sta.set_channels(&[36]);
+        sta.set_wide_5g(true);
         assert!(sta.connect(&mut air, b"NexusLab", b"correct horse", *now));
         run(&mut sta, &mut air, &mut ap, now, 200);
         assert_eq!(sta.state(), State::Connected);
@@ -91195,6 +91228,23 @@ pub mod wifi_ht_tests {
         );
         let op = select(48, &PeerCaps::parse(&ap_ies(48, 42, false)));
         assert_eq!((op.center, op.bw, op.mode), (42, Bw::B80, PhyMode::Vht));
+    }
+
+    #[test]
+    fn narrow_5g_keeps_the_mode_but_vht() {
+        let he = select(36, &PeerCaps::parse(&ap_ies(36, 42, true)));
+        assert_eq!(narrow_5g(he), OpChan::bw20(36, PhyMode::He));
+        // VHT elements promise 80 MHz: joined as HT.
+        let vht = select(48, &PeerCaps::parse(&ap_ies(48, 42, false)));
+        assert_eq!(narrow_5g(vht), OpChan::bw20(48, PhyMode::Ht));
+        // 2.4 GHz has its own policy.
+        let g = OpChan {
+            primary: 6,
+            center: 8,
+            bw: Bw::B40,
+            mode: PhyMode::Ht,
+        };
+        assert_eq!(narrow_5g(g), g);
     }
 
     #[test]

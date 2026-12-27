@@ -607,6 +607,28 @@ pub fn select_for(primary: u8, p: &PeerCaps, allow_2g_40: bool) -> OpChan {
     OpChan::bw20(primary, mode)
 }
 
+/// `op` at 20 MHz when it is a wider 5 GHz channel (2026-12-27).
+///
+/// Why: on the 5 Plus a join on channel 44 at 80 MHz worked on one day and
+/// on another sent no data frame at all, while frames at a fixed 20 MHz rate
+/// on the same channel were acknowledged and 20 MHz on 2.4 GHz worked.  A
+/// wide frame waits until the secondary channels are free as well; whether
+/// that is what held them is not measured.  A 20 MHz station in a wider BSS
+/// is legal, and the capability elements follow `bw`, so the AP sends 20 MHz.
+/// VHT has no bit for "20 MHz only" (its elements promise 80 MHz): such a
+/// BSS is joined as HT.
+pub fn narrow_5g(op: OpChan) -> OpChan {
+    if op.primary <= 14 || op.bw == Bw::B20 {
+        return op;
+    }
+    let mode = if op.mode == PhyMode::Vht {
+        PhyMode::Ht
+    } else {
+        op.mode
+    };
+    OpChan::bw20(op.primary, mode)
+}
+
 // ── the station's own capability elements ──
 
 /// `rtw89_init_ht_cap` (nss 2) as `ieee80211_add_ht_ie` sends it: SM power
