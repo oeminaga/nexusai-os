@@ -4210,7 +4210,12 @@ fn maybe_enable_flip_chain(state: &mut PerDisplayState) {
     let mode_w = state.mode_width;
     let mode_h = state.mode_height;
     let Some(plane) = crate::drivers::vop2_rk3588::probe_uboot_plane() else {
-        uart.write_line("nexusai: VGA: page-flip declined: no live U-Boot plane");
+        // 2026-12-27 (owner): log only, like the "enabled" line below - no
+        // live plane is the normal state of a boot without a picture yet, and
+        // the line landed in the operator's prompt.
+        crate::kernel::console_log::status_note(
+            "nexusai: VGA: page-flip declined: no live U-Boot plane",
+        );
         return;
     };
 
@@ -4305,8 +4310,8 @@ fn maybe_enable_flip_chain(state: &mut PerDisplayState) {
         }
     }
     // 2026-12-20 (owner): log only - it came up in the operator's prompt
-    // after boot; `console notices on` shows it again. The two "declined"
-    // lines above stay on the console: they are failures.
+    // after boot; `console notices on` shows it again. The other
+    // "declined" lines above stay on the console: they are failures.
     crate::kernel::console_log::status_note(&alloc::format!(
         "nexusai: VGA: page-flip double buffering enabled, front=0x{:016X} back=0x{:016X} vp={}",
         front,
