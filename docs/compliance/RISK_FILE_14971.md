@@ -108,7 +108,7 @@ The following hazards are relevant to NexusAI OS as defined in `IEC62304_SOFTWAR
 | H-18 | Conversational / ambient AI gives wrong, outdated or unsafe content (DRAFT 2026-12-10) | A language-model answer, summary or suggestion is believed, or the AI listens or records where it should not | Wrong clinical decision; privacy harm; cascade into H-15 | — (none yet) |
 | H-19 | Measurement sent to an EHR reaches the wrong record or is wrongly believed sent (PROVISIONAL 2026-12-23) | A result released with `medical send` is filed under the wrong patient, filed twice, carries a wrong time or unit, or did not arrive although staff believe it did | Treatment based on another patient's or a wrong value; a needed value missing | R-045 |
 | H-20 | An app or the agent files results nobody checked, or misleads with an answer from the records (PROVISIONAL 2026-12-24) | An approved app or the agent sends values of another person without a clinician looking, or an answer about the wrong patient or an incomplete one is relied on | Treatment based on another patient's or an unchecked value | R-047 |
-| H-21 | A management profile restarts or locks a device somebody depends on (PROVISIONAL 2026-12-26) | A device restarts while a patient depends on it, or its console is locked when somebody has to use it | Monitoring interrupted, or treatment delayed | R-048 |
+| H-21 | A management profile restarts or locks a device somebody depends on (accepted by the owner 2026-12-27, not board-verified) | A device restarts while a patient depends on it, or its console is locked when somebody has to use it | Monitoring interrupted, or treatment delayed | R-048 |
 ---
 
 ## 5. Per-hazard records
@@ -484,12 +484,12 @@ Added 2026-12-10 with real-time detection M1 (`detect`, `src/kernel/det_svc.rs`,
 - **Residual limits:** the device cannot know who wears the sensor; whether the EHR shows the mark of an unchecked value is up to the EHR; an app may hide the notes, and with raw records it alone decides what is shown; a script can imitate the sign-in panel; a name that is also a laboratory or ordinary word is not always compared; not every word for another time is known, so only the time in the answer shows that it is of another moment; a line to the agent that is not recognised as one about a patient goes to the normal chat, and an id in a Python variable is not seen; an approved app or agent answers without a sign-in; answers of the agent and the send panel are readable on the serial console.
 - **Open:** probability and residual evaluation, verification of the controls, usability of the panel, intended-use and privacy review, a hospital trial, sign-off.
 
-### 5.15 H-21 — Device management: restart and lock (PROVISIONAL, 2026-12-26)
+### 5.15 H-21 — Device management: restart and lock (2026-12-26, accepted by the owner 2026-12-27)
 
-**PROVISIONAL - PROPOSED BY THE AUTHOR, AN AI ASSISTANT. NOT SIGNED OFF, NOT ACCEPTED.** Added with `docs/superpowers/specs/2026-12-25-nxmdm-2-design.md`. Built and tested on the host and in QEMU. Not used on a board or in a hospital.
+**Accepted by Okyaz Eminaga (owner) on 2026-12-27, as described here with its residual limits.** Drafted by an AI assistant. The acceptance is the owner's; it is not a verification on a board, not a probability rating and not the signatures of §7. Added with `docs/superpowers/specs/2026-12-25-nxmdm-2-design.md`. Built and tested on the host and in QEMU. Not used on a board or in a hospital.
 
 - **Hazardous situations:** (1) a device restarts while a patient depends on it, although it looked idle; (2) the console is locked and nobody present can unlock it when it is needed; (3) a profile meant for another device or another moment takes effect.
-- **Severity (provisional):** **4 Critical** (worst credible: monitoring of a patient is interrupted unnoticed). Probability is not evaluated.
+- **Severity:** **4 Critical** (worst credible: monitoring of a patient is interrupted unnoticed). Probability is not evaluated.
 - **Risk-control measures (AC-020):**
   1. A restart by itself only when the device is clearly idle: 10 minutes without input, no app, patient screen, video, recording, session or sensor, no medical client in the last 15 minutes, nothing unconfirmed. What the device cannot read counts as in use. Otherwise a person at its console has to agree.
   2. A 10-second notice before each such restart; any key stops it.
@@ -497,7 +497,7 @@ Added 2026-12-10 with real-time detection M1 (`detect`, `src/kernel/det_svc.rs`,
   4. An Admin unlocks at the device; a profile unlocks from afar.
   5. A profile with a command or a lock names one device; an independent second person approves it in the service and sees lock and restart marked.
 - **Residual limits:** the device cannot know that a patient depends on it; a device without an Admin account or a set clock can only be unlocked by a profile; a profile pushed over SSH has no second person; a locked device with neither keyboard nor serial line has to be switched off and on to start a closed app again.
-- **Open:** probability and residual evaluation, verification of the controls on a board, site guidance on when to lock or restart, sign-off.
+- **Open:** probability and residual evaluation, verification of the controls on a board, site guidance on when to lock or restart, the signatures of §7.
 
 ---
 
@@ -521,7 +521,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 | H-18 Conversational / ambient AI | DRAFT (§5.12): answer-policy LOW CONFIDENCE warning, did-you-mean held for y/n, agent policies and approvals (H-15), interaction log metadata only | Labeling that it is not a clinical source; BA agreement before text capture; validation (all open) |
 | H-19 Sending measurements to an EHR | PROVISIONAL (§5.13): AC-018, host and QEMU tests in test mode only, not verified | Clinician training to check patient and values; code-table review; sign-off (all open) |
 | H-20 Medical access for apps and the agent | PROVISIONAL (§5.14): AC-019, AC-016, AC-018, SBX-001; host and QEMU tests in test mode only, not verified | Site decides who may approve and which apps; training to read the panel; labeling for unattended sends; sign-off (all open) |
-| H-21 Device management: restart and lock | PROVISIONAL (§5.15): AC-020; host and QEMU tests only, not verified | Site rule on when a device may be locked or restarted; keeping of the management key; sign-off (all open) |
+| H-21 Device management: restart and lock | Accepted by the owner 2026-12-27 (§5.15): AC-020; host and QEMU tests only, not verified on a board | Site rule on when a device may be locked or restarted; keeping of the management key (both open) |
 
 (UCF control IDs marked **(planned)** are tracked as gap items in `UCF_CONTROLS.yaml` and in the SP-2/SP-3 readiness program.)
 
@@ -529,7 +529,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 
 ## 7. Residual-risk acceptance
 
-After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12), H-19 (§5.13), H-20 (§5.14) and H-21 (§5.15), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18, H-19, H-20 and H-21 are AI-drafted and unreviewed).
+After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12), H-19 (§5.13) and H-20 (§5.14), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18, H-19 and H-20 are AI-drafted and unreviewed). **H-21 (§5.15) has no zone, because its probability is not evaluated; Okyaz Eminaga (owner) accepted its residual risk on 2026-12-27 as described there.**
 
 Per ISO 14971:2019 §8, the executive responsible for risk management acknowledges and accepts the overall residual risk. Acceptance is **deferred to organizational bootstrap**:
 
@@ -624,3 +624,4 @@ When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determ
 | 2026-12-23 | 1.3 | H-19 sending measurements to an EHR added (provisional, not signed off); R-045 cross-referenced. |
 | 2026-12-24 | 1.4 | H-20 medical access for apps and the agent added (provisional, not signed off); R-047 cross-referenced. |
 | 2026-12-26 | 1.5 | H-21 device management (restart and lock) added (provisional, not signed off); R-048 cross-referenced. |
+| 2026-12-27 | 1.6 | H-21 and R-048 accepted by Okyaz Eminaga (owner); probability, board verification and the signatures of §7 stay open. |

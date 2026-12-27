@@ -2041,7 +2041,8 @@ Current release state: **release gate open**. See
     `certsvc mdm-key register`.  Two people ALWAYS, no tenant setting; everything
     is checked again at approval; a page says what the device REPORTED, never that
     a lock or a profile is active before that; `device *` is refused there.
-    Provisional UCF `AC-020`, risk `R-048`, hazard `H-21` - never sign them off.
+    UCF `AC-020`, risk `R-048`, hazard `H-21`: accepted by the owner 2026-12-27
+    (not board-verified, probability open) - never widen that acceptance.
     Guide `docs/development/mdm.md`; `make test-mdm|test-mdm-lock` (lab keys, hybrid),
     `make test-mdm-sync` (Docker).
   - Bluetooth Low Energy (2026-12-19, feature `bluetooth`, default-off, in

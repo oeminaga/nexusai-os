@@ -3052,7 +3052,7 @@ controls:
     sub_project: SP-4
     target_quarter: 2027-Q1
     effort_pd: 5
-    notes: "Acceptance of R-048 and H-21 by the owner; board run; site guidance on keeping the management key."
+    notes: "The control, R-048 and H-21 were accepted by Okyaz Eminaga (owner) on 2026-12-27. Remaining: board run; site guidance on keeping the management key."
 - id: CR-010
   title: Client revocation propagation from certsvc to the board listeners
   family: Cryptography
