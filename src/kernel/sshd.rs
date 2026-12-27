@@ -1208,7 +1208,10 @@ fn poll_inner(mode: SshdMode) {
     let mut preauth_expired_ips: alloc::vec::Vec<[u8; 4]> = alloc::vec::Vec::new();
     let mut to_close = alloc::vec::Vec::new();
     for si in 0..MAX_SESSIONS {
-        let mut auth_update: i8 = 0;
+        // Every failure counts: a client that sends several guesses at once
+        // has them all answered in one pass (2026-12-26).
+        let mut wrong_logins = 0u32;
+        let mut logged_in = false;
         let policy = ssh::policy_snapshot();
         let allow_password = s.password.is_some() && !policy.require_key;
         let allow_pubkey = ssh::transport_policy_ready();
@@ -1436,7 +1439,7 @@ fn poll_inner(mode: SshdMode) {
                         let username = ev.username().ok().map(alloc::string::String::from);
                         if !allow_password {
                             let _ = ev.reject();
-                            auth_update = -1;
+                            wrong_logins += 1;
                             logging::log_auth(
                                 0,
                                 "ssh-pw",
@@ -1459,7 +1462,7 @@ fn poll_inner(mode: SshdMode) {
                             if let Some(username) = username.as_deref() {
                                 sess.shell.set_prompt_user(username);
                             }
-                            auth_update = 1;
+                            logged_in = true;
                             logging::log_auth(
                                 0,
                                 "ssh-pw",
@@ -1470,7 +1473,7 @@ fn poll_inner(mode: SshdMode) {
                             );
                         } else {
                             let _ = ev.reject();
-                            auth_update = -1;
+                            wrong_logins += 1;
                             logging::log_auth(
                                 0,
                                 "ssh-pw",
@@ -1488,7 +1491,7 @@ fn poll_inner(mode: SshdMode) {
                             let _ = ev.reject();
                             // Throttle on every failure including queries
                             // (CRITICAL 1, 2026-05-08).
-                            auth_update = -1;
+                            wrong_logins += 1;
                             logging::log_auth(
                                 0,
                                 "ssh-pubkey",
@@ -1520,7 +1523,7 @@ fn poll_inner(mode: SshdMode) {
                         match decision {
                             PubkeyPolicyDecision::RefuseEvaluation => {
                                 let _ = ev.reject();
-                                auth_update = -1;
+                                wrong_logins += 1;
                                 logging::log_auth(
                                     0,
                                     "ssh-pubkey",
@@ -1537,7 +1540,7 @@ fn poll_inner(mode: SshdMode) {
                             }
                             PubkeyPolicyDecision::Deny => {
                                 let _ = ev.reject();
-                                auth_update = -1;
+                                wrong_logins += 1;
                                 logging::log_auth(
                                     0,
                                     "ssh-pubkey",
@@ -1590,7 +1593,7 @@ fn poll_inner(mode: SshdMode) {
                                         sess.session_token = Some(token);
                                     }
                                 }
-                                auth_update = 1;
+                                logged_in = true;
                                 logging::log_auth(
                                     0,
                                     "ssh-pubkey",
@@ -1613,7 +1616,7 @@ fn poll_inner(mode: SshdMode) {
                                 );
                             }
                         } else {
-                            auth_update = -1;
+                            wrong_logins += 1;
                             logging::log_auth(
                                 0,
                                 "ssh-pubkey",
@@ -2204,12 +2207,13 @@ fn poll_inner(mode: SshdMode) {
         }
 
         let now_sec = monotonic_seconds();
-        if auth_update > 0 {
-            record_auth_success(s, remote_ip, now_sec);
-            crate::kernel::agent_control::note_ssh_login(remote_ip, true, now_sec);
-        } else if auth_update < 0 {
+        for _ in 0..wrong_logins {
             record_auth_failure(s, remote_ip, now_sec);
             crate::kernel::agent_control::note_ssh_login(remote_ip, false, now_sec);
+        }
+        if logged_in {
+            record_auth_success(s, remote_ip, now_sec);
+            crate::kernel::agent_control::note_ssh_login(remote_ip, true, now_sec);
         }
     }
     for ip in preauth_expired_ips {

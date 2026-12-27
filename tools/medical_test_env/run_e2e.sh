@@ -94,7 +94,9 @@ echo "run_e2e: [2/5] building kernel (medical-device, profile=$KERNEL_PROFILE)"
 # 0xD605, KEYS-6). The device TLS identity is embedded via
 # NEXUSAI_TLS_*_PATH (KEYS-5). Never echoed.
 FEATURES="medical-device"
-if [ "${E2E_LIVENESS:-0}" = "1" ]; then FEATURES="medical-device,agent-control"; fi
+# E2E_LIVENESS=1: fault-injection = wrong SSH logins from a second address
+# (step l); QEMU shows every client of this host as 10.0.2.2.
+if [ "${E2E_LIVENESS:-0}" = "1" ]; then FEATURES="medical-device,agent-control,fault-injection"; fi
 # E2E_MEDSTREAM=1 (`make test-medstream`, 2026-12-06): the Python message
 # channels.  lab-no-mfa = the Admin sign-in of `medstream enable` without a
 # TOTP secret; fault-injection = the `fault as-agent` test verb.  Neither is
@@ -383,10 +385,66 @@ firewall_off() {  # $1 host port of sshd
     guest 'fw on\n'; sleep 1
     echo "run_e2e: liveness [k] SSH closed, the rest open, the firewall still off"
 }
+one_address() {  # $1 host port of sshd
+    # SSH closes for the address that guesses, for everyone only when many do,
+    # and never for an address a person put on the list (owner, 2026-12-26).
+    local m n
+    ssh_run() { timeout 60 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null -o ConnectTimeout="$1" -i "$STATE_DIR/$2" -p "$3" root@127.0.0.1 "$4" 2>/dev/null; }
+    echo "run_e2e: liveness [l] one address blocked, the others not"
+    # Off and on: the wrong logins of the steps before no longer count.
+    guest 'agent disable\n'; sleep 1; guest 'agent enable\n'; sleep 1; guest 'agent autonomy staged\n'; sleep 1
+    guest 'fw flush\n'; sleep 1
+    m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    m=$(mark)
+    for n in 1 2 3; do guest 'fault inject ssh-wrong-login 10.9.9.9\n'; sleep 1; done
+    sleep 2
+    guest 'fw status\n'; wait_serial 'fw ssh-block: from=10\.9\.9\.9 port=2200 lifts-in=1?[0-9]?[0-9]s' 20 "$m" || return 1
+    if ! ssh_answers "$1"; then
+        echo "run_e2e: liveness: wrong logins from another address closed SSH for this one" >&2
+        return 1
+    fi
+    ssh_run 30 liveness_ok_key "$1" 'fw ssh-allow add 10.0.2.2' > "$LOG_DIR/ssh-allow.log" || true
+    if ! grep -q 'refused - only a person at the local console' "$LOG_DIR/ssh-allow.log"; then
+        echo "run_e2e: liveness: the allowed list was not refused over SSH" >&2
+        return 1
+    fi
+    m=$(mark); guest 'fault as-agent fw ssh-allow add 10.0.2.2\n'
+    wait_serial 'refused - only a person at the local console' 20 "$m" || return 1
+    m=$(mark); guest 'fw ssh-allow\n'; wait_serial 'fw ssh-allow: nobody' 20 "$m" || return 1
+    echo "run_e2e: liveness [l] wrong logins from many addresses"
+    for n in 1 2 3 4 5 6 7 8 9; do guest "fault inject ssh-wrong-login 10.9.8.$n\n"; sleep 1; done
+    sleep 2
+    m=$(mark); guest 'fw list\n'; wait_serial 'src=\* dst=\*:2200 action=drop # agent-ssh-lockdown' 20 "$m" || return 1
+    if ssh_run 8 liveness_ok_key "$1" 'sshd status' >/dev/null; then
+        echo "run_e2e: liveness: SSH still answers although its port is closed for everyone" >&2
+        return 1
+    fi
+    m=$(mark); guest 'fw ssh-allow add 10.0.2.2\n'; wait_serial 'fw ssh-allow: added' 20 "$m" || return 1
+    if ! ssh_answers "$1"; then
+        echo "run_e2e: liveness: an allowed address was kept out" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [l] the allowed address got in; now it guesses itself"
+    m=$(mark); guest 'fw status\n'; wait_serial 'fw ssh-block: from=everyone port=2200' 20 "$m" || return 1
+    for n in 1 2 3 4; do ssh_run 8 liveness_bad_key "$1" true >/dev/null || true; done
+    sleep 2
+    m=$(mark); guest 'fw list\n'; wait_serial 'src=10\.0\.2\.2/32 dst=\*:2200 action=drop # agent-ssh-lockdown' 20 "$m" || return 1
+    m=$(mark); guest 'sshd throttle clear\n'; wait_serial 'sshd throttle: cleared' 20 "$m" || return 1
+    if ssh_run 8 liveness_ok_key "$1" 'sshd status' >/dev/null; then
+        echo "run_e2e: liveness: an allowed address that guessed wrong was not blocked" >&2
+        return 1
+    fi
+    m=$(mark); guest 'fw ssh-allow del 10.0.2.2\n'; wait_serial 'fw ssh-allow: removed' 20 "$m" || return 1
+    m=$(mark); guest 'fw flush\n'; wait_serial 'fw flush: ok' 20 "$m" || return 1
+    if ! ssh_answers "$1"; then
+        echo "run_e2e: liveness: SSH does not answer after the blocks were removed" >&2
+        return 1
+    fi
+    echo "run_e2e: liveness [l] done"
+}
 wrong_passwords() {  # $1 host port
-    # Three clients with three wrong passwords each, and none comes back: a new
-    # connection of a locked-out address counts by itself, which would hide
-    # that the passwords do not (2026-12-26).
+    # Three clients with three wrong passwords each, and none comes back.
     local m id p round clients blocked=0
     echo "run_e2e: liveness [j] wrong passwords, with password logins switched on"
     m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
@@ -399,8 +457,7 @@ wrong_passwords() {  # $1 host port
     sleep 5
     m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules' 20 "$m" || return 1
     printf '#!/bin/sh\necho not-this-one\n' > "$STATE_DIR/askpass.sh"; chmod +x "$STATE_DIR/askpass.sh"
-    # sshd locks the address out after the third failure, and the agent's count
-    # falls in a second without one: a slow machine needs another round.
+    # A slow machine may need another round.
     for round in 1 2 3 4 5; do
         clients=""
         for _ in 1 2 3; do
@@ -488,12 +545,8 @@ liveness() {
         echo "run_e2e: liveness: SSH does not answer on the port it was moved to" >&2
         return 1
     fi
-    # The agent's count of failures falls by 1 in every second without one and
-    # the block needs 3.  Four logins at once are not enough: measured
-    # 2026-12-26, two of the four were counted, the count peaked at 2 and was
-    # 0 again before the next burst.  So four clients keep trying without a
-    # pause for 15 s; after its third failure sshd closes their connections
-    # at once, and each one it sees counts.
+    # The block needs 3 wrong logins of one address within a minute.  Four
+    # clients keep trying for 15 s: a slow machine misses some.
     local burst p round locked=0
     for round in 1 2 3; do
         m=$(mark); guest 'python run /var/spin.py\n'; sleep 3
@@ -513,7 +566,7 @@ liveness() {
         sleep 2
         guest '\003'; wait_serial 'python: interrupted \(Ctrl-C\)' 20 "$m" || return 1
         m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
-        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q ':2200 action=drop # agent-ssh-lockdown'; then locked=1; break; fi
+        if tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'src=10.0.2.2/32 dst=\*:2200 action=drop # agent-ssh-lockdown'; then locked=1; break; fi
     done
     if [ "$locked" != 1 ]; then
         echo "run_e2e: liveness: $round rounds of wrong SSH logins did not make the agent block the SSH port" >&2
@@ -548,8 +601,8 @@ liveness() {
     fi
     echo "run_e2e: liveness [d] the block lifted by itself and SSH answers again"
     echo "run_e2e: liveness [g] slow SSH guessing at the idle console"
-    # Ten tries, 11 s apart: closer ones count as one.  The agent's fast count
-    # is at 0 again each time.  sshd's own lockout of the address is lifted by
+    # Ten tries, 31 s apart: never three within a minute, which would be the
+    # fast count.  sshd's own lockout of the address is lifted by
     # hand before each try, so every one is a real wrong login (2026-12-26).
     local n
     for n in 1 2 3 4 5 6 7 8 9 10; do
@@ -557,7 +610,7 @@ liveness() {
         timeout 30 ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
             -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -i "$STATE_DIR/liveness_bad_key" \
             -p "$SSH_MOVED_PORT" probe@127.0.0.1 true >/dev/null 2>&1 || true
-        sleep 11
+        sleep 31
         if [ "$n" = 9 ]; then
             m=$(mark); guest 'fw list\n'; wait_serial 'fw list: no rules|^id=[0-9]+ ' 20 "$m" || return 1
             if ! tail -c +"$((m + 1))" "$SERIAL_LOG" | grep -q 'fw list: no rules'; then
@@ -601,6 +654,7 @@ liveness() {
     echo "run_e2e: liveness [h] blocked again"
     wrong_passwords "$SSH_MOVED_PORT" || return 1
     firewall_off "$SSH_MOVED_PORT" || return 1
+    one_address "$SSH_MOVED_PORT" || return 1
     # Task 15's property: pressure accounting keeps ticking while the script
     # owns core 0.
     m=$(mark); guest 'svc status\n'; wait_serial 'svc: agent pressure_only_ticks=[1-9][0-9]* ' 20 "$m" || return 1

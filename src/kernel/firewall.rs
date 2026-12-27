@@ -184,31 +184,60 @@ const fn ssh_block_secs(baked: Option<&str>) -> u64 {
     secs
 }
 
-/// The clock of the agent's SSH block, in monotonic seconds.  RAM only: after
-/// a restart the saved block gets its full time again.
-#[derive(Copy, Clone, Default)]
-pub struct AgentSshBlockClock {
-    since: Option<u64>,
+/// The clocks of the agent's SSH blocks by rule id, in monotonic seconds.  RAM
+/// only: after a restart a saved block gets its full time again.
+#[derive(Copy, Clone)]
+pub struct AgentSshBlockClocks {
+    since: [(u32, u64); MAX_RULES],
+    len: usize,
 }
 
-impl AgentSshBlockClock {
+impl AgentSshBlockClocks {
     pub const fn new() -> Self {
-        Self { since: None }
-    }
-
-    /// The agent has just blocked SSH: the full time from here.
-    pub fn restart(&mut self, now_sec: u64) {
-        self.since = Some(now_sec);
-    }
-
-    /// True when a block that is in force has had its time.
-    pub fn due(&mut self, in_force: bool, now_sec: u64) -> bool {
-        if !in_force {
-            self.since = None;
-            return false;
+        Self {
+            since: [(0, 0); MAX_RULES],
+            len: 0,
         }
-        let since = *self.since.get_or_insert(now_sec);
-        now_sec.saturating_sub(since) >= AGENT_SSH_LOCKDOWN_SECS
+    }
+
+    /// The agent has just set this block: the full time from here.
+    pub fn restart(&mut self, id: u32, now_sec: u64) {
+        if let Some(slot) = self.since[..self.len].iter_mut().find(|s| s.0 == id) {
+            slot.1 = now_sec;
+        } else if self.len < MAX_RULES {
+            self.since[self.len] = (id, now_sec);
+            self.len += 1;
+        }
+    }
+
+    /// A block that has had its time.  Only blocks in force have a clock.
+    pub fn due(&mut self, rules: &[Rule], now_sec: u64) -> Option<u32> {
+        let in_force = |id: u32| {
+            rules
+                .iter()
+                .any(|r| r.id == id && r.enabled && agent_ssh_block(r).is_some())
+        };
+        let mut kept = 0;
+        for i in 0..self.len {
+            if in_force(self.since[i].0) {
+                self.since[kept] = self.since[i];
+                kept += 1;
+            }
+        }
+        self.len = kept;
+        for rule in rules {
+            if in_force(rule.id) && self.left(rule.id, now_sec).is_none() {
+                self.restart(rule.id, now_sec);
+            }
+        }
+        let mut ids = self.since[..self.len].iter().map(|s| s.0);
+        ids.find(|id| self.left(*id, now_sec) == Some(0))
+    }
+
+    /// Seconds until this block lifts.
+    pub fn left(&self, id: u32, now_sec: u64) -> Option<u64> {
+        let slot = self.since[..self.len].iter().find(|s| s.0 == id)?;
+        Some(AGENT_SSH_LOCKDOWN_SECS.saturating_sub(now_sec.saturating_sub(slot.1)))
     }
 }
 
@@ -238,19 +267,138 @@ pub fn agent_ssh_lockdown_rule(port: u16) -> Rule {
     rule
 }
 
-/// The port the agent's own SSH block closes, `None` for any other rule.  The
-/// whole rule counts, not its comment alone: a person's rule that borrows the
-/// comment must not switch the default policy off.
-fn agent_ssh_lockdown_port(rule: &Rule) -> Option<u16> {
+/// The same for one address (owner, 2026-12-26).
+pub fn agent_ssh_address_rule(port: u16, ip: u32) -> Rule {
+    let mut rule = agent_ssh_lockdown_rule(port);
+    rule.src_ip = ip;
+    rule.src_mask = u32::MAX;
+    rule
+}
+
+/// What one of the agent's own SSH blocks closes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AgentSshBlock {
+    pub port: u16,
+    /// `None` = for everyone but the addresses of `SshAllow`.
+    pub from: Option<u32>,
+}
+
+/// `None` for any other rule.  The whole rule counts, not its comment alone: a
+/// person's rule that borrows the comment must not switch the default policy off.
+pub fn agent_ssh_block(rule: &Rule) -> Option<AgentSshBlock> {
+    let from = match (rule.src_ip, rule.src_mask) {
+        (_, 0) => None,
+        (ip, u32::MAX) if ip != 0 => Some(ip),
+        _ => return None,
+    };
     let ours = rule.comment_str() == AGENT_SSH_LOCKDOWN_COMMENT
         && rule.protocol == Protocol::Tcp
         && rule.action == Action::Drop
-        && rule.src_mask == 0
         && rule.dst_mask == 0
         && (rule.src_port_lo, rule.src_port_hi) == (0, 0)
         && rule.dst_port_lo != 0
         && rule.dst_port_lo == rule.dst_port_hi;
-    ours.then_some(rule.dst_port_lo)
+    ours.then_some(AgentSshBlock {
+        port: rule.dst_port_lo,
+        from,
+    })
+}
+
+/// Addresses blocked one by one at the same time.  Ten that guess within an
+/// hour close the whole port, so more means the count was missed.
+const MAX_AGENT_SSH_ADDRESSES: usize = 16;
+
+// ── Addresses the whole-port block leaves alone ───────────────────────────────
+
+/// Written by `fw ssh-allow` alone (`fs_write_policy`): an address in it keeps
+/// SSH while the agent has it closed for everyone else.
+pub const SSH_ALLOW_PATH: &str = "/etc/agentic/ssh_allow.conf";
+pub const MAX_SSH_ALLOW: usize = 8;
+const SSH_ALLOW_HEAD: &str = "sshallow 1\n";
+const SSH_ALLOW_END: &str = "end\n";
+pub const SSH_ALLOW_FILE_MAX: usize = 32 + MAX_SSH_ALLOW * 16;
+
+/// Never opens a rule of a person, and an address in it that guesses wrong is
+/// blocked like any other.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SshAllow {
+    ips: [u32; MAX_SSH_ALLOW],
+    len: usize,
+}
+
+impl SshAllow {
+    pub const fn new() -> Self {
+        Self {
+            ips: [0; MAX_SSH_ALLOW],
+            len: 0,
+        }
+    }
+
+    pub fn all(&self) -> &[u32] {
+        &self.ips[..self.len]
+    }
+
+    /// An address one computer can have: not `0.x`, loopback, multicast or broadcast.
+    pub fn is_host(ip: u32) -> bool {
+        !matches!(ip >> 24, 0 | 127 | 224..=255)
+    }
+
+    /// False = not an address of a computer, or no room.
+    pub fn add(&mut self, ip: u32) -> bool {
+        if self.all().contains(&ip) {
+            return true;
+        }
+        if !Self::is_host(ip) || self.len == MAX_SSH_ALLOW {
+            return false;
+        }
+        self.ips[self.len] = ip;
+        self.len += 1;
+        true
+    }
+
+    pub fn remove(&mut self, ip: u32) -> bool {
+        let Some(at) = self.all().iter().position(|have| *have == ip) else {
+            return false;
+        };
+        self.ips.copy_within(at + 1..self.len, at);
+        self.len -= 1;
+        self.ips[self.len] = 0;
+        true
+    }
+
+    pub fn render(&self, out: &mut [u8; SSH_ALLOW_FILE_MAX]) -> usize {
+        let mut len = 0;
+        let mut put = |text: &[u8]| {
+            out[len..len + text.len()].copy_from_slice(text);
+            len += text.len();
+        };
+        put(SSH_ALLOW_HEAD.as_bytes());
+        for ip in self.all() {
+            let mut text = [0u8; 16];
+            let n = fmt_ipv4(*ip, &mut text);
+            put(&text[..n]);
+            put(b"\n");
+        }
+        put(SSH_ALLOW_END.as_bytes());
+        len
+    }
+
+    /// The whole file or nothing: a cut one ends without `end`.
+    pub fn parse(data: &[u8]) -> Option<Self> {
+        let mut rest = data
+            .strip_prefix(SSH_ALLOW_HEAD.as_bytes())?
+            .strip_suffix(SSH_ALLOW_END.as_bytes())?;
+        let mut list = Self::new();
+        while !rest.is_empty() {
+            let end = rest.iter().position(|b| *b == b'\n')?;
+            let ip = parse_ipv4(&rest[..end])?;
+            if list.all().contains(&ip) || !list.add(ip) {
+                return None;
+            }
+            rest = &rest[end + 1..];
+        }
+        Some(list)
+    }
 }
 
 // ── Packet descriptor ─────────────────────────────────────────────────────────
@@ -312,6 +460,7 @@ struct FirewallTable {
     default_policy: DefaultPolicy,
     enabled: bool,
     stats: FirewallStats,
+    ssh_allow: SshAllow,
 }
 
 impl FirewallTable {
@@ -324,6 +473,7 @@ impl FirewallTable {
             default_policy: DefaultPolicy::Drop,
             enabled: true,
             stats: FirewallStats::zero(),
+            ssh_allow: SshAllow::new(),
         }
     }
 
@@ -387,7 +537,7 @@ impl FirewallTable {
         self.count = 0;
     }
 
-    /// The agent's SSH block is all there is.  The default policy belongs to a
+    /// The agent's SSH blocks are all there is.  The default policy belongs to a
     /// rule set a person made.  `net.rs` filters from the first rule on, so
     /// without this the block closed every port of the device after three
     /// wrong logins, across restarts (QEMU 2026-12-25).
@@ -395,7 +545,7 @@ impl FirewallTable {
         self.count > 0
             && self.rules[..self.count]
                 .iter()
-                .all(|rule| agent_ssh_lockdown_port(rule).is_some())
+                .all(|rule| agent_ssh_block(rule).is_some())
     }
 
     // ── Packet evaluation ─────────────────────────────────────────────────────
@@ -405,7 +555,13 @@ impl FirewallTable {
         for i in 0..self.count {
             // Switched off by a person: their rules rest, the agent's SSH
             // block does not (2026-12-26).
-            if !self.enabled && agent_ssh_lockdown_port(&self.rules[i]).is_none() {
+            let block = agent_ssh_block(&self.rules[i]);
+            if !self.enabled && block.is_none() {
+                continue;
+            }
+            // Not an allow: the rules after this one still decide.
+            if block.is_some_and(|b| b.from.is_none()) && self.ssh_allow.all().contains(&pkt.src_ip)
+            {
                 continue;
             }
             if self.rules[i].matches(pkt) {
@@ -706,59 +862,122 @@ pub fn is_filtering() -> bool {
     rule_count() > 0 && (is_enabled() || agent_ssh_lockdown_in_force())
 }
 
-/// True while the only rule is the agent's SSH block: port 22 is closed and
-/// the default policy is not applied.
+/// True while the only rules are the agent's SSH blocks: the default policy
+/// is not applied.
 pub fn only_agent_ssh_lockdown() -> bool {
     fw().only_agent_ssh_lockdown()
 }
 
-/// The agent's block for this SSH port is in the table and enabled.
-pub fn agent_ssh_lockdown_covers(port: u16) -> bool {
-    let port = ssh_block_port(port);
+fn agent_ssh_block_is_set(wanted: impl Fn(AgentSshBlock) -> bool) -> bool {
     let table = fw();
     table.rules[..table.count]
         .iter()
-        .any(|rule| rule.enabled && agent_ssh_lockdown_port(rule) == Some(port))
+        .any(|rule| rule.enabled && agent_ssh_block(rule).is_some_and(&wanted))
+}
+
+/// The agent has this SSH port closed for everyone.
+pub fn agent_ssh_lockdown_covers(port: u16) -> bool {
+    let port = ssh_block_port(port);
+    agent_ssh_block_is_set(|b| b == AgentSshBlock { port, from: None })
+}
+
+/// The agent has this SSH port closed for some address.
+pub fn agent_ssh_address_blocked(port: u16) -> bool {
+    let port = ssh_block_port(port);
+    agent_ssh_block_is_set(|b| b.port == port && b.from.is_some())
 }
 
 /// A block of the agent is in the table and enabled, whatever its port.
 pub fn agent_ssh_lockdown_in_force() -> bool {
-    let table = fw();
-    table.rules[..table.count]
-        .iter()
-        .any(|rule| rule.enabled && agent_ssh_lockdown_port(rule).is_some())
+    agent_ssh_block_is_set(|_| true)
 }
 
-/// Take the agent's own block away, live and saved.  Rules of a person stay,
-/// one that borrows the comment included.
-pub fn lift_agent_ssh_lockdown() -> Result<(), FirewallError> {
+/// Take one block of the agent away, live and saved.  Never a person's rule.
+pub fn lift_agent_ssh_block(id: u32) -> Result<(), FirewallError> {
     let (rules, count) = snapshot_rules();
-    for rule in &rules[..count] {
-        if agent_ssh_lockdown_port(rule).is_some() {
-            remove_rule_live(rule.id)?;
-        }
+    let ours = |rule: &Rule| rule.id == id && agent_ssh_block(rule).is_some();
+    if !rules[..count].iter().any(ours) {
+        return Err(FirewallError::NotFound);
     }
-    Ok(())
+    remove_rule_live(id)
 }
 
-/// Close the port sshd is set to, live and saved.  A block of an earlier port
-/// goes first: nothing listens there any more, and the table may be full.
+/// Close the port sshd is set to for everyone, live and saved.
 pub fn apply_agent_ssh_lockdown(port: u16) -> Result<u32, FirewallError> {
-    let port = ssh_block_port(port);
+    apply_agent_ssh_block(agent_ssh_lockdown_rule(port))
+}
+
+/// Close it for one address.  `TableFull` also when too many are blocked.
+pub fn apply_agent_ssh_address_block(port: u16, ip: u32) -> Result<u32, FirewallError> {
+    if ip == 0 {
+        return Err(FirewallError::BadRecord);
+    }
+    apply_agent_ssh_block(agent_ssh_address_rule(port, ip))
+}
+
+/// The same block for an earlier port goes first: nothing listens there any
+/// more, and the table may be full.
+fn apply_agent_ssh_block(new: Rule) -> Result<u32, FirewallError> {
+    let wanted = agent_ssh_block(&new).ok_or(FirewallError::BadRecord)?;
     let (rules, count) = snapshot_rules();
     let mut present = None;
+    let mut addresses = 0;
     for rule in &rules[..count] {
-        match agent_ssh_lockdown_port(rule) {
-            Some(blocked) if blocked == port => present = Some((rule.id, rule.enabled)),
-            Some(_) => remove_rule_live(rule.id)?,
-            None => {}
+        match agent_ssh_block(rule) {
+            Some(block) if block == wanted => present = Some((rule.id, rule.enabled)),
+            Some(block) if block.from == wanted.from => remove_rule_live(rule.id)?,
+            Some(block) if block.from.is_some() => addresses += 1,
+            _ => {}
         }
     }
     match present {
         Some((id, true)) => Ok(id),
         Some((id, false)) => set_rule_enabled(id, true).map(|()| id),
-        None => add_rule_live(agent_ssh_lockdown_rule(port)),
+        None if wanted.from.is_some() && addresses >= MAX_AGENT_SSH_ADDRESSES => {
+            Err(FirewallError::TableFull)
+        }
+        None => add_rule_live(new),
     }
+}
+
+pub fn ssh_allow() -> SshAllow {
+    fw().ssh_allow
+}
+
+pub fn set_ssh_allow(list: SshAllow) {
+    fw().ssh_allow = list;
+    // Sessions that are open are judged again.
+    RULE_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+/// In force only once it is saved.
+pub fn save_ssh_allow(list: SshAllow) -> Result<(), FirewallError> {
+    let mut buf = [0u8; SSH_ALLOW_FILE_MAX];
+    let len = list.render(&mut buf);
+    fs::upsert_file_path(SSH_ALLOW_PATH, &buf[..len]).map_err(|_| FirewallError::PersistFailed)?;
+    set_ssh_allow(list);
+    Ok(())
+}
+
+/// At boot.  No file and a damaged one both mean nobody is on the list; the
+/// second gets a log row.
+pub fn load_ssh_allow() {
+    let mut buf = [0u8; SSH_ALLOW_FILE_MAX];
+    let list = match fs::read_file_path(SSH_ALLOW_PATH, &mut buf) {
+        Ok(n) => SshAllow::parse(&buf[..n]),
+        Err(_) => Some(SshAllow::new()),
+    };
+    if list.is_none() {
+        logging::log_security(
+            aarch64::counter_value(),
+            "firewall",
+            "load-ssh-allow",
+            SSH_ALLOW_PATH,
+            LogOutcome::Failure,
+            "list-damaged-nobody-allowed",
+        );
+    }
+    set_ssh_allow(list.unwrap_or(SshAllow::new()));
 }
 
 pub fn rule_count() -> usize {

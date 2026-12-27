@@ -48,8 +48,8 @@ fw add any * * drop comment catch-all
   the switch that decides whether a configuration mistake fails open or
   closed; keep it `drop` on medical/HIPAA deployments.
 - `fw on` / `fw off` — master switch; `off` is pass-through: your rules rest,
-  and the agent never switches it back on.  Only the agent's SSH block (see
-  Notes) works while it is off.  Never ship `off`.
+  and the agent never switches it back on.  Only the agent's SSH blocks (see
+  Notes) work while it is off.  Never ship `off`.
 
 ## Persistence
 
@@ -68,14 +68,19 @@ fw add any * * drop comment catch-all
   (`agent_control` → `add_rule_live`); operator `fw` rules and agent-managed
   rules share the same table, and the `firewall` agent workflow audits the
   ruleset every 30 s.
-- After repeated wrong SSH logins the agent blocks the port SSH uses (22, or the one
-  set with `sshd port`; rule comment `agent-ssh-lockdown`).  While that is the only rule, all other ports stay
-  open; the default policy applies once a person adds a rule.  The block lifts
-  by itself after 15 minutes and comes back if the wrong logins go on.  Slow
-  guessing counts too: ten wrong logins within an hour, from any addresses
-  (`svc status` shows the count as `slow_ssh_guesses`).  Clients refused by HTTPS,
-  FHIR, HL7, DICOM or 11073 do not count.  To
-  lift it earlier: `fw list`, `fw del <id>`, `fw save`.
+- Three wrong SSH logins from one address within a minute, or ten within an
+  hour, make the agent block SSH for that address (rule comment
+  `agent-ssh-lockdown`).  Others can still log in.  Ten within an hour from
+  four or more addresses close SSH for everyone.  `fw status` shows who is
+  blocked and for how long.  A block covers only the port SSH uses (22, or the
+  one set with `sshd port`) and lifts by itself after 15 minutes; it comes back
+  if the wrong logins go on.  While the agent's blocks are the only rules, all
+  other ports stay open.  Clients refused by HTTPS, FHIR, HL7, DICOM or 11073
+  do not count.  To lift one earlier: `fw del <id>`, `fw save`.
+- `fw ssh-allow add <ip>` keeps SSH open for your own computer when it is
+  closed for everyone (up to 8 addresses; `fw ssh-allow` lists them,
+  `fw ssh-allow del <ip>` removes one).  Wrong logins from it still block it.
+  Local console only.
 - Management-plane changes (`fw_config`, agent lockdown) auto-persist and
   are recorded in the security log (subsystem `firewall`); console `fw`
   edits are NOT logged and not persisted — use `fw save`.

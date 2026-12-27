@@ -669,8 +669,9 @@ policy is Drop, so each medical port needs an explicit allow rule,
 e.g. `fw add tcp * * dport 2575 allow` (repeat for 8443, 11112,
 11073).  The agent's own SSH block (the port SSH uses, after repeated
 wrong logins) does not count as a policy: it leaves the medical ports open
-and lifts by itself after 15 minutes.  Ten wrong logins within an hour, from
-any addresses, bring the same block, however far apart they are.
+and lifts by itself after 15 minutes.  It closes SSH for the address that
+guesses, for everyone only when many addresses do; `fw ssh-allow add <ip>`
+keeps your own computer out of that.
 See `fw status / list / add` in the CLI reference.
 
 **Status:** `medical status` shows live rows for each listener

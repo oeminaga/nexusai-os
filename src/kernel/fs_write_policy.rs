@@ -226,6 +226,9 @@ pub const KERNEL_ONLY_DIRS: &[&str] = &["/etc/agentic/appstate"];
 pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     "/etc/agentic/iolog.conf",
     "/etc/agentic/startup.conf",
+    // Who keeps SSH while the agent has it closed (2026-12-26): only `fw
+    // ssh-allow` at the local console writes it.
+    "/etc/agentic/ssh_allow.conf",
     // Remote medical servers (2026-12-23): an entry is the permission to
     // connect and holds the certificate pin; only `medical remote` writes it.
     "/etc/agentic/medical/remote.conf",

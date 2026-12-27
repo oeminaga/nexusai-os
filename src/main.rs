@@ -4768,6 +4768,7 @@ pub extern "C" fn kmain() -> ! {
         );
     }
 
+    kernel::firewall::load_ssh_allow();
     if kernel::firewall::load_rules().is_ok() {
         boot_info(
             &mut uart,

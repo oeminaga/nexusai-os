@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::kernel::{
     audit, cli, firewall, fs, llm_engine, llm_remote, llm_runtime, logging, screensaver,
-    sshd_throttle::SlowGuess,
+    sshd_throttle::{Guessing, LoginGuard},
 };
 
 pub const DEFAULT_REGISTERED_AGENTS: u32 = 5;
@@ -99,7 +99,12 @@ pub fn current_autonomy_label() -> &'static str {
 /// The agent's own lockdown rules are in force (world model fact
 /// `firewall.lockdown`).  Plain atomic reads, nothing refreshed.
 pub fn lockdown_active() -> bool {
-    SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire) || DEFAULT_DROP_ACTIVE.load(Ordering::Acquire)
+    ssh_block_active() || DEFAULT_DROP_ACTIVE.load(Ordering::Acquire)
+}
+
+/// SSH is closed by the agent, for an address or for everyone.
+fn ssh_block_active() -> bool {
+    SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire) || SSH_ADDRESS_BLOCKED.load(Ordering::Acquire)
 }
 
 /// The agent service is on (world model fact `agent.enabled`).
@@ -326,17 +331,15 @@ static JOURNAL_READY: AtomicBool = AtomicBool::new(false);
 static OBSERVED_LOG_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Refused logins of every service: what the triage and the log review see.
 static AUTH_PRESSURE: AtomicU32 = AtomicU32::new(0);
-/// sshd's own among them (`sshd_throttle::is_ssh_login_event`): the only count
-/// that closes the SSH port.
-static SSH_PRESSURE: AtomicU32 = AtomicU32::new(0);
 static SECURITY_PRESSURE: AtomicU32 = AtomicU32::new(0);
-/// When the agent's SSH block has had its time.  Locked by the holder of
-/// `TickRunningGuard` only.
-static SSH_BLOCK_CLOCK: spin::Mutex<firewall::AgentSshBlockClock> =
-    spin::Mutex::new(firewall::AgentSshBlockClock::new());
-/// Wrong SSH logins of the last hour (see `sshd_throttle::SlowGuess`).
-static SLOW_GUESS: spin::Mutex<SlowGuess> = spin::Mutex::new(SlowGuess::new());
+/// When each of the agent's SSH blocks has had its time.
+static SSH_BLOCK_CLOCKS: spin::Mutex<firewall::AgentSshBlockClocks> =
+    spin::Mutex::new(firewall::AgentSshBlockClocks::new());
+/// Wrong SSH logins by address: the only count that closes SSH.
+static LOGIN_GUARD: spin::Mutex<LoginGuard> = spin::Mutex::new(LoginGuard::new());
 static SSH_LOCKDOWN_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The same for single addresses.
+static SSH_ADDRESS_BLOCKED: AtomicBool = AtomicBool::new(false);
 static DEFAULT_DROP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SSH_LOCKDOWN_PROPOSED: AtomicBool = AtomicBool::new(false);
 static DEFAULT_DROP_PROPOSED: AtomicBool = AtomicBool::new(false);
@@ -1691,26 +1694,6 @@ fn append_candidate(
     }
 }
 
-/// The fast count: wrong SSH logins in quick succession.
-fn auth_candidate(mode: AutonomyMode) -> Option<PlannerDecision> {
-    if SSH_PRESSURE.load(Ordering::Acquire) < AUTH_PRESSURE_THRESHOLD {
-        return None;
-    }
-    ssh_lockdown_candidate(mode)
-}
-
-fn ssh_lockdown_candidate(mode: AutonomyMode) -> Option<PlannerDecision> {
-    if SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire) {
-        return None;
-    }
-
-    match mode {
-        AutonomyMode::Off => None,
-        AutonomyMode::Advisory => Some(PlannerDecision::QueueSshLockdown),
-        AutonomyMode::Staged | AutonomyMode::Full => Some(PlannerDecision::ApplySshLockdown),
-    }
-}
-
 fn security_candidate(mode: AutonomyMode, security_pressure: u32) -> Option<PlannerDecision> {
     if security_pressure < SECURITY_PRESSURE_THRESHOLD
         || DEFAULT_DROP_ACTIVE.load(Ordering::Acquire)
@@ -1819,7 +1802,7 @@ fn llm_plan_decision(
         autonomy_label(mode),
         auth_pressure,
         security_pressure,
-        i32::from(SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire)),
+        i32::from(ssh_block_active()),
         i32::from(DEFAULT_DROP_ACTIVE.load(Ordering::Acquire)),
     );
 
@@ -1920,7 +1903,7 @@ fn llm_plan_decision_raw(
         autonomy_label(mode),
         auth_pressure,
         security_pressure,
-        i32::from(SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire)),
+        i32::from(ssh_block_active()),
         i32::from(DEFAULT_DROP_ACTIVE.load(Ordering::Acquire)),
     );
 
@@ -1994,11 +1977,9 @@ fn process_async_remediation(now_ticks: u64) -> bool {
     let auth_pressure = ASYNC_REMEDIATE_AUTH_PRESSURE.load(Ordering::Acquire);
     let security_pressure = ASYNC_REMEDIATE_SECURITY_PRESSURE.load(Ordering::Acquire);
 
-    let auth = auth_candidate(mode);
     let security = security_candidate(mode, security_pressure);
-    let mut candidates = [PlannerDecision::QueueSshLockdown; 2];
+    let mut candidates = [PlannerDecision::QueueDefaultDrop; 2];
     let mut candidate_count = 0usize;
-    append_candidate(&mut candidates, &mut candidate_count, auth);
     append_candidate(&mut candidates, &mut candidate_count, security);
 
     let result = if candidate_count == 0 {
@@ -2072,9 +2053,6 @@ fn consume_async_remediation(now_ticks: u64, security_pressure: u32) {
         }
 
         let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-        if let Some(decision) = auth_candidate(mode) {
-            execute_planner_decision(now_ticks, decision);
-        }
         if let Some(decision) = security_candidate(mode, security_pressure) {
             execute_planner_decision(now_ticks, decision);
         }
@@ -2094,11 +2072,8 @@ fn execute_planner_decision(now_ticks: u64, decision: PlannerDecision) {
             if SSH_LOCKDOWN_PROPOSED.swap(false, Ordering::AcqRel) {
                 complete_queued_action();
             }
-            if enforce_ssh_lockdown(now_ticks) {
-                // One block answers both counts.
-                SLOW_GUESS.lock().clear();
+            if enforce_ssh_block(now_ticks, Guessing::Everywhere) {
                 AUTH_PRESSURE.store(0, Ordering::Release);
-                SSH_PRESSURE.store(0, Ordering::Release);
             }
         }
         PlannerDecision::QueueDefaultDrop => {
@@ -2163,7 +2138,7 @@ fn append_journal_entry(now_ticks: u64, action: &str, outcome: &str, reason: &st
 
 fn clear_transient_state() {
     AUTH_PRESSURE.store(0, Ordering::Release);
-    SSH_PRESSURE.store(0, Ordering::Release);
+    LOGIN_GUARD.lock().clear();
     SECURITY_PRESSURE.store(0, Ordering::Release);
     SSH_LOCKDOWN_PROPOSED.store(false, Ordering::Release);
     DEFAULT_DROP_PROPOSED.store(false, Ordering::Release);
@@ -2565,6 +2540,10 @@ fn refresh_firewall_guard_state() {
         firewall::agent_ssh_lockdown_covers(super::sshd::configured_port()),
         Ordering::Release,
     );
+    SSH_ADDRESS_BLOCKED.store(
+        firewall::agent_ssh_address_blocked(super::sshd::configured_port()),
+        Ordering::Release,
+    );
     DEFAULT_DROP_ACTIVE.store(
         find_managed_default_drop_rule().is_some_and(|(_, enabled)| enabled),
         Ordering::Release,
@@ -2600,41 +2579,46 @@ fn classify_recent_event(event: &logging::RecentEvent) -> AgentSignal {
     }
 }
 
-/// The agent's SSH block ends by itself (2026-12-26).  Also with the agent
+/// The agent's SSH blocks end by themselves (2026-12-26).  Also with the agent
 /// switched off: whoever does that must not be left with a closed port.  If
 /// the wrong logins go on, the next three close it again.
 fn lift_ssh_lockdown_when_due(now_ticks: u64) {
     let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
-    let in_force = firewall::agent_ssh_lockdown_in_force();
-    if !SSH_BLOCK_CLOCK.lock().due(in_force, now_sec) {
-        return;
-    }
-    let lifted = firewall::lift_agent_ssh_lockdown().is_ok();
-    if !lifted {
+    loop {
+        let (rules, count) = firewall::snapshot_rules();
+        let due = SSH_BLOCK_CLOCKS.lock().due(&rules[..count], now_sec);
+        let Some(id) = due else { return };
         // Not saved: gone now, back after a restart, lifted again then.
-        SSH_BLOCK_CLOCK.lock().restart(now_sec);
+        let lifted = firewall::lift_agent_ssh_block(id).is_ok();
+        refresh_firewall_guard_state();
+        record_policy_action(
+            now_ticks,
+            "agent-ssh-lockdown-lifted",
+            lifted,
+            if lifted {
+                "block-time-over"
+            } else {
+                "firewall-rule-failed"
+            },
+        );
     }
-    refresh_firewall_guard_state();
-    record_policy_action(
-        now_ticks,
-        "agent-ssh-lockdown-lifted",
-        lifted,
-        if lifted {
-            "block-time-over"
-        } else {
-            "firewall-rule-failed"
-        },
-    );
 }
 
-/// sshd reports each login result here, with the address (the event ring that
-/// feeds the fast count has none).  Port checks, silent connections and
+/// Seconds until this block of the agent lifts (`fw status`).
+pub fn ssh_block_left(rule_id: u32) -> Option<u64> {
+    let now_sec =
+        crate::arch::aarch64::counter_value() / crate::arch::aarch64::counter_frequency_hz().max(1);
+    SSH_BLOCK_CLOCKS.lock().left(rule_id, now_sec)
+}
+
+/// sshd reports each login result here, with the address.  Nobody else may: a
+/// hospital system refused by FHIR or HL7 closed SSH once (2026-12-26).  Port checks, silent connections and
 /// refusals during sshd's own lockout are no login results.
 pub fn note_ssh_login(ip: [u8; 4], accepted: bool, now_sec: u64) {
     if !ENABLED.load(Ordering::Acquire) {
         return;
     }
-    let mut guesses = SLOW_GUESS.lock();
+    let mut guesses = LOGIN_GUARD.lock();
     if accepted {
         guesses.right(ip, now_sec);
     } else {
@@ -2642,59 +2626,85 @@ pub fn note_ssh_login(ip: [u8; 4], accepted: bool, now_sec: u64) {
     }
 }
 
-/// Slow password guessing (2026-12-26): the fast count (`SSH_PRESSURE`) is
-/// back at 0 before the next guess.  Acts at once and without a model, from
-/// `tick()` too: with no agent worker (every shipped image) nothing there
-/// carries out a decision.
-fn act_on_slow_guessing(now_ticks: u64) {
+/// Password guessing: closes SSH for the address it comes from, for everyone
+/// when it comes from many.  At once and without a model, in both ticks: no
+/// shipped image starts the agent worker, and an idle device counted 333 wrong
+/// logins without a block (QEMU 2026-12-26).
+fn act_on_ssh_guessing(now_ticks: u64) -> bool {
     let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
-    if !SLOW_GUESS.lock().reached(now_sec) {
-        return;
-    }
-    // Whatever comes of it, the next block needs a full count again.
-    SLOW_GUESS.lock().clear();
-    let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-    if let Some(decision) = ssh_lockdown_candidate(mode) {
+    let mut acted = false;
+    loop {
+        // One lock at a time: the block below writes files.
+        let verdict = {
+            let mut guard = LOGIN_GUARD.lock();
+            let verdict = guard.verdict(now_sec);
+            if let Some(found) = verdict {
+                guard.settle(found);
+            }
+            verdict
+        };
+        let Some(found) = verdict else { return acted };
+        let reason = match found {
+            Guessing::Address(_) => "wrong-logins-one-address",
+            Guessing::Everywhere => "wrong-logins-many-addresses",
+        };
         logging::log_system(
             now_ticks,
             "agent-ssh-guessing",
             logging::LogOutcome::Info,
-            "wrong-logins-within-an-hour",
+            reason,
         );
-        let _ = append_journal_entry(
-            now_ticks,
-            "agent-ssh-guessing",
-            "observed",
-            "wrong-logins-within-an-hour",
-        );
-        execute_planner_decision(now_ticks, decision);
+        let _ = append_journal_entry(now_ticks, "agent-ssh-guessing", "observed", reason);
+        match AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire)) {
+            AutonomyMode::Off => continue,
+            AutonomyMode::Advisory => {
+                execute_planner_decision(now_ticks, PlannerDecision::QueueSshLockdown);
+            }
+            AutonomyMode::Staged | AutonomyMode::Full => match found {
+                Guessing::Address(_) => {
+                    enforce_ssh_block(now_ticks, found);
+                }
+                Guessing::Everywhere => {
+                    execute_planner_decision(now_ticks, PlannerDecision::ApplySshLockdown);
+                }
+            },
+        }
+        acted = true;
     }
 }
 
-fn enforce_ssh_lockdown(now_ticks: u64) -> bool {
-    refresh_firewall_guard_state();
-    // Works with the firewall switched off too, and leaves it off.
-    match firewall::apply_agent_ssh_lockdown(super::sshd::configured_port()) {
-        Ok(_) => {
-            SSH_LOCKDOWN_ACTIVE.store(true, Ordering::Release);
-            SSH_BLOCK_CLOCK
-                .lock()
-                .restart(now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1));
-            LAST_POLICY_TICK.store(now_ticks, Ordering::Release);
-            record_policy_action(
-                now_ticks,
-                "agent-ssh-lockdown",
-                true,
-                "ssh-port-drop-active",
-            )
+/// Works with the firewall switched off too, and leaves it off.
+fn enforce_ssh_block(now_ticks: u64, whom: Guessing) -> bool {
+    let port = super::sshd::configured_port();
+    let set = match whom {
+        Guessing::Address(ip) => {
+            firewall::apply_agent_ssh_address_block(port, u32::from_be_bytes(ip))
         }
-        Err(_) => record_policy_action(
+        Guessing::Everywhere => firewall::apply_agent_ssh_lockdown(port),
+    };
+    refresh_firewall_guard_state();
+    let Ok(id) = set else {
+        return record_policy_action(
             now_ticks,
             "agent-ssh-lockdown",
             false,
             "firewall-rule-failed",
-        ),
-    }
+        );
+    };
+    SSH_BLOCK_CLOCKS.lock().restart(
+        id,
+        now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1),
+    );
+    LAST_POLICY_TICK.store(now_ticks, Ordering::Release);
+    record_policy_action(
+        now_ticks,
+        "agent-ssh-lockdown",
+        true,
+        match whom {
+            Guessing::Address(_) => "ssh-address-drop-active",
+            Guessing::Everywhere => "ssh-port-drop-active",
+        },
+    )
 }
 
 fn enforce_default_drop(now_ticks: u64) -> bool {
@@ -2752,11 +2762,9 @@ fn maybe_remediate(
         return;
     }
 
-    let auth = auth_candidate(mode);
     let security = security_candidate(mode, security_pressure);
-    let mut candidates = [PlannerDecision::QueueSshLockdown; 2];
+    let mut candidates = [PlannerDecision::QueueDefaultDrop; 2];
     let mut candidate_count = 0usize;
-    append_candidate(&mut candidates, &mut candidate_count, auth);
     append_candidate(&mut candidates, &mut candidate_count, security);
 
     if candidate_count == 0 {
@@ -2777,9 +2785,6 @@ fn maybe_remediate(
 
     LLM_PLANNER_FALLBACKS.fetch_add(1, Ordering::AcqRel);
 
-    if let Some(decision) = auth {
-        execute_planner_decision(now_ticks, decision);
-    }
     if let Some(decision) = security {
         execute_planner_decision(now_ticks, decision);
     }
@@ -3172,7 +3177,7 @@ pub fn init(now_ticks: u64) {
     JOURNAL_READY.store(false, Ordering::Release);
     OBSERVED_LOG_EVENTS.store(0, Ordering::Release);
     AUTH_PRESSURE.store(0, Ordering::Release);
-    SSH_PRESSURE.store(0, Ordering::Release);
+    LOGIN_GUARD.lock().clear();
     SECURITY_PRESSURE.store(0, Ordering::Release);
     SSH_LOCKDOWN_PROPOSED.store(false, Ordering::Release);
     DEFAULT_DROP_PROPOSED.store(false, Ordering::Release);
@@ -3225,9 +3230,7 @@ fn ingest_recent_events(
 ) -> (u32, u32) {
     let mut auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
     let mut security_pressure = SECURITY_PRESSURE.load(Ordering::Acquire);
-    let mut ssh_pressure = SSH_PRESSURE.load(Ordering::Acquire);
     let mut saw_auth_pressure = false;
-    let mut saw_ssh_pressure = false;
     let mut saw_security_pressure = false;
     let mut observed = 0u64;
     let mut recent = [logging::RecentEvent::empty(); RECENT_EVENT_BATCH_MAX];
@@ -3246,22 +3249,14 @@ fn ingest_recent_events(
         observed = observed.wrapping_add(take as u64);
         for event in recent.iter().take(take) {
             collect_planner_events(planner_recent, planner_recent_count, event);
-            let ssh = crate::kernel::sshd_throttle::is_ssh_login_event(event.actor_bytes());
             match classify_recent_event(event) {
                 AgentSignal::AuthPressure => {
                     AUTH_SIGNALS_SEEN.fetch_add(1, Ordering::Relaxed);
                     auth_pressure = auth_pressure.saturating_add(1);
                     saw_auth_pressure = true;
-                    if ssh {
-                        ssh_pressure = ssh_pressure.saturating_add(1);
-                        saw_ssh_pressure = true;
-                    }
                 }
                 AgentSignal::AuthRecovery => {
                     auth_pressure = auth_pressure.saturating_sub(1);
-                    if ssh {
-                        ssh_pressure = ssh_pressure.saturating_sub(1);
-                    }
                 }
                 AgentSignal::SecurityPressure => {
                     security_pressure = security_pressure.saturating_add(1);
@@ -3285,15 +3280,11 @@ fn ingest_recent_events(
     if !saw_auth_pressure {
         auth_pressure = auth_pressure.saturating_sub(PRESSURE_DECAY_STEP);
     }
-    if !saw_ssh_pressure {
-        ssh_pressure = ssh_pressure.saturating_sub(PRESSURE_DECAY_STEP);
-    }
     if !saw_security_pressure {
         security_pressure = security_pressure.saturating_sub(PRESSURE_DECAY_STEP);
     }
 
     AUTH_PRESSURE.store(auth_pressure, Ordering::Release);
-    SSH_PRESSURE.store(ssh_pressure, Ordering::Release);
     SECURITY_PRESSURE.store(security_pressure, Ordering::Release);
     (auth_pressure, security_pressure)
 }
@@ -3352,17 +3343,8 @@ pub fn tick(now_ticks: u64) {
     let (mut auth_pressure, mut security_pressure) =
         ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
     // Before the pause for a person who types: that must not keep SSH open.
-    act_on_slow_guessing(now_ticks);
-    // The fast count too.  Without the agent worker nothing is ever queued for
-    // it, so nothing comes back below: no shipped image starts one, and an
-    // idle device counted 333 wrong SSH logins without a block (QEMU
-    // 2026-12-26).  The same rule as during a script (`tick_pressure_only`).
-    if AUTO_REMEDIATION_ENABLED && !AGENT_WORKER_ACTIVE.load(Ordering::Acquire) {
-        let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-        if let Some(decision) = auth_candidate(mode) {
-            execute_planner_decision(now_ticks, decision);
-            auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
-        }
+    if act_on_ssh_guessing(now_ticks) {
+        auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
     }
 
     if user_recently_active(now_ticks) {
@@ -3478,7 +3460,7 @@ pub fn status() -> AgentControlStatus {
         idle_loops: IDLE_LOOPS.load(Ordering::Acquire),
         last_tick: LAST_TICK.load(Ordering::Acquire),
         observed_log_events: OBSERVED_LOG_EVENTS.load(Ordering::Acquire),
-        ssh_lockdown_active: SSH_LOCKDOWN_ACTIVE.load(Ordering::Acquire),
+        ssh_lockdown_active: ssh_block_active(),
         default_drop_active: DEFAULT_DROP_ACTIVE.load(Ordering::Acquire),
         last_policy_tick: LAST_POLICY_TICK.load(Ordering::Acquire),
         llm_planner_ready: llm_planner_ready(),
@@ -3545,20 +3527,16 @@ pub fn tick_pressure_only(now_ticks: u64) {
     let mut planner_recent = [logging::RecentEvent::empty(); PLANNER_RECENT_EVENT_MAX];
     let mut planner_recent_count = 0usize;
     let _ = ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
-    if AUTO_REMEDIATION_ENABLED {
-        let mode = AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire));
-        if let Some(decision) = auth_candidate(mode) {
-            PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
-            execute_planner_decision(now_ticks, decision);
-        }
+    if act_on_ssh_guessing(now_ticks) {
+        PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
     }
-    act_on_slow_guessing(now_ticks);
 }
 
-/// Wrong SSH logins that count toward `SLOW_GUESS_TRIES` (svc status).
-pub fn slow_ssh_guesses(now_ticks: u64) -> usize {
+/// (most tries of one address, tries toward the whole port), `svc status`.
+pub fn slow_ssh_guesses(now_ticks: u64) -> (usize, usize) {
     let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
-    SLOW_GUESS.lock().tries(now_sec)
+    let mut guard = LOGIN_GUARD.lock();
+    (guard.slow_tries(now_sec), guard.spread_tries(now_sec))
 }
 
 static AUTH_SIGNALS_SEEN: AtomicU64 = AtomicU64::new(0);
@@ -3566,11 +3544,6 @@ static AUTH_SIGNALS_SEEN: AtomicU64 = AtomicU64::new(0);
 /// Auth-failure signals ingested since boot (svc status diagnostics).
 pub fn auth_signals_seen() -> u64 {
     AUTH_SIGNALS_SEEN.load(Ordering::Relaxed)
-}
-
-/// Wrong SSH logins that count toward the block (svc status).
-pub fn ssh_pressure() -> u32 {
-    SSH_PRESSURE.load(Ordering::Acquire)
 }
 
 /// Current auth-failure pressure (svc status diagnostics).

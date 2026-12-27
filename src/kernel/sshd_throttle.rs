@@ -14,25 +14,6 @@ pub const AUTH_FAIL_WINDOW_SECS: u64 = 300;
 pub const AUTH_LOCKOUT_SECS: u64 = 300;
 pub const AUTH_MAX_FAILURES: u8 = 3;
 
-/// The names sshd's login events carry in the event log.  The log replaces a
-/// name with a word such as "password" in it by REDACTED, so none may have one.
-pub const SSH_LOGIN_ACTORS: [&str; 6] = [
-    "ssh-auth",
-    "ssh-pw",
-    "ssh-pubkey",
-    "ssh-session",
-    "ssh-shell",
-    "ssh-subsystem",
-];
-
-/// Only these events count toward closing SSH (2026-12-26).  HTTPS, FHIR, HL7,
-/// DICOM and 11073 write refused clients to the same log: a hospital system
-/// with a wrong certificate that kept reconnecting closed SSH, and an accepted
-/// one took SSH failures back.
-pub fn is_ssh_login_event(actor: &[u8]) -> bool {
-    SSH_LOGIN_ACTORS.iter().any(|a| a.as_bytes() == actor)
-}
-
 #[derive(Copy, Clone)]
 pub struct AuthThrottleEntry {
     pub used: bool,
@@ -169,46 +150,49 @@ impl AuthThrottle {
     }
 }
 
-/// Wrong logins within `SLOW_GUESS_WINDOW_SECS` that make the agent close SSH
-/// although each came long after the one before.
+/// Wrong logins of one address within `FAST_GUESS_WINDOW_SECS` that make the
+/// agent close SSH for that address.
+pub const FAST_GUESS_TRIES: usize = 3;
+pub const FAST_GUESS_WINDOW_SECS: u64 = 60;
+/// Tries within `SLOW_GUESS_WINDOW_SECS` that do the same although each came
+/// long after the one before.  From many addresses together they close the port.
 pub const SLOW_GUESS_TRIES: usize = 10;
 pub const SLOW_GUESS_WINDOW_SECS: u64 = 3600;
-/// Failures of one address this close together are one try: a client offers all its keys in
+/// Failures of one address this close together are one slow try: a client offers all its keys in
 /// one connection, and each refused key is a failure of its own.
 pub const SLOW_GUESS_SAME_TRY_SECS: u64 = 10;
 /// A login that succeeds takes back the failures of its own address this shortly
 /// before it: the keys the client offered first, or a mistyped password.
 pub const SLOW_GUESS_FORGIVE_SECS: u64 = 30;
+/// Tries of one address that count toward the whole port: with ten needed, one
+/// guesser and somebody's typing errors never close SSH for everyone.
+pub const SPREAD_TRIES_PER_ADDRESS: usize = 3;
 
-/// Wrong SSH logins of the last hour from every address together
-/// (2026-12-26).  The agent's fast count falls by one in every second without
-/// a failure, and `AuthThrottle` forgets an address after five minutes, so a
-/// guess every few minutes, or from many addresses, met neither.  RAM only.
+/// The newest `N` failures, oldest first: when, and from where.
 #[derive(Copy, Clone)]
-pub struct SlowGuess {
-    /// Oldest first: when, and from where.
-    at: [(u64, [u8; 4]); SLOW_GUESS_TRIES],
+struct Failures<const N: usize> {
+    at: [(u64, [u8; 4]); N],
     len: usize,
 }
 
-impl SlowGuess {
-    pub const fn new() -> Self {
+impl<const N: usize> Failures<N> {
+    const fn new() -> Self {
         Self {
-            at: [(0, [0; 4]); SLOW_GUESS_TRIES],
+            at: [(0, [0; 4]); N],
             len: 0,
         }
     }
 
-    pub fn wrong(&mut self, ip: [u8; 4], now_sec: u64) {
-        self.keep(|at, _| now_sec.saturating_sub(at) < SLOW_GUESS_WINDOW_SECS);
-        // Per address: a burst from many addresses is many tries.
-        if self.at[..self.len]
-            .iter()
-            .any(|(at, from)| *from == ip && now_sec.saturating_sub(*at) < SLOW_GUESS_SAME_TRY_SECS)
-        {
-            return;
-        }
-        if self.len == SLOW_GUESS_TRIES {
+    fn all(&self) -> &[(u64, [u8; 4])] {
+        &self.at[..self.len]
+    }
+
+    fn of(&self, ip: [u8; 4]) -> usize {
+        self.all().iter().filter(|(_, from)| *from == ip).count()
+    }
+
+    fn push(&mut self, ip: [u8; 4], now_sec: u64) {
+        if self.len == N {
             self.at.copy_within(1.., 0);
             self.len -= 1;
         }
@@ -216,26 +200,7 @@ impl SlowGuess {
         self.len += 1;
     }
 
-    /// Somebody else's login must not hide a guesser, so only `ip`'s own.
-    pub fn right(&mut self, ip: [u8; 4], now_sec: u64) {
-        self.keep(|at, from| from != ip || now_sec.saturating_sub(at) > SLOW_GUESS_FORGIVE_SECS);
-    }
-
-    /// Tries that still count.
-    pub fn tries(&mut self, now_sec: u64) -> usize {
-        self.keep(|at, _| now_sec.saturating_sub(at) < SLOW_GUESS_WINDOW_SECS);
-        self.len
-    }
-
-    pub fn reached(&mut self, now_sec: u64) -> bool {
-        self.tries(now_sec) >= SLOW_GUESS_TRIES
-    }
-
-    pub fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    fn keep(&mut self, wanted: impl Fn(u64, [u8; 4]) -> bool) {
+    fn keep(&mut self, mut wanted: impl FnMut(u64, [u8; 4]) -> bool) {
         let mut kept = 0;
         for i in 0..self.len {
             let (at, from) = self.at[i];
@@ -245,6 +210,137 @@ impl SlowGuess {
             }
         }
         self.len = kept;
+    }
+}
+
+/// Who the agent closes SSH for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Guessing {
+    Address([u8; 4]),
+    /// Spread over many addresses: only the whole port helps.
+    Everywhere,
+}
+
+/// Wrong SSH logins as sshd reports them, with the address (owner, 2026-12-26:
+/// close SSH for the guesser, not for everyone).  `AuthThrottle` forgets an
+/// address after five minutes; this also sees a guess every few minutes.  RAM only.
+#[derive(Copy, Clone)]
+pub struct LoginGuard {
+    fast: Failures<16>,
+    /// Never full between two looks: without a verdict there are at most
+    /// 3 addresses with 9 tries each.
+    slow: Failures<32>,
+    /// Tries already answered with a block of their address: at most 3 each, and
+    /// ten of them close the port.
+    blocked: Failures<32>,
+}
+
+impl LoginGuard {
+    pub const fn new() -> Self {
+        Self {
+            fast: Failures::new(),
+            slow: Failures::new(),
+            blocked: Failures::new(),
+        }
+    }
+
+    pub fn wrong(&mut self, ip: [u8; 4], now_sec: u64) {
+        self.forget_old(now_sec);
+        self.fast.push(ip, now_sec);
+        // Per address: a burst from many addresses is many tries.
+        let same_try = self
+            .blocked
+            .all()
+            .iter()
+            .chain(self.slow.all())
+            .any(|(at, from)| {
+                *from == ip && now_sec.saturating_sub(*at) < SLOW_GUESS_SAME_TRY_SECS
+            });
+        if !same_try {
+            self.slow.push(ip, now_sec);
+        }
+    }
+
+    /// Somebody else's login must not hide a guesser, so only `ip`'s own.
+    pub fn right(&mut self, ip: [u8; 4], now_sec: u64) {
+        let stays = |at: u64, from: [u8; 4]| {
+            from != ip || now_sec.saturating_sub(at) > SLOW_GUESS_FORGIVE_SECS
+        };
+        self.fast.keep(stays);
+        self.slow.keep(stays);
+        self.blocked.keep(stays);
+    }
+
+    pub fn verdict(&mut self, now_sec: u64) -> Option<Guessing> {
+        self.forget_old(now_sec);
+        let fast = self.fast.all().iter().map(|(_, ip)| *ip);
+        if let Some(ip) = fast
+            .into_iter()
+            .find(|ip| self.fast.of(*ip) >= FAST_GUESS_TRIES)
+        {
+            return Some(Guessing::Address(ip));
+        }
+        let mut slow = self.slow.all().iter().map(|(_, ip)| *ip);
+        if let Some(ip) = slow.find(|ip| self.slow.of(*ip) >= SLOW_GUESS_TRIES) {
+            return Some(Guessing::Address(ip));
+        }
+        (self.spread_tries(now_sec) >= SLOW_GUESS_TRIES).then_some(Guessing::Everywhere)
+    }
+
+    /// Acted on: the next block of an address needs a full count again.  Up to
+    /// three of its tries still count toward a wave from many addresses.
+    pub fn settle(&mut self, verdict: Guessing) {
+        let Guessing::Address(ip) = verdict else {
+            self.clear();
+            return;
+        };
+        self.fast.keep(|_, from| from != ip);
+        for (at, from) in self.slow.all() {
+            if *from == ip {
+                self.blocked.push(ip, *at);
+            }
+        }
+        self.slow.keep(|_, from| from != ip);
+        let mut drop = self.blocked.of(ip).saturating_sub(SPREAD_TRIES_PER_ADDRESS);
+        self.blocked.keep(|_, from| {
+            if from != ip || drop == 0 {
+                return true;
+            }
+            drop -= 1;
+            false
+        });
+    }
+
+    /// The most slow tries of one address.
+    pub fn slow_tries(&mut self, now_sec: u64) -> usize {
+        self.forget_old(now_sec);
+        let tries = self.slow.all().iter().map(|(_, ip)| self.slow.of(*ip));
+        tries.max().unwrap_or(0)
+    }
+
+    /// Tries that count toward closing the whole port.
+    pub fn spread_tries(&mut self, now_sec: u64) -> usize {
+        self.forget_old(now_sec);
+        let all = || self.blocked.all().iter().chain(self.slow.all());
+        all()
+            .enumerate()
+            .filter(|(i, (_, ip))| {
+                let earlier = all().take(*i).filter(|(_, from)| from == ip);
+                earlier.count() < SPREAD_TRIES_PER_ADDRESS
+            })
+            .count()
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::new();
+    }
+
+    fn forget_old(&mut self, now_sec: u64) {
+        self.fast
+            .keep(|at, _| now_sec.saturating_sub(at) < FAST_GUESS_WINDOW_SECS);
+        for tries in [&mut self.slow, &mut self.blocked] {
+            tries.keep(|at, _| now_sec.saturating_sub(at) < SLOW_GUESS_WINDOW_SECS);
+        }
     }
 }
 

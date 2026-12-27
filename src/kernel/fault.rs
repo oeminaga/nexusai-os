@@ -903,6 +903,18 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::med_agent_svc::script::seconds(n.unwrap_or(1));
             uart.write_line("fault: the next agent session is that short");
         }
+        // A wrong SSH login from an address QEMU cannot give a client: its
+        // network shows every host client as the same one (`make
+        // test-svc-liveness`).
+        b"ssh-wrong-login" => match crate::kernel::firewall::parse_ipv4(trim(rest)) {
+            Some(ip) => {
+                let hz = crate::arch::aarch64::counter_frequency_hz().max(1);
+                let now_sec = crate::arch::aarch64::counter_value() / hz;
+                crate::kernel::agent_control::note_ssh_login(ip.to_be_bytes(), false, now_sec);
+                uart.write_line("fault: one wrong SSH login counted for that address");
+            }
+            None => uart.write_line("fault: usage: fault inject ssh-wrong-login <a.b.c.d>"),
+        },
         // Raw regions fail too: with the file failing as well, no store
         // works and the flag must rise (`make test-interaction-backup`).
         b"io-log-store-fail" => {
@@ -1045,7 +1057,7 @@ fn inject(args: &[u8], uart: &mut Uart) {
             });
         }
         _ => uart.write_line(
-            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>|heap-hold <KiB>|heap-release|net-lose-close <n>>",
+            "fault: inject <panic|oom|nested|brk|abort|hang-irqoff|hang-irqon|busy <s>|stall-secs <s>|escalate|worker-trap|clear-streak|loop-step-fail-once <tool>|loop-step-fail-always <tool>|loop-cancel-after <n>|loop-step-ok|python-reset|python-wipe|python-reset-busy|python-find <text>|heap-hold <KiB>|heap-release|net-lose-close <n>|ssh-wrong-login <a.b.c.d>>",
         ),
     }
 }

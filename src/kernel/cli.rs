@@ -3888,8 +3888,20 @@ const RTOS_SUBCOMMANDS: &[&[u8]] = &[b"status", b"selftest", b"exec", b"el0test"
 const MD_SUBCOMMANDS: &[&[u8]] = &[b"on", b"off", b"status", b"view"];
 
 const FW_SUBCOMMANDS: &[&[u8]] = &[
-    b"status", b"list", b"add", b"del", b"enable", b"disable", b"flush", b"policy", b"on", b"off",
-    b"stats", b"save", b"load",
+    b"status",
+    b"list",
+    b"add",
+    b"del",
+    b"enable",
+    b"disable",
+    b"flush",
+    b"policy",
+    b"on",
+    b"off",
+    b"stats",
+    b"save",
+    b"load",
+    b"ssh-allow",
 ];
 
 const WIFI_SUBCOMMANDS: &[&[u8]] = &[
@@ -62667,7 +62679,7 @@ fn handle_zt_command(args: &[u8], uart: &mut drivers::uart::Uart, local_console:
 /// and the `allow` / `drop` / `reject` actions. `policy` sets the default for
 /// unmatched traffic, which is the setting that decides whether a mistake
 /// fails open or closed.
-fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
+fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart, local_console: bool) {
     use kernel::firewall::{
         fmt_ipv4, fmt_ports, parse_cidr, parse_ipv4, parse_port, Action, DefaultPolicy, Protocol,
         Rule,
@@ -62697,8 +62709,9 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                 uart.write_line(FW_OFF_SSH_BLOCK_NOTE);
             }
         } else if kernel::firewall::only_agent_ssh_lockdown() {
-            uart.write_line("fw note: the only rule is the agent's SSH block; the default policy is not applied, other ports stay open; it lifts by itself");
+            uart.write_line("fw note: the only rules are the agent's SSH blocks; the default policy is not applied, other ports stay open; they lift by themselves");
         }
+        fw_write_ssh_blocks(uart);
         let s = kernel::firewall::stats();
         write_bytes(uart, b"fw stats: evaluated=");
         write_u64(uart, s.packets_evaluated);
@@ -63047,6 +63060,11 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         return;
     }
 
+    if subcmd == b"ssh-allow" {
+        handle_fw_ssh_allow(rest, uart, local_console);
+        return;
+    }
+
     if subcmd == b"load" {
         match kernel::firewall::load_rules() {
             Ok(()) => uart.write_line("fw load: ok"),
@@ -63056,8 +63074,117 @@ fn handle_firewall_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     }
 
     uart.write_line(
-        "fw: usage fw [status|list|add|del|enable|disable|flush|policy|on|off|stats|save|load]",
+        "fw: usage fw [status|list|add|del|enable|disable|flush|policy|on|off|stats|save|load|ssh-allow]",
     );
+}
+
+/// Whom the agent keeps out of SSH, for how long, and who is exempt.
+fn fw_write_ssh_blocks(uart: &mut drivers::uart::Uart) {
+    use kernel::firewall::{agent_ssh_block, fmt_ipv4, snapshot_rules, ssh_allow};
+    let (rules, count) = snapshot_rules();
+    let mut ip = [0u8; 16];
+    for rule in rules[..count].iter().filter(|r| r.enabled) {
+        let Some(block) = agent_ssh_block(rule) else {
+            continue;
+        };
+        write_bytes(uart, b"fw ssh-block: from=");
+        match block.from {
+            Some(from) => {
+                let n = fmt_ipv4(from, &mut ip);
+                write_bytes(uart, &ip[..n]);
+            }
+            None => write_bytes(uart, b"everyone"),
+        }
+        write_bytes(uart, b" port=");
+        write_u64(uart, u64::from(block.port));
+        if let Some(left) = kernel::agent_control::ssh_block_left(rule.id) {
+            write_bytes(uart, b" lifts-in=");
+            write_u64(uart, left);
+            write_bytes(uart, b"s");
+        }
+        write_bytes(uart, b" id=");
+        write_u64(uart, u64::from(rule.id));
+        write_bytes(uart, b"\r\n");
+    }
+    for allowed in ssh_allow().all() {
+        let n = fmt_ipv4(*allowed, &mut ip);
+        write_bytes(uart, b"fw ssh-allow: ");
+        write_bytes(uart, &ip[..n]);
+        write_bytes(uart, b"\r\n");
+    }
+}
+
+/// `fw ssh-allow [list|add <ip>|del <ip>]`: addresses that keep SSH while the
+/// agent has it closed for everyone.  A change is a person's at the local
+/// console (owner, 2026-12-26): an agent, a script or whoever got in over SSH
+/// must not make themselves immune.
+fn handle_fw_ssh_allow(args: &[u8], uart: &mut drivers::uart::Uart, local_console: bool) {
+    use kernel::firewall::{parse_ipv4, save_ssh_allow, ssh_allow, SshAllow, MAX_SSH_ALLOW};
+    let (verb, rest) = split_once_space(trim_spaces(args));
+    if verb.is_empty() || verb == b"list" {
+        if ssh_allow().all().is_empty() {
+            uart.write_line("fw ssh-allow: nobody");
+        }
+        fw_write_ssh_blocks(uart);
+        return;
+    }
+    let add = verb == b"add";
+    if !add && verb != b"del" {
+        uart.write_line("fw ssh-allow: usage fw ssh-allow [list|add <a.b.c.d>|del <a.b.c.d>]");
+        mark_command_failed();
+        return;
+    }
+    let audit = |result| {
+        kernel::audit::audit_log(
+            u32::MAX,
+            kernel::audit::AuditAction::ConfigChange,
+            "firewall/ssh-allow",
+            result,
+            u32::from(add),
+        );
+    };
+    let person = local_console
+        && !kernel::python::script_origin_is_agent()
+        && !drivers::uart::is_intercept_active();
+    if !person {
+        kernel::refusal_svc::refused(
+            u32::MAX,
+            kernel::audit::AuditAction::ConfigChange,
+            "firewall/ssh-allow",
+            u32::from(add),
+        );
+        uart.write_line("fw ssh-allow: refused - only a person at the local console changes it");
+        mark_command_failed();
+        return;
+    }
+    let ip = parse_ipv4(trim_spaces(rest)).filter(|ip| SshAllow::is_host(*ip));
+    let Some(ip) = ip else {
+        uart.write_line("fw ssh-allow: give one IPv4 address of a computer, such as 192.168.1.20");
+        mark_command_failed();
+        return;
+    };
+    let mut list = ssh_allow();
+    if !(if add { list.add(ip) } else { list.remove(ip) }) {
+        uart.write_line(&if add {
+            alloc::format!("fw ssh-allow: the list is full ({MAX_SSH_ALLOW} addresses)")
+        } else {
+            alloc::string::String::from("fw ssh-allow: that address is not in the list")
+        });
+        mark_command_failed();
+        return;
+    }
+    if save_ssh_allow(list).is_err() {
+        audit(kernel::audit::AuditResult::Failure);
+        uart.write_line("fw ssh-allow: not saved, nothing changed");
+        mark_command_failed();
+        return;
+    }
+    audit(kernel::audit::AuditResult::Success);
+    uart.write_line(if add {
+        "fw ssh-allow: added; wrong logins from it still close SSH for it"
+    } else {
+        "fw ssh-allow: removed"
+    });
 }
 
 /// The file a `grpc call` answer goes to: `None` when none was named, `Err`
@@ -77060,7 +77187,7 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
     } else if name == b"ssh" {
         handle_ssh_command(args, uart);
     } else if name == b"fw" {
-        handle_firewall_command(args, uart);
+        handle_firewall_command(args, uart, state.local_console);
     } else if name == b"sshd" {
         handle_sshd_command(args, uart);
     } else if name == b"storage" {

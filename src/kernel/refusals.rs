@@ -65,6 +65,8 @@ counted! {
     "sandbox: path app prefix mismatch",
     "sandbox: memory alloc overflow",
     "sandbox: memory quota exceeded",
+    // Who keeps SSH while the agent has it closed: a person at the console.
+    "firewall/ssh-allow",
     // Files: the path or the operator's access list.
     "fs_stat",
     "fs_mkdir",

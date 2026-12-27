@@ -8267,7 +8267,7 @@ mod firewall_real_tests {
     #[test]
     fn a_rule_that_only_borrows_the_agents_comment_is_a_persons_rule() {
         let _g = FW_LOCK.lock().unwrap();
-        let edits: [fn(&mut Rule); 5] = [
+        let edits: [fn(&mut Rule); 6] = [
             |r| r.action = Action::Allow,
             |r| r.protocol = Protocol::Any,
             |r| r.dst_port_hi = 23,
@@ -8275,6 +8275,7 @@ mod firewall_real_tests {
                 r.src_ip = 0x0a00_0000;
                 r.src_mask = 0xff00_0000;
             },
+            |r| r.src_mask = u32::MAX,
             |r| r.comment[0] = b'x',
         ];
         for edit in edits {
@@ -8356,17 +8357,33 @@ mod firewall_real_tests {
         let _g = FW_LOCK.lock().unwrap();
         let secs = fw::AGENT_SSH_LOCKDOWN_SECS;
         assert!(secs == 900);
-        let mut clock = fw::AgentSshBlockClock::new();
-        assert!(!clock.due(false, 5_000));
-        clock.restart(100);
-        assert!(!clock.due(true, 100 + secs - 1));
-        assert!(clock.due(true, 100 + secs));
-        // Found in the saved rules after a restart: the full time from then.
-        let mut clock = fw::AgentSshBlockClock::new();
-        assert!(!clock.due(true, 7));
-        assert!(!clock.due(true, 7 + secs - 1) && clock.due(true, 7 + secs));
-        // Taken away by a person and set again later: a new time.
-        assert!(!clock.due(false, 7 + secs) && !clock.due(true, 9_000));
+        let mut block = fw::agent_ssh_lockdown_rule(22);
+        (block.id, block.enabled) = (7, true);
+        let mut other = fw::agent_ssh_address_rule(22, 0x0a00_0203);
+        (other.id, other.enabled) = (8, true);
+        let mut clocks = fw::AgentSshBlockClocks::new();
+        assert!(clocks.due(&[], 5_000).is_none());
+        clocks.restart(7, 100);
+        assert!(clocks.due(&[block], 100 + secs - 1).is_none());
+        assert!(clocks.left(7, 100 + secs - 1) == Some(1));
+        assert!(clocks.due(&[block], 100 + secs) == Some(7));
+        // Each block has its own time; found after a restart: the full time.
+        let mut clocks = fw::AgentSshBlockClocks::new();
+        assert!(clocks.due(&[block], 7).is_none());
+        assert!(clocks.due(&[block, other], 400).is_none());
+        assert!(clocks.due(&[block, other], 7 + secs) == Some(7));
+        assert!(clocks.due(&[other], 399 + secs).is_none());
+        assert!(clocks.due(&[other], 400 + secs) == Some(8));
+        // Guessed on: the time starts again.
+        clocks.restart(8, 1000);
+        assert!(clocks.due(&[other], 400 + secs).is_none());
+        // Switched off by a person and on again later: a new time.  A rule of
+        // theirs has none.
+        other.enabled = false;
+        assert!(clocks.due(&[other], 9_000).is_none() && clocks.left(8, 9_000).is_none());
+        let mut theirs = rule(22, Action::Drop, 5);
+        theirs.id = 9;
+        assert!(clocks.due(&[theirs], 9_000).is_none() && clocks.left(9, 9_000).is_none());
 
         reset();
         fw::apply_agent_ssh_lockdown(2200).ok().expect("apply");
@@ -8377,12 +8394,135 @@ mod firewall_real_tests {
         borrowed.dst_port_hi = 25;
         fw::add_rule(borrowed).ok().expect("add_rule");
         assert!(fw::agent_ssh_lockdown_in_force());
-        fw::lift_agent_ssh_lockdown().ok().expect("lift");
+        lift_all().ok().expect("lift");
         assert!(!fw::agent_ssh_lockdown_in_force() && fw::rule_count() == 2);
         // Lifted in the saved file as well.
         fw::flush_rules();
         fw::load_rules().ok().expect("load_rules");
         assert!(!fw::agent_ssh_lockdown_in_force() && fw::rule_count() == 2);
+    }
+
+    /// As the agent does when each block has had its time.
+    fn lift_all() -> Result<(), fw::FirewallError> {
+        let (rules, count) = fw::snapshot_rules();
+        for rule in &rules[..count] {
+            if fw::agent_ssh_block(rule).is_some() {
+                fw::lift_agent_ssh_block(rule.id)?;
+            } else {
+                assert!(fw::lift_agent_ssh_block(rule.id).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    fn from(src_ip: u32, dst_port: u16) -> Action {
+        fw::evaluate(&Packet {
+            src_ip,
+            ..pkt(1, dst_port)
+        })
+    }
+
+    const GUESSER: u32 = 0x0a00_0909;
+    const PERSON: u32 = 0x0a00_0202;
+
+    #[test]
+    fn a_blocked_address_leaves_ssh_open_for_the_others() {
+        let _g = FW_LOCK.lock().unwrap();
+        for enabled in [true, false] {
+            reset();
+            fw::set_enabled(enabled);
+            let id = fw::apply_agent_ssh_address_block(2200, GUESSER)
+                .ok()
+                .unwrap();
+            assert!(fw::is_filtering() && fw::agent_ssh_lockdown_in_force());
+            assert!(fw::agent_ssh_address_blocked(2200) && !fw::agent_ssh_address_blocked(22));
+            assert!(!fw::agent_ssh_lockdown_covers(2200));
+            assert!(from(GUESSER, 2200) == Action::Drop);
+            // Its other connections and everybody else's stay.
+            assert!(from(GUESSER, 8443) == Action::Allow);
+            assert!(from(PERSON, 2200) == Action::Allow);
+            assert!(fw::apply_agent_ssh_address_block(2200, GUESSER).ok() == Some(id));
+            // sshd moved: the block of this address moves, another one stays.
+            fw::apply_agent_ssh_address_block(2200, PERSON)
+                .ok()
+                .unwrap();
+            fw::apply_agent_ssh_address_block(22, GUESSER).ok().unwrap();
+            assert!(fw::rule_count() == 2 && from(GUESSER, 22) == Action::Drop);
+            // The whole port does not take their place.
+            fw::apply_agent_ssh_lockdown(22).ok().unwrap();
+            assert!(fw::rule_count() == 3);
+            lift_all().ok().unwrap();
+            assert!(fw::rule_count() == 0 && !fw::is_filtering());
+        }
+        reset();
+        assert!(fw::apply_agent_ssh_address_block(22, 0).is_err());
+        for last in 1..=16 {
+            fw::apply_agent_ssh_address_block(22, 0x0a01_0000 + last)
+                .ok()
+                .unwrap();
+        }
+        assert!(fw::apply_agent_ssh_address_block(22, 0x0a01_0063).is_err());
+        assert!(fw::apply_agent_ssh_lockdown(22).is_ok());
+        reset();
+    }
+
+    #[test]
+    fn an_allowed_address_keeps_ssh_unless_it_guesses_itself() {
+        let _g = FW_LOCK.lock().unwrap();
+        reset();
+        let mut list = fw::SshAllow::new();
+        assert!(list.add(PERSON));
+        fw::set_ssh_allow(list);
+        // Alone it opens nothing.
+        fw::add_rule(rule(8443, Action::Allow, 100)).ok().unwrap();
+        assert!(from(PERSON, 22) == Action::Drop);
+        fw::flush_rules();
+        fw::apply_agent_ssh_lockdown(22).ok().unwrap();
+        assert!(from(PERSON, 22) == Action::Allow);
+        assert!(from(GUESSER, 22) == Action::Drop);
+        fw::set_enabled(false);
+        assert!(from(PERSON, 22) == Action::Allow && from(GUESSER, 22) == Action::Drop);
+        fw::set_enabled(true);
+        // A person's own rule and the default policy still decide.
+        let id = fw::add_rule(rule(22, Action::Drop, 100)).ok().unwrap();
+        assert!(from(PERSON, 22) == Action::Drop);
+        fw::remove_rule(id).ok().unwrap();
+        // Wrong logins from it: blocked like any other.
+        fw::apply_agent_ssh_address_block(22, PERSON).ok().unwrap();
+        assert!(from(PERSON, 22) == Action::Drop);
+        fw::set_ssh_allow(fw::SshAllow::new());
+        reset();
+    }
+
+    #[test]
+    fn the_allowed_list_is_read_whole_or_not_at_all() {
+        let mut list = fw::SshAllow::new();
+        for bad in [0, 0x7f00_0001, 0xe000_0001, 0xffff_ffff, 0x0000_0001] {
+            assert!(!list.add(bad));
+        }
+        for i in 1..=fw::MAX_SSH_ALLOW as u32 {
+            assert!(list.add(0xc8c8_c8c8 + i) && list.add(0xc8c8_c8c8 + i));
+        }
+        assert!(list.all().len() == fw::MAX_SSH_ALLOW && !list.add(PERSON));
+        let mut buf = [0u8; fw::SSH_ALLOW_FILE_MAX];
+        let n = list.render(&mut buf);
+        assert!(fw::SshAllow::parse(&buf[..n]) == Some(list));
+        for cut in 0..n {
+            assert!(fw::SshAllow::parse(&buf[..cut]).is_none(), "{cut}");
+        }
+        for text in [
+            "sshallow 1\n10.0.2.2\n10.0.2.2\nend\n",
+            "sshallow 1\n0.0.0.0\nend\n",
+            "sshallow 1\n10.0.2.0/24\nend\n",
+            "sshallow 2\nend\n",
+            "sshallow 1\nend\nend\n",
+        ] {
+            assert!(fw::SshAllow::parse(text.as_bytes()).is_none(), "{text}");
+        }
+        let empty = fw::SshAllow::parse(b"sshallow 1\nend\n").unwrap();
+        assert!(empty.all().is_empty());
+        assert!(list.remove(0xc8c8_c8c9) && !list.remove(0xc8c8_c8c9));
+        assert!(list.all().len() == 7 && list.all()[0] == 0xc8c8_c8ca);
     }
 
     /// A block switched a firewall back on that a person had off, with all
@@ -8403,7 +8543,7 @@ mod firewall_real_tests {
         for port in [2575, 8443, 11112] {
             assert!(fw::evaluate(&pkt(1, port)) == Action::Allow);
         }
-        fw::lift_agent_ssh_lockdown().ok().unwrap();
+        lift_all().ok().unwrap();
         assert!(!fw::is_enabled() && !fw::is_filtering());
         assert!(fw::evaluate(&pkt(1, 22)) == Action::Allow);
         fw::set_enabled(true);
@@ -8426,7 +8566,7 @@ mod firewall_real_tests {
         // `fw off` and `fw save`: stays off through block, lift and restart.
         fw::set_enabled(false);
         fw::save_rules().ok().unwrap();
-        fw::lift_agent_ssh_lockdown().ok().unwrap();
+        lift_all().ok().unwrap();
         fw::apply_agent_ssh_lockdown(22).ok().unwrap();
         fw::load_rules().ok().unwrap();
         assert!(!fw::is_enabled() && fw::agent_ssh_lockdown_in_force());
@@ -71233,142 +71373,186 @@ mod sshd_throttle_tests {
 
     const IP: [u8; 4] = [10, 0, 2, 2];
 
-    /// Each `log_auth` call's actor argument, as written in the source.
-    fn login_event_actors(src: &str) -> Vec<&str> {
-        src.split("log_auth(")
-            .skip(1)
-            .map(|call| call.split(',').nth(1).unwrap().trim())
-            .collect()
+    const OTHER: [u8; 4] = [10, 0, 2, 3];
+
+    fn many(last: u8) -> [u8; 4] {
+        [10, 0, 3, last]
+    }
+
+    /// A hospital system refused by FHIR or HL7 closed SSH once.
+    #[test]
+    fn only_sshd_reports_ssh_logins() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel");
+        let mut callers: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .filter(|path| {
+                std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .contains("agent_control::note_ssh_login(")
+            })
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        callers.sort();
+        // fault.rs: a test verb that no shipped image has.
+        assert_eq!(callers, ["fault.rs", "sshd.rs"]);
+        // Every refusal in sshd is counted, not one per pass.
+        let sshd = include_str!("../src/kernel/sshd.rs");
+        let auth = &sshd[sshd.find("ServEvent::PasswordAuth(ev)").unwrap()
+            ..sshd.find("ServEvent::OpenSession(ev)").unwrap()];
+        assert_eq!(
+            auth.matches("ev.reject()").count(),
+            auth.matches("wrong_logins += 1").count() - 1,
+            "the last one is a signature that `allow` refused"
+        );
     }
 
     #[test]
-    fn only_sshd_events_count_toward_the_ssh_block() {
-        let sshd = login_event_actors(include_str!("../src/kernel/sshd.rs"));
-        assert!(sshd.len() > 10);
-        for actor in sshd {
-            assert!(
-                is_ssh_login_event(actor.trim_matches('"').as_bytes()),
-                "sshd writes {actor}, which the agent would not count"
-            );
+    fn three_quick_wrong_logins_name_the_address() {
+        let mut g = LoginGuard::new();
+        g.wrong(IP, 100);
+        g.wrong(IP, 101);
+        g.wrong(OTHER, 101);
+        g.wrong(OTHER, 102);
+        assert_eq!(g.verdict(102), None);
+        g.wrong(IP, 159);
+        assert_eq!(g.verdict(159), Some(Guessing::Address(IP)));
+        // Settled: a full count again, and the other address is not in it.
+        g.settle(Guessing::Address(IP));
+        assert_eq!(g.verdict(159), None);
+        g.wrong(OTHER, 160);
+        assert_eq!(g.verdict(160), Some(Guessing::Address(OTHER)));
+        // All in one second, as when one packet carries several guesses.
+        let mut g = LoginGuard::new();
+        for _ in 0..3 {
+            g.wrong(IP, 5);
         }
-        for src in [
-            include_str!("../src/kernel/https.rs"),
-            include_str!("../src/kernel/fhir.rs"),
-            include_str!("../src/kernel/fhir_uscore_svc.rs"),
-            include_str!("../src/kernel/smart_rs_svc.rs"),
-            include_str!("../src/kernel/mllpd.rs"),
-            include_str!("../src/kernel/dicom_scp.rs"),
-            include_str!("../src/kernel/ieee11073d.rs"),
-        ] {
-            let actors = login_event_actors(src);
-            assert!(!actors.is_empty());
-            for actor in actors {
-                assert!(
-                    !is_ssh_login_event(actor.trim_matches('"').as_bytes()),
-                    "{actor}"
-                );
-            }
-        }
-        // What the event log would change on the way to the agent: "ssh-password"
-        // arrived as REDACTED and wrong passwords did not count.
-        for actor in SSH_LOGIN_ACTORS {
-            assert!(
-                !super::kernel_console_line::contains_sensitive(actor.as_bytes()),
-                "{actor}"
-            );
-            assert!(actor.len() <= 32, "{actor}");
-            assert!(actor
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-        }
-        for other in ["", "ssh", "REDACTED", "ssh-pubkey2", "mllpd", "anon"] {
-            assert!(!is_ssh_login_event(other.as_bytes()));
+        assert_eq!(g.verdict(5), Some(Guessing::Address(IP)));
+        // A minute apart they are not quick.
+        let mut g = LoginGuard::new();
+        for t in [0, 30, 60, 90, 120] {
+            g.wrong(IP, t);
+            assert_eq!(g.verdict(t), None);
         }
     }
 
     #[test]
     fn slow_guesses_add_up_over_an_hour() {
         // One every six minutes: ten of them span 54 minutes.
-        let mut g = SlowGuess::new();
+        let mut g = LoginGuard::new();
         for i in 0..9 {
             g.wrong(IP, 1000 + i * 360);
-            assert!(!g.reached(1000 + i * 360));
+            assert_eq!(g.verdict(1000 + i * 360), None);
         }
         g.wrong(IP, 1000 + 9 * 360);
-        assert!(g.reached(1000 + 9 * 360));
+        let now = 1000 + 9 * 360;
+        assert_eq!(g.verdict(now), Some(Guessing::Address(IP)));
         // The first one is an hour old: it no longer counts.
-        assert!(!g.reached(1000 + SLOW_GUESS_WINDOW_SECS));
-        assert_eq!(g.tries(1000 + SLOW_GUESS_WINDOW_SECS), 9);
+        assert_eq!(g.slow_tries(1000 + SLOW_GUESS_WINDOW_SECS), 9);
         g.clear();
-        assert_eq!(g.tries(5000), 0);
+        assert_eq!((g.slow_tries(5000), g.spread_tries(5000)), (0, 0));
         // One every seven minutes never has ten in an hour, however long.
         for i in 0..200 {
             g.wrong(IP, 10_000 + i * 420);
-            assert!(!g.reached(10_000 + i * 420));
+            assert_eq!(g.verdict(10_000 + i * 420), None);
         }
     }
 
     #[test]
-    fn a_full_count_keeps_the_newest_tries() {
-        let mut g = SlowGuess::new();
-        for i in 0..25 {
-            g.wrong(IP, i * 60);
+    fn many_addresses_close_the_port_one_or_two_never_do() {
+        let mut g = LoginGuard::new();
+        for last in 0..9 {
+            g.wrong(many(last), 5000);
+            assert_eq!(g.verdict(5000), None);
         }
-        assert!(g.reached(24 * 60));
-        // The ten kept are 15..=24; the last leaves an hour after minute 24.
-        assert_eq!(g.tries(15 * 60 + SLOW_GUESS_WINDOW_SECS), 9);
-        assert_eq!(g.tries(24 * 60 + SLOW_GUESS_WINDOW_SECS), 0);
+        g.wrong(many(9), 5000);
+        assert_eq!(g.verdict(5000), Some(Guessing::Everywhere));
+        // A login in between takes back its own only.
+        g.right(many(4), 5001);
+        assert_eq!(g.spread_tries(5001), 9);
+        g.settle(Guessing::Everywhere);
+        assert_eq!(g.verdict(5001), None);
+
+        // One guesser at nine and two people who mistype.
+        let mut g = LoginGuard::new();
+        for i in 0..9 {
+            g.wrong(IP, 1000 + i * 70);
+            g.wrong(OTHER, 1000 + i * 70);
+            g.wrong(many(1), 1000 + i * 70);
+        }
+        assert_eq!(g.verdict(1600), None);
+        assert_eq!((g.slow_tries(1600), g.spread_tries(1600)), (9, 9));
+
+        // Addresses blocked one after another still add up to a wave.
+        let mut g = LoginGuard::new();
+        let mut blocked = 0;
+        for last in 0..10 {
+            for t in 0..3 {
+                g.wrong(many(last), 2000 + u64::from(last) * 20 + t);
+            }
+            let found = g.verdict(2002 + u64::from(last) * 20).unwrap();
+            assert_eq!(found, Guessing::Address(many(last)));
+            g.settle(found);
+            blocked += 1;
+            let next = g.verdict(2002 + u64::from(last) * 20);
+            assert_eq!(next.is_some(), blocked == 10);
+        }
+        assert_eq!(g.verdict(2190), Some(Guessing::Everywhere));
+    }
+
+    #[test]
+    fn a_blocked_address_needs_a_full_count_again() {
+        let mut g = LoginGuard::new();
+        for i in 0..10 {
+            g.wrong(IP, 1000 + i * 70);
+        }
+        assert_eq!(g.verdict(1630), Some(Guessing::Address(IP)));
+        g.settle(Guessing::Address(IP));
+        assert_eq!((g.slow_tries(1630), g.spread_tries(1630)), (0, 3));
+        // Seven were enough until `make test-svc-liveness` step g (2026-12-26).
+        for i in 0..9 {
+            g.wrong(IP, 1700 + i * 70);
+            assert_eq!(g.verdict(1700 + i * 70), None);
+            assert_eq!(g.spread_tries(1700 + i * 70), 3);
+        }
+        g.wrong(IP, 1700 + 9 * 70);
+        assert_eq!(g.verdict(1700 + 9 * 70), Some(Guessing::Address(IP)));
+        g.settle(Guessing::Address(IP));
+        assert_eq!((g.slow_tries(2330), g.spread_tries(2330)), (0, 3));
+        // An hour later nothing is left.
+        assert_eq!(g.spread_tries(2330 + SLOW_GUESS_WINDOW_SECS), 0);
     }
 
     #[test]
     fn honest_clients_do_not_add_up() {
-        let mut g = SlowGuess::new();
-        // Five keys offered in one connection, none accepted: one try.
-        for t in 100..105 {
-            g.wrong(IP, t);
-        }
-        assert_eq!(g.tries(105), 1);
-        // A steady stream is not held back by that: one try per ten seconds.
-        for t in 105..200 {
-            g.wrong(IP, t);
-        }
-        assert!(g.reached(200));
+        let mut g = LoginGuard::new();
+        // Two keys offered in one connection, none accepted: one slow try.
+        g.wrong(IP, 100);
+        g.wrong(IP, 101);
+        assert_eq!(g.slow_tries(105), 1);
         g.clear();
         // A job that offers a wrong key first and then logs in, every minute.
         for i in 0..100 {
             g.wrong(IP, 1000 + i * 60);
             g.right(IP, 1001 + i * 60);
-            assert_eq!(g.tries(1001 + i * 60), 0);
+            assert_eq!(g.slow_tries(1001 + i * 60), 0);
+            assert_eq!(g.verdict(1001 + i * 60), None);
         }
         // Older failures of the same address stay.
         g.wrong(IP, 20_000);
         g.wrong(IP, 20_100);
         g.right(IP, 20_131);
-        assert_eq!(g.tries(20_131), 2);
+        assert_eq!(g.slow_tries(20_131), 2);
         g.right(IP, 20_130);
-        assert_eq!(g.tries(20_131), 1);
-    }
-
-    #[test]
-    fn one_address_neither_hides_nor_merges_with_another() {
-        // A login every 20 s from elsewhere does not wipe out the guesses.
-        let mut g = SlowGuess::new();
-        for i in 0..10 {
-            g.wrong(IP, 1000 + i * 20);
-            g.right([10, 0, 2, 3], 1001 + i * 20);
+        assert_eq!(g.slow_tries(20_131), 1);
+        // A login elsewhere does not wipe out the guesses.
+        let mut g = LoginGuard::new();
+        for i in 0..3 {
+            g.wrong(IP, 1000 + i);
+            g.right(OTHER, 1000 + i);
         }
-        assert!(g.reached(1200));
-        // Ten addresses in the same second are ten tries, not one.
-        g.clear();
-        for last in 0..9 {
-            g.wrong([10, 0, 3, last], 5000);
-        }
-        assert!(!g.reached(5000));
-        g.wrong([10, 0, 3, 9], 5000);
-        assert!(g.reached(5000));
-        // A login in between takes back its own only.
-        g.right([10, 0, 3, 4], 5001);
-        assert_eq!(g.tries(5001), 9);
+        assert_eq!(g.verdict(1002), Some(Guessing::Address(IP)));
     }
 
     #[test]

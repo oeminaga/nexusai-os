@@ -556,12 +556,20 @@ firewall is enabled and at least one rule exists, so agent-managed lockdown rule
 traffic instead of only being stored in policy state. When the active ruleset changes, existing inbound TCP
 service sessions are also re-evaluated and evicted if the updated policy denies them.
 
-After three wrong SSH logins in quick succession, or ten within an hour from any addresses, the agent
-(`staged` or `full`) closes SSH, also on an idle device. A forgotten job with an old key every five minutes
-sets it off too. Refused HTTPS, FHIR, HL7, DICOM and 11073 clients do not count. The block closes only the port SSH is set to (`sshd port`, 22 by default): while it is the only rule, the default policy is not applied and
-the other ports stay open. It lifts by itself after 15 minutes (counted again from a restart) and comes back if the wrong logins go on.
-To lift it earlier: `fw list`, `fw del <id>`, `fw save`. With the firewall switched off (`fw off`) the block works as
-well, your saved rules stay inactive, and the agent never switches the firewall back on.
+After three wrong SSH logins from one address within a minute, or ten within an hour, the agent
+(`staged` or `full`) closes SSH for that address, also on an idle device. Everyone else can still log in. When ten wrong logins
+within an hour come from four or more addresses (at most three of each count), it closes SSH for everyone. A forgotten job with an old key every five
+minutes gets its own address blocked. Refused HTTPS, FHIR, HL7, DICOM and 11073 clients do not count. A block covers only the port SSH is set to
+(`sshd port`, 22 by default): while the agent's blocks are the only rules, the default policy is not applied and the other ports stay open. Each lifts by itself after 15 minutes
+(counted again from a restart) and comes back if the wrong logins go on.
+
+- `fw status` shows who is blocked and for how long. To lift a block earlier: `fw del <id>`, `fw save`.
+- `fw ssh-allow add <ip>` puts your own computer on a list of up to 8 addresses that keep SSH when it is closed for everyone
+  (`fw ssh-allow`, `fw ssh-allow del <ip>`). Wrong logins from a listed address still block that address. Only a person at the
+  local console can change the list. It is saved at once; on an image with a file system key per boot it is gone after a restart.
+- Computers behind one router share an address and are blocked together.
+
+With the firewall switched off (`fw off`) the blocks work as well, your saved rules stay inactive, and the agent never switches the firewall back on.
 
 `llm status` now also reports the active LLM NPU backend, whether the last Q4 matvec path ran in `hardware`, `emulated`, or `unavailable` mode, and the offload versus CPU fallback counts.
 

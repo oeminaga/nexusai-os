@@ -154,29 +154,32 @@ Current release state: **release gate open**. See
     so `only_agent_ssh_lockdown()` keeps the default policy off until a person
     adds a rule (before, three wrong SSH logins closed every port, across
     restarts).  A new rule the agent adds by itself needs the same thought.
-    The block lifts by itself after 15 minutes (`AgentSshBlockClock`, RAM
-    clock, full time again after a restart, also with the agent off;
-    `NEXUSAI_SSH_BLOCK_SECS` bakes 60..86400).
-    Slow guessing (2026-12-26): pure `sshd_throttle::SlowGuess`, 10 wrong SSH
-    logins in an hour from all addresses together (failures of one address
-    within 10 s are one try, a login takes back its own address's of the 30 s
-    before it; sshd reports each login result with the address,
-    `agent_control::note_ssh_login`) -> the same block, from
-    `agent_control::act_on_slow_guessing` in BOTH ticks.  The fast count (3)
-    acts in both ticks too: `tick` carries it out itself when no agent worker
-    runs (no shipped image starts one; an idle device counted 333 wrong logins
-    without a block).  Test a reaction of the agent idle AND during a script.
-    Only sshd's own events close SSH (`sshd_throttle::is_ssh_login_event` ->
-    `SSH_PRESSURE`, 2026-12-26): `AUTH_PRESSURE` counts the refused clients of
-    every listener and is for triage only (a client without a certificate at
-    the HL7 port closed SSH).  A new sshd login event takes a name from
-    `SSH_LOGIN_ACTORS`, never one the log redacts (`ssh-password` arrived as
-    REDACTED and did not count).
+    Each block lifts by itself after 15 minutes (`AgentSshBlockClocks`, RAM
+    clock per rule id, full time again after a restart, also with the agent
+    off; `NEXUSAI_SSH_BLOCK_SECS` bakes 60..86400).
+    Who is blocked (owner, 2026-12-26): pure `sshd_throttle::LoginGuard`, fed
+    only by sshd with each login result and its address
+    (`agent_control::note_ssh_login`; a refused HL7 or FHIR client closed SSH
+    once, a host test holds the callers).  3 wrong logins of one address in 60 s
+    or 10 in an hour -> a /32 rule for that address
+    (`apply_agent_ssh_address_block`); 10 in an hour over many addresses (at
+    most 3 of each count, so it takes 4) -> the whole port.  Failures of one
+    address within 10 s are one slow try, a login takes back its own address's of the 30 s
+    before it.  sshd counts every refusal of a pass, not one.
+    `agent_control::act_on_ssh_guessing` runs in BOTH ticks and needs no agent
+    worker (no shipped image starts one).  Test a reaction of the agent idle
+    AND during a script.
+    `fw ssh-allow add|del <ip>` (`SshAllow`, 8 addresses, kernel-written
+    `/etc/agentic/ssh_allow.conf`, damaged = nobody): the whole-port block skips
+    them, it is never an allow rule, and wrong logins from one block it like
+    any other.  A person at the local console only, never agent, script or SSH.
     The agent never switches the firewall on (2026-12-26): with `fw off` only
     its SSH block filters (`firewall::is_filtering`), a person's rules rest,
     and default-drop is a proposal.  A live save keeps the SAVED on/off state
     (`save_rules_live`), so an unsaved `fw off` ends with the restart.
-    Held by `make test-svc-liveness` steps d, g, h, i, j and k.
+    Held by `make test-svc-liveness` steps d, g, h, i, j, k and l
+    (QEMU shows every host client as 10.0.2.2, so the other addresses of step l come
+    from the test verb `fault inject ssh-wrong-login <ip>`).
   - Logging: `logging.rs` (structured events → `/var/log/audit.log`),
     which never get a path or name a person chose, nor an unsalted hash of
     one, on every build (2026-12-24): kind, size, result, the content's
