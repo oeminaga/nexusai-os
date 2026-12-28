@@ -844,7 +844,7 @@ fn npu_staging_latched() -> bool {
 // `PARTIAL_STAGING_LIVE`) the engine now stages tensors in the order the
 // forward meets them - layer 0 first - and stops BEFORE the heap is
 // exhausted: a tensor that would leave less than
-// `PARTIAL_STAGING_RESERVE_BYTES` free is simply not staged and its matvecs
+// `llm_budget::PARTIAL_STAGING_RESERVE_BYTES` free is simply not staged and its matvecs
 // take the CPU kernels, while everything staged so far stays on the NPU.
 // One UART line says where it stopped.  The hard latch is untouched and
 // still catches a real allocation failure.  Models that fit keep the old
@@ -861,8 +861,7 @@ fn npu_staging_latched() -> bool {
 // `DmaBuffer::npu_reachable` and take the CPU then.  The int4 paths never
 // stage high.  BOARD-UNVERIFIED.
 
-// The reserve and the size rule live in `llm_budget`, shared with admission.
-use crate::kernel::llm_budget::PARTIAL_STAGING_RESERVE_BYTES;
+// The size, reserve and fit rules live in `llm_budget`, shared with admission.
 
 /// True while the model doing the forward stages partially.  Stored at
 /// model install and at the top of every `forward_token`, so planner and
@@ -923,7 +922,8 @@ fn npu_staging_alloc_from(
             hs.bytes_allocated,
             hs.bytes_freed,
         );
-        if !partial_staging_fits(free, native_len as u64) {
+        let largest = crate::kernel::allocator::BOOT_ALLOCATOR.largest_allocatable();
+        if !crate::kernel::llm_budget::partial_staging_fits(free, largest, native_len) {
             if may_go_high {
                 if let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent_high(native_len) {
                     PARTIAL_STAGING_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
@@ -950,11 +950,6 @@ fn npu_staging_alloc_from(
         PARTIAL_STAGING_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
     }
     Some(dma)
-}
-
-/// Pure rule of the partial budget: the allocation must leave the reserve.
-fn partial_staging_fits(free_bytes: u64, want_bytes: u64) -> bool {
-    free_bytes >= want_bytes.saturating_add(PARTIAL_STAGING_RESERVE_BYTES as u64)
 }
 
 /// Single source of truth for "which compute route produced the K/V
@@ -12115,6 +12110,70 @@ fn dot_f16_row(
     ))
 }
 
+/// F16 matvec over the worker pool: the row kernel of [`dot_f16_row`], so the
+/// output is bit-identical to the serial loop.  2026-12-28: that loop ran the
+/// F16 output layer of Qwen3-4B (151936 x 2560 = 778 MB per token) on one core;
+/// decode took 536 ms per token against about 120 for prefill, which skips it.
+///
+/// `false` = nothing usable was written, run the serial loop: weights not
+/// wholly in RAM, odd geometry, or the pool refused.
+fn matvec_f16_pooled(
+    source: &dyn WeightSource,
+    tensor: QuantTensor,
+    row_start: usize,
+    row_count: usize,
+    input: &[f32],
+    out: &mut [f32],
+) -> bool {
+    struct Ctx<'a> {
+        data: &'a [u8],
+        input: &'a [f32],
+        row_bytes: usize,
+        out: *mut f32,
+    }
+    // SAFETY: `data` and `input` are read-only; each row writes only its own
+    // `out` slot and the dispatcher blocks until every tile has finished.
+    unsafe impl Sync for Ctx<'_> {}
+    fn row(ctx: &Ctx<'_>, r: usize) {
+        let bytes = &ctx.data[r * ctx.row_bytes..][..ctx.input.len() * 2];
+        // Pack rows start at even offsets and the kernel's loads need no
+        // alignment, so the u8 -> u16 cast is deliberate.
+        #[allow(clippy::cast_ptr_alignment)]
+        // SAFETY: exactly these bytes, little-endian fp16; the kernel loads
+        // them with alignment-free NEON, as in `dot_f16_row`.
+        let weights =
+            unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<u16>(), ctx.input.len()) };
+        let value = crate::kernel::llm_numerics::dot_f32_f16_wide(ctx.input, weights);
+        // SAFETY: r < row_count <= out.len() (checked below).
+        unsafe { ctx.out.add(r).write(value) };
+    }
+    let cols = tensor.cols.min(input.len());
+    if out.len() < row_count || tensor.row_bytes < cols * 2 {
+        return false;
+    }
+    let start = tensor.offset + row_start * tensor.row_bytes;
+    let Some(data) = source
+        .as_full_slice()
+        .and_then(|all| all.get(start..start + row_count * tensor.row_bytes))
+    else {
+        return false;
+    };
+    let ctx = Ctx {
+        data,
+        input: &input[..cols],
+        row_bytes: tensor.row_bytes,
+        out: out.as_mut_ptr(),
+    };
+    crate::kernel::llm_workers::parallel_for_each(
+        row_count,
+        MATVEC_SDOT_TILE_ROWS,
+        MATVEC_SDOT_MIN_PARALLEL_ROWS,
+        &ctx,
+        row,
+    )
+    .is_ok()
+}
+
 /// Format-aware matvec: output[row] = dot(tensor[row], input) for each
 /// row in `[row_start, row_start+row_count)`.  Dispatches on
 /// `tensor.format` so a single LM head call site works regardless of
@@ -12149,6 +12208,9 @@ fn matvec(
         ),
         TensorFormat::F16 => {
             // NPU offload only handles Q4_0; F16 stays on the CPU.
+            if matvec_f16_pooled(&*source, tensor, row_start, row_count, input, out) {
+                return Ok(());
+            }
             for (row, item) in out.iter_mut().enumerate().take(row_count) {
                 (*item) = dot_f16_row(source, tensor, row_start + row, input)?;
             }
@@ -25319,15 +25381,20 @@ pub fn prewarm_planner_kv_with_prompt_progress(
 }
 
 /// `(dim, hidden_dim)` of the live dense model when its body is int8-stageable
-/// - the geometry `npu::npu_int8_prefill_self_arm` verifies.  None for `MoE`,
-/// a non-stageable body or no model.
+/// (the geometry `npu::npu_int8_prefill_self_arm` verifies).  None for `MoE`,
+/// a non-stageable body, no model, or a model the batched path refuses anyway
+/// (Qwen3-4B): a failed check there latched batched prefill off for every
+/// other model until reboot (5 Plus board 2026-12-28).
 pub fn prefill_self_arm_dims() -> Option<(usize, usize)> {
     if npu_matvec_force_cpu() {
         return None;
     }
     ENGINE.with_mut(|state| {
         let model = state.model.as_ref()?;
-        if model.config.moe.is_moe() || !npu_int8_stageable(model.weights.wq.format) {
+        if model.config.moe.is_moe()
+            || !npu_int8_stageable(model.weights.wq.format)
+            || model.attn_wider_than_dim()
+        {
             return None;
         }
         Some((model.config.dim as usize, model.config.hidden_dim as usize))

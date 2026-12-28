@@ -52703,6 +52703,35 @@ mod llm_budget_tests {
     }
 
     #[test]
+    fn partial_staging_needs_a_contiguous_block_not_only_free_bytes() {
+        // 5 Plus board 2026-12-28: over 400 MiB free in total, 17 MiB of bump
+        // tail and no hole for this Qwen3-4B tensor.
+        const MIB: usize = 1024 * 1024;
+        let want = 25_214_976;
+        assert!(!budget::partial_staging_fits(
+            (500 * MIB) as u64,
+            17 * MIB,
+            want
+        ));
+        assert!(budget::partial_staging_fits(
+            (500 * MIB) as u64,
+            100 * MIB,
+            want
+        ));
+        // The total reserve still counts, and a huge request does not wrap.
+        assert!(!budget::partial_staging_fits(
+            (400 * MIB) as u64,
+            400 * MIB,
+            want
+        ));
+        assert!(!budget::partial_staging_fits(
+            u64::MAX,
+            usize::MAX - 1,
+            usize::MAX
+        ));
+    }
+
+    #[test]
     fn total_estimate_counts_kv_and_staging_for_both_slots() {
         let p = params(&[], true, true, LOW_HEAP_5B);
         let primary = ModelLoad {

@@ -29,8 +29,11 @@ def decoded_body(out: str) -> list[str]:
     skip = ("llm", "console:", "prompt cache:", "root@")
     lines: list[str] = []
     for ln in out.splitlines():
-        if "(Ctrl-C to cancel)" in ln:
-            ln = ln.rsplit("(Ctrl-C to cancel)", 1)[1]
+        # The answer follows the progress line, which names Ctrl-C in a short
+        # form while it counts prefill tokens.
+        for mark in ("(Ctrl-C to cancel)", "(^C)"):
+            if mark in ln:
+                ln = ln.rsplit(mark, 1)[1]
         ln = ln.strip()
         if not ln or ln.startswith(skip):
             continue

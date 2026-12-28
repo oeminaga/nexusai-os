@@ -235,6 +235,19 @@ pub const PARTIAL_STAGING_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024 + 512 * 1024
 /// allocations all come from the same heap.
 pub const PARTIAL_STAGING_RESERVE_BYTES: usize = 384 * 1024 * 1024;
 
+/// Contiguous low-heap block that must remain beside a partially staged
+/// tensor, so NPU scratch buffers and other large requests still find room.
+pub const PARTIAL_STAGING_CONTIG_BYTES: usize = 64 * 1024 * 1024;
+
+/// May a partially staged model put this tensor in the low heap?  The free
+/// TOTAL alone is not enough: after a model switch the heap was fragmented,
+/// the total passed and the 24 MiB allocation still failed, which set the
+/// OOM latch before high DRAM was ever tried (5 Plus board 2026-12-28).
+pub fn partial_staging_fits(free_bytes: u64, largest_block: usize, want: usize) -> bool {
+    free_bytes >= want.saturating_add(PARTIAL_STAGING_RESERVE_BYTES) as u64
+        && largest_block >= want.saturating_add(PARTIAL_STAGING_CONTIG_BYTES)
+}
+
 /// True when the whole int8 staging (one byte per weight of every projection
 /// and the classifier) cannot fit the low heap.  The one rule for the stager
 /// (`LoadedModel::staging_exceeds_low_heap`) and for admission: until
