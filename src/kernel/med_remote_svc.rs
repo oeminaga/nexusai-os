@@ -607,15 +607,17 @@ pub fn app_fhir(call: &Counted, want: &Want<'_>) -> Result<Answer, Fail> {
         }
     }
     let mut answer = fetch(call.server(), &want, who)?;
-    // `named`: `check_answer` held every record against that patient.
+    // `named`: `check_answer` held every record against that patient's id, and
+    // `whose` says that the id is one of this server.
     let checked = if finds {
-        if family.is_some_and(|f| !rules::all_named(&answer.body, f)) {
-            Err(Refused::OtherName.into())
-        } else {
-            found_one(call, &answer.page)
-        }
+        let fits = family.is_none_or(|f| rules::all_named(&answer.body, f));
+        found_one(call, &answer.page, fits)
     } else if named {
-        Ok(())
+        if answer.page.whose.iter().all(Option::is_some) {
+            Ok(())
+        } else {
+            Err(Refused::WrongPatient.into())
+        }
     } else {
         all_open(call, &answer.page)
     };
@@ -639,13 +641,18 @@ fn is_open(server: &str, id: &str) -> Result<(), Fail> {
 }
 
 /// A patient search or read: nobody, or one patient who is open from now on.
-fn found_one(call: &Counted, page: &Page) -> Result<(), Fail> {
+/// One with another family name is counted all the same: the refusal tells the
+/// app that somebody was found.
+fn found_one(call: &Counted, page: &Page, fits: bool) -> Result<(), Fail> {
     let id = match page.whose.as_slice() {
         [] if page.next.is_none() => return Ok(()),
         [Some(id)] if page.next.is_none() => id,
         _ => return Err(Refused::NotUnique.into()),
     };
     med_app_svc::patient(call, id.as_bytes())?;
+    if !fits {
+        return Err(Refused::OtherName.into());
+    }
     if is_open(call.server(), id).is_err() {
         let open = (call.server().into(), id.clone());
         STATE.lock().opened.push(open);
@@ -795,14 +802,15 @@ pub fn app_patients(call: &Counted, params: &[(&str, &str)]) -> Result<hl7_msg::
                     .iter()
                     .any(|n| n.as_str().is_some_and(|n| rules::same_family(f, n)))
             };
-            if params.iter().any(|&(k, v)| k == "family" && !fits(v)) {
-                return Err(Refused::OtherName.into());
-            }
             let [first, ..] = &p.ids;
             let mut id = first.id.as_bytes().to_vec();
             id.push(b'^');
             id.extend_from_slice(first.authority.as_bytes());
+            // Counted first: the refusal tells the app that somebody was found.
             med_app_svc::patient(call, &id)?;
+            if params.iter().any(|&(k, v)| k == "family" && !fits(v)) {
+                return Err(Refused::OtherName.into());
+            }
         }
         _ => return Err(Refused::NotUnique.into()),
     }

@@ -204,7 +204,8 @@ An app with `search` cannot make a list of patients (2026-12-27):
   family name and full birth date. A name alone, or a range of birth dates, is refused before
   anything is sent.
 - **One or none:** if more than one patient fits, the app gets an error and no
-  names.
+  names. A patient found under another family name is refused too, but counts
+  towards the hourly number below.
 - **Then it reads that patient's records.** Records of a patient it did not find
   in this run are refused, also when it guesses an id.
 - **The Admin sets how many different patients** it may read in one hour:

@@ -751,7 +751,12 @@ pub fn all_named(body: &str, want: &str) -> bool {
 
 /// [`identifies`] for an HL7 patient query; `birth` is a whole date there.
 pub fn identifies_hl7(params: &[(&str, &str)]) -> Result<(), Refused> {
-    let has = |want: &str| params.iter().any(|&(k, _)| k == want);
+    // Some servers read `*`, `%` and `?` as "any text".
+    let has = |want: &str| {
+        params
+            .iter()
+            .any(|&(k, v)| k == want && !v.contains(['*', '%', '?']))
+    };
     if has("id") || (has("family") && has("birth")) {
         Ok(())
     } else {
@@ -1236,9 +1241,7 @@ fn whose(asked: &Asked, r: &Value, base: &Url) -> Option<String> {
     if asked.rt == Rt::Patient {
         return text(r, &["id"]).map(String::from);
     }
-    if asked.patient.is_some() {
-        return asked.patient.clone();
-    }
+    // Also when the search named the patient: `p1` of another server is not ours.
     let s = r.get("subject")?.get("reference")?.as_str()?;
     let s = s.split("/_history/").next()?;
     let (head, id) = s.rsplit_once('/')?;
@@ -2212,6 +2215,9 @@ mod tests {
             &[("family", "SMITH")][..],
             &[birth],
             &[("given", "A"), birth],
+            &[("family", "S*"), birth],
+            &[("family", "S%"), birth],
+            &[("id", "7?")],
         ] {
             assert_eq!(identifies_hl7(no), Err(Refused::NotIdentified), "{no:?}");
         }
@@ -2251,6 +2257,19 @@ mod tests {
             ("p1", None),
         ] {
             let page = check_answer(&obs(r), &rd, &b).unwrap();
+            assert_eq!(page.whose, [want.map(String::from)], "{r}");
+        }
+        // The same when the search named the patient.
+        let (_, named) = search_path(&b, Rt::Observation, &[("patient", "p1")]).unwrap();
+        for (r, want) in [
+            ("Patient/p1", Some("p1")),
+            ("https://other.example:8443/fhir/r4/Patient/p1", None),
+        ] {
+            let body = alloc::format!(
+                r#"{{"resourceType":"Bundle","type":"searchset","entry":[{{"resource":{}}}]}}"#,
+                obs(r)
+            );
+            let page = check_answer(&body, &named, &b).unwrap();
             assert_eq!(page.whose, [want.map(String::from)], "{r}");
         }
         // Everything an app reads raw passes the two functions that ask.
