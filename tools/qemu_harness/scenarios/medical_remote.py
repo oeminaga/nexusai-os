@@ -145,6 +145,7 @@ for job in jobs:
 print('PY done')
 '''
 EVERY = "search read next mpi"
+NO_ROOM = "not enough free memory on this device"
 # Name, script id, capabilities; without an id there is no manifest.
 APPS = (("seeker", 49, "audit-write,fs-read,records-ask,records-search"),
         ("asker", 50, "audit-write,fs-read,records-ask"), ("plain", None, ""))
@@ -472,8 +473,8 @@ def run(kernel, log, cpu_args):
         ("afar", "names a patient at another server address"), ("here", "1 record(s)"), ("here", "Potassium"),
         ("pdq", "id=MRN-77 authority=HOSP family=TESTPERSON given=ZEBRANAME birth=19800101 sex=F"),
         ("fullread", "given=ZEBRANAME"), ("fullobs", "4.10 mmol/L"), ("fullpdq", "given=ZEBRANAME"),
-        ("tightread", "internal error"), ("release", "heap-release ok"), ("freeread", "given=ZEBRANAME"),
-        ("pyfullread", "PY ran read"), ("pytightread", "PY refused read"), ("pyfreeread", "PY ran read"),
+        ("tightread", NO_ROOM), ("release", "heap-release ok"), ("freeread", "given=ZEBRANAME"),
+        ("pyfullread", "PY ran read"), ("pytightread", "PY refused read"), ("pytightread", NO_ROOM), ("pyfreeread", "PY ran read"),
         ("pdqnone", "answers patient queries"),
         ("pdqwrong", "server certificate refused (not the certificate entered)"),
         *((n, f"PY refused {job} OSError 1 {SIGNED}") for n in ("pyplain", "pyrun", "pyplain2")

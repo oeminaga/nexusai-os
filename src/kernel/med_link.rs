@@ -394,6 +394,7 @@ impl Link {
                 CloudClientError::BufferOverflow => LinkFail::TooLarge,
                 CloudClientError::ParseError | CloudClientError::Truncated => LinkFail::Closed,
                 CloudClientError::Aborted => LinkFail::TimedOut,
+                CloudClientError::Oom => LinkFail::NoMemory,
                 _ => LinkFail::Internal,
             })),
         }

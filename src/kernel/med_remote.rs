@@ -1565,6 +1565,9 @@ pub enum LinkFail {
     Token,
     /// Not text, or sent before anything was asked.
     Answer,
+    /// Out of memory: before the request, or later while its answer is read, so
+    /// neither the message nor `arrived_after` may say that nothing was sent.
+    NoMemory,
     Internal,
 }
 
@@ -1627,6 +1630,7 @@ mod link_tests {
             TokenElsewhere => TokenElsewhere,
             Token => Token,
             Answer => Answer,
+            NoMemory => NoMemory,
             Internal => Internal,
         }
         .into_iter()

@@ -69,6 +69,7 @@ pub enum Fail {
     Hl7Answer,
     /// An app's raw look-up: not (any more) allowed.
     App(No),
+    NoMemory,
     Internal,
 }
 
@@ -105,6 +106,9 @@ impl Fail {
             Self::Refused(r) => r.as_str(),
             Self::Hl7Answer => "the server refused the query or its answer does not match it",
             Self::App(no) => return no.message("", Right::Search, ""),
+            Self::NoMemory => {
+                "not enough free memory on this device; close an app or unload the AI model (llm unload all), then try again"
+            }
             Self::Internal => "internal error",
         })
     }
@@ -181,6 +185,7 @@ impl From<LinkFail> for Fail {
             LinkFail::TokenElsewhere => Self::Refused(Refused::TokenElsewhere),
             LinkFail::Token => Self::Refused(Refused::Token),
             LinkFail::Answer => Self::Refused(Refused::Answer),
+            LinkFail::NoMemory => Self::NoMemory,
             LinkFail::Internal => Self::Internal,
         }
     }
