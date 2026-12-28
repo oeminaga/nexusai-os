@@ -2531,7 +2531,11 @@ fn handle_tcp(
                 }
             }
 
-            if flags & F_FIN != 0 {
+            let fin_ready = crate::kernel::tcp_timers::fin_in_order(seq, payload.len(), c.rcv_next);
+            if flags & F_FIN != 0 && !fin_ready {
+                // Something before the FIN is missing: say what, stay open.
+                c.ack_needed = true;
+            } else if flags & F_FIN != 0 {
                 c.rcv_next = c.rcv_next.wrapping_add(1);
                 // Safety: single-threaded net stack; DEFERRED_FIN_* carry a FIN event from the poll path to the console drain.
                 unsafe {
@@ -3868,7 +3872,16 @@ pub fn handle_client_tcp(
                     send_tcp_segment(net, conn, snd, rcv, F_ACK, &[]);
                 }
             }
-            if flags & F_FIN != 0 {
+            let fin_ready =
+                crate::kernel::tcp_timers::fin_in_order(seq, payload.len(), conn.rcv_next);
+            if flags & F_FIN != 0 && !fin_ready {
+                // Something before the FIN is missing: stay open, the peer
+                // sends it again.  A payload was answered above already.
+                if payload.is_empty() {
+                    let (snd, rcv) = (conn.snd_next, conn.rcv_next);
+                    send_tcp_segment(net, conn, snd, rcv, F_ACK, &[]);
+                }
+            } else if flags & F_FIN != 0 {
                 conn.rcv_next = conn.rcv_next.wrapping_add(1);
                 let (snd, rcv) = (conn.snd_next, conn.rcv_next);
                 send_tcp_segment(net, conn, snd, rcv, F_ACK, &[]);

@@ -55,6 +55,15 @@ pub fn syn_rcvd_step(now: u64, deadline: u64, retries: u8, freq_hz: u64) -> SynR
     }
 }
 
+/// Whether a FIN may be taken (RFC 9293 §3.10.7.4): every byte before it has
+/// arrived.  `rcv_next` is the value after this segment's payload was handled.
+/// Until 2026-12-28 a FIN was taken in any order: one lost packet near the end
+/// of a transfer closed the connection and the rest was never asked for again
+/// (the likely cause of `response-cut-short` on the 5 Plus over Wi-Fi).
+pub fn fin_in_order(seq: u32, payload_len: usize, rcv_next: u32) -> bool {
+    rcv_next.wrapping_sub(seq) as usize == payload_len
+}
+
 /// Worst-case half-open lifetime (7000 ms with the defaults).
 pub fn syn_rcvd_lifetime_ms() -> u64 {
     (0..=SYN_RCVD_MAX_RETRIES)

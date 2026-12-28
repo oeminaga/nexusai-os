@@ -71492,6 +71492,22 @@ mod kernel_tcp_timers;
 mod tcp_timers_tests {
     use super::kernel_tcp_timers::*;
 
+    #[test]
+    fn a_fin_counts_only_when_everything_before_it_arrived() {
+        // Payload taken, then its FIN; and a FIN on its own.
+        assert!(fin_in_order(1000, 500, 1500));
+        assert!(fin_in_order(1500, 0, 1500));
+        // An earlier segment was lost: with data, and on its own.
+        assert!(!fin_in_order(2460, 500, 1000));
+        assert!(!fin_in_order(2960, 0, 1000));
+        // The receive buffer took only part of the payload.
+        assert!(!fin_in_order(1000, 500, 1200));
+        // The FIN that was taken already, sent again.
+        assert!(!fin_in_order(1500, 0, 1501));
+        // Across the 32-bit wrap.
+        assert!(fin_in_order(u32::MAX - 9, 20, 10));
+    }
+
     const F: u64 = 1000; // 1 tick per ms keeps the arithmetic readable
 
     #[test]
