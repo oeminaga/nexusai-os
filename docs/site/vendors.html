@@ -61,6 +61,7 @@ network:
 <pre><code>python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run</code></pre></li>
 <li><strong>Say how it recovers.</strong> A small file beside it, <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/app-profile.md"><code>app.profile</code></a>, tells the device to start your app again after a crash or a hang, and how much of its state to keep.</li>
 <li><strong>Ship it.</strong> Keep the app in your <code>apps</code> folder, name it as <code>startup_app</code> and build the image.</li>
+<li><strong>Look after it in the field.</strong> <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/mdm.md">Device management</a> sets the app, locks the console and restarts devices with signed files.</li>
 </ol>
 <p>Apps run in a sandbox and keep their files in their own folder. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/APP_DEVELOPMENT.md">app guide</a> covers the available modules, and the <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/python_api/README.md">Python reference</a> every function. Your app's source stays in your own folder; you do not have to add it to this project.</p>
 </section>

@@ -9,6 +9,9 @@ posture and known limitations: [../SECURITY.md](../SECURITY.md).
 | Architecture (LLM runtime, PCI, CPU features, display, flashing) | [architecture/](architecture/) |
 | Deployment (A/B layout, verified boot, flashing) | [deployment/](deployment/) |
 | Development (app development, branching, releases) | [development/](development/) |
+| Device management: signed profiles, lock, check-in | [development/mdm.md](development/mdm.md) |
+| Apps that restart and keep their state | [development/app-profile.md](development/app-profile.md) |
+| Medical listeners, hospital look-ups, sending results, app access | [medical-listeners](development/medical-listeners.md), [medical-remote](development/medical-remote.md), [medical-send](development/medical-send.md), [app-medical-access](development/app-medical-access.md) |
 | Management API (OpenAPI, GraphQL, gRPC protos) | [api/](api/) and [MGMT_CHANNELS.md](MGMT_CHANNELS.md) |
 | Feature inventory, build and run recipes, console reference | [REFERENCE.md](REFERENCE.md) |
 | Device-side Python API | [python_api/README.md](python_api/README.md) |

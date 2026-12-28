@@ -419,7 +419,8 @@ Current release state: **release gate open**. See
     Check a new board or blob set with `llm npu-validate all` first.  A card flashed
     before this date has its file system at the old base: it is not kept.
     Ternary models (2026-12-23, `QUANT_DENSE_T2` = 5, `ArchKind::BitNet` = 8;
-    QEMU-tested with the real BitNet b1.58 2B4T pack, board-untested): pure
+    QEMU-tested with the real BitNet b1.58 2B4T pack; 5 Plus 2026-12-27: correct,
+    15.7 tok/s, before the 4-row SDOT kernel, which is untimed there): pure
     leaf `llm_ternary.rs` (2-bit -1/0/+1 rows, one f32 scale per row, one int8
     scale per activation vector = the training quantizer, exact integer rows
     so scalar = SDOT = pooled).  Only models TRAINED ternary; never quantize
@@ -2492,7 +2493,7 @@ Important bundles:
   model layout behind it: `FULL_IMAGE_KERNEL_ENV` + `stage-full-model-packs`
   are shared with `image-orangepi-5b-full` (same LBAs, one KV seed for both),
   features `ORANGEPI5_PLUS_FULL_FEATURES` (+ `board-local-llm`, no `usb-mtp`:
-  its transport is 5B-only).  Model loading on the 5 Plus is board-unverified.
+  its transport is 5B-only).  Models load and answer on the 5 Plus (2026-12-28).
   `MODELS=0` = the kernel-only `image-orangepi-5-plus-fit`. On
   the board: HDMI input up to 4K60 as a camera source (`camera hdmi`,
   `camera stream`, Python `camera` / `display`). The screen follows the

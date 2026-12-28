@@ -64,8 +64,44 @@ Host and QEMU evidence only; nothing here ran on a board.
   that is not processed is answered AA "Message type not processed".
 - Reading from a hospital's FHIR and HL7 servers, read-only (`medical
   remote`). Guide: docs/development/medical-remote.md.
-- Ternary (-1/0/+1) models, BitNet b1.58 2B4T first; CPU only, in no board
-  image. See docs/architecture/llm-runtime.md.
+- Ternary (-1/0/+1) models, BitNet b1.58 2B4T first; CPU only, model slot 6 of
+  the Orange Pi 5 Plus full image. See docs/architecture/llm-runtime.md.
+
+### Added and changed — 2026-12-24 to 2026-12-28
+Summary, not a per-change record. Host and QEMU evidence unless a line says
+otherwise.
+- Device management (`nxmdm 2`): the profile can lock the local console and keep
+  an app running, is signed with the site's own key, and can be fetched from the
+  certificate service, where a second person approves it. Version 1 files are
+  not accepted. Guide: docs/development/mdm.md.
+- Apps: `app.profile` (restart after a crash or hang, saved state), `startup
+  keep`, signed Python apps with rights of their own.
+- Medical access for apps and the agent, approved by an Admin per right and
+  server: `records.ask`, `results.send`, and raw look-ups of one patient at a
+  time, never a list. Guide: docs/development/app-medical-access.md. HL7
+  messages for an app may be 4 MiB (1 MiB before).
+- Models: Qwen3-4B shares every layer between NPU and CPU (Orange Pi 5 Plus,
+  2026-12-28: 6.79 tok/s, one run); BitNet 2B ran on the same board (2026-12-27:
+  15.7 tok/s), and its kernel was made faster after that run.
+- Editor: Ask AI uses the coder model for `.py` files when one is loaded.
+- Agent: the world model checks a plan against the device's state.
+- Boot: the prompt appears before the slow optional work.
+- Web search: errors have names, results are readable, an answer may be 1 MiB;
+  `tools/searxng` starts a search server in Docker.
+- Wi-Fi on the 5 Plus joins 5 GHz at 20 MHz by default (one board join with
+  DHCP and ping, 2026-12-28).
+
+### Security — 2026-12-24 to 2026-12-26
+- SSH password guessing blocks the guessing address for 15 minutes; many
+  addresses together close SSH except for `fw ssh-allow`. Before, three wrong
+  logins closed every port, across restarts. The agent no longer switches the
+  firewall on.
+- Only the system writes, renames or removes the audit files, and a busy script
+  no longer loses audit rows.
+- A closed folder (`fs acl ... deny`) also hides its file names, cannot be
+  renamed around its rule, and its recordings are not exported over USB.
+- The event log keeps only the command word of a line typed over SSH. Change any
+  password that was typed that way on an older image.
 
 ### Added — `fs salvage` (2026-11-27)
 - A degraded boot whose EFS2 mount failed at `log-replay` (a lost record in

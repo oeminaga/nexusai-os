@@ -12,7 +12,11 @@ decoder, dispatching per family on the pack v2 `ModelArch` descriptor block:
 | Gemma 2 2B               | 2 (Gemma2) | 3 (SpGemma)      | GELU-tanh | RMSNorm-Gemma     |       4096 |              50000/30000 |         1 |
 | Phi-3.5 mini             | 3 (Phi3)   | 2 (SpLlama2)     | SiLU    | RMSNorm             |          0 |                    0/0  |          1 |
 | Qwen 2.5 1.5B            | 4 (Qwen2)  | 5 (HfBpeQwen2)   | SiLU    | RMSNorm             |          0 |                    0/0  |          1 |
+| Qwen3 4B (Instruct 2507) | 7 (Qwen3)  | 5 (HfBpeQwen2)   | SiLU    | RMSNorm + per-head QK-norm | 0 |                 0/0  |          1 |
 | OLMoE-1B-7B (MoE)        | 6 (Olmoe)  | 6 (HfBpeGptNeox) | SiLU    | RMSNorm + full-dim QK-norm | 0 |                0/0  |          0 |
+
+BitNet b1.58 (`arch_kind` 8) is described under
+[Ternary packs](#ternary-packs-2026-12-23).
 
 ### MoE packs (v4, 2026-11-06)
 
@@ -129,6 +133,31 @@ Key files for the dispatch path:
   fixtures committed under `tests/fixtures/llm/<family>/model.nxllm`,
   exercised by `tests/python/test_family_fixtures.py`.
 
+### Qwen3-4B
+
+Qwen3-4B-Instruct-2507 is an optional second model for the Orange Pi 5 Plus:
+
+```bash
+make download-qwen3-4b    # 2.4 GB, pinned by sha256
+make pack-qwen3-4b        # .state/qwen3-4b.nxllm, 2.85 GiB; needs about 21 GB of memory
+make test-llm-qwen3       # QEMU: real pack, 12 GiB guest
+```
+
+- **On a card.** `make flash BOARD=orangepi-5-plus` carries the pack as model
+  slot 5 when it exists (`QWEN3_SLOT_PACK=` leaves it out). On the board:
+  `llm unload`, `llm model select 5`, `llm open selected`. `QWEN3_PRIMARY=1`
+  boots it as the console model. The pack moves the card's file system
+  3.25 GiB up, so a card flashed without it does not keep its files. The 5B
+  card does not carry it.
+- **NPU and CPU.** The whole model does not fit the memory the NPU can reach.
+  The NPU therefore gets the first rows of every layer matrix and the CPU
+  computes the others at the same time; the output layer runs on the CPU. `npu pool hybrid` shows the counters.
+- **Measured** on a 5 Plus with 32 GB, 2026-12-28, one run: 147.1 ms per token
+  (6.79 tok/s), all 36 layers shared. `llm npu-validate all` has not been run
+  there. See the [board note](../evidence/board/2026-12-28-qwen3-npu-share.md).
+- **Limits.** Prefill is token by token, so long prompts are slow to start.
+  GGUF files of this model are not read on the device.
+
 ### Ternary packs (2026-12-23)
 
 Models **trained** with weights of -1, 0 and +1 ("1.58-bit") run from packs
@@ -158,8 +187,11 @@ destroys it, and the packer refuses to.
   (`ActFn::Relu2` = 3). Chat turns are `User: ...<|eot_id|>Assistant: `.
 - **Limits.** Layer weights run on the CPU only; the NPU has no 2-bit weight
   mode. Prefill is token by token, so long prompts are slow to start. GGUF
-  files of these models are not read. Tested on the host and in QEMU, not
-  on a board.
+  files of these models are not read.
+- **Measured** on an Orange Pi 5 Plus, 2026-12-27: correct text, 64 ms per
+  token (15.7 tok/s), slower than Qwen2.5 1.5B. The faster kernel added after
+  that run halves the time in QEMU on a Mac (73-74 to 36-38 ms, one core); it
+  has not been timed on a board.
 - **On a card.** `image-orangepi-5-plus-full` carries the pack as model slot 6
   when it exists (`BITNET_SLOT_PACK=` leaves it out). It is not the boot
   model: `llm unload`, `llm model select 6`, `llm open selected`. It moves the

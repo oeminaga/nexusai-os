@@ -440,7 +440,7 @@ status = f"""
 <h2>What works today</h2>
 <ul>
 <li><strong>Two boards boot on real hardware:</strong> the Orange Pi 5B, and the Orange Pi 5 Plus from an SD card. On the 5B, a language model answers at about 19 tokens per second using the board's own chip.</li>
-<li><strong>On the Orange Pi 5 Plus:</strong> Wi-Fi, real-time streaming of the HDMI input, and AI screening of the live frames.</li>
+<li><strong>On the Orange Pi 5 Plus:</strong> language models, among them Qwen3-4B at about 7 tokens per second, Wi-Fi, real-time streaming of the HDMI input, and AI screening of the live frames.</li>
 <li><strong>Verified on a host or in QEMU:</strong> the network stack, TLS 1.3 and SSH with post-quantum key exchange, the encrypted filesystem, signed updates with rollback guard and replay protection, the four medical listeners over mutual TLS, the GUI and the Python environment.</li>
 <li><strong>Tests run in public:</strong> host tests, QEMU scenarios, a feature-build matrix, dependency and secret scanning on every commit, fuzzing nightly, and SBOM generation.</li>
 </ul>
@@ -672,7 +672,7 @@ It builds the image, finds the card, shows the disk it chose and waits for your 
 <li>To return to the system on the eMMC, power off and take the card out.</li>
 </ol>
 <h3>What the full card holds</h3>
-<p>The same models at the same places as the Orange Pi 5B card: the Qwen2.5 1.5B console model, the 0.5B planner, the code model, the OLMoE packs, Whisper and the voice. The first full build needs the model packs on your machine and prepares the prompt seed, which takes about 25 minutes when it is missing or out of date. If you have built the Qwen3-4B pack (<code>make download-qwen3-4b pack-qwen3-4b</code>), the card carries it as model slot 5; pick it on the board with <code>llm model select 5</code> and <code>llm open selected</code>.</p>
+<p>The same models at the same places as the Orange Pi 5B card: the Qwen2.5 1.5B console model, the 0.5B planner, the code model, the OLMoE packs, Whisper and the voice. The first full build needs the model packs on your machine and prepares the prompt seed, which takes about 25 minutes when it is missing or out of date. If you have built the Qwen3-4B pack (<code>make download-qwen3-4b pack-qwen3-4b</code>), the card carries it as model slot 5; pick it on the board with <code>llm unload</code>, <code>llm model select 5</code> and <code>llm open selected</code>. BitNet 2B (<code>make download-bitnet-2b pack-bitnet-2b</code>) is slot 6 in the same way. Adding either pack moves the card&rsquo;s data volume, so files already on the card are not kept.</p>
 <h3 id="orangepi-5-plus-wifi">Connect to Wi-Fi</h3>
 <p>The board&rsquo;s own Wi-Fi card joins a network with a password, with WPA3 where the access point offers it. On the console:</p>
 <pre><code>wifi scan
@@ -688,7 +688,8 @@ wifi status</code></pre>
 <tr><td><code>HDMI_MODE=auto|max|preferred|&lt;W&gt;x&lt;H&gt;[@&lt;Hz&gt;]</code></td><td>The HDMI output mode at boot. The default, <code>auto</code>, is 3840x2160 when the monitor and the link offer it, else the monitor&rsquo;s preferred mode.</td></tr>
 <tr><td><code>CAMERA_FOLLOW=0</code></td><td>The screen keeps its own mode and does not follow the HDMI input&rsquo;s.</td></tr>
 <tr><td><code>NET_STATIC=192.168.50.2/24</code></td><td>A fixed network address, up at boot.</td></tr>
-<tr><td><code>STARTUP_APP=&lt;name&gt;</code></td><td>One app that runs by itself after boot.</td></tr>
+<tr><td><code>STARTUP_APP=&lt;name&gt;</code></td><td>One app that runs by itself after boot. With <code>STARTUP_KEEP=1</code> it starts again whenever it ends.</td></tr>
+<tr><td><code>DEVICE_ID=&lt;id&gt;</code></td><td>The name of this device for <a href="{R}docs/development/mdm.md">device management</a>.</td></tr>
 <tr><td><code>BT=1</code></td><td>Bluetooth switched on at boot (<code>BT=0</code> leaves the Bluetooth transport out of the build).</td></tr>
 <tr><td><code>QWEN3_PRIMARY=1</code></td><td>Qwen3-4B as the console model, when its pack is on the card.</td></tr>
 <tr><td><code>KEEP_IMAGE=1</code></td><td>Keeps the built image on your machine after the write.</td></tr>
@@ -872,6 +873,7 @@ network:
 <pre><code>python3 tools/nxdev.py tool push my-app my-product/apps/my-app/ --run</code></pre></li>
 <li><strong>Say how it recovers.</strong> A small file beside it, <a href="{R}docs/development/app-profile.md"><code>app.profile</code></a>, tells the device to start your app again after a crash or a hang, and how much of its state to keep.</li>
 <li><strong>Ship it.</strong> Keep the app in your <code>apps</code> folder, name it as <code>startup_app</code> and build the image.</li>
+<li><strong>Look after it in the field.</strong> <a href="{R}docs/development/mdm.md">Device management</a> sets the app, locks the console and restarts devices with signed files.</li>
 </ol>
 <p>Apps run in a sandbox and keep their files in their own folder. The <a href="{R}docs/development/APP_DEVELOPMENT.md">app guide</a> covers the available modules, and the <a href="{R}docs/python_api/README.md">Python reference</a> every function. Your app's source stays in your own folder; you do not have to add it to this project.</p>
 </section>

@@ -55,8 +55,9 @@ Press Ctrl+C in the terminal to stop.
 
 - **Language models on the device.** Qwen2.5 1.5B answers at about 19 tokens
   per second on an RK3588 board, using its NPU. A smaller model plans agent
-  tasks and a coder model writes scripts and GUIs. A remote endpoint is
-  optional, never required.
+  tasks and a coder model writes scripts and GUIs. The Orange Pi 5 Plus also
+  runs Qwen3-4B, at about 7 tokens per second. A remote endpoint is optional,
+  never required.
 - **An agent you can hold to account.** Tools, skills and workflows are data
   files. Every step runs under an autonomy tier, a policy and an audit trail.
 - **A GUI you describe in a few lines.** NXUI is a small layout language with
@@ -75,6 +76,9 @@ Press Ctrl+C in the terminal to stop.
   agent once an Admin allows it. FHIR reads can require a token
   from the hospital's own SMART server. Experimental and off by default: a
   clinician can send device readings to an EHR over FHIR or HL7 v2.
+- **Devices you can manage.** Signed settings choose the app a device opens,
+  lock its console or restart it. A device can fetch them from your own
+  certificate service and report back, and your app starts again after a crash.
 - **Ways to extend it.** Python apps, sandboxed Rust apps (Wasm), signed
   loadable drivers in C or Rust, workflow files, and a
   [VS Code extension](https://marketplace.visualstudio.com/items?itemName=nexusai.nexusai-os-dev)
@@ -114,7 +118,7 @@ on the console shows it). Details are in the
 | --- | --- |
 | QEMU `virt` | Reference platform; most tests run here |
 | Orange Pi 5B | Boots and runs on hardware |
-| Orange Pi 5 Plus | Boots on hardware from the SD card; Wi-Fi, HDMI input, real-time video streaming and AI screening of the live frames work |
+| Orange Pi 5 Plus | Boots on hardware from the SD card; language models, Wi-Fi, HDMI input, real-time video streaming and AI screening of the live frames work |
 | Orange Pi 5 Ultra, AI Station | Board profiles, not yet run on hardware |
 | Raspberry Pi, Arduino Ventuno Q, TI AM62x | Early scaffolds |
 
@@ -131,6 +135,9 @@ on the console shows it). Details are in the
 | Talk to the medical listeners | [Medical listeners](docs/development/medical-listeners.md) |
 | Read from a hospital's FHIR or HL7 server | [Reading from a hospital's servers](docs/development/medical-remote.md) |
 | Send device readings to an EHR (experimental) | [Sending results](docs/development/medical-send.md) |
+| Let an app or the agent use patient records (experimental) | [Medical access for apps](docs/development/app-medical-access.md) |
+| Keep an app running | [app.profile](docs/development/app-profile.md) |
+| Manage many devices | [Device management](docs/development/mdm.md) |
 | Operate a device | [Handbook](HANDBOOK.md) |
 | Work on the kernel | [AGENTS.md](AGENTS.md), [Architecture](docs/architecture/system-overview.md) |
 
