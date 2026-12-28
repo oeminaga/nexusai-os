@@ -950,6 +950,13 @@ path = "tests/capture_tests.rs"
 harness = true
 required-features = ["host-unit-tests"]
 
+# PDF text extraction (2026-12-28): inflate.rs + pdf_text.rs.
+[[test]]
+name = "pdf_text_tests"
+path = "tests/pdf_text_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
 # Real-time detection frame slots (2026-12-09).
 [[test]]
 name = "det_tests"

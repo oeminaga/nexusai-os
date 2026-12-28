@@ -914,6 +914,17 @@ Current release state: **release gate open**. See
     ends in `DEMO`.  Board gates G0-G2 in
     `docs/evidence/board/2026-11-21-demo-video-g*.md` (all board-pending).
     Spec `docs/superpowers/specs/2026-11-21-demo-video-stream-design.md`.
+  - PDF text (2026-12-28, QEMU-tested, board-untested): pure leaves
+    `inflate.rs` (bounded DEFLATE) and `pdf_text.rs` (`Pdf::open`,
+    `page_text`, `Mode::Reading|Layout`), glue `pdf_cli.rs`, console `pdf
+    info|text|save|index`.  No OCR, no encrypted files, no Python binding (an
+    app reads what `pdf save` wrote).  The file is untrusted: keep the limits,
+    `try_reserve` for large buffers and the `tick` (Ctrl-C + watchdog); no
+    control character may reach the text.  A page whose words are pictures
+    must say so.  Never commit a third-party PDF: fixture
+    `tests/fixtures/pdf/make_fixtures.py`.  Host tests
+    `tests/pdf_text_tests.rs`, fuzz target `pdf_text`, `make test-pdf
+    [PDF_FILE=<file>]`; guide `docs/development/feature-usage.md`.
   - Barcodes (2026-11-03): `barcode.rs` (pure leaf: QR level M v1-40, Code 128,
     EAN-13/UPC-A, Data Matrix ECC 200 10x10..48x48; `fit` = whole pixels per
     module + quiet zone), `barcode_draw.rs` (framebuffer, always dark on light),
@@ -2716,6 +2727,8 @@ or link for a host target**, so testing is split into three layers:
    make test-gl-software         # GLES stack on the software backend (no host 3D):
                                  # gl-demo full pipeline gl_error=0x0 accel=cpu,
                                  # fixed-point 3d-demo
+   make test-pdf                 # `pdf info|text|save|index` on a staged PDF (PDF_FILE=<file> adds
+                                 # a real one), refusals, rag query; not in test-qemu-ci
    make test-fonts               # font library: list, install/refuse (FP05), UI font on
                                  # an NXUI window, medical window unchanged, Python
                                  # font=, sample, remove, audit rows; boot 2 restores.

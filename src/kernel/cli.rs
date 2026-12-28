@@ -3512,6 +3512,7 @@ const CLI_COMMAND_NAMES: &[&[u8]] = &[
     b"listen",
     b"speech",
     b"barcode",
+    b"pdf",
     b"font",
     #[cfg(feature = "cert-bundle")]
     b"cert",
@@ -49836,6 +49837,53 @@ fn handle_handbook_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
 
 /// `rag [status|build <path>|query <terms>|answer <question>|save|load|clear|
 /// graph ...]` -- the retrieval index and its persistence.
+/// `pdf` (2026-12-28): paths and access rules here, the work in
+/// `kernel::pdf_cli`.  `index` stores text a model may be given later, so its
+/// line is judged like one of `rag`.
+fn handle_pdf_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+    use kernel::pdf_cli::{self, Verb};
+    let req = match pdf_cli::parse(args) {
+        Ok(r) => r,
+        Err(why) => {
+            mark_command_failed();
+            uart.write_line(why);
+            return;
+        }
+    };
+    if req.verb == Verb::Index && keep_from_models(args, uart) {
+        return;
+    }
+    let mut path_buf = [0u8; CLI_PATH_MAX];
+    let Ok(path) = resolve_cli_path(state, req.file, &mut path_buf) else {
+        mark_command_failed();
+        uart.write_line("pdf: invalid path");
+        return;
+    };
+    if !console_read_permitted(uart, b"pdf", path) {
+        mark_command_failed();
+        return;
+    }
+    let mut out_buf = [0u8; CLI_PATH_MAX];
+    let mut out = None;
+    if req.verb == Verb::Save {
+        let Ok(p) = resolve_cli_path(state, req.out, &mut out_buf) else {
+            mark_command_failed();
+            uart.write_line("pdf: invalid output path");
+            return;
+        };
+        if !console_write_permitted(uart, b"pdf", p) {
+            mark_command_failed();
+            return;
+        }
+        out = Some(p);
+    }
+    if !pdf_cli::run(&req, path, out, uart) {
+        mark_command_failed();
+    } else if let Some(p) = out {
+        audit_fs_mutation(b"pdf", p, false);
+    }
+}
+
 fn handle_rag_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
     if keep_from_models(args, uart) {
         return;
@@ -75088,6 +75136,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "calc", " calc <expression> (integer arithmetic)");
     write_help_family(uart, "weather", " weather [<location>|help]");
     write_help_family(uart, "barcode", " barcode <qr|code128|ean13|upca|datamatrix> <text> — show on the display (any key closes) + serial preview");
+    write_help_family(uart, "pdf", " pdf info|text <file.pdf> [page|a-b] [layout] | pdf save <file.pdf> <out.txt> [pages] [layout] | pdf index <file.pdf> [pages] — text of a PDF (no OCR of pictures)");
     write_help_family(uart, "font", " font list | info <family> | sample <family> | install <path.nxf> | remove <family> | default <family|builtin> — GUI font library (packs from tools/font_to_pack.py)");
     #[cfg(feature = "cert-bundle")]
     write_help_family(
@@ -77580,6 +77629,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         handle_weather_command(args, uart);
     } else if name == b"barcode" {
         handle_barcode_command(args, uart);
+    } else if name == b"pdf" {
+        handle_pdf_command(args, uart, state);
     } else if name == b"font" {
         // Font library (2026-11-28): kernel::font_cli; a specimen left on
         // the display is held here until a key.

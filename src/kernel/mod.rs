@@ -82,6 +82,10 @@ pub mod dhcp;
 pub mod dhcp_wire;
 #[cfg(feature = "example-apps")]
 pub mod example_apps;
+/// Text of PDF files (2026-12-28): pure leaves + the `pdf` console verb.
+pub mod inflate;
+pub mod pdf_cli;
+pub mod pdf_text;
 pub mod png_enc;
 pub mod qr_read;
 /// Second HDMI output as a screen an app draws on (2026-12-18).

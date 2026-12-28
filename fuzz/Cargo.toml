@@ -113,3 +113,9 @@ name = "smart_token"
 path = "fuzz_targets/smart_token.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "pdf_text"
+path = "fuzz_targets/pdf_text.rs"
+test = false
+doc = false

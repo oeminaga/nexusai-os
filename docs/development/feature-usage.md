@@ -281,6 +281,32 @@ execute code. Signed host models are prediction-only. See the full
 - Use the QEMU fixtures to validate packages and lifecycle first. Do not infer
   physical-board support or production readiness from a QEMU pass.
 
+## Text of a PDF file
+
+Copy the file to the device (`sftp`, for example into `/var/docs/`), then:
+
+```text
+pdf info  /var/docs/RK3588 Brief Datasheet.pdf
+pdf text  /var/docs/RK3588 Brief Datasheet.pdf 2 layout
+pdf save  /var/docs/RK3588 Brief Datasheet.pdf /var/docs/rk3588.txt
+pdf index /var/docs/RK3588 Brief Datasheet.pdf
+```
+
+- Pages: one number or a range (`2`, `3-7`); none = the whole file.
+- `layout` places text by its position on the page. Use it for tables and
+  diagrams; without it the text comes in the order the file draws it, which
+  suits running text and columns.
+- `pdf index` puts the text into the `rag` store (`rag query`, `rag answer`;
+  `rag save` keeps it). The store has 2048 chunks of 256 bytes, half of them
+  used by the handbook, so index only the pages you need.
+- A Python app reads the file that `pdf save` wrote.
+- **Words inside pictures are not read** (there is no OCR). A page with
+  pictures and hardly any text is named in the output. Page 1 of the RK3588
+  brief datasheet is such a page: its feature list is 130 small pictures.
+- Refused: encrypted files, files over 32 MiB. A symbol whose font names no
+  character is shown as U+FFFD and counted.
+- Printed text goes to the console log, as with `cat`.
+
 ## Workflow files
 
 Deploy a multi-step agent task as one JSON or YAML file, without rebuilding
