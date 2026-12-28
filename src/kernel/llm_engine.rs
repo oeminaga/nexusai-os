@@ -861,14 +861,8 @@ fn npu_staging_latched() -> bool {
 // `DmaBuffer::npu_reachable` and take the CPU then.  The int4 paths never
 // stage high.  BOARD-UNVERIFIED.
 
-/// Low-heap bytes a partially staged model leaves alone: DMA bounce
-/// buffers, the planner's and the coder's needs, console and file-system
-/// allocations all come from the same heap.
-const PARTIAL_STAGING_RESERVE_BYTES: u64 = 384 * 1024 * 1024;
-
-/// Whole-model int8 staging above this can never fit the low heap beside
-/// anything else; such a model stages partially.
-const PARTIAL_STAGING_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024 + 512 * 1024 * 1024;
+// The reserve and the size rule live in `llm_budget`, shared with admission.
+use crate::kernel::llm_budget::PARTIAL_STAGING_RESERVE_BYTES;
 
 /// True while the model doing the forward stages partially.  Stored at
 /// model install and at the top of every `forward_token`, so planner and
@@ -960,7 +954,7 @@ fn npu_staging_alloc_from(
 
 /// Pure rule of the partial budget: the allocation must leave the reserve.
 fn partial_staging_fits(free_bytes: u64, want_bytes: u64) -> bool {
-    free_bytes >= want_bytes.saturating_add(PARTIAL_STAGING_RESERVE_BYTES)
+    free_bytes >= want_bytes.saturating_add(PARTIAL_STAGING_RESERVE_BYTES as u64)
 }
 
 /// Single source of truth for "which compute route produced the K/V
@@ -5983,11 +5977,6 @@ fn memory_budget_ok(pack_bytes: usize, config: LlamaConfig) -> bool {
         }
     }
     let parked_refs: Vec<&budget::ModelLoad> = parked_loads.iter().collect();
-    if budget::total_estimate_bytes(&params, &current, parked_refs.as_slice())
-        > llm_runtime::memory_budget_bytes()
-    {
-        return false;
-    }
     // The low-heap binding constraint (the one that actually fired on the
     // board): NPU DMA staging is pinned to BOOT_ALLOCATOR by the u32-PA
     // rule, so staging + workspaces + scratch + the non-LLM baseline must
@@ -5995,7 +5984,24 @@ fn memory_budget_ok(pack_bytes: usize, config: LlamaConfig) -> bool {
     // route to the high-DRAM MODEL_HEAP.  When MODEL_HEAP is offline the
     // packs and KV land low too.  7/8 of the heap leaves the OS its working
     // set; exceeding it is exactly the 2026-08-28 / 2026-10-02 OOM loop.
-    budget::low_heap_fits(&params, &current, parked_refs.as_slice())
+    let refusal = budget::admission_refusal(
+        &params,
+        &current,
+        parked_refs.as_slice(),
+        llm_runtime::memory_budget_bytes(),
+    );
+    *LAST_ADMISSION_REFUSAL.lock() = refusal;
+    refusal.is_none()
+}
+
+/// The last load admission said no to, for the console to name the numbers:
+/// a bare `pack-not-resident` read as a full model heap (board 2026-12-27).
+static LAST_ADMISSION_REFUSAL: spin::Mutex<Option<crate::kernel::llm_budget::Refusal>> =
+    spin::Mutex::new(None);
+
+/// Take (and clear) the last admission refusal.
+pub fn take_admission_refusal() -> Option<crate::kernel::llm_budget::Refusal> {
+    LAST_ADMISSION_REFUSAL.lock().take()
 }
 
 fn libm_exp(x: f32) -> f32 {
@@ -18039,15 +18045,7 @@ impl LoadedModel {
         if c.moe.is_moe() || !npu_int8_stageable(self.weights.wq.format) {
             return false;
         }
-        let head_size = if c.head_dim > 0 {
-            c.head_dim
-        } else {
-            c.dim / c.heads.max(1)
-        };
-        let (q_dim, kv_dim) = (head_size * c.heads, head_size * c.kv_heads);
-        let per_layer = 2 * q_dim * c.dim + 2 * kv_dim * c.dim + 3 * c.dim * c.hidden_dim;
-        let total = (c.layers * per_layer + c.vocab_size * c.dim) as u64;
-        total > PARTIAL_STAGING_MODEL_BYTES
+        crate::kernel::llm_budget::stages_partially(&budget_geometry(c))
     }
 
     /// CPU tile plan for this generate: `(mode, M)` or `None` to stay M=1.

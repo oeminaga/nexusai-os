@@ -45541,6 +45541,7 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
 
         // Live single-line load progress — see `LlmLoadProgress`.
         let mut progress = LlmLoadProgress::new();
+        let _ = kernel::llm_engine::take_admission_refusal();
         let result = match explicit_path {
             None => kernel::llm_engine::load_selected_model_with_progress(now, &mut |p, d, t| {
                 progress.render(uart, p, d, t);
@@ -45625,7 +45626,34 @@ fn handle_llm_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
                 ) {
                     write_model_heap_forensics(uart);
                 }
-                if error == kernel::llm_engine::EngineErrorCode::PackNotResident {
+                if let Some(why) = kernel::llm_engine::take_admission_refusal() {
+                    // Not a full model heap: the estimate said no.  Name the
+                    // rule and its numbers (board 2026-12-27).
+                    const MB: u64 = 1024 * 1024;
+                    write_bytes(
+                        uart,
+                        if why.low_heap {
+                            b"llm: cause: the low (NPU/DMA) heap would need ".as_slice()
+                        } else {
+                            b"llm: cause: this model and the loaded ones need ".as_slice()
+                        },
+                    );
+                    write_u64(uart, why.need.div_ceil(MB));
+                    write_bytes(uart, b" MB, the limit is ");
+                    write_u64(uart, why.limit / MB);
+                    uart.write_line(" MB.");
+                    if why.low_heap {
+                        uart.write_line(
+                            "llm: fix: 'llm unload all' (also drops the planner), then open again. 'llm budget' does not change this limit.",
+                        );
+                    } else {
+                        write_bytes(uart, b"llm: fix: 'llm budget ");
+                        write_u64(uart, why.need.div_ceil(MB).next_multiple_of(64));
+                        uart.write_line(
+                            "' then open again, or 'llm unload all' first to drop the planner.",
+                        );
+                    }
+                } else if error == kernel::llm_engine::EngineErrorCode::PackNotResident {
                     uart.write_line(
                         "llm: the whole pack must fit in RAM (resident policy=require).",
                     );

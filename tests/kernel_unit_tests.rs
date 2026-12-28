@@ -52637,6 +52637,71 @@ mod llm_budget_tests {
         assert!(!budget::low_heap_fits(&p_tiny, &primary, &[]));
     }
 
+    /// Qwen3-4B as the 5 Plus full card boots it (`MOE_BOOT_CTX` 4096).
+    const QWEN3_4B: ModelGeometry = ModelGeometry {
+        dim: 2560,
+        hidden_dim: 9728,
+        layers: 36,
+        heads: 32,
+        kv_heads: 8,
+        vocab_size: 151936,
+        seq_len: 4096,
+        head_dim: 128,
+        layers_on_cpu: false,
+    };
+
+    #[test]
+    fn partially_staged_model_is_admitted_beside_planner_and_coder() {
+        // 5 Plus board 2026-12-27: `llm open selected` on Qwen3-4B ended in
+        // `pack-not-resident` with 13 GB of model heap free.  Admission
+        // charged the whole int8 staging (~3.6 GiB) to the low heap although
+        // such a model stages only what leaves the reserve free.
+        let p = params(&[], true, true, LOW_HEAP_5B);
+        let at_4096 = |g: ModelGeometry| ModelGeometry { seq_len: 4096, ..g };
+        let (planner_geo, coder_geo) = (at_4096(QWEN_0_5B), at_4096(QWEN_1_5B));
+        let qwen3 = ModelLoad {
+            pack_bytes: 3_054_529_732,
+            geometry: &QWEN3_4B,
+            classifier_on_npu: true,
+            npu_staged: true,
+        };
+        let planner = ModelLoad {
+            pack_bytes: 399_106_750,
+            geometry: &planner_geo,
+            classifier_on_npu: false,
+            npu_staged: true,
+        };
+        let coder = ModelLoad {
+            pack_bytes: 1_116_179_658,
+            geometry: &coder_geo,
+            classifier_on_npu: false,
+            npu_staged: false,
+        };
+        const MIB: u64 = 1024 * 1024;
+        assert!(budget::stages_partially(&QWEN3_4B));
+        assert!(!budget::stages_partially(&coder_geo));
+        assert_eq!(
+            budget::admission_refusal(&p, &qwen3, &[&planner, &coder], 6656 * MIB),
+            None
+        );
+        // The CPU-only coder may load beside it (it lives in the reserve);
+        // the planner may not: its own staging would find the low heap used
+        // up and latch the NPU off for every model.
+        assert!(budget::low_heap_fits(&p, &coder, &[&qwen3]));
+        assert!(!budget::low_heap_fits(&p, &planner, &[&qwen3]));
+        // The configured budget still refuses, and names its numbers.
+        assert!(matches!(
+            budget::admission_refusal(&p, &qwen3, &[&planner, &coder], 4400 * MIB),
+            Some(budget::Refusal { low_heap: false, limit, need }) if limit == 4400 * MIB && need > limit
+        ));
+        // The reserve is charged: a low heap with no room for it refuses.
+        let small = params(&[], true, true, 512 * 1024 * 1024);
+        assert!(matches!(
+            budget::admission_refusal(&small, &qwen3, &[], 6656 * MIB),
+            Some(budget::Refusal { low_heap: true, .. })
+        ));
+    }
+
     #[test]
     fn total_estimate_counts_kv_and_staging_for_both_slots() {
         let p = params(&[], true, true, LOW_HEAP_5B);

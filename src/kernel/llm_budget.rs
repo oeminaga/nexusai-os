@@ -226,6 +226,28 @@ pub fn staging_estimate_bytes(
     total
 }
 
+/// Whole-model int8 staging above this can never fit the low heap beside
+/// anything else; such a model stages partially (2026-12-19, Qwen3-4B).
+pub const PARTIAL_STAGING_MODEL_BYTES: u64 = 2 * 1024 * 1024 * 1024 + 512 * 1024 * 1024;
+
+/// Low-heap bytes a partially staged model leaves alone: DMA bounce
+/// buffers, the planner's and the coder's needs, console and file-system
+/// allocations all come from the same heap.
+pub const PARTIAL_STAGING_RESERVE_BYTES: usize = 384 * 1024 * 1024;
+
+/// True when the whole int8 staging (one byte per weight of every projection
+/// and the classifier) cannot fit the low heap.  The one rule for the stager
+/// (`LoadedModel::staging_exceeds_low_heap`) and for admission: until
+/// 2026-12-27 admission did not know it and refused Qwen3-4B on every board.
+pub fn stages_partially(g: &ModelGeometry) -> bool {
+    if g.layers_on_cpu {
+        return false;
+    }
+    let q_dim = g.head_size() * g.heads;
+    let per_layer = 2 * q_dim * g.dim + 2 * g.kv_dim() * g.dim + 3 * g.dim * g.hidden_dim;
+    (g.layers * per_layer + g.vocab_size * g.dim) as u64 > PARTIAL_STAGING_MODEL_BYTES
+}
+
 /// Shared budget parameters (heap sizes + dispatcher state) for one
 /// admission decision.
 pub struct BudgetParams<'a> {
@@ -261,14 +283,20 @@ pub struct ModelLoad<'a> {
 }
 
 impl BudgetParams<'_> {
-    fn model_low_bytes(&self, m: &ModelLoad) -> usize {
+    /// `opportunistic`: a partially staged model is charged the reserve it
+    /// must leave free instead of its whole staging, because it takes only
+    /// what is free above that reserve.
+    fn model_low_bytes(&self, m: &ModelLoad, opportunistic: bool) -> usize {
+        let staging = if !m.npu_staged || !self.stages_on_npu {
+            0
+        } else if opportunistic && stages_partially(m.geometry) {
+            PARTIAL_STAGING_RESERVE_BYTES
+        } else {
+            staging_estimate_bytes(m.geometry, m.classifier_on_npu, self)
+        };
         let mut need = workspace_low_bytes(m.geometry)
             .saturating_add(scratch_bytes(m.geometry))
-            .saturating_add(if m.npu_staged {
-                staging_estimate_bytes(m.geometry, m.classifier_on_npu, self)
-            } else {
-                0
-            });
+            .saturating_add(staging);
         if !self.model_heap_online {
             // No high heap: packs and KV caches land low too.
             need = need
@@ -282,9 +310,13 @@ impl BudgetParams<'_> {
 /// Low-heap bytes the loading model plus every parked one (planner slot,
 /// coder slot) will actually hold at once (pre-fragmentation).
 pub fn low_heap_need_bytes(p: &BudgetParams, current: &ModelLoad, parked: &[&ModelLoad]) -> usize {
-    let mut need = NON_LLM_LOW_BASELINE_BYTES.saturating_add(p.model_low_bytes(current));
+    // A PARKED partial model has already filled the low heap down to its
+    // reserve.  A CPU-only load lives in that reserve; one that stages for
+    // the NPU would hit the hard OOM latch, so it sees the full charge.
+    let parked_opportunistic = !current.npu_staged;
+    let mut need = NON_LLM_LOW_BASELINE_BYTES.saturating_add(p.model_low_bytes(current, true));
     for m in parked {
-        need = need.saturating_add(p.model_low_bytes(m));
+        need = need.saturating_add(p.model_low_bytes(m, parked_opportunistic));
     }
     need
 }
@@ -293,21 +325,63 @@ pub fn low_heap_need_bytes(p: &BudgetParams, current: &ModelLoad, parked: &[&Mod
 /// 2026-08-28 and again 2026-10-02): need × ≈1.15 fragmentation must fit in
 /// 7/8 of the low heap, leaving the OS its working set.
 pub fn low_heap_fits(p: &BudgetParams, current: &ModelLoad, parked: &[&ModelLoad]) -> bool {
+    let (need, limit) = low_heap_demand(p, current, parked);
+    need <= limit
+}
+
+/// `(scaled need, limit)` of the low-heap rule.
+fn low_heap_demand(p: &BudgetParams, current: &ModelLoad, parked: &[&ModelLoad]) -> (u64, u64) {
     let need = low_heap_need_bytes(p, current, parked) as u64;
-    let need_scaled = need.saturating_mul(FRAG_SCALE_NUM) / FRAG_SCALE_DEN;
-    need_scaled <= (p.low_heap_bytes as u64) * 7 / 8
+    (
+        need.saturating_mul(FRAG_SCALE_NUM) / FRAG_SCALE_DEN,
+        (p.low_heap_bytes as u64) * 7 / 8,
+    )
+}
+
+/// Why a load was not admitted, with the numbers the operator needs.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// True: the low (DMA) heap; false: the configured `llm budget`.
+    pub low_heap: bool,
+    pub need: u64,
+    pub limit: u64,
+}
+
+/// Both admission rules; `None` = the load may go ahead.
+pub fn admission_refusal(
+    p: &BudgetParams,
+    current: &ModelLoad,
+    parked: &[&ModelLoad],
+    budget_bytes: u64,
+) -> Option<Refusal> {
+    let total = total_estimate_bytes(p, current, parked);
+    if total > budget_bytes {
+        return Some(Refusal {
+            low_heap: false,
+            need: total,
+            limit: budget_bytes,
+        });
+    }
+    let (need, limit) = low_heap_demand(p, current, parked);
+    (need > limit).then_some(Refusal {
+        low_heap: true,
+        need,
+        limit,
+    })
 }
 
 /// Whole-system estimate (all heaps) for the operator-configured
 /// `llm_runtime::memory_budget_bytes` cap: pack + full workspace (incl.
 /// f32 KV) + scratch + staging, for the loading model and the parked ones.
+/// The staging of a partially staged model is left out: it uses memory that
+/// is free anyway and stops (CPU matvecs) when there is none.
 pub fn total_estimate_bytes(p: &BudgetParams, current: &ModelLoad, parked: &[&ModelLoad]) -> u64 {
     let one = |m: &ModelLoad| -> u64 {
         (m.pack_bytes as u64)
             .saturating_add(workspace_low_bytes(m.geometry) as u64)
             .saturating_add(kv_cache_bytes(m.geometry) as u64)
             .saturating_add(scratch_bytes(m.geometry) as u64)
-            .saturating_add(if m.npu_staged {
+            .saturating_add(if m.npu_staged && !stages_partially(m.geometry) {
                 staging_estimate_bytes(m.geometry, m.classifier_on_npu, p) as u64
             } else {
                 0
