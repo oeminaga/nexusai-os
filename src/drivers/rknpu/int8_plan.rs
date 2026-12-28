@@ -73,6 +73,52 @@ pub fn plan_3core_slices(
     ])
 }
 
+/// Smallest and largest part of a matrix (per mille of its rows) the NPU may
+/// hold as a share: outside this range one side would only wait.
+pub const NPU_SHARE_MIN_PERMILLE: usize = 400;
+pub const NPU_SHARE_MAX_PERMILLE: usize = 750;
+
+/// Rows of a `rows x cols` matrix to give the NPU while the CPU computes the
+/// rest beside it (2026-12-28, models larger than the NPU's memory).
+///
+/// Always three equal chunks, one per NPU core: a share that lands on two
+/// cores costs as much as the whole matrix (board 2026-11-18, see
+/// `llm_engine::HYBRID_DOWN_ROWS`).  Of the shares the blob table serves, the
+/// one nearest to `target_permille` wins, the larger one on a tie.  `None` =
+/// no share fits; the caller stages the whole matrix.
+pub fn plan_npu_share_rows(
+    rows: usize,
+    cols: usize,
+    target_permille: usize,
+    blobs: &[Int8BlobShape],
+    int8_mode: u32,
+    max_single_task_rows: usize,
+) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for b in blobs {
+        if b.cols as usize != cols {
+            continue;
+        }
+        let share = (b.rows as usize).checked_mul(3)?;
+        if share >= rows {
+            continue;
+        }
+        // Cheap range check first: this runs for every matvec.
+        let permille = share.checked_mul(1000)? / rows;
+        if !(NPU_SHARE_MIN_PERMILLE..=NPU_SHARE_MAX_PERMILLE).contains(&permille)
+            || plan_3core_slices(share, cols, cols, blobs, int8_mode, max_single_task_rows)
+                .is_none()
+        {
+            continue;
+        }
+        let dist = permille.abs_diff(target_permille);
+        if best.is_none_or(|(d, r)| dist < d || (dist == d && share > r)) {
+            best = Some((dist, share));
+        }
+    }
+    best.map(|(_, share)| share)
+}
+
 pub fn plan_padded_3core_rows(
     rows: usize,
     cols: usize,

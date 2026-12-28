@@ -878,6 +878,63 @@ static PARTIAL_STAGING_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic
 static PARTIAL_STAGING_HIGH_BYTES: core::sync::atomic::AtomicU64 =
     core::sync::atomic::AtomicU64::new(0);
 
+// ── NPU shares (owner, 2026-12-28: "all layers use both") ───────────────────
+// A partially staged model used to keep whole matrices in the NPU's memory,
+// so Qwen3-4B filled it at layer 25 of 36 and the rest ran on the CPU alone,
+// while the CPU half of every hybrid split read its rows from the pack and
+// never touched the staged copy.  Such a model now stages ONLY the NPU's
+// rows of each matrix (`MatvecOffload::run_npu_share`): about 59 MB instead
+// of 101 MB per Qwen3-4B layer, so all 36 layers fit and each one uses the
+// NPU and the worker cores at the same time.  Models that fit whole, and
+// models with a batched prefill (it needs whole matrices), are untouched.
+// BOARD-UNVERIFIED.
+
+/// `npu pool hybrid share <n>`: wanted NPU part of each matrix in per mille,
+/// 0 = off.  Read when a partially staged model is loaded.  4/7 is the
+/// measured best of the Qwen2.5-1.5B FFN split (see `HYBRID_FFN_ROWS`); no
+/// Qwen3-4B number exists yet.
+static NPU_SHARE_TARGET: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(571);
+/// The target the loaded model was staged with: fixed for its lifetime,
+/// because it decides which rows the staged buffers hold.
+static NPU_SHARE_LOADED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// Target for the model doing the forward; 0 = whole matrices.
+static NPU_SHARE_LIVE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static NPU_SHARE_HITS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Of those, NPU and CPU parts that ran one after the other.
+static NPU_SHARE_SERIAL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn set_npu_share_target(permille: usize) {
+    NPU_SHARE_TARGET.store(permille, Ordering::Relaxed);
+}
+
+/// `(target for the next load, target of the live model, matrices computed
+/// by NPU and CPU together, of them one after the other)`.
+pub fn npu_share_state() -> (usize, usize, u64, u64) {
+    (
+        NPU_SHARE_TARGET.load(Ordering::Relaxed),
+        NPU_SHARE_LIVE.load(Ordering::Relaxed),
+        NPU_SHARE_HITS.load(Ordering::Relaxed),
+        NPU_SHARE_SERIAL.load(Ordering::Relaxed),
+    )
+}
+
+/// Publish how `model` stages.  `install` = it was just loaded.
+fn set_staging_mode(model: &LoadedModel, install: bool) {
+    let partial = model.staging_exceeds_low_heap();
+    let share = partial && model.attn_wider_than_dim();
+    PARTIAL_STAGING_LIVE.store(partial, Ordering::Relaxed);
+    if install && share {
+        NPU_SHARE_LOADED.store(NPU_SHARE_TARGET.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    let live = if share {
+        NPU_SHARE_LOADED.load(Ordering::Relaxed)
+    } else {
+        0
+    };
+    NPU_SHARE_LIVE.store(live, Ordering::Relaxed);
+}
+
 /// `(partial model live, budget used up, bytes staged, of them in high DRAM)`.
 pub fn npu_partial_staging_state() -> (bool, bool, u64, u64) {
     (
@@ -13176,6 +13233,66 @@ fn int8_staged_rows(rows: usize, cols: usize) -> usize {
     }
 }
 
+/// Compute the CPU's rows of each part (those after `heads[i]`) as one pool
+/// job.
+fn cpu_share_rows(
+    source: &mut dyn WeightSource,
+    input: &[f32],
+    parts: &mut [MatvecPart<'_>],
+    heads: &[usize],
+) -> Result<(), EngineErrorCode> {
+    let first = parts[0].tensor;
+    let mut tails: [MatvecPart<'_>; MATVEC_PARTS_MAX] = core::array::from_fn(|_| MatvecPart {
+        tensor: first,
+        row_start: 0,
+        out: &mut [],
+    });
+    let mut n = 0usize;
+    for (p, &head) in parts.iter_mut().zip(heads) {
+        if head < p.out.len() {
+            tails[n] = MatvecPart {
+                tensor: p.tensor,
+                row_start: p.row_start + head,
+                out: &mut p.out[head..],
+            };
+            n += 1;
+        }
+    }
+    hybrid_cpu_parts(source, input, &mut tails[..n])
+}
+
+/// Turn the NPU's int32 rows into the first `heads[i]` outputs of each part.
+fn dequant_npu_share(
+    output: &[i32],
+    entry: &Int8WeightEntry,
+    a_scale: f32,
+    input: &[f32],
+    parts: &mut [MatvecPart<'_>],
+    heads: &[usize],
+) {
+    let pt = phase_start();
+    let mut base = 0usize;
+    for (p, &head) in parts.iter_mut().zip(heads) {
+        let out = &mut p.out[..head];
+        dequant_rows(
+            &output[base..base + head],
+            a_scale,
+            &entry.w_scale[base..base + head],
+            out,
+        );
+        if !entry.resid.is_empty() {
+            crate::kernel::llm_stage_pack::apply_row_residuals(
+                &entry.resid,
+                base,
+                &input[..entry.cols],
+                out,
+            );
+        }
+        base += head;
+    }
+    phase_add(PHASE_DEQUANT, pt);
+}
+
 impl MatvecOffload<'_> {
     /// True when the wrapped backend can run matvec on real silicon
     /// (or vendor-firmware coprocessor) rather than CPU emulation.
@@ -13358,6 +13475,27 @@ impl MatvecOffload<'_> {
                 .is_none_or(|e| e > v_tensor.rows)
         {
             return false;
+        }
+
+        let mut share_parts = [
+            MatvecPart {
+                tensor: q_tensor,
+                row_start: q_row_start,
+                out: &mut q_out[..q_rows],
+            },
+            MatvecPart {
+                tensor: k_tensor,
+                row_start: k_row_start,
+                out: &mut k_out[..k_rows],
+            },
+            MatvecPart {
+                tensor: v_tensor,
+                row_start: v_row_start,
+                out: &mut v_out[..v_rows],
+            },
+        ];
+        if let Some(served) = self.run_npu_share(source, &mut share_parts, input) {
+            return served;
         }
 
         let q_offset = q_tensor.offset + q_row_start * q_tensor.row_bytes;
@@ -13838,6 +13976,22 @@ impl MatvecOffload<'_> {
             return false;
         }
 
+        let mut share_parts = [
+            MatvecPart {
+                tensor: gate_tensor,
+                row_start: gate_row_start,
+                out: &mut gate_out[..gate_rows],
+            },
+            MatvecPart {
+                tensor: up_tensor,
+                row_start: up_row_start,
+                out: &mut up_out[..up_rows],
+            },
+        ];
+        if let Some(served) = self.run_npu_share(source, &mut share_parts, input) {
+            return served;
+        }
+
         let gate_offset = gate_tensor.offset + gate_row_start * gate_tensor.row_bytes;
         let up_offset = up_tensor.offset + up_row_start * up_tensor.row_bytes;
         let fuse_input = crate::kernel::llm_fuse_plan::FusedGateUpInput {
@@ -14286,6 +14440,269 @@ impl MatvecOffload<'_> {
             .position(|e| e.offset == offset && e.cols == cols && e.rows >= min_rows)
     }
 
+    /// Convert the NPU's rows to int8 and keep them; the new entry's index.
+    fn stage_npu_share(
+        &mut self,
+        source: &mut dyn WeightSource,
+        stage_parts: &[FusedPackPart],
+        key: usize,
+        share: usize,
+        cols: usize,
+    ) -> Option<usize> {
+        let smoothing = npu_int8_smooth_enabled();
+        let native_len = int8_pack::native_weight_len(share, cols);
+        if npu_staging_refused() {
+            return None;
+        }
+        let dma = npu_staging_alloc(native_len)?;
+        let data: &mut [i8] =
+            // SAFETY: dma is the live staging buffer, allocated with
+            // exactly native_len bytes just above.
+            unsafe { core::slice::from_raw_parts_mut(dma.va().cast::<i8>(), native_len) };
+        data.fill(0);
+        let mut w_scale = alloc::vec![1.0f32; share];
+        let mut smooth = if smoothing {
+            SmoothState::new(cols)
+        } else {
+            SmoothState::off()
+        };
+        let col_max = if smoothing {
+            Some(smooth.wmax_col.as_mut_slice())
+        } else {
+            None
+        };
+        if !stage_int8_parts(source, stage_parts, None, col_max, data, &mut w_scale) {
+            return None;
+        }
+        let mut resid = Vec::new();
+        if npu_int8_outlier_enabled() {
+            stage_outlier_pass(source, stage_parts, data, &mut w_scale, &mut resid);
+        }
+        dma.sync_to_device();
+        self.int8_weight_cache.push(Int8WeightEntry {
+            offset: key,
+            rows: share,
+            cols,
+            dma,
+            kchunk: None,
+            kchunk_tried: false,
+            w_scale,
+            resid,
+            split_hi_rows: 0,
+            smooth,
+        });
+        Some(self.int8_weight_cache.len() - 1)
+    }
+
+    /// The staged entry holding the NPU's rows (`heads[i]` of each part),
+    /// converted on first use.  `None` = the caller computes on the CPU.
+    fn npu_share_entry(
+        &mut self,
+        source: &mut dyn WeightSource,
+        parts: &[MatvecPart<'_>],
+        heads: &[usize],
+        share: usize,
+        input: &[f32],
+    ) -> Option<usize> {
+        let cols = input.len();
+        let first = parts[0].tensor;
+        let key = first.offset + parts[0].row_start * first.row_bytes;
+        let found = int8_cache_lookup(self.int8_weight_cache, key, share, cols);
+        let calibrating = npu_int8_smooth_enabled()
+            && found.is_some_and(|i| self.int8_weight_cache[i].smooth.is_calibrating());
+        // Only staging and re-staging need the part list; decode calls do
+        // not allocate it.
+        let mut stage_parts: Vec<FusedPackPart> = Vec::new();
+        if found.is_none() || calibrating {
+            let mut base = 0usize;
+            for (p, &head) in parts.iter().zip(heads) {
+                if head > 0 {
+                    stage_parts.push(FusedPackPart {
+                        slice: QuantTensor {
+                            rows: head,
+                            offset: p.tensor.offset + p.row_start * p.tensor.row_bytes,
+                            ..p.tensor
+                        },
+                        rows: head,
+                        dst_row_base: base,
+                    });
+                }
+                base += head;
+            }
+        }
+        let idx = match found {
+            Some(i) => i,
+            None => self.stage_npu_share(source, &stage_parts, key, share, cols)?,
+        };
+        // A high-DRAM buffer is unreachable after `iommu off`.
+        if !self.int8_weight_cache[idx].dma.npu_reachable() {
+            return None;
+        }
+        if calibrating && !self.calibrate_npu_share(source, &stage_parts, idx, input) {
+            return None;
+        }
+        Some(idx)
+    }
+
+    /// One `SmoothQuant` calibration step, with the one-time re-stage at its
+    /// end (see `run_int8`).  `false` = the entry was dropped.
+    fn calibrate_npu_share(
+        &mut self,
+        source: &mut dyn WeightSource,
+        stage_parts: &[FusedPackPart],
+        idx: usize,
+        input: &[f32],
+    ) -> bool {
+        if self.int8_weight_cache[idx].smooth.observe(input) {
+            if let Some(s_vec) = self.int8_weight_cache[idx].smooth.finish() {
+                let e = &mut self.int8_weight_cache[idx];
+                if !int8_smooth_restage_parts(
+                    source,
+                    stage_parts,
+                    &s_vec,
+                    &e.dma,
+                    e.rows,
+                    e.cols,
+                    &mut e.w_scale,
+                    &mut e.smooth,
+                ) {
+                    self.int8_weight_cache.swap_remove(idx);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Quantize the activations for entry `idx`; the input scale.
+    fn quantize_npu_share_input(&mut self, idx: usize, input: &[f32]) -> f32 {
+        let pt = phase_start();
+        let cols = input.len();
+        resize_overwrite(self.int8_input, cols);
+        let a_scale = if self.int8_weight_cache[idx].smooth.is_smoothed() {
+            resize_overwrite(self.int8_input_f32, cols);
+            let inv = &self.int8_weight_cache[idx].smooth.smooth_inv;
+            for j in 0..cols {
+                self.int8_input_f32[j] = input[j] * inv[j];
+            }
+            int8_pack::pack_input_int8(&self.int8_input_f32[..cols], &mut self.int8_input[..cols])
+        } else {
+            int8_pack::pack_input_int8(input, &mut self.int8_input[..cols])
+        };
+        phase_add(PHASE_QUANT, pt);
+        a_scale
+    }
+
+    /// One matvec computed by the NPU and the worker cores together, with
+    /// only the NPU's rows staged (see `NPU_SHARE_TARGET`).  `parts` are the
+    /// tensors read with the same `input`, taken as one row space in order:
+    /// the NPU has its first `share` rows, the CPU computes the others from
+    /// the pack at the same time.  When no pool job can run the two halves
+    /// run one after the other; the numbers do not change.
+    ///
+    /// `None` = shares do not apply here, the caller goes on as before.
+    /// `Some(false)` = not computed, the caller uses the CPU for all rows.
+    /// The callers have checked bounds, formats and 32-row alignment.
+    fn run_npu_share(
+        &mut self,
+        source: &mut dyn WeightSource,
+        parts: &mut [MatvecPart<'_>],
+        input: &[f32],
+    ) -> Option<bool> {
+        use core::sync::atomic::Ordering::Relaxed;
+
+        let target = NPU_SHARE_LIVE.load(Relaxed);
+        if target == 0 || parts.is_empty() || parts.len() > MATVEC_PARTS_MAX {
+            return None;
+        }
+        // The NPU share is whole 32-row groups; so must every part be, or
+        // a later part would start inside a group.
+        if parts.iter().any(|p| !p.out.len().is_multiple_of(32)) {
+            return None;
+        }
+        let first = parts[0].tensor;
+        let cols = first.cols;
+        let rows: usize = parts.iter().map(|p| p.out.len()).sum();
+        let share = crate::drivers::rknpu::int8_plan::plan_npu_share_rows(
+            rows,
+            cols,
+            target,
+            npu::rknpu2_int8_planner_blob_shapes(),
+            npu::RKNPU2_INT8_MODE,
+            npu::RKNPU2_SINGLE_TASK_MAX_ROWS,
+        )?;
+
+        // The NPU's rows of each part.
+        let mut heads = [0usize; MATVEC_PARTS_MAX];
+        let mut left = share;
+        for (head, p) in heads.iter_mut().zip(parts.iter()) {
+            *head = p.out.len().min(left);
+            left -= *head;
+        }
+        let Some(idx) = self.npu_share_entry(source, parts, &heads, share, &input[..cols]) else {
+            *self.npu_matvec_cpu_fallbacks += 1;
+            return Some(false);
+        };
+
+        let a_scale = self.quantize_npu_share_input(idx, &input[..cols]);
+
+        resize_overwrite(self.int8_output, share);
+        let entry = &self.int8_weight_cache[idx];
+        let mut npu_res: Option<Result<npu::LlmOffloadMode, ()>> = None;
+        let mut cpu_res = Ok(());
+        let beside = {
+            let backend = &mut *self.backend;
+            let input_i8 = &self.int8_input[..cols];
+            let out_i32 = &mut self.int8_output[..share];
+            let weights = (entry.dma.iova(), int8_pack::native_weight_len(share, cols));
+            let res = &mut npu_res;
+            let mut side = || {
+                let mut req = npu::LlmInt8MatVecRequest {
+                    weights_int8: &[],
+                    weights_dma: Some(weights),
+                    w_scale: 1.0,
+                    input_int8: input_i8,
+                    a_scale,
+                    rows: share,
+                    cols,
+                    row_bytes: cols,
+                    output_int32: &mut *out_i32,
+                    core_slices: None,
+                };
+                *res = Some(backend.llm_int8_matvec(&mut req));
+            };
+            let beside = crate::kernel::llm_workers::with_primary_side(&mut side, || {
+                cpu_res = cpu_share_rows(source, input, parts, &heads);
+            });
+            if !beside {
+                side();
+            }
+            beside
+        };
+        let (Some(Ok(mode)), Ok(())) = (npu_res, cpu_res) else {
+            *self.last_mode = npu::LlmOffloadMode::Unavailable;
+            *self.npu_matvec_cpu_fallbacks += 1;
+            return Some(false);
+        };
+        *self.last_mode = mode;
+        *self.npu_matvec_offloads += 1;
+        MATVEC_PATH_NPU.fetch_add(1, Relaxed);
+        NPU_SHARE_HITS.fetch_add(1, Relaxed);
+        if !beside {
+            NPU_SHARE_SERIAL.fetch_add(1, Relaxed);
+        }
+
+        dequant_npu_share(
+            &self.int8_output[..share],
+            entry,
+            a_scale,
+            input,
+            parts,
+            &heads,
+        );
+        Some(true)
+    }
+
     /// w8a8 INT8 NPU offload. Returns true iff the NPU executed the matvec.
     /// Weights are converted Q4->int8 once per tensor (cached by offset);
     /// activations are quantized per call. Falls through (false) on any
@@ -14330,6 +14747,15 @@ impl MatvecOffload<'_> {
         if npu::rknpu2_matvec_int8_blob_count() == 0 {
             *self.npu_matvec_cpu_fallbacks += 1;
             return false;
+        }
+
+        let mut share_part = [MatvecPart {
+            tensor,
+            row_start,
+            out: &mut out[..row_count],
+        }];
+        if let Some(served) = self.run_npu_share(source, &mut share_part, input) {
+            return served;
         }
 
         let cols = tensor.cols;
@@ -19933,7 +20359,7 @@ impl LoadedModel {
         compute_logits: bool,
     ) -> Result<&mut [f32], EngineErrorCode> {
         let config = self.config;
-        PARTIAL_STAGING_LIVE.store(self.staging_exceeds_low_heap(), Ordering::Relaxed);
+        set_staging_mode(self, false);
         // ── ModelArch dispatch values (Tasks 5–9) ──────────────────────────
         // Snapshot the descriptor once per token so the inner loops can
         // branch on cheap u32/f32 fields without re-reading `self.arch`. For
@@ -23518,7 +23944,7 @@ pub fn load_manifest_path_with_progress(
                 state.npu_input_fp16.resize(npu_input_len, 0);
                 state.npu_output_fp16.resize(npu_output_len, 0);
                 io_model_event(&model, "load");
-                PARTIAL_STAGING_LIVE.store(model.staging_exceeds_low_heap(), Ordering::Relaxed);
+                set_staging_mode(&model, true);
                 state.model = Some(model);
                 state.last_infer_ticks = now_ticks;
                 state.npu_mode = npu::LlmOffloadMode::Unavailable;
@@ -23689,7 +24115,7 @@ pub fn load_from_gguf(bytes: &[u8], now_ticks: u64) -> Result<(), EngineErrorCod
                 state.npu_input_fp16.resize(npu_input_len, 0);
                 state.npu_output_fp16.resize(npu_output_len, 0);
                 io_model_event(&model, "load");
-                PARTIAL_STAGING_LIVE.store(model.staging_exceeds_low_heap(), Ordering::Relaxed);
+                set_staging_mode(&model, true);
                 state.model = Some(model);
                 state.last_infer_ticks = now_ticks;
                 state.npu_mode = npu::LlmOffloadMode::Unavailable;

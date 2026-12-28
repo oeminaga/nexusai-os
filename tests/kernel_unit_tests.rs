@@ -24852,8 +24852,9 @@ mod rknpu_stub_blob_tests {
 mod rknpu_int8_lookup_tests {
     use super::int8_plan::{
         int8_first_dispatch_submit_count, int8_sequential_submit_count, plan_3core_slices,
-        plan_padded_3core_rows, plan_padded_multicore_rows, plan_qkv_balanced_3core_slices,
-        plan_qkv_exact_3core_slices, Int8BlobShape, Int8CoreSlice, INT8_MULTICORE_MAX_WAVES,
+        plan_npu_share_rows, plan_padded_3core_rows, plan_padded_multicore_rows,
+        plan_qkv_balanced_3core_slices, plan_qkv_exact_3core_slices, Int8BlobShape, Int8CoreSlice,
+        INT8_MULTICORE_MAX_WAVES,
     };
 
     const RKNPU2_STUB_MODE: u32 = 0xFFFF_FFFF;
@@ -25349,6 +25350,59 @@ mod rknpu_int8_lookup_tests {
             ),
             Some(19584)
         );
+    }
+
+    /// The Qwen3-4B shares the NPU holds beside the CPU, from the shipped
+    /// geometry list: three equal chunks each, and all 36 layers together
+    /// smaller than what the 5 Plus staged on 2026-12-28 (2497 MiB).
+    #[test]
+    fn npu_shares_of_qwen3_4b_fit_every_layer() {
+        let text = include_str!("../tools/rknpu_int8_geometries.json");
+        let field = |obj: &str, key: &str| -> Option<u32> {
+            let rest = &obj[obj.find(&format!("\"{key}\""))?..];
+            let digits = rest[rest.find(':')? + 1..].trim_start();
+            let end = digits.find(|c: char| !c.is_ascii_digit())?;
+            digits[..end].parse().ok()
+        };
+        let blobs: Vec<Int8BlobShape> = text
+            .split('{')
+            .filter_map(|o| {
+                Some(shape(
+                    field(o, "rows")?,
+                    field(o, "cols")?,
+                    field(o, "row_bytes")?,
+                    field(o, "mode")?,
+                ))
+            })
+            .collect();
+        assert!(blobs.len() > 50, "{} geometries read", blobs.len());
+        let plan = |rows, cols, target| {
+            plan_npu_share_rows(
+                rows,
+                cols,
+                target,
+                &blobs,
+                RKNPU2_INT8_MODE,
+                RKNPU2_SINGLE_TASK_MAX_ROWS,
+            )
+        };
+        // Fused QKV, fused gate/up, attention output, FFN down.
+        let shapes = [(6144, 2560), (19456, 2560), (2560, 4096), (2560, 9728)];
+        let got: Vec<_> = shapes.iter().map(|&(r, c)| plan(r, c, 571)).collect();
+        assert_eq!(got, [Some(3072), Some(12288), Some(1536), Some(1344)]);
+        let layer: usize = shapes
+            .iter()
+            .zip(&got)
+            .map(|(&(_, c), share)| share.unwrap() * c)
+            .sum();
+        assert!(layer * 36 < 2100 * 1024 * 1024, "{layer} bytes per layer");
+        // The operator's target moves the choice.
+        assert_eq!(plan(19456, 2560, 500), Some(9792));
+        assert_eq!(plan(2560, 9728, 640), Some(1632));
+        // Every share is less than the whole and in range; none = whole.
+        assert_eq!(plan(151_936, 2560, 571), None);
+        assert_eq!(plan(6144, 2592, 571), None);
+        assert_eq!(plan(0, 2560, 571), None);
     }
 
     #[test]

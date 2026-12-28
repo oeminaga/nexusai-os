@@ -405,7 +405,17 @@ Current release state: **release gate open**. See
     buffer is unreachable after `iommu off` / quarantine: the int8 paths
     check `DmaBuffer::npu_reachable` and compute on the CPU.  int4 staging
     stays low.  A buffer the NPU WRITES must never be high.
-    Never run on an NPU: check with `llm npu-validate` first.  A card flashed
+    NPU + CPU on every layer (2026-12-28, owner; data path run in QEMU with a
+    software int8 stand-in, BOARD-UNVERIFIED): a partially staged model whose
+    attention is wider than `dim` (= no batched prefill, so nobody needs the
+    whole matrix) stages only the NPU's SHARE of each matrix - the first rows,
+    three equal blob chunks near 4/7 (`int8_plan::plan_npu_share_rows`,
+    `MatvecOffload::run_npu_share`) - and the workers compute the other rows
+    from the pack at the same time.  About 2.0 GiB for all 36 layers
+    (arithmetic).  The F16 output layer stays on the CPU.  `npu pool hybrid`
+    prints the `share` counters; `npu pool hybrid share <n>` (per mille, 0 =
+    whole matrices as before) acts at the next load.
+    Check a new board or blob set with `llm npu-validate all` first.  A card flashed
     before this date has its file system at the old base: it is not kept.
     Ternary models (2026-12-23, `QUANT_DENSE_T2` = 5, `ArchKind::BitNet` = 8;
     QEMU-tested with the real BitNet b1.58 2B4T pack, board-untested): pure

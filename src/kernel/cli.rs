@@ -76209,6 +76209,7 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
                 || arg.starts_with(b"hybrid rows ")
                 || arg.starts_with(b"hybrid cls ")
                 || arg.starts_with(b"hybrid down ")
+                || arg.starts_with(b"hybrid share ")
                 || arg.starts_with(b"hybrid wo ")
                 || arg == b"hybrid qkv on"
                 || arg == b"hybrid qkv off"
@@ -76251,6 +76252,28 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
                         Some(rows) => crate::kernel::llm_engine::set_hybrid_down_rows(rows),
                         None => {
                             uart.write_line("usage: npu pool hybrid down <n>   (0 = off)");
+                            return;
+                        }
+                    }
+                } else if let Some(n) = arg.strip_prefix(b"hybrid share ") {
+                    // NPU part of every matrix of a model larger than the
+                    // NPU's memory (`llm_engine::NPU_SHARE_TARGET`); it
+                    // decides what is staged, so it needs a new load.
+                    match core::str::from_utf8(n)
+                        .ok()
+                        .and_then(|t| t.trim().parse::<usize>().ok())
+                        .filter(|n| *n <= 1000)
+                    {
+                        Some(n) => {
+                            crate::kernel::llm_engine::set_npu_share_target(n);
+                            uart.write_line(
+                                "npu pool: share set; it takes effect at the next 'llm open selected'",
+                            );
+                        }
+                        None => {
+                            uart.write_line(
+                                "usage: npu pool hybrid share <n>   (NPU part in 1/1000 of the rows, 0 = whole matrices)",
+                            );
                             return;
                         }
                     }
@@ -76312,6 +76335,14 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
                 );
                 write_u64(uart, crate::kernel::llm_engine::hybrid_qkv_hits());
                 uart.write_line("");
+                let (target, live, hits, serial) = crate::kernel::llm_engine::npu_share_state();
+                let (_, full, bytes, high) = crate::kernel::llm_engine::npu_partial_staging_state();
+                uart.write_line(&alloc::format!(
+                    "npu pool: share target={target} live={live} splits={hits} not_concurrent={serial} staged={} MiB high={} MiB{}",
+                    bytes / (1024 * 1024),
+                    high / (1024 * 1024),
+                    if full { " (NPU memory full, some rows on the CPU alone)" } else { "" }
+                ));
             } else if arg == b"act on" || arg == b"act off" || arg == b"act" {
                 // FFN activation on the worker pool (2026-11-18,
                 // RAM-only; see `llm_engine::ACT_PAR`).  Same bits.
