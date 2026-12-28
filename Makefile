@@ -487,12 +487,14 @@ test-fonts: font-packs ## QEMU: font library — list, install/refuse, UI font o
 PDF_TEST_DIR  := $(STATE_DIR)/pdf-test
 PDF_TEST_DISK := $(PDF_TEST_DIR)/disk.img
 .PHONY: test-pdf
-test-pdf: ## QEMU: `pdf info|text|save|index` on a staged PDF, name with spaces, pages, layout, refusals, read-only output path; PDF_FILE=<pdf> adds a real one; not in test-qemu-ci
+test-pdf: ## QEMU: `pdf info|text|save|index` and Python `import pdf` on a staged PDF, name with spaces, pages, layout, refusals, read-only output path; PDF_FILE=<pdf> adds a real one; not in test-qemu-ci
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(PDF_TEST_DIR)
 	@mkdir -p $(PDF_TEST_DIR)/root/var/pdf
 	@cp tests/fixtures/pdf/modern.pdf "$(PDF_TEST_DIR)/root/var/pdf/Demo Sheet.pdf"
 	@printf 'no pdf' > $(PDF_TEST_DIR)/root/var/pdf/bad.pdf
+	@cp tests/fixtures/pdf/modern.pdf $(PDF_TEST_DIR)/root/var/pdf/closed.pdf
+	@mkdir -p $(PDF_TEST_DIR)/root/sandbox && cp tests/fixtures/pdf/device/*.py $(PDF_TEST_DIR)/root/sandbox/
 	@if [ -n "$(PDF_FILE)" ]; then cp "$(PDF_FILE)" $(PDF_TEST_DIR)/root/var/pdf/real.pdf; fi
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \

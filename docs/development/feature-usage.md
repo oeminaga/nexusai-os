@@ -299,7 +299,8 @@ pdf index /var/docs/RK3588 Brief Datasheet.pdf
 - `pdf index` puts the text into the `rag` store (`rag query`, `rag answer`;
   `rag save` keeps it). The store has 2048 chunks of 256 bytes, half of them
   used by the handbook, so index only the pages you need.
-- A Python app reads the file that `pdf save` wrote.
+- From Python: `import pdf; pdf.text('/var/docs/sheet.pdf')`, or page by page
+  with `pdf.open()` ([reference](../python_api/pdf.md)).
 - **Words inside pictures are not read** (there is no OCR). A page with
   pictures and hardly any text is named in the output. Page 1 of the RK3588
   brief datasheet is such a page: its feature list is 130 small pictures.

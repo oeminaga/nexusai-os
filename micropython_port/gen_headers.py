@@ -23,6 +23,7 @@ MODULES = [
     ('grpc.py',       'grpc_src'),
     ('ui.py',         'ui_src'),
     ('barcode.py',    'barcode_src'),
+    ('pdf.py',        'pdf_src'),
     ('audio.py',      'audio_src'),
     ('voice.py',      'voice_src'),
     ('machine.py',    'machine_src'),

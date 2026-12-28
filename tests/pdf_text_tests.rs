@@ -487,3 +487,42 @@ fn a_scan_has_a_budget_and_can_be_stopped() {
     };
     assert_eq!(Pdf::open(&f, &mut tick).err(), Some(PdfError::Cancelled));
 }
+
+/// Fonts held by saved graphics states count too: 200 fonts of about 1 MB
+/// each, every one of them still in use.
+#[test]
+fn fonts_in_use_are_limited() {
+    let list = format!("[0[{}]]", "1 ".repeat(45_000));
+    let n = 200;
+    let mut objs = vec![
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Kids[3 0 R]>>".to_vec(),
+    ];
+    let names: String = (0..n).map(|i| format!("/F{i} {} 0 R", i + 7)).collect();
+    objs.push(format!("<</Type/Page/Contents 4 0 R/Resources<</Font<<{names}>>>>>>").into_bytes());
+    let ops: String = (0..n).map(|i| format!("/F{i} 9 Tf q ")).collect();
+    objs.push(format!("<<>>stream\n{ops}\nendstream").into_bytes());
+    objs.push(b"<</Type/Font/W 6 0 R>>".to_vec());
+    objs.push(list.into_bytes());
+    let font = "<</Type/Font/Subtype/Type0/DescendantFonts[5 0 R]>>";
+    objs.extend((0..n).map(|_| font.as_bytes().to_vec()));
+    let f = loose(&objs);
+    assert_eq!(page(&f, 0, Mode::Reading).unwrap_err(), PdfError::TooBig);
+}
+
+/// One letter per line, far to the right: 400 blanks for each.
+#[test]
+fn blanks_of_the_layout_count_for_the_limit() {
+    let mut ops = String::from("BT /F 1 Tf 1 0 0 1 0 99999 Tm (left) Tj ");
+    for y in 0..20_000 {
+        ops.push_str(&format!("1 0 0 1 9000 {} Tm (x) Tj ", 90_000 - y * 2));
+    }
+    let f = build(ops.as_bytes(), "", PLAIN, &[], true);
+    let p = page(&f, 0, Mode::Layout).unwrap();
+    assert!(
+        p.cut && p.text.len() < 2 * 1024 * 1024 + 1024,
+        "{}",
+        p.text.len()
+    );
+    assert!(!page(&f, 0, Mode::Reading).unwrap().cut);
+}

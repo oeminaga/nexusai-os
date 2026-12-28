@@ -85,6 +85,8 @@ pub mod example_apps;
 /// Text of PDF files (2026-12-28): pure leaves + the `pdf` console verb.
 pub mod inflate;
 pub mod pdf_cli;
+#[cfg(feature = "micropython")]
+pub mod pdf_ffi;
 pub mod pdf_text;
 pub mod png_enc;
 pub mod qr_read;

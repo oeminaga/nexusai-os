@@ -17,6 +17,22 @@ def need(out, *words):
             raise AssertionError(f"{w!r} missing in:\n{out}")
 
 
+def python(con):
+    """The `pdf` module; the scripts are tests/fixtures/pdf/device/*.py."""
+    need(con.run("python run /sandbox/pages.py", timeout=120),
+         "N 2 Demo datasheet 1 2", "T True 1 1 None", "I [1, 2] True", "B True True", "L True")
+    # A file the ACL closes stays closed to the module.
+    con.run("fs acl set deny /var/pdf/closed.pdf")
+    need(con.run("python run /sandbox/refuse.py", timeout=120),
+         "R1 ValueError not a PDF file", "R2 ValueError not a PDF file", "R3 OSError",
+         "R4 IndexError no such page", "R5 TypeError", "R6 OSError", "after")
+    con.send_line("python run /sandbox/loop.py")
+    con.expect(r"\nGO", timeout=60)
+    con.send_raw(b"\x03")
+    con.expect(r"KeyboardInterrupt", timeout=30)
+    need(con.run("python -c import pdf; print(6 * 7)"), "42")
+
+
 def run(kernel, log, cpu_args):
     disk = os.environ["NEXUSAI_PDF_TEST_DISK"]
     argv = qemu_virt_argv(
@@ -45,6 +61,7 @@ def run(kernel, log, cpu_args):
         need(con.run(f"pdf save {DEMO} /var/pdf/x.pdf"), "may not end in .pdf")
         need(con.run(f"pdf index {DEMO}"), "chunk(s) indexed")
         need(con.run("rag query Quad Core Clock GHz"), "Demo Sheet.pdf#p1")
+        python(con)
         if os.environ.get("NEXUSAI_PDF_TEST_REAL"):
             out = con.run("pdf text /var/pdf/real.pdf", timeout=120)
             need(out, "--- page 1 of ")

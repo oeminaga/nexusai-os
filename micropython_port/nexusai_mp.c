@@ -40,6 +40,7 @@
 #include "grpc_src.h"
 #include "ui_src.h"
 #include "barcode_src.h"
+#include "pdf_src.h"
 #include "audio_src.h"
 #include "voice_src.h"
 #include "machine_src.h"
@@ -1073,6 +1074,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD_FS_FIRST("base64",     base64_src),
     VMOD_FS_FIRST("audit",      audit_src),
     VMOD_FS_FIRST("webhook",    webhook_src),
+    VMOD_FS_FIRST("pdf",        pdf_src),
     VMOD("_mathx",                 _mathx_src),
     VMOD("_randomx",               _randomx_src),
     VMOD("_collectionsx",          _collectionsx_src),
@@ -3683,6 +3685,108 @@ const mp_obj_module_t mp_module_img = {
     .globals = (mp_obj_dict_t *)&img_module_globals,
 };
 MP_REGISTER_MODULE(MP_QSTR__img, mp_module_img);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// _pdf — text of a PDF file (src/kernel/pdf_ffi.rs, 2026-12-28); pdf.py wraps
+// it.  Takes the bytes of the file, never a path.  The kernel keeps the result
+// until it is copied here; `nexusai_pdf_drop` overwrites it.
+// ─────────────────────────────────────────────────────────────────────────────
+extern int nexusai_pdf_info(const unsigned char *data, size_t len, size_t stack_used);
+extern int nexusai_pdf_read(const unsigned char *data, size_t len, unsigned int first,
+                            unsigned int count, bool layout, size_t stack_used);
+extern const unsigned char *nexusai_pdf_note(size_t *len);
+extern int nexusai_pdf_page(unsigned int i, const unsigned char **text, size_t *len,
+                            unsigned int *counts);
+extern void nexusai_pdf_drop(void);
+static void nexusai_vm_action(int action);
+
+/* Raise what a negative result stands for; every Rust frame has returned. */
+static void pdf_check(int rc) {
+    if (rc >= 0) {
+        return;
+    }
+    if (rc == -3 || rc == -4) {
+        nexusai_vm_action(rc == -3 ? 1 : 2);
+        mp_handle_pending(true);
+    }
+    if (rc == -2) {
+        nexusai_pdf_drop();
+        mp_raise_type(&mp_type_MemoryError);
+    }
+    size_t n;
+    const unsigned char *why = nexusai_pdf_note(&n);
+    mp_obj_t text = mp_obj_new_str((const char *)why, n);
+    nexusai_pdf_drop();
+    nlr_raise(mp_obj_new_exception_arg1(&mp_type_ValueError, text));
+}
+
+/* _pdf.info(data) -> (pages, title or None) */
+static mp_obj_t pdf_info(mp_obj_t data_obj) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data_obj, &b, MP_BUFFER_READ);
+    int rc = nexusai_pdf_info(b.buf, b.len, (size_t)mp_stack_usage());
+    pdf_check(rc);
+    size_t n;
+    const unsigned char *title = nexusai_pdf_note(&n);
+    mp_obj_t t[2] = {
+        mp_obj_new_int(rc),
+        n ? mp_obj_new_str((const char *)title, n) : mp_const_none,
+    };
+    nexusai_pdf_drop();
+    return mp_obj_new_tuple(2, t);
+}
+MP_DEFINE_CONST_FUN_OBJ_1(pdf_info_obj, pdf_info);
+
+/* _pdf.read(data, first, count, layout) -> [(text, images, unmapped, cut, error), ...];
+ * may hold fewer pages than asked for (about 1 MiB of text per call). */
+static mp_obj_t pdf_read(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(args[0], &b, MP_BUFFER_READ);
+    mp_int_t first = mp_obj_get_int(args[1]);
+    mp_int_t count = mp_obj_get_int(args[2]);
+    if (first < 0 || first > 0xffff || count < 1 || count > 0xffff) {
+        mp_raise_ValueError(MP_ERROR_TEXT("page number out of range"));
+    }
+    int rc = nexusai_pdf_read(b.buf, b.len, (unsigned int)first, (unsigned int)count,
+                              mp_obj_is_true(args[3]), (size_t)mp_stack_usage());
+    pdf_check(rc);
+    mp_obj_t list = mp_obj_new_list(0, NULL);
+    for (int i = 0; i < rc; i++) {
+        const unsigned char *text;
+        size_t n;
+        unsigned int counts[3];
+        int bad = nexusai_pdf_page((unsigned int)i, &text, &n, counts);
+        if (bad < 0) {
+            break;
+        }
+        mp_obj_t words = mp_obj_new_str((const char *)text, n);
+        mp_obj_t row[5] = {
+            bad ? MP_OBJ_NEW_QSTR(MP_QSTR_) : words,
+            mp_obj_new_int_from_uint(counts[0]),
+            mp_obj_new_int_from_uint(counts[1]),
+            mp_obj_new_bool(counts[2]),
+            bad ? words : mp_const_none,
+        };
+        mp_obj_list_append(list, mp_obj_new_tuple(5, row));
+    }
+    nexusai_pdf_drop();
+    return list;
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(pdf_read_obj, 4, 4, pdf_read);
+
+static const mp_rom_map_elem_t pdf_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__pdf)     },
+    { MP_ROM_QSTR(MP_QSTR_info),     MP_ROM_PTR(&pdf_info_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_read),     MP_ROM_PTR(&pdf_read_obj)     },
+};
+MP_DEFINE_CONST_DICT(pdf_module_globals, pdf_module_globals_table);
+
+const mp_obj_module_t mp_module_pdf = {
+    .base    = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&pdf_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__pdf, mp_module_pdf);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // _audio — board codec (ES8316 / 5B ES8388) playback, ES8316 capture, say/listen
@@ -9914,8 +10018,7 @@ void nexusai_set_gc_lock_next_exec(int v) { nexusai_gc_lock_pending = v ? 1 : 0;
 // Until MICROPY_ENABLE_VM_ABORT is enabled (Task 13) an abort request is
 // delivered as another KeyboardInterrupt.
 extern int nexusai_vm_hook(unsigned long stack_used_bytes);
-void nexusai_vm_hook_c(void) {
-    int action = nexusai_vm_hook((unsigned long)mp_stack_usage());
+static void nexusai_vm_action(int action) {
     if (action == 1) {
         mp_sched_keyboard_interrupt();
     } else if (action == 2) {
@@ -9928,6 +10031,9 @@ void nexusai_vm_hook_c(void) {
             mp_sched_keyboard_interrupt();
         }
     }
+}
+void nexusai_vm_hook_c(void) {
+    nexusai_vm_action(nexusai_vm_hook((unsigned long)mp_stack_usage()));
 }
 
 // After a VM abort the longjmp to the top-level nlr buffer bypassed every
@@ -10116,6 +10222,7 @@ static void nexusai_mp_drop_statics(void) {
     memset(nxui_dirty_buf, 0, sizeof(nxui_dirty_buf));
     memset(barcode_modules, 0, sizeof(barcode_modules));
     memset(barcode_text, 0, sizeof(barcode_text));
+    nexusai_pdf_drop(); // the kernel's copy of a PDF's text
     memset(&mp_state_ctx, 0, sizeof(mp_state_ctx));
 }
 

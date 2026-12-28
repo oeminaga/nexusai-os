@@ -16,7 +16,7 @@
 //! Control characters never reach the output: it goes to a terminal.
 //! Host tests `tests/pdf_text_tests.rs`, fuzz target `pdf_text`.
 
-use alloc::rc::Rc;
+use alloc::rc::{Rc, Weak};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -38,7 +38,8 @@ const MAX_CMAP: usize = 70_000;
 const MAX_PAGE_TEXT: usize = 2 * 1024 * 1024;
 /// Bytes of decoded object streams kept at a time.
 const MAX_KEPT: usize = 16 * 1024 * 1024;
-/// Bytes of character and width tables of fonts kept at a time.
+/// Bytes of character and width tables of fonts kept for the next use; twice
+/// that with the ones saved graphics states still hold.
 const MAX_FONTS: usize = 16 * 1024 * 1024;
 /// A scan for objects may read this many times the file (plus 1 MiB): unclosed
 /// strings behind many `obj` marks would each run to the end of the file.
@@ -489,6 +490,8 @@ pub struct Pdf<'a> {
     unpacking: bool,
     pages: Vec<Page>,
     fonts: Vec<(u32, Rc<Font>)>,
+    /// Every font somebody still holds, in `fonts` or not.
+    live: Vec<Weak<Font>>,
 }
 
 /// How the text of a page is put together.
@@ -527,6 +530,7 @@ impl<'a> Pdf<'a> {
             unpacking: false,
             pages: Vec::new(),
             fonts: Vec::new(),
+            live: Vec::new(),
         };
         if let Err(e) = pdf.read_xref() {
             if is_fatal(e) {
@@ -1029,7 +1033,7 @@ impl<'a> Pdf<'a> {
         }
         let mut run = Run::default();
         self.run(&body, &res, &mut run, State::default(), 0)?;
-        Ok(run.finish(mode))
+        run.finish(mode)
     }
 
     fn run(
@@ -1193,6 +1197,12 @@ impl<'a> Pdf<'a> {
                 self.fonts.remove(0);
             }
             self.fonts.push((*n, f.clone()));
+        }
+        self.live.retain(|w| w.strong_count() > 0);
+        self.live.push(Rc::downgrade(&f));
+        let held = self.live.iter().filter_map(Weak::upgrade);
+        if held.map(|f| f.weight()).sum::<usize>() > 2 * MAX_FONTS {
+            return Err(PdfError::TooBig);
         }
         Ok(Some(f))
     }
@@ -1634,9 +1644,10 @@ impl Default for Font {
 impl Font {
     /// Bytes of its tables.
     fn weight(&self) -> usize {
-        self.cid_widths.len() * 16
-            + self.to_unicode.ranges.len() * 16
-            + self.to_unicode.pool.len() * 4
+        size_of::<Self>()
+            + self.cid_widths.capacity() * 16
+            + self.to_unicode.ranges.capacity() * 16
+            + self.to_unicode.pool.capacity() * 4
     }
 
     /// Widths past the limit are left out: they only move spaces.
@@ -2467,22 +2478,28 @@ impl Run {
         }
     }
 
-    fn finish(self, mode: Mode) -> PageText {
+    fn finish(mut self, mode: Mode) -> Result<PageText, PdfError> {
         let text = match mode {
-            Mode::Reading => self.reading(),
-            Mode::Layout => self.layout(),
+            Mode::Reading => self.reading()?,
+            Mode::Layout => {
+                let (text, cut) = self.layout()?;
+                self.cut |= cut;
+                text
+            }
         };
-        PageText {
+        Ok(PageText {
             chars: text.chars().filter(|c| !c.is_whitespace()).count(),
             text,
             images: self.images,
             unmapped: self.unmapped,
             cut: self.cut,
-        }
+        })
     }
 
-    fn reading(&self) -> String {
+    fn reading(&self) -> Result<String, PdfError> {
         let mut out = String::new();
+        // A piece adds at most two line ends to its text.
+        room(&mut out, self.pool.len() + 2 * self.frags.len() + 1)?;
         let mut last: Option<&Frag> = None;
         for f in &self.frags {
             let t = &self.pool[f.text.0..f.text.1];
@@ -2523,11 +2540,17 @@ impl Run {
         if !out.is_empty() {
             out.push('\n');
         }
-        out
+        Ok(out)
     }
 
-    fn layout(&self) -> String {
-        let mut order: Vec<&Frag> = self.frags.iter().collect();
+    /// The text, and whether it was cut: blanks can make it far longer than
+    /// what the page draws.
+    fn layout(&self) -> Result<(String, bool), PdfError> {
+        let mut order: Vec<&Frag> = Vec::new();
+        order
+            .try_reserve_exact(self.frags.len())
+            .map_err(|_| PdfError::NoMemory)?;
+        order.extend(&self.frags);
         order.sort_by(|a, b| a.dir.cmp(&b.dir).then(b.y.total_cmp(&a.y)));
         let mut out = String::new();
         let mut i = 0;
@@ -2535,6 +2558,9 @@ impl Run {
         // Once per direction: per line it is quadratic (0.5 s on a hostile page).
         let grids = [0, 1, 2, 3].map(|d| self.grid(&order, d));
         while i < order.len() {
+            if out.len() >= MAX_PAGE_TEXT {
+                return Ok((out, true));
+            }
             let dir = order[i].dir;
             // One column is the mean width of a character in this direction.
             if above.is_none_or(|(d, _)| d != dir) && i > 0 {
@@ -2559,6 +2585,9 @@ impl Run {
             if above.is_some_and(|(_, y)| y - line[0].y > 2.2 * line[0].size) {
                 out.push('\n');
             }
+            // Blanks up to column 400, then two at most before each piece.
+            let words: usize = line.iter().map(|f| f.text.1 - f.text.0).sum();
+            room(&mut out, words + 2 * line.len() + 404)?;
             let mut col = 0usize;
             let mut end = f64::MIN;
             // The file drew a space here, however narrow the gap.
@@ -2590,7 +2619,7 @@ impl Run {
             above = Some((dir, line[0].y));
             i = n;
         }
-        out
+        Ok((out, false))
     }
 
     /// Left edge and width of one character cell for text in direction `dir`.
@@ -2607,6 +2636,10 @@ impl Run {
         let cell = width / f64::from(chars.max(1));
         (left, if cell > 0.1 { cell } else { 5.0 })
     }
+}
+
+fn room(out: &mut String, more: usize) -> Result<(), PdfError> {
+    out.try_reserve(more).map_err(|_| PdfError::NoMemory)
 }
 
 fn trim_line(out: &mut String) {

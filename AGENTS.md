@@ -917,8 +917,10 @@ Current release state: **release gate open**. See
   - PDF text (2026-12-28, QEMU-tested, board-untested): pure leaves
     `inflate.rs` (bounded DEFLATE) and `pdf_text.rs` (`Pdf::open`,
     `page_text`, `Mode::Reading|Layout`), glue `pdf_cli.rs`, console `pdf
-    info|text|save|index`.  No OCR, no encrypted files, no Python binding (an
-    app reads what `pdf save` wrote).  The file is untrusted: keep the limits,
+    info|text|save|index`.  No OCR, no encrypted files.  Python `import
+    pdf` (`micropython_port/pdf.py`, natives `_pdf` in `pdf_ffi.rs`): takes
+    BYTES, never a path - the script's own `open()` asks the file gates - and
+    raises only after every Rust frame has returned.  The file is untrusted: keep the limits,
     `try_reserve` for large buffers and the `tick` (Ctrl-C + watchdog); no
     control character may reach the text.  A page whose words are pictures
     must say so.  Never commit a third-party PDF: fixture

@@ -65,7 +65,7 @@ OS_MODULES = STOCK_MODULES | frozenset(
      "demo_gui_customization demo_medical_protocols demo_native_rag demo_video_interactive dicom "
      "display elevenlabs fhir gl grpc gui gui_demo gui_illustration gui_video_player hashlib hl7 "
      "ieee11073 kubernetes langchain lxml machine medchan medimage mllp nexusdoc nn numpy nxgraph "
-     "onnx os pandas pip records requests results scipy server shapely skimage sklearn smart_auth "
+     "onnx os pandas pdf pip records requests results scipy server shapely skimage sklearn smart_auth "
      "socket text_echo text_save time tokenizers ui utime voice webhook wlan").split()
 )
 NAME = re.compile(r"[a-z0-9_-]{1,24}")
