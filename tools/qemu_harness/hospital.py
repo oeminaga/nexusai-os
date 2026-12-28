@@ -204,7 +204,7 @@ class Hospital:
         self.observations = []  # stored; numbers are Decimal, so "36.50" stays
         self._ids = {}          # identifier token -> location
         self.returned = set()   # "Patient/<id>" an identifier search has answered with
-        self.namesakes = []     # reading: further Patients a search by name (and birth date) finds
+        self.namesakes = []     # reading: further Patients a search by the start of the name (and birth date) finds
         # PDQ: patient ID -> [PID segment, ...]; [] = not found.  Unlisted IDs
         # behave as before: TESTPERSON is found, anything else is not.
         self.pdq = {}
@@ -293,7 +293,7 @@ class Hospital:
         if url.path == "/fhir/r4/Patient" and q.get("family", [""])[0].upper() == "TESTPERSON":  # FHIR: any case
             return bundle([patient])
         if url.path == "/fhir/r4/Patient" and "family" in q:
-            found = [r for r in self.namesakes if r["name"][0]["family"].upper() == q["family"][0].upper()
+            found = [r for r in self.namesakes if r["name"][0]["family"].upper().startswith(q["family"][0].upper())  # FHIR: the start is enough
                      and q.get("birthdate", [r["birthDate"]]) == [r["birthDate"]]]
             if found:
                 return bundle(found)

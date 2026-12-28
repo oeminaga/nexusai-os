@@ -84,6 +84,14 @@ def many():
     fhir.remote_read('ehr', 'Patient', 'p1')
     told('third', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'THIRD', 'birthdate': '1990-03-03'}))
 
+def other():
+    # The server finds THIRD.  The app hears that somebody was found, so it counts.
+    told('other', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'THI', 'birthdate': '1990-03-03'}))
+    told('fourth', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'FOURTH', 'birthdate': '1990-04-04'}))
+
+def pdqother():
+    told('pdqother', lambda: hl7.remote_patients('mpi', family='TESTPERSONS', birth='19800101'))
+
 def flow():
     print('PY one', len(fhir.remote_search('ehr', 'Patient', BORN)['entry']), fhir.remote_next('ehr'))
     b = fhir.remote_search('ehr', 'Observation', {'patient': 'p1'})
@@ -124,7 +132,7 @@ JOBS = {
     'next': lambda: fhir.remote_next('ehr'),
     'mpi': lambda: hl7.remote_patients('mpi', family='TESTPERSON'),
     'lists': lists, 'pdqlist': pdqlist, 'stray': stray, 'twins': twins, 'many': many,
-    'flow': flow, 'pdq': pdq, 'lost': lost, 'often': often,
+    'flow': flow, 'pdq': pdq, 'other': other, 'pdqother': pdqother, 'lost': lost, 'often': often,
 }
 with open('/sandbox/%s/mode.txt') as f:
     jobs = f.read().split()
@@ -206,7 +214,7 @@ def run(kernel, log, cpu_args):
     h, stop = Hospital(), threading.Event()
     h.namesakes = [patient_resource("urn:test", n, rid=n, family=f, birth=b) for n, f, b in (
         ("mixed", "MIXED", "1990-01-01"), ("t1", "TWIN", "1990-02-02"), ("t2", "TWIN", "1990-02-02"),
-        ("third", "THIRD", "1990-03-03"))]
+        ("third", "THIRD", "1990-03-03"), ("fourth", "FOURTH", "1990-04-04"))]
     web = fhir_server(h, p("fhir.pem"))
     pdq_port = pdq_server(h, p("pdq.pem"), p("device.pem"), stop)
 
@@ -321,8 +329,9 @@ def run(kernel, log, cpu_args):
             asked = len(h.queries)
             app("pypdqlist", "seeker", "pdqlist")
             out["list_queries"] = len(h.queries) - asked
-            app("pypdq", "seeker", "pdq")
-            # The Admin's number: p1, `mixed` and the HL7 patient are three.
+            # The Admin's number: p1, `mixed` and the HL7 patient are three, and the
+            # last one only by a look-up refused for another family name.
+            app("pypdqother", "seeker", "pdqother")
             for n, bad in enumerate(("patients=0", "patients=61", "patients=x")):
                 r(f"patbad{n}", f"medical app allow seeker search server=ehr {bad} {BY}")
             r("patask", f"medical app allow seeker ask server=ehr patients=5 {BY}")
@@ -330,7 +339,9 @@ def run(kernel, log, cpu_args):
             app("pythird", "seeker", "many")
             r("list3", "medical app list", 60)
             may("allow4", "seeker", "ehr", "patients=4 ")
+            app("pyother", "seeker", "other")
             app("pyfourth", "seeker", "many")
+            app("pypdq", "seeker", "pdq")
             app("pyoften", "seeker", "often")
             r("pyremove", f"medical app remove seeker search server=ehr {BY}")
             asked = len(h.seen)
@@ -345,8 +356,9 @@ def run(kernel, log, cpu_args):
                 r(f"show-{f}", f"log show {f} 400", 120)
             r("rows_all", "log io 60", 120)
             # Words split so that the typed line is no hit of its own.
-            r("logs", "python -c n=lambda f,w: open('/var/log/'+f+'.log').read().count(w); "
-              "import os; print(os.listdir('/var/log')); print('LOGS', n('console','server '+'added'), n('audit','medi'+'cal'), "
+            # A log that was full goes on in a new file; the old one is `<name>.log.1`.
+            r("logs", "python -c import os; L=os.listdir('/var/log'); "
+              "n=lambda f,w: sum(open('/var/log/'+x).read().count(w) for x in L if x.startswith(f+'.log')); print(L); print('LOGS', n('console','server '+'added'), n('audit','medi'+'cal'), "
               "[n(f,w) for f in ('console','audit','interaction') for w in ('ZEBRA'+'NAME','4.10 '+'mmol','MRN'+'-77')])", 120)
         with QemuConsole(argv, log + ".boot2") as con:
             boot(con)
@@ -461,6 +473,9 @@ def run(kernel, log, cpu_args):
         *((f"patbad{n}", "patients=<n>: search only") for n in range(3)), ("patask", "patients=<n>"),
         ("allow3", "server=ehr patients=3"), ("list3", "seeker search server=ehr patients=3"),
         ("pythird", "PY third OSError 1 too many different patients within one hour"),
+        ("pypdqother", "PY pdqother ValueError the patient found has another family name"),
+        ("pyother", "PY other ValueError the patient found has another family name"),
+        ("pyother", "PY fourth OSError 1 too many different patients within one hour"),
         ("allow4", "server=ehr patients=4"), ("pyfourth", "PY third GIVEN"), ("allowmpi", "approved: seeker search server=mpi"),
         ("pyoff", "PY refused search OSError 1 switched off (medical remote on)"),
         ("py", "PY obs 2 True"), ("py", "PY next 1"), ("py", "PY end None"), ("py", "PY read True"),
