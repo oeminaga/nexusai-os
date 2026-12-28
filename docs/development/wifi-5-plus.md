@@ -50,7 +50,14 @@ Same day: on 2.4 GHz (channel 6, 20 MHz) the same board sent data without
 trouble, and on 21 December it had worked on channel 44 at 80 MHz. So the
 fault comes and goes with the wide 5 GHz channel. The station now joins
 5 GHz at 20 MHz, which is slower than 80 MHz. `wifi opt 5g-80mhz on` before a
-join goes back. Not checked on a board.
+join goes back.
+
+Board run after that (reported 2026-12-28): the same board joined channel 44
+at 20 MHz with WPA3 and got its address by DHCP. The gateway answered 3 of 3
+pings in 17 to 23 ms. All 12 data frames were reported as sent, at the rate
+the firmware picked, with `data stalls=0`. This was one join with little
+traffic, and the fault came and went before, so it does not prove the fault
+is gone. The fixed-rate way round was not needed and is still unchecked.
 
 ## Join from the console
 
