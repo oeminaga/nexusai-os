@@ -2,7 +2,7 @@
 //!
 //! What it reads: classic and compressed cross-reference tables, object
 //! streams, a damaged table (by scanning for objects), the page tree, content
-//! streams and form XObjects, and the text of simple and composite fonts
+//! streams and form `XObjects`, and the text of simple and composite fonts
 //! through `/ToUnicode`, the named encodings and glyph names.
 //!
 //! What it does NOT read, and says so instead of guessing: encrypted files,
@@ -38,6 +38,11 @@ const MAX_CMAP: usize = 70_000;
 const MAX_PAGE_TEXT: usize = 2 * 1024 * 1024;
 /// Bytes of decoded object streams kept at a time.
 const MAX_KEPT: usize = 16 * 1024 * 1024;
+/// Bytes of character and width tables of fonts kept at a time.
+const MAX_FONTS: usize = 16 * 1024 * 1024;
+/// A scan for objects may read this many times the file (plus 1 MiB): unclosed
+/// strings behind many `obj` marks would each run to the end of the file.
+const MAX_SCAN: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PdfError {
@@ -109,9 +114,7 @@ impl Obj {
     }
 
     fn uint(&self) -> Option<usize> {
-        self.num()
-            .filter(|n| (0.0..4e9).contains(n))
-            .map(|n| n as usize)
+        self.num().filter(|n| (0.0..4e9).contains(n)).map(floor)
     }
 
     fn name(&self) -> &[u8] {
@@ -147,6 +150,19 @@ impl Obj {
     }
 }
 
+/// Whole part of a number; 0 below zero, the largest value past the end.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn floor(n: f64) -> usize {
+    // A float cast saturates in Rust, which is what is wanted here.
+    n as usize
+}
+
+/// Offsets and numbers past 32 bits fit nothing in the file: the largest
+/// value, which no lookup finds.
+fn small(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
 fn is_space(b: u8) -> bool {
     matches!(b, 0 | 9 | 10 | 12 | 13 | 32)
 }
@@ -159,7 +175,7 @@ fn is_delim(b: u8) -> bool {
 }
 
 fn hex(b: u8) -> Option<u8> {
-    (b as char).to_digit(16).map(|d| d as u8)
+    (b as char).to_digit(16).map(|d| d.to_le_bytes()[0])
 }
 
 fn find(data: &[u8], from: usize, what: &[u8]) -> Option<usize> {
@@ -226,7 +242,7 @@ impl<'a> Lexer<'a> {
                 self.p += 1;
                 let mut a = Vec::new();
                 while let Some(o) = self.next(depth + 1) {
-                    self.push_ref(&mut a, o);
+                    push_folded(&mut a, o);
                 }
                 if self.peek() == Some(b']') {
                     self.p += 1;
@@ -242,23 +258,11 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `12 0 R` arrives as three values: fold them.
-    fn push_ref(&mut self, a: &mut Vec<Obj>, o: Obj) {
-        if o.is_word(b"R") && a.len() >= 2 {
-            if let (Some(n), Some(_)) = (a[a.len() - 2].uint(), a[a.len() - 1].uint()) {
-                a.truncate(a.len() - 2);
-                a.push(Obj::Ref(n as u32));
-                return;
-            }
-        }
-        a.push(o);
-    }
-
     fn dict(&mut self, depth: u32) -> Obj {
         let mut flat = Vec::new();
         loop {
             while let Some(o) = self.next(depth + 1) {
-                self.push_ref(&mut flat, o);
+                push_folded(&mut flat, o);
             }
             if self.items > MAX_ITEMS || depth + 1 > MAX_DEPTH {
                 break;
@@ -366,7 +370,7 @@ impl<'a> Lexer<'a> {
                                     _ => break,
                                 }
                             }
-                            v as u8
+                            v.to_le_bytes()[0]
                         }
                         // A line ended by a backslash goes on.
                         b'\r' => {
@@ -409,6 +413,18 @@ impl<'a> Lexer<'a> {
         }
         out
     }
+}
+
+/// `12 0 R` arrives as three values: fold them.
+fn push_folded(a: &mut Vec<Obj>, o: Obj) {
+    if o.is_word(b"R") && a.len() >= 2 {
+        if let (Some(n), Some(_)) = (a[a.len() - 2].uint(), a[a.len() - 1].uint()) {
+            a.truncate(a.len() - 2);
+            a.push(Obj::Ref(small(n)));
+            return;
+        }
+    }
+    a.push(o);
 }
 
 /// A PDF number: sign, digits, point; no exponent.
@@ -468,6 +484,9 @@ pub struct Pdf<'a> {
     xref: Vec<Entry>,
     trailer: Obj,
     kept: Vec<Rc<ObjStream>>,
+    /// An object stream is being decoded.  Its own dictionary may point into
+    /// it (or into another one that points back): that must not nest.
+    unpacking: bool,
     pages: Vec<Page>,
     fonts: Vec<(u32, Rc<Font>)>,
 }
@@ -505,6 +524,7 @@ impl<'a> Pdf<'a> {
             xref: Vec::new(),
             trailer: Obj::Null,
             kept: Vec::new(),
+            unpacking: false,
             pages: Vec::new(),
             fonts: Vec::new(),
         };
@@ -630,7 +650,7 @@ impl<'a> Pdf<'a> {
                 let kind = lx.next(0).ok_or(PdfError::Damaged)?;
                 let off = off.ok_or(PdfError::Damaged)?;
                 let e = if kind.is_word(b"n") {
-                    Entry::At(off as u32)
+                    Entry::At(small(off))
                 } else {
                     Entry::Free
                 };
@@ -643,8 +663,8 @@ impl<'a> Pdf<'a> {
     }
 
     fn xref_stream(&mut self, dict: &Obj, body: &[u8]) -> Result<(), PdfError> {
-        let w: Vec<usize> = dict.get(b"W").arr().iter().filter_map(Obj::uint).collect();
-        let [w0, w1, w2] = w[..] else {
+        let widths: Vec<usize> = dict.get(b"W").arr().iter().filter_map(Obj::uint).collect();
+        let [w0, w1, w2] = widths[..] else {
             return Err(PdfError::Damaged);
         };
         if w0 > 8 || w1 > 8 || w2 > 8 || w0 + w1 + w2 == 0 {
@@ -663,16 +683,18 @@ impl<'a> Pdf<'a> {
         let mut rows = body.chunks_exact(w0 + w1 + w2);
         for part in index.chunks_exact(2) {
             for i in 0..part[1] {
-                let Some(r) = rows.next() else { return Ok(()) };
-                let kind = if w0 == 0 { 1 } else { be(&r[..w0]) };
-                let a = u32::try_from(be(&r[w0..w0 + w1])).unwrap_or(u32::MAX);
-                let b = u32::try_from(be(&r[w0 + w1..])).unwrap_or(u32::MAX);
+                let Some(row) = rows.next() else {
+                    return Ok(());
+                };
+                let kind = if w0 == 0 { 1 } else { be(&row[..w0]) };
+                let place = u32::try_from(be(&row[w0..w0 + w1])).unwrap_or(u32::MAX);
+                let index = u32::try_from(be(&row[w0 + w1..])).unwrap_or(u32::MAX);
                 let e = match kind {
                     0 => Entry::Free,
-                    1 => Entry::At(a),
+                    1 => Entry::At(place),
                     2 => Entry::In {
-                        stream: a,
-                        index: b,
+                        stream: place,
+                        index,
                     },
                     _ => continue,
                 };
@@ -693,10 +715,11 @@ impl<'a> Pdf<'a> {
         let mut catalog = None;
         let mut p = 0;
         let mut steps = 0u32;
+        let mut budget = d.len().saturating_mul(MAX_SCAN).saturating_add(1 << 20);
         while let Some(at) = find_any(d, p, &mut steps, self.tick)? {
             if d[at..].starts_with(b"trailer") {
                 p = at + 7;
-                if let Some(t @ Obj::Dict(_)) = Lexer::new(d, p).next(0) {
+                if let Some(t @ Obj::Dict(_)) = self.scanned(p, &mut budget)? {
                     if !t.get(b"Root").is_null() {
                         self.trailer = t;
                     }
@@ -707,13 +730,13 @@ impl<'a> Pdf<'a> {
             let Some((num, start)) = number_before(d, at) else {
                 continue;
             };
-            self.set(num, Entry::At(start as u32), true)?;
-            let Some(o @ Obj::Dict(_)) = Lexer::new(d, p).next(0) else {
+            self.set(num, Entry::At(small(start)), true)?;
+            let Some(o @ Obj::Dict(_)) = self.scanned(p, &mut budget)? else {
                 continue;
             };
             match o.get(b"Type").name() {
-                b"ObjStm" if streams.len() < MAX_OBJECTS => streams.push(num as u32),
-                b"Catalog" => catalog = Some(num as u32),
+                b"ObjStm" if streams.len() < MAX_OBJECTS => streams.push(small(num)),
+                b"Catalog" => catalog = Some(small(num)),
                 b"XRef" if !o.get(b"Root").is_null() => self.trailer = o,
                 _ => {}
             }
@@ -725,11 +748,9 @@ impl<'a> Pdf<'a> {
                 Err(e) if is_fatal(e) => return Err(e),
                 Err(_) => continue,
             };
-            for (i, (n, _)) in s.dir.iter().enumerate() {
-                let e = Entry::In {
-                    stream: num,
-                    index: i as u32,
-                };
+            for (index, (n, _)) in (0u32..).zip(&s.dir) {
+                self.stop()?;
+                let e = Entry::In { stream: num, index };
                 self.set(*n as usize, e, false)?;
                 if catalog.is_none() && self.get(*n)?.get(b"Type").name() == b"Catalog" {
                     catalog = Some(*n);
@@ -741,6 +762,15 @@ impl<'a> Pdf<'a> {
             self.trailer = Obj::Dict(alloc::vec![(b"Root".to_vec(), Obj::Ref(root))]);
         }
         Ok(())
+    }
+
+    /// The value at `p`, paid for from the budget of the scan.
+    fn scanned(&mut self, p: usize, budget: &mut usize) -> Result<Option<Obj>, PdfError> {
+        self.stop()?;
+        let mut lx = Lexer::new(self.data, p);
+        let o = lx.next(0);
+        *budget = budget.checked_sub(lx.p - p).ok_or(PdfError::TooBig)?;
+        Ok(o)
     }
 
     /// Object `num`; `Null` when the file does not have it.
@@ -769,6 +799,8 @@ impl<'a> Pdf<'a> {
     }
 
     fn resolve(&mut self, o: &Obj) -> Result<Obj, PdfError> {
+        // One object can take milliseconds to parse or copy.
+        self.stop()?;
         let Obj::Ref(mut num) = o else {
             return Ok(o.clone());
         };
@@ -790,9 +822,13 @@ impl<'a> Pdf<'a> {
         let Some(Entry::At(off)) = self.xref.get(num as usize).copied() else {
             return Err(PdfError::Damaged);
         };
-        let (dict, data) = self
-            .stream_at(off as usize, Some(num))?
-            .ok_or(PdfError::Damaged)?;
+        if self.unpacking {
+            return Err(PdfError::Damaged);
+        }
+        self.unpacking = true;
+        let unpacked = self.stream_at(off as usize, Some(num));
+        self.unpacking = false;
+        let (dict, data) = unpacked?.ok_or(PdfError::Damaged)?;
         let n = dict.get(b"N").uint().ok_or(PdfError::Damaged)?;
         let first = dict.get(b"First").uint().ok_or(PdfError::Damaged)?;
         let mut lx = Lexer::new(&data, 0);
@@ -805,7 +841,7 @@ impl<'a> Pdf<'a> {
             ) else {
                 break;
             };
-            dir.push((o as u32, first.saturating_add(at).min(data.len()) as u32));
+            dir.push((small(o), small(first.saturating_add(at).min(data.len()))));
         }
         let s = Rc::new(ObjStream { num, data, dir });
         while !self.kept.is_empty()
@@ -900,13 +936,13 @@ impl<'a> Pdf<'a> {
             };
             let out = match f.name() {
                 b"FlateDecode" | b"Fl" => {
-                    predict(inflate::zlib(input, MAX_STREAM, self.tick)?, &parm)?
+                    predict(inflate::zlib(input, MAX_STREAM, self.tick)?, &parm)
                 }
                 b"LZWDecode" | b"LZW" => {
                     let early = parm.get(b"EarlyChange").uint() != Some(0);
-                    predict(lzw(input, early)?, &parm)?
+                    predict(lzw(input, early)?, &parm)
                 }
-                b"ASCIIHexDecode" | b"AHx" => ascii_hex(input),
+                b"ASCIIHexDecode" | b"AHx" => ascii_hex(input)?,
                 b"ASCII85Decode" | b"A85" => ascii85(input)?,
                 b"RunLengthDecode" | b"RL" => run_length(input)?,
                 // A picture format: never text.
@@ -914,14 +950,12 @@ impl<'a> Pdf<'a> {
             };
             cur = Some(out);
         }
-        match cur {
-            Some(v) => Ok(v),
-            None => {
-                let mut v = Vec::new();
-                append(&mut v, raw)?;
-                Ok(v)
-            }
+        if let Some(v) = cur {
+            return Ok(v);
         }
+        let mut v = Vec::new();
+        append(&mut v, raw)?;
+        Ok(v)
     }
 
     fn read_pages(&mut self) -> Result<(), PdfError> {
@@ -934,11 +968,10 @@ impl<'a> Pdf<'a> {
         let mut seen = alloc::vec![false; self.xref.len()];
         // (node, node with the resources that count here)
         let mut todo = alloc::vec![(top, top)];
+        if let Some(s) = seen.get_mut(top as usize) {
+            *s = true;
+        }
         while let Some((num, inherited)) = todo.pop() {
-            match seen.get_mut(num as usize) {
-                Some(s) if !*s => *s = true,
-                _ => continue,
-            }
             self.stop()?;
             let node = self.get(num)?;
             let resources = if node.get(b"Resources").is_null() {
@@ -948,11 +981,19 @@ impl<'a> Pdf<'a> {
             };
             let kids = self.resolve(node.get(b"Kids"))?;
             if let Obj::Arr(kids) = kids {
-                for k in kids.iter().rev() {
-                    if let Obj::Ref(k) = k {
+                // Marked before it is listed: a node is listed once, however
+                // often the file names it.
+                let from = todo.len();
+                todo.try_reserve(kids.len())
+                    .map_err(|_| PdfError::NoMemory)?;
+                for k in &kids {
+                    let Obj::Ref(k) = k else { continue };
+                    if let Some(s) = seen.get_mut(*k as usize).filter(|s| !**s) {
+                        *s = true;
                         todo.push((*k, resources));
                     }
                 }
+                todo[from..].reverse();
             } else if matches!(node, Obj::Dict(_)) && self.pages.len() < MAX_PAGES {
                 self.pages.push(Page { num, resources });
             }
@@ -1144,7 +1185,11 @@ impl<'a> Pdf<'a> {
         }
         let f = Rc::new(self.load_font(&dict)?);
         if let Obj::Ref(n) = o {
-            if self.fonts.len() >= 64 {
+            while !self.fonts.is_empty()
+                && (self.fonts.len() >= 64
+                    || self.fonts.iter().map(|(_, f)| f.weight()).sum::<usize>() + f.weight()
+                        > MAX_FONTS)
+            {
                 self.fonts.remove(0);
             }
             self.fonts.push((*n, f.clone()));
@@ -1180,8 +1225,7 @@ impl<'a> Pdf<'a> {
             enc.clone()
         };
         let true_type = dict.get(b"Subtype").name() == b"TrueType";
-        for (i, c) in font.simple.iter_mut().enumerate() {
-            let b = i as u8;
+        for (b, c) in (0u8..=255).zip(font.simple.iter_mut()) {
             *c = match base.name() {
                 b"MacRomanEncoding" => mac_roman(b),
                 b"WinAnsiEncoding" => win_ansi(b),
@@ -1233,15 +1277,19 @@ impl<'a> Pdf<'a> {
     fn cid_widths(&mut self, w: &[Obj], font: &mut Font) -> Result<(), PdfError> {
         let mut i = 0;
         while let (Some(first), Some(second)) = (w.get(i).and_then(Obj::uint), w.get(i + 1)) {
-            let first = first as u32;
+            let first = small(first);
+            if font.cid_widths.len() >= MAX_CMAP {
+                break;
+            }
             if let (Some(last), Some(width)) = (second.uint(), w.get(i + 2).and_then(Obj::num)) {
-                font.cid_widths.push((first, last as u32, width));
+                font.add_width(first, small(last), width)?;
                 i += 3;
                 continue;
             }
-            for (k, v) in self.resolve(second)?.arr().iter().enumerate() {
-                let c = first.saturating_add(k as u32);
-                font.cid_widths.push((c, c, v.num().unwrap_or(1000.0)));
+            // `resolve` asks `tick`: one long list may be named many times.
+            for (k, v) in (0u32..).zip(self.resolve(second)?.arr()) {
+                let c = first.saturating_add(k);
+                font.add_width(c, c, v.num().unwrap_or(1000.0))?;
             }
             i += 2;
         }
@@ -1265,7 +1313,7 @@ fn whole(lx: &mut Lexer<'_>) -> Obj {
         let is_ref = lx.next(0).is_some_and(|o| o.uint().is_some())
             && lx.next(0).is_some_and(|o| o.is_word(b"R"));
         if is_ref {
-            return Obj::Ref(n as u32);
+            return Obj::Ref(small(n));
         }
     }
     first
@@ -1328,7 +1376,7 @@ fn number_before(d: &[u8], at: usize) -> Option<(usize, usize)> {
     if gen == end || num == num_end || num_end == gen {
         return None;
     }
-    let n = number(&d[num..num_end])? as usize;
+    let n = floor(number(&d[num..num_end])?);
     (n < MAX_OBJECTS).then_some((n, num))
 }
 
@@ -1354,10 +1402,10 @@ fn inline_image_end(d: &[u8], p: usize) -> usize {
 
 // ── Stream filters besides DEFLATE ──────────────────────────────────────────
 
-fn predict(data: Vec<u8>, parm: &Obj) -> Result<Vec<u8>, PdfError> {
+fn predict(data: Vec<u8>, parm: &Obj) -> Vec<u8> {
     let kind = parm.get(b"Predictor").uint().unwrap_or(1);
     if kind < 2 {
-        return Ok(data);
+        return data;
     }
     let get = |k: &[u8], or: usize| parm.get(k).uint().unwrap_or(or).clamp(1, 1 << 16);
     let bits = get(b"Colors", 1).min(32) * get(b"BitsPerComponent", 8).min(16);
@@ -1371,7 +1419,7 @@ fn predict(data: Vec<u8>, parm: &Obj) -> Result<Vec<u8>, PdfError> {
                 r[i] = r[i].wrapping_add(r[i - bpp]);
             }
         }
-        return Ok(out);
+        return out;
     }
     // PNG: each row has its filter in front.  Undone in place.
     let (mut from, mut to) = (0, 0);
@@ -1390,11 +1438,11 @@ fn predict(data: Vec<u8>, parm: &Obj) -> Result<Vec<u8>, PdfError> {
             let add = match filter {
                 1 => left,
                 2 => up,
-                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                3 => u8::midpoint(left, up),
                 4 => {
-                    let (a, b, c) = (i16::from(left), i16::from(up), i16::from(corner));
-                    let p = a + b - c;
-                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                    let guess = i16::from(left) + i16::from(up) - i16::from(corner);
+                    let off = |v: u8| (guess - i16::from(v)).abs();
+                    let (pa, pb, pc) = (off(left), off(up), off(corner));
                     if pa <= pb && pa <= pc {
                         left
                     } else if pb <= pc {
@@ -1411,7 +1459,7 @@ fn predict(data: Vec<u8>, parm: &Obj) -> Result<Vec<u8>, PdfError> {
         to += n;
     }
     out.truncate(to);
-    Ok(out)
+    out
 }
 
 fn lzw(d: &[u8], early: bool) -> Result<Vec<u8>, PdfError> {
@@ -1440,7 +1488,7 @@ fn lzw(d: &[u8], early: bool) -> Result<Vec<u8>, PdfError> {
         }
         let at = out.len();
         let len = if code < 256 {
-            append(&mut out, &[code as u8])?;
+            append(&mut out, &code.to_le_bytes()[..1])?;
             1
         } else {
             let (from, len) = match (table.get(code - 258), prev) {
@@ -1463,7 +1511,7 @@ fn lzw(d: &[u8], early: bool) -> Result<Vec<u8>, PdfError> {
             // The previous string plus the first byte of this one, which
             // stands right behind it in the output.
             if table.len() < 4096 - 258 {
-                table.push((s as u32, (l + 1) as u16));
+                table.push((small(s), u16::try_from(l + 1).unwrap_or(u16::MAX)));
             }
         }
         prev = Some((at, len));
@@ -1487,8 +1535,10 @@ fn lzw(d: &[u8], early: bool) -> Result<Vec<u8>, PdfError> {
     Ok(out)
 }
 
-fn ascii_hex(d: &[u8]) -> Vec<u8> {
+fn ascii_hex(d: &[u8]) -> Result<Vec<u8>, PdfError> {
     let mut out = Vec::new();
+    out.try_reserve(d.len() / 2 + 1)
+        .map_err(|_| PdfError::NoMemory)?;
     let mut high = None;
     for v in d.iter().take_while(|b| **b != b'>').filter_map(|b| hex(*b)) {
         match high.take() {
@@ -1497,13 +1547,16 @@ fn ascii_hex(d: &[u8]) -> Vec<u8> {
         }
     }
     out.extend(high.map(|h| h * 16));
-    out
+    Ok(out)
 }
 
 fn ascii85(d: &[u8]) -> Result<Vec<u8>, PdfError> {
     let mut out = Vec::new();
     let (mut v, mut n) = (0u32, 0usize);
     for &b in d {
+        if out.len() > MAX_STREAM {
+            return Err(PdfError::TooBig);
+        }
         match b {
             b'z' if n == 0 => append(&mut out, &[0; 4])?,
             b'!'..=b'u' => {
@@ -1579,6 +1632,24 @@ impl Default for Font {
 }
 
 impl Font {
+    /// Bytes of its tables.
+    fn weight(&self) -> usize {
+        self.cid_widths.len() * 16
+            + self.to_unicode.ranges.len() * 16
+            + self.to_unicode.pool.len() * 4
+    }
+
+    /// Widths past the limit are left out: they only move spaces.
+    fn add_width(&mut self, first: u32, last: u32, width: f64) -> Result<(), PdfError> {
+        if self.cid_widths.len() < MAX_CMAP {
+            self.cid_widths
+                .try_reserve(1)
+                .map_err(|_| PdfError::NoMemory)?;
+            self.cid_widths.push((first, last, width));
+        }
+        Ok(())
+    }
+
     fn width(&self, code: u32) -> f64 {
         if !self.two_byte {
             return self.widths[code as usize & 0xff];
@@ -1618,18 +1689,25 @@ struct CMap {
 }
 
 impl CMap {
-    fn add(&mut self, lo: u32, hi: u32, dst: &[u8]) {
-        if self.ranges.len() >= MAX_CMAP || dst.is_empty() || hi < lo {
-            return;
+    fn add(&mut self, lo: u32, hi: u32, dst: &[u8]) -> Result<(), PdfError> {
+        if self.ranges.len() >= MAX_CMAP
+            || self.pool.len() >= 2 * MAX_CMAP
+            || dst.is_empty()
+            || hi < lo
+        {
+            return Ok(());
         }
+        self.pool.try_reserve(16).map_err(|_| PdfError::NoMemory)?;
+        self.ranges.try_reserve(1).map_err(|_| PdfError::NoMemory)?;
         let at = self.pool.len();
         if let [b] = dst {
             self.pool.push(char::from(*b));
         } else {
             self.pool.extend(utf16(dst).take(16));
         }
-        let n = (self.pool.len() - at) as u8;
-        self.ranges.push((lo, hi, at as u32, n));
+        let n = (self.pool.len() - at).to_le_bytes()[0];
+        self.ranges.push((lo, hi, small(at), n));
+        Ok(())
     }
 
     fn push(&self, code: u32, out: &mut String) -> bool {
@@ -1685,13 +1763,13 @@ fn read_cmap(body: &[u8], tick: &mut dyn FnMut() -> bool) -> Result<CMap, PdfErr
                     continue;
                 }
                 match args.as_slice() {
-                    [Obj::Str(a), Obj::Str(d)] => map.add(code(a), code(a), d),
-                    [Obj::Str(a), Obj::Str(b), Obj::Str(d)] => map.add(code(a), code(b), d),
+                    [Obj::Str(a), Obj::Str(d)] => map.add(code(a), code(a), d)?,
+                    [Obj::Str(a), Obj::Str(b), Obj::Str(d)] => map.add(code(a), code(b), d)?,
                     [Obj::Str(a), Obj::Str(_), Obj::Arr(list)] => {
-                        for (i, d) in list.iter().enumerate() {
+                        for (i, d) in (0u32..).zip(list) {
                             if let Obj::Str(d) = d {
-                                let c = code(a).saturating_add(i as u32);
-                                map.add(c, c, d);
+                                let c = code(a).saturating_add(i);
+                                map.add(c, c, d)?;
                             }
                         }
                     }
@@ -1856,7 +1934,7 @@ fn type1_encoding(d: &[u8], simple: &mut [char; 256]) {
                     simple.fill(UNKNOWN);
                 }
             }
-            Some(Obj::Num(n)) => code = Some(n as usize),
+            Some(Obj::Num(n)) => code = Some(floor(n)),
             Some(Obj::Name(n)) if dup => {
                 if let Some(slot) = code.take().and_then(|c| simple.get_mut(c)) {
                     *slot = glyph_char(&n);
@@ -1921,8 +1999,7 @@ fn cff_encoding(d: &[u8], simple: &mut [char; 256]) -> Option<()> {
                 last = (usize::from(b) - 247) * 256 + be(top, p, 1)? + 108;
                 p += 1;
             }
-            251..=254 => p += 1,
-            12 => p += 1,
+            12 | 251..=254 => p += 1,
             15 => charset = last,
             16 => encoding = last,
             _ => {}
@@ -1961,7 +2038,7 @@ fn cff_encoding(d: &[u8], simple: &mut [char; 256]) -> Option<()> {
     let count = be(d, encoding + 1, 1)?;
     let mut glyph = 1;
     for i in 0..count {
-        let (first, left) = if be(d, encoding, 1)? & 0x7f == 0 {
+        let (first, left) = if matches!(be(d, encoding, 1)?, 0 | 0x80) {
             (be(d, encoding + 2 + i, 1)?, 0)
         } else {
             let at = encoding + 2 + i * 2;
@@ -1985,7 +2062,7 @@ fn cff_standard(sid: usize) -> char {
     const MORE: &str =
         "¹¬µ™Ð½±Þ¼÷¦°þ¾²®−ð×³©ÁÂÄÀÅÃÇÉÊËÈÍÎÏÌÑÓÔÖÒÕŠÚÛÜÙÝŸŽáâäàåãçéêëèíîïìñóôöòõšúûüùýÿž";
     match sid {
-        1..=95 => standard(sid as u8 + 31),
+        1..=95 => standard(sid.to_le_bytes()[0] + 31),
         96..=149 => (161..=251)
             .map(standard)
             .filter(|c| *c != UNKNOWN)
@@ -2318,21 +2395,22 @@ impl Run {
             return;
         }
         let m = Mat::shift(0.0, st.rise).then(tm).then(&st.ctm);
-        let [a, b, c, d, e, f] = m.0;
+        // Where one unit along the text, one unit up and the origin go.
+        let [ax, ay, ux, uy, ox, oy] = m.0;
         // Quarter turns only; a slant keeps the direction it is nearest to.
-        let (dir, x, y) = if a.abs() >= b.abs() {
-            if a >= 0.0 {
-                (0, e, f)
+        let (dir, x, y) = if ax.abs() >= ay.abs() {
+            if ax >= 0.0 {
+                (0, ox, oy)
             } else {
-                (2, -e, -f)
+                (2, -ox, -oy)
             }
-        } else if b >= 0.0 {
-            (1, f, -e)
+        } else if ay >= 0.0 {
+            (1, oy, -ox)
         } else {
-            (3, -f, e)
+            (3, -oy, ox)
         };
-        let along = a.abs().max(b.abs());
-        let size = st.size.abs() * c.abs().max(d.abs());
+        let along = ax.abs().max(ay.abs());
+        let size = st.size.abs() * ux.abs().max(uy.abs());
         let glyph_w = font.width(code) / 1000.0 * st.size;
         let end = x + glyph_w.abs() * along * st.stretch.abs();
         if !(x.is_finite() && y.is_finite() && end.is_finite() && size.is_finite()) {
@@ -2495,7 +2573,7 @@ impl Run {
                 space |= raw.starts_with(' ');
                 let gap = f.x - end;
                 if col == 0 || gap > 1.2 * f.size {
-                    let want = (((f.x - left) / cell) as usize).min(400);
+                    let want = floor((f.x - left) / cell).min(400);
                     let pad = want.saturating_sub(col).max(if col == 0 { 0 } else { 2 });
                     out.extend(core::iter::repeat_n(' ', pad));
                     col += pad;
@@ -2517,16 +2595,16 @@ impl Run {
 
     /// Left edge and width of one character cell for text in direction `dir`.
     fn grid(&self, all: &[&Frag], dir: u8) -> (f64, f64) {
-        let (mut left, mut width, mut chars) = (f64::MAX, 0.0, 0usize);
+        let (mut left, mut width, mut chars) = (f64::MAX, 0.0, 0u32);
         for f in all.iter().filter(|f| f.dir == dir) {
             if self.pool[f.text.0..f.text.1].trim().is_empty() {
                 continue;
             }
             left = left.min(f.x);
             width += f.end - f.x;
-            chars += self.pool[f.text.0..f.text.1].chars().count();
+            chars += small(self.pool[f.text.0..f.text.1].chars().count());
         }
-        let cell = width / chars.max(1) as f64;
+        let cell = width / f64::from(chars.max(1));
         (left, if cell > 0.1 { cell } else { 5.0 })
     }
 }

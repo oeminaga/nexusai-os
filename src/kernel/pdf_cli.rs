@@ -13,6 +13,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 use crate::drivers::uart::Uart;
 use crate::kernel::pdf_text::{Mode, PageText, Pdf, PdfError};
@@ -122,10 +123,11 @@ fn load(path: &str) -> Result<Vec<u8>, &'static str> {
     if size > MAX_FILE {
         return Err("larger than 32 MiB");
     }
+    let size = usize::try_from(size).map_err(|_| "larger than 32 MiB")?;
     let mut data = Vec::new();
-    data.try_reserve_exact(size as usize)
+    data.try_reserve_exact(size)
         .map_err(|_| "not enough free memory")?;
-    data.resize(size as usize, 0);
+    data.resize(size, 0);
     let n = fs::read_file_path(path, &mut data).map_err(|_| "read failed")?;
     data.truncate(n);
     Ok(data)
@@ -240,7 +242,7 @@ fn work(
                 saved
                     .try_reserve(page.text.len() + 64)
                     .map_err(|_| PdfError::NoMemory)?;
-                saved.push_str(&format!("--- page {n} of {count} ---\n"));
+                let _ = writeln!(saved, "--- page {n} of {count} ---");
                 saved.push_str(&page.text);
             }
             Verb::Index => rag::index_bytes(label(path, n).as_bytes(), page.text.as_bytes()),

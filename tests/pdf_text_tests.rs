@@ -363,3 +363,127 @@ fn a_damaged_file_never_panics() {
         }
     }
 }
+
+/// Objects 1.. as given, no table: the reader has to scan.
+fn loose(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.5\n".to_vec();
+    for (i, o) in objs.iter().enumerate() {
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    out
+}
+
+/// A stream object whose filter lies inside that same stream sent the reader
+/// round in circles until the stack ended (security review 2026-12-28).
+#[test]
+fn an_object_stream_that_needs_itself_is_refused() {
+    let inner = "9 0 /FlateDecode";
+    let table = || {
+        // Object 1 = the stream (at 9), object 9 = entry 0 of stream 1.
+        let rows: &[(u8, u16, u8)] = &[(1, 9, 0), (2, 1, 0)];
+        let mut b = Vec::new();
+        for (k, a, i) in rows {
+            b.push(*k);
+            b.extend_from_slice(&a.to_be_bytes());
+            b.push(*i);
+        }
+        b
+    };
+    for key in ["/Filter 9 0 R", "/Filter/FlateDecode/DecodeParms 9 0 R"] {
+        let mut f = b"%PDF-1.5\n".to_vec();
+        f.extend_from_slice(
+            format!(
+                "1 0 obj\n<</Type/ObjStm/N 1/First 4 {key}/Length {}>>stream\n{inner}\nendstream\nendobj\n",
+                inner.len()
+            )
+            .as_bytes(),
+        );
+        let at = f.len();
+        let rows = table();
+        f.extend_from_slice(
+            format!(
+                "2 0 obj\n<</Type/XRef/W[1 2 1]/Index[1 1 9 1]/Root 9 0 R/Length {}>>stream\n",
+                rows.len()
+            )
+            .as_bytes(),
+        );
+        f.extend_from_slice(&rows);
+        f.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF").as_bytes());
+        assert_eq!(page(&f, 0, Mode::Reading).unwrap_err(), PdfError::Damaged);
+    }
+}
+
+/// One long list named many times: 16,000 x 40,000 widths would take 10 GB.
+#[test]
+fn a_width_table_does_not_grow_without_end() {
+    let list = format!("[{}]", "1 ".repeat(40_000));
+    let groups = format!("[{}]", "0 8 0 R ".repeat(16_000));
+    let f = build(
+        b"BT /F 10 Tf 72 700 Td <0041> Tj ET",
+        "",
+        "<</Type/Font/Subtype/Type0/Encoding/Identity-H/DescendantFonts[7 0 R]>>",
+        &["null", "<</Type/Font/W 9 0 R>>", &list, &groups],
+        true,
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(page(&f, 0, Mode::Reading).unwrap().unmapped, 1);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+/// Every node names all 6,000 nodes as its children: 36 million entries when
+/// each mention is listed, 6,000 when each node is.
+#[test]
+fn page_nodes_are_listed_once() {
+    let n = 6_000;
+    let kids: String = (2..n + 2).map(|k| format!("{k} 0 R ")).collect();
+    let mut objs = vec![b"<</Type/Catalog/Pages 2 0 R>>".to_vec()];
+    // All share one list, so the file stays small.
+    objs.extend((0..n).map(|_| format!("<</Kids {} 0 R>>", n + 2).into_bytes()));
+    objs.push(format!("[{kids}]").into_bytes());
+    let mut asked = 0u32;
+    let mut tick = || {
+        asked += 1;
+        asked > 40_000
+    };
+    assert_eq!(
+        Pdf::open(&loose(&objs), &mut tick).err(),
+        Some(PdfError::Damaged)
+    );
+}
+
+#[test]
+fn pages_keep_their_order_when_a_node_is_named_twice() {
+    let f = loose(&[
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Kids[3 0 R 4 0 R 3 0 R 2 0 R 5 0 R]>>".to_vec(),
+        b"<</Type/Page/Resources<</Font<</F 9 0 R>>>>/Contents 6 0 R>>".to_vec(),
+        b"<</Type/Page/Resources<</Font<</F 9 0 R>>>>/Contents 7 0 R>>".to_vec(),
+        b"<</Type/Page/Resources<</Font<</F 9 0 R>>>>/Contents 8 0 R>>".to_vec(),
+        b"<<>>stream\nBT /F 9 Tf (one) Tj ET\nendstream".to_vec(),
+        b"<<>>stream\nBT /F 9 Tf (two) Tj ET\nendstream".to_vec(),
+        b"<<>>stream\nBT /F 9 Tf (three) Tj ET\nendstream".to_vec(),
+        PLAIN.as_bytes().to_vec(),
+    ]);
+    let got: Vec<String> = (0..3)
+        .map(|i| page(&f, i, Mode::Reading).unwrap().text)
+        .collect();
+    assert_eq!(got, ["one\n", "two\n", "three\n"]);
+}
+
+/// Unclosed strings behind `obj` marks each ran to the end of the file, with
+/// no question to `tick` in between.
+#[test]
+fn a_scan_has_a_budget_and_can_be_stopped() {
+    let mut f = b"%PDF-1.5\n".to_vec();
+    f.extend_from_slice("1 0 obj<</A(\n".repeat(150_000).as_bytes());
+    let mut tick = || false;
+    assert_eq!(Pdf::open(&f, &mut tick).err(), Some(PdfError::TooBig));
+    let mut asked = 0;
+    let mut tick = || {
+        asked += 1;
+        asked > 3
+    };
+    assert_eq!(Pdf::open(&f, &mut tick).err(), Some(PdfError::Cancelled));
+}

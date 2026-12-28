@@ -69,10 +69,10 @@ impl Huffman {
         for i in 1..15 {
             offs[i + 1] = offs[i] + h.count[i];
         }
-        for (s, &l) in lengths.iter().enumerate() {
+        for (s, &l) in (0u16..).zip(lengths) {
             if l != 0 {
                 let o = &mut offs[usize::from(l)];
-                h.symbol[usize::from(*o)] = s as u16;
+                h.symbol[usize::from(*o)] = s;
                 *o += 1;
             }
         }
@@ -80,11 +80,12 @@ impl Huffman {
     }
 
     fn decode(&self, b: &mut Bits<'_>) -> Result<usize, InflateError> {
-        let (mut code, mut first, mut index) = (0i32, 0i32, 0i32);
+        let (mut code, mut first, mut index) = (0u32, 0u32, 0u32);
         for c in &self.count[1..] {
-            code |= b.take(1)? as i32;
-            let c = i32::from(*c);
-            if code - c < first {
+            code |= b.take(1)?;
+            let c = u32::from(*c);
+            // `code` is never below `first`: both double, and a smaller one returned.
+            if code < first + c {
                 return Ok(usize::from(self.symbol[(index + code - first) as usize]));
             }
             index += c;
@@ -239,7 +240,7 @@ fn dynamic(b: &mut Bits<'_>) -> Result<(Huffman, Huffman), InflateError> {
     }
     let mut lengths = [0u8; 320];
     for &i in &CODE_ORDER[..ncode] {
-        lengths[i] = b.take(3)? as u8;
+        lengths[i] = b.take(3)?.to_le_bytes()[0];
     }
     let h = Huffman::new(&lengths[..19])?;
     lengths = [0u8; 320];
@@ -248,7 +249,7 @@ fn dynamic(b: &mut Bits<'_>) -> Result<(Huffman, Huffman), InflateError> {
     while i < total {
         let sym = h.decode(b)?;
         let (value, repeat) = match sym {
-            0..=15 => (sym as u8, 1),
+            0..=15 => (sym.to_le_bytes()[0], 1),
             16 => {
                 let prev = *lengths[..i].last().ok_or(InflateError::Corrupt)?;
                 (prev, 3 + b.take(2)? as usize)
@@ -278,7 +279,7 @@ fn codes(
         let sym = lit.decode(b)?;
         if sym < 256 {
             out.room(1)?;
-            out.buf.push(sym as u8);
+            out.buf.push(sym.to_le_bytes()[0]);
             continue;
         }
         if sym == 256 {
