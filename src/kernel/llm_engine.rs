@@ -24478,7 +24478,7 @@ fn infer_with_progress_control_inner<P, T>(
     max_tokens: usize,
     now_ticks: u64,
     out: &mut [u8],
-    on_progress: P,
+    mut on_progress: P,
     on_token: T,
     stop_at_plan_envelope: bool,
     stable_prefix_override: Option<usize>,
@@ -24502,7 +24502,7 @@ where
     // Stop it for the inference; the next camera read starts it again.
     crate::drivers::camera::release_idle_capture(0);
     // A pool-parity probe still waiting for an idle console runs first.
-    pool_parity_settle(now_ticks);
+    pool_parity_settle(now_ticks, &mut on_progress)?;
     // The screen keeps its picture during an inference (owner 2026-12-18:
     // a black screen while the model answers is not acceptable; the idle
     // start screen gave its scanout to the decode for a few hours that day).
@@ -25665,11 +25665,25 @@ pub fn pool_parity_run_pending(now_ticks: u64, cancel: &mut dyn FnMut() -> bool)
 }
 
 /// Before an inference: a probe still waiting for an idle moment runs now,
-/// whole, so the answer never comes from an unchecked pool.
-fn pool_parity_settle(now_ticks: u64) {
-    if pool_parity_pending() {
-        let _ = pool_parity_run_pending(now_ticks, &mut || false);
+/// whole, so the answer never comes from an unchecked pool.  The caller's
+/// progress callback runs between its forward steps: on Qwen3-4B the serial
+/// arm is long enough that the console looked dead and Ctrl-C did nothing
+/// (board 2026-12-28).  An error from it (cancelled, timed out) ends the
+/// request and leaves the probe pending for the next idle moment.
+fn pool_parity_settle(
+    now_ticks: u64,
+    on_progress: &mut dyn FnMut(usize) -> Result<(), EngineErrorCode>,
+) -> Result<(), EngineErrorCode> {
+    if !pool_parity_pending() {
+        return Ok(());
     }
+    let mut stopped = None;
+    let _ = pool_parity_run_pending(now_ticks, &mut || {
+        crate::kernel::svc::service_pump(crate::kernel::svc::PumpOrigin::InferenceCallback);
+        stopped = on_progress(0).err();
+        stopped.is_some()
+    });
+    stopped.map_or(Ok(()), Err)
 }
 
 /// [`pool_parity_probe`] with a `cancel` asked between forward steps.
