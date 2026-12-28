@@ -180,6 +180,7 @@ pub enum Refused {
     /// An app's raw look-up (2026-12-27).
     NotIdentified,
     NotUnique,
+    OtherName,
     NotOpened,
 }
 
@@ -214,6 +215,7 @@ impl Refused {
                 "an app looks up one patient: give the id or identifier, or family name and full birth date"
             }
             Self::NotUnique => "more than one patient fits; nothing was given to the app",
+            Self::OtherName => "the patient found has another family name; give the whole name",
             Self::NotOpened => {
                 "find the patient first (Patient by id, or by family name and birth date), then read the records"
             }
@@ -704,11 +706,47 @@ pub fn identifies(params: &[(&str, &str)]) -> Result<(), Refused> {
     let day = params
         .iter()
         .any(|&(k, v)| k == "birthdate" && comparable(k, v).is_some());
-    if has("_id") || has("identifier") || (has("family") && day) {
+    // The values too: `system|` fits everybody and `1,2` or `A,B` are several.
+    let identifier = params
+        .iter()
+        .any(|&(k, v)| k == "identifier" && comparable(k, v).is_some());
+    let one_name = params
+        .iter()
+        .all(|&(k, v)| k != "family" || !v.contains([',', '\\']));
+    if one_name && (has("_id") || identifier || (has("family") && day)) {
         Ok(())
     } else {
         Err(Refused::NotIdentified)
     }
+}
+
+/// The family name an app asked for is the patient's whole one: FHIR also finds
+/// names that only begin like it, and an HL7 server may take a wildcard.
+#[must_use]
+pub fn same_family(want: &str, on_record: &str) -> bool {
+    let low = |s: &str| s.trim().to_lowercase();
+    !low(want).is_empty() && low(want) == low(on_record)
+}
+
+/// Does every patient in this answer have the family name `want`?
+#[must_use]
+pub fn all_named(body: &str, want: &str) -> bool {
+    let Ok(v) = parse_json(body) else {
+        return false;
+    };
+    v.get("entry")
+        .and_then(Value::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|e| e.get("resource"))
+        .filter(|r| text(r, &["resourceType"]) == Some("Patient"))
+        .all(|r| {
+            r.get("name")
+                .and_then(Value::as_arr)
+                .unwrap_or(&[])
+                .iter()
+                .any(|n| text(n, &["family"]).is_some_and(|f| same_family(want, f)))
+        })
 }
 
 /// [`identifies`] for an HL7 patient query; `birth` is a whole date there.
@@ -1192,16 +1230,24 @@ fn names_patient(reference: &str, id: &str) -> bool {
         .is_some_and(|h| h.is_empty() || h.ends_with('/'))
 }
 
-/// The patient a record is about, by the server's id.
-fn whose(rt: Rt, r: &Value) -> Option<String> {
-    if rt == Rt::Patient {
+/// The patient a record is about, by the server's id; the record passed
+/// [`check_record`].  `Patient/p1` of another server is somebody else.
+fn whose(asked: &Asked, r: &Value, base: &Url) -> Option<String> {
+    if asked.rt == Rt::Patient {
         return text(r, &["id"]).map(String::from);
+    }
+    if asked.patient.is_some() {
+        return asked.patient.clone();
     }
     let s = r.get("subject")?.get("reference")?.as_str()?;
     let s = s.split("/_history/").next()?;
     let (head, id) = s.rsplit_once('/')?;
-    let patient = head == "Patient" || head.ends_with("/Patient");
-    (patient && id_ok(id)).then(|| id.into())
+    let here = head == "Patient"
+        || head
+            .strip_suffix("/Patient")
+            .and_then(|b| parse_url(b).ok())
+            .is_some_and(|u| u == *base);
+    (here && id_ok(id)).then(|| id.into())
 }
 
 fn check_record(asked: &Asked, r: &Value) -> Result<(), Refused> {
@@ -1281,7 +1327,7 @@ pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refus
         check_record(asked, &v)?;
         return Ok(Page {
             lines: alloc::vec![summary(asked.rt, &v)],
-            whose: alloc::vec![whose(asked.rt, &v)],
+            whose: alloc::vec![whose(asked, &v, base)],
             next: None,
         });
     }
@@ -1297,7 +1343,7 @@ pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refus
         }
         check_record(asked, r)?;
         lines.push(summary(asked.rt, r));
-        about.push(whose(asked.rt, r));
+        about.push(whose(asked, r, base));
     }
     Ok(Page {
         lines,
@@ -2150,6 +2196,12 @@ mod tests {
             &[("family", "Smith"), ("birthdate", "1980")],
             &[("family", "Smith"), ("birthdate", "1980-01-01,1980-01-02")],
             &[("name", "Smith"), day],
+            // Found by the security review of 2026-12-27.
+            &[("identifier", "urn:x|"), day],
+            &[("identifier", "|"), day],
+            &[("identifier", "1,2")],
+            &[("family", "A,B"), day],
+            &[("family", "A\\,B"), day],
         ] {
             assert_eq!(identifies(no), Err(Refused::NotIdentified), "{no:?}");
         }
@@ -2166,13 +2218,35 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_family_name_has_to_fit() {
+        let of = |f: &str| {
+            alloc::format!(
+                r#"{{"entry":[{{"resource":{{"resourceType":"Patient","id":"p1","name":[{{"family":"Old"}},{{"family":"{f}"}}]}}}}]}}"#
+            )
+        };
+        assert!(all_named(&of("SMITH"), "Smith") && all_named(&of("Smith"), "old"));
+        assert!(all_named(&of("M\u{dc}LLER"), "M\u{fc}ller"));
+        for part in ["S", "Smit", "Smith*", "*", " "] {
+            assert!(!all_named(&of("Smith"), part), "{part}");
+        }
+        assert!(all_named(r#"{"total":0}"#, "Smith"), "nobody found");
+        assert!(!all_named("no json", "Smith"));
+    }
+
+    #[test]
     fn a_page_says_whose_each_record_is() {
         let b = base();
         let (_, rd) = read_path(&b, Rt::Observation, "o1").unwrap();
         for (r, want) in [
             ("Patient/p1", Some("p1")),
-            ("https://ehr.example/fhir/Patient/p1/_history/3", Some("p1")),
+            (
+                "https://ehr.example:8443/fhir/r4/Patient/p1/_history/3",
+                Some("p1"),
+            ),
             ("Group/p1", None),
+            ("https://other.example:8443/fhir/r4/Patient/p1", None),
+            ("https://ehr.example:8443/other/Patient/p1", None),
+            ("https://ehr.example/fhir/r4/Patient/p1", None),
             ("XPatient/p1", None),
             ("p1", None),
         ] {

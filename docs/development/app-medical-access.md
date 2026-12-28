@@ -200,8 +200,8 @@ medical app allow ward-round search server=ehr patients=5 --by <admin> <password
 
 An app with `search` cannot make a list of patients (2026-12-27):
 
-- **It finds one patient first:** by id or identifier, or by family name and full
-  birth date. A name alone, or a range of birth dates, is refused before
+- **It finds one patient first:** by id or one full identifier, or by the whole
+  family name and full birth date. A name alone, or a range of birth dates, is refused before
   anything is sent.
 - **One or none:** if more than one patient fits, the app gets an error and no
   names.

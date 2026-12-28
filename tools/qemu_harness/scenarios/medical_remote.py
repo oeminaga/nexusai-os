@@ -62,6 +62,7 @@ def lists():
     # Nothing here may reach a server.
     told('name', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'TESTPERSON'}))
     told('range', lambda: fhir.remote_search('ehr', 'Patient', {'family': 'T', 'birthdate': 'ge1900-01-01'}))
+    told('system', lambda: fhir.remote_search('ehr', 'Patient', {'identifier': 'urn:test|', 'birthdate': '1980-01-01'}))
     told('guess', lambda: fhir.remote_search('ehr', 'Observation', {'patient': 'p1'}))
 
 def pdqlist():
@@ -451,7 +452,7 @@ def run(kernel, log, cpu_args):
         ("pyseeker", "not approved (medical app allow seeker search server=mpi)"),
         ("pyserver", "not approved (medical app allow seeker search server=mpi)"),
         ("allow", "approved: seeker search server=ehr patients=20"),
-        *(("pylists", f"PY {t} ValueError an app looks up one patient") for t in ("name", "range")),
+        *(("pylists", f"PY {t} ValueError an app looks up one patient") for t in ("name", "range", "system")),
         ("pylists", "PY guess ValueError find the patient first"),
         ("pypdqlist", "PY pdqname ValueError an app looks up one patient"),
         ("pystray", "PY stray ValueError find the patient first"), ("pystray", "PY known True"),

@@ -588,9 +588,11 @@ pub fn app_fhir(call: &Counted, want: &Want<'_>) -> Result<Answer, Fail> {
         Want::Read(Rt::Patient, _) | Want::Search(Rt::Patient, _)
     );
     let mut named = false;
+    let mut family = None;
     if let Want::Search(rt, params) = want {
         if rt == Rt::Patient {
             rules::identifies(params)?;
+            family = params.iter().find(|&&(k, _)| k == "family").map(|p| p.1);
             // Two are enough to know that it is not one.
             two = params.to_vec();
             two.retain(|&(k, _)| k != "_count");
@@ -607,7 +609,11 @@ pub fn app_fhir(call: &Counted, want: &Want<'_>) -> Result<Answer, Fail> {
     let mut answer = fetch(call.server(), &want, who)?;
     // `named`: `check_answer` held every record against that patient.
     let checked = if finds {
-        found_one(call, &answer.page)
+        if family.is_some_and(|f| !rules::all_named(&answer.body, f)) {
+            Err(Refused::OtherName.into())
+        } else {
+            found_one(call, &answer.page)
+        }
     } else if named {
         Ok(())
     } else {
@@ -783,6 +789,15 @@ pub fn app_patients(call: &Counted, params: &[(&str, &str)]) -> Result<hl7_msg::
     match found.patients.as_slice() {
         [] if !found.more => {}
         [p] if !found.more => {
+            // The name of today or the one before a marriage.
+            let fits = |f: &str| {
+                [&p.family, &p.old_family]
+                    .iter()
+                    .any(|n| n.as_str().is_some_and(|n| rules::same_family(f, n)))
+            };
+            if params.iter().any(|&(k, v)| k == "family" && !fits(v)) {
+                return Err(Refused::OtherName.into());
+            }
             let [first, ..] = &p.ids;
             let mut id = first.id.as_bytes().to_vec();
             id.push(b'^');
