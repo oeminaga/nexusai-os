@@ -308,6 +308,19 @@ def run(kernel, log, cpu_args):
             r("here", f"medical remote read ehr Observation patient=here {NURSE}")
             r("missing", f"medical remote read ehr Patient/nobody {NURSE}")
             r("pdq", f"medical remote patient mpi family=TESTPERSON {NURSE}")
+            # A full heap, as on a board with a model resident.  A look-up's answer
+            # may be 1 MiB, so it needs a free block of 4 MiB (`https_room`).
+            r("full", "fault inject heap-hold 8192", 60)
+            r("fullpct", "mem warn", 60)
+            r("fullread", f"medical remote read ehr Patient/p1 {NURSE}")
+            r("fullobs", f"medical remote read ehr Observation patient=p1 {NURSE}")
+            r("fullpdq", f"medical remote patient mpi family=TESTPERSON {NURSE}")
+            r("tight", "fault inject heap-hold 2048", 60)
+            asked = len(h.seen)
+            r("tightread", f"medical remote read ehr Patient/p1 {NURSE}")
+            out["tight_requests"] = len(h.seen) - asked
+            r("release", "fault inject heap-release", 60)
+            r("freeread", f"medical remote read ehr Patient/p1 {NURSE}")
             r("pdqnone", f"medical remote test mpi {NURSE}")
             asked = len(h.queries)
             r("pdqwrong", f"medical remote patient wrong family=TESTPERSON {NURSE}")
@@ -326,6 +339,14 @@ def run(kernel, log, cpu_args):
             app("pytwins", "seeker", "twins")
             app("py", "seeker", "flow")
             app("pylost", "seeker", "lost")
+            r("pyfull", "fault inject heap-hold 8192", 60)
+            app("pyfullread", "seeker", "read")
+            r("pytight", "fault inject heap-hold 2048", 60)
+            asked = len(h.seen)
+            app("pytightread", "seeker", "read")
+            out["pytight_requests"] = len(h.seen) - asked
+            r("pyrelease", "fault inject heap-release", 60)
+            app("pyfreeread", "seeker", "read")
             app("pynew", "seeker", "next")  # another run: the search ended with the app
             may("allowmpi", "seeker", "mpi")
             asked = len(h.queries)
@@ -450,6 +471,9 @@ def run(kernel, log, cpu_args):
         ("broad", "narrow the search"), ("mixed", "another patient's record"), ("missing", "HTTP 404"),
         ("afar", "names a patient at another server address"), ("here", "1 record(s)"), ("here", "Potassium"),
         ("pdq", "id=MRN-77 authority=HOSP family=TESTPERSON given=ZEBRANAME birth=19800101 sex=F"),
+        ("fullread", "given=ZEBRANAME"), ("fullobs", "4.10 mmol/L"), ("fullpdq", "given=ZEBRANAME"),
+        ("tightread", "internal error"), ("release", "heap-release ok"), ("freeread", "given=ZEBRANAME"),
+        ("pyfullread", "PY ran read"), ("pytightread", "PY refused read"), ("pyfreeread", "PY ran read"),
         ("pdqnone", "answers patient queries"),
         ("pdqwrong", "server certificate refused (not the certificate entered)"),
         *((n, f"PY refused {job} OSError 1 {SIGNED}") for n in ("pyplain", "pyrun", "pyplain2")
@@ -515,6 +539,7 @@ def run(kernel, log, cpu_args):
     hasnt("unallowed", "seeker search")
     hasnt("mixed", "Potassium")
     hasnt("afar", "Potassium")
+    hasnt("tightread", "ZEBRANAME")
     hasnt("history", "FORGOTSIGNIN")
     hasnt("afterfail", "Potassium")
     hasnt("cat", "NXRMKEY1")
@@ -525,6 +550,13 @@ def run(kernel, log, cpu_args):
     if len(shown) != 1:
         wrong.append(f"the keys changed between the failed and the later save: {shown}")
     assert not wrong, "\n".join(wrong) + f"\nhost: {h.problems}"
+    # The heap was what the steps say: past 80 % (where HTTPS asks for room), and
+    # the largest free block on the right side of 4 MiB.
+    assert int(re.search(r"mem: heap (\d+)%", out["fullpct"]).group(1)) >= 80, out["fullpct"]
+    for name, roomy in (("full", True), ("tight", False), ("pyfull", True), ("pytight", False)):
+        free = int(re.search(r"largest_free=(\d+)", out[name]).group(1))
+        assert (free >= 4 << 20) == roomy, f"{name}: largest free block {free}"
+    assert out["tight_requests"] == 0 and out["pytight_requests"] == 0, "a look-up without room reached the server"
     assert out["wrong_queries"] == 0, "a query went to a server whose certificate does not match"
     assert out["list_requests"] == 0 and out["list_queries"] == 0, "a search for a list reached a server"
     assert out["refused_requests"] == 0 and out["removed_requests"] == 0, "a refused app reached a server"
