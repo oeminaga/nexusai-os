@@ -612,6 +612,7 @@ pub mod script_marks;
 pub mod security;
 pub mod security_config;
 pub mod server_pin;
+pub mod server_pin_saved;
 pub mod session;
 pub mod session_deadline;
 pub mod sftp;

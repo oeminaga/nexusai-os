@@ -2990,7 +2990,13 @@ with `pip install pre-commit && pre-commit install`.
   (`make_fixtures.sh`, OpenSSL >= 3.5, no keys kept). Baked into an image:
   `make flash SERVER_ANCHORS="host" SERVER_PINS="host=<hex>"`
   (`tools/bake_server_pins.py` -> `NEXUSAI_SERVER_PINS_FILE` -> build.rs ->
-  `server_pin::apply_baked`, pins/anchors only, never `strict`; QEMU-checked). Operator guide
+  `server_pin::apply_baked`, pins/anchors only, never `strict`; QEMU-checked). Typed entries are kept since
+  2026-12-28 (QEMU, `make test-server-pin-saved`; board-untested): pure leaf
+  `server_pin_saved.rs`, kernel-written `/etc/agentic/server-pins.saved`,
+  restored after the baked and signed ones. Trust is saved only from the
+  local console, never agent or SSH; pins and revocations share the file so
+  a pin never returns without its revocation; damaged = none in force.
+  Python's pin calls stay RAM-only. Operator guide
   `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`, short form HANDBOOK.md §7.4
   (HANDBOOK.md and the on-device topics together may use half of
   `rag::MAX_CHUNKS`: 1024 of 2048 since 2026-12-23; grow the store rather

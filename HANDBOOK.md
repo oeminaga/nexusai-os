@@ -1870,8 +1870,9 @@ cert.pem -outform DER | openssl dgst -sha256`. `server-pin remove` and
 `server-pin remove-ca` undo an entry, `server-pin status` counts them, and
 `server-pin revoke-cert <sha256>` refuses a certificate even where it is
 pinned or its chain is valid. There is no CRL or OCSP check. Entries typed at
-the console are lost at restart on images with a per-boot file key; `make
-flash SERVER_ANCHORS="<host>" SERVER_PINS="<host>=<sha256>"` builds them in.
+the local console are saved and in force after a restart; the reply says so,
+or why not (typed over SSH, or a per-boot file key). `make flash
+SERVER_ANCHORS="<host>" SERVER_PINS="<host>=<sha256>"` builds them in.
 Guide: [docs/security/OUTBOUND_TLS_SERVER_AUTH.md](docs/security/OUTBOUND_TLS_SERVER_AUTH.md).
 
 Run `make audit-run-llm-azure` ([§8](#8-llm-integration)) to populate

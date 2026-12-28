@@ -265,6 +265,13 @@ fn key_persistence_mode() -> FsKeyPersistenceMode {
     }
 }
 
+/// Will a file written now still open after a restart?  Needs the volume of
+/// the medium (not the RAM stand-in) under a key that the next boot has too.
+pub fn files_survive_restart() -> bool {
+    key_persistence_mode() == FsKeyPersistenceMode::ProvisionedHmac
+        && persistence_degraded().is_none()
+}
+
 pub fn key_persistence_mode_label() -> &'static str {
     match key_persistence_mode() {
         FsKeyPersistenceMode::ProvisionedHmac => "provisioned-hmac",

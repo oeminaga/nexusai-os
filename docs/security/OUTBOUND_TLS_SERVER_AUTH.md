@@ -24,10 +24,17 @@ removes anchors, `server-pin status` counts both. Every change is audited
 (`server_pin_install[_ca]`, `server_pin_revoke[_ca]`). The signed pin file is
 `/etc/agentic/server-pins.conf` (HANDBOOK §7.4).
 
+An entry typed at the local console is also written to
+`/etc/agentic/server-pins.saved`, which only the kernel writes, and is in
+force again after a restart. The reply says when an entry is not kept: a pin
+or anchor added over SSH, any line of the agent, or an image whose filesystem
+key changes at every boot. `remove`, `remove-ca` and `unrevoke-cert` take the
+saved entry away too; an entry baked into the image comes back at the next
+boot. Pin changes made from Python last until the restart.
+
 ## Baking servers into an image
 
-Board images run with a per-boot filesystem key, so a pin or anchor typed
-at the console is gone after a reboot. To make them part of the image:
+To have servers trusted from the first boot, make them part of the image:
 
 ```
 make flash SERVER_ANCHORS="api.example.org" SERVER_PINS="10.0.0.5=<64 hex>"

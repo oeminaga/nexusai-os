@@ -72876,8 +72876,39 @@ fn write_fs_status(uart: &mut drivers::uart::Uart) {
 /// agent origin (`cert_bundle_svc::sync_pin_change_allowed`), like `cert
 /// sync`: another pin for that host would make an attacker's server count as
 /// pinned and receive the board's identity certificate.
+/// Keep a `server-pin` change for the next boots (2026-12-28) and say when
+/// it is not kept.  Trust is saved only from the local console; taking trust
+/// away also from SSH.  A line of the agent changes this boot only.
+fn server_pin_save(
+    change: &crate::kernel::server_pin::SavedChange,
+    local_console: bool,
+    uart: &mut drivers::uart::Uart,
+) {
+    use crate::kernel::server_pin::{save_change, SavedChange, SavedResult, ServerPinKind};
+    let widens = match change {
+        SavedChange::Add(_, kind, _) => *kind != ServerPinKind::RevokedCertSha256,
+        SavedChange::Unrevoke(_) => true,
+        SavedChange::Remove(..) => false,
+    };
+    if crate::kernel::python::script_origin_is_agent() || (widens && !local_console) {
+        uart.write_line(
+            "server-pin: until the next restart only; type it at the local console to keep it",
+        );
+        return;
+    }
+    uart.write_line(match save_change(change) {
+        SavedResult::Kept => "server-pin: saved, also in force after a restart",
+        SavedResult::NotKept => {
+            "server-pin: until the next restart only: files on this device do not outlive one"
+        }
+        SavedResult::Failed => {
+            "server-pin: NOT saved: the file could not be written; until the next restart only"
+        }
+    });
+}
+
 fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_console: bool) {
-    let _ = local_console; // read only on cert-bundle builds
+    use crate::kernel::server_pin::SavedChange;
     let trimmed = trim_ascii(args);
     if trimmed.is_empty() || trimmed == b"status" {
         write_server_pin_status(uart);
@@ -72985,6 +73016,12 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
                         crate::kernel::crypto::crc32(host.as_bytes()),
                     );
                     uart.write_line("server-pin: added");
+                    server_pin_save(&SavedChange::Add(host, kind, hash), local_console, uart);
+                }
+                // In force already, but maybe only for this boot.
+                Err(crate::kernel::server_pin::ServerPinError::DuplicatePin) => {
+                    uart.write_line("server-pin: already exists");
+                    server_pin_save(&SavedChange::Add(host, kind, hash), local_console, uart);
                 }
                 Err(e) => {
                     let msg: &str = match e {
@@ -73019,14 +73056,12 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
                 );
                 return;
             }
-            let removed = crate::kernel::server_pin::SERVER_PIN_REGISTRY.revoke(
-                host,
-                if ca {
-                    crate::kernel::server_pin::ServerPinKind::CaCertSha256
-                } else {
-                    crate::kernel::server_pin::ServerPinKind::LeafCertSha256
-                },
-            );
+            let kind = if ca {
+                crate::kernel::server_pin::ServerPinKind::CaCertSha256
+            } else {
+                crate::kernel::server_pin::ServerPinKind::LeafCertSha256
+            };
+            let removed = crate::kernel::server_pin::SERVER_PIN_REGISTRY.revoke(host, kind);
             crate::kernel::audit::audit_log(
                 0,
                 crate::kernel::audit::AuditAction::ConfigChange,
@@ -73046,6 +73081,7 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
             write_dec_u32(uart, removed as u32);
             uart.write_byte(b'\r');
             uart.write_byte(b'\n');
+            server_pin_save(&SavedChange::Remove(host, kind), local_console, uart);
         }
         // 2026-12-12: the operator's revocation list for outbound TLS.  A
         // certificate with this SHA-256 (leaf or intermediate) refuses the
@@ -73101,6 +73137,7 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
                 write_dec_u32(uart, removed as u32);
                 uart.write_byte(b'\r');
                 uart.write_byte(b'\n');
+                server_pin_save(&SavedChange::Unrevoke(hash), local_console, uart);
                 return;
             }
             // Commit review 2026-12-12: revoking is not harmless.  It can cut
@@ -73155,6 +73192,17 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
                 }
                 Err(_) => "server-pin: refused: degenerate hash",
             });
+            if ok {
+                server_pin_save(
+                    &SavedChange::Add(
+                        crate::kernel::server_pin::REVOKED_HOST,
+                        crate::kernel::server_pin::ServerPinKind::RevokedCertSha256,
+                        hash,
+                    ),
+                    local_console,
+                    uart,
+                );
+            }
         }
         _ => {
             uart.write_line(

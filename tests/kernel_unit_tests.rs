@@ -108,6 +108,11 @@ mod net_route;
 #[path = "../src/kernel/wifi_ux.rs"]
 mod wifi_ux;
 
+// Server pins kept for the next boots (2026-12-28).
+#[allow(dead_code)]
+#[path = "../src/kernel/server_pin_saved.rs"]
+mod server_pin_saved;
+
 #[allow(dead_code)]
 #[path = "../src/kernel/net_conf.rs"]
 mod net_conf;

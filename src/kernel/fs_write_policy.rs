@@ -229,6 +229,9 @@ pub const KERNEL_ONLY_WRITE_FILES: &[&str] = &[
     // Who keeps SSH while the agent has it closed (2026-12-26): only `fw
     // ssh-allow` at the local console writes it.
     "/etc/agentic/ssh_allow.conf",
+    // Typed server pins (2026-12-28, `server_pin_saved::PATH`): a line here
+    // makes outbound TLS trust a server; only a typed `server-pin` writes it.
+    "/etc/agentic/server-pins.saved",
     // Remote medical servers (2026-12-23): an entry is the permission to
     // connect and holds the certificate pin; only `medical remote` writes it.
     "/etc/agentic/medical/remote.conf",

@@ -3992,6 +3992,16 @@ pub extern "C" fn kmain() -> ! {
             );
         }
     }
+    // Pins typed at the console before the restart (2026-12-28).
+    match kernel::server_pin::restore_saved() {
+        Ok((0, 0)) => {}
+        Ok((installed, failed)) => uart.write_line(&alloc::format!(
+            "server-pins: saved installed={installed} failed={failed}"
+        )),
+        Err(()) => uart.write_line(
+            "server-pins: the saved list could not be read; none of it is in force, type `server-pin add-ca` again",
+        ),
+    }
     let strict = kernel::server_pin::SERVER_PIN_REGISTRY.strict_mode();
     boot_info(
         &mut uart,

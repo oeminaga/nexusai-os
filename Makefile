@@ -4629,6 +4629,15 @@ test-net-autoaddr: ## QEMU: baked static address (NET_STATIC) is up at boot, DHC
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py net_autoaddr --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/serial-net-autoaddr.log
 
+.PHONY: test-server-pin-saved
+test-server-pin-saved: ## QEMU, three boots: typed server pins and revocations are back after a restart, removed ones stay away
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py server_pin_saved --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/serial-server-pin-saved.log
+
 test-http3: ## QEMU: HTTP/3 client vs quic-go via SLiRP (pinning, probe, mode)
 	# HTTP/3 client (2026-11-16): `net http3 probe` against tools/h3_test_server
 	# (quic-go, an independent QUIC + HTTP/3 stack) on a host UDP port.  Proves

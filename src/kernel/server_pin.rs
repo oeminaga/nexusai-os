@@ -42,6 +42,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::kernel::fs;
+use crate::kernel::server_pin_saved as saved;
+
 /// Maximum number of registered server pins.  Sized for a typical fleet
 /// of remote endpoints (Azure `OpenAI` + a couple of webhook receivers +
 /// an audit-log sink + headroom).
@@ -922,6 +925,112 @@ pub fn load_pin_file_from_fs() -> Result<PinFileLoadReport, PinFileRejection> {
     };
     let text = core::str::from_utf8(&body).map_err(|_| PinFileRejection::NotUtf8)?;
     Ok(apply_pin_file(text))
+}
+
+// ─── Pins typed at the console, kept for the next boots (2026-12-28) ─────────
+
+/// One change to the saved list, made after the registry took it.
+pub enum SavedChange<'a> {
+    Add(&'a str, ServerPinKind, [u8; SERVER_PIN_HASH_LEN]),
+    /// Every entry of the kind for the host.
+    Remove(&'a str, ServerPinKind),
+    Unrevoke([u8; SERVER_PIN_HASH_LEN]),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum SavedResult {
+    /// The file says what the operator typed.
+    Kept,
+    /// This image's file system does not outlive a restart.
+    NotKept,
+    /// The file could not be read or written; it is as it was.
+    Failed,
+}
+
+/// The saved list; `Err(true)` = there but damaged, `Err(false)` = not
+/// readable now.
+fn read_saved() -> Result<Vec<saved::Entry>, bool> {
+    let mut buf = alloc::vec![0u8; saved::FILE_MAX];
+    match fs::read_file_path(saved::PATH, &mut buf) {
+        Ok(n) => buf.get(..n).and_then(saved::decode).ok_or(true),
+        Err(fs::FsError::NotFound) => Ok(Vec::new()),
+        Err(_) => Err(false),
+    }
+}
+
+/// Write one change into the saved list.  The caller decided that a person
+/// made it.  Writes a file: console commands only, never a pump.
+pub fn save_change(change: &SavedChange) -> SavedResult {
+    if !fs::files_survive_restart() {
+        return SavedResult::NotKept;
+    }
+    let mut list = match read_saved() {
+        Ok(l) => l,
+        // Nothing in a damaged list is in force; the boot said so.
+        Err(true) => Vec::new(),
+        Err(false) => return SavedResult::Failed,
+    };
+    let changed = match *change {
+        SavedChange::Add(host, kind, hash) => {
+            let entry = saved::Entry {
+                host: host.to_string(),
+                kind: kind as u8,
+                hash,
+            };
+            match saved::add(&mut list, entry) {
+                Some(c) => c,
+                None => return SavedResult::Failed,
+            }
+        }
+        SavedChange::Remove(host, kind) => saved::remove(&mut list, host, kind as u8, None),
+        SavedChange::Unrevoke(hash) => saved::remove(
+            &mut list,
+            REVOKED_HOST,
+            ServerPinKind::RevokedCertSha256 as u8,
+            Some(&hash),
+        ),
+    };
+    if !changed {
+        return SavedResult::Kept;
+    }
+    let ok = fs::upsert_file_path(saved::PATH, saved::encode(&list).as_bytes()).is_ok();
+    crate::kernel::audit::audit_log(
+        0,
+        crate::kernel::audit::AuditAction::ConfigChange,
+        "server_pin_saved",
+        if ok {
+            crate::kernel::audit::AuditResult::Success
+        } else {
+            crate::kernel::audit::AuditResult::Failure
+        },
+        u32::try_from(list.len()).unwrap_or(u32::MAX),
+    );
+    if ok {
+        SavedResult::Kept
+    } else {
+        SavedResult::Failed
+    }
+}
+
+/// Boot, after the baked and the signed entries: put the typed ones back.
+/// `Ok((installed, failed))`, `Err(())` = the file is there and unusable, so
+/// none of it is in force.  An entry already present is neither.
+pub fn restore_saved() -> Result<(u32, u32), ()> {
+    let list = read_saved().map_err(|_| ())?;
+    let (mut installed, mut failed) = (0u32, 0u32);
+    for e in &list {
+        let kind = match e.kind {
+            1 => ServerPinKind::LeafCertSha256,
+            3 => ServerPinKind::CaCertSha256,
+            _ => ServerPinKind::RevokedCertSha256,
+        };
+        match SERVER_PIN_REGISTRY.install(&e.host, kind, e.hash) {
+            Ok(()) => installed += 1,
+            Err(ServerPinError::DuplicatePin) => {}
+            Err(_) => failed += 1,
+        }
+    }
+    Ok((installed, failed))
 }
 
 #[cfg(test)]
