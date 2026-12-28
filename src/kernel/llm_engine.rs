@@ -887,12 +887,13 @@ static PARTIAL_STAGING_HIGH_BYTES: core::sync::atomic::AtomicU64 =
 // of 101 MB per Qwen3-4B layer, so all 36 layers fit and each one uses the
 // NPU and the worker cores at the same time.  Models that fit whole, and
 // models with a batched prefill (it needs whole matrices), are untouched.
-// BOARD-UNVERIFIED.
+// 5 Plus board 2026-12-28, one run each: 165.7 -> 147.1 ms/token, 2019 MiB
+// staged (docs/evidence/board/2026-12-28-qwen3-npu-share.md).
 
 /// `npu pool hybrid share <n>`: wanted NPU part of each matrix in per mille,
 /// 0 = off.  Read when a partially staged model is loaded.  4/7 is the
-/// measured best of the Qwen2.5-1.5B FFN split (see `HYBRID_FFN_ROWS`); no
-/// Qwen3-4B number exists yet.
+/// measured best of the Qwen2.5-1.5B FFN split (see `HYBRID_FFN_ROWS`);
+/// for Qwen3-4B it is the only share measured so far.
 static NPU_SHARE_TARGET: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(571);
 /// The target the loaded model was staged with: fixed for its lifetime,

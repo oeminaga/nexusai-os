@@ -365,7 +365,7 @@ Current release state: **release gate open**. See
     design values; host tests `tests/answer_policy_tests.rs`, real-vocab
     case with `ANSWER_POLICY_VOCAB=<gguf tokens, one per line>`),
     Qwen3 (2026-12-19, `ArchKind::Qwen3` = 7, dense; QEMU-tested with the real
-    Qwen3-4B-Instruct-2507 pack, board-untested): no q/k/v biases, a per-head
+    Qwen3-4B-Instruct-2507 pack, runs on the 5 Plus since 2026-12-28): no q/k/v biases, a per-head
     QK RMSNorm (the Gemma 3 pack section, plain multiplier -
     `ModelArch::per_head_qk_norm_kind`), ChatML, Qwen2 tokenizer.  Its
     attention is WIDER than the residual stream (32 heads x 128 = 4096 vs
@@ -405,14 +405,15 @@ Current release state: **release gate open**. See
     buffer is unreachable after `iommu off` / quarantine: the int8 paths
     check `DmaBuffer::npu_reachable` and compute on the CPU.  int4 staging
     stays low.  A buffer the NPU WRITES must never be high.
-    NPU + CPU on every layer (2026-12-28, owner; data path run in QEMU with a
-    software int8 stand-in, BOARD-UNVERIFIED): a partially staged model whose
+    NPU + CPU on every layer (2026-12-28, owner; 5 Plus board the same day,
+    one run each: 165.7 -> 147.1 ms/token = 6.79 tok/s, all 36 layers shared,
+    2019 MiB staged; `npu-validate` and other shares not run there,
+    `docs/evidence/board/2026-12-28-qwen3-npu-share.md`): a partially staged model whose
     attention is wider than `dim` (= no batched prefill, so nobody needs the
     whole matrix) stages only the NPU's SHARE of each matrix - the first rows,
     three equal blob chunks near 4/7 (`int8_plan::plan_npu_share_rows`,
     `MatvecOffload::run_npu_share`) - and the workers compute the other rows
-    from the pack at the same time.  About 2.0 GiB for all 36 layers
-    (arithmetic).  The F16 output layer stays on the CPU.  `npu pool hybrid`
+    from the pack at the same time.  The F16 output layer stays on the CPU.  `npu pool hybrid`
     prints the `share` counters; `npu pool hybrid share <n>` (per mille, 0 =
     whole matrices as before) acts at the next load.
     Check a new board or blob set with `llm npu-validate all` first.  A card flashed
