@@ -1518,7 +1518,8 @@ Current release state: **release gate open**. See
     `net::tcp_connect_vouched` and `https_request_to_peer` skip the outbound
     allow-list because the Admin's entry is the permission - no other caller.
     An answer naming another patient (or ignoring an id, exact birth date or sex
-    asked for) is refused whole; a record line says whose it is, a cut text `[CUT]`;
+    asked for) is refused whole, and so is one naming the id at another server
+    address (`OtherServer`, all callers; owner, 2026-12-27); a record line says whose it is, a cut text `[CUT]`;
     `next` dies with a failed search; a `medical remote` line without `--by` is
     kept out of history like a credential; numbers are shown with
     the characters the server sent.  Values only through `write_echo`.  Keys

@@ -309,6 +309,10 @@ class Hospital:
             who = q.get("patient", [""])[0]
             if who == "mixed":
                 return bundle([obs(1, "mixed"), obs(2, "p1")])
+            if who in ("afar", "here"):  # a whole address: another server's, this one's
+                o = obs(1, who)
+                o["subject"]["reference"] = f"{base if who == 'here' else 'https://other.example/fhir/r4'}/Patient/{who}"
+                return bundle([o])
             if "page" in q:
                 return bundle([obs(3)]).replace('"status"', '"valueQuantity":{"value":5.0,"unit":"mmol/L"},"status"')
             # json.dumps would drop the last zero of 4.10.

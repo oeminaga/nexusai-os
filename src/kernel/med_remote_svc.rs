@@ -607,17 +607,12 @@ pub fn app_fhir(call: &Counted, want: &Want<'_>) -> Result<Answer, Fail> {
         }
     }
     let mut answer = fetch(call.server(), &want, who)?;
-    // `named`: `check_answer` held every record against that patient's id, and
-    // `whose` says that the id is one of this server.
+    // `named`: `check_answer` held every record against that patient.
     let checked = if finds {
         let fits = family.is_none_or(|f| rules::all_named(&answer.body, f));
         found_one(call, &answer.page, fits)
     } else if named {
-        if answer.page.whose.iter().all(Option::is_some) {
-            Ok(())
-        } else {
-            Err(Refused::WrongPatient.into())
-        }
+        Ok(())
     } else {
         all_open(call, &answer.page)
     };

@@ -175,6 +175,8 @@ pub enum Refused {
     TokenElsewhere,
     Answer,
     WrongPatient,
+    /// The same patient id, but at another server's address (2026-12-27).
+    OtherServer,
     WrongResource,
     NextLink,
     /// An app's raw look-up (2026-12-27).
@@ -210,6 +212,9 @@ impl Refused {
             }
             Self::Answer => "the answer is not what was asked for (malformed)",
             Self::WrongPatient => "the answer holds another patient's record; nothing shown",
+            Self::OtherServer => {
+                "the record names a patient at another server address than the one entered; nothing shown"
+            }
             Self::WrongResource => "the answer holds another record; nothing shown",
             Self::NotIdentified => {
                 "an app looks up one patient: give the id or identifier, or family name and full birth date"
@@ -1235,13 +1240,11 @@ fn names_patient(reference: &str, id: &str) -> bool {
         .is_some_and(|h| h.is_empty() || h.ends_with('/'))
 }
 
-/// The patient a record is about, by the server's id; the record passed
-/// [`check_record`].  `Patient/p1` of another server is somebody else.
+/// The patient a record is about, by the server's id.  `Patient/p1` of another server is somebody else.
 fn whose(asked: &Asked, r: &Value, base: &Url) -> Option<String> {
     if asked.rt == Rt::Patient {
         return text(r, &["id"]).map(String::from);
     }
-    // Also when the search named the patient: `p1` of another server is not ours.
     let s = r.get("subject")?.get("reference")?.as_str()?;
     let s = s.split("/_history/").next()?;
     let (head, id) = s.rsplit_once('/')?;
@@ -1253,7 +1256,7 @@ fn whose(asked: &Asked, r: &Value, base: &Url) -> Option<String> {
     (here && id_ok(id)).then(|| id.into())
 }
 
-fn check_record(asked: &Asked, r: &Value) -> Result<(), Refused> {
+fn check_record(asked: &Asked, r: &Value, base: &Url) -> Result<(), Refused> {
     if text(r, &["resourceType"]) != Some(asked.rt.name()) {
         return Err(Refused::WrongResource);
     }
@@ -1269,6 +1272,12 @@ fn check_record(asked: &Asked, r: &Value) -> Result<(), Refused> {
             .is_some_and(|s| names_patient(s, p));
         if !ok {
             return Err(Refused::WrongPatient);
+        }
+        // For everybody who asks, a clinician too (owner, 2026-12-27): `p1` of
+        // another server is somebody else.  A server behind a proxy that writes
+        // its inner address into its records is refused as well.
+        if whose(asked, r, base).as_ref() != Some(p) {
+            return Err(Refused::OtherServer);
         }
     }
     for (k, want) in &asked.same {
@@ -1327,7 +1336,7 @@ fn next_link(bundle: &Value, base: &Url) -> Result<Option<String>, Refused> {
 pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refused> {
     let v = parse_json(body)?;
     if asked.read {
-        check_record(asked, &v)?;
+        check_record(asked, &v, base)?;
         return Ok(Page {
             lines: alloc::vec![summary(asked.rt, &v)],
             whose: alloc::vec![whose(asked, &v, base)],
@@ -1344,7 +1353,7 @@ pub fn check_answer(body: &str, asked: &Asked, base: &Url) -> Result<Page, Refus
         if text(r, &["resourceType"]) == Some("OperationOutcome") {
             continue;
         }
-        check_record(asked, r)?;
+        check_record(asked, r, base)?;
         lines.push(summary(asked.rt, r));
         about.push(whose(asked, r, base));
     }
@@ -1947,7 +1956,7 @@ mod tests {
         let (_, a) = search_path(&b, Rt::Observation, &[("patient", "p1")]).unwrap();
         for r in [
             "Patient/p1",
-            "https://ehr.example/fhir/Patient/p1",
+            "https://ehr.example:8443/fhir/r4/Patient/p1",
             "Patient/p1/_history/3",
         ] {
             let page = check_answer(&bundle(&obs(r), ""), &a, &b).unwrap();
@@ -1956,6 +1965,17 @@ mod tests {
                 [alloc::format!(
                     "id=o1  patient={r}  status=final  Potassium  value=<4.10 mmol/L  time=2026-12-01"
                 )]
+            );
+        }
+        for r in [
+            "https://other.example:8443/fhir/r4/Patient/p1",
+            "https://ehr.example/fhir/r4/Patient/p1",
+            "https://ehr.example:8443/other/Patient/p1/_history/3",
+        ] {
+            assert_eq!(
+                check_answer(&bundle(&obs(r), ""), &a, &b),
+                Err(Refused::OtherServer),
+                "{r}"
             );
         }
         // Asked for by id there is nothing to compare: the line says whose.
@@ -2257,19 +2277,6 @@ mod tests {
             ("p1", None),
         ] {
             let page = check_answer(&obs(r), &rd, &b).unwrap();
-            assert_eq!(page.whose, [want.map(String::from)], "{r}");
-        }
-        // The same when the search named the patient.
-        let (_, named) = search_path(&b, Rt::Observation, &[("patient", "p1")]).unwrap();
-        for (r, want) in [
-            ("Patient/p1", Some("p1")),
-            ("https://other.example:8443/fhir/r4/Patient/p1", None),
-        ] {
-            let body = alloc::format!(
-                r#"{{"resourceType":"Bundle","type":"searchset","entry":[{{"resource":{}}}]}}"#,
-                obs(r)
-            );
-            let page = check_answer(&body, &named, &b).unwrap();
             assert_eq!(page.whose, [want.map(String::from)], "{r}");
         }
         // Everything an app reads raw passes the two functions that ask.

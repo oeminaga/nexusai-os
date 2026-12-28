@@ -114,6 +114,12 @@ while page:
 patients, more = hl7.remote_patients("mpi", family="SMITH", birth="19800101")
 ```
 
+A search for one patient's records also refuses a record that names this patient
+at another server address than the one entered: the same id on another server is
+another person. If a hospital's server sits behind a proxy and writes its inner
+address into its records, every such search is refused. The hospital then has to
+send its public address, or a reference without an address (`Patient/<id>`).
+
 An app finds one patient, then reads that patient's records; it gets no list of
 patients. The Admin sets how many different patients it may read in one hour
 ([the rules](app-medical-access.md)).

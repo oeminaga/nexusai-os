@@ -304,6 +304,8 @@ def run(kernel, log, cpu_args):
             r("nomore", f"medical remote next ehr {NURSE}")
             r("broad", f"medical remote read ehr Observation code=8867-4 {NURSE}")
             r("mixed", f"medical remote read ehr Observation patient=mixed {NURSE}")
+            r("afar", f"medical remote read ehr Observation patient=afar {NURSE}")
+            r("here", f"medical remote read ehr Observation patient=here {NURSE}")
             r("missing", f"medical remote read ehr Patient/nobody {NURSE}")
             r("pdq", f"medical remote patient mpi family=TESTPERSON {NURSE}")
             r("pdqnone", f"medical remote test mpi {NURSE}")
@@ -446,6 +448,7 @@ def run(kernel, log, cpu_args):
         ("failed", "another patient's record"), ("afterfail", "no further page"), ("forgot", "sign-in required"),
         ("nomore", "no further page"),
         ("broad", "narrow the search"), ("mixed", "another patient's record"), ("missing", "HTTP 404"),
+        ("afar", "names a patient at another server address"), ("here", "1 record(s)"), ("here", "Potassium"),
         ("pdq", "id=MRN-77 authority=HOSP family=TESTPERSON given=ZEBRANAME birth=19800101 sex=F"),
         ("pdqnone", "answers patient queries"),
         ("pdqwrong", "server certificate refused (not the certificate entered)"),
@@ -511,6 +514,7 @@ def run(kernel, log, cpu_args):
     hasnt("changed", "PY refused")  # it never starts
     hasnt("unallowed", "seeker search")
     hasnt("mixed", "Potassium")
+    hasnt("afar", "Potassium")
     hasnt("history", "FORGOTSIGNIN")
     hasnt("afterfail", "Potassium")
     hasnt("cat", "NXRMKEY1")
