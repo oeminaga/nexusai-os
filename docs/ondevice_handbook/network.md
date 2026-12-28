@@ -70,6 +70,8 @@
   unaffected — the proxy cannot read content.
 - A refused tunnel fails closed (`proxy-connect-failed`) — the device never
   silently falls back to a direct, IP-exposing connection.
+- `out-of-memory`: the main heap has no room for a secure connection (`mem`
+  shows it). `llm unload` frees the memory a loaded model holds.
 - The configured proxy host is auto-added to the NetPolicy allow-list and
   its resolved IP gets a /32 CIDR entry, so LAN proxies (the realistic
   case) pass the anti-rebinding guard.

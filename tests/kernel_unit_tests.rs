@@ -3404,7 +3404,7 @@ mod kernel {
             Aborted,
             PolicyDenied,
             Oom,
-            StubUnreachable,
+            Truncated,
         }
 
         pub fn get_and_clear_last_tls_alert() -> u8 {
@@ -3442,13 +3442,24 @@ mod kernel {
             ECH.lock().unwrap().clone()
         }
 
-        pub fn https_request_with_limits(
+        pub struct ConnectOptions;
+
+        impl ConnectOptions {
+            pub const DEFAULT: Self = Self;
+
+            pub const fn with_max_response(self, _max: usize) -> Self {
+                self
+            }
+        }
+
+        pub fn https_request_with_options(
             _dst_ip: [u8; 4],
             _req: &CloudRequest<'_>,
+            _opts: ConnectOptions,
             _handshake_max_polls: usize,
             _response_idle_max_polls: usize,
         ) -> Result<CloudResponse, CloudClientError> {
-            Err(CloudClientError::StubUnreachable)
+            Err(CloudClientError::NoNetwork)
         }
 
         pub fn base64_encode(data: &[u8]) -> String {
@@ -4833,6 +4844,31 @@ mod web_search_tests {
     use super::PROCESS_TEST_LOCK;
 
     #[test]
+    fn every_request_error_has_its_own_label() {
+        use super::kernel::https_client::CloudClientError as E;
+        let all = [
+            E::NoNetwork,
+            E::TcpConnect,
+            E::ProxyConnect,
+            E::EchRejected,
+            E::TlsRequired,
+            E::HttpError(401),
+            E::BufferOverflow,
+            E::ParseError,
+            E::Internal,
+            E::Aborted,
+            E::PolicyDenied,
+            E::Oom,
+            E::Truncated,
+        ];
+        let labels: std::collections::BTreeSet<_> = all.into_iter().map(ws::error_label).collect();
+        assert_eq!(labels.len(), 13);
+        assert!(!labels.contains("connect-failed"));
+        assert_eq!(ws::error_label(E::Oom), "out-of-memory");
+        assert_eq!(ws::error_label(E::Truncated), "response-cut-short");
+    }
+
+    #[test]
     fn parse_endpoint_requires_https_and_defaults_path() {
         assert!(ws::parse_endpoint("http://insecure.example.com").is_none());
         assert!(ws::parse_endpoint("https://").is_none());
@@ -4948,7 +4984,7 @@ mod web_search_tests {
         let results = ws::extract_results(json, 3);
         // Third entry has neither title nor url — skipped.
         assert_eq!(results.len(), 2);
-        assert_eq!(results[0].0, "First \\u0026 Result"); // \u escapes stay literal
+        assert_eq!(results[0].0, "First & Result");
         assert_eq!(results[0].1, "https://example.com/a");
         assert!(results[0].2.contains("\"quotes\""));
         assert!(results[0].2.contains("newline."));
@@ -4969,6 +5005,26 @@ mod web_search_tests {
             {"url":"https://d","title":"D","content":"d"}
         ]}"#;
         assert_eq!(ws::extract_results(json, 2).len(), 2, "max cap");
+    }
+
+    /// Board 2026-12-28: `\u00a9` and `\u00a0` were printed as typed.
+    #[test]
+    fn unicode_escapes_are_decoded_and_cannot_drive_the_terminal() {
+        let json = r#"{"results":[{"url":"https://e.x/\u001b[2J","title":"Copyright \u00a9 2025 \uD83D\uDE00","content":"a\u00a0b\u001b[2Jc\u009bd\u202ee\nf"}]}"#;
+        let results = ws::extract_results(json, 3);
+        assert_eq!(results[0].0, "Copyright \u{a9} 2025 \u{1F600}");
+        let text = ws::render_results(&results).unwrap();
+        assert!(
+            text.chars().all(|c| c == '\n' || !c.is_control()),
+            "{text:?}"
+        );
+        assert!(text.ends_with("a b [2Jc de f\n"), "{text:?}");
+        assert_eq!(text.lines().count(), 3);
+        // Broken escapes stay as typed, and nothing after them is lost.
+        for bad in [r"\uD83D x", r"\uDE00 x", r"\u12G4 x", r"\u12"] {
+            let json = format!("{{\"results\":[{{\"title\":\"{bad}\"}}]}}");
+            assert_eq!(ws::extract_results(&json, 1)[0].0, bad);
+        }
     }
 
     #[test]

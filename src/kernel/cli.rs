@@ -67348,9 +67348,10 @@ fn handle_web_search_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     write_bytes(uart, b"web-search: searching...\r\n");
     match kernel::web_search::search(query) {
         Ok(text) => {
-            write_bytes(uart, text.as_bytes());
-            uart.write_byte(b'\r');
-            uart.write_byte(b'\n');
+            // Line by line: the serial console needs a CR with every LF.
+            for line in text.lines() {
+                uart.write_line(line);
+            }
         }
         Err(reason) => {
             write_bytes(uart, b"web-search: failed (");

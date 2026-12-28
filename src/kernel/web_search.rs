@@ -44,6 +44,10 @@ const MAX_URL_OUT_LEN: usize = 200;
 const MAX_SNIPPET_LEN: usize = 280;
 /// Cap on the rendered answer text handed back to the console/agent.
 const MAX_RENDER_LEN: usize = 1400;
+/// Largest answer a search accepts (2026-12-28).  A page of results is about
+/// 25 KiB; the client's general cap is 16 MiB.  It also sets how much free
+/// memory a search needs on a full heap (`allocator::https_room`).
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 // Poll budgets mirror weather.rs: each idle poll is a cheap net::poll(),
 // so a large count bounds total wall time while leaving genuine network
@@ -226,6 +230,46 @@ pub fn parse_config(
     Some((String::from(url), key, proxy, ech_cfg))
 }
 
+/// The character of the `\uXXXX` escape at `bytes[i]` (a surrogate pair
+/// counts as one) and the index after it.  `None` = not a valid escape.
+fn unicode_escape(bytes: &[u8], i: usize) -> Option<(char, usize)> {
+    let unit = |at: usize| -> Option<u32> {
+        let e = bytes.get(at..at + 6)?;
+        if !e.starts_with(b"\\u") {
+            return None;
+        }
+        e[2..]
+            .iter()
+            .try_fold(0u32, |v, &b| Some(v * 16 + char::from(b).to_digit(16)?))
+    };
+    let hi = unit(i)?;
+    if !(0xD800..0xDC00).contains(&hi) {
+        return Some((char::from_u32(hi)?, i + 6));
+    }
+    let lo = unit(i + 6).filter(|lo| (0xDC00..0xE000).contains(lo))?;
+    let ch = char::from_u32(0x1_0000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))?;
+    Some((ch, i + 12))
+}
+
+/// Text from the web as ONE safe console line: control characters (an
+/// escape sequence could drive the terminal) and no-break spaces become a
+/// space, marks that reorder or hide text are dropped.
+fn one_line(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        })
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{A0}' | '\u{202F}' | '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// Read a JSON string value starting at the opening quote (`json[i] == '"'`),
 /// handling the common escapes.  Returns (value, index past closing quote).
 fn read_json_string(json: &str, i: usize) -> Option<(String, usize)> {
@@ -240,6 +284,13 @@ fn read_json_string(json: &str, i: usize) -> Option<(String, usize)> {
             b'"' => return Some((out, j + 1)),
             b'\\' if j + 1 < bytes.len() => {
                 let esc = bytes[j + 1];
+                if esc == b'u' {
+                    if let Some((ch, next)) = unicode_escape(bytes, j) {
+                        out.push(ch);
+                        j = next;
+                        continue;
+                    }
+                }
                 let ch = match esc {
                     b'n' => '\n',
                     b't' => '\t',
@@ -247,8 +298,7 @@ fn read_json_string(json: &str, i: usize) -> Option<(String, usize)> {
                     b'"' => '"',
                     b'\\' => '\\',
                     b'/' => '/',
-                    // \uXXXX and friends: keep the literal marker rather
-                    // than emitting mojibake — snippets stay readable.
+                    // Anything else (a broken \u included) stays literal.
                     _ => {
                         out.push('\\');
                         esc as char
@@ -420,11 +470,11 @@ pub fn render_results(results: &[(String, String, String)]) -> Option<String> {
             out,
             "{}. {}\n{}\n",
             i + 1,
-            truncate_chars(title, MAX_TITLE_LEN),
-            truncate_chars(url, MAX_URL_OUT_LEN)
+            truncate_chars(&one_line(title), MAX_TITLE_LEN),
+            truncate_chars(&one_line(url), MAX_URL_OUT_LEN)
         );
         if !content.is_empty() {
-            out.push_str(truncate_chars(content, MAX_SNIPPET_LEN));
+            out.push_str(truncate_chars(&one_line(content), MAX_SNIPPET_LEN));
             out.push('\n');
         }
         if i + 1 < results.len() {
@@ -779,6 +829,28 @@ fn behavior_jitter() {
     }
 }
 
+/// What the console prints for a failed request.  No catch-all arm: until
+/// 2026-12-28 one called every other error `connect-failed`, which on the
+/// board hid a refusal for memory behind a network fault.
+pub fn error_label(e: https_client::CloudClientError) -> &'static str {
+    use https_client::CloudClientError as E;
+    match e {
+        E::TcpConnect => "tcp-connect-failed",
+        E::ProxyConnect => "proxy-connect-failed",
+        E::EchRejected => "ech-rejected",
+        E::TlsRequired => "tls-handshake-failed",
+        E::PolicyDenied => "policy-denied",
+        E::NoNetwork => "network-down",
+        E::HttpError(_) => "http-error",
+        E::Aborted => "aborted",
+        E::Oom => "out-of-memory",
+        E::BufferOverflow => "response-too-large",
+        E::ParseError => "response-malformed",
+        E::Truncated => "response-cut-short",
+        E::Internal => "internal-error",
+    }
+}
+
 /// Run a web search and return the rendered top results.  On failure the
 /// `Err` is a static reason tag the console can print verbatim (2026-09-11:
 /// the original `Option` API collapsed DNS, policy, TLS, HTTP, and parse
@@ -868,23 +940,15 @@ pub fn search(query: &str) -> Result<String, &'static str> {
         headers,
         body: &[],
     };
-    let resp = https_client::https_request_with_limits(
+    // A cap of its own means TCP only: the HTTP/3 path does not honour it.
+    let resp = https_client::https_request_with_options(
         ip,
         &req,
+        https_client::ConnectOptions::DEFAULT.with_max_response(MAX_RESPONSE_BYTES),
         HANDSHAKE_MAX_POLLS,
         RESPONSE_IDLE_MAX_POLLS,
     )
-    .map_err(|e| match e {
-        https_client::CloudClientError::TcpConnect => "tcp-connect-failed",
-        https_client::CloudClientError::ProxyConnect => "proxy-connect-failed",
-        https_client::CloudClientError::EchRejected => "ech-rejected",
-        https_client::CloudClientError::TlsRequired => "tls-handshake-failed",
-        https_client::CloudClientError::PolicyDenied => "policy-denied",
-        https_client::CloudClientError::NoNetwork => "network-down",
-        https_client::CloudClientError::HttpError(_) => "http-error",
-        https_client::CloudClientError::Aborted => "aborted",
-        _ => "connect-failed",
-    })?;
+    .map_err(error_label)?;
     if resp.status != 200 {
         logging::log_system(0, "web-search", logging::LogOutcome::Failure, "http status");
         return Err("http-status-not-200");
