@@ -148,8 +148,8 @@ const PRESSURE_HIGH_PCT: u64 = 80;
 const PRESSURE_LOW_PCT: u64 = 70;
 
 /// Console warning level (2026-12-14, owner request).  The 80 % crossing
-/// above is still AUDITED (`memory_pressure`) and still gates the Python and
-/// HTTPS back-off (`heap_pressure_high`), but it no longer prints: on the 5B
+/// above is still AUDITED (`memory_pressure`) and is the first half of the
+/// HTTPS back-off (`https_heap_low`), but it no longer prints: on the 5B
 /// LLM image the low heap sits near 80 % with the models resident, so the
 /// line appeared on every boot and said nothing.  The console now shows heap
 /// use once at login (`login_line`); a warning line is written to the
@@ -1267,6 +1267,36 @@ pub fn heap_pressure_percent() -> u8 {
     }
     let in_use = stats.bytes_allocated.saturating_sub(stats.bytes_freed);
     ((in_use.saturating_mul(100) / total) as u8).min(100)
+}
+
+/// Free block an outbound HTTPS request must find on a heap past the
+/// high-water threshold: its response cap, held up to three times while the
+/// buffer grows and the body is copied out, plus as much again for the TLS
+/// session.  64 MiB at the client's 16 MiB cap, 4 MiB for a web search.
+pub const fn https_room(max_response: usize) -> usize {
+    max_response.saturating_mul(4)
+}
+
+/// The HTTPS back-off rule, kept pure for the host tests: `true` = refuse.
+///
+/// Until 2026-12-28 the percentage decided alone.  A resident model fills
+/// the low heap on purpose (NPU staging stops at 384 MiB free), so on the
+/// 5 Plus every HTTPS request was refused at 85 % with 414 MiB free.  The
+/// percentage still comes first: a small heap below it is never refused for
+/// being smaller than the room.
+pub const fn https_room_low(pct: u8, largest_block: usize, max_response: usize) -> bool {
+    pct as u64 >= PRESSURE_HIGH_PCT && largest_block < https_room(max_response)
+}
+
+/// `https_room_low` for the main heap.  The block survey (allocator lock)
+/// is taken only past the threshold.
+pub fn https_heap_low(max_response: usize) -> bool {
+    heap_pressure_high()
+        && https_room_low(
+            heap_pressure_percent(),
+            BOOT_ALLOCATOR.largest_allocatable(),
+            max_response,
+        )
 }
 
 /// Returns true once heap usage reaches the allocator's high-water threshold.

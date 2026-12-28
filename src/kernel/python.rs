@@ -10429,9 +10429,9 @@ pub(crate) mod mp_ffi {
                 return -1;
             }
         }
-        if crate::kernel::allocator::heap_pressure_high() {
-            return -1;
-        }
+        // No heap-pressure check (removed 2026-12-28): the hash allocates
+        // nothing, and with a model resident the heap sits past the
+        // threshold for good, so this failed as "invalid input".
         let data = slice::from_raw_parts(data_ptr, data_len as usize);
         let digest = crate::kernel::crypto::sha256(data);
         let out = slice::from_raw_parts_mut(out_ptr, 32);

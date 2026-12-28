@@ -750,8 +750,9 @@ where
 
     // The allocator warning immediately precedes the current widget-session
     // trap reports. Refuse to start a fresh TLS handshake once the heap is
-    // already above the high-water threshold and let callers degrade or retry.
-    if crate::kernel::allocator::heap_pressure_high() {
+    // above the high-water threshold AND has no large block left, and let
+    // callers degrade or retry (`allocator::https_room_low`, 2026-12-28).
+    if crate::kernel::allocator::https_heap_low(opts.max_response) {
         logging::log_system(
             0,
             "https-client",

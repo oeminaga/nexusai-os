@@ -1718,6 +1718,23 @@ mod allocator_real_tests {
         }
     }
 
+    /// Board 2026-12-28: every HTTPS request was refused at 85 % of a
+    /// 2880 MiB heap with 414 MiB free.
+    #[test]
+    fn https_is_refused_only_without_a_large_free_block() {
+        use crate::kernel_allocator::{https_room, https_room_low};
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(https_room(16 * MIB), 64 * MIB);
+        assert!(!https_room_low(85, 414 * MIB, 16 * MIB));
+        assert!(!https_room_low(99, 64 * MIB, 16 * MIB));
+        assert!(https_room_low(80, 64 * MIB - 1, 16 * MIB));
+        assert!(https_room_low(100, 0, MIB));
+        // A web search caps its answer at 1 MiB and needs far less.
+        assert!(!https_room_low(99, 4 * MIB, MIB));
+        // A small heap under the threshold was never refused, and is not now.
+        assert!(!https_room_low(79, 0, 16 * MIB));
+    }
+
     /// The console warning (2026-12-14): once at the level, quiet while
     /// use stays high, armed again only ten points below it.
     #[test]
