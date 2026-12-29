@@ -835,7 +835,11 @@ fn a_hostile_page_ends() {
     let mut pdf = Pdf::open(&data, &mut tick).unwrap();
     let _ = pdf.page_parts(0);
     let _ = pdf.page_picture(0, tools());
-    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
+    // `cargo llvm-cov` sets `coverage`: its counters made this about ten times
+    // slower in CI (78 s, 2026-12-29), so only that build gets more time.
+    #[allow(unexpected_cfgs)]
+    let limit = if cfg!(coverage) { 300 } else { 60 };
+    assert!(began.elapsed().as_secs() < limit, "{:?}", began.elapsed());
 
     // Numbers no page has.
     for bad in [
