@@ -1,6 +1,6 @@
 {
   "name": "doc_find",
-  "description": "Find words in one document file. Arg: path, then the words.",
+  "description": "Find words in one document file. Arg: path or https URL, then the words.",
   "parameters": {
     "arg": {
       "type": "string",

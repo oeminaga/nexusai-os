@@ -417,6 +417,8 @@ fn the_agent_reads_and_nothing_more() {
         "doc tables /var/a.docx",
         "doc pictures /var/a.pdf",
         "pdf figures /var/a.pdf 1",
+        "doc text https://a.b/c.html",
+        "doc find https://a.b/c?d=1 secret",
     ] {
         assert!(may(line), "{line}");
     }
@@ -427,15 +429,13 @@ fn the_agent_reads_and_nothing_more() {
         "doc save /var/a.docx /var/a.txt",
         "doc save /var/a.pdf /var/a.txt",
         "doc index /var/a.docx",
+        "doc index https://a.b/c.html",
+        "doc save https://a.b/c.html /var/a.txt",
         "doc fetch https://a.b/c /var/c.html",
         "doc tables /var/a.docx to /var/a.csv",
         "doc tables /var/a.docx 1 to /var/a.csv",
         "doc pictures /var/a.docx to /var/p",
         "pdf figures /var/a.pdf to /var/p",
-        "doc text https://a.b/c.html",
-        "doc text HTTPS://a.b/c.pdf",
-        "doc find http://a.b/c.pdf secret",
-        "doc info \"https://a.b/c.pdf\"",
         "rag index /var/a.docx",
     ] {
         assert!(!may(line), "{line}");
@@ -548,7 +548,9 @@ fn a_typed_request_becomes_a_command() {
         "translate /var/m.docx",
         "compare /var/a.docx with /var/b.docx",
         "what is in /var/a.docx and /var/b.docx",
-        "summarize https://a.b/c.pdf",
+        "compare https://a.b/c.pdf with /var/a.docx",
+        "download https://a.b/c.pdf",
+        "https://a.b/c.pdf",
         "/var/m.pdf",
         "what is a .pdf file",
         "what is html",
@@ -569,5 +571,27 @@ fn a_typed_request_becomes_a_command() {
             b"doc",
             format!("{tool} /var/a b.pdf 2").as_bytes()
         ));
+    }
+}
+
+/// Only the whole address a person typed counts, not its server.
+#[test]
+fn an_address_counts_as_typed_only_whole() {
+    use pdf_url::names;
+    let line = "write a script that prints (https://a.b/c.html), please";
+    assert!(names(line, "https://a.b/c.html"));
+    assert!(names("doc text https://a.b/c?d=1.", "https://a.b/c?d=1"));
+    let code = "python -c import doc; print(len(doc.text('https://a.b/c')))";
+    assert!(names(code, "https://a.b/c"));
+    assert!(!names(code, "https://a.b/"));
+    for url in [
+        "https://a.b/",
+        "https://a.b/c.html?x=secret",
+        "https://a.b/c",
+        "a.b",
+        "",
+        "script",
+    ] {
+        assert!(!names(line, url), "{url}");
     }
 }

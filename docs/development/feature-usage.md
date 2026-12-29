@@ -311,8 +311,9 @@ pdf fetch https://docs.example.org/paper.pdf /var/docs/paper.pdf
   ML-DSA-65 certificate. Most public servers, Rockchip's included, do not:
   download the file on another computer and copy it over. An image built with
   `NEXUSAI_ALLOW_CLASSICAL=1` also takes today's usual certificates.
-- A server in a line you type is allowed for that one download. The agent and
-  scripts reach only servers on the outbound allow-list.
+- An address in a line you type is allowed while the device works on that line, also
+  for the agent and scripts. They reach other addresses only on servers of the
+  outbound allow-list.
 - `layout` places text by its position on the page. Use it for diagrams;
   without it the text comes in the order the file draws it, which
   suits running text and columns.
@@ -350,8 +351,15 @@ show the tables in /var/docs/Pump report.docx
   model is enabled it is 256 bytes.
 - The agent may read documents at every autonomy level (`doc info|text|find|tables`
   and the same `pdf` commands), as it may use `cat`. A folder closed with `fs acl`
-  stays closed. Writing files, the `rag` store and `https://` addresses need autonomy
-  `full` or your own command.
+  stays closed. Writing files and the `rag` store need autonomy `full` or your own
+  command.
+- **Addresses** work too: `summarize https://docs.example.org/page.html`, for a web page
+  or a file. An address you type is open to the agent while the device works on that
+  line, also to a Python script it writes or runs for it, and only that exact address.
+  Any other address needs its server on the outbound allow-list. The server must be
+  trusted in both cases (see above). An address over about 110 characters is too long
+  for a sentence: type `doc text <address>`.
+- From Python: `import doc; doc.text('https://docs.example.org/page.html')`.
 - Skills: `document-summary`, `document-answer`, `document-figures` and
   `document-to-rag` (`agent skill run document-answer file=<file> words=<words>`;
   the command `agent skill run` itself needs autonomy `full`).

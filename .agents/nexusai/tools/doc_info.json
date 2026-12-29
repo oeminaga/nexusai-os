@@ -1,6 +1,6 @@
 {
   "name": "doc_info",
-  "description": "Kind, title, pages or slides of a document file (PDF, Word, PowerPoint, HTML). Arg: path.",
+  "description": "Kind, title, pages or slides of a document file (PDF, Word, PowerPoint, HTML). Arg: path or https URL.",
   "parameters": {
     "arg": {
       "type": "string",

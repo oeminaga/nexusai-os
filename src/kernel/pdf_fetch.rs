@@ -2,25 +2,68 @@
 //! `pdf_url.rs` and the HTTPS client, for the `pdf` and `doc` console verbs and Python.
 //!
 //! The rules for outbound traffic stay (UCF NET-001): the server must be
-//! trusted (`server-pin`), and its name on the allow-list.  A name in a line
-//! a person typed is allowed for that one download and taken off again; the
-//! agent and scripts reach only what is on the list.  A name that leads to a
+//! trusted (`server-pin`), and its name on the allow-list.  An address in a line
+//! a person typed is allowed while the device works on that line, also for the
+//! agent and for a script the line started; else they reach only what is on the
+//! list.  A name that leads to a
 //! private address is refused, unless the address itself was typed.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use spin::Mutex;
+
 use crate::kernel::https_client::{self as https, CloudClientError, CloudRequest, ConnectOptions};
 use crate::kernel::net_policy::{Error, NET_POLICY};
 use crate::kernel::pdf_cli::Family;
-use crate::kernel::pdf_url::{ipv4, parse};
+use crate::kernel::pdf_url::{ipv4, names, parse};
 use crate::kernel::{dns, net};
 
 /// What the HTTPS client takes for one answer, less its head.
 const MAX_BODY: usize = 16 * 1024 * 1024;
 /// The client's own clocks (10 s and 30 s) end these waits before the counts.
 const POLLS: usize = 60_000_000;
+
+/// The line a person typed, while the device works on it (2026-12-29).  An
+/// address in it may be opened by whatever that line started: a step of a plan,
+/// the agent, a script it wrote.  The whole address, not its server: a page
+/// could tell the agent to send data to another address of the same server.
+static TYPED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Ends with the line.
+pub struct TypedLine(());
+
+impl TypedLine {
+    /// `None` inside another typed line, which stays the one that counts.
+    #[must_use]
+    pub fn begin(line: &[u8]) -> Option<Self> {
+        let mut typed = TYPED.lock();
+        if typed.is_some() {
+            return None;
+        }
+        *typed = Some(String::from(core::str::from_utf8(line).unwrap_or("")));
+        Some(Self(()))
+    }
+}
+
+impl Drop for TypedLine {
+    fn drop(&mut self) {
+        *TYPED.lock() = None;
+    }
+}
+
+fn typed(url: &str) -> bool {
+    TYPED.lock().as_deref().is_some_and(|line| names(line, url))
+}
+
+/// Is this a PDF file?  Readers accept some bytes before the mark; a web page
+/// has none.
+pub fn is_pdf(data: &[u8]) -> bool {
+    data[..data.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+}
 
 /// Allow-list entries for one download.
 struct Pass {
@@ -60,18 +103,20 @@ impl Drop for Pass {
 }
 
 /// The file at `url`.  `person`: the address is in a line somebody typed.
+/// `pdf_too`: a PDF file is as good as a `Doc`.
 /// `tick` = true stops.  The error text names no part of the address.
 pub fn fetch(
     url: &str,
     person: bool,
     family: Family,
+    pdf_too: bool,
     tick: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>, String> {
     let to = parse(url)?;
     if !net::is_up() {
         return Err("the network is down (net status)".into());
     }
-    let _pass = if person {
+    let _pass = if person || typed(url) {
         let full = |_| "the outbound allow-list is full";
         Some(Pass::new(to.host).map_err(full)?)
     } else {
@@ -123,16 +168,12 @@ pub fn fetch(
     }
     let body = answer.map_err(why)?.body;
     if family == Family::Doc {
-        if !crate::kernel::doc_text::looks_like(&body) {
+        if !(crate::kernel::doc_text::looks_like(&body) || pdf_too && is_pdf(&body)) {
             return Err("the server sent something else than HTML, .docx or .pptx".into());
         }
         return Ok(body);
     }
-    // Readers accept some bytes before the mark; a web page has none.
-    if !body[..body.len().min(1024)]
-        .windows(5)
-        .any(|w| w == b"%PDF-")
-    {
+    if !is_pdf(&body) {
         return Err("the server sent something else than a PDF file".into());
     }
     Ok(body)

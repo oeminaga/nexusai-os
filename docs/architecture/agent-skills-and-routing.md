@@ -463,11 +463,12 @@ route(request) → RouteSet
 
 ### Requests that name a document (2026-12-29)
 
-A sentence that names one PDF, HTML, `.docx` or `.pptx` file does not go through
+A sentence that names one PDF, HTML, `.docx` or `.pptx` file or one `https://`
+address does not go through
 the router or the planner. `kernel/doc_ask.rs` picks `doc_text`, `doc_find`,
 `doc_tables` or `doc_info` from the words (`assets/agent/document_words.txt`) and
 takes the file name as typed. A request for more than reading (save, compare,
-translate), for two files or for an address is left to the planner. The tier check
+translate), or for two files is left to the planner. The tier check
 and the package policy apply as for any step.
 
 ## 6. Bench

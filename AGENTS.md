@@ -929,9 +929,9 @@ Current release state: **release gate open**. See
     (image formats; what is not decoded is counted, never shown as empty);
     glue `pdf_cli.rs`, console `pdf info|text|tables|figures|save|index|fetch`.
     Addresses: pure `pdf_url.rs`, glue `pdf_fetch.rs` (https only, 16 MiB, no
-    redirects, `server-pin` trust; a host in a line a person typed is on the
-    allow-list for that one download (`Pass`), agent and scripts need it on the
-    list; refused for lines about a patient and while records are held).
+    redirects, `server-pin` trust; an address in a line a person typed is on the
+    allow-list while that line runs (`Pass`, `TypedLine`), else agent and scripts
+    need it on the list; refused for lines about a patient and while records are held).
     No OCR, no encrypted files.  Python `import
     pdf` (`micropython_port/pdf.py`, natives `_pdf` in `pdf_ffi.rs`): takes
     BYTES (or an address), never a path - the script's own `open()` asks the file gates - and
@@ -955,8 +955,11 @@ Current release state: **release gate open**. See
     Host tests `tests/doc_text_tests.rs`, fuzz target `doc_text`, `make test-pdf`.
     Agent (same day, QEMU + real 1.5B model, board-untested): the line and who
     may run it = pure `doc_line.rs` (`agent_reads`: `info|text|find|tables` and
-    the picture list of a file on the device are Advisory like `cat`; `save`,
-    `index`, `fetch`, `to <out>` and every address stay Full).  Tools
+    the picture list are Advisory like `cat`; `save`, `index`, `fetch` and
+    `to <out>` stay Full).  Addresses too (owner, same day): `pdf_fetch::typed`
+    opens the EXACT address of the line a person typed, for as long as that line
+    runs, also for the agent and scripts; any other needs the allow-list.  Never
+    widen it to the server: a page could make the agent send data there.  Tools
     `doc_info|doc_text|doc_find|doc_tables|doc_index`, skills `document-*`; `doc`
     takes a PDF too, so the agent has one family.  A typed sentence that names
     ONE document becomes its command in pure `doc_ask.rs` (words =

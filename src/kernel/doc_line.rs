@@ -120,7 +120,7 @@ fn file_name(family: Family, s: &[u8]) -> (&[u8], &[u8]) {
 
 /// The first document a sentence names: what stands before it, its name and
 /// what follows.  The name begins with `/` (then it may hold spaces) or is one
-/// word, or stands in quotes.
+/// word, or stands in quotes.  An `https://` address counts whatever its end.
 #[must_use]
 pub fn name_in(line: &str) -> Option<(&str, &str, &str)> {
     let mut at = 0;
@@ -128,6 +128,12 @@ pub fn name_in(line: &str) -> Option<(&str, &str, &str)> {
         let start = at;
         at += word.len() + 1;
         let rest = &line[start..];
+        let open = word.trim_start_matches(['"', '\'', '(', '<']);
+        if pdf_url::is_url(open) {
+            let from = start + word.len() - open.len();
+            let to = from + pdf_url::bare(open).len();
+            return Some((&line[..from], &line[from..to], &line[to..]));
+        }
         let quoted = rest.strip_prefix('"').and_then(|r| r.split_once('"'));
         if let Some((name, after)) = quoted {
             if Family::Doc.ends(name.as_bytes()) {
@@ -261,8 +267,9 @@ pub fn parse(family: Family, args: &[u8]) -> Result<Request<'_>, &'static str> {
 }
 
 /// May the agent run this line at its lowest tier, like `cat`?  Only what reads
-/// a file on this device and prints it.  An address, a file written, the `rag`
-/// store and every line that does not parse are not here.
+/// a document and prints it, from this device or an address: which servers the
+/// agent reaches is decided in `pdf_fetch.rs`.  A file written, the `rag` store
+/// and every line that does not parse are not here.
 #[must_use]
 pub fn agent_reads(verb: &[u8], args: &[u8]) -> bool {
     let family = match verb {
@@ -275,7 +282,7 @@ pub fn agent_reads(verb: &[u8], args: &[u8]) -> bool {
             Verb::Info | Verb::Text | Verb::Find | Verb::Tables | Verb::Figures => true,
             Verb::Save | Verb::Index | Verb::Fetch => false,
         };
-        reads && r.out.is_empty() && !is_url(r.file)
+        reads && r.out.is_empty()
     })
 }
 

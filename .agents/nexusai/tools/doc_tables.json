@@ -1,6 +1,6 @@
 {
   "name": "doc_tables",
-  "description": "Tables in a document file. Arg: path.",
+  "description": "Tables in a document file. Arg: path or https URL.",
   "parameters": {
     "arg": {
       "type": "string",

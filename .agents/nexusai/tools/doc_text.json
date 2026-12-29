@@ -1,6 +1,6 @@
 {
   "name": "doc_text",
-  "description": "Text of a document file (PDF, Word, PowerPoint, HTML). Arg: path [page or slide].",
+  "description": "Text of a document file (PDF, Word, PowerPoint, HTML). Arg: path or https URL [page or slide].",
   "parameters": {
     "arg": {
       "type": "string",

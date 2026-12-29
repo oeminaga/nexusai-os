@@ -29,7 +29,8 @@ An address opens under these rules, else `OSError` says why:
 
 - `https://` only, at most 16 MiB. A redirect is not followed.
 - The script needs the right `NetworkOut`, and the server must be on the outbound
-  allow-list.
+  allow-list, or the exact address must stand in the line a person typed to
+  start the script.
 - The server must be trusted (`server-pin`) and, on a default image, offer
   post-quantum TLS 1.3. Most public web servers do not yet: copy such a file to
   the device instead.

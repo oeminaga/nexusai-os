@@ -25981,8 +25981,9 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         return ConsoleDelegationTier::Full; // `dag run` executes arbitrary commands
     }
 
-    // Reading a document on this device is `cat` with a parser; a file
-    // written, the rag store and an address are not (2026-12-29).
+    // Reading a document is `cat` with a parser; a file written and the rag
+    // store are not (2026-12-29).  An address too (owner, same day): the
+    // outbound allow-list, or the line a person typed, decides about it.
     if kernel::doc_line::agent_reads(name, args) {
         return ConsoleDelegationTier::Advisory;
     }
@@ -33576,12 +33577,15 @@ fn console_try_document_request(
         let (tool, arg) = asks[0].split_once(' ').unwrap_or((asks[0].as_str(), ""));
         // Asks the package policy too, like a step of a plan.
         match map_tool_name_to_command(tool.as_bytes(), Some(arg.as_bytes())) {
+            // The same gate as for a step: autonomy `off` stops this too.
             Some(cmd) => {
-                uart.write_line(&alloc::format!(
-                    "console: {}",
-                    alloc::string::String::from_utf8_lossy(&cmd)
-                ));
-                execute_command_impl(&cmd, uart, state);
+                if console_authorize_delegated_command(&cmd, uart, now) {
+                    uart.write_line(&alloc::format!(
+                        "console: {}",
+                        alloc::string::String::from_utf8_lossy(&cmd)
+                    ));
+                    execute_command_impl(&cmd, uart, state);
+                }
             }
             None => uart.write_line("console: the policy does not allow this"),
         }
@@ -34107,7 +34111,12 @@ fn console_loop_rounds(
             timer.ticks().saturating_sub(start).saturating_mul(1000) / timer.freq_hz().max(1),
         )
     };
-    let obs = usize::from(st.budget.obs_bytes);
+    // A remote model sees no more of a document than of any other output.
+    let obs = usize::from(st.budget.obs_bytes).min(if console_remote_chat_enabled() {
+        kernel::agent_plan::STEP_OUTPUT_EXCERPT_MAX
+    } else {
+        usize::MAX
+    });
     let mut notice = false;
     // Bytes of the routed plan prompt without loop text, from the last
     // model-authored round: the step-mode fit estimate starts from it.
@@ -78268,6 +78277,12 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
         execute_command(rest, uart, state);
         return;
     }
+
+    // An address in this line may be opened by what the line starts.
+    let _typed = (state.operator_request
+        && kernel::sandbox::capability::current_script() == kernel::sandbox::capability::NO_SCRIPT)
+        .then(|| kernel::pdf_fetch::TypedLine::begin(cmd))
+        .flatten();
 
     // Sign-in question (2026-12-13): the agent asked for a `medstream`
     // switch and the console asked the operator for the Admin sign-in.

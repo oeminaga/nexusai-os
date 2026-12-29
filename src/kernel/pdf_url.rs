@@ -58,6 +58,24 @@ pub fn parse(s: &str) -> Result<Url<'_>, &'static str> {
     Ok(Url { host, port, path })
 }
 
+/// Does this line hold the address `url`, whole and as it is?  Also inside a
+/// line of Python: `doc.text('https://a.b/c')`.
+pub fn names(line: &str, url: &str) -> bool {
+    is_url(url)
+        && line.match_indices(url).any(|(at, _)| {
+            let rest = &line[at..];
+            let upto = |stop: fn(char) -> bool| &rest[..rest.find(stop).unwrap_or(rest.len())];
+            let word = upto(char::is_whitespace);
+            let quoted = upto(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'));
+            [word, bare(word), quoted].contains(&url)
+        })
+}
+
+/// An address in a sentence without the marks that end the sentence.
+pub fn bare(word: &str) -> &str {
+    word.trim_end_matches([',', '.', ';', ':', '?', '!', ')', '>', '"', '\''])
+}
+
 /// `a.b.c.d` as an address.
 pub fn ipv4(s: &str) -> Option<[u8; 4]> {
     let mut out = [0; 4];

@@ -349,7 +349,8 @@ pub unsafe extern "C" fn nexusai_pdf_fetch(
         if crate::kernel::llm_engine::records_held() {
             return Err(Fail::Net("not while patient records are held".into()));
         }
-        last.data = crate::kernel::pdf_fetch::fetch(url, false, family, tick).map_err(Fail::Net)?;
+        last.data =
+            crate::kernel::pdf_fetch::fetch(url, false, family, false, tick).map_err(Fail::Net)?;
         Ok(0)
     })
 }

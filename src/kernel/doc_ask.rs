@@ -16,7 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::doc_line::{is_url, name_in};
+use super::doc_line::name_in;
 
 const WORDS: &str = include_str!("../../assets/agent/document_words.txt");
 /// The argument of a tool (`agent_tools::render_command`).
@@ -45,8 +45,8 @@ fn is_range(word: &str) -> bool {
 #[must_use]
 pub fn understand(line: &str) -> Option<Ask> {
     let (before, file, after) = name_in(line)?;
-    // An address needs a person's own command, two files need a plan.
-    if is_url(file.as_bytes()) || name_in(after).is_some() || line.contains("://") {
+    // Two files need a plan.
+    if name_in(after).is_some() {
         return None;
     }
     // The next word goes with a name in quotes, not with the request.

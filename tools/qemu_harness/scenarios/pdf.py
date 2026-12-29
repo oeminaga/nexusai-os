@@ -145,6 +145,11 @@ def agent(con):
     need(con.run(f"show the tables in {word}", timeout=120), f"doc tables {word}")
     out = con.run(f"check the firewall then summarize the document {talk}", timeout=120)
     need(out, "fw status", f"doc text {talk}")
+    con.run("agent autonomy off")
+    for ask in (f"show the tables in {word}", f"what does {word} say about pump"):
+        out = con.run(ask, timeout=120)
+        assert "HR | 50" not in out and "Pump" not in out.replace(word, ""), out
+    con.run("agent autonomy advisory")
     out = con.run("read /var/pdf/closed.pdf", timeout=120)
     need(out, "denied by ACL")
     con.run("agent autonomy full")
@@ -199,6 +204,17 @@ def address(con, port, pin):
     assert out.count("U OSError " + refused) == 2, out
     need(out, "U OSError only https://")
     need(con.run(f"fault as-agent pdf info {base}/a.pdf"), refused)
+    need(con.run(f"fault as-agent doc text {base}/page"), refused)
+    # An address in the line a person typed: also for the agent's step and a script.
+    con.run("agent autonomy advisory")
+    out = con.run(f"what does {base}/page say about HR", timeout=120)
+    need(out, f"doc find {base}/page HR", "HR | 50 | 120")
+    need(con.run(f"show the tables in {base}/a.pdf", timeout=120), "VDD, core | 0.75 V")
+    con.run("agent autonomy full")
+    one = f"python -c import doc; print('T', 'HR' in doc.text('{base}/page'))"
+    need(con.run(one, timeout=120), "T True")
+    need(con.run(one.replace("/page'", "/pa' + 'ge'"), timeout=120), refused)
+    # ... and gone with the line.
     need(con.run(f"fault as-agent doc text {base}/page"), refused)
     # A server the operator put on the list is open to a script.
     con.run(f"net http3 probe 10.0.2.2:{port}", timeout=120)

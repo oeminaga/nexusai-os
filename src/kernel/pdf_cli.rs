@@ -96,7 +96,10 @@ pub fn run(req: &Request<'_>, from: Source<'_>, out: Option<&str>, uart: &mut Ua
     let verb = req.family.name();
     let (name, data) = match from {
         Source::Path(p) => (p, load(p).map_err(String::from)),
-        Source::Url(u, person) => (u, pdf_fetch::fetch(u, person, req.family, &mut tick)),
+        Source::Url(u, person) => {
+            let reads = req.verb != Verb::Fetch;
+            (u, pdf_fetch::fetch(u, person, req.family, reads, &mut tick))
+        }
     };
     let result = data.and_then(|data| {
         if let (Verb::Fetch, Some(out)) = (req.verb, out) {
@@ -104,7 +107,9 @@ pub fn run(req: &Request<'_>, from: Source<'_>, out: Option<&str>, uart: &mut Ua
             uart.write_line(&format!("{verb}: {} bytes written to {out}", data.len()));
             return Ok(());
         }
-        if req.family == Family::Doc {
+        // An address need not say what it leads to.
+        let pdf = matches!(from, Source::Url(..)) && pdf_fetch::is_pdf(&data);
+        if req.family == Family::Doc && !pdf {
             return doc_cli::work(req, name, out, &data, &mut tick, uart).map_err(String::from);
         }
         work(req, name, out, &data, &mut tick, uart).map_err(|e| match e {
