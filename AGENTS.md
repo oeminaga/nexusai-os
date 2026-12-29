@@ -1562,7 +1562,9 @@ Current release state: **release gate open**. See
     modality.  NOT built: JPEG-LS / JPEG 2000 decoding.
     Python (same day): `_medchan.proto(op, data)` -> `kernel/med_py.rs`
     gives the shims the SAME parsers (`fhir.profile|validate|conforms`,
-    `hl7.parse`, `dicom.info|stored|find|load_image`,
+    `hl7.parse`, `dicom.info|stored|find|load_image` (`load_image` and all of
+    `_medimg` answer None on every device: nothing signs a user in for a script,
+    `nexusai_authenticate` has no caller; found 2026-12-29, owner decision open),
     `ieee11073.decode_report`); replies are the flat records of the pure
     leaf `rec_fmt.rs` (US/RS separated, control characters replaced, so no
     escaping).  Kept patient data (`hl7.census|orders|results`,

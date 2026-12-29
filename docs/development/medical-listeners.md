@@ -211,8 +211,9 @@ refuses it for every other surface. Lines the operator types and SFTP
 sessions follow the file ACL as before.
 
 `dicom.load_image(path)` decodes the picture through `medimage`,
-whose natives need a signed-in sandbox user; a script started from the
-plain console gets `None`.
+whose natives need a signed-in user. The device has no way yet to sign one in
+for a script, so the call returns `None` on every device today; the decoder
+itself is host-tested.
 
 ### 11073: decode a report, read the kept measurements
 

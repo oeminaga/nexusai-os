@@ -209,11 +209,14 @@ no row holds a value.
 
 ### `load_image(path)`
 
-`medimage.MedicalImage.from_dicom` on the file. The image natives need a
-signed-in sandbox user with the PhiRead capability; a script started from
-the plain console gets `None`.
+`medimage.MedicalImage.from_dicom` on the file.
 
-`None` also means that the picture was refused: a form the device does not
+**Returns `None` on every device today.** The image natives need a signed-in
+user and the right `phi-read`, and the device has no way yet to sign a user in
+for a script, signed app or not. `stored()`, `find()` and reading the file
+itself work.
+
+Once that exists, `None` also means that the picture was refused: a form the device does not
 decode, or a compressed picture that is cut short or damaged. Such a picture
 is never shown in part (JPEG Baseline since 2026-12-29). The file stays in
 `/rec/dicom` as it was received. What is decoded: [`medimage`](medimage.md).

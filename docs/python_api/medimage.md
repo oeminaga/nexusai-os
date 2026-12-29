@@ -74,6 +74,7 @@ High-level medical image object wrapping a low-level kernel image handle. Not co
 - **Returns:** `MedicalImage` on success, `None` on error.
 - **Errors:** Returns `None` when `_medimg.dicom_parse()` returns a negative handle.
 - Factory; FFI bridge to `_medimg.dicom_parse`.
+- **Returns `None` on every device today:** all image functions need a signed-in user, and the device has no way yet to sign one in for a script. The points below describe the decoder.
 - **What it decodes.** A Part 10 file, the form the DICOM listener writes to `/rec/dicom/`, in one of these transfer syntaxes:
   - uncompressed (Implicit or Explicit VR Little Endian): one frame, unsigned samples, up to 4096×4096; MONOCHROME1 or MONOCHROME2 at 8 or 16 bits allocated, RGB at 8 bits;
   - JPEG Baseline: one frame, 8 bits, MONOCHROME1 or MONOCHROME2, YBR_FULL or YBR_FULL_422;
