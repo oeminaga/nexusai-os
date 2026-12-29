@@ -37,8 +37,9 @@ pub fn decode(data: &[u8]) -> Result<(Vec<u8>, usize, usize), JpegError> {
 
 /// As [`decode`], but an image whose data ends early or is damaged is an
 /// error, not a picture that is black from there on (2026-12-28, for PDFs).
-pub fn decode_whole(data: &[u8]) -> Result<(Vec<u8>, usize, usize), JpegError> {
-    let (pixels, w, h, whole) = Decoder::new(data)?.decode_marked()?;
+/// More than `most` pixels are refused before any of them is decoded.
+pub fn decode_whole(data: &[u8], most: usize) -> Result<(Vec<u8>, usize, usize), JpegError> {
+    let (pixels, w, h, whole) = Decoder::new(data)?.decode_marked(most)?;
     if whole {
         Ok((pixels, w, h))
     } else {
@@ -1529,12 +1530,12 @@ impl<'a> Decoder<'a> {
     }
 
     fn decode(self) -> Result<(Vec<u8>, usize, usize), JpegError> {
-        let (pixels, w, h, _) = self.decode_marked()?;
+        let (pixels, w, h, _) = self.decode_marked(MAX_JPEG_PIXELS)?;
         Ok((pixels, w, h))
     }
 
     /// Pixels, width, height, and whether every block was there.
-    fn decode_marked(mut self) -> Result<(Vec<u8>, usize, usize, bool), JpegError> {
+    fn decode_marked(mut self, most: usize) -> Result<(Vec<u8>, usize, usize, bool), JpegError> {
         self.parse_headers()?;
         // Belt-and-braces: parse_sof0 already enforces MAX_JPEG_DIM, but a
         // future widening of those bounds must still go through the pixel-
@@ -1543,7 +1544,7 @@ impl<'a> Decoder<'a> {
             .width
             .checked_mul(self.height)
             .ok_or(JpegError::OutputTooSmall)?;
-        if pixels_count > MAX_JPEG_PIXELS {
+        if pixels_count > most.min(MAX_JPEG_PIXELS) {
             return Err(JpegError::OutputTooSmall);
         }
         let out_len = pixels_count

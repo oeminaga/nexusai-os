@@ -104,7 +104,7 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | `_omop` | `ddl_all_postgres`, `ddl_foreign_keys_postgres`, `fhir_condition_to_condition_occurrence_json`, `fhir_medication_to_drug_exposure_json`, `fhir_observation_to_measurement_json`, `fhir_patient_to_person_json`, `gender_concept_id`, `icd10cm_concept_id`, `loinc_concept_id`, `rxnorm_concept_id`, `snomed_condition_concept_id`, `unit_concept_id` |
 | `_openvino` | `AUTO`, `CPU`, `CUMULATIVE_THROUGHPUT`, `HETERO`, `LATENCY`, `MULTI`, `NPU`, `THROUGHPUT`, `UNDEFINED`, `available_devices`, `clear_all`, `compile_model`, `create_request`, `infer`, `read_model`, `release_compiled`, `release_request`, `set_input` |
 | `_os` | `copy`, `listdir`, `mkdir`, `open`, `read_text`, `remove`, `rename`, `rmdir`, `run`, `stat`, `write_text` |
-| `_pdf` | `info`, `read` |
+| `_pdf` | `fetch`, `info`, `parts`, `picture`, `read` |
 | `_rag` | `clear`, `count`, `index_text`, `load`, `query`, `query_graph`, `save` |
 | `_resource` | `available`, `can_fit`, `can_launch` |
 | `_skaccel` | `canny_nms_hyst`, `coo_to_csr`, `csr_dense_matmat`, `csr_dense_matvec`, `fft2_real`, `gauss_blur_u8`, `ifft2_real`, `kmeans_step`, `logistic_grad`, `model_saved`, `otsu_from_hist`, `pca_power_iter`, `read_signed_model`, `slic_step`, `sobel_u8`, `tree_best_split`, `warp_bilinear_u8`, `watershed` |

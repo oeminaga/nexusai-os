@@ -3689,7 +3689,7 @@ const mp_obj_module_t mp_module_img = {
 MP_REGISTER_MODULE(MP_QSTR__img, mp_module_img);
 
 // ─────────────────────────────────────────────────────────────────────────────
-// _pdf — text of a PDF file (src/kernel/pdf_ffi.rs, 2026-12-28); pdf.py wraps
+// _pdf — text, tables, figures of a PDF file (src/kernel/pdf_ffi.rs, 2026-12-28); pdf.py wraps
 // it.  Takes the bytes of the file, never a path.  The kernel keeps the result
 // until it is copied here; `nexusai_pdf_drop` overwrites it.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3699,6 +3699,12 @@ extern int nexusai_pdf_read(const unsigned char *data, size_t len, unsigned int 
 extern const unsigned char *nexusai_pdf_note(size_t *len);
 extern int nexusai_pdf_page(unsigned int i, const unsigned char **text, size_t *len,
                             unsigned int *counts);
+extern int nexusai_pdf_parts(const unsigned char *data, size_t len, unsigned int index,
+                             size_t stack_used);
+extern int nexusai_pdf_picture(const unsigned char *data, size_t len, unsigned int index,
+                               int figure, unsigned int *counts, size_t stack_used);
+extern int nexusai_pdf_fetch(const unsigned char *url, size_t len, size_t stack_used);
+extern const unsigned char *nexusai_pdf_data(size_t *len);
 extern void nexusai_pdf_drop(void);
 static void nexusai_vm_action(int action);
 
@@ -3719,7 +3725,7 @@ static void pdf_check(int rc) {
     const unsigned char *why = nexusai_pdf_note(&n);
     mp_obj_t text = mp_obj_new_str((const char *)why, n);
     nexusai_pdf_drop();
-    nlr_raise(mp_obj_new_exception_arg1(&mp_type_ValueError, text));
+    nlr_raise(mp_obj_new_exception_arg1(rc == -5 ? &mp_type_OSError : &mp_type_ValueError, text));
 }
 
 /* _pdf.info(data) -> (pages, title or None) */
@@ -3777,10 +3783,73 @@ static mp_obj_t pdf_read(size_t n_args, const mp_obj_t *args) {
 }
 MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(pdf_read_obj, 4, 4, pdf_read);
 
+static unsigned int pdf_page_number(mp_obj_t o) {
+    mp_int_t i = mp_obj_get_int(o);
+    if (i < 0 || i > 0xffff) {
+        mp_raise_ValueError(MP_ERROR_TEXT("page number out of range"));
+    }
+    return (unsigned int)i;
+}
+
+/* _pdf.parts(data, page) -> str, the records of nexusai_pdf_parts */
+static mp_obj_t pdf_parts(mp_obj_t data_obj, mp_obj_t page_obj) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data_obj, &b, MP_BUFFER_READ);
+    pdf_check(nexusai_pdf_parts(b.buf, b.len, pdf_page_number(page_obj),
+                                (size_t)mp_stack_usage()));
+    size_t n;
+    const unsigned char *s = nexusai_pdf_note(&n);
+    mp_obj_t out = mp_obj_new_str((const char *)s, n);
+    nexusai_pdf_drop();
+    return out;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(pdf_parts_obj, pdf_parts);
+
+/* _pdf.picture(data, page, figure or -1) -> (kind, width, height, missing, bytes) */
+static mp_obj_t pdf_picture(mp_obj_t data_obj, mp_obj_t page_obj, mp_obj_t figure_obj) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data_obj, &b, MP_BUFFER_READ);
+    mp_int_t figure = mp_obj_get_int(figure_obj);
+    if (figure < -1 || figure > 0xffff) {
+        mp_raise_ValueError(MP_ERROR_TEXT("no such figure"));
+    }
+    unsigned int counts[3];
+    pdf_check(nexusai_pdf_picture(b.buf, b.len, pdf_page_number(page_obj), (int)figure, counts,
+                                  (size_t)mp_stack_usage()));
+    size_t n;
+    const unsigned char *s = nexusai_pdf_note(&n);
+    mp_obj_t t[5];
+    t[0] = mp_obj_new_str((const char *)s, n);
+    for (int i = 0; i < 3; i++) {
+        t[i + 1] = mp_obj_new_int_from_uint(counts[i]);
+    }
+    s = nexusai_pdf_data(&n);
+    t[4] = mp_obj_new_bytes(s, n);
+    nexusai_pdf_drop();
+    return mp_obj_new_tuple(5, t);
+}
+MP_DEFINE_CONST_FUN_OBJ_3(pdf_picture_obj, pdf_picture);
+
+/* _pdf.fetch(url) -> bytes; OSError when it cannot be had */
+static mp_obj_t pdf_fetch(mp_obj_t url_obj) {
+    audio_tick_refuse();
+    size_t n;
+    const char *url = mp_obj_str_get_data(url_obj, &n);
+    pdf_check(nexusai_pdf_fetch((const unsigned char *)url, n, (size_t)mp_stack_usage()));
+    const unsigned char *s = nexusai_pdf_data(&n);
+    mp_obj_t out = mp_obj_new_bytes(s, n);
+    nexusai_pdf_drop();
+    return out;
+}
+MP_DEFINE_CONST_FUN_OBJ_1(pdf_fetch_obj, pdf_fetch);
+
 static const mp_rom_map_elem_t pdf_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__pdf)     },
     { MP_ROM_QSTR(MP_QSTR_info),     MP_ROM_PTR(&pdf_info_obj)     },
     { MP_ROM_QSTR(MP_QSTR_read),     MP_ROM_PTR(&pdf_read_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_parts),    MP_ROM_PTR(&pdf_parts_obj)    },
+    { MP_ROM_QSTR(MP_QSTR_picture),  MP_ROM_PTR(&pdf_picture_obj)  },
+    { MP_ROM_QSTR(MP_QSTR_fetch),    MP_ROM_PTR(&pdf_fetch_obj)    },
 };
 MP_DEFINE_CONST_DICT(pdf_module_globals, pdf_module_globals_table);
 

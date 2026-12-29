@@ -920,12 +920,21 @@ Current release state: **release gate open**. See
     ends in `DEMO`.  Board gates G0-G2 in
     `docs/evidence/board/2026-11-21-demo-video-g*.md` (all board-pending).
     Spec `docs/superpowers/specs/2026-11-21-demo-video-stream-design.md`.
-  - PDF text (2026-12-28, QEMU-tested, board-untested): pure leaves
+  - PDF (2026-12-28, QEMU-tested, board-untested): pure leaves
     `inflate.rs` (bounded DEFLATE) and `pdf_text.rs` (`Pdf::open`,
-    `page_text`, `Mode::Reading|Layout`), glue `pdf_cli.rs`, console `pdf
-    info|text|save|index`.  No OCR, no encrypted files.  Python `import
+    `page_text`, `Mode::Reading|Layout`) with the children `pdf_page.rs`
+    (`page_parts`: tables by ruling lines, else by word position =
+    `ruled: false`, always shown as a guess; figures = clusters of shapes and
+    pictures), `pdf_draw.rs` (software drawing to PNG) and `pdf_picture.rs`
+    (image formats; what is not decoded is counted, never shown as empty);
+    glue `pdf_cli.rs`, console `pdf info|text|tables|figures|save|index|fetch`.
+    Addresses: pure `pdf_url.rs`, glue `pdf_fetch.rs` (https only, 16 MiB, no
+    redirects, `server-pin` trust; a host in a line a person typed is on the
+    allow-list for that one download (`Pass`), agent and scripts need it on the
+    list; refused for lines about a patient and while records are held).
+    No OCR, no encrypted files.  Python `import
     pdf` (`micropython_port/pdf.py`, natives `_pdf` in `pdf_ffi.rs`): takes
-    BYTES, never a path - the script's own `open()` asks the file gates - and
+    BYTES (or an address), never a path - the script's own `open()` asks the file gates - and
     raises only after every Rust frame has returned.  The file is untrusted: keep the limits,
     `try_reserve` for large buffers and the `tick` (Ctrl-C + watchdog); no
     control character may reach the text.  A page whose words are pictures

@@ -487,18 +487,20 @@ test-fonts: font-packs ## QEMU: font library — list, install/refuse, UI font o
 PDF_TEST_DIR  := $(STATE_DIR)/pdf-test
 PDF_TEST_DISK := $(PDF_TEST_DIR)/disk.img
 .PHONY: test-pdf
-test-pdf: ## QEMU: `pdf info|text|save|index` and Python `import pdf` on a staged PDF, name with spaces, pages, layout, refusals, read-only output path; PDF_FILE=<pdf> adds a real one; not in test-qemu-ci
+test-pdf: ## QEMU: `pdf info|text|tables|figures|save|index|fetch` and Python `import pdf` on staged PDFs and over https (host OpenSSL >= 3.5), refusals; PDF_FILE=<pdf> adds a real one; not in test-qemu-ci
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@rm -rf $(PDF_TEST_DIR)
 	@mkdir -p $(PDF_TEST_DIR)/root/var/pdf
 	@cp tests/fixtures/pdf/modern.pdf "$(PDF_TEST_DIR)/root/var/pdf/Demo Sheet.pdf"
 	@printf 'no pdf' > $(PDF_TEST_DIR)/root/var/pdf/bad.pdf
 	@cp tests/fixtures/pdf/modern.pdf $(PDF_TEST_DIR)/root/var/pdf/closed.pdf
+	@cp tests/fixtures/pdf/parts.pdf $(PDF_TEST_DIR)/root/var/pdf/
 	@mkdir -p $(PDF_TEST_DIR)/root/sandbox && cp tests/fixtures/pdf/device/*.py $(PDF_TEST_DIR)/root/sandbox/
 	@if [ -n "$(PDF_FILE)" ]; then cp "$(PDF_FILE)" $(PDF_TEST_DIR)/root/var/pdf/real.pdf; fi
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
-	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu FAULT_FEATURE=fault-injection >/dev/null
 	@$(PYTHON) tools/stage_nexusai_fs_image.py \
 		--image $(PDF_TEST_DISK) --image-size 128M \
 		--fs-key-persistence-strategy provisioned-hmac \

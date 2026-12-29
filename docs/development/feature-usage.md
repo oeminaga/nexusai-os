@@ -281,7 +281,7 @@ execute code. Signed host models are prediction-only. See the full
 - Use the QEMU fixtures to validate packages and lifecycle first. Do not infer
   physical-board support or production readiness from a QEMU pass.
 
-## Text of a PDF file
+## Text, tables and figures of a PDF file
 
 Copy the file to the device (`sftp`, for example into `/var/docs/`), then:
 
@@ -290,17 +290,37 @@ pdf info  /var/docs/RK3588 Brief Datasheet.pdf
 pdf text  /var/docs/RK3588 Brief Datasheet.pdf 2 layout
 pdf save  /var/docs/RK3588 Brief Datasheet.pdf /var/docs/rk3588.txt
 pdf index /var/docs/RK3588 Brief Datasheet.pdf
+pdf tables  /var/docs/paper.pdf 7-9 to /var/docs/tables.csv
+pdf figures /var/docs/RK3588 Brief Datasheet.pdf 2 to /var/docs/figures
+pdf fetch https://docs.example.org/paper.pdf /var/docs/paper.pdf
 ```
 
 - Pages: one number or a range (`2`, `3-7`); none = the whole file.
-- `layout` places text by its position on the page. Use it for tables and
-  diagrams; without it the text comes in the order the file draws it, which
+- `pdf tables` prints each table with its caption, or writes all of them to one
+  CSV file. Tables with lines between the columns are read by them. In other
+  tables the columns are **a guess** from the position of the words, and the
+  output says so: check it. In the CSV a cell that a spreadsheet would run as a
+  formula gets a `'` in front.
+- `pdf figures` lists the figures, or writes them as `p<page>-<number>.png`; a
+  figure that is one photo is written unchanged as `.jpg`. Letters in drawn
+  figures have the font of the device. Color shadings and pictures in JPEG 2000,
+  JBIG2 or fax format are not drawn; the output counts them.
+- **Addresses:** every command takes an `https://` address in place of the file.
+  Limits: 16 MiB, no redirects. The server must be trusted (`server-pin add
+  <host> <sha256>`) and, on a default image, offer post-quantum TLS 1.3 with an
+  ML-DSA-65 certificate. Most public servers, Rockchip's included, do not:
+  download the file on another computer and copy it over. An image built with
+  `NEXUSAI_ALLOW_CLASSICAL=1` also takes today's usual certificates.
+- A server in a line you type is allowed for that one download. The agent and
+  scripts reach only servers on the outbound allow-list.
+- `layout` places text by its position on the page. Use it for diagrams;
+  without it the text comes in the order the file draws it, which
   suits running text and columns.
 - `pdf index` puts the text into the `rag` store (`rag query`, `rag answer`;
   `rag save` keeps it). The store has 2048 chunks of 256 bytes, half of them
   used by the handbook, so index only the pages you need.
 - From Python: `import pdf; pdf.text('/var/docs/sheet.pdf')`, or page by page
-  with `pdf.open()` ([reference](../python_api/pdf.md)).
+  with `pdf.open()`, `page.tables()` and `page.figures()` ([reference](../python_api/pdf.md)).
 - **Words inside pictures are not read** (there is no OCR). A page with
   pictures and hardly any text is named in the output. Page 1 of the RK3588
   brief datasheet is such a page: its feature list is 130 small pictures.

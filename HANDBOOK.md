@@ -1001,7 +1001,7 @@ each step.
 |---|---|
 | `<sentence>` (no verb) | Chat: routes through `llm_runtime::priority()` (default RemoteFirst); streams tokens live; honors Ctrl-C / Ctrl-X to cancel |
 | `vision <image-path> [prompt]` | Reads image from FS (cap 5 MiB, MIME-sniffed JPEG/PNG/GIF/WebP); routes to remote vision LLM; prompt defaults to "Describe this image." |
-| `pdf info\|text\|save\|index <file.pdf>` | Text of a PDF: `[page\|a-b] [layout]`; `save` takes an output file, `index` feeds `rag`. No OCR: words in pictures are not read. Python: `import pdf` |
+| `pdf info\|text\|tables\|figures\|save\|index <file.pdf>` | Text, tables and figures of a PDF: `[page\|a-b] [layout]`; `tables … to <out.csv>`, `figures … to <folder>`; `save` takes an output file, `index` feeds `rag`. `<file>` may be an `https://` address of a trusted server; `pdf fetch <https://..> <out.pdf>` keeps the file. No OCR: words in pictures are not read. Python: `import pdf` |
 | `rag build <path>` / `rag query <terms>` / `rag answer <question>` | RAG index lifecycle.  `rag answer` streams response and persists to `/var/log/rag-last-answer.txt`; requires the question to share a content word with the top chunk (otherwise prints the closest passages), and on the local route prints handbook passages verbatim instead of generating |
 | `llm priority status` | Show current routing priority (RemoteFirst / LocalFirst / RemoteOnly / LocalOnly) |
 | `llm priority remote-first` / `local-first` / `remote-only` / `local-only` | Set chat-routing priority; persists to `nexusai.conf` |

@@ -12,12 +12,27 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../src/kernel/inflate.rs"]
 mod inflate;
 #[allow(dead_code)]
+#[path = "../../src/kernel/jpeg.rs"]
+mod jpeg;
+#[allow(dead_code)]
 #[path = "../../src/kernel/pdf_text.rs"]
 mod pdf_text;
+#[allow(dead_code)]
+#[path = "../../src/kernel/png_enc.rs"]
+mod png_enc;
 
-use pdf_text::{Mode, Pdf};
+use pdf_text::{Mode, Pdf, Tools};
+
+const TOOLS: fn() -> Tools = || Tools {
+    jpeg: |d, most| jpeg::decode_whole(d, most).ok(),
+    glyph: |_| (8, [0x55; 16]),
+};
 
 fuzz_target!(|data: &[u8]| {
+    if data.starts_with(&[0xff, 0xd8]) {
+        let _ = jpeg::decode(data);
+        return;
+    }
     let mut tick = || false;
     let Ok(mut pdf) = Pdf::open(data, &mut tick) else {
         return;
@@ -27,6 +42,16 @@ fuzz_target!(|data: &[u8]| {
         for mode in [Mode::Reading, Mode::Layout] {
             if let Ok(p) = pdf.page_text(i, mode) {
                 assert!(!p.text.chars().any(|c| c.is_control() && c != '\n'));
+            }
+        }
+        if let Ok(parts) = pdf.page_parts(i) {
+            for t in &parts.tables {
+                let wide = t.rows[0].len();
+                assert!(t.rows.iter().all(|r| r.len() == wide));
+                assert!(!t.rows.iter().flatten().any(|c| c.contains('\x1b')));
+            }
+            for f in parts.figures.iter().take(2) {
+                let _ = pdf.figure(i, f, TOOLS());
             }
         }
     }

@@ -14,6 +14,8 @@
 //! sizes, table sizes and the work per page have fixed limits, the large
 //! buffers use `try_reserve`, and `tick` (true = stop) is asked throughout.
 //! Control characters never reach the output: it goes to a terminal.
+//! Tables, figures and pictures are the children `pdf_page.rs`,
+//! `pdf_picture.rs` and `pdf_draw.rs`.
 //! Host tests `tests/pdf_text_tests.rs`, fuzz target `pdf_text`.
 
 use alloc::rc::{Rc, Weak};
@@ -21,6 +23,17 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::inflate::{self, InflateError};
+
+#[path = "pdf_draw.rs"]
+mod draw;
+#[path = "pdf_page.rs"]
+mod page;
+#[path = "pdf_picture.rs"]
+mod picture;
+
+use page::{Art, Pen};
+#[allow(unused_imports)] // the fuzz target and the tests name fewer
+pub use page::{Figure, PageParts, Picture, Table, Tools};
 
 /// Largest decoded stream (a page's content, a font table).
 const MAX_STREAM: usize = 16 * 1024 * 1024;
@@ -863,6 +876,19 @@ impl<'a> Pdf<'a> {
         off: usize,
         num: Option<u32>,
     ) -> Result<Option<(Obj, Vec<u8>)>, PdfError> {
+        let Some((dict, raw)) = self.stream_body(off, num)? else {
+            return Ok(None);
+        };
+        let body = self.decode(&dict, raw)?;
+        Ok(Some((dict, body)))
+    }
+
+    /// The same, as it is in the file.
+    fn stream_body(
+        &mut self,
+        off: usize,
+        num: Option<u32>,
+    ) -> Result<Option<(Obj, &'a [u8])>, PdfError> {
         let d = self.data;
         let Some(mut lx) = object_at(d, off, num) else {
             return Ok(None);
@@ -901,8 +927,7 @@ impl<'a> Pdf<'a> {
             })
             .or_else(|| find(d, start, b"endstream"))
             .unwrap_or(d.len());
-        let body = self.decode(&dict, &d[start.min(end)..end])?;
-        Ok(Some((dict, body)))
+        Ok(Some((dict, &d[start.min(end)..end])))
     }
 
     /// The stream object `o` points at.
@@ -918,6 +943,20 @@ impl<'a> Pdf<'a> {
     }
 
     fn decode(&mut self, dict: &Obj, raw: &[u8]) -> Result<Vec<u8>, PdfError> {
+        match self.unfilter(dict, raw, MAX_STREAM)? {
+            (data, None) => Ok(data),
+            // A picture format: never text.
+            _ => Err(PdfError::Damaged),
+        }
+    }
+
+    /// Undo the filters up to a picture format, which is named.
+    fn unfilter(
+        &mut self,
+        dict: &Obj,
+        raw: &[u8],
+        max: usize,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), PdfError> {
         let one_or_many = |o: Obj| match o {
             Obj::Arr(a) => a,
             Obj::Null => Vec::new(),
@@ -939,9 +978,7 @@ impl<'a> Pdf<'a> {
                 None => Obj::Null,
             };
             let out = match f.name() {
-                b"FlateDecode" | b"Fl" => {
-                    predict(inflate::zlib(input, MAX_STREAM, self.tick)?, &parm)
-                }
+                b"FlateDecode" | b"Fl" => predict(inflate::zlib(input, max, self.tick)?, &parm),
                 b"LZWDecode" | b"LZW" => {
                     let early = parm.get(b"EarlyChange").uint() != Some(0);
                     predict(lzw(input, early)?, &parm)
@@ -949,17 +986,20 @@ impl<'a> Pdf<'a> {
                 b"ASCIIHexDecode" | b"AHx" => ascii_hex(input)?,
                 b"ASCII85Decode" | b"A85" => ascii85(input)?,
                 b"RunLengthDecode" | b"RL" => run_length(input)?,
-                // A picture format: never text.
-                _ => return Err(PdfError::Damaged),
+                name => {
+                    let mut v = Vec::new();
+                    append(&mut v, input)?;
+                    return Ok((v, Some(name.to_vec())));
+                }
             };
             cur = Some(out);
         }
         if let Some(v) = cur {
-            return Ok(v);
+            return Ok((v, None));
         }
         let mut v = Vec::new();
         append(&mut v, raw)?;
-        Ok(v)
+        Ok((v, None))
     }
 
     fn read_pages(&mut self) -> Result<(), PdfError> {
@@ -1007,6 +1047,14 @@ impl<'a> Pdf<'a> {
 
     /// Text of page `index` (from 0).
     pub fn page_text(&mut self, index: usize, mode: Mode) -> Result<PageText, PdfError> {
+        let (body, res) = self.page_body(index)?;
+        let mut run = Run::default();
+        self.run(&body, &res, &mut run, State::default(), 0)?;
+        run.finish(mode)
+    }
+
+    /// The drawing operators of a page and its resources.
+    fn page_body(&mut self, index: usize) -> Result<(Vec<u8>, Obj), PdfError> {
         let page = self.pages.get(index).ok_or(PdfError::NoSuchPage)?;
         let (num, resources) = (page.num, page.resources);
         let node = self.get(num)?;
@@ -1031,9 +1079,7 @@ impl<'a> Pdf<'a> {
                 append(&mut body, b"\n")?;
             }
         }
-        let mut run = Run::default();
-        self.run(&body, &res, &mut run, State::default(), 0)?;
-        run.finish(mode)
+        Ok((body, res))
     }
 
     fn run(
@@ -1079,10 +1125,7 @@ impl<'a> Pdf<'a> {
                     }
                 }
                 b"cm" => st.ctm = Mat([n(0), n(1), n(2), n(3), n(4), n(5)]).then(&st.ctm),
-                b"BT" => {
-                    tm = Mat::ONE;
-                    line = Mat::ONE;
-                }
+                b"BT" => (tm, line) = (Mat::ONE, Mat::ONE),
                 b"Tf" => {
                     st.size = n(1);
                     st.font = match args.first() {
@@ -1095,6 +1138,7 @@ impl<'a> Pdf<'a> {
                 b"Tz" => st.stretch = n(0) / 100.0,
                 b"TL" => st.leading = n(0),
                 b"Ts" => st.rise = n(0),
+                b"Tr" => st.unseen = matches!(args.first().and_then(Obj::uint), Some(3 | 7)),
                 b"Tm" => {
                     line = Mat([n(0), n(1), n(2), n(3), n(4), n(5)]);
                     tm = line;
@@ -1112,7 +1156,7 @@ impl<'a> Pdf<'a> {
                 }
                 b"Tj" | b"TJ" => {
                     if let Some(a) = args.last() {
-                        run.show(a, &st, &mut tm);
+                        run.show(a, &st, &mut tm, self.tick)?;
                     }
                 }
                 b"'" | b"\"" => {
@@ -1123,19 +1167,26 @@ impl<'a> Pdf<'a> {
                     line = Mat::shift(0.0, -st.leading).then(&line);
                     tm = line;
                     if let Some(a) = args.last() {
-                        run.show(a, &st, &mut tm);
+                        run.show(a, &st, &mut tm, self.tick)?;
                     }
                 }
                 b"BI" => {
                     run.images = run.images.saturating_add(1);
                     lx.p = inline_image_end(body, lx.p);
+                    if let Some(art) = &mut run.art {
+                        self.place(0, &Obj::Null, &st, art)?;
+                    }
                 }
                 b"Do" => {
                     if let Some(name) = args.first() {
                         self.draw(name.name(), res, run, &st, depth)?;
                     }
                 }
-                _ => {}
+                op => {
+                    if let Some(art) = &mut run.art {
+                        self.graphics(op, &args, res, &mut st, art)?;
+                    }
+                }
             }
             args.clear();
         }
@@ -1153,7 +1204,12 @@ impl<'a> Pdf<'a> {
         let target = all.get(name).clone();
         let head = self.resolve(&target)?;
         match head.get(b"Subtype").name() {
-            b"Image" => run.images = run.images.saturating_add(1),
+            b"Image" => {
+                run.images = run.images.saturating_add(1);
+                if let (Some(art), Obj::Ref(n)) = (&mut run.art, &target) {
+                    self.place(*n, &head, st, art)?;
+                }
+            }
             // A form may draw itself: the depth and the count end that.
             b"Form" if depth < 8 && run.forms < MAX_FORMS => {
                 run.forms += 1;
@@ -1165,6 +1221,16 @@ impl<'a> Pdf<'a> {
                 if let [a, b, c, d, e, f] = m.arr() {
                     let v = [a, b, c, d, e, f].map(|o| o.num().unwrap_or(0.0));
                     inner.ctm = Mat(v).then(&st.ctm);
+                }
+                if run.art.is_some() {
+                    let mut v = [0.0; 4];
+                    let edge = self.resolve(dict.get(b"BBox"))?;
+                    for (slot, o) in v.iter_mut().zip(edge.arr()) {
+                        *slot = self.resolve(o)?.num().unwrap_or(0.0);
+                    }
+                    let group = !dict.get(b"Group").is_null();
+                    let edge = (edge.arr().len() == 4).then_some(v);
+                    inner.pen.enter_form(edge, &inner.ctm, group);
                 }
                 let own = self.resolve(dict.get(b"Resources"))?;
                 let own = if own.is_null() { res } else { &own };
@@ -2314,6 +2380,9 @@ struct State {
     stretch: f64,
     leading: f64,
     rise: f64,
+    /// Not painted (`Tr` 3 and 7), as the words behind a scan.
+    unseen: bool,
+    pen: Pen,
 }
 
 impl Default for State {
@@ -2327,6 +2396,8 @@ impl Default for State {
             stretch: 1.0,
             leading: 0.0,
             rise: 0.0,
+            unseen: false,
+            pen: Pen::default(),
         }
     }
 }
@@ -2351,6 +2422,8 @@ struct Run {
     cut: bool,
     pool: String,
     frags: Vec<Frag>,
+    /// Shapes and pictures too: only for tables and figures.
+    art: Option<Art>,
 }
 
 /// Gap, in parts of the font size, that separates two words.
@@ -2369,8 +2442,16 @@ impl Run {
     }
 
     /// `Tj` (a string) or `TJ` (strings and shifts).
-    fn show(&mut self, o: &Obj, st: &State, tm: &mut Mat) {
-        let Some(font) = st.font.clone() else { return };
+    fn show(
+        &mut self,
+        o: &Obj,
+        st: &State,
+        tm: &mut Mat,
+        tick: &mut dyn FnMut() -> bool,
+    ) -> Result<(), PdfError> {
+        let Some(font) = st.font.clone() else {
+            return Ok(());
+        };
         let parts = match o {
             Obj::Arr(a) => a.as_slice(),
             o => core::slice::from_ref(o),
@@ -2386,11 +2467,11 @@ impl Run {
                     if font.two_byte {
                         for c in s.chunks_exact(2) {
                             let code = u32::from(c[0]) << 8 | u32::from(c[1]);
-                            self.glyph(code, &font, st, tm, &mut open);
+                            self.glyph(code, &font, st, tm, &mut open, tick)?;
                         }
                     } else {
                         for b in s {
-                            self.glyph(u32::from(*b), &font, st, tm, &mut open);
+                            self.glyph(u32::from(*b), &font, st, tm, &mut open, tick)?;
                         }
                     }
                 }
@@ -2398,12 +2479,21 @@ impl Run {
             }
         }
         self.close(open);
+        Ok(())
     }
 
-    fn glyph(&mut self, code: u32, font: &Font, st: &State, tm: &mut Mat, open: &mut Option<Frag>) {
+    fn glyph(
+        &mut self,
+        code: u32,
+        font: &Font,
+        st: &State,
+        tm: &mut Mat,
+        open: &mut Option<Frag>,
+        tick: &mut dyn FnMut() -> bool,
+    ) -> Result<(), PdfError> {
         if self.pool.len() >= MAX_PAGE_TEXT || self.frags.len() >= MAX_FRAGS {
             self.cut = true;
-            return;
+            return Ok(());
         }
         let m = Mat::shift(0.0, st.rise).then(tm).then(&st.ctm);
         // Where one unit along the text, one unit up and the origin go.
@@ -2425,12 +2515,16 @@ impl Run {
         let glyph_w = font.width(code) / 1000.0 * st.size;
         let end = x + glyph_w.abs() * along * st.stretch.abs();
         if !(x.is_finite() && y.is_finite() && end.is_finite() && size.is_finite()) {
-            return;
+            return Ok(());
         }
 
-        // Go on with the open piece, or start another one.
+        // Go on with the open piece, or start another one.  A table needs its
+        // pieces apart, and not what the page hides.
+        let table = self.art.is_some();
+        let reach = if table { 0.55 } else { 1.5 };
+        let hidden = table && !st.pen.shows(ox, oy + 0.1 * size);
         let fits = open.as_ref().is_some_and(|o| {
-            o.dir == dir && (o.y - y).abs() < 0.1 * size && (x - o.end).abs() < 1.5 * size
+            o.dir == dir && (o.y - y).abs() < 0.1 * size && (x - o.end).abs() < reach * size
         });
         if !fits {
             let done = open.take();
@@ -2448,14 +2542,36 @@ impl Run {
         if started && x - piece.end > WORD_GAP * size && !self.pool.ends_with(' ') {
             self.pool.push(' ');
         }
-        if !font.push(code, &mut self.pool) {
+        let before = self.pool.len();
+        if hidden {
+            // Only the place of the next letter counts.
+        } else if !font.push(code, &mut self.pool) {
             self.unmapped = self.unmapped.saturating_add(1);
         }
-        piece.end = end.max(piece.end);
+        if let Some(art) = self.art.as_mut().filter(|a| a.draws() && !st.unseen) {
+            // The cell of a letter: a quarter below the line, the rest above.
+            let new = &self.pool[before..];
+            let each = glyph_w * st.stretch / f64::from(small(new.chars().count().max(1)));
+            for (k, c) in (0u32..).zip(new.chars()) {
+                let x = f64::from(k) * each;
+                let cell = Mat([each, 0.0, 0.0, st.size, x, -0.25 * st.size]);
+                art.letter(c, &cell.then(&m), &st.pen, tick)?;
+            }
+        }
+        // Space around words is no part of them.
+        let blank = self.pool[before..].trim().is_empty();
+        if !(table && blank) {
+            piece.end = end.max(piece.end);
+        } else if piece.end <= piece.x {
+            // Nothing seen yet: the piece begins with the next letter.
+            self.pool.truncate(piece.text.0);
+            *open = None;
+        }
 
         let is_word_space = !font.two_byte && code == 32;
         let extra = st.char_gap + if is_word_space { st.word_gap } else { 0.0 };
         *tm = Mat::shift((glyph_w + extra) * st.stretch, 0.0).then(tm);
+        Ok(())
     }
 
     fn close(&mut self, piece: Option<Frag>) {

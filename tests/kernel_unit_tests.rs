@@ -10467,6 +10467,25 @@ mod net_policy_tests {
     }
 
     #[test]
+    fn an_entry_for_one_download_is_taken_back_alone() {
+        let p = NetPolicy::new();
+        for h in ["keep.example", "once.example"] {
+            p.add_allow_host(h).unwrap();
+        }
+        for c in ["10.0.0.0/8", "10.0.2.2/32"] {
+            p.add_allow_cidr(c).unwrap();
+        }
+        p.remove_allow_host("once.example");
+        p.remove_allow_host("");
+        p.remove_allow_cidr("10.0.2.2/32");
+        p.remove_allow_cidr("nonsense");
+        assert!(p.is_allowed("keep.example") && !p.is_allowed("once.example"));
+        assert!(p.is_allowed("10.0.2.2"));
+        p.remove_allow_cidr("10.0.0.0/8");
+        assert!(!p.is_allowed("10.0.2.2"));
+    }
+
+    #[test]
     fn invalid_cidr_rejected() {
         let p = NetPolicy::new();
         assert!(matches!(

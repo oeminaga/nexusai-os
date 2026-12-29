@@ -228,6 +228,33 @@ impl NetPolicy {
         })
     }
 
+    /// Take back one [`Self::add_allow_host`] (2026-12-28, `pdf_fetch.rs`: a
+    /// name allowed for one download).
+    pub fn remove_allow_host(&self, host: &str) {
+        self.with_hosts(|slots| {
+            for s in slots.iter_mut().filter(|s| s.matches(host.as_bytes())) {
+                *s = HostEntry::empty();
+            }
+        });
+    }
+
+    /// Take back one [`Self::add_allow_cidr`], written the same way.
+    pub fn remove_allow_cidr(&self, cidr: &str) {
+        let Some((ip, prefix)) = cidr.split_once('/') else {
+            return;
+        };
+        let (Some(network), Some(prefix)) = (parse_ipv4(ip), parse_u8_dec(prefix)) else {
+            return;
+        };
+        self.with_cidrs(|slots| {
+            for s in slots.iter_mut() {
+                if s.occupied && s.network == network && s.prefix == prefix {
+                    *s = CidrEntry::empty();
+                }
+            }
+        });
+    }
+
     /// Default-deny check.  `host_or_ip` is matched first against the exact
     /// hostname allow-list, then (if it parses as an IPv4 literal) against the
     /// CIDR allow-list.

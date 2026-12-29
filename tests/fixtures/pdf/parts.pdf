@@ -1,0 +1,54 @@
+%PDF-1.4
+1 0 obj
+<</Type/Catalog/Pages 2 0 R>>
+endobj
+2 0 obj
+<</Type/Pages/Kids[3 0 R]/Count 1>>
+endobj
+3 0 obj
+<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>
+endobj
+4 0 obj
+<</Length 774>>stream
+1 w
+100 700 m 400 700 l S
+100 680 m 400 680 l S
+100 660 m 400 660 l S
+100 660 m 100 700 l S
+250 660 m 250 700 l S
+400 660 m 400 700 l S
+BT /F1 10 Tf 100 712 Td (Table 1: Limits) Tj ET
+BT /F1 10 Tf 110 686 Td (Name) Tj ET
+BT /F1 10 Tf 260 686 Td (Value) Tj ET
+BT /F1 10 Tf 110 666 Td (VDD, core) Tj ET
+BT /F1 10 Tf 260 666 Td (0.75 V) Tj ET
+BT /F1 10 Tf 100 620 Td (Pin) Tj ET
+BT /F1 10 Tf 220 620 Td (Min) Tj ET
+BT /F1 10 Tf 340 620 Td (Max) Tj ET
+BT /F1 10 Tf 100 606 Td (A1) Tj ET
+BT /F1 10 Tf 220 606 Td (1.7) Tj ET
+BT /F1 10 Tf 340 606 Td (1.9) Tj ET
+BT /F1 10 Tf 100 592 Td (A2) Tj ET
+BT /F1 10 Tf 220 592 Td (3.0) Tj ET
+BT /F1 10 Tf 340 592 Td (3.6) Tj ET
+1 0 0 rg 100 400 60 60 re f 0 0 1 rg 160 400 60 60 re f 0 g
+BT /F1 10 Tf 100 385 Td (Figure 1: Two boxes) Tj ET
+
+endstream
+endobj
+5 0 obj
+<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 126/Widths[500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 500 ]>>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000054 00000 n 
+0000000105 00000 n 
+0000000217 00000 n 
+0000001039 00000 n 
+trailer
+<</Size 6/Root 1 0 R>>
+startxref
+1517
+%%EOF

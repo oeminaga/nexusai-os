@@ -2,11 +2,14 @@
 //! `micropython_port/pdf.py`.  They take the bytes of a file, never a path:
 //! the script reads the file with `open()`, so the capability, the file ACL
 //! and the gate on received patient data are asked there and only there.
+//! `nexusai_pdf_fetch` alone goes elsewhere: to an `https://` address on the
+//! outbound allow-list, with the capability `NetworkOut`.
 //!
 //! No Python object is made and no exception raised while Rust frames are on
 //! the stack.  A call leaves its result in [`LAST`]; the C side copies it and
 //! drops it.  The next call and the reset of the interpreter drop it too.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -22,66 +25,90 @@ const BAD_FILE: i32 = -1;
 const NO_MEMORY: i32 = -2;
 const INTERRUPT: i32 = -3;
 const ABORT: i32 = -4;
+const NO_FILE: i32 = -5;
 
 struct Last {
     /// Title of the file, or why a call failed.
     note: String,
     pages: Vec<Result<PageText, PdfError>>,
+    /// A picture, or a downloaded file.
+    data: Vec<u8>,
 }
 
-static LAST: Mutex<Last> = Mutex::new(Last {
-    note: String::new(),
-    pages: Vec::new(),
-});
+impl Last {
+    const NONE: Self = Self {
+        note: String::new(),
+        pages: Vec::new(),
+        data: Vec::new(),
+    };
+}
+
+static LAST: Mutex<Last> = Mutex::new(Last::NONE);
 
 fn addr<T>(v: &T) -> usize {
     core::ptr::from_ref(v) as usize
 }
 
-/// Run `f` on the file with a `tick` that does what the interpreter does
-/// between two bytecodes: Ctrl-C, the script's time budget, the services.
+/// Run `f` with a `tick` that does what the interpreter does between two
+/// bytecodes: Ctrl-C, the script's time budget, the services.
+fn with_tick(
+    stack_used: usize,
+    f: impl FnOnce(&mut dyn FnMut() -> bool, &mut Last) -> Result<i32, Fail>,
+) -> i32 {
+    nexusai_pdf_drop();
+    let mut last = Last::NONE;
+    let mut action = HookAction::Continue;
+    let top = 0u8;
+    let top = addr(&top);
+    let mut tick = || {
+        let here = 0u8;
+        let deeper = top.saturating_sub(addr(&here));
+        crate::kernel::fault::note_checkpoint(
+            crate::kernel::fault_policy::ProgressSource::LongOperation,
+            crate::arch::aarch64::counter_value(),
+        );
+        if action == HookAction::Continue {
+            action = crate::kernel::svc::vm_hook(stack_used.saturating_add(deeper));
+        }
+        action != HookAction::Continue
+    };
+    let result = f(&mut tick, &mut last);
+    let rc = match (action, result) {
+        (HookAction::Interrupt, _) => INTERRUPT,
+        (HookAction::Abort, _) => ABORT,
+        (HookAction::Continue, Ok(n)) => n,
+        (HookAction::Continue, Err(Fail::Pdf(PdfError::NoMemory))) => NO_MEMORY,
+        (HookAction::Continue, Err(Fail::Pdf(e))) => {
+            last.note = String::from(e.text());
+            BAD_FILE
+        }
+        (HookAction::Continue, Err(Fail::Net(why))) => {
+            last.note = why;
+            NO_FILE
+        }
+    };
+    if matches!(rc, INTERRUPT | ABORT) {
+        last.wipe();
+        last = Last::NONE;
+    }
+    *LAST.lock() = last;
+    rc
+}
+
+enum Fail {
+    Pdf(PdfError),
+    Net(String),
+}
+
 fn with_pdf(
     data: &[u8],
     stack_used: usize,
     f: impl FnOnce(&mut Pdf<'_>, &mut Last) -> Result<i32, PdfError>,
 ) -> i32 {
-    let mut last = Last {
-        note: String::new(),
-        pages: Vec::new(),
-    };
-    let mut action = HookAction::Continue;
-    let top = 0u8;
-    let top = addr(&top);
-    let result = {
-        let mut tick = || {
-            let here = 0u8;
-            let deeper = top.saturating_sub(addr(&here));
-            crate::kernel::fault::note_checkpoint(
-                crate::kernel::fault_policy::ProgressSource::LongOperation,
-                crate::arch::aarch64::counter_value(),
-            );
-            if action == HookAction::Continue {
-                action = crate::kernel::svc::vm_hook(stack_used.saturating_add(deeper));
-            }
-            action != HookAction::Continue
-        };
-        Pdf::open(data, &mut tick).and_then(|mut pdf| f(&mut pdf, &mut last))
-    };
-    let rc = match (action, result) {
-        (HookAction::Interrupt, _) => INTERRUPT,
-        (HookAction::Abort, _) => ABORT,
-        (HookAction::Continue, Ok(n)) => n,
-        (HookAction::Continue, Err(PdfError::NoMemory)) => NO_MEMORY,
-        (HookAction::Continue, Err(e)) => {
-            last.note = String::from(e.text());
-            BAD_FILE
-        }
-    };
-    if matches!(rc, INTERRUPT | ABORT) {
-        last.pages.clear();
-    }
-    *LAST.lock() = last;
-    rc
+    with_tick(stack_used, |tick, last| {
+        let mut pdf = Pdf::open(data, tick).map_err(Fail::Pdf)?;
+        f(&mut pdf, last).map_err(Fail::Pdf)
+    })
 }
 
 /// # Safety
@@ -188,26 +215,159 @@ pub unsafe extern "C" fn nexusai_pdf_page(
     rc
 }
 
-/// Drop the result, overwriting the text first: it may be patient data.
+/// Tables and figures of page `index` (from 0) as the note: records between
+/// U+001E, fields between U+001F.
+/// `T`, area (4), ruled, caption, columns, the cells row by row;
+/// `F`, area (4), caption, words;  `C` = the page draws more than was read.
+///
+/// # Safety
+/// As [`nexusai_pdf_info`].
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_pdf_parts(
+    data: *const u8,
+    len: usize,
+    index: u32,
+    stack_used: usize,
+) -> i32 {
+    // SAFETY: forwarded caller contract.
+    let data = unsafe { bytes(data, len) };
+    with_pdf(data, stack_used, |pdf, last| {
+        let parts = pdf.page_parts(index as usize)?;
+        let out = &mut last.note;
+        for t in &parts.tables {
+            record(out, "T", &t.area)?;
+            field(out, if t.ruled { "1" } else { "0" })?;
+            field(out, &t.caption)?;
+            field(out, &format!("{}", t.rows.first().map_or(0, Vec::len)))?;
+            for c in t.rows.iter().flatten() {
+                field(out, c)?;
+            }
+        }
+        for f in &parts.figures {
+            record(out, "F", &f.area)?;
+            field(out, &f.caption)?;
+            field(out, &f.words)?;
+        }
+        if parts.cut {
+            record(out, "C", &[])?;
+        }
+        Ok(0)
+    })
+}
+
+fn record(out: &mut String, kind: &str, area: &[f64]) -> Result<(), PdfError> {
+    out.try_reserve(80).map_err(|_| PdfError::NoMemory)?;
+    if !out.is_empty() {
+        out.push('\x1e');
+    }
+    out.push_str(kind);
+    for v in area {
+        field(out, &format!("{v:.1}"))?;
+    }
+    Ok(())
+}
+
+fn field(out: &mut String, s: &str) -> Result<(), PdfError> {
+    out.try_reserve(s.len() + 1)
+        .map_err(|_| PdfError::NoMemory)?;
+    out.push('\x1f');
+    out.extend(s.chars().filter(|c| *c == '\n' || !c.is_control()));
+    Ok(())
+}
+
+/// Figure `figure` of page `index`, or with -1 the whole page, as a picture:
+/// its bytes with [`nexusai_pdf_data`], the note is `jpg` or `png`.  `counts`
+/// = width, height, pieces that could not be drawn.
+///
+/// # Safety
+/// As [`nexusai_pdf_info`]; `counts` writable for 3 values.
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_pdf_picture(
+    data: *const u8,
+    len: usize,
+    index: u32,
+    figure: i32,
+    counts: *mut u32,
+    stack_used: usize,
+) -> i32 {
+    // SAFETY: forwarded caller contract.
+    let data = unsafe { bytes(data, len) };
+    let mut seen = [0u32; 3];
+    let rc = with_pdf(data, stack_used, |pdf, last| {
+        let (index, tools) = (index as usize, crate::kernel::pdf_cli::tools());
+        let p = if let Ok(k) = usize::try_from(figure) {
+            let parts = pdf.page_parts(index)?;
+            let f = parts.figures.get(k).ok_or(PdfError::NoSuchPage)?;
+            pdf.figure(index, f, tools)?
+        } else {
+            pdf.page_picture(index, tools)?
+        };
+        let side = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+        seen = [side(p.w), side(p.h), p.missing];
+        last.note = String::from(p.kind);
+        last.data = p.data;
+        Ok(0)
+    });
+    // SAFETY: caller contract.
+    unsafe { core::ptr::copy_nonoverlapping(seen.as_ptr(), counts, 3) };
+    rc
+}
+
+/// Download the PDF file at an `https://` address; the bytes are then with
+/// [`nexusai_pdf_data`].
+///
+/// # Safety
+/// `url` valid for `len` bytes and unchanged during the call.
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_pdf_fetch(url: *const u8, len: usize, stack_used: usize) -> i32 {
+    use crate::kernel::sandbox::{check_or_audit, Capability};
+    // SAFETY: forwarded caller contract.
+    let url = core::str::from_utf8(unsafe { bytes(url, len) }).unwrap_or("");
+    with_tick(stack_used, |tick, last| {
+        if !check_or_audit(Capability::NetworkOut, "ffi_pdf_fetch") {
+            return Err(Fail::Net(
+                "this script has no right to use the network".into(),
+            ));
+        }
+        // An address can carry what an app was just told about a patient.
+        if crate::kernel::llm_engine::records_held() {
+            return Err(Fail::Net("not while patient records are held".into()));
+        }
+        last.data = crate::kernel::pdf_fetch::fetch(url, false, tick).map_err(Fail::Net)?;
+        Ok(0)
+    })
+}
+
+/// The bytes of the last picture or download.  Valid until the next call.
+///
+/// # Safety
+/// `len` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_pdf_data(len: *mut usize) -> *const u8 {
+    let last = LAST.lock();
+    // SAFETY: caller contract.
+    unsafe { *len = last.data.len() };
+    last.data.as_ptr()
+}
+
+/// Drop the result, overwriting it first: it may be patient data.
 #[no_mangle]
 pub extern "C" fn nexusai_pdf_drop() {
-    let mut last = LAST.lock();
-    let old = core::mem::replace(
-        &mut *last,
-        Last {
-            note: String::new(),
-            pages: Vec::new(),
-        },
-    );
-    drop(last);
-    wipe(old.note);
-    for p in old.pages.into_iter().flatten() {
-        wipe(p.text);
+    let mut old = core::mem::replace(&mut *LAST.lock(), Last::NONE);
+    old.wipe();
+}
+
+impl Last {
+    fn wipe(&mut self) {
+        wipe(core::mem::take(&mut self.note).into_bytes());
+        for p in core::mem::take(&mut self.pages).into_iter().flatten() {
+            wipe(p.text.into_bytes());
+        }
+        wipe(core::mem::take(&mut self.data));
     }
 }
 
-fn wipe(s: String) {
-    let mut b = s.into_bytes();
+fn wipe(mut b: Vec<u8>) {
     b.fill(0);
     // The compiler must not drop the stores as dead.
     core::hint::black_box(&b);

@@ -3,10 +3,24 @@
 `/var/pdf/Demo Sheet.pdf` is tests/fixtures/pdf/modern.pdf.  With
 `make test-pdf PDF_FILE=<file>` a real document is there as `real.pdf`; the
 RK3588 brief datasheet is recognised and checked by its words.
-"""
-import os
 
-from harness import QemuConsole, qemu_virt_argv
+`/var/pdf/parts.pdf` has two tables and a figure.  The same file is served by a
+host `openssl s_server` (OpenSSL >= 3.5: the device asks for post-quantum TLS)
+for the address leg: refused without trust, opened with a pin, and closed again
+for scripts, because an address typed by a person counts for that one line.
+"""
+import binascii
+import hashlib
+import os
+import pathlib
+import re
+import struct
+import subprocess
+import tempfile
+import time
+import zlib
+
+from harness import QemuConsole, free_tcp_port, qemu_virt_argv
 
 DEMO = "/var/pdf/Demo Sheet.pdf"
 
@@ -33,14 +47,108 @@ def python(con):
     need(con.run("python -c import pdf; print(6 * 7)"), "42")
 
 
+def png(data):
+    """Width and height; the picture data must be whole."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", data[:8]
+    at, z = 8, b""
+    while at < len(data):
+        n, kind = struct.unpack(">I4s", data[at:at + 8])
+        body = data[at + 8:at + 8 + n]
+        assert zlib.crc32(kind + body) == struct.unpack(">I", data[at + 8 + n:at + 12 + n])[0], kind
+        if kind == b"IHDR":
+            w, h = struct.unpack(">II", body[:8])
+        z += body if kind == b"IDAT" else b""
+        at += n + 12
+    assert len(zlib.decompress(z)) == h * (w * 3 + 1)
+    return w, h
+
+
+def parts(con):
+    """Tables and figures, console and module."""
+    f = "/var/pdf/parts.pdf"
+    need(con.run(f"pdf tables {f}"), "page 1 table 1: 2 rows, 2 columns. Table 1: Limits", "  VDD, core | 0.75 V",
+         "columns are a guess", "  A2 | 3.0 | 3.6")
+    need(con.run(f"pdf tables {f} to /var/pdf/my tables.csv"), "2 table(s) written")
+    need(con.run("cat /var/pdf/my tables.csv"), 'Name,Value', '"VDD, core",0.75 V', "A1,1.7,1.9")
+    need(con.run(f"pdf figures {f}"), "page 1 figure 1: 42 x 21 mm. Figure 1: Two boxes")
+    need(con.run(f"pdf figures {f} 1 to /var/pdf/figs"), "/var/pdf/figs/p1-1.png: ", "1 of 1 figure(s) written")
+    need(con.run("ls /var/pdf/figs"), "p1-1.png")
+    need(con.run(f"pdf figures {f} to /system"), "denied by write policy")
+    need(con.run("pdf tables /var/pdf/Demo Sheet.pdf 2"), "no table found")
+    out = con.run("python run /sandbox/parts.py", timeout=240)
+    need(out, "A True Table 1: Limits [['Name', 'Value'], ['VDD, core', '0.75 V']] [100, 660, 400, 700]",
+         "G False [['Pin', 'Min', 'Max'], ['A1', '1.7', '1.9'], ['A2', '3.0', '3.6']]",
+         "F <pdf figure 1 of page 1> Figure 1: Two boxes png ", " 0 True", "P png 1224 1584")
+    assert out.count("\nE ") == 2, out
+    m = re.search(r"PNG ([0-9a-f]+)", out)
+    w, h = png(binascii.unhexlify(m.group(1)))
+    assert 1.9 < w / h < 2.1, (w, h)
+
+
+def serve(tmp):
+    """-> (server process, port, sha256 of its certificate)"""
+    body = pathlib.Path("tests/fixtures/pdf/parts.pdf").read_bytes()
+    head = b"HTTP/1.0 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+    (tmp / "a.pdf").write_bytes(head % (b"200 OK", len(body)) + body)
+    (tmp / "web").write_bytes(head % (b"200 OK", 6) + b"<html>")
+    (tmp / "moved").write_bytes(b"HTTP/1.0 302 Found\r\nLocation: /a.pdf\r\nContent-Length: 0\r\n\r\n")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-keyout", "k.pem", "-out", "c.pem",
+                    "-subj", "/CN=10.0.2.2", "-days", "2"], check=True, capture_output=True, cwd=tmp)
+    der = subprocess.run(["openssl", "x509", "-in", "c.pem", "-outform", "DER"], check=True, capture_output=True,
+                         cwd=tmp).stdout
+    port = free_tcp_port()
+    server = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-tls1_3", "-cert", "c.pem",
+                               "-key", "k.pem", "-groups", "X25519MLKEM768", "-HTTP"], cwd=tmp,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    assert server.poll() is None, "openssl s_server ended"
+    return server, port, hashlib.sha256(der).hexdigest()
+
+
+def address(con, port, pin):
+    base = f"https://10.0.2.2:{port}"
+    con.wait_transcript(r"dhcp lease acquired|ip=10\.0\.2\.15", timeout=180)
+    need(con.run(f"pdf info {base}/a.pdf", timeout=120), "pdf: no secure connection", "server-pin add")
+    con.run(f"server-pin add 10.0.2.2 {pin}", expect=r"server-pin: (added|.*already exists)")
+    need(con.run(f"pdf tables {base}/a.pdf", timeout=120), "VDD, core | 0.75 V")
+    need(con.run(f"pdf fetch {base}/a.pdf /var/pdf/got.pdf", timeout=120), "bytes written to /var/pdf/got.pdf")
+    need(con.run("pdf text /var/pdf/got.pdf"), "Two boxes")
+    need(con.run(f"pdf fetch {base}/web /var/pdf/web.pdf", timeout=120), "something else than a PDF file")
+    need(con.run("pdf info /var/pdf/web.pdf"), "file not found")
+    need(con.run(f"pdf info {base}/moved", timeout=120), "answered 302")
+    need(con.run("pdf info http://10.0.2.2/a.pdf"), "only https://")
+    con.run(f"write /var/pdf/url {base}/a.pdf")
+    # Nothing typed above opened the server for a script, nor for the agent.
+    refused = "this server is not on the outbound allow-list"
+    out = con.run("python run /sandbox/url.py", timeout=120)
+    assert out.count("U OSError " + refused) == 2, out
+    need(out, "U OSError only https://")
+    need(con.run(f"fault as-agent pdf info {base}/a.pdf"), refused)
+    # A server the operator put on the list is open to a script.
+    con.run(f"net http3 probe 10.0.2.2:{port}", timeout=120)
+    need(con.run("python run /sandbox/url.py", timeout=120), "U 1 ['VDD, core', '0.75 V']")
+
+
 def run(kernel, log, cpu_args):
     disk = os.environ["NEXUSAI_PDF_TEST_DISK"]
     argv = qemu_virt_argv(
         kernel,
         cpu_args=cpu_args,
         mem="2048M",
-        extra=["-drive", f"file={disk},if=none,format=raw,id=hd0", "-device", "virtio-blk-pci,drive=hd0", "-device", "virtio-gpu-pci"],
+        extra=["-drive", f"file={disk},if=none,format=raw,id=hd0", "-device", "virtio-blk-pci,drive=hd0", "-device", "virtio-gpu-pci",
+               "-device", "virtio-net-pci,netdev=net0", "-netdev", "user,id=net0"],
     )
+    tmp = tempfile.TemporaryDirectory(prefix="test-pdf-")
+    server, port, pin = serve(pathlib.Path(tmp.name))
+    try:
+        walk(argv, log, port, pin)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+        tmp.cleanup()
+
+
+def walk(argv, log, port, pin):
     with QemuConsole(argv, log) as con:
         con.boot(timeout=300)
         need(con.run(f"pdf info {DEMO}"), "title: Demo datasheet", "pages: 2", "page 2: 1 characters, 1 picture(s)")
@@ -62,10 +170,13 @@ def run(kernel, log, cpu_args):
         need(con.run(f"pdf index {DEMO}"), "chunk(s) indexed")
         need(con.run("rag query Quad Core Clock GHz"), "Demo Sheet.pdf#p1")
         python(con)
+        parts(con)
+        address(con, port, pin)
         if os.environ.get("NEXUSAI_PDF_TEST_REAL"):
             out = con.run("pdf text /var/pdf/real.pdf", timeout=120)
             need(out, "--- page 1 of ")
             if "Rockchip" in out:
                 need(out, "High Performance NPU", "PCIe3.0 (2x2,1x4,4x1)", "RK806-1", "words in pictures")
             print(out[:1500])
+            print(con.run("pdf figures /var/pdf/real.pdf to /var/pdf/real", timeout=240))
     print("test-pdf: PASS")

@@ -8297,7 +8297,7 @@ fn console_read_permitted(uart: &mut drivers::uart::Uart, verb: &[u8], path: &st
 /// only ACL denials, so a successful `write`/`rm`/upload left no row and
 /// the handbook's "all mutators audit" claim was false for file I/O.
 /// `delete` selects `DataDelete`; everything else is `DataWrite`.
-fn audit_fs_mutation(verb: &[u8], path: &str, delete: bool) {
+pub(crate) fn audit_fs_mutation(verb: &[u8], path: &str, delete: bool) {
     crate::kernel::audit::audit_log(
         0,
         if delete {
@@ -49908,7 +49908,7 @@ fn handle_handbook_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
 /// `kernel::pdf_cli`.  `index` stores text a model may be given later, so its
 /// line is judged like one of `rag`.
 fn handle_pdf_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
-    use kernel::pdf_cli::{self, Verb};
+    use kernel::pdf_cli::{self, Source, Verb};
     let req = match pdf_cli::parse(args) {
         Ok(r) => r,
         Err(why) => {
@@ -49917,37 +49917,48 @@ fn handle_pdf_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
             return;
         }
     };
-    if req.verb == Verb::Index && keep_from_models(args, uart) {
+    // An address goes to a server as it is typed.
+    let leaves = req.verb == Verb::Index || pdf_cli::is_url(req.file);
+    if leaves && keep_from_models(args, uart) {
         return;
     }
     let mut path_buf = [0u8; CLI_PATH_MAX];
-    let Ok(path) = resolve_cli_path(state, req.file, &mut path_buf) else {
-        mark_command_failed();
-        uart.write_line("pdf: invalid path");
-        return;
+    let from = if pdf_cli::is_url(req.file) {
+        // Only an address a person typed opens a server that is not on the
+        // allow-list yet: no script, no agent, no step of a plan.
+        let person = own_request(state)
+            && kernel::sandbox::capability::current_script()
+                == kernel::sandbox::capability::NO_SCRIPT;
+        Source::Url(core::str::from_utf8(req.file).unwrap_or(""), person)
+    } else {
+        let Ok(path) = resolve_cli_path(state, req.file, &mut path_buf) else {
+            mark_command_failed();
+            uart.write_line("pdf: invalid path");
+            return;
+        };
+        if !console_read_permitted(uart, b"pdf", path) {
+            mark_command_failed();
+            return;
+        }
+        Source::Path(path)
     };
-    if !console_read_permitted(uart, b"pdf", path) {
-        mark_command_failed();
-        return;
-    }
     let mut out_buf = [0u8; CLI_PATH_MAX];
     let mut out = None;
-    if req.verb == Verb::Save {
+    if !req.out.is_empty() {
         let Ok(p) = resolve_cli_path(state, req.out, &mut out_buf) else {
             mark_command_failed();
             uart.write_line("pdf: invalid output path");
             return;
         };
+        // Figures go into this folder; each file is asked for again.
         if !console_write_permitted(uart, b"pdf", p) {
             mark_command_failed();
             return;
         }
         out = Some(p);
     }
-    if !pdf_cli::run(&req, path, out, uart) {
+    if !pdf_cli::run(&req, from, out, uart) {
         mark_command_failed();
-    } else if let Some(p) = out {
-        audit_fs_mutation(b"pdf", p, false);
     }
 }
 
@@ -75257,7 +75268,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "calc", " calc <expression> (integer arithmetic)");
     write_help_family(uart, "weather", " weather [<location>|help]");
     write_help_family(uart, "barcode", " barcode <qr|code128|ean13|upca|datamatrix> <text> — show on the display (any key closes) + serial preview");
-    write_help_family(uart, "pdf", " pdf info|text <file.pdf> [page|a-b] [layout] | pdf save <file.pdf> <out.txt> [pages] [layout] | pdf index <file.pdf> [pages] — text of a PDF (no OCR of pictures)");
+    write_help_family(uart, "pdf", " pdf info|text <file.pdf|https://..> [page|a-b] [layout] | pdf tables <file> [pages] [to <out.csv>] | pdf figures <file> [pages] [to <folder>] | pdf save <file> <out.txt> [pages] [layout] | pdf index <file> [pages] | pdf fetch <https://..> <out.pdf> — text, tables and figures of a PDF (no OCR of pictures)");
     write_help_family(uart, "font", " font list | info <family> | sample <family> | install <path.nxf> | remove <family> | default <family|builtin> — GUI font library (packs from tools/font_to_pack.py)");
     #[cfg(feature = "cert-bundle")]
     write_help_family(

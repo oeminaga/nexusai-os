@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Write modern.pdf (Python standard library only).
+"""Write modern.pdf and parts.pdf (Python standard library only).
 
-The same structure as a datasheet exported by a word processor: compressed
+parts.pdf has a table with lines, one without, and a figure.  modern.pdf has the same structure as a datasheet exported by a word processor: compressed
 cross-reference stream (PNG predictor), objects in an object stream, a
 WinAnsi font with kerned TJ strings, a two-byte font with /ToUnicode, a page
 whose words are a picture.  Written by hand so that no third-party document is
@@ -75,3 +75,38 @@ out += b"16 0 obj\r\n" + stream(
     b"/Type/XRef/W[1 4 2]/Index[0 17]/Size 17/Root 1 0 R/Info 14 0 R/DecodeParms<</Columns 7/Predictor 12>>", table)
 out += b"\r\nendobj\r\nstartxref\r\n%d\r\n%%%%EOF\r\n" % at
 pathlib.Path(__file__).with_name("modern.pdf").write_bytes(out)
+
+
+# parts.pdf: written the old way, nothing compressed.
+def say(x, y, words):
+    return b"BT /F1 10 Tf %d %d Td (%s) Tj ET\n" % (x, y, words)
+
+
+page = b"1 w\n"
+for y in (700, 680, 660):
+    page += b"100 %d m 400 %d l S\n" % (y, y)
+for x in (100, 250, 400):
+    page += b"%d 660 m %d 700 l S\n" % (x, x)
+page += say(100, 712, b"Table 1: Limits")
+for x, y, words in ((110, 686, b"Name"), (260, 686, b"Value"), (110, 666, b"VDD, core"), (260, 666, b"0.75 V")):
+    page += say(x, y, words)
+for y, row in ((620, (b"Pin", b"Min", b"Max")), (606, (b"A1", b"1.7", b"1.9")), (592, (b"A2", b"3.0", b"3.6"))):
+    for x, words in zip((100, 220, 340), row):
+        page += say(x, y, words)
+page += b"1 0 0 rg 100 400 60 60 re f 0 0 1 rg 160 400 60 60 re f 0 g\n"
+page += say(100, 385, b"Figure 1: Two boxes")
+objects = [
+    b"<</Type/Catalog/Pages 2 0 R>>",
+    b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+    b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+    b"<</Length %d>>stream\n%s\nendstream" % (len(page), page),
+    b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/FirstChar 32/LastChar 126/Widths[%s]>>" % (b"500 " * 95),
+]
+out = bytearray(b"%PDF-1.4\n")
+table = b"0000000000 65535 f \n"
+for i, o in enumerate(objects, 1):
+    table += b"%010d 00000 n \n" % len(out)
+    out += b"%d 0 obj\n%s\nendobj\n" % (i, o)
+at = len(out)
+out += b"xref\n0 6\n%strailer\n<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (table, at)
+pathlib.Path(__file__).with_name("parts.pdf").write_bytes(out)
