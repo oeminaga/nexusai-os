@@ -3915,6 +3915,7 @@ const WIFI_SUBCOMMANDS: &[&[u8]] = &[
     b"configure",
     b"enterprise",
     b"disconnect",
+    b"forget",
     // 2026-12-21: the troubleshooting verbs were missing here, so the
     // corrector turned `wifi phy` into `wifi hw` (board paste).
     b"survey",
