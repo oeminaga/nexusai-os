@@ -1811,8 +1811,9 @@ fn read_image_attrs(
 }
 
 /// A baseline JPEG decoder: the stream in, `(RGB888 pixels, width,
-/// height)` out, `None` when it does not decode.  Passed in so this leaf
-/// stays free of the kernel's decoder (`kernel::jpeg::decode`).
+/// height)` out, `None` when it does not decode whole.  Passed in so this
+/// leaf stays free of the kernel's decoder (`kernel::jpeg::decode_whole`,
+/// never `decode`, which gives a partly black picture for a cut stream).
 pub type JpegDecoder<'a> = &'a dyn Fn(&[u8]) -> Option<(Vec<u8>, usize, usize)>;
 
 /// Cap on the JPEG stream of one frame (the fragments joined).

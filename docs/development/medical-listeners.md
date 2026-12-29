@@ -822,10 +822,12 @@ Implicit VR Little Endian, else Explicit VR Little Endian, else JPEG
 Baseline (Process 1), in that order of preference. C-ECHO and C-FIND stay
 Implicit VR. Stored Explicit VR and JPEG Baseline objects answer C-FIND
 like the others. `dicom.load_image` decodes 8-bit JPEG Baseline
-(MONOCHROME1/2, YBR_FULL, YBR_FULL_422; one frame, no restart markers);
-a stream that does not decode is refusal `DC12`. Explicit VR storage and
-query are QEMU-tested; the JPEG path is host-tested with a stand-in
-decoder and has not been run with a real JPEG object on the device.
+(MONOCHROME1/2, YBR_FULL, YBR_FULL_422; one frame);
+a stream that does not decode, or ends before the last pixel, is refusal
+`DC12` (since 2026-12-29; before, a cut picture came out partly black). Explicit VR storage and
+query are QEMU-tested; the JPEG path is host-tested with the
+kernel's own decoder and has not been run with a real JPEG object on the
+device.
 
 Since 2026-12-13 storage also accepts lossless JPEG (Process 14,
 `1.2.840.10008.1.2.4.57`, and its first-order form `.70`) and RLE

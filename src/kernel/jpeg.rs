@@ -36,7 +36,8 @@ pub fn decode(data: &[u8]) -> Result<(Vec<u8>, usize, usize), JpegError> {
 }
 
 /// As [`decode`], but an image whose data ends early or is damaged is an
-/// error, not a picture that is black from there on (2026-12-28, for PDFs).
+/// error, not a picture that is black from there on (2026-12-28, for PDFs
+/// and DICOM objects).
 /// More than `most` pixels are refused before any of them is decoded.
 pub fn decode_whole(data: &[u8], most: usize) -> Result<(Vec<u8>, usize, usize), JpegError> {
     let (pixels, w, h, whole) = Decoder::new(data)?.decode_marked(most)?;

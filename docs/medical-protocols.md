@@ -1188,7 +1188,7 @@ Everything else is refused with a stable code:
 | DC09 | Pixel data is missing, encapsulated, or not exactly rows x columns x samples x bytes long. |
 | DC10 | Allocation failed. |
 | DC11 | More than 4096 elements before pixel data. |
-| DC12 | The compressed frame (JPEG Baseline, lossless JPEG or RLE) did not decode, or its size is not Rows x Columns. |
+| DC12 | The compressed frame (JPEG Baseline, lossless JPEG or RLE) did not decode, is cut short, or its size is not Rows x Columns. |
 
 The walker is bounded: at most 4096 elements and sequence depth 8.
 

@@ -13,6 +13,9 @@ extern crate alloc;
 mod dicom;
 #[path = "../src/kernel/dicom_file.rs"]
 mod dicom_file;
+#[allow(dead_code)]
+#[path = "../src/kernel/jpeg.rs"]
+mod jpeg;
 
 use dicom_file::*;
 
@@ -1714,6 +1717,32 @@ fn decodes_jpeg_baseline_through_the_callers_decoder() {
     assert_eq!((img.channels, img.pixels.len()), (3, 18));
 }
 
+/// The kernel's own decoder on a real 48x48 JPEG: whole or refused, never a
+/// picture that is black where the data ended (2026-12-29).
+#[test]
+fn a_cut_jpeg_is_refused() {
+    const WHOLE: &[u8] = include_bytes!("fixtures/pdf/restart.jpg");
+    let dec = |s: &[u8]| jpeg::decode_whole(s, 1 << 24).ok();
+    let mut i = mono8(&[], 48, 48);
+    i.samples = 3;
+    i.photometric = b"YBR_FULL_422";
+    let read = |s: &[u8]| {
+        let file = xpart10(TS_JPEG_BASELINE, &i, &encapsulated(&[s]));
+        decode_image_with(&file, Some(&dec))
+    };
+    let img = read(WHOLE).unwrap();
+    assert_eq!((img.width, img.height, img.pixels.len()), (48, 48, 6912));
+
+    let scan = WHOLE.windows(2).position(|b| b == [0xff, 0xda]).unwrap();
+    for end in (scan + 14..WHOLE.len() - 24).step_by(6) {
+        let mut cut = WHOLE[..end].to_vec();
+        assert_eq!(read(&cut).unwrap_err().code(), "DC12", "cut at {end}");
+        // Also when somebody closed the cut stream properly.
+        cut.extend([0xff, 0xd9]);
+        assert_eq!(read(&cut).unwrap_err().code(), "DC12", "closed at {end}");
+    }
+}
+
 #[test]
 fn jpeg_baseline_refusals() {
     let frags: [&[u8]; 1] = [b"\xFF\xD8x\xFF\xD9"];
@@ -1988,4 +2017,36 @@ fn the_last_sixteenth_of_the_data_area_is_never_given_to_a_sender() {
     assert!(!room(1, usize::MAX));
     assert!(!room(usize::MAX, 0));
     assert!(!store_has_room(1, true, (0, 0, 0, 0)));
+}
+
+/// The same for the formats this leaf decodes: the file is intact, only the
+/// picture data inside it ends early.
+#[test]
+fn a_cut_lossless_or_rle_frame_is_refused() {
+    for (name, file) in [
+        ("rle 8", fixture!("gray8.rle.dcm")),
+        ("rle 16", fixture!("gray16.rle.dcm")),
+        ("rle rgb", fixture!("rgb8.rle.dcm")),
+        ("jll 8", fixture!("gray8.jll.dcm")),
+        ("sv1 16", fixture!("gray16.jsv1.dcm")),
+        ("jll rgb", fixture!("rgb8.jll.dcm")),
+    ] {
+        let item = [0xfe, 0xff, 0x00, 0xe0];
+        let at = file.windows(4).rposition(|b| b == item).unwrap();
+        let len = u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()) as usize;
+        let (head, data) = (&file[..at], &file[at + 8..at + 8 + len]);
+        let rest = &file[at + 8 + len..];
+        let with = |d: &[u8]| {
+            let size = (d.len() as u32).to_le_bytes();
+            decode_image(&[head, &item[..], &size[..], d, rest].concat())
+        };
+        assert!(with(data).is_ok(), "{name}");
+        for cut in [16, 40, len / 4 & !1, len / 2 & !1] {
+            let got = with(&data[..len - cut]);
+            assert_eq!(got.unwrap_err().code(), "DC12", "{name} less {cut}");
+            let mut closed = data[..len - cut].to_vec();
+            closed.extend([0xff, 0xd9]);
+            assert!(with(&closed).is_err(), "{name} less {cut}, closed");
+        }
+    }
 }

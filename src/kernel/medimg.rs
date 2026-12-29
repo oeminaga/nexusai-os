@@ -790,8 +790,14 @@ impl DicomImage {
         user_id: u32,
     ) -> Result<Self, ImageError> {
         use crate::kernel::dicom_file::{self, DecodeError, Key};
-        // JPEG Baseline objects go through the kernel's baseline decoder.
-        let jpeg = |stream: &[u8]| crate::kernel::jpeg::decode(stream).ok();
+        // JPEG Baseline objects go through the kernel's baseline decoder.  A
+        // stream that ends early or is damaged is refused (DC12): a medical
+        // picture that is partly black must not pass as the whole one
+        // (owner, 2026-12-29).
+        let jpeg = |stream: &[u8]| {
+            let most = usize::from(dicom_file::MAX_IMAGE_DIM).pow(2);
+            crate::kernel::jpeg::decode_whole(stream, most).ok()
+        };
         let img = dicom_file::decode_image_with(data, Some(&jpeg)).map_err(|e| match e {
             DecodeError::OutOfMemory => ImageError::OutOfMemory,
             _ => ImageError::InvalidDicomFormat,

@@ -1490,7 +1490,9 @@ Current release state: **release gate open**. See
     DICOM storage also takes Explicit VR LE and JPEG Baseline
     (`dicom_file::Encoding`, `scan_keys_enc`, `decode_image_with` + a
     caller-supplied JPEG decoder, refusal `DC12`; FIND/ECHO stay Implicit
-    VR); the JPEG decode path has only a stand-in-decoder host test.
+    VR); a cut or damaged JPEG is refused
+    (`jpeg::decode_whole`, never `decode`; owner, 2026-12-29), host-tested with
+    the real decoder, never with a modality's file.
     Closing listed gaps (2026-12-13, HOST-TESTED ONLY, not in the QEMU
     e2e, board-untested): FHIR search paging (`_offset`, Bundle `link`
     self/next/previous rebuilt from the PARSED parameters, never the
