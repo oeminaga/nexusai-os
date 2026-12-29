@@ -1,4 +1,6 @@
-"""test-pdf: the `pdf` console verb on a staged disk (2026-12-28).
+"""test-pdf: the `pdf` and `doc` console verbs on a staged disk (2026-12-28).
+
+The files for `doc` are tests/fixtures/doc/demo.*; the scripts beside them.
 
 `/var/pdf/Demo Sheet.pdf` is tests/fixtures/pdf/modern.pdf.  With
 `make test-pdf PDF_FILE=<file>` a real document is there as `real.pdf`; the
@@ -85,12 +87,53 @@ def parts(con):
     assert 1.9 < w / h < 2.1, (w, h)
 
 
+def documents(con):
+    """`doc`: HTML, Word and PowerPoint; the verb shares its plumbing with `pdf`."""
+    word, talk, page = "/var/pdf/Pump report.docx", "/var/pdf/demo.pptx", "/var/pdf/demo.html"
+    need(con.run(f"doc info {word}"), "kind: docx", "title: Pump report", "1 table(s), 1 picture(s)")
+    out = con.run(f"doc text {word}")
+    need(out, "Pump report & plan", "- first", "HR | 50 | 120", "[2] Checked by hand.", "1 chart(s)")
+    for w in ("deleted", "moved away", "secret", "never"):
+        assert w not in out, out
+    need(con.run(f"doc tables {word} to /var/pdf/limits.csv"), "1 table(s) written")
+    need(con.run("cat /var/pdf/limits.csv"), "HR,50,120")
+    need(con.run(f"doc pictures {word} to /var/pdf/pics"), "picture 1: png, ", "1 of 1 picture(s) written")
+    need(con.run("ls /var/pdf/pics"), "p1.png")
+    need(con.run(f"doc info {talk}"), "slides: 2", "Pump training", "Steps")
+    out = con.run(f"doc text {talk} 1")
+    need(out, "--- slide 1 of 2 ---", "Notes: Speak slowly.")
+    assert "slide 2 of" not in out, out
+    need(con.run(f"doc text {talk} 2"), "--- slide 2 of 2 (hidden) ---", "Run | 5 min")
+    need(con.run(f"doc text {talk} 3"), "the file has 2 slide(s)")
+    out = con.run(f"doc text {page}")
+    need(out, "Pump list", "Signal | Limits", "3. three")
+    assert "nor this" not in out and "document.write" not in out, out
+    need(con.run(f"doc tables {page} to /var/pdf/page.csv"), "1 table(s) written")
+    need(con.run("cat /var/pdf/page.csv"), "'=40+1")
+    need(con.run(f"doc pictures {page}"), "only links to its pictures")
+    need(con.run(f"doc save {talk} /var/pdf/talk.txt"), "written to /var/pdf/talk.txt")
+    need(con.run("cat /var/pdf/talk.txt"), "--- slide 1 of 2 ---", "the valve")
+    need(con.run(f"doc save {talk} /system/x.txt"), "denied by write policy")
+    need(con.run(f"doc save {talk} /var/pdf/x.docx"), "may not end like")
+    need(con.run(f"doc index {talk}"), "2 slide(s)", "chunk(s) indexed")
+    need(con.run("rag query Speak slowly training"), "demo.pptx#s1")
+    need(con.run(f"doc text {DEMO}"), "this is a PDF file: use pdf")
+    need(con.run("doc text /var/pdf/bad.pdf"), "doc: not an HTML, Word")
+    need(con.run("doc"), "doc: usage")
+    need(con.run("python run /sandbox/doc_read.py", timeout=120),
+         "W docx Pump report 1 ['HR', '50', '120'] [('png', True)]", "S 2 Pump training False True 1",
+         "H html Pump & valve page Table 1: Limits [] True", "E1 ValueError not an HTML", "E2 IndexError", "E3 OSError",
+         "E4 ValueError this is a PDF", "E5 OSError", "end")
+
+
 def serve(tmp):
     """-> (server process, port, sha256 of its certificate)"""
     body = pathlib.Path("tests/fixtures/pdf/parts.pdf").read_bytes()
     head = b"HTTP/1.0 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
     (tmp / "a.pdf").write_bytes(head % (b"200 OK", len(body)) + body)
     (tmp / "web").write_bytes(head % (b"200 OK", 6) + b"<html>")
+    page = pathlib.Path("tests/fixtures/doc/demo.html").read_bytes()
+    (tmp / "page").write_bytes(head % (b"200 OK", len(page)) + page)
     (tmp / "moved").write_bytes(b"HTTP/1.0 302 Found\r\nLocation: /a.pdf\r\nContent-Length: 0\r\n\r\n")
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-keyout", "k.pem", "-out", "c.pem",
                     "-subj", "/CN=10.0.2.2", "-days", "2"], check=True, capture_output=True, cwd=tmp)
@@ -115,6 +158,9 @@ def address(con, port, pin):
     need(con.run("pdf text /var/pdf/got.pdf"), "Two boxes")
     need(con.run(f"pdf fetch {base}/web /var/pdf/web.pdf", timeout=120), "something else than a PDF file")
     need(con.run("pdf info /var/pdf/web.pdf"), "file not found")
+    need(con.run(f"doc text {base}/page", timeout=120), "HR | 50 | 120")
+    need(con.run(f"doc fetch {base}/page /var/pdf/got.html", timeout=120), "bytes written to /var/pdf/got.html")
+    need(con.run(f"doc fetch {base}/a.pdf /var/pdf/no.html", timeout=120), "something else than HTML")
     need(con.run(f"pdf info {base}/moved", timeout=120), "answered 302")
     need(con.run("pdf info http://10.0.2.2/a.pdf"), "only https://")
     con.run(f"write /var/pdf/url {base}/a.pdf")
@@ -124,6 +170,7 @@ def address(con, port, pin):
     assert out.count("U OSError " + refused) == 2, out
     need(out, "U OSError only https://")
     need(con.run(f"fault as-agent pdf info {base}/a.pdf"), refused)
+    need(con.run(f"fault as-agent doc text {base}/page"), refused)
     # A server the operator put on the list is open to a script.
     con.run(f"net http3 probe 10.0.2.2:{port}", timeout=120)
     need(con.run("python run /sandbox/url.py", timeout=120), "U 1 ['VDD, core', '0.75 V']")
@@ -171,6 +218,7 @@ def walk(argv, log, port, pin):
         need(con.run("rag query Quad Core Clock GHz"), "Demo Sheet.pdf#p1")
         python(con)
         parts(con)
+        documents(con)
         address(con, port, pin)
         if os.environ.get("NEXUSAI_PDF_TEST_REAL"):
             out = con.run("pdf text /var/pdf/real.pdf", timeout=120)

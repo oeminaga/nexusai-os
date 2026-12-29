@@ -15,6 +15,8 @@ use alloc::vec::Vec;
 
 use spin::Mutex;
 
+use crate::kernel::doc_text::DocError;
+use crate::kernel::pdf_cli::Family;
 use crate::kernel::pdf_text::{Mode, PageText, Pdf, PdfError};
 use crate::kernel::svc_policy::HookAction;
 
@@ -27,12 +29,12 @@ const INTERRUPT: i32 = -3;
 const ABORT: i32 = -4;
 const NO_FILE: i32 = -5;
 
-struct Last {
+pub struct Last {
     /// Title of the file, or why a call failed.
-    note: String,
+    pub note: String,
     pages: Vec<Result<PageText, PdfError>>,
     /// A picture, or a downloaded file.
-    data: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 impl Last {
@@ -51,7 +53,7 @@ fn addr<T>(v: &T) -> usize {
 
 /// Run `f` with a `tick` that does what the interpreter does between two
 /// bytecodes: Ctrl-C, the script's time budget, the services.
-fn with_tick(
+pub fn with_tick(
     stack_used: usize,
     f: impl FnOnce(&mut dyn FnMut() -> bool, &mut Last) -> Result<i32, Fail>,
 ) -> i32 {
@@ -77,7 +79,14 @@ fn with_tick(
         (HookAction::Interrupt, _) => INTERRUPT,
         (HookAction::Abort, _) => ABORT,
         (HookAction::Continue, Ok(n)) => n,
-        (HookAction::Continue, Err(Fail::Pdf(PdfError::NoMemory))) => NO_MEMORY,
+        (
+            HookAction::Continue,
+            Err(Fail::Pdf(PdfError::NoMemory) | Fail::Doc(DocError::NoMemory)),
+        ) => NO_MEMORY,
+        (HookAction::Continue, Err(Fail::Doc(e))) => {
+            last.note = String::from(e.text());
+            BAD_FILE
+        }
         (HookAction::Continue, Err(Fail::Pdf(e))) => {
             last.note = String::from(e.text());
             BAD_FILE
@@ -95,8 +104,9 @@ fn with_tick(
     rc
 }
 
-enum Fail {
+pub enum Fail {
     Pdf(PdfError),
+    Doc(DocError),
     Net(String),
 }
 
@@ -113,7 +123,7 @@ fn with_pdf(
 
 /// # Safety
 /// `ptr` valid for `len` bytes of reads, or `len` 0.
-unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+pub unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 {
         &[]
     } else {
@@ -255,7 +265,7 @@ pub unsafe extern "C" fn nexusai_pdf_parts(
     })
 }
 
-fn record(out: &mut String, kind: &str, area: &[f64]) -> Result<(), PdfError> {
+pub fn record(out: &mut String, kind: &str, area: &[f64]) -> Result<(), PdfError> {
     out.try_reserve(80).map_err(|_| PdfError::NoMemory)?;
     if !out.is_empty() {
         out.push('\x1e');
@@ -267,7 +277,7 @@ fn record(out: &mut String, kind: &str, area: &[f64]) -> Result<(), PdfError> {
     Ok(())
 }
 
-fn field(out: &mut String, s: &str) -> Result<(), PdfError> {
+pub fn field(out: &mut String, s: &str) -> Result<(), PdfError> {
     out.try_reserve(s.len() + 1)
         .map_err(|_| PdfError::NoMemory)?;
     out.push('\x1f');
@@ -313,16 +323,22 @@ pub unsafe extern "C" fn nexusai_pdf_picture(
     rc
 }
 
-/// Download the PDF file at an `https://` address; the bytes are then with
-/// [`nexusai_pdf_data`].
+/// Download the PDF file (`doc`: HTML, Word, PowerPoint) at an `https://`
+/// address; the bytes are then with [`nexusai_pdf_data`].
 ///
 /// # Safety
 /// `url` valid for `len` bytes and unchanged during the call.
 #[no_mangle]
-pub unsafe extern "C" fn nexusai_pdf_fetch(url: *const u8, len: usize, stack_used: usize) -> i32 {
+pub unsafe extern "C" fn nexusai_pdf_fetch(
+    url: *const u8,
+    len: usize,
+    doc: bool,
+    stack_used: usize,
+) -> i32 {
     use crate::kernel::sandbox::{check_or_audit, Capability};
     // SAFETY: forwarded caller contract.
     let url = core::str::from_utf8(unsafe { bytes(url, len) }).unwrap_or("");
+    let family = if doc { Family::Doc } else { Family::Pdf };
     with_tick(stack_used, |tick, last| {
         if !check_or_audit(Capability::NetworkOut, "ffi_pdf_fetch") {
             return Err(Fail::Net(
@@ -333,7 +349,7 @@ pub unsafe extern "C" fn nexusai_pdf_fetch(url: *const u8, len: usize, stack_use
         if crate::kernel::llm_engine::records_held() {
             return Err(Fail::Net("not while patient records are held".into()));
         }
-        last.data = crate::kernel::pdf_fetch::fetch(url, false, tick).map_err(Fail::Net)?;
+        last.data = crate::kernel::pdf_fetch::fetch(url, false, family, tick).map_err(Fail::Net)?;
         Ok(0)
     })
 }

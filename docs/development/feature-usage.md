@@ -328,6 +328,41 @@ pdf fetch https://docs.example.org/paper.pdf /var/docs/paper.pdf
   character is shown as U+FFFD and counted.
 - Printed text goes to the console log, as with `cat`.
 
+## Text, tables and pictures of HTML, Word and PowerPoint files
+
+The verb `doc` takes `.html`, `.docx` and `.pptx` files, and works like `pdf`:
+
+```text
+doc info     /var/docs/Pump report.docx
+doc text     /var/docs/training.pptx 3-5
+doc tables   /var/docs/Pump report.docx to /var/docs/tables.csv
+doc pictures /var/docs/training.pptx to /var/docs/pictures
+doc save     /var/docs/page.html /var/docs/page.txt
+doc index    /var/docs/training.pptx
+doc fetch    https://docs.example.org/page.html /var/docs/page.html
+```
+
+- A number or range chooses **slides**. A Word file holds no page numbers, so it
+  is read as a whole, like an HTML page.
+- Slides come in the order they are shown, with their speaker notes. A slide the
+  presentation skips is marked `(hidden)`.
+- In the text a table row is one line, `HR | 50 | 120`. Columns come from the file,
+  they are not a guess. A table with one column is only in the text, and so is an
+  HTML table that surrounds another one.
+- Word: tracked insertions are read; deleted, moved-away and hidden text is not.
+  Foot notes and end notes follow the text, marked `[2]` and `[e2]` (numbers of the
+  file, they can differ from the printed ones). Every list item gets a `-`: the
+  printed numbers are not in the text. Headers, footers and comments are not read.
+- HTML: scripts are not run and nothing is loaded, so a page that builds its text
+  with scripts gives little. Text hidden by a style sheet is read.
+- `doc pictures` writes the picture files of a `.docx` or `.pptx` unchanged, all of
+  them. **Charts, diagrams and embedded objects are not read**; the output counts them.
+- Refused: old `.doc` / `.ppt` files and files with a password (save them again
+  as `.docx` / `.pptx`), files over 32 MiB, Excel files.
+- Addresses, the agent, scripts and `index`: the rules of `pdf` above.
+- From Python: `import doc; doc.text('/var/docs/plan.docx')`
+  ([reference](../python_api/doc.md)).
+
 ## Workflow files
 
 Deploy a multi-step agent task as one JSON or YAML file, without rebuilding

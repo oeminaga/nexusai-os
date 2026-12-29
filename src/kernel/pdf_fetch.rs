@@ -1,5 +1,5 @@
-//! A PDF file from an `https://` address (2026-12-28): glue between
-//! `pdf_url.rs` and the HTTPS client, for the `pdf` console verb and Python.
+//! A PDF, HTML, Word or `PowerPoint` file from an `https://` address (2026-12-28): glue between
+//! `pdf_url.rs` and the HTTPS client, for the `pdf` and `doc` console verbs and Python.
 //!
 //! The rules for outbound traffic stay (UCF NET-001): the server must be
 //! trusted (`server-pin`), and its name on the allow-list.  A name in a line
@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 
 use crate::kernel::https_client::{self as https, CloudClientError, CloudRequest, ConnectOptions};
 use crate::kernel::net_policy::{Error, NET_POLICY};
+use crate::kernel::pdf_cli::Family;
 use crate::kernel::pdf_url::{ipv4, parse};
 use crate::kernel::{dns, net};
 
@@ -60,7 +61,12 @@ impl Drop for Pass {
 
 /// The file at `url`.  `person`: the address is in a line somebody typed.
 /// `tick` = true stops.  The error text names no part of the address.
-pub fn fetch(url: &str, person: bool, tick: &mut dyn FnMut() -> bool) -> Result<Vec<u8>, String> {
+pub fn fetch(
+    url: &str,
+    person: bool,
+    family: Family,
+    tick: &mut dyn FnMut() -> bool,
+) -> Result<Vec<u8>, String> {
     let to = parse(url)?;
     if !net::is_up() {
         return Err("the network is down (net status)".into());
@@ -87,11 +93,15 @@ pub fn fetch(url: &str, person: bool, tick: &mut dyn FnMut() -> bool) -> Result<
         crate::kernel::net_policy::audit_net_deny_ip(ip);
         return Err("this name leads to a private address, which is not allowed".into());
     }
+    let accept = match family {
+        Family::Pdf => "application/pdf, application/octet-stream;q=0.8",
+        Family::Doc => "text/html, application/xhtml+xml, */*;q=0.8",
+    };
     let ask = CloudRequest {
         method: b"GET",
         host: to.host,
         path: to.path,
-        headers: &[("Accept", "application/pdf, application/octet-stream;q=0.8")],
+        headers: &[("Accept", accept)],
         body: &[],
     };
     let options = ConnectOptions {
@@ -112,6 +122,12 @@ pub fn fetch(url: &str, person: bool, tick: &mut dyn FnMut() -> bool) -> Result<
         return Err("stopped".into());
     }
     let body = answer.map_err(why)?.body;
+    if family == Family::Doc {
+        if !crate::kernel::doc_text::looks_like(&body) {
+            return Err("the server sent something else than HTML, .docx or .pptx".into());
+        }
+        return Ok(body);
+    }
     // Readers accept some bytes before the mark; a web page has none.
     if !body[..body.len().min(1024)]
         .windows(5)

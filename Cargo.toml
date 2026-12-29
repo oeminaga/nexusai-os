@@ -950,6 +950,13 @@ path = "tests/capture_tests.rs"
 harness = true
 required-features = ["host-unit-tests"]
 
+# HTML / Word / PowerPoint text (2026-12-29): doc_text.rs and its children.
+[[test]]
+name = "doc_text_tests"
+path = "tests/doc_text_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
 # PDF text extraction (2026-12-28): inflate.rs + pdf_text.rs.
 [[test]]
 name = "pdf_text_tests"

@@ -136,6 +136,7 @@ Each module file uses the same layout:
 | Module | Purpose |
 |--------|---------|
 | [pandas](pandas.md) | Series / DataFrame data-frame library |
+| [doc](doc.md) | Text, tables and pictures of HTML, Word (`.docx`) and PowerPoint (`.pptx`) files |
 | [pdf](pdf.md) | Text, tables and figures of a PDF file, from a path or an `https://` address (no OCR) |
 | [lxml](lxml.md) | XML element tree (CPython lxml subset) |
 

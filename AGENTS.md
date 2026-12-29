@@ -942,6 +942,17 @@ Current release state: **release gate open**. See
     `tests/fixtures/pdf/make_fixtures.py`.  Host tests
     `tests/pdf_text_tests.rs`, fuzz target `pdf_text`, `make test-pdf
     [PDF_FILE=<file>]`; guide `docs/development/feature-usage.md`.
+  - HTML, Word, PowerPoint (2026-12-29, QEMU-tested, board-untested): pure leaf
+    `doc_text.rs` (`Doc::open`, `part`; a slide = a part) with the children
+    `doc_markup.rs` (one forgiving tag reader, entities, character sets),
+    `doc_html.rs`, `doc_office.rs`, `doc_zip.rs`; glue `doc_cli.rs`, `doc_ffi.rs`,
+    Python `doc.py`.  Console verb `doc`: line, paths, download and write rules are
+    `pdf_cli.rs` / `cli.rs handle_pdf_command` with `Family::Doc` - change them
+    once for both.  Rules of the PDF reader hold here (untrusted file, limits,
+    `try_reserve`, `tick`, no control character).  Elements are known by local name;
+    no element tree, nothing recurses, declared entities are never expanded.
+    What is not read (charts, old `.doc`) is counted or refused by name.
+    Host tests `tests/doc_text_tests.rs`, fuzz target `doc_text`, `make test-pdf`.
   - Barcodes (2026-11-03): `barcode.rs` (pure leaf: QR level M v1-40, Code 128,
     EAN-13/UPC-A, Data Matrix ECC 200 10x10..48x48; `fit` = whole pixels per
     module + quiet zone), `barcode_draw.rs` (framebuffer, always dark on light),

@@ -85,6 +85,7 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | `_crypto` | `random_bytes`, `sha256`, `sha256_new` |
 | `_dicom` | `build_associate_rq`, `build_cecho_rq` |
 | `_display` | `info`, `modes`, `policy`, `screen2_blit`, `screen2_fill`, `screen2_flip`, `screen2_info`, `screen2_set_mode`, `screen2_text`, `set_mode` |
+| `_doc` | `fetch`, `info`, `part`, `picture` |
 | `_fhir` | `build_bundle`, `build_observation` |
 | `_firewall` | `add_rule`, `default_policy`, `enable_rule`, `flush`, `is_enabled`, `remove_rule`, `rule_count`, `set_default_drop`, `set_enabled` |
 | `_genesis` | `env_create`, `env_list`, `env_spawn` |

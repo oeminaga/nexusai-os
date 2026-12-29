@@ -63,7 +63,7 @@ STOCK_MODULES = frozenset(
 OS_MODULES = STOCK_MODULES | frozenset(
     ("agent_os asyncio audio audit barcode base64 bluetooth botocore camera cloud cv2 "
      "demo_gui_customization demo_medical_protocols demo_native_rag demo_video_interactive dicom "
-     "display elevenlabs fhir gl grpc gui gui_demo gui_illustration gui_video_player hashlib hl7 "
+     "display doc elevenlabs fhir gl grpc gui gui_demo gui_illustration gui_video_player hashlib hl7 "
      "ieee11073 kubernetes langchain lxml machine medchan medimage mllp nexusdoc nn numpy nxgraph "
      "onnx os pandas pdf pip records requests results scipy server shapely skimage sklearn smart_auth "
      "socket text_echo text_save time tokenizers ui utime voice webhook wlan").split()

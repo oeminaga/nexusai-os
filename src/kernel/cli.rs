@@ -3513,6 +3513,7 @@ const CLI_COMMAND_NAMES: &[&[u8]] = &[
     b"speech",
     b"barcode",
     b"pdf",
+    b"doc",
     b"font",
     #[cfg(feature = "cert-bundle")]
     b"cert",
@@ -49904,12 +49905,18 @@ fn handle_handbook_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &
 
 /// `rag [status|build <path>|query <terms>|answer <question>|save|load|clear|
 /// graph ...]` -- the retrieval index and its persistence.
-/// `pdf` (2026-12-28): paths and access rules here, the work in
-/// `kernel::pdf_cli`.  `index` stores text a model may be given later, so its
+/// `pdf` (2026-12-28) and `doc` (HTML, Word, `PowerPoint`, 2026-12-29): paths and
+/// access rules here, the work in `kernel::pdf_cli` / `doc_cli`.  `index` stores text a model may be given later, so its
 /// line is judged like one of `rag`.
-fn handle_pdf_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliState) {
+fn handle_pdf_command(
+    family: kernel::pdf_cli::Family,
+    args: &[u8],
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) {
     use kernel::pdf_cli::{self, Source, Verb};
-    let req = match pdf_cli::parse(args) {
+    let verb = family.name();
+    let req = match pdf_cli::parse(family, args) {
         Ok(r) => r,
         Err(why) => {
             mark_command_failed();
@@ -49933,10 +49940,10 @@ fn handle_pdf_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
     } else {
         let Ok(path) = resolve_cli_path(state, req.file, &mut path_buf) else {
             mark_command_failed();
-            uart.write_line("pdf: invalid path");
+            uart.write_line(&alloc::format!("{verb}: invalid path"));
             return;
         };
-        if !console_read_permitted(uart, b"pdf", path) {
+        if !console_read_permitted(uart, verb.as_bytes(), path) {
             mark_command_failed();
             return;
         }
@@ -49947,11 +49954,11 @@ fn handle_pdf_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
     if !req.out.is_empty() {
         let Ok(p) = resolve_cli_path(state, req.out, &mut out_buf) else {
             mark_command_failed();
-            uart.write_line("pdf: invalid output path");
+            uart.write_line(&alloc::format!("{verb}: invalid output path"));
             return;
         };
         // Figures go into this folder; each file is asked for again.
-        if !console_write_permitted(uart, b"pdf", p) {
+        if !console_write_permitted(uart, verb.as_bytes(), p) {
             mark_command_failed();
             return;
         }
@@ -75269,6 +75276,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "weather", " weather [<location>|help]");
     write_help_family(uart, "barcode", " barcode <qr|code128|ean13|upca|datamatrix> <text> — show on the display (any key closes) + serial preview");
     write_help_family(uart, "pdf", " pdf info|text <file.pdf|https://..> [page|a-b] [layout] | pdf tables <file> [pages] [to <out.csv>] | pdf figures <file> [pages] [to <folder>] | pdf save <file> <out.txt> [pages] [layout] | pdf index <file> [pages] | pdf fetch <https://..> <out.pdf> — text, tables and figures of a PDF (no OCR of pictures)");
+    write_help_family(uart, "doc", " doc info|text <file.html|.docx|.pptx|https://..> [slide|a-b] | doc tables <file> [slides] [to <out.csv>] | doc pictures <file> [to <folder>] | doc save <file> <out.txt> [slides] | doc index <file> [slides] | doc fetch <https://..> <out> — text, tables and pictures of HTML, Word and PowerPoint files");
     write_help_family(uart, "font", " font list | info <family> | sample <family> | install <path.nxf> | remove <family> | default <family|builtin> — GUI font library (packs from tools/font_to_pack.py)");
     #[cfg(feature = "cert-bundle")]
     write_help_family(
@@ -77762,7 +77770,9 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
     } else if name == b"barcode" {
         handle_barcode_command(args, uart);
     } else if name == b"pdf" {
-        handle_pdf_command(args, uart, state);
+        handle_pdf_command(kernel::pdf_cli::Family::Pdf, args, uart, state);
+    } else if name == b"doc" {
+        handle_pdf_command(kernel::pdf_cli::Family::Doc, args, uart, state);
     } else if name == b"font" {
         // Font library (2026-11-28): kernel::font_cli; a specimen left on
         // the display is held here until a key.

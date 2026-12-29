@@ -41,6 +41,7 @@
 #include "ui_src.h"
 #include "barcode_src.h"
 #include "pdf_src.h"
+#include "doc_src.h"
 #include "audio_src.h"
 #include "voice_src.h"
 #include "machine_src.h"
@@ -1077,6 +1078,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD_FS_FIRST("audit",      audit_src),
     VMOD_FS_FIRST("webhook",    webhook_src),
     VMOD_FS_FIRST("pdf",        pdf_src),
+    VMOD_FS_FIRST("doc",        doc_src),
     VMOD("_mathx",                 _mathx_src),
     VMOD("_randomx",               _randomx_src),
     VMOD("_collectionsx",          _collectionsx_src),
@@ -3703,7 +3705,7 @@ extern int nexusai_pdf_parts(const unsigned char *data, size_t len, unsigned int
                              size_t stack_used);
 extern int nexusai_pdf_picture(const unsigned char *data, size_t len, unsigned int index,
                                int figure, unsigned int *counts, size_t stack_used);
-extern int nexusai_pdf_fetch(const unsigned char *url, size_t len, size_t stack_used);
+extern int nexusai_pdf_fetch(const unsigned char *url, size_t len, bool doc, size_t stack_used);
 extern const unsigned char *nexusai_pdf_data(size_t *len);
 extern void nexusai_pdf_drop(void);
 static void nexusai_vm_action(int action);
@@ -3830,16 +3832,19 @@ static mp_obj_t pdf_picture(mp_obj_t data_obj, mp_obj_t page_obj, mp_obj_t figur
 }
 MP_DEFINE_CONST_FUN_OBJ_3(pdf_picture_obj, pdf_picture);
 
-/* _pdf.fetch(url) -> bytes; OSError when it cannot be had */
-static mp_obj_t pdf_fetch(mp_obj_t url_obj) {
+static mp_obj_t pdf_fetch_as(mp_obj_t url_obj, bool doc) {
     audio_tick_refuse();
     size_t n;
     const char *url = mp_obj_str_get_data(url_obj, &n);
-    pdf_check(nexusai_pdf_fetch((const unsigned char *)url, n, (size_t)mp_stack_usage()));
+    pdf_check(nexusai_pdf_fetch((const unsigned char *)url, n, doc, (size_t)mp_stack_usage()));
     const unsigned char *s = nexusai_pdf_data(&n);
     mp_obj_t out = mp_obj_new_bytes(s, n);
     nexusai_pdf_drop();
     return out;
+}
+/* _pdf.fetch(url) -> bytes; OSError when it cannot be had */
+static mp_obj_t pdf_fetch(mp_obj_t url_obj) {
+    return pdf_fetch_as(url_obj, false);
 }
 MP_DEFINE_CONST_FUN_OBJ_1(pdf_fetch_obj, pdf_fetch);
 
@@ -3858,6 +3863,74 @@ const mp_obj_module_t mp_module_pdf = {
     .globals = (mp_obj_dict_t *)&pdf_module_globals,
 };
 MP_REGISTER_MODULE(MP_QSTR__pdf, mp_module_pdf);
+
+// _doc — HTML, Word and PowerPoint files (src/kernel/doc_ffi.rs, 2026-12-29);
+// doc.py wraps it.  Results come and go like those of _pdf.
+extern int nexusai_doc_info(const unsigned char *data, size_t len, size_t stack_used);
+extern int nexusai_doc_part(const unsigned char *data, size_t len, unsigned int index,
+                            size_t stack_used);
+extern int nexusai_doc_picture(const unsigned char *data, size_t len, unsigned int index,
+                               size_t stack_used);
+
+static mp_obj_t doc_note(void) {
+    size_t n;
+    const unsigned char *s = nexusai_pdf_note(&n);
+    mp_obj_t text = mp_obj_new_str((const char *)s, n);
+    nexusai_pdf_drop();
+    return text;
+}
+
+/* _doc.info(data) -> str, the records of nexusai_doc_info */
+static mp_obj_t doc_info(mp_obj_t data_obj) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data_obj, &b, MP_BUFFER_READ);
+    pdf_check(nexusai_doc_info(b.buf, b.len, (size_t)mp_stack_usage()));
+    return doc_note();
+}
+MP_DEFINE_CONST_FUN_OBJ_1(doc_info_obj, doc_info);
+
+/* _doc.part(data, i) -> str, the records of nexusai_doc_part */
+static mp_obj_t doc_part(mp_obj_t data_obj, mp_obj_t i_obj) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data_obj, &b, MP_BUFFER_READ);
+    pdf_check(nexusai_doc_part(b.buf, b.len, pdf_page_number(i_obj), (size_t)mp_stack_usage()));
+    return doc_note();
+}
+MP_DEFINE_CONST_FUN_OBJ_2(doc_part_obj, doc_part);
+
+/* _doc.picture(data, i) -> bytes */
+static mp_obj_t doc_picture(mp_obj_t data_obj, mp_obj_t i_obj) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(data_obj, &b, MP_BUFFER_READ);
+    pdf_check(nexusai_doc_picture(b.buf, b.len, pdf_page_number(i_obj), (size_t)mp_stack_usage()));
+    size_t n;
+    const unsigned char *s = nexusai_pdf_data(&n);
+    mp_obj_t data = mp_obj_new_bytes(s, n);
+    nexusai_pdf_drop();
+    return data;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(doc_picture_obj, doc_picture);
+
+/* _doc.fetch(url) -> bytes */
+static mp_obj_t doc_fetch(mp_obj_t url_obj) {
+    return pdf_fetch_as(url_obj, true);
+}
+MP_DEFINE_CONST_FUN_OBJ_1(doc_fetch_obj, doc_fetch);
+
+static const mp_rom_map_elem_t doc_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__doc)     },
+    { MP_ROM_QSTR(MP_QSTR_info),     MP_ROM_PTR(&doc_info_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_part),     MP_ROM_PTR(&doc_part_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_picture),  MP_ROM_PTR(&doc_picture_obj)  },
+    { MP_ROM_QSTR(MP_QSTR_fetch),    MP_ROM_PTR(&doc_fetch_obj)    },
+};
+MP_DEFINE_CONST_DICT(doc_module_globals, doc_module_globals_table);
+
+const mp_obj_module_t mp_module_doc = {
+    .base = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&doc_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__doc, mp_module_doc);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // _audio — board codec (ES8316 / 5B ES8388) playback, ES8316 capture, say/listen
