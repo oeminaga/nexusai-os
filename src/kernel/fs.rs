@@ -266,10 +266,21 @@ fn key_persistence_mode() -> FsKeyPersistenceMode {
 }
 
 /// Will a file written now still open after a restart?  Needs the volume of
-/// the medium (not the RAM stand-in) under a key that the next boot has too.
+/// the medium (not the RAM stand-in, nor one that waits for a restart after
+/// `format fs`) under a key that the next boot has too.
 pub fn files_survive_restart() -> bool {
     key_persistence_mode() == FsKeyPersistenceMode::ProvisionedHmac
-        && persistence_degraded().is_none()
+        && persist_state() == crate::kernel::persistence_policy::PersistState::Persistent
+}
+
+/// Files kept by an earlier boot may exist but cannot be seen: their volume
+/// did not mount.  False under a key that changes at every boot, which never
+/// kept any.
+pub fn kept_files_out_of_reach() -> bool {
+    matches!(
+        key_persistence_mode(),
+        FsKeyPersistenceMode::ProvisionedHmac | FsKeyPersistenceMode::ProvisionedHmacMissingSeed
+    ) && persist_state() == crate::kernel::persistence_policy::PersistState::Degraded
 }
 
 pub fn key_persistence_mode_label() -> &'static str {

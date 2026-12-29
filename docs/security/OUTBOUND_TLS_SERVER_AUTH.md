@@ -31,6 +31,11 @@ or anchor added over SSH, any line of the agent, or an image whose filesystem
 key changes at every boot. `remove`, `remove-ca` and `unrevoke-cert` take the
 saved entry away too; an entry baked into the image comes back at the next
 boot. Pin changes made from Python last until the restart.
+If the saved list cannot be restored whole, a revocation may be missing: the
+device then refuses every outbound TLS connection until `server-pin
+reset-saved` at the local console deletes the list. The same holds while the
+storage volume does not mount; `reset-saved` cannot end that, only a volume
+that mounts (a restart, or `format fs CONFIRM` and a restart, which erases it).
 
 ## Baking servers into an image
 

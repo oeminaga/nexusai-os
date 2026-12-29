@@ -3010,7 +3010,9 @@ with `pip install pre-commit && pre-commit install`.
   `server_pin_saved.rs`, kernel-written `/etc/agentic/server-pins.saved`,
   restored after the baked and signed ones. Trust is saved only from the
   local console, never agent or SSH; pins and revocations share the file so
-  a pin never returns without its revocation; damaged = none in force.
+  a pin never returns without its revocation; damaged = all
+  outbound TLS refused until `server-pin reset-saved` (local console);
+  the same while the volume is degraded, where `reset-saved` is refused.
   Python's pin calls stay RAM-only. Operator guide
   `docs/security/OUTBOUND_TLS_SERVER_AUTH.md`, short form HANDBOOK.md §7.4
   (HANDBOOK.md and the on-device topics together may use half of

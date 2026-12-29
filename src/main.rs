@@ -3998,8 +3998,11 @@ pub extern "C" fn kmain() -> ! {
         Ok((installed, failed)) => uart.write_line(&alloc::format!(
             "server-pins: saved installed={installed} failed={failed}"
         )),
+        Err(()) if kernel::server_pin::saved_list_out_of_reach() => uart.write_line(
+            "server-pins: storage is not mounted, a revocation may be missing: outbound TLS is refused until it mounts again",
+        ),
         Err(()) => uart.write_line(
-            "server-pins: the saved list could not be read; none of it is in force, type `server-pin add-ca` again",
+            "server-pins: the saved list could not be restored, a revocation may be missing: outbound TLS is refused until `server-pin reset-saved`",
         ),
     }
     let strict = kernel::server_pin::SERVER_PIN_REGISTRY.strict_mode();

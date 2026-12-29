@@ -11,8 +11,8 @@
 //! a person.  It never holds a `strict` directive.
 //!
 //! Decoding is strict: anything unexpected, or a file cut short (no `end`),
-//! means "nothing saved".  Outbound TLS then refuses the host, never the
-//! other way round.  Revocations are in the same file as the pins, so a pin
+//! means the list is unusable.  The glue then refuses all outbound TLS,
+//! because a revocation may be missing.  Revocations are in the same file as the pins, so a pin
 //! can never come back without the revocation typed after it.
 
 use alloc::string::{String, ToString};

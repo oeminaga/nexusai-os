@@ -4655,10 +4655,12 @@ test-net-autoaddr: ## QEMU: baked static address (NET_STATIC) is up at boot, DHC
 	@$(PYTHON) tools/qemu_harness/run_scenario.py net_autoaddr --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/serial-net-autoaddr.log
 
 .PHONY: test-server-pin-saved
-test-server-pin-saved: ## QEMU, three boots: typed server pins and revocations are back after a restart, removed ones stay away
+test-server-pin-saved: ## QEMU, five boots: typed server pins and revocations are back after a restart, removed ones stay away
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(PYTHON) -c "open('$(STATE_DIR)/server-pin-saved-baked.txt', 'w').write('baked.test 1 ' + '7d' * 32 + '\n')"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_SERVER_PINS_FILE=$(STATE_DIR)/server-pin-saved-baked.txt \
 	NEXUSAI_CONSOLE_NOTICES=1 \
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py server_pin_saved --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/serial-server-pin-saved.log

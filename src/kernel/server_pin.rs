@@ -509,6 +509,9 @@ pub fn verify_handshake(host: &str, chain: &[&[u8]], now_unix: Option<u64>) -> P
     let Some(leaf_cert_der) = chain.first().copied() else {
         return PinDecision::DenyMismatch;
     };
+    if REVOCATIONS_UNKNOWN.load(Ordering::Acquire) {
+        return PinDecision::DenyChain("saved-revocations-unreadable");
+    }
     // Revocation first (2026-12-12): a revoked certificate anywhere in the
     // Certificate message refuses the handshake whatever the pin or the
     // anchor would say.  Skipped without a walk when the list is empty.
@@ -572,6 +575,9 @@ pub fn verify_peer(
     let Some(leaf) = chain.first().copied() else {
         return PinDecision::DenyMismatch;
     };
+    if REVOCATIONS_UNKNOWN.load(Ordering::Acquire) {
+        return PinDecision::DenyChain("saved-revocations-unreadable");
+    }
     if x509_chain::revoked_position(chain, |f| SERVER_PIN_REGISTRY.is_revoked(f)).is_some() {
         return PinDecision::DenyRevoked;
     }
@@ -929,6 +935,15 @@ pub fn load_pin_file_from_fs() -> Result<PinFileLoadReport, PinFileRejection> {
 
 // ─── Pins typed at the console, kept for the next boots (2026-12-28) ─────────
 
+/// The saved list is there but could not be put in force whole, so a
+/// revocation in it may be missing.  Baked and signed pins would still
+/// accept that certificate: every outbound handshake is refused until
+/// `server-pin reset-saved`.
+static REVOCATIONS_UNKNOWN: AtomicBool = AtomicBool::new(false);
+
+/// Entries the image and the signed file brought at this boot.
+static BOOT_ENTRIES: spin::Mutex<Vec<saved::Entry>> = spin::Mutex::new(Vec::new());
+
 /// One change to the saved list, made after the registry took it.
 pub enum SavedChange<'a> {
     Add(&'a str, ServerPinKind, [u8; SERVER_PIN_HASH_LEN]),
@@ -941,34 +956,61 @@ pub enum SavedChange<'a> {
 pub enum SavedResult {
     /// The file says what the operator typed.
     Kept,
+    /// Taken away now, but the image or the signed pin file holds it too, so
+    /// the next boot puts it back.
+    BackAtRestart,
     /// This image's file system does not outlive a restart.
     NotKept,
+    /// The saved list cannot be read and is never written over.
+    Unreadable,
     /// The file could not be read or written; it is as it was.
     Failed,
 }
 
-/// The saved list; `Err(true)` = there but damaged, `Err(false)` = not
-/// readable now.
-fn read_saved() -> Result<Vec<saved::Entry>, bool> {
+/// The volume that may hold a saved list did not mount: the files are the RAM
+/// stand-in's, so "no such file" says nothing about the list.  An image whose
+/// key changes at every boot never saved one.
+pub fn saved_list_out_of_reach() -> bool {
+    fs::kept_files_out_of_reach()
+}
+
+/// The saved list; `Err` = there, but damaged or not readable now.
+fn read_saved() -> Result<Vec<saved::Entry>, ()> {
     let mut buf = alloc::vec![0u8; saved::FILE_MAX];
     match fs::read_file_path(saved::PATH, &mut buf) {
-        Ok(n) => buf.get(..n).and_then(saved::decode).ok_or(true),
+        Ok(n) => buf.get(..n).and_then(saved::decode).ok_or(()),
         Err(fs::FsError::NotFound) => Ok(Vec::new()),
-        Err(_) => Err(false),
+        Err(_) => Err(()),
     }
 }
 
 /// Write one change into the saved list.  The caller decided that a person
 /// made it.  Writes a file: console commands only, never a pump.
 pub fn save_change(change: &SavedChange) -> SavedResult {
+    let back = {
+        let boot = BOOT_ENTRIES.lock();
+        match *change {
+            SavedChange::Add(..) => false,
+            SavedChange::Remove(host, kind) => boot
+                .iter()
+                .any(|e| e.kind == kind as u8 && e.host.eq_ignore_ascii_case(host)),
+            SavedChange::Unrevoke(hash) => boot
+                .iter()
+                .any(|e| e.kind == ServerPinKind::RevokedCertSha256 as u8 && e.hash == hash),
+        }
+    };
+    match write_change(change) {
+        SavedResult::Kept if back => SavedResult::BackAtRestart,
+        r => r,
+    }
+}
+
+fn write_change(change: &SavedChange) -> SavedResult {
     if !fs::files_survive_restart() {
         return SavedResult::NotKept;
     }
-    let mut list = match read_saved() {
-        Ok(l) => l,
-        // Nothing in a damaged list is in force; the boot said so.
-        Err(true) => Vec::new(),
-        Err(false) => return SavedResult::Failed,
+    let Ok(mut list) = read_saved() else {
+        return SavedResult::Unreadable;
     };
     let changed = match *change {
         SavedChange::Add(host, kind, hash) => {
@@ -1012,25 +1054,90 @@ pub fn save_change(change: &SavedChange) -> SavedResult {
     }
 }
 
-/// Boot, after the baked and the signed entries: put the typed ones back.
-/// `Ok((installed, failed))`, `Err(())` = the file is there and unusable, so
-/// none of it is in force.  An entry already present is neither.
+/// Boot, after the baked and the signed entries: put the typed ones back,
+/// revocations first so that pins cannot take their places.  Returns
+/// `(installed, failed)`; an entry already present is neither.  `Err(())` =
+/// a revocation may be missing: no saved pin is installed and outbound TLS
+/// stays refused.
 pub fn restore_saved() -> Result<(u32, u32), ()> {
-    let list = read_saved().map_err(|_| ())?;
+    *BOOT_ENTRIES.lock() = SERVER_PIN_REGISTRY.with_entries(|entries| {
+        entries
+            .iter()
+            .flatten()
+            .filter(|e| e.in_use)
+            .map(|e| saved::Entry {
+                host: e.host.clone(),
+                kind: e.kind as u8,
+                hash: e.pin_hash,
+            })
+            .collect()
+    });
+    let r = restore_entries();
+    if r.is_err() {
+        REVOCATIONS_UNKNOWN.store(true, Ordering::Release);
+        crate::kernel::audit::audit_log(
+            0,
+            crate::kernel::audit::AuditAction::ConfigChange,
+            "server_pin_saved_unreadable",
+            crate::kernel::audit::AuditResult::Failure,
+            0,
+        );
+    }
+    r
+}
+
+fn restore_entries() -> Result<(u32, u32), ()> {
+    if saved_list_out_of_reach() {
+        return Err(());
+    }
+    let list = read_saved()?;
     let (mut installed, mut failed) = (0u32, 0u32);
-    for e in &list {
-        let kind = match e.kind {
-            1 => ServerPinKind::LeafCertSha256,
-            3 => ServerPinKind::CaCertSha256,
-            _ => ServerPinKind::RevokedCertSha256,
-        };
-        match SERVER_PIN_REGISTRY.install(&e.host, kind, e.hash) {
-            Ok(()) => installed += 1,
-            Err(ServerPinError::DuplicatePin) => {}
-            Err(_) => failed += 1,
+    for revocations in [true, false] {
+        for e in &list {
+            let kind = match e.kind {
+                1 => ServerPinKind::LeafCertSha256,
+                3 => ServerPinKind::CaCertSha256,
+                _ => ServerPinKind::RevokedCertSha256,
+            };
+            if (kind == ServerPinKind::RevokedCertSha256) != revocations {
+                continue;
+            }
+            match SERVER_PIN_REGISTRY.install(&e.host, kind, e.hash) {
+                Ok(()) => installed += 1,
+                Err(ServerPinError::DuplicatePin) => {}
+                Err(_) if revocations => return Err(()),
+                Err(_) => failed += 1,
+            }
         }
     }
     Ok((installed, failed))
+}
+
+/// `server-pin reset-saved`: delete the saved list and end the refusal.
+/// What is in force now stays until the restart.  The caller checked that a
+/// person typed it at the local console.  Nothing is deleted, and the refusal
+/// stays, while the volume is not mounted.
+pub fn reset_saved() -> bool {
+    let ok = !saved_list_out_of_reach()
+        && matches!(
+            fs::delete_path(saved::PATH),
+            Ok(()) | Err(fs::FsError::NotFound)
+        );
+    if ok {
+        REVOCATIONS_UNKNOWN.store(false, Ordering::Release);
+    }
+    crate::kernel::audit::audit_log(
+        0,
+        crate::kernel::audit::AuditAction::ConfigChange,
+        "server_pin_reset_saved",
+        if ok {
+            crate::kernel::audit::AuditResult::Success
+        } else {
+            crate::kernel::audit::AuditResult::Failure
+        },
+        0,
+    );
+    ok
 }
 
 #[cfg(test)]

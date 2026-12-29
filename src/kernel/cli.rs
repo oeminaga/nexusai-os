@@ -72946,6 +72946,12 @@ fn server_pin_save(
     }
     uart.write_line(match save_change(change) {
         SavedResult::Kept => "server-pin: saved, also in force after a restart",
+        SavedResult::BackAtRestart => {
+            "server-pin: until the next restart only: the image or the signed pin file holds it too (a new image drops it; `server-pin revoke-cert` refuses the certificate for good)"
+        }
+        SavedResult::Unreadable => {
+            "server-pin: NOT saved: the saved list cannot be read; `server-pin reset-saved` deletes it"
+        }
         SavedResult::NotKept => {
             "server-pin: until the next restart only: files on this device do not outlive one"
         }
@@ -73131,6 +73137,27 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
             uart.write_byte(b'\n');
             server_pin_save(&SavedChange::Remove(host, kind), local_console, uart);
         }
+        // 2026-12-28: the only way past a saved list that cannot be read.
+        b"reset-saved" => {
+            if !local_console || crate::kernel::python::script_origin_is_agent() {
+                crate::kernel::audit::audit_log(
+                    0,
+                    crate::kernel::audit::AuditAction::ConfigChange,
+                    "server_pin_reset_saved",
+                    crate::kernel::audit::AuditResult::Denied,
+                    0,
+                );
+                uart.write_line("server-pin: refused: only at the local console");
+                return;
+            }
+            uart.write_line(if crate::kernel::server_pin::reset_saved() {
+                "server-pin: saved list deleted, saved revocations too; type again what should be kept"
+            } else if crate::kernel::server_pin::saved_list_out_of_reach() {
+                "server-pin: refused: storage is not mounted, so the saved list cannot be reached (see `fs status`)"
+            } else {
+                "server-pin: the saved list could not be deleted"
+            });
+        }
         // 2026-12-12: the operator's revocation list for outbound TLS.  A
         // certificate with this SHA-256 (leaf or intermediate) refuses the
         // handshake in every mode.  Revoking only tightens, so it runs from
@@ -73254,7 +73281,7 @@ fn handle_server_pin_command(args: &[u8], uart: &mut drivers::uart::Uart, local_
         }
         _ => {
             uart.write_line(
-                "server-pin: usage 'server-pin status|strict on|off|add <host> <hex>|remove <host>|add-ca <host> <hex>|remove-ca <host>|revoke-cert <hex>|unrevoke-cert <hex>'",
+                "server-pin: usage 'server-pin status|strict on|off|add <host> <hex>|remove <host>|add-ca <host> <hex>|remove-ca <host>|revoke-cert <hex>|unrevoke-cert <hex>|reset-saved'",
             );
         }
     }
