@@ -95,6 +95,7 @@ Each module file uses the same layout:
 | [server](server.md) | Minimal HTTP/1.0 server and response parser |
 | [grpc](grpc.md) | gRPC client/server API shim (unary-unary live via kernel CLI bridge; server stubbed) |
 | [webhook](webhook.md) | Signed webhook events: register an endpoint, send, sign |
+| [sso](sso.md) | People sign in to an app with their organisation's account (OpenID Connect; QR code on the display) |
 | [cloud](cloud.md) | Cloud storage (GCS / S3 / OneDrive) object bindings |
 | [kubernetes](kubernetes.md) | Kubernetes API object model / manifest builder (no cluster connectivity) |
 | [botocore](botocore.md) | Offline botocore/boto3 API-surface stub for AWS-style client code |

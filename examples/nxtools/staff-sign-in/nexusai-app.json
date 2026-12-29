@@ -1,0 +1,10 @@
+{
+  "name": "staff-sign-in",
+  "task": "let people of the organisation sign in with their own account before the app opens",
+  "template": "",
+  "libraries": [
+    "sso",
+    "ui"
+  ],
+  "skills": []
+}

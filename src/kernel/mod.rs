@@ -661,6 +661,8 @@ pub mod ssh_auth_format;
 pub mod ssh_crypto;
 pub mod sshd;
 pub mod sshd_throttle;
+#[cfg(feature = "micropython")]
+pub mod sso_ffi;
 pub mod storage;
 #[cfg(feature = "stt")]
 pub mod stt_engine;

@@ -79,6 +79,10 @@ Rules:
 - Text, tables and figures of a PDF file, from a path or an `https://` address:
   `import pdf`, see `docs/python_api/pdf.md`. It has no OCR; tell the user when a
   page is a scan. A table with `ruled` False has guessed columns: say so.
+- People sign in to the app with their organisation's account (SSO): `import sso`,
+  see `docs/python_api/sso.md`. Never build a password field for such an account.
+  SAML works only through a server such as Keycloak. It gives no rights on the
+  device; tell the user what the page says to set up on the server and the device.
 - Patient records (`records`, `fhir.remote_*`, `hl7.remote_patients`) and
   sending readings to an EHR (`results`) need a signed app and an Admin's
   approval per server. Follow `.agents/skills/nexusai-medical/SKILL.md`.

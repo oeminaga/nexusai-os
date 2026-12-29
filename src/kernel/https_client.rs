@@ -297,6 +297,9 @@ pub struct ConnectOptions {
     /// check-in bounds it near `nxcert_bundle::MAX_FILE` so a hostile or
     /// broken service cannot make the board buffer 16 MiB first.
     pub max_response: usize,
+    /// Hand an answer other than 2xx to the caller, body included, and log no
+    /// byte of it (2026-12-29).  A sign-in server says "not yet" with a 400.
+    pub any_status: bool,
 }
 
 impl ConnectOptions {
@@ -305,6 +308,7 @@ impl ConnectOptions {
         port: HTTPS_PORT,
         client_auth: false,
         max_response: HTTPS_RESPONSE_MAX,
+        any_status: false,
     };
 
     /// Mutual TLS to `port`: the device certificate is presented if the
@@ -314,6 +318,7 @@ impl ConnectOptions {
             port,
             client_auth: true,
             max_response: HTTPS_RESPONSE_MAX,
+            any_status: false,
         }
     }
 
@@ -1443,7 +1448,7 @@ where
         alloc::format!("status={}", resp.status).as_str(),
     );
 
-    if resp.status / 100 != 2 {
+    if resp.status / 100 != 2 && !opts.any_status {
         logging::log_system(
             0,
             "https-client",

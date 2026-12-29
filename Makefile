@@ -5094,6 +5094,27 @@ test-gui-templates: ## QEMU: generic GUI templates on the NXUI engine - confirm,
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py gui_templates --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-templates-serial.log
 
+SSO_TEST_DIR := $(STATE_DIR)/sso-test
+.PHONY: test-app-sso
+test-app-sso: ## QEMU: Python `sso` (sign-in of people to an app, OpenID Connect device flow) against a stand-in server on this machine (OpenSSL >= 3.5): refusals, screen, ESC, no token in a log; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@rm -rf $(SSO_TEST_DIR)
+	@mkdir -p $(SSO_TEST_DIR)/root/var/sso $(SSO_TEST_DIR)/root/sandbox
+	@printf 'ada' > $(SSO_TEST_DIR)/root/var/sso/who
+	@cp tests/fixtures/sso/device/signin.py $(SSO_TEST_DIR)/root/sandbox/
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/stage_nexusai_fs_image.py \
+		--image $(SSO_TEST_DIR)/disk.img --image-size 128M \
+		--fs-key-persistence-strategy provisioned-hmac \
+		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
+		--source-dir $(SSO_TEST_DIR)/root --guest-dir /
+	@NEXUSAI_SSO_TEST_DISK=$(SSO_TEST_DIR)/disk.img NEXUSAI_SSO_TEST_SHOT=$(SSO_TEST_DIR)/screen.ppm \
+		$(PYTHON) tools/qemu_harness/run_scenario.py app_sso --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-sso-serial.log
+
 test-gui-carried-key: ## QEMU: ESC / ENTER still held from the window before never closes or presses the next NXUI, gui.App or barcode.show window; not in test-qemu-ci
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null

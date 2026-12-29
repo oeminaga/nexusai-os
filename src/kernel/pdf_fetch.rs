@@ -14,7 +14,9 @@ use alloc::vec::Vec;
 
 use spin::Mutex;
 
-use crate::kernel::https_client::{self as https, CloudClientError, CloudRequest, ConnectOptions};
+use crate::kernel::https_client::{
+    self as https, CloudClientError, CloudRequest, CloudResponse, ConnectOptions,
+};
 use crate::kernel::net_policy::{Error, NET_POLICY};
 use crate::kernel::pdf_cli::Family;
 use crate::kernel::pdf_url::{addresses, ipv4, names, parse};
@@ -119,16 +121,25 @@ impl Drop for Pass {
     }
 }
 
-/// The file at `url`.  `person`: the address is in a line somebody typed.
-/// `pdf_too`: a PDF file is as good as a `Doc`.
-/// `tick` = true stops.  The error text names no part of the address.
-pub fn fetch(
+/// What [`exchange`] sends besides the address.
+pub struct Ask<'a> {
+    pub method: &'a [u8],
+    pub headers: &'a [(&'a str, &'a str)],
+    pub body: &'a [u8],
+    pub max: usize,
+    /// See `ConnectOptions::any_status`.
+    pub any_status: bool,
+}
+
+/// One request to an `https://` address, under the rules at the top of this
+/// file.  `person`: the address is in a line somebody typed.  `tick` = true
+/// stops.  The error text names no part of the address.
+pub fn exchange(
     url: &str,
     person: bool,
-    family: Family,
-    pdf_too: bool,
+    ask: &Ask<'_>,
     tick: &mut dyn FnMut() -> bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<CloudResponse, String> {
     let to = parse(url)?;
     if !net::is_up() {
         return Err("the network is down (net status)".into());
@@ -155,25 +166,22 @@ pub fn fetch(
         crate::kernel::net_policy::audit_net_deny_ip(ip);
         return Err("this name leads to a private address, which is not allowed".into());
     }
-    let accept = match family {
-        Family::Pdf => "application/pdf, application/octet-stream;q=0.8",
-        Family::Doc => "text/html, application/xhtml+xml, */*;q=0.8",
-    };
-    let ask = CloudRequest {
-        method: b"GET",
+    let request = CloudRequest {
+        method: ask.method,
         host: to.host,
         path: to.path,
-        headers: &[("Accept", accept)],
-        body: &[],
+        headers: ask.headers,
+        body: ask.body,
     };
     let options = ConnectOptions {
         port: to.port,
         client_auth: false,
-        max_response: MAX_BODY,
+        max_response: ask.max,
+        any_status: ask.any_status,
     };
     let mut stopped = false;
     let answer =
-        https::https_request_with_options_and_progress(ip, &ask, options, POLLS, POLLS, || {
+        https::https_request_with_options_and_progress(ip, &request, options, POLLS, POLLS, || {
             stopped = stopped || tick();
             if stopped {
                 https::request_abort();
@@ -183,7 +191,30 @@ pub fn fetch(
     if stopped {
         return Err("stopped".into());
     }
-    let body = answer.map_err(why)?.body;
+    answer.map_err(why)
+}
+
+/// The file at `url`, see [`exchange`].
+/// `pdf_too`: a PDF file is as good as a `Doc`.
+pub fn fetch(
+    url: &str,
+    person: bool,
+    family: Family,
+    pdf_too: bool,
+    tick: &mut dyn FnMut() -> bool,
+) -> Result<Vec<u8>, String> {
+    let accept = match family {
+        Family::Pdf => "application/pdf, application/octet-stream;q=0.8",
+        Family::Doc => "text/html, application/xhtml+xml, */*;q=0.8",
+    };
+    let ask = Ask {
+        method: b"GET",
+        headers: &[("Accept", accept)],
+        body: &[],
+        max: MAX_BODY,
+        any_status: false,
+    };
+    let body = exchange(url, person, &ask, tick)?.body;
     if family == Family::Doc {
         if !(crate::kernel::doc_text::looks_like(&body) || pdf_too && is_pdf(&body)) {
             return Err("the server sent something else than HTML, .docx or .pptx".into());
@@ -210,7 +241,7 @@ fn why(e: CloudClientError) -> String {
             return format!("the server answered {n}: the file is at another address, use that one")
         }
         CloudClientError::HttpError(n) => return format!("the server answered {n}"),
-        CloudClientError::BufferOverflow => "the file is larger than 16 MiB",
+        CloudClientError::BufferOverflow => "the answer is too large",
         CloudClientError::Oom => "not enough free memory",
         CloudClientError::Aborted => "stopped, or too slow",
         CloudClientError::Truncated | CloudClientError::ParseError => "the answer was cut short",

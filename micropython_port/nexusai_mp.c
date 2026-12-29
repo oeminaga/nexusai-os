@@ -41,6 +41,7 @@
 #include "ui_src.h"
 #include "barcode_src.h"
 #include "pdf_src.h"
+#include "sso_src.h"
 #include "doc_src.h"
 #include "audio_src.h"
 #include "voice_src.h"
@@ -1079,6 +1080,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD_FS_FIRST("webhook",    webhook_src),
     VMOD_FS_FIRST("pdf",        pdf_src),
     VMOD_FS_FIRST("doc",        doc_src),
+    VMOD_FS_FIRST("sso",        sso_src),
     VMOD("_mathx",                 _mathx_src),
     VMOD("_randomx",               _randomx_src),
     VMOD("_collectionsx",          _collectionsx_src),
@@ -3863,6 +3865,39 @@ const mp_obj_module_t mp_module_pdf = {
     .globals = (mp_obj_dict_t *)&pdf_module_globals,
 };
 MP_REGISTER_MODULE(MP_QSTR__pdf, mp_module_pdf);
+
+// _sso — one request to a sign-in server (src/kernel/sso_ffi.rs, 2026-12-29);
+// sso.py wraps it.  The answer comes and goes like that of _pdf.
+extern int nexusai_sso_ask(const unsigned char *url, size_t url_len, const unsigned char *form,
+                           size_t form_len, size_t stack_used);
+
+/* _sso.ask(url, form) -> (status, bytes); GET when form is empty, else POST */
+static mp_obj_t sso_ask(mp_obj_t url_obj, mp_obj_t form_obj) {
+    audio_tick_refuse();
+    size_t n, m;
+    const char *url = mp_obj_str_get_data(url_obj, &n);
+    const char *form = mp_obj_str_get_data(form_obj, &m);
+    int rc = nexusai_sso_ask((const unsigned char *)url, n, (const unsigned char *)form, m,
+                             (size_t)mp_stack_usage());
+    pdf_check(rc);
+    const unsigned char *s = nexusai_pdf_data(&n);
+    mp_obj_t t[2] = { MP_OBJ_NEW_SMALL_INT(rc), mp_obj_new_bytes(s, n) };
+    nexusai_pdf_drop();
+    return mp_obj_new_tuple(2, t);
+}
+MP_DEFINE_CONST_FUN_OBJ_2(sso_ask_obj, sso_ask);
+
+static const mp_rom_map_elem_t sso_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__sso)  },
+    { MP_ROM_QSTR(MP_QSTR_ask),      MP_ROM_PTR(&sso_ask_obj)   },
+};
+MP_DEFINE_CONST_DICT(sso_module_globals, sso_module_globals_table);
+
+const mp_obj_module_t mp_module_sso = {
+    .base    = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&sso_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__sso, mp_module_sso);
 
 // _doc — HTML, Word and PowerPoint files (src/kernel/doc_ffi.rs, 2026-12-29);
 // doc.py wraps it.  Results come and go like those of _pdf.

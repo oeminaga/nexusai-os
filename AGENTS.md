@@ -980,6 +980,17 @@ Current release state: **release gate open**. See
     model supply the file name there.  Nothing found = no model asked
     (`plan_summary::document_is_silent`).  A document step gives the model 1536
     bytes, 256 while a remote model is enabled.
+  - App sign-in (2026-12-29, QEMU-tested, board-untested, no real sign-in server):
+    Python `import sso` (`micropython_port/sso.py`) = OpenID Connect device flow for
+    the APP's own users; it never touches `user_store`, `--by` or a right of the
+    device - keep it so.  Native `_sso.ask` (`sso_ffi.rs`) = one request under the
+    rules of `pdf_fetch::exchange` (allow-list, `server-pin`, `NetworkOut`, refused
+    while records are held).  `ConnectOptions::any_status` hands over a 4xx with its
+    body, unlogged: a new caller whose answers hold secrets sets it.  The ID token's
+    signature is not checked because it comes straight from the token endpoint over
+    checked TLS (OIDC Core 3.1.3.7): never accept a token from anywhere else.  No
+    SAML, no client secret, no kept tokens, nothing printed.  `make test-app-sso`,
+    `tests/python/test_sso.py`; guide `docs/python_api/sso.md`.
   - Barcodes (2026-11-03): `barcode.rs` (pure leaf: QR level M v1-40, Code 128,
     EAN-13/UPC-A, Data Matrix ECC 200 10x10..48x48; `fit` = whole pixels per
     module + quiet zone), `barcode_draw.rs` (framebuffer, always dark on light),
@@ -2800,6 +2811,9 @@ or link for a host target**, so testing is split into three layers:
                                  # fixed-point 3d-demo
    make test-pdf                 # `pdf info|text|save|index` on a staged PDF (PDF_FILE=<file> adds
                                  # a real one), refusals, rag query; not in test-qemu-ci
+   make test-app-sso             # Python `sso` against a stand-in sign-in server on the host: not listed /
+                                 # not trusted, signed in, refused, wrong or old token, ESC, no
+                                 # token in a log; not in test-qemu-ci
    make test-fonts               # font library: list, install/refuse (FP05), UI font on
                                  # an NXUI window, medical window unchanged, Python
                                  # font=, sample, remove, audit rows; boot 2 restores.

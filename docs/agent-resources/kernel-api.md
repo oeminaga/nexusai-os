@@ -111,6 +111,7 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | `_skaccel` | `canny_nms_hyst`, `coo_to_csr`, `csr_dense_matmat`, `csr_dense_matvec`, `fft2_real`, `gauss_blur_u8`, `ifft2_real`, `kmeans_step`, `logistic_grad`, `model_saved`, `otsu_from_hist`, `pca_power_iter`, `read_signed_model`, `slic_step`, `sobel_u8`, `tree_best_split`, `warp_bilinear_u8`, `watershed` |
 | `_skills` | `add`, `get`, `list`, `remove` |
 | `_smart_auth` | `build_jwt_assertion`, `build_token_request_body`, `parse_access_token`, `parse_expires_in`, `parse_token_type` |
+| `_sso` | `ask` |
 | `_time` | `localtime`, `quality`, `sleep_ms`, `ticks_ms`, `time` |
 | `_webhook` | `count`, `decrypt`, `encrypt`, `register`, `send`, `sign`, `unregister` |
 | `_wlan` | `chipset`, `connect`, `disconnect`, `info`, `init`, `is_connected`, `mac_address`, `network_config`, `print_status`, `scan`, `set_mode`, `status`, `wait` |

@@ -25,6 +25,7 @@ MODULES = [
     ('barcode.py',    'barcode_src'),
     ('pdf.py',        'pdf_src'),
     ('doc.py',        'doc_src'),
+    ('sso.py',        'sso_src'),
     ('audio.py',      'audio_src'),
     ('voice.py',      'voice_src'),
     ('machine.py',    'machine_src'),
