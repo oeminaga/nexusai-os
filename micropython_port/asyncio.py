@@ -166,6 +166,11 @@ class Task(Future):
         self._park    = 0       # bumped at every park and wake: stale wakes are ignored
         self._throw   = None    # exception to raise into the coroutine at its next turn
         self._watched = False   # somebody collects the result (gather, wait_for)
+        # The `main` entry of app.profile this task belongs to (`_appmains`,
+        # 2026-12-29): a task started by a task of an entry is the entry's too.
+        self._part    = _stack[-1]._part if _stack else None
+        if self._part is not None:
+            self._part.adopt(self)
         if _is_coro(coro):
             self._coro = coro
             _ready.append(self)

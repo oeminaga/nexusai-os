@@ -17,6 +17,37 @@ pub const MAX_BYTES: usize = 2048;
 pub const HANG_MIN_S: u32 = 5;
 pub const HANG_MAX_S: u32 = 3600;
 pub const STATE_MAX_KIB: u32 = 256;
+/// `main` lines of one app.
+pub const MAX_MAINS: usize = 8;
+
+/// What the device does when one `main` entry ends, by itself or by an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnEnd {
+    /// The whole app ends the same way: `on-exit` / `on-crash` decide.
+    App,
+    /// This entry starts again, the others go on.
+    Restart,
+    /// This entry stays ended, the others go on.
+    Stop,
+}
+
+impl OnEnd {
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Restart => "restart",
+            Self::Stop => "stop",
+        }
+    }
+}
+
+/// `main <module> [restart|stop]` (2026-12-29): `<module>.py` in the app's
+/// folder, whose `async def main()` runs beside those of the other entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Main<'a> {
+    pub module: &'a str,
+    pub on_end: OnEnd,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
@@ -42,6 +73,8 @@ pub struct Profile<'a> {
     /// At most this many KiB of state; 0 with [`Keep::None`].
     pub state_kib: u32,
     pub screensaver: bool,
+    /// In the order of the lines; `None` after the last one.
+    pub mains: [Option<Main<'a>>; MAX_MAINS],
 }
 
 /// Line (from 1) and reason.
@@ -62,6 +95,40 @@ fn version_ok(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
+
+/// A name `import` takes.  `main` is the file all entries start after, `app`
+/// would hide the OS module of that name.
+fn module_ok(s: &str) -> bool {
+    (1..=24).contains(&s.len())
+        && !s.as_bytes()[0].is_ascii_digit()
+        && s.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+        && !matches!(s, "main" | "app")
+}
+
+fn main_entry(value: &str) -> Result<Main<'_>, &'static str> {
+    let mut words = value.split_ascii_whitespace();
+    let module = words.next().unwrap_or("");
+    if !module_ok(module) {
+        return Err("main: a module name of a-z 0-9 _, not `main` or `app`");
+    }
+    let on_end = match words.next() {
+        None => OnEnd::App,
+        Some("restart") => OnEnd::Restart,
+        Some("stop") => OnEnd::Stop,
+        Some("core") => return Err(NO_CORE),
+        Some(_) => return Err("main: <module>, then nothing, restart or stop"),
+    };
+    match words.next() {
+        None => Ok(Main { module, on_end }),
+        Some("core") => Err(NO_CORE),
+        Some(_) => Err("main: <module>, then nothing, restart or stop"),
+    }
+}
+
+/// One interpreter with one global state (`mp_state_ctx`), and SP1 keeps the
+/// other cores to the worker mailbox: a setting that could not act is refused.
+const NO_CORE: &str = "main: no core can be chosen, Python runs on one core";
 
 /// Plain digits: `parse` alone would also take `+5`.
 fn number(s: &str, min: u32, max: u32) -> Option<u32> {
@@ -100,6 +167,7 @@ pub fn parse<'a>(text: &'a str, folder: &str) -> Result<Profile<'a>, Bad> {
     }
     let (mut name, mut version) = (None, None);
     let (mut exit, mut crash, mut hang, mut state, mut saver) = (None, None, None, None, None);
+    let (mut mains, mut count) = ([None; MAX_MAINS], 0);
     let (mut head, mut ended, mut last) = (false, false, 0);
     for (i, raw) in text.split('\n').enumerate() {
         let bad = |why| Bad { line: i + 1, why };
@@ -159,6 +227,14 @@ pub fn parse<'a>(text: &'a str, folder: &str) -> Result<Profile<'a>, Bad> {
             "screensaver" => {
                 word(value, "on", "off", "screensaver: on or off").and_then(|v| once(&mut saver, v))
             }
+            "main" => main_entry(value).and_then(|m| {
+                if mains.iter().flatten().any(|o: &Main| o.module == m.module) {
+                    return Err("main: this module is named twice");
+                }
+                *mains.get_mut(count).ok_or("main: at most 8 lines")? = Some(m);
+                count += 1;
+                Ok(())
+            }),
             _ => Err("unknown line"),
         }
         .map_err(bad)?;
@@ -180,5 +256,6 @@ pub fn parse<'a>(text: &'a str, folder: &str) -> Result<Profile<'a>, Bad> {
         keep,
         state_kib,
         screensaver: saver.unwrap_or(true),
+        mains,
     })
 }

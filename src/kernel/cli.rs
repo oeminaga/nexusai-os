@@ -34682,7 +34682,10 @@ fn handle_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mu
             kernel::python::mark_last_script_failed();
             uart.write_line("app: refused - main.py changed while the app was starting");
         } else if let Ok(script) = core::str::from_utf8(&content[..len]) {
-            kernel::python::execute_script(script, state.get_python_env(), uart);
+            // Only the app of the open session: an `app run` from inside it is
+            // refused above as busy.
+            let script = kernel::app_state::with_mains(script);
+            kernel::python::execute_script(&script, state.get_python_env(), uart);
         } else {
             kernel::python::mark_last_script_failed();
             uart.write_line("python run: invalid utf8");
@@ -65140,7 +65143,13 @@ fn app_python_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut C
                 fresh
             };
             kernel::python::clear_last_end();
-            execute_command_impl(&cmd, uart, state);
+            if kernel::app_state::has_mains() && !own {
+                // Without them only the setup in `main.py` would run.
+                kernel::python::mark_last_script_failed();
+                uart.write_line("app: refused - its `main` entries need a fresh interpreter");
+            } else {
+                execute_command_impl(&cmd, uart, state);
+            }
             let failed = app_run_failed();
             if own {
                 kernel::python::wipe_after_state(name, uart);

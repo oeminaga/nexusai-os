@@ -64,6 +64,7 @@
 #include "records_py_src.h"
 #include "results_py_src.h"
 #include "app_py_src.h"
+#include "appmains_py_src.h"
 #include "mllp_py_src.h"
 #include "medchan_py_src.h"
 #include "bluetooth_py_src.h"
@@ -1054,6 +1055,7 @@ static const vmod_entry_t VMODS[] = {
     VMOD("records",                records_py_src),
     VMOD("results",                results_py_src),
     VMOD_FS_FIRST("app",           app_py_src),
+    VMOD("_appmains",              appmains_py_src),
     VMOD("bluetooth",              bluetooth_py_src),
     VMOD("ieee11073",              ieee11073_py_src),
     VMOD("dicom",                  dicom_py_src),

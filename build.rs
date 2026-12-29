@@ -2592,9 +2592,18 @@ fn generate_example_apps(out_dir: &Path) {
     generated.push_str("];\npub static PY_DATA: &[(&str, &str, &[u8])] = &[\n");
     for (name, dir) in &names {
         let mut files: Vec<String> = Vec::new();
+        // The modules of an app with `main` lines (2026-12-29), and what they
+        // import: every `.py` of the folder itself.
+        let profile = std::fs::read_to_string(dir.join(app_profile::FILE)).unwrap_or_default();
+        let mains: Vec<&str> = app_profile::parse(&profile, name)
+            .map(|p| p.mains.iter().flatten().map(|m| m.module).collect())
+            .unwrap_or_default();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let file = entry.file_name().to_string_lossy().into_owned();
+                let code = !mains.is_empty()
+                    && file != "main.py"
+                    && Path::new(&file).extension().is_some_and(|e| e == "py");
                 let small = entry.metadata().is_ok_and(|m| m.len() <= 256 * 1024);
                 if file == app_profile::FILE {
                     // A mistake here would show only on the finished device.
@@ -2603,7 +2612,10 @@ fn generate_example_apps(out_dir: &Path) {
                         panic!("app {name}: app.profile line {}: {}", bad.line, bad.why);
                     }
                 }
-                if (file.ends_with(".nxg") || file == "detect.args" || file == app_profile::FILE)
+                if (code
+                    || file.ends_with(".nxg")
+                    || file == "detect.args"
+                    || file == app_profile::FILE)
                     && file.len() <= 32
                     && small
                     && is_plain_file(&entry.path())
@@ -2613,6 +2625,12 @@ fn generate_example_apps(out_dir: &Path) {
             }
         }
         files.sort();
+        for module in mains {
+            assert!(
+                files.contains(&format!("{module}.py")),
+                "app {name}: app.profile: main {module}: no {module}.py of at most 256 KiB"
+            );
+        }
         for file in files {
             let path = dir.join(&file);
             println!("cargo:rerun-if-changed={}", path.display());

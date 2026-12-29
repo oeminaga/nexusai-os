@@ -46,7 +46,9 @@ With `state disk` it also goes to storage, at most every 5 seconds and when the 
 ### `alive()`
 
 The sign of life for `on-hang <seconds>`. The time runs only when the device started the
-app itself. Call it where the real work is done, not in a timer of its own.
+app itself. Call it where the real work is done, not in a timer of its own. With
+[`main` lines](../development/app-profile.md#several-mains) it counts when every running main
+has called it.
 
 ### `forget()`
 

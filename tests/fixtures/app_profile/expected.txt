@@ -4,17 +4,26 @@ bad-cut|line 4: no `end` line
 bad-empty|line 1: no `end` line
 bad-end|line 4: unknown line
 bad-exit|line 4: on-exit: restart or stop
-bad-hang|line 4: on-hang: 5 to 3600 seconds
 bad-hang-sign|line 4: on-hang: 5 to 3600 seconds
+bad-hang|line 4: on-hang: 5 to 3600 seconds
 bad-head|line 1: the first line must be `nxapp 1`
 bad-large|line 1: larger than 2048 bytes
+bad-main-app|line 4: main: a module name of a-z 0-9 _, not `main` or `app`
+bad-main-core-rule|line 4: main: no core can be chosen, Python runs on one core
+bad-main-core|line 4: main: no core can be chosen, Python runs on one core
+bad-main-empty|line 4: main: a module name of a-z 0-9 _, not `main` or `app`
+bad-main-file|line 4: main: a module name of a-z 0-9 _, not `main` or `app`
+bad-main-many|line 12: main: at most 8 lines
+bad-main-twice|line 5: main: this module is named twice
+bad-main-words|line 4: main: <module>, then nothing, restart or stop
+bad-main-word|line 4: main: <module>, then nothing, restart or stop
 bad-name|line 2: not an app name
 bad-no-name|line 3: no `name` line
 bad-no-version|line 3: no `version` line
 bad-other-name|line 2: not the name of the app's folder
-bad-state|line 4: state: none, memory <KiB> or disk <KiB>
 bad-state-size|line 4: state: 1 to 256 KiB
 bad-state-word|line 4: state: none, memory <KiB> or disk <KiB>
+bad-state|line 4: state: none, memory <KiB> or disk <KiB>
 bad-twice|line 5: setting given twice
 bad-unknown|line 4: unknown line
 bad-version|line 3: version: 1 to 24 of a-z A-Z 0-9 . - _
@@ -22,3 +31,5 @@ comment-first|ok ward 1.4.0 exit=stop crash=stop hang=0 state=none/0 screensaver
 full|ok ward 1.4.0 exit=restart crash=restart hang=30 state=disk/64 screensaver=off
 least|ok ward 1.4.0 exit=stop crash=stop hang=0 state=none/0 screensaver=on
 limits|ok ward 1.4.0 exit=stop crash=stop hang=3600 state=disk/256 screensaver=on
+mains-limit|ok ward 1.4.0 exit=stop crash=stop hang=0 state=none/0 screensaver=on main=m0/app,m1/app,m2/app,m3/app,m4/app,m5/app,m6/app,m7/app
+mains|ok ward 1.4.0 exit=stop crash=stop hang=0 state=none/0 screensaver=on main=monitor/app,logger/restart,import_old/stop

@@ -1393,7 +1393,7 @@ fn app_profile_cases_match_the_host_tool() {
         let got = match app_profile::parse(&text, "ward") {
             Err(b) => format!("line {}: {}", b.line, b.why),
             Ok(p) => format!(
-                "ok {} {} exit={} crash={} hang={} state={}/{} screensaver={}",
+                "ok {} {} exit={} crash={} hang={} state={}/{} screensaver={}{}",
                 p.name,
                 p.version,
                 word(p.restart_on_exit),
@@ -1405,7 +1405,16 @@ fn app_profile_cases_match_the_host_tool() {
                     app_profile::Keep::Disk => "disk",
                 },
                 p.state_kib,
-                if p.screensaver { "on" } else { "off" }
+                if p.screensaver { "on" } else { "off" },
+                p.mains
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let lead = if i == 0 { " main=" } else { "," };
+                        format!("{lead}{}/{}", m.module, m.on_end.word())
+                    })
+                    .collect::<String>()
             ),
         };
         assert_eq!(got, want, "{case}");

@@ -5337,7 +5337,7 @@ test-startup-app: ## QEMU: startup app — nothing runs unconfigured, refusals (
 	@$(PYTHON) tools/qemu_harness/run_scenario.py startup_app --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/startup-app-serial.log
 
 .PHONY: test-app-profile
-test-app-profile: ## QEMU: app.profile of an app baked in as startup app - restart after a crash and a hang, not after a close, state in memory and (allowed by an Admin) on storage over a power cut, set aside after three crashes, refusals; lab-no-mfa + fault-injection build; not in test-qemu-ci
+test-app-profile: ## QEMU: app.profile of an app baked in as startup app - restart after a crash and a hang, not after a close, state in memory and (allowed by an Admin) on storage over a power cut, set aside after three crashes, `main` entries, refusals; lab-no-mfa + fault-injection build; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \

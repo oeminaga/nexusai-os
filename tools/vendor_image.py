@@ -179,6 +179,13 @@ def load(path: Path, root: Path = ROOT) -> dict:
                         profile = app_profile.check_folder(d)
                         if profile:
                             profiles[d.name] = profile
+                        for f in app_profile.code_files(d):
+                            if len(f) > 32 or (d / f).stat().st_size > 256 * 1024:
+                                errs.append(f"apps: {d.name}/{f}: at most 32 characters and 256 KiB")
+                            try:
+                                compile((d / f).read_bytes(), f"{d.name}/{f}", "exec", dont_inherit=True)
+                            except (SyntaxError, ValueError) as e:
+                                errs.append(f"apps: {d.name}/{f}: {e}")
                     except app_profile.Bad as e:
                         errs.append(f"apps: {d.name}/{app_profile.FILE}: {e}")
                     apps.append(d.name)
@@ -305,10 +312,11 @@ def prepare(spec: dict, work: Path) -> None:
     shutil.rmtree(work / "apps", ignore_errors=True)
     for name in spec["apps"]:
         (work / "apps" / name).mkdir(parents=True)
+        code = app_profile.code_files(Path(spec["apps_dir"]) / name)
         for f in (Path(spec["apps_dir"]) / name).iterdir():
             if f.is_symlink():
                 raise Refused(f"apps: {name}/{f.name} is a link")
-            if f.is_file() and (f.name in ("main.py", "detect.args", app_profile.FILE) or f.suffix == ".nxg"):
+            if f.is_file() and (f.name in ("main.py", "detect.args", app_profile.FILE, *code) or f.suffix == ".nxg"):
                 shutil.copyfile(f, work / "apps" / name / f.name, follow_symlinks=False)
     bmp = "assets/boot_logo.bmp"
     if spec["logo"]:

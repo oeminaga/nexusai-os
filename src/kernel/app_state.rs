@@ -25,7 +25,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
 use super::app_code::Code;
-use super::app_profile::{self, Keep};
+use super::app_profile::{self, Keep, OnEnd};
 use super::app_state_policy::{self as policy, Allowed};
 use super::audit::{audit_log, AuditAction, AuditResult};
 use super::crypto::{crc32, sha256};
@@ -48,6 +48,11 @@ const OP_SAVE: u32 = 0;
 const OP_RESTORE: u32 = 1;
 const OP_ALIVE: u32 = 2;
 const OP_FORGET: u32 = 3;
+/// The `main` entries of the run, a line `<module> <rule>` each.
+const OP_MAINS: u32 = 4;
+
+/// Runs after the last line of `main.py`, see [`with_mains`].
+const RUN_MAINS: &str = "\nimport _appmains\n_appmains.run()\n";
 
 /// The profile without the text it was read from.
 #[derive(Clone)]
@@ -58,6 +63,7 @@ pub struct Settings {
     pub keep: Keep,
     pub kib: u32,
     pub screensaver: bool,
+    pub mains: Vec<(String, OnEnd)>,
     sha: [u8; 32],
 }
 
@@ -75,6 +81,7 @@ struct Session {
     hang_s: Option<u32>,
     restored: bool,
     began: u64,
+    mains: Vec<(String, OnEnd)>,
     /// Storage failed once in this run; said once.
     told: bool,
 }
@@ -162,6 +169,12 @@ pub fn settings(name: &str) -> Result<Option<Settings>, String> {
         keep: p.keep,
         kib: p.state_kib,
         screensaver: p.screensaver,
+        mains: p
+            .mains
+            .iter()
+            .flatten()
+            .map(|m| (String::from(m.module), m.on_end))
+            .collect(),
         sha: sha256(bytes),
     }))
 }
@@ -206,6 +219,13 @@ pub fn begin(
     started_by_device: bool,
     uart: &mut Uart,
 ) -> bool {
+    if super::python::script_origin_is_agent()
+        && settings(name).is_ok_and(|s| s.is_some_and(|s| !s.mains.is_empty()))
+    {
+        uart.write_line(&format!(
+            "app: the `main` entries of {name} are not started for the agent"
+        ));
+    }
     // The app that runs keeps its session whatever is started from inside it.
     if super::python::script_origin_is_agent()
         || super::python::interpreter_busy()
@@ -229,11 +249,21 @@ pub fn begin(
         }
     };
     let (code, files) = match signed {
-        _ if s.keep == Keep::None => (None, None),
+        _ if s.keep == Keep::None && s.mains.is_empty() => (None, None),
         Some((_, digest)) => (Some(digest), None),
         None => app_identity::code_now(name)
             .map_or((None, None), |(files, digest)| (Some(digest), Some(files))),
     };
+    if signed.is_none() && !s.mains.is_empty() && files.is_none() {
+        // Nothing would check what it imports: `keeps` says no (security
+        // review 2026-12-29).
+        uart.write_line(&format!(
+            "app: the code of {name} cannot be checked: at most 64 files and 2 MiB, all readable"
+        ));
+    }
+    // `main` entries alone need the list of files (they are imported from the
+    // app's own folder), not a state.
+    let code = code.filter(|_| s.keep != Keep::None);
     let disk = s.keep == Keep::Disk && code.is_some_and(|c| allowed().covers(name, &c));
     if s.keep == Keep::Disk && !disk {
         uart.write_line(&format!(
@@ -253,6 +283,7 @@ pub fn begin(
         hang_s: s.hang_s.filter(|_| started_by_device),
         restored: false,
         began: now(),
+        mains: s.mains,
         told: false,
     });
     true
@@ -354,10 +385,34 @@ pub fn tick() {
     }
 }
 
-/// Does the run that was just opened keep a state?  Its interpreter is then its
-/// own: what it holds is as private as what it saves.
+/// Does the run that was just opened need an interpreter of its own?  With a
+/// state: what it holds is as private as what it saves.  With `main` entries: a
+/// module of the same name from an earlier script must not stand in for one.
+/// `false` for an app with entries (its files could not be listed) = the caller
+/// refuses to run it.  Asked for apps without a signature only.
 pub fn keeps() -> bool {
-    SESSION.lock().as_ref().is_some_and(|s| s.code.is_some())
+    SESSION.lock().as_ref().is_some_and(|s| {
+        if s.mains.is_empty() {
+            s.code.is_some()
+        } else {
+            s.files.is_some()
+        }
+    })
+}
+
+pub fn has_mains() -> bool {
+    SESSION.lock().as_ref().is_some_and(|s| !s.mains.is_empty())
+}
+
+/// The text to run for the app's `main.py`, already checked by the caller: with
+/// `main` entries they start when its last line is reached.  Appended, so line
+/// numbers in errors stay those of the file.
+pub fn with_mains(script: &str) -> alloc::borrow::Cow<'_, str> {
+    if has_mains() {
+        format!("{script}{RUN_MAINS}").into()
+    } else {
+        script.into()
+    }
 }
 
 /// No interpreter of its own: this run keeps nothing.
@@ -600,6 +655,16 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
                 Err(EIO)
             }
         }
+        OP_MAINS => {
+            let guard = SESSION.lock();
+            let s = guard.as_ref().ok_or(ENODEV)?;
+            let lines: Vec<String> = s
+                .mains
+                .iter()
+                .map(|(module, on_end)| format!("{module} {}", on_end.word()))
+                .collect();
+            Ok(lines.join("\n").into_bytes())
+        }
         _ => Err(EINVAL),
     }
 }
@@ -815,6 +880,16 @@ fn show_profile(name: &str, uart: &mut Uart) {
                     }
                 ),
             });
+            for (module, on_end) in &s.mains {
+                uart.write_line(&format!(
+                    "app: main {module}: {}",
+                    match on_end {
+                        OnEnd::App => "when it ends, the app ends",
+                        OnEnd::Restart => "starts again by itself",
+                        OnEnd::Stop => "may end, the others go on",
+                    }
+                ));
+            }
             uart.write_line(
                 "app: the restart settings count for the startup app (`startup status`)",
             );

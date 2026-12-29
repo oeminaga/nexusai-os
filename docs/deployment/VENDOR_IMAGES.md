@@ -25,7 +25,7 @@ hash of your vendor file, the models and the apps.
 | `vendor`, `version`, `board` | Short name (`a-z`, `0-9`, `-`), the version of your image, `orangepi-5b` or `orangepi-5-plus` |
 | `brand.name`, `company`, `model` | Shown at boot, in the console, over SSH and in the browser |
 | `brand.logo` | Square picture, 128x128 or larger; scaled to 128x128 on black |
-| `apps` | A folder with one sub-folder per app, each with a `main.py` (small `.nxg` files beside it are included). An [`app.profile`](../development/app-profile.md) beside it says what happens when the app closes, crashes or hangs, and what is kept |
+| `apps` | A folder with one sub-folder per app, each with a `main.py` (small `.nxg` files beside it are included, and with `main` lines in its profile the other `.py` files too). An [`app.profile`](../development/app-profile.md) beside it says what happens when the app closes, crashes or hangs, and what is kept |
 | `startup_app` | One of your apps, or an example app. Opens after boot; any key in the first 5 seconds cancels it |
 | `startup_keep` | `true`: the startup app starts again whenever it ends, whatever its `app.profile` says |
 | `models` | A list of names, or `name: path` for your own pack. Names: `chat`, `planner`, `coder`, `speech`, `olmoe-2bit`, `olmoe-3bit`, `olmoe-4bit`, `qwen3-4b` and `bitnet-2b` (both 5 Plus). `chat` is needed as soon as any other model is included |

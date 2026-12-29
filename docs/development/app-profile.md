@@ -16,10 +16,12 @@ on-crash restart         # restart | stop: it ended with an error
 on-hang 30               # 5-3600 s without a sign of life: stop it, start it again
 state disk 64            # none | memory <KiB> | disk <KiB>, up to 256 KiB
 screensaver off          # off: no screensaver while this app runs
+main monitor             # optional, see "Several mains"
+main logger restart
 end
 ```
 
-`on-hang`, `state` and `screensaver` may be left out. An unknown line is refused, so a
+`on-hang`, `state`, `screensaver` and `main` may be left out. An unknown line is refused, so a
 typing mistake is not missed. Check it on your computer:
 
 ```bash
@@ -32,6 +34,54 @@ not built.
 
 The file gives an app no rights and cannot make it the startup app. In a signed app the
 signature covers it.
+
+## Several mains
+
+An app can have up to 8 mains that run side by side. Each is a file in the app's folder
+with an `async def main()`, and has a line in the profile:
+
+```
+main monitor             # monitor.py; when it ends, the app ends
+main logger restart      # logger.py; starts again by itself
+main greeting stop       # greeting.py; may end, the others go on
+```
+
+```python
+# logger.py
+import asyncio
+
+async def main():
+    while True:
+        write_line()
+        await asyncio.sleep(1)
+```
+
+The app still needs a `main.py`. It runs first, for setup, and may be empty. The mains start
+when its last line is reached, so it must not run a loop of its own.
+
+| Line | The main ends or fails |
+|---|---|
+| `main monitor` | The app ends the same way; `on-exit` or `on-crash` decides |
+| `main logger restart` | Only this one starts again, after 5 seconds. If it keeps ending, the wait doubles up to 60 seconds |
+| `main greeting stop` | It stays ended. When no main is left, the app ends, with an error if one of them failed |
+
+- **They take turns on one thread.** A main that computes for long without `await` holds up
+  all others. For a window, use `await app.run_async()`.
+- **No core can be chosen.** Python on this device is one interpreter on one core; a line with
+  `core` is refused. Work the OS spreads over the cores by itself, such as `cv2` operations
+  and the models, does so for every main.
+- **`alive()`** counts when every running main has called it, so a stuck main is noticed.
+- **A main that starts again** gets new tasks; the ones it had started are cancelled first. Its
+  module is not loaded again: variables outside `main()` keep their values.
+- **`save()`** keeps one state for the whole app. Let one main save it.
+- **`sys.exit()`** in any main ends the app.
+- Such an app runs in a fresh interpreter and imports only OS modules and files from its own
+  folder. A file with the name of an OS module, such as `audio.py`, is not found.
+- The mains start with `app run <name>` and in the startup app, not with
+  `python run /sandbox/<name>/main.py` and not for the agent.
+
+An image takes all `.py` files of the folder along when the profile has a `main` line, but not
+those in sub-folders.
 
 ## When the device starts the app again
 

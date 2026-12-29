@@ -18,6 +18,7 @@ A restored value is an OLD value.  Never show it as a live measurement: show
 ``old.when`` with it until a new one has arrived.
 """
 import json
+import sys
 
 import _app
 
@@ -110,8 +111,13 @@ def restore():
 def alive():
     """Say that the app still works.  With ``on-hang 30`` the device stops the
     startup app after 30 seconds without this and starts it again.  Call it
-    where the real work is done, not in a timer of its own."""
-    _call(2)
+    where the real work is done, not in a timer of its own.
+
+    With `main` lines in app.profile every entry that runs has to call it: the
+    device hears of it when all have, so one entry cannot hide a stuck one."""
+    mains = sys.modules.get("_appmains")
+    if mains is None or mains.alive():
+        _call(2)
 
 
 def forget():

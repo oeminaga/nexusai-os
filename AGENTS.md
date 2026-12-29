@@ -1132,6 +1132,10 @@ Current release state: **release gate open**. See
     allow it - and is on no console, log or report; `restore()` returns it only
     WITH its time.  Three failures right after a restore set it aside.
     `launch_startup_app` refuses code the management profile does not name.
+    `main <module> [restart|stop]` lines (2026-12-29): `app_state::with_mains`
+    appends `_appmains.run()` to the checked `main.py`; asyncio tasks inherit
+    `_part`, so a restart cancels them all and `alive()` counts only when every
+    running entry called it.  `core` is refused on purpose: one interpreter.
     This Python has no big integers: a literal over 62 bits raises on the
     device and passes every host test.  Vendor: `vendor.yaml` `startup_app` /
     `startup_keep`, or `make flash VENDOR_APPS=<dir> STARTUP_APP= STARTUP_KEEP=1`.

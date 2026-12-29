@@ -89,6 +89,27 @@ def run(kernel, log, cpu_args):
         out = con.run("python print('OLD' if 'old' in globals() else 'CLEAN')", timeout=60)
         assert out.lstrip().startswith("CLEAN"), f"the app's variables are still there: {out[-300:]}"
         assert "startup: app ward-test starts" not in con.transcript().split("WARD run 3")[1], "it came back after a close"
+        # `main` entries (2026-12-29): one starts again, one may end, the end of
+        # the one without a rule ends the app, by an error too.
+        expect(con.run("app profile ward-mains", timeout=60), "main monitor: when it ends, the app ends",
+               "main logger: starts again by itself", "main greeting: may end")
+        out = con.run("app run ward-mains", timeout=120)
+        expect(out, "MAINS setup", "MAINS greeting", "app: main greeting ended", "MAINS logger start 1 helpers 1",
+               "app: main logger failed; it starts again in 5 s", "MAINS logger broke",
+               "MAINS logger start 2 helpers 1", "MAINS logger closed", "MAINS monitor done")
+        assert out.index("MAINS setup") < out.index("MAINS monitor 0") < out.index("MAINS logger start 2") \
+            < out.index("MAINS monitor done"), out[-900:]
+        con.run("write /sandbox/ward-mains/crash 1", timeout=60)
+        expect(con.run("app run ward-mains", timeout=120), "RuntimeError: MAINS monitor broke", "MAINS logger closed")
+        out = con.run("fault as-agent app run ward-mains", timeout=120)
+        assert "MAINS monitor" not in out, out[-400:]
+        con.run("rm /sandbox/ward-mains/shared.py", timeout=60)
+        expect(con.run("app run ward-mains", timeout=60), "ImportError")
+        # More files than can be listed: nothing would check the imports.
+        con.run("python [open('/sandbox/ward-mains/x%d.py' % i, 'w').close() for i in range(64)]", timeout=120)
+        out = con.run("app run ward-mains", timeout=60)
+        expect(out, "cannot be checked", "app: refused")
+        assert "MAINS" not in out, out[-400:]
         first = con.transcript()
     with QemuConsole(argv, log + ".boot2") as con:
         con.boot(timeout=300)

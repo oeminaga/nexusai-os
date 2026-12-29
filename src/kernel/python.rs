@@ -15032,7 +15032,12 @@ mod micropython_impl {
             refuse(uart, "another app is running");
             return;
         };
-        execute_as(script, &main, uart, super::mp_ffi::nexusai_micropython_exec);
+        execute_as(
+            script,
+            &crate::kernel::app_state::with_mains(&main),
+            uart,
+            super::mp_ffi::nexusai_micropython_exec,
+        );
         drop(identity);
         #[cfg(feature = "medical-remote")]
         if reads {
