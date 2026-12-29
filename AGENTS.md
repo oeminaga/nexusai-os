@@ -2853,7 +2853,7 @@ or link for a host target**, so testing is split into three layers:
    make test-medical-remote      # reading from a hospital's FHIR (SMART Backend Services) and HL7
                                  # (PDQ) servers: host servers check the proof and certificate, wrong
                                  # pin / other patient / agent refused, paging, Python, two boots;
-                                 # not in test-qemu-ci
+                                 # runs in the CI job `qemu`
    make test-dicom-toolkit       # DICOM listener vs pynetdicom: CT/MR/US in every stored syntax,
                                  # 130 matches, cancel, C-GET byte for byte, worklist, refusals;
                                  # pip install once; not in test-qemu-ci
@@ -2880,7 +2880,8 @@ or link for a host target**, so testing is split into three layers:
    ```
 
    QEMU scenarios are prompt-driven via `tools/qemu_harness`
-   (`make test-qemu-ci`); CI runs them plus `test-medical-e2e`. Reproduce
+   (`make test-qemu-ci`); CI runs them plus `test-medical-e2e` and
+   `test-medical-remote`. Reproduce
    the arm64 Linux CI locally with `make ci-linux-local`.
    Pool-coverage caveat (2026-11-13): every `qemu-hvf` build is `single_core`
    (the bundle includes it), so HVF gates never run the `llm_workers` pool —

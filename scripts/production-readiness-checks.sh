@@ -405,7 +405,7 @@ check_executed_ci() {
     local suite
     for suite in host:cargo-test build:board-orangepi-5b build:orangepi-5b-llm-image build:medical-device \
                  build:agentic-os qemu:test-cli qemu:test-fw qemu:test-sshd qemu:test-ota-delivery \
-                 qemu:test-medical-e2e qemu:test-net-routing qemu:test-time qemu:test-rng \
+                 qemu:test-medical-e2e qemu:test-medical-remote qemu:test-net-routing qemu:test-time qemu:test-rng \
                  qemu:test-ssh-identity qemu:test-ssh-rekey qemu:test-signed-config \
                  qemu:test-fault-response qemu:test-fault-seed-gate qemu:test-svc-cli \
                  qemu:test-svc-liveness qemu:test-python-shim-truth; do

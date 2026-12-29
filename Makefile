@@ -5386,7 +5386,7 @@ test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - of
 	@$(PYTHON) tools/qemu_harness/run_scenario.py bt --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
 
 .PHONY: test-medical-remote
-test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, a signed app with the right search and who may not (prompt, unsigned, other right, agent, approval removed), two boots, damaged settings and keys; then agent look-ups in a clinician's session with scripted model replies; not in test-qemu-ci
+test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, a signed app with the right search and who may not (prompt, unsigned, other right, agent, approval removed), two boots, damaged settings and keys; then agent look-ups in a clinician's session with scripted model replies; runs in the CI job `qemu`
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \

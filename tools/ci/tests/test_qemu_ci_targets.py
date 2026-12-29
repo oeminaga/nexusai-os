@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 
 QEMU_CI_TARGETS = [
     "test-cli", "test-fw", "test-sshd", "test-ota-delivery", "test-medical-e2e",
+    "test-medical-remote",
     "test-net-routing", "test-time", "test-rng", "test-ssh-identity", "test-ssh-rekey",
     "test-signed-config", "test-fault-response", "test-fault-seed-gate", "test-svc-cli",
     "test-svc-liveness", "test-python-shim-truth",

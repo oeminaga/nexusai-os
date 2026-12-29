@@ -467,12 +467,12 @@ jobs:
           uv venv -q --seed --managed-python --python 3.13 .venv
           .venv/bin/python -c "import ssl; print(ssl.OPENSSL_VERSION); assert ssl.OPENSSL_VERSION_INFO >= (3, 5)"
           .venv/bin/pip install -q -r tools/ci/requirements-ci.txt
-      - name: QEMU scenarios and medical mTLS e2e
+      - name: QEMU scenarios, medical mTLS e2e and hospital look-ups
         shell: bash
         run: |
           mkdir -p dist/evidence/parts
           status=0
-          for t in test-cli test-fw test-sshd test-ota-delivery test-agent-route test-medical-e2e; do
+          for t in test-cli test-fw test-sshd test-ota-delivery test-agent-route test-medical-e2e test-medical-remote; do
             set +e
             make "$t" 2>&1 | tee "$t.log"
             rc=${PIPESTATUS[0]}
