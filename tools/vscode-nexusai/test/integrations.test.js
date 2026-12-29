@@ -44,7 +44,7 @@ test('Kimi plugin manifest and command prompts are present and grounded', () => 
   assert.equal(manifest.name, 'nexusai-os');
   assert.equal(manifest.commands, './commands/');
   frontmatter(path.join(KIMI, 'SKILL.md'));
-  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle', 'new-app', 'models'];
+  const commands = ['doctor', 'new-driver', 'build', 'test', 'deploy', 'status', 'rattle', 'new-app', 'models', 'medical', 'fleet'];
   assert.deepEqual(fs.readdirSync(path.join(KIMI, 'commands')).filter((file) => file.endsWith('.md')).sort(),
     [...commands].sort().map((name) => `${name}.md`));
   for (const command of commands) {
@@ -124,7 +124,7 @@ test('the app skill reaches Codex, Kimi, Claude Code and Copilot with the same r
 });
 
 test('Claude Code has an entry for every device-development skill', () => {
-  for (const name of ['nexusai-ai', 'nexusai-app', 'nexusai-driver', 'nexusai-model-dev', 'nexusai-models',
+  for (const name of ['nexusai-ai', 'nexusai-app', 'nexusai-driver', 'nexusai-fleet', 'nexusai-medical', 'nexusai-model-dev', 'nexusai-models',
     'nexusai-vision-gui', 'nxss-sensor']) {
     const claude = frontmatter(path.join(ROOT, '.claude', 'skills', name, 'SKILL.md'));
     assert.match(claude, new RegExp(`^name: ${name}$`, 'm'));
@@ -154,7 +154,7 @@ test('the driver skill reaches Codex, Kimi, Claude Code and Copilot with the sam
   assert.match(fs.readFileSync(path.join(KIMI, 'commands', 'new-driver.md'), 'utf8'), /nexusai-driver\/SKILL\.md/);
 });
 
-test('the model and AI skills reach every assistant and name only things that exist', () => {
+test('the model, AI, medical and fleet skills reach every assistant and name only things that exist', () => {
   const makefile = fs.readFileSync(path.join(ROOT, 'Makefile'), 'utf8');
   const copilot = fs.readFileSync(path.join(ROOT, '.github', 'copilot-instructions.md'), 'utf8');
   const kernelSkill = fs.readFileSync(CANONICAL, 'utf8');
@@ -162,6 +162,9 @@ test('the model and AI skills reach every assistant and name only things that ex
     'nexusai-models': [/Unload before opening another model/, /Never ask for a key/, /remote-first/],
     'nexusai-model-dev': [/can run code\s+when loaded/, /SELF-CHECK PASS/, /held-out/, /never read or print them/],
     'nexusai-ai': [/Treat an answer as untrusted text/, /Handle no model/, /text can leave the device/],
+    'nexusai-medical': [/Never print, log or save patient data/, /Never send again after `"unknown"`/,
+      /confirm the target host/, /Never ask for that sign-in/, /never\s+read or print them/],
+    'nexusai-fleet': [/on its signature alone/, /no\s+proof that no patient depends on it/, /run them only on request/],
   };
   for (const [name, patterns] of Object.entries(rules)) {
     const canonical = path.join(ROOT, '.agents', 'skills', name, 'SKILL.md');

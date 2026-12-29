@@ -8,6 +8,7 @@ const { parseArgs } = require('node:util');
 const { checkApp, discoverParts, scaffoldApp } = require('./app');
 const { expandHome, pythonExecutable, workspaceRoot } = require('./config');
 const { discoverDrivers, makeArguments } = require('./projects');
+const { currentManifest, pushArguments, pyApp, signArguments, writeProfile } = require('./pyapp');
 const { rattleArguments, rattleProject } = require('./rattle');
 const { parseInteger, scaffoldDriver } = require('./scaffold');
 
@@ -29,6 +30,10 @@ Usage:
     [--lib <module> ...] [--skill <skill> ...]
     [--root <repository>]
   nexusai-os check-app --name <name> [--root <repository>]
+  nexusai-os new-app-profile --name <name> [--root <repository>]
+  nexusai-os sign-app --name <name> --key <ed25519.pem> --mldsa-key <mldsa.pem>
+    --script-id <32..63> --version <n> --caps <right,right,...>
+  nexusai-os push-app --name <name> [device options]
   nexusai-os new-rattle-app --name <name> [--root <repository>]
   nexusai-os prove-rattle-app --name <name> [--root <repository>]
   nexusai-os build-rattle-app --name <name> [--root <repository>]
@@ -54,8 +59,16 @@ new-app assembles a MicroPython app project in examples/nxtools/<name>/ from
 a GUI template, libraries and agent skills (list-app-parts prints the
 choices) with a brief and rules for an AI coding agent; main.py starts as the
 template at its defaults. check-app refuses a leftover placeholder, a syntax
-error and an import the brief does not list. Neither touches a device: deploy
-with tools/nxdev.py tool push after the target was confirmed.
+error, an import the brief does not list and a mistake in app.profile. Neither
+touches a device: deploy with tools/nxdev.py tool push after the target was
+confirmed.
+
+new-app-profile writes a starting app.profile (docs/development/app-profile.md):
+what the device does when the app closes, crashes or hangs. sign-app hands the
+key files to tools/py_app.py by path, writes target/nxapps/<name>.py.nsmf and
+uploads nothing. push-app uploads the folder, with that manifest when there is
+one, and refuses a manifest made for other code. A signed app has the rights in
+--caps and no others (docs/development/app-medical-access.md).
 
 Rattle apps (docs/development/rattle-apps.md) are experimental and live in
 examples/rattleapps/<name>/. prove-rattle-app checks the proofs of the source,
@@ -105,6 +118,7 @@ function argumentsFor(argv) {
       assistant: { type: 'boolean', default: false },
       signed: { type: 'string' },
       'mldsa-key': { type: 'string' },
+      caps: { type: 'string' },
       'allow-classical': { type: 'boolean', default: false },
       device: { type: 'boolean', default: false },
       host: { type: 'string' },
@@ -332,7 +346,45 @@ function main(argv) {
         }
         throw new Error(`${name}: ${problems.length} problem${problems.length === 1 ? '' : 's'} found.`);
       }
-      console.log(`check-app: ${name} passed (placeholders, syntax, NXUI documents, imports). Not run on a device.`);
+      console.log(`check-app: ${name} passed (placeholders, syntax, NXUI documents, imports, app.profile). Not run on a device.`);
+      return;
+    }
+    case 'new-app-profile': {
+      const app = pyApp(root, required(values.name, '--name'));
+      console.log(`Created ${writeProfile(app)}`);
+      console.log('Next: set the rules (docs/development/app-profile.md), then run check-app. Nothing was deployed.');
+      return;
+    }
+    case 'sign-app': {
+      const app = pyApp(root, required(values.name, '--name'));
+      const args = signArguments(root, app, {
+        key: regularFile(values.key, '--key', 'Signing key'),
+        mldsaKey: regularFile(values['mldsa-key'], '--mldsa-key', 'ML-DSA signing key'),
+        scriptId: required(values['script-id'], '--script-id'),
+        version: required(values.version, '--version'),
+        caps: required(values.caps, '--caps'),
+      });
+      fs.mkdirSync(path.dirname(app.manifest), { recursive: true });
+      const result = spawnSync(pythonExecutable(root, ''), args, { cwd: root, shell: false, stdio: 'inherit' });
+      if (result.error) {
+        throw result.error;
+      }
+      if (result.status !== 0) {
+        throw new Error(`sign-app ${app.name} failed with exit status ${result.status}.`);
+      }
+      console.log(`Manifest: ${app.manifest}`);
+      console.log('No device upload was attempted.');
+      return;
+    }
+    case 'push-app': {
+      const app = pyApp(root, required(values.name, '--name'));
+      const manifest = currentManifest(root, app, pythonExecutable(root, ''));
+      console.log(manifest ? `Pushing with ${manifest}` : 'Pushing without a manifest (unsigned app).');
+      // 3 = uploaded, but old code files on the device block the signed app.
+      if (runNxdev(root, values, pushArguments(app, manifest), [0, 3]) === 3) {
+        throw new Error('Uploaded, but the signed app will not start until the files named above are removed on the device.');
+      }
+      console.log(`Start it on the device with: app run ${app.name}`);
       return;
     }
     case 'new-rattle-app':

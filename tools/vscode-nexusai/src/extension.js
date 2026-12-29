@@ -16,6 +16,9 @@ const {
 const { APP_NAME, checkApp, discoverParts, scaffoldApp } = require('./app');
 const { RATTLE_NAME, discoverRattle, rattleArguments, rattleProject } = require('./rattle');
 const { discoverDrivers, makeArguments } = require('./projects');
+const {
+  currentManifest, discoverPyApps, pushArguments, pyApp, signArguments, writeProfile,
+} = require('./pyapp');
 const { ProcessRunner } = require('./runner');
 const { parseInteger, scaffoldDriver } = require('./scaffold');
 const { isPackageFile, isWorkflowFile, refusal } = require('./workflow');
@@ -442,8 +445,117 @@ function activate(context) {
       output.show(true);
       throw new Error(`${name}: ${problems.length} problem${problems.length === 1 ? '' : 's'} found (see the NexusAI OS output).`);
     }
-    output.appendLine('  passed (placeholders, syntax, NXUI documents, imports); not run on a device');
+    output.appendLine('  passed (placeholders, syntax, NXUI documents, imports, app.profile); not run on a device');
     vscode.window.showInformationMessage(`${name} passed the app check. It was not run on a device.`);
+  }
+
+  // Python apps with an app.profile or a signature (src/pyapp.js).
+  async function selectPyApp(rootPath, title) {
+    const names = discoverPyApps(rootPath);
+    if (names.length === 0) {
+      throw new Error('No app in examples/nxtools. Create one with "New App".');
+    }
+    const active = vscode.window.activeTextEditor;
+    const open = active
+      ? path.relative(path.join(rootPath, 'examples', 'nxtools'), active.document.uri.fsPath).split(path.sep)[0]
+      : '';
+    const name = names.includes(open) ? open : await vscode.window.showQuickPick(names, { title });
+    return name ? pyApp(rootPath, name) : undefined;
+  }
+
+  // The signature and the digest are made from the files on disk.
+  async function saveFolder(directory) {
+    for (const document of vscode.workspace.textDocuments) {
+      if (document.isDirty && document.uri.scheme === 'file'
+        && document.uri.fsPath.startsWith(directory + path.sep) && !await document.save()) {
+        throw new Error(`Could not save ${document.uri.fsPath}.`);
+      }
+    }
+  }
+
+  async function openFile(...parts) {
+    const document = await vscode.workspace.openTextDocument(path.join(...parts));
+    await vscode.window.showTextDocument(document, { preview: false });
+  }
+
+  async function newAppProfile() {
+    const app = await selectPyApp(root(), 'Add an app.profile to');
+    if (app) {
+      await openFile(writeProfile(app));
+    }
+  }
+
+  async function signApp() {
+    const rootPath = root();
+    const app = await selectPyApp(rootPath, 'Sign a Python app');
+    if (!app) {
+      return;
+    }
+    const caps = await vscode.window.showInputBox({
+      title: `Rights of ${app.name}`,
+      prompt: 'Comma-separated; the app gets these and no others. Without audit-write it prints nothing. See the medical access guide for records-ask and results-send.',
+      value: 'fs-read,audit-write',
+    });
+    if (caps === undefined) {
+      return;
+    }
+    const scriptId = await vscode.window.showInputBox({
+      title: 'Script id (32..63)',
+      prompt: 'Unique on the device; Wasm apps and drivers use the same numbers',
+      value: '40',
+    });
+    if (scriptId === undefined) {
+      return;
+    }
+    const version = await vscode.window.showInputBox({
+      title: 'Version of the manifest',
+      prompt: 'A whole number, higher than the last one signed for this app',
+    });
+    if (version === undefined) {
+      return;
+    }
+    const key = await pickKey('Sandbox signing key (Ed25519, .pem)');
+    if (!key) {
+      return;
+    }
+    const mldsaKey = await pickKey('Sandbox signing key, ML-DSA-65 part');
+    if (!mldsaKey) {
+      return;
+    }
+    const args = signArguments(rootPath, app, { key, mldsaKey, scriptId, version, caps });
+    await saveFolder(app.path);
+    fs.mkdirSync(path.dirname(app.manifest), { recursive: true });
+    await runProcess(pythonExecutable(rootPath, settings(rootPath).pythonPath), args, {
+      cwd: rootPath, label: `Sign app ${app.name}`,
+    });
+    vscode.window.showInformationMessage(`${app.name} signed. Nothing was uploaded.`);
+  }
+
+  async function deployApp() {
+    const rootPath = root();
+    const app = await selectPyApp(rootPath, 'Deploy a Python app');
+    if (!app) {
+      return;
+    }
+    await saveFolder(app.path);
+    const manifest = currentManifest(rootPath, app, pythonExecutable(rootPath, settings(rootPath).pythonPath));
+    const target = deviceTarget(settings(rootPath).device);
+    const confirmation = await vscode.window.showWarningMessage(
+      `Upload ${app.name} to ${target.host}:${target.port} ${manifest ? 'with its signed manifest' : 'without a manifest (unsigned)'}? It is not started.`,
+      { modal: true },
+      'Upload',
+    );
+    if (confirmation !== 'Upload') {
+      return;
+    }
+    try {
+      await runNxdev(pushArguments(app, manifest), `Deploy app ${app.name}`);
+    } catch (error) {
+      // nxdev exits 3 when the upload worked but old code blocks a signed app.
+      output.show(true);
+      throw error;
+    }
+    vscode.window.showInformationMessage(`${app.name} uploaded. Start it on the device with: app run ${app.name}`);
   }
 
   async function runRattle(rootPath, verb, project, label) {
@@ -917,6 +1029,12 @@ function activate(context) {
     'nexusai.driver.list': () => runNxdev(['driver', 'list'], 'List device drivers'),
     'nexusai.app.new': newApp,
     'nexusai.app.check': checkAppProject,
+    'nexusai.app.profile': newAppProfile,
+    'nexusai.app.sign': signApp,
+    'nexusai.app.deploy': deployApp,
+    'nexusai.docs.appProfile': () => openFile(root(), 'docs', 'development', 'app-profile.md'),
+    'nexusai.docs.appMedical': () => openFile(root(), 'docs', 'development', 'app-medical-access.md'),
+    'nexusai.docs.mdm': () => openFile(root(), 'docs', 'development', 'mdm.md'),
     'nexusai.python.deploy': deployPython,
     'nexusai.rattle.new': newRattle,
     'nexusai.rattle.prove': proveRattle,
@@ -1015,6 +1133,12 @@ class WorkflowProvider {
         action('New App (template + libraries + skills)', 'nexusai.app.new', 'new-file'),
         action('Check App Project', 'nexusai.app.check', 'check'),
         action('Deploy and Run MicroPython Tool', 'nexusai.python.deploy', 'cloud-upload'),
+        action('Add app.profile', 'nexusai.app.profile', 'new-file'),
+        action('Sign Python App (no upload)', 'nexusai.app.sign', 'key'),
+        action('Deploy Python App', 'nexusai.app.deploy', 'cloud-upload'),
+        action('app.profile Guide', 'nexusai.docs.appProfile', 'book'),
+        action('Medical Access Guide', 'nexusai.docs.appMedical', 'book'),
+        action('Device Management Guide', 'nexusai.docs.mdm', 'book'),
         action('Show Device Status', 'nexusai.device.status', 'pulse'),
         action('Open Device Console', 'nexusai.device.console', 'terminal'),
         action('Run Device Command', 'nexusai.device.exec', 'terminal'),

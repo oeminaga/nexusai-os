@@ -18,6 +18,7 @@ checked on the host and pushed to a device over SSH. No OS rebuild is needed.
 | A list of existing device tools run in order, or a configured agent | Workflow or package | `.agents/skills/nexusai-workflow/SKILL.md` |
 | Chat, document answers, speech or a model in the app | MicroPython app | this file and `.agents/skills/nexusai-ai/SKILL.md` |
 | Detector boxes or masks over a picture | MicroPython app from `vision_overlay` | this file and `.agents/skills/nexusai-vision-gui/SKILL.md` |
+| Patient records, an EHR, FHIR, HL7, DICOM or 11073 data | MicroPython app, usually signed | this file and `.agents/skills/nexusai-medical/SKILL.md` |
 | A new bus device or an interrupt | Driver | `.agents/skills/nexusai-driver/SKILL.md` |
 
 A Wasm app has no window, network or model access. If the request needs one of
@@ -72,13 +73,11 @@ Rules:
   of raising; the module's page says which.
 - Put no password, API key or real patient data in the source. Sample content
   is a placeholder and must read as one.
-- Patient records in a Python app (`import records`, or raw with
-  `fhir.remote_*` / `hl7.remote_patients`) and sending readings to an EHR
-  (`import results`) need a signed app and an Admin's approval per server;
-  follow `docs/development/app-medical-access.md`. Show `notes` and `records`
-  beside the answer, never print patient data, never send again after
-  `"unknown"`. Use `records-ask`; add `records-search` (raw records, a separate
-  approval) or `results-unattended` only when the user asks for it.
+- Text of a PDF file: `import pdf`. It has no OCR; tell the user when a page is
+  a scan.
+- Patient records (`records`, `fhir.remote_*`, `hl7.remote_patients`) and
+  sending readings to an EHR (`results`) need a signed app and an Admin's
+  approval per server. Follow `.agents/skills/nexusai-medical/SKILL.md`.
 - An app cannot give itself a permission, start the detector or enable a
   medical listener. Those are the operator's actions on the device.
 
@@ -88,8 +87,8 @@ Rules:
 node tools/vscode-nexusai/src/cli.js check-app --name visitor-count
 ```
 
-It finds leftover `{{slot}}` placeholders, syntax errors, NXUI errors and
-imports the project does not list. To use one more documented module, add it to
+It finds leftover `{{slot}}` placeholders, syntax errors, NXUI errors, mistakes
+in `app.profile` and imports the project does not list. To use one more documented module, add it to
 `libraries` in `nexusai-app.json`. Fix every problem and run it again. It does
 not run the app and cannot see a method that MicroPython lacks. An app without
 `nexusai-app.json` (written by hand) cannot be checked this way: say so.
@@ -120,6 +119,30 @@ apps and runs them. It proves the path works, not that a new app does.
 
 Starting an app at every boot is the operator's choice: `startup set <name>`
 on the device console with an Admin sign-in, or `make flash STARTUP_APP=<name>`.
+What the device does when that app closes, crashes or hangs, and the state it
+keeps, goes into `app.profile`: `new-app-profile --name <name>` writes a first
+one. See `.agents/skills/nexusai-fleet/SKILL.md`.
+
+## Signed Python apps
+
+An unsigned app runs with the rights every script has. A signed one runs in a
+fresh interpreter with exactly the rights in its manifest. Sign when the app
+needs patient records or EHR access, or when the user asks for it:
+
+```bash
+node tools/vscode-nexusai/src/cli.js sign-app --name my-app \
+  --key /path/to/ed.pem --mldsa-key /path/to/pq.pem \
+  --script-id 40 --version 1 --caps fs-read,audit-write
+node tools/vscode-nexusai/src/cli.js push-app --name my-app --host <address>
+```
+
+- Signing is the user's act: run it only on request and pass keys by path.
+- Without `audit-write` the app prints nothing, not even an error; without
+  `fs-read` it cannot import its own files.
+- Every change of a `.py` file or `app.profile` needs a new signature with a
+  higher version. `push-app` refuses a manifest made for other code.
+- Push a signed app with `push-app`, not `tool push`, and start it on the device
+  with `app run <name>`.
 
 ## Rust apps
 

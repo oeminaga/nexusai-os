@@ -73,8 +73,10 @@ one in a file, a command you run or an image, or print one.
 
 The default priority is `remote-first`: once a remote model is configured,
 chat text leaves the device. Tell the user this, and offer
-`llm priority local-only` when the text must stay on the device. Do not turn
-off the HIPAA gate or server certificate checks to make a connection work.
+`llm priority local-only` when the text must stay on the device. The `^T` Ask AI
+panel of the on-device editor uses the local coder model for `.py` files when
+one is loaded. Do not turn off the HIPAA gate or server certificate checks to
+make a connection work.
 
 ## Models in a board image
 
@@ -96,6 +98,18 @@ make image-orangepi-5b-full LLM_REAL_FLAT_PACK=.state/<model>.nxllm
 - `make flash` erases an SD card. Run it only when the user asked for it and
   confirmed the disk.
 - Check the model's licence before it goes into an image that is given away.
+
+The Orange Pi 5 Plus card can carry two more models; the 5B card cannot:
+
+| Model | Targets | On the device |
+| --- | --- | --- |
+| Qwen3-4B | `make download-qwen3-4b pack-qwen3-4b` | `llm model select 5` |
+| BitNet 2B, ternary | `make download-bitnet-2b pack-bitnet-2b` | `llm model select 6` |
+
+`make flash BOARD=orangepi-5-plus` adds each pack that exists. A new pack moves
+the card's file system, so files from an older card are not kept: tell the user
+first. Both read a prompt token by token, so long prompts start slowly. Memory,
+speed and limits: `docs/architecture/llm-runtime.md`.
 
 ## When something is wrong
 

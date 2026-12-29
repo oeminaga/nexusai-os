@@ -82,6 +82,12 @@ To create, change, check or deploy an app (MicroPython in
 - Convert, quantize or train a model: `.agents/skills/nexusai-model-dev/SKILL.md`.
 - Call a model from an app: `.agents/skills/nexusai-ai/SKILL.md`.
 
+## Patient data and device management
+
+- Apps that read patient records or send readings: `.agents/skills/nexusai-medical/SKILL.md`.
+- Startup app, `app.profile`, vendor images, management profiles:
+  `.agents/skills/nexusai-fleet/SKILL.md`.
+
 ## Agent workflow files
 
 To write, check or deploy a workflow file for the on-device agent

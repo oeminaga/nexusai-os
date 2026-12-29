@@ -90,7 +90,9 @@ the exact path the file will have on the device.
 ```
 
 - Architectures: `llama`, `gemma2`, `gemma3`, `phi3`, `qwen2`, `qwen3`,
-  `olmoe`. Another one needs kernel work (`nexusai-os-dev`); do not force
+  `olmoe`. BitNet b1.58 goes through `tools/pack_llm_v2.py` from its
+  safetensors (`make pack-bitnet-2b`); never turn another model into a ternary
+  one. Another architecture needs kernel work (`nexusai-os-dev`); do not force
   `--arch`.
 - For 8-bit or the 2- and 3-bit expert formats start from an F16 or Q8 file,
   never from Q4: a second quantization adds its error to the first.

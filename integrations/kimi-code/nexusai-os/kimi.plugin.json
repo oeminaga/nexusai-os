@@ -1,6 +1,6 @@
 {
   "name": "nexusai-os",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "NexusAI OS kernel, driver, QEMU, signing, and nxdev workflows.",
   "homepage": "https://github.com/oeminaga/nexusai-os",
   "license": "GPL-2.0-only",

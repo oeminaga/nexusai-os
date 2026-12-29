@@ -21,6 +21,7 @@
 - To create, change or deploy an app (`examples/nxtools/`, `examples/nxapps/`), read and follow `.agents/skills/nexusai-app/SKILL.md`.
 - To create, build or deploy a loadable driver (`examples/nxdrivers/`), read and follow `.agents/skills/nexusai-driver/SKILL.md`.
 - For models: `.agents/skills/nexusai-models/SKILL.md` (load, switch, stage), `.agents/skills/nexusai-model-dev/SKILL.md` (convert, quantize, train), `.agents/skills/nexusai-ai/SKILL.md` (AI functions in apps).
+- For apps with patient data: `.agents/skills/nexusai-medical/SKILL.md`. For startup apps, `app.profile`, vendor images and management profiles: `.agents/skills/nexusai-fleet/SKILL.md`.
 - Other guided tasks: `.agents/skills/nexusai-workflow/SKILL.md` (workflows, packages), `.agents/skills/nexusai-rattle/SKILL.md` (Rattle apps), `.agents/skills/nexusai-os-dev/SKILL.md` (kernel).
 
 ## Review Notes

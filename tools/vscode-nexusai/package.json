@@ -2,7 +2,7 @@
   "name": "nexusai-os-dev",
   "displayName": "NexusAI OS Development Tools",
   "description": "Build and test NexusAI OS, scaffold signed EL0/EL1 drivers, assemble app projects for AI coding agents, write and deploy agent workflow files and packages, and deploy apps and drivers with nxdev.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "nexusai",
   "license": "GPL-2.0-only",
   "icon": "media/icon.png",
@@ -33,7 +33,7 @@
     "nexusai-os": "./src/cli.js"
   },
   "scripts": {
-    "lint": "node --check src/extension.js && node --check src/app.js && node --check src/cli.js && node --check src/config.js && node --check src/projects.js && node --check src/rattle.js && node --check src/runner.js && node --check src/scaffold.js && node --check src/workflow.js",
+    "lint": "node --check src/extension.js && node --check src/app.js && node --check src/cli.js && node --check src/config.js && node --check src/projects.js && node --check src/pyapp.js && node --check src/rattle.js && node --check src/runner.js && node --check src/scaffold.js && node --check src/workflow.js",
     "test": "node --test test/*.test.js",
     "package": "vsce package --out nexusai-os-dev-$npm_package_version.vsix",
     "verify": "npm run lint && npm run test:toolchain && npm run package",
@@ -133,6 +133,42 @@
         "title": "Check App Project",
         "category": "NexusAI OS",
         "icon": "$(check)"
+      },
+      {
+        "command": "nexusai.app.profile",
+        "title": "Add app.profile to an App",
+        "category": "NexusAI OS",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.app.sign",
+        "title": "Sign Python App (no upload)",
+        "category": "NexusAI OS",
+        "icon": "$(key)"
+      },
+      {
+        "command": "nexusai.app.deploy",
+        "title": "Deploy Python App",
+        "category": "NexusAI OS",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "nexusai.docs.appProfile",
+        "title": "Open app.profile Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nexusai.docs.appMedical",
+        "title": "Open Medical Access Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nexusai.docs.mdm",
+        "title": "Open Device Management Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
       },
       {
         "command": "nexusai.python.deploy",

@@ -24,6 +24,7 @@
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { profileProblem } = require('./pyapp');
 
 const APP_NAME = /^[a-z0-9_-]{1,24}$/;
 const PART_NAME = /^[a-z0-9_-]{1,32}$/;
@@ -300,6 +301,11 @@ function appAgentRules(app) {
     '  It finds leftover placeholders, syntax errors and imports the brief does\n' +
     '  not list. It does not prove the app runs on the device. To use another\n' +
     '  documented module, add it to `libraries` in `nexusai-app.json` first.\n' +
+    '- What the device does when the app closes, crashes or hangs, and the state\n' +
+    '  it keeps, goes into `app.profile`: `docs/development/app-profile.md`.\n' +
+    '- `records` and `results` (patient data) work only in a signed app that an\n' +
+    '  Admin approved: `docs/development/app-medical-access.md`. Never print,\n' +
+    '  log or save patient data.\n' +
     '- Deploy with the command in the brief only after the developer confirmed\n' +
     '  the target host. Never use `--insecure` unless the developer asks for it\n' +
     '  on an isolated lab device, and never read or print private-key contents.\n' +
@@ -467,6 +473,10 @@ function checkApp(root, parts, name, python) {
     } else if (result.status !== 0) {
       const lines = (result.stdout || '').trim().split('\n').filter(Boolean);
       problems.push(...(lines.length ? lines : [(result.stderr || 'the syntax check failed').trim()]));
+    }
+    const profile = profileProblem(root, directory, python);
+    if (profile) {
+      problems.push(profile);
     }
   }
   return problems;

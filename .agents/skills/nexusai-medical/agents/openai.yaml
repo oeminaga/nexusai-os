@@ -1,0 +1,6 @@
+interface:
+  display_name: "NexusAI Medical Apps"
+  short_description: "Write an app that asks patient records or sends readings, with signing and approval."
+  default_prompt: "Write the requested medical app with documented functions only, check it, and sign or deploy only after confirmation."
+policy:
+  allow_implicit_invocation: true

@@ -12,6 +12,7 @@ This extension exposes the repository's existing build, test, packaging, signing
 - Assemble a MicroPython app project from a GUI template, libraries and agent
   skills, with a brief for the AI coding agent that writes the code.
 - Deploy and run a MicroPython file or tool directory in its device sandbox.
+- Sign a Python app with the rights you list, and deploy it; add an `app.profile`.
 - Start, prove, build and deploy a [Rattle app](#rattle-apps-experimental) (experimental).
 - Show device status, list installed drivers, run one console command, or open an interactive SSH console.
 - Provide `nexusai` tasks for use from `tasks.json`, keybindings, or compound tasks.
@@ -200,7 +201,7 @@ Claude Code or another coding agent; the agent changes `main.py` to do the
 task. The extension writes no app logic and deploys nothing.
 
 **Check App Project** refuses a leftover `{{slot}}` placeholder, a syntax
-error and an import the brief does not list. It does not run the app. After
+error, an import the brief does not list and a mistake in `app.profile`. It does not run the app. After
 reviewing the result, use **Deploy and Run MicroPython Tool** on the folder.
 
 The same steps without the editor, for a terminal or a coding agent:
@@ -213,6 +214,26 @@ node tools/vscode-nexusai/src/cli.js check-app --name car-count
 ```
 
 `make test-app-new` pushes scaffolded projects to QEMU and runs them.
+
+## Signed Python apps and app.profile
+
+These work on the projects in `examples/nxtools/`:
+
+- **Add app.profile to an App** writes a first `app.profile`: what the device
+  does when the startup app closes, crashes or hangs. The reference is
+  `docs/development/app-profile.md`.
+- **Sign Python App** asks for the rights, a script id, a version and two key
+  files, and writes `target/nxapps/<name>.py.nsmf`. It passes the keys on by path
+  and uploads nothing. The app then has these rights and no others.
+- **Deploy Python App** asks first, then uploads the folder, with the manifest
+  if there is one. If the app changed after signing, it stops and says so. Start
+  the app on the device with `app run <name>`.
+
+An app that reads patient records or sends readings to an EHR must be signed,
+and an Admin approves it at the device: `docs/development/app-medical-access.md`.
+
+From a terminal: `new-app-profile`, `sign-app` and `push-app`, each with
+`--name <name>`.
 
 ## Rattle apps (experimental)
 
@@ -286,6 +307,6 @@ The unit tests cover argument construction, safety validation, project discovery
 
 ## Claude Code, Codex, and Kimi Code
 
-The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-app` (same three hosts) covers creating, checking and deploying apps, `nexusai-driver` covers loadable C and Rust drivers, `nexusai-models`, `nexusai-model-dev` and `nexusai-ai` cover managing models, converting them and calling them from apps, `nexusai-workflow` covers writing, checking and deploying workflow files, and `nexusai-rattle` covers Rattle apps and their proofs. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
+The package exports the same implementation as the `nexusai-os` CLI (`node src/cli.js` from this directory). Repository skills make these workflows available as `/nexusai-os-dev` in Claude Code, `$nexusai-os-dev` in Codex, and `/skill:nexusai-os-dev` in Kimi Code. The focused skill `nexusai-app` (same three hosts) covers creating, checking and deploying apps, `nexusai-driver` covers loadable C and Rust drivers, `nexusai-models`, `nexusai-model-dev` and `nexusai-ai` cover managing models, converting them and calling them from apps, `nexusai-medical` covers apps with patient data, `nexusai-fleet` covers startup apps, vendor images and device management profiles, `nexusai-workflow` covers writing, checking and deploying workflow files, and `nexusai-rattle` covers Rattle apps and their proofs. An optional Kimi plugin provides namespaced build, driver, test, deployment, and status commands.
 
 See `docs/development/ai-coding-assistants.md` in the OS repository for invocation, plugin installation, and safety rules.

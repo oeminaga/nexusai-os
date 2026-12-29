@@ -31,8 +31,8 @@ Consequences that matter when writing code:
   `ieee11073`, `smart_auth`, `medimage`) only function on images built with
   the corresponding Cargo features (`medical-device` bundle and friends). On
   a gate-less image the FFI returns an error sentinel.
-- **This is MicroPython, not CPython.** No `property`, `set`, `dataclasses`,
-  or full standard library. Shims that mimic CPython libraries (`numpy`,
+- **This is MicroPython, not CPython.** No `dataclasses` and no full standard
+  library; [stdlib](stdlib.md) lists what is there. Shims that mimic CPython libraries (`numpy`,
   `pandas`, `requests`, `sklearn`, …) implement a deliberate subset; the docs
   flag the divergences and any **STUB** members that raise
   `NotImplementedError` or return placeholders.

@@ -29,6 +29,8 @@ SKILL_NAMES = (
     "nexusai-ai",
     "nexusai-app",
     "nexusai-driver",
+    "nexusai-fleet",
+    "nexusai-medical",
     "nexusai-model-dev",
     "nexusai-models",
     "nexusai-rattle",

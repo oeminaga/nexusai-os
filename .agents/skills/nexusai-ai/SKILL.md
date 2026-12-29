@@ -20,6 +20,8 @@ copy the shape of a cloud SDK.
 | An answer from the on-device model, text only | `voice.ask(q, speak=False)` | `docs/python_api/voice.md` |
 | The same, spoken while it is written | `voice.ask(q)` | same |
 | An answer using the device's document index | `agent_os.answer(q)` | `docs/python_api/agent_os.md` |
+| Text out of a PDF file, no OCR | `pdf.open(path)`, `pdf.text(path)` | `docs/python_api/pdf.md` |
+| A question about a patient's records | `records.ask(...)`, see `nexusai-medical` | `docs/python_api/records.md` |
 | Add documents to that index, search it | `agent_os.knowledge_index()` | same |
 | The window keeps working during an answer | `await voice.aio.ask(...)`, `await agent_os.aio.chat(...)` | both |
 | Speech to text | `voice.listen()`, `audio.listen(wav)` | `docs/python_api/audio.md` |
@@ -66,8 +68,8 @@ detector layers also follow `nexusai-vision-gui`.
   `MicUnavailable`.
 - `nn.NxModel` takes exactly `input_len * 4` bytes of little-endian float32
   and does no preprocessing. Repeat the training's resize and normalisation;
-  `struct` is available, `math` is not. Each run reads the file again, so
-  large models are slow per call.
+  `struct` and `math` are available, and floats have about 7 digits. Each run
+  reads the file again, so large models are slow per call.
 - An app only reads detections. The operator starts them on the console
   (`detect on ...` or `detect app <name>`). `None` means no current result:
   clear the drawing.

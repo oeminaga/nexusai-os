@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- **Sign Python App** and **Deploy Python App**: give an app a signed manifest
+  with exactly the rights you list, and push it to a device. A manifest made for
+  other code is refused before the upload.
+- **Add app.profile to an App**: what the device does when the app closes,
+  crashes or hangs. **Check App Project** checks the file.
+- Guides for medical access, `app.profile` and device management open from the
+  side bar.
+- New projects tell the coding agent about `app.profile` and patient data.
+- The same steps in the command-line tool: `new-app-profile`, `sign-app` and
+  `push-app`.
+
 ## 0.2.1
 
 - The readme explains how to install from the Marketplace and that the extension

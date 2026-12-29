@@ -1,0 +1,87 @@
+---
+name: nexusai-fleet
+description: Set up and manage NexusAI OS devices for a site or a product - choose the startup app and keep it running, write an app.profile, build a branded vendor image, write, check and sign device management profiles (nxmdm), lock a console, and read device reports. Use for kiosk or bedside devices, "start this app at boot", "restart it when it crashes", "manage many devices" and vendor images.
+---
+
+# Managing NexusAI OS devices
+
+Work in the NexusAI OS repository root. To write the app itself use
+`.agents/skills/nexusai-app/SKILL.md`.
+
+## Pick the tool
+
+| Need | Use | Reference |
+| --- | --- | --- |
+| What happens when an app closes, crashes or hangs; keep its state | `app.profile` beside `main.py` | `docs/development/app-profile.md`, `docs/python_api/app.md` |
+| Start an app at boot on one device | `startup set <app>` at its console (Admin) | `docs/development/mdm.md` |
+| The same, built into the card | `make flash STARTUP_APP=<app>` | `docs/development/app-profile.md` |
+| An image with your name, logo, apps and models | `vendor.yaml` | `docs/deployment/VENDOR_IMAGES.md` |
+| Startup app, required apps, restart or lock from afar | management profile (`nxmdm 2`) | `docs/development/mdm.md` |
+
+Read the reference before writing a file. Never invent a line or a setting:
+the checkers refuse what they do not know.
+
+## app.profile
+
+```bash
+node tools/vscode-nexusai/src/cli.js new-app-profile --name door-alert
+node tools/vscode-nexusai/src/cli.js check-app --name door-alert
+```
+
+- It gives an app no rights and does not make it the startup app. The restart
+  rules apply only to the startup app.
+- With `on-hang`, call `alive()` where the real work is done, not in a timer of
+  its own.
+- A restored value is an old value: show `old.when` with it, never as live.
+- `state disk` needs an Admin's `app state allow` at the device after every
+  change of the code. No image can allow it.
+- In a signed app the signature covers this file: sign again after a change.
+
+## Vendor image
+
+```bash
+make vendor-new VENDOR=my-product
+make vendor-check VENDOR=my-product/vendor.yaml
+make vendor-image VENDOR=my-product/vendor.yaml
+```
+
+Building takes long and needs the board tools; run `vendor-check` first. The
+Wi-Fi password is stored readable in the image. Check the licence of every
+model in it.
+
+## Management profile
+
+```bash
+python3 tools/nxmdm.py new --device ward3-bed2 --seq 5 --days 30 \
+  --startup keep:door-alert --require door-alert --out bed2.conf
+python3 tools/nxmdm.py check bed2.conf
+python3 tools/nxmdm.py sign bed2.conf --key /path/to/mgmt.pem --mldsa-key /path/to/mgmt-pq.pem
+```
+
+- **A device applies a profile on its signature alone**, without a sign-in.
+  Signing and delivering are the user's acts: run them only on request, name
+  the devices and what will change, and pass keys by path.
+- `seq` rises with every profile, and command ids are never used twice. Ask for
+  the last ones or read them from the device's report.
+- A profile for every device (`--device '*'`) carries no commands and no lock.
+- `reboot` waits for a person unless the device is clearly idle. That is no
+  proof that no patient depends on it: say so before adding the command.
+- Before `--lock on`, go through the list under "Lock" in the guide (an Admin
+  account, a clock that sets itself). The lock does not protect the data on a
+  stolen device. There is no `wipe`.
+- The image needs `DEVICE_ID` and the site's public management keys.
+
+Reports: `python3 tools/nxmdm.py fleet <file> --identity <key> --known-hosts <file>`
+prints one table for all devices; add `--push <profile>` only when the user
+asked for the delivery.
+
+## Test
+
+`make test-app-profile`, `make test-vendor-image`, `make test-mdm` and
+`make test-mdm-lock` run in QEMU with lab keys.
+
+## Finish with evidence
+
+Report the files written, the check results, what was signed or delivered to
+which device, what an Admin still has to do, and what was not tested. A QEMU
+result is not a board result.

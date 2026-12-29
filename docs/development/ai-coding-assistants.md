@@ -91,6 +91,8 @@ that counts visitors` in Claude Code or `$nexusai-app ...` in Codex:
 | Skill | Use it to |
 | --- | --- |
 | `nexusai-app` | create, change, check and deploy a MicroPython or Rust app |
+| `nexusai-medical` | write an app that asks patient records or sends readings to an EHR |
+| `nexusai-fleet` | set startup apps, `app.profile`, vendor images and management profiles |
 | `nexusai-ai` | add chat, document answers, voice or vision to an app |
 | `nexusai-models` | load, switch, stage and diagnose models |
 | `nexusai-model-dev` | convert, quantize, check and sign a model |
@@ -173,7 +175,8 @@ uploads. Device changes use `nxdev` only after explicit target confirmation.
 Private keys are passed by path and are never read by the CLI itself.
 
 Other local commands are `build-kernel` and `test-drivers`, plus the app,
-workflow and package commands (`new-app`, `check-app`, `new-workflow`,
+workflow and package commands (`new-app`, `check-app`, `new-app-profile`,
+`sign-app`, `push-app`, `new-workflow`,
 `check-workflow`, `new-package`, `check-package`, `sign-package` and the
 `push-` / `run-` ones, which reach a device through `nxdev`), and
 `new-rattle-app`, `prove-rattle-app` and `build-rattle-app` for
@@ -197,6 +200,8 @@ plugin source. The plugin adds:
 - `/nexusai-os:doctor` — check host prerequisites without changing them;
 - `/nexusai-os:new-driver` — generate a driver without deploying;
 - `/nexusai-os:new-app` — create or change an app and check it, without deploying;
+- `/nexusai-os:medical` — write an app that works with patient data, without signing or deploying;
+- `/nexusai-os:fleet` — write and check an `app.profile`, vendor file or management profile;
 - `/nexusai-os:models` — manage, convert or use a model, without deploying;
 - `/nexusai-os:build` — build the kernel or an existing driver;
 - `/nexusai-os:test` — run the tests covering a request;
