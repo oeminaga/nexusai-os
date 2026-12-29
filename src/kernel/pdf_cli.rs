@@ -4,6 +4,7 @@
 //!   pdf text    <file> [page|a-b] [layout]    print the text
 //!   pdf tables  <file> [pages] [to <out.csv>] print the tables, or save them
 //!   pdf figures <file> [pages] [to <folder>]  list the figures, or save them
+//!   pdf find    <file> <words>                the lines that hold them
 //!   pdf save    <file> <out.txt> [pages] [layout]
 //!   pdf index   <file> [pages]                into the `rag` store
 //!   pdf fetch   <https://..> <out.pdf>        download a file
@@ -23,196 +24,17 @@ use core::ops::RangeInclusive;
 
 use crate::drivers::uart::Uart;
 use crate::kernel::pdf_text::{Mode, PageParts, PageText, Pdf, PdfError, Tools};
-use crate::kernel::{doc_cli, fs, pdf_fetch, pdf_url, rag};
+use crate::kernel::{doc_cli, fs, pdf_fetch, rag};
 
-const USAGE: &str = "pdf: usage pdf info|text|tables|figures|index <file.pdf|https://..> [page|a-b] [layout] [to <out.csv|folder>] | pdf save <file.pdf> <out.txt> [page|a-b] [layout] | pdf fetch <https://..> <out.pdf>";
+use crate::kernel::doc_line::NOT_THERE;
+pub use crate::kernel::doc_line::{is_url, parse, Family, Finder, Request, Verb};
+
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 pub const MAX_SAVE: usize = 8 * 1024 * 1024;
 /// Fewer characters than this beside pictures: the words are likely in them.
 const SPARSE: usize = 200;
 /// Millimetres of a point.
 const MM: f64 = 25.4 / 72.0;
-
-const DOC_USAGE: &str = "doc: usage doc info|text|tables|pictures|index <file.html|.docx|.pptx|https://..> [slide|a-b] [to <out.csv|folder>] | doc save <file> <out.txt> [slide|a-b] | doc fetch <https://..> <out>";
-
-/// Which files a line is about.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Family {
-    Pdf,
-    /// HTML, Word, `PowerPoint`.
-    Doc,
-}
-
-impl Family {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Pdf => "pdf",
-            Self::Doc => "doc",
-        }
-    }
-
-    fn usage(self) -> &'static str {
-        match self {
-            Self::Pdf => USAGE,
-            Self::Doc => DOC_USAGE,
-        }
-    }
-
-    /// Endings of the names of such files, in small letters.
-    fn endings(self) -> &'static [&'static [u8]] {
-        match self {
-            Self::Pdf => &[b".pdf"],
-            Self::Doc => &[
-                b".html", b".htm", b".xhtml", b".docx", b".docm", b".pptx", b".pptm", b".ppsx",
-                // Refused, but by name and not for a space in it.
-                b".pdf", b".doc", b".ppt",
-            ],
-        }
-    }
-
-    fn ends(self, name: &[u8]) -> bool {
-        let same = |e: &&[u8]| {
-            name.len()
-                .checked_sub(e.len())
-                .is_some_and(|i| name[i..].eq_ignore_ascii_case(e))
-        };
-        self.endings().iter().any(same)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Verb {
-    Info,
-    Text,
-    Save,
-    Index,
-    Tables,
-    /// `pictures` of the verb `doc`.
-    Figures,
-    Fetch,
-}
-
-pub struct Request<'a> {
-    pub family: Family,
-    pub verb: Verb,
-    /// A path, or an address ([`is_url`]).
-    pub file: &'a [u8],
-    /// Empty: nothing is written.
-    pub out: &'a [u8],
-    /// First and last page, from 1.
-    pub pages: (usize, usize),
-    mode: Mode,
-}
-
-fn word(s: &[u8]) -> (&[u8], &[u8]) {
-    let s = s.trim_ascii();
-    let end = s.iter().position(|b| *b == b' ').unwrap_or(s.len());
-    (&s[..end], s[end..].trim_ascii())
-}
-
-/// A file name at the start of `s`.  Names of PDFs often hold spaces: one in
-/// quotes is taken whole, else it goes on to the first word ending in `.pdf`
-/// (or what such files end in).
-fn file_name(family: Family, s: &[u8]) -> (&[u8], &[u8]) {
-    let s = s.trim_ascii();
-    if is_url(s) {
-        return word(s);
-    }
-    if let [b'"', rest @ ..] = s {
-        if let Some(q) = rest.iter().position(|b| *b == b'"') {
-            return (&rest[..q], rest[q + 1..].trim_ascii());
-        }
-    }
-    for i in 1..=s.len() {
-        if s.get(i).is_none_or(|b| *b == b' ') && family.ends(&s[..i]) {
-            return (&s[..i], s[i..].trim_ascii());
-        }
-    }
-    word(s)
-}
-
-pub fn is_url(s: &[u8]) -> bool {
-    core::str::from_utf8(s).is_ok_and(pdf_url::is_url)
-}
-
-fn page_range(s: &[u8]) -> Option<(usize, usize)> {
-    let s = core::str::from_utf8(s).ok()?;
-    let (a, b) = s.split_once('-').unwrap_or((s, s));
-    let (a, b) = (a.parse().ok()?, b.parse().ok()?);
-    (a >= 1 && a <= b).then_some((a, b))
-}
-
-pub fn parse(family: Family, args: &[u8]) -> Result<Request<'_>, &'static str> {
-    let usage = family.usage();
-    let (sub, rest) = word(args);
-    let verb = match sub {
-        b"info" => Verb::Info,
-        b"text" => Verb::Text,
-        b"save" => Verb::Save,
-        b"index" => Verb::Index,
-        b"tables" => Verb::Tables,
-        b"figures" if family == Family::Pdf => Verb::Figures,
-        b"pictures" if family == Family::Doc => Verb::Figures,
-        b"fetch" => Verb::Fetch,
-        _ => return Err(usage),
-    };
-    let (file, mut rest) = file_name(family, rest);
-    if file.is_empty() {
-        return Err(usage);
-    }
-    let mut out: &[u8] = &[];
-    if verb == Verb::Fetch {
-        if !is_url(file) {
-            return Err(usage);
-        }
-        (out, rest) = file_name(family, rest);
-        if out.is_empty() || !rest.is_empty() {
-            return Err(usage);
-        }
-    }
-    if verb == Verb::Save {
-        (out, rest) = word(rest);
-        if out.is_empty() {
-            return Err(usage);
-        }
-        if family.ends(out) {
-            return Err(match family {
-                Family::Pdf => "pdf: the output is a text file; its name may not end in .pdf",
-                Family::Doc => {
-                    "doc: the output is a text file; its name may not end like the document's"
-                }
-            });
-        }
-    }
-    let mut req = Request {
-        family,
-        verb,
-        file,
-        out,
-        pages: (1, usize::MAX),
-        mode: Mode::Reading,
-    };
-    while !rest.is_empty() {
-        let (w, more) = word(rest);
-        if w == b"layout" && family == Family::Pdf {
-            req.mode = Mode::Layout;
-        } else if w == b"to" && matches!(verb, Verb::Tables | Verb::Figures) {
-            // The rest of the line: names may hold spaces.
-            req.out = more.trim_ascii_end();
-            if let [b'"', name @ .., b'"'] = req.out {
-                req.out = name;
-            }
-            if req.out.is_empty() || family.ends(req.out) {
-                return Err(usage);
-            }
-            break;
-        } else {
-            req.pages = page_range(w).ok_or(usage)?;
-        }
-        rest = more;
-    }
-    Ok(req)
-}
 
 fn load(path: &str) -> Result<Vec<u8>, &'static str> {
     let size = match fs::stat_path(path) {
@@ -367,12 +189,18 @@ fn work(
         }
         uart.write_line(&format!("pages: {count}"));
     }
+    let mode = if req.layout {
+        Mode::Layout
+    } else {
+        Mode::Reading
+    };
+    let mut finder = Finder::new(req.words);
     let mut saved = String::new();
     let before = rag::chunk_count();
     // One page that cannot be read does not cost the others.
     let (mut done, mut failed) = (0usize, 0usize);
     for n in pages {
-        let page = match pdf.page_text(n - 1, req.mode) {
+        let page = match pdf.page_text(n - 1, mode) {
             Ok(p) => p,
             Err(e @ (PdfError::Cancelled | PdfError::NoMemory)) => return Err(e.into()),
             Err(e) => {
@@ -407,6 +235,11 @@ fn work(
                 saved.push_str(&page.text);
             }
             Verb::Index => rag::index_bytes(label(path, 'p', n).as_bytes(), page.text.as_bytes()),
+            Verb::Find => {
+                for line in page.text.lines() {
+                    finder.line(n, line);
+                }
+            }
             Verb::Tables | Verb::Figures | Verb::Fetch => {}
         }
         remarks(n, &page, uart);
@@ -424,10 +257,37 @@ fn work(
     if req.verb == Verb::Index {
         indexed(Family::Pdf, &format!("{done} page(s)"), before, uart)?;
     }
+    if req.verb == Verb::Find {
+        found(Family::Pdf, &finder, "page ", uart);
+    }
     if failed > 0 {
         uart.write_line(&format!("pdf: {failed} page(s) could not be read"));
     }
     Ok(())
+}
+
+/// What `find` found, the best first; `part` = "page ", or empty when the
+/// document has no parts.
+pub fn found(family: Family, finder: &Finder, part: &str, uart: &mut Uart) {
+    let verb = family.name();
+    if finder.lines == 0 {
+        uart.write_line(&format!("{verb}: {NOT_THERE}"));
+        return;
+    }
+    for p in finder.passages() {
+        if part.is_empty() {
+            uart.write_line(&p.text);
+        } else {
+            uart.write_line(&format!("{part}{}: {}", p.part, p.text));
+        }
+    }
+    let shown = finder.passages().len();
+    if finder.lines > shown {
+        uart.write_line(&format!(
+            "{verb}: the best {shown} of {} lines with these words",
+            finder.lines
+        ));
+    }
 }
 
 /// Close an indexing run that began with `before` chunks in the store.

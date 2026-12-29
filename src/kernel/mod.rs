@@ -81,9 +81,11 @@ pub mod device_identity;
 pub mod dhcp;
 pub mod dhcp_wire;
 /// Text of HTML, Word and PowerPoint files (2026-12-29).
+pub mod doc_ask;
 pub mod doc_cli;
 #[cfg(feature = "micropython")]
 pub mod doc_ffi;
+pub mod doc_line;
 pub mod doc_text;
 #[cfg(feature = "example-apps")]
 pub mod example_apps;

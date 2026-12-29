@@ -2494,6 +2494,54 @@ pub fn step_output_head_excerpt(captured: &[u8], out: &mut String) {
     }
 }
 
+/// Bytes of a document the answer may rest on (2026-12-29): 256 held little
+/// more than its title.  About 400 tokens, half of `plan_summary`'s room.
+pub const DOCUMENT_EXCERPT_MAX: usize = 1536;
+
+/// Excerpt of a step that passed: more of a document than of a status verb.
+pub fn passed_step_excerpt(cmd: &str, captured: &[u8], out: &mut String) {
+    if super::doc_line::prints_content(cmd) {
+        document_excerpt(captured, out);
+    } else {
+        step_output_head_excerpt(captured, out);
+    }
+}
+
+/// The beginning of what a document says.  Its letters are kept: dropping all
+/// but ASCII, as for a status line, turned "Größe" into "Gre".
+fn document_excerpt(captured: &[u8], out: &mut String) {
+    out.clear();
+    for line in String::from_utf8_lossy(captured).lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.extend(line.chars().filter(|c| !c.is_control()));
+        if out.len() > DOCUMENT_EXCERPT_MAX {
+            break;
+        }
+    }
+    *out = shortened(out, DOCUMENT_EXCERPT_MAX);
+}
+
+/// At most `max` bytes of `text`; `...` at the end says that some is missing.
+#[must_use]
+pub fn shortened(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return String::from(text);
+    }
+    let mut n = max.saturating_sub(3);
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    let mut out = String::from(&text[..n]);
+    out.push_str("...");
+    out
+}
+
 fn sanitize_step_output(captured: &[u8], out: &mut String) {
     out.clear();
     let mut i = 0usize;

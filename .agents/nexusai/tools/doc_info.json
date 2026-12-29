@@ -1,0 +1,34 @@
+{
+  "name": "doc_info",
+  "description": "Kind, title, pages or slides of a document file (PDF, Word, PowerPoint, HTML). Arg: path.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "doc info {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "how many pages does the pdf have",
+    "how many slides are in the presentation",
+    "what kind of document is this file"
+  ],
+  "tags": [
+    "document",
+    "pdf",
+    "docx",
+    "pptx",
+    "html",
+    "pages",
+    "slides"
+  ],
+  "aliases": [
+    "pdf_info"
+  ],
+  "preconditions": [
+    "fs.mounted = true"
+  ],
+  "effects": []
+}

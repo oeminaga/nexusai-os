@@ -1,0 +1,35 @@
+{
+  "name": "doc_find",
+  "description": "Find words in one document file. Arg: path, then the words.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "doc find {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "find the dosage in report.docx",
+    "where does the pdf mention the warranty",
+    "which slide mentions calibration"
+  ],
+  "tags": [
+    "document",
+    "pdf",
+    "docx",
+    "pptx",
+    "html",
+    "find",
+    "mention"
+  ],
+  "aliases": [
+    "pdf_find",
+    "search_document"
+  ],
+  "preconditions": [
+    "fs.mounted = true"
+  ],
+  "effects": []
+}

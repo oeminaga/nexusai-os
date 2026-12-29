@@ -15745,6 +15745,14 @@ fn classify_console_input(input: &[u8]) -> ConsoleDispatch<'_> {
         return ConsoleDispatch::Chat(trimmed);
     }
 
+    // "find the dosage in report.docx": `find` is in the table of names and
+    // has no handler.
+    if (!is_known_command_name(name) || equals_ascii_case(name, b"find"))
+        && core::str::from_utf8(trimmed).is_ok_and(|l| kernel::doc_ask::understand(l).is_some())
+    {
+        return ConsoleDispatch::Chat(trimmed);
+    }
+
     if !is_known_command_name(name) && console_social_request(trimmed) {
         return ConsoleDispatch::Chat(trimmed);
     }
@@ -25973,6 +25981,12 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         return ConsoleDelegationTier::Full; // `dag run` executes arbitrary commands
     }
 
+    // Reading a document on this device is `cat` with a parser; a file
+    // written, the rag store and an address are not (2026-12-29).
+    if kernel::doc_line::agent_reads(name, args) {
+        return ConsoleDelegationTier::Advisory;
+    }
+
     if name == b"rag" {
         let (subcmd, rest) = split_once_space(args);
         if subcmd == b"graph" {
@@ -27867,7 +27881,8 @@ fn handle_console_chat_turn(prompt: &[u8], uart: &mut drivers::uart::Uart, state
     }
 
     if let Ok(p) = core::str::from_utf8(prompt) {
-        if console_try_medical_question(p, uart, state)
+        if console_try_document_request(p, uart, state)
+            || console_try_medical_question(p, uart, state)
             || console_try_device_question(p, uart, state)
         {
             return;
@@ -33226,6 +33241,19 @@ fn console_execute_plan_dag_rows(
     (run, records, outcomes)
 }
 
+/// Everything the model reads goes through the one neutralizing rule, line by
+/// line: it turns a newline into `?`.
+fn neutral_lines(text: &str) -> alloc::string::String {
+    let mut out = alloc::string::String::new();
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        kernel::agent_loop::neutralize(line, &mut out);
+    }
+    out
+}
+
 /// The model's answer after a plan's steps (split out 2026-12-17 so the
 /// agent loop writes one after its last round).  Rules in
 /// `kernel::plan_summary` (2026-12-22): only a question gets one from the
@@ -33239,13 +33267,14 @@ fn console_plan_synthesize(
     state: &mut CliState,
     now: u64,
 ) {
-    use kernel::agent_plan::RunSummary;
+    use kernel::agent_plan::{RunSummary, STEP_OUTPUT_EXCERPT_MAX};
     use kernel::plan_summary;
 
     // `agent plan-synthesis off` skips the second infer entirely.  The
     // checklist already is the outcome listing, so it is not printed twice.
     let compact = plan_turn_compact();
-    let remote = console_remote_chat_enabled() && console_remote_first();
+    let away = console_remote_chat_enabled();
+    let remote = away && console_remote_first();
     let unwanted = if !agent_plan_synthesis_enabled() {
         Some(RunSummary::Off)
     } else if !remote && !plan_summary::wants_answer(prompt_str) {
@@ -33261,21 +33290,21 @@ fn console_plan_synthesize(
         return;
     }
 
-    // Everything the model reads goes through the one neutralizing rule,
-    // line by line: it turns a newline into `?`.
-    let clean = |text: &str| {
-        let mut out = alloc::string::String::new();
-        for (i, line) in text.lines().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            kernel::agent_loop::neutralize(line, &mut out);
-        }
-        out
-    };
     let texts: alloc::vec::Vec<(alloc::string::String, Option<alloc::string::String>)> = outcomes
         .iter()
-        .map(|o| (clean(&o.1), o.4.as_deref().map(clean)))
+        .map(|o| {
+            // What a document says goes on in full only to a model on this
+            // device; a remote one sees no more than of any other output.
+            let seen = |text: &str| {
+                let most = if away {
+                    STEP_OUTPUT_EXCERPT_MAX
+                } else {
+                    usize::MAX
+                };
+                neutral_lines(&kernel::agent_plan::shortened(text, most))
+            };
+            (neutral_lines(&o.1), o.4.as_deref().map(seen))
+        })
         .collect();
     let steps: alloc::vec::Vec<plan_summary::Step<'_>> = outcomes
         .iter()
@@ -33287,7 +33316,7 @@ fn console_plan_synthesize(
         })
         .collect();
     let steps = plan_summary::latest(&steps);
-    let request = clean(prompt_str);
+    let request = neutral_lines(prompt_str);
 
     // One model call per question part, each over its own command's output.
     let clauses = kernel::agent_router::split_clauses(&request);
@@ -33298,7 +33327,11 @@ fn console_plan_synthesize(
         let own = if part == request {
             steps.clone()
         } else {
-            let head = kernel::agent_registry::clause_command_head(part);
+            // A document clause names its own step (2026-12-29); the router
+            // took a skill for it, and the model mixed in the other outputs.
+            let head = kernel::doc_ask::understand(part)
+                .and_then(|a| loop_rendered_step(&alloc::format!("{} {}", a.tool, a.arg)))
+                .or_else(|| kernel::agent_registry::clause_command_head(part));
             plan_summary::steps_for(head.as_deref(), &steps)
         };
         match console_plan_answer(part, &own, uart, state, now) {
@@ -33335,6 +33368,14 @@ fn console_plan_synthesize(
             }
         }
     }
+    let part_read = steps.iter().any(|s| {
+        kernel::doc_line::prints_content(s.cmd) && s.output.is_some_and(|o| o.ends_with("..."))
+    });
+    if labelled && part_read {
+        uart.write_line(
+            "\x1b[2mthe model read only the beginning of the document; `doc find <file> <words>` searches all of it\x1b[0m",
+        );
+    }
     if unanswered.is_some() && !compact {
         console_plan_print_outcomes_fallback(uart, outcomes);
     }
@@ -33360,6 +33401,9 @@ fn console_plan_answer(
 ) -> PlanAnswer {
     use kernel::plan_summary;
 
+    if plan_summary::document_is_silent(steps) {
+        return PlanAnswer::Dropped("the document does not hold these words");
+    }
     if plan_summary::asks_about_unshown(question, steps) {
         return PlanAnswer::Dropped("it does not name what was asked");
     }
@@ -33492,6 +33536,97 @@ fn console_try_vitals_request(
     };
     note_agent_action(now, "agent-plan", true, "vitals-route");
     console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, false)
+}
+
+/// "summarize /var/docs/report.docx", "what does manual.pdf say about the
+/// alarm" (2026-12-29): the command comes from the operator's words
+/// (`doc_ask::understand`), never from a model, which garbled the path or
+/// answered without reading.  A question gets a checked answer over what was
+/// read; a request to see something gets all of it.
+fn console_try_document_request(
+    prompt_str: &str,
+    uart: &mut drivers::uart::Uart,
+    state: &mut CliState,
+) -> bool {
+    if state.dag_run_active {
+        return false;
+    }
+    let mut asks = alloc::vec::Vec::new();
+    // "check the firewall, then summarize a.docx": the parts before and after
+    // are tools the router knows, else words about the document.
+    if let Some(steps) = console_document_with_others(prompt_str) {
+        asks = steps;
+    } else if let Some(ask) = kernel::doc_ask::understand(prompt_str) {
+        asks.push(alloc::format!("{} {}", ask.tool, ask.arg));
+    }
+    // The delegation table decides, not the manifest's own tier.
+    if asks.is_empty()
+        || asks.len() > CONSOLE_PLAN_MAX_STEPS
+        || asks.iter().any(|a| {
+            loop_rendered_step(a).is_none_or(|cmd| {
+                loop_step_tier(cmd.as_bytes()) != kernel::agent_loop::Tier::Advisory
+            })
+        })
+    {
+        return false;
+    }
+    let now = crate::arch::aarch64::counter_value();
+    note_agent_action(now, "agent-plan", true, "document-request");
+    if asks.len() == 1 && !kernel::plan_summary::wants_answer(prompt_str) {
+        let (tool, arg) = asks[0].split_once(' ').unwrap_or((asks[0].as_str(), ""));
+        // Asks the package policy too, like a step of a plan.
+        match map_tool_name_to_command(tool.as_bytes(), Some(arg.as_bytes())) {
+            Some(cmd) => {
+                uart.write_line(&alloc::format!(
+                    "console: {}",
+                    alloc::string::String::from_utf8_lossy(&cmd)
+                ));
+                execute_command_impl(&cmd, uart, state);
+            }
+            None => uart.write_line("console: the policy does not allow this"),
+        }
+        kernel::screensaver::record_activity();
+        return true;
+    }
+    let steps = asks
+        .into_iter()
+        .enumerate()
+        .map(|(i, cmd)| kernel::taskgraph::DagStep {
+            id: alloc::format!("s{}", i + 1),
+            cmd,
+            retries: 0,
+            needs: alloc::vec::Vec::new(),
+            expect: None,
+        })
+        .collect();
+    let manifest = kernel::taskgraph::DagManifest {
+        name: alloc::string::String::from("document"),
+        steps,
+    };
+    let done = console_try_execute_plan_dag(manifest, prompt_str, uart, state, now, true);
+    kernel::screensaver::record_activity();
+    done
+}
+
+/// The steps of a request of several parts, one of them about a document, or
+/// `None` when a part is not understood as a whole.
+fn console_document_with_others(request: &str) -> Option<alloc::vec::Vec<alloc::string::String>> {
+    let parts = kernel::agent_router::split_clauses(request);
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut out = alloc::vec::Vec::new();
+    let mut documents = 0;
+    for part in parts {
+        if let Some(ask) = kernel::doc_ask::understand(part) {
+            documents += 1;
+            out.push(alloc::format!("{} {}", ask.tool, ask.arg));
+        } else {
+            let (manifest, _) = console_direct_plan(part, CONSOLE_PLAN_MAX_STEPS)?;
+            out.extend(manifest.steps.into_iter().map(|s| s.cmd));
+        }
+    }
+    (documents > 0).then_some(out)
 }
 
 /// "are any medical devices connected", "did the scanner send any dicom
@@ -49915,7 +50050,6 @@ fn handle_pdf_command(
     state: &mut CliState,
 ) {
     use kernel::pdf_cli::{self, Source, Verb};
-    let verb = family.name();
     let req = match pdf_cli::parse(family, args) {
         Ok(r) => r,
         Err(why) => {
@@ -49924,6 +50058,7 @@ fn handle_pdf_command(
             return;
         }
     };
+    let verb = req.family.name();
     // An address goes to a server as it is typed.
     let leaves = req.verb == Verb::Index || pdf_cli::is_url(req.file);
     if leaves && keep_from_models(args, uart) {
@@ -51304,7 +51439,7 @@ fn execute_dag_manifest_via_console(
                     };
                 step_end = loop_step_end(command_failed, expect_hit);
                 if expect_hit {
-                    kernel::agent_plan::step_output_head_excerpt(delta, &mut step_excerpt);
+                    kernel::agent_plan::passed_step_excerpt(run_cmd, delta, &mut step_excerpt);
                 } else {
                     kernel::agent_plan::step_output_excerpt(delta, &mut step_excerpt);
                 }
@@ -51343,7 +51478,8 @@ fn execute_dag_manifest_via_console(
                     };
                 step_end = loop_step_end(command_failed, expect_hit);
                 if expect_hit {
-                    kernel::agent_plan::step_output_head_excerpt(
+                    kernel::agent_plan::passed_step_excerpt(
+                        run_cmd,
                         &captured_owned,
                         &mut step_excerpt,
                     );
@@ -75275,8 +75411,8 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "calc", " calc <expression> (integer arithmetic)");
     write_help_family(uart, "weather", " weather [<location>|help]");
     write_help_family(uart, "barcode", " barcode <qr|code128|ean13|upca|datamatrix> <text> — show on the display (any key closes) + serial preview");
-    write_help_family(uart, "pdf", " pdf info|text <file.pdf|https://..> [page|a-b] [layout] | pdf tables <file> [pages] [to <out.csv>] | pdf figures <file> [pages] [to <folder>] | pdf save <file> <out.txt> [pages] [layout] | pdf index <file> [pages] | pdf fetch <https://..> <out.pdf> — text, tables and figures of a PDF (no OCR of pictures)");
-    write_help_family(uart, "doc", " doc info|text <file.html|.docx|.pptx|https://..> [slide|a-b] | doc tables <file> [slides] [to <out.csv>] | doc pictures <file> [to <folder>] | doc save <file> <out.txt> [slides] | doc index <file> [slides] | doc fetch <https://..> <out> — text, tables and pictures of HTML, Word and PowerPoint files");
+    write_help_family(uart, "pdf", " pdf info|text <file.pdf|https://..> [page|a-b] [layout] | pdf tables <file> [pages] [to <out.csv>] | pdf figures <file> [pages] [to <folder>] | pdf find <file> <words> | pdf save <file> <out.txt> [pages] [layout] | pdf index <file> [pages] | pdf fetch <https://..> <out.pdf> — text, tables and figures of a PDF (no OCR of pictures)");
+    write_help_family(uart, "doc", " doc info|text <file.html|.docx|.pptx|https://..> [slide|a-b] | doc tables <file> [slides] [to <out.csv>] | doc pictures <file> [to <folder>] | doc find <file> <words> | doc save <file> <out.txt> [slides] | doc index <file> [slides] | doc fetch <https://..> <out> — text, tables and pictures of HTML, Word and PowerPoint files; reads a .pdf too");
     write_help_family(uart, "font", " font list | info <family> | sample <family> | install <path.nxf> | remove <family> | default <family|builtin> — GUI font library (packs from tools/font_to_pack.py)");
     #[cfg(feature = "cert-bundle")]
     write_help_family(

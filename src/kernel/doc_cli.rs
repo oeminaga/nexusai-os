@@ -5,6 +5,7 @@
 //!   doc text     <file> [slide|a-b]             print the text
 //!   doc tables   <file> [slides] [to <out.csv>] print the tables, or save them
 //!   doc pictures <file> [to <folder>]           list the pictures, or save them
+//!   doc find     <file> <words>                the lines that hold them
 //!   doc save     <file> <out.txt> [slides]
 //!   doc index    <file> [slides]                into the `rag` store
 //!   doc fetch    <https://..> <out>             download a file
@@ -18,7 +19,9 @@ use alloc::vec::Vec;
 
 use crate::drivers::uart::Uart;
 use crate::kernel::doc_text::{Doc, DocError, Kind, Part};
-use crate::kernel::pdf_cli::{indexed, label, write, Family, Request, Verb, MAX_SAVE};
+use crate::kernel::pdf_cli::{
+    found, indexed, label, write, Family, Finder, Request, Verb, MAX_SAVE,
+};
 use crate::kernel::{fs, pdf_text, rag};
 
 /// What the text does not hold.
@@ -67,6 +70,15 @@ fn is_fatal(e: DocError) -> bool {
     matches!(e, DocError::Cancelled | DocError::NoMemory)
 }
 
+/// What went into the store.
+fn slide_count(slides: bool, n: usize) -> String {
+    if slides {
+        format!("{n} slide(s)")
+    } else {
+        String::from("the file")
+    }
+}
+
 pub fn work(
     req: &Request<'_>,
     path: &str,
@@ -91,6 +103,7 @@ pub fn work(
         uart.write_line(&format!("doc: the file has {count} slide(s)"));
         return Err("no such slide");
     }
+    let mut finder = Finder::new(req.words);
     let mut saved = String::new();
     let before = rag::chunk_count();
     let (mut done, mut failed, mut tables) = (0usize, 0usize, 0usize);
@@ -138,6 +151,7 @@ pub fn work(
                 let name = label(path, if slides { 's' } else { 'p' }, n);
                 rag::index_bytes(name.as_bytes(), part.text.as_bytes());
             }
+            Verb::Find => part.text.lines().for_each(|l| finder.line(n, l)),
             Verb::Figures | Verb::Fetch => {}
         }
         remarks(&at, &part, uart);
@@ -150,12 +164,12 @@ pub fn work(
         });
     }
     if req.verb == Verb::Index {
-        let what = if slides {
-            format!("{done} slide(s)")
-        } else {
-            String::from("the file")
-        };
+        let what = slide_count(slides, done);
         indexed(Family::Doc, &what, before, uart)?;
+    }
+    if req.verb == Verb::Find {
+        let unit = if slides { "slide " } else { "" };
+        found(Family::Doc, &finder, unit, uart);
     }
     if failed > 0 {
         uart.write_line(&format!("doc: {failed} slide(s) could not be read"));

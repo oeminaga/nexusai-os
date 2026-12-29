@@ -1,0 +1,37 @@
+{
+  "name": "doc_text",
+  "description": "Text of a document file (PDF, Word, PowerPoint, HTML). Arg: path [page or slide].",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "doc text {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "read the document report.docx",
+    "read page 2 of the pdf",
+    "text of the slides in training.pptx",
+    "open the word document"
+  ],
+  "tags": [
+    "document",
+    "pdf",
+    "docx",
+    "pptx",
+    "html",
+    "text",
+    "word",
+    "powerpoint"
+  ],
+  "aliases": [
+    "pdf_text",
+    "read_document"
+  ],
+  "preconditions": [
+    "fs.mounted = true"
+  ],
+  "effects": []
+}

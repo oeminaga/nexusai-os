@@ -502,7 +502,7 @@ test-pdf: ## QEMU: `pdf info|text|tables|figures|save|index|fetch` and Python `i
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_CONSOLE_NOTICES=1 \
-	$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu FAULT_FEATURE=fault-injection >/dev/null
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,fault-injection >/dev/null
 	@$(PYTHON) tools/stage_nexusai_fs_image.py \
 		--image $(PDF_TEST_DISK) --image-size 128M \
 		--fs-key-persistence-strategy provisioned-hmac \

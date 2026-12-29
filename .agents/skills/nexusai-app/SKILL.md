@@ -73,6 +73,9 @@ Rules:
   of raising; the module's page says which.
 - Put no password, API key or real patient data in the source. Sample content
   is a placeholder and must read as one.
+- Text, tables and pictures of an HTML, Word (`.docx`) or PowerPoint (`.pptx`)
+  file: `import doc`, see `docs/python_api/doc.md`. Old `.doc` / `.ppt` files are
+  refused.
 - Text, tables and figures of a PDF file, from a path or an `https://` address:
   `import pdf`, see `docs/python_api/pdf.md`. It has no OCR; tell the user when a
   page is a scan. A table with `ruled` False has guessed columns: say so.

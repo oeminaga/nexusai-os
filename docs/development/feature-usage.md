@@ -328,6 +328,34 @@ pdf fetch https://docs.example.org/paper.pdf /var/docs/paper.pdf
   character is shown as U+FFFD and counted.
 - Printed text goes to the console log, as with `cat`.
 
+## Ask about a document
+
+Name the file in a sentence, for a PDF, HTML, `.docx` or `.pptx` file:
+
+```text
+summarize the document /var/docs/training.pptx
+what does /var/docs/pump manual.pdf say about calibration
+find the battery in /var/docs/pump manual.pdf
+show the tables in /var/docs/Pump report.docx
+```
+
+- The device picks the command from your words and uses the file name as you typed
+  it. The command and its output are printed. For a question the local model then
+  adds a short answer, marked as model-written: **check it against the output**.
+- `doc find <file> <words>` prints the five passages that fit best. It looks for the
+  words, not for their meaning. When none of them is in the text it says so, and no
+  model is asked.
+- The model reads the first 1536 bytes of the output. A summary of a long file is
+  therefore a summary of its beginning, and the console says so. While a remote
+  model is enabled it is 256 bytes.
+- The agent may read documents at every autonomy level (`doc info|text|find|tables`
+  and the same `pdf` commands), as it may use `cat`. A folder closed with `fs acl`
+  stays closed. Writing files, the `rag` store and `https://` addresses need autonomy
+  `full` or your own command.
+- Skills: `document-summary`, `document-answer`, `document-figures` and
+  `document-to-rag` (`agent skill run document-answer file=<file> words=<words>`;
+  the command `agent skill run` itself needs autonomy `full`).
+
 ## Text, tables and pictures of HTML, Word and PowerPoint files
 
 The verb `doc` takes `.html`, `.docx` and `.pptx` files, and works like `pdf`:
@@ -335,6 +363,7 @@ The verb `doc` takes `.html`, `.docx` and `.pptx` files, and works like `pdf`:
 ```text
 doc info     /var/docs/Pump report.docx
 doc text     /var/docs/training.pptx 3-5
+doc find     /var/docs/training.pptx red light
 doc tables   /var/docs/Pump report.docx to /var/docs/tables.csv
 doc pictures /var/docs/training.pptx to /var/docs/pictures
 doc save     /var/docs/page.html /var/docs/page.txt

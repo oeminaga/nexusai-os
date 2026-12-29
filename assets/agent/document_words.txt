@@ -1,0 +1,10 @@
+# Words of a typed request about a document file (src/kernel/doc_ask.rs).
+# summary, read, tables, count, find: what is asked.  other: more than reading,
+# left to the planner.  plain: never looked for in the document.
+summary: about gist overview outline recap summarise summarize summarized summary
+read: display open print read show text view
+tables: table tables
+count: kind many type
+find: according define describe describes does explain explains find how is are locate look mention mentioned mentions say says search state states tell what when where whether which who why
+other: add append attach change combine compare convert copy create delete download edit email encrypt export extract fetch fill fix forget import index insert learn merge modify move overwrite post print-out publish put remove rename replace rewrite rotate save send share sign split store translate update upload write
+plain: a all an and any anything as at be been brief briefly by can contain contained contains content contents could deck did do doc document documents docx file files for from full give given gives had has have html i if in inside into it its long me mean means my of on or our out page pages paper pdf please pptx powerpoint presentation quick quickly section sentence sentences short shortly slide slides some something than that the their them then there these they this those to up us was we were will with word would written you your

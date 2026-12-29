@@ -1,0 +1,36 @@
+{
+  "name": "doc_index",
+  "description": "Put a document file into the RAG index. Arg: path.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "doc index {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "add the pdf to the knowledge base",
+    "index the word document"
+  ],
+  "tags": [
+    "document",
+    "pdf",
+    "docx",
+    "pptx",
+    "html",
+    "index"
+  ],
+  "aliases": [
+    "pdf_index"
+  ],
+  "preconditions": [
+    "fs.mounted = true"
+  ],
+  "effects": [
+    {
+      "do": "touch rag.chunks"
+    }
+  ]
+}

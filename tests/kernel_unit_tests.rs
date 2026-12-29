@@ -47361,6 +47361,8 @@ mod kernel_agentv2_host {
     pub mod agent_router;
     #[path = "../src/kernel/agent_tools.rs"]
     pub mod agent_tools;
+    #[path = "../src/kernel/doc_line.rs"]
+    pub mod doc_line;
     #[path = "../src/kernel/frontmatter.rs"]
     pub mod frontmatter;
     #[path = "../src/kernel/graph.rs"]
@@ -47369,6 +47371,8 @@ mod kernel_agentv2_host {
     pub mod json_lite;
     #[path = "../src/kernel/package_file.rs"]
     pub mod package_file;
+    #[path = "../src/kernel/pdf_url.rs"]
+    pub mod pdf_url;
     #[path = "../src/kernel/plan_summary.rs"]
     pub mod plan_summary;
     #[path = "../src/kernel/plan_template.rs"]
@@ -47409,7 +47413,7 @@ mod agent_registry_fixture {
             let counts = load_from_entries(&seed_entries()).unwrap_or_else(|e| {
                 panic!("seed registry load failed: {e} ({:?})", last_load_error())
             });
-            assert_eq!(counts, (76, 54), "seed tool/skill counts");
+            assert_eq!(counts, (81, 58), "seed tool/skill counts");
         });
     }
 }
@@ -48120,6 +48124,25 @@ mod agentv2_tests {
     }
 
     #[test]
+    fn document_steps_keep_more_text_and_their_letters() {
+        let mut out = String::new();
+        let page = "Größe\r\n\r\n\x07long line ".to_string() + &"abc ".repeat(1000);
+        passed_step_excerpt("doc text /var/a.docx", page.as_bytes(), &mut out);
+        assert!(out.starts_with("Größe\nlong line abc"));
+        assert!(out.len() <= DOCUMENT_EXCERPT_MAX && out.len() > 1000 && out.ends_with("..."));
+        // A letter is never cut in two.
+        for n in 0..4 {
+            let text = "x".repeat(n) + &"ä".repeat(2000);
+            passed_step_excerpt("pdf find /var/a.pdf x", text.as_bytes(), &mut out);
+            assert!(out.ends_with("ä..."));
+        }
+        // Every other command as before.
+        passed_step_excerpt("cat /var/a.txt", page.as_bytes(), &mut out);
+        assert_eq!(out.len(), STEP_OUTPUT_EXCERPT_MAX);
+        assert_eq!(shortened("abc", 3), "abc");
+    }
+
+    #[test]
     fn agentv2_plan_no_panic_sweep() {
         for junk in [
             "PLAN",
@@ -48300,6 +48323,7 @@ mod plan_summary_tests {
             ("It is on with 3 rules.", Reject::Figure),
             ("is the firewall on", Reject::Echo),
             ("$ fw status\nfw enabled: yes", Reject::Echo),
+            ("fw stat.", Reject::Echo),
             ("The check failed.", Reject::InventedFailure),
             (" \n", Reject::Empty),
         ] {
@@ -49134,10 +49158,10 @@ mod agent_router_golden {
         (tools, skills, cfg)
     }
     #[test]
-    fn nexusai_tree_validates_and_has_76_tools() {
+    fn nexusai_tree_validates_and_has_81_tools() {
         let (t, s, _) = load_tree();
-        assert_eq!(t.len(), 76);
-        assert_eq!(s.len(), 54);
+        assert_eq!(t.len(), 81);
+        assert_eq!(s.len(), 58);
     }
     #[test]
     fn direct_route_on_the_seeded_catalog() {
@@ -49322,6 +49346,59 @@ mod agent_router_golden {
             s_own * 100 >= s_n * 70,
             "only {s_own} of {s_n} skill examples plan as their own skill"
         );
+    }
+    /// Requests about a file, with a path as people type it: the planner is
+    /// offered the right tool or skill, and never a widened catalog.
+    #[test]
+    fn document_requests_are_offered_the_document_tools() {
+        let (tools, skills, cfg) = load_tree();
+        let idx = build_index(&tools, &skills, &cfg);
+        let mut bad: Vec<String> = Vec::new();
+        for (req, want) in [
+            (
+                "summarize the document /var/docs/report.docx",
+                "document-summary",
+            ),
+            (
+                "what is /var/docs/pump manual.pdf about",
+                "document-summary",
+            ),
+            (
+                "give me a summary of the presentation /var/docs/training.pptx",
+                "document-summary",
+            ),
+            (
+                "what does /var/docs/manual.pdf say about calibration",
+                "document-answer",
+            ),
+            ("find the dosage in /var/docs/report.docx", "doc_find"),
+            (
+                "which slide of /var/docs/training.pptx mentions the alarm",
+                "doc_find",
+            ),
+            ("how many pages does /var/docs/manual.pdf have", "doc_info"),
+            ("read page 3 of /var/docs/manual.pdf", "doc_text"),
+            ("show the tables in /var/docs/report.docx", "doc_tables"),
+            (
+                "add /var/docs/manual.pdf to the knowledge base",
+                "doc_index",
+            ),
+        ] {
+            let rs = idx.route(req, cfg.k);
+            let mut names: Vec<&str> = rs
+                .tools
+                .iter()
+                .map(|&t| tools[t as usize].name.as_str())
+                .collect();
+            names.extend(rs.skills.iter().map(|&t| skills[t as usize].name.as_str()));
+            if rs.widened || !names.contains(&want) {
+                bad.push(format!(
+                    "{req:?}: no {want} in {names:?} widened={}",
+                    rs.widened
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
     #[test]
     fn bench_expectations_are_all_routed_in_top_k() {
@@ -49655,7 +49732,7 @@ mod agent_registry_tests {
     fn registry_loads_the_compiled_in_seed() {
         let entries = super::agent_registry_fixture::seed_entries();
         let r = Registry::from_entries(&entries).expect("seed loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (76, 54));
+        assert_eq!((r.tools.len(), r.skills.len()), (81, 58));
         assert!(r.tools.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         assert!(r.skills.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         // Every alias the seed declares resolves to its own tool.
@@ -49686,7 +49763,7 @@ mod agent_registry_tests {
         entries.push(("skills/old.dag.json", &b"{}"[..]));
         entries.push(("skills/notes.txt", &b"hi"[..]));
         let r = Registry::from_entries(&entries).expect("loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (76, 54));
+        assert_eq!((r.tools.len(), r.skills.len()), (81, 58));
     }
 
     fn reason(entries: &[(&str, &[u8])]) -> (&'static str, String) {
@@ -49776,7 +49853,7 @@ mod agent_registry_tests {
         let heap: &[u8] = br#"{"name":"heap","description":"Kernel heap status","cli_template":"free","tier":"advisory","examples":["how much heap is free"]}"#;
         entries.push(("tools/heap.json", heap));
         let r = Registry::from_entries(&entries).unwrap();
-        assert_eq!(r.tools.len(), 77);
+        assert_eq!(r.tools.len(), 82);
         assert_eq!(r.find("heap").unwrap().cli_template, "free");
         let rs = r.index.as_ref().unwrap().route("how much heap is free", 8);
         assert!(rs.tools.iter().any(|&i| r.tools[i as usize].name == "heap"));
@@ -49797,13 +49874,13 @@ mod agent_registry_tests {
         assert!(find_tool("frobnicate").is_none());
         let plan = tool_names(true);
         let all = tool_names(false);
-        assert_eq!(all.len(), 76);
+        assert_eq!(all.len(), 81);
         for dag in ["dag_status", "dag_check"] {
             assert!(all.iter().any(|n| n == dag), "{dag} registered");
             assert!(!plan.iter().any(|n| n == dag), "{dag} is not a plan step");
         }
         assert_eq!(plan.len(), all.len() - 2);
-        assert_eq!(skill_names().len(), 54, "seeded skills library");
+        assert_eq!(skill_names().len(), 58, "seeded skills library");
         for n in ["net-check", "security-check", "system-health", "triage"] {
             assert!(
                 skill_names().iter().any(|s| s == n),
@@ -50554,6 +50631,10 @@ mod planslot_tests {
                 "daily-check",
                 "data-at-rest-check",
                 "display-check",
+                "document-answer",
+                "document-figures",
+                "document-summary",
+                "document-to-rag",
                 "fs-acl-audit",
                 "fw-audit",
                 "fw-traffic",

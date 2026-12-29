@@ -4,12 +4,19 @@
 
 extern crate alloc;
 
+#[path = "../src/kernel/doc_ask.rs"]
+mod doc_ask;
+#[path = "../src/kernel/doc_line.rs"]
+mod doc_line;
 #[allow(dead_code)]
 #[path = "../src/kernel/doc_text.rs"]
 mod doc_text;
 #[allow(dead_code)]
 #[path = "../src/kernel/inflate.rs"]
 mod inflate;
+#[allow(dead_code)]
+#[path = "../src/kernel/pdf_url.rs"]
+mod pdf_url;
 #[allow(dead_code)]
 #[path = "../src/kernel/png_enc.rs"]
 mod png_enc;
@@ -391,5 +398,176 @@ fn a_real_file() {
     }
     for i in doc.images().unwrap() {
         println!("{} {} {}", i.kind, i.size, doc.image(&i).unwrap().len());
+    }
+}
+
+/// What the agent may run by itself: reading a file here, nothing else.
+#[test]
+fn the_agent_reads_and_nothing_more() {
+    use doc_line::{agent_reads, prints_content};
+    let may = |line: &str| {
+        let (verb, args) = line.split_once(' ').unwrap_or((line, ""));
+        agent_reads(verb.as_bytes(), args.as_bytes())
+    };
+    for line in [
+        "doc info /var/a.docx",
+        "doc text /var/a b.pptx 2-3",
+        "doc text /var/a.pdf 2 layout",
+        "doc find /var/a.html to /etc/x",
+        "doc tables /var/a.docx",
+        "doc pictures /var/a.pdf",
+        "pdf figures /var/a.pdf 1",
+    ] {
+        assert!(may(line), "{line}");
+    }
+    for line in [
+        "doc",
+        "doc text",
+        "doc find /var/a.docx",
+        "doc save /var/a.docx /var/a.txt",
+        "doc save /var/a.pdf /var/a.txt",
+        "doc index /var/a.docx",
+        "doc fetch https://a.b/c /var/c.html",
+        "doc tables /var/a.docx to /var/a.csv",
+        "doc tables /var/a.docx 1 to /var/a.csv",
+        "doc pictures /var/a.docx to /var/p",
+        "pdf figures /var/a.pdf to /var/p",
+        "doc text https://a.b/c.html",
+        "doc text HTTPS://a.b/c.pdf",
+        "doc find http://a.b/c.pdf secret",
+        "doc info \"https://a.b/c.pdf\"",
+        "rag index /var/a.docx",
+    ] {
+        assert!(!may(line), "{line}");
+    }
+    assert!(prints_content("doc find /var/a.pdf x") && prints_content("pdf text /var/a.pdf"));
+    assert!(!prints_content("doc info /var/a.pdf") && !prints_content("cat /var/a.pdf"));
+}
+
+#[test]
+fn doc_hands_a_pdf_over() {
+    use doc_line::{parse, Family, Verb};
+    let r = parse(Family::Doc, b"pictures /var/My File.PDF 2").unwrap();
+    assert!(r.family == Family::Pdf && r.verb == Verb::Figures && r.pages == (2, 2));
+    assert_eq!(r.file, b"/var/My File.PDF");
+    let r = parse(Family::Doc, b"find /var/a.docx \"the valve\"").unwrap();
+    assert!(r.family == Family::Doc && r.words == "the valve");
+}
+
+#[test]
+fn find_puts_the_best_line_first() {
+    let mut f = doc_line::Finder::new("what is the MAXIMUM pressure of it?");
+    for (n, line) in [
+        "The device is new.",
+        "Chart: impressure",
+        "Pressures are read hourly.",
+        "The maximum pressure is 40 kPa.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        f.line(n + 1, line);
+    }
+    let got: Vec<_> = f.passages().iter().map(|p| p.part).collect();
+    assert_eq!((got, f.lines), (vec![4, 3, 1], 3));
+
+    // A long paragraph is cut around the word; letters stay whole.
+    let mut f = doc_line::Finder::new("größe");
+    f.line(1, &("ä ".repeat(500) + "Größe 12 mm" + &" ö".repeat(500)));
+    let p = &f.passages()[0].text;
+    assert!(p.starts_with("...") && p.ends_with("...") && p.contains("Größe 12 mm"));
+    assert!(p.chars().count() < 260);
+
+    // Only a few are kept, and nothing asked is nothing found.
+    let mut f = doc_line::Finder::new("a b");
+    (0..100).for_each(|n| f.line(n, "a b"));
+    assert_eq!(
+        (f.passages().len(), f.passages()[0].part, f.lines),
+        (5, 0, 100)
+    );
+    let mut f = doc_line::Finder::new("?!");
+    f.line(1, "?!");
+    assert_eq!(f.lines, 0);
+}
+
+/// Typed requests -> the command, with the name exactly as typed.
+#[test]
+fn a_typed_request_becomes_a_command() {
+    let ask = |line: &str| doc_ask::understand(line).map(|a| format!("{} {}", a.tool, a.arg));
+    for (line, want) in [
+        (
+            "summarize the document /var/docs/manual.html",
+            "doc_text /var/docs/manual.html",
+        ),
+        (
+            "Summarize the long training slides /var/a b.pptx.",
+            "doc_text /var/a b.pptx",
+        ),
+        (
+            "what is /var/docs/pump manual.pdf about?",
+            "doc_text /var/docs/pump manual.pdf",
+        ),
+        ("read page 3 of report.pdf", "doc_text report.pdf 3"),
+        (
+            "show slides 2-4 of \"my talk.pptx\"",
+            "doc_text my talk.pptx 2-4",
+        ),
+        (
+            "what does /var/m.html say about calibration",
+            "doc_find /var/m.html calibration",
+        ),
+        (
+            "what does a red light mean according to /var/m.html?",
+            "doc_find /var/m.html red light",
+        ),
+        (
+            "find the battery in /var/m.html",
+            "doc_find /var/m.html battery",
+        ),
+        (
+            "which slide of /var/t.pptx mentions the alarm",
+            "doc_find /var/t.pptx alarm",
+        ),
+        ("show the tables in /var/m.html", "doc_tables /var/m.html"),
+        ("how many pages does /var/m.pdf have", "doc_info /var/m.pdf"),
+        (
+            "in /var/m.pdf, what is the maximum pressure",
+            "doc_find /var/m.pdf maximum pressure",
+        ),
+        (
+            "was sagt /var/m.docx, what is the Größe",
+            "doc_find /var/m.docx sagt Größe",
+        ),
+    ] {
+        assert_eq!(ask(line).as_deref(), Some(want), "{line}");
+    }
+    for line in [
+        "summarize the report",
+        "delete /var/m.pdf",
+        "read /var/m.pdf and save it as text",
+        "translate /var/m.docx",
+        "compare /var/a.docx with /var/b.docx",
+        "what is in /var/a.docx and /var/b.docx",
+        "summarize https://a.b/c.pdf",
+        "/var/m.pdf",
+        "what is a .pdf file",
+        "what is html",
+        "the pump /var/m.pdf arrived",
+        "read /var/notes.txt",
+        "",
+    ] {
+        assert_eq!(ask(line), None, "{line}");
+    }
+    // Never longer than a tool takes, and never a name cut short.
+    let long = "what does /var/m.pdf say about ".to_string() + &"wording ".repeat(60);
+    assert!(doc_ask::understand(&long).unwrap().arg.len() <= 128);
+    let name = format!("summarize /var/{}.pdf", "n".repeat(130));
+    assert_eq!(ask(&name), None);
+    // What it makes is always a line the agent may run.
+    for tool in ["info", "text", "find", "tables"] {
+        assert!(doc_line::agent_reads(
+            b"doc",
+            format!("{tool} /var/a b.pdf 2").as_bytes()
+        ));
     }
 }

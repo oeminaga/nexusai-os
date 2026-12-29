@@ -194,6 +194,17 @@ pub fn asks_about_unshown(request: &str, steps: &[Step<'_>]) -> bool {
     false
 }
 
+/// Was a document searched and nothing found?  A model asked all the same
+/// answers from what it knows of such things, not from the document.
+#[must_use]
+pub fn document_is_silent(steps: &[Step<'_>]) -> bool {
+    let silent = |s: &Step<'_>| {
+        s.output
+            .is_some_and(|o| o.trim_end().ends_with(super::doc_line::NOT_THERE))
+    };
+    !steps.is_empty() && steps.iter().all(silent)
+}
+
 /// An excerpt that ends in `...` was cut inside its last line: half a figure
 /// is a wrong figure, so that line goes (unless it is the only one).
 fn whole_lines(output: &str) -> &str {
@@ -313,6 +324,13 @@ fn says_failed(lower: &str) -> bool {
     .any(|w| lower.contains(w))
 }
 
+/// Is the reply the command itself, whole or cut short?  "doc find
+/// /var/docs/manual." was one (QEMU 2026-12-29).
+fn copies_command(text: &str, cmd: &str) -> bool {
+    let said = text.trim_matches(|c: char| !c.is_alphanumeric());
+    said.len() > 3 && cmd.starts_with(said)
+}
+
 /// What of `reply` may be printed.  `cut` = it does not end like a sentence
 /// (`console_view::reply_looks_cut`); the unfinished one is dropped.
 pub fn check<'a>(
@@ -343,6 +361,7 @@ pub fn check<'a>(
     if text.eq_ignore_ascii_case(request.trim())
         || text.lines().any(|l| l.trim_start().starts_with("$ "))
         || text.contains("The operator asked")
+        || steps.iter().any(|s| copies_command(text, s.cmd))
     {
         return Err(Reject::Echo);
     }

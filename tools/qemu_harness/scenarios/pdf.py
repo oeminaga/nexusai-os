@@ -117,13 +117,42 @@ def documents(con):
     need(con.run(f"doc save {talk} /var/pdf/x.docx"), "may not end like")
     need(con.run(f"doc index {talk}"), "2 slide(s)", "chunk(s) indexed")
     need(con.run("rag query Speak slowly training"), "demo.pptx#s1")
-    need(con.run(f"doc text {DEMO}"), "this is a PDF file: use pdf")
-    need(con.run("doc text /var/pdf/bad.pdf"), "doc: not an HTML, Word")
+    # `doc` takes a PDF too.
+    need(con.run(f"doc text {DEMO} 1"), "--- page 1 of 2 ---", "Quad Core")
+    need(con.run(f"doc find {DEMO} clock max"), "page 1: Clock (max): 2.4 GHz")
+    need(con.run(f"doc find {talk} where to speak slowly"), "slide 1: Notes: Speak slowly.")
+    need(con.run(f"doc find {word} HR"), "HR | 50 | 120")
+    need(con.run(f"doc find {word} zebra"), "doc: these words are not in the text")
+    need(con.run("doc text /var/pdf/bad.pdf"), "pdf: not a PDF file")
     need(con.run("doc"), "doc: usage")
     need(con.run("python run /sandbox/doc_read.py", timeout=120),
          "W docx Pump report 1 ['HR', '50', '120'] [('png', True)]", "S 2 Pump training False True 1",
          "H html Pump & valve page Table 1: Limits [] True", "E1 ValueError not an HTML", "E2 IndexError", "E3 OSError",
          "E4 ValueError this is a PDF", "E5 OSError", "end")
+
+
+def agent(con):
+    """Tools and skills over `doc`: what the agent reads, and what it may not do by itself."""
+    word, talk = "/var/pdf/Pump report.docx", "/var/pdf/demo.pptx"
+    need(con.run("agent route summarize the document /var/pdf/demo.pptx"), "document-summary")
+    con.run("agent autonomy advisory")
+    need(con.run(f"fault as-agent doc find {talk} speak slowly"), "slide 1: Notes: Speak slowly.")
+    need(con.run("fault as-agent doc text /var/pdf/closed.pdf"), "denied by ACL")
+    # Typed requests: the command comes from the words, the name as typed.
+    need(con.run(f"summarize the document {talk}", timeout=120), f"doc text {talk}", "slide 1 of 2")
+    need(con.run(f"what does {word} say about zzyzx", timeout=120), f"doc find {word} zzyzx", "not in the text")
+    need(con.run(f"find slowly in {talk}", timeout=120), f"doc find {talk} slowly", "Speak slowly")
+    need(con.run(f"show the tables in {word}", timeout=120), f"doc tables {word}")
+    out = con.run(f"check the firewall then summarize the document {talk}", timeout=120)
+    need(out, "fw status", f"doc text {talk}")
+    out = con.run("read /var/pdf/closed.pdf", timeout=120)
+    need(out, "denied by ACL")
+    con.run("agent autonomy full")
+    out = con.run(f"agent skill run document-summary file={talk}", timeout=120)
+    need(out, "Pump training")
+    need(con.run(f"agent skill run document-answer file={talk} words=slowly", timeout=120), "Speak slowly")
+    need(con.run(f"agent skill run document-to-rag file={talk} topic=slowly", timeout=120), "chunk(s) indexed")
+    con.run(f"doc info {word}")
 
 
 def serve(tmp):
@@ -219,6 +248,7 @@ def walk(argv, log, port, pin):
         python(con)
         parts(con)
         documents(con)
+        agent(con)
         address(con, port, pin)
         if os.environ.get("NEXUSAI_PDF_TEST_REAL"):
             out = con.run("pdf text /var/pdf/real.pdf", timeout=120)

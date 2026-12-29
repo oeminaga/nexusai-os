@@ -1,0 +1,33 @@
+{
+  "name": "doc_tables",
+  "description": "Tables in a document file. Arg: path.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "doc tables {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "tables in the pdf",
+    "extract the table from the word document"
+  ],
+  "tags": [
+    "document",
+    "pdf",
+    "docx",
+    "pptx",
+    "html",
+    "tables",
+    "table"
+  ],
+  "aliases": [
+    "pdf_tables"
+  ],
+  "preconditions": [
+    "fs.mounted = true"
+  ],
+  "effects": []
+}

@@ -32,8 +32,8 @@ did not offer therefore cannot be decoded either.
 
 ```text
 .agents/nexusai/                       (repo, host-editable)
-  tools/<name>.json                    42 tool manifests
-  skills/<name>/SKILL.md               54 skills (52 on-match, 2 `inject: never` `${param}` skills)
+  tools/<name>.json                    81 tool manifests
+  skills/<name>/SKILL.md               58 skills (56 on-match, 2 `inject: never` `${param}` skills)
   prompts/planner/{system,schema,rules,example,layout}.md
   prompts/synthesis/{system_plain,system_gui,gate}.md   local script-synthesis system instructions + first-gate extractor
   prompts/synthesis/{gui_api,gui_templates,gui_example}.md   GUI-arm fragments; system_gui.md links them as {{gui_api}} / {{gui_templates}} / {{gui_example}}
@@ -49,7 +49,7 @@ kernel image ── boot: agentic_seed::install_all("/etc/agentic")
 /etc/agentic/{tools/*.json, skills/*/SKILL.md, router.json, prompts/planner/*.md, prompts/synthesis/*.md, .seed-shas}
         │  agent_registry::load_from_fs  → BM25 index (agent_router)
         ▼
-nexusai: agent registry 76 tools 54 skills
+nexusai: agent registry 81 tools 58 skills
 ```
 
 - A manifest that fails validation fails the **build**, not the boot. The
@@ -460,6 +460,15 @@ route(request) → RouteSet
 - **Invalid templates.** If a stored template is unusable, the turn fails
   with `console: plan failed (planner unavailable: planner template
   invalid)` and `console: hint -> llm prompt reset planner.<key>`.
+
+### Requests that name a document (2026-12-29)
+
+A sentence that names one PDF, HTML, `.docx` or `.pptx` file does not go through
+the router or the planner. `kernel/doc_ask.rs` picks `doc_text`, `doc_find`,
+`doc_tables` or `doc_info` from the words (`assets/agent/document_words.txt`) and
+takes the file name as typed. A request for more than reading (save, compare,
+translate), for two files or for an address is left to the planner. The tier check
+and the package policy apply as for any step.
 
 ## 6. Bench
 

@@ -1002,7 +1002,7 @@ each step.
 | `<sentence>` (no verb) | Chat: routes through `llm_runtime::priority()` (default RemoteFirst); streams tokens live; honors Ctrl-C / Ctrl-X to cancel |
 | `vision <image-path> [prompt]` | Reads image from FS (cap 5 MiB, MIME-sniffed JPEG/PNG/GIF/WebP); routes to remote vision LLM; prompt defaults to "Describe this image." |
 | `pdf info\|text\|tables\|figures\|save\|index <file.pdf>` | Text, tables and figures of a PDF: `[page\|a-b] [layout]`; `tables … to <out.csv>`, `figures … to <folder>`; `save` takes an output file, `index` feeds `rag`. `<file>` may be an `https://` address of a trusted server; `pdf fetch <https://..> <out.pdf>` keeps the file. No OCR: words in pictures are not read. Python: `import pdf` |
-| `doc info\|text\|tables\|pictures\|save\|index <file.html\|.docx\|.pptx>` | The same for HTML, Word and PowerPoint files: `[slide\|a-b]` for a presentation. Python: `import doc` |
+| `doc info\|text\|tables\|pictures\|save\|index <file.html\|.docx\|.pptx>` | The same for HTML, Word and PowerPoint files: `[slide\|a-b]` for a presentation. `doc find <file> <words>` searches one file, also a PDF. Or ask: `what does <file> say about <words>`. Python: `import doc` |
 | `rag build <path>` / `rag query <terms>` / `rag answer <question>` | RAG index lifecycle.  `rag answer` streams response and persists to `/var/log/rag-last-answer.txt`; requires the question to share a content word with the top chunk (otherwise prints the closest passages), and on the local route prints handbook passages verbatim instead of generating |
 | `llm priority status` | Show current routing priority (RemoteFirst / LocalFirst / RemoteOnly / LocalOnly) |
 | `llm priority remote-first` / `local-first` / `remote-only` / `local-only` | Set chat-routing priority; persists to `nexusai.conf` |
@@ -1069,7 +1069,7 @@ with an `<observation>` block for interpretation.
 
 Tools, skills, planner templates and `router.json` are data seeded into
 `/etc/agentic` at boot (`nexusai: agentic seed ...`, `nexusai: agent
-registry 76 tools 54 skills`); a BM25 router picks the `k` (8) the local
+registry 81 tools 58 skills`); a BM25 router picks the `k` (8) the local
 planner sees per request.  Formats, overlay and release pinning:
 `docs/architecture/agent-skills-and-routing.md`.  No rebuild needed:
 

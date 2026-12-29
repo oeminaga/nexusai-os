@@ -953,6 +953,19 @@ Current release state: **release gate open**. See
     no element tree, nothing recurses, declared entities are never expanded.
     What is not read (charts, old `.doc`) is counted or refused by name.
     Host tests `tests/doc_text_tests.rs`, fuzz target `doc_text`, `make test-pdf`.
+    Agent (same day, QEMU + real 1.5B model, board-untested): the line and who
+    may run it = pure `doc_line.rs` (`agent_reads`: `info|text|find|tables` and
+    the picture list of a file on the device are Advisory like `cat`; `save`,
+    `index`, `fetch`, `to <out>` and every address stay Full).  Tools
+    `doc_info|doc_text|doc_find|doc_tables|doc_index`, skills `document-*`; `doc`
+    takes a PDF too, so the agent has one family.  A typed sentence that names
+    ONE document becomes its command in pure `doc_ask.rs` (words =
+    `assets/agent/document_words.txt`), before any planner
+    (`console_try_document_request`): the model garbled paths and answered
+    without reading.  Understood whole or left to the old route; never let a
+    model supply the file name there.  Nothing found = no model asked
+    (`plan_summary::document_is_silent`).  A document step gives the model 1536
+    bytes, 256 while a remote model is enabled.
   - Barcodes (2026-11-03): `barcode.rs` (pure leaf: QR level M v1-40, Code 128,
     EAN-13/UPC-A, Data Matrix ECC 200 10x10..48x48; `fit` = whole pixels per
     module + quiet zone), `barcode_draw.rs` (framebuffer, always dark on light),
