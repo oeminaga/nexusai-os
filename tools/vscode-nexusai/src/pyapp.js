@@ -9,6 +9,9 @@ const path = require('node:path');
 
 const APP_NAME = /^[a-z0-9_-]{1,24}$/;
 const PROFILE = 'app.profile';
+const MODULE = /^[a-z_][a-z0-9_]{0,23}$/;
+// What happens when a main ends -> the word after the module's name.
+const MAIN_RULES = { app: '', restart: ' restart', stop: ' stop' };
 
 function appsDirectory(root) {
   return path.join(root, 'examples', 'nxtools');
@@ -80,6 +83,75 @@ function profileProblem(root, directory, python) {
     : (result.stderr || `the ${PROFILE} check failed`).trim().replace(/^app_profile: /, '');
 }
 
+// The modules named by the `main` lines, in order.
+function profileMains(directory) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(directory, PROFILE), 'utf8');
+  } catch {
+    return [];
+  }
+  return text.split('\n')
+    .map((line) => line.split('#', 1)[0].trim().split(/[ \t]+/))
+    .filter((words) => words[0] === 'main' && MODULE.test(words[1] || ''))
+    .map((words) => words[1]);
+}
+
+function mainText(module, rule) {
+  const loop = 'import asyncio\n\n\nasync def main():\n';
+  return rule === 'stop'
+    ? `${loop}    # Runs once; the other mains go on when it returns.\n    await asyncio.sleep(0)\n`
+    : `${loop}    while True:\n        # The work of ${module}; every await gives the other mains a turn.\n        await asyncio.sleep(1)\n`;
+}
+
+// Adds a `main` line, and the file it names when there is none.  The device's
+// own rules judge the result; a refused one leaves the project as it was.
+function addMain(root, app, module, rule, python) {
+  if (!MODULE.test(module || '') || module === 'main' || module === 'app') {
+    throw new Error('A main is a module name of a-z 0-9 _ (24 at most, no digit first), not "main" or "app".');
+  }
+  if (!Object.hasOwn(MAIN_RULES, rule)) {
+    throw new Error(`When the main ends: ${Object.keys(MAIN_RULES).join(', ')}.`);
+  }
+  // A file with the name of an OS module is never found on the device.
+  if (['docs/python_api', 'micropython_port'].some((directory) => ['md', 'py']
+    .some((type) => fs.existsSync(path.join(root, directory, `${module}.${type}`))))) {
+    throw new Error(`${module} is a module of the OS: choose another name.`);
+  }
+  const file = path.join(app.path, `${module}.py`);
+  const before = fs.existsSync(app.profile) ? fs.readFileSync(app.profile, 'utf8') : null;
+  const lines = (before ?? profileText(app.name)).split('\n');
+  const end = lines.findIndex((line) => line.split('#', 1)[0].trim() === 'end');
+  const mistake = before === null ? null : profileProblem(root, app.path, python);
+  if (mistake || end < 0) {
+    throw new Error(mistake || `${app.profile} has no \`end\` line.`);
+  }
+  lines.splice(end, 0, `main ${module}${MAIN_RULES[rule]}`);
+  const created = !fs.existsSync(file);
+  let problem;
+  try {
+    if (created) {
+      fs.writeFileSync(file, mainText(module, rule), { flag: 'wx' });
+    }
+    fs.writeFileSync(app.profile, lines.join('\n'));
+    problem = profileProblem(root, app.path, python);
+  } catch (error) {
+    problem = error.message;
+  }
+  if (problem) {
+    if (before === null) {
+      fs.rmSync(app.profile, { force: true });
+    } else {
+      fs.writeFileSync(app.profile, before);
+    }
+    if (created) {
+      fs.rmSync(file, { force: true });
+    }
+    throw new Error(problem);
+  }
+  return { file, created };
+}
+
 function wholeNumber(value, low, high, what) {
   const text = String(value ?? '');
   if (!/^[0-9]{1,10}$/.test(text) || Number(text) < low || Number(text) > high) {
@@ -127,8 +199,10 @@ function pushArguments(app, manifest) {
 }
 
 module.exports = {
+  addMain,
   currentManifest,
   discoverPyApps,
+  profileMains,
   profileProblem,
   pushArguments,
   pyApp,

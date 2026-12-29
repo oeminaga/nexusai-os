@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- **Add a Main to an App**: an app can have up to 8 mains that run side by side.
+  The command adds the line to `app.profile` and creates the file. In the
+  command-line tool: `add-app-main`.
+- **Check App Project** checks the file of every main too, and finds a window
+  loop in `main.py` that would keep the mains from starting.
+- New projects tell the coding agent about several mains.
+- The **New App** library list offers `pdf` and `doc` (HTML, Word, PowerPoint) when your clone
+  of the repository has them.
+
 ## 0.3.0
 
 - **Sign Python App** and **Deploy Python App**: give an app a signed manifest

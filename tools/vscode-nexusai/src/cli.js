@@ -8,7 +8,7 @@ const { parseArgs } = require('node:util');
 const { checkApp, discoverParts, scaffoldApp } = require('./app');
 const { expandHome, pythonExecutable, workspaceRoot } = require('./config');
 const { discoverDrivers, makeArguments } = require('./projects');
-const { currentManifest, pushArguments, pyApp, signArguments, writeProfile } = require('./pyapp');
+const { addMain, currentManifest, pushArguments, pyApp, signArguments, writeProfile } = require('./pyapp');
 const { rattleArguments, rattleProject } = require('./rattle');
 const { parseInteger, scaffoldDriver } = require('./scaffold');
 
@@ -31,6 +31,8 @@ Usage:
     [--root <repository>]
   nexusai-os check-app --name <name> [--root <repository>]
   nexusai-os new-app-profile --name <name> [--root <repository>]
+  nexusai-os add-app-main --name <name> --module <module>
+    [--on-end app|restart|stop] [--root <repository>]
   nexusai-os sign-app --name <name> --key <ed25519.pem> --mldsa-key <mldsa.pem>
     --script-id <32..63> --version <n> --caps <right,right,...>
   nexusai-os push-app --name <name> [device options]
@@ -64,7 +66,11 @@ touches a device: deploy with tools/nxdev.py tool push after the target was
 confirmed.
 
 new-app-profile writes a starting app.profile (docs/development/app-profile.md):
-what the device does when the app closes, crashes or hangs. sign-app hands the
+what the device does when the app closes, crashes or hangs. add-app-main adds
+one of several mains that run side by side: a line in app.profile and
+<module>.py with \`async def main()\`. --on-end says what follows when it ends:
+the app ends (app, the default), it starts again (restart) or it stays ended
+(stop). They take turns on one core; no core can be chosen. sign-app hands the
 key files to tools/py_app.py by path, writes target/nxapps/<name>.py.nsmf and
 uploads nothing. push-app uploads the folder, with that manifest when there is
 one, and refuses a manifest made for other code. A signed app has the rights in
@@ -119,6 +125,8 @@ function argumentsFor(argv) {
       signed: { type: 'string' },
       'mldsa-key': { type: 'string' },
       caps: { type: 'string' },
+      module: { type: 'string' },
+      'on-end': { type: 'string', default: 'app' },
       'allow-classical': { type: 'boolean', default: false },
       device: { type: 'boolean', default: false },
       host: { type: 'string' },
@@ -353,6 +361,13 @@ function main(argv) {
       const app = pyApp(root, required(values.name, '--name'));
       console.log(`Created ${writeProfile(app)}`);
       console.log('Next: set the rules (docs/development/app-profile.md), then run check-app. Nothing was deployed.');
+      return;
+    }
+    case 'add-app-main': {
+      const app = pyApp(root, required(values.name, '--name'));
+      const added = addMain(root, app, required(values.module, '--module'), values['on-end'], pythonExecutable(root, ''));
+      console.log(`${added.created ? 'Created' : 'Kept'} ${added.file} and named it in ${app.profile}`);
+      console.log('main.py runs first and must end: move its window loop into a main. Then run check-app. Nothing was deployed.');
       return;
     }
     case 'sign-app': {

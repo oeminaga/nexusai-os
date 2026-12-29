@@ -8,9 +8,10 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
+const { checkApp } = require('../src/app');
 const { pythonExecutable } = require('../src/config');
 const {
-  currentManifest, discoverPyApps, profileProblem, pushArguments, pyApp, signArguments, writeProfile,
+  addMain, currentManifest, discoverPyApps, profileMains, profileProblem, pushArguments, pyApp, signArguments, writeProfile,
 } = require('../src/pyapp');
 
 const REPOSITORY = path.resolve(__dirname, '..', '..', '..');
@@ -54,6 +55,53 @@ test('the first app.profile passes the device rules, a mistake is named, a file 
   assert.throws(() => writeProfile(app), /already exists/);
   fs.appendFileSync(app.profile, 'restart always\n');
   assert.match(profileProblem(root, app.path, PYTHON), /app\.profile: line \d+/);
+});
+
+test('mains are added with their file, and a refused one leaves the project as it was', (t) => {
+  const root = fixture(t);
+  const app = pyApp(root, 'demo');
+  const made = run(root, 'add-app-main', '--name', 'demo', '--module', 'logger', '--on-end', 'restart');
+  assert.equal(made.status, 0, made.stderr);
+  fs.writeFileSync(path.join(app.path, 'monitor.py'), 'async def main():\n    pass\n');
+  assert.equal(addMain(root, app, 'monitor', 'app', PYTHON).created, false);
+  assert.match(fs.readFileSync(app.profile, 'utf8'), /\nmain logger restart\nmain monitor\nend\n$/);
+  assert.deepEqual(profileMains(app.path), ['logger', 'monitor']);
+
+  const before = fs.readFileSync(app.profile, 'utf8');
+  assert.throws(() => addMain(root, app, 'logger', 'stop', PYTHON), /named twice/);
+  for (const name of ['main', 'app', '../x', 'Logger', '1st', '']) {
+    assert.throws(() => addMain(root, app, name, 'app', PYTHON), /module name/, name);
+  }
+  assert.throws(() => addMain(root, app, 'other', 'core', PYTHON), /When the main ends/);
+  assert.equal(fs.readFileSync(app.profile, 'utf8'), before);
+  for (let i = 3; i <= 8; i += 1) {
+    addMain(root, app, `part${i}`, 'stop', PYTHON);
+  }
+  assert.throws(() => addMain(root, app, 'part9', 'stop', PYTHON), /at most 8/);
+  assert.equal(fs.existsSync(path.join(app.path, 'part9.py')), false);
+  assert.throws(() => addMain(REPOSITORY, pyApp(REPOSITORY, 'ward-round'), 'audio', 'app', PYTHON), /module of the OS/);
+});
+
+test('check-app looks into every main and refuses a loop in main.py', (t) => {
+  const root = fixture(t);
+  const app = pyApp(root, 'demo');
+  const parts = { templates: [], libraries: [{ name: 'fhir' }], skills: [], root };
+  const check = () => checkApp(root, parts, 'demo', PYTHON);
+  const logger = path.join(app.path, 'logger.py');
+  fs.writeFileSync(path.join(app.path, 'nexusai-app.json'), '{"libraries": []}');
+  addMain(root, app, 'logger', 'restart', PYTHON);
+  assert.deepEqual(check(), []);
+  fs.writeFileSync(logger, 'import fhir\ndef main():\n    pass\n');
+  assert.match(check().join('\n'), /logger\.py imports fhir[^]*logger\.py:2: main\(\) must be `async def main\(\)`/);
+  fs.writeFileSync(logger, 'async def main(bed):\n    pass\n');
+  assert.match(check().join('\n'), /logger\.py:1: main\(\) is called without arguments/);
+  fs.writeFileSync(logger, 'async def main(:\n');
+  assert.match(check().join('\n'), /^logger\.py:1: /);
+  fs.writeFileSync(logger, 'async def main():\n    pass\n');
+  fs.writeFileSync(path.join(app.path, 'main.py'), 'app = None\napp.run()\n');
+  assert.match(check().join('\n'), /^main\.py:2: the mains of app\.profile start after this loop ends/);
+  fs.rmSync(logger);
+  assert.match(check().join('\n'), /there is no logger\.py/);
 });
 
 test('sign arguments carry key paths and refuse bad ids, versions and rights', () => {
@@ -117,7 +165,7 @@ test('sign-app makes a manifest for the current code with real keys', (t) => {
 test('the CLI documents the commands and refuses a missing name or key', (t) => {
   const root = fixture(t);
   const help = run(root, '--help').stdout;
-  for (const command of ['new-app-profile', 'sign-app', 'push-app']) {
+  for (const command of ['new-app-profile', 'add-app-main', 'sign-app', 'push-app']) {
     assert.ok(help.includes(command), command);
     assert.match(run(root, command).stderr, /--name/);
   }

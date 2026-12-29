@@ -2,7 +2,7 @@
   "name": "nexusai-os-dev",
   "displayName": "NexusAI OS Development Tools",
   "description": "Build and test NexusAI OS, scaffold signed EL0/EL1 drivers, assemble app projects for AI coding agents, write and deploy agent workflow files and packages, and deploy apps and drivers with nxdev.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "nexusai",
   "license": "GPL-2.0-only",
   "icon": "media/icon.png",
@@ -139,6 +139,12 @@
         "title": "Add app.profile to an App",
         "category": "NexusAI OS",
         "icon": "$(new-file)"
+      },
+      {
+        "command": "nexusai.app.addMain",
+        "title": "Add a Main to an App (runs side by side)",
+        "category": "NexusAI OS",
+        "icon": "$(add)"
       },
       {
         "command": "nexusai.app.sign",

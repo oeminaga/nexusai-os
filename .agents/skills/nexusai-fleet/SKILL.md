@@ -28,6 +28,9 @@ node tools/vscode-nexusai/src/cli.js new-app-profile --name door-alert
 node tools/vscode-nexusai/src/cli.js check-app --name door-alert
 ```
 
+- Several mains side by side: `add-app-main --name door-alert --module logger
+  --on-end restart` adds the line and the file. They take turns on one core;
+  `main.py` runs first and must end.
 - It gives an app no rights and does not make it the startup app. The restart
   rules apply only to the startup app.
 - With `on-hang`, call `alive()` where the real work is done, not in a timer of

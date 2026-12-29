@@ -121,7 +121,8 @@ Starting an app at every boot is the operator's choice: `startup set <name>`
 on the device console with an Admin sign-in, or `make flash STARTUP_APP=<name>`.
 What the device does when that app closes, crashes or hangs, and the state it
 keeps, goes into `app.profile`: `new-app-profile --name <name>` writes a first
-one. See `.agents/skills/nexusai-fleet/SKILL.md`.
+one, and `add-app-main --name <name> --module <module>` adds a main that runs beside
+the others. See `.agents/skills/nexusai-fleet/SKILL.md`.
 
 ## Signed Python apps
 

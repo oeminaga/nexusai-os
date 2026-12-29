@@ -1,6 +1,9 @@
 """Host check of one app `main.py` for `checkApp` in app.js.
 
-    python3 -I app_check.py <main.py> [<tools/nxui_check.py>]
+    python3 -I app_check.py <main.py> [<tools/nxui_check.py>] [--entry | --setup]
+
+--entry: the file of a `main` line in app.profile, it needs `async def main()`.
+--setup: main.py of an app with such lines, it must not run a loop of its own.
 
 Prints one problem per line and exits 1, or prints nothing and exits 0.
 Syntax is checked with `ast`.  Every NXUI document held as a string literal
@@ -26,7 +29,7 @@ def folded(node):
     return None
 
 
-def documents(tree, directory):
+def documents(tree, directory, name="main.py"):
     """(file, line, text) of every NXUI document the app holds as a literal: the
     first argument of `ui.load`, any string that starts with `window`, and
     each `*.nxui` file beside main.py (line 1)."""
@@ -48,7 +51,9 @@ def documents(tree, directory):
                 text = None
         if text is not None and (node.lineno, text) not in seen:
             seen.add((node.lineno, text))
-            yield "main.py", node.lineno, text
+            yield name, node.lineno, text
+    if name != "main.py":
+        return
     try:
         names = sorted(n for n in os.listdir(directory) if n.endswith(".nxui"))
     except OSError:
@@ -58,14 +63,48 @@ def documents(tree, directory):
             yield name, 1, stream.read()
 
 
+def entry_problem(tree):
+    """What keeps the kernel from starting `main()` of this file, else None.  A
+    name bound some other way (an import) is left to the device."""
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == "main":
+            return node.lineno, "main() must be `async def main()`"
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "main":
+            if len(node.args.posonlyargs + node.args.args) > len(node.args.defaults) or None in node.args.kw_defaults:
+                return node.lineno, "main() is called without arguments"
+            return None
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if any((a.asname or a.name) in ("main", "*") for a in node.names):
+                return None
+    return 1, "app.profile names this file as a main: it needs `async def main()`"
+
+
+def window_loop(tree):
+    """The line of a top-level `app.run()`: the mains would start only after
+    the window was closed."""
+    for node in tree.body:
+        call = node.value if isinstance(node, ast.Expr) else None
+        if (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "run"
+            and not call.args
+        ):
+            return node.lineno
+    return None
+
+
 def main(argv):
+    flags = [a for a in argv if a in ("--entry", "--setup")]
+    argv = [a for a in argv if a not in flags]
     path = argv[1]
+    name = os.path.basename(path)
     with open(path, encoding="utf-8") as stream:
         source = stream.read()
     try:
         tree = ast.parse(source, path)
     except SyntaxError as error:
-        print(f"main.py:{error.lineno}: {error.msg}")
+        print(f"{name}:{error.lineno}: {error.msg}")
         return 1
     checker = None
     if len(argv) > 2:
@@ -73,8 +112,19 @@ def main(argv):
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
     failed = False
+    if "--entry" in flags:
+        found = entry_problem(tree)
+        if found:
+            print(f"{name}:{found[0]}: {found[1]}")
+            failed = True
+    elif "--setup" in flags:
+        line = window_loop(tree)
+        if line:
+            print(f"{name}:{line}: the mains of app.profile start after this loop ends: "
+                  "move it into a main as `await app.run_async()`")
+            failed = True
     if checker:
-        for label, line_no, document in documents(tree, os.path.dirname(os.path.abspath(path))):
+        for label, line_no, document in documents(tree, os.path.dirname(os.path.abspath(path)), name):
             found = checker.check(document)
             if found:
                 line, code, detail = found

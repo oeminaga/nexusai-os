@@ -222,6 +222,12 @@ These work on the projects in `examples/nxtools/`:
 - **Add app.profile to an App** writes a first `app.profile`: what the device
   does when the startup app closes, crashes or hangs. The reference is
   `docs/development/app-profile.md`.
+- **Add a Main to an App** adds one of up to 8 mains that run side by side: a
+  `main` line in `app.profile` and a file with `async def main()`. You choose
+  what follows when it ends: the app ends, it starts again, or it stays ended.
+  The mains take turns on one core, and no core can be chosen. `main.py` runs
+  first and must end, so its window loop moves into a main
+  (`await app.run_async()`). **Check App Project** checks these files too.
 - **Sign Python App** asks for the rights, a script id, a version and two key
   files, and writes `target/nxapps/<name>.py.nsmf`. It passes the keys on by path
   and uploads nothing. The app then has these rights and no others.
@@ -232,8 +238,8 @@ These work on the projects in `examples/nxtools/`:
 An app that reads patient records or sends readings to an EHR must be signed,
 and an Admin approves it at the device: `docs/development/app-medical-access.md`.
 
-From a terminal: `new-app-profile`, `sign-app` and `push-app`, each with
-`--name <name>`.
+From a terminal: `new-app-profile`, `add-app-main`, `sign-app` and `push-app`, each
+with `--name <name>`.
 
 ## Rattle apps (experimental)
 

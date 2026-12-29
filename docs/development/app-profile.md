@@ -56,6 +56,9 @@ async def main():
         await asyncio.sleep(1)
 ```
 
+The VS Code command **Add a Main to an App**, or `add-app-main` of its command-line tool,
+writes the line and the file.
+
 The app still needs a `main.py`. It runs first, for setup, and may be empty. The mains start
 when its last line is reached, so it must not run a loop of its own.
 

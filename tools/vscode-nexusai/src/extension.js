@@ -17,7 +17,7 @@ const { APP_NAME, checkApp, discoverParts, scaffoldApp } = require('./app');
 const { RATTLE_NAME, discoverRattle, rattleArguments, rattleProject } = require('./rattle');
 const { discoverDrivers, makeArguments } = require('./projects');
 const {
-  currentManifest, discoverPyApps, pushArguments, pyApp, signArguments, writeProfile,
+  addMain, currentManifest, discoverPyApps, pushArguments, pyApp, signArguments, writeProfile,
 } = require('./pyapp');
 const { ProcessRunner } = require('./runner');
 const { parseInteger, scaffoldDriver } = require('./scaffold');
@@ -483,6 +483,36 @@ function activate(context) {
     if (app) {
       await openFile(writeProfile(app));
     }
+  }
+
+  async function addAppMain() {
+    const rootPath = root();
+    const app = await selectPyApp(rootPath, 'Add a main to');
+    if (!app) {
+      return;
+    }
+    const module = await vscode.window.showInputBox({
+      title: `New main of ${app.name}`,
+      prompt: 'Module name, for example logger: logger.py with `async def main()`. The mains take turns on one core.',
+    });
+    if (module === undefined) {
+      return;
+    }
+    const rule = await vscode.window.showQuickPick([
+      { label: 'The app ends', description: 'on-exit or on-crash decides what follows', rule: 'app' },
+      { label: 'It starts again', description: 'after 5 seconds, up to 60 if it keeps ending', rule: 'restart' },
+      { label: 'It stays ended', description: 'the other mains go on', rule: 'stop' },
+    ], { title: `When ${module} ends` });
+    if (!rule) {
+      return;
+    }
+    await saveFolder(app.path);
+    const added = addMain(rootPath, app, module.trim(), rule.rule,
+      pythonExecutable(rootPath, settings(rootPath).pythonPath));
+    await openFile(added.file);
+    vscode.window.showInformationMessage(
+      `${path.basename(added.file)} is a main of ${app.name}. main.py runs first and must end: move its window loop into a main.`,
+    );
   }
 
   async function signApp() {
@@ -1030,6 +1060,7 @@ function activate(context) {
     'nexusai.app.new': newApp,
     'nexusai.app.check': checkAppProject,
     'nexusai.app.profile': newAppProfile,
+    'nexusai.app.addMain': addAppMain,
     'nexusai.app.sign': signApp,
     'nexusai.app.deploy': deployApp,
     'nexusai.docs.appProfile': () => openFile(root(), 'docs', 'development', 'app-profile.md'),
@@ -1134,6 +1165,7 @@ class WorkflowProvider {
         action('Check App Project', 'nexusai.app.check', 'check'),
         action('Deploy and Run MicroPython Tool', 'nexusai.python.deploy', 'cloud-upload'),
         action('Add app.profile', 'nexusai.app.profile', 'new-file'),
+        action('Add a Main (runs side by side)', 'nexusai.app.addMain', 'add'),
         action('Sign Python App (no upload)', 'nexusai.app.sign', 'key'),
         action('Deploy Python App', 'nexusai.app.deploy', 'cloud-upload'),
         action('app.profile Guide', 'nexusai.docs.appProfile', 'book'),
