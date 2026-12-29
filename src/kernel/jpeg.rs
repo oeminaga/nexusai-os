@@ -5,12 +5,13 @@
 //   • YCbCr 4:4:4, 4:2:2, 4:2:0 and greyscale (1-component)
 //   • Up to 4 quantisation tables and 8 Huffman tables (4 DC + 4 AC)
 //   • JFIF APP0 header (ignored except to confirm JPEG)
+//   • DRI / RST restart markers in the RGB888 paths (2026-12-28)
 //
 // Produces a tightly-packed `alloc::vec::Vec<u8>` of RGB888 samples
 // (width * height * 3 bytes) with origin at the top-left corner.
 //
 // Intentional omissions (uncommon in MJPEG streams):
-//   • DRI / RST restart markers
+//   • DRI / RST restart markers in the ARGB paths
 //   • CMYK / YCCK colour spaces
 //   • Multiple scans
 
@@ -32,6 +33,17 @@ pub enum JpegError {
 /// Returns `(pixels, width, height)` on success.
 pub fn decode(data: &[u8]) -> Result<(Vec<u8>, usize, usize), JpegError> {
     Decoder::new(data)?.decode()
+}
+
+/// As [`decode`], but an image whose data ends early or is damaged is an
+/// error, not a picture that is black from there on (2026-12-28, for PDFs).
+pub fn decode_whole(data: &[u8]) -> Result<(Vec<u8>, usize, usize), JpegError> {
+    let (pixels, w, h, whole) = Decoder::new(data)?.decode_marked()?;
+    if whole {
+        Ok((pixels, w, h))
+    } else {
+        Err(JpegError::TruncatedData)
+    }
 }
 
 /// Decode a baseline JPEG byte slice into a caller-provided RGB888 buffer.
@@ -275,6 +287,24 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Go on behind the next restart marker.  False: there is none here.
+    fn restart(&mut self) -> bool {
+        self.acc = 0;
+        self.bits = 0;
+        while let Some(&[a, b]) = self.data.get(self.pos..self.pos + 2) {
+            match (a, b) {
+                (0xFF, 0xD0..=0xD7) => {
+                    self.pos += 2;
+                    return true;
+                }
+                // Fill bytes, or data the last block did not need.
+                (0xFF, 0x00 | 0xFF) | (0..=0xFE, _) => self.pos += 1,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Load one byte from the JPEG stream into the accumulator,
     /// handling byte-stuffing (0xFF 0x00 → 0xFF).
     /// Returns false on end-of-entropy (real marker or EOF).
@@ -409,10 +439,15 @@ fn extend(vv: u32, t: u8) -> i32 {
 //
 //   c1 = cos(1π/16) × 2^13 ≈ 8035    (used as 4017 for √2-normalised pair)
 //   c3 = cos(3π/16) × 2^13 ≈ 6811    (used as 3406 for √2-normalised pair)
-//   c5 = cos(5π/16) × 2^13 ≈ 5793    (= √2/2 × 2^13 ≈ 5793; used as 2896)
+//   c5 = cos(5π/16) × 2^13 ≈ 4551    (used as 2276 for √2-normalised pair)
+//   c4 = cos(4π/16) × 2^13 ≈ 5793    (used as 2896)
 //   c7 = cos(7π/16) × 2^13 ≈ 1598    (used as 799  for √2-normalised pair)
 //   c6 = cos(6π/16) × 2^13 ≈ 3134    (used as 1567 for 2-point rotation)
 //   c2 = cos(2π/16) × 2^13 ≈ 7568    (used as 3784 for 2-point rotation)
+//
+// Until 2026-12-28 the odd half used 2896 for c3 and c5 and the even half had
+// c2 and c6 exchanged: every picture was off by 7 to 12 levels on average.
+// `tests/pdf_text_tests.rs a_jpeg_is_whole_or_missing` holds the numbers.
 
 // ─── NEON-accelerated 2D IDCT ────────────────────────────────────────────────
 //
@@ -434,54 +469,6 @@ fn idct_2d(block: &mut [i32; BLOCK]) {
     idct_rows_neon(block);
     // Transpose back
     transpose_8x8_i32(block);
-}
-
-/// 1-D Loeffler IDCT on a single 8-element row, in-place.
-/// Used as scalar fallback; the main path uses `idct_rows_neon`.
-#[allow(dead_code)]
-// 2026-10-29 (IEC 62304 §5.5.2): `inline(always)` retained deliberately: JPEG decoder inner loop (bit reader / IDCT / colour convert).
-#[allow(clippy::inline_always)]
-#[inline(always)]
-fn idct_1d(s: &mut [i32; 8]) {
-    let s0 = i64::from(s[0]);
-    let s1 = i64::from(s[1]);
-    let s2 = i64::from(s[2]);
-    let s3 = i64::from(s[3]);
-    let s4 = i64::from(s[4]);
-    let s5 = i64::from(s[5]);
-    let s6 = i64::from(s[6]);
-    let s7 = i64::from(s[7]);
-
-    let x0 = s0 * 2896;
-    let x1 = s4 * 2896;
-    let x2 = s6 * 1567 - s2 * 3784;
-    let x3 = s2 * 1567 + s6 * 3784;
-    let a = x0 + x1;
-    let b = x0 - x1;
-    let c = a + x3;
-    let d = a - x3;
-    let e = b + x2;
-    let f = b - x2;
-
-    let x4 = s1 * 4017 - s7 * 799;
-    let x5 = s5 * 2896 - s3 * 2896;
-    let x6 = s3 * 4017 + s5 * 799;
-    let x7 = s1 * 799 + s7 * 4017;
-    let g = x4 + x6;
-    let h = x7 - x5;
-    let i = x4 - x6;
-    let j = x7 + x5;
-    let k = ((g - j) * 2896 + 4096) >> 13;
-    let l = ((h + i) * 2896 + 4096) >> 13;
-
-    s[0] = ((c + j + 4096) >> 13) as i32;
-    s[1] = ((e + l + 4096) >> 13) as i32;
-    s[2] = ((f + k + 4096) >> 13) as i32;
-    s[3] = ((d + h + i + 4096) >> 13) as i32;
-    s[4] = ((d - h - i + 4096) >> 13) as i32;
-    s[5] = ((f - k + 4096) >> 13) as i32;
-    s[6] = ((e - l + 4096) >> 13) as i32;
-    s[7] = ((c - j + 4096) >> 13) as i32;
 }
 
 /// Perform 1-D IDCT on all 8 rows using NEON, 4 rows at a time.
@@ -537,14 +524,18 @@ fn idct_rows_neon(block: &mut [i32; BLOCK]) {
                 "dup v4.4s, w8",
                 "mov w8, #4096",
                 "dup v5.4s, w8",
+                "mov w8, #3406",
+                "dup v6.4s, w8",
+                "mov w8, #2276",
+                "dup v7.4s, w8",
 
                 // ── Even butterfly ──
                 "mul v8.4s, v20.4s, v0.4s",      // x0 = s0*2896
                 "mul v9.4s, v24.4s, v0.4s",      // x1 = s4*2896
-                "mul v10.4s, v26.4s, v1.4s",     // x2 = s6*1567
-                "mls v10.4s, v22.4s, v2.4s",     //    - s2*3784
-                "mul v11.4s, v22.4s, v1.4s",     // x3 = s2*1567
-                "mla v11.4s, v26.4s, v2.4s",     //    + s6*3784
+                "mul v10.4s, v22.4s, v1.4s",     // x2 = s2*1567
+                "mls v10.4s, v26.4s, v2.4s",     //    - s6*3784
+                "mul v11.4s, v22.4s, v2.4s",     // x3 = s2*3784
+                "mla v11.4s, v26.4s, v1.4s",     //    + s6*1567
                 "add v12.4s, v8.4s, v9.4s",      // a
                 "sub v13.4s, v8.4s, v9.4s",      // b
                 "add v28.4s, v12.4s, v11.4s",    // c = a+x3
@@ -553,35 +544,23 @@ fn idct_rows_neon(block: &mut [i32; BLOCK]) {
                 "sub v31.4s, v13.4s, v10.4s",    // f = b-x2
 
                 // ── Odd butterfly ──
-                "mul v8.4s, v21.4s, v3.4s",      // x4 = s1*4017
-                "mls v8.4s, v27.4s, v4.4s",      //    - s7*799
-                "sub v9.4s, v25.4s, v23.4s",     // x5 = (s5-s3)*2896
-                "mul v9.4s, v9.4s, v0.4s",
-                "mul v10.4s, v23.4s, v3.4s",     // x6 = s3*4017
-                "mla v10.4s, v25.4s, v4.4s",     //    + s5*799
-                "mul v11.4s, v21.4s, v4.4s",     // x7 = s1*799
-                "mla v11.4s, v27.4s, v3.4s",     //    + s7*4017
-                "add v12.4s, v8.4s, v10.4s",     // g = x4+x6
-                "sub v13.4s, v11.4s, v9.4s",     // h = x7-x5
-                "sub v14.4s, v8.4s, v10.4s",     // i = x4-x6
-                "add v15.4s, v11.4s, v9.4s",     // j = x7+x5
+                "mul v15.4s, v21.4s, v3.4s",     // j = s1*4017
+                "mla v15.4s, v23.4s, v6.4s",     //    + s3*3406
+                "mla v15.4s, v25.4s, v7.4s",     //    + s5*2276
+                "mla v15.4s, v27.4s, v4.4s",     //    + s7*799
+                "mul v17.4s, v21.4s, v6.4s",     // l = s1*3406
+                "mls v17.4s, v23.4s, v4.4s",     //    - s3*799
+                "mls v17.4s, v25.4s, v3.4s",     //    - s5*4017
+                "mls v17.4s, v27.4s, v7.4s",     //    - s7*2276
+                "mul v16.4s, v21.4s, v7.4s",     // k = s1*2276
+                "mls v16.4s, v23.4s, v3.4s",     //    - s3*4017
+                "mla v16.4s, v25.4s, v4.4s",     //    + s5*799
+                "mla v16.4s, v27.4s, v6.4s",     //    + s7*3406
+                "mul v18.4s, v21.4s, v4.4s",     // hi = s1*799
+                "mls v18.4s, v23.4s, v7.4s",     //    - s3*2276
+                "mla v18.4s, v25.4s, v6.4s",     //    + s5*3406
+                "mls v18.4s, v27.4s, v3.4s",     //    - s7*4017
 
-                // k = ((g-j)*2896 + 4096) >> 13
-                "sub v16.4s, v12.4s, v15.4s",
-                "mul v16.4s, v16.4s, v0.4s",
-                "add v16.4s, v16.4s, v5.4s",
-                "sshr v16.4s, v16.4s, #13",
-
-                // l = ((h+i)*2896 + 4096) >> 13
-                "add v17.4s, v13.4s, v14.4s",
-                "mul v17.4s, v17.4s, v0.4s",
-                "add v17.4s, v17.4s, v5.4s",
-                "sshr v17.4s, v17.4s, #13",
-
-                // hi = h+i (for output 3,4)
-                "add v18.4s, v13.4s, v14.4s",
-
-                // ── Outputs (into v20..v27 = s0..s7) ──
                 "add v20.4s, v28.4s, v15.4s",    // c+j
                 "add v20.4s, v20.4s, v5.4s",
                 "sshr v20.4s, v20.4s, #13",
@@ -779,11 +758,14 @@ fn clamp_u8(v: i32) -> u8 {
 #[allow(clippy::inline_always)]
 #[inline(always)]
 fn ycbcr_to_rgb(y: i32, cb: i32, cr: i32) -> (u8, u8, u8) {
-    let cb = cb - 128;
-    let cr = cr - 128;
-    let r = y + ((5742 * cr + 2048) >> 12);
-    let g = y - ((1409 * cb + 2926 * cr + 2048) >> 12);
-    let b = y + ((7258 * cb + 2048) >> 12);
+    let cb = cb.wrapping_sub(128);
+    let cr = cr.wrapping_sub(128);
+    // Wrapping: a hostile file can hold any coefficient, and overflow checks
+    // of a debug kernel would reset the device (2026-12-28).
+    let mul = |v: i32, by: i32| v.wrapping_mul(by).wrapping_add(2048);
+    let r = y.wrapping_add(mul(cr, 5742) >> 12);
+    let g = y.wrapping_sub(mul(cb, 1409).wrapping_add(cr.wrapping_mul(2926)) >> 12);
+    let b = y.wrapping_add(mul(cb, 7258) >> 12);
     (clamp_u8(r), clamp_u8(g), clamp_u8(b))
 }
 
@@ -1056,6 +1038,8 @@ struct Decoder<'a> {
     htables: [HuffTable; MAX_HUFF],
     max_h_samp: u8,
     max_v_samp: u8,
+    /// MCUs between two restart markers, 0 = none.
+    restart: usize,
 }
 
 impl<'a> Decoder<'a> {
@@ -1088,6 +1072,7 @@ impl<'a> Decoder<'a> {
             ],
             max_h_samp: 1,
             max_v_samp: 1,
+            restart: 0,
         })
     }
 
@@ -1305,11 +1290,15 @@ impl<'a> Decoder<'a> {
         let Some(t) = dc_ht.decode(br) else {
             return false;
         };
+        // Baseline has categories 0..=11; more would shift past an i32.
+        if t > 11 {
+            return false;
+        }
         let diff = match br.read_bits(t) {
             Some(v) => extend(v, t),
             None => return false,
         };
-        *dc_prev += diff;
+        *dc_prev = dc_prev.wrapping_add(diff);
         block[0] = *dc_prev;
 
         // AC coefficients — refill once before the loop to cover several
@@ -1351,7 +1340,7 @@ impl<'a> Decoder<'a> {
         // Fast path: DC-only blocks skip the full IDCT.
         // Detected inline during entropy decode — no post-scan needed.
         if !has_ac {
-            let dc_val = (block[0] * i32::from(qt.q[0]) + 4) >> 3;
+            let dc_val = block[0].wrapping_mul(i32::from(qt.q[0])).wrapping_add(4) >> 3;
             *block = [dc_val; BLOCK];
             return true;
         }
@@ -1374,6 +1363,11 @@ impl<'a> Decoder<'a> {
                 0xDB => self.parse_dqt(seg)?,
                 0xC0 => self.parse_sof0(seg)?,
                 0xC4 => self.parse_dht(seg)?,
+                0xDD => {
+                    if let [a, b, ..] = seg {
+                        self.restart = usize::from(u16::from_be_bytes([*a, *b]));
+                    }
+                }
                 0xDA => {
                     self.parse_sos(seg)?;
                     break;
@@ -1417,7 +1411,8 @@ impl<'a> Decoder<'a> {
     /// Decode entropy-coded scan data into `pixels`.
     /// `pixels` must be at least `self.width * self.height * 3` bytes long
     /// (or shorter — output is clipped to `pixels.len()`).
-    fn decode_scan_into(&self, pixels: &mut [u8]) {
+    /// False: the data ended early, the rest of `pixels` is as it was.
+    fn decode_scan_into(&self, pixels: &mut [u8]) -> bool {
         let entropy = &self.data[self.pos..];
         let mut br = BitReader::new(entropy);
 
@@ -1443,8 +1438,15 @@ impl<'a> Decoder<'a> {
             }
         }
 
-        'mcus: for mcu_y in 0..mcus_y {
+        for mcu_y in 0..mcus_y {
             for mcu_x in 0..mcus_x {
+                let done = mcu_y * mcus_x + mcu_x;
+                if self.restart > 0 && done > 0 && done.is_multiple_of(self.restart) {
+                    if !br.restart() {
+                        return false;
+                    }
+                    dc_prev = [0; MAX_COMP];
+                }
                 // Decode blocks for each component
                 for ci in 0..self.n_comp {
                     let h = self.comps[ci].h_samp as usize;
@@ -1454,13 +1456,14 @@ impl<'a> Decoder<'a> {
                         for bh in 0..h {
                             let mut block = [0i32; BLOCK];
                             if !self.decode_block(&mut br, &mut dc_prev[ci], ci, &mut block) {
-                                break 'mcus;
+                                return false;
                             }
                             for row in 0..8 {
                                 for col in 0..8 {
                                     let bx = bh * 8 + col;
                                     let by = bv * 8 + row;
-                                    comp_buf[ci][by * buf_w + bx] = block[row * 8 + col] + 128;
+                                    comp_buf[ci][by * buf_w + bx] =
+                                        block[row * 8 + col].wrapping_add(128);
                                 }
                             }
                         }
@@ -1472,17 +1475,9 @@ impl<'a> Decoder<'a> {
                 let base_py = mcu_y * mcu_h;
 
                 // Pre-compute component strides (hoisted out of the pixel loop)
-                let stride0 = self.comps[0].h_samp as usize * 8;
-                let stride1 = if self.n_comp > 1 {
-                    self.comps[1].h_samp as usize * 8
-                } else {
-                    8
-                };
-                let stride2 = if self.n_comp > 2 {
-                    self.comps[2].h_samp as usize * 8
-                } else {
-                    8
-                };
+                // An absent component is not read; its entry stays valid.
+                let [stride0, stride1, stride2] =
+                    [0, 1, 2].map(|c| self.comps[c].h_samp as usize * 8);
 
                 // Determine safe limits (avoid per-pixel bounds checks)
                 let py_end = mcu_h.min(self.height.saturating_sub(base_py));
@@ -1530,9 +1525,16 @@ impl<'a> Decoder<'a> {
                 }
             }
         }
+        true
     }
 
-    fn decode(mut self) -> Result<(Vec<u8>, usize, usize), JpegError> {
+    fn decode(self) -> Result<(Vec<u8>, usize, usize), JpegError> {
+        let (pixels, w, h, _) = self.decode_marked()?;
+        Ok((pixels, w, h))
+    }
+
+    /// Pixels, width, height, and whether every block was there.
+    fn decode_marked(mut self) -> Result<(Vec<u8>, usize, usize, bool), JpegError> {
         self.parse_headers()?;
         // Belt-and-braces: parse_sof0 already enforces MAX_JPEG_DIM, but a
         // future widening of those bounds must still go through the pixel-
@@ -1554,8 +1556,8 @@ impl<'a> Decoder<'a> {
             .try_reserve_exact(out_len)
             .map_err(|_| JpegError::OutputTooSmall)?;
         pixels.resize(out_len, 0);
-        self.decode_scan_into(&mut pixels);
-        Ok((pixels, self.width, self.height))
+        let whole = self.decode_scan_into(&mut pixels);
+        Ok((pixels, self.width, self.height, whole))
     }
 
     fn decode_to_slice(mut self, out: &mut [u8]) -> Result<(usize, usize), JpegError> {
