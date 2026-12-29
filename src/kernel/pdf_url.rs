@@ -71,6 +71,18 @@ pub fn names(line: &str, url: &str) -> bool {
         })
 }
 
+/// The parts of a line that [`names`] looks at, from each address to the next
+/// space.  The rest may be a password and is not kept.
+pub fn addresses(line: &str) -> impl Iterator<Item = &str> {
+    line.split_whitespace().filter_map(|w| {
+        let at = w
+            .as_bytes()
+            .windows(8)
+            .position(|b| b.eq_ignore_ascii_case(b"https://"))?;
+        w.get(at..)
+    })
+}
+
 /// An address in a sentence without the marks that end the sentence.
 pub fn bare(word: &str) -> &str {
     word.trim_end_matches([',', '.', ';', ':', '?', '!', ')', '>', '"', '\''])

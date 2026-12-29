@@ -17,7 +17,7 @@ use spin::Mutex;
 use crate::kernel::https_client::{self as https, CloudClientError, CloudRequest, ConnectOptions};
 use crate::kernel::net_policy::{Error, NET_POLICY};
 use crate::kernel::pdf_cli::Family;
-use crate::kernel::pdf_url::{ipv4, names, parse};
+use crate::kernel::pdf_url::{addresses, ipv4, names, parse};
 use crate::kernel::{dns, net};
 
 /// What the HTTPS client takes for one answer, less its head.
@@ -25,7 +25,8 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 /// The client's own clocks (10 s and 30 s) end these waits before the counts.
 const POLLS: usize = 60_000_000;
 
-/// The line a person typed, while the device works on it (2026-12-29).  An
+/// The addresses of the line a person typed, while the device works on it
+/// (2026-12-29); nothing else of the line, and overwritten at its end.  An
 /// address in it may be opened by whatever that line started: a step of a plan,
 /// the agent, a script it wrote.  The whole address, not its server: a page
 /// could tell the agent to send data to another address of the same server.
@@ -42,15 +43,31 @@ impl TypedLine {
         if typed.is_some() {
             return None;
         }
-        *typed = Some(String::from(core::str::from_utf8(line).unwrap_or("")));
+        let line = core::str::from_utf8(line).unwrap_or("");
+        // Room for all of it at once: growing would leave copies behind.
+        let mut kept = String::with_capacity(line.len() + 1);
+        for a in addresses(line) {
+            kept.push_str(a);
+            kept.push('\n');
+        }
+        *typed = Some(kept);
         Some(Self(()))
     }
 }
 
 impl Drop for TypedLine {
     fn drop(&mut self) {
-        *TYPED.lock() = None;
+        if let Some(kept) = TYPED.lock().take() {
+            wipe(kept.into_bytes());
+        }
     }
+}
+
+/// Overwrite, then free.
+pub fn wipe(mut b: Vec<u8>) {
+    b.fill(0);
+    // The compiler must not drop the stores as dead.
+    core::hint::black_box(&b);
 }
 
 fn typed(url: &str) -> bool {

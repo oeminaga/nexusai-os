@@ -17,6 +17,7 @@ use spin::Mutex;
 
 use crate::kernel::doc_text::DocError;
 use crate::kernel::pdf_cli::Family;
+use crate::kernel::pdf_fetch::wipe;
 use crate::kernel::pdf_text::{Mode, PageText, Pdf, PdfError};
 use crate::kernel::svc_policy::HookAction;
 
@@ -382,10 +383,4 @@ impl Last {
         }
         wipe(core::mem::take(&mut self.data));
     }
-}
-
-fn wipe(mut b: Vec<u8>) {
-    b.fill(0);
-    // The compiler must not drop the stores as dead.
-    core::hint::black_box(&b);
 }

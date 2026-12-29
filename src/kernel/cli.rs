@@ -78279,7 +78279,9 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
     }
 
     // An address in this line may be opened by what the line starts.
+    // Never the answer to a sign-in question.
     let _typed = (state.operator_request
+        && !line_is_private_reply(state)
         && kernel::sandbox::capability::current_script() == kernel::sandbox::capability::NO_SCRIPT)
         .then(|| kernel::pdf_fetch::TypedLine::begin(cmd))
         .flatten();

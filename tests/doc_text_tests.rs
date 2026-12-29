@@ -574,6 +574,15 @@ fn a_typed_request_becomes_a_command() {
     }
 }
 
+#[test]
+fn only_the_addresses_of_a_line_are_kept() {
+    let kept = |l: &str| pdf_url::addresses(l).collect::<Vec<_>>().join("\n");
+    let line = "x --by anna S3cret 123456 doc.text('https://a.b/c') HTTPS://d.e/f?g";
+    assert_eq!(kept(line), "https://a.b/c')\nHTTPS://d.e/f?g");
+    assert!(pdf_url::names(&kept(line), "https://a.b/c"));
+    assert_eq!(kept("anna S3cret 123456"), "");
+}
+
 /// Only the whole address a person typed counts, not its server.
 #[test]
 fn an_address_counts_as_typed_only_whole() {
