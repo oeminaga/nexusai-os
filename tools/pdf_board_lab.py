@@ -75,9 +75,11 @@ def main():
         sys.exit("openssl not found")
     with tempfile.TemporaryDirectory(prefix="pdf-lab-") as tmp:
         tmp = pathlib.Path(tmp)
+        www = tmp / "www"  # the server hands out its whole folder: the key stays outside
+        www.mkdir()
         for name, body in files(a.pdf).items():
             head = b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
-            (tmp / name).write_bytes(head + body)
+            (www / name).write_bytes(head + body)
         made = subprocess.run([openssl, "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-keyout", "k.pem", "-out",
                                "c.pem", "-subj", f"/CN={ip}", "-days", "2"], cwd=tmp, capture_output=True)
         if made.returncode:
@@ -89,8 +91,8 @@ def main():
             print(f"pdf fetch https://{ip}:{a.port}/{name} /var/pdf/{name}")
         print("\nServing. Ctrl-C stops it.", flush=True)
         try:
-            subprocess.run([openssl, "s_server", "-accept", str(a.port), "-tls1_3", "-cert", "c.pem", "-key", "k.pem",
-                            "-groups", "X25519MLKEM768", "-HTTP"], cwd=tmp, stdin=subprocess.DEVNULL,
+            subprocess.run([openssl, "s_server", "-accept", str(a.port), "-tls1_3", "-cert", str(tmp / "c.pem"),
+                            "-key", str(tmp / "k.pem"), "-groups", "X25519MLKEM768", "-HTTP"], cwd=www, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL)
         except KeyboardInterrupt:
             pass
