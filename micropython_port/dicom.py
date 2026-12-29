@@ -148,7 +148,8 @@ def find(**keys):
 
 def load_image(path):
     """Decode a stored object's picture: medimage.MedicalImage.from_dicom on
-    the file's bytes (uncompressed grayscale or RGB).  The image natives
+    the file's bytes.  None when it is not a picture this device decodes, or
+    when a compressed one is cut short or damaged.  The image natives
     need a signed-in sandbox user with the PhiRead capability; a script
     started from the plain console gets None.  Opening a file under
     /rec/dicom needs the permission find() describes."""

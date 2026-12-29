@@ -21,6 +21,7 @@ unit.
 | Raw records of one patient | `fhir.remote_read`, `fhir.remote_search`, `hl7.remote_patients` | `records-search` | `docs/python_api/fhir.md`, `docs/python_api/hl7.md` |
 | Send readings, a clinician confirms | `results.offered`, `results.send` | `results-send` | `docs/python_api/results.md` |
 | Send readings, nobody is asked | `results.send(..., unattended=True)` | `results-unattended` | same |
+| Open a received DICOM picture | `dicom.load_image(path)` | `med-stream` and `phi-read` | `docs/python_api/dicom.md`, `docs/python_api/medimage.md` |
 | What the device received and kept | `hl7.census()`, `fhir.kept()`, `ieee11073.measurements()`, `dicom.stored()` | `med-stream` | `docs/development/medical-listeners.md` |
 | Take the messages themselves | `mllp.open()`, `fhir.open()`, `ieee11073.open()`, `dicom.open()` | `med-stream` | same |
 
@@ -46,6 +47,10 @@ before choosing a stronger one. The app never gets a list of patients.
   names the next step. Do not retry in a loop; calls are limited per hour.
 - Received values are the sender's. Never present a result as a diagnosis, fill
   in a missing value, or let the app raise or silence an alarm.
+- `dicom.load_image()` gives `None` without the right to read images, for a picture
+  the device does not decode, and for a compressed one that is cut short or
+  damaged. Say that the image cannot be
+  opened. Never show part of it or fill in what is missing.
 - Use made-up patients in code, tests and examples. Never put real patient
   data into a file, a prompt or a command.
 - An app cannot approve itself or switch a listener on. An Admin does that at

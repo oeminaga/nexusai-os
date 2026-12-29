@@ -656,7 +656,7 @@ on any of these ports. Bundle-managed client policy: `docs/security/ZERO_TRUST_U
 |---|---|---|---|
 | **FHIR R4 over HTTPS** | [src/kernel/fhir.rs](src/kernel/fhir.rs) | 8443 | `/fhir/metadata`, `/fhir/DeviceDefinition` (+ `$validate`), `/fhir/$graphql`; read-only |
 | **HL7 v2 over MLLP/TLS** | [src/kernel/mllpd.rs](src/kernel/mllpd.rs) | 2575 | MLLP-framed HL7 v2 messages; ACK `AA`/`AE`/`AR` returned (texts are fixed strings, never parser detail). Typed rows stay in RAM. Per-IP connection cap. |
-| **DICOM SCP over TLS** | [src/kernel/dicom_scp.rs](src/kernel/dicom_scp.rs) | 11112 (IANA `dicom`; TLS-only here — IANA `dicom-tls` is 2762) | C-ECHO, C-STORE (images, reports, waveforms, radiotherapy) and Study Root C-FIND (needs the DICOM query scope); C-GET also `medstream enable dicom-get`. Part 10 files in `/rec/dicom/`. Takes exam reports (MPPS). No C-MOVE. |
+| **DICOM SCP over TLS** | [src/kernel/dicom_scp.rs](src/kernel/dicom_scp.rs) | 11112 (IANA `dicom`; TLS-only here — IANA `dicom-tls` is 2762) | C-ECHO, C-STORE (images, reports, waveforms, radiotherapy) and Study Root C-FIND (needs the DICOM query scope); C-GET also `medstream enable dicom-get`. Part 10 files in `/rec/dicom/`; a cut or damaged compressed picture is kept but does not open. Takes exam reports (MPPS). No C-MOVE. |
 | **ISO/IEEE 11073-20601 manager** | [src/kernel/ieee11073d.rs](src/kernel/ieee11073d.rs) | 11073 (NexusAI binding — no IANA port; no Bluetooth HDP / USB PHDC transport in-repo) | 20601 AARQ→AARE association (data-proto 0x5079 required), PRST event reports (confirmed reports get RORS), RLRQ→RLRE release. |
 
 Audit is PHI-safe on all four: metadata only (peer, message type,

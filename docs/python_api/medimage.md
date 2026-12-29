@@ -74,12 +74,16 @@ High-level medical image object wrapping a low-level kernel image handle. Not co
 - **Returns:** `MedicalImage` on success, `None` on error.
 - **Errors:** Returns `None` when `_medimg.dicom_parse()` returns a negative handle.
 - Factory; FFI bridge to `_medimg.dicom_parse`.
-- **Behaviour since 2026-12-12.** A Part 10 file whose transfer syntax is Implicit VR Little Endian (what the DICOM listener writes to `/rec/dicom/`) is decoded by the bounded decoder `dicom_file::decode_image`:
-  - accepted: one frame, uncompressed, unsigned samples, up to 4096×4096; MONOCHROME2 or MONOCHROME1 at 8 or 16 bits allocated, RGB at 8 bits;
-  - the result is still one byte per pixel: MONOCHROME1 is inverted so larger is brighter, 8-bit values are scaled from Bits Stored to 0..255, 16-bit values are stretched linearly from the image's own minimum to its maximum (a display mapping; the stored values are not available from this API), RGB becomes BT.601 luma;
-  - stricter than before for these files: anything the decoder refuses (multi-frame, signed samples, PALETTE COLOR / YBR, pixel data of the wrong length, damaged structure) now returns `None`. The older scan used to hand some of these back as an image (RGB as noise, MONOCHROME1 not inverted). The refusal code (DC01..DC11, see `docs/medical-protocols.md` section 7.3) is not passed to Python.
-  - Files in other transfer syntaxes go through the older scan, unchanged. Compressed pixel data is not decoded.
-  - The decoder is host-tested; this Python path through it has not been run on a device.
+- **What it decodes.** A Part 10 file, the form the DICOM listener writes to `/rec/dicom/`, in one of these transfer syntaxes:
+  - uncompressed (Implicit or Explicit VR Little Endian): one frame, unsigned samples, up to 4096×4096; MONOCHROME1 or MONOCHROME2 at 8 or 16 bits allocated, RGB at 8 bits;
+  - JPEG Baseline: one frame, 8 bits, MONOCHROME1 or MONOCHROME2, YBR_FULL or YBR_FULL_422;
+  - lossless JPEG (Process 14) and RLE Lossless: the same images as uncompressed.
+- **What it returns.** One byte per pixel: MONOCHROME1 is inverted so larger is brighter, 8-bit values are scaled from Bits Stored to 0..255, 16-bit values are stretched linearly from the image's own minimum to its maximum (a display mapping; the stored values are not available from this API), color becomes BT.601 luma.
+- **What it refuses.** Everything else gives `None`: a multi-frame object, signed samples, PALETTE COLOR, JPEG-LS, JPEG 2000, a report or a waveform, a damaged structure.
+  - **A compressed picture that is cut short or damaged is refused whole.** Since 2026-12-29 this holds for JPEG Baseline too; before, the missing part came out black.
+  - Python does not get the refusal code (DC01..DC12, `docs/medical-protocols.md` section 7.3). `None` also comes back when the user has no right to read images, so tell the user "this image cannot be opened" and do not guess the reason.
+- Files in other transfer syntaxes (for example big endian) go through an older, looser scan.
+- The decoders are host-tested; opening a compressed object through this Python path has not been run on a device.
 
 #### `grayscale(user_id=0)`
 

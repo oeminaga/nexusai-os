@@ -66,7 +66,8 @@ class MedicalImage:
             user_id: User ID for audit logging (default 0).
 
         Returns:
-            MedicalImage or None on error.
+            MedicalImage or None on error.  A compressed picture that is cut
+            short or damaged is an error, never a partly black image.
         """
         handle = _medimg.dicom_parse(data, user_id)
         if handle >= 0:

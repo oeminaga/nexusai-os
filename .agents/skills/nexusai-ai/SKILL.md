@@ -20,7 +20,7 @@ copy the shape of a cloud SDK.
 | An answer from the on-device model, text only | `voice.ask(q, speak=False)` | `docs/python_api/voice.md` |
 | The same, spoken while it is written | `voice.ask(q)` | same |
 | An answer using the device's document index | `agent_os.answer(q)` | `docs/python_api/agent_os.md` |
-| Text out of a PDF file, no OCR | `pdf.open(path)`, `pdf.text(path)` | `docs/python_api/pdf.md` |
+| Text, tables, figures of a PDF file or `https://` address, no OCR | `pdf.open(source)`, `pdf.text(source)`, `page.tables()`, `page.figures()` | `docs/python_api/pdf.md` |
 | A question about a patient's records | `records.ask(...)`, see `nexusai-medical` | `docs/python_api/records.md` |
 | Add documents to that index, search it | `agent_os.knowledge_index()` | same |
 | The window keeps working during an answer | `await voice.aio.ask(...)`, `await agent_os.aio.chat(...)` | both |

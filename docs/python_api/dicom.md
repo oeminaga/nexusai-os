@@ -213,4 +213,9 @@ no row holds a value.
 signed-in sandbox user with the PhiRead capability; a script started from
 the plain console gets `None`.
 
+`None` also means that the picture was refused: a form the device does not
+decode, or a compressed picture that is cut short or damaged. Such a picture
+is never shown in part (JPEG Baseline since 2026-12-29). The file stays in
+`/rec/dicom` as it was received. What is decoded: [`medimage`](medimage.md).
+
 Guide with runnable examples: `docs/development/medical-listeners.md`.

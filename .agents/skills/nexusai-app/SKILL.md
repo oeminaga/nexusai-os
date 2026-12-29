@@ -73,8 +73,9 @@ Rules:
   of raising; the module's page says which.
 - Put no password, API key or real patient data in the source. Sample content
   is a placeholder and must read as one.
-- Text of a PDF file: `import pdf`. It has no OCR; tell the user when a page is
-  a scan.
+- Text, tables and figures of a PDF file, from a path or an `https://` address:
+  `import pdf`, see `docs/python_api/pdf.md`. It has no OCR; tell the user when a
+  page is a scan. A table with `ruled` False has guessed columns: say so.
 - Patient records (`records`, `fhir.remote_*`, `hl7.remote_patients`) and
   sending readings to an EHR (`results`) need a signed app and an Admin's
   approval per server. Follow `.agents/skills/nexusai-medical/SKILL.md`.
