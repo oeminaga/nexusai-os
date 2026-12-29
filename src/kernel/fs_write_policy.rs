@@ -203,6 +203,9 @@ pub const KERNEL_ONLY_PATHS: &[&str] = &[
     // Bluetooth bonds (2026-12-19): long-term link keys.  A reader of this
     // file can decrypt and impersonate every paired device.
     "/etc/agentic/bt/bonds.db",
+    // The saved Wi-Fi network with its password (2026-12-28,
+    // `wifi_saved::PATH`): written by a typed `wifi connect` that joined.
+    "/etc/agentic/wifi.conf",
     // Keys the device signs in with at a hospital's servers (2026-12-23).
     "/etc/agentic/medical/remote_key.bin",
     // The same for `medical send`: own keys, because permission to read is

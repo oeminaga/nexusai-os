@@ -706,6 +706,7 @@ pub mod weather;
 pub mod web_search;
 pub mod webhook;
 pub mod webhook_registry;
+pub mod wifi_saved;
 pub mod wifi_svc;
 pub mod wifi_ux;
 pub mod wm;

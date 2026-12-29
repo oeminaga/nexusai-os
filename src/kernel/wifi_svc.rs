@@ -6,9 +6,17 @@
 //!
 //! No new authority: the callers keep their own gates (console: agent
 //! origin refused; Python: agent origin refused + `RbacChange`).  Nothing
-//! here prints or keeps a password.  BOARD-UNVERIFIED.
+//! here prints a password.  Since 2026-12-28 a network TYPED at the console
+//! is saved once it is joined and joined again at every boot (second half
+//! of this file); a script's join is not.  BOARD-UNVERIFIED.
 
+use super::audit::{audit_log, AuditAction, AuditResult};
+use super::fs;
+use super::wifi_saved::{self, Network};
 use super::wifi_ux::{self, Phase, Snap, Verdict};
+use alloc::vec::Vec;
+use spin::Mutex;
+use zeroize::Zeroize;
 
 /// The station at one moment.
 #[derive(Clone, Copy)]
@@ -199,7 +207,157 @@ mod imp {
     }
 }
 
-pub use imp::{connect, disconnect, info, scan};
+pub use imp::{info, scan};
+
+/// The network typed last, until it is joined and saved.
+static PENDING: Mutex<Option<Network>> = Mutex::new(None);
+
+/// Start a join that lasts until the next restart (a script's).
+pub fn connect(ssid: &[u8], pass: &[u8], wpa3_only: bool) -> Option<bool> {
+    drop_pending();
+    imp::connect(ssid, pass, wpa3_only)
+}
+
+/// Start the join of a network the operator typed: `save_if_joined` keeps it
+/// for the next boots once the join worked.
+pub fn connect_and_save(ssid: &[u8], pass: &[u8], wpa3_only: bool) -> Option<bool> {
+    let started = connect(ssid, pass, wpa3_only);
+    if started == Some(true) {
+        *PENDING.lock() = Network::new(ssid, pass, wpa3_only);
+    }
+    started
+}
+
+/// Leave the network.  A saved one stays saved (`forget` removes it).
+pub fn disconnect() -> Option<()> {
+    drop_pending();
+    imp::disconnect()
+}
+
+/// The next join is not one to save (another kind of join was started).
+pub fn drop_pending() {
+    *PENDING.lock() = None;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// Joined again at the next boot.
+    Yes,
+    /// This image's file system does not outlive a restart.
+    NotKept,
+    /// The file could not be written.
+    Failed,
+}
+
+impl Saved {
+    pub fn line(self) -> &'static str {
+        match self {
+            Saved::Yes => "wifi: network saved; the board joins it again after every restart (`wifi forget` removes it)",
+            Saved::NotKept => "wifi: network NOT saved: files on this device do not outlive a restart (`fs key` shows the key in use)",
+            Saved::Failed => "wifi: network NOT saved: the file could not be written; type `wifi connect` again after a restart",
+        }
+    }
+}
+
+/// Save the typed network once the station is joined to it.  `None` =
+/// nothing to do.  Writes a file, so only from the console's own commands
+/// and the main loop, never from a pump.
+pub fn save_if_joined() -> Option<Saved> {
+    // The main loop asks at every pass: one lock when nothing waits.
+    let net = {
+        let mut g = PENDING.lock();
+        let p = g.as_ref()?;
+        let i = info()?;
+        if !wifi_saved::save_now(&p.ssid, i.phase == Phase::Connected, i.ssid()) {
+            return None;
+        }
+        g.take()?
+    };
+    if !fs::files_survive_restart() {
+        return Some(Saved::NotKept);
+    }
+    // The same network again: no write, no audit row.
+    if load().is_some_and(|old| old == net) {
+        return Some(Saved::Yes);
+    }
+    let mut text = net.encode().into_bytes();
+    if let Ok(None) = fs::resolve_path("/etc/agentic") {
+        let _ = fs::create_dir_path("/etc/agentic");
+    }
+    let ok = fs::upsert_file_path(wifi_saved::PATH, &text).is_ok();
+    text.zeroize();
+    audit_saved(b"save", ok);
+    Some(if ok { Saved::Yes } else { Saved::Failed })
+}
+
+fn load() -> Option<Network> {
+    let mut buf = [0u8; wifi_saved::FILE_MAX];
+    let net = fs::read_file_path(wifi_saved::PATH, &mut buf)
+        .ok()
+        .and_then(|n| Network::decode(buf.get(..n)?));
+    buf.zeroize();
+    net
+}
+
+/// Name of the saved network, for `wifi status`.
+pub fn saved_ssid() -> Option<Vec<u8>> {
+    load().map(|n| n.ssid.clone())
+}
+
+/// `wifi forget`: remove the saved network.  `Ok(false)` = none was saved.
+/// The present connection stays.
+pub fn forget() -> Result<bool, ()> {
+    // A join still under way must not be saved after this.
+    drop_pending();
+    let r = match fs::delete_path(wifi_saved::PATH) {
+        Ok(()) => Ok(true),
+        Err(fs::FsError::NotFound) => return Ok(false),
+        Err(_) => Err(()),
+    };
+    audit_saved(b"forget", r.is_ok());
+    r
+}
+
+/// Boot, with the file system mounted and the radio up: start the join of
+/// the saved network.  It wins over one baked into the image, because it was
+/// typed later.  The station keeps trying, so an access point that comes up
+/// after the board is joined too.
+pub fn boot_restore() {
+    if info().is_none() {
+        return;
+    }
+    match load() {
+        Some(n) => {
+            if imp::connect(&n.ssid, &n.pass, n.wpa3_only) == Some(true) {
+                super::console_log::status_note("nexusai: wifi: joining the saved network");
+            }
+        }
+        // There, but damaged: say so once, never half-use it.
+        None => {
+            if matches!(fs::resolve_path(wifi_saved::PATH), Ok(Some(_))) {
+                super::console_log::status_note(
+                    "nexusai: wifi: the saved network could not be read; type `wifi connect` again",
+                );
+            }
+        }
+    }
+}
+
+/// A fixed word only: the hash of a name or password would let a reader of
+/// the log test guesses.
+fn audit_saved(what: &[u8], ok: bool) {
+    audit_log(
+        0,
+        AuditAction::ConfigChange,
+        "wifi/saved",
+        if ok {
+            AuditResult::Success
+        } else {
+            AuditResult::Failure
+        },
+        super::crypto::crc32(what),
+    );
+}
 
 /// The wait for a join started by `connect`, one pass at a time so that
 /// the caller owns the console (or the script) between passes.  Each

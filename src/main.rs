@@ -5450,6 +5450,8 @@ pub extern "C" fn kmain() -> ! {
     kernel::ota_probation::report(kernel::ota_health::Criterion::NET_DRIVER_UP, net_up);
     let net_t1 = arch::aarch64::counter_value();
     if net_up {
+        // Before the address: DHCP waits for the link this join brings up.
+        kernel::wifi_svc::boot_restore();
         let net_ip = kernel::netcfg::boot_bring_up();
         // Where the silent part of the boot goes (2026-12-27).
         let per_ms = (arch::aarch64::counter_frequency_hz() / 1000).max(1);
@@ -5936,6 +5938,16 @@ pub extern "C" fn kmain() -> ! {
         while let Some(note) = kernel::bt_svc::take_notice() {
             uart.write_line("");
             uart.write_line(&note);
+        }
+        // A `wifi connect` whose wait was skipped or ended by a key
+        // (2026-12-28): saved here once the join worked.
+        if let Some(saved) = kernel::wifi_svc::save_if_joined() {
+            if saved == kernel::wifi_svc::Saved::Yes {
+                kernel::console_log::status_note(saved.line());
+            } else {
+                uart.write_line("");
+                uart.write_line(saved.line());
+            }
         }
         // Background `shot` / `rec screen` results (2026-11-30): the verb
         // returned at once so the console stayed usable; say when it ends.

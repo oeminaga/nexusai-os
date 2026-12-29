@@ -109,7 +109,8 @@ impl<H: WifiHw + WifiRx> WifiNet<H> {
 /// WIFI_PASSWORD=...` (build.rs writes `[ssid_len][ssid][password]`):
 /// `(ssid, password)`, an empty password = open network.  `None` = nothing
 /// baked.  The password sits in the image in clear (owner decision
-/// 2026-12-20: the board's per-boot filesystem key keeps no saved setting).
+/// 2026-12-20).  A network saved on the device (`wifi_svc::boot_restore`,
+/// 2026-12-28) replaces this join.
 #[cfg(not(test))]
 pub fn baked() -> Option<(&'static [u8], &'static [u8])> {
     static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wifi_baked.bin"));

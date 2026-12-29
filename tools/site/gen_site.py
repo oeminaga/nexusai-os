@@ -678,7 +678,7 @@ It builds the image, finds the card, shows the disk it chose and waits for your 
 <pre><code>wifi scan
 wifi connect &lt;network name&gt; &lt;password&gt;
 wifi status</code></pre>
-<p><code>wifi status</code> shows <code>state=connected</code> when the link is up, and <code>net status</code> shows the address the network gave the board. A network typed this way is gone after a reboot. To join at every boot, give the network to the flash command; the first line of the file is the password:</p>
+<p><code>wifi status</code> shows <code>state=connected</code> when the link is up, and <code>net status</code> shows the address the network gave the board. The board saves the network once it has joined it and joins it again after every restart; <code>wifi forget</code> removes it. The join after a restart has not been checked on a board yet. To have a new card join at its first boot, give the network to the flash command; the first line of the file is the password:</p>
 <pre><code>make flash BOARD=orangepi-5-plus WIFI_SSID=&lt;network name&gt; WIFI_PASSWORD_FILE=~/wifi-password.txt</code></pre>
 <p>The password is stored in the image on the card, so treat that card like the password itself. Joining a network and transferring data over it have run on the board. The <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/wifi-5-plus.md">Wi-Fi guide</a> has every command and what to check when a join does not work.</p>
 <h3>Choices you can bake into the card</h3>

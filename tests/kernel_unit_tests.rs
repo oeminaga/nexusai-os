@@ -108,6 +108,11 @@ mod net_route;
 #[path = "../src/kernel/wifi_ux.rs"]
 mod wifi_ux;
 
+// The network joined again at every boot (2026-12-28).
+#[allow(dead_code)]
+#[path = "../src/kernel/wifi_saved.rs"]
+mod wifi_saved;
+
 // Server pins kept for the next boots (2026-12-28).
 #[allow(dead_code)]
 #[path = "../src/kernel/server_pin_saved.rs"]

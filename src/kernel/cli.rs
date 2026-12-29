@@ -58457,13 +58457,16 @@ fn wifi_connect_wait(uart: &mut drivers::uart::Uart, had_password: bool) {
             uart.write_line(&l);
         }
     }
+    // Saved as soon as it is joined, address or not (2026-12-28).
+    if let Some(saved) = kernel::wifi_svc::save_if_joined() {
+        uart.write_line(saved.line());
+    }
 }
 
 /// Station verbs on the 5 Plus (`wifi_sta`).  Returns `false` for verbs it
 /// does not own (`hw`, `on`, `off` stay with the existing handler).
 #[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
 fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) -> bool {
-    use drivers::wifi_sta::State;
     let owned = matches!(
         subcmd,
         b"" | b"status"
@@ -58471,6 +58474,7 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             | b"connect"
             | b"configure"
             | b"disconnect"
+            | b"forget"
             | b"enterprise"
             | b"survey"
             | b"trace"
@@ -58640,6 +58644,15 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             write_bytes(uart, b" bssids_passed_over=");
             write_u64(uart, u64::from(st.blocked));
             uart.write_line("");
+            // What the next boot joins (2026-12-28).
+            write_bytes(uart, b"wifi saved=");
+            match kernel::wifi_svc::saved_ssid() {
+                Some(s) => {
+                    write_wifi_ssid(uart, &s);
+                    uart.write_line(" (joined at every boot; wifi forget removes it)");
+                }
+                None => uart.write_line("none"),
+            }
         }
         // `wifi phy` (2026-12-20): receive gain, Bluetooth-sharing bits,
         // trackers and RF calibration results, read from the chip.
@@ -58850,19 +58863,12 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 uart.write_line("wifi connect: usage wifi connect [--wpa3] [--no-wait] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only; --no-wait = do not wait for the result)");
                 return true;
             }
-            let r = kernel::net::with_wifi(|w, now| {
-                let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
-                if wpa3_only {
-                    sta.connect_wpa3_only(hw, ssid, pass, now)
-                } else {
-                    sta.connect(hw, ssid, pass, now)
-                }
-            });
+            let r = kernel::wifi_svc::connect_and_save(ssid, pass, wpa3_only);
             match r {
                 None => uart.write_line(missing()),
                 Some(false) => uart.write_line("wifi connect: password must be 1-128 characters (WPA3) or 8-63 characters / 64 hex digits (WPA2); SSID 1-32 bytes"),
-                Some(true) if no_wait && wpa3_only => uart.write_line("wifi connect: connecting, WPA3-SAE / Enhanced Open only (wifi status shows progress; credentials held in RAM only)"),
-                Some(true) if no_wait => uart.write_line("wifi connect: connecting (wifi status shows progress; credentials held in RAM only)"),
+                Some(true) if no_wait && wpa3_only => uart.write_line("wifi connect: connecting, WPA3-SAE / Enhanced Open only (wifi status shows progress; the network is saved once it is joined)"),
+                Some(true) if no_wait => uart.write_line("wifi connect: connecting (wifi status shows progress; the network is saved once it is joined)"),
                 Some(true) => wifi_connect_wait(uart, !pass.is_empty()),
             }
         }
@@ -58945,18 +58951,20 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
             }
         }
         b"txtest" => wifi_txtest_command(rest, uart),
-        _ => {
-            let r = kernel::net::with_wifi(|w, _| {
-                let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
-                sta.disconnect(hw);
-                sta.state() == State::Idle
-            });
-            uart.write_line(if r.is_some() {
-                "wifi: disconnected"
-            } else {
-                missing()
-            });
-        }
+        // The saved network (2026-12-28).  Leaves the present connection up:
+        // this verb is about the next boots, `disconnect` about now.
+        b"forget" => uart.write_line(match kernel::wifi_svc::forget() {
+            Ok(true) => "wifi forget: the saved network is removed; the present connection stays until wifi disconnect or a restart",
+            Ok(false) => "wifi forget: no network is saved",
+            Err(()) => "wifi forget: FAILED, the saved network could not be removed",
+        }),
+        _ => uart.write_line(if kernel::wifi_svc::disconnect().is_none() {
+            missing()
+        } else if kernel::wifi_svc::saved_ssid().is_some() {
+            "wifi: disconnected until the next restart; the saved network is joined again then (wifi forget removes it)"
+        } else {
+            "wifi: disconnected"
+        }),
     }
     true
 }
@@ -59273,6 +59281,8 @@ fn wifi_enterprise_command(rest: &[u8], uart: &mut drivers::uart::Uart) {
             now_unix: 0,
         },
     };
+    // Not saved: it needs the clock and files checked at every join.
+    kernel::wifi_svc::drop_pending();
     let r = kernel::net::with_wifi(|w, now| {
         let crate::drivers::wifi_net::WifiNet { sta, hw, .. } = w;
         sta.connect_enterprise(hw, ssid, cfg, wpa3_only, now)
@@ -59283,9 +59293,9 @@ fn wifi_enterprise_command(rest: &[u8], uart: &mut drivers::uart::Uart) {
         ),
         Some(false) => uart.write_line(WIFI_ENTERPRISE_USAGE),
         Some(true) => uart.write_line(if wpa3_only {
-            "wifi enterprise: connecting, PMF required (wifi status shows progress and the reason of a failure; credentials held in RAM only)"
+            "wifi enterprise: connecting, PMF required (wifi status shows progress and the reason of a failure; credentials held in RAM only, gone after a restart)"
         } else {
-            "wifi enterprise: connecting (wifi status shows progress and the reason of a failure; credentials held in RAM only)"
+            "wifi enterprise: connecting (wifi status shows progress and the reason of a failure; credentials held in RAM only, gone after a restart)"
         }),
     }
 }
@@ -59316,7 +59326,8 @@ fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     // 2026-12-16: on the Orange Pi 5 Plus the station verbs go to the
     // software 802.11 station (`wifi_sta`) behind the net stack's NIC
     // selector.  Delegation tiers and history exclusion are the verb's own
-    // (above).  The WPA2 passphrase becomes a PMK at once; the password
+    // (above).  A typed network is saved once joined (2026-12-28,
+    // `wifi_svc`), in a file only the kernel reads.  The WPA2 passphrase becomes a PMK at once; the password
     // itself is held in RAM only for WPA3 (SAE needs it per peer) and is
     // wiped by `wifi disconnect` and the next `wifi connect`.
     #[cfg(all(feature = "board-orangepi-5-plus", feature = "wifi-rtl8852be"))]
@@ -75207,7 +75218,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "cloud", " cloud [list|mount gcs <name> <bucket> <key>|mount s3 <name> <bucket> <region> <key> <secret>|mount onedrive <name> <token>|unmount <name>|save|load|status]");
 
     write_help_section(uart, "network & remote access");
-    write_help_family(uart, "wifi", " wifi [status|on|off|scan|connect <ssid> <password>|configure <ssid> <password>|disconnect]");
+    write_help_family(uart, "wifi", " wifi [status|on|off|scan|connect <ssid> <password>|configure <ssid> <password>|disconnect|forget]");
     write_help_family(uart, "modem", " modem [status|init|on|off|reset|connect|disconnect|apn [<name>]|pin <code>|signal|imei|iccid|imsi]");
     write_help_item(uart, "modem sms [read|send <number> <message>]");
     write_help_item(

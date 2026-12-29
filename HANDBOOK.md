@@ -574,7 +574,7 @@ ordinary lines as typed, without sign-ins.
 
 | Command | Effect |
 |---|---|
-| `wifi scan` / `wifi connect <ssid> <password>` | Wi-Fi management |
+| `wifi scan` / `wifi connect <ssid> <password>` | Wi-Fi management; on the 5 Plus the joined network is saved and joined again at every boot (`wifi forget` removes it) |
 | `modem on\|connect\|status` (alias `cellular`) | Modem control (if equipped) |
 | `esim list` / `esim activate <index>` | eSIM operations |
 

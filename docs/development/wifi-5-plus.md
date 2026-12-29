@@ -76,7 +76,8 @@ wifi status
 - Any key ends the wait. The join itself goes on. `--no-wait` before the
   name skips the wait.
 - `wifi status` shows the details. `state=connected` means the link is up.
-- `wifi disconnect` leaves the network.
+- `wifi disconnect` leaves the network until the next restart.
+- `wifi forget` removes the saved network. The present connection stays.
 
 A join that works looks like this:
 
@@ -93,9 +94,27 @@ wifi connect: online - <address, gateway and name servers>
 A wrong password ends with `not connected - the access point did not
 accept the password.` The board keeps trying until `wifi disconnect`.
 
-The line with the password is kept out of the command history. The
-password is held in memory only, so a typed `wifi connect` is gone after a
-reboot.
+The line with the password is kept out of the command history.
+
+### After a restart
+
+Once a typed `wifi connect` (or `wifi configure`) has joined, the board
+saves the network and joins it again by itself at every boot. It keeps
+trying, so the access point may come up later than the board. Added on
+2026-12-28 and not yet checked on a board.
+
+- One network is saved: the last one that was typed and joined. A mistyped
+  password never replaces a network that works.
+- `wifi status` ends with `wifi saved=<name>` or `wifi saved=none`.
+- The name, the password and `--wpa3` are kept in `/etc/agentic/wifi.conf`.
+  Only the kernel reads that file. It is encrypted with the file system's
+  key. By default that key is part of the image on the same card, so someone
+  who has the card can still get at the password.
+- `format fs CONFIRM` and `fs key reset CONFIRM` remove it too.
+- An image whose file system key changes at every boot cannot keep a
+  network. `wifi connect` says so. The images that `make flash` writes for
+  this board keep theirs.
+- Not saved: `wifi enterprise`, and a network joined by a Python script.
 
 When the same network is on both bands, the board takes the 5 GHz access
 point if its signal is -70 dBm or better.
@@ -121,11 +140,10 @@ joined the name, channel, signal and security). A script that acts for the
 agent may scan and read, but not join or leave a network. Reference:
 [docs/python_api/wlan.md](../python_api/wlan.md).
 
-## Join at every boot
+## Put the network into the image
 
-The board images encrypt their file system with a new key at every boot,
-so the board cannot save a network by itself. The network is put into the
-image when you flash:
+A new card can join at its first boot, with nobody at the console. A network
+saved on the board is used in place of this one.
 
 1. Write the password as the first line of a file, for example
    `~/wifi-password.txt`. Keep the file readable by you only

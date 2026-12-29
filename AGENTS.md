@@ -2536,6 +2536,13 @@ Important bundles:
   probe in `poll` is the retry; board-unverified). `image-orangepi-5-plus`
   (U-Boot/FAT disk.img) has never run on the board. Its images share
   `.state/rk3588-boot/` with the 5B's - `flash.sh` never deletes there for it.
+  Saved Wi-Fi (2026-12-28, 5 Plus, host-tested rules only, board-untested): a
+  network TYPED at the console is saved once JOINED (`wifi_svc::
+  connect_and_save` / `save_if_joined`, pure leaf `wifi_saved.rs`) in
+  `/etc/agentic/wifi.conf` (KERNEL_ONLY_PATHS, holds the password) and joined
+  at every boot (`boot_restore`, before `netcfg::boot_bring_up`; wins over the
+  baked `WIFI_SSID`).  `wifi forget` removes it.  A script's join and `wifi
+  enterprise` are never saved: a new join path calls `drop_pending`.
   5 Plus Wi-Fi security (2026-12-17, host-tested only, board-unverified):
   WPA3-Personal (SAE + H2E, PMF), OWE, PMF/BIP, downgrade protection, and
   WPA2/3-Enterprise: `wifi enterprise [--wpa3] <ssid> peap|tls ...`
