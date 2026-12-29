@@ -81,6 +81,12 @@ pub fn owner_bucket_of(tag: usize) -> usize {
 /// attached to the parent allocation rather than being added to the free list.
 const MIN_FREE_PAYLOAD: usize = HDR;
 
+/// Smallest cut a shrinking `realloc` gives back (`resize_in_place`).
+const SHRINK_SPLIT_MIN: usize = 1024;
+
+/// Blocks below this size are moved by a growing `realloc`, not extended.
+const GROW_IN_PLACE_MIN: usize = 1024;
+
 /// Bytes from a free block's payload `cur` to the first `align`-aligned
 /// payload that can be carved inside it: 0 when `cur` is already aligned,
 /// otherwise at least `HDR + MIN_FREE_PAYLOAD` so the leading remainder can
@@ -108,6 +114,10 @@ pub struct HeapStats {
     pub free_count: u64,
     /// Number of times `alloc` returned null because the heap was exhausted.
     pub oom_count: u64,
+    /// Frees refused because the pointer was not a live block of this heap
+    /// (double free, foreign pointer, damaged header).  Anything but 0 is a
+    /// kernel bug.
+    pub bad_free_count: u64,
     /// Highest bump-pointer value observed (i.e. peak working-set in the bump
     /// region; freed-and-recycled blocks are not subtracted).
     pub bump_high_water: usize,
@@ -244,6 +254,7 @@ pub struct LinkedListAllocator {
     alloc_count: AtomicU64,
     free_count: AtomicU64,
     oom_count: AtomicU64,
+    bad_free_count: AtomicU64,
     bump_high_water: AtomicUsize,
     /// Latched while the allocator is above the high-water threshold; reset
     /// when usage falls below the low-water threshold.  Used to emit a single
@@ -286,6 +297,7 @@ impl LinkedListAllocator {
             alloc_count: AtomicU64::new(0),
             free_count: AtomicU64::new(0),
             oom_count: AtomicU64::new(0),
+            bad_free_count: AtomicU64::new(0),
             bump_high_water: AtomicUsize::new(0),
             pressure_latched: AtomicBool::new(false),
             warn_latched: AtomicBool::new(false),
@@ -418,6 +430,7 @@ impl LinkedListAllocator {
             alloc_count: self.alloc_count.load(Ordering::Relaxed),
             free_count: self.free_count.load(Ordering::Relaxed),
             oom_count: self.oom_count.load(Ordering::Relaxed),
+            bad_free_count: self.bad_free_count.load(Ordering::Relaxed),
             bump_high_water: self.bump_high_water.load(Ordering::Relaxed),
             heap_start: self.heap_start.load(Ordering::Relaxed),
             heap_end: self.end.load(Ordering::Relaxed),
@@ -616,6 +629,213 @@ impl LinkedListAllocator {
         aarch64::restore_daif(daif);
     }
 
+    /// Resize a live block without moving it; `false` = the caller must move
+    /// it, nothing was changed.
+    ///
+    /// Until 2026-12-29 every `Vec` growth took a new block, copied and freed
+    /// the old one: a buffer that doubles needed up to three times its size
+    /// and left a hole behind, on a heap that sits near full with models
+    /// loaded.  A block can now grow into the free block after it or into the
+    /// untouched tail, and a shrink gives the end of the block back.
+    ///
+    /// # Safety
+    /// `ptr` is a live block of THIS heap, owned by the caller.
+    pub unsafe fn resize_in_place(&self, ptr: *mut u8, new_size: usize) -> bool {
+        let addr = ptr as usize;
+        if new_size == 0
+            || new_size > isize::MAX as usize
+            || !self.contains(addr)
+            || addr < self.heap_start.load(Ordering::Relaxed) + HDR
+        {
+            return false;
+        }
+        let want = align_up(new_size.max(MIN_FREE_PAYLOAD), HDR);
+        let hdr = (addr - HDR) as *mut usize;
+
+        let daif = self.acquire();
+        // Safety: header of the caller's live block, read under the lock.
+        let (size, owner) = unsafe { (*hdr, *hdr.add(1)) };
+
+        if want <= size {
+            // Shrink.  Split only when it returns a worthwhile piece: a free
+            // node per trimmed string would slow every later list walk.
+            let cut = size - want;
+            if cut < SHRINK_SPLIT_MIN {
+                self.release(daif);
+                return true;
+            }
+            let tail = addr + want + HDR;
+            let tail_size = cut - HDR;
+            // Safety: all of [addr, addr + size) belongs to the caller; the
+            // tail header lies inside it, word-aligned.
+            unsafe {
+                *hdr = want;
+                *((tail - HDR) as *mut usize) = tail_size;
+                *((tail - HDR) as *mut usize).add(1) = owner;
+            }
+            // The tail is freed below as a block of its own.  Its header is
+            // no longer payload, and the live-block count must match.
+            self.alloc_count.fetch_add(1, Ordering::Relaxed);
+            self.bytes_freed.fetch_add(HDR as u64, Ordering::Relaxed);
+            self.release(daif);
+            owner_debit(owner, HDR);
+            // Safety: a well-formed live block made above, owned by nobody else.
+            unsafe {
+                <Self as GlobalAlloc>::dealloc(
+                    self,
+                    tail as *mut u8,
+                    Layout::from_size_align_unchecked(tail_size, HDR),
+                );
+            }
+            return true;
+        }
+
+        // Grow.  Small blocks move: the list walk below costs more than the copy.
+        let grown = if size < GROW_IN_PLACE_MIN {
+            None
+        } else if addr + size == self.bump.load(Ordering::Relaxed) {
+            self.grow_into_tail(addr, want)
+        } else {
+            // Safety: live block of this heap, lock held.
+            unsafe { self.grow_into_next(addr, size, want) }
+        };
+        let Some(final_size) = grown else {
+            self.release(daif);
+            return false;
+        };
+        // Safety: the block now owns `final_size` bytes.
+        unsafe { *hdr = final_size };
+        let more = (final_size - size) as u64;
+        self.bytes_allocated.fetch_add(more, Ordering::Relaxed);
+        OWNER_IN_USE[owner_bucket_of(owner)].fetch_add(more, Ordering::Relaxed);
+        self.release(daif);
+        self.report_pressure();
+        true
+    }
+
+    /// The block at `addr` ends at the bump pointer: take the rest from the
+    /// tail.  Lock held.
+    fn grow_into_tail(&self, addr: usize, want: usize) -> Option<usize> {
+        let new_end = addr.checked_add(want)?;
+        if new_end > self.end.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.bump.store(new_end, Ordering::Relaxed);
+        self.bump_high_water.fetch_max(new_end, Ordering::Relaxed);
+        Some(want)
+    }
+
+    /// Take what is missing from the free block directly after `addr`.
+    /// Returns the block's new size.
+    ///
+    /// # Safety
+    /// Lock held; `addr` is a live block of `size` bytes in this heap.
+    unsafe fn grow_into_next(&self, addr: usize, size: usize, want: usize) -> Option<usize> {
+        let heap_start = self.heap_start.load(Ordering::Relaxed);
+        let heap_end = self.end.load(Ordering::Relaxed);
+        let target = addr + size + HDR;
+        let mut link: *mut usize = core::ptr::null_mut(); // null = `free_head`
+        let mut cur = self.free_head.load(Ordering::Relaxed);
+        while cur != 0 && cur < target {
+            if cur < heap_start || cur.saturating_add(HDR) > heap_end {
+                return None; // corrupt list: leave it alone
+            }
+            // Safety: bounds-checked free node, lock held.
+            link = unsafe { (cur as *mut usize).add(1) };
+            // Safety: as above.
+            cur = unsafe { *link };
+        }
+        if cur != target || cur.saturating_add(HDR) > heap_end {
+            return None;
+        }
+        // Safety: `cur` is a bounds-checked free node, lock held.
+        let (next_size, next_after) =
+            unsafe { (*(cur as *const usize), *(cur as *const usize).add(1)) };
+        let avail = size + HDR + next_size;
+        if avail < want {
+            return None;
+        }
+        let left = avail - want;
+        let (final_size, successor) = if left >= HDR + MIN_FREE_PAYLOAD {
+            let rest = addr + want + HDR;
+            let rest_size = left - HDR;
+            // Safety: [addr + want, addr + avail) is free space owned by the
+            // allocator; the values it overlaps were read above.
+            unsafe {
+                let h = (rest - HDR) as *mut usize;
+                *h = rest_size;
+                *h.add(1) = OWNER_UNATTRIBUTED as usize;
+                let p = rest as *mut usize;
+                *p = rest_size;
+                *p.add(1) = next_after;
+            }
+            (want, rest)
+        } else {
+            (avail, next_after)
+        };
+        if link.is_null() {
+            self.free_head.store(successor, Ordering::Relaxed);
+        } else {
+            // Safety: `next` field of a free node visited above, lock held.
+            unsafe { *link = successor };
+        }
+        Some(final_size)
+    }
+
+    /// False for a block that cannot be live (2026-12-29).  A double free used
+    /// to link the block to ITSELF, and the next list walk span forever with
+    /// interrupts masked; a damaged size merged live memory into the free
+    /// list.  Leaking the block is the safe outcome.
+    ///
+    /// # Safety
+    /// Lock held.  `pred_link` is null or the `next` field of the
+    /// bounds-checked free node before `addr`; `next` is the one after, or 0.
+    unsafe fn may_be_live(
+        &self,
+        addr: usize,
+        size: usize,
+        pred_link: *mut usize,
+        next: usize,
+    ) -> bool {
+        if !pred_link.is_null() {
+            let pred = (pred_link as usize) - core::mem::size_of::<usize>();
+            // Safety: bounds-checked free node (contract).
+            let pred_size = unsafe { *(pred as *const usize) };
+            if pred.saturating_add(pred_size).saturating_add(HDR) > addr {
+                return false;
+            }
+        }
+        let block_end = addr.saturating_add(size);
+        size >= MIN_FREE_PAYLOAD
+            && size.is_multiple_of(core::mem::size_of::<usize>())
+            && block_end <= self.bump.load(Ordering::Relaxed)
+            && (next == 0 || block_end.saturating_add(HDR) <= next)
+    }
+
+    /// Count a refused free and report the first one of the boot.  Outside
+    /// the lock, like `record_oom`.
+    #[cold]
+    #[inline(never)]
+    fn record_bad_free(&self, addr: usize) {
+        if self.bad_free_count.fetch_add(1, Ordering::Relaxed) != 0 {
+            return;
+        }
+        let mut uart = crate::drivers::uart::Uart::new();
+        let _ = core::fmt::write(
+            &mut uart,
+            format_args!(
+                "nexusai-allocator: refused a free of 0x{addr:x}: not a live block (double free or damaged header); further ones are only counted\n"
+            ),
+        );
+        crate::kernel::audit::audit_log(
+            0,
+            crate::kernel::audit::AuditAction::ConfigChange,
+            "memory_bad_free",
+            crate::kernel::audit::AuditResult::Failure,
+            0,
+        );
+    }
+
     /// Log an OOM event to the kernel UART and bump the counter.  Called
     /// while the spin-lock is *not* held to avoid recursive locking via
     /// the audit subsystem (which itself may allocate during boot).
@@ -754,12 +974,13 @@ unsafe impl GlobalAlloc for LinkedListAllocator {
         // RK3588 console-freeze root cause, 2026-07-02) and UB-adjacent on
         // release. Rounding restores the alignment invariant the header
         // reads/writes rely on.
-        let size = align_up(
-            layout.size().max(MIN_FREE_PAYLOAD),
-            core::mem::size_of::<usize>(),
-        );
-        // Enforce at least usize alignment so header reads/writes are aligned.
-        let align = layout.align().max(core::mem::size_of::<usize>());
+        //
+        // The granule is HDR (16), not usize, since 2026-12-29: a block of
+        // 8 mod 16 bytes left an 8-byte dead gap before the next 16-aligned
+        // one, and blocks on both sides of such a gap could never merge
+        // again - an empty heap stayed cut into pieces.
+        let size = align_up(layout.size().max(MIN_FREE_PAYLOAD), HDR);
+        let align = layout.align().max(HDR);
 
         let daif = self.acquire();
 
@@ -979,8 +1200,20 @@ unsafe impl GlobalAlloc for LinkedListAllocator {
             return;
         }
         let addr = ptr as usize;
+        let heap_start = self.heap_start.load(Ordering::Acquire);
+        // A header must lie inside this heap before it is read (2026-12-29).
+        if addr < heap_start.saturating_add(HDR)
+            || addr >= self.end.load(Ordering::Acquire)
+            || !addr.is_multiple_of(core::mem::size_of::<usize>())
+        {
+            self.record_bad_free(addr);
+            return;
+        }
+
+        let daif = self.acquire();
+
         // Recover block size from header placed during allocation.
-        // Safety: ptr came from alloc() and is live until this dealloc (fn Safety note above); the header word at ptr - HDR was written by alloc().
+        // Safety: the header word at ptr - HDR is inside this heap (checked above); for a live block it was written by alloc().
         let mut size = unsafe { *((addr - HDR) as *const usize) };
         // Bytes this call actually returns, captured BEFORE the successor
         // merge folds an already-free neighbour (and its header) into `size`.
@@ -990,23 +1223,6 @@ unsafe impl GlobalAlloc for LinkedListAllocator {
         // heap use and resource::admit_inputs over-estimated free heap
         // (2026-09-29, found by the first real-module test, CI gap plan Task 11).
         let freed_payload = size;
-        // Owner attribution: the tag in header word 1 was written by alloc,
-        // so a free from any context (other task, IRQ, other core) debits
-        // the ORIGINAL owner's bucket, not the freer's.  saturating_sub: a
-        // corrupt tag/size must not underflow the counter into u64 space.
-        let owner_tag = unsafe {
-            // Safety: `addr` is the payload start of a live allocation from
-            // this allocator; its header (HDR bytes before the payload) was
-            // written at alloc time and stays valid until this free.
-            *((addr - HDR) as *const usize).add(1)
-        };
-        let _ = OWNER_IN_USE[owner_bucket_of(owner_tag)].fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |v| Some(v.saturating_sub(freed_payload as u64)),
-        );
-
-        let daif = self.acquire();
 
         // ── Address-ordered insertion with bidirectional coalescing ───────
         // Walk the free list (sorted by address) to find the insertion point,
@@ -1038,6 +1254,22 @@ unsafe impl GlobalAlloc for LinkedListAllocator {
 
         // `cur` is the successor (first free block with address > addr), or 0.
         let mut next = cur;
+
+        // Safety: lock held; the predecessor slot was bounds-checked by the walk above.
+        if !unsafe {
+            self.may_be_live(addr, size, prev_next_ptr, if walk_clean { next } else { 0 })
+        } {
+            self.release(daif);
+            self.record_bad_free(addr);
+            return;
+        }
+
+        // Owner attribution: the tag in header word 1 was written by alloc,
+        // so a free from any context (other task, IRQ, other core) debits
+        // the ORIGINAL owner's bucket, not the freer's.
+        // Safety: header of the live block validated above.
+        let owner_tag = unsafe { *((addr - HDR) as *const usize).add(1) };
+        owner_debit(owner_tag, freed_payload);
 
         // Try merge with successor.
         if next != 0 && addr + size + HDR == next {
@@ -1130,6 +1362,34 @@ unsafe impl GlobalAlloc for LinkedListAllocator {
         let _ = self.maybe_take_pressure_event();
         let _ = self.maybe_take_warn_event();
     }
+
+    // Safety: `ptr` is a live block of this heap (GlobalAlloc contract); a refused resize leaves it untouched and moves it with alloc + copy + dealloc.
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // Safety: forwarded contract.
+        if unsafe { self.resize_in_place(ptr, new_size) } {
+            return ptr;
+        }
+        // Safety: `new_size` is non-zero and valid for `layout.align()` (contract).
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        // Safety: fresh allocation, then a copy between disjoint live blocks.
+        unsafe {
+            let new = <Self as GlobalAlloc>::alloc(self, new_layout);
+            if !new.is_null() {
+                core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                <Self as GlobalAlloc>::dealloc(self, ptr, layout);
+            }
+            new
+        }
+    }
+}
+
+/// Debit `bytes` from the owner bucket `tag`.  Saturating: a corrupt tag or
+/// size must not underflow the counter into u64 space.
+fn owner_debit(tag: usize, bytes: usize) {
+    let _ =
+        OWNER_IN_USE[owner_bucket_of(tag)].fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            Some(v.saturating_sub(bytes as u64))
+        });
 }
 
 /// Emit the heap-pressure audit event.  Called from outside the allocator
@@ -1235,6 +1495,33 @@ unsafe impl GlobalAlloc for DualHeap {
         } else {
             // Safety: ptr was produced by BOOT_ALLOCATOR.
             unsafe { <LinkedListAllocator as GlobalAlloc>::dealloc(&BOOT_ALLOCATOR, ptr, layout) }
+        }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // In place first, in the heap that owns the block.  A low block that
+        // grows past the routing threshold moves to the model heap instead.
+        let owner = if MODEL_HEAP.contains(ptr as usize) {
+            Some(&MODEL_HEAP)
+        } else if new_size < MODEL_REGION_MIN_BYTES || !MODEL_HEAP.is_initialized() {
+            Some(&BOOT_ALLOCATOR)
+        } else {
+            None
+        };
+        // Safety: `ptr` is a live block of the heap chosen by its address.
+        if owner.is_some_and(|h| unsafe { h.resize_in_place(ptr, new_size) }) {
+            return ptr;
+        }
+        // Safety: `new_size` is non-zero and valid for `layout.align()` (contract).
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        // Safety: routed allocation, copy between disjoint blocks, routed free.
+        unsafe {
+            let new = self.alloc(new_layout);
+            if !new.is_null() {
+                core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                self.dealloc(ptr, layout);
+            }
+            new
         }
     }
 }

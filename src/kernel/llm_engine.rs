@@ -847,8 +847,8 @@ fn npu_staging_latched() -> bool {
 // `llm_budget::PARTIAL_STAGING_RESERVE_BYTES` free is simply not staged and its matvecs
 // take the CPU kernels, while everything staged so far stays on the NPU.
 // One UART line says where it stopped.  The hard latch is untouched and
-// still catches a real allocation failure.  Models that fit keep the old
-// behaviour bit for bit (the budget check is skipped for them).
+// still catches a real allocation failure.  Since 2026-12-29 models that fit
+// go through the same placement rule (`llm_budget::staging_places`).
 //
 // More NPU memory (owner, same day): the low heap cannot grow (DRAM below
 // 4 GiB ends at the peripheral window), so when the low budget is used up a
@@ -871,12 +871,12 @@ static PARTIAL_STAGING_LIVE: AtomicBool = AtomicBool::new(false);
 /// Set once the partial budget is used up; cleared with the OOM latch.
 static PARTIAL_STAGING_FULL: AtomicBool = AtomicBool::new(false);
 
-/// Bytes staged under the partial budget, for the one notice and `llm status`.
-static PARTIAL_STAGING_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Weight bytes staged since the last staging reset, every model, for the
+/// notice and `npu pool hybrid`.
+static STAGED_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// Of [`PARTIAL_STAGING_BYTES`], the part that went to high DRAM.
-static PARTIAL_STAGING_HIGH_BYTES: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
+/// Of [`STAGED_BYTES`], the part that went to high DRAM.
+static STAGED_HIGH_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 // ── NPU shares (owner, 2026-12-28: "all layers use both") ───────────────────
 // A partially staged model used to keep whole matrices in the NPU's memory,
@@ -941,8 +941,8 @@ pub fn npu_partial_staging_state() -> (bool, bool, u64, u64) {
     (
         PARTIAL_STAGING_LIVE.load(Ordering::Relaxed),
         PARTIAL_STAGING_FULL.load(Ordering::Relaxed),
-        PARTIAL_STAGING_BYTES.load(Ordering::Relaxed),
-        PARTIAL_STAGING_HIGH_BYTES.load(Ordering::Relaxed),
+        STAGED_BYTES.load(Ordering::Relaxed),
+        STAGED_HIGH_BYTES.load(Ordering::Relaxed),
     )
 }
 
@@ -955,10 +955,11 @@ fn npu_staging_refused() -> bool {
 }
 
 /// The one allocation every weight-staging site uses.  `None` = this tensor
-/// runs on the CPU.  A model that fits takes the old path: allocate, and a
-/// failure sets the hard latch.  A partially staged model first checks that
-/// the allocation leaves the reserve free; if not, the budget is marked used
-/// up (no latch, the NPU keeps what it has).
+/// runs on the CPU.  `llm_budget::staging_places` picks the pool: the low
+/// heap while it stays comfortable, then high DRAM through the IOMMU, for
+/// EVERY model since 2026-12-29 (before: only a partially staged one).
+/// Nowhere to go: a partially staged model marks its budget used up (no
+/// latch, the NPU keeps what it has), any other model sets the hard latch.
 fn npu_staging_alloc(native_len: usize) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
     npu_staging_alloc_from(native_len, true)
 }
@@ -972,40 +973,52 @@ fn npu_staging_alloc_from(
     native_len: usize,
     may_go_high: bool,
 ) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
-    if PARTIAL_STAGING_LIVE.load(Ordering::Relaxed) {
-        let hs = crate::kernel::allocator::heap_stats();
-        let free = crate::kernel::llm_classifier_fit::low_heap_free_bytes(
-            hs.heap_start,
-            hs.heap_end,
-            hs.bytes_allocated,
-            hs.bytes_freed,
-        );
-        let largest = crate::kernel::allocator::BOOT_ALLOCATOR.largest_allocatable();
-        if !crate::kernel::llm_budget::partial_staging_fits(free, largest, native_len) {
-            if may_go_high {
-                if let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent_high(native_len) {
-                    PARTIAL_STAGING_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
-                    PARTIAL_STAGING_HIGH_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
-                    return Some(dma);
-                }
-            }
-            if !PARTIAL_STAGING_FULL.swap(true, Ordering::Relaxed) {
-                let mut uart = crate::drivers::uart::Uart::new();
-                uart.write_line(&alloc::format!(
-                    "npu: this model is larger than the NPU's memory - {} MiB of weights staged for the NPU ({} MiB of them in high DRAM through the IOMMU), the remaining matvecs run on the CPU",
-                    PARTIAL_STAGING_BYTES.load(Ordering::Relaxed) / (1024 * 1024),
-                    PARTIAL_STAGING_HIGH_BYTES.load(Ordering::Relaxed) / (1024 * 1024)
-                ));
-            }
-            return None;
+    let dma = staging_buffer(native_len, may_go_high);
+    if dma.is_none() {
+        if !PARTIAL_STAGING_LIVE.load(Ordering::Relaxed) {
+            npu_staging_latch_on();
+        } else if !PARTIAL_STAGING_FULL.swap(true, Ordering::Relaxed) {
+            let mut uart = crate::drivers::uart::Uart::new();
+            uart.write_line(&alloc::format!(
+                "npu: this model is larger than the NPU's memory - {} MiB of weights staged for the NPU ({} MiB of them in high DRAM through the IOMMU), the remaining matvecs run on the CPU",
+                STAGED_BYTES.load(Ordering::Relaxed) / (1024 * 1024),
+                STAGED_HIGH_BYTES.load(Ordering::Relaxed) / (1024 * 1024)
+            ));
         }
     }
-    let Some(dma) = crate::drivers::rknpu::mem::alloc_coherent(native_len) else {
-        npu_staging_latch_on();
-        return None;
+    dma
+}
+
+/// A weight buffer in the pool `llm_budget::staging_places` picks; `None`
+/// without any latch or notice.  Weights only: a high buffer must never be
+/// written by the NPU, and every dispatch checks `npu_reachable`.
+fn staging_buffer(
+    bytes: usize,
+    may_go_high: bool,
+) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
+    use crate::drivers::rknpu::mem;
+    use crate::kernel::llm_budget::{staging_places, StagingPlace, StagingRoom};
+    let heap = crate::kernel::resource::heap_pool();
+    let room = StagingRoom {
+        low_total: heap.total,
+        low_free: heap.free,
+        low_largest: heap.largest as usize,
+        high_largest: if may_go_high && crate::drivers::rknpu::isolation::iommu_translating() {
+            crate::kernel::resource::model_pool().map_or(0, |p| p.largest)
+        } else {
+            0
+        },
     };
-    if PARTIAL_STAGING_LIVE.load(Ordering::Relaxed) {
-        PARTIAL_STAGING_BYTES.fetch_add(native_len as u64, Ordering::Relaxed);
+    let partial = PARTIAL_STAGING_LIVE.load(Ordering::Relaxed);
+    let dma = staging_places(partial, &room, bytes)
+        .iter()
+        .find_map(|place| match place {
+            StagingPlace::Low => mem::alloc_coherent(bytes),
+            StagingPlace::High => mem::alloc_coherent_high(bytes),
+        })?;
+    STAGED_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    if dma.is_high() {
+        STAGED_HIGH_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
     }
     Some(dma)
 }
@@ -1167,8 +1180,8 @@ fn npu_staging_latch_on() {
 fn npu_staging_latch_clear() {
     NPU_STAGING_OOM_LATCHED.store(false, Ordering::Relaxed);
     PARTIAL_STAGING_FULL.store(false, Ordering::Relaxed);
-    PARTIAL_STAGING_BYTES.store(0, Ordering::Relaxed);
-    PARTIAL_STAGING_HIGH_BYTES.store(0, Ordering::Relaxed);
+    STAGED_BYTES.store(0, Ordering::Relaxed);
+    STAGED_HIGH_BYTES.store(0, Ordering::Relaxed);
 }
 
 // ── Planner-classifier NPU fit pre-flight (2026-10-05) ────────────────────
@@ -5128,6 +5141,21 @@ impl PlannerPark {
                 MOE_EXPERT_STAGE_DEFAULT_BYTES,
             ),
         }
+    }
+
+    /// Payload pointers of the int8 weights staged for the NPU, which can lie
+    /// in the model heap since 2026-12-29 (`staging_buffer`).  Without them
+    /// the what-if survey of `prepare_resident_room` took them for foreign
+    /// live blocks and called an evictable planner "would not help".
+    fn staged_payloads(&self) -> impl Iterator<Item = usize> + '_ {
+        let slices = self.int8_weight_cache.iter();
+        slices
+            .clone()
+            .map(|e| &e.dma)
+            .chain(slices.filter_map(|e| e.kchunk.as_ref()))
+            .chain(self.fused_int8_weight_cache.iter().map(|e| &e.dma))
+            .chain(self.fused_gate_up_int8_weight_cache.iter().map(|e| &e.dma))
+            .map(|d| d.va() as usize)
     }
 }
 
@@ -19055,23 +19083,25 @@ impl LoadedModel {
                             &mut ws.q_scales,
                         )
                     } else {
-                        batched_int8_matvec(
-                            backend,
-                            m,
-                            qkv_geom.rows,
-                            dim,
-                            e.dma.iova(),
-                            e.dma.va(),
-                            e.dma.len(),
-                            None,
-                            &e.w_scale,
-                            &ws.xb,
-                            &mut ws.qkv,
-                            int8_batched_input,
-                            int8_input,
-                            int8_batched_output,
-                            int8_batched_a_scale,
-                        )
+                        // Unreachable (`iommu off`): redone per token.
+                        e.dma.npu_reachable()
+                            && batched_int8_matvec(
+                                backend,
+                                m,
+                                qkv_geom.rows,
+                                dim,
+                                e.dma.iova(),
+                                e.dma.va(),
+                                e.dma.len(),
+                                None,
+                                &e.w_scale,
+                                &ws.xb,
+                                &mut ws.qkv,
+                                int8_batched_input,
+                                int8_input,
+                                int8_batched_output,
+                                int8_batched_a_scale,
+                            )
                     };
                     if !ok {
                         return Ok(false);
@@ -19342,23 +19372,25 @@ impl LoadedModel {
                             &mut ws.q_scales,
                         )
                     } else {
-                        batched_int8_matvec(
-                            backend,
-                            m,
-                            dim,
-                            dim,
-                            e.dma.iova(),
-                            e.dma.va(),
-                            e.dma.len(),
-                            None,
-                            &e.w_scale,
-                            &ws.xb2,
-                            &mut ws.xb,
-                            int8_batched_input,
-                            int8_input,
-                            int8_batched_output,
-                            int8_batched_a_scale,
-                        )
+                        // Unreachable (`iommu off`): redone per token.
+                        e.dma.npu_reachable()
+                            && batched_int8_matvec(
+                                backend,
+                                m,
+                                dim,
+                                dim,
+                                e.dma.iova(),
+                                e.dma.va(),
+                                e.dma.len(),
+                                None,
+                                &e.w_scale,
+                                &ws.xb2,
+                                &mut ws.xb,
+                                int8_batched_input,
+                                int8_input,
+                                int8_batched_output,
+                                int8_batched_a_scale,
+                            )
                     };
                     if !ok {
                         return Ok(false);
@@ -19534,23 +19566,25 @@ impl LoadedModel {
                                 &mut ws.q_scales,
                             )
                         } else {
-                            batched_int8_matvec(
-                                backend,
-                                m,
-                                gu_geom.rows,
-                                dim,
-                                e.dma.iova(),
-                                e.dma.va(),
-                                e.dma.len(),
-                                None,
-                                &e.w_scale,
-                                &ws.xb,
-                                &mut ws.gateup,
-                                int8_batched_input,
-                                int8_input,
-                                int8_batched_output,
-                                int8_batched_a_scale,
-                            )
+                            // Unreachable (`iommu off`): redone per token.
+                            e.dma.npu_reachable()
+                                && batched_int8_matvec(
+                                    backend,
+                                    m,
+                                    gu_geom.rows,
+                                    dim,
+                                    e.dma.iova(),
+                                    e.dma.va(),
+                                    e.dma.len(),
+                                    None,
+                                    &e.w_scale,
+                                    &ws.xb,
+                                    &mut ws.gateup,
+                                    int8_batched_input,
+                                    int8_input,
+                                    int8_batched_output,
+                                    int8_batched_a_scale,
+                                )
                         };
                         if !ok {
                             return Ok(false);
@@ -19695,7 +19729,9 @@ impl LoadedModel {
                             let native = unsafe {
                                 core::slice::from_raw_parts(e.dma.va().cast::<i8>(), e.dma.len())
                             };
-                            e.kchunk = npu::int8_kchunk_prepack(native, e.rows, e.cols);
+                            e.kchunk = npu::int8_kchunk_prepack(native, e.rows, e.cols, |bytes| {
+                                staging_buffer(bytes, true)
+                            });
                         }
                         let e = &int8_weight_cache[dn_idx];
                         let ws = self.batched_ws.as_mut().expect("ws");
@@ -19715,25 +19751,28 @@ impl LoadedModel {
                                 &mut ws.q_scales,
                             )
                         } else {
-                            batched_int8_matvec(
-                                backend,
-                                m,
-                                dim,
-                                hidden,
-                                e.dma.iova(),
-                                e.dma.va(),
-                                e.dma.len(),
-                                e.kchunk
-                                    .as_ref()
-                                    .map(crate::drivers::rknpu::mem::DmaBuffer::iova),
-                                &e.w_scale,
-                                &ws.down_in,
-                                &mut ws.xb2,
-                                int8_batched_input,
-                                int8_input,
-                                int8_batched_output,
-                                int8_batched_a_scale,
-                            )
+                            // Unreachable (`iommu off`): redone per token.
+                            e.dma.npu_reachable()
+                                && batched_int8_matvec(
+                                    backend,
+                                    m,
+                                    dim,
+                                    hidden,
+                                    e.dma.iova(),
+                                    e.dma.va(),
+                                    e.dma.len(),
+                                    e.kchunk
+                                        .as_ref()
+                                        .filter(|k| k.npu_reachable())
+                                        .map(crate::drivers::rknpu::mem::DmaBuffer::iova),
+                                    &e.w_scale,
+                                    &ws.down_in,
+                                    &mut ws.xb2,
+                                    int8_batched_input,
+                                    int8_input,
+                                    int8_batched_output,
+                                    int8_batched_a_scale,
+                                )
                         };
                         if !ok {
                             return Ok(false);
@@ -23636,7 +23675,8 @@ pub enum ResidentRoom {
 /// prefix snapshots and the KV prefix block store.  These are the closed
 /// set of model-owned high-heap allocators (`alloc_kv`,
 /// `alloc_snapshot_f32`, `capture_prefix_block`, the >= 128 MiB router) —
-/// add any new one here.  Board 2026-11-14: listing only pack + KV made
+/// add any new one here.  Staged NPU weights belong to the slot, not the
+/// model: `PlannerPark::staged_payloads`.  Board 2026-11-14: listing only pack + KV made
 /// the what-if survey miss the planner's restored snapshots, so it called
 /// a perfectly evictable planner "would not help".  The allocator filters
 /// out anything that is not its own, so low-heap buffers are harmless.
@@ -23726,10 +23766,11 @@ pub fn prepare_resident_room(path: &str) -> ResidentRoom {
             return None;
         }
         state.planner_park.model.as_ref().map(|m| {
-            (
-                model_high_heap_payloads(m),
-                m.weight_source.resident_bytes(),
-            )
+            let mut payloads = model_high_heap_payloads(m);
+            payloads.extend(state.planner_park.staged_payloads());
+            payloads.sort_unstable();
+            payloads.dedup();
+            (payloads, m.weight_source.resident_bytes())
         })
     });
     let largest_without_planner = planner

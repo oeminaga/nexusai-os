@@ -20,31 +20,15 @@ use crate::kernel::metrics;
 const MIN_HEADROOM: u64 = 16 * 1024 * 1024;
 
 /// Bytes reserved by in-flight [`try_admit`] callers but not yet reflected in
-/// the frame/heap accounting. `available = free - committed - headroom`.
+/// the frame/heap accounting. `available = heap free - committed - headroom`.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 /// Current headroom (see [`MIN_HEADROOM`]); overridable for tests.
 static HEADROOM: AtomicU64 = AtomicU64::new(MIN_HEADROOM);
+/// From this size on the global allocator tries the model heap first.
+const MODEL_MIN: u64 = allocator::MODEL_REGION_MIN_BYTES as u64;
 
-/// Read-only RAM snapshot. All fields are bytes except `pressure_pct`.
-#[derive(Clone, Copy)]
-pub struct MemReport {
-    /// Managed RAM = frame-region bytes + heap-span bytes.
-    pub total: u64,
-    /// `total - free`.
-    pub used: u64,
-    /// Frame-free + heap-free bytes (raw, before committed/headroom).
-    pub free: u64,
-    /// Outstanding [`try_admit`] reservations not yet released.
-    pub committed: u64,
-    /// `free.saturating_sub(committed + headroom)` — what a new op may take.
-    pub available: u64,
-    /// Biggest single allocation possible (the contiguous frame bump tail).
-    pub largest_contig: u64,
-    /// `max(heap_pressure_percent, frame_pressure_percent)`, 0..=100.
-    pub pressure_pct: u8,
-    /// The reserved safety margin baked into `available`.
-    pub headroom: u64,
-}
+pub use crate::kernel::mem_pools::MemReport;
+use crate::kernel::mem_pools::{self, Fit, Pool};
 
 /// Why an op wants memory; recorded for telemetry/denials. No PHI ever.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,91 +44,63 @@ pub struct Denied {
     pub needed: u64,
     pub available: u64,
     pub headroom: u64,
-    /// `true` when there is enough total free but no single contiguous span
-    /// (only meaningful for [`Purpose::LlmModel`]).
+    /// `true` when there is enough total free but no single contiguous span.
     pub fragmented: bool,
 }
 
-/// Pure formula — kept byte-identical to `rc_compute` in the host tests.
-fn compute(
-    frame_region: u64,
-    frame_free: u64,
-    frame_contig: u64,
-    heap_total: u64,
-    heap_in_use: u64,
-    committed: u64,
-    headroom: u64,
-    pressure_pct: u8,
-) -> MemReport {
-    let heap_free = heap_total.saturating_sub(heap_in_use);
-    let total = frame_region + heap_total;
-    let free = frame_free + heap_free;
-    let used = total.saturating_sub(free);
-    let available = free.saturating_sub(committed + headroom);
-    MemReport {
+/// The page-frame pool and its use in percent.
+pub fn frame_pool() -> (Pool, u8) {
+    let s = PAGE_FRAMES.stats();
+    let page = memory::PAGE_SIZE_4K as u64;
+    let total = s.region_end.saturating_sub(s.region_start) as u64;
+    // The bump tail is the only guaranteed-contiguous span; recycled
+    // free-list frames count toward `free` but not `largest`.
+    let largest = s.region_end.saturating_sub(s.bump_ptr) as u64;
+    let pool = Pool {
         total,
-        used,
-        free,
-        committed,
-        available,
-        largest_contig: frame_contig,
-        pressure_pct,
-        headroom,
+        free: largest + (s.free_list_len as u64) * page,
+        largest,
+    };
+    let pressure = pool
+        .used()
+        .saturating_mul(100)
+        .checked_div(total)
+        .map_or(0, |p| p.min(100) as u8);
+    (pool, pressure)
+}
+
+fn heap_as_pool(heap: &allocator::LinkedListAllocator) -> Pool {
+    let hs = heap.stats();
+    let total = hs.heap_end.saturating_sub(hs.heap_start) as u64;
+    Pool {
+        total,
+        free: total.saturating_sub(hs.bytes_allocated.saturating_sub(hs.bytes_freed)),
+        largest: heap.largest_allocatable() as u64,
     }
 }
 
-/// Live frame-pool numbers: (`region_bytes`, `free_bytes`, `contig_bytes`, `pressure_pct`).
-fn frame_snapshot() -> (u64, u64, u64, u8) {
-    let s = PAGE_FRAMES.stats();
-    let page = memory::PAGE_SIZE_4K as u64;
-    let region = s.region_end.saturating_sub(s.region_start) as u64;
-    // The bump tail is the only guaranteed-contiguous span; recycled free-list
-    // fragments are not, so they count toward `free` but not `largest_contig`.
-    let contig = s.region_end.saturating_sub(s.bump_ptr) as u64;
-    let free = contig + (s.free_list_len as u64) * page;
-    let (total_frames, free_frames) = if page == 0 {
-        (0, 0)
-    } else {
-        (region / page, free / page)
-    };
-    let in_use = total_frames.saturating_sub(free_frames);
-    let pressure = if total_frames == 0 {
-        0
-    } else {
-        ((in_use.saturating_mul(100) / total_frames) as u8).min(100)
-    };
-    (region, free, contig, pressure)
+/// The kernel heap below 4 GiB.
+pub fn heap_pool() -> Pool {
+    heap_as_pool(&allocator::BOOT_ALLOCATOR)
+}
+
+/// The high-DRAM model heap; `None` on boards without one.
+pub fn model_pool() -> Option<Pool> {
+    allocator::MODEL_HEAP
+        .is_initialized()
+        .then(|| heap_as_pool(&allocator::MODEL_HEAP))
 }
 
 /// A full live RAM report.
 pub fn report() -> MemReport {
-    let (region, frame_free, contig, frame_pressure) = frame_snapshot();
-    let hs = allocator::heap_stats();
-    let heap_total = hs.heap_end.saturating_sub(hs.heap_start) as u64;
-    let heap_in_use = hs.bytes_allocated.saturating_sub(hs.bytes_freed);
-    let pressure = core::cmp::max(allocator::heap_pressure_percent(), frame_pressure);
-    compute(
-        region,
-        frame_free,
-        contig,
-        heap_total,
-        heap_in_use,
+    let (frames, frame_pressure) = frame_pool();
+    mem_pools::compute(
+        frames,
+        heap_pool(),
         COMMITTED.load(Ordering::Acquire),
         HEADROOM.load(Ordering::Relaxed),
-        pressure,
+        core::cmp::max(allocator::heap_pressure_percent(), frame_pressure),
     )
-}
-
-/// (`raw_free`, headroom, `largest_contig`) — the inputs an admission needs without
-/// building a whole `MemReport`.
-fn admit_inputs() -> (u64, u64, u64) {
-    let (_region, frame_free, contig, _p) = frame_snapshot();
-    let hs = allocator::heap_stats();
-    let heap_total = hs.heap_end.saturating_sub(hs.heap_start) as u64;
-    let heap_free = heap_total.saturating_sub(hs.bytes_allocated.saturating_sub(hs.bytes_freed));
-    let free = frame_free + heap_free;
-    let headroom = HEADROOM.load(Ordering::Relaxed);
-    (free, headroom, contig)
 }
 
 /// RAII reservation. `Drop` releases the committed bytes. [`AdmitToken::leak`]
@@ -180,42 +136,25 @@ impl Drop for AdmitToken {
 /// two cores admitting at once cannot both pass when only one fits.
 pub fn try_admit(bytes: u64, purpose: Purpose) -> Result<AdmitToken, Denied> {
     loop {
-        let (free, headroom, contig) = admit_inputs();
-        // LlmModel packs at/above the DualHeap router threshold allocate from
-        // the high-DRAM MODEL_HEAP when it is online — so measure THAT pool.
-        // The frame allocator covers only low DRAM (board 2026-11-10: a
-        // 2158 MiB MoE pack was refused — frame contig 601 MiB — while the
-        // model heap held 3.6 GiB free; `mem` shows both pools).
-        let (free, contig) = if purpose == Purpose::LlmModel
-            && crate::kernel::allocator::MODEL_HEAP.is_initialized()
-            && bytes as usize >= crate::kernel::allocator::MODEL_REGION_MIN_BYTES
-        {
-            let ms = crate::kernel::allocator::model_heap_stats();
-            let mfree = (ms.heap_end.saturating_sub(ms.heap_start)) as u64;
-            let mused = ms.bytes_allocated.saturating_sub(ms.bytes_freed);
-            (
-                mfree.saturating_sub(mused),
-                crate::kernel::allocator::MODEL_HEAP.largest_allocatable() as u64,
-            )
+        let headroom = HEADROOM.load(Ordering::Relaxed);
+        // Measure the pool the allocation will come from.  A model pack at
+        // or above the DualHeap router threshold goes to the high-DRAM
+        // MODEL_HEAP when it is online (board 2026-11-10: a 2158 MiB MoE
+        // pack was refused while the model heap held 3.6 GiB free);
+        // everything else is heap memory, never page frames.
+        let pool = if purpose == Purpose::LlmModel && bytes >= MODEL_MIN {
+            model_pool().unwrap_or_else(heap_pool)
         } else {
-            (free, contig)
+            heap_pool()
         };
         let c = COMMITTED.load(Ordering::Acquire);
-        let available = free.saturating_sub(c + headroom);
-        if bytes > available {
+        let fit = pool.check(bytes, c + headroom);
+        if fit != Fit::Yes {
             return Err(Denied {
                 needed: bytes,
-                available,
+                available: pool.free.saturating_sub(c + headroom),
                 headroom,
-                fragmented: false,
-            });
-        }
-        if purpose == Purpose::LlmModel && bytes > contig {
-            return Err(Denied {
-                needed: bytes,
-                available,
-                headroom,
-                fragmented: true,
+                fragmented: fit == Fit::Fragmented,
             });
         }
         if COMMITTED
@@ -233,9 +172,8 @@ pub fn try_admit(bytes: u64, purpose: Purpose) -> Result<AdmitToken, Denied> {
 
 /// Non-reserving probe for agent pre-flight ("can a model of N bytes fit?").
 pub fn would_admit(bytes: u64) -> bool {
-    let (free, headroom, _contig) = admit_inputs();
-    let c = COMMITTED.load(Ordering::Acquire);
-    bytes <= free.saturating_sub(c + headroom)
+    let reserved = COMMITTED.load(Ordering::Acquire) + HEADROOM.load(Ordering::Relaxed);
+    mem_pools::admits(bytes, heap_pool(), model_pool(), MODEL_MIN, reserved)
 }
 
 #[cfg(test)]

@@ -67,6 +67,17 @@ Current release state: **release gate open**. See
 - `src/kernel/` — ~200 kernel modules. Notable groups:
   - Core: `memory.rs`, `allocator.rs`, `frame_allocator.rs`, `vm.rs`,
     `scheduler.rs`, `process.rs`, `smp.rs`, `psci.rs`, `syscall.rs`.
+    Memory pools (2026-12-29, host + QEMU tested, board-untested): heap and
+    page frames below 4 GiB cannot lend to each other; `mem_pools.rs` (pure)
+    is the one accounting rule (`available` / `largest_contig` = the HEAP's),
+    `resource.rs` the glue.  NPU weights go where `llm_budget::staging_places`
+    says: low while a quarter of the low heap stays free, then the model heap
+    through the IOMMU, for ordinary models only with 4 GiB left there (an
+    8 GB board stays as it was).  A new weight buffer uses
+    `llm_engine::staging_buffer`, and every dispatch checks `npu_reachable()`.
+    `allocator.rs`: block sizes are multiples of 16 (an 8-byte gap stopped
+    merging for good), `realloc` grows and shrinks in place, a bad free is
+    refused and counted (`mem` shows it).
     `rtos.rs` (pure fixed-capacity priority/round-robin policy: bounded queues,
     notifications, recursive priority-inheritance mutexes, semaphores and
     notification timers) + `rtos_service.rs` (IRQ-safe tables and syscalls

@@ -6716,6 +6716,10 @@ fn cli_mem(uart: &mut drivers::uart::Uart) {
     let hs = kernel::allocator::heap_stats();
     let mhs = kernel::allocator::model_heap_stats();
     let model_heap_total = mhs.heap_end.saturating_sub(mhs.heap_start) as u64;
+    let heap = kernel::resource::heap_pool();
+    let (frames, _) = kernel::resource::frame_pool();
+    let model = kernel::resource::model_pool().unwrap_or_default();
+    let (dma_low, dma_high) = drivers::rknpu::mem::live_bytes();
     let ram = kernel::mem_report::RamInputs {
         total: r.total,
         used: r.used,
@@ -6729,6 +6733,21 @@ fn cli_mem(uart: &mut drivers::uart::Uart) {
         heap_total: hs.heap_end.saturating_sub(hs.heap_start) as u64,
         model_heap_in_use: mhs.bytes_allocated.saturating_sub(mhs.bytes_freed),
         model_heap_total,
+        heap_free: heap.free,
+        heap_largest: heap.largest,
+        bad_frees: hs.bad_free_count + mhs.bad_free_count,
+        frames_free: frames.free,
+        frames_total: frames.total,
+        model_heap_free: model.free,
+        model_heap_largest: model.largest,
+        dma_low,
+        dma_high,
+        idle_high: if model_heap_total > 0 {
+            ((kernel::highdram::fitted_ram_gib() as u64) << 30)
+                .saturating_sub((4 << 30) + model_heap_total)
+        } else {
+            0
+        },
         // The high window is clamped to the fitted DDR
         // (`highdram::range_for_ram`), so base + window size = fitted size.
         // None when the board has no high heap → the DRAM line is omitted.

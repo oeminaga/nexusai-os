@@ -248,6 +248,61 @@ pub fn partial_staging_fits(free_bytes: u64, largest_block: usize, want: usize) 
         && largest_block >= want.saturating_add(PARTIAL_STAGING_CONTIG_BYTES)
 }
 
+/// Low-heap share that weight staging leaves free while it has a choice:
+/// 1/4, which keeps the heap under its 80 % pressure line.
+const STAGING_COMFORT_DIV: u64 = 4;
+
+/// Model-heap block that must remain beside the staged weights of a model
+/// that would also fit low.  A 32 GiB board has that; the 4 GiB window of an
+/// 8 GiB board never does, so its placement stays what it was.
+pub const STAGING_HIGH_RESERVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagingPlace {
+    /// Low heap, reachable by every device.
+    Low,
+    /// Model heap, reachable by the NPU through its IOMMU.
+    High,
+}
+
+/// Memory state for one [`staging_places`] decision, in bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct StagingRoom {
+    pub low_total: u64,
+    pub low_free: u64,
+    pub low_largest: usize,
+    /// Largest model-heap block; 0 without a model heap, or for a buffer
+    /// that must stay low.
+    pub high_largest: u64,
+}
+
+/// Where to try to put `want` bytes of NPU weights, in this order; an empty
+/// list = nowhere, the tensor runs on the CPU.
+///
+/// Until 2026-12-29 only a `partial` model (larger than the low heap) could
+/// use the model heap.  Every other model filled the low heap without leaving
+/// a reserve: a 32 GiB 5 Plus stood at 90 % heap use beside 13 GiB of free
+/// model heap, close to the OOM latch that takes ALL matvecs off the NPU.
+pub fn staging_places(partial: bool, room: &StagingRoom, want: usize) -> &'static [StagingPlace] {
+    use StagingPlace::{High, Low};
+    let after = room.low_free.saturating_sub(want as u64);
+    let comfortable = after >= room.low_total / STAGING_COMFORT_DIV
+        && room.low_largest >= want.saturating_add(PARTIAL_STAGING_CONTIG_BYTES);
+    let high = if partial {
+        room.high_largest >= want as u64
+    } else {
+        room.high_largest >= (want as u64).saturating_add(STAGING_HIGH_RESERVE_BYTES)
+    };
+    let low = !partial || partial_staging_fits(room.low_free, room.low_largest, want);
+    match (comfortable, high, low) {
+        (true, true, true) => &[Low, High],
+        (false, true, true) => &[High, Low],
+        (_, true, false) => &[High],
+        (_, false, true) => &[Low],
+        (_, false, false) => &[],
+    }
+}
+
 /// True when the whole int8 staging (one byte per weight of every projection
 /// and the classifier) cannot fit the low heap.  The one rule for the stager
 /// (`LoadedModel::staging_exceeds_low_heap`) and for admission: until

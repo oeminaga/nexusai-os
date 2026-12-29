@@ -537,6 +537,8 @@ mod kernel_unifont;
 mod kernel_py_signature;
 
 #[allow(dead_code)]
+#[path = "../src/kernel/mem_pools.rs"]
+mod kernel_mem_pools;
 #[path = "../src/kernel/mem_report.rs"]
 mod kernel_mem_report;
 
@@ -34408,67 +34410,47 @@ fn firewall_tool_maps_to_real_fw_status_command() {
 }
 
 // ---- resource: RAM availability + admission gate -------------------------
-// Mirrors src/kernel/resource.rs::compute (the bare-metal bin cannot be
-// imported, so the formula is reimplemented here and kept byte-identical).
-fn rc_compute(
-    frame_region: u64,
-    frame_free: u64,
-    frame_contig: u64,
-    heap_total: u64,
-    heap_in_use: u64,
-    committed: u64,
-    headroom: u64,
-    pressure_pct: u8,
-) -> (u64, u64, u64, u64, u64, u64, u8, u64) {
-    let heap_free = heap_total.saturating_sub(heap_in_use);
-    let total = frame_region + heap_total;
-    let free = frame_free + heap_free;
-    let used = total.saturating_sub(free);
-    let available = free.saturating_sub(committed + headroom);
-    // (total, used, free, committed, available, largest_contig, pressure, headroom)
-    (
-        total,
-        used,
-        free,
-        committed,
-        available,
-        frame_contig,
-        pressure_pct,
-        headroom,
-    )
-}
-
+// The formula is the REAL `mem_pools` leaf.
 #[test]
-fn resource_report_basic_math() {
-    let g = 1024 * 1024 * 1024u64;
-    let (total, used, free, committed, available, contig, pressure, headroom) = rc_compute(
-        8 * g,
-        6 * g,
-        6 * g - 100 * 1024 * 1024,
-        g,
-        256 * 1024 * 1024,
-        0,
-        16 * 1024 * 1024,
-        15,
-    );
-    assert_eq!(total, 9 * g);
-    assert_eq!(free, 6 * g + (g - 256 * 1024 * 1024));
-    assert_eq!(used, total - free);
-    assert_eq!(available, free - (committed + headroom));
-    assert_eq!(contig, 6 * g - 100 * 1024 * 1024);
-    assert_eq!(pressure, 15);
-    assert_eq!(headroom, 16 * 1024 * 1024);
-}
+fn ram_report_does_not_offer_page_frames_to_the_heap() {
+    use kernel_mem_pools::{admits, compute, Fit, Pool};
+    const MIB: u64 = 1024 * 1024;
+    // The 32 GiB 5 Plus readout of 2026-12-29 (the heap's largest block was
+    // not shown there; 200 is assumed).
+    let frames = Pool {
+        total: 574 * MIB,
+        free: 513 * MIB,
+        largest: 513 * MIB,
+    };
+    let heap = Pool {
+        total: 2880 * MIB,
+        free: 268 * MIB,
+        largest: 200 * MIB,
+    };
+    let r = compute(frames, heap, 0, 16 * MIB, 90);
+    assert_eq!((r.total, r.free), (3454 * MIB, 781 * MIB));
+    assert_eq!(r.used, r.total - r.free);
+    assert_eq!(r.available, 252 * MIB); // said 764
+    assert_eq!(r.largest_contig, 200 * MIB); // said 513
+    assert_eq!((r.pressure_pct, r.headroom), (90, 16 * MIB));
 
-#[test]
-fn resource_report_saturates_when_overcommitted() {
-    // in_use > heap_total and committed > free must never underflow to a huge
-    // "available" — the whole point of saturating_sub throughout resource.rs.
-    let (_t, _u, _f, _c, available, _ctg, _p, _h) = rc_compute(1000, 0, 0, 100, 500, 10_000, 50, 0);
-    assert_eq!(
-        available, 0,
-        "available must saturate to 0, never underflow"
-    );
+    let model = Some(Pool {
+        total: 16384 * MIB,
+        free: 13143 * MIB,
+        largest: 13000 * MIB,
+    });
+    let fits = |mib: u64, model| admits(mib * MIB, heap, model, 128 * MIB, 16 * MIB);
+    assert!(fits(100, None));
+    assert!(!fits(210, None), "free, but in no single block");
+    assert!(!fits(400, None), "page frames are not heap");
+    assert!(fits(400, model), "routed to the model heap");
+    assert!(!fits(14000, model));
+    assert_eq!(heap.check(210 * MIB, 0), Fit::Fragmented);
+    assert_eq!(heap.check(300 * MIB, 0), Fit::Full);
+
+    // Over-committed counters saturate instead of wrapping.
+    let r = compute(Pool::default(), Pool::default(), u64::MAX, 1, 0);
+    assert_eq!((r.available, r.used), (0, 0));
 }
 
 #[test]
@@ -53061,6 +53043,52 @@ mod llm_budget_tests {
             budget::admission_refusal(&small, &qwen3, &[], 6656 * MIB),
             Some(budget::Refusal { low_heap: true, .. })
         ));
+    }
+
+    /// 2026-12-29: a 32 GiB 5 Plus stood at 90 % low heap beside 13 GiB of
+    /// free model heap, because only Qwen3-4B was allowed to use it.
+    #[test]
+    fn staging_keeps_a_quarter_of_the_low_heap_when_high_dram_is_roomy() {
+        use budget::{staging_places, StagingPlace::*, StagingRoom};
+        const MIB: u64 = 1024 * 1024;
+        let want = (14 * MIB) as usize;
+        let room = |free: u64, high: u64| StagingRoom {
+            low_total: 2880 * MIB,
+            low_free: free * MIB,
+            low_largest: (free * MIB) as usize,
+            high_largest: high * MIB,
+        };
+        // Ordinary model, 32 GiB board.
+        assert_eq!(staging_places(false, &room(1000, 13000), want), [Low, High]);
+        assert_eq!(staging_places(false, &room(734, 13000), want), [Low, High]);
+        assert_eq!(staging_places(false, &room(733, 13000), want), [High, Low]);
+        // Enough in total but fragmented: high first as well.
+        let mut cut = room(1000, 13000);
+        cut.low_largest = (20 * MIB) as usize;
+        assert_eq!(staging_places(false, &cut, want), [High, Low]);
+        // 8 GiB board (4 GiB window), IOMMU off, int4: low only, as before.
+        for high in [0, 2000, 4096] {
+            assert_eq!(staging_places(false, &room(1000, high), want), [Low]);
+            assert_eq!(staging_places(false, &room(20, high), want), [Low]);
+        }
+        // Larger-than-heap model: any high block will do, the hard reserve holds.
+        assert_eq!(staging_places(true, &room(1000, 100), want), [Low, High]);
+        assert_eq!(staging_places(true, &room(500, 100), want), [High, Low]);
+        assert_eq!(staging_places(true, &room(390, 100), want), [High]);
+        assert_eq!(staging_places(true, &room(500, 0), want), [Low]);
+        assert!(staging_places(true, &room(390, 0), want).is_empty());
+        assert!(staging_places(true, &room(390, 100), usize::MAX).is_empty());
+
+        // Staging a whole 1.5B model (tiles of 14 MiB) from the free heap.
+        let (mut low, mut high) = (2300, 13000);
+        for _ in 0..140 {
+            match staging_places(false, &room(low, high), want)[0] {
+                Low => low -= 14,
+                High => high -= 14,
+            }
+        }
+        assert!(low >= 720, "{low}");
+        assert_eq!(2300 - low + 13000 - high, 140 * 14);
     }
 
     #[test]
@@ -81510,6 +81538,16 @@ mod mem_report_tests {
             heap_total: 1024 * 1024 * 1024,
             model_heap_in_use: if model_heap { 900 * 1024 * 1024 } else { 0 },
             model_heap_total: if model_heap { 2048 * 1024 * 1024 } else { 0 },
+            heap_free: 768 * 1024 * 1024,
+            heap_largest: 512 * 1024 * 1024,
+            bad_frees: 0,
+            frames_free: 1536 * 1024 * 1024,
+            frames_total: 3072 * 1024 * 1024,
+            model_heap_free: if model_heap { 1148 * 1024 * 1024 } else { 0 },
+            model_heap_largest: if model_heap { 1000 * 1024 * 1024 } else { 0 },
+            dma_low: if model_heap { 200 * 1024 * 1024 } else { 0 },
+            dma_high: if model_heap { 50 * 1024 * 1024 } else { 0 },
+            idle_high: if model_heap { 1536 * 1024 * 1024 } else { 0 },
             dram_total: if model_heap {
                 Some(8 * 1024 * 1024 * 1024)
             } else {
@@ -81530,8 +81568,10 @@ mod mem_report_tests {
             out.contains("free=2048 avail=1024 contig=512 committed=64 headroom=16 pressure=50%")
         );
         assert!(out.contains("heap  ["));
-        assert!(out.contains("] main 256/1024 MiB (25%)"));
+        assert!(out.contains("] main 256/1024 MiB (25%) free=768 largest=512"));
+        assert!(out.contains("] 1536/3072 MiB (50%) process pages, not usable by the heap"));
         assert!(!out.contains("model"), "no model heap must stay hidden");
+        assert!(!out.contains("dma") && !out.contains("bad frees"));
         assert!(
             !out.contains("DRAM"),
             "no fitted-DRAM line without dram_total"
@@ -81545,10 +81585,20 @@ mod mem_report_tests {
         assert!(out.contains("] main 256/1024 MiB (25%)"));
         // 900/2048 = 43%.
         assert!(out.contains("model ["));
-        assert!(out.contains("] 900/2048 MiB (43%) high-DRAM"));
+        assert!(out.contains("] 900/2048 MiB (43%) high-DRAM free=1148 largest=1000"));
+        assert!(out.contains("dma   200 MiB of heap + 50 MiB of model are NPU/GPU buffers"));
         assert!(out.contains(
-            "DRAM  fitted 8192 MiB = low 4096 + model 2048 + other 2048 (kernel/fw/periph/not in a heap)"
+            "DRAM  fitted 8192 MiB = low 4096 + model 2048 + unused 1536 (above 4 GiB, in no pool) + other 512 (kernel/fw/periph)"
         ));
+    }
+
+    #[test]
+    fn ram_lines_name_refused_frees() {
+        let mut out = String::new();
+        let mut r = ram_inputs(false);
+        r.bad_frees = 3;
+        render_ram(&r, &mut out);
+        assert!(out.contains("3 bad frees refused"));
     }
 
     #[test]

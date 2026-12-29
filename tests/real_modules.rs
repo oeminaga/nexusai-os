@@ -1621,6 +1621,169 @@ mod allocator_real_tests {
         }
     }
 
+    fn lay(size: usize) -> Layout {
+        Layout::from_size_align(size, 16).unwrap()
+    }
+    unsafe fn ga_realloc(a: &LinkedListAllocator, p: *mut u8, old: usize, new: usize) -> *mut u8 {
+        unsafe { <LinkedListAllocator as GlobalAlloc>::realloc(a, p, lay(old), new) }
+    }
+
+    /// 2026-12-29: a growing buffer must not need old + new at once.
+    #[test]
+    fn realloc_grows_into_the_tail_and_the_next_free_block() {
+        let _bucket = UNATTRIBUTED_BUCKET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let a = heap(64 * 1024);
+        unsafe {
+            // 40 KiB grown to 60 KiB in a 64 KiB heap: impossible with a copy.
+            let p = ga_alloc(&a, 40 * 1024);
+            core::ptr::write_bytes(p, 0x5A, 40 * 1024);
+            assert_eq!(ga_realloc(&a, p, 40 * 1024, 60 * 1024), p);
+            assert!((0..40 * 1024).all(|i| *p.add(i) == 0x5A));
+            assert_eq!(a.bytes_in_use(), 60 * 1024);
+            ga_free(&a, p, 60 * 1024);
+            assert_eq!(a.bytes_in_use(), 0);
+
+            let x = ga_alloc(&a, 8 * 1024);
+            let hole = ga_alloc(&a, 16 * 1024);
+            let pin = ga_alloc(&a, 64);
+            ga_free(&a, hole, 16 * 1024);
+            assert_eq!(ga_realloc(&a, x, 8 * 1024, 12 * 1024), x);
+            // The rest of the hole is still one usable free block.
+            let rest = ga_alloc(&a, 12 * 1024);
+            assert_eq!(rest as usize, x as usize + 12 * 1024 + 16);
+            // Blocked by a live neighbour: moved, contents kept.
+            *x = 7;
+            let moved = ga_realloc(&a, x, 12 * 1024, 14 * 1024);
+            assert!(!moved.is_null() && moved != x && *moved == 7);
+            ga_free(&a, moved, 14 * 1024);
+            ga_free(&a, rest, 12 * 1024);
+            ga_free(&a, pin, 64);
+        }
+        assert_eq!(a.bytes_in_use(), 0);
+        assert_eq!(a.stats().bad_free_count, 0);
+    }
+
+    #[test]
+    fn realloc_shrink_returns_the_end_of_the_block() {
+        let _bucket = UNATTRIBUTED_BUCKET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for reclaim in [false, true] {
+            let a = heap(64 * 1024);
+            a.set_reclaim_tail(reclaim);
+            unsafe {
+                let p = ga_alloc(&a, 50 * 1024);
+                assert_eq!(ga_realloc(&a, p, 50 * 1024, 4 * 1024), p);
+                assert_eq!(a.bytes_in_use(), 4 * 1024);
+                let q = ga_alloc(&a, 40 * 1024);
+                assert!(!q.is_null(), "the cut-off end is allocatable");
+                ga_free(&a, q, 40 * 1024);
+                ga_free(&a, p, 4 * 1024);
+            }
+            assert_eq!(a.bytes_in_use(), 0);
+        }
+    }
+
+    /// 2026-12-29: a double free linked the block to itself and hung the
+    /// next allocation with interrupts masked.
+    #[test]
+    fn bad_frees_are_refused_and_counted() {
+        let _bucket = UNATTRIBUTED_BUCKET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let a = heap(64 * 1024);
+        unsafe {
+            let x = ga_alloc(&a, 1024);
+            let y = ga_alloc(&a, 1024);
+            let z = ga_alloc(&a, 1024);
+            ga_free(&a, x, 1024);
+            ga_free(&a, x, 1024); // on the list
+            ga_free(&a, y, 1024);
+            ga_free(&a, y, 1024); // swallowed by the merge with x
+            assert_eq!(a.stats().bad_free_count, 2);
+            assert_eq!(a.bytes_in_use(), 1024);
+            let mut foreign = [0usize; 8];
+            ga_free(&a, foreign.as_mut_ptr().add(4).cast(), 16);
+            // A damaged size must not put live memory on the free list.
+            *(z as *mut usize).sub(2) = 1 << 40;
+            ga_free(&a, z, 1024);
+            assert_eq!(a.stats().bad_free_count, 4);
+            // The heap still works.
+            let again = ga_alloc(&a, 2 * 1024);
+            assert_eq!(again, x);
+        }
+    }
+
+    /// Random alloc / realloc / free against a byte-pattern model.
+    #[test]
+    fn realloc_stress_keeps_contents_and_accounting() {
+        let _bucket = UNATTRIBUTED_BUCKET
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for reclaim in [false, true] {
+            let a = heap(1 << 20);
+            a.set_reclaim_tail(reclaim);
+            let mut live: Vec<(usize, usize, u8)> = Vec::new();
+            let mut rng = 0x1234_5678_9ABC_DEF1u64;
+            let mut next = |n: usize| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                (rng % n as u64) as usize
+            };
+            let check = |p: usize, n: usize, tag: u8| unsafe {
+                assert!((0..n).all(|i| *((p + i) as *const u8) == tag));
+            };
+            for step in 0..20_000usize {
+                match next(3) {
+                    0 => {
+                        let n = 1 + next(20_000);
+                        let p = unsafe { ga_alloc(&a, n) };
+                        if !p.is_null() {
+                            let tag = step as u8;
+                            unsafe { core::ptr::write_bytes(p, tag, n) };
+                            live.push((p as usize, n, tag));
+                        }
+                    }
+                    1 if !live.is_empty() => {
+                        let i = next(live.len());
+                        let (p, n, tag) = live[i];
+                        let m = 1 + next(40_000);
+                        let q = unsafe { ga_realloc(&a, p as *mut u8, n, m) };
+                        if !q.is_null() {
+                            assert_eq!(q as usize % 16, 0);
+                            check(q as usize, n.min(m), tag);
+                            unsafe { core::ptr::write_bytes(q, tag, m) };
+                            live[i] = (q as usize, m, tag);
+                        }
+                    }
+                    _ if !live.is_empty() => {
+                        let i = next(live.len());
+                        let (p, n, tag) = live.swap_remove(i);
+                        check(p, n, tag);
+                        unsafe { ga_free(&a, p as *mut u8, n) };
+                    }
+                    _ => {}
+                }
+            }
+            for (p, n, tag) in live {
+                check(p, n, tag);
+                unsafe { ga_free(&a, p as *mut u8, n) };
+            }
+            assert_eq!(a.bytes_in_use(), 0);
+            assert_eq!(a.stats().bad_free_count, 0);
+            assert_eq!(a.stats().alloc_count, a.stats().free_count);
+            let window = a.stats().heap_end - a.stats().heap_start;
+            let (big, tail, free, nodes) = a.alloc_survey();
+            assert!(
+                nodes <= 1 && big.max(tail) >= window / 2 - 64,
+                "reclaim={reclaim} window={window} big={big} tail={tail} free={free} nodes={nodes}"
+            );
+        }
+    }
+
     /// Default heaps (the low heap) keep the historical behaviour.
     #[test]
     fn tail_is_not_reclaimed_unless_enabled() {

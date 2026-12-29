@@ -21,6 +21,7 @@
 
 use crate::arch::aarch64;
 use core::alloc::Layout;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// One DMA-coherent buffer, lifecycle-bound to the caller.  Holds
 /// the kernel VA, the PA, the NPU-visible IOVA and the byte length; drop
@@ -52,6 +53,18 @@ unsafe impl Send for DmaBuffer {}
 unsafe impl Sync for DmaBuffer {}
 
 const PAGE_SIZE: usize = 4096;
+
+/// Bytes of live DMA buffers in the low heap / in the model heap (`mem`).
+static LIVE_LOW: AtomicU64 = AtomicU64::new(0);
+static LIVE_HIGH: AtomicU64 = AtomicU64::new(0);
+
+/// `(low heap, model heap)` bytes held by live DMA buffers.
+pub fn live_bytes() -> (u64, u64) {
+    (
+        LIVE_LOW.load(Ordering::Relaxed),
+        LIVE_HIGH.load(Ordering::Relaxed),
+    )
+}
 
 /// Allocate a page-aligned, zero-initialised DMA-coherent buffer of
 /// at least `bytes` bytes.  Returns `None` when the heap allocator
@@ -142,6 +155,7 @@ fn alloc_inner(bytes: usize, npu_visible: bool) -> Option<DmaBuffer> {
     } else {
         (pa, false)
     };
+    LIVE_LOW.fetch_add(aligned as u64, Ordering::Relaxed);
     Some(DmaBuffer {
         va,
         pa,
@@ -198,6 +212,7 @@ pub fn alloc_coherent_high(bytes: usize) -> Option<DmaBuffer> {
         return None;
     };
     debug_assert_eq!(off, 0, "page-aligned allocation");
+    LIVE_HIGH.fetch_add(aligned as u64, Ordering::Relaxed);
     Some(DmaBuffer {
         va,
         pa: 0,
@@ -338,6 +353,9 @@ impl Drop for DmaBuffer {
         }
         if let Some(map_len) = self.high {
             super::isolation::unmap_high_buffer(self.iova, map_len);
+            LIVE_HIGH.fetch_sub(self.len as u64, Ordering::Relaxed);
+        } else {
+            LIVE_LOW.fetch_sub(self.len as u64, Ordering::Relaxed);
         }
         // SAFETY: allocated via the same global allocator + layout.
         unsafe { alloc::alloc::dealloc(self.va, self.layout) };

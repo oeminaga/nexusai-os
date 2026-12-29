@@ -44,6 +44,20 @@ pub struct RamInputs {
     /// 0 when the board has no high-DRAM model heap (the common case).
     pub model_heap_in_use: u64,
     pub model_heap_total: u64,
+    /// Free bytes and largest free block of each pool (`mem_pools::Pool`).
+    pub heap_free: u64,
+    pub heap_largest: u64,
+    /// Frees refused because they were not live blocks: a kernel bug.
+    pub bad_frees: u64,
+    pub frames_free: u64,
+    pub frames_total: u64,
+    pub model_heap_free: u64,
+    pub model_heap_largest: u64,
+    /// Live NPU / GPU buffers, inside the heap and the model bar.
+    pub dma_low: u64,
+    pub dma_high: u64,
+    /// DRAM above 4 GiB that no pool manages.
+    pub idle_high: u64,
     /// Fitted DDR when derivable (RK3588: 4 GiB low window + the high-DRAM
     /// model window, which `highdram::range_for_ram` clamps to the fitted
     /// size).  `None` on QEMU / boards without the high heap — the DRAM
@@ -112,10 +126,30 @@ pub fn render_ram(r: &RamInputs, out: &mut String) {
     push_bar(out, heap_pct);
     let _ = writeln!(
         out,
-        "] main {}/{} MiB ({}%)",
+        "] main {}/{} MiB ({}%) free={} largest={}",
         mib(r.heap_in_use),
         mib(r.heap_total),
-        heap_pct
+        heap_pct,
+        mib(r.heap_free),
+        mib(r.heap_largest)
+    );
+    if r.bad_frees > 0 {
+        let _ = writeln!(
+            out,
+            "      {} bad frees refused (kernel bug, please report)",
+            r.bad_frees
+        );
+    }
+    let frames_used = r.frames_total.saturating_sub(r.frames_free);
+    let frames_pct = pct(frames_used, r.frames_total);
+    let _ = write!(out, "pages [");
+    push_bar(out, frames_pct);
+    let _ = writeln!(
+        out,
+        "] {}/{} MiB ({}%) process pages, not usable by the heap",
+        mib(frames_used),
+        mib(r.frames_total),
+        frames_pct
     );
     if r.model_heap_total > 0 {
         let model_pct = pct(r.model_heap_in_use, r.model_heap_total);
@@ -123,10 +157,20 @@ pub fn render_ram(r: &RamInputs, out: &mut String) {
         push_bar(out, model_pct);
         let _ = writeln!(
             out,
-            "] {}/{} MiB ({}%) high-DRAM",
+            "] {}/{} MiB ({}%) high-DRAM free={} largest={}",
             mib(r.model_heap_in_use),
             mib(r.model_heap_total),
-            model_pct
+            model_pct,
+            mib(r.model_heap_free),
+            mib(r.model_heap_largest)
+        );
+    }
+    if r.dma_low + r.dma_high > 0 {
+        let _ = writeln!(
+            out,
+            "dma   {} MiB of heap + {} MiB of model are NPU/GPU buffers",
+            mib(r.dma_low),
+            mib(r.dma_high)
         );
     }
     if let Some(fitted) = r.dram_total {
@@ -134,13 +178,17 @@ pub fn render_ram(r: &RamInputs, out: &mut String) {
         // window sits above 4 GiB.  The remainder never reaches the
         // allocators: kernel image/page tables, TF-A/skeleton, the scanout
         // FB carve-out, and the [0xF000_0000, 4 GiB) peripheral hole.
-        let reserved = fitted.saturating_sub(r.total + r.model_heap_total);
+        // DRAM above 4 GiB outside the window is named on its own: on a
+        // 32 GiB board it was 12 of the 12.6 GiB shown as "kernel/fw"
+        // (operator readout 2026-12-29).
+        let reserved = fitted.saturating_sub(r.total + r.model_heap_total + r.idle_high);
         let _ = writeln!(
             out,
-            "DRAM  fitted {} MiB = low {} + model {} + other {} (kernel/fw/periph/not in a heap)",
+            "DRAM  fitted {} MiB = low {} + model {} + unused {} (above 4 GiB, in no pool) + other {} (kernel/fw/periph)",
             mib(fitted),
             mib(r.total),
             mib(r.model_heap_total),
+            mib(r.idle_high),
             mib(reserved)
         );
     }

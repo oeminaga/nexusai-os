@@ -6364,12 +6364,14 @@ pub fn set_npu_tile_row_pool(on: bool) {
 /// in a persistent NPU-visible buffer (`LlmInt8MatVecBatchedRequest::
 /// weights_kchunk_pa`).  `None` for full-K shapes (nothing to repack) or when
 /// the DMA heap cannot hold a second copy - the caller then dispatches with
-/// the per-call scratch repack.  Cost: `rows * cols` bytes of the low heap
-/// per matrix (Qwen2.5-1.5B down projections: 28 x 13.8 MB = 385 MB).
+/// the per-call scratch repack.  Cost: `rows * cols` bytes per matrix
+/// (Qwen2.5-1.5B down projections: 28 x 13.8 MB = 385 MB); `alloc` decides
+/// where they go (`llm_budget::staging_places`).
 pub fn int8_kchunk_prepack(
     native: &[i8],
     rows: usize,
     cols: usize,
+    alloc: impl FnOnce(usize) -> Option<crate::drivers::rknpu::mem::DmaBuffer>,
 ) -> Option<crate::drivers::rknpu::mem::DmaBuffer> {
     if crate::drivers::rknpu::int8_ork::k_chunk_count(cols)? <= 1 {
         return None;
@@ -6378,7 +6380,7 @@ pub fn int8_kchunk_prepack(
     if native.len() < rows.checked_mul(cols)? {
         return None;
     }
-    let buf = crate::drivers::rknpu::mem::alloc_coherent(bytes)?;
+    let buf = alloc(bytes)?;
     // Safety: `buf` is a fresh exclusive DMA allocation of >= `bytes` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf.va().cast::<i8>(), bytes) };
     if !crate::drivers::rknpu::int8_ork::pack_all_k_chunks(native, rows, cols, out) {
