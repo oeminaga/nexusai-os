@@ -1062,6 +1062,150 @@ pub fn expand_skill_steps(
     Ok(true)
 }
 
+/// True for a step id that [`expand_skill_steps`] gives a spliced skill step
+/// (`sk<N>s<M>`).
+pub fn is_skill_step_id(id: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    id.strip_prefix("sk")
+        .and_then(|r| r.split_once('s'))
+        .is_some_and(|(n, m)| number(n) && number(m))
+}
+
+/// What [`tidy_plan`] must know about one step.
+#[derive(Clone, Debug)]
+pub struct StepFacts {
+    /// The command as it will run, so two names of one command compare equal.
+    pub runs: String,
+    /// Changes nothing: running it twice in a row shows the same thing.
+    pub read_only: bool,
+    /// Came with a saved skill the model chose; the request asks neither for
+    /// the step nor for that skill.
+    pub unasked: bool,
+    /// The current autonomy level would refuse it.
+    pub refused: bool,
+}
+
+/// Result of [`tidy_plan`]; the two lists hold step indices of the ORIGINAL
+/// plan.
+pub struct TidyPlan {
+    pub manifest: taskgraph::DagManifest,
+    pub repeated: alloc::vec::Vec<usize>,
+    pub left_out: alloc::vec::Vec<usize>,
+}
+
+/// Removes steps a model-written plan does not need (2026-12-28, board
+/// `agent loop bench plan`: "show storage status" ran it three times and
+/// ended `refused-tier` on a skill's `dwmmc info` nobody asked for).
+///
+/// * An unasked skill step the autonomy level would refuse is left out, with
+///   the unasked steps that need it (they could never run).  It stays when
+///   any other step needs it, or when nothing else would be left: then the
+///   refusal is what the operator has to see.  This only removes work; the
+///   gate still judges every step that stays.
+/// * A read-only step is dropped when the same command already ran and no
+///   step that may change something runs between them ("status, act, status"
+///   keeps both).  What needed the repeat now needs the first run and all
+///   that the repeat itself waited for, so no order is lost.
+///
+/// `None` = nothing to remove, or the plan is not a valid DAG (the caller's
+/// own check reports that).
+pub fn tidy_plan(m: &taskgraph::DagManifest, facts: &[StepFacts]) -> Option<TidyPlan> {
+    use alloc::vec::Vec;
+    let n = m.steps.len();
+    if facts.len() != n {
+        return None;
+    }
+    let order = taskgraph::plan(m).ok()?.order;
+
+    let mut left = alloc::vec![false; n];
+    for (i, f) in facts.iter().enumerate() {
+        if !(f.unasked && f.refused) {
+            continue;
+        }
+        let mut group = alloc::vec![false; n];
+        group[i] = true;
+        for &k in &order {
+            let k = k as usize;
+            group[k] |= m.steps[k].needs.iter().any(|&d| group[d as usize]);
+        }
+        if (0..n).all(|k| !group[k] || facts[k].unasked) {
+            for k in 0..n {
+                left[k] |= group[k];
+            }
+        }
+    }
+    if left.iter().all(|&l| l) {
+        left.fill(false);
+    }
+
+    // Per step, what a step that needs it has to wait for.
+    let mut stands_for: Vec<Vec<u32>> = (0u32..).take(n).map(|i| alloc::vec![i]).collect();
+    let mut needs: Vec<Vec<u32>> = alloc::vec![Vec::new(); n];
+    let mut retries: Vec<u8> = m.steps.iter().map(|s| s.retries).collect();
+    let mut repeat = alloc::vec![false; n];
+    // Read-only steps that ran since the last step that may change something.
+    let mut fresh: Vec<u32> = Vec::new();
+    for &id in &order {
+        let j = id as usize;
+        if left[j] {
+            continue;
+        }
+        for &d in &m.steps[j].needs {
+            for &r in &stands_for[d as usize] {
+                if !needs[j].contains(&r) {
+                    needs[j].push(r);
+                }
+            }
+        }
+        if !facts[j].read_only {
+            fresh.clear();
+            continue;
+        }
+        let first = fresh.iter().copied().find(|&i| {
+            let i = i as usize;
+            facts[i].runs == facts[j].runs
+                && (m.steps[j].expect.is_none() || m.steps[j].expect == m.steps[i].expect)
+        });
+        let Some(first) = first else {
+            fresh.push(id);
+            continue;
+        };
+        let i = first as usize;
+        repeat[j] = true;
+        retries[i] = retries[i].max(retries[j]);
+        let mut stand = alloc::vec![first];
+        stand.extend(needs[j].iter().copied().filter(|&r| r != first));
+        stands_for[j] = stand;
+    }
+
+    let listed = |v: &[bool]| -> Vec<usize> { (0..n).filter(|&i| v[i]).collect() };
+    let (repeated, left_out) = (listed(&repeat), listed(&left));
+    if repeated.is_empty() && left_out.is_empty() {
+        return None;
+    }
+    let kept: Vec<usize> = (0..n).filter(|&i| !left[i] && !repeat[i]).collect();
+    let steps = kept
+        .iter()
+        .map(|&i| taskgraph::DagStep {
+            retries: retries[i],
+            needs: needs[i]
+                .iter()
+                .filter_map(|&d| (0u32..).zip(&kept).find(|&(_, &k)| k == d as usize))
+                .map(|(p, _)| p)
+                .collect(),
+            ..m.steps[i].clone()
+        })
+        .collect();
+    Some(TidyPlan {
+        manifest: taskgraph::DagManifest {
+            name: m.name.clone(),
+            steps,
+        },
+        repeated,
+        left_out,
+    })
+}
+
 /// Verify every step's `cmd` is permitted by `allowed` (typically a
 /// registry/skill lookup keyed on the rendered command string).
 /// Returns the index of the first offending step.

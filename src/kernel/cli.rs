@@ -32480,6 +32480,66 @@ fn repair_vitals_steps(
     }
 }
 
+/// Drops what a model-written plan does not need and says so (2026-12-28,
+/// rules in `agent_plan::tidy_plan`): repeated read-only commands, and steps
+/// of a skill only the model chose that the autonomy level would refuse.
+fn tidy_model_plan(
+    request: &str,
+    manifest: &mut kernel::taskgraph::DagManifest,
+    uart: &mut drivers::uart::Uart,
+) {
+    let head = |cmd: &str| cmd.split(' ').next().unwrap_or("").replace('-', "_");
+    let mut asked = kernel::agent_registry::requested_skill_heads(request);
+    asked.extend(
+        kernel::agent_registry::clause_steps(request)
+            .into_iter()
+            .map(|(name, _)| name),
+    );
+    let facts: alloc::vec::Vec<kernel::agent_plan::StepFacts> = manifest
+        .steps
+        .iter()
+        .map(|s| {
+            let name = head(&s.cmd);
+            let runs = step_as_run(&s.cmd);
+            let changes_nothing = kernel::agent_registry::find_tool(&name)
+                .is_some_and(|t| t.world.declared && t.world.effects.is_empty() && !t.irreversible);
+            kernel::agent_plan::StepFacts {
+                read_only: changes_nothing
+                    && loop_step_tier(runs.as_bytes()) == kernel::agent_loop::Tier::Advisory,
+                unasked: kernel::agent_plan::is_skill_step_id(&s.id) && !asked.contains(&name),
+                refused: world_step_gate(&s.cmd).is_some(),
+                runs,
+            }
+        })
+        .collect();
+    let Some(tidy) = kernel::agent_plan::tidy_plan(manifest, &facts) else {
+        return;
+    };
+    if !tidy.repeated.is_empty() {
+        uart.write_line(&alloc::format!(
+            "console: plan: {} repeated read-only step(s) removed",
+            tidy.repeated.len()
+        ));
+    }
+    for &i in &tidy.left_out {
+        // The tool name only: an argument may be private.
+        let name = head(&manifest.steps[i].cmd);
+        let why = world_step_gate(&manifest.steps[i].cmd).map_or_else(
+            || alloc::string::String::from("it needs a step that was left out"),
+            |need| {
+                alloc::format!(
+                    "needs autonomy {need} (now {})",
+                    kernel::agent_control::current_autonomy_label()
+                )
+            },
+        );
+        uart.write_line(&alloc::format!(
+            "console: plan: left out {name}: {why}; your request does not ask for it"
+        ));
+    }
+    *manifest = tidy.manifest;
+}
+
 /// Clause-router completion (2026-10-16, board `agent plan bench` 5/10): a
 /// small planner often plans only some of the actions a multi-action request
 /// names ("X then Y"), or emits an unusable envelope.  Each request clause
@@ -32509,6 +32569,9 @@ fn console_plan_clause_complete(
                 .map(|s| norm(s.cmd.split_whitespace().next().unwrap_or("")))
                 .collect();
             repair_vitals_steps(request, &mut manifest, uart);
+            // `have` keeps the names of steps removed here: a repeat under
+            // another name must not be added again below.
+            tidy_model_plan(request, &mut manifest, uart);
             // The vitals steps of the plan in their short form, `None` for one
             // whose argument is not understood: a second reading is added
             // only when it is certain the plan does not have it.
@@ -54445,9 +54508,9 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         return;
     }
 
-    // `agent config` — surface the agent + LLM + system config and the OS
-    // capabilities on the GUI (a pure-Rust panel via agent_ui) when a display is
-    // active, else the console.  Shared interaction surface for the multi-agent
+    // `agent config [panel]` — print the agent + LLM + system config and the OS
+    // capabilities; `panel` also shows them on the display (a pure-Rust panel
+    // via agent_ui).  Shared interaction surface for the multi-agent
     // system: any agent can call agent_ui::show_text_panel / ask_gui likewise.
     if subcmd == b"config" || subcmd == b"configuration" {
         use alloc::format;
@@ -54469,16 +54532,26 @@ fn handle_agent_command(args: &[u8], uart: &mut drivers::uart::Uart, state: &mut
         text.push_str("\nOS / device capabilities:\n  ");
         text.push_str(CONSOLE_AGENT_CAPABILITIES);
         text.push('\n');
-        // show_text_panel always echoes to the console; when a display is up it
-        // also draws a modal panel, which (like every agent_ui panel) must own
-        // the display via a foreground GUI session to render + take key input.
-        if crate::kernel::agent_ui::display_active() {
+        // Prints and returns (2026-12-29, board): the panel is modal, so a plan
+        // and the typed console both stood still up to two minutes for a key on
+        // the device's own keyboard.  It opens only when asked for by name, and
+        // never inside a plan step or a pipe.
+        if rest == b"panel"
+            && !state.dag_run_active
+            && !drivers::uart::is_intercept_active()
+            && crate::kernel::agent_ui::display_active()
+        {
+            // Like every agent_ui panel it must own the display via a
+            // foreground GUI session to render + take key input.
             kernel::python::begin_foreground_gui_session();
             crate::kernel::agent_ui::show_text_panel("NexusAI Agent Configuration", &text, uart);
             crate::kernel::agent_ui::show_logo_screen();
             kernel::python::end_foreground_gui_session();
         } else {
-            crate::kernel::agent_ui::show_text_panel("NexusAI Agent Configuration", &text, uart);
+            uart.write_line("NexusAI Agent Configuration");
+            for line in text.lines() {
+                uart.write_line(line);
+            }
         }
         return;
     }

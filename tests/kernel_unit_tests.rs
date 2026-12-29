@@ -51076,6 +51076,115 @@ mod planslot_tests {
         assert!(merge_clause_plans(&[], 12).steps.is_empty());
     }
 
+    /// 2026-12-28 (board `agent loop bench plan`): repeated read-only steps
+    /// and a chosen skill's refused steps leave a model-written plan; what
+    /// was asked for, and a second look after a change, stay.
+    #[test]
+    fn tidy_plan_removes_repeats_and_unasked_refused_steps() {
+        use super::kernel_agentv2_host::agent_plan::{is_skill_step_id, tidy_plan, StepFacts};
+        use super::kernel_agentv2_host::taskgraph::{self, DagManifest, DagStep};
+        // One letter per property: r = read-only, u = unasked, x = refused.
+        type Row<'a> = (&'a str, &'a str, &'a [u32]);
+        let build = |rows: &[Row<'_>]| {
+            let steps = rows
+                .iter()
+                .enumerate()
+                .map(|(i, (cmd, _, needs))| DagStep {
+                    id: format!("s{i}"),
+                    cmd: (*cmd).into(),
+                    retries: u8::try_from(i).unwrap(),
+                    needs: needs.to_vec(),
+                    expect: None,
+                })
+                .collect();
+            let facts: Vec<StepFacts> = rows
+                .iter()
+                .map(|(cmd, p, _)| StepFacts {
+                    runs: (*cmd).into(),
+                    read_only: p.contains('r'),
+                    unasked: p.contains('u'),
+                    refused: p.contains('x'),
+                })
+                .collect();
+            (
+                DagManifest {
+                    name: "p".into(),
+                    steps,
+                },
+                facts,
+            )
+        };
+        let run = |rows: &[Row<'_>]| {
+            let (m, f) = build(rows);
+            tidy_plan(&m, &f).map(|t| {
+                assert!(taskgraph::plan(&t.manifest).is_ok());
+                let shape: Vec<(String, Vec<u32>)> = t
+                    .manifest
+                    .steps
+                    .iter()
+                    .map(|s| (s.cmd.clone(), s.needs.clone()))
+                    .collect();
+                (shape, t.repeated, t.left_out)
+            })
+        };
+        let st = |c: &str, n: &[u32]| (String::from(c), n.to_vec());
+
+        // The board plan: one step is left.
+        assert_eq!(
+            run(&[
+                ("storage status", "r", &[]),
+                ("storage status", "ru", &[0]),
+                ("storage status", "ru", &[1]),
+                ("dwmmc info", "ux", &[2]),
+            ]),
+            Some((vec![st("storage status", &[])], vec![1, 2], vec![3]))
+        );
+        // Asked for: the refusal stays visible.
+        assert_eq!(run(&[("a", "r", &[]), ("dwmmc info", "x", &[0])]), None);
+        // Nothing else would be left, or an asked step needs it: it stays.
+        assert_eq!(run(&[("dwmmc info", "ux", &[])]), None);
+        assert_eq!(run(&[("b", "ux", &[]), ("a", "r", &[0])]), None);
+        // An unasked step that needs it goes with it.
+        assert_eq!(
+            run(&[("a", "r", &[]), ("b", "ux", &[]), ("c", "ru", &[1])]),
+            Some((vec![st("a", &[])], vec![], vec![1, 2]))
+        );
+        // Status, act, status: both looks stay, and an act is never merged.
+        assert_eq!(
+            run(&[("s", "r", &[]), ("act", "", &[0]), ("s", "r", &[1])]),
+            None
+        );
+        assert_eq!(run(&[("act", "", &[]), ("act", "", &[])]), None);
+        // The dependent of a repeat waits for the first run and for all the
+        // repeat waited for; the kept step takes the higher retry count.
+        let rows: &[Row<'_>] = &[
+            ("s", "r", &[]),
+            ("t", "r", &[]),
+            ("s", "r", &[1]),
+            ("u", "r", &[2]),
+        ];
+        assert_eq!(
+            run(rows),
+            Some((
+                vec![st("s", &[]), st("t", &[]), st("u", &[0, 1])],
+                vec![2],
+                vec![]
+            ))
+        );
+        let (mut m, f) = build(rows);
+        assert_eq!(tidy_plan(&m, &f).unwrap().manifest.steps[0].retries, 2);
+        // A repeat with its own `expect` checks something: it stays.
+        m.steps[2].expect = Some("ok".into());
+        assert!(tidy_plan(&m, &f).is_none());
+        // A cycle is left to the caller's own check.
+        assert_eq!(run(&[("s", "r", &[1]), ("s", "r", &[0])]), None);
+
+        assert!(is_skill_step_id("sk1s12"));
+        for id in ["sk1", "sks1", "sk1s", "skill", "sk1sx", "run_sk1s1"] {
+            assert!(!is_skill_step_id(id), "{id}");
+        }
+    }
+
     /// 2026-11-19 router-first plans on the shipped agent data: whenever the
     /// router settles a bench request on its own, the plan it writes covers
     /// that request's expectation with no model, lists the tools in the
@@ -51151,6 +51260,29 @@ mod planslot_tests {
             let steps = direct_plan_steps(req).unwrap_or_default();
             assert_eq!(steps.len(), 1, "{req:?}");
             assert_eq!(steps[0].0, tool, "{req:?}");
+        }
+    }
+
+    /// 2026-12-28: which skill steps count as asked for, on the shipped data.
+    /// Only those keep a step the autonomy level refuses in the plan.
+    #[test]
+    fn requested_skill_heads_need_the_skill_in_the_request() {
+        use super::kernel_agentv2_host::agent_registry::requested_skill_heads;
+        super::agent_registry_fixture::ensure_loaded();
+        for req in ["run storage-health", "run the storage health skill"] {
+            let heads = requested_skill_heads(req);
+            assert!(
+                heads.iter().any(|h| h == "dwmmc_info"),
+                "{req:?}: {heads:?}"
+            );
+        }
+        for req in [
+            "show storage status",
+            "show agent status",
+            "is encryption at rest active on this device",
+        ] {
+            let heads = requested_skill_heads(req);
+            assert!(heads.is_empty(), "{req:?}: {heads:?}");
         }
     }
 

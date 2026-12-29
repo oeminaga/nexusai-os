@@ -495,6 +495,12 @@ def _loop_bench(con):
     out = con.run("agent world run show the heart rate signal then show the spo2 signal", timeout=120)
     _expect(out, r"vitals show hr", "two readings: the first")
     _expect(out, r"vitals show spo2", "two readings: the second")
+    # 2026-12-28 (board): as a plan step `agent config` opened its panel on
+    # the display and waited two minutes for a key.
+    out = con.run("agent world run how is the agent configured then show net status",
+                  timeout=60)
+    _expect(out, r"\[1/2\] agent config +\d+ms", "agent config runs as a plan step without a key")
+    _expect(out, r"\[2/2\] net status", "the plan goes on after it")
     # Shipped corpus (2026-12-21): every check is read-only by the kernel's
     # own tier table and every fault names a registered tool.  Without a
     # model some lines end `refused no-author`; that is fine here.

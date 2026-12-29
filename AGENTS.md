@@ -672,6 +672,12 @@ Current release state: **release gate open**. See
     is cut to that line (`date` without a clock went on with the build time,
     given as the date on the board 2026-12-22); a copied ANSWER form is no
     answer (`agent_plan::strip_answer_form`).
+    Tidy (2026-12-28): `agent_plan::tidy_plan` (glue `cli.rs
+    tidy_model_plan`) drops repeated read-only steps and refused steps of a
+    skill only the model chose from a model-written plan, one console line
+    each; it only removes, the tier gate is unchanged.  A command a plan may
+    run must never wait for a key: `agent config` prints, `agent config
+    panel` opens the full-screen view (2026-12-29).
     Part 2, evaluation (2026-12-18): `agent plan bench` corpus lines take a
     TAIL after the LAST ` ;; ` (`fault=loop-step-fail-once|-always <tool>`,
     `check=<command> expect=<text>`; bad tail = `PB10`, the text never joins

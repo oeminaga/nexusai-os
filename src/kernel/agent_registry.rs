@@ -1059,6 +1059,35 @@ pub fn skill_dag(name: &str) -> Option<String> {
     with(|r| r.skill(name).map(|s| s.dag_json.clone())).flatten()
 }
 
+/// Command heads of the steps of every saved skill `request` itself asks for
+/// (2026-12-28): it names the skill, or a clause is settled by the skill
+/// (the rule of [`direct_plan_parts`]).  A skill only the model chose is not
+/// among them.
+pub fn requested_skill_heads(request: &str) -> Vec<String> {
+    let settled: Vec<String> = super::agent_router::split_clauses(request)
+        .into_iter()
+        .filter_map(direct_plan_parts)
+        .flatten()
+        .filter(|p| matches!(p, DirectPart::Skill { .. }))
+        .map(|p| String::from(p.name()))
+        .collect();
+    let dags: Vec<String> = with(|r| {
+        r.skills
+            .iter()
+            .filter(|s| {
+                settled.contains(&s.name) || super::package_file::phrase_in(&s.name, request)
+            })
+            .map(|s| s.dag_json.clone())
+            .collect()
+    })
+    .unwrap_or_default();
+    dags.iter()
+        .filter_map(|d| super::taskgraph::parse_manifest(d.as_bytes()).ok())
+        .flat_map(|m| m.steps)
+        .map(|s| s.cmd.split(' ').next().unwrap_or("").replace('-', "_"))
+        .collect()
+}
+
 /// The skill's single REQUIRED parameter name, `None` for an unknown skill
 /// or any other required-parameter count — the plan-author bare-argument
 /// keying (`agent_plan::key_bare_skill_args_report`, board 2026-10-31)

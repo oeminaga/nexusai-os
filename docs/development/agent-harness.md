@@ -196,6 +196,22 @@ with a real model, step-mode compaction, the wall-clock budget, a settings
 file that is invalid or a file system not ready at the first read. Nothing
 is board-verified, and real-model behaviour is unmeasured.
 
+## Steps a model's plan does not need (2026-12-28)
+
+Before a model-written plan runs, `agent_plan::tidy_plan` (glue `cli.rs
+tidy_model_plan`) removes two kinds of step and says so on the console:
+
+- **Repeats.** A read-only command that already ran in the plan, with nothing
+  in between that may change something. "Status, act, status" keeps both.
+  Read-only = Advisory tier AND a manifest that declares `"effects": []`.
+- **Refused steps nobody asked for.** A step of a saved skill the model chose,
+  when the autonomy level would refuse it. It stays when the request names the
+  tool or the skill, when another step needs it, or when nothing else would be
+  left: then the refusal is shown as before.
+
+This only removes work. The tier check still judges every step that stays, and
+plans the router writes (`plan-direct`) are not touched.
+
 ## Evaluation: `agent loop bench` (part 2, 2026-12-18)
 
 The bench runs corpus lines of `assets/plan_bench.conf` through the REAL plan

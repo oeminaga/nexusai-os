@@ -14,7 +14,7 @@ Drives every surface over the serial console and the virtio-gpu display:
 - the automatic pointer (2026-11-04): a template that never draws one still
   shows it and restores the pixels it covered when it moves, and the badge
   and form templates work by keyboard (Tab between fields, Show code / New / Save),
-- an agent panel (`agent config`, like the Refine picker) closes to the same
+- an agent panel (`agent config panel`, like the Refine picker) closes to the same
   start logo screen a GUI app exit restores.
 
 When zxing-cpp is importable on the host (`pip install zxing-cpp numpy`)
@@ -216,12 +216,17 @@ def run(kernel, log, cpu_args):
             qmp.tap("esc")
             con.expect(r" % ", 60)
             # The app-exit restore shows the start logo; an agent panel closing
-            # (`agent config`, like the Refine picker) must land on the same
+            # (`agent config panel`, like the Refine picker) must land on the same
             # screen, not its own text splash (2026-11-04).
             time.sleep(2)
             logo_exit = os.path.join(shots_dir, "logo-app-exit.ppm")
             qmp.screendump(logo_exit)
-            con.send_line("agent config")
+            # Without `panel` it prints and returns, also with a display on: it
+            # waited two minutes for a key (board 2026-12-29).
+            out = con.run("agent config", timeout=30)
+            if "OS / device capabilities" not in out:
+                raise AssertionError(f"agent config did not print its text: {out!r}")
+            con.send_line("agent config panel")
             time.sleep(4)
             qmp.tap("esc")
             con.expect(r" % ", 60)
