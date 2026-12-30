@@ -3,8 +3,9 @@
 Status, 2026-12-19: the stack runs and is tested on the host and in QEMU
 against a simulated controller. On 2026-12-30 the radio of an Orange Pi 5
 Plus (RTL8852BE) came up for the first time: hub, patch download and a scan
-that heard 17 devices, one run. **Connecting, reading values and pairing have
-not been tried on a board** (see "The USB path on the Orange Pi 5 Plus"). Nothing here is qualified by
+that heard 17 devices, one run. The same day it connected to a
+Mac acting as a heart rate sensor, read a value and received notifications, from
+the console and from Python. **Pairing has not been tried on a board** (see "The USB path on the Orange Pi 5 Plus"). Nothing here is qualified by
 the Bluetooth SIG and nothing here is a claim of conformance.
 
 ## What it is
@@ -131,7 +132,16 @@ One board run, 2026-12-30: hub with 4 ports, `0bda:b85b` on hub port 1, 259
 commands sent (patch included), none failed, 17 devices in a 10 s scan, none
 with a name. It worked after the USB 2 PHY of this port was taken out of
 power-down (SIDDQ, `usb2phy_rk3588::bring_up_otg`); before that the xHCI
-reported no connected port. With no hub found, `bt status` prints the hub
+reported no connected port.
+
+Connecting, same day, with a Mac as the sensor: 13 of 13 connects worked, all
+28 heart rate values of one run arrived. The Mac took 0.96 to 1.94 s for its
+first answer after a connect; the kernel waited 2 s, so the first request was
+sometimes refused as busy. It now waits as long as the stack does (30 s without
+an answer end the link); this change is tested in QEMU only (`fault inject
+bt-sim-slow <ms>`). The Mac closed links that stayed idle for a few seconds.
+
+With no hub found, `bt status` prints the hub
 supply, the PHY power bit and the line state.
 
 Where the controller sits was read from the board's

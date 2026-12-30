@@ -50,6 +50,9 @@ pub struct Cfg {
     pub private: bool,
     /// ATT MTU the peripheral offers.
     pub mtu: u16,
+    /// Answer the MTU request only after this time.  0 = at once; a Mac took
+    /// up to 1.9 s after each connect (board, 2026-12-30).
+    pub mtu_delay_ms: u32,
     /// Name SOMEONE ELSE's address as its identity when keys are
     /// distributed (a device trying to take another one's saved pairing).
     pub fake_identity: bool,
@@ -64,6 +67,7 @@ impl Cfg {
             short_key: false,
             private: false,
             mtu: 64,
+            mtu_delay_ms: 0,
             fake_identity: false,
         }
     }
@@ -90,6 +94,8 @@ pub struct Sim {
     pub encrypted: bool,
     peer: Addr,
     mtu: u16,
+    now_ms: u64,
+    mtu_due: Option<u64>,
     rx: [u8; 600],
     rx_len: usize,
     pub cccd: u16,
@@ -137,6 +143,8 @@ impl Sim {
             encrypted: false,
             peer: Addr::new(0, PEER_ADDR),
             mtu: 23,
+            now_ms: 0,
+            mtu_due: None,
             rx: [0; 600],
             rx_len: 0,
             cccd: 0,
@@ -254,6 +262,12 @@ impl Sim {
     // ── Time ────────────────────────────────────────────────────────────────
 
     pub fn tick(&mut self, now_ms: u64, c: &mut dyn Crypto) {
+        self.now_ms = now_ms;
+        if self.connected && self.mtu_due.is_some_and(|due| now_ms >= due) {
+            self.mtu_due = None;
+            let m = self.cfg.mtu.to_le_bytes();
+            self.l2cap(4, &[op::MTU_RSP, m[0], m[1]]);
+        }
         if self.scanning && self.adv_due && !self.connected {
             self.adv_due = false;
             if self.cfg.private {
@@ -332,6 +346,7 @@ impl Sim {
                     self.connected = true;
                     self.encrypted = false;
                     self.mtu = 23;
+                    self.mtu_due = None;
                     self.cccd = 0;
                     self.ps = Ps::Idle;
                     let mut w = W::<19>::new();
@@ -500,8 +515,12 @@ impl Sim {
         let mut w = W::<600>::new();
         match code {
             op::MTU_REQ => {
-                w.u8(op::MTU_RSP).u16(self.cfg.mtu);
                 self.mtu = v(0).min(self.cfg.mtu).max(23);
+                if self.cfg.mtu_delay_ms > 0 {
+                    self.mtu_due = Some(self.now_ms + u64::from(self.cfg.mtu_delay_ms));
+                    return;
+                }
+                w.u8(op::MTU_RSP).u16(self.cfg.mtu);
             }
             op::READ_GROUP_REQ => {
                 let (start, end) = (v(0), v(2));

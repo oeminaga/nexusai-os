@@ -4,8 +4,9 @@ Bluetooth Low Energy, central role: scan for peripherals, connect, and read,
 write and subscribe to their GATT characteristics.
 
 Status 2026-12-19: tested in QEMU against a simulated peripheral
-(`make test-bt`; since 2026-12-29 also from signed and unsigned apps). On a board only
-start-up and a scan from the console have run (2026-12-30); see
+(`make test-bt`; since 2026-12-29 also from signed and unsigned apps). On a board,
+connect, read and notifications have run against one test sensor, unpaired
+(2026-12-30); see
 `docs/development/bluetooth.md`.
 
 ## Rules the kernel holds

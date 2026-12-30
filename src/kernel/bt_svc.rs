@@ -202,6 +202,10 @@ impl Link {
 /// TEST ONLY: `fault inject bt-sim-io <0..4>`, from the next start on.
 #[cfg(all(feature = "bt-sim", feature = "fault-injection"))]
 pub static SIM_IO: AtomicU8 = AtomicU8::new(u8::MAX);
+/// TEST ONLY: `fault inject bt-sim-slow <ms>`: how long the simulated sensor
+/// takes for its first answer, from the next start on.
+#[cfg(all(feature = "bt-sim", feature = "fault-injection"))]
+pub static SIM_SLOW_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// The simulated peripheral's pairing capability, chosen at build time so
 /// the QEMU scenario can run each method (`NEXUSAI_BT_SIM_IO`, 0..=4).
@@ -214,6 +218,10 @@ fn sim_cfg() -> nxbt::sim::Cfg {
     #[cfg(feature = "fault-injection")]
     if let v @ 0..=4 = SIM_IO.load(Ordering::Relaxed) {
         c.io = v;
+    }
+    #[cfg(feature = "fault-injection")]
+    {
+        c.mtu_delay_ms = SIM_SLOW_MS.load(Ordering::Relaxed);
     }
     c
 }
@@ -1646,15 +1654,21 @@ fn gatt_run<R>(
             r => BtError::Stack(r),
         })
     })?;
-    let done = wait(32_000, |s| s.sh.gatt[conn as usize].done.take())?;
+    let done = wait(GATT_WAIT_MS, |s| s.sh.gatt[conn as usize].done.take())?;
     done.map_err(BtError::Att)?;
     with(|s| Ok(take(&mut s.sh.gatt[conn as usize])))
 }
 
+/// Longer than any request can run: after 30 s without an answer the stack
+/// ends it and drops the link, so the stack's limit is the one that counts.
+const GATT_WAIT_MS: u64 = 32_000;
+
 /// Wait until the connection's start-up exchange is over, so a request
-/// right after `connect` is not refused as busy.
+/// right after `connect` is not refused as busy.  No shorter limit of its
+/// own: a Mac took 0.96 to 1.94 s for its first answer, and with the 2 s that
+/// stood here some requests were refused (5 Plus, 2026-12-30).
 fn settle(conn: u8) {
-    let _ = wait(2_000, |s| {
+    let _ = wait(GATT_WAIT_MS, |s| {
         let idle = s.env_host(|h, _| h.conn(conn).is_none() || h.gatt_idle(conn));
         idle.then_some(())
     });
@@ -1702,6 +1716,8 @@ pub fn write(conn: u8, handle: u16, data: &[u8]) -> Result<(), BtError> {
 }
 
 pub fn write_command(conn: u8, handle: u16, data: &[u8]) -> Result<(), BtError> {
+    // The exchange decides how much fits into one packet.
+    settle(conn);
     usable(conn)?;
     up(|s| {
         s.env_host(|h, e| h.write_command(conn, handle, data, e))

@@ -34,6 +34,11 @@ PY = (
     "print('PY record', len(d.read(12))); n=d.wait_notification(5); print('PY note', n[0], len(n[1])); "
     "print('PY nopair', not hasattr(b,'pair') and not hasattr(d,'pair'))"
 )
+# Right after a connect, at a sensor whose first answer takes 3 s.
+PY_SLOW = (
+    "import bluetooth as b; d=b.connect('%s'); print('PY slow chars', len(d.characteristics())); d.close(); "
+    "d=b.connect('%s'); d.write(9, bytes(30), response=False); print('PY slow write ok'); d.close()"
+) % (PEER, PEER)
 PY_AGENT = "exec(%r)" % (
     "import bluetooth as b\ntry:\n b.scan(1)\n print('PY agent ran')\n"
     "except b.Denied:\n print('PY agent Denied')"
@@ -101,6 +106,17 @@ def run(kernel, log, cpu_args):
         forget = con.run(f"bt forget {PEER} {BY}", SLOW)
         off = con.run(f"bt off {BY}", SLOW)
         after = con.run("bt status", 60)
+        # A sensor that takes 3 s for its first answer (a Mac took up to
+        # 1.9 s, board 2026-12-30): the next request waits for it.
+        con.run("fault inject bt-sim-slow 3000", 60)
+        con.run(f"bt on {BY}", SLOW)
+        for _ in range(20):
+            if "bt: up" in con.run("bt status", 60):
+                break
+        slow_conn = con.run(f"bt connect {PEER}", 120)
+        slow_services = con.run("bt services 0", 120)
+        con.run("bt disconnect 0", 60)
+        slow_py = con.run('python -c "' + PY_SLOW + '"', 240)
         audit = con.run("log show event 200", 120)
         console_log = con.run("log show 400", 120)
 
@@ -144,6 +160,10 @@ def run(kernel, log, cpu_args):
     assert "bt: pairing removed" in forget, f"forget: {forget[-400:]}"
     assert "bt: off" in off, f"bt off: {off[-400:]}"
     assert "bt: off" in after, f"status after off: {after[-400:]}"
+    assert "bt: connected, connection 0" in slow_conn, f"connect, slow sensor: {slow_conn[-600:]}"
+    assert "180d heart rate" in slow_services, f"services, slow sensor: {slow_services[-600:]}"
+    assert "PY slow chars 4" in slow_py, f"python, slow sensor: {slow_py[-800:]}"
+    assert "PY slow write ok" in slow_py, f"python write, slow sensor: {slow_py[-800:]}"
     for row in ("bluetooth/switch", "bluetooth/bond"):
         assert row in audit, f"no {row} audit row: {audit[-2000:]}"
     # The name read from the device was printed untee'd: the scan line (a

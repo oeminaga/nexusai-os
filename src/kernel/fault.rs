@@ -870,6 +870,14 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::bt_svc::SIM_IO.store(n, Ordering::Relaxed);
             uart.write_line("fault: simulated sensor changed; counts when Bluetooth starts");
         }
+        // A sensor that is slow after a connect (2026-12-30, `make test-bt`).
+        #[cfg(feature = "bt-sim")]
+        b"bt-sim-slow" => {
+            let n = core::str::from_utf8(trim(rest)).ok();
+            let n = n.and_then(|t| t.parse().ok()).unwrap_or(0);
+            crate::kernel::bt_svc::SIM_SLOW_MS.store(n, Ordering::Relaxed);
+            uart.write_line("fault: simulated sensor changed; counts when Bluetooth starts");
+        }
         // The signed Bluetooth policy (2026-12-29, `make test-bt-policy`).
         #[cfg(feature = "bluetooth")]
         b"bt-policy-damage" => {
