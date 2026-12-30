@@ -84,6 +84,36 @@ python3 tools/install_dev_tools.py</code></pre>
 <p>The device address comes from the extension settings; the defaults point at QEMU on <code>127.0.0.1</code>, port 2222. Templates live in <code>assets/gui_templates/</code>, library reference pages in <code>docs/python_api/</code> and skills in <code>.agents/nexusai/skills/</code>. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/tools/vscode-nexusai/README.md">Read the extension guide</a>.</p>
 </section>
 
+<section id="bluetooth">
+<h2>Read a Bluetooth sensor from Python</h2>
+<p>Your app can find Bluetooth Low Energy sensors, read them and receive live values. It is made for devices that speak the standard: a chest strap, a watch that broadcasts its heart rate, or a phone with an app such as LightBlue that acts as a sensor.</p>
+<ol>
+<li><strong>Switch the radio on.</strong> Use an Orange Pi 5 Plus image. The device&rsquo;s signed management profile switches Bluetooth on; on a development board an administrator types this once:
+<pre><code>bt on --by &lt;admin&gt; &lt;password&gt; &lt;code&gt;</code></pre></li>
+<li><strong>Find your sensor.</strong> The example app lists what is nearby, the strongest signal first:
+<pre><code>app run bt-scan</code></pre></li>
+<li><strong>See live values.</strong> Type the sensor&rsquo;s name into the window and press ENTER:
+<pre><code>app run heart-rate</code></pre></li>
+<li><strong>Write your own.</strong> Save this as <code>my-sensor/main.py</code> and put in your sensor&rsquo;s name:
+<pre><code>import bluetooth
+
+NAME = "NX-HRM"
+
+sensor = [d for d in bluetooth.scan(5) if d["name"] == NAME][0]
+with bluetooth.connect(sensor["addr"]) as dev:
+    rate = [c for c in dev.characteristics() if c["uuid"] == "2a37"][0]
+    dev.subscribe(rate["handle"] + 1)        # switch live values on
+    for _ in range(5):
+        note = dev.wait_notification(5)
+        if note and note[0] == rate["handle"]:
+            print("bpm", note[1][1])</code></pre>
+Then send it to the device and run it:
+<pre><code>python3 tools/nxdev.py --host &lt;address&gt; tool push my-sensor my-sensor/ --run</code></pre></li>
+</ol>
+<p>Pairing, where a sensor needs it, is done once at the device; an app cannot pair by itself. The guide goes through each step, writing to a device, and what every error means. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/bluetooth-python.md">Read the Python Bluetooth guide</a>, <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/python_api/bluetooth.md">look up the functions</a> or <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/nxtools/heart-rate/main.py">open the heart rate app</a>.</p>
+<p class="fine"><span class="tag t5b">Verified on RK3588</span> Finding a sensor, connecting and live values have run from Python on the Orange Pi 5 Plus. The example apps, pairing and writing are tested in QEMU with a simulated sensor.</p>
+</section>
+
 <section id="rattle">
 <h2>Write an app in Rattle</h2>
 <p>Rattle is Anthropic&rsquo;s new Rust-like language with dependent types, released as a research preview. You can compile a Rattle program on your PC and run it on the device in the same sandbox as Rust apps. This is an experiment, tested under QEMU; if you try it on a board, tell us how it went.</p>

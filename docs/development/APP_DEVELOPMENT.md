@@ -145,7 +145,8 @@ if __name__ == "__main__":
 ```
 
 The apps under [`examples/nxtools/`](../../examples/nxtools/) are complete
-programs written against the current API.
+programs written against the current API. For Bluetooth sensors, see
+[Use Bluetooth from Python](bluetooth-python.md).
 
 ### 1.5 Realistic example: a clinical-note summariser
 

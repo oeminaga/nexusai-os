@@ -7,16 +7,23 @@ on and pairs once at the console.  Then `app run`:
   taken up), finds the heart rate by its id, subscribes and gets two values;
 - `plain`, the same code without a manifest: the common rights hold the radio;
 - `guide`, the example of docs/python_api/bluetooth.md as it stands there;
+- `step1` .. `step5`, the samples of docs/development/bluetooth-python.md, and
+  `site`, the sample of docs/site/get-started.html, and
+  `bt-scan` + `heart-rate` of examples/nxtools (2026-12-30), the second one with
+  the sensor's name typed into its window;
 - `mute`, signed without that right: refused.
 A signed app prints only with the right `audit-write`, so both hold it.
 Boot 1 stages a throwaway trust anchor and the apps, boot 2 runs them.
 """
+import html
 import os
 import subprocess
 import sys
 import tempfile
+import time
 
 from harness import QemuConsole, qemu_virt_argv
+from qmp import Qmp
 from stage_file import stage
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -44,13 +51,35 @@ except OSError as e:
     print('APP OSError', e.args[0])
 """
 APPS = {"reader": (40, "bluetooth,audit-write"), "mute": (41, "audit-write"), "plain": None, "guide": None}
+STEPS = tuple(f"step{n}" for n in range(1, 6))
+EXAMPLES = ("bt-scan", "heart-rate")
+APPS.update(dict.fromkeys(STEPS + EXAMPLES + ("site",)))
 
 
 def _source(app):
-    if app != "guide":
+    if app in EXAMPLES:
+        with open(os.path.join(REPO, "examples", "nxtools", app, "main.py"), encoding="utf-8") as fh:
+            return fh.read()
+    if app == "site":
+        with open(os.path.join(REPO, "docs", "site", "get-started.html"), encoding="utf-8") as fh:
+            return "import bluetooth" + html.unescape(fh.read().split("import bluetooth", 1)[1].split("</code>")[0]) + "\n"
+    if app != "guide" and app not in STEPS:
         return READER
-    with open(os.path.join(REPO, "docs", "python_api", "bluetooth.md"), encoding="utf-8") as fh:
-        return fh.read().split("```python\n")[1].split("```")[0]
+    page, n = (("development", "bluetooth-python.md"), int(app[4:])) if app in STEPS else (("python_api", "bluetooth.md"), 1)
+    with open(os.path.join(REPO, "docs", *page), encoding="utf-8") as fh:
+        return fh.read().split("```python\n")[n].split("```")[0]
+
+
+def _window(con, qmp, shot, name, seconds):
+    """Run heart-rate, type a name, let it receive, close it with ESC."""
+    con.send_line("app run heart-rate")
+    time.sleep(8)
+    for ch in name + "\n":
+        qmp.tap({"-": "minus", "\n": "ret"}.get(ch, ch))
+    time.sleep(seconds)
+    qmp.screendump(shot)
+    qmp.tap("esc")
+    return int(con.expect(r"heart-rate: (\d+) values received", 60).group(1))
 
 
 def _signed(td):
@@ -101,8 +130,11 @@ def run(kernel, log, cpu_args):
             stage(con, f"/sandbox/{app}/main.py", _source(app).encode())
         for app, blob in manifests.items():
             stage(con, f"/opt/nxapps/{app}.py.nsmf", blob)
+    sock = os.path.join(tempfile.mkdtemp(prefix="btq"), "qmp.sock")
+    argv += ["-device", "virtio-keyboard-pci", "-qmp", f"unix:{sock},server=on,wait=off"]
     with QemuConsole(argv, f"{log}.app2") as con:
         con.boot(timeout=300)
+        qmp = Qmp(sock)
 
         def want(line, *words, timeout=SLOW):
             out = con.run(line, timeout)
@@ -112,6 +144,7 @@ def run(kernel, log, cpu_args):
         want("user add lab admin Correct-Horse-7!")
         want("user confirm lab Correct-Horse-7! 000000", "user: lab active")
         want("app run reader", "APP OSError 19")  # nobody switched it on
+        want("app run bt-scan", "Bluetooth is off")
         want(f"bt on {BY}", "bt: on (saved)")
         want("bt scan 3", "NX-HRM")
         want("bt connect #1", "connection 0")
@@ -123,5 +156,17 @@ def run(kernel, log, cpu_args):
         want("app run plain", *good)
         want("app run guide", "bpm 6")
         want("app run mute", "APP Denied 13")
+        want("app run step1", "c0:ff:ee:00:00:01", "NX-HRM")
+        want("app run step2", "3 2a00 read", "6 2a37 live", "read, write")
+        want("app run step3", "worn on: chest")
+        want("app run step4", "bpm 6")
+        want("app run site", "bpm 6")
+        want("app run bt-scan", "NX-HRM", "1 with a name")
+        shot = os.path.join(REPO, ".state", "bt-heart-rate.ppm")
+        got = _window(con, qmp, shot, "nx-hrm", 14)
+        assert got >= 3, f"heart-rate received {got} values"
+        assert _window(con, qmp, shot + ".none", "nobody", 10) == 0, "connected to a sensor with another name"
         want("app run reader", *good)
+        want("app run step5", "sent, now: b'Hello from NexusAI OS'")  # last: it changes the record
+        qmp.close()
     print("bt_app: PASS")

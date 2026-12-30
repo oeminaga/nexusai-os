@@ -187,7 +187,7 @@ features = f"""
  ("Standby device", "Two or more devices form a group with one leader, which alone runs the service address, the medical connections and the screen. A standby takes over when the leader stops answering. Vendor boards with two units can add hardware lines for a faster takeover. See the " + L("docs/development/redundancy-group.md", "redundancy guide") + ".", "qemu"),
  ("Two network ports on the Orange Pi 5 Plus", "Both 2.5 Gb ports are used, and one takes over when the other loses its link.", "unv"),
  ("Wi-Fi on the Orange Pi 5 Plus", "Joins home and enterprise networks: WPA3-Personal, Enhanced Open and WPA2/3-Enterprise, with protection against being pushed to weaker security. Joining and data transfer have run on the board; the Enterprise modes are tested on a computer. See the " + L("docs/development/wifi-5-plus.md", "Wi-Fi guide") + " and the " + L("docs/development/wifi-enterprise.md", "enterprise Wi-Fi guide") + ".", "5b"),
- ("Bluetooth Low Energy", "Finds, pairs with and reads Bluetooth sensors, from the console and from Python. Only LE Secure Connections pairing is accepted, an administrator switches the radio on, and a script can never pair. Tested with a simulated radio. See the " + L("docs/development/bluetooth.md", "Bluetooth guide") + ".", "qemu"),
+ ("Bluetooth Low Energy", "Finds, pairs with and reads Bluetooth sensors, from the console and from Python. Only LE Secure Connections pairing is accepted, the site&rsquo;s signed profile or an administrator switches the radio on, and a script can never pair. Finding, connecting and live values have run on the Orange Pi 5 Plus; pairing is tested with a simulated radio. See " + LL("get-started.html#bluetooth", "how to use it from Python") + " and the " + L("docs/development/bluetooth.md", "Bluetooth guide") + ".", "5b"),
  ("Cellular and eSIM", "The groundwork is there: drivers and register maps, with no data path yet.", "scaf"),
  ("Web search", "<code>web-search &lt;words&gt;</code> asks a SearXNG server you choose, and the agent can use it too. One script starts such a server on your own computer. See the " + L("tools/searxng/README.md", "setup guide") + ".", "qemu"),
 ])}
@@ -319,7 +319,7 @@ roadmap = f"""
 <h2>Next: breadth and depth</h2>
 <ul>
 <li><strong>Board verification:</strong> much of the newest work has run only on a host or in QEMU. Each of these needs its board run: speech-to-text, text-to-speech and the microphone; signed loadable drivers and plug and play; the read-only USB drive and MTP export; signed agent packages and approvals; the client access policy from the signed certificate bundle; real-time detection and the live video pane; the redundancy group; device management with its check-in and lock; app recovery; Python <code>asyncio</code> during a model answer.</li>
-<li><strong>Networking:</strong> IPv6; board verification of Bluetooth and enterprise Wi-Fi on the Orange Pi 5 Plus; a cellular data path; egress controls.</li>
+<li><strong>Networking:</strong> IPv6; board verification of Bluetooth pairing and enterprise Wi-Fi on the Orange Pi 5 Plus; a cellular data path; egress controls.</li>
 <li><strong>Storage:</strong> an integrity tag on file data, a board run of the filesystem checker, stronger audit-log durability.</li>
 <li><strong>Medical protocols:</strong> runs against external interoperability suites and real peer devices; DICOM C-MOVE; a board run of the hospital look-ups and the agent&rsquo;s session, and a run against a hospital's test server; 11073 over USB and Bluetooth.</li>
 <li><strong>Device management:</strong> one upload for many devices in the certificate service, and erasing a device remotely.</li>
@@ -439,6 +439,36 @@ NEW_APP = f"""<section id="new-app">
 <p>The device address comes from the extension settings; the defaults point at QEMU on <code>127.0.0.1</code>, port 2222. Templates live in <code>assets/gui_templates/</code>, library reference pages in <code>docs/python_api/</code> and skills in <code>.agents/nexusai/skills/</code>. <a class="more" href="{R}tools/vscode-nexusai/README.md">Read the extension guide</a>.</p>
 </section>"""
 
+BLUETOOTH = f"""<section id="bluetooth">
+<h2>Read a Bluetooth sensor from Python</h2>
+<p>Your app can find Bluetooth Low Energy sensors, read them and receive live values. It is made for devices that speak the standard: a chest strap, a watch that broadcasts its heart rate, or a phone with an app such as LightBlue that acts as a sensor.</p>
+<ol>
+<li><strong>Switch the radio on.</strong> Use an Orange Pi 5 Plus image. The device&rsquo;s signed management profile switches Bluetooth on; on a development board an administrator types this once:
+<pre><code>bt on --by &lt;admin&gt; &lt;password&gt; &lt;code&gt;</code></pre></li>
+<li><strong>Find your sensor.</strong> The example app lists what is nearby, the strongest signal first:
+<pre><code>app run bt-scan</code></pre></li>
+<li><strong>See live values.</strong> Type the sensor&rsquo;s name into the window and press ENTER:
+<pre><code>app run heart-rate</code></pre></li>
+<li><strong>Write your own.</strong> Save this as <code>my-sensor/main.py</code> and put in your sensor&rsquo;s name:
+<pre><code>import bluetooth
+
+NAME = "NX-HRM"
+
+sensor = [d for d in bluetooth.scan(5) if d["name"] == NAME][0]
+with bluetooth.connect(sensor["addr"]) as dev:
+    rate = [c for c in dev.characteristics() if c["uuid"] == "2a37"][0]
+    dev.subscribe(rate["handle"] + 1)        # switch live values on
+    for _ in range(5):
+        note = dev.wait_notification(5)
+        if note and note[0] == rate["handle"]:
+            print("bpm", note[1][1])</code></pre>
+Then send it to the device and run it:
+<pre><code>python3 tools/nxdev.py --host &lt;address&gt; tool push my-sensor my-sensor/ --run</code></pre></li>
+</ol>
+<p>Pairing, where a sensor needs it, is done once at the device; an app cannot pair by itself. The guide goes through each step, writing to a device, and what every error means. <a class="more" href="{R}docs/development/bluetooth-python.md">Read the Python Bluetooth guide</a>, <a href="{R}docs/python_api/bluetooth.md">look up the functions</a> or <a href="{R}examples/nxtools/heart-rate/main.py">open the heart rate app</a>.</p>
+<p class="fine">{tag("5b")} Finding a sensor, connecting and live values have run from Python on the Orange Pi 5 Plus. The example apps, pairing and writing are tested in QEMU with a simulated sensor.</p>
+</section>"""
+
 RATTLE = f"""<section id="rattle">
 <h2>Write an app in Rattle</h2>
 <p>Rattle is Anthropic&rsquo;s new Rust-like language with dependent types, released as a research preview. You can compile a Rattle program on your PC and run it on the device in the same sandbox as Rust apps. This is an experiment, tested under QEMU; if you try it on a board, tell us how it went.</p>
@@ -494,6 +524,7 @@ _NEWS = [
  news("Ready-made images", "Start without building anything. Images for the Orange Pi 5B and 5 Plus come with or without AI models: <code>python3 tools/get_image.py orangepi-5b</code>.", "impl", "images.html", "Choose an image"),
  news("Develop in VS Code", "Build the OS, run it in QEMU and send apps and signed drivers to a device, all from your editor. Install <strong>NexusAI OS Development Tools</strong> from the Marketplace.", "impl", VSX, "Get the extension", "get-started.html#vscode", "How to set it up"),
  news("Real-time AI on live video", "A vision model analyses the live HDMI input of the Orange Pi 5 Plus while the picture keeps playing, and your app draws the findings on top. All on the device. The example uses stand-in models you replace with yours.", "5b", "#live-video", "How it works", R + "examples/nxtools/hdmi-detect-gui", "The example app"),
+ news("Bluetooth sensors in your Python app", "Find a sensor, connect and show its live values with a few lines of Python. Two example apps are ready to run. Works on the Orange Pi 5 Plus.", "5b", "get-started.html#bluetooth", "Try it", R + "docs/development/bluetooth-python.md", "Step-by-step guide"),
  news("Wi-Fi on the Orange Pi 5 Plus", "The board joins WPA2 and WPA3 networks with its own card. Type <code>wifi connect</code>, or set the network when you write the card.", "5b", "get-started.html#orangepi-5-plus-wifi", "Connect to Wi-Fi", R + "docs/development/wifi-5-plus.md", "Wi-Fi guide"),
  news("Apps with checkable proofs", "Write an app in Rattle, Anthropic&rsquo;s new Rust-like language, state what a function must do, and check the proof on your PC. The app runs in the device&rsquo;s sandbox. An experiment.", "qemu", "get-started.html#rattle", "Write your first one", R + "examples/rattleapps/README.md", "The examples"),
  news("Runs on the Orange Pi 5 Plus", "Start NexusAI OS from an SD card and leave the system on the board untouched. The AI models are the same as on the Orange Pi 5B.", "5b", "get-started.html#orangepi-5-plus", "Write the card"),
@@ -501,7 +532,7 @@ _NEWS = [
  news("An agent that recovers from failure", "When a step fails, the agent finds another way, within the limits you set. Before a new step that changes something, it asks for a typed yes.", "qemu", R + "docs/development/agent-harness.md", "Agent harness guide"),
  news("Familiar Python on the device", "<code>math</code>, <code>re</code>, <code>random</code>, <code>collections</code>, <code>hashlib</code> (SHA-256) and <code>base64</code> work under their usual names, so existing scripts move over more easily.", "qemu", R + "docs/python_api/stdlib.md", "Standard modules"),
  news("Handles large images and busy interfaces", "DICOM objects go to disk as they arrive, so only free space limits their size; 2.1 GiB has been tested. Every HL7 message in a burst gets its answer.", "qemu", "medical.html", "What each listener does", R + "docs/medical-protocols.md", "Protocol guide"),
- news("Bluetooth sensors and enterprise Wi-Fi", "Pair and read Bluetooth Low Energy sensors with secure pairing only. The Orange Pi 5 Plus gains WPA2/3-Enterprise sign-in. Tested with a simulated radio and on a computer; board runs are next.", "qemu", R + "docs/development/bluetooth.md", "Bluetooth guide", R + "docs/development/wifi-enterprise.md", "Enterprise Wi-Fi guide"),
+ news("Enterprise Wi-Fi", "The Orange Pi 5 Plus gains WPA2/3-Enterprise sign-in. Tested on a computer; a board run is next.", "impl", R + "docs/development/wifi-enterprise.md", "Enterprise Wi-Fi guide"),
  news("Check and repair storage", "<code>fs check</code> verifies the filesystem, and <code>fs repair</code> corrects it without deleting a file.", "qemu", R + "docs/architecture/efs2-format-v6.md", "EFS2 format reference"),
  news("Start straight into your app", "Choose the app that opens at power-on with <code>startup set &lt;app&gt;</code>, or keep it running with <code>startup keep</code>. Only an administrator can change it.", "qemu", R + "docs/development/mdm.md#an-app-that-must-keep-running", "How it works"),
  news("Connect only to servers you trust", "The device checks a server&rsquo;s full certificate chain before it sends data. Block an unsafe certificate with <code>server-pin revoke-cert</code>, even one you had pinned.", "qemu", R + "docs/security/OUTBOUND_TLS_SERVER_AUTH.md", "How servers are authenticated"),
@@ -910,7 +941,7 @@ index2 = f"""
 {row("Medical protocols", "HL7, DICOM and IEEE 11073 validated against external interoperability suites, as FHIR patient data now is, and a first look-up on a hospital's test server.", "roadmap.html", "See the roadmap")}
 {row("AI runtime", "More NXGraph operators, batched inference and faster reading of very long prompts.", "roadmap.html", "See the roadmap")}
 {row("Vision models", "Compile your own ViT or CNN with NXGraph and share how it runs.", R + "docs/npu/nxgraph.md", "Read the NXGraph specification")}
-{row("Kernel and networking", "Drivers, memory protections, IPv6, a cellular data path, and Bluetooth on a board.", "kernel.html", "Read about the kernel")}
+{row("Kernel and networking", "Drivers, memory protections, IPv6, a cellular data path, and Bluetooth pairing on a board.", "kernel.html", "Read about the kernel")}
 </div>
 </section>
 

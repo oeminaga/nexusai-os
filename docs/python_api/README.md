@@ -150,7 +150,7 @@ Each module file uses the same layout:
 | [display](display.md) | Screen size, mode changes, HDMI output modes (`_display` FFI) |
 | [gl](gl.md) | OpenGL ES 2.0/3.x API (`gles_*` back end via FFI) |
 | [audio](audio.md) | Headphone playback, microphone capture, speech-to-text, the on-device voice and spoken answers |
-| [bluetooth](bluetooth.md) | Bluetooth Low Energy central: scan, connect, read, write, notifications (no board radio yet) |
+| [bluetooth](bluetooth.md) | Bluetooth Low Energy central: scan, connect, read, write, notifications ([step-by-step guide](../development/bluetooth-python.md)) |
 | [voice](voice.md) | Speak, listen, ask and hold a spoken conversation in five calls (easy front of `audio`) |
 | [elevenlabs](elevenlabs.md) | ElevenLabs TTS client stub (data structures + request builders) |
 

@@ -9,6 +9,9 @@ connect, read and notifications have run against one test sensor, unpaired
 (2026-12-30); see
 `docs/development/bluetooth.md`.
 
+New to this? [Use Bluetooth from Python](../development/bluetooth-python.md) goes step
+by step from the first scan to a window with live values.
+
 ## Rules the kernel holds
 
 - Every call raises `OSError(19)` (ENODEV) until Bluetooth is on, and on an

@@ -26,7 +26,8 @@ Rules the kernel holds (a script cannot change them):
 * A script written by the agent gets bluetooth.Denied for every call.
 * LE Secure Connections only; legacy pairing is refused by the device.
 
-Not verified on a board yet.  Not available inside the `tick` of a running
+Step by step, with example apps: docs/development/bluetooth-python.md.
+Pairing is not verified on a board yet.  Not available inside the `tick` of a running
 voice / model call.
 """
 import time

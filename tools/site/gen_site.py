@@ -457,7 +457,7 @@ status = f"""
 <li><strong>Storage:</strong> file encryption protects confidentiality only (file data carries no integrity tag), and the default key is new at every boot.</li>
 <li><strong>Outbound TLS:</strong> server certificates are validated only for hosts the operator configured; there is no built-in CA list and no CRL or OCSP lookup. Not yet tested on a board.</li>
 <li><strong>Medical protocols:</strong> a deliberately narrow surface, apart from FHIR checks with the HL7 validator and parts of Inferno, not validated against external interoperability suites or real peer devices.</li>
-<li><strong>Networking:</strong> IPv4 only; cellular has no data path yet, and Bluetooth and enterprise Wi-Fi have not run on a board.</li>
+<li><strong>Networking:</strong> IPv4 only; cellular has no data path yet, and Bluetooth pairing and enterprise Wi-Fi have not run on a board.</li>
 <li><strong>Release process:</strong> <a href="images.html">ready-to-write images</a> with checksums and signatures are published as a pre-release (v0.1.2). A production release, with its dependency review and SBOM, is still to come.</li>
 </ul>
 </section>
@@ -597,6 +597,8 @@ python3 tools/install_dev_tools.py</code></pre>
 </section>
 
 {NEW_APP}
+
+{BLUETOOTH}
 
 {RATTLE}
 

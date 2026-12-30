@@ -18,6 +18,8 @@ app is the template and how much was written.
 | `hdmi-overlay` | no template, written by hand (no brief files) | Shows the HDMI input live over the whole screen (`camera src=live full=on`) and draws a grid, a moving box and a status line over it with `app.overlay`; ESC closes | none |
 | `hdmi-overlay-gui` | no template, written by hand (no brief files) | The same picture and drawing with the `gui` toolkit: a `gui.LiveView` over the whole screen, `view.overlay` from a timer; ESC closes | none |
 | `hdmi-detect-gui` | no template, written by hand (no brief files) | The live picture over the whole screen with the results of the background detector and segmenter drawn over it (boxes, coarse mask cells, a status strip). Reads only; the operator starts detection first (`camera hdmi`, then `detect on ... source=view run=core`, see the top of its `main.py`). The two models beside it have RANDOM weights: a pipeline rehearsal, never a finding | none |
+| `bt-scan` | no template, written by hand (no brief files) | Lists the Bluetooth sensors nearby, the strongest first. Needs Bluetooth switched on ([guide](../../docs/development/bluetooth-python.md)) | none |
+| `heart-rate` | no template, written by hand (no brief files) | Type the name of a Bluetooth heart rate sensor and see its live value. A display example without alarms; it saves nothing | none |
 | `staff-sign-in` | no template, written by hand (no brief files) | People sign in with their organisation's account (`sso`) before the window opens. Set the address of your sign-in server first; until then the window says why nobody can sign in ([what to set up](../../docs/python_api/sso.md)) | none |
 | `ward-round` | no template, written by hand (no brief files) | Id, family name and birth date, then **Last potassium** (`records.ask`) or **Send readings** (`results.send`, a clinician confirms on the device's own panel). Unsigned here, so each button shows what is still missing; the steps are in [the guide](../../docs/development/app-medical-access.md). Images with `example-apps` carry it; without `medical-remote` / `medical-send` its buttons say "not in this image" | none |
 
@@ -59,7 +61,8 @@ python3 tools/nxdev.py --host <address> pull /sandbox/stock-count/stock.txt stoc
 `make test-app-new` boots the OS in QEMU, pushes every app of the table
 up to `temp-convert`, types into
 the five that take input through the emulated keyboard and compares the
-files they wrote. None of them has been run on a board. `ward-round` is only
+files they wrote. None of them has been run on a board. `bt-scan` and
+`heart-rate` run in `make test-bt` against a simulated sensor. `ward-round` is only
 checked on the computer (`check-app`): it needs a hospital's server.
 
 ## Start your own

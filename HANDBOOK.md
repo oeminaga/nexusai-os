@@ -1928,9 +1928,10 @@ or an Admin types `bt on --by <admin> <password> <code>`.
 
 A pairing without a code encrypts the link but does not prove which device is
 at the other end. Bluetooth values never reach the monitor screens or an
-alarm. Only a simulated radio has been tested, and most images leave
-Bluetooth out. Guide:
-[docs/development/bluetooth.md](docs/development/bluetooth.md).
+alarm. Of the board images only the Orange Pi 5 Plus has Bluetooth; pairing is
+tested with a simulated radio only. `app run bt-scan` and `app run heart-rate`
+are example apps. Guides: [docs/development/bluetooth.md](docs/development/bluetooth.md),
+[docs/development/bluetooth-python.md](docs/development/bluetooth-python.md).
 
 ### 7.10 Redundancy group
 

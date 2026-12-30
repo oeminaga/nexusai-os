@@ -1,0 +1,11 @@
+{
+  "name": "heart-rate",
+  "task": "show the live value of a Bluetooth heart rate sensor found by its name",
+  "template": "",
+  "libraries": [
+    "bluetooth",
+    "ui",
+    "time"
+  ],
+  "skills": []
+}

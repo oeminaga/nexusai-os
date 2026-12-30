@@ -1,0 +1,9 @@
+{
+  "name": "bt-scan",
+  "task": "list the Bluetooth sensors near the device, the strongest first",
+  "template": "",
+  "libraries": [
+    "bluetooth"
+  ],
+  "skills": []
+}

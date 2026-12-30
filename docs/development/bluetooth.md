@@ -23,7 +23,7 @@ scales, cuffs, beacons) and talks GATT to them as a client.
 | Service: switch, bonds, pump, blocking calls | `src/kernel/bt_svc.rs` | QEMU: `make test-bt` |
 | Console verb `bt` | `src/kernel/bt_cli.rs` | QEMU |
 | Python module `bluetooth` | `micropython_port/bluetooth.py`, `src/kernel/bt_ffi.rs` | QEMU |
-| USB host-controller path | `src/drivers/bt_usb.rs` | **not built** |
+| USB host-controller path | `src/drivers/bt_usb.rs`, `src/drivers/usb_xhci_tree.rs` | Orange Pi 5 Plus, 2026-12-30 |
 
 Left out on purpose: Bluetooth Classic (audio, HID, serial port), the
 peripheral role, LE Audio, extended advertising, L2CAP channels other than
@@ -111,7 +111,8 @@ dropped and counted).
 
 ## Python
 
-See `docs/python_api/bluetooth.md`. A script can scan, connect, read, write
+Start with [Use Bluetooth from Python](bluetooth-python.md): step by step, with two
+example apps. All functions: [module reference](../python_api/bluetooth.md). A script can scan, connect, read, write
 and receive notifications while Bluetooth is on; it cannot pair.
 
 ## Build features

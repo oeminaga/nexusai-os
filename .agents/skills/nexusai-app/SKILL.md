@@ -79,9 +79,10 @@ Rules:
 - Text, tables and figures of a PDF file, from a path or an `https://` address:
   `import pdf`, see `docs/python_api/pdf.md`. It has no OCR; tell the user when a
   page is a scan. A table with `ruled` False has guessed columns: say so.
-- Read a Bluetooth sensor: `import bluetooth`, see `docs/python_api/bluetooth.md`.
+- Read a Bluetooth sensor: `import bluetooth`, see `docs/python_api/bluetooth.md`;
+  copy the pattern of `examples/nxtools/heart-rate` (steps: `docs/development/bluetooth-python.md`).
   The site's signed profile or an Admin switches the radio on, and pairing is
-  done at the console, never by the app; a signed app needs `bluetooth` in `--caps`. Not tested with a real radio.
+  done at the console, never by the app; a signed app needs `bluetooth` in `--caps`. Pairing is not tested with a real radio.
 - People sign in to the app with their organisation's account (SSO): `import sso`,
   see `docs/python_api/sso.md`. Never build a password field for such an account.
   SAML works only through a server such as Keycloak. It gives no rights on the
