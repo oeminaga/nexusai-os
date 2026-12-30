@@ -95,3 +95,28 @@ def test_a_lock_is_written_and_shown():
     row = nxmdm.fleet_row({"device": "a", "host": "h"}, nxmdm.parse_report(
         "nxmdm-report 2\ndevice a\nlock off local\ncompliant yes\nend\n"))
     assert row[6] == "unlocked at the device"
+
+
+def test_a_bluetooth_policy(tmp_path, capsys):
+    sensors = ["aa:bb:cc:dd:ee:ff", "c4:11:22:33:44:55 random"]
+    out = tmp_path / "bt.conf"
+    assert nxmdm.main(["new", "--device", "a", "--seq", "1", "--bluetooth", "on", "--bluetooth-level", "high",
+                       "--bluetooth-allow", sensors[0], "--bluetooth-allow", sensors[1], "--out", str(out)]) == 0
+    assert nxmdm.read_profile(out)["bluetooth"] == {"on": True, "level": "high", "sensors": sensors}
+    assert nxmdm.main(["check", str(out)]) == 0
+    assert "bluetooth on, level high, 2 sensor(s)" in capsys.readouterr().out
+    for given, want in ((None, None), ("unmanaged", "unmanaged"),
+                        ({"on": False}, {"on": False, "level": "standard", "sensors": []})):
+        assert nxmdm.parse(nxmdm.render("a", 1, None, [], bluetooth=given))["bluetooth"] == want
+    # Options that would be left out of the file without a word.
+    for more in (["--bluetooth-level", "high"], ["--bluetooth-allow", sensors[0]],
+                 ["--bluetooth", "unmanaged", "--bluetooth-level", "high"]):
+        assert nxmdm.main(["new", "--device", "a", "--seq", "1", *more, "--out", str(out)]) == 1
+
+
+def test_a_report_with_a_bluetooth_policy():
+    report = nxmdm.parse_report("nxmdm-report 2\ndevice a\nbluetooth damaged\ncompliant no\nend\n")
+    row = nxmdm.fleet_row({"device": "a", "host": "h"}, report)
+    assert "bluetooth damaged" in row[-1]
+    report["bluetooth"] = "on high listed 2"
+    assert "bluetooth" not in nxmdm.fleet_row({"device": "a", "host": "h"}, report)[-1]

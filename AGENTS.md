@@ -2148,6 +2148,25 @@ Current release state: **release gate open**. See
     a lock or a profile is active before that; `device *` is refused there.
     UCF `AC-020`, risk `R-048`, hazard `H-21`: accepted by the owner 2026-12-27
     (not board-verified, probability open) - never widen that acceptance.
+    Bluetooth policy (2026-12-29, QEMU-tested, board-untested): `bluetooth`
+    lines in the profile list up to 8 sensors and set a level high | standard |
+    basic (`crates/nxmdm/src/bluetooth.rs` = lines, file text and the ONE
+    decision who may connect / pair / use a link).  Glue `bt_policy.rs`
+    (kernel-only `/etc/agentic/bt/policy.conf`, saved before `mdm.state`, whose
+    format stays as it is so that a rolled-back image still reads the lock).
+    The gate is in `bt_svc.rs` below console AND Python: a new Bluetooth verb or
+    native goes through `may_connect` / `may_pair` / `usable`, never its own
+    rule.  high needs six digits (`nxbt` `Host::pair(need_code)` ends the pairing
+    before a key exists), also for an Admin.  Damaged file = radio off, all
+    refused.  Links in USE before a policy (`keep_links_in_use`, never one the
+    old policy refused) go on until no app is open
+    (`bt_svc::policy_settle` from `mdm_tick`), without a time limit: never cut a
+    sensor under an open app.  Staff never push out a saved pairing, checked
+    again where one is removed (`may_evict`).  A link is proven only while it is
+    encrypted (`Event::EncryptionLost`).  No sensor address in an audit row, event
+    row or report; the console log and the interaction log do hold it.  Update the certificate service before the devices.  UCF `AC-021`,
+    risk `R-049`, hazard `H-22` (provisional, never sign it off).  `make
+    test-bt-policy`; fault verbs `bt-policy-damage`, `bt-sim-io <0..4>`.
     Guide `docs/development/mdm.md`; `make test-mdm|test-mdm-lock` (lab keys, hybrid),
     `make test-mdm-sync` (Docker).
   - Bluetooth Low Energy (2026-12-19, feature `bluetooth`, default-off, in
@@ -2826,8 +2845,12 @@ or link for a host target**, so testing is split into three layers:
                                  # lab-no-mfa + fault-injection build): off at boot, Admin
                                  # switch, agent refusals, scan, connect, GATT listing,
                                  # numeric-comparison pairing typed at the console, protected
-                                 # read, notification, Python module, forget, audit rows; no
+                                 # read, notification, Python module, forget, audit rows; then `app
+                                 # run` of signed / unsigned apps and the documentation example; no
                                  # radio; not in test-qemu-ci (`make test-bt-host` = the crate)
+   make test-bt-policy           # signed Bluetooth policy: levels, staff pairing with a code,
+                                 # refusals at console and in Python, a policy under an open app,
+                                 # restart, damaged file; lab keys, not in test-qemu-ci
    make test-mdm                 # signed management profile (nxmdm 2): picked up by itself,
                                  # command results, refusals (config key, other device, run out,
                                  # no clock, agent), a restart waits for a person or an idle

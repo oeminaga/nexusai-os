@@ -338,6 +338,80 @@ fn refuse_state(say: bool) -> Outcome {
     }
 }
 
+/// The Bluetooth policy of a profile (2026-12-29).
+#[cfg(feature = "bluetooth")]
+mod radio {
+    use nxmdm::bluetooth::{Change, InReport};
+    use nxmdm::Profile;
+
+    use super::{log_audit, AuditResult};
+    use crate::kernel::bt_policy::{self, Undo};
+
+    pub fn store(p: &Profile) -> Result<Option<Undo>, ()> {
+        match &p.bluetooth {
+            Some(change) => bt_policy::store(change, p.seq).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub fn undo(old: Option<Undo>) {
+        if let Some(old) = old {
+            bt_policy::undo(old);
+        }
+    }
+
+    pub fn activate(p: &Profile) {
+        let Some(change) = &p.bluetooth else { return };
+        bt_policy::activate(change, p.seq);
+        let what = match change {
+            Change::Set(p) => alloc::format!(
+                "bluetooth {} {} listed {}",
+                p.level.word(),
+                if p.on { "on" } else { "off" },
+                p.sensors.len()
+            ),
+            Change::Unmanaged => "bluetooth unmanaged".into(),
+        };
+        log_audit(AuditResult::Success, &what);
+    }
+
+    pub fn repair(p: &Profile) -> bool {
+        let done = p
+            .bluetooth
+            .as_ref()
+            .is_some_and(|change| bt_policy::repair(change, p.seq));
+        if done {
+            log_audit(AuditResult::Success, "bluetooth policy repaired");
+        }
+        done
+    }
+
+    pub fn in_report() -> Option<InReport> {
+        bt_policy::in_report()
+    }
+}
+
+/// Without Bluetooth a profile that names it is refused (MD14).
+#[cfg(not(feature = "bluetooth"))]
+mod radio {
+    use nxmdm::bluetooth::InReport;
+    use nxmdm::Profile;
+
+    // The signature of the other one.
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn store(_: &Profile) -> Result<(), ()> {
+        Ok(())
+    }
+    pub fn undo((): ()) {}
+    pub fn activate(_: &Profile) {}
+    pub fn repair(_: &Profile) -> bool {
+        false
+    }
+    pub fn in_report() -> Option<InReport> {
+        None
+    }
+}
+
 fn set_startup(startup: &Startup) {
     let app = match startup {
         Startup::Unchanged => return,
@@ -412,6 +486,7 @@ pub fn check(force: bool) -> Outcome {
         id: device_id(),
         now: clock,
         keeps_state: keeps_state(),
+        has_bluetooth: cfg!(feature = "bluetooth"),
     };
     match old.judge(&profile, &device) {
         Err(r) => return refuse(r),
@@ -424,7 +499,7 @@ pub fn check(force: bool) -> Outcome {
                 return refuse_state(force);
             }
             RAM.lock().refusal = None;
-            if refusal.is_some() {
+            if radio::repair(&profile) || refusal.is_some() {
                 write_report();
             }
             return Outcome::Nothing;
@@ -432,10 +507,17 @@ pub fn check(force: bool) -> Outcome {
         Ok(true) => {}
     }
     let new = old.apply(&profile);
+    // The Bluetooth policy before the state (2026-12-29): after a power cut in
+    // between, the same profile is applied again.
+    let Ok(undo) = radio::store(&profile) else {
+        return refuse_state(force);
+    };
     // State first: if it cannot be recorded, nothing is set and nothing runs.
     if save(&new).is_err() {
+        radio::undo(undo);
         return refuse_state(force);
     }
+    radio::activate(&profile);
     set_startup(&profile.startup);
     RAM.lock().refusal = None;
     let commands = new
@@ -716,6 +798,7 @@ pub fn report_text() -> String {
             refused: refusal,
             startup: startup.as_deref(),
             apps: &installed_apps(),
+            bluetooth: radio::in_report(),
         },
     )
 }

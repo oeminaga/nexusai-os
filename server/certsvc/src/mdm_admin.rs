@@ -13,6 +13,7 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use nxcert_bundle::SigVerify as _;
+use nxmdm::bluetooth::{Change as Radio, InReport, Level};
 use nxmdm::{profile, sync, Action, Lock, Profile, Startup};
 use serde::Serialize;
 use serde_json::json;
@@ -521,15 +522,40 @@ pub async fn upload(
 }
 
 fn details(id: Uuid, board: Uuid, parsed: &Profile, body: &[u8]) -> serde_json::Value {
+    // Every field by name: a new one does not compile until it is dealt with.
+    let Profile {
+        device,
+        seq,
+        expires: _,
+        startup: _,
+        lock,
+        bluetooth,
+        required: _,
+        commands,
+    } = parsed;
     json!({
         "profile_id": id,
         "board_id": board,
-        "device": parsed.device,
-        "seq": parsed.seq,
+        "device": device,
+        "seq": seq,
         "sha256": hex(&Sha256::digest(body)),
-        "lock": parsed.lock.map(|on| if on { "on" } else { "off" }),
-        "commands": parsed.commands.iter().map(|c| c.action.text()).collect::<Vec<_>>(),
+        "lock": lock.map(switch),
+        "bluetooth": bluetooth.as_ref().map(|change| match change {
+            Radio::Set(p) => format!(
+                "{} {} listed {}", switch(p.on), p.level.word(), p.sensors.len()
+            ),
+            Radio::Unmanaged => "unmanaged".to_owned(),
+        }),
+        "commands": commands.iter().map(|c| c.action.text()).collect::<Vec<_>>(),
     })
+}
+
+fn switch(on: bool) -> &'static str {
+    if on {
+        "on"
+    } else {
+        "off"
+    }
 }
 
 async fn device_of(
@@ -802,11 +828,24 @@ pub struct Line {
 }
 
 /// A profile in words, from the parsed file: never its text, which can carry
-/// comments that say something else.
-pub fn in_words(profile: &Profile) -> Vec<Line> {
+/// comments that say something else.  `now`: the Bluetooth level the device
+/// reported last.
+pub fn in_words(profile: &Profile, now: Option<Level>) -> Vec<Line> {
+    // Every field by name: the approver must see all of them, so a new one
+    // does not compile until it has its words here.
+    let Profile {
+        device: _,
+        seq: _,
+        expires: _,
+        startup,
+        lock,
+        bluetooth,
+        required,
+        commands,
+    } = profile;
     let mut lines = Vec::new();
     let mut say = |careful, text: String| lines.push(Line { careful, text });
-    match profile.lock {
+    match lock {
         Some(true) => say(
             true,
             "LOCKS the device's console. If the device has no Admin account, only another \
@@ -816,7 +855,59 @@ pub fn in_words(profile: &Profile) -> Vec<Line> {
         Some(false) => say(false, "Lifts the lock of the device's console".to_owned()),
         None => {}
     }
-    match &profile.startup {
+    match bluetooth {
+        None => {}
+        Some(Radio::Unmanaged) => say(
+            true,
+            "Ends the Bluetooth policy of this device: Bluetooth goes off, and an Admin decides \
+             at the device"
+                .to_owned(),
+        ),
+        Some(Radio::Set(policy)) => {
+            let level = policy.level.word();
+            say(
+                !policy.on,
+                if policy.on {
+                    format!("Switches Bluetooth on, security level {level}")
+                } else {
+                    format!(
+                        "Switches Bluetooth off, security level {level}: sensors are disconnected"
+                    )
+                },
+            );
+            if let Some(before) = now.filter(|now| policy.level < *now) {
+                say(
+                    true,
+                    format!(
+                        "LOWERS the Bluetooth security level from {} to {level}",
+                        before.word()
+                    ),
+                );
+            }
+            if policy.level == Level::Basic {
+                say(
+                    true,
+                    "Level basic: staff may pair the listed sensors without a six-digit check"
+                        .to_owned(),
+                );
+            }
+            for sensor in &policy.sensors {
+                let kind = if sensor.random {
+                    " (random address)"
+                } else {
+                    ""
+                };
+                say(
+                    false,
+                    format!("Staff may pair the sensor {}{kind}", sensor.address_text()),
+                );
+            }
+            if policy.sensors.is_empty() {
+                say(false, "Lists no sensor".to_owned());
+            }
+        }
+    }
+    match startup {
         Startup::Unchanged => {}
         Startup::Off => say(false, "Starts no app after a restart".to_owned()),
         Startup::App(app) => say(false, format!("Starts the app {app} after a restart")),
@@ -825,14 +916,14 @@ pub fn in_words(profile: &Profile) -> Vec<Line> {
             format!("Keeps the app {app} running: it starts again whenever it ends"),
         ),
     }
-    for need in &profile.required {
+    for need in required {
         let exact = need
             .sha256
             .map(|digest| format!(", with the code {}", profile::hex(&digest)))
             .unwrap_or_default();
         say(false, format!("Expects the app {}{exact}", need.name));
     }
-    for command in &profile.commands {
+    for command in commands {
         match &command.action {
             Action::Reboot => say(
                 true,
@@ -884,6 +975,19 @@ impl ReportView {
                 why.word()
             ));
         }
+        notes.extend(report.bluetooth.map(|policy| {
+            match policy {
+                InReport::InForce { on, level, listed } => format!(
+                    "Bluetooth is {}, security level {}, {listed} sensors listed",
+                    switch(on),
+                    level.word()
+                ),
+                InReport::Damaged => {
+                    "The Bluetooth policy on the device cannot be read; nothing uses the radio"
+                        .to_owned()
+                }
+            }
+        }));
         notes.extend(
             report
                 .missing
@@ -1046,6 +1150,31 @@ impl ProfileView {
     }
 }
 
+/// The Bluetooth level in the board's last report, if that names one.
+async fn reported_level(
+    pool: &PgPool,
+    scope: TenantScope,
+    board: Uuid,
+) -> Result<Option<Level>, sqlx::Error> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT b.device_id, r.body FROM mdm_boards b \
+         LEFT JOIN mdm_reports r ON r.tenant_id = b.tenant_id AND r.board_id = b.board_id \
+         WHERE b.tenant_id = $1 AND b.board_id = $2",
+    )
+    .bind(scope.tenant_id())
+    .bind(board)
+    .fetch_optional(pool)
+    .await?;
+    let Some((device, Some(text))) = row else {
+        return Ok(None);
+    };
+    let report = nxmdm::report::parse(&text).filter(|r| device.as_deref() == Some(&*r.device));
+    Ok(match report.and_then(|r| r.bluetooth) {
+        Some(InReport::InForce { level, .. }) => Some(level),
+        _ => None,
+    })
+}
+
 /// The newest profiles of a board, highest `seq` first.
 pub async fn profiles(
     pool: &PgPool,
@@ -1068,6 +1197,7 @@ pub async fn profiles(
     .bind(board)
     .fetch_all(pool)
     .await?;
+    let now = reported_level(pool, scope, board).await?;
     rows.iter()
         .map(|row| {
             let body: Vec<u8> = row.get("body");
@@ -1078,7 +1208,7 @@ pub async fn profiles(
                 status: row.get("status"),
                 expires: nxmdm::time::format_minutes(parsed.expires),
                 run_out: parsed.expires <= now_minutes(),
-                lines: in_words(&parsed),
+                lines: in_words(&parsed, now),
                 sha256: hex(&Sha256::digest(&body)),
                 uploaded_by: row.get("uploaded_by"),
                 uploader: row.get("uploader"),
@@ -1131,12 +1261,99 @@ mod tests {
 
     #[test]
     fn the_approver_sees_what_the_device_would_do() {
-        let lines = in_words(&profile::parse(PROFILE).unwrap());
+        let lines = in_words(&profile::parse(PROFILE).unwrap(), None);
         let careful: Vec<_> = lines.iter().filter(|l| l.careful).collect();
         assert_eq!(careful.len(), 2, "{lines:?}");
         assert!(careful[0].text.starts_with("LOCKS"));
         assert!(careful[1].text.starts_with("RESTARTS"));
         assert!(lines.iter().all(|line| !line.text.contains("harmless")));
+    }
+
+    fn bluetooth(lines: &str, now: Option<Level>) -> Vec<(bool, String)> {
+        let text = PROFILE.split("startup").next().unwrap().to_owned() + lines + "end\n";
+        in_words(&profile::parse(&text).unwrap(), now)
+            .into_iter()
+            .map(|line| (line.careful, line.text))
+            .collect()
+    }
+
+    #[test]
+    fn bluetooth_is_read_in_plain_words() {
+        let line = |careful, text: &str| (careful, text.to_owned());
+        assert_eq!(
+            bluetooth(
+                "bluetooth on\nbluetooth level high\nbluetooth allow aa:bb:cc:dd:ee:ff\n\
+                 bluetooth allow c4:11:22:33:44:55 random\n",
+                Some(Level::High)
+            ),
+            [
+                line(false, "Switches Bluetooth on, security level high"),
+                line(false, "Staff may pair the sensor aa:bb:cc:dd:ee:ff"),
+                line(
+                    false,
+                    "Staff may pair the sensor c4:11:22:33:44:55 (random address)"
+                ),
+            ]
+        );
+        assert_eq!(
+            bluetooth("bluetooth off\n", Some(Level::High)),
+            [
+                line(
+                    true,
+                    "Switches Bluetooth off, security level standard: sensors are disconnected"
+                ),
+                line(
+                    true,
+                    "LOWERS the Bluetooth security level from high to standard"
+                ),
+                line(false, "Lists no sensor"),
+            ]
+        );
+        let basic = line(
+            true,
+            "Level basic: staff may pair the listed sensors without a six-digit check",
+        );
+        for now in [None, Some(Level::Basic)] {
+            let lines = bluetooth("bluetooth on\nbluetooth level basic\n", now);
+            assert_eq!(lines[1], basic);
+            assert!(lines.iter().all(|(_, text)| !text.contains("LOWERS")));
+        }
+        assert_eq!(
+            bluetooth("bluetooth unmanaged\n", Some(Level::High)),
+            [line(
+                true,
+                "Ends the Bluetooth policy of this device: Bluetooth goes off, and an Admin \
+                 decides at the device"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_report_shows_the_bluetooth_policy() {
+        let text = |line: &str| {
+            format!(
+                "nxmdm-report 2\ndevice ward3-bed2\nos 1.0\nprofile-seq 5\n\
+                 last-command 0\nlock off\n{line}startup none\ncompliant yes\nend\n"
+            )
+        };
+        let view = |line: &str| {
+            ReportView::read(&text(line), String::new(), Some("ward3-bed2")).expect(line)
+        };
+        assert!(view("").notes.is_empty());
+        assert_eq!(
+            view("bluetooth on high listed 2\n").notes,
+            ["Bluetooth is on, security level high, 2 sensors listed"]
+        );
+        assert_eq!(
+            view("bluetooth damaged\n").notes,
+            ["The Bluetooth policy on the device cannot be read; nothing uses the radio"]
+        );
+        let history = |line: &str| crate::mdm::outcome(&nxmdm::report::parse(&text(line)).unwrap());
+        assert_eq!(history(""), "seq 5; lock off; compliant yes");
+        assert_eq!(
+            history("bluetooth on high listed 2\n"),
+            "seq 5; lock off; compliant yes; bluetooth on high listed 2"
+        );
     }
 
     #[test]

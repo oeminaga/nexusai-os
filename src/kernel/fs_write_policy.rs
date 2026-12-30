@@ -276,7 +276,8 @@ pub const KERNEL_ONLY_WRITE_DIRS: &[&str] = &[
     // Local playbooks (2026-12-17): written only by `agent playbook save`.
     "/etc/agentic/playbooks",
     // Bluetooth switch and bonds (2026-12-19): written only by `bt on|off`
-    // (Admin) and by a pairing the Admin started.
+    // (Admin) and by a pairing the Admin started; since 2026-12-29 also the
+    // signed policy, written only from a management profile.
     "/etc/agentic/bt",
     // SMART settings (2026-12-23): `medstream smart load` checked the
     // signature and an Admin sign-in before it wrote the file here, and the

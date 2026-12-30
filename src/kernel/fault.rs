@@ -863,6 +863,19 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::mdm_svc::fault_damage(trim(rest) == b"both");
             uart.write_line("fault: management state damaged and read again");
         }
+        #[cfg(feature = "bt-sim")]
+        b"bt-sim-io" => {
+            let n = core::str::from_utf8(trim(rest)).ok();
+            let n = n.and_then(|t| t.parse().ok()).unwrap_or(u8::MAX);
+            crate::kernel::bt_svc::SIM_IO.store(n, Ordering::Relaxed);
+            uart.write_line("fault: simulated sensor changed; counts when Bluetooth starts");
+        }
+        // The signed Bluetooth policy (2026-12-29, `make test-bt-policy`).
+        #[cfg(feature = "bluetooth")]
+        b"bt-policy-damage" => {
+            crate::kernel::bt_policy::fault_damage();
+            uart.write_line("fault: Bluetooth policy damaged; restart to see it");
+        }
         // Both quiet times of the unattended restart (2026-12-25, `make test-mdm`).
         b"mdm-quiet-seconds" => {
             let n = core::str::from_utf8(trim(rest))

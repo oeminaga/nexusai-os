@@ -34,6 +34,7 @@ end
 | `startup app <name>` / `startup off` | The app `app run <name>` starts at boot. Leave the line out to leave the setting alone. |
 | `startup keep <name>` | The same, and it is started again whenever it ends. See [An app that must keep running](#an-app-that-must-keep-running). |
 | `lock on` / `lock off` | Lock the device's own console, or lift the lock. See [Lock](#lock). Leave the line out to leave the lock as it is. Not in a profile for every device. |
+| `bluetooth on` / `off` / `unmanaged`, `bluetooth level ...`, `bluetooth allow ...` | Which Bluetooth sensors the device may use. See [Bluetooth](#bluetooth). Leave all of them out to leave the policy as it is. Not in a profile for every device. |
 | `require app <name>` | The report lists the app as `missing` when it is not installed (up to 16). With `sha256 <digest>` it also says `different` when the installed code is not that code. The device does not install it. |
 | `command <id> reboot` | Restart. See [Restart](#restart). |
 | `command <id> run-app <name>` | Run an installed app once, at the idle console prompt. It never closes a running app. If this profile gives the app a digest and the installed code is another, it is not run (`failed`). |
@@ -166,6 +167,80 @@ mdm reset <seq> <last-command> --by <user> <password> <code>
 Give the `seq` and the highest command id that were sent to this device: older
 profiles and commands are then refused as before. `mdm reset` is refused while
 the state can be read.
+
+## Bluetooth
+
+Without these lines a device needs an Admin for every pairing. With them the
+site names its sensors once, and staff pair those without an Admin. QEMU-tested
+with a simulated sensor, board-untested.
+
+```
+bluetooth on
+bluetooth level high
+bluetooth allow aa:bb:cc:dd:ee:ff
+bluetooth allow c4:11:22:33:44:55 random
+```
+
+| Line | Meaning |
+| --- | --- |
+| `bluetooth on` / `off` | The radio. Required with any other `bluetooth` line. |
+| `bluetooth level high\|standard\|basic` | How strict. `standard` when left out. |
+| `bluetooth allow <address> [random]` | A listed sensor, up to 8, in lower case. `random` = a fixed random address. |
+| `bluetooth unmanaged` | Ends the policy, alone. The radio goes off and an Admin decides again. |
+
+| | `high` | `standard` | `basic` |
+| --- | --- | --- | --- |
+| Pair a listed sensor, with a six-digit code | Staff | Staff | Staff |
+| Pair a listed sensor, without a code | Refused | Admin | Staff |
+| Pair an unlisted sensor | Refused, also for an Admin | Admin | Admin |
+| Connect to an unlisted sensor | Refused | Allowed | Allowed |
+| Read, write, notifications without a pairing | Refused | Allowed | Allowed |
+| `bt on` at the device | Refused | Admin | Admin |
+| `bt off` at the device | Admin | Admin | Admin |
+
+"Staff" is whoever is at the device's own console, without a sign-in. The agent,
+scripts and SSH never pair. `bt forget` always needs an Admin, and so does a
+pairing when 8 are saved already.
+
+- The lines are one block: a profile with any of them replaces all of them.
+- The policy stays until a newer profile replaces it, also after the profile has
+  run out. If an Admin switches the radio at the device, that stays until a newer
+  profile arrives.
+- **A sensor in use is not cut off.** While an app is open, a link that could be
+  used before the policy goes on, also after `bluetooth off`; new links and scans follow the
+  policy at once. There is no time limit: with an app that never ends, such a link
+  lives until the device restarts. To enforce at once, add `command <id> reboot`.
+- `lock on` closes the console for `bt` too. Pair first, then lock.
+- When the saved policy cannot be read, the radio stays off and the report says
+  `bluetooth damaged`. The device repairs it from the delivered profile if that is
+  still there and carries `bluetooth` lines; otherwise send a new one that does.
+
+Know these limits before you rely on it:
+
+- **An address can be faked.** The list says which sensor is meant; the six-digit
+  code shows that it is the one in your hand. `basic` allows pairing without that
+  proof.
+- **Staff are not identified** when they pair a listed sensor. The audit row says
+  "by policy", not a name.
+- **Simple sensors without display or keypad** cannot be used at `high`, and need
+  an Admin at `standard`.
+- **Sensors that change their address** cannot be listed. They need an Admin at
+  `standard` and `basic`, and do not work at `high`.
+- **Whoever holds the management key** controls Bluetooth on every device.
+
+Introduce it in this order:
+
+1. Update the certificate service. An older one refuses a report with the new line.
+2. Update the devices. An older image refuses the whole profile (MD03).
+3. Then publish profiles with `bluetooth` lines.
+
+A device rolled back to an older image does not enforce the policy.
+
+```
+python3 tools/nxmdm.py new --device ward3-bed2 --seq 6 --days 30 \
+  --bluetooth on --bluetooth-level high --bluetooth-allow aa:bb:cc:dd:ee:ff \
+  --out profile.conf
+```
 
 ## The signing key
 
@@ -302,7 +377,9 @@ approved but not on the device yet is shown as waiting, not as done.
 | Withdraw | Any admin | The device's page |
 
 An approval by a second person is always needed; no setting turns it off. The
-approver reads the profile in plain words. A lock and a restart are marked.
+approver reads the profile in plain words, every listed sensor address included.
+A lock, a restart, Bluetooth level `basic`, the end of a Bluetooth policy and a
+lower level than the device last reported are marked.
 Comments in the file are not shown, because they could say something else.
 
 The service refuses at once what the device would refuse: a file that breaks a
@@ -360,6 +437,7 @@ profile-expires 2027-01-24T12:00Z
 last-command 2
 startup door-alert
 lock off
+bluetooth on high listed 2
 command 1 done run-app door-alert
 command 2 needs-person reboot
 app door-alert python 5b1f...
@@ -379,10 +457,14 @@ end
 | `expired` | Given up: the profile ran out or was replaced |
 | `unknown` | The device lost power during it. It is not repeated |
 
+`bluetooth <on|off> <level> listed <n>` is there only on a device with a
+Bluetooth policy, without the addresses. `on` means that the radio runs.
+
 The device saves `started` before a command runs, so no command runs twice.
 
-`compliant no` means a required app is missing or different, or the last
-profile was refused (`profile-refused MDxx <word>`). The report holds
+`compliant no` means a required app is missing or different, the Bluetooth
+policy cannot be read, or the last profile was refused (`profile-refused MDxx
+<word>`). The report holds
 identifiers only: no patient data, no file contents.
 
 ## Refusals
@@ -394,14 +476,15 @@ identifiers only: no patient data, no file contents.
 | MD03 | Unknown line or command verb |
 | MD04 | A value is malformed (name, number, digest, time) |
 | MD05 | Structure: a line missing, twice or out of order, command ids not rising |
-| MD06 | Too many commands or required apps, or over 4096 bytes |
+| MD06 | Too many commands, required apps or listed sensors, or over 4096 bytes |
 | MD07 | Meant for another device |
 | MD08 | `seq` lower than the applied one |
 | MD09 | The device's own state file cannot be read or written |
 | MD10 | Signature missing, wrong, by another key, or with an older counter |
 | MD11 | Run out (`expired`), or the device's clock is not set (`clock-not-set`) |
-| MD12 | Commands or a lock line in a profile for every device |
-| MD13 | Commands or a lock line for an image that forgets its state at every restart |
+| MD12 | Commands, a lock line or `bluetooth` lines in a profile for every device |
+| MD13 | Commands, a lock line or `bluetooth` lines for an image that forgets its state at every restart |
+| MD14 | `bluetooth` lines for an image without Bluetooth |
 
 A refused profile changes nothing and is audited. A device whose clock is not
 set looks at the same profile again as soon as it has a time.
@@ -429,7 +512,7 @@ Applying, refusing, unlocking and each command write an audit row (`mdm`).
   at every boot by default, so a delivered profile, the applied `seq` and the
   startup app it set are gone after a restart, and an older profile would
   then be accepted again until it runs out. Such an image takes no profile
-  with commands or a lock line (MD13). Managed devices need the provisioned key
+  with commands, a lock line or `bluetooth` lines (MD13). Managed devices need the provisioned key
   (`NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac`).
 - **A clock.** Without a set time no profile is applied and no command starts.
   Somebody who can set the clock back can bring an expired profile back to

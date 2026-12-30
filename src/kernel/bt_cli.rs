@@ -12,6 +12,8 @@
 //!    `--by <user> <password> <code>`; audited `bluetooth/switch` and
 //!    `bluetooth/bond`.  `confirm` and `passkey` answer the pairing that
 //!    Admin started: local console, never agent origin.
+//!  * A signed policy (`bt_policy`, 2026-12-29) can let anybody at the local
+//!    console `pair` a sensor it lists, and can refuse an Admin.
 //!  * Everything else that uses the radio is refused for agent origin.
 //!    An agent may read `status`, `devices` and `bonds`.
 //!  * Values read from a device and notifications are printed with
@@ -25,11 +27,12 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
 
 use nxbt::{Addr, Uuid};
+use nxmdm::bluetooth::{Level, No};
 
 use crate::drivers::uart::Uart;
+use crate::kernel::bt_policy::{self, InForce};
 use crate::kernel::bt_svc::{self as svc, addr_text, BtError, Pairing, Phase};
 
 const USAGE: &[&str] = &[
@@ -37,14 +40,11 @@ const USAGE: &[&str] = &[
     "  bt status | devices | bonds",
     "  bt on|off --by <admin> <password> <code>",
     "  bt scan [seconds] | connect <address|#n> | disconnect <c>",
-    "  bt pair <c> --by <admin> <password> <code> | confirm <c> yes|no | passkey <c> <digits>",
+    "  bt pair <c> [--by <admin> <password> <code>] | confirm <c> yes|no | passkey <c> <digits>",
     "  bt forget <address> --by <admin> <password> <code>",
     "  bt services <c> | chars <c> [start end] | descs <c> <start> <end>",
     "  bt read <c> <handle> | write <c> <handle> <hex> | subscribe <c> <handle> [off] | notes [c]",
 ];
-
-/// The Admin who started the pairing now waiting for an answer.
-static PAIR_USER: AtomicU32 = AtomicU32::new(u32::MAX);
 
 pub(crate) fn uuid_text(u: &Uuid) -> String {
     match u {
@@ -120,8 +120,10 @@ pub(crate) fn parse_addr(s: &str) -> Option<Addr> {
     if parts.next().is_some() {
         return None;
     }
-    // A device heard in the last scan keeps the address type it used.
-    let d = Addr::from_display(0, b);
+    // A device heard in the last scan keeps the address type it used; one
+    // nobody heard has the type the signed policy lists it with.
+    let listed = bt_policy::policy().and_then(|p| p.sensors.into_iter().find(|s| s.address == b));
+    let d = Addr::from_display(listed.is_some_and(|s| s.random).into(), b);
     Some(
         svc::seen()
             .iter()
@@ -151,6 +153,9 @@ fn num<T: TryFrom<u64>>(s: Option<&&str>) -> Option<T> {
 }
 
 fn fail(uart: &mut Uart, e: BtError) {
+    if let Some(word) = e.policy_word() {
+        svc::audit_denied("bluetooth/policy", word);
+    }
     uart.write_line(&alloc::format!("bt: {}", e.text()));
 }
 
@@ -175,10 +180,34 @@ fn show_value(uart: &mut Uart, head: &str, data: &[u8]) {
     uart.write_echo(line.as_bytes());
 }
 
+/// The policy in force, also while the radio is off.  No address.
+fn policy_line(uart: &mut Uart) {
+    let text = bt_policy::ask(|p| {
+        match p {
+        InForce::None => None,
+        InForce::Damaged => Some(String::from(
+            "bt: the signed policy cannot be read, nothing uses the radio (`mdm apply`, or a new profile with bluetooth lines)",
+        )),
+        InForce::Policy(s) => Some(alloc::format!(
+            "bt: policy {} (profile {}), {} sensors listed",
+            s.policy.level.word(),
+            s.seq,
+            s.policy.sensors.len()
+        )),
+    }
+    });
+    if let Some(text) = text {
+        uart.write_line(&text);
+    }
+}
+
 fn status(uart: &mut Uart) {
+    policy_line(uart);
     let Some(st) = svc::status() else {
         uart.write_line(if svc::enabled() {
             "bt: busy, try again"
+        } else if svc::may_switch_on().is_err() {
+            "bt: off (only a signed profile switches it on)"
         } else {
             "bt: off (an Admin switches it on with `bt on --by ...`)"
         });
@@ -329,7 +358,7 @@ fn pairing_result(uart: &mut Uart, conn: u8, r: Result<Pairing, BtError>) {
         )),
         Ok(Pairing::Show(d)) => {
             uart.write_line(&alloc::format!("bt: type {d:06} on the other device"));
-            let r = svc::pair_continue(conn, PAIR_USER.load(Ordering::Relaxed));
+            let r = svc::pair_continue(conn);
             pairing_result(uart, conn, r);
         }
         Ok(Pairing::Ask) => uart.write_line(&alloc::format!(
@@ -337,6 +366,11 @@ fn pairing_result(uart: &mut Uart, conn: u8, r: Result<Pairing, BtError>) {
         )),
         Ok(Pairing::Failed(reason)) => {
             use nxbt::smp_reason as r;
+            if reason == r::CODE_REQUIRED {
+                let high = bt_policy::policy().is_some_and(|p| p.level == Level::High);
+                let no = if high { No::NeedsCode } else { No::NeedsAdmin };
+                return fail(uart, BtError::Policy(no));
+            }
             let why = match reason {
                 r::AUTH_REQUIREMENTS => "the device only offers legacy pairing, which this system refuses",
                 r::ENCRYPTION_KEY_SIZE => "the device offers a short key, which this system refuses",
@@ -347,6 +381,8 @@ fn pairing_result(uart: &mut Uart, conn: u8, r: Result<Pairing, BtError>) {
                 r::NO_ENTROPY => "the random number generator is not ready",
                 r::IDENTITY_NOT_PROVEN => "the device named an identity its address does not prove",
                 r::ALREADY_BONDED => "a pairing is already saved for this device; the link was closed. If the device was reset, `bt forget` it first",
+                r::NOT_ALLOWED => "the signed policy does not allow this pairing",
+                r::NO_ROOM => "no room for another pairing; an Admin has to `bt forget` one",
                 _ => "refused",
             };
             uart.write_line(&alloc::format!("bt: pairing failed: {why} (0x{reason:02x})"));
@@ -432,6 +468,11 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
     }
     match verb {
         "on" | "off" => {
+            if verb == "on" {
+                if let Err(e) = svc::may_switch_on() {
+                    return fail(uart, e);
+                }
+            }
             let Some(id) = admin(uart, local_console, by, "bluetooth/switch") else {
                 return;
             };
@@ -478,10 +519,16 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
             let Some(c) = conn() else {
                 return uart.write_line("bt: usage bt pair <c> --by <admin> <password> <code>");
             };
-            let Some(id) = admin(uart, local_console, by, "bluetooth/bond") else {
-                return;
+            // Without a sign-in only a signed policy can allow it.
+            let managed = !bt_policy::ask(|p| matches!(p, InForce::None));
+            let id = if by.is_none() && managed {
+                None
+            } else {
+                match admin(uart, local_console, by, "bluetooth/bond") {
+                    Some(id) => Some(id),
+                    None => return,
+                }
             };
-            PAIR_USER.store(id, Ordering::Relaxed);
             uart.write_line("bt: pairing ...");
             pairing_result(uart, c, svc::pair(c, id));
         }
@@ -490,16 +537,15 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
                 uart.write_line("bt: denied: answer on the device's own console");
                 return;
             }
-            let id = PAIR_USER.load(Ordering::Relaxed);
             let (Some(c), Some(arg)) = (conn(), toks.get(2)) else {
                 return uart
                     .write_line("bt: usage bt confirm <c> yes|no | bt passkey <c> <digits>");
             };
             let r = match (verb, *arg) {
-                ("confirm", "yes") => svc::pair_answer(c, true, None, id),
-                ("confirm", "no") => svc::pair_answer(c, false, None, id),
+                ("confirm", "yes") => svc::pair_answer(c, true, None),
+                ("confirm", "no") => svc::pair_answer(c, false, None),
                 ("passkey", d) if d.len() == 6 => match d.parse::<u32>() {
-                    Ok(d) => svc::pair_answer(c, true, Some(d), id),
+                    Ok(d) => svc::pair_answer(c, true, Some(d)),
                     Err(_) => Err(BtError::BadArgument),
                 },
                 _ => Err(BtError::BadArgument),

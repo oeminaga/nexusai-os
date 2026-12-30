@@ -140,6 +140,10 @@ pub fn outcome(report: &Report) -> String {
     if let Some(refused) = report.refused {
         let _ = write!(out, "; refused {} {}", refused.code(), refused.word());
     }
+    // Only from a device with a policy: the others show no change.
+    if let Some(policy) = &report.bluetooth {
+        let _ = write!(out, "; bluetooth {}", policy.text());
+    }
     for entry in &report.commands {
         let _ = write!(
             out,

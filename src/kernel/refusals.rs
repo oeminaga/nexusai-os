@@ -113,6 +113,7 @@ counted! {
     "ffi_hw_bus",
     "ffi_hw_bus/tier",
     "ffi_bluetooth",
+    "ffi_bluetooth/policy",
     "speech/python",
     // Models and images.
     "onnx_run_model",

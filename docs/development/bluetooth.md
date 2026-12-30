@@ -17,6 +17,7 @@ scales, cuffs, beacons) and talks GATT to them as a client.
 | Simulated controller + one peripheral ("NX-HRM") | `crates/nxbt/src/sim.rs` (feature `sim`) | used by both test layers |
 | Realtek patch container and download sequence | `crates/nxbt/src/rtl.rs` | host, incl. the real `rtl8852bu_fw.bin` with `RTL_BT_FW=<file>` |
 | USB transport framing (class E0/01/01, event / ACL reassembly) | `crates/nxbt/src/usb.rs` | host |
+| Signed policy: which sensors, how strict | `crates/nxmdm/src/bluetooth.rs`, `src/kernel/bt_policy.rs` | host, QEMU: `make test-bt-policy` |
 | Service: switch, bonds, pump, blocking calls | `src/kernel/bt_svc.rs` | QEMU: `make test-bt` |
 | Console verb `bt` | `src/kernel/bt_cli.rs` | QEMU |
 | Python module `bluetooth` | `micropython_port/bluetooth.py`, `src/kernel/bt_ffi.rs` | QEMU |
@@ -45,6 +46,16 @@ ATT and SMP, a GATT server.
   | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); never the agent, never a remote session |
   | `bt on`, `bt off`, `bt pair`, `bt forget` | Admin sign-in at the local console; never the agent, never a script |
   | `bt confirm`, `bt passkey` | the local console; never the agent |
+
+- **A signed policy changes that table.** A management profile can list the
+  site's sensors and set a level (`high`, `standard`, `basic`). Staff then pair
+  a listed sensor with `bt pair <c>`, without a sign-in; at `high` nothing else
+  can be used at all, also not by an Admin. `bt status` shows the policy, and a
+  refusal says `refused by policy` with the reason. Levels, limits and how to
+  introduce it: [mdm.md](mdm.md#bluetooth). A device without a policy works as
+  described here.
+- **A link that loses its encryption** no longer counts as paired, a repeated
+  pairing that fails included.
 
 - A new pairing is always the operator's act. A peripheral that asks for
   security without a saved pairing only causes a console notice. A saved

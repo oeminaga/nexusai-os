@@ -67,6 +67,18 @@ Host and QEMU evidence only; nothing here ran on a board.
 - Ternary (-1/0/+1) models, BitNet b1.58 2B4T first; CPU only, model slot 6 of
   the Orange Pi 5 Plus full image. See docs/architecture/llm-runtime.md.
 
+### Added — signed Bluetooth policy (2026-12-29)
+Host and QEMU evidence with a simulated sensor; no board has a working radio yet.
+- A management profile can list a site's Bluetooth sensors and set a level
+  (`high`, `standard`, `basic`). Staff pair a listed sensor without an Admin; at
+  `high` nothing else can be used. A device without such a profile works as
+  before. Guide: docs/development/mdm.md, section Bluetooth.
+- Upgrade order: certificate service first (an older one refuses the new report
+  line), then the devices (an older image refuses the whole profile), then the
+  profiles. A device rolled back to an older image does not enforce the policy.
+- A Bluetooth link that loses its encryption, also by a failed repeated pairing,
+  no longer counts as paired.
+
 ### Added and changed — 2026-12-24 to 2026-12-28
 Summary, not a per-change record. Host and QEMU evidence unless a line says
 otherwise.

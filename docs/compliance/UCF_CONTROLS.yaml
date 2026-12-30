@@ -3053,6 +3053,63 @@ controls:
     target_quarter: 2027-Q1
     effort_pd: 5
     notes: "The control, R-048 and H-21 were accepted by Okyaz Eminaga (owner) on 2026-12-27. Remaining: board run; site guidance on keeping the management key."
+- id: AC-021
+  title: A signed policy decides which Bluetooth sensors a device may use
+  family: Access Control
+  type: preventive
+  owner: security-engineering
+  description: |
+    Since 2026-12-29 a management profile (AC-020) can carry a Bluetooth policy: up to 8
+    sensor addresses and one of three levels. Rules:
+    (1) high: only listed sensors, only paired with a six-digit code, also for an Admin.
+    standard: staff pair a listed sensor with a code, everything else needs an Admin.
+    basic: staff pair a listed sensor also without a code;
+    (2) one decision for console and scripts, below both. The agent, scripts and remote
+    sessions never pair. Removing a saved pairing always needs an Admin, and staff cannot
+    push one out;
+    (3) where a code is required, a pairing without one ends before a key exists. A link
+    that loses its encryption no longer counts as paired;
+    (4) a policy that cannot be read switches the radio off and refuses every use;
+    (5) a link made before the policy goes on while an app is open, so that a sensor in
+    use is not cut off, and ends when the app ends;
+    (6) the second person who approves the profile reads every address, with a weak or
+    lowered level marked;
+    (7) audit rows for each policy, pairing and refusal, and one line in the report,
+    without sensor addresses.
+    Without a policy an Admin decides on every pairing, as before.
+  frameworks:
+    soc2: [CC6.1, CC6.6, CC8.1]
+    iso_27001: [A.5.15, A.8.9, A.8.32]
+    hipaa: ["164.308(a)(4)", "164.312(a)(1)", "164.312(e)(1)"]
+    iec_81001_5_1: ["5.4.1"]
+    nist_csf: [PR.AC-3, PR.AC-4]
+  implementation: |
+    crates/nxmdm/src/bluetooth.rs (lines and decision), crates/nxbt (pairing with a
+    required code), src/kernel/bt_policy.rs, src/kernel/bt_svc.rs, src/kernel/mdm_svc.rs,
+    server/certsvc/src/mdm_admin.rs, tools/nxmdm.py.
+  test_procedure: |
+    1. Host: `cargo test -p nxmdm`, tests/python/test_nxmdm.py, `make test-bt-host`,
+       `make test-certsvc`.
+    2. QEMU with a simulated sensor: `make test-bt-policy`, `make test-bt`.
+    Not covered: a real radio or sensor, two links at once.
+  evidence_artifact:
+    - "crates/nxmdm/tests/rules.rs"
+    - "crates/nxbt/tests/stack.rs"
+    - "tools/qemu_harness/scenarios/bt_policy.py"
+    - "docs/development/mdm.md"
+    - "docs/superpowers/specs/2026-12-29-signed-bluetooth-policy-design.md"
+  frequency: per-release
+  automation_status: semi
+  customer_inheritable: false
+  current_state:
+    status: partial
+    notes: "Built 2026-12-29; host and QEMU tests with a simulated controller only, no board has a working radio yet. Known limits: an address can be faked, only the six-digit code shows which sensor it is, and basic does without it; staff are not identified when they pair; a link made before a policy has no time limit while an app stays open; a device rolled back to an older image does not enforce the policy."
+    references: ["docs/development/mdm.md", "docs/development/bluetooth.md"]
+  remediation:
+    sub_project: SP-4
+    target_quarter: 2027-Q1
+    effort_pd: 5
+    notes: "Radio test on a board, then this policy with a real sensor; decision of the owner on R-049 and H-22."
 - id: CR-010
   title: Client revocation propagation from certsvc to the board listeners
   family: Cryptography

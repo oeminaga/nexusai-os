@@ -249,6 +249,10 @@ pub enum Event<'a> {
         conn: u8,
         authenticated: bool,
     },
+    /// The link is no longer encrypted; an earlier `Encrypted` does not hold.
+    EncryptionLost {
+        conn: u8,
+    },
     /// A stored bond was refused by the peer (key missing): the caller
     /// decides whether to forget it; the stack never pairs again by itself.
     BondRefused {

@@ -1081,3 +1081,25 @@ risks:
   target_date: 2027-Q1
   status: open
   notes: "2026-12-26: recorded with device management. 2026-12-27: accepted by Okyaz Eminaga (owner); stays open until the board run. The hospital holds the signing key; the certificate service holds public keys only."
+
+- id: R-049
+  title: A device uses the wrong Bluetooth sensor, or loses the right one through a policy
+  asset: Origin and availability of sensor readings used by apps
+  threat: readings of another person's or a faked sensor are taken for the patient's; a policy ends the use of a sensor somebody relies on
+  vulnerability: a Bluetooth address can be faked and only a six-digit code shows which sensor is in the hand; level basic pairs without a code; staff are not identified when they pair a listed sensor; a link made before a policy has no time limit while an app stays open
+  threat_actor: a person within radio range; a person who has the management key; none (human error)
+  attack_pattern: imitation of a listed sensor; wrong address or level in a signed profile
+  likelihood: 2
+  impact: 4
+  inherent: 8
+  current_controls: ["controls of AC-021, checked on the host and with a simulated controller in QEMU only: at high only listed sensors paired with a code can be used, at standard everything else needs an Admin", "LE Secure Connections with full-length keys only; a saved pairing is never replaced by a new one", "a second person approves the profile in the service and sees every address and a weak or lowered level", "a link in use goes on until the app ends", "a Bluetooth reading has no path to the vitals screens or an alarm"]
+  current_control_effectiveness: 0.5
+  residual: 4
+  patient_safety: true
+  treatment: mitigate
+  treatment_action: "Built 2026-12-29; tested on the host and in QEMU, never with a real radio. The residual score is an estimate, not a measurement, and is not accepted. Remaining: a board run with a real sensor, site guidance on the level, the owner's decision."
+  controls_planned: ["AC-021"]
+  owner: security-engineering
+  target_date: 2027-Q1
+  status: open
+  notes: "2026-12-29: recorded with the signed Bluetooth policy. Not covered by the owner's acceptance of R-048."

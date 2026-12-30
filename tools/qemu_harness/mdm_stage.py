@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Write the guest files `make test-mdm`, `make test-mdm-lock` and `make
-test-mdm-sync` stage onto their disks: an app, and signed management profiles under /var/mdmtest/, each
+test-mdm-sync` and `make test-bt-policy` stage onto their disks: an app, and signed management profiles under /var/mdmtest/, each
 signed for the device path /var/nxmdm/incoming/profile.conf, plus ones the
 device must refuse.
 
-    mdm_stage.py <root-dir> <key-dir> [lock|sync]
+    mdm_stage.py <root-dir> <key-dir> [lock|sync|bt]
 
 `sync`: the profiles go to <key-dir>/profiles, for the service instead of the disk
 
@@ -76,6 +76,29 @@ def sync_profiles() -> dict[str, str]:
     }
 
 
+def bt_profiles() -> dict[str, str]:
+    """For `make test-bt-policy`, in the order they are delivered."""
+    this, other = "c0:ff:ee:00:00:01", "c0:ff:ee:00:00:02"
+    policies = {
+        "high": {"on": True, "level": "high", "sensors": [this]},
+        "other": {"on": True, "level": "high", "sensors": [other]},
+        "again": {"on": True, "level": "high", "sensors": [this]},
+        "dark": {"on": False, "level": "high", "sensors": [this]},
+        "light": {"on": True, "level": "high", "sensors": [this]},
+        "standard": {"on": True, "level": "standard", "sensors": [this]},
+        "strict": {"on": True, "level": "high", "sensors": [this]},
+        "stricter": {"on": True, "level": "high", "sensors": [this]},
+        "released": "unmanaged",
+        "retaken": {"on": True, "level": "high", "sensors": [this]},
+        "basic": {"on": True, "level": "basic", "sensors": [this]},
+        "unmanaged": "unmanaged",
+        "late": {"on": True, "level": "high", "sensors": [this]},
+        "later": {"on": True, "level": "high", "sensors": [other]},
+    }
+    return {name: nxmdm.render(BED, seq, None, [], bluetooth=policy)
+            for seq, (name, policy) in enumerate(policies.items(), 5)}
+
+
 # The signature counter is its own replay floor on the device (signed_conf),
 # apart from the profile's `seq`: it rises in the order the scenario delivers
 # the files, so each refusal is the profile check's own and not the signature
@@ -97,10 +120,12 @@ def main(root_text: str, key_text: str, part: str = "") -> None:
         texts = lock_profiles()
     elif part == "sync":
         texts, out = sync_profiles(), keys / "profiles"
+    elif part == "bt":
+        texts = bt_profiles()
     else:
         texts = profiles(hashlib.sha256(py_app.text(str(app))).hexdigest())
     out.mkdir(parents=True, exist_ok=True)
-    for name, text in texts.items():
+    for place, (name, text) in enumerate(texts.items(), 5):
         if name != "wipe":
             nxmdm.parse(text)
         path = out / f"{name}.conf"
@@ -115,7 +140,7 @@ def main(root_text: str, key_text: str, part: str = "") -> None:
             [sys.executable, str(REPO / "tools" / "sign_config.py"), "sign",
              "--key", str(keys / f"{key}.pem"), "--mldsa-key", str(keys / f"{key}-pq.pem"),
              "--file", str(path), "--device-path", nxmdm.DEVICE_PATH, "--role", role,
-             "--counter", str(COUNTERS[name])],
+             "--counter", str(place if part == "bt" else COUNTERS[name])],
             check=True, stdout=subprocess.DEVNULL)
     if part:
         return

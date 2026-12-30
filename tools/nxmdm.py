@@ -4,6 +4,8 @@
 
     nxmdm.py new   --device ID|'*' --seq N [--days 30] [--startup APP|keep:APP|off]
                    [--lock on|off] [--require APP[=SHA256] ...]
+                   [--bluetooth on|off|unmanaged] [--bluetooth-level high|standard|basic]
+                   [--bluetooth-allow 'ADDRESS[ random]' ...]
                    [--command '<id> reboot|run-app APP' ...] --out FILE
     nxmdm.py check FILE
     nxmdm.py sign  FILE --key KEY.pem [--mldsa-key PQ.pem] [--allow-classical]
@@ -38,11 +40,13 @@ DEVICE_PATH = "/var/nxmdm/incoming/profile.conf"
 REPORT_PATH = "/var/nxmdm/report.txt"
 MAX_COMMANDS, MAX_REQUIRED, MAX_BYTES, NAME_MAX = 8, 16, 4096, 24
 DEFAULT_DAYS, MAX_DAYS = 30, 365
+MAX_SENSORS, LEVELS = 8, ("high", "standard", "basic")
 TIME_FORM = "%Y-%m-%dT%H:%MZ"
 SPACE = " \t\n\x0c\r"
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z\Z")
 NAME = re.compile(r"[a-z0-9_-]{1,%d}\Z" % NAME_MAX)
+ADDRESS = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}\Z")
 NUMBER = re.compile(r"[0-9]{1,19}\Z")
 
 
@@ -56,7 +60,7 @@ class Refusal(Exception):
         "MD04": "a value is not a valid name, number, digest or time",
         "MD05": "a required line is missing, repeated or out of order",
         "MD06": "too many commands or required apps, or the file is too large",
-        "MD12": "a profile for every device (`*`) may not carry commands or a lock line",
+        "MD12": "a profile for every device (`*`) may not carry commands, a lock line or a bluetooth line",
     }
 
     def __init__(self, code: str) -> None:
@@ -74,6 +78,14 @@ def _name(text: str) -> str:
     if not NAME.match(text):
         raise Refusal("MD04")
     return text
+
+
+def _sensor(words: list[str]) -> str:
+    """`ADDRESS` or `ADDRESS random`; a random address that changes cannot be listed."""
+    random = words[1:] == ["random"]
+    if not ADDRESS.match(words[0]) or (random and int(words[0][:2], 16) < 0xC0):
+        raise Refusal("MD04")
+    return " ".join(words)
 
 
 def _time(text: str) -> datetime.datetime:
@@ -102,6 +114,9 @@ def parse(text: str) -> dict:
     if not lines or lines[0] != "nxmdm 2":
         raise Refusal("MD01")
     device = seq = expires = startup = lock = None
+    radio = level = None
+    unmanaged = False
+    sensors: list[str] = []
     required: dict[str, str | None] = {}
     commands: list[tuple[int, str, str | None]] = []
     ended_at = None
@@ -139,6 +154,26 @@ def parse(text: str) -> dict:
             if lock is not None:
                 raise Refusal("MD05")
             lock = rest[0]
+        elif key == "bluetooth" and rest in (["on"], ["off"]):
+            if radio is not None:
+                raise Refusal("MD05")
+            radio = rest == ["on"]
+        elif key == "bluetooth" and rest == ["unmanaged"]:
+            if unmanaged:
+                raise Refusal("MD05")
+            unmanaged = True
+        elif key == "bluetooth" and len(rest) == 2 and rest[0] == "level" and rest[1] in LEVELS:
+            if level is not None:
+                raise Refusal("MD05")
+            level = rest[1]
+        elif key == "bluetooth" and rest[:1] == ["allow"] and (
+                len(rest) == 2 or (len(rest) == 3 and rest[2] == "random")):
+            sensor = _sensor(rest[1:])
+            if sensor in sensors:
+                raise Refusal("MD05")
+            if len(sensors) >= MAX_SENSORS:
+                raise Refusal("MD06")
+            sensors.append(sensor)
         elif key == "require" and rest[:1] == ["app"] and (
                 len(rest) == 2 or (len(rest) == 4 and rest[2] == "sha256")):
             app = _name(rest[1])
@@ -170,16 +205,25 @@ def parse(text: str) -> dict:
         raise Refusal("MD02")
     if device is None or seq is None or expires is None:
         raise Refusal("MD05")
-    if device == "*" and (commands or lock):
+    bluetooth: dict | str | None = None
+    if unmanaged:
+        if radio is not None or level or sensors:
+            raise Refusal("MD05")
+        bluetooth = "unmanaged"
+    elif radio is not None:
+        bluetooth = {"on": radio, "level": level or "standard", "sensors": sensors}
+    elif level or sensors:
+        raise Refusal("MD05")
+    if device == "*" and (commands or lock or bluetooth):
         raise Refusal("MD12")
     return {"device": device, "seq": seq, "expires": expires, "startup": startup, "lock": lock,
-            "required": required, "commands": commands}
+            "bluetooth": bluetooth, "required": required, "commands": commands}
 
 
 def render(device: str, seq: int, startup: str | None, required: list[str],
            commands: list[str] | None = None, *, days: int = DEFAULT_DAYS,
-           lock: str | None = None) -> str:
-    """`required` entries are `APP` or `APP=SHA256`."""
+           lock: str | None = None, bluetooth: dict | str | None = None) -> str:
+    """`required` entries are `APP` or `APP=SHA256`; `bluetooth` is what `parse` returns."""
     if not 1 <= days <= MAX_DAYS:
         raise ValueError(f"--days must be 1 to {MAX_DAYS}")
     end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)
@@ -190,6 +234,12 @@ def render(device: str, seq: int, startup: str | None, required: list[str],
                      f"startup {'keep' if keep else 'app'} {startup.removeprefix('keep:')}")
     if lock:
         lines.append(f"lock {lock}")
+    if bluetooth == "unmanaged":
+        lines.append("bluetooth unmanaged")
+    elif bluetooth:
+        lines += [f"bluetooth {'on' if bluetooth['on'] else 'off'}",
+                  f"bluetooth level {bluetooth.get('level') or 'standard'}"]
+        lines += [f"bluetooth allow {sensor}" for sensor in bluetooth.get("sensors") or []]
     for need in required:
         app, _, digest = need.partition("=")
         lines.append(f"require app {app}" + (f" sha256 {digest}" if "=" in need else ""))
@@ -256,6 +306,8 @@ def fleet_row(device: dict, report: dict | None, error: str = "") -> list[str]:
     notes += [f"command {ident} {status}" for ident, status, _ in report["commands"] if status != "done"]
     if report.get("lock", "off") != "off":
         notes.append("locked" if report["lock"] == "on" else "unlocked at the device")
+    if report.get("bluetooth") == "damaged":
+        notes.append("bluetooth damaged")
     if "profile-refused" in report:
         notes.append(f"refused {report['profile-refused']}")
     return [device["device"], device["host"], report.get("os", "-"), report.get("profile-seq", "-"),
@@ -327,6 +379,11 @@ def main(argv: list[str] | None = None) -> int:
                      help="keep:APP starts the app again whenever it ends")
     new.add_argument("--days", type=int, default=DEFAULT_DAYS, help=f"runs out after this many days (1 to {MAX_DAYS})")
     new.add_argument("--lock", choices=("on", "off"), help="close or open the device's own console")
+    new.add_argument("--bluetooth", choices=("on", "off", "unmanaged"),
+                     help="switch the radio and set a policy; unmanaged ends the policy")
+    new.add_argument("--bluetooth-level", choices=LEVELS, help="standard when left out")
+    new.add_argument("--bluetooth-allow", action="append", default=[], metavar="'ADDRESS[ random]'",
+                     help=f"a sensor staff may pair without an Admin (up to {MAX_SENSORS})")
     new.add_argument("--require", action="append", default=[], metavar="APP[=SHA256]",
                      help="SHA256: `py_app.py digest` of a Python app, of the file for a Wasm app")
     new.add_argument("--command", action="append", default=[],
@@ -353,16 +410,26 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "new":
+            bluetooth = args.bluetooth
+            if bluetooth in ("on", "off"):
+                bluetooth = {"on": bluetooth == "on", "level": args.bluetooth_level, "sensors": args.bluetooth_allow}
+            elif args.bluetooth_level or args.bluetooth_allow:
+                raise ValueError("--bluetooth-level and --bluetooth-allow need --bluetooth on or off")
             text = render(args.device, args.seq, args.startup, args.require, args.command, days=args.days,
-                          lock=args.lock)
+                          lock=args.lock, bluetooth=bluetooth)
             parse(text)
             pathlib.Path(args.out).write_text(text)
             print(f"nxmdm: wrote {args.out}")
         elif args.cmd == "check":
             doc = read_profile(args.file)
+            radio = doc["bluetooth"] or "unchanged"
+            if isinstance(radio, dict):
+                radio = (f"{'on' if radio['on'] else 'off'}, level {radio['level']}, "
+                         f"{len(radio['sensors'])} sensor(s)")
             print(f"nxmdm: ok - device {doc['device']} seq {doc['seq']} "
                   f"expires {doc['expires'].strftime(TIME_FORM)} "
                   f"startup {doc['startup'] or 'unchanged'} lock {doc['lock'] or 'unchanged'} "
+                  f"bluetooth {radio} "
                   f"{len(doc['required'])} required app(s) {len(doc['commands'])} command(s)")
         elif args.cmd == "sign":
             doc = read_profile(args.file)
@@ -387,6 +454,8 @@ def main(argv: list[str] | None = None) -> int:
             doc = parse_report(pathlib.Path(args.file).read_text())
             print(f"device {doc.get('device')}  os {doc.get('os')}  profile-seq {doc.get('profile-seq')}  "
                   f"lock {doc.get('lock')}  compliant {doc.get('compliant')}")
+            if "bluetooth" in doc:
+                print(f"  bluetooth {doc['bluetooth']}")
             for key in ("missing", "different"):
                 for name in doc[key]:
                     print(f"  {key} app {name}")

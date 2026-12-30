@@ -5322,6 +5322,21 @@ test-mdm-lock: ## QEMU: lock by a management profile - only status, reboot and u
 	@NEXUSAI_MDM_TEST_DISK=$(MDM_TEST_DISK) \
 		$(PYTHON) tools/qemu_harness/run_scenario.py mdm_lock --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/mdm-lock-serial.log
 
+.PHONY: test-bt-policy
+test-bt-policy: ## QEMU: signed Bluetooth policy of a management profile, simulated controller - levels high / standard / basic for staff, Admin, Python and agent, a sensor with and without a display, radio switched off under an open app, three boots, damaged policy, unmanaged; lab keys, no radio; not in test-qemu-ci
+	# 2026-12-29.  Scenario: tools/qemu_harness/scenarios/bt_policy.py.  Never
+	# a shipped image.
+	$(mdm_test_keys)
+	@$(PYTHON) tools/qemu_harness/mdm_stage.py $(MDM_TEST_ROOT) $(MDM_TEST_DIR) bt
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	$(MDM_TEST_ENV) \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	NEXUSAI_BT_SIM_IO=1 \
+	$(MAKE) build DEV_FEATURE=bt-sim,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	$(mdm_test_disk)
+	@NEXUSAI_MDM_TEST_DISK=$(MDM_TEST_DISK) \
+		$(PYTHON) tools/qemu_harness/run_scenario.py bt_policy --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-policy-serial.log
+
 .PHONY: test-mdm-sync
 test-mdm-sync: ## LOCAL (Docker): the management check-in vs the real certsvc dev stack - profile fetched and applied, report stored, a profile changed at the service refused by the device, a lock under an open app, lifted after a restart, a deactivated board; not in CI
 	# 2026-12-26.  Scenario: tools/qemu_harness/scenarios/mdm_sync.py.  The
@@ -5401,14 +5416,15 @@ test-lab-no-mfa: ## QEMU: lab-only lab-no-mfa build — boot warning, admin conf
 	@$(PYTHON) tools/qemu_harness/run_scenario.py lab_no_mfa --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/lab-no-mfa-serial.log
 
 .PHONY: test-bt
-test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - off at boot, Admin switch, agent refusals, scan, connect, GATT listing, numeric-comparison pairing typed at the console, protected read, notification, forget, audit rows; no radio; not in test-qemu-ci
+test-bt: ## QEMU: Bluetooth LE (`bt` verb) against the simulated controller - off at boot, Admin switch, agent refusals, scan, connect, GATT listing, numeric-comparison pairing typed at the console, protected read, notification, forget, audit rows; then apps (`app run`) that read the sensor, with and without the right; no radio; not in test-qemu-ci
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
 	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
 	NEXUSAI_BT_SIM_IO=1 \
-	$(MAKE) build DEV_FEATURE=bt-sim,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	$(MAKE) build DEV_FEATURE=bt-sim,wasm-apps,lab-no-mfa,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py bt --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
+	@$(PYTHON) tools/qemu_harness/run_scenario.py bt_app --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/bt-serial.log
 
 .PHONY: test-medical-remote
 test-medical-remote: ## QEMU: read-only access to a hospital's FHIR (SMART Backend Services) and HL7 (patient query) servers - host servers with ECDSA / RSA certificates, sign-in proof verified on the host, pins, refusals, paging, a signed app with the right search and who may not (prompt, unsigned, other right, agent, approval removed), two boots, damaged settings and keys; then agent look-ups in a clinician's session with scripted model replies; runs in the CI job `qemu`

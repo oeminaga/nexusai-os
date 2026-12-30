@@ -54,3 +54,4 @@ Generated for ISO 27001 §6.1.3.e and ISO/IEC 27005 risk-treatment evidence.
 | `R-046` The agent's plan check is wrong and the operator relies on it | mitigate | LOG-008 | security-engineering | 2027-Q1 | open |
 | `R-047` An app or the agent sends results nobody checked, or of another person, or misleads with an answer from the records | mitigate | AC-019 | security-engineering | 2027-Q1 | open |
 | `R-048` A management profile restarts or locks a device somebody depends on, or is signed by the wrong person | mitigate | AC-020 | security-engineering | 2027-Q1 | open |
+| `R-049` A device uses the wrong Bluetooth sensor, or loses the right one through a policy | mitigate | AC-021 | security-engineering | 2027-Q1 | open |

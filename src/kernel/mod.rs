@@ -372,6 +372,8 @@ pub mod bt_cli;
 #[cfg(feature = "micropython")]
 pub mod bt_ffi;
 #[cfg(feature = "bluetooth")]
+pub mod bt_policy;
+#[cfg(feature = "bluetooth")]
 pub mod bt_svc;
 pub mod startup_conf;
 // How the OS treats a vendor's app, and the state it keeps (2026-12-25).

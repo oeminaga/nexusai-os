@@ -115,6 +115,8 @@ pub struct Device<'a> {
     pub now: Option<u64>,
     /// The state file is still there after a restart.
     pub keeps_state: bool,
+    /// This image can enforce a Bluetooth policy.
+    pub has_bluetooth: bool,
 }
 
 /// What the caller does next.
@@ -148,7 +150,14 @@ impl State {
         }
         // Before the clock: the answer does not depend on it, and on such an
         // image a restart command would run again after every restart.
-        if !device.keeps_state && (!profile.commands.is_empty() || profile.lock.is_some()) {
+        if !device.has_bluetooth && profile.bluetooth.is_some() {
+            return Err(Refusal::NoBluetooth);
+        }
+        if !device.keeps_state
+            && (!profile.commands.is_empty()
+                || profile.lock.is_some()
+                || profile.bluetooth.is_some())
+        {
             return Err(Refusal::Forgets);
         }
         match device.now {

@@ -153,6 +153,8 @@ fn p256_sample_data_and_bad_point() {
 
 #[derive(Default)]
 struct Rec {
+    /// Security Manager messages the host sent.
+    smp: Vec<Vec<u8>>,
     to_ctl: Vec<(Pkt, Vec<u8>)>,
     log: Vec<String>,
     bonds: Vec<Bond>,
@@ -168,6 +170,10 @@ struct Rec {
 
 impl Io for Rec {
     fn send(&mut self, kind: Pkt, data: &[u8]) {
+        // ACL header, L2CAP length, channel 6 = Security Manager.
+        if kind == Pkt::Acl && data.get(6..8) == Some(&[6, 0]) {
+            self.smp.push(data[8..].to_vec());
+        }
         self.to_ctl.push((kind, data.to_vec()));
     }
     fn event(&mut self, ev: Event<'_>) {
@@ -202,6 +208,7 @@ impl Io for Rec {
             }
             Event::PairingFailed { reason, .. } => format!("pairing-failed {reason:02x}"),
             Event::Encrypted { authenticated, .. } => format!("encrypted auth={authenticated}"),
+            Event::EncryptionLost { .. } => "encryption-lost".into(),
             Event::BondRefused { status, .. } => format!("bond-refused {status:02x}"),
             Event::SecurityRequest { .. } => "security-request".into(),
             Event::Gatt { ev, .. } => match ev {
@@ -256,6 +263,8 @@ struct Bench {
     hc: Ref,
     sc: Ref,
     now: u64,
+    /// The controller answers "start encryption" with a failure.
+    refuse_encryption: bool,
 }
 
 impl Bench {
@@ -270,6 +279,7 @@ impl Bench {
             hc: Ref(7),
             sc: Ref(1234567),
             now: 1000,
+            refuse_encryption: false,
         };
         b.host.start(&mut Env {
             io: &mut b.rec,
@@ -300,6 +310,15 @@ impl Bench {
             let out: Vec<_> = self.rec.to_ctl.drain(..).collect();
             let mut moved = !out.is_empty();
             for (k, d) in out {
+                if self.refuse_encryption && k == Pkt::Cmd && d[..2] == [0x19, 0x20] {
+                    let status = [0x0F, 4, 0, 1, 0x19, 0x20];
+                    let refused = [0x08, 4, 6, d[3], d[4], 0];
+                    for ev in [status, refused] {
+                        let (h, mut e) = self.env();
+                        h.on_packet(Pkt::Evt, &ev, &mut e);
+                    }
+                    continue;
+                }
                 self.sim.from_host(k, &d, &mut self.sc);
             }
             self.sim.tick(self.now, &mut self.sc);
@@ -424,7 +443,7 @@ fn pair(io: IoCap, cfg: Cfg) -> Bench {
     b.connect();
     b.take();
     let (h, mut e) = b.env();
-    h.pair(0, &mut e).unwrap();
+    h.pair(0, false, &mut e).unwrap();
     b.run();
     b
 }
@@ -465,6 +484,32 @@ fn numeric_comparison_yes_and_no() {
     h.pair_confirm(0, true, &mut e).unwrap();
     b.run();
     assert_eq!(b.take(), ["encrypted auth=true", "paired auth=true"]);
+
+    // The controller says the link is no longer encrypted: whoever goes by
+    // the events has to hear it.
+    let handle = b.host.conn(0).unwrap().handle.to_le_bytes();
+    let off = [0x08, 4, 0, handle[0], handle[1], 0];
+    let (h, mut e) = b.env();
+    h.on_packet(Pkt::Evt, &off, &mut e);
+    assert_eq!(b.take(), ["encryption-lost"]);
+    assert!(!b.host.conn(0).unwrap().encrypted);
+
+    // Paired again on a link that is encrypted, and the encryption fails.
+    let mut b = pair(IoCap::KeyboardDisplay, cfg);
+    let (h, mut e) = b.env();
+    h.pair_confirm(0, true, &mut e).unwrap();
+    b.run();
+    let (h, mut e) = b.env();
+    h.pair(0, false, &mut e).unwrap();
+    b.run();
+    b.take();
+    b.refuse_encryption = true;
+    let (h, mut e) = b.env();
+    h.pair_confirm(0, true, &mut e).unwrap();
+    b.run();
+    assert!(b.take().contains(&"encryption-lost".into()));
+    assert!(!b.host.conn(0).unwrap().encrypted);
+    assert!(!b.host.conn(0).unwrap().authenticated);
 
     let mut b = pair(IoCap::KeyboardDisplay, cfg);
     b.take();
@@ -553,7 +598,7 @@ fn bond_reused_on_reconnect_with_a_private_address_and_refused_when_forgotten() 
     let mut b = Bench::new(IoCap::KeyboardDisplay, cfg);
     b.connect();
     let (h, mut e) = b.env();
-    h.pair(0, &mut e).unwrap();
+    h.pair(0, false, &mut e).unwrap();
     b.run();
     let (h, mut e) = b.env();
     h.pair_confirm(0, true, &mut e).unwrap();
@@ -659,4 +704,44 @@ fn garbage_from_the_controller_never_panics() {
             b.run();
         }
     }
+}
+
+/// A pairing that must show six digits, with a peer of this capability.
+fn pair_with_code(io: u8) -> Bench {
+    let mut b = Bench::new(IoCap::KeyboardDisplay, Cfg { io, ..Cfg::new() });
+    b.connect();
+    b.take();
+    let (h, mut e) = b.env();
+    h.pair(0, true, &mut e).unwrap();
+    b.run();
+    b
+}
+
+#[test]
+fn a_required_code_ends_just_works_before_a_key() {
+    let mut b = pair_with_code(3);
+    let reason = nxbt::smp_reason::CODE_REQUIRED;
+    let log = b.take();
+    assert_eq!(log, [format!("pairing-failed {reason:02x}")]);
+    assert!(b.rec.last_bond.is_none());
+    let sent: Vec<u8> = b.rec.smp.iter().map(|m| m[0]).collect();
+    assert_eq!(sent, [0x01, 0x05], "request, failed, and no public key");
+    assert_eq!(b.rec.smp[1], [0x05, 0x03]);
+    assert!(!b.host.conn(0).unwrap().encrypted);
+
+    // The link is usable for a pairing that may go without.
+    let (h, mut e) = b.env();
+    h.pair(0, false, &mut e).unwrap();
+    b.run();
+    assert_eq!(b.take(), ["encrypted auth=false", "paired auth=false"]);
+}
+
+#[test]
+fn a_required_code_lets_a_peer_with_a_display_pair() {
+    let mut b = pair_with_code(1);
+    let (h, mut e) = b.env();
+    h.pair_confirm(0, true, &mut e).unwrap();
+    b.run();
+    assert!(b.rec.last_bond.unwrap().authenticated);
+    assert!(b.host.conn(0).unwrap().authenticated);
 }

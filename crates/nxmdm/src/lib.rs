@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+pub mod bluetooth;
 pub mod idle;
 pub mod lock;
 pub mod profile;

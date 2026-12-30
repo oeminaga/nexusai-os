@@ -64876,6 +64876,14 @@ fn mdm_tick(uart: &mut drivers::uart::Uart, state: &mut CliState, asked: bool) -
         }
     }
     let said = mdm_run(kernel::mdm_svc::check(false), uart, state, false);
+    // What a new Bluetooth policy ends, it ends with no app open (2026-12-29).
+    #[cfg(feature = "bluetooth")]
+    if !kernel::python::background_app_active()
+        && !kernel::python::foreground_gui_session_active()
+        && !kernel::python::interpreter_busy()
+    {
+        kernel::bt_svc::policy_settle();
+    }
     let foreground = asked || mdm_foreground(state);
     let next = kernel::mdm_svc::step(|| kernel::mdm_svc::in_use(Some(foreground)));
     mdm_run(next, uart, state, false) || said

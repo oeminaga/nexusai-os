@@ -109,6 +109,7 @@ The following hazards are relevant to NexusAI OS as defined in `IEC62304_SOFTWAR
 | H-19 | Measurement sent to an EHR reaches the wrong record or is wrongly believed sent (PROVISIONAL 2026-12-23) | A result released with `medical send` is filed under the wrong patient, filed twice, carries a wrong time or unit, or did not arrive although staff believe it did | Treatment based on another patient's or a wrong value; a needed value missing | R-045 |
 | H-20 | An app or the agent files results nobody checked, or misleads with an answer from the records (PROVISIONAL 2026-12-24) | An approved app or the agent sends values of another person without a clinician looking, or an answer about the wrong patient or an incomplete one is relied on | Treatment based on another patient's or an unchecked value | R-047 |
 | H-21 | A management profile restarts or locks a device somebody depends on (accepted by the owner 2026-12-27, not board-verified) | A device restarts while a patient depends on it, or its console is locked when somebody has to use it | Monitoring interrupted, or treatment delayed | R-048 |
+| H-22 | An app uses readings of the wrong Bluetooth sensor, or a policy ends the use of the right one (PROVISIONAL 2026-12-29) | A sensor of another person or a faked one is paired or used, or a sensor stops being usable after a new profile | Decision based on another person's readings, or readings missing | R-049 |
 ---
 
 ## 5. Per-hazard records
@@ -499,6 +500,21 @@ Added 2026-12-10 with real-time detection M1 (`detect`, `src/kernel/det_svc.rs`,
 - **Residual limits:** the device cannot know that a patient depends on it; a device without an Admin account or a set clock can only be unlocked by a profile; a profile pushed over SSH has no second person; a locked device with neither keyboard nor serial line has to be switched off and on to start a closed app again.
 - **Open:** probability and residual evaluation, verification of the controls on a board, site guidance on when to lock or restart, the signatures of §7.
 
+### 5.16 H-22 — Bluetooth sensors under a signed policy (PROVISIONAL, 2026-12-29)
+
+**PROVISIONAL - PROPOSED BY THE AUTHOR, AN AI ASSISTANT. NOT SIGNED OFF, NOT ACCEPTED.** Added with `docs/superpowers/specs/2026-12-29-signed-bluetooth-policy-design.md`. Tested on the host and in QEMU with a simulated controller and sensor. No board has a working radio yet. The acceptance of H-21 does not cover this.
+
+- **Hazardous situations:** (1) staff pair a sensor worn by another person, or one that imitates a listed address; (2) a new profile makes a sensor unusable that somebody relies on; (3) a sensor goes on being used that the site has just excluded.
+- **Severity (provisional):** **4 Critical** (worst credible: a decision based on another person's readings). Probability is not evaluated.
+- **Risk-control measures (AC-021, with AC-020):**
+  1. At `high` only listed sensors that were paired with a six-digit code can be used, also by an Admin; at `standard` everything else needs an Admin.
+  2. An independent second person approves the profile and reads every address; `basic` and a lowered level are marked.
+  3. A sensor in use is not cut off: its link goes on until the app ends.
+  4. A policy that cannot be read refuses every use and shows in the report.
+  5. Bluetooth readings have no path to the vitals screens or an alarm; they reach apps only.
+- **Residual limits:** the device cannot know who wears a sensor; an address can be faked, and `basic` pairs without proof; staff are not identified; with an app that never ends, an excluded sensor stays usable until a restart.
+- **Open:** probability and residual evaluation, a board run with a real sensor, site guidance on the level, sign-off.
+
 ---
 
 ## 6. Risk-control implementation matrix
@@ -522,6 +538,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 | H-19 Sending measurements to an EHR | PROVISIONAL (§5.13): AC-018, host and QEMU tests in test mode only, not verified | Clinician training to check patient and values; code-table review; sign-off (all open) |
 | H-20 Medical access for apps and the agent | PROVISIONAL (§5.14): AC-019, AC-016, AC-018, SBX-001; host and QEMU tests in test mode only, not verified | Site decides who may approve and which apps; training to read the panel; labeling for unattended sends; sign-off (all open) |
 | H-21 Device management: restart and lock | Accepted by the owner 2026-12-27 (§5.15): AC-020; host and QEMU tests only, not verified on a board | Site rule on when a device may be locked or restarted; keeping of the management key (both open) |
+| H-22 Bluetooth sensors under a signed policy | PROVISIONAL (§5.16): AC-021, AC-020; host and QEMU tests with a simulated sensor only, not verified | Site chooses the level and lists the sensors; staff compare the six digits; sign-off (all open) |
 
 (UCF control IDs marked **(planned)** are tracked as gap items in `UCF_CONTROLS.yaml` and in the SP-2/SP-3 readiness program.)
 
@@ -529,7 +546,7 @@ This matrix maps each hazard to the UCF controls that implement the risk-control
 
 ## 7. Residual-risk acceptance
 
-After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12), H-19 (§5.13) and H-20 (§5.14), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18, H-19 and H-20 are AI-drafted and unreviewed). **H-21 (§5.15) has no zone, because its probability is not evaluated; Okyaz Eminaga (owner) accepted its residual risk on 2026-12-27 as described there.**
+After application of all controls in §5–§6, every residual risk in this file falls in the **A** (Acceptable) zone of the matrix in §3, **except H-16 (§5.10), H-17 (§5.11), H-18 (§5.12), H-19 (§5.13), H-20 (§5.14) and H-22 (§5.16), whose residual risks are NOT accepted** pending the items listed there (H-17, H-18, H-19, H-20 and H-22 are AI-drafted and unreviewed). **H-21 (§5.15) has no zone, because its probability is not evaluated; Okyaz Eminaga (owner) accepted its residual risk on 2026-12-27 as described there.**
 
 Per ISO 14971:2019 §8, the executive responsible for risk management acknowledges and accepts the overall residual risk. Acceptance is **deferred to organizational bootstrap**:
 
@@ -592,6 +609,7 @@ Per IEC 81001-5-1:2021 §4.6, the cybersecurity risk register (`docs/compliance/
 | R-045 — A result is sent to an EHR wrongly, twice, or believed sent when it was not | **true** | H-19 |
 | R-047 — An app or the agent sends results nobody checked, or of another person, or misleads with an answer from the records | **true** | H-20 |
 | R-048 — A management profile restarts or locks a device somebody depends on, or is signed by the wrong person | **true** | H-21 |
+| R-049 — A device uses the wrong Bluetooth sensor, or loses the right one through a policy | **true** | H-22 |
 
 When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determines whether a new hazard or an update to an existing hazard is required here.
 
@@ -625,3 +643,4 @@ When a new cyber risk is added to `risks.yaml`, the `patient_safety` flag determ
 | 2026-12-24 | 1.4 | H-20 medical access for apps and the agent added (provisional, not signed off); R-047 cross-referenced. |
 | 2026-12-26 | 1.5 | H-21 device management (restart and lock) added (provisional, not signed off); R-048 cross-referenced. |
 | 2026-12-27 | 1.6 | H-21 and R-048 accepted by Okyaz Eminaga (owner); probability, board verification and the signatures of §7 stay open. |
+| 2026-12-29 | 1.7 | H-22 Bluetooth sensors under a signed policy added (provisional, not signed off); R-049 cross-referenced. |

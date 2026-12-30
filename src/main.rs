@@ -3638,6 +3638,9 @@ pub extern "C" fn kmain() -> ! {
     // roots exist; writes only what is absent.
     #[cfg(feature = "example-apps")]
     kernel::example_apps::boot_seed();
+    // The signed Bluetooth policy (2026-12-29), before the report names it.
+    #[cfg(feature = "bluetooth")]
+    kernel::bt_policy::boot_load();
     // Device management (2026-12-13): the profile delivery folder.
     kernel::mdm_svc::boot_init();
 

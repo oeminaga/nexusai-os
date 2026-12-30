@@ -14,6 +14,9 @@
 //!    security without a stored bond gets a console notice, nothing more,
 //!    and a bond the peer no longer accepts is reported, never silently
 //!    replaced.
+//!  * A signed policy (`bt_policy`, 2026-12-29) can let staff pair the
+//!    sensors it lists, or narrow all of this.  Connect, pair and `usable`
+//!    ask it, below the console and Python alike.
 //!  * The bond file holds link keys: `/etc/agentic/bt/bonds.db` is a
 //!    kernel-only path (no console, SFTP or Python read), written only from
 //!    pump origins where a file write is legal (EFS2 has no lock).  Under
@@ -33,17 +36,19 @@
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use nxbt::rtl::{self, Loader, Step};
 use nxbt::{Addr, Bond, Env, Event, Gatt, Host, Io, IoCap, Pkt, Refused, State, Uuid, MAX_CONN};
+use nxmdm::bluetooth::{Code, No, Policy, Sensor};
 use spin::Mutex;
 
 use crate::kernel::audit::{AuditAction, AuditEntry, AuditResult, AUDIT_LOG, CHAIN_HASH_BYTES};
+use crate::kernel::bt_policy::InForce;
 #[cfg(feature = "micropython")]
 use crate::kernel::script_marks::ResetProblem;
 use crate::kernel::svc_policy::PumpOrigin;
-use crate::kernel::{crypto, fs, wallclock};
+use crate::kernel::{bt_policy, crypto, fs, wallclock};
 
 pub const DIR: &str = "/etc/agentic/bt";
 pub const BONDS_PATH: &str = "/etc/agentic/bt/bonds.db";
@@ -55,6 +60,15 @@ const MAX_NOTES: usize = 64;
 const PATCH_CMD_TIMEOUT_MS: u64 = 5_000;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The switch as saved.  It differs from `ACTIVE` while a policy that switched
+/// the radio off waits for the open app to end.
+static SWITCH: AtomicBool = AtomicBool::new(false);
+/// A policy came and links or the radio may not fit it yet (`policy_settle`).
+static UNSETTLED: AtomicBool = AtomicBool::new(false);
+/// One bit per link made before the policy in force: it goes on until
+/// `policy_settle`, so that no app loses its sensor in the middle.
+static KEPT: AtomicU8 = AtomicU8::new(0);
+const _: () = assert!(MAX_CONN <= 8);
 static BT: Mutex<Option<Svc>> = Mutex::new(None);
 
 // ── The kernel's primitives for the stack ───────────────────────────────────
@@ -185,6 +199,10 @@ impl Link {
     }
 }
 
+/// TEST ONLY: `fault inject bt-sim-io <0..4>`, from the next start on.
+#[cfg(all(feature = "bt-sim", feature = "fault-injection"))]
+pub static SIM_IO: AtomicU8 = AtomicU8::new(u8::MAX);
+
 /// The simulated peripheral's pairing capability, chosen at build time so
 /// the QEMU scenario can run each method (`NEXUSAI_BT_SIM_IO`, 0..=4).
 #[cfg(feature = "bt-sim")]
@@ -192,6 +210,10 @@ fn sim_cfg() -> nxbt::sim::Cfg {
     let mut c = nxbt::sim::Cfg::new();
     if let Some(v) = option_env!("NEXUSAI_BT_SIM_IO").and_then(|s| s.trim().parse::<u8>().ok()) {
         c.io = v.min(4);
+    }
+    #[cfg(feature = "fault-injection")]
+    if let v @ 0..=4 = SIM_IO.load(Ordering::Relaxed) {
+        c.io = v;
     }
     c
 }
@@ -252,6 +274,37 @@ struct GattRes {
 static SCRIPT_LINKS: crate::kernel::script_marks::LinkMarks =
     crate::kernel::script_marks::LinkMarks::new();
 
+fn sensor(a: &Addr) -> Sensor {
+    Sensor {
+        random: a.kind == 1,
+        address: a.display(),
+    }
+}
+
+/// Does the policy let us use a link to `addr` with these properties?
+fn fits(policy: &Policy, addr: &Addr, encrypted: bool, authenticated: bool) -> bool {
+    policy.may_connect(sensor(addr)).is_ok() && policy.may_use(encrypted, authenticated).is_ok()
+}
+
+/// Made before the policy in force, and usable until then.
+fn is_kept(conn: u8) -> bool {
+    KEPT.load(Ordering::Acquire) & (1 << conn) != 0
+}
+
+/// May this link be used as it is now?  The one rule for what is received and
+/// for what a new policy keeps; `usable` adds the reason and the wait.
+fn allowed(conn: u8, addr: Option<Addr>, encrypted: bool, authenticated: bool) -> bool {
+    is_kept(conn)
+        || switched_on()
+            && bt_policy::ask(|p| match (p, addr) {
+                (InForce::None, _) => true,
+                (InForce::Policy(s), Some(addr)) => {
+                    fits(&s.policy, &addr, encrypted, authenticated)
+                }
+                _ => false,
+            })
+}
+
 struct Shared {
     seen: Vec<Seen>,
     bonds: Vec<Bond>,
@@ -261,6 +314,15 @@ struct Shared {
     conn_result: Option<Result<u8, u8>>,
     pair: [Pairing; MAX_CONN],
     gatt: [GattRes; MAX_CONN],
+    /// The device at the other end, and whether a code proved it is that one.
+    peer: [Option<Addr>; MAX_CONN],
+    proven: [bool; MAX_CONN],
+    /// An Admin started the pairing: it may push an older one out.
+    may_evict: [bool; MAX_CONN],
+    /// Who started the pairing, for the row written when it ends.
+    pair_user: [u32; MAX_CONN],
+    /// One was pushed out: owed to the audit log (`audit_pair`).
+    evicted: bool,
     notes: VecDeque<(u8, u16, Vec<u8>)>,
     notes_dropped: u32,
     notices: VecDeque<String>,
@@ -268,6 +330,19 @@ struct Shared {
 }
 
 impl Shared {
+    fn saved(&self, addr: &Addr) -> Option<&Bond> {
+        self.bonds
+            .iter()
+            .find(|b| b.addr == *addr || nxbt::crypto::irk_matches(&mut KCrypto, &b.irk, addr))
+    }
+
+    /// May what this device sends be kept?
+    fn may_note(&self, conn: u8) -> bool {
+        let i = conn as usize;
+        // Proven means encrypted, too.
+        allowed(conn, self.peer[i], self.proven[i], self.proven[i])
+    }
+
     /// What one connection left here.
     fn forget_conn(&mut self, conn: u8) {
         self.notes.retain(|n| n.0 != conn);
@@ -348,11 +423,14 @@ impl Io for Ctx<'_> {
     }
 
     fn bond(&mut self, addr: &Addr) -> Option<Bond> {
-        self.sh
-            .bonds
-            .iter()
-            .find(|b| b.addr == *addr || nxbt::crypto::irk_matches(&mut KCrypto, &b.irk, addr))
-            .copied()
+        self.sh.saved(addr).copied().filter(|b| {
+            // Kept in the file, and not used while the policy says no.
+            bt_policy::ask(|p| match p {
+                InForce::None => true,
+                InForce::Damaged => false,
+                InForce::Policy(s) => fits(&s.policy, &b.addr, true, b.authenticated),
+            })
+        })
     }
 
     fn event(&mut self, ev: Event<'_>) {
@@ -383,6 +461,9 @@ impl Io for Ctx<'_> {
                 sh.conn_result = Some(Ok(conn));
                 sh.pair[conn as usize] = Pairing::Idle;
                 sh.gatt[conn as usize] = GattRes::default();
+                sh.peer[conn as usize] = Some(addr);
+                sh.proven[conn as usize] = false;
+                KEPT.fetch_and(!(1 << conn), Ordering::AcqRel);
                 crate::kernel::interaction_svc::bt_link(&addr_text(&addr), "connect");
             }
             Event::ConnectFailed { status } => {
@@ -406,6 +487,23 @@ impl Io for Ctx<'_> {
             Event::PasskeyShow { conn, digits } => sh.pair[conn as usize] = Pairing::Show(digits),
             Event::PasskeyAsk { conn } => sh.pair[conn as usize] = Pairing::Ask,
             Event::Paired { conn, bond } => {
+                // Another policy may have come while the digits were compared
+                // (2026-12-29, security review).
+                let i = conn as usize;
+                let by_admin = sh.pair_user[i] != BY_POLICY;
+                let allowed = sh.peer[i].is_some_and(|addr| match policy_pairs(&addr, by_admin) {
+                    Ok(Code::Required) => bond.authenticated,
+                    Ok(Code::Optional) => true,
+                    Err(_) => false,
+                });
+                if !allowed {
+                    sh.pair[i] = Pairing::Failed(nxbt::smp_reason::NOT_ALLOWED);
+                    // A link an open app uses is not cut, only not saved.
+                    if !is_kept(conn) {
+                        sh.drop_conn = Some(conn);
+                    }
+                    return;
+                }
                 // A pairing is already saved under this identity.  The
                 // identity is the peer's claim, so a second device must
                 // not be able to take the first one's place: the saved
@@ -417,15 +515,33 @@ impl Io for Ctx<'_> {
                     sh.drop_conn = Some(conn);
                     return;
                 }
+                if sh.bonds.len() == MAX_BONDS && !sh.may_evict[conn as usize] {
+                    // Free when it started, taken since by another pairing.
+                    sh.pair[conn as usize] = Pairing::Failed(nxbt::smp_reason::NO_ROOM);
+                    sh.drop_conn = Some(conn);
+                    return;
+                }
                 if sh.bonds.len() == MAX_BONDS {
-                    sh.bonds.remove(0);
+                    // Never a listed one for a new one: the list fits.
+                    let policy = bt_policy::policy();
+                    let lists = |b: &Bond| policy.as_ref().is_some_and(|p| p.lists(sensor(&b.addr)));
+                    let at = sh.bonds.iter().position(|b| !lists(b)).unwrap_or(0);
+                    sh.bonds.remove(at);
+                    sh.evicted = true;
+                    sh.note(String::from("bt: no room left: the oldest saved pairing was removed for the new one"));
                 }
                 sh.bonds.push(bond);
                 sh.bonds_dirty = true;
                 sh.pair[conn as usize] = Pairing::Done { authenticated: bond.authenticated };
             }
             Event::PairingFailed { conn, reason } => sh.pair[conn as usize] = Pairing::Failed(reason),
-            Event::Encrypted { .. } => {}
+            Event::Encrypted { conn, authenticated } => sh.proven[conn as usize] = authenticated,
+            Event::EncryptionLost { conn } => {
+                sh.proven[conn as usize] = false;
+                // It is not the link any more that was in use.
+                KEPT.fetch_and(!(1 << conn), Ordering::AcqRel);
+                sh.note(alloc::format!("bt: connection {conn}: the link is no longer encrypted"));
+            }
             Event::BondRefused { conn, status } => sh.note(alloc::format!(
                 "bt: connection {conn}: the device no longer accepts the saved pairing (0x{status:02x}). If it was reset, `bt forget` it and pair again; if not, something else is answering in its name."
             )),
@@ -458,6 +574,9 @@ impl Io for Ctx<'_> {
                     }
                     Gatt::Written { .. } => {}
                     Gatt::Notification { handle, data } | Gatt::Indication { handle, data } => {
+                        if !sh.may_note(conn) {
+                            return;
+                        }
                         if sh.notes.len() == MAX_NOTES {
                             sh.notes.pop_front();
                             sh.notes_dropped = sh.notes_dropped.wrapping_add(1);
@@ -526,6 +645,11 @@ impl Svc {
                 conn_result: None,
                 pair: [Pairing::Idle; MAX_CONN],
                 gatt: core::array::from_fn(|_| GattRes::default()),
+                peer: [None; MAX_CONN],
+                proven: [false; MAX_CONN],
+                may_evict: [false; MAX_CONN],
+                pair_user: [BY_POLICY; MAX_CONN],
+                evicted: false,
                 notes: VecDeque::new(),
                 notes_dropped: 0,
                 notices: VecDeque::new(),
@@ -717,7 +841,7 @@ impl Svc {
     }
 }
 
-fn ensure_dir() {
+pub(super) fn ensure_dir() {
     for d in ["/etc/agentic", DIR] {
         if let Ok(None) = fs::resolve_path(d) {
             let _ = fs::create_dir_path(d);
@@ -775,9 +899,30 @@ pub enum BtError {
     /// ATT error code (`nxbt::att::err`).
     Att(u8),
     BadArgument,
+    /// The signed policy says no.
+    Policy(No),
+    PolicyDamaged,
+    /// Saved, but from a pairing without a code, which the policy wants.
+    PairedWithoutCode,
+    /// Every place for a pairing is taken, and only an Admin frees one.
+    NoRoom,
 }
 
 impl BtError {
+    /// A fixed word for the audit row of a refusal by the policy.
+    pub fn policy_word(&self) -> Option<&'static str> {
+        Some(match self {
+            BtError::Policy(No::NotListed) => "not-listed",
+            BtError::Policy(No::NeedsCode) => "needs-code",
+            BtError::Policy(No::NeedsAdmin) => "needs-admin",
+            BtError::Policy(No::AdminOffOnly) => "admin-off-only",
+            BtError::PolicyDamaged => "policy-damaged",
+            BtError::PairedWithoutCode => "paired-without-code",
+            BtError::NoRoom => "no-room",
+            _ => return None,
+        })
+    }
+
     pub fn text(&self) -> String {
         use nxbt::att::err;
         match self {
@@ -801,6 +946,25 @@ impl BtError {
             }
             BtError::Att(c) => alloc::format!("the device refused (ATT error 0x{c:02x})"),
             BtError::BadArgument => "bad argument".into(),
+            BtError::Policy(No::NotListed) => {
+                "refused by policy: this sensor is not listed".into()
+            }
+            BtError::Policy(No::NeedsCode) => {
+                "refused by policy: this level needs a six-digit code".into()
+            }
+            BtError::Policy(No::NeedsAdmin) => {
+                "refused by policy: an Admin has to pair this sensor (--by <admin> <password> <code>)".into()
+            }
+            BtError::Policy(No::AdminOffOnly) => {
+                "refused by policy: at level high only a profile switches Bluetooth on".into()
+            }
+            BtError::NoRoom => {
+                "refused: no room for another pairing; an Admin has to `bt forget` one".into()
+            }
+            BtError::PolicyDamaged => "refused: the signed Bluetooth policy cannot be read".into(),
+            BtError::PairedWithoutCode => {
+                "this sensor was paired without a code; an Admin can `bt forget` it, then pair again".into()
+            }
         }
     }
 }
@@ -837,7 +1001,7 @@ fn wait<R>(timeout_ms: u64, mut check: impl FnMut(&mut Svc) -> Option<R>) -> Res
 
 // ── Switch ──────────────────────────────────────────────────────────────────
 
-fn saved_switch() -> Option<bool> {
+pub(super) fn saved_switch() -> Option<bool> {
     let mut buf = [0u8; 48];
     let n = fs::read_file_path(CONF_PATH, &mut buf).ok()?;
     match core::str::from_utf8(&buf[..n]).ok()? {
@@ -845,6 +1009,34 @@ fn saved_switch() -> Option<bool> {
         "nxbt-conf 1\noff\nend\n" => Some(false),
         _ => None,
     }
+}
+
+pub(super) fn save_switch(on: bool) -> Result<(), ()> {
+    ensure_dir();
+    let text: &[u8] = if on {
+        b"nxbt-conf 1\non\nend\n"
+    } else {
+        b"nxbt-conf 1\noff\nend\n"
+    };
+    fs::upsert_file_path(CONF_PATH, text)
+        .map(|_| ())
+        .map_err(|_| ())
+}
+
+/// At boot: the saved switch, else the policy's, else the image default (off
+/// unless baked on).  Off while the policy cannot be read.
+pub(super) fn load_switch() {
+    let on = !bt_policy::damaged()
+        && saved_switch().unwrap_or_else(|| match bt_policy::policy() {
+            Some(p) => p.on,
+            None => BAKED_DEFAULT.map(str::trim) == Some("on"),
+        });
+    SWITCH.store(on, Ordering::Release);
+}
+
+/// What the switch says; the radio may still run for an open app.
+pub fn switched_on() -> bool {
+    SWITCH.load(Ordering::Acquire)
 }
 
 fn start_locked(g: &mut Option<Svc>) {
@@ -855,43 +1047,127 @@ fn start_locked(g: &mut Option<Svc>) {
     ACTIVE.store(true, Ordering::Release);
 }
 
-/// At boot, once the filesystem is up: honour the saved switch, else the
-/// image default (off unless baked on).
+fn stop_locked(g: &mut Option<Svc>) {
+    ACTIVE.store(false, Ordering::Release);
+    if let Some(s) = g.as_mut() {
+        // Tell the controller to stop before the state (and any pairing
+        // secret in progress) is dropped.
+        let reset = nxbt::hci::cmd(nxbt::hci::opcode::RESET, &[]);
+        s.link.send(Pkt::Cmd, &reset.0[..reset.1]);
+        s.host.stop();
+        s.sh.links_gone();
+    }
+    *g = None;
+}
+
+/// At boot, after `bt_policy::boot_load`: do what the switch says.
 pub fn boot_init() -> Option<&'static str> {
-    let on = saved_switch().unwrap_or(BAKED_DEFAULT.map(str::trim) == Some("on"));
-    if !on {
+    if bt_policy::damaged() {
+        return Some("bt: off: the signed policy cannot be read; run mdm apply, or send a profile with bluetooth lines");
+    }
+    if !switched_on() {
         return None;
     }
     start_locked(&mut BT.lock());
     Some("bt: on (saved)")
 }
 
+/// Before another policy counts: remember the links that are in use.  Those the
+/// policy until now refuses are not (2026-12-29, review): a new profile must not
+/// open them.
+pub(super) fn keep_links_in_use() {
+    // Not reachable now: keep none, the new policy decides on all of them.
+    let mut kept = 0;
+    if let Some(g) = BT.try_lock() {
+        if let Some(s) = g.as_ref() {
+            for conn in 0..MAX_CONN as u8 {
+                let Some(c) = s.host.conn(conn) else {
+                    continue;
+                };
+                if allowed(conn, Some(c.addr), c.encrypted, c.authenticated) {
+                    kept |= 1 << conn;
+                }
+            }
+        }
+    }
+    KEPT.store(kept, Ordering::Release);
+}
+
+/// Another policy is in force, with the radio `on` or off.  It counts at once
+/// for new links; what is open stays until `policy_settle`.
+pub(super) fn policy_changed(on: bool) {
+    SWITCH.store(on, Ordering::Release);
+    UNSETTLED.store(true, Ordering::Release);
+    // Switching on takes nothing from anybody.
+    if on && !enabled() {
+        if let Some(mut g) = BT.try_lock() {
+            start_locked(&mut g);
+        }
+    }
+}
+
+/// Close what the policy in force does not allow, and switch the radio as it
+/// says.  From the idle prompt, with no app open: never in the middle of one.
+pub fn policy_settle() {
+    if !UNSETTLED.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(mut g) = BT.try_lock() else {
+        return;
+    };
+    KEPT.store(0, Ordering::Release);
+    UNSETTLED.store(false, Ordering::Release);
+    if !switched_on() {
+        stop_locked(&mut g);
+        drop(g);
+        // It said "on" as long as the app kept the radio running.
+        crate::kernel::mdm_svc::write_report();
+        return;
+    }
+    let Some(s) = g.as_mut() else {
+        return start_locked(&mut g);
+    };
+    // Sent before, by a link that is worth nothing now.
+    let sh = &mut s.sh;
+    let mut notes = core::mem::take(&mut sh.notes);
+    notes.retain(|n| sh.may_note(n.0));
+    sh.notes = notes;
+    for conn in 0..MAX_CONN as u8 {
+        let refused = s
+            .host
+            .conn(conn)
+            .is_some_and(|c| may_connect(&c.addr).is_err());
+        if refused {
+            s.sh.note(alloc::format!(
+                "bt: connection {conn} closed: the signed policy does not list this sensor"
+            ));
+            let _ = s.env_host(|h, e| h.disconnect(conn, e));
+        }
+    }
+}
+
+/// `bt on`: asked before the sign-in is read.
+pub fn may_switch_on() -> Result<(), BtError> {
+    bt_policy::ask(|p| match p {
+        InForce::None => Ok(()),
+        InForce::Damaged => Err(BtError::PolicyDamaged),
+        InForce::Policy(s) => s.policy.may_switch_on().map_err(BtError::Policy),
+    })
+}
+
 /// The Admin's switch.  `user_id` is the signed-in Admin.
 pub fn set_enabled(on: bool, user_id: u32) -> bool {
-    ensure_dir();
-    let text: &[u8] = if on {
-        b"nxbt-conf 1\non\nend\n"
-    } else {
-        b"nxbt-conf 1\noff\nend\n"
-    };
-    let saved = fs::upsert_file_path(CONF_PATH, text).is_ok();
+    let saved = save_switch(on).is_ok();
+    SWITCH.store(on, Ordering::Release);
     let mut g = BT.lock();
     if on {
         if g.is_none() {
             start_locked(&mut g);
         }
     } else {
-        ACTIVE.store(false, Ordering::Release);
-        if let Some(s) = g.as_mut() {
-            // Tell the controller to stop before the state (and any pairing
-            // secret in progress) is dropped.
-            let reset = nxbt::hci::cmd(nxbt::hci::opcode::RESET, &[]);
-            s.link.send(Pkt::Cmd, &reset.0[..reset.1]);
-            s.host.stop();
-            s.sh.links_gone();
-        }
-        *g = None;
+        stop_locked(&mut g);
     }
+    drop(g);
     let result = if saved {
         AuditResult::Success
     } else {
@@ -903,6 +1179,9 @@ pub fn set_enabled(on: bool, user_id: u32) -> bool {
         result,
         if on { "on" } else { "off" },
     );
+    if bt_policy::in_report().is_some() {
+        crate::kernel::mdm_svc::write_report();
+    }
     saved
 }
 
@@ -1002,6 +1281,9 @@ pub fn bonds() -> Vec<(Addr, bool)> {
 
 /// Scan for `secs` seconds (1..=30) and return what was heard.
 pub fn scan(secs: u64) -> Result<Vec<Seen>, BtError> {
+    if !switched_on() {
+        return Err(BtError::Off);
+    }
     up(|s| {
         s.sh.seen.clear();
         s.env_host(|h, e| h.scan(true, true, e))
@@ -1015,8 +1297,20 @@ pub fn scan(secs: u64) -> Result<Vec<Seen>, BtError> {
     Ok(seen())
 }
 
+/// May a new link to this device be made?
+fn may_connect(addr: &Addr) -> Result<(), BtError> {
+    bt_policy::ask(|p| match p {
+        InForce::None => Ok(()),
+        InForce::Damaged => Err(BtError::PolicyDamaged),
+        InForce::Policy(s) => s.policy.may_connect(sensor(addr)).map_err(BtError::Policy),
+    })?;
+    // The radio may still run, for an app that was open when it went off.
+    switched_on().then_some(()).ok_or(BtError::Off)
+}
+
 /// `by_script`: the link goes with the script, however late it comes up.
 pub fn connect(addr: &Addr, by_script: bool) -> Result<u8, BtError> {
+    may_connect(addr)?;
     up(|s| {
         s.sh.conn_result = None;
         s.env_host(|h, e| h.connect(addr, e))
@@ -1027,7 +1321,14 @@ pub fn connect(addr: &Addr, by_script: bool) -> Result<u8, BtError> {
         Ok(())
     })?;
     match wait(10_000, |s| s.sh.conn_result.take()) {
-        Ok(Ok(conn)) => Ok(conn),
+        Ok(Ok(conn)) => match may_connect(addr) {
+            Ok(()) => Ok(conn),
+            // A policy came while it was on its way.
+            Err(e) => {
+                let _ = disconnect(conn);
+                Err(e)
+            }
+        },
         Ok(Err(status)) => Err(BtError::Hci(status)),
         Err(BtError::Off) => Err(BtError::Off),
         Err(_) => {
@@ -1121,11 +1422,59 @@ fn pair_wait(conn: u8) -> Result<Pairing, BtError> {
     r
 }
 
-/// Start pairing; returns when it ended or needs the operator.
-pub fn pair(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
+/// Who pairs when nobody signed in: the signed policy.
+pub const BY_POLICY: u32 = u32::MAX;
+
+/// Asked before a pairing starts and again before it is saved.
+fn policy_pairs(addr: &Addr, admin: bool) -> Result<Code, BtError> {
+    let code = bt_policy::ask(|p| match p {
+        InForce::None if admin => Ok(Code::Optional),
+        InForce::None => Err(BtError::Policy(No::NeedsAdmin)),
+        InForce::Damaged => Err(BtError::PolicyDamaged),
+        InForce::Policy(s) => s
+            .policy
+            .may_pair(sensor(addr), admin)
+            .map_err(BtError::Policy),
+    })?;
+    may_connect(addr)?;
+    Ok(code)
+}
+
+fn may_pair(conn: u8, admin: bool) -> Result<Code, BtError> {
+    let addr = link(conn)?.addr;
+    let code = policy_pairs(&addr, admin)?;
+    // An Admin's new pairing takes the place of an old one; staff remove none.
+    let room = |s: &mut Svc| Ok(s.sh.bonds.len() < MAX_BONDS || s.sh.saved(&addr).is_some());
+    if !admin && !with(room)? {
+        return Err(BtError::NoRoom);
+    }
+    Ok(code)
+}
+
+fn link(conn: u8) -> Result<nxbt::ConnInfo, BtError> {
+    up(|s| s.host.conn(conn).ok_or(BtError::NoSuchConn))
+}
+
+/// Start pairing; returns when it ended or needs the operator.  `admin`: who
+/// signed in for it; without one only the signed policy can allow it.
+pub fn pair(conn: u8, admin: Option<u32>) -> Result<Pairing, BtError> {
+    let need_code = may_pair(conn, admin.is_some())? == Code::Required;
+    let user_id = admin.unwrap_or(BY_POLICY);
     up(|s| {
-        s.sh.pair[conn as usize] = Pairing::Running;
-        s.env_host(|h, e| h.pair(conn, e)).map_err(BtError::Stack)
+        let i = conn as usize;
+        // The stack may already report while it starts.  When it refuses, the
+        // pairing that is running keeps its state and its person.
+        let before = (s.sh.pair[i], s.sh.may_evict[i], s.sh.pair_user[i]);
+        s.sh.pair[i] = Pairing::Running;
+        s.sh.may_evict[i] = admin.is_some();
+        s.sh.pair_user[i] = user_id;
+        s.env_host(|h, e| h.pair(conn, need_code, e)).map_err(|r| {
+            (s.sh.pair[i], s.sh.may_evict[i], s.sh.pair_user[i]) = before;
+            match r {
+                Refused::Busy => BtError::Busy,
+                r => BtError::Stack(r),
+            }
+        })
     })?;
     let r = pair_wait(conn);
     audit_pair(conn, user_id, &r);
@@ -1133,13 +1482,8 @@ pub fn pair(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
 }
 
 /// The operator's answer to `Confirm` (yes / no) or `Ask` (six digits).
-pub fn pair_answer(
-    conn: u8,
-    yes: bool,
-    digits: Option<u32>,
-    user_id: u32,
-) -> Result<Pairing, BtError> {
-    up(|s| {
+pub fn pair_answer(conn: u8, yes: bool, digits: Option<u32>) -> Result<Pairing, BtError> {
+    let user_id = up(|s| {
         let i = conn as usize;
         match (s.sh.pair.get(i).copied(), digits) {
             (Some(Pairing::Confirm(_)), None) => {
@@ -1153,7 +1497,8 @@ pub fn pair_answer(
                     .map_err(BtError::Stack)
             }
             _ => Err(BtError::BadArgument),
-        }
+        }?;
+        Ok(s.sh.pair_user[i])
     })?;
     let r = pair_wait(conn);
     audit_pair(conn, user_id, &r);
@@ -1161,7 +1506,8 @@ pub fn pair_answer(
 }
 
 /// After `Show`: wait for the other device's user to type the digits.
-pub fn pair_continue(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
+pub fn pair_continue(conn: u8) -> Result<Pairing, BtError> {
+    let user_id = up(|s| Ok(s.sh.pair_user[conn as usize]))?;
     let r = wait(35_000, |s| {
         let p = s.sh.pair[conn as usize];
         (!matches!(p, Pairing::Show(_) | Pairing::Running)).then_some(p)
@@ -1188,11 +1534,24 @@ fn audit_pair(conn: u8, user_id: u32, r: &Result<Pairing, BtError>) {
         // Waiting for the operator: the row is written when it ends.
         Ok(_) => return,
     };
+    if with(|s| Ok(core::mem::take(&mut s.sh.evicted))).unwrap_or(false) {
+        audit(
+            user_id,
+            "bluetooth/bond",
+            AuditResult::Success,
+            "an older pairing pushed out",
+        );
+    }
+    let by = if user_id == BY_POLICY {
+        " by policy"
+    } else {
+        ""
+    };
     audit(
         user_id,
         "bluetooth/bond",
         result,
-        &alloc::format!("{what} conn={conn}"),
+        &alloc::format!("{what}{by} conn={conn}"),
     );
     if matches!(result, AuditResult::Success) {
         crate::kernel::interaction_svc::bt_link("-", "paired");
@@ -1220,14 +1579,56 @@ pub fn forget(addr: &Addr, user_id: u32) -> Result<bool, BtError> {
     Ok(had)
 }
 
+/// The one gate in front of everything that reads from or writes to a device.
+fn usable(conn: u8) -> Result<(), BtError> {
+    if conn as usize >= MAX_CONN {
+        return Err(BtError::NoSuchConn);
+    }
+    if is_kept(conn) {
+        return Ok(());
+    }
+    // The radio may still run, for another link that is in use.
+    if !switched_on() {
+        return Err(BtError::Off);
+    }
+    if bt_policy::damaged() {
+        return Err(BtError::PolicyDamaged);
+    }
+    let Some(policy) = bt_policy::policy() else {
+        return Ok(());
+    };
+    let c = link(conn)?;
+    policy
+        .may_connect(sensor(&c.addr))
+        .map_err(BtError::Policy)?;
+    let Err(no) = policy.may_use(c.encrypted, c.authenticated) else {
+        return Ok(());
+    };
+    match with(|s| Ok(s.sh.saved(&c.addr).map(|b| b.authenticated)))? {
+        Some(false) => return Err(BtError::PairedWithoutCode),
+        Some(true) => {}
+        None => return Err(BtError::Policy(no)),
+    }
+    // Right after `connect` the saved pairing is still being taken up.
+    let up = wait(2_000, |s| match s.host.conn(conn) {
+        None => Some(Err(BtError::NoSuchConn)),
+        Some(c) => policy
+            .may_use(c.encrypted, c.authenticated)
+            .is_ok()
+            .then_some(Ok(())),
+    });
+    match up {
+        Err(BtError::Timeout) => Err(BtError::Policy(no)),
+        r => r?,
+    }
+}
+
 fn gatt_run<R>(
     conn: u8,
     start: impl FnOnce(&mut Host, &mut Env) -> Result<(), Refused>,
     take: impl FnOnce(&mut GattRes) -> R,
 ) -> Result<R, BtError> {
-    if conn as usize >= MAX_CONN {
-        return Err(BtError::NoSuchConn);
-    }
+    usable(conn)?;
     up(|s| {
         s.sh.gatt[conn as usize] = GattRes::default();
         s.env_host(start).map_err(|r| match r {
@@ -1292,6 +1693,7 @@ pub fn write(conn: u8, handle: u16, data: &[u8]) -> Result<(), BtError> {
 }
 
 pub fn write_command(conn: u8, handle: u16, data: &[u8]) -> Result<(), BtError> {
+    usable(conn)?;
     up(|s| {
         s.env_host(|h, e| h.write_command(conn, handle, data, e))
             .map_err(BtError::Stack)

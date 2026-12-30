@@ -1,3 +1,4 @@
+use nxmdm::bluetooth::{Change, Code, InReport, Level, No, Policy, Sensor, Stored};
 use nxmdm::idle::{clearly_idle, InUse};
 use nxmdm::lock::{typed, Typed};
 use nxmdm::report::{self, Facts, InstalledApp};
@@ -18,6 +19,7 @@ const BED2: Device = Device {
     id: "bed2",
     now: Some(NOW),
     keeps_state: true,
+    has_bluetooth: true,
 };
 
 /// Through the file each time, as on the device.
@@ -300,6 +302,7 @@ fn the_report_tells_missing_from_different() {
         refused: None,
         startup: None,
         apps,
+        bluetooth: None,
     };
     let apps = [app("a", Some([1; 32])), app("b", None)];
     let out = report::text(&s, &facts(&apps));
@@ -355,6 +358,7 @@ fn a_lock_stays_until_a_newer_profile_or_an_admin_lifts_it() {
                 refused: None,
                 startup: None,
                 apps: &[],
+                bluetooth: None,
             },
         )
     };
@@ -442,6 +446,7 @@ fn the_service_reads_what_the_device_writes_and_nothing_else() {
             refused: Some(Refusal::NoClock),
             startup: Some("ward keep"),
             apps: &apps,
+            bluetooth: None,
         },
     );
     let r = report::parse(&text).unwrap_or_else(|| panic!("not read: {text}"));
@@ -518,4 +523,170 @@ fn check_ins_are_spread_and_an_open_app_is_left_alone() {
     t.on_cancel(9000);
     t.on_cancel(9000);
     assert_eq!(t.next_at(false, false), Some(9060));
+}
+
+const ON_LIST: Sensor = Sensor {
+    random: false,
+    address: [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff],
+};
+
+fn policy(level: Level) -> Policy {
+    Policy {
+        on: true,
+        level,
+        sensors: vec![ON_LIST],
+    }
+}
+
+#[test]
+fn who_may_pair_connect_and_use_at_each_level() {
+    use {Code::*, Level::*, No::*};
+    // The same digits as a random address are another device.
+    let other = Sensor {
+        random: true,
+        ..ON_LIST
+    };
+    // Listed: staff / Admin, unlisted: staff / Admin.
+    for (level, ls, la, us, ua) in [
+        (
+            High,
+            Ok(Required),
+            Ok(Required),
+            Err(NotListed),
+            Err(NotListed),
+        ),
+        (
+            Standard,
+            Ok(Required),
+            Ok(Optional),
+            Err(NeedsAdmin),
+            Ok(Optional),
+        ),
+        (
+            Basic,
+            Ok(Optional),
+            Ok(Optional),
+            Err(NeedsAdmin),
+            Ok(Optional),
+        ),
+    ] {
+        let p = policy(level);
+        assert_eq!(p.may_pair(ON_LIST, false), ls);
+        assert_eq!(p.may_pair(ON_LIST, true), la);
+        assert_eq!(p.may_pair(other, false), us);
+        assert_eq!(p.may_pair(other, true), ua);
+        assert_eq!(p.may_connect(ON_LIST), Ok(()));
+    }
+    let high = policy(High);
+    assert_eq!(high.may_connect(other), Err(NotListed));
+    assert_eq!(high.may_use(true, false), Err(NeedsCode));
+    assert_eq!(high.may_use(false, true), Err(NeedsCode));
+    assert_eq!(high.may_use(true, true), Ok(()));
+    assert_eq!(high.may_switch_on(), Err(AdminOffOnly));
+    for level in [Standard, Basic] {
+        let p = policy(level);
+        assert_eq!(p.may_connect(other), Ok(()));
+        assert_eq!(p.may_use(false, false), Ok(()));
+        assert_eq!(p.may_switch_on(), Ok(()));
+    }
+    assert!(Basic < Standard && Standard < High);
+}
+
+#[test]
+fn a_bluetooth_block_needs_a_device_that_has_it_and_remembers() {
+    let p = body(
+        5,
+        "bluetooth allow aa:bb:cc:dd:ee:ff\nbluetooth level high\nbluetooth on\n",
+    );
+    assert_eq!(p.bluetooth, Some(Change::Set(policy(Level::High))));
+    assert_eq!(body(5, "").bluetooth, None);
+    let Some(Change::Set(plain)) = body(5, "bluetooth on\n").bluetooth else {
+        panic!("no policy");
+    };
+    assert_eq!(plain.level, Level::Standard);
+    let judge = |keeps_state, has_bluetooth| {
+        State::default().judge(
+            &p,
+            &Device {
+                keeps_state,
+                has_bluetooth,
+                ..BED2
+            },
+        )
+    };
+    assert_eq!(judge(true, true), Ok(true));
+    assert_eq!(judge(false, true), Err(Refusal::Forgets));
+    assert_eq!(judge(true, false), Err(Refusal::NoBluetooth));
+    assert_eq!(judge(false, false), Err(Refusal::NoBluetooth));
+    assert_eq!(Refusal::NoBluetooth.code(), "MD14");
+    let applied = State::default().apply(&p);
+    assert_eq!(applied.judge(&p, &BED2), Ok(false));
+    // An older image has to be able to read this file.
+    assert!(!applied.serialize().contains("bluetooth"));
+}
+
+#[test]
+fn a_policy_file_is_whole_or_nothing() {
+    for level in [Level::Basic, Level::Standard, Level::High] {
+        for n in [0u8, 8] {
+            let policy = Policy {
+                on: n == 0,
+                level,
+                sensors: (0..n)
+                    .map(|i| Sensor {
+                        random: i % 2 == 1,
+                        address: [0xc0, 0, 0, 0, 0, i],
+                    })
+                    .collect(),
+            };
+            let stored = Stored { seq: 6, policy };
+            let text = stored.serialize();
+            assert_eq!(Stored::parse(&text), Some(stored), "{text}");
+            for cut in 0..text.len() {
+                assert_eq!(Stored::parse(&text[..cut]), None, "{cut} of {text}");
+            }
+            for more in ["\n", "end\n", "bluetooth on\n"] {
+                assert_eq!(Stored::parse(&format!("{text}{more}")), None);
+            }
+        }
+    }
+    let unmanaged = "nxbt-policy 1\nseq 6\nbluetooth unmanaged\nend\n";
+    assert_eq!(Stored::parse(unmanaged), None);
+}
+
+#[test]
+fn a_report_without_a_policy_is_as_before() {
+    let text = |bluetooth| {
+        report::text(
+            &State::default(),
+            &Facts {
+                device: "bed2",
+                os: "1",
+                refused: None,
+                startup: None,
+                apps: &[],
+                bluetooth,
+            },
+        )
+    };
+    assert!(!text(None).contains("bluetooth"));
+    assert_eq!(report::parse(&text(None)).unwrap().bluetooth, None);
+    let on = InReport::InForce {
+        on: true,
+        level: Level::High,
+        listed: 2,
+    };
+    for (fact, line, compliant) in [
+        (on, "\nbluetooth on high listed 2\n", "yes"),
+        (InReport::Damaged, "\nbluetooth damaged\n", "no"),
+    ] {
+        let out = text(Some(fact));
+        assert!(out.contains(line), "{out}");
+        assert!(out.ends_with(&format!("\ncompliant {compliant}\nend\n")));
+        assert_eq!(report::parse(&out).unwrap().bluetooth, Some(fact));
+        let twice = out.replace(line, &format!("{line}{}", &line[1..]));
+        assert_eq!(report::parse(&twice), None);
+    }
+    let many = text(Some(on)).replace("listed 2", "listed 9");
+    assert_eq!(report::parse(&many), None);
 }

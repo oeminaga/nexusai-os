@@ -12,6 +12,7 @@
 //!    forgetting, no on/off: those change what the device trusts and stay
 //!    with the Admin at the console.  A script uses the pairing the Admin
 //!    made; a characteristic that wants one answers EACCES until then.
+//!  * A signed policy (2026-12-29) binds a script like the console: EPOLICY.
 //!  * Values go to the script as bytes and are never logged here.
 //!
 //! One entry point keeps the C side to a single native.  Replies that are
@@ -32,6 +33,8 @@ const ENODEV: i32 = 19;
 const EINVAL: i32 = 22;
 const ENOTCONN: i32 = 107;
 const ETIMEDOUT: i32 = 110;
+/// EKEYREJECTED: the signed policy says no (`bluetooth.Denied`).
+const EPOLICY: i32 = 129;
 
 pub const OP_STATUS: u32 = 0;
 pub const OP_SCAN: u32 = 1;
@@ -75,9 +78,26 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
             BtError::NoSuchConn => ENOTCONN,
             BtError::Att(err::INSUFFICIENT_AUTHENTICATION | err::INSUFFICIENT_ENCRYPTION) => EACCES,
             BtError::BadArgument => EINVAL,
+            BtError::Policy(_)
+            | BtError::PolicyDamaged
+            | BtError::PairedWithoutCode
+            | BtError::NoRoom => EPOLICY,
             BtError::Stack(_) | BtError::Hci(_) | BtError::Att(_) => EIO,
         }
     }
+    // A script can repeat this in a loop: rows with a count.
+    let refused = |e: i32| {
+        if e == EPOLICY {
+            crate::kernel::refusal_svc::refused(
+                u32::MAX,
+                crate::kernel::audit::AuditAction::CapabilityDeny,
+                "ffi_bluetooth/policy",
+                op,
+            );
+        }
+        e
+    };
+    let errno = |e: BtError| refused(errno(e));
     let le16 = |at: usize| -> Result<u16, i32> {
         match (data.get(at), data.get(at + 1)) {
             (Some(&a), Some(&b)) => Ok(u16::from_le_bytes([a, b])),
@@ -97,6 +117,9 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
         "ffi_bluetooth",
     ) {
         return Err(EACCES);
+    }
+    if crate::kernel::bt_policy::damaged() {
+        return Err(refused(EPOLICY));
     }
     if !svc::enabled() {
         return Err(ENODEV);

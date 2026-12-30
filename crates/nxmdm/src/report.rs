@@ -4,6 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::bluetooth::InReport;
 use crate::profile::{self, hex, name_ok, number, Action, Command, Refusal};
 use crate::state::{Entry, Lock, State, Status, MAX_ENTRIES};
 use crate::time;
@@ -27,6 +28,8 @@ pub struct Facts<'a> {
     /// The app's name, followed by ` keep` when it is kept running.
     pub startup: Option<&'a str>,
     pub apps: &'a [InstalledApp],
+    /// `None`: no policy, and no line.
+    pub bluetooth: Option<InReport>,
 }
 
 #[must_use]
@@ -45,6 +48,9 @@ pub fn text(state: &State, facts: &Facts) -> String {
     }
     let _ = writeln!(out, "lock {}", state.lock.word());
     let _ = writeln!(out, "startup {}", facts.startup.unwrap_or("none"));
+    if let Some(policy) = &facts.bluetooth {
+        let _ = writeln!(out, "bluetooth {}", policy.text());
+    }
     for e in &state.commands {
         let c = &e.command;
         let _ = writeln!(
@@ -63,7 +69,7 @@ pub fn text(state: &State, facts: &Facts) -> String {
             .map_or_else(|| String::from("unreadable"), hex);
         let _ = writeln!(out, "app {} {kind} {digest}", app.name);
     }
-    let mut compliant = facts.refused.is_none();
+    let mut compliant = facts.refused.is_none() && facts.bluetooth != Some(InReport::Damaged);
     for need in &state.required {
         let same_name = || facts.apps.iter().filter(|a| a.name == need.name);
         let line = if same_name().next().is_none() {
@@ -94,6 +100,7 @@ pub struct Report {
     pub lock: Lock,
     /// The app's name and whether it is kept running.
     pub startup: Option<(String, bool)>,
+    pub bluetooth: Option<InReport>,
     pub commands: Vec<Entry>,
     pub apps: Vec<InstalledApp>,
     pub missing: Vec<String>,
@@ -130,7 +137,7 @@ pub fn parse(report: &str) -> Option<Report> {
     let app_name = |n: &str| name_ok(n).then(|| String::from(n));
     let (mut device, mut os, mut seq, mut expires) = (None, None, None, None);
     let (mut last_cmd, mut refused, mut lock) = (None, None, None);
-    let (mut startup, mut compliant) = (None, None);
+    let (mut startup, mut compliant, mut bluetooth) = (None, None, None);
     let (mut commands, mut apps) = (Vec::new(), Vec::new());
     let (mut missing, mut different) = (Vec::new(), Vec::new());
     for line in lines {
@@ -149,6 +156,7 @@ pub fn parse(report: &str) -> Option<Report> {
             ["lock", "on"] => put(&mut lock, Some(Lock::On))?,
             ["startup", app] => put(&mut startup, app_name(app).map(|a| (a, false)))?,
             ["startup", app, "keep"] => put(&mut startup, app_name(app).map(|a| (a, true)))?,
+            ["bluetooth", words @ ..] => put(&mut bluetooth, InReport::from_words(words))?,
             ["command", id, status, verb @ ..] => commands.push(Entry {
                 command: Command {
                     id: number(id).ok()?,
@@ -185,6 +193,7 @@ pub fn parse(report: &str) -> Option<Report> {
         // An app cannot be told from no app if it is called `none`; the
         // device writes the word for both.
         startup: Some(startup?).filter(|(app, keep)| *keep || app != "none"),
+        bluetooth,
         commands,
         apps,
         missing,

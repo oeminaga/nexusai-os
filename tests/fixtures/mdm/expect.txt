@@ -30,3 +30,14 @@ md12_lock MD12
 ok_lock ok
 ok_keep ok
 md05_keep MD05
+ok_bt_high ok
+ok_bt_off ok
+ok_bt_unmanaged ok
+md03_bt_word MD03
+md04_bt_upper MD04
+md04_bt_private MD04
+md05_bt_noswitch MD05
+md05_bt_twice MD05
+md05_bt_mixed MD05
+md06_bt_nine MD06
+md12_bt MD12

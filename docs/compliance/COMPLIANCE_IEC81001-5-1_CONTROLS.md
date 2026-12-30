@@ -57,6 +57,7 @@
 | `AC-018` | Controlled release of measurements to a hospital's EHR | 5.4.1 | partial | `tests/kernel_unit_tests.rs`<br>`tools/qemu_harness/scenarios/medical_send.py`<br>`tools/qemu_harness/scenarios/medical_send_fhir.py` |
 | `AC-019` | An Admin approves an app or the agent for patient records and EHR sends | 5.4.1 | partial | `tests/kernel_unit_tests.rs`<br>`tools/qemu_harness/scenarios/app_identity.py`<br>`tools/qemu_harness/scenarios/app_records.py` |
 | `AC-020` | Signed management profiles, approved by a second person, control unattended devices | 5.4.1 | partial | `crates/nxmdm/tests/rules.rs`<br>`server/certsvc/tests/mdm_admin.rs`<br>`tools/qemu_harness/scenarios/mdm.py` |
+| `AC-021` | A signed policy decides which Bluetooth sensors a device may use | 5.4.1 | partial | `crates/nxmdm/tests/rules.rs`<br>`crates/nxbt/tests/stack.rs`<br>`tools/qemu_harness/scenarios/bt_policy.py` |
 | `CR-010` | Client revocation propagation from certsvc to the board listeners | 5.4.5 | partial | `tools/qemu_harness/scenarios/cert_bundle.py`<br>`server/certsvc/tests/zt_clients.rs`<br>`server/certsvc/tests/bundles.rs` |
 | `LOG-007` | Interaction log for model and external exchanges (metadata only) | 5.4.6 | partial | `src/kernel/interaction_log.rs`<br>`src/kernel/interaction_svc.rs`<br>`src/kernel/interaction_backup.rs` |
 | `LOG-008` | Check and record of agent plans against the device state | 5.4.6 | partial | `src/kernel/world_state.rs`<br>`tests/world_model_tests.rs`<br>`tools/qemu_harness/scenarios/agent_world.py` |

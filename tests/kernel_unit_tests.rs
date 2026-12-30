@@ -61474,6 +61474,10 @@ mod fs_write_policy_tests {
         for path in ["/etc/agentic/playbooks/ward.json", "/etc/agentic/playbooks"] {
             assert!(!operator_write_allowed(&t, path), "{path} writable");
         }
+        // The signed Bluetooth policy (2026-12-29): only a management profile.
+        for path in ["/etc/agentic/bt/policy.conf", "/etc/agentic/bt"] {
+            assert!(!operator_write_allowed(&t, path), "{path} writable");
+        }
         // Siblings keep the operator's override.
         assert!(operator_write_allowed(&t, "/etc/agentic/llm.conf"));
         assert!(operator_write_allowed(&t, "/etc/agentic/users.db.bak"));

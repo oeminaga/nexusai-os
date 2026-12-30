@@ -437,7 +437,8 @@ impl Host {
     }
 
     /// Pair and bond (LE Secure Connections).
-    pub fn pair(&mut self, conn: u8, env: &mut Env) -> Result<(), Refused> {
+    /// `need_code`: refuse a pairing that would show or ask for no digits.
+    pub fn pair(&mut self, conn: u8, need_code: bool, env: &mut Env) -> Result<(), Refused> {
         let i = self.ci(conn)?;
         if self.conns[i].smp.busy() || self.conns[i].enc != EncWhy::None {
             return Err(Refused::Busy);
@@ -445,7 +446,7 @@ impl Host {
         let (own, peer) = (self.addr, self.conns[i].peer);
         let o = self.conns[i]
             .smp
-            .start(self.io_cap, &own, &peer, env.now_ms);
+            .start(self.io_cap, need_code, &own, &peer, env.now_ms);
         self.smp_out(i, o, env);
         Ok(())
     }
@@ -854,6 +855,13 @@ impl Host {
         let i = ci as usize;
         let why = core::mem::replace(&mut self.conns[i].enc, EncWhy::None);
         let ok = status == 0 && on;
+        // Whatever was asked for: a link that was encrypted no longer counts
+        // as that, a repeated pairing that failed included.
+        if !ok && self.conns[i].encrypted {
+            self.conns[i].encrypted = false;
+            self.conns[i].authenticated = false;
+            env.io.event(Event::EncryptionLost { conn: ci });
+        }
         match why {
             EncWhy::Bond(auth) => {
                 if ok {
@@ -880,13 +888,7 @@ impl Host {
                 let o = self.conns[i].smp.on_encrypted(ok);
                 self.smp_out(i, o, env);
             }
-            EncWhy::None => {
-                // The link lost its encryption (or a refresh failed).
-                if !ok {
-                    self.conns[i].encrypted = false;
-                    self.conns[i].authenticated = false;
-                }
-            }
+            EncWhy::None => {}
         }
     }
 

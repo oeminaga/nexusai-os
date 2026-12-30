@@ -53,6 +53,15 @@ pub mod reason {
     /// Not on the wire (set by the caller that keeps the bonds): a pairing
     /// is already saved under this identity; it is never replaced silently.
     pub const ALREADY_BONDED: u8 = 0xFA;
+    /// Not on the wire (the peer is told `AUTH_REQUIREMENTS`): the caller
+    /// wants six digits and the two devices cannot show or type them.
+    pub const CODE_REQUIRED: u8 = 0xF9;
+    /// Not on the wire (set by the caller that keeps the bonds): no place is
+    /// left, and whoever started this pairing may not take another's.
+    pub const NO_ROOM: u8 = 0xF8;
+    /// Not on the wire (set by the caller that keeps the bonds): its rules
+    /// changed while the pairing ran and no longer allow it.
+    pub const NOT_ALLOWED: u8 = 0xF7;
 }
 
 /// What this device can do during pairing.
@@ -171,6 +180,7 @@ pub(crate) struct Smp {
     irk: [u8; 16],
     id_addr: Option<Addr>,
     pub deadline: u64,
+    need_code: bool,
 }
 
 const TIMEOUT_MS: u64 = 30_000;
@@ -205,6 +215,7 @@ impl Smp {
             irk: [0; 16],
             id_addr: None,
             deadline: 0,
+            need_code: false,
         }
     }
 
@@ -230,8 +241,10 @@ impl Smp {
     }
 
     /// Send the Pairing Request.
-    pub fn start(&mut self, io: IoCap, own: &Addr, peer: &Addr, now: u64) -> Out {
+    /// `need_code`: end it when it comes to a method without six digits.
+    pub fn start(&mut self, io: IoCap, need_code: bool, own: &Addr, peer: &Addr, now: u64) -> Out {
         self.reset();
+        self.need_code = need_code;
         self.io = io as u8;
         self.auth = AUTH_BOND
             | AUTH_SC
@@ -406,6 +419,12 @@ impl Smp {
                 }
                 self.peer_iocap = [auth, body[1], io];
                 self.method = method((self.auth | auth) & AUTH_MITM != 0, self.io, io);
+                // Before any key exists (2026-12-29, Bluetooth policy).
+                if self.need_code && self.method == Method::JustWorks {
+                    let mut o = Out::fail(reason::AUTH_REQUIREMENTS);
+                    o.act = Act::Failed(reason::CODE_REQUIRED);
+                    return o;
+                }
                 self.keys_left = rdist & DIST_ID;
                 if !c.p256_keypair(&mut self.sk, &mut self.pk) {
                     return Out::fail(reason::NO_ENTROPY);

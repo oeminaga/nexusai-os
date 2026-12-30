@@ -5,6 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::bluetooth;
 use crate::time;
 
 /// Most `command` lines in one profile.
@@ -46,14 +47,16 @@ pub enum Refusal {
     Expired,
     /// MD11 too: the device's clock is not set.  Not lasting: look again.
     NoClock,
-    /// MD12: `device *` with a command or a lock line.
+    /// MD12: `device *` with a command, a lock line or a Bluetooth line.
     EveryDevice,
-    /// MD13: a command or a lock line, on an image that forgets its state at every restart.
+    /// MD13: a command, a lock line or a Bluetooth line, on an image that forgets its state at every restart.
     Forgets,
+    /// MD14: a Bluetooth line, for an image without Bluetooth.
+    NoBluetooth,
 }
 
 impl Refusal {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Format,
         Self::Unterminated,
         Self::UnknownLine,
@@ -68,6 +71,7 @@ impl Refusal {
         Self::NoClock,
         Self::EveryDevice,
         Self::Forgets,
+        Self::NoBluetooth,
     ];
 
     /// As a report carries it.
@@ -93,6 +97,7 @@ impl Refusal {
             Self::Expired | Self::NoClock => "MD11",
             Self::EveryDevice => "MD12",
             Self::Forgets => "MD13",
+            Self::NoBluetooth => "MD14",
         }
     }
 
@@ -114,6 +119,7 @@ impl Refusal {
             Self::NoClock => "clock-not-set",
             Self::EveryDevice => "every-device",
             Self::Forgets => "state-not-kept",
+            Self::NoBluetooth => "no-bluetooth",
         }
     }
 }
@@ -176,6 +182,8 @@ pub struct Profile {
     pub startup: Startup,
     /// `None`: no `lock` line, unchanged.
     pub lock: Option<bool>,
+    /// `None`: no `bluetooth` line, unchanged.
+    pub bluetooth: Option<bluetooth::Change>,
     pub required: Vec<Required>,
     pub commands: Vec<Command>,
 }
@@ -274,6 +282,7 @@ pub fn parse(text: &str) -> Result<Profile, Refusal> {
     }
     let (mut device, mut seq, mut expires, mut startup) = (None, None, None, None);
     let mut lock = None;
+    let mut radio = bluetooth::Lines::default();
     let mut needs: Vec<Required> = Vec::new();
     let mut commands: Vec<Command> = Vec::new();
     let mut ended = false;
@@ -308,6 +317,7 @@ pub fn parse(text: &str) -> Result<Profile, Refusal> {
             ["startup", "keep", app] => once(&mut startup, Startup::Keep(name(app)?))?,
             ["lock", "on"] => once(&mut lock, true)?,
             ["lock", "off"] => once(&mut lock, false)?,
+            ["bluetooth", rest @ ..] => radio.add(rest)?,
             ["require", rest @ ..] => {
                 let need = required(rest)?;
                 if needs.iter().any(|n| n.name == need.name) {
@@ -339,7 +349,8 @@ pub fn parse(text: &str) -> Result<Profile, Refusal> {
     let (Some(device), Some(seq), Some(expires)) = (device, seq, expires) else {
         return Err(Refusal::Structure);
     };
-    if device == "*" && (!commands.is_empty() || lock.is_some()) {
+    let bluetooth = radio.finish()?;
+    if device == "*" && (!commands.is_empty() || lock.is_some() || bluetooth.is_some()) {
         return Err(Refusal::EveryDevice);
     }
     Ok(Profile {
@@ -348,6 +359,7 @@ pub fn parse(text: &str) -> Result<Profile, Refusal> {
         expires,
         startup: startup.unwrap_or(Startup::Unchanged),
         lock,
+        bluetooth,
         required: needs,
         commands,
     })

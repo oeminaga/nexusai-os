@@ -4,7 +4,7 @@ Bluetooth Low Energy, central role: scan for peripherals, connect, and read,
 write and subscribe to their GATT characteristics.
 
 Status 2026-12-19: tested in QEMU against a simulated peripheral
-(`make test-bt`). No board has a working radio yet; see
+(`make test-bt`; since 2026-12-29 also from signed and unsigned apps). No board has a working radio yet; see
 `docs/development/bluetooth.md`.
 
 ## Rules the kernel holds
@@ -19,6 +19,10 @@ Status 2026-12-19: tested in QEMU against a simulated peripheral
   pairs at the console (`bt pair <c> --by ...`); the script then uses that
   link. A value that needs a paired link raises `bluetooth.Denied`
   (errno 13) until then.
+- Where a signed policy is in force (see `docs/development/mdm.md`), a sensor it
+  does not allow raises `bluetooth.Denied` with errno 129, for `connect` and for
+  every call on the device. `scan` raises the same when the policy has switched
+  the radio off.
 - A script written by the agent gets `bluetooth.Denied` (errno 1) for
   every call.
 - Not available inside the `tick` of a running voice or model call.
@@ -53,24 +57,44 @@ Constants: `PROP_READ`, `PROP_WRITE`, `PROP_WRITE_NO_RESPONSE`,
 
 Errors: `OSError` with 19 (off / no controller), 16 (busy), 110 (no answer),
 107 (no such connection), 22 (bad argument), 5 (the device or controller
-refused); `bluetooth.Denied` (a subclass of `OSError`) with 1 or 13.
+refused); `bluetooth.Denied` (a subclass of `OSError`) with 1, 13 or 129.
 
-## Example
+## Example: read a heart rate sensor
+
+Once, at the console: `bt on --by ...`, then `bt scan`, `bt connect #1` and, if
+the sensor protects its values, `bt pair 0 --by ...`. The app then connects by
+itself. With the default file-system key, which is new at every start, the
+pairing is gone after a restart; a device with a provisioned key keeps it.
 
 ```python
 import bluetooth
 
-for d in bluetooth.scan(5):
-    print(d["addr"], d["rssi"], d["name"])
+SENSOR = "c0:ff:ee:00:00:01"             # as `bt scan` shows it
 
-with bluetooth.connect("#1") as dev:
-    for ch in dev.characteristics():
-        print(ch["handle"], ch["uuid"], ch["props"])
-    dev.subscribe(7)                 # 2902 descriptor of the characteristic at 6
-    note = dev.wait_notification(5)
-    if note:
-        handle, value = note
-        print(handle, value)
+with bluetooth.connect(SENSOR) as dev:
+    # Find the value by its id: handles differ between products.
+    rate = [c for c in dev.characteristics() if c["uuid"] == "2a37"][0]
+    # Its notification switch (2902) comes right after it.
+    switch = [d for d in dev.descriptors(rate["handle"] + 1, rate["handle"] + 1)
+              if d["uuid"] == "2902"][0]
+    dev.subscribe(switch["handle"])
+    for _ in range(10):
+        note = dev.wait_notification(5)  # None after 5 s without a value
+        if note and note[0] == rate["handle"]:
+            data = note[1]
+            wide = data[0] & 1           # bit 0: the rate has two bytes
+            print("bpm", data[1] | data[2] << 8 if wide else data[1])
+```
+
+If other descriptors stand between the value and its switch, search up to the
+handle before the next characteristic. A value without notifications is read
+with `dev.read(handle)`.
+
+A signed app needs `bluetooth` in its rights, and `audit-write` or it prints
+nothing, not even an error:
+
+```bash
+tools/py_app.py sign <folder> ... --caps bluetooth,audit-write
 ```
 
 At most 64 notifications wait; older ones are dropped. Values are never

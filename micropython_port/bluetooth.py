@@ -10,7 +10,7 @@ peripherals (sensors, scales, cuffs, beacons).
     for ch in dev.characteristics():
         print(ch["handle"], ch["uuid"], ch["props"])
     print(dev.read(3))
-    dev.subscribe(6)
+    dev.subscribe(7)                      # the 2902 descriptor of the value
     note = dev.wait_notification(5)       # (handle, bytes) or None
     dev.close()
 
@@ -20,6 +20,8 @@ Rules the kernel holds (a script cannot change them):
 * Pairing is the Admin's act at the console (`bt pair <c> --by ...`); a
   script cannot pair, forget a pairing or switch the radio.  A value that
   needs a paired link raises bluetooth.Denied until then.
+* A signed Bluetooth policy of the hospital counts for a script like for the
+  console: bluetooth.Denied.
 * A script written by the agent gets bluetooth.Denied for every call.
 * LE Secure Connections only; legacy pairing is refused by the device.
 
@@ -45,7 +47,8 @@ _INT_KEYS = ("rssi", "connectable", "c", "encrypted", "authenticated", "mtu",
 
 class Denied(OSError):
     """The kernel refused: an agent script (errno 1), or a value that needs
-    a paired link (errno 13).  MicroPython has no PermissionError."""
+    a paired link (errno 13), or the signed Bluetooth policy of the device
+    (errno 129).  MicroPython has no PermissionError."""
 
 
 def _call(op, data=b""):
@@ -57,6 +60,8 @@ def _call(op, data=b""):
             raise Denied(1, "bluetooth: not available to an agent script")
         if code == 13:
             raise Denied(13, "bluetooth: the device wants a paired link (an Admin pairs: bt pair)")
+        if code == 129:
+            raise Denied(129, "bluetooth: refused by the signed policy of this device (bt status)")
         raise
 
 
