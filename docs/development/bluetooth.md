@@ -35,7 +35,9 @@ ATT and SMP, a GATT server.
 - **Just Works is reported as what it is**: the link is encrypted, but
   nothing proved the other end is the device you meant. `bt status` and
   `bt bonds` say "paired without a code" for such a link.
-- **Off at boot** until an Admin types `bt on --by <admin> <password> <code>`.
+- **Off** until the site's signed management profile says `bluetooth on` (no
+  sign-in at the device; [mdm.md](mdm.md#bluetooth)) or, on a device without such a
+  profile, an Admin types `bt on --by <admin> <password> <code>`.
   The choice is saved in `/etc/agentic/bt/bt.conf`. `make flash BT=1` bakes
   "on" for a device whose files do not survive a reboot.
 - **Who may do what**
@@ -45,7 +47,7 @@ ATT and SMP, a GATT server.
   | `bt status`, `devices`, `bonds` | anyone at a console, and the agent |
   | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); never the agent, never a remote session |
   | `bt on`, `bt off`, `bt pair`, `bt forget` | Admin sign-in at the local console; never the agent, never a script |
-  | `bt confirm`, `bt passkey` | the local console; never the agent |
+  | `bt confirm`, `bt passkey`, and `bt pair` without a sign-in | a line a person types at the local console; never the agent, a command file or `watch` |
 
 - **A signed policy changes that table.** A management profile can list the
   site's sensors and set a level (`high`, `standard`, `basic`). Staff then pair
@@ -164,8 +166,8 @@ received. The boot log names each step (`xhci: hub with N ports`,
 
 Build: `make flash BOARD=orangepi-5-plus`. The 5 Plus images carry the `bt-usb`
 feature and the patch file by default; `BT=0` leaves them out (`bt status` then
-says "this build has no Bluetooth"). The radio still starts off until an Admin
-types `bt on`; `BT=1` bakes it on.
+says "this build has no Bluetooth"). The radio still starts off until a
+signed profile or an Admin (`bt on`) switches it on; `BT=1` bakes it on.
 
 ## What is missing
 

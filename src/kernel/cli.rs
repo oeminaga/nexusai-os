@@ -77974,7 +77974,7 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
     } else if name == b"bt" {
         // Bluetooth Low Energy (2026-12-19, kernel::bt_cli).
         #[cfg(feature = "bluetooth")]
-        kernel::bt_cli::handle(args, uart, state.local_console);
+        kernel::bt_cli::handle(args, uart, state.local_console, may_hold_question(state));
         #[cfg(not(feature = "bluetooth"))]
         uart.write_line("bt: this build has no Bluetooth");
     } else if name == b"app" {

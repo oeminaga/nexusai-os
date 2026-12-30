@@ -198,8 +198,8 @@ bluetooth allow c4:11:22:33:44:55 random
 | `bt on` at the device | Refused | Admin | Admin |
 | `bt off` at the device | Admin | Admin | Admin |
 
-"Staff" is whoever is at the device's own console, without a sign-in. The agent,
-scripts and SSH never pair. `bt forget` always needs an Admin, and so does a
+"Staff" is whoever types at the device's own console, without a sign-in. The agent,
+scripts, command files and SSH never pair. `bt forget` always needs an Admin, and so does a
 pairing when 8 are saved already.
 
 - The lines are one block: a profile with any of them replaces all of them.

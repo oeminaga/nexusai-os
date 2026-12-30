@@ -10,10 +10,11 @@
 //!  * `on`, `off`, `pair`, `forget` change what the device trusts or
 //!    radiates: the LOCAL console, never agent origin, and an Admin sign-in
 //!    `--by <user> <password> <code>`; audited `bluetooth/switch` and
-//!    `bluetooth/bond`.  `confirm` and `passkey` answer the pairing that
-//!    Admin started: local console, never agent origin.
+//!    `bluetooth/bond`.  `confirm` and `passkey` answer that pairing: only a
+//!    line a person typed there.
 //!  * A signed policy (`bt_policy`, 2026-12-29) can let anybody at the local
-//!    console `pair` a sensor it lists, and can refuse an Admin.
+//!    console `pair` a sensor it lists, in a line they type themselves, and
+//!    can refuse an Admin.
 //!  * Everything else that uses the radio is refused for agent origin.
 //!    An agent may read `status`, `devices` and `bonds`.
 //!  * Values read from a device and notifications are printed with
@@ -209,7 +210,7 @@ fn status(uart: &mut Uart) {
         } else if svc::may_switch_on().is_err() {
             "bt: off (only a signed profile switches it on)"
         } else {
-            "bt: off (an Admin switches it on with `bt on --by ...`)"
+            "bt: off (a signed profile switches it on, or an Admin with `bt on --by ...`)"
         });
         return;
     };
@@ -422,7 +423,11 @@ fn admin(
     }
 }
 
-pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
+/// `typed` = a person typed this very line: not a line of a command file or of
+/// `watch`.  A pairing without a sign-in rests on somebody comparing the
+/// digits, so nothing else may start or answer one (2026-12-29, review).
+pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
+    let typed = typed && !crate::drivers::uart::is_intercept_active();
     let text = core::str::from_utf8(args).unwrap_or("");
     let toks: Vec<&str> = text.split_ascii_whitespace().collect();
     let (toks, by) = crate::kernel::user_cli::split_by(&toks);
@@ -464,6 +469,12 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
     if !local_console {
         uart.write_line("bt: denied: do this on the device's own console");
         svc::audit_denied("bluetooth", "remote");
+        return;
+    }
+    let answers = matches!(verb, "confirm" | "passkey");
+    if !typed && (answers || (verb == "pair" && by.is_none())) {
+        uart.write_line("bt: denied: a person types this at the device's own console");
+        svc::audit_denied("bluetooth/bond", "not-typed");
         return;
     }
     match verb {
@@ -533,10 +544,6 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool) {
             pairing_result(uart, c, svc::pair(c, id));
         }
         "confirm" | "passkey" => {
-            if !local_console {
-                uart.write_line("bt: denied: answer on the device's own console");
-                return;
-            }
             let (Some(c), Some(arg)) = (conn(), toks.get(2)) else {
                 return uart
                     .write_line("bt: usage bt confirm <c> yes|no | bt passkey <c> <digits>");

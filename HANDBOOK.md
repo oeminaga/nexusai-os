@@ -1914,7 +1914,9 @@ only; it has not joined a real network of this kind. Guide:
 ### 7.9 Bluetooth Low Energy
 
 The device can scan, connect to peripherals and read or write their values.
-It is off until an Admin types `bt on --by <admin> <password> <code>`.
+It is off until the site's signed management profile switches it on, which needs
+no sign-in at the device ([docs/development/mdm.md](docs/development/mdm.md#bluetooth)),
+or an Admin types `bt on --by <admin> <password> <code>`.
 
 | Command | Effect |
 |---|---|

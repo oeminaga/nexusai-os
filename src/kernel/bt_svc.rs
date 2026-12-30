@@ -6,8 +6,8 @@
 //! (`bt_cli.rs`) and the Python module (`bt_ffi.rs`) share.
 //!
 //! Rules kept here:
-//!  * The radio is OFF until an Admin switches it on (`bt on`); the switch
-//!    is saved.  `NEXUSAI_BT_DEFAULT=on` bakes the other default into an
+//!  * The radio is OFF until a signed profile or an Admin (`bt on`) switches
+//!    it on; the switch is saved.  `NEXUSAI_BT_DEFAULT=on` bakes the other default into an
 //!    image (`make flash BT=1`).
 //!  * Central role and LE Secure Connections only (the stack's own limits).
 //!    A new pairing is always the operator's act: a peer that asks for
@@ -926,7 +926,7 @@ impl BtError {
     pub fn text(&self) -> String {
         use nxbt::att::err;
         match self {
-            BtError::Off => "Bluetooth is switched off (`bt on`)".into(),
+            BtError::Off => "Bluetooth is switched off (a signed profile or an Admin switches it on)".into(),
             BtError::NotUp(Phase::NoController) => "no Bluetooth controller found".into(),
             BtError::NotUp(Phase::NoPatch) => {
                 "this image carries no patch for the controller (build with the staged firmware)"

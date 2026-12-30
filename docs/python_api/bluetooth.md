@@ -9,15 +9,16 @@ Status 2026-12-19: tested in QEMU against a simulated peripheral
 
 ## Rules the kernel holds
 
-- Every call raises `OSError(19)` (ENODEV) until an Admin has switched
-  Bluetooth on at the console (`bt on --by ...`), and on an image built
-  without Bluetooth.
+- Every call raises `OSError(19)` (ENODEV) until Bluetooth is on, and on an
+  image built without it. The site's signed management profile switches it on
+  (`bluetooth on`, see `docs/development/mdm.md`); on a device without such a
+  profile an Admin does it at the console (`bt on --by ...`).
 - The script needs the sandbox capability `Bluetooth`: scripts run from
   the console hold it, a signed app needs the `bluetooth` grant in its
   manifest. Without it: `bluetooth.Denied` (errno 13).
-- A script cannot pair, forget a pairing or switch the radio. An Admin
-  pairs at the console (`bt pair <c> --by ...`); the script then uses that
-  link. A value that needs a paired link raises `bluetooth.Denied`
+- A script cannot pair, forget a pairing or switch the radio. Pairing is done
+  at the console: by staff for a sensor the profile lists, else by an Admin
+  (`bt pair <c> --by ...`). The script then uses that link. A value that needs a paired link raises `bluetooth.Denied`
   (errno 13) until then.
 - Where a signed policy is in force (see `docs/development/mdm.md`), a sensor it
   does not allow raises `bluetooth.Denied` with errno 129, for `connect` and for
@@ -61,8 +62,15 @@ refused); `bluetooth.Denied` (a subclass of `OSError`) with 1, 13 or 129.
 
 ## Example: read a heart rate sensor
 
-Once, at the console: `bt on --by ...`, then `bt scan`, `bt connect #1` and, if
-the sensor protects its values, `bt pair 0 --by ...`. The app then connects by
+First the radio and the pairing:
+
+- **With a signed profile** (recommended for devices in use): the profile says
+  `bluetooth on` and lists the sensor. Nobody signs in at the device. Staff type
+  `bt connect <address>` and `bt pair 0` once and compare the six digits.
+- **Without one** (development): an Admin types `bt on --by ...`, `bt scan`,
+  `bt connect #1` and, if the sensor protects its values, `bt pair 0 --by ...`.
+
+The app then connects by
 itself. With the default file-system key, which is new at every start, the
 pairing is gone after a restart; a device with a provisioned key keeps it.
 

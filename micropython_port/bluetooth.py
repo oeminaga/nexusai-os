@@ -15,10 +15,11 @@ peripherals (sensors, scales, cuffs, beacons).
     dev.close()
 
 Rules the kernel holds (a script cannot change them):
-* Works only after an Admin switched Bluetooth on at the console
-  (`bt on --by ...`).  Before that every call raises OSError(ENODEV, 19).
-* Pairing is the Admin's act at the console (`bt pair <c> --by ...`); a
-  script cannot pair, forget a pairing or switch the radio.  A value that
+* Works only while Bluetooth is on: the site's signed management profile
+  switches it on, or an Admin at the console (`bt on --by ...`).  Before
+  that every call raises OSError(ENODEV, 19).
+* Pairing is done at the console: by staff for a sensor the profile lists,
+  else by an Admin (`bt pair <c> --by ...`); a script cannot pair, forget a pairing or switch the radio.  A value that
   needs a paired link raises bluetooth.Denied until then.
 * A signed Bluetooth policy of the hospital counts for a script like for the
   console: bluetooth.Denied.

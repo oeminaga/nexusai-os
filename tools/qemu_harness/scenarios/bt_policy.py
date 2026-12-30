@@ -116,7 +116,7 @@ def with_display(bed):
     say(f"user confirm lab {PASSWORD} 000000", "user: lab active", timeout=SLOW)
 
     # No policy.
-    say("bt status", "an Admin switches it on", never=("policy",))
+    say("bt status", "bt: off (a signed profile switches it on", never=("policy",))
     say("bt on", "bt: denied: sign in")
     say(f"bt on {BY}", "bt: on (saved)", timeout=SLOW)
     bed.until("bt status", "bt: up")
@@ -131,6 +131,18 @@ def with_display(bed):
     say("bt subscribe 0 7", "refused by policy: this level needs a six-digit code")
     say(READ, "PY Denied 129")
     say("fault as-agent bt pair 0", "never by an agent")
+    # A file of console lines must not pair: nobody would compare the digits.
+    say("write /var/pair.txt bt pair 0")
+    say("write /var/yes.txt bt confirm 0 yes")
+    say("script run /var/pair.txt", "bt: denied: a person types this", never=("must show",))
+    bed.on_record("target=bluetooth/bond outcome=denied")
+    say("bt pair 0", "must show", timeout=SLOW)
+    say("script run /var/yes.txt", "bt: denied: a person types this", never=("identity is proven",))
+    say("bt confirm 0 yes | grep bt", never=("identity is proven",))
+    say("bt confirm 0 no")
+    say("bt bonds", "no saved pairings")
+    if "not encrypted" not in say("bt status"):
+        bed.connect()
     assert "identity is proven" in bed.pair(), "staff could not pair a listed sensor"
     bed.on_record("target=bluetooth/bond outcome=success", "by_policy")
     say("bt read 0 12", RECORD)
@@ -235,7 +247,7 @@ def damaged_then_no_display(bed):
     say("bt read 0 12", RECORD)
 
     bed.profile("unmanaged", 16)
-    bed.until("bt status", "bt: off (an Admin switches it on")
+    bed.until("bt status", "bt: off (a signed profile switches it on")
     say("bt status", never=("policy",))
     say("mdm report", never=("bluetooth",))
     say(f"bt on {BY}", "bt: on (saved)", timeout=SLOW)
