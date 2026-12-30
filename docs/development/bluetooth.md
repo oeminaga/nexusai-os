@@ -1,9 +1,10 @@
 # Bluetooth Low Energy
 
 Status, 2026-12-19: the stack runs and is tested on the host and in QEMU
-against a simulated controller. **No board has a working radio yet**: the
-USB transport for the Orange Pi 5 Plus' RTL8852BE is written, hub and all,
-but has never run on the board (see "The USB path on the Orange Pi 5 Plus"). Nothing here is qualified by
+against a simulated controller. On 2026-12-30 the radio of an Orange Pi 5
+Plus (RTL8852BE) came up for the first time: hub, patch download and a scan
+that heard 17 devices, one run. **Connecting, reading values and pairing have
+not been tried on a board** (see "The USB path on the Orange Pi 5 Plus"). Nothing here is qualified by
 the Bluetooth SIG and nothing here is a claim of conformance.
 
 ## What it is
@@ -126,7 +127,14 @@ build without it reports "this image carries no patch for the controller".
 
 ## The USB path on the Orange Pi 5 Plus
 
-Board-unverified. Where the controller sits was read from the board's
+One board run, 2026-12-30: hub with 4 ports, `0bda:b85b` on hub port 1, 259
+commands sent (patch included), none failed, 17 devices in a 10 s scan, none
+with a name. It worked after the USB 2 PHY of this port was taken out of
+power-down (SIDDQ, `usb2phy_rk3588::bring_up_otg`); before that the xHCI
+reported no connected port. With no hub found, `bt status` prints the hub
+supply, the PHY power bit and the line state.
+
+Where the controller sits was read from the board's
 schematic (V1.3.1) and from logs of the board's own Linux on 2026-12-19;
 the sources are in `reports/Orange Pi 5 Plus Bluetooth USB facts.md`.
 

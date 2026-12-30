@@ -1,5 +1,6 @@
-//! USB transport for a Bluetooth controller (2026-12-19).  BOARD-UNVERIFIED:
-//! the path below has never met a controller.
+//! USB transport for a Bluetooth controller (2026-12-19).  First board run
+//! 2026-12-30 (5 Plus): commands, events and the patch download work; data
+//! packets (a connection) have never been sent on a board.
 //!
 //! The Bluetooth half of the Orange Pi 5 Plus' RTL8852BE M.2 card is a
 //! full-speed USB device (0bda:b85b, class E0/01/01).  Where it sits was

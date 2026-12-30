@@ -237,6 +237,19 @@ fn status(uart: &mut Uart) {
         let (evt_resets, data_resets, overruns) = crate::drivers::bt_usb::rx_trouble();
         if !u.hub {
             uart.write_line("bt: usb: no hub found on an xHCI root port");
+            #[cfg(feature = "soc-rk3588")]
+            {
+                let (down, line, supply) = crate::drivers::usb2phy_rk3588::hub_path_state();
+                uart.write_line(&alloc::format!(
+                    "bt: usb: hub supply {}, usb phy {}, line state {line} (0 = nothing attached)",
+                    match supply {
+                        Some(true) => "on",
+                        Some(false) => "OFF",
+                        None => "not in the board table",
+                    },
+                    if down { "POWERED DOWN" } else { "on" },
+                ));
+            }
         } else {
             let dev = match u.bt {
                 Some((vid, pid, port)) => {
@@ -498,6 +511,9 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
         }
         "scan" => {
             let secs = num::<u64>(toks.get(1)).unwrap_or(5);
+            if let Err(e) = svc::ready() {
+                return fail(uart, e);
+            }
             uart.write_line(&alloc::format!(
                 "bt: scanning for {} s ...",
                 secs.clamp(1, 30)
@@ -508,6 +524,23 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
             }
         }
         "connect" => {
+            // A number names a line of the last scan: say why there is none.
+            if let Some(n) = toks.get(1).and_then(|s| s.strip_prefix('#')) {
+                if let Err(e) = svc::ready() {
+                    return fail(uart, e);
+                }
+                if let Ok(i) = n.parse::<usize>() {
+                    let heard = svc::seen().len();
+                    if heard == 0 {
+                        return uart.write_line("bt: nothing heard yet, run `bt scan` first");
+                    }
+                    if i == 0 || i > heard {
+                        return uart.write_line(&alloc::format!(
+                            "bt: no #{i} in the list, `bt devices` shows #1 to #{heard}"
+                        ));
+                    }
+                }
+            }
             let Some(addr) = toks.get(1).and_then(|s| parse_addr(s)) else {
                 return uart
                     .write_line("bt: usage bt connect <aa:bb:cc:dd:ee:ff | #n from `bt devices`>");

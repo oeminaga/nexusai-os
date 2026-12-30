@@ -218,6 +218,32 @@ pub fn enable_host_port_supplies(uart: &mut crate::drivers::uart::Uart) {
     }
 }
 
+/// What `bt status` prints when no hub was found (2026-12-30): is the PHY of
+/// the OTG1 xHCI powered down, the line state it sees (0 = nothing
+/// attached), and the pad level of the first host supply's enable pin.  Reads only.
+#[cfg(all(feature = "bt-usb", feature = "soc-rk3588"))]
+pub fn hub_path_state() -> (bool, u32, Option<bool>) {
+    use crate::boards::UsbPort;
+    use crate::drivers::gpio_rk3588 as gpio;
+    // SAFETY: always-on GRF syscon, released from reset by `bring_up_otg`.
+    let (con2, utmi) = unsafe {
+        (
+            r32(USB2PHY1_GRF + HOST_PHY_SUS),
+            r32(USB2PHY1_GRF + OTG_UTMI_STATUS),
+        )
+    };
+    let supply = crate::boards::current()
+        .usb_vbus
+        .iter()
+        .find(|v| v.port == UsbPort::Host)
+        .map(|v| {
+            let g = v.supply.enable;
+            crate::drivers::cru_rk3588::enable_gpio_bank(g.bank);
+            gpio::read_pin(gpio::GpioPin::new(g.bank, g.pin)) == g.physical(true)
+        });
+    (con2 & (1 << 13) != 0, host_linestate(utmi), supply)
+}
+
 /// Orange Pi 5B: switch on the GPIO-gated 5 V VBUS supply of the usbdrd3
 /// OTG0 port (`vbus_typec` regulator in the vendor DT: GPIO3_C0,
 /// enable-active-high). The vendor kernel drives this via the regulator
@@ -382,6 +408,25 @@ pub fn bring_up_otg(uart: &mut crate::drivers::uart::Uart) {
         for grf in [USB2PHY0_GRF, USB2PHY1_GRF] {
             w32(grf + OTG_PHY_SUS, PHY_SUS_RESUME);
             w32(grf + OTG_DET_EN, DET_EN_ALL);
+        }
+
+        // 3b) Power the analog block on (SIDDQ off) BEFORE the core reset, as
+        //    mainline rk3588_usb2phy_tuning does for all four PHYs.  Missing
+        //    here until 2026-12-30: u2phy0 worked without it on the 5B, but
+        //    on the 5 Plus the xHCI behind u2phy1 never saw the on-board hub
+        //    ("no connected port found").  The value found is printed, so a
+        //    board log shows whether the bit was set.  With it the 5 Plus
+        //    finds its hub (board, 2026-12-30); not yet run on a 5B.
+        for (name, grf) in [("u2phy0", USB2PHY0_GRF), ("u2phy1", USB2PHY1_GRF)] {
+            let before = r32(grf + HOST_PHY_SUS);
+            w32(grf + HOST_PHY_SUS, HOST_SIDDQ_DEASSERT);
+            uart.write(b"  ");
+            uart.write(name.as_bytes());
+            uart.write(b": con2=0x");
+            uart.write_hex_u64(u64::from(before));
+            uart.write(b" -> 0x");
+            uart.write_hex_u64(u64::from(r32(grf + HOST_PHY_SUS)));
+            uart.write_line(" (bit 13 set = was powered down)");
         }
 
         // 4) Pulse the PHY-core reset (canonical inno-usb2 sequence:

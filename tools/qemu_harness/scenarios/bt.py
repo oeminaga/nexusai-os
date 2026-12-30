@@ -57,6 +57,7 @@ def run(kernel, log, cpu_args):
         confirm = con.run(f"user confirm lab {PW} 000000", SLOW)
         off_status = con.run("bt status", 60)
         off_scan = con.run("bt scan 2", 60)
+        off_conn = con.run("bt connect #1", 60)
         no_signin = con.run("bt on", SLOW)
         agent_on = con.run(f"fault as-agent bt on {BY}", SLOW)
         on = con.run(f"bt on {BY}", SLOW)
@@ -65,7 +66,9 @@ def run(kernel, log, cpu_args):
             up = con.run("bt status", 60)
             if "bt: up" in up:
                 break
+        early_conn = con.run("bt connect #1", 60)
         scan = con.run("bt scan 3", 120)
+        far_conn = con.run("bt connect #99", 60)
         agent_scan = con.run("fault as-agent bt scan 2", 60)
         agent_devices = con.run("fault as-agent bt devices", 60)
         conn = con.run("bt connect #1", 120)
@@ -104,6 +107,12 @@ def run(kernel, log, cpu_args):
     assert "user: lab active" in confirm, f"admin: {add[-400:]} {confirm[-400:]}"
     assert "bt: off" in off_status, f"not off at boot: {off_status[-400:]}"
     assert "switched off" in off_scan, f"scan while off: {off_scan[-400:]}"
+    # A radio that cannot scan never says it is scanning (board, 2026-12-30).
+    assert "scanning for" not in off_scan, f"scan while off: {off_scan[-400:]}"
+    assert "switched off" in off_conn, f"connect #1 while off: {off_conn[-400:]}"
+    assert "nothing heard yet" in early_conn, f"connect before a scan: {early_conn[-400:]}"
+    assert "no #99 in the list" in far_conn, f"connect #99: {far_conn[-400:]}"
+    assert "scanning for 3 s" in scan, f"scan: {scan[-600:]}"
     assert "bt: denied: sign in" in no_signin, f"on without sign-in: {no_signin[-400:]}"
     assert "never by an agent" in agent_on, f"agent switched it on: {agent_on[-400:]}"
     assert "bt: on" in on, f"bt on: {on[-400:]}"

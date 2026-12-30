@@ -2171,7 +2171,8 @@ Current release state: **release gate open**. See
     `make test-mdm-sync` (Docker).
   - Bluetooth Low Energy (2026-12-19, feature `bluetooth`, default-off, in
     no board bundle; host + QEMU tested against a SIMULATED controller, the
-    5 Plus USB transport is written but has NEVER RUN on a board, never
+    5 Plus USB transport: start-up, patch download and a scan ran once on the
+    board (2026-12-30), connect, GATT and pairing have not; never
     SIG-qualified): the device is a BLE
     CENTRAL with a GATT client.  Host stack crate `crates/nxbt` (workspace
     path dependency, `no_std`, no alloc, no deps, `#![forbid(unsafe_code)]`,
@@ -2207,7 +2208,8 @@ Current release state: **release gate open**. See
     it (`smp_reason::IDENTITY_NOT_PROVEN`), and a saved pairing is NEVER
     replaced by a new one (`ALREADY_BONDED`, link closed, `bt forget`
     first) - security review 2026-12-19.  Transports: `bt-sim` (QEMU bench, refuses `soc-rk3588`) and
-    `bt-usb` (in no board bundle, WRITTEN BUT NEVER RUN ON A BOARD; patch
+    `bt-usb` (in no board bundle; needs the SIDDQ write in
+    `usb2phy_rk3588::bring_up_otg`: no hub was seen before it; patch
     blob via `make stage-rtl8852bu-fw`, sha256-pinned, never committed). The 5 Plus
     images build `bt-usb` in by default (Makefile `BT_USB_FEATURE`, owner
     2026-12-19; `BT=0` leaves it out) and stage the blob; the radio stays

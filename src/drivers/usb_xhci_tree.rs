@@ -1,8 +1,10 @@
 //! A hub on an xHCI root port and the Bluetooth controller behind it
-//! (2026-12-19, feature `bt-usb`).  BOARD-UNVERIFIED: written from the xHCI
-//! and USB 2.0 specifications and the board's schematic, never run on
-//! silicon.  QEMU has no USB Bluetooth device, so only the rules in
-//! `usb_hub_logic.rs` and the framing in `nxbt::usb` are host-tested.
+//! (2026-12-19, feature `bt-usb`).  Written from the xHCI
+//! and USB 2.0 specifications and the board's schematic.  First board run
+//! 2026-12-30 (5 Plus): hub, controller behind it, commands and events work;
+//! bulk data, unplug and a hub that stops answering are BOARD-UNVERIFIED.
+//! QEMU has no USB Bluetooth device, so only the rules in `usb_hub_logic.rs`
+//! and the framing in `nxbt::usb` are host-tested.
 //!
 //! Why it exists: on the Orange Pi 5 Plus the M.2 card's USB pair (the
 //! Bluetooth half of the RTL8852BE, 0bda:b85b, full speed) is downstream

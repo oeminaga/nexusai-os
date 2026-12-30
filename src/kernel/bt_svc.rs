@@ -1279,6 +1279,15 @@ pub fn bonds() -> Vec<(Addr, bool)> {
 
 // ── Requests ────────────────────────────────────────────────────────────────
 
+/// Can the radio be used now?  The console asks before it says that it scans
+/// (board, 2026-12-30: "scanning for 10 s" with no controller at all).
+pub fn ready() -> Result<(), BtError> {
+    if !switched_on() {
+        return Err(BtError::Off);
+    }
+    up(|_| Ok(()))
+}
+
 /// Scan for `secs` seconds (1..=30) and return what was heard.
 pub fn scan(secs: u64) -> Result<Vec<Seen>, BtError> {
     if !switched_on() {
