@@ -80,18 +80,18 @@ def main():
         for name, body in files(a.pdf).items():
             head = b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body)
             (www / name).write_bytes(head + body)
-        made = subprocess.run([openssl, "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-keyout", "k.pem", "-out",
+        made = subprocess.run([openssl, "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-keyout", "k.pem", "-out",  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host lab tool; openssl comes from the developer's own PATH, arguments are a list and no shell is used
                                "c.pem", "-subj", f"/CN={ip}", "-days", "2"], cwd=tmp, capture_output=True)
         if made.returncode:
             sys.exit("this openssl cannot make an ML-DSA-65 key: OpenSSL 3.5 or newer is needed")
-        der = subprocess.run([openssl, "x509", "-in", "c.pem", "-outform", "DER"], cwd=tmp, capture_output=True,
+        der = subprocess.run([openssl, "x509", "-in", "c.pem", "-outform", "DER"], cwd=tmp, capture_output=True,  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host lab tool; openssl comes from the developer's own PATH, arguments are a list and no shell is used
                              check=True).stdout
         print(f"On the device:\n\nserver-pin add {ip} {hashlib.sha256(der).hexdigest()}\nmkdir /var/pdf")
         for name in files(a.pdf):
             print(f"pdf fetch https://{ip}:{a.port}/{name} /var/pdf/{name}")
         print("\nServing. Ctrl-C stops it.", flush=True)
         try:
-            subprocess.run([openssl, "s_server", "-accept", str(a.port), "-tls1_3", "-cert", str(tmp / "c.pem"),
+            subprocess.run([openssl, "s_server", "-accept", str(a.port), "-tls1_3", "-cert", str(tmp / "c.pem"),  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args -- host lab tool; openssl comes from the developer's own PATH, arguments are a list and no shell is used
                             "-key", str(tmp / "k.pem"), "-groups", "X25519MLKEM768", "-HTTP"], cwd=www, stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL)
         except KeyboardInterrupt:
