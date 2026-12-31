@@ -47,7 +47,7 @@ ATT and SMP, a GATT server.
   | Action | Who |
   | --- | --- |
   | `bt status`, `devices`, `bonds` | anyone at a console, and the agent |
-  | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); since 2026-12-30 the agent too, at the local console and in a script it wrote (connect, disconnect, write and subscribe need autonomy `full` or a typed yes); never a remote session |
+  | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); since 2026-12-30 the agent too, at the local console and in a script it wrote, but only on connections it opened itself (all but scan and the lists need autonomy `full` or a typed yes; a value is withheld from it while a remote model is in use); never a remote session |
   | `bt on`, `bt off`, `bt pair`, `bt forget` | Admin sign-in at the local console; never the agent, never a script |
   | `bt confirm`, `bt passkey`, and `bt pair` without a sign-in | a line a person types at the local console; never the agent, a command file or `watch` |
 

@@ -8,7 +8,7 @@
     }
   },
   "cli_template": "bt read {arg}",
-  "tier": "advisory",
+  "tier": "full",
   "plan_step": true,
   "clause_arg": true,
   "examples": [

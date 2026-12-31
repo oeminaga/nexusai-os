@@ -26207,23 +26207,17 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
     }
 
     // Bluetooth (2026-12-30, owner: the agent finds devices and talks to
-    // them): looking and reading are Advisory like `wifi scan`; a verb that
-    // changes a link or a device's value (connect, disconnect, write,
-    // subscribe) is Full, as `wifi connect` is.  The handler refuses the
+    // them): looking is Advisory like `wifi scan`; a verb that changes a
+    // link or a device's value (connect, disconnect, write, subscribe) is
+    // Full, as `wifi connect` is, and so are `read` and `notes`: a value a
+    // device sent becomes step output (security review the same day), and
+    // `notes` takes what it shows.  The handler refuses the
     // switch and pairing verbs for agent origin whatever the tier.
     if name == b"bt" {
         let (sub, _) = split_once_space(args);
         if matches!(
             sub,
-            b"" | b"status"
-                | b"devices"
-                | b"bonds"
-                | b"scan"
-                | b"services"
-                | b"chars"
-                | b"descs"
-                | b"read"
-                | b"notes"
+            b"" | b"status" | b"devices" | b"bonds" | b"scan" | b"services" | b"chars" | b"descs"
         ) {
             return ConsoleDelegationTier::Advisory;
         }
@@ -59145,8 +59139,16 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 uart.write_line("wifi connect: usage wifi connect [--wpa3] [--no-wait] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only; --no-wait = do not wait for the result)");
                 return true;
             }
-            // Only a network a person typed is saved (2026-12-30).
+            // Only a network a person typed is saved (2026-12-30).  And the
+            // agent never carries a password: its step would put it into
+            // the plan, the log and a model (security review, same day).  It
+            // joins an open or Enhanced Open network; any other a person
+            // joins.
             let r = if kernel::python::script_origin_is_agent() {
+                if !pass.is_empty() {
+                    uart.write_line("wifi connect: refused for agent origin: the agent joins only a network without a password; a person types `wifi connect <ssid> <password>`");
+                    return true;
+                }
                 kernel::wifi_svc::connect(ssid, pass, wpa3_only)
             } else {
                 kernel::wifi_svc::connect_and_save(ssid, pass, wpa3_only)
@@ -59616,6 +59618,20 @@ fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         uart.write_line(
             "wifi: refused for agent origin (only status, scan, hw, connect and disconnect are allowed)",
         );
+        return;
+    }
+    // The agent never carries a password: its step would put it into the
+    // plan, the log and a model (security review 2026-12-30).  It joins a
+    // network without one; any other a person joins.
+    if agent_origin
+        && subcmd == b"connect"
+        && rest
+            .split(|b| *b == b' ')
+            .filter(|t| !t.is_empty() && !t.starts_with(b"--"))
+            .count()
+            > 1
+    {
+        uart.write_line("wifi: refused for agent origin: the agent joins only a network without a password; a person types `wifi connect <ssid> <password>`");
         return;
     }
 

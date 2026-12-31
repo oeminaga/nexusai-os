@@ -2203,10 +2203,18 @@ Current release state: **release gate open**. See
     agent origin also runs scan / connect / disconnect / services / chars /
     descs / read / write / subscribe / notes (allowlist in `bt_cli::handle`;
     `bt_ffi` ops up to OP_NOTE; tiers in `console_delegation_required_tier`:
-    looking and reading Advisory, connect / disconnect / write / subscribe
-    Full; tools `bt_*`, `wifi_scan|connect|disconnect`), never the switch,
-    pairing, its digits or forget; `wifi connect|disconnect` and
-    `_wlan.connect|disconnect` too, its join NEVER saved (QEMU-tested for
+    looking Advisory, connect / disconnect / read / notes / write /
+    subscribe Full; tools `bt_*`, `wifi_scan|connect|disconnect`), never
+    the switch, pairing, its digits or forget.  Security review the same
+    day: the agent uses ONLY links it opened (`bt_svc::AGENT_LINKS`,
+    `agent_may_use` in `usable` / `disconnect` / `take_note`: any other
+    link is "no such connection"), a value it reads is withheld while a
+    remote model is in use (`bt_cli::agent_value_withheld`; with a local
+    model the value IS step output and so in the console log), and it
+    never carries a Wi-Fi password: `wifi connect` and `_wlan.connect`
+    with one are refused for agent origin (open networks only).  A new
+    Bluetooth entry point for the agent asks `agent_may_use`.  `wifi
+    connect|disconnect` and `_wlan.connect|disconnect`: its join NEVER saved (QEMU-tested for
     Bluetooth, Wi-Fi refusal lists only; KV seed stale until re-baked); values and notifications go out with `write_echo` and are never
     audited), `bt_ffi.rs` + `micropython_port/bluetooth.py` (`_bt.call`:
     scan / connect / GATT while the switch is on; since 2026-12-30 (owner:

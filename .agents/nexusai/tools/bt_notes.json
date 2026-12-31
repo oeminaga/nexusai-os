@@ -3,7 +3,7 @@
   "description": "Show Bluetooth notifications.",
   "parameters": {},
   "cli_template": "bt notes",
-  "tier": "advisory",
+  "tier": "full",
   "plan_step": true,
   "examples": [
     "show bluetooth notifications",

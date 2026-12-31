@@ -295,6 +295,24 @@ fn fits(policy: &Policy, addr: &Addr, encrypted: bool, authenticated: bool) -> b
 }
 
 /// Made before the policy in force, and usable until then.
+/// Links the agent opened (a bit per connection; owner decision 2026-12-30,
+/// security review the same day).  The agent reads, writes, takes
+/// notifications from and closes only these: a link a person or an app
+/// opened - a paired sensor in use - does not exist for it.
+static AGENT_LINKS: AtomicU8 = AtomicU8::new(0);
+
+fn agent_link_clear(conn: u8) {
+    if (conn as usize) < MAX_CONN {
+        AGENT_LINKS.fetch_and(!(1 << conn), Ordering::AcqRel);
+    }
+}
+
+/// For agent origin: is this one of its own links?  Anybody else: yes.
+fn agent_may_use(conn: u8) -> bool {
+    !crate::kernel::python::script_origin_is_agent()
+        || ((conn as usize) < MAX_CONN && AGENT_LINKS.load(Ordering::Acquire) & (1 << conn) != 0)
+}
+
 fn is_kept(conn: u8) -> bool {
     KEPT.load(Ordering::Acquire) & (1 << conn) != 0
 }
@@ -480,6 +498,7 @@ impl Io for Ctx<'_> {
             }
             Event::Disconnected { conn, reason } => {
                 SCRIPT_LINKS.ended(conn);
+                agent_link_clear(conn);
                 let i = conn as usize;
                 if sh.gatt[i].done.is_none() {
                     sh.gatt[i].done = Some(Err(nxbt::att::err::TIMEOUT));
@@ -1339,10 +1358,16 @@ pub fn connect(addr: &Addr, by_script: bool) -> Result<u8, BtError> {
     })?;
     match wait(10_000, |s| s.sh.conn_result.take()) {
         Ok(Ok(conn)) => match may_connect(addr) {
-            Ok(()) => Ok(conn),
+            Ok(()) => {
+                agent_link_clear(conn);
+                if crate::kernel::python::script_origin_is_agent() && (conn as usize) < MAX_CONN {
+                    AGENT_LINKS.fetch_or(1 << conn, Ordering::AcqRel);
+                }
+                Ok(conn)
+            }
             // A policy came while it was on its way.
             Err(e) => {
-                let _ = disconnect(conn);
+                let _ = close(conn);
                 Err(e)
             }
         },
@@ -1357,7 +1382,7 @@ pub fn connect(addr: &Addr, by_script: bool) -> Result<u8, BtError> {
             if let Ok(Ok(late)) = wait(2_000, |s| s.sh.conn_result.take()) {
                 // It came up after all, and the caller is told it did not:
                 // nobody would know or close this link (2026-12-24).
-                let _ = disconnect(late);
+                let _ = close(late);
             }
             Err(BtError::Timeout)
         }
@@ -1365,6 +1390,14 @@ pub fn connect(addr: &Addr, by_script: bool) -> Result<u8, BtError> {
 }
 
 pub fn disconnect(conn: u8) -> Result<(), BtError> {
+    if !agent_may_use(conn) {
+        return Err(BtError::NoSuchConn);
+    }
+    close(conn)
+}
+
+/// The service's own close: no question whose link it is.
+fn close(conn: u8) -> Result<(), BtError> {
     up(|s| {
         s.env_host(|h, e| h.disconnect(conn, e))
             .map_err(BtError::Stack)
@@ -1379,7 +1412,7 @@ pub fn disconnect(conn: u8) -> Result<(), BtError> {
 /// so it counts as still open.
 #[cfg(feature = "micropython")]
 fn close_link(conn: u8) -> bool {
-    let _ = disconnect(conn);
+    let _ = close(conn);
     match up(|s| Ok(s.host.conn(conn).is_none())) {
         Ok(gone) => gone,
         Err(BtError::Off | BtError::NotUp(_)) => true,
@@ -1666,7 +1699,7 @@ pub fn set_enabled_by_app(on: bool) -> Result<bool, BtError> {
 
 /// The one gate in front of everything that reads from or writes to a device.
 fn usable(conn: u8) -> Result<(), BtError> {
-    if conn as usize >= MAX_CONN {
+    if conn as usize >= MAX_CONN || !agent_may_use(conn) {
         return Err(BtError::NoSuchConn);
     }
     if is_kept(conn) {
@@ -1801,6 +1834,6 @@ pub fn take_note(conn: Option<u8>) -> Option<(u8, u16, Vec<u8>)> {
     let at =
         s.sh.notes
             .iter()
-            .position(|n| conn.is_none_or(|c| c == n.0))?;
+            .position(|n| conn.is_none_or(|c| c == n.0) && agent_may_use(n.0))?;
     s.sh.notes.remove(at)
 }

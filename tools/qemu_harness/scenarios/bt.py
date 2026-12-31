@@ -111,6 +111,8 @@ def run(kernel, log, cpu_args):
         py = con.run("python -c " + PY, 240)
         py_agent = con.run("fault as-agent python -c " + PY_AGENT, 120)
         agent_read = con.run("fault as-agent bt read 0 12", 120)
+        con.run("fault as-agent bt disconnect 0", 60)
+        status_after_agent = con.run("bt status", 60)
         agent_pair = con.run(f"fault as-agent bt forget {PEER} {BY}", SLOW)
         # A second pairing under an identity that already has one is never
         # stored: the saved pairing stays and the link is closed.
@@ -120,6 +122,8 @@ def run(kernel, log, cpu_args):
         closed = con.run("bt status", 60)
         forget = con.run(f"bt forget {PEER} {BY}", SLOW)
         py_pair = con.run('python -c "' + PY_PAIR + '"', 300)
+        # The view shows the newest rows only: take the pairing rows now.
+        audit_mid = con.run("log show event 200", 120)
         off = con.run(f"bt off {BY}", SLOW)
         after = con.run("bt status", 60)
         py_switch = con.run('python -c "' + PY_SWITCH + '"', 120)
@@ -136,6 +140,11 @@ def run(kernel, log, cpu_args):
         slow_services = con.run("bt services 0", 120)
         con.run("bt disconnect 0", 60)
         slow_py = con.run('python -c "' + PY_SLOW + '"', 240)
+        # The agent's own link: it connects, lists and reads there.
+        agent_conn = con.run(f"fault as-agent bt connect {PEER}", 120)
+        agent_services = con.run("fault as-agent bt services 0", 120)
+        agent_own_read = con.run("fault as-agent bt read 0 3", 120)
+        con.run("fault as-agent bt disconnect 0", 60)
         audit = con.run("log show event 200", 120)
         console_log = con.run("log show 400", 120)
 
@@ -182,7 +191,12 @@ def run(kernel, log, cpu_args):
     assert "PY agent on Denied" in py_agent_on, f"agent script switched the radio: {py_agent_on[-600:]}"
     assert "bt: off" in after_py, f"not off after the app's off: {after_py[-400:]}"
     assert "PY agent ran" in py_agent, f"agent script could not scan: {py_agent[-600:]}"
-    assert "bt: handle 12: 300 bytes" in agent_read, f"agent read: {agent_read[-600:]}"
+    # A link a person opened does not exist for the agent (review 2026-12-30).
+    assert "300 bytes" not in agent_read, f"agent read the operator's link: {agent_read[-600:]}"
+    assert "connection 0" in status_after_agent, f"agent closed the operator's link: {status_after_agent[-600:]}"
+    assert "bt: connected" in agent_conn, f"agent connect: {agent_conn[-600:]}"
+    assert "180d heart rate" in agent_services, f"agent services on its own link: {agent_services[-600:]}"
+    assert "bytes" in agent_own_read, f"agent read on its own link: {agent_own_read[-600:]}"
     assert "never by an agent" in agent_pair, f"agent removed a pairing: {agent_pair[-400:]}"
     assert "already saved" in again_done, f"second pairing replaced the first: {again_done[-600:]}"
     assert "connection 0" not in closed, f"link kept after the refused pairing: {closed[-600:]}"
@@ -195,7 +209,7 @@ def run(kernel, log, cpu_args):
     assert "PY slow chars 4" in slow_py, f"python, slow sensor: {slow_py[-800:]}"
     assert "PY slow write ok" in slow_py, f"python write, slow sensor: {slow_py[-800:]}"
     for row in ("bluetooth/switch", "bluetooth/bond"):
-        assert row in audit, f"no {row} audit row: {audit[-2000:]}"
+        assert row in audit_mid + audit, f"no {row} audit row: {audit[-2000:]}"
     # The name read from the device was printed untee'd: the scan line (a
     # name from an advertisement) may be logged, the value line may not.
     assert '"NX-HRM"' not in console_log, "a value read from the device reached the console log"

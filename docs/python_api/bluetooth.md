@@ -46,7 +46,8 @@ by step from the first scan to a window with live values.
   every call on the device. `scan` raises the same when the policy has switched
   the radio off.
 - A script written by the agent can scan, connect, read, write and take
-  notifications (since 2026-12-30). `on`, `off`, pairing and `forget` raise
+  notifications (since 2026-12-30), on connections it opened itself; any
+  other connection raises `OSError(107)`. `on`, `off`, pairing and `forget` raise
   `bluetooth.Denied` (errno 1) for it.
 - Not available inside the `tick` of a running voice or model call.
 

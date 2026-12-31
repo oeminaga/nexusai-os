@@ -161,6 +161,20 @@ fn fail(uart: &mut Uart, e: BtError) {
 }
 
 /// A value from a device: hex and its printable form, never tee'd.
+/// A value the agent reads is output of its step, and that goes to the model
+/// that plans.  A model on this device may have it; a remote one never
+/// (security review 2026-12-30): then only the count is said.
+fn agent_value_withheld(uart: &mut Uart, agent: bool) -> bool {
+    let remote = crate::kernel::llm_remote::is_configured()
+        && crate::kernel::llm_runtime::priority().allows_remote();
+    if agent && remote {
+        uart.write_line(
+            "bt: value withheld: a remote model is in use (a person reads it with `bt read`)",
+        );
+    }
+    agent && remote
+}
+
 fn show_value(uart: &mut Uart, head: &str, data: &[u8]) {
     let mut line = String::from(head);
     for b in data.iter().take(64) {
@@ -693,6 +707,9 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
             match svc::read(c, h) {
                 Ok(v) => {
                     uart.write_line(&alloc::format!("bt: handle {h}: {} bytes", v.len()));
+                    if agent_value_withheld(uart, agent) {
+                        return;
+                    }
                     show_value(uart, "bt: ", &v);
                 }
                 Err(e) => fail(uart, e),
@@ -724,6 +741,10 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
         "notes" => {
             let want = conn();
             let mut n = 0;
+            // Asked before one is taken: a withheld notification stays.
+            if agent_value_withheld(uart, agent) {
+                return;
+            }
             while let Some((c, h, data)) = svc::take_note(want) {
                 show_value(
                     uart,

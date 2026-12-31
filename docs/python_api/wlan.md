@@ -115,7 +115,7 @@ WiFi interface for the RK3588 platform.
 | `save` | bool | `False` | Join this network again after every restart (since 2026-12-30; saved once the join worked, with `wait=False` after `wait()`). `forget()` removes it and returns `True` when one was saved |
 
 - **Returns:** `True` once online (`wait=True`) or once the join was started (`wait=False`).
-- **Errors:** `OSError` when the join cannot be started (no radio, a name or password of the wrong length, or the script is not allowed: joining needs the `Wifi` capability, which scripts run from the console hold since 2026-12-30 and a signed app gets with `wifi` in its manifest, and a script acting for the agent may join and leave since 2026-12-30 but never with `save=True`). `JoinError` when `wait=True` and the device did not get online.
+- **Errors:** `OSError` when the join cannot be started (no radio, a name or password of the wrong length, or the script is not allowed: joining needs the `Wifi` capability, which scripts run from the console hold since 2026-12-30 and a signed app gets with `wifi` in its manifest, and a script acting for the agent may leave, and join a network without a password, since 2026-12-30, never with a password or `save=True`). `JoinError` when `wait=True` and the device did not get online.
 - On the Orange Pi 5 Plus this drives the RTL8852BE station (board-unverified). The password is kept in memory only, unless `save=True`: then it is in a file only the kernel reads. Saving from a script is not tested on a board.
 
 #### `wait(timeout=30)`
