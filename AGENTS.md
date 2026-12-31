@@ -707,9 +707,13 @@ Current release state: **release gate open**. See
     manifest's `tier`); `handbook ask` stays Full.  Pure
     leaf `loop_bench.rs` (score, row, pass line = a contract parsed by the
     host runner), glue `cli.rs agent_loop_bench`: `agent loop bench [n]
-    [level|severity|use-case] [plan|step] [confirm] [trace]`, operator-only
+    [level|severity|use-case] [plan|step] [direct] [confirm] [trace]`, operator-only
     (agent origin = Denied `agentic/loop` row before anything runs; new
     authority: none - every line is a real `console_try_plan_dag` turn).
+    The bench examines the MODEL (owner, 2026-12-31): with an author it
+    suspends plan-direct for its run (`PlanDirectBenchGuard`, as `agent plan
+    bench`; the word `direct` keeps the setting; header `model=<family>
+    plan-direct=suspended|on|off`), so earlier scores are not comparable.
     Only `check=` is enforced read-only (Advisory tier, else the line is
     refused `check-not-read-only`, nor may it start a bench); the bench
     itself is NOT read-only: plan round 1 and `agent autonomy full` never

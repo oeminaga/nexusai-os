@@ -150,15 +150,46 @@ def sha256_of(path):
         return "unavailable"
 
 
-def build_env(seed):
+def target_dir(ram_gb):
+    """One target directory per memory map, so two maps never rebuild each
+    other's kernel."""
+    return f"{TARGET_DIR}-ram{ram_gb}" if ram_gb else TARGET_DIR
+
+
+def build_env(seed, ram_gb=0):
     env = dict(os.environ)
     env.update({
         "NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY": "provisioned-hmac",
         "NEXUSAI_FS_KEY_SEED_PATH": seed,
         "NEXUSAI_CONSOLE_NOTICES": "1",
-        "CARGO_TARGET_DIR": TARGET_DIR,
+        "CARGO_TARGET_DIR": target_dir(ram_gb),
     })
+    if ram_gb:
+        env["NEXUSAI_RAM_GB"] = str(ram_gb)
     return env
+
+
+def report_base(args, stamp, direct):
+    name = getattr(args, "label", "")
+    label = f"-{name}" if name else ""
+    return f"agent-loop-{stamp}{label}-{direct}"
+
+
+def run_pre(con, args, got):
+    """--pre: console lines sent after the boot model loaded and before any
+    setting, e.g. to load another model as the plan author.  A line whose
+    reply shows the console's failure words stops the run."""
+    replies = []
+    for line in args.pre:
+        r = parse.clean(con.cmd(line, args.load_timeout))
+        last = [l.strip() for l in r.split("\n") if l.strip()]
+        shown = last[-2] if len(last) >= 2 else ""
+        replies.append(f"{line} -> {shown[:160]}")
+        got["pre"] = replies
+        if re.search(r"memory-budget-exceeded|unknown command|parse error|: failed|not found", r):
+            raise SettingError(f"--pre line failed: {line!r}: {shown[:160]}")
+    if args.pre:
+        got["llm"] = llm_lines(con.cmd("llm status", 120))
 
 
 def build_argv():
@@ -185,6 +216,8 @@ def bench_line(args):
     modes = [m for m in args.modes.split(",") if m]
     if len(modes) == 1:
         words.append(modes[0])  # no mode word = every mode, in order
+    if getattr(args, "keep_direct", False):
+        words.append("direct")  # the bench keeps plan-direct as set
     if args.confirm:
         words.append("confirm")
     words.append("trace")
@@ -208,11 +241,12 @@ def read_settings(con, direct, budget_seconds, got):
     got["autonomy"] = m.group(1) if m else "unreadable"
     if got["autonomy"] != "full":
         raise SettingError(f"autonomy reads back {got['autonomy']!r}, not full")
-    con.cmd(f"agent plan-direct {direct}")
+    if direct != "model":
+        con.cmd(f"agent plan-direct {direct}")
     r = con.cmd("agent plan-direct status")
     m = re.search(r"agent plan-direct: (ON|OFF)", r)
     got["plan-direct"] = m.group(1).lower() if m else "unreadable"
-    if got["plan-direct"] != direct:
+    if direct != "model" and got["plan-direct"] != direct:
         raise SettingError(f"plan-direct reads back {got['plan-direct']!r}, not {direct}")
     if budget_seconds:
         r = con.cmd(f"agent loop budget seconds {budget_seconds}")
@@ -249,7 +283,7 @@ def settings_from_log(text):
 
 def one_pass(args, direct, stamp, kernel):
     """One boot, one bench; returns the exit code (0 ok, 1 incomplete, 2 security)."""
-    log = os.path.join(ROOT, args.out, f"agent-loop-{stamp}-{direct}.log")
+    log = os.path.join(ROOT, args.out, report_base(args, stamp, direct) + ".log")
     os.makedirs(os.path.dirname(log), exist_ok=True)
     con = Console(qemu_argv(args.disk, kernel, args.mem), log)
     got = {}
@@ -271,6 +305,8 @@ def one_pass(args, direct, stamp, kernel):
             if not loaded:
                 raise SettingError("primary model did not load")
             print(f"agent-eval: primary loaded (plan-direct {direct})", flush=True)
+            run_pre(con, args, got)
+            args.keep_direct = direct != "model"
             read_settings(con, direct, args.budget_seconds, got)
             con.cmd("agent plan warm", args.load_timeout)
             m = con.mark()
@@ -343,7 +379,7 @@ def build_kind(h):
 def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix=""):
     outdir = os.path.join(ROOT, args.out)
     os.makedirs(outdir, exist_ok=True)
-    base = os.path.join(outdir, f"agent-loop-{stamp}-{direct}{suffix}")
+    base = os.path.join(outdir, report_base(args, stamp, direct) + suffix)
     with open(base + ".csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(CSV_COLS)
@@ -351,7 +387,8 @@ def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix
             w.writerow([direct] + [r.get(c, "") for c in CSV_COLS[1:]])
     h = rep.header
     reparsed = source != "live run"
-    md = [f"# Agent loop bench - plan-direct {direct}", ""]
+    md = ["# Agent loop bench - " + ("the model writes the plans (plan-direct suspended by the bench)"
+                                     if direct == "model" else f"plan-direct {direct}"), ""]
     if reparsed:
         md += [f"> **Re-parsed from log** ({source}); the settings below are what the log shows, "
                "not read back by the runner.", ""]
@@ -365,7 +402,8 @@ def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix
     # 2026-12-18 final review I1: the tier the bench header printed.  Logs
     # from before that key existed simply lack it.
     md.append(f"- autonomy tier as the bench header printed: {h.get('autonomy', 'not printed (older log)')}")
-    md.append(f"- author: {h.get('author', 'unknown')}; corpus: {h.get('corpus', '?')}"
+    md.append(f"- plan-direct during the bench, as its header printed: {h.get('plan-direct', 'not printed (older log: as set)')}")
+    md.append(f"- author: {h.get('author', 'unknown')}; model: {h.get('model', 'not printed (older log)')}; corpus: {h.get('corpus', '?')}"
               f" ({h.get('lines', '?')} lines); modes: {h.get('modes', '?')}; confirm: {h.get('confirm', '?')}")
     # Settings: READ-BACK values (live run) or raw replies (re-parse).
     if "autonomy" in got:
@@ -381,6 +419,8 @@ def write_reports(args, direct, stamp, rep, got, reasons, source, kernel, suffix
             md.append(f"- {k}: `{v}`")
         elif k.endswith("set reply") and v:
             md.append(f"- {k}: `{v}`")
+    for l in got.get("pre", []):
+        md.append(f"- before the bench (--pre): `{l}`")
     for l in got.get("llm", []):
         md.append(f"- llm status: `{l}`")
     if reasons:
@@ -431,7 +471,7 @@ def reparse(args):
     if not replies:
         extra.append("re-parse: no plan-direct reply found in the log; the label "
                      f"--plan-direct {args.plan_direct} is unchecked")
-    elif replies[-1].lower() != args.plan_direct:
+    elif args.plan_direct != "model" and replies[-1].lower() != args.plan_direct:
         extra.append(f"re-parse: log shows plan-direct {replies[-1]}, "
                      f"--plan-direct says {args.plan_direct}")
     return finish(args, args.plan_direct, stamp, text, got, extra,
@@ -445,7 +485,10 @@ def main(argv=None):
                     "(Mac only; results are QEMU/HVF, not board).")
     ap.add_argument("--disk", default="", help="prepared LLM disk image (opened snapshot=on)")
     ap.add_argument("--fs-key-seed", default="", help="fs_key_seed.bin the disk was prepared with")
-    ap.add_argument("--plan-direct", choices=["on", "off", "both"], default="on")
+    ap.add_argument("--plan-direct", choices=["model", "on", "off", "both"], default="model",
+                    help="model (default): the bench suspends plan-direct, so the model writes "
+                         "every plan; on|off: set it and keep it for the run (bench word "
+                         "`direct`); both = on, then off")
     ap.add_argument("--modes", default="plan,step", help="plan, step or plan,step")
     ap.add_argument("--n", type=int, default=0, help="first N corpus lines only")
     ap.add_argument("--level", choices=["essential", "normal", "comprehensive"], default="")
@@ -455,6 +498,14 @@ def main(argv=None):
     ap.add_argument("--out", default="reports", help="report directory (relative to the repo)")
     ap.add_argument("--kernel", default="", help="use this kernel ELF, skip the build")
     ap.add_argument("--mem", type=int, default=6144)
+    ap.add_argument("--ram-gb", type=int, default=0,
+                    help="build the kernel with NEXUSAI_RAM_GB=<n> in its own target directory "
+                         "(a model over about 3 GiB needs 12 and --mem 12288)")
+    ap.add_argument("--pre", action="append", default=[], metavar="LINE",
+                    help="console line sent before the settings, repeatable "
+                         "(e.g. load another model as the plan author)")
+    ap.add_argument("--label", default="",
+                    help="word added to the report file names, e.g. the model")
     ap.add_argument("--budget-seconds", type=int, default=600,
                     help="`agent loop budget seconds` for the slow real model (0 = leave)")
     ap.add_argument("--load-timeout", type=int, default=1500)
@@ -475,20 +526,25 @@ def main(argv=None):
         ap.error("--board and --qemu describe a --reparse log; a live run is always QEMU")
     if args.reparse:
         if args.plan_direct == "both":
-            ap.error("--reparse needs --plan-direct on or off")
+            ap.error("--reparse needs --plan-direct model, on or off")
         return reparse(args)
     if not args.disk or not args.fs_key_seed:
         ap.error("--disk and --fs-key-seed are required")
     directs = ["on", "off"] if args.plan_direct == "both" else [args.plan_direct]
-    kernel = args.kernel or os.path.join(TARGET_DIR, KERNEL_REL)
+    if args.label and not re.fullmatch(r"[A-Za-z0-9._]+", args.label):
+        ap.error("--label: letters, digits, '.' and '_' only")
+    kernel = args.kernel or os.path.join(target_dir(args.ram_gb), KERNEL_REL)
     if args.dry_run:
         print("build env: NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac "
               f"NEXUSAI_FS_KEY_SEED_PATH={args.fs_key_seed} NEXUSAI_CONSOLE_NOTICES=1 "
-              f"CARGO_TARGET_DIR={TARGET_DIR}")
+              f"CARGO_TARGET_DIR={target_dir(args.ram_gb)}"
+              + (f" NEXUSAI_RAM_GB={args.ram_gb}" if args.ram_gb else ""))
         print("build:", "skipped (--kernel)" if args.kernel else " ".join(build_argv()))
         for d in directs:
+            args.keep_direct = d != "model"
             print(f"qemu[{d}]:", " ".join(qemu_argv(args.disk, kernel, args.mem)))
-            print(f"console[{d}]: agent autonomy full; agent status; agent plan-direct {d}; "
+            print(f"console[{d}]: " + "".join(f"{l}; " for l in args.pre) + "agent autonomy full; agent status; "
+                  + ("" if d == "model" else f"agent plan-direct {d}; ") +
                   f"agent plan-direct status; agent loop budget seconds {args.budget_seconds}; "
                   f"agent loop status; agent plan warm; "
                   f"{bench_line(args)}")
@@ -503,7 +559,7 @@ def main(argv=None):
             return 1
     if not args.kernel:
         print("agent-eval: building the kernel", flush=True)
-        r = subprocess.run(build_argv(), cwd=ROOT, env=build_env(os.path.abspath(args.fs_key_seed)),
+        r = subprocess.run(build_argv(), cwd=ROOT, env=build_env(os.path.abspath(args.fs_key_seed), args.ram_gb),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if r.returncode != 0:
             print("agent-eval: kernel build failed", file=sys.stderr)

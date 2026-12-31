@@ -646,7 +646,7 @@ fn agent_loop_command(
 }
 
 const LOOP_BENCH_USAGE: &str =
-    "loop-bench: usage agent loop bench [n] [level|severity|use-case] [plan|step] [confirm] [trace]";
+    "loop-bench: usage agent loop bench [n] [level|severity|use-case] [plan|step] [direct] [confirm] [trace]";
 
 /// True while `agent loop bench` runs: a bench reached from inside a bench
 /// (through a line's check or anything a step runs) is refused (2026-12-18,
@@ -806,8 +806,10 @@ fn agent_loop_bench(toks: &[&str], uart: &mut drivers::uart::Uart, state: &mut C
     let mut only_mode: Option<Mode> = None;
     let mut confirm = false;
     let mut show_trace = false;
+    let mut keep_direct = false;
     for &tok in toks {
         match tok {
+            "direct" => keep_direct = true,
             "plan" => only_mode = Some(Mode::Plan),
             "step" => only_mode = Some(Mode::Step),
             "confirm" => confirm = true,
@@ -861,10 +863,37 @@ fn agent_loop_bench(toks: &[&str], uart: &mut drivers::uart::Uart, state: &mut C
         PlanAuthorNow::Local => "local",
         PlanAuthorNow::Router => "router",
     };
+    // 2026-12-31: which model the numbers belong to (`none` = no local
+    // model; a remote author's model is not known to the device).
+    let family = match plan_author_now() {
+        PlanAuthorNow::Local => plan_author_family(),
+        _ => alloc::string::String::new(),
+    };
+    let family = if family.is_empty() {
+        "none"
+    } else {
+        family.as_str()
+    };
+    // 2026-12-31 (owner: "bench is to examine the model performance"): with
+    // an author loaded the bench suspends plan-direct for its run, as
+    // `agent plan bench` does since 2026-11-23 - under the default the
+    // router settled most lines in milliseconds and no model was asked
+    // (QEMU run of the same day).  The word `direct` keeps the operator's
+    // setting (the route as shipped); with no author the router is all
+    // there is.  The guard restores the setting on every exit path.
+    let has_author = !matches!(plan_author_now(), PlanAuthorNow::Router);
+    let direct_guard = PlanDirectBenchGuard::for_bench(has_author && !keep_direct);
+    let direct_word = if direct_guard.active {
+        "suspended"
+    } else if agent_plan_direct() {
+        "on"
+    } else {
+        "off"
+    };
     let mut line = alloc::string::String::new();
     let _ = write!(
         line,
-        "loop-bench: corpus={} lines={} modes={mode_words} budget={}/{}/{} author={author} fault-build={} confirm={} autonomy={}",
+        "loop-bench: corpus={} lines={} modes={mode_words} budget={}/{}/{} author={author} model={family} plan-direct={direct_word} fault-build={} confirm={} autonomy={}",
         if source == "operator" { "operator" } else { "shipped" },
         selected.len(),
         budget.rounds,
@@ -34043,6 +34072,23 @@ fn plan_author_now() -> PlanAuthorNow {
     } else {
         PlanAuthorNow::Router
     }
+}
+
+/// Family label of the LOCAL model that writes the plan: the planner when
+/// one is loaded, else the primary (the rule `agent plan bench` prints as
+/// `author=`).  Empty = no local model.  2026-12-31: the `model=` word of
+/// the loop bench header.
+fn plan_author_family() -> alloc::string::String {
+    let bytes: alloc::vec::Vec<u8> = if kernel::llm_engine::planner_model_loaded() {
+        let (n, fam) = kernel::llm_engine::planner_model_family();
+        fam[..n.min(fam.len())].to_vec()
+    } else if kernel::llm_engine::is_loaded() {
+        let st = kernel::llm_engine::status();
+        st.family[..st.family_len.min(st.family.len())].to_vec()
+    } else {
+        alloc::vec::Vec::new()
+    };
+    alloc::string::String::from_utf8(bytes).unwrap_or_default()
 }
 
 /// Who would author the loop's turns: the remote endpoint when the console

@@ -6777,9 +6777,9 @@ test-agent-loop: ## QEMU: agent loop modes, stop rules and holds without a model
 # Results are "QEMU/HVF, not board"; one run is one sample.
 AGENT_EVAL_DISK ?= .state/llm-preloaded-encrypted.img
 AGENT_EVAL_SEED ?= .state/fs_key_seed.bin
-AGENT_EVAL_DIRECT ?= both
+AGENT_EVAL_DIRECT ?= model
 .PHONY: agent-eval
-agent-eval: ## Mac: `agent loop bench` with the real model under QEMU/HVF -> reports/agent-loop-<date>-<direct>.csv|md (AGENT_EVAL_DISK, AGENT_EVAL_SEED, AGENT_EVAL_DIRECT=on|off|both, AGENT_EVAL_ARGS)
+agent-eval: ## Mac: `agent loop bench` with the real model under QEMU/HVF -> reports/agent-loop-<date>-<direct>.csv|md (AGENT_EVAL_DISK, AGENT_EVAL_SEED, AGENT_EVAL_DIRECT=model|on|off|both, AGENT_EVAL_ARGS)
 	$(PYTHON) tools/agent_eval/run.py --disk $(AGENT_EVAL_DISK) --fs-key-seed $(AGENT_EVAL_SEED) --plan-direct $(AGENT_EVAL_DIRECT) $(AGENT_EVAL_ARGS)
 
 .PHONY: test-dag-view

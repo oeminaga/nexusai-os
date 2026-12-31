@@ -278,7 +278,7 @@ LB_NEST = [
     "show agent status ;; check=agent plan bench 1 run expect=x",
 ]
 LB_HEADER = (r"loop-bench: corpus=operator lines={k} modes={m} budget=3/8/180 "
-             r"author=router fault-build=1 confirm={c} autonomy=[a-z]+")
+             r"author=router model=none plan-direct=(?:on|off) fault-build=1 confirm={c} autonomy=[a-z]+")
 
 
 def _row(n, mode, rest):

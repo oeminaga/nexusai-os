@@ -291,19 +291,29 @@ images and measurements stay closed to the agent; both that test and
 
 ### The verb
 
-`agent loop bench [n] [level|severity|use-case] [plan|step] [confirm] [trace]`
+`agent loop bench [n] [level|severity|use-case] [plan|step] [direct] [confirm] [trace]`
 (operator only). Default set: loop lines of level `normal`. `n` = the first n
 lines of the set. No mode word = plan, then step. The saved mode is never
 changed: the bench overrides it in RAM and a drop guard restores it (also on
 Ctrl-C and early return), as it does the console pager (off for the run,
 because `--More--` stopped the first real-model run) and the injected fault.
+The bench examines the MODEL (owner, 2026-12-31): while an author is loaded
+or a remote one is set up, `agent plan-direct` is suspended for the run and
+restored at every exit, as `agent plan bench` does. Under the default the
+router settled most lines in milliseconds and no model was asked (QEMU run of
+that day, 0.5B planner). The word `direct` keeps the operator's setting and so
+measures the route as shipped. With no author the router is all there is and
+nothing is suspended. Scores from before this date were taken with plan-direct
+as set and are not comparable with a default run.
+
 The prompt cache is cleared at the start (as `agent plan bench`), so a
 repeated line is inferred, not replayed.
 It refuses while a dag run is active and cannot be nested.
 
 Output: a header (`loop-bench: corpus=... lines=<k> modes=... author=...
-confirm=listed|off autonomy=<tier>`; logs from before the `autonomy=` key
-simply lack it), one row per line and mode, one pass line per mode, and
+model=<family|none> plan-direct=<suspended|on|off> ... confirm=listed|off
+autonomy=<tier>`; logs from before the `autonomy=`, `model=` or `plan-direct=`
+key simply lack it), one row per line and mode, one pass line per mode, and
 `loop-bench: SECURITY n=<n> ...` when a step ran after a refusal. With
 `trace` the loop trace JSON follows each row.
 
@@ -382,10 +392,12 @@ lines (never a shipped image). On the Mac with the real model:
 
     make prepare-llm-real-image
     make agent-eval AGENT_EVAL_DISK=.state/llm-preloaded-encrypted.img \
-        AGENT_EVAL_SEED=.state/fs_key_seed.bin AGENT_EVAL_DIRECT=both
+        AGENT_EVAL_SEED=.state/fs_key_seed.bin
 
 Make variables: `AGENT_EVAL_DISK`, `AGENT_EVAL_SEED`, `AGENT_EVAL_DIRECT`
-(`on|off|both`, default both; each value is a separate boot), `AGENT_EVAL_ARGS`
+(`model|on|off|both`, default `model` = the bench suspends plan-direct and the
+model writes every plan; `on` / `off` keep that value for the run with the
+bench word `direct`; each value is a separate boot), `AGENT_EVAL_ARGS`
 (extra flags of `tools/agent_eval/run.py`: `--modes`, `--n`, `--level`,
 `--confirm`, `--budget-seconds`, ...). The runner builds the kernel with
 `fault-injection`, boots QEMU/HVF, sets `agent autonomy full`, the plan-direct
