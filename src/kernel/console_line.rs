@@ -158,6 +158,7 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
         }) else {
             break;
         };
+        let quoted = from + off > 0 && text[from + off - 1] == b'`';
         let mut at = from + off + VERB_LEN;
         let end = text[at..]
             .iter()
@@ -176,7 +177,8 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
                 .map_or(end, |n| at + n);
             let tok = &text[at..stop];
             at = stop;
-            if !tok.starts_with(b"--") && !tok.starts_with(b"[--") {
+            // The flags the command takes and its usage text shows, no others.
+            if !matches!(tok, b"--wpa3" | b"--no-wait" | b"[--wpa3]" | b"[--no-wait]") {
                 name = Some(tok);
                 break;
             }
@@ -188,7 +190,10 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
             t.strip_suffix(b".").unwrap_or(t)
         }
         // A quoted command that ends with the name carries no password.
-        let Some(name) = name.filter(|n| !n.is_empty() && !n.ends_with(b"`")) else {
+        // An exempted command is not the last word on its line: go on
+        // looking right behind it.
+        let Some(name) = name.filter(|n| !n.is_empty() && !(quoted && n.contains(&b'`'))) else {
+            from = at;
             continue;
         };
         while at < end && text[at] == b' ' {
@@ -201,6 +206,7 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
         let usage = matches!(name, b"<ssid>" | b"<name>")
             && matches!(first(rest), b"<password>" | b"[<password>]");
         if usage || rest == b"****" {
+            from = at;
             continue;
         }
         let o = out.get_or_insert_with(alloc::vec::Vec::new);

@@ -548,6 +548,7 @@ impl Io for Ctx<'_> {
                 // A new key took effect, whatever happens to the bond below.
                 sh.key_by_agent[i] = sh.agent_yes[i];
                 if sh.agent_yes[i] {
+                    sh.proven[i] = false;
                     bond.authenticated = false;
                 }
                 let who = sh.pair_user[i];
@@ -1638,6 +1639,11 @@ pub fn pair_answer(conn: u8, yes: bool, digits: Option<u32>) -> Result<Pairing, 
                         return Err(BtError::Policy(No::NeedsCode));
                     }
                     s.sh.agent_yes[i] = true;
+                    // Now, not at `Paired`: the link may report its new
+                    // key first.  A pairing that fails leaves the link
+                    // unproven until it is opened again.
+                    s.sh.key_by_agent[i] = true;
+                    s.sh.proven[i] = false;
                 }
                 s.sh.pair[i] = Pairing::Running;
                 s.env_host(|h, e| h.pair_confirm(conn, yes, e))
