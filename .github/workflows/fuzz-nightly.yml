@@ -7,7 +7,10 @@ on:
 
 jobs:
   fuzz:
-    runs-on: ubuntu-latest
+    # pdf_text fuzzes kernel/jpeg.rs, whose decoder is AArch64 NEON assembly
+    # (the code the device runs, no scalar twin): it needs an arm64 runner.
+    # On x86-64 it does not compile (nightly red since 2026-12-30).
+    runs-on: ${{ matrix.target == 'pdf_text' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
