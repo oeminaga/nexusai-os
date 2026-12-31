@@ -523,7 +523,7 @@ function activate(context) {
     }
     const caps = await vscode.window.showInputBox({
       title: `Rights of ${app.name}`,
-      prompt: 'Comma-separated; the app gets these and no others. Without audit-write it prints nothing. See the medical access guide for records-ask and results-send.',
+      prompt: 'Comma-separated; the app gets these and no others. Without audit-write it prints nothing. Bluetooth: bluetooth, and bluetooth-manage to switch and pair. Wi-Fi: wifi. See the medical access guide for records-ask and results-send.',
       value: 'fs-read,audit-write',
     });
     if (caps === undefined) {
@@ -1066,6 +1066,8 @@ function activate(context) {
     'nexusai.docs.appProfile': () => openFile(root(), 'docs', 'development', 'app-profile.md'),
     'nexusai.docs.appMedical': () => openFile(root(), 'docs', 'development', 'app-medical-access.md'),
     'nexusai.docs.mdm': () => openFile(root(), 'docs', 'development', 'mdm.md'),
+    'nexusai.docs.bluetooth': () => openFile(root(), 'docs', 'development', 'bluetooth-python.md'),
+    'nexusai.docs.sso': () => openFile(root(), 'docs', 'python_api', 'sso.md'),
     'nexusai.python.deploy': deployPython,
     'nexusai.rattle.new': newRattle,
     'nexusai.rattle.prove': proveRattle,
@@ -1170,6 +1172,8 @@ class WorkflowProvider {
         action('Deploy Python App', 'nexusai.app.deploy', 'cloud-upload'),
         action('app.profile Guide', 'nexusai.docs.appProfile', 'book'),
         action('Medical Access Guide', 'nexusai.docs.appMedical', 'book'),
+        action('Bluetooth in Apps Guide', 'nexusai.docs.bluetooth', 'book'),
+        action('App Sign-In (SSO) Guide', 'nexusai.docs.sso', 'book'),
         action('Device Management Guide', 'nexusai.docs.mdm', 'book'),
         action('Show Device Status', 'nexusai.device.status', 'pulse'),
         action('Open Device Console', 'nexusai.device.console', 'terminal'),

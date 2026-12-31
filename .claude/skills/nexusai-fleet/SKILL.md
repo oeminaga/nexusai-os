@@ -1,6 +1,6 @@
 ---
 name: nexusai-fleet
-description: Manage NexusAI OS devices - startup app, app.profile, vendor images, signed management profiles, console lock and device reports. Use for kiosk or bedside devices and for many devices.
+description: Manage NexusAI OS devices - startup app, app.profile, vendor images, signed management profiles, console lock, Bluetooth policy and device reports. Use for kiosk or bedside devices and for many devices.
 ---
 
 Read and follow the canonical repository workflow in

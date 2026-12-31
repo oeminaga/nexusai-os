@@ -17,7 +17,7 @@ checked on the host and pushed to a device over SSH. No OS rebuild is needed.
 | Contracts with machine-checked proofs | Rattle app | `.agents/skills/nexusai-rattle/SKILL.md` |
 | A list of existing device tools run in order, or a configured agent | Workflow or package | `.agents/skills/nexusai-workflow/SKILL.md` |
 | Chat, document answers, speech or a model in the app | MicroPython app | this file and `.agents/skills/nexusai-ai/SKILL.md` |
-| Detector boxes or masks over a picture | MicroPython app from `vision_overlay` | this file and `.agents/skills/nexusai-vision-gui/SKILL.md` |
+| Detector boxes or masks over a picture, or a whole-screen live picture | MicroPython app from `vision_overlay` or `examples/nxtools/hdmi-detect-gui` | this file and `.agents/skills/nexusai-vision-gui/SKILL.md` |
 | Patient records, an EHR, FHIR, HL7, DICOM or 11073 data | MicroPython app, usually signed | this file and `.agents/skills/nexusai-medical/SKILL.md` |
 | A new bus device or an interrupt | Driver | `.agents/skills/nexusai-driver/SKILL.md` |
 
@@ -88,6 +88,10 @@ Rules:
   Join Wi-Fi with `wlan.WLAN().connect(ssid, password, save=True)` (right `wifi`).
   Pairing is not tested with a real radio. A script the agent writes may scan,
   connect, read, write and pair on its own connections, and join Wi-Fi, but not switch the radio.
+- Never put a Wi-Fi password in the source, a log or a prompt for a model; ask
+  for it in the window. A refusal by a site's policy is final: show it.
+- A second monitor (Orange Pi 5 Plus): `display.second()` or
+  `gui.App(display=1)`, see `docs/python_api/display.md`. Not run on a board.
 - People sign in to the app with their organisation's account (SSO): `import sso`,
   see `docs/python_api/sso.md`. Never build a password field for such an account.
   SAML works only through a server such as Keycloak. It gives no rights on the
@@ -153,6 +157,13 @@ node tools/vscode-nexusai/src/cli.js sign-app --name my-app \
   --script-id 40 --version 1 --caps fs-read,audit-write
 node tools/vscode-nexusai/src/cli.js push-app --name my-app --host <address>
 ```
+
+Rights an app may ask for (`python3 tools/py_app.py sign -h` prints the list):
+`fs-read`, `fs-write`, `audit-write`, `network-out`, `network-in`, `hw-bus`,
+`microphone`, `ambient-listen`, `med-stream`, `bluetooth`, `bluetooth-manage`,
+`wifi`, and the medical ones (`records-ask`, `results-send`,
+`results-unattended`, `records-search`) that also need an Admin's approval.
+Ask for the fewest that do the task and tell the user what each one allows.
 
 - Signing is the user's act: run it only on request and pass keys by path.
 - Without `audit-write` the app prints nothing, not even an error; without

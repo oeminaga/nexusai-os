@@ -2,7 +2,7 @@
   "name": "nexusai-os-dev",
   "displayName": "NexusAI OS Development Tools",
   "description": "Build and test NexusAI OS, scaffold signed EL0/EL1 drivers, assemble app projects for AI coding agents, write and deploy agent workflow files and packages, and deploy apps and drivers with nxdev.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "nexusai",
   "license": "GPL-2.0-only",
   "icon": "media/icon.png",
@@ -167,6 +167,18 @@
       {
         "command": "nexusai.docs.appMedical",
         "title": "Open Medical Access Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nexusai.docs.bluetooth",
+        "title": "Open Bluetooth in Apps Guide",
+        "category": "NexusAI OS",
+        "icon": "$(book)"
+      },
+      {
+        "command": "nexusai.docs.sso",
+        "title": "Open App Sign-In (SSO) Guide",
         "category": "NexusAI OS",
         "icon": "$(book)"
       },

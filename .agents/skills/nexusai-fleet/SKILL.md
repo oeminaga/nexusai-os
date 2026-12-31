@@ -1,6 +1,6 @@
 ---
 name: nexusai-fleet
-description: Set up and manage NexusAI OS devices for a site or a product - choose the startup app and keep it running, write an app.profile, build a branded vendor image, write, check and sign device management profiles (nxmdm), lock a console, and read device reports. Use for kiosk or bedside devices, "start this app at boot", "restart it when it crashes", "manage many devices" and vendor images.
+description: Set up and manage NexusAI OS devices for a site or a product - choose the startup app and keep it running, write an app.profile, build a branded vendor image, write, check and sign device management profiles (nxmdm), lock a console, set which Bluetooth sensors a device may use, and read device reports. Use for kiosk or bedside devices, "start this app at boot", "restart it when it crashes", "manage many devices" and vendor images.
 ---
 
 # Managing NexusAI OS devices
@@ -17,6 +17,7 @@ Work in the NexusAI OS repository root. To write the app itself use
 | The same, built into the card | `make flash STARTUP_APP=<app>` | `docs/development/app-profile.md` |
 | An image with your name, logo, apps and models | `vendor.yaml` | `docs/deployment/VENDOR_IMAGES.md` |
 | Startup app, required apps, restart or lock from afar | management profile (`nxmdm 2`) | `docs/development/mdm.md` |
+| Which Bluetooth sensors staff may pair without an Admin | `bluetooth` lines in a management profile | `docs/development/mdm.md`, section "Bluetooth" |
 
 Read the reference before writing a file. Never invent a line or a setting:
 the checkers refuse what they do not know.
@@ -74,14 +75,47 @@ python3 tools/nxmdm.py sign bed2.conf --key /path/to/mgmt.pem --mldsa-key /path/
   stolen device. There is no `wipe`.
 - The image needs `DEVICE_ID` and the site's public management keys.
 
+### Bluetooth lines
+
+```bash
+python3 tools/nxmdm.py new --device ward3-bed2 --seq 6 --days 30 \
+  --bluetooth on --bluetooth-level high --bluetooth-allow aa:bb:cc:dd:ee:ff \
+  --out bed2.conf
+```
+
+- The lines are one block: a profile with any of them replaces all of them, and
+  a profile without them leaves the policy as it is. Not in a profile for every
+  device.
+- Read the table of levels in the guide before choosing one. At `high` an
+  unlisted sensor is refused for an Admin too, and a sensor without display or
+  keypad cannot be paired at all. `basic` pairs without the six-digit code,
+  which is the only proof that the sensor is the one in the person's hand.
+- An address can be faked, and staff who pair a listed sensor are not named in
+  the audit row. Say both when the user relies on the list.
+- A sensor in use under an open app is not cut off by a new policy. To enforce
+  at once the profile also needs a `reboot` command.
+- Under a policy an app and the agent count as staff: they cannot switch the
+  radio, forget a pairing or pair an unlisted sensor.
+- Order: update the certificate service, then the devices, then publish. An
+  older image refuses the whole profile (MD03).
+
+`make test-bt-policy` runs it in QEMU with a simulated sensor. No board run yet.
+
+### Wi-Fi
+
+A network a person joins at the console is saved and joined at every boot;
+`wifi forget` removes it. An app saves one only with `save=True` and the right
+`wifi`. The file holds the password. No profile line sets Wi-Fi; a vendor image
+can bake one network, readable in the image.
+
 Reports: `python3 tools/nxmdm.py fleet <file> --identity <key> --known-hosts <file>`
 prints one table for all devices; add `--push <profile>` only when the user
 asked for the delivery.
 
 ## Test
 
-`make test-app-profile`, `make test-vendor-image`, `make test-mdm` and
-`make test-mdm-lock` run in QEMU with lab keys.
+`make test-app-profile`, `make test-vendor-image`, `make test-mdm`,
+`make test-mdm-lock` and `make test-bt-policy` run in QEMU with lab keys.
 
 ## Finish with evidence
 

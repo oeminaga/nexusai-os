@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- New projects tell the coding agent about Bluetooth sensors and pairing, joining
+  Wi-Fi, signing people in with their organisation's account (`sso`), and reading
+  PDF, HTML, Word and PowerPoint files.
+- **Sign Python App** names the rights `bluetooth`, `bluetooth-manage` and `wifi`.
+- Two more guides open from the side bar: Bluetooth in apps and app sign-in.
+- The assistant skills cover Bluetooth lines in management profiles, playbooks
+  and channels in packages, the agent's document, Bluetooth and Wi-Fi tools, and
+  a whole-screen live picture with detector results.
+- Build tools: minimatch 11.0.31.
+
 ## 0.4.0
 
 - **Add a Main to an App**: an app can have up to 8 mains that run side by side.

@@ -310,6 +310,18 @@ function appAgentRules(app) {
     '- `records` and `results` (patient data) work only in a signed app that an\n' +
     '  Admin approved: `docs/development/app-medical-access.md`. Never print,\n' +
     '  log or save patient data.\n' +
+    '- A Bluetooth sensor: `docs/development/bluetooth-python.md`. The app may\n' +
+    '  switch the radio on and pair; show the six digits to a person before\n' +
+    '  `dev.confirm(True)`. A signed app needs the right `bluetooth`, and\n' +
+    '  `bluetooth-manage` for the switch and pairing. Joining Wi-Fi\n' +
+    '  (`docs/python_api/wlan.md`) needs `wifi`. A site\'s policy can refuse\n' +
+    '  each of these: show the refusal, do not retry around it. Never put a\n' +
+    '  Wi-Fi password in the source, a log or a prompt for a model.\n' +
+    '- People sign in with their organisation\'s account through `sso`\n' +
+    '  (`docs/python_api/sso.md`). Never build a password field for such an\n' +
+    '  account, and never save or print a token.\n' +
+    '- PDF, HTML, Word and PowerPoint files are read with `pdf` and `doc`.\n' +
+    '  They have no OCR; say so when a page is a scan.\n' +
     '- Deploy with the command in the brief only after the developer confirmed\n' +
     '  the target host. Never use `--insecure` unless the developer asks for it\n' +
     '  on an isolated lab device, and never read or print private-key contents.\n' +

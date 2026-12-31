@@ -92,12 +92,12 @@ that counts visitors` in Claude Code or `$nexusai-app ...` in Codex:
 | --- | --- |
 | `nexusai-app` | create, change, check and deploy a MicroPython or Rust app |
 | `nexusai-medical` | write an app that asks patient records or sends readings to an EHR |
-| `nexusai-fleet` | set startup apps, `app.profile`, vendor images and management profiles |
+| `nexusai-fleet` | set startup apps, `app.profile`, vendor images, management profiles and the Bluetooth policy |
 | `nexusai-ai` | add chat, document answers, voice or vision to an app |
 | `nexusai-models` | load, switch, stage and diagnose models |
 | `nexusai-model-dev` | convert, quantize, check and sign a model |
 | `nexusai-driver` | create, build, sign and deploy a C or Rust driver |
-| `nexusai-vision-gui` | write a window with the detector's AI layers |
+| `nexusai-vision-gui` | write a window or a whole-screen live picture with the detector's results |
 | `nexusai-workflow` | write workflow files and agent packages |
 | `nexusai-rattle` | write and prove a Rattle app |
 | `nxss-sensor` | make a sensor plug and play |

@@ -29,6 +29,19 @@ memory: unknown keys are refused.
 - `publisher` is a label. Nothing verifies it, and the device shows it as
   unverified. Never describe a workflow as signed, verified or certified.
 - Do not edit files under `.agents/nexusai/`; that is device seed data.
+- A step runs with the device's own limits, and they are not the file's to
+  change. Reading a document (`doc_info`, `doc_text`, `doc_find`, `doc_tables`)
+  and looking at radios (`bt_status`, `bt_scan`, `wifi_status`, `wifi_scan`) run
+  at the lowest level. Connecting, reading or writing a Bluetooth device,
+  pairing (`bt_connect`, `bt_read`, `bt_write`, `bt_pair`, ...) and joining Wi-Fi
+  (`wifi_connect`) need autonomy `full`. The agent uses only Bluetooth links it
+  opened itself and can never switch the radio or forget a pairing.
+- Never write a Wi-Fi password, a sign-in or a key into a workflow, a package,
+  a prompt or a playbook: the file is stored readable on the device. The
+  person types `wifi connect <name> <password>` at the console instead. With a
+  remote model in use the device refuses the agent's password join and pairing.
+- No step may read patient records or send results. Those go through a signed,
+  approved app (`.agents/skills/nexusai-medical/SKILL.md`).
 
 ## Write and check
 
@@ -88,6 +101,17 @@ node tools/vscode-nexusai/src/cli.js check-package \
 - `model` is `primary`, `planner` or `coder` only. A package cannot ship or
   load a model. `temperature` is `0`.
 - A policy only adds limits. Do not describe it as granting access.
+- An agent may carry a `playbook`: up to 8 plays `{when, match?, do}`, where
+  `do` is one of that agent's own tools, skills or workflows. A root
+  `playbooks` section makes named playbooks other agents follow (a playbook
+  library); check a package that uses one with
+  `python3 tools/nxdev.py package check <file> --library <library file>`.
+  A playbook steers the planner and never widens what the agent may run.
+- A root `channels` section lets agents pass short one-line messages; each
+  channel lists who may `send` and who may `receive`. Messages are kept in
+  memory only and reach the reader marked as data, not instructions.
+- Playbooks, channels, prompts, tools, policies and agents are all signed
+  content. Only a package of skills and workflows may be unsigned.
 - A package that adds tools, prompts, policies or agents must be signed with
   the device's config-signing key. Signing (`sign-package`) is the user's
   act: run it only on an explicit request, pass key files by path, and never

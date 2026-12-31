@@ -85,8 +85,9 @@ To create, change, check or deploy an app (MicroPython in
 ## Patient data and device management
 
 - Apps that read patient records or send readings: `.agents/skills/nexusai-medical/SKILL.md`.
-- Startup app, `app.profile`, vendor images, management profiles:
-  `.agents/skills/nexusai-fleet/SKILL.md`.
+- Startup app, `app.profile`, vendor images, management profiles, Bluetooth
+  policy: `.agents/skills/nexusai-fleet/SKILL.md`.
+- A picture with detector results: `.agents/skills/nexusai-vision-gui/SKILL.md`.
 
 ## Agent workflow files
 

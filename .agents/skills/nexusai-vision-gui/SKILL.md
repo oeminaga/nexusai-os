@@ -60,6 +60,30 @@ them and do not draw around them.
 - Do not invent attributes, error codes or widgets. Settings you save are
   only this window's own attributes (layers, colours, label fields).
 
+## A whole-screen live picture with your own drawing
+
+When the app should show the camera or HDMI input on the whole screen and draw
+the results itself, start from `examples/nxtools/hdmi-detect-gui` instead of the
+template: a `gui.LiveView()` (`docs/python_api/gui.md`, section `LiveView`) with
+`view.overlay(...)` shapes made from `cv2.detections()` and
+`cv2.segmentation()`.
+
+- The rules above hold here too. This path has no kernel banners, so the app
+  must show the state from `cv2.detect_status()` itself (AI OFF, AI PAUSED) and
+  must draw nothing from a result that is no longer current. Copy that part of
+  the example; do not drop it.
+- Shapes are in thousandths of the picture, at most 64.
+- The detector's settings for the app are one line in `detect.args` beside
+  `main.py` (`model=... source=view run=core tasks=det,seg ...`).
+  `source=view` analyses the frames the app shows; `run=core` runs the model on
+  a worker core. A person starts it at the local console with
+  `detect app <name>`, which opens a camera, starts detection with that line,
+  runs the app and stops detection afterwards. The app still cannot start it.
+- A result older than 500 ms is withdrawn, so a model slower than that shows
+  nothing. Say so instead of raising the limit.
+- `make test-hdmi-detect` runs the example in QEMU on a test pattern with tiny
+  random-weight models. No rate was measured on a board.
+
 ## Check before every push
 
 ```bash

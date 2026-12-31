@@ -1,6 +1,6 @@
 interface:
   display_name: "NexusAI Device Management"
-  short_description: "Startup apps, app.profile, vendor images and signed management profiles."
+  short_description: "Startup apps, app.profile, vendor images, signed management profiles and Bluetooth policy."
   default_prompt: "Write the requested profile or image settings, run its checker, and sign or deliver only after confirmation."
 policy:
   allow_implicit_invocation: true

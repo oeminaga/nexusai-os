@@ -72,13 +72,22 @@ has the full list and a page for each.
 | `time` | Wall-clock and monotonic time |
 | `json`, `struct`, `math`, `re`, `random`, `collections`, `io`, `binascii`, `array`, `gc`, `sys` | [Built-in standard modules](../python_api/stdlib.md), smaller than in CPython |
 | `hashlib`, `base64` | SHA-256; base64 text |
-| `gui`, `ui` | Windows and widgets |
-| `camera`, `cv2` | Camera frames |
-| `agent_os` | Ask the model, run the agent, build tools |
-| `numpy`, `nn` | Arrays; ONNX and NXGraph models |
-| `socket`, `requests`, `webhook`, `wlan` | Sockets (inside the device only), HTTP request objects (offline stub), signed webhooks, Wi-Fi |
+| `gui`, `ui`, `display`, `barcode` | Windows and widgets, screens, barcodes |
+| `asyncio`, `app` | Tasks that take turns; what the device keeps for the app ([app.profile](app-profile.md)) |
+| `camera`, `cv2` | Camera frames, image operations, detector results |
+| `agent_os`, `voice`, `audio` | Ask the model, run the agent, build tools; speak and listen |
+| `pdf`, `doc` | Text, tables and pictures of PDF, HTML, Word and PowerPoint files |
+| `numpy`, `nn`, `sklearn` | Arrays; ONNX and NXGraph models; fitted scikit-learn models |
+| `socket`, `requests`, `webhook` | Sockets (inside the device only), HTTP request objects (offline stub), signed webhooks |
+| `bluetooth`, `wlan` | Bluetooth sensors ([guide](bluetooth-python.md)); Wi-Fi |
+| `sso` | People sign in to the app with their organisation's account |
 | `fhir`, `hl7`, `mllp`, `dicom`, `ieee11073`, `smart_auth`, `medimage` | Medical formats and protocols |
+| `records`, `results` | Ask about a patient, send readings to an EHR: signed and approved apps only ([guide](app-medical-access.md)) |
 | `audit` | Audit log: count, export, agent actions |
+
+A signed app has exactly the rights in its manifest; the names are listed by
+`python3 tools/py_app.py sign -h`. Bluetooth needs `bluetooth`
+(`bluetooth-manage` to switch the radio and pair), Wi-Fi needs `wifi`.
 
 #### Internal modules
 
