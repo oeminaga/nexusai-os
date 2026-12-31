@@ -74,10 +74,16 @@ pub fn register_default_script() {
         // MED_STREAM audit row.  SOC 2 CC6.1, HIPAA 164.312(a)(1), (b).
         capability::Capability::MedStream,
         // Bluetooth (2026-12-19): operator-run Python may use the radio
-        // while the Admin's `bt on` switch is on (default off).  No
-        // pairing from a script; agent-origin scripts are refused in
-        // `bt_ffi` whatever the tier.  SOC 2 CC6.1.
+        // while Bluetooth is switched on (default off); agent-origin
+        // scripts are refused in `bt_ffi` whatever the tier.  SOC 2 CC6.1.
         capability::Capability::Bluetooth,
+        // Owner decision 2026-12-30 ("app full access to Bluetooth and
+        // Wi-Fi"): operator-run Python may also switch the radio, pair and
+        // forget, and join / save / forget a Wi-Fi network.  Agent-origin
+        // scripts stay refused in `bt_ffi` and the `_wlan` natives, and a
+        // signed Bluetooth policy still decides.  Every act is audited.
+        capability::Capability::BluetoothManage,
+        capability::Capability::Wifi,
     ]);
     let _ = capability::register_script(DEFAULT_SCRIPT_ID, caps);
 }

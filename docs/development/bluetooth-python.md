@@ -161,7 +161,20 @@ last line reads the value back, so it needs one that can also be read.
 ## Pairing
 
 Many sensors need none. If a call raises `bluetooth.Denied` with 13, the
-value needs a paired link. An app cannot pair; do it once at the device:
+value needs a paired link. The app can pair:
+
+```python
+state = dev.pair()
+if state["state"] == "confirm":
+    # Show state["digits"] in your window. A person compares them with the
+    # sensor and presses yes or no. Never confirm without that person.
+    state = dev.confirm(person_said_yes)
+print(state)          # {"state": "done", "authenticated": True}
+```
+
+`bluetooth.forget(addr)` removes a pairing, `bluetooth.on()` switches the radio
+on. Under a site's signed profile an app pairs only sensors the profile lets
+staff pair and cannot switch the radio. Or pair once at the device:
 
 ```
 bt scan 5
@@ -176,7 +189,8 @@ that the site's signed profile lists, staff type `bt pair 0` without a sign-in.
 
 ## Signed apps
 
-A signed app gets only the rights in its manifest. It needs `bluetooth`, and
+A signed app gets only the rights in its manifest. It needs `bluetooth`
+(`bluetooth-manage` too if it pairs or switches the radio), and
 `audit-write` for `print`:
 
 ```bash
@@ -193,7 +207,7 @@ python3 tools/py_app.py sign <folder> ... --caps bluetooth,audit-write
 | `OSError: 107` | The sensor closed the connection. Some close a link that stays idle for a few seconds: read or subscribe right after connecting |
 | `OSError: 16` | Another Bluetooth request is running |
 | `OSError: 5` | The sensor refused the request |
-| `bluetooth.Denied` 13 | Pair the sensor, or give the signed app the right `bluetooth` |
+| `bluetooth.Denied` 13 | Pair the sensor (`dev.pair()`), or give the signed app the right `bluetooth` (`bluetooth-manage` for pairing and the switch) |
 | `bluetooth.Denied` 129 | The site's signed profile does not allow this sensor |
 | `bluetooth.Denied` 1 | A script written by the agent cannot use Bluetooth |
 

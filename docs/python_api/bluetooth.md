@@ -21,10 +21,26 @@ by step from the first scan to a window with live values.
 - The script needs the sandbox capability `Bluetooth`: scripts run from
   the console hold it, a signed app needs the `bluetooth` grant in its
   manifest. Without it: `bluetooth.Denied` (errno 13).
-- A script cannot pair, forget a pairing or switch the radio. Pairing is done
-  at the console: by staff for a sensor the profile lists, else by an Admin
-  (`bt pair <c> --by ...`). The script then uses that link. A value that needs a paired link raises `bluetooth.Denied`
-  (errno 13) until then.
+- An app may switch the radio, pair and forget a pairing (since 2026-12-30):
+  `bluetooth.on()`, `bluetooth.off()`, `Device.pair()`, `Device.confirm(yes)`,
+  `Device.passkey(digits)`, `Device.pair_wait()`, `bluetooth.forget(addr)`,
+  `bluetooth.bonds()`. These need the capability `BluetoothManage`: scripts run
+  from the console hold it, a signed app needs `bluetooth-manage` in its
+  manifest. Without it: `bluetooth.Denied` (errno 13).
+- `Device.pair()` returns `{"state": ...}`: `done` (with `authenticated`),
+  `confirm` or `show` (with `digits`), `ask`, or `failed` (with `reason`). When
+  it shows six digits, the app must show them to a person and call
+  `confirm(True)` only after that person compared them with the other device.
+  The device does not check this: an app that confirms by itself gives up the
+  protection against a device in the middle.
+- A saved pairing is never replaced by a new one: `forget` it first. Pairing
+  can also still be done at the console (`bt pair <c> --by ...`). A value that
+  needs a paired link raises `bluetooth.Denied` (errno 13) until then.
+- Under a signed policy an app counts as staff, never as the Admin: it pairs
+  only a sensor the policy lets staff pair, and `on`, `off` and `forget` raise
+  `bluetooth.Denied` with errno 129.
+- Not tested with a real radio: app pairing ran against the simulated sensor
+  only.
 - Where a signed policy is in force (see `docs/development/mdm.md`), a sensor it
   does not allow raises `bluetooth.Denied` with errno 129, for `connect` and for
   every call on the device. `scan` raises the same when the policy has switched

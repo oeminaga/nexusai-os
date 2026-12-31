@@ -5984,6 +5984,11 @@ pub(crate) mod mp_ffi {
                 break Outcome::TimedOut;
             }
         };
+        // A join started with `connect_save`: keep it now.  A script's own
+        // call, so a legal place for the file write; nothing waits otherwise.
+        if matches!(outcome, Outcome::Online | Outcome::NoAddress) {
+            let _ = crate::kernel::wifi_svc::save_if_joined();
+        }
         let (code, text) = match outcome {
             Outcome::Online => (0, ""),
             Outcome::NoAddress => (
@@ -6159,18 +6164,66 @@ pub(crate) mod mp_ffi {
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_connect(ssid: *const u8, password: *const u8) -> i32 {
+        wlan_join(ssid, password, false)
+    }
+
+    /// `_wlan.connect_save` (2026-12-30): as `connect`, and the network is
+    /// kept for the next boots once `_wlan.wait` saw it joined - what a
+    /// typed `wifi connect` does.  Same gates as `connect`.
+    #[no_mangle]
+    #[cfg(feature = "wifi-rk3588")]
+    pub unsafe extern "C" fn nexusai_wlan_connect_save(
+        ssid: *const u8,
+        password: *const u8,
+    ) -> i32 {
+        wlan_join(ssid, password, true)
+    }
+
+    #[no_mangle]
+    #[cfg(not(feature = "wifi-rk3588"))]
+    pub unsafe extern "C" fn nexusai_wlan_connect_save(
+        _ssid: *const u8,
+        _password: *const u8,
+    ) -> i32 {
+        -1
+    }
+
+    /// `_wlan.forget()`: remove the saved network.  1 removed, 0 none was
+    /// saved, -1 refused or failed.
+    #[no_mangle]
+    pub unsafe extern "C" fn nexusai_wlan_forget() -> i32 {
+        if super::script_origin_is_agent()
+            || !crate::kernel::sandbox::check_or_audit(
+                crate::kernel::sandbox::Capability::Wifi,
+                "wlan_forget",
+            )
+        {
+            return -1;
+        }
+        match crate::kernel::wifi_svc::forget() {
+            Ok(had) => i32::from(had),
+            Err(()) => -1,
+        }
+    }
+
+    #[cfg(feature = "wifi-rk3588")]
+    unsafe fn wlan_join(ssid: *const u8, password: *const u8, save: bool) -> i32 {
         if ssid.is_null() || password.is_null() || wlan_agent_refused() {
             return -1;
         }
 
         // SBX-001 / CRITICAL #4: joining an attacker-controlled AP is both a
-        // network event AND a configuration change.  Default-deny via the
-        // more restrictive RbacChange capability — the signed manifest
-        // installer must explicitly grant it for trusted commissioning tools.
-        if !crate::kernel::sandbox::check_or_audit(
-            crate::kernel::sandbox::Capability::RbacChange,
-            "wlan_connect",
-        ) {
+        // network event AND a configuration change.  Until 2026-12-30 only
+        // `RbacChange` (never in the console script set) allowed it.  Owner
+        // decision that day ("app full access to Bluetooth and Wi-Fi"): the
+        // capability `Wifi`, which the console script set holds and a signed
+        // app gets by grant, allows it too.  Agent origin is refused above.
+        if !crate::kernel::sandbox::check(crate::kernel::sandbox::Capability::RbacChange)
+            && !crate::kernel::sandbox::check_or_audit(
+                crate::kernel::sandbox::Capability::Wifi,
+                "wlan_connect",
+            )
+        {
             return -1;
         }
 
@@ -6190,8 +6243,13 @@ pub(crate) mod mp_ffi {
         };
         // The 5 Plus station: start the join (`_wlan.wait` follows it).
         // Same gates as above; the password goes to the station's RAM only.
-        match crate::kernel::wifi_svc::connect(&ssid_bytes[..ssid_nul], &pw_bytes[..pw_nul], false)
-        {
+        let (name, pass) = (&ssid_bytes[..ssid_nul], &pw_bytes[..pw_nul]);
+        let started = if save {
+            crate::kernel::wifi_svc::connect_and_save(name, pass, false)
+        } else {
+            crate::kernel::wifi_svc::connect(name, pass, false)
+        };
+        match started {
             Some(true) => return 0,
             Some(false) => return -1,
             None => {}

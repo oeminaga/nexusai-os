@@ -6049,6 +6049,30 @@ static mp_obj_t wlan_connect(mp_obj_t ssid_obj, mp_obj_t pw_obj) {
 }
 MP_DEFINE_CONST_FUN_OBJ_2(wlan_connect_obj, wlan_connect);
 
+/* _wlan.connect_save(ssid, password) → None: joined AND kept over restarts
+ * once _wlan.wait saw it joined (2026-12-30). */
+extern int nexusai_wlan_connect_save(const char *ssid, const char *password);
+static mp_obj_t wlan_connect_save(mp_obj_t ssid_obj, mp_obj_t pw_obj) {
+    const char *ssid = mp_obj_str_get_str(ssid_obj);
+    const char *password = mp_obj_str_get_str(pw_obj);
+    if (nexusai_wlan_connect_save(ssid, password) != 0) {
+        mp_raise_OSError(MP_ETIMEDOUT);
+    }
+    return mp_const_none;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(wlan_connect_save_obj, wlan_connect_save);
+
+/* _wlan.forget() → True when a saved network was removed */
+extern int nexusai_wlan_forget(void);
+static mp_obj_t wlan_forget(void) {
+    int rc = nexusai_wlan_forget();
+    if (rc < 0) {
+        mp_raise_OSError(MP_EACCES);
+    }
+    return mp_obj_new_bool(rc == 1);
+}
+MP_DEFINE_CONST_FUN_OBJ_0(wlan_forget_obj, wlan_forget);
+
 /* _wlan.disconnect() → None */
 static mp_obj_t wlan_disconnect(void) {
     nexusai_wlan_disconnect();
@@ -6176,6 +6200,8 @@ static const mp_rom_map_elem_t wlan_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_set_mode),       MP_ROM_PTR(&wlan_set_mode_obj)      },
     { MP_ROM_QSTR(MP_QSTR_scan),           MP_ROM_PTR(&wlan_scan_obj)          },
     { MP_ROM_QSTR(MP_QSTR_connect),        MP_ROM_PTR(&wlan_connect_obj)       },
+    { MP_ROM_QSTR(MP_QSTR_connect_save),   MP_ROM_PTR(&wlan_connect_save_obj)  },
+    { MP_ROM_QSTR(MP_QSTR_forget),         MP_ROM_PTR(&wlan_forget_obj)        },
     { MP_ROM_QSTR(MP_QSTR_disconnect),     MP_ROM_PTR(&wlan_disconnect_obj)    },
     { MP_ROM_QSTR(MP_QSTR_status),         MP_ROM_PTR(&wlan_status_obj)        },
     { MP_ROM_QSTR(MP_QSTR_is_connected),   MP_ROM_PTR(&wlan_is_connected_obj)  },

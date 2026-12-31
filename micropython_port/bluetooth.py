@@ -15,14 +15,17 @@ peripherals (sensors, scales, cuffs, beacons).
     dev.close()
 
 Rules the kernel holds (a script cannot change them):
-* Works only while Bluetooth is on: the site's signed management profile
-  switches it on, or an Admin at the console (`bt on --by ...`).  Before
-  that every call raises OSError(ENODEV, 19).
-* Pairing is done at the console: by staff for a sensor the profile lists,
-  else by an Admin (`bt pair <c> --by ...`); a script cannot pair, forget a pairing or switch the radio.  A value that
-  needs a paired link raises bluetooth.Denied until then.
+* Works only while Bluetooth is on: bluetooth.on(), the site's signed
+  management profile, or an Admin at the console (`bt on --by ...`).  Before
+  that every other call raises OSError(ENODEV, 19).
+* An app may switch the radio, pair, and forget a pairing (2026-12-30:
+  on(), off(), Device.pair(), forget(), bonds()).  A signed app needs the
+  right `bluetooth-manage` in its manifest.  When a pairing shows six digits,
+  SHOW THEM TO A PERSON and call confirm(True) only after that person
+  compared them with the other device: nobody else checks them.
 * A signed Bluetooth policy of the hospital counts for a script like for the
-  console: bluetooth.Denied.
+  console: bluetooth.Denied.  Under one an app pairs only what staff may
+  pair, and cannot switch the radio or forget a pairing.
 * A script written by the agent gets bluetooth.Denied for every call.
 * LE Secure Connections only; legacy pairing is refused by the device.
 
@@ -36,6 +39,8 @@ import _bt
 
 _STATUS, _SCAN, _CONNECT, _DISCONNECT, _SERVICES, _CHARS, _DESCS = 0, 1, 2, 3, 4, 5, 6
 _READ, _WRITE, _WRITE_COMMAND, _NOTE = 7, 8, 9, 10
+_ON, _OFF, _PAIR, _CONFIRM, _PASSKEY, _PAIR_CONTINUE, _FORGET, _BONDS = 11, 12, 13, 14, 15, 16, 17, 18
+_PAIR_STATES = ("idle", "running", "confirm", "show", "ask", "done", "failed")
 
 PROP_READ = 0x02
 PROP_WRITE_NO_RESPONSE = 0x04
@@ -45,6 +50,19 @@ PROP_INDICATE = 0x20
 
 _INT_KEYS = ("rssi", "connectable", "c", "encrypted", "authenticated", "mtu",
              "start", "end", "handle", "props", "up")
+
+
+def _pairing(raw):
+    # {"state", "digits" | "authenticated" | "reason"}
+    n = raw[1] | (raw[2] << 8) | (raw[3] << 16) | (raw[4] << 24)
+    d = {"state": _PAIR_STATES[raw[0]] if raw[0] < len(_PAIR_STATES) else "failed"}
+    if raw[0] in (2, 3):
+        d["digits"] = "%06d" % n
+    elif raw[0] == 5:
+        d["authenticated"] = bool(n)
+    elif raw[0] == 6:
+        d["reason"] = n
+    return d
 
 
 class Denied(OSError):
@@ -61,7 +79,8 @@ def _call(op, data=b""):
         if code == 1:
             raise Denied(1, "bluetooth: not available to an agent script")
         if code == 13:
-            raise Denied(13, "bluetooth: the device wants a paired link (an Admin pairs: bt pair)")
+            raise Denied(13, "bluetooth: the device wants a paired link (Device.pair()), "
+                             "or this app lacks the right for that call")
         if code == 129:
             raise Denied(129, "bluetooth: refused by the signed policy of this device (bt status)")
         raise
@@ -102,6 +121,33 @@ def status():
         r["authenticated"] = bool(r.get("authenticated"))
         conns.append(r)
     return {"up": bool(head.get("up")), "addr": head.get("addr", ""), "connections": conns}
+
+
+def on():
+    """Switch Bluetooth on and keep it on over restarts.  True when the
+    choice was saved.  Denied(129) under a signed policy: the profile owns
+    the switch."""
+    return bool(_call(_ON)[0])
+
+
+def off():
+    """Switch Bluetooth off (saved); every connection is closed."""
+    return bool(_call(_OFF)[0])
+
+
+def bonds():
+    """Saved pairings: [{"addr", "authenticated"}]."""
+    out = _records(_call(_BONDS))
+    for r in out:
+        r.pop("t", None)
+        r["authenticated"] = bool(r.get("authenticated"))
+    return out
+
+
+def forget(addr):
+    """Remove the saved pairing of "aa:bb:cc:dd:ee:ff".  True when there
+    was one.  Denied(129) under a signed policy."""
+    return bool(_call(_FORGET, str(addr).encode("utf-8"))[0])
 
 
 def scan(seconds=5):
@@ -183,6 +229,34 @@ class Device:
                 return n
             time.sleep_ms(20)
             left -= 20
+
+    def pair(self):
+        """Start pairing (LE Secure Connections) and return its state:
+        {"state": "done", "authenticated": bool}  paired and saved
+        {"state": "confirm", "digits": "123456"}  both devices show these:
+            show them to a person, then confirm(True) or confirm(False)
+        {"state": "show", "digits": ...}  the person types them on the other
+            device; then call pair_wait()
+        {"state": "ask"}  the other device shows digits: passkey("123456")
+        {"state": "failed", "reason": n}
+        A saved pairing is never replaced: forget() it first."""
+        return _pairing(_call(_PAIR, self._c()))
+
+    def confirm(self, yes=True):
+        """Answer "confirm".  Only after a person compared the digits."""
+        return _pairing(_call(_CONFIRM, self._c() + bytes((1 if yes else 0,))))
+
+    def passkey(self, digits):
+        """Answer "ask" with the six digits the other device shows."""
+        n = int(digits)
+        if not 0 <= n <= 999999:
+            raise ValueError("six digits")
+        return _pairing(_call(_PASSKEY, self._c() + bytes(
+            (n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF, n >> 24))))
+
+    def pair_wait(self):
+        """After "show": wait (up to 35 s) for the other device."""
+        return _pairing(_call(_PAIR_CONTINUE, self._c()))
 
     def close(self):
         if self._open:

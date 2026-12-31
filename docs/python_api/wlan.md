@@ -103,7 +103,7 @@ WiFi interface for the RK3588 platform.
 
 #### `connect(ssid, password=None, wait=True, timeout=30)`
 
-- **Signature:** `connect(ssid, password=None, wait=True, timeout=30)`
+- **Signature:** `connect(ssid, password=None, wait=True, timeout=30, save=False)`
 - **Parameters:**
 
 | Name | Type | Default | Description |
@@ -112,10 +112,11 @@ WiFi interface for the RK3588 platform.
 | `password` | str or bytes or `None` | `None` | Password; `None` or empty for an open network |
 | `wait` | bool | `True` | Return only once the device is online; `False` only starts the join |
 | `timeout` | number | `30` | Seconds to wait (60 at most) |
+| `save` | bool | `False` | Join this network again after every restart (since 2026-12-30; saved once the join worked, with `wait=False` after `wait()`). `forget()` removes it and returns `True` when one was saved |
 
 - **Returns:** `True` once online (`wait=True`) or once the join was started (`wait=False`).
-- **Errors:** `OSError` when the join cannot be started (no radio, a name or password of the wrong length, or the script is not allowed: joining needs the `RbacChange` capability and is refused for a script acting for the agent). `JoinError` when `wait=True` and the device did not get online.
-- On the Orange Pi 5 Plus this drives the RTL8852BE station (board-unverified). The password is kept in memory only.
+- **Errors:** `OSError` when the join cannot be started (no radio, a name or password of the wrong length, or the script is not allowed: joining needs the `Wifi` capability, which scripts run from the console hold since 2026-12-30 and a signed app gets with `wifi` in its manifest, and is refused for a script acting for the agent). `JoinError` when `wait=True` and the device did not get online.
+- On the Orange Pi 5 Plus this drives the RTL8852BE station (board-unverified). The password is kept in memory only, unless `save=True`: then it is in a file only the kernel reads. Saving from a script is not tested on a board.
 
 #### `wait(timeout=30)`
 

@@ -8,11 +8,16 @@
 //!    it; a signed app needs the grant).  EACCES without it.
 //!  * Never for agent origin (EPERM + a Denied `bluetooth` row): a script
 //!    the agent wrote does not use the radio.
-//!  * Scan, connect, list, read, write, notifications.  NO pairing, no
-//!    forgetting, no on/off: those change what the device trusts and stay
-//!    with the Admin at the console.  A script uses the pairing the Admin
-//!    made; a characteristic that wants one answers EACCES until then.
+//!  * Scan, connect, list, read, write, notifications.
+//!  * With the capability `BluetoothManage` (owner decision 2026-12-30, "app
+//!    full access to Bluetooth and Wi-Fi"; the console script set holds it,
+//!    a signed app needs the grant) also: on / off, pair, answer its own
+//!    pairing's digits, forget, list pairings.  Before that date those were
+//!    the Admin's at the console only.  Nobody at the device compares the
+//!    digits unless the APP shows them to a person - the app's duty.
 //!  * A signed policy (2026-12-29) binds a script like the console: EPOLICY.
+//!    Under one an app counts as staff, never as the Admin: it pairs what
+//!    staff may pair, and cannot switch the radio or forget a pairing.
 //!  * Values go to the script as bytes and are never logged here.
 //!
 //! One entry point keeps the C side to a single native.  Replies that are
@@ -47,6 +52,15 @@ pub const OP_READ: u32 = 7;
 pub const OP_WRITE: u32 = 8;
 pub const OP_WRITE_COMMAND: u32 = 9;
 pub const OP_NOTE: u32 = 10;
+// `BluetoothManage` (2026-12-30).
+pub const OP_ON: u32 = 11;
+pub const OP_OFF: u32 = 12;
+pub const OP_PAIR: u32 = 13;
+pub const OP_CONFIRM: u32 = 14;
+pub const OP_PASSKEY: u32 = 15;
+pub const OP_PAIR_CONTINUE: u32 = 16;
+pub const OP_FORGET: u32 = 17;
+pub const OP_BONDS: u32 = 18;
 
 /// Interpreter reset: close the links scripts made and drop what waits on
 /// them, so that no later script reads an earlier one's device by its number.
@@ -121,11 +135,72 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
     if crate::kernel::bt_policy::damaged() {
         return Err(refused(EPOLICY));
     }
+    if (OP_ON..=OP_BONDS).contains(&op)
+        && !crate::kernel::sandbox::check_or_audit(
+            crate::kernel::sandbox::Capability::BluetoothManage,
+            "ffi_bluetooth/manage",
+        )
+    {
+        return Err(EACCES);
+    }
+    // The state of a pairing: kind, then four bytes (digits or a reason).
+    let pairing = |p: svc::Pairing| -> Vec<u8> {
+        let (kind, n) = match p {
+            svc::Pairing::Idle => (0u8, 0u32),
+            svc::Pairing::Running => (1, 0),
+            svc::Pairing::Confirm(d) => (2, d),
+            svc::Pairing::Show(d) => (3, d),
+            svc::Pairing::Ask => (4, 0),
+            svc::Pairing::Done { authenticated } => (5, u32::from(authenticated)),
+            svc::Pairing::Failed(r) => (6, u32::from(r)),
+        };
+        let mut v = alloc::vec![kind];
+        v.extend_from_slice(&n.to_le_bytes());
+        v
+    };
+    if op == OP_ON || op == OP_OFF {
+        let saved = svc::set_enabled_by_app(op == OP_ON).map_err(errno)?;
+        return Ok(alloc::vec![u8::from(saved)]);
+    }
     if !svc::enabled() {
         return Err(ENODEV);
     }
     let mut out = Vec::new();
     match op {
+        OP_PAIR => out = pairing(svc::pair_by_app(conn()?).map_err(errno)?),
+        OP_CONFIRM | OP_PASSKEY | OP_PAIR_CONTINUE => {
+            let c = conn()?;
+            // Only a pairing an app started, never the console's.
+            if !svc::pairing_is_apps(c) {
+                return Err(EINVAL);
+            }
+            let r = match op {
+                OP_CONFIRM => svc::pair_answer(c, data.get(1) == Some(&1), None),
+                OP_PASSKEY => {
+                    let d = data
+                        .get(1..5)
+                        .and_then(|b| b.try_into().ok())
+                        .map(u32::from_le_bytes)
+                        .filter(|d| *d <= 999_999)
+                        .ok_or(EINVAL)?;
+                    svc::pair_answer(c, true, Some(d))
+                }
+                _ => svc::pair_continue(c),
+            };
+            out = pairing(r.map_err(errno)?);
+        }
+        OP_FORGET => {
+            let text = core::str::from_utf8(data).map_err(|_| EINVAL)?;
+            let addr = parse_addr(text).ok_or(EINVAL)?;
+            out.push(u8::from(svc::forget_by_app(&addr).map_err(errno)?));
+        }
+        OP_BONDS => {
+            for (addr, authenticated) in svc::bonds() {
+                rec::begin(&mut out, "bond");
+                rec::field(&mut out, "addr", &addr_text(&addr));
+                rec::field_num(&mut out, "authenticated", i64::from(authenticated));
+            }
+        }
         OP_STATUS => {
             let st = svc::status().ok_or(EBUSY)?;
             rec::begin(&mut out, "status");

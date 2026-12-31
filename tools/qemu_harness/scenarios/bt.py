@@ -32,7 +32,20 @@ PY = (
     "import bluetooth as b; s=b.status(); print('PY up', s['up'], len(s['connections'])); "
     "d=b.Device(0,'x'); c=d.characteristics(); print('PY chars', len(c), c[1]['uuid']); "
     "print('PY record', len(d.read(12))); n=d.wait_notification(5); print('PY note', n[0], len(n[1])); "
-    "print('PY nopair', not hasattr(b,'pair') and not hasattr(d,'pair'))"
+    "print('PY haspair', hasattr(d,'pair') and hasattr(b,'forget'))"
+)
+# An app pairs by itself (owner decision 2026-12-30): digits, yes, saved, removed.
+PY_PAIR = (
+    "import bluetooth as b; d=b.connect('%s'); r=d.pair(); print('PY pair', r['state'], len(r.get('digits',''))); "
+    "r=d.confirm(True); print('PY paired', r['state'], r.get('authenticated')); "
+    "print('PY bonds', [(x['addr'], x['authenticated']) for x in b.bonds()]); "
+    "print('PY record2', len(d.read(12))); d.close(); "
+    "print('PY forget', b.forget('%s'), len(b.bonds()))"
+) % (PEER, PEER)
+PY_SWITCH = "import bluetooth as b; print('PY on', b.on()); print('PY off', b.off())"
+PY_AGENT_PAIR = "exec(%r)" % (
+    "import bluetooth as b\ntry:\n b.on()\n print('PY agent switched')\n"
+    "except b.Denied:\n print('PY agent on Denied')"
 )
 # Right after a connect, at a sensor whose first answer takes 3 s.
 PY_SLOW = (
@@ -104,8 +117,12 @@ def run(kernel, log, cpu_args):
         bonds = con.run("bt bonds", 60)
         closed = con.run("bt status", 60)
         forget = con.run(f"bt forget {PEER} {BY}", SLOW)
+        py_pair = con.run('python -c "' + PY_PAIR + '"', 300)
         off = con.run(f"bt off {BY}", SLOW)
         after = con.run("bt status", 60)
+        py_switch = con.run('python -c "' + PY_SWITCH + '"', 120)
+        py_agent_on = con.run("fault as-agent python -c " + PY_AGENT_PAIR, 120)
+        after_py = con.run("bt status", 60)
         # A sensor that takes 3 s for its first answer (a Mac took up to
         # 1.9 s, board 2026-12-30): the next request waits for it.
         con.run("fault inject bt-sim-slow 3000", 60)
@@ -152,7 +169,15 @@ def run(kernel, log, cpu_args):
     assert "PY chars 4 2a37" in py, f"python characteristics: {py[-800:]}"
     assert "PY record 300" in py, f"python read on the paired link: {py[-800:]}"
     assert "PY note 6 2" in py, f"python notification: {py[-800:]}"
-    assert "PY nopair True" in py, "the script module offers pairing"
+    assert "PY haspair True" in py, "the script module offers no pairing"
+    assert "PY pair confirm 6" in py_pair, f"app pairing showed no digits: {py_pair[-800:]}"
+    assert "PY paired done True" in py_pair, f"app pairing: {py_pair[-800:]}"
+    assert f"PY bonds [('{PEER}', True)]" in py_pair, f"app bonds: {py_pair[-800:]}"
+    assert "PY record2 300" in py_pair, f"read on the app's pairing: {py_pair[-800:]}"
+    assert "PY forget True 0" in py_pair, f"app forget: {py_pair[-800:]}"
+    assert "PY on True" in py_switch and "PY off True" in py_switch, f"app switch: {py_switch[-600:]}"
+    assert "PY agent on Denied" in py_agent_on, f"agent script switched the radio: {py_agent_on[-600:]}"
+    assert "bt: off" in after_py, f"not off after the app's off: {after_py[-400:]}"
     assert "PY agent Denied" in py_agent, f"agent script used the radio: {py_agent[-600:]}"
     assert "already saved" in again_done, f"second pairing replaced the first: {again_done[-600:]}"
     assert "connection 0" not in closed, f"link kept after the refused pairing: {closed[-600:]}"

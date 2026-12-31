@@ -1929,7 +1929,10 @@ or an Admin types `bt on --by <admin> <password> <code>`.
 A pairing without a code encrypts the link but does not prove which device is
 at the other end. Bluetooth values never reach the monitor screens or an
 alarm. Of the board images only the Orange Pi 5 Plus has Bluetooth; pairing is
-tested with a simulated radio only. `app run bt-scan` and `app run heart-rate`
+tested with a simulated radio only. An app can also switch the radio on, pair
+and delete a pairing (`bluetooth.on()`, `dev.pair()`, `bluetooth.forget()`); an
+app that pairs must show the six digits to a person. Under a signed profile it
+pairs only sensors the profile lets staff pair. `app run bt-scan` and `app run heart-rate`
 are example apps. Guides: [docs/development/bluetooth.md](docs/development/bluetooth.md),
 [docs/development/bluetooth-python.md](docs/development/bluetooth-python.md).
 

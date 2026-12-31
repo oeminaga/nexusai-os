@@ -13,6 +13,8 @@
 # On the Orange Pi 5 Plus this is the RTL8852BE station the console's
 # `wifi` verbs drive (2026-12-20, board-unverified).  A script acting for
 # the agent may read (scan, status, info) but never join or leave.
+# An app may join, leave, save and forget a network (2026-12-30); a signed
+# app needs the right `wifi` in its manifest.
 
 import _wlan  # Native module (kernel/python.rs nexusai_wlan_*)
 
@@ -112,7 +114,7 @@ class WLAN:
         """
         return _wlan.scan()
 
-    def connect(self, ssid, password=None, wait=True, timeout=30):
+    def connect(self, ssid, password=None, wait=True, timeout=30, save=False):
         """
         Join a network.
 
@@ -123,6 +125,9 @@ class WLAN:
                   raise JoinError saying why not.  False = only start the
                   join; follow it with wait() or isconnected().
             timeout: seconds to wait (60 at most)
+            save: True = the device joins this network again after every
+                  restart (the password is kept in a file only the kernel
+                  reads); forget() removes it.  Default False.
 
         Returns:
             True once online (wait=True) or once started (wait=False)
@@ -140,7 +145,11 @@ class WLAN:
         elif isinstance(password, str):
             password = password.encode('utf-8')
 
-        _wlan.connect(ssid, password)
+        if save:
+            # Kept once wait() saw it joined (wait=False: call wait()).
+            _wlan.connect_save(ssid, password)
+        else:
+            _wlan.connect(ssid, password)
         self._had_password = len(password) > 0
         if wait:
             self.wait(timeout)
@@ -191,6 +200,11 @@ class WLAN:
     def disconnect(self):
         """Disconnect from current access point."""
         _wlan.disconnect()
+
+    def forget(self):
+        """Remove the saved network (the present connection stays).
+        True when one was saved.  OSError when not allowed."""
+        return _wlan.forget()
 
     def isconnected(self):
         """

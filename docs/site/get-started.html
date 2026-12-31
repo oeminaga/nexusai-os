@@ -110,7 +110,7 @@ with bluetooth.connect(sensor["addr"]) as dev:
 Then send it to the device and run it:
 <pre><code>python3 tools/nxdev.py --host &lt;address&gt; tool push my-sensor my-sensor/ --run</code></pre></li>
 </ol>
-<p>Pairing, where a sensor needs it, is done once at the device; an app cannot pair by itself. The guide goes through each step, writing to a device, and what every error means. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/bluetooth-python.md">Read the Python Bluetooth guide</a>, <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/python_api/bluetooth.md">look up the functions</a> or <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/nxtools/heart-rate/main.py">open the heart rate app</a>.</p>
+<p>Pairing, where a sensor needs it, is done once at the device or by the app, which then shows the six digits to a person. The guide goes through each step, writing to a device, and what every error means. <a class="more" href="https://github.com/oeminaga/nexusai-os/blob/main/docs/development/bluetooth-python.md">Read the Python Bluetooth guide</a>, <a href="https://github.com/oeminaga/nexusai-os/blob/main/docs/python_api/bluetooth.md">look up the functions</a> or <a href="https://github.com/oeminaga/nexusai-os/blob/main/examples/nxtools/heart-rate/main.py">open the heart rate app</a>.</p>
 <p class="fine"><span class="tag t5b">Verified on RK3588</span> Finding a sensor, connecting and live values have run from Python on the Orange Pi 5 Plus. The example apps, pairing and writing are tested in QEMU with a simulated sensor.</p>
 </section>
 

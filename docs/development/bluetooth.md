@@ -113,7 +113,10 @@ dropped and counted).
 
 Start with [Use Bluetooth from Python](bluetooth-python.md): step by step, with two
 example apps. All functions: [module reference](../python_api/bluetooth.md). A script can scan, connect, read, write
-and receive notifications while Bluetooth is on; it cannot pair.
+and receive notifications while Bluetooth is on. Since 2026-12-30 an app can also
+switch the radio, pair and forget a pairing (right `bluetooth-manage` for a signed
+app); a script written by the agent can do none of this, and under a signed policy
+an app pairs only what staff may pair.
 
 ## Build features
 

@@ -2200,7 +2200,15 @@ Current release state: **release gate open**. See
     never an address or value; the agent may only read status / devices /
     bonds; values and notifications go out with `write_echo` and are never
     audited), `bt_ffi.rs` + `micropython_port/bluetooth.py` (`_bt.call`:
-    scan / connect / GATT while the switch is on, NO pairing from a script,
+    scan / connect / GATT while the switch is on; since 2026-12-30 (owner:
+    "app full access to bluetooth and wifi") also on / off, pair, answer its
+    OWN pairing's digits, forget, bonds under `Capability::BluetoothManage`
+    = 18 (`bluetooth-manage`, in the console script set; `bt_svc::BY_APP`:
+    under a signed policy an app is staff, never the Admin - no switch, no
+    forget, no eviction; nobody checks that a person compared the digits;
+    QEMU-tested, board-untested), `Capability::Wifi` = 19 (`wifi`) lets a
+    script join, `connect(save=True)` and `forget()` a Wi-Fi network
+    (`_wlan.connect_save`, saved in `_wlan.wait`; untested, no QEMU radio),
     agent origin = `bluetooth.Denied`, refused inside a voice / model
     tick; needs `Capability::Bluetooth` = 13, in the console script set,
     manifest name `bluetooth`).  Every radio verb of `bt` is local-console
@@ -2635,7 +2643,7 @@ Important bundles:
   connect_and_save` / `save_if_joined`, pure leaf `wifi_saved.rs`) in
   `/etc/agentic/wifi.conf` (KERNEL_ONLY_PATHS, holds the password) and joined
   at every boot (`boot_restore`, before `netcfg::boot_bring_up`; wins over the
-  baked `WIFI_SSID`).  `wifi forget` removes it.  A script's join and `wifi
+  baked `WIFI_SSID`).  `wifi forget` removes it.  A script's join is saved only with `save=True` (2026-12-30); a plain script join and `wifi
   enterprise` are never saved: a new join path calls `drop_pending`.
   5 Plus Wi-Fi security (2026-12-17, host-tested only, board-unverified):
   WPA3-Personal (SAE + H2E, PMF), OWE, PMF/BIP, downgrade protection, and

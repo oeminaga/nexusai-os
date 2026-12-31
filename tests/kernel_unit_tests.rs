@@ -10237,6 +10237,28 @@ mod capability_sandbox_tests {
         clear_registry_for_tests();
     }
 
+    /// 2026-12-30 (owner: apps get full access to Bluetooth and Wi-Fi): the
+    /// two rights, their bits, and that operator-run Python holds them in
+    /// both copies of the common set.
+    #[test]
+    fn radio_rights_are_in_the_common_set() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_registry_for_tests();
+        for (cap, bit) in [(Capability::BluetoothManage, 18), (Capability::Wifi, 19)] {
+            assert_eq!(cap as u8, bit);
+            assert_eq!(
+                CapabilitySet::from_bits(1 << bit),
+                CapabilitySet::from_iter([cap])
+            );
+            assert!(CapabilitySet::all().contains(cap));
+            assert!(check_for_script(1, cap));
+        }
+        let common = include_str!("../src/kernel/sandbox/mod.rs");
+        assert!(common.contains("Capability::BluetoothManage,"));
+        assert!(common.contains("Capability::Wifi,"));
+        clear_registry_for_tests();
+    }
+
     #[test]
     fn capability_set_round_trip() {
         let mut s = CapabilitySet::empty();

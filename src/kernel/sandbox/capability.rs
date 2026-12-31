@@ -136,10 +136,23 @@ pub enum Capability {
     /// decision, 2026-12-24).  Not part of `RecordsAsk`, whose answers are
     /// checked by the device; from a signed manifest only, like those three.
     RecordsSearch = 17,
+    /// Manage Bluetooth from an app (owner decision, 2026-12-30: "app full
+    /// access to Bluetooth and Wi-Fi"): switch the radio, pair, answer a
+    /// pairing's digits, forget a pairing (`bluetooth.on|off|pair|forget`).
+    /// The console script set holds it; a signed app needs the grant
+    /// (`bluetooth-manage`).  Agent-origin scripts are refused in `bt_ffi`
+    /// whatever they hold, and a signed Bluetooth policy of the site still
+    /// decides (an app counts as staff, never as the Admin).  SOC 2 CC6.1.
+    BluetoothManage = 18,
+    /// Join, leave, save and forget a Wi-Fi network from an app (same
+    /// decision, `wlan`).  Before it a join needed `RbacChange`, which no
+    /// console script holds.  Console script set + signed grant (`wifi`);
+    /// agent-origin scripts are refused in the `_wlan` natives.  SOC 2 CC6.1.
+    Wifi = 19,
 }
 
 // Compile-time guard: every Capability variant must fit in the u32 bitset.
-const _: () = assert!((Capability::RecordsSearch as u8) < 32);
+const _: () = assert!((Capability::Wifi as u8) < 32);
 
 impl Capability {
     /// Bit index for the bitset.
@@ -194,7 +207,9 @@ impl CapabilitySet {
                 | Capability::RecordsAsk.bit()
                 | Capability::ResultsSend.bit()
                 | Capability::ResultsUnattended.bit()
-                | Capability::RecordsSearch.bit(),
+                | Capability::RecordsSearch.bit()
+                | Capability::BluetoothManage.bit()
+                | Capability::Wifi.bit(),
         )
     }
 
@@ -259,7 +274,9 @@ impl CapabilitySet {
             | Capability::RecordsAsk.bit()
             | Capability::ResultsSend.bit()
             | Capability::ResultsUnattended.bit()
-            | Capability::RecordsSearch.bit();
+            | Capability::RecordsSearch.bit()
+            | Capability::BluetoothManage.bit()
+            | Capability::Wifi.bit();
         Self(bits & VALID_MASK)
     }
 }
@@ -515,7 +532,10 @@ pub(crate) fn check_for_script(script_id: ScriptId, requested: Capability) -> bo
                     | Capability::HwBus.bit()
                     | Capability::Microphone.bit()
                     | Capability::MedStream.bit()
-                    | Capability::Bluetooth.bit(),
+                    | Capability::Bluetooth.bit()
+                    // 2026-12-30: in lockstep with register_default_script.
+                    | Capability::BluetoothManage.bit()
+                    | Capability::Wifi.bit(),
             );
             return default_caps.contains(requested);
         }

@@ -498,8 +498,8 @@ impl Io for Ctx<'_> {
                 // Another policy may have come while the digits were compared
                 // (2026-12-29, security review).
                 let i = conn as usize;
-                let by_admin = sh.pair_user[i] != BY_POLICY;
-                let allowed = sh.peer[i].is_some_and(|addr| match policy_pairs(&addr, by_admin) {
+                let who = sh.pair_user[i];
+                let allowed = sh.peer[i].is_some_and(|addr| match policy_pairs(&addr, who) {
                     Ok(Code::Required) => bond.authenticated,
                     Ok(Code::Optional) => true,
                     Err(_) => false,
@@ -1441,11 +1441,21 @@ fn pair_wait(conn: u8) -> Result<Pairing, BtError> {
 
 /// Who pairs when nobody signed in: the signed policy.
 pub const BY_POLICY: u32 = u32::MAX;
+/// Who pairs, forgets or switches from an app holding `BluetoothManage`
+/// (owner decision 2026-12-30).  Without a signed policy the capability is
+/// the permission; under one an app counts as staff, never as the Admin: it
+/// pairs only what the policy lets staff pair and pushes out no pairing.
+pub const BY_APP: u32 = u32::MAX - 1;
+
+fn is_admin(who: u32) -> bool {
+    who != BY_POLICY && who != BY_APP
+}
 
 /// Asked before a pairing starts and again before it is saved.
-fn policy_pairs(addr: &Addr, admin: bool) -> Result<Code, BtError> {
+fn policy_pairs(addr: &Addr, who: u32) -> Result<Code, BtError> {
+    let admin = is_admin(who);
     let code = bt_policy::ask(|p| match p {
-        InForce::None if admin => Ok(Code::Optional),
+        InForce::None if admin || who == BY_APP => Ok(Code::Optional),
         InForce::None => Err(BtError::Policy(No::NeedsAdmin)),
         InForce::Damaged => Err(BtError::PolicyDamaged),
         InForce::Policy(s) => s
@@ -1457,9 +1467,10 @@ fn policy_pairs(addr: &Addr, admin: bool) -> Result<Code, BtError> {
     Ok(code)
 }
 
-fn may_pair(conn: u8, admin: bool) -> Result<Code, BtError> {
+fn may_pair(conn: u8, who: u32) -> Result<Code, BtError> {
+    let admin = is_admin(who);
     let addr = link(conn)?.addr;
-    let code = policy_pairs(&addr, admin)?;
+    let code = policy_pairs(&addr, who)?;
     // An Admin's new pairing takes the place of an old one; staff remove none.
     let room = |s: &mut Svc| Ok(s.sh.bonds.len() < MAX_BONDS || s.sh.saved(&addr).is_some());
     if !admin && !with(room)? {
@@ -1475,8 +1486,17 @@ fn link(conn: u8) -> Result<nxbt::ConnInfo, BtError> {
 /// Start pairing; returns when it ended or needs the operator.  `admin`: who
 /// signed in for it; without one only the signed policy can allow it.
 pub fn pair(conn: u8, admin: Option<u32>) -> Result<Pairing, BtError> {
-    let need_code = may_pair(conn, admin.is_some())? == Code::Required;
-    let user_id = admin.unwrap_or(BY_POLICY);
+    pair_as(conn, admin.unwrap_or(BY_POLICY))
+}
+
+/// `bluetooth.pair` of an app (`bt_ffi` checked capability and origin).
+pub fn pair_by_app(conn: u8) -> Result<Pairing, BtError> {
+    pair_as(conn, BY_APP)
+}
+
+fn pair_as(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
+    let admin = is_admin(user_id).then_some(user_id);
+    let need_code = may_pair(conn, user_id)? == Code::Required;
     up(|s| {
         let i = conn as usize;
         // The stack may already report while it starts.  When it refuses, the
@@ -1522,6 +1542,12 @@ pub fn pair_answer(conn: u8, yes: bool, digits: Option<u32>) -> Result<Pairing, 
     r
 }
 
+/// True when the pairing on this connection was started by an app: an app
+/// answers only its own, never one a person started at the console.
+pub fn pairing_is_apps(conn: u8) -> bool {
+    up(|s| Ok(s.sh.pair_user.get(conn as usize).copied() == Some(BY_APP))).unwrap_or(false)
+}
+
 /// After `Show`: wait for the other device's user to type the digits.
 pub fn pair_continue(conn: u8) -> Result<Pairing, BtError> {
     let user_id = up(|s| Ok(s.sh.pair_user[conn as usize]))?;
@@ -1559,10 +1585,16 @@ fn audit_pair(conn: u8, user_id: u32, r: &Result<Pairing, BtError>) {
             "an older pairing pushed out",
         );
     }
-    let by = if user_id == BY_POLICY {
-        " by policy"
+    let by = match user_id {
+        BY_POLICY => " by policy",
+        BY_APP => " by app",
+        _ => "",
+    };
+    // An app is no user: its rows carry "nobody signed in" and the word.
+    let user_id = if user_id == BY_APP {
+        BY_POLICY
     } else {
-        ""
+        user_id
     };
     audit(
         user_id,
@@ -1594,6 +1626,42 @@ pub fn forget(addr: &Addr, user_id: u32) -> Result<bool, BtError> {
     };
     audit(user_id, "bluetooth/bond", result, "forget");
     Ok(had)
+}
+
+/// `bluetooth.forget` of an app.  Under a signed policy staff remove no
+/// pairing, and an app counts as staff: refused there.
+pub fn forget_by_app(addr: &Addr) -> Result<bool, BtError> {
+    bt_policy::ask(|p| match p {
+        InForce::None => Ok(()),
+        InForce::Damaged => Err(BtError::PolicyDamaged),
+        InForce::Policy(_) => Err(BtError::Policy(No::NeedsAdmin)),
+    })?;
+    let had = forget(addr, BY_POLICY)?;
+    audit(
+        BY_POLICY,
+        "bluetooth/bond",
+        AuditResult::Success,
+        "forget by app",
+    );
+    Ok(had)
+}
+
+/// `bluetooth.on()` / `off()` of an app: the Admin's saved switch, set by
+/// an app.  Under a signed policy the profile owns the switch: refused.
+pub fn set_enabled_by_app(on: bool) -> Result<bool, BtError> {
+    bt_policy::ask(|p| match p {
+        InForce::None => Ok(()),
+        InForce::Damaged => Err(BtError::PolicyDamaged),
+        InForce::Policy(_) => Err(BtError::Policy(No::NeedsAdmin)),
+    })?;
+    let saved = set_enabled(on, BY_POLICY);
+    audit(
+        BY_POLICY,
+        "bluetooth/switch",
+        AuditResult::Success,
+        if on { "on by app" } else { "off by app" },
+    );
+    Ok(saved)
 }
 
 /// The one gate in front of everything that reads from or writes to a device.

@@ -94,6 +94,10 @@ CAPS = {
     # 2026-12-24: raw records of a hospital's server (`fhir.remote_*`,
     # `hl7.remote_patients`), not part of `records-ask`.
     "records-search": 17,
+    # 2026-12-30 (owner: apps get full access to Bluetooth and Wi-Fi): switch
+    # the Bluetooth radio, pair, forget; join / save / forget a Wi-Fi network.
+    "bluetooth-manage": 18,
+    "wifi": 19,
 }
 
 

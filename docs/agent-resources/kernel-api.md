@@ -114,5 +114,5 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | `_sso` | `ask` |
 | `_time` | `localtime`, `quality`, `sleep_ms`, `ticks_ms`, `time` |
 | `_webhook` | `count`, `decrypt`, `encrypt`, `register`, `send`, `sign`, `unregister` |
-| `_wlan` | `chipset`, `connect`, `disconnect`, `info`, `init`, `is_connected`, `mac_address`, `network_config`, `print_status`, `scan`, `set_mode`, `status`, `wait` |
+| `_wlan` | `chipset`, `connect`, `connect_save`, `disconnect`, `forget`, `info`, `init`, `is_connected`, `mac_address`, `network_config`, `print_status`, `scan`, `set_mode`, `status`, `wait` |
 <!-- END GENERATED: ffi-surface -->
