@@ -135,10 +135,17 @@ fn wifi_join_with_password(bytes: &[u8]) -> bool {
         return false;
     };
     bytes[at + VERB_LEN..]
-        .split(|b| b.is_ascii_whitespace())
+        .split(u8::is_ascii_whitespace)
         .filter(|t| !t.is_empty() && !t.starts_with(b"--"))
         .count()
         > 1
+}
+
+/// First word of `t` without a closing backtick or full stop.
+fn first_word(t: &[u8]) -> &[u8] {
+    let t = t.split(|b| *b == b' ').next().unwrap_or(t);
+    let t = t.strip_suffix(b"`").unwrap_or(t);
+    t.strip_suffix(b".").unwrap_or(t)
 }
 
 /// `wifi connect <name> <password>` in text that is about to be shown: the
@@ -183,16 +190,10 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
                 break;
             }
         }
-        // Only the exact words of a usage text stay; in doubt mask.
-        fn first(t: &[u8]) -> &[u8] {
-            let t = t.split(|b| *b == b' ').next().unwrap_or(t);
-            let t = t.strip_suffix(b"`").unwrap_or(t);
-            t.strip_suffix(b".").unwrap_or(t)
-        }
         // A quoted command that ends with the name carries no password.
         // An exempted command is not the last word on its line: go on
         // looking right behind it.
-        let Some(name) = name.filter(|n| !n.is_empty() && !(quoted && n.contains(&b'`'))) else {
+        let Some(name) = name.filter(|n| !(n.is_empty() || quoted && n.contains(&b'`'))) else {
             from = at;
             continue;
         };
@@ -203,8 +204,9 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
             continue;
         }
         let rest = &text[at..end];
+        // Only the exact words of a usage text stay; in doubt mask.
         let usage = matches!(name, b"<ssid>" | b"<name>")
-            && matches!(first(rest), b"<password>" | b"[<password>]");
+            && matches!(first_word(rest), b"<password>" | b"[<password>]");
         if usage || rest == b"****" {
             from = at;
             continue;
