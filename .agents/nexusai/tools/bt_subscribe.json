@@ -1,0 +1,28 @@
+{
+  "name": "bt_subscribe",
+  "description": "Bluetooth live values on. Arg: link, handle.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt subscribe {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "subscribe to handle 7 of bluetooth connection 0",
+    "get live values from the bluetooth sensor"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "subscribe",
+    "notifications",
+    "live"
+  ],
+  "aliases": [],
+  "effects": []
+}

@@ -45,8 +45,9 @@ by step from the first scan to a window with live values.
   does not allow raises `bluetooth.Denied` with errno 129, for `connect` and for
   every call on the device. `scan` raises the same when the policy has switched
   the radio off.
-- A script written by the agent gets `bluetooth.Denied` (errno 1) for
-  every call.
+- A script written by the agent can scan, connect, read, write and take
+  notifications (since 2026-12-30). `on`, `off`, pairing and `forget` raise
+  `bluetooth.Denied` (errno 1) for it.
 - Not available inside the `tick` of a running voice or model call.
 
 ## Functions

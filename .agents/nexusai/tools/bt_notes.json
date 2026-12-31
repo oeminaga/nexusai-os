@@ -1,0 +1,20 @@
+{
+  "name": "bt_notes",
+  "description": "Show Bluetooth notifications.",
+  "parameters": {},
+  "cli_template": "bt notes",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "show bluetooth notifications",
+    "what did the bluetooth sensor send"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "notifications"
+  ],
+  "aliases": [],
+  "effects": []
+}

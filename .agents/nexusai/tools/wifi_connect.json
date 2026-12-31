@@ -1,0 +1,26 @@
+{
+  "name": "wifi_connect",
+  "description": "Join Wi-Fi. Arg: name, password.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "wifi connect {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "connect to wifi lab-net",
+    "join the wifi network guest"
+  ],
+  "tags": [
+    "wifi",
+    "network",
+    "connect",
+    "join"
+  ],
+  "aliases": [],
+  "effects": []
+}

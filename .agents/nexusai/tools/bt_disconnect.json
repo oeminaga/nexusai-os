@@ -1,0 +1,26 @@
+{
+  "name": "bt_disconnect",
+  "description": "Close a Bluetooth link. Arg: number.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt disconnect {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "disconnect bluetooth connection 0",
+    "close the bluetooth link"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "disconnect"
+  ],
+  "aliases": [],
+  "effects": []
+}

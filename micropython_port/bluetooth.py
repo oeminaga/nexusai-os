@@ -26,7 +26,9 @@ Rules the kernel holds (a script cannot change them):
 * A signed Bluetooth policy of the hospital counts for a script like for the
   console: bluetooth.Denied.  Under one an app pairs only what staff may
   pair, and cannot switch the radio or forget a pairing.
-* A script written by the agent gets bluetooth.Denied for every call.
+* A script written by the agent can scan, connect, read, write and take
+  notifications (2026-12-30); on(), off(), pairing and forget() raise
+  bluetooth.Denied for it.
 * LE Secure Connections only; legacy pairing is refused by the device.
 
 Step by step, with example apps: docs/development/bluetooth-python.md.
@@ -77,7 +79,7 @@ def _call(op, data=b""):
     except OSError as e:
         code = e.args[0] if e.args else 0
         if code == 1:
-            raise Denied(1, "bluetooth: not available to an agent script")
+            raise Denied(1, "bluetooth: the switch and pairings are not available to an agent script")
         if code == 13:
             raise Denied(13, "bluetooth: the device wants a paired link (Device.pair()), "
                              "or this app lacks the right for that call")

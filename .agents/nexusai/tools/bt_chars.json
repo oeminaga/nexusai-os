@@ -1,0 +1,27 @@
+{
+  "name": "bt_chars",
+  "description": "Values of a Bluetooth link. Arg: number.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt chars {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "list characteristics of bluetooth connection 0",
+    "which values has the bluetooth sensor"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "characteristics",
+    "values"
+  ],
+  "aliases": [],
+  "effects": []
+}

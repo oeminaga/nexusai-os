@@ -1,0 +1,26 @@
+{
+  "name": "bt_services",
+  "description": "Services of a Bluetooth link. Arg: number.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt services {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "list services of bluetooth connection 0",
+    "what does the bluetooth device offer"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "services"
+  ],
+  "aliases": [],
+  "effects": []
+}

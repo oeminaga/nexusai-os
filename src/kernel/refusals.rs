@@ -96,6 +96,7 @@ counted! {
     "ffi_skaccel_model_saved",
     "ffi_audio_listen",
     "wlan_connect",
+    "wlan_forget",
     "audit_log",
     "audit_export",
     "ffi_webhook_register",
@@ -114,6 +115,7 @@ counted! {
     "ffi_hw_bus/tier",
     "ffi_bluetooth",
     "ffi_bluetooth/policy",
+    "ffi_bluetooth/manage",
     "speech/python",
     // Models and images.
     "onnx_run_model",

@@ -1,0 +1,22 @@
+{
+  "name": "bt_status",
+  "description": "Bluetooth state and connections.",
+  "parameters": {},
+  "cli_template": "bt status",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "is bluetooth on",
+    "bluetooth status",
+    "which bluetooth devices are connected"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor"
+  ],
+  "aliases": [
+    "bluetooth_status"
+  ],
+  "effects": []
+}

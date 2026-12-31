@@ -1,0 +1,21 @@
+{
+  "name": "wifi_scan",
+  "description": "Wi-Fi networks in range.",
+  "parameters": {},
+  "cli_template": "wifi scan",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "scan for wifi networks",
+    "which wifi networks are around",
+    "list wifi networks in range"
+  ],
+  "tags": [
+    "wifi",
+    "network",
+    "scan",
+    "find"
+  ],
+  "aliases": [],
+  "effects": []
+}

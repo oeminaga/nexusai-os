@@ -1,0 +1,29 @@
+{
+  "name": "bt_read",
+  "description": "Read a Bluetooth value. Arg: link, handle.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt read {arg}",
+  "tier": "advisory",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "read handle 3 of bluetooth connection 0",
+    "read the battery level of the bluetooth sensor"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "read",
+    "value"
+  ],
+  "aliases": [
+    "bluetooth_read"
+  ],
+  "effects": []
+}

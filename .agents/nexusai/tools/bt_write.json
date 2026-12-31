@@ -1,0 +1,27 @@
+{
+  "name": "bt_write",
+  "description": "Write a Bluetooth value. Arg: link, handle, hex.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt write {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "write 01 to handle 9 of bluetooth connection 0",
+    "send a value to the bluetooth device"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "write",
+    "send"
+  ],
+  "aliases": [],
+  "effects": []
+}

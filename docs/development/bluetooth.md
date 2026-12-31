@@ -47,7 +47,7 @@ ATT and SMP, a GATT server.
   | Action | Who |
   | --- | --- |
   | `bt status`, `devices`, `bonds` | anyone at a console, and the agent |
-  | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); never the agent, never a remote session |
+  | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); since 2026-12-30 the agent too, at the local console and in a script it wrote (connect, disconnect, write and subscribe need autonomy `full` or a typed yes); never a remote session |
   | `bt on`, `bt off`, `bt pair`, `bt forget` | Admin sign-in at the local console; never the agent, never a script |
   | `bt confirm`, `bt passkey`, and `bt pair` without a sign-in | a line a person types at the local console; never the agent, a command file or `watch` |
 
@@ -115,7 +115,8 @@ Start with [Use Bluetooth from Python](bluetooth-python.md): step by step, with 
 example apps. All functions: [module reference](../python_api/bluetooth.md). A script can scan, connect, read, write
 and receive notifications while Bluetooth is on. Since 2026-12-30 an app can also
 switch the radio, pair and forget a pairing (right `bluetooth-manage` for a signed
-app); a script written by the agent can do none of this, and under a signed policy
+app); the agent and a script it wrote can scan, connect, read and write, but never
+switch the radio, pair or forget a pairing, and under a signed policy
 an app pairs only what staff may pair.
 
 ## Build features

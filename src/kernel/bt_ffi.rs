@@ -6,8 +6,10 @@
 //!    is the operator's permission for scripts too.  Off = ENODEV.
 //!  * Only with the sandbox capability `Bluetooth` (console scripts hold
 //!    it; a signed app needs the grant).  EACCES without it.
-//!  * Never for agent origin (EPERM + a Denied `bluetooth` row): a script
-//!    the agent wrote does not use the radio.
+//!  * Agent origin (owner decision 2026-12-30): a script the agent wrote
+//!    scans, connects, reads, writes and takes notifications like any
+//!    other.  The switch, pairing and forgetting stay refused for it
+//!    (EPERM + a Denied `bluetooth` row), whatever capability it holds.
 //!  * Scan, connect, list, read, write, notifications.
 //!  * With the capability `BluetoothManage` (owner decision 2026-12-30, "app
 //!    full access to Bluetooth and Wi-Fi"; the console script set holds it,
@@ -120,7 +122,7 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
     };
     let conn = || data.first().copied().ok_or(EINVAL);
 
-    if crate::kernel::python::script_origin_is_agent() {
+    if crate::kernel::python::script_origin_is_agent() && op > OP_NOTE {
         svc::audit_denied("bluetooth", "agent-script");
         return Err(EPERM);
     }

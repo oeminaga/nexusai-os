@@ -12,7 +12,8 @@
 #
 # On the Orange Pi 5 Plus this is the RTL8852BE station the console's
 # `wifi` verbs drive (2026-12-20, board-unverified).  A script acting for
-# the agent may read (scan, status, info) but never join or leave.
+# the agent may read (scan, status, info) and, since 2026-12-30, join and
+# leave a network; it never saves or forgets one.
 # An app may join, leave, save and forget a network (2026-12-30); a signed
 # app needs the right `wifi` in its manifest.
 

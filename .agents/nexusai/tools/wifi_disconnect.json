@@ -1,0 +1,20 @@
+{
+  "name": "wifi_disconnect",
+  "description": "Leave the Wi-Fi network.",
+  "parameters": {},
+  "cli_template": "wifi disconnect",
+  "tier": "full",
+  "plan_step": true,
+  "examples": [
+    "disconnect from wifi",
+    "leave the wifi network"
+  ],
+  "tags": [
+    "wifi",
+    "network",
+    "disconnect",
+    "leave"
+  ],
+  "aliases": [],
+  "effects": []
+}

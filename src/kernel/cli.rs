@@ -26206,6 +26206,29 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         return ConsoleDelegationTier::Staged;
     }
 
+    // Bluetooth (2026-12-30, owner: the agent finds devices and talks to
+    // them): looking and reading are Advisory like `wifi scan`; a verb that
+    // changes a link or a device's value (connect, disconnect, write,
+    // subscribe) is Full, as `wifi connect` is.  The handler refuses the
+    // switch and pairing verbs for agent origin whatever the tier.
+    if name == b"bt" {
+        let (sub, _) = split_once_space(args);
+        if matches!(
+            sub,
+            b"" | b"status"
+                | b"devices"
+                | b"bonds"
+                | b"scan"
+                | b"services"
+                | b"chars"
+                | b"descs"
+                | b"read"
+                | b"notes"
+        ) {
+            return ConsoleDelegationTier::Advisory;
+        }
+    }
+
     ConsoleDelegationTier::Full
 }
 
@@ -59122,7 +59145,12 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 uart.write_line("wifi connect: usage wifi connect [--wpa3] [--no-wait] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only; --no-wait = do not wait for the result)");
                 return true;
             }
-            let r = kernel::wifi_svc::connect_and_save(ssid, pass, wpa3_only);
+            // Only a network a person typed is saved (2026-12-30).
+            let r = if kernel::python::script_origin_is_agent() {
+                kernel::wifi_svc::connect(ssid, pass, wpa3_only)
+            } else {
+                kernel::wifi_svc::connect_and_save(ssid, pass, wpa3_only)
+            };
             match r {
                 None => uart.write_line(missing()),
                 Some(false) => uart.write_line("wifi connect: password must be 1-128 characters (WPA3) or 8-63 characters / 64 hex digits (WPA2); SSID 1-32 bytes"),
@@ -59569,16 +59597,25 @@ fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     // could move this (medical) device onto an attacker's open or OWE
     // network with the same name, or off the network (security review
     // 2026-12-17; same rule as `hdmi mode` / `camera fit`).
-    // Allowlist, not denylist: an agent-origin line may only READ (status,
-    // scan, `hw` with no argument); join, leave, radio on/off and `hw
-    // probe|off` - and any verb added later - are refused.  The Python
-    // `network.WLAN` FFI has the same gate (`python.rs nexusai_wlan_*`).
+    // Allowlist, not denylist: an agent-origin line may READ (status,
+    // scan, `hw` with no argument) and, since 2026-12-30 (owner decision:
+    // the agent finds networks, joins and uses them), `connect` and
+    // `disconnect`.  That accepts the risk named above; its join is never
+    // SAVED (below), so a restart returns to the operator's network.
+    // Radio on/off, `configure`, `enterprise`, `forget`, `hw probe|off` -
+    // and any verb added later - are refused.  The Python `network.WLAN`
+    // FFI has the same gate (`python.rs nexusai_wlan_*`).
+    let agent_origin = kernel::python::script_origin_is_agent();
     let agent_may = subcmd.is_empty()
         || subcmd == b"status"
         || subcmd == b"scan"
+        || subcmd == b"connect"
+        || subcmd == b"disconnect"
         || (subcmd == b"hw" && trim_spaces(rest).is_empty());
-    if !agent_may && kernel::python::script_origin_is_agent() {
-        uart.write_line("wifi: refused for agent origin (only status, scan and hw are allowed)");
+    if !agent_may && agent_origin {
+        uart.write_line(
+            "wifi: refused for agent origin (only status, scan, hw, connect and disconnect are allowed)",
+        );
         return;
     }
 

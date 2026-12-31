@@ -110,6 +110,8 @@ def run(kernel, log, cpu_args):
         # a notification.  Then the same module for agent origin.
         py = con.run("python -c " + PY, 240)
         py_agent = con.run("fault as-agent python -c " + PY_AGENT, 120)
+        agent_read = con.run("fault as-agent bt read 0 12", 120)
+        agent_pair = con.run(f"fault as-agent bt forget {PEER} {BY}", SLOW)
         # A second pairing under an identity that already has one is never
         # stored: the saved pairing stays and the link is closed.
         again = con.run(f"bt pair 0 {BY}", SLOW)
@@ -151,7 +153,8 @@ def run(kernel, log, cpu_args):
     assert "bt: on" in on, f"bt on: {on[-400:]}"
     assert "bt: up (controller: simulated" in up, f"not up: {up[-600:]}"
     assert "NX-HRM" in scan and PEER in scan, f"scan: {scan[-600:]}"
-    assert "never by an agent" in agent_scan, f"agent scanned: {agent_scan[-400:]}"
+    # Owner decision 2026-12-30: the agent finds devices and talks to them.
+    assert "scanning for 2 s" in agent_scan, f"agent could not scan: {agent_scan[-400:]}"
     assert "NX-HRM" in agent_devices, f"agent may list: {agent_devices[-400:]}"
     assert "bt: connected, connection 0" in conn, f"connect: {conn[-600:]}"
     assert "180d heart rate" in services, f"services: {services[-600:]}"
@@ -178,7 +181,9 @@ def run(kernel, log, cpu_args):
     assert "PY on True" in py_switch and "PY off True" in py_switch, f"app switch: {py_switch[-600:]}"
     assert "PY agent on Denied" in py_agent_on, f"agent script switched the radio: {py_agent_on[-600:]}"
     assert "bt: off" in after_py, f"not off after the app's off: {after_py[-400:]}"
-    assert "PY agent Denied" in py_agent, f"agent script used the radio: {py_agent[-600:]}"
+    assert "PY agent ran" in py_agent, f"agent script could not scan: {py_agent[-600:]}"
+    assert "bt: handle 12: 300 bytes" in agent_read, f"agent read: {agent_read[-600:]}"
+    assert "never by an agent" in agent_pair, f"agent removed a pairing: {agent_pair[-400:]}"
     assert "already saved" in again_done, f"second pairing replaced the first: {again_done[-600:]}"
     assert "connection 0" not in closed, f"link kept after the refused pairing: {closed[-600:]}"
     assert PEER in bonds and "identity proven" in bonds, f"bonds: {bonds[-400:]}"

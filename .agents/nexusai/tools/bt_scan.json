@@ -1,0 +1,25 @@
+{
+  "name": "bt_scan",
+  "description": "Find Bluetooth devices nearby.",
+  "parameters": {},
+  "cli_template": "bt scan 5",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "scan for bluetooth devices",
+    "find bluetooth sensors nearby",
+    "which bluetooth devices are around",
+    "list found bluetooth devices"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "scan",
+    "find"
+  ],
+  "aliases": [
+    "bluetooth_scan"
+  ],
+  "effects": []
+}

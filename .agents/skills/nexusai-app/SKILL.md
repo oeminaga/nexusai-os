@@ -86,7 +86,8 @@ Rules:
   needs `bluetooth` in `--caps`, and `bluetooth-manage` for the switch and pairing.
   Under a site's signed profile the app cannot switch and pairs only listed sensors.
   Join Wi-Fi with `wlan.WLAN().connect(ssid, password, save=True)` (right `wifi`).
-  Pairing is not tested with a real radio.
+  Pairing is not tested with a real radio. A script the agent writes may scan,
+  connect, read and write, and join Wi-Fi without `save`, but not pair or switch.
 - People sign in to the app with their organisation's account (SSO): `import sso`,
   see `docs/python_api/sso.md`. Never build a password field for such an account.
   SAML works only through a server such as Keycloak. It gives no rights on the

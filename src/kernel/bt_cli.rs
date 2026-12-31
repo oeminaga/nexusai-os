@@ -471,8 +471,28 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
         }
         _ => {}
     }
-    if agent {
-        uart.write_line("bt: denied: the radio is used by the operator, never by an agent");
+    // The agent finds devices, connects and talks to them (owner decision
+    // 2026-12-30; before it only read status / devices / bonds).  What the
+    // device TRUSTS stays with a person: the switch, pairing, its digits
+    // and forgetting.  Allowlist: a verb added later is refused.  A signed
+    // policy binds these lines like any other (`bt_svc`).
+    let agent_may = matches!(
+        verb,
+        "scan"
+            | "connect"
+            | "disconnect"
+            | "services"
+            | "chars"
+            | "descs"
+            | "read"
+            | "write"
+            | "subscribe"
+            | "notes"
+    );
+    if agent && !agent_may {
+        uart.write_line(
+            "bt: denied: the switch and pairings are the operator's, never by an agent",
+        );
         svc::audit_denied("bluetooth", "agent");
         return;
     }

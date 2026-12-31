@@ -47417,7 +47417,7 @@ mod agent_registry_fixture {
             let counts = load_from_entries(&seed_entries()).unwrap_or_else(|e| {
                 panic!("seed registry load failed: {e} ({:?})", last_load_error())
             });
-            assert_eq!(counts, (81, 58), "seed tool/skill counts");
+            assert_eq!(counts, (94, 58), "seed tool/skill counts");
         });
     }
 }
@@ -49162,9 +49162,9 @@ mod agent_router_golden {
         (tools, skills, cfg)
     }
     #[test]
-    fn nexusai_tree_validates_and_has_81_tools() {
+    fn nexusai_tree_validates_and_has_94_tools() {
         let (t, s, _) = load_tree();
-        assert_eq!(t.len(), 81);
+        assert_eq!(t.len(), 94);
         assert_eq!(s.len(), 58);
     }
     #[test]
@@ -49736,7 +49736,7 @@ mod agent_registry_tests {
     fn registry_loads_the_compiled_in_seed() {
         let entries = super::agent_registry_fixture::seed_entries();
         let r = Registry::from_entries(&entries).expect("seed loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (81, 58));
+        assert_eq!((r.tools.len(), r.skills.len()), (94, 58));
         assert!(r.tools.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         assert!(r.skills.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         // Every alias the seed declares resolves to its own tool.
@@ -49767,7 +49767,7 @@ mod agent_registry_tests {
         entries.push(("skills/old.dag.json", &b"{}"[..]));
         entries.push(("skills/notes.txt", &b"hi"[..]));
         let r = Registry::from_entries(&entries).expect("loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (81, 58));
+        assert_eq!((r.tools.len(), r.skills.len()), (94, 58));
     }
 
     fn reason(entries: &[(&str, &[u8])]) -> (&'static str, String) {
@@ -49857,7 +49857,7 @@ mod agent_registry_tests {
         let heap: &[u8] = br#"{"name":"heap","description":"Kernel heap status","cli_template":"free","tier":"advisory","examples":["how much heap is free"]}"#;
         entries.push(("tools/heap.json", heap));
         let r = Registry::from_entries(&entries).unwrap();
-        assert_eq!(r.tools.len(), 82);
+        assert_eq!(r.tools.len(), 95);
         assert_eq!(r.find("heap").unwrap().cli_template, "free");
         let rs = r.index.as_ref().unwrap().route("how much heap is free", 8);
         assert!(rs.tools.iter().any(|&i| r.tools[i as usize].name == "heap"));
@@ -49878,7 +49878,7 @@ mod agent_registry_tests {
         assert!(find_tool("frobnicate").is_none());
         let plan = tool_names(true);
         let all = tool_names(false);
-        assert_eq!(all.len(), 81);
+        assert_eq!(all.len(), 94);
         for dag in ["dag_status", "dag_check"] {
             assert!(all.iter().any(|n| n == dag), "{dag} registered");
             assert!(!plan.iter().any(|n| n == dag), "{dag} is not a plan step");

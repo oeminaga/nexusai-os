@@ -1,0 +1,28 @@
+{
+  "name": "bt_connect",
+  "description": "Connect a Bluetooth device. Arg: address or #n.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt connect {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "connect to bluetooth device #1",
+    "connect to the heart rate sensor"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "sensor",
+    "connect"
+  ],
+  "aliases": [
+    "bluetooth_connect"
+  ],
+  "effects": []
+}

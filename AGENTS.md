@@ -2197,8 +2197,17 @@ Current release state: **release gate open**. See
     passkey|forget|services|chars|descs|read|write|subscribe|notes`; on /
     off / pair / forget = Admin `--by` at the local console, never agent
     origin, audited `bluetooth/switch` / `bluetooth/bond` with a fixed word,
-    never an address or value; the agent may only read status / devices /
-    bonds; values and notifications go out with `write_echo` and are never
+    never an address or value; the agent read only status / devices / bonds until
+    2026-12-30; since then (owner: "agent should be able to access bluetooth
+    to find devices and access them and communicate ... the same for wifi")
+    agent origin also runs scan / connect / disconnect / services / chars /
+    descs / read / write / subscribe / notes (allowlist in `bt_cli::handle`;
+    `bt_ffi` ops up to OP_NOTE; tiers in `console_delegation_required_tier`:
+    looking and reading Advisory, connect / disconnect / write / subscribe
+    Full; tools `bt_*`, `wifi_scan|connect|disconnect`), never the switch,
+    pairing, its digits or forget; `wifi connect|disconnect` and
+    `_wlan.connect|disconnect` too, its join NEVER saved (QEMU-tested for
+    Bluetooth, Wi-Fi refusal lists only; KV seed stale until re-baked); values and notifications go out with `write_echo` and are never
     audited), `bt_ffi.rs` + `micropython_port/bluetooth.py` (`_bt.call`:
     scan / connect / GATT while the switch is on; since 2026-12-30 (owner:
     "app full access to bluetooth and wifi") also on / off, pair, answer its

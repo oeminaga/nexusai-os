@@ -45,14 +45,16 @@ def run(kernel, log, cpu_args):
         assert "vitals: no sensor source bound" in out, out
         assert not re.search(r"streaming|found \(not confirmed\)", out), out
 
-        # Wi-Fi join / leave are operator-only too (2026-12-17); reading the
-        # state stays allowed.
+        # The Wi-Fi radio, saved networks and settings are operator-only
+        # (2026-12-17); reading the state stays allowed, and since 2026-12-30
+        # (owner decision) the agent may join and leave a network.
         wifi_deny = "wifi: refused for agent origin"
-        for line in ("wifi connect LabNet notasecret", "wifi configure LabNet notasecret",
-                     "wifi disconnect", "wifi on", "wifi off", "wifi hw probe", "wifi newverb"):
+        for line in ("wifi configure LabNet notasecret", "wifi forget", "wifi enterprise LabNet peap",
+                     "wifi on", "wifi off", "wifi hw probe", "wifi newverb"):
             out = con.run(f"fault as-agent {line}", timeout=60)
             assert wifi_deny in out, (line, out)
-        for line in ("wifi status", "wifi", "wifi scan", "wifi hw"):
+        for line in ("wifi status", "wifi", "wifi scan", "wifi hw",
+                     "wifi connect LabNet notasecret", "wifi disconnect"):
             out = con.run(f"fault as-agent {line}", timeout=60)
             assert wifi_deny not in out, (line, out)
     print("sensor_agent: PASS")

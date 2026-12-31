@@ -5907,10 +5907,10 @@ pub(crate) mod mp_ffi {
     // ── WiFi driver FFI (RK3588 platform) ────────────────────────────────────
 
     /// A script acting for the agent may read Wi-Fi state (scan, status,
-    /// config, MAC) but never power the radio, change its mode, join or
-    /// leave a network: which network the device is on is the operator's
-    /// decision (security review 2026-12-17; the console `wifi` verb has
-    /// the same allowlist).
+    /// config, MAC) and, since 2026-12-30 (owner decision), join and leave
+    /// a network without saving it.  It never powers the radio, changes
+    /// its mode, saves or forgets a network (security review 2026-12-17
+    /// for the rest; the console `wifi` verb has the same allowlist).
     #[cfg(feature = "wifi-rk3588")]
     fn wlan_agent_refused() -> bool {
         super::script_origin_is_agent()
@@ -6208,7 +6208,10 @@ pub(crate) mod mp_ffi {
 
     #[cfg(feature = "wifi-rk3588")]
     unsafe fn wlan_join(ssid: *const u8, password: *const u8, save: bool) -> i32 {
-        if ssid.is_null() || password.is_null() || wlan_agent_refused() {
+        // An agent's script joins and leaves a network since 2026-12-30
+        // (owner decision), but never saves one: the network the device
+        // returns to after a restart stays a person's or an app's choice.
+        if ssid.is_null() || password.is_null() || (save && wlan_agent_refused()) {
             return -1;
         }
 
@@ -6273,11 +6276,12 @@ pub(crate) mod mp_ffi {
     #[no_mangle]
     #[cfg(feature = "wifi-rk3588")]
     pub unsafe extern "C" fn nexusai_wlan_disconnect() -> i32 {
-        if wlan_agent_refused() {
-            return -1;
-        }
+        // The 5 Plus station: also for an agent's script (2026-12-30).
         if crate::kernel::wifi_svc::disconnect().is_some() {
             return 0;
+        }
+        if wlan_agent_refused() {
+            return -1;
         }
         crate::drivers::wifi_rk3588::disconnect();
         0
