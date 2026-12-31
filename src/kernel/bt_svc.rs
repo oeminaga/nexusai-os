@@ -207,6 +207,23 @@ pub static SIM_IO: AtomicU8 = AtomicU8::new(u8::MAX);
 #[cfg(all(feature = "bt-sim", feature = "fault-injection"))]
 pub static SIM_SLOW_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+/// TEST ONLY: `fault inject bt-bonds-full`: every place for a pairing is
+/// taken, in RAM and until the radio restarts; nothing is written.
+#[cfg(all(feature = "bt-sim", feature = "fault-injection"))]
+pub fn fault_fill_bonds() {
+    let _ = with(|s| {
+        for n in s.sh.bonds.len()..MAX_BONDS {
+            s.sh.bonds.push(nxbt::Bond {
+                addr: Addr::new(1, [n as u8, 0, 0, 0, 0, 0xC2]),
+                ltk: [0; 16],
+                irk: [0; 16],
+                authenticated: true,
+            });
+        }
+        Ok(())
+    });
+}
+
 /// The simulated peripheral's pairing capability, chosen at build time so
 /// the QEMU scenario can run each method (`NEXUSAI_BT_SIM_IO`, 0..=4).
 #[cfg(feature = "bt-sim")]
@@ -904,6 +921,27 @@ fn audit(user_id: u32, resource: &'static str, result: AuditResult, what: &str) 
     );
 }
 
+/// The row of an act by `who`: one row, with its real result.  An app is no
+/// user: its row carries "nobody signed in" and the word.
+fn audit_by(who: u32, resource: &'static str, ok: bool, what: &str, tail: &str) {
+    let (user_id, by) = match who {
+        BY_POLICY => (BY_POLICY, " by policy"),
+        BY_APP => (BY_POLICY, " by app"),
+        id => (id, ""),
+    };
+    let result = if ok {
+        AuditResult::Success
+    } else {
+        AuditResult::Failure
+    };
+    audit(
+        user_id,
+        resource,
+        result,
+        &alloc::format!("{what}{by}{tail}"),
+    );
+}
+
 /// A refusal that is worth a row (agent origin, missing sign-in).
 pub fn audit_denied(resource: &'static str, what: &str) {
     audit(u32::MAX, resource, AuditResult::Denied, what);
@@ -1182,7 +1220,7 @@ pub fn may_switch_on() -> Result<(), BtError> {
     })
 }
 
-/// The Admin's switch.  `user_id` is the signed-in Admin.
+/// The Admin's switch.  `user_id` is the signed-in Admin, or `BY_APP`.
 pub fn set_enabled(on: bool, user_id: u32) -> bool {
     let saved = save_switch(on).is_ok();
     SWITCH.store(on, Ordering::Release);
@@ -1195,16 +1233,12 @@ pub fn set_enabled(on: bool, user_id: u32) -> bool {
         stop_locked(&mut g);
     }
     drop(g);
-    let result = if saved {
-        AuditResult::Success
-    } else {
-        AuditResult::Failure
-    };
-    audit(
+    audit_by(
         user_id,
         "bluetooth/switch",
-        result,
+        saved,
         if on { "on" } else { "off" },
+        "",
     );
     if bt_policy::in_report().is_some() {
         crate::kernel::mdm_svc::write_report();
@@ -1599,14 +1633,14 @@ pub fn pair_continue(conn: u8) -> Result<Pairing, BtError> {
 }
 
 fn audit_pair(conn: u8, user_id: u32, r: &Result<Pairing, BtError>) {
-    let (result, what) = match r {
+    let (ok, what) = match r {
         Ok(Pairing::Done {
             authenticated: true,
-        }) => (AuditResult::Success, "paired authenticated"),
+        }) => (true, "paired authenticated"),
         Ok(Pairing::Done {
             authenticated: false,
-        }) => (AuditResult::Success, "paired unauthenticated"),
-        Ok(Pairing::Failed(_)) | Err(_) => (AuditResult::Failure, "pairing failed"),
+        }) => (true, "paired unauthenticated"),
+        Ok(Pairing::Failed(_)) | Err(_) => (false, "pairing failed"),
         // Waiting for the operator: the row is written when it ends.
         Ok(_) => return,
     };
@@ -1618,29 +1652,20 @@ fn audit_pair(conn: u8, user_id: u32, r: &Result<Pairing, BtError>) {
             "an older pairing pushed out",
         );
     }
-    let by = match user_id {
-        BY_POLICY => " by policy",
-        BY_APP => " by app",
-        _ => "",
-    };
-    // An app is no user: its rows carry "nobody signed in" and the word.
-    let user_id = if user_id == BY_APP {
-        BY_POLICY
-    } else {
-        user_id
-    };
-    audit(
+    audit_by(
         user_id,
         "bluetooth/bond",
-        result,
-        &alloc::format!("{what}{by} conn={conn}"),
+        ok,
+        what,
+        &alloc::format!(" conn={conn}"),
     );
-    if matches!(result, AuditResult::Success) {
+    if ok {
         crate::kernel::interaction_svc::bt_link("-", "paired");
     }
 }
 
-/// Remove a saved pairing.  True when there was one.
+/// Remove a saved pairing for the signed-in Admin or `BY_APP`.  True when
+/// there was one.
 pub fn forget(addr: &Addr, user_id: u32) -> Result<bool, BtError> {
     let had = with(|s| {
         let n = s.sh.bonds.len();
@@ -1652,12 +1677,7 @@ pub fn forget(addr: &Addr, user_id: u32) -> Result<bool, BtError> {
         }
         Ok(had)
     })?;
-    let result = if had {
-        AuditResult::Success
-    } else {
-        AuditResult::Failure
-    };
-    audit(user_id, "bluetooth/bond", result, "forget");
+    audit_by(user_id, "bluetooth/bond", had, "forget", "");
     Ok(had)
 }
 
@@ -1669,14 +1689,7 @@ pub fn forget_by_app(addr: &Addr) -> Result<bool, BtError> {
         InForce::Damaged => Err(BtError::PolicyDamaged),
         InForce::Policy(_) => Err(BtError::Policy(No::NeedsAdmin)),
     })?;
-    let had = forget(addr, BY_POLICY)?;
-    audit(
-        BY_POLICY,
-        "bluetooth/bond",
-        AuditResult::Success,
-        "forget by app",
-    );
-    Ok(had)
+    forget(addr, BY_APP)
 }
 
 /// `bluetooth.on()` / `off()` of an app: the Admin's saved switch, set by
@@ -1687,14 +1700,7 @@ pub fn set_enabled_by_app(on: bool) -> Result<bool, BtError> {
         InForce::Damaged => Err(BtError::PolicyDamaged),
         InForce::Policy(_) => Err(BtError::Policy(No::NeedsAdmin)),
     })?;
-    let saved = set_enabled(on, BY_POLICY);
-    audit(
-        BY_POLICY,
-        "bluetooth/switch",
-        AuditResult::Success,
-        if on { "on by app" } else { "off by app" },
-    );
-    Ok(saved)
+    Ok(set_enabled(on, BY_APP))
 }
 
 /// The one gate in front of everything that reads from or writes to a device.

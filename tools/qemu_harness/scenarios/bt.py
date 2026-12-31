@@ -43,6 +43,12 @@ PY_PAIR = (
     "print('PY forget', b.forget('%s'), len(b.bonds()))"
 ) % (PEER, PEER)
 PY_SWITCH = "import bluetooth as b; print('PY on', b.on()); print('PY off', b.off())"
+# Every place taken and no signed policy: "no room", not "refused by policy".
+PY_FULL = "exec(%r)" % (
+    "import bluetooth as b\nprint('PY none', b.forget('02:00:00:00:00:77'))\nd=b.connect('" + PEER + "')\n"
+    "try:\n d.pair()\nexcept b.Denied as e:\n print('PY wrong', e.args[0])\n"
+    "except OSError as e:\n print('PY full', e.args)\nd.close()"
+)
 PY_AGENT_PAIR = "exec(%r)" % (
     "import bluetooth as b\ntry:\n b.on()\n print('PY agent switched')\n"
     "except b.Denied:\n print('PY agent on Denied')"
@@ -124,9 +130,12 @@ def run(kernel, log, cpu_args):
         py_pair = con.run('python -c "' + PY_PAIR + '"', 300)
         # The view shows the newest rows only: take the pairing rows now.
         audit_mid = con.run("log show event 200", 120)
+        con.run("fault inject bt-bonds-full", 60)
+        py_full = con.run("python -c " + PY_FULL, 300)
         off = con.run(f"bt off {BY}", SLOW)
         after = con.run("bt status", 60)
         py_switch = con.run('python -c "' + PY_SWITCH + '"', 120)
+        app_rows = con.run("log show event 60", 120)
         py_agent_on = con.run("fault as-agent python -c " + PY_AGENT_PAIR, 120)
         after_py = con.run("bt status", 60)
         # A sensor that takes 3 s for its first answer (a Mac took up to
@@ -188,6 +197,19 @@ def run(kernel, log, cpu_args):
     assert "PY record2 300" in py_pair, f"read on the app's pairing: {py_pair[-800:]}"
     assert "PY forget True 0" in py_pair, f"app forget: {py_pair[-800:]}"
     assert "PY on True" in py_switch and "PY off True" in py_switch, f"app switch: {py_switch[-600:]}"
+    assert "PY none False" in py_full, f"forget of no pairing: {py_full[-600:]}"
+    assert "PY full (28," in py_full, f"no place for a pairing: {py_full[-600:]}"
+    # One row for each act of an app, with its real result.
+    rows = re.findall(r"target=(bluetooth/\w+) outcome=(\w+) reason=(\w+)", app_rows)
+    by_app = [r for r in rows if r[2] in ("forget_by_app", "on_by_app", "off_by_app")]
+    assert by_app == [
+        ("bluetooth/bond", "success", "forget_by_app"),
+        ("bluetooth/bond", "failure", "forget_by_app"),
+        ("bluetooth/switch", "success", "on_by_app"),
+        ("bluetooth/switch", "success", "off_by_app"),
+    ], f"rows of the app: {rows}"
+    others = [r[2] for r in rows[rows.index(by_app[0]):] if r not in by_app]
+    assert others == ["off"], f"an act of the app has a second row: {rows}"
     assert "PY agent on Denied" in py_agent_on, f"agent script switched the radio: {py_agent_on[-600:]}"
     assert "bt: off" in after_py, f"not off after the app's off: {after_py[-400:]}"
     assert "PY agent ran" in py_agent, f"agent script could not scan: {py_agent[-600:]}"

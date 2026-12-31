@@ -878,6 +878,12 @@ fn inject(args: &[u8], uart: &mut Uart) {
             crate::kernel::bt_svc::SIM_SLOW_MS.store(n, Ordering::Relaxed);
             uart.write_line("fault: simulated sensor changed; counts when Bluetooth starts");
         }
+        // Every place for a pairing taken, in RAM only (2026-12-30, `make test-bt`).
+        #[cfg(feature = "bt-sim")]
+        b"bt-bonds-full" => {
+            crate::kernel::bt_svc::fault_fill_bonds();
+            uart.write_line("fault: every place for a Bluetooth pairing is taken until it restarts");
+        }
         // The signed Bluetooth policy (2026-12-29, `make test-bt-policy`).
         #[cfg(feature = "bluetooth")]
         b"bt-policy-damage" => {

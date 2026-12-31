@@ -38,6 +38,7 @@ const EACCES: i32 = 13;
 const EBUSY: i32 = 16;
 const ENODEV: i32 = 19;
 const EINVAL: i32 = 22;
+const ENOSPC: i32 = 28;
 const ENOTCONN: i32 = 107;
 const ETIMEDOUT: i32 = 110;
 /// EKEYREJECTED: the signed policy says no (`bluetooth.Denied`).
@@ -94,10 +95,8 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
             BtError::NoSuchConn => ENOTCONN,
             BtError::Att(err::INSUFFICIENT_AUTHENTICATION | err::INSUFFICIENT_ENCRYPTION) => EACCES,
             BtError::BadArgument => EINVAL,
-            BtError::Policy(_)
-            | BtError::PolicyDamaged
-            | BtError::PairedWithoutCode
-            | BtError::NoRoom => EPOLICY,
+            BtError::Policy(_) | BtError::PolicyDamaged | BtError::PairedWithoutCode => EPOLICY,
+            BtError::NoRoom => ENOSPC,
             BtError::Stack(_) | BtError::Hci(_) | BtError::Att(_) => EIO,
         }
     }

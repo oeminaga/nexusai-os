@@ -205,6 +205,7 @@ python3 tools/py_app.py sign <folder> ... --caps bluetooth,audit-write
 | `IndexError` in the samples | The sensor was not found: is it on, near, and not connected to a phone or other equipment? |
 | `OSError: 110` | No answer within 10 seconds: closer, or scan again (the address may have changed) |
 | `OSError: 107` | The sensor closed the connection. Some close a link that stays idle for a few seconds: read or subscribe right after connecting |
+| `OSError: 28` | The device holds 8 pairings and has no room for another. Remove one with `bluetooth.forget(addr)`; under a signed profile an Admin does it |
 | `OSError: 16` | Another Bluetooth request is running |
 | `OSError: 5` | The sensor refused the request |
 | `bluetooth.Denied` 13 | Pair the sensor (`dev.pair()`), or give the signed app the right `bluetooth` (`bluetooth-manage` for pairing and the switch) |

@@ -83,6 +83,9 @@ def _call(op, data=b""):
         if code == 13:
             raise Denied(13, "bluetooth: the device wants a paired link (Device.pair()), "
                              "or this app lacks the right for that call")
+        if code == 28:
+            raise OSError(28, "bluetooth: no room for another pairing; forget() one first "
+                              "(under a signed policy an Admin does)")
         if code == 129:
             raise Denied(129, "bluetooth: refused by the signed policy of this device (bt status)")
         raise

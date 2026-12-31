@@ -8,7 +8,7 @@ A restarted radio is a sensor that forgot its pairings.
 Boot 1, a sensor with a display:
 - no policy: as before, only an Admin pairs, and the report says nothing;
 - `high`: an unpaired link is good for nothing, console and Python alike, not
-  even the agent's; staff pair with the typed yes; the saved pairing is taken
+  even the agent's; an app is staff: no switch, no forget; staff pair with the typed yes; the saved pairing is taken
   up again; an Admin can switch the radio off and not on;
 - `high` with another sensor listed: the link is closed, no new one;
 - the radio switched off by a profile under an open app: the app reads on, no
@@ -45,6 +45,21 @@ CONNECT = (
     )
 )
 
+# An app is staff (2026-12-30): neither switch nor forget; it pairs what staff may.
+APP_ADMIN = (
+    "python -c exec(%r)" % (
+        "import bluetooth as b\nfor f in (b.on, b.off, lambda: b.forget('" + PEER + "')):\n"
+        " try:\n  f()\n  print('PY allowed')\n except b.Denied as e:\n  print('PY staff', e.args[0])"
+    )
+)
+APP_PAIR = (
+    "python -c exec(%r)" % (
+        "import bluetooth as b\nd=b.Device(0,'x')\ntry:\n r=d.pair()\n"
+        " if r['state']=='confirm': r=d.confirm(True)\n print('PY pair', r['state'], r.get('authenticated'))\n"
+        "except b.Denied as e:\n print('PY Denied', e.args[0])"
+    )
+)
+
 
 class Bed:
     def __init__(self, con):
@@ -73,6 +88,10 @@ class Bed:
         for want in wanted:
             assert any(want in r for r in rows), f"no row {want!r}: {rows[-8:]}"
         assert not any(PEER in r for r in rows), f"an address in an event row: {rows[-8:]}"
+
+    def app_is_no_admin(self):
+        out = self.say(APP_ADMIN, never=("PY allowed",))
+        assert out.count("PY staff 129") == 3, f"an app acted as the Admin: {out[-700:]}"
 
     def profile(self, name, seq):
         deliver(self.con, name)
@@ -130,6 +149,8 @@ def with_display(bed):
     say("bt chars 0", "refused by policy: this level needs a six-digit code")
     say("bt subscribe 0 7", "refused by policy: this level needs a six-digit code")
     say(READ, "PY Denied 129")
+    bed.app_is_no_admin()
+    say("bt status", "bt: up")
     say("fault as-agent bt pair 0", "never by an agent")
     # A file of console lines must not pair: nobody would compare the digits.
     say("write /var/pair.txt bt pair 0")
@@ -216,6 +237,11 @@ def damaged_then_no_display(bed):
     say(f"bt forget {PEER} {BY}", "bt: pairing removed", timeout=SLOW)
     bed.connect()
     say("bt pair 0", "refused by policy: an Admin has to pair this sensor")
+    # The same end for an app: without a code nothing is saved.
+    say(APP_PAIR, "PY pair failed", timeout=SLOW)
+    if "connection 0" not in say("bt status"):
+        bed.connect()
+    say("bt bonds", never=(PEER,))
     say("bt read 0 12", never=(RECORD,))
     assert "paired WITHOUT a code" in bed.pair(BY), "an Admin could not pair at standard"
     say("bt read 0 12", RECORD)
@@ -262,6 +288,15 @@ def damaged_then_no_display(bed):
     bed.profile("late", 17)
     bed.until("bt status", "bt: up")
     say(f"bt forget {PEER} {BY}", "bt: pairing removed", timeout=SLOW)
+    bed.connect()
+    # An app pairs a listed sensor with its six digits, like staff.
+    say(APP_PAIR, "PY pair done True", timeout=SLOW)
+    bed.on_record("target=bluetooth/bond outcome=success reason=paired_authenticated_by_app")
+    say("bt read 0 12", RECORD)
+    bed.app_is_no_admin()
+    say("bt bonds", PEER)
+    say(f"bt forget {PEER} {BY}", "bt: pairing removed", timeout=SLOW)
+    say("bt disconnect 0", "bt: disconnected")
     bed.connect()
     say("python -c import _gui; _gui.set_background_active(1, 1)")
     say("bt pair 0", "must show", timeout=SLOW)

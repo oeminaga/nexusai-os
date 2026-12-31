@@ -80,7 +80,7 @@ Constants: `PROP_READ`, `PROP_WRITE`, `PROP_WRITE_NO_RESPONSE`,
 `PROP_NOTIFY`, `PROP_INDICATE`.
 
 Errors: `OSError` with 19 (off / no controller), 16 (busy), 110 (no answer),
-107 (no such connection), 22 (bad argument), 5 (the device or controller
+107 (no such connection), 28 (no room for another pairing: `forget` one), 22 (bad argument), 5 (the device or controller
 refused); `bluetooth.Denied` (a subclass of `OSError`) with 1, 13 or 129.
 
 ## Example: read a heart rate sensor

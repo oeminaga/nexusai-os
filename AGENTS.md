@@ -2166,7 +2166,7 @@ Current release state: **release gate open**. See
     encrypted (`Event::EncryptionLost`).  No sensor address in an audit row, event
     row or report; the console log and the interaction log do hold it.  Update the certificate service before the devices.  UCF `AC-021`,
     risk `R-049`, hazard `H-22` (provisional, never sign it off).  `make
-    test-bt-policy`; fault verbs `bt-policy-damage`, `bt-sim-io <0..4>`, `bt-sim-slow <ms>`.
+    test-bt-policy`; fault verbs `bt-policy-damage`, `bt-sim-io <0..4>`, `bt-sim-slow <ms>`, `bt-bonds-full`.
     Guide `docs/development/mdm.md`; `make test-mdm|test-mdm-lock` (lab keys, hybrid),
     `make test-mdm-sync` (Docker).
   - Bluetooth Low Energy (2026-12-19, feature `bluetooth`, default-off, in
