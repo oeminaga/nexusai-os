@@ -2900,6 +2900,9 @@ or link for a host target**, so testing is split into three layers:
                                  # read, notification, Python module, forget, audit rows; then `app
                                  # run` of signed / unsigned apps and the documentation example; no
                                  # radio; not in test-qemu-ci (`make test-bt-host` = the crate)
+   make test-remote-no-password  # no Wi-Fi password reaches a remote model: a stand-in HTTPS model
+                                 # keeps every request, control requests arrive, lines and scripts
+                                 # with a password do not; no radio; not in test-qemu-ci
    make test-bt-policy           # signed Bluetooth policy: levels, staff pairing with a code,
                                  # refusals at console and in Python, a policy under an open app,
                                  # restart, damaged file; lab keys, not in test-qemu-ci

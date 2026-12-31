@@ -5855,6 +5855,16 @@ test-tls-client-pqc: ## QEMU: outbound TLS client negotiates X25519MLKEM768 agai
 	$(MAKE) build DISPLAY_FEATURES=display-virtio-gpu >/dev/null
 	@$(PYTHON) tools/qemu_harness/run_scenario.py tls_client_pqc --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/tls-client-pqc-serial.log
 
+.PHONY: test-remote-no-password
+test-remote-no-password: ## QEMU: no Wi-Fi password reaches a remote model - a stand-in HTTPS model on this machine (OpenSSL >= 3.5) keeps every request: control requests arrive, lines and scripts with a password do not; no real provider, no radio; not in test-qemu-ci
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	$(MAKE) build DEV_FEATURE=agentic-os,fault-injection DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/qemu_harness/run_scenario.py remote_no_password --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/remote-no-password-serial.log
+
 .PHONY: test-qemu-ci
 test-qemu-ci: ## QEMU scenarios CI runs: test-cli test-repl test-fw test-sshd test-ota-delivery test-agent-route test-agent-journal test-dag-view test-i18n test-wasm-app test-hw-bus test-user-admin test-usb-mtp test-usb-msc test-usb-signin
 	@$(MAKE) --no-print-directory test-cli

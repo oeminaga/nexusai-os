@@ -221,6 +221,13 @@ pub fn password_in(parts: &[&[u8]]) -> bool {
     USED.lock().holds(parts)
 }
 
+/// A password typed on a build whose radio is not behind this file (5B,
+/// QEMU): it counts as used too (2026-12-30, found by `make
+/// test-remote-no-password`; it went to the remote model before).
+pub fn note_password(pass: &[u8]) {
+    USED.lock().note(pass);
+}
+
 /// Start a join that lasts until the next restart (a script's).
 pub fn connect(ssid: &[u8], pass: &[u8], wpa3_only: bool) -> Option<bool> {
     USED.lock().note(pass);

@@ -59774,9 +59774,30 @@ fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
     }
 
     if subcmd == b"connect" || subcmd == b"configure" {
+        // The options of the 5 Plus verb (`wifi_sta_command`) come off first:
+        // taken for the network name they would leave name and password
+        // together as "the password" (security review 2026-12-30).
+        let mut rest = trim_spaces(rest);
+        let mut wpa3_only = false;
+        loop {
+            let (first, after) = split_once_space(rest);
+            match first {
+                b"--wpa3" => wpa3_only = true,
+                b"--no-wait" => {}
+                _ => break,
+            }
+            rest = trim_spaces(after);
+        }
         let (ssid, password) = split_once_space(rest);
+        let password = trim_spaces(password);
         if ssid.is_empty() || password.is_empty() {
             uart.write_line("wifi connect: usage wifi connect <ssid> <password>");
+            return;
+        }
+        kernel::wifi_svc::note_password(password);
+        if wpa3_only {
+            // Never a weaker join than the one asked for.
+            uart.write_line("wifi connect: --wpa3 is not available on this radio; not joined");
             return;
         }
 
