@@ -384,6 +384,36 @@ class FlashRefused(Exception):
     """Operator-facing safety refusal.  Caller catches and exits 2."""
 
 
+# Text build.rs puts into a kernel built with the LAB example trust-bundle
+# root (`make cert-example`, CERT_EXAMPLE=1) and into no other.  Kernels are
+# stored uncompressed in every image this tool writes.
+CERT_LAB_ROOT_MARKER = b"NXCERT-LAB-EXAMPLE-ROOT"
+
+
+def image_has_lab_cert_root(image: pathlib.Path) -> bool:
+    """True when `image` holds a kernel built with the lab example root."""
+    tail = b""
+    with open(image, "rb") as f:
+        while True:
+            chunk = f.read(4 * 1024 * 1024)
+            if not chunk:
+                return False
+            if CERT_LAB_ROOT_MARKER in tail + chunk:
+                return True
+            tail = chunk[-(len(CERT_LAB_ROOT_MARKER) - 1):]
+
+
+def refuse_lab_cert_root_with_serial(image: pathlib.Path, serial: Optional[str]) -> None:
+    """A device that gets an identity must not trust the lab example root:
+    its private key lies on a build machine (2026-12-31)."""
+    if serial and image_has_lab_cert_root(image):
+        raise FlashRefused(
+            f"{image} was built with the LAB example trust-bundle root "
+            "(CERT_EXAMPLE=1); it gets no device identity (--serial). "
+            "Rebuild with CERT_EXAMPLE=0 or the real NEXUSAI_CERT_* settings."
+        )
+
+
 def safety_check(device: BlockDevice, *, allow_large: bool) -> None:
     """Refuse to flash to anything that looks like a system disk.
 
@@ -989,6 +1019,11 @@ def cmd_flash(args: argparse.Namespace) -> int:
 
     image_hash = _file_sha256(image)
     print(f"[flash] image SHA-256: {image_hash}")
+    try:
+        refuse_lab_cert_root_with_serial(image, args.serial)
+    except FlashRefused as e:
+        print(f"[flash] REFUSED: {e}", file=sys.stderr)
+        return 2
 
     # Resolve the per-device identity bundle BEFORE we touch the
     # block device — fail fast if the bundle is missing.

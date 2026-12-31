@@ -320,6 +320,7 @@ mod kernel {
         pub const CERT_ROOT_ED25519_PUBKEY: Option<&[u8]> = Some(&[0x11; 32]);
         pub const CERT_ROOT_MLDSA65_PUBKEY: Option<&[u8]> = Some(&[0x22; 1952]);
         pub const CERT_TENANT: Option<&str> = Some("11111111111111111111111111111111");
+        pub const CERT_ROOT_LAB_MARKER: Option<&str> = None;
         pub const CERT_GROUP: Option<&str> = Some("22222222222222222222222222222222");
         // No check-in destination baked in: `sync_now` must report
         // NotConfigured; tests drive the check-in through `sync_via`.

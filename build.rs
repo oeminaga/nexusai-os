@@ -216,6 +216,7 @@ fn generate_branding(out_dir: &Path) {
     println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_ROOT_MLDSA65_PUBKEY_PATH");
     println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_TENANT");
     println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_GROUP");
+    println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_ROOT_LAB_EXAMPLE");
     println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_SYNC_HOST");
     println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_SYNC_PORT");
     println!("cargo:rerun-if-env-changed=NEXUSAI_CERT_SYNC_PIN_SHA256");
@@ -433,6 +434,25 @@ fn generate_branding(out_dir: &Path) {
     }
     let cert_tenant_const = optional_string_const("CERT_TENANT", &cert_tenant);
     let cert_group_const = optional_string_const("CERT_GROUP", &cert_group);
+    // Lab example root (2026-12-31, `make cert-example`): its private key
+    // lies on the build machine.  The marker text exists ONLY here, so it is
+    // in the kernel image exactly when that root is: the device prints it at
+    // boot and in `cert status`, and `tools/flash_device.py` finds it in an
+    // image and refuses to give that image a device identity (`--serial`).
+    // Told by the Makefile's setting or by the root's own folder name, so a
+    // build from `kernel.env` is marked too.  Keep the text equal to
+    // `CERT_LAB_ROOT_MARKER` in tools/flash_device.py.
+    let cert_root_is_lab = parse_env_string("NEXUSAI_CERT_ROOT_LAB_EXAMPLE").as_deref()
+        == Some("1")
+        || cert_root_ed_path.contains("cert-example");
+    let cert_lab_marker_const = optional_string_const(
+        "CERT_ROOT_LAB_MARKER",
+        if cert_root_is_lab && !cert_root_ed_path.is_empty() {
+            "NXCERT-LAB-EXAMPLE-ROOT"
+        } else {
+            ""
+        },
+    );
     // Online check-in destination (Plan D Task 2, 2026-11-26): configuration,
     // not code.  Absent host = sync disabled ("cert: sync not configured").
     // A host REQUIRES its leaf pin and a pin requires a host: the check-in
@@ -558,6 +578,7 @@ pub const FS_KEY_PERSISTENCE_STRATEGY: &str = {fs_key_persistence_strategy:?};
 {cert_root_ml_const}
 {cert_tenant_const}
 {cert_group_const}
+{cert_lab_marker_const}
 {cert_sync_host_const}
 pub const CERT_SYNC_PORT: u16 = {cert_sync_port};
 {cert_sync_pin_const}
@@ -598,6 +619,7 @@ pub const CERT_SYNC_PORT: u16 = {cert_sync_port};
         cert_root_ml_const = cert_root_ml_const,
         cert_tenant_const = cert_tenant_const,
         cert_group_const = cert_group_const,
+        cert_lab_marker_const = cert_lab_marker_const,
         cert_sync_host_const = cert_sync_host_const,
         cert_sync_port = cert_sync_port,
         cert_sync_pin_const = cert_sync_pin_const,

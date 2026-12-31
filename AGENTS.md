@@ -2397,7 +2397,11 @@ Current release state: **release gate open**. See
   seq (v1 on purpose: no client policy); `CERT_EXAMPLE=1` bakes that root, tenant
   and group: the DEFAULT for `make flash` / `flash-*` (owner, same day; keys made
   on first use, `CERT_EXAMPLE=0` opts out, off when any real `NEXUSAI_CERT_*` is
-  set or with `SERIAL=`, where `CERT_EXAMPLE=1` is refused), off for every other build.  Never in a shipped image.
+  set or with `SERIAL=`, where `CERT_EXAMPLE=1` is refused).  Such a kernel
+  holds the text `branding::CERT_ROOT_LAB_MARKER` (written ONLY by build.rs,
+  never in a source or document the image embeds): the device prints a
+  WARNING with it at boot and in `cert status`, and `tools/flash_device.py`
+  refuses `--serial` for an image that holds it, off for every other build.  Never in a shipped image.
 - `server/certsvc/` — multi-tenant certificate service (Plan C, 2026-11-26;
   **separate host crate**, own lockfile, excluded from the workspace, rustls
   only): axum server-rendered portal (argon2 + TOTP, tenant-scoped RBAC,

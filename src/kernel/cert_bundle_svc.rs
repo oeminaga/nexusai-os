@@ -343,6 +343,19 @@ mod service {
     /// refuses it, so `None` only ever means "not all four were given".
     const NOT_PROVISIONED_LINE: &str = "cert: not provisioned (no trust-bundle root built in: NEXUSAI_CERT_ROOT_ED25519_PUBKEY_PATH, NEXUSAI_CERT_ROOT_MLDSA65_PUBKEY_PATH, NEXUSAI_CERT_TENANT, NEXUSAI_CERT_GROUP)";
 
+    /// The root built in is the LAB example (`make cert-example`): anybody
+    /// with the build machine's `.state/cert-example` can sign a bundle this
+    /// device accepts.  Said at every boot and in `cert status`, on the UART
+    /// itself (never behind `console notices`); the tag in brackets is the
+    /// text the flash tool looks for in an image (build.rs).
+    fn write_lab_root_warning(uart: &mut Uart) {
+        if let Some(marker) = branding::CERT_ROOT_LAB_MARKER {
+            uart.write_line(&alloc::format!(
+                "cert: WARNING lab example trust-bundle root built in [{marker}]: its private key is on the build machine; not for a device in use"
+            ));
+        }
+    }
+
     fn provisioned() -> Option<(RootKey<'static>, Pinned)> {
         let ed25519: &[u8; 32] = branding::CERT_ROOT_ED25519_PUBKEY?.try_into().ok()?;
         let mldsa65: &[u8; 1952] = branding::CERT_ROOT_MLDSA65_PUBKEY?.try_into().ok()?;
@@ -2459,6 +2472,7 @@ mod service {
             uart.write_line(NOT_PROVISIONED_LINE);
             return;
         }
+        write_lab_root_warning(uart);
         match fs::stat_path(BUNDLE_PATH) {
             Err(FsError::NotFound) => {
                 clear_active();
@@ -2631,6 +2645,7 @@ mod service {
             uart.write_line(NOT_PROVISIONED_LINE);
             return;
         }
+        write_lab_root_warning(uart);
         write_sync_status(uart);
         write_identity_status(uart);
         // Final review I-1: a torn state/bundle pair is shown, with how it

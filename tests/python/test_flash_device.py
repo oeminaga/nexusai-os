@@ -625,5 +625,45 @@ class FsVolumeKeptByDefaultTests(unittest.TestCase):
                 ["flash", "--image", "x", "--device", "y", "--keep-fs-volume"])
 
 
+class LabCertRootTests(unittest.TestCase):
+    """An image built with the lab example trust-bundle root gets no device
+    identity (2026-12-31)."""
+
+    def setUp(self) -> None:
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def _image(self, name: str, data: bytes) -> pathlib.Path:
+        path = self.dir / name
+        path.write_bytes(data)
+        return path
+
+    def test_marker_found_also_across_a_read_boundary(self) -> None:
+        marker = flash_device.CERT_LAB_ROOT_MARKER
+        chunk = 4 * 1024 * 1024
+        for offset in (0, 100, chunk - 5, chunk, 2 * chunk - len(marker) + 1):
+            data = bytearray(2 * chunk + 64)
+            data[offset:offset + len(marker)] = marker
+            with self.subTest(offset=offset):
+                self.assertTrue(flash_device.image_has_lab_cert_root(self._image("lab.img", bytes(data))))
+
+    def test_plain_image_and_part_of_the_marker_are_not_lab(self) -> None:
+        marker = flash_device.CERT_LAB_ROOT_MARKER
+        self.assertFalse(flash_device.image_has_lab_cert_root(self._image("a.img", bytes(1024))))
+        self.assertFalse(flash_device.image_has_lab_cert_root(self._image("b.img", marker[:-1] + b"x")))
+
+    def test_refused_only_with_a_serial(self) -> None:
+        lab = self._image("lab.img", b"\0" * 9 + flash_device.CERT_LAB_ROOT_MARKER)
+        flash_device.refuse_lab_cert_root_with_serial(lab, None)
+        flash_device.refuse_lab_cert_root_with_serial(self._image("ok.img", bytes(64)), "DEV-0001")
+        with self.assertRaises(flash_device.FlashRefused) as refusal:
+            flash_device.refuse_lab_cert_root_with_serial(lab, "DEV-0001")
+        self.assertIn("CERT_EXAMPLE=0", str(refusal.exception))
+
+    def test_build_and_tool_name_the_same_marker(self) -> None:
+        build = (REPO_ROOT / "build.rs").read_text()
+        self.assertIn('"%s"' % flash_device.CERT_LAB_ROOT_MARKER.decode(), build)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
