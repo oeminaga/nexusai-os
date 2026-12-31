@@ -79,6 +79,10 @@ Rules:
 - Text, tables and figures of a PDF file, from a path or an `https://` address:
   `import pdf`, see `docs/python_api/pdf.md`. It has no OCR; tell the user when a
   page is a scan. A table with `ruled` False has guessed columns: say so.
+- Show HTML pages (help, an intranet): `gui.Browser`, see "Browser" in
+  `docs/python_api/gui.md`. Simple CSS only, no JavaScript and no forms: tell the
+  user when their page needs these. Use `on_navigate` to keep people on the pages
+  they may see. A server must first be set up on the device; files need nothing.
 - Read a Bluetooth sensor: `import bluetooth`, see `docs/python_api/bluetooth.md`;
   copy the pattern of `examples/nxtools/heart-rate` (steps: `docs/development/bluetooth-python.md`).
   The app may switch the radio on (`bluetooth.on()`) and pair (`dev.pair()`,

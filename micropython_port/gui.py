@@ -4,7 +4,8 @@
 #
 # Widgets:  Label, Separator, Button, CheckBox, RadioGroup, RadioButton,
 #           Panel, TextBox, InputField, ProgressBar, Slider, SpinBox,
-#           ScrollBar, ListBox, Dropdown, Canvas, Image, VideoPlayer, LiveView
+#           ScrollBar, ListBox, Dropdown, Canvas, Image, VideoPlayer, LiveView,
+#           Browser
 # Layout:   HBox, VBox
 # Chrome:   Window, Dialog, TabView, MenuBar, StatusBar
 # App:      App (event loop: mouse, keyboard, focus, hover, timers, shortcuts)
@@ -46,6 +47,11 @@ try:
 except ImportError:
     _camera = None
     _HAS_CAMERA_NATIVE = False
+
+try:
+    import _html
+except ImportError:
+    _html = None        # an older image: no Browser
 
 _GPU_3D_STARTUP_LOGGED = False
 _GPU_3D_STATUS_CACHE = {
@@ -1860,6 +1866,11 @@ class Widget:
     def on_key(self, code, pressed):
         """Called for every key event while this widget has focus."""
         pass
+
+    def takes_tab(self, reverse):
+        """Asked when Tab is pressed while this widget has the focus: True =
+        it moved on inside itself, and the focus stays."""
+        return False
 
     def on_focus(self):
         self.focused = True
@@ -4433,6 +4444,754 @@ class LiveView(Widget):
                 draw(0, 0, 0, 0, '', 0)
             except Exception:
                 pass
+
+
+# ── Browser ──────────────────────────────────────────────────────────────────
+
+class _Load:
+    """One move of a Browser that is under way."""
+
+    def __init__(self, url, base, html=None, at=None, scroll=0):
+        self.url    = url
+        self.base   = base      # what links of the page are relative to
+        self.html   = html      # the page itself, when the app gave it
+        self.at     = at        # its place in the history; None = a new entry
+        self.scroll = scroll
+        self.page   = 0         # number of the page in the kernel
+        self.shown  = False
+        self.stop   = False
+        self.sheets = []
+        self.pics   = []
+        self.bad    = []        # servers that did not answer
+        self.came   = 0
+        self.missed = 0
+
+
+class Browser(Widget):
+    """An HTML page, drawn with its formatting (2026-12-29).
+
+        b = gui.Browser(0, 0, 1000, 700, url='https://intranet.example/help')
+        app.add(b)
+
+    The page is laid out and drawn by the kernel: text, links, lists, tables,
+    pictures (PNG, JPEG) and simple CSS.  There is no JavaScript, and forms
+    cannot be filled in.  `url` is an `https://` address of a server on the
+    device's allow-list, or the path of a file; `show(html)` takes a page the
+    app has.  Pages load once the widget is on the screen; the window stands
+    still during one request.
+
+    `on_navigate(url)` is asked before each move of the user (link, address
+    bar, back, forward, reload); False keeps the page.  `on_load(browser)`
+    comes after a page is shown or has failed (`error` holds the reason).
+    `scale`: pixels of the screen for one of the page, 0 = by screen size."""
+
+    # The address bar needs its caret after a click.
+    focus_visual_on_click = True
+    hover_visual = False
+    opaque_rect  = True
+
+    HISTORY    = 32
+    PICTURE_MS = 60000          # no new picture is asked for after this
+
+    # What Tab has reached: the page, the address bar, or a link from 0.
+    _PAGE = -2
+    _BAR  = -1
+
+    def __init__(self, x, y, w, h, url=None, bar=True, on_navigate=None,
+                 on_load=None, scale=0):
+        if _html is None:
+            raise RuntimeError('this image has no HTML renderer')
+        super().__init__(x, y, w, h)
+        self.focusable   = True
+        self.bar         = bar
+        self.on_navigate = on_navigate
+        self.on_load     = on_load
+        self.scale       = scale
+        self._url    = ''
+        self._title  = ''
+        self._error  = ''
+        self._note   = ''       # answer to the last thing the user did
+        self._status = ''       # what is wrong with the page
+        self._hist   = []       # [url, scroll, page, base]
+        self._at     = -1
+        self._page   = 0
+        self._links  = 0
+        self._height = 0
+        self._cut    = False
+        self._wide   = 0        # width and zoom the page is laid out for
+        self._scroll = 0
+        self._place  = 0        # where the page should stand: y or '#section'
+        self._sel    = self._PAGE
+        self._job    = None
+        self._timer  = None
+        self._said   = False    # "Loading" is on the screen
+        self._since  = 0
+        self._held   = None     # what the mouse went down on
+        self._gone   = 0        # how often its pages were given up
+        self._area   = (x, y, w, h)
+        self._buttons = ()
+        self._field = InputField(x, y, 10, placeholder='https://', max_len=2000)
+        self._field.on_enter = self._typed
+        self._sb = ScrollBar(x, y, ScrollBar.BTN, 10, callback=self._on_sb)
+        # They are drawn by this widget only.
+        self._field.invalidate = self.invalidate
+        self._sb.invalidate = self.invalidate
+        if url:
+            self.open(url)
+
+    # ── For the app ──────────────────────────────────────────────────────────
+
+    @property
+    def url(self):
+        """Address or path of the page; '' for one given with show()."""
+        return self._url
+
+    @property
+    def title(self):
+        return self._title
+
+    @property
+    def error(self):
+        """Why the page could not be shown; '' when it is there."""
+        return self._error
+
+    def open(self, source):
+        """Load an https:// address or a file (full path)."""
+        source = str(source).strip()
+        self._start(_Load(source, source))
+
+    def show(self, html, base=None):
+        """Show a page the app has, as str or bytes.  Its links are relative
+        to `base` (an address or the path of a file)."""
+        if isinstance(html, str):
+            # Marked as UTF-8, whatever set the page itself names.
+            html = b'\xef\xbb\xbf' + html.encode()
+        self._start(_Load('', base or '', html=html))
+
+    def back(self):
+        self._move(-1)
+
+    def forward(self):
+        self._move(1)
+
+    def reload(self):
+        """Load the page again; one given with show() stays as it is."""
+        if self._url:
+            self._start(_Load(self._url, self._url, at=self._at,
+                              scroll=self._scroll))
+
+    def stop(self):
+        """Ask for nothing more: what is there of a new page is shown."""
+        job = self._job
+        if job is None:
+            return
+        if job.page:
+            job.stop = True
+        else:
+            self._job = None
+            self._field.text = self._url
+        self.invalidate()
+
+    # ── Moves ────────────────────────────────────────────────────────────────
+
+    def _ask(self, url):
+        if self.on_navigate is None:
+            return True
+        gone = self._gone
+        try:
+            # It may close this widget too: then there is nowhere to go.
+            return (self.on_navigate(url) is not False
+                    and gone == self._gone)
+        except Exception as exc:
+            # An app that limits its users must not let them out by a mistake.
+            _report_event_fault('browser on_navigate', exc, widget=self)
+            return False
+
+    def _move(self, step, ask=False):
+        i = self._at + step
+        if not 0 <= i < len(self._hist):
+            return
+        url, scroll, page, base = self._hist[i]
+        if ask and not self._ask(url):
+            return
+        job = _Load(url, base, at=i, scroll=scroll)
+        if page:
+            try:
+                _html.call(1, page, b'', '')
+                job.page = page
+            except ValueError:
+                pass
+        if job.page or url:
+            self._start(job)
+            if job.page:
+                # on_load may start the next load.
+                self._job = None
+                self._commit(job)
+        else:
+            self._start(job)
+            self._fail(job, 'This page is no longer kept.')
+
+    def _again(self):
+        if self._url and self._ask(self._url):
+            self.reload()
+
+    def _typed(self, field):
+        text = field.text.strip()
+        if not text:
+            return
+        if text == self._url:
+            self._again()
+            return
+        if '://' not in text and not text.startswith('/'):
+            text = 'https://' + text
+        there, url = _html.call(10, 0, b'', '\x1f' + text)
+        if not there:
+            self._note = 'Only https:// addresses can be opened here.'
+        elif self._ask(url):
+            self._sel = self._PAGE
+            self._start(_Load(url, url))
+
+    def _follow(self, link):
+        if self._error:
+            # The page with the reason has one link: try again.
+            self._again()
+            return
+        there, row = _html.call(8, self._page, b'', '', link)
+        url = row.split('\x1f')[2]
+        if not there:
+            self._note = 'This link cannot be opened here.'
+            return
+        if not self._ask(url):
+            return
+        base = self._hist[self._at][3]
+        if '#' in url and url.split('#')[0] == base.split('#')[0]:
+            # A section of this page: nothing to load, and a page that was to
+            # take its place does not come any more.
+            job = self._job
+            if job is not None and not job.shown:
+                self._job = None
+                self._drop(job.page)
+            self._leave()
+            self._push([url if self._url else '', 0, self._page, base])
+            self._url = self._hist[self._at][0]
+            self._field.text = self._url
+            self._place = url[url.find('#'):]
+            self._settle()
+        else:
+            self._start(_Load(url, url))
+
+    def _start(self, job):
+        old = self._job
+        if old is not None and old.page:
+            if old.shown:
+                # Should the user come back: words for what was not loaded.
+                try:
+                    for number, _ in old.pics:
+                        _html.call(4, old.page, b'', '', number)
+                except ValueError:
+                    pass
+            else:
+                self._drop(old.page)
+        self._job = job
+        self._note = ''
+        self._said = False
+        self._since = ticks_ms()
+        if job.url:
+            self._field.text = job.url
+        self.invalidate()
+
+    def _drop(self, page):
+        if page and not any(e[2] == page for e in self._hist):
+            _html.call(11, page, b'', '')
+
+    def _leave(self):
+        if 0 <= self._at < len(self._hist):
+            self._hist[self._at][1] = self._scroll
+
+    def _push(self, entry):
+        old = self._hist[self._at + 1:]
+        del self._hist[self._at + 1:]
+        self._hist.append(entry)
+        if len(self._hist) > self.HISTORY:
+            old.append(self._hist.pop(0))
+        self._at = len(self._hist) - 1
+        for e in old:
+            self._drop(e[2])
+
+    # ── Loading: one step for each call of the timer ─────────────────────────
+
+    def _tick(self, timer):
+        job = self._job
+        if job is None:
+            timer.stop()
+            self._timer = None
+            return False
+        # A request holds up the window: "Loading" has to be on it first.
+        if not self._said and ticks_diff(ticks_ms(), self._since) < 250:
+            return False
+        try:
+            self._step(job)
+        except (OSError, ValueError, MemoryError, RuntimeError) as exc:
+            if job is self._job:
+                if job.shown:
+                    self._job = None
+                else:
+                    self._fail(job, str(exc) or 'not enough free memory')
+        self._said = False
+        self._since = ticks_ms()
+        self.invalidate()
+        return False
+
+    def _step(self, job):
+        if not job.page:
+            data = job.html
+            if data is None:
+                data = self._read(job, job.url.split('#')[0], 0)
+            job.html = None
+            job.page = _html.call(0, 0, data, job.base.split('#')[0])[0]
+            job.came = ticks_ms()
+            for row in _html.call(2, job.page, b'', '')[1].split('\x1e'):
+                if row:
+                    kind, number, url = row.split('\x1f')
+                    want = job.sheets if kind == '3' else job.pics
+                    want.append((int(number), url))
+        elif job.sheets:
+            number, url = job.sheets.pop(0)
+            try:
+                _html.call(3, job.page, self._part(job, url, 3), '', number)
+            except OSError:
+                job.missed += 1
+        elif not job.shown:
+            self._commit(job)
+        elif job.pics:
+            number, url = job.pics.pop(0)
+            if ticks_diff(ticks_ms(), job.came) > self.PICTURE_MS:
+                job.stop = True
+            try:
+                data = self._part(job, url, 4)
+            except OSError:
+                data = b''
+            if not _html.call(4, job.page, data, '', number)[0]:
+                job.missed += 1
+            self._lay()
+        else:
+            if job.missed:
+                self._status = ('Pictures or stylesheets not loaded: %d'
+                                % job.missed)
+            self._job = None
+
+    def _part(self, job, url, kind):
+        if job.stop or not url:
+            raise OSError('stopped')
+        return self._read(job, url, kind)
+
+    def _read(self, job, url, kind):
+        if url[:8].lower() != 'https://':
+            if not url.startswith('/'):
+                raise OSError('only https:// addresses and full paths of files '
+                              'can be opened')
+            try:
+                with open(url, 'rb') as f:
+                    # As much as the kernel takes: a picture 8 MiB.
+                    return f.read((8 if kind == 4 else 4) * 1024 * 1024 + 1)
+            except OSError as exc:
+                raise OSError('there is no such file' if exc.args[:1] == (2,)
+                              else 'the file cannot be read')
+        server = url[8:].split('/')[0].lower()
+        if server in job.bad:
+            raise OSError('this server did not answer')
+        try:
+            return _html.fetch(url, kind)
+        except OSError as exc:
+            # One that did answer (404, too large, cut short) is asked for the
+            # other parts; one that is silent or refused is not waited for again.
+            why = str(exc)
+            if not ('the server answered' in why or 'the answer' in why
+                    or 'memory' in why):
+                job.bad.append(server)
+            raise
+
+    def _commit(self, job):
+        """The new page takes the place of the old one."""
+        title = _html.call(1, job.page, b'', '')[1]
+        wide, zoom = self._size()
+        height = _html.call(5, job.page, b'', '', wide, zoom)[0]
+        self._leave()
+        entry = [job.url, job.scroll, job.page, job.base]
+        if job.at is None:
+            self._push(entry)
+        else:
+            old = self._hist[job.at][2]
+            self._at = job.at
+            if old and old != job.page:
+                # Other places in the same page, now in its new copy.
+                for e in self._hist:
+                    if e[2] == old:
+                        e[2] = job.page
+            self._hist[job.at] = entry
+            if old != job.page:
+                self._drop(old)
+        job.shown = True
+        if self._error:
+            self._drop(self._page)
+        self._page   = job.page
+        links, self._title = title.split('\x1f', 1)
+        self._links  = int(links)
+        self._wide   = (wide, zoom)
+        self._height = height
+        self._url    = job.url
+        self._error  = ''
+        self._status = ''
+        self._cut    = self._is_cut()
+        self._scroll = 0
+        self._field.text = job.url
+        if self._sel >= 0:
+            self._sel = self._PAGE
+        self._place = job.scroll
+        if not job.scroll and '#' in job.url:
+            self._place = job.url[job.url.find('#'):]
+        self._settle()
+        self.invalidate()
+        self._loaded()
+
+    def _fail(self, job, why):
+        """A plain page with the reason, in the place of the page."""
+        if job.page:
+            _html.call(11, job.page, b'', '')
+            job.page = 0
+        def plain(s):
+            return (s.replace('&', '&amp;').replace('<', '&lt;')
+                    .replace('>', '&gt;'))
+        page = ('<title>Not loaded</title><h2>This page cannot be shown</h2>'
+                '<p>%s<p>%s' % (plain(job.url), plain(why)))
+        if job.url:
+            page += '<p><a href="#">Try again</a>'
+        self._job = None
+        self._leave()
+        try:
+            shown = _html.call(0, 0, page.encode(), '')[0]
+            wide, zoom = self._size()
+            self._height = _html.call(5, shown, b'', '', wide, zoom)[0]
+            self._wide = (wide, zoom)
+        except (OSError, ValueError, MemoryError, RuntimeError):
+            shown = 0
+        # The history does not keep it: going back to it loads again.
+        entry = [job.url, job.scroll, 0, job.base]
+        if self._error:
+            self._drop(self._page)
+        if job.at is None:
+            self._push(entry)
+        else:
+            old = self._hist[job.at][2]
+            self._at = job.at
+            self._hist[job.at] = entry
+            self._drop(old)
+        self._page   = shown
+        self._links  = 1 if job.url and shown else 0
+        self._url    = job.url
+        self._title  = ''
+        self._error  = why
+        self._status = ''
+        self._scroll = 0
+        self._place  = 0
+        self._field.text = job.url
+        if self._sel >= 0:
+            self._sel = self._PAGE
+        self.invalidate()
+        self._loaded()
+
+    def _loaded(self):
+        _safe_invoke_callback(self, self.on_load, 'browser on_load', self)
+
+    # ── Place and size ───────────────────────────────────────────────────────
+
+    def _size(self):
+        """Width of the page in pixels, and pixels for one of its own."""
+        zoom = self.scale or (_ui_scale + 1) // 2
+        return max(16, self.w - ScrollBar.BTN), max(1, min(4, zoom))
+
+    def _lay(self):
+        self._wide = self._size()
+        self._height = _html.call(5, self._page, b'', '', *self._wide)[0]
+        self._cut = self._is_cut()
+        self._settle()
+
+    def _is_cut(self):
+        return bool(_html.call(1, self._page, b'', '')[0])
+
+    def _settle(self):
+        """Pictures move what is under them: until the user scrolls, the page
+        stands where it was opened."""
+        y = self._place
+        if y is None:
+            y = self._scroll
+        elif isinstance(y, str):
+            y = _html.call(9, self._page, b'', y[1:])[0] - 1
+            if y < 0:
+                y = self._scroll
+        self._scroll = max(0, min(y, self._most()))
+
+    def _most(self):
+        return max(0, self._height - self._area[3])
+
+    def _scroll_to(self, y):
+        self._place = None
+        self._scroll = max(0, min(int(y), self._most()))
+        self.invalidate()
+
+    def _on_sb(self, sb):
+        self._scroll_to(sb.pos)
+
+    def _line(self):
+        """The line under the page: what is going on, or where a link goes."""
+        job = self._job
+        if job is not None:
+            return 'Loading pictures' if job.shown else 'Loading'
+        if self._note:
+            return self._note
+        if self._sel >= 0 and self._page and not self._error:
+            row = _html.call(8, self._page, b'', '', self._sel)[1]
+            return row.split('\x1f')[2]
+        if self._cut and not self._error:
+            return 'This page is too large: a part of it is missing.'
+        return self._status
+
+    # ── Drawing ──────────────────────────────────────────────────────────────
+
+    def _draw_bar(self):
+        f, pad = self._field, sc(4)
+        cw, th = _char_w(), _char_h()
+        names = ('<', '>', 'Stop' if self._job is not None else 'Reload')
+        able = (self._at > 0, self._at + 1 < len(self._hist),
+                self._job is not None or bool(self._url))
+        _gui.fill_rect(self.x, self.y, self.w, f.h + 2 * pad, COL_WIN_BG)
+        x, y = self.x + pad, self.y + pad
+        spots = []
+        for i in range(3):
+            w = (3 if i < 2 else 8) * cw
+            _gui.fill_rounded_rect(x, y, w, f.h, sc(4),
+                                   COL_BORDER if able[i] else COL_DISABLED_BG)
+            _gui.draw_text(x + (w - len(names[i]) * cw) // 2,
+                           y + (f.h - th) // 2, names[i],
+                           COL_TEXT if able[i] else COL_DISABLED, 0,
+                           text_scale())
+            spots.append((x, x + w))
+            x += w + pad
+        self._buttons = spots
+        f.x, f.y, f.w = x, y, max(cw * 4, self.x + self.w - pad - x)
+        f.focused = self.focused and self._sel == self._BAR
+        f.draw()
+
+    def draw(self):
+        if not self.visible:
+            return
+        top = 0
+        if self.bar:
+            top = self._field.h + 2 * sc(4)
+            self._draw_bar()
+        try:
+            line = self._line()
+        except ValueError:
+            line = ''
+        th = _char_h()
+        low = th + sc(4) if line else 0
+        x, y = self.x, self.y + top
+        w, h = max(1, self.w - ScrollBar.BTN), max(1, self.h - top - low)
+        self._area = (x, y, w, h)
+        why = ''
+        if self._page:
+            try:
+                if self._wide != self._size():
+                    self._lay()
+                self._scroll = min(self._scroll, self._most())
+                cut = _html.call(6, self._page, b'', '', x, y, w, h,
+                                 self._scroll,
+                                 self._sel if self.focused else -1)[0]
+                if cut and not self._cut:
+                    # Found out while drawing: once more, with the line for it.
+                    self._cut = True
+                    return self.draw()
+            except (OSError, ValueError, MemoryError, RuntimeError) as exc:
+                why = str(exc) or 'not enough free memory'
+        else:
+            why = self._error or ' '
+        if why:
+            # Not loaded again by itself: with many browsers in one window
+            # each would push out the pages of the others for ever.
+            _gui.fill_rect(x, y, w, h, WHITE)
+            _gui.draw_text(x + sc(8), y + sc(8),
+                           _fit_text_width(why, w - sc(16)), COL_TEXT, 0,
+                           text_scale())
+        sb = self._sb
+        sb.x, sb.y, sb.w, sb.h = x + w, y, ScrollBar.BTN, h
+        sb.total, sb.visible_count = max(1, self._height), h
+        sb.pos = self._scroll
+        _gui.fill_rect(sb.x, sb.y, sb.w, sb.h, COL_WIN_BG)
+        if self._height > h:
+            sb.draw()
+        if line:
+            _gui.fill_rect(self.x, y + h, self.w, low, COL_WIN_BG)
+            _gui.draw_text(self.x + sc(4), y + h + sc(2),
+                           _fit_text_width(line, self.w - sc(8)),
+                           COL_TEXT_SEC, 0, text_scale())
+        if self.focused and self._sel == self._PAGE:
+            _gui.draw_hline(x, y, w, COL_FOCUS)
+            _gui.draw_hline(x, y + h - 1, w, COL_FOCUS)
+            _gui.draw_vline(x, y, h, COL_FOCUS)
+            _gui.draw_vline(x + w - 1, y, h, COL_FOCUS)
+        self._said = True
+        if (self._job is not None and self._timer is None
+                and _current_app is not None):
+            self._timer = Timer(1, self._tick, repeat=True)
+            _current_app.add_timer(self._timer)
+
+    # ── Mouse and touch ──────────────────────────────────────────────────────
+
+    def _part_at(self, mx, my):
+        x, y, w, h = self._area
+        if self.bar and my < y:
+            for i in range(len(self._buttons)):
+                if self._buttons[i][0] <= mx < self._buttons[i][1]:
+                    return i
+            return 'field' if mx >= self._field.x else None
+        if y <= my < y + h:
+            return 'page' if mx < x + w else 'scroll'
+        return None
+
+    def on_press(self, mx, my):
+        self._note = ''
+        self._held = self._part_at(mx, my)
+        self._from = (my, self._scroll)
+        self._dragged = False
+        if self._held == 'scroll':
+            self._sb.on_press(mx, my)
+
+    def on_click(self, mx, my):
+        on = self._held
+        if on == 'field':
+            self._sel = self._BAR
+            self._field.on_click(mx, my)
+            return
+        self._sel = self._PAGE
+        if on == 'scroll':
+            self._sb.on_click(mx, my)
+        elif on == 0:
+            self._move(-1, ask=True)
+        elif on == 1:
+            self._move(1, ask=True)
+        elif on == 2:
+            if self._job is not None:
+                self.stop()
+            else:
+                self._again()
+
+    def on_double_click(self, mx, my):
+        self.on_click(mx, my)
+
+    def on_drag(self, mx, my, ox, oy):
+        if self._held == 'scroll':
+            self._sb.on_drag(mx, my, ox, oy)
+        elif self._held == 'page':
+            by = my - self._from[0]
+            if self._dragged or abs(by) > sc(6):
+                self._dragged = True
+                self._scroll_to(self._from[1] - by)
+
+    def on_release(self, mx, my):
+        on, self._held = self._held, None
+        if on == 'scroll':
+            self._sb.on_release(mx, my)
+        # A link is followed when the finger leaves it, so that a page can be
+        # moved by a link too.
+        elif on == 'page' and not self._dragged and self._page:
+            x, y, w, h = self._area
+            if x <= mx < x + w and y <= my < y + h:
+                link = _html.call(7, self._page, b'', '', mx - x,
+                                  my - y + self._scroll)[0]
+                if link:
+                    self._follow(link - 1)
+
+    # ── Keyboard ─────────────────────────────────────────────────────────────
+
+    def takes_tab(self, reverse):
+        """Page, address bar, then link by link; past the last one the next
+        widget has its turn."""
+        self._note = ''
+        n = self._sel
+        while True:
+            if reverse:
+                n -= 1
+                if n == self._BAR and not self.bar:
+                    n -= 1
+                if n < self._PAGE:
+                    break
+            else:
+                n += 1
+                if n == self._BAR and not self.bar:
+                    n += 1
+                if n >= (self._links if self._page else 0):
+                    break
+            if n < 0:
+                self._sel = n
+                return True
+            try:
+                there, row = _html.call(8, self._page, b'', '', n)
+            except ValueError:
+                break
+            y, h, _ = row.split('\x1f', 2)
+            y, h = int(y), int(h)
+            # Not those that lead nowhere or are not shown.
+            if there and y >= 0:
+                self._sel = n
+                high = self._area[3]
+                if y < self._scroll or y + h > self._scroll + high:
+                    self._scroll_to(y - high // 3)
+                return True
+        self._sel = self._PAGE
+        return False
+
+    def on_blur(self):
+        self._sel = self._PAGE
+        super().on_blur()
+
+    def on_key(self, code, pressed):
+        if not pressed:
+            return
+        self._note = ''
+        if self._sel == self._BAR:
+            self._field.on_key(code, pressed)
+            return
+        high = self._area[3]
+        if code == KEY_DOWN:
+            self._scroll_to(self._scroll + sc(24))
+        elif code == KEY_UP:
+            self._scroll_to(self._scroll - sc(24))
+        elif code == KEY_PGDN:
+            self._scroll_to(self._scroll + high * 7 // 8)
+        elif code == KEY_PGUP:
+            self._scroll_to(self._scroll - high * 7 // 8)
+        elif code == KEY_HOME:
+            self._scroll_to(0)
+        elif code == KEY_END:
+            self._scroll_to(self._height)
+        elif code == KEY_ENTER and self._sel >= 0:
+            self._follow(self._sel)
+        elif code == KEY_BACKSPACE:
+            self._move(-1, ask=True)
+
+    def dispose(self):
+        """Called when the widget is removed: its pages are overwritten."""
+        self._gone += 1
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        pages = [e[2] for e in self._hist] + [self._page]
+        if self._job is not None:
+            pages.append(self._job.page)
+        self._job, self._hist, self._page, self._at = None, [], 0, -1
+        for p in pages:
+            if p:
+                _html.call(11, p, b'', '')
 
 
 # ── HBox / VBox layout containers ────────────────────────────────────────────
@@ -8104,6 +8863,12 @@ class App:
 
             if code == KEY_TAB and pressed:
                 rev = s_now if s_now is not None else _shift_now()
+                f = self._focus
+                if (f is not None
+                        and (not self._overlays or self._in_overlay_tree(f))
+                        and _safe_invoke_callback(f, f.takes_tab, 'tab', rev)):
+                    self.invalidate_widget(f)
+                    continue
                 self._cycle_focus(reverse=rev)
                 continue
 

@@ -1,0 +1,9 @@
+{
+  "name": "help-browser",
+  "task": "show the help pages of a ward or an app, and nothing else",
+  "template": "",
+  "libraries": [
+    "gui"
+  ],
+  "skills": []
+}

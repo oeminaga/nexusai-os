@@ -1,0 +1,5 @@
+body { margin: 24px; max-width: 800px; line-height: 1.5; color: #1c2733 }
+h1 { color: #0b4f7d; border-bottom: 2px solid #0b4f7d }
+table { border-collapse: collapse }
+th, td { border: 1px solid #b8c4ce; padding: 6px 12px }
+th { background: #e8f0f6; text-align: left }

@@ -3899,6 +3899,63 @@ const mp_obj_module_t mp_module_sso = {
 };
 MP_REGISTER_MODULE(MP_QSTR__sso, mp_module_sso);
 
+// _html — pages of gui.Browser (src/kernel/html_ffi.rs, 2026-12-29); gui.py
+// wraps it.  Results come and go like those of _pdf.
+extern int nexusai_html_call(unsigned int op, unsigned int id, const unsigned char *data,
+                             size_t data_len, const unsigned char *text, size_t text_len,
+                             const int *n, size_t stack_used);
+extern int nexusai_html_fetch(const unsigned char *url, size_t len, unsigned int kind,
+                              size_t stack_used);
+
+/* _html.call(op, id, data, text, *numbers) -> (int, str) */
+static mp_obj_t html_call(size_t n_args, const mp_obj_t *args) {
+    mp_buffer_info_t b;
+    mp_get_buffer_raise(args[2], &b, MP_BUFFER_READ);
+    size_t len;
+    const char *text = mp_obj_str_get_data(args[3], &len);
+    int n[6] = {0};
+    for (size_t i = 4; i < n_args; i++) {
+        n[i - 4] = (int)mp_obj_get_int(args[i]);
+    }
+    int rc = nexusai_html_call((unsigned int)mp_obj_get_int(args[0]),
+                               (unsigned int)mp_obj_get_int(args[1]), b.buf, b.len,
+                               (const unsigned char *)text, len, n, (size_t)mp_stack_usage());
+    pdf_check(rc);
+    const unsigned char *s = nexusai_pdf_note(&len);
+    mp_obj_t t[2] = { mp_obj_new_int(rc), mp_obj_new_str((const char *)s, len) };
+    nexusai_pdf_drop();
+    return mp_obj_new_tuple(2, t);
+}
+MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(html_call_obj, 4, 10, html_call);
+
+/* _html.fetch(url, kind) -> bytes */
+static mp_obj_t html_fetch(mp_obj_t url_obj, mp_obj_t kind_obj) {
+    audio_tick_refuse();
+    size_t n;
+    const char *url = mp_obj_str_get_data(url_obj, &n);
+    pdf_check(nexusai_html_fetch((const unsigned char *)url, n,
+                                 (unsigned int)mp_obj_get_int(kind_obj),
+                                 (size_t)mp_stack_usage()));
+    const unsigned char *s = nexusai_pdf_data(&n);
+    mp_obj_t data = mp_obj_new_bytes(s, n);
+    nexusai_pdf_drop();
+    return data;
+}
+MP_DEFINE_CONST_FUN_OBJ_2(html_fetch_obj, html_fetch);
+
+static const mp_rom_map_elem_t html_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR__html)     },
+    { MP_ROM_QSTR(MP_QSTR_call),     MP_ROM_PTR(&html_call_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_fetch),    MP_ROM_PTR(&html_fetch_obj)    },
+};
+MP_DEFINE_CONST_DICT(html_module_globals, html_module_globals_table);
+
+const mp_obj_module_t mp_module_html = {
+    .base    = { &mp_type_module },
+    .globals = (mp_obj_dict_t *)&html_module_globals,
+};
+MP_REGISTER_MODULE(MP_QSTR__html, mp_module_html);
+
 // _doc — HTML, Word and PowerPoint files (src/kernel/doc_ffi.rs, 2026-12-29);
 // doc.py wraps it.  Results come and go like those of _pdf.
 extern int nexusai_doc_info(const unsigned char *data, size_t len, size_t stack_used);

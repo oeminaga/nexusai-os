@@ -5164,6 +5164,28 @@ test-app-sso: ## QEMU: Python `sso` (sign-in of people to an app, OpenID Connect
 	@NEXUSAI_SSO_TEST_DISK=$(SSO_TEST_DIR)/disk.img NEXUSAI_SSO_TEST_SHOT=$(SSO_TEST_DIR)/screen.ppm \
 		$(PYTHON) tools/qemu_harness/run_scenario.py app_sso --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/app-sso-serial.log
 
+BROWSER_TEST_DIR := $(STATE_DIR)/gui-browser
+.PHONY: test-gui-browser
+test-gui-browser: ## QEMU: `gui.Browser` shows HTML from files and from an HTTPS server on this machine (OpenSSL >= 3.5): CSS, pictures, links, back, sections, refusals; screens in .state/gui-browser; not in test-qemu-ci
+	@$(PYTHON) tests/python/test_gui_browser.py
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@rm -rf $(BROWSER_TEST_DIR)
+	@mkdir -p $(BROWSER_TEST_DIR)/root/var/browse $(BROWSER_TEST_DIR)/root/sandbox
+	@printf 'show' > $(BROWSER_TEST_DIR)/root/var/browse/start
+	@cp -R tests/fixtures/html/device/. $(BROWSER_TEST_DIR)/root/sandbox/
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
+	@$(PYTHON) tools/stage_nexusai_fs_image.py \
+		--image $(BROWSER_TEST_DIR)/disk.img --image-size 128M \
+		--fs-key-persistence-strategy provisioned-hmac \
+		--fs-key-seed $(STATE_DIR)/fs_key_seed.bin \
+		--source-dir $(BROWSER_TEST_DIR)/root --guest-dir /
+	@NEXUSAI_BROWSER_TEST_DISK=$(BROWSER_TEST_DIR)/disk.img NEXUSAI_BROWSER_TEST_SHOTS=$(BROWSER_TEST_DIR) \
+		$(PYTHON) tools/qemu_harness/run_scenario.py gui_browser --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-browser-serial.log
+
 test-gui-carried-key: ## QEMU: ESC / ENTER still held from the window before never closes or presses the next NXUI, gui.App or barcode.show window; not in test-qemu-ci
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null

@@ -46,6 +46,11 @@ impl<'a> Tokens<'a> {
         &rest[..n]
     }
 
+    /// Where the next token starts, in bytes.
+    pub fn at(&self) -> usize {
+        self.pos
+    }
+
     /// Skip to the end tag of `name`: what is inside is not markup.
     pub fn skip_raw(&mut self, name: &str) {
         let b = self.rest().as_bytes();
@@ -200,6 +205,21 @@ pub fn put(out: &mut Out, mut s: &str, entities: bool, mode: Space) -> Result<()
         s = &s[n..];
     }
     out.put(s, mode)
+}
+
+/// Text with its entities replaced, white space as it is; other control
+/// characters are left out.
+pub fn plain(mut s: &str, entities: bool, out: &mut String) {
+    while let Some(c) = s.chars().next() {
+        let (c, n) = Some(s)
+            .filter(|_| entities && c == '&')
+            .and_then(entity)
+            .unwrap_or((c, c.len_utf8()));
+        s = &s[n..];
+        if !c.is_control() || matches!(c, '\n' | '\t') {
+            out.push(c);
+        }
+    }
 }
 
 /// A short value (title, address) with its entities replaced, on one line.

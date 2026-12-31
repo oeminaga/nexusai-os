@@ -149,6 +149,16 @@ pub struct Doc<'a> {
     tick: &'a mut dyn FnMut() -> bool,
 }
 
+/// For the page renderer (`html_page.rs`), which reads the same markup.
+#[allow(unused_imports)] // not in every crate that mounts this file
+pub use markup::{attr, decode, plain, short, Token, Tokens};
+
+/// Does this begin like an HTML page?
+#[must_use]
+pub fn is_page(data: &[u8]) -> bool {
+    html::is_html(&data[..data.len().min(4096)])
+}
+
 /// What a download must begin like.
 #[must_use]
 pub fn looks_like(data: &[u8]) -> bool {

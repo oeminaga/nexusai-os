@@ -92,6 +92,10 @@ pub fn with_tick(
             last.note = String::from(e.text());
             BAD_FILE
         }
+        (HookAction::Continue, Err(Fail::Bad(why))) => {
+            last.note = why;
+            BAD_FILE
+        }
         (HookAction::Continue, Err(Fail::Net(why))) => {
             last.note = why;
             NO_FILE
@@ -106,6 +110,8 @@ pub fn with_tick(
 }
 
 pub enum Fail {
+    /// Something else that is wrong with the call.
+    Bad(String),
     Pdf(PdfError),
     Doc(DocError),
     Net(String),

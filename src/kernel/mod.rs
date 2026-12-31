@@ -89,6 +89,14 @@ pub mod doc_line;
 pub mod doc_text;
 #[cfg(feature = "example-apps")]
 pub mod example_apps;
+/// HTML pages as pictures (2026-12-29): pure leaves + the natives of
+/// `gui.Browser`.
+#[cfg(feature = "micropython")]
+pub mod html_ffi;
+#[cfg(feature = "micropython")]
+pub mod html_page;
+#[cfg(feature = "micropython")]
+pub mod html_url;
 /// Text of PDF files (2026-12-28): pure leaves + the `pdf` console verb.
 pub mod inflate;
 pub mod pdf_cli;
@@ -97,6 +105,8 @@ pub mod pdf_fetch;
 pub mod pdf_ffi;
 pub mod pdf_text;
 pub mod pdf_url;
+#[cfg(feature = "micropython")]
+pub mod png_dec;
 pub mod png_enc;
 pub mod qr_read;
 /// Second HDMI output as a screen an app draws on (2026-12-18).

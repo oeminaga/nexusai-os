@@ -121,6 +121,18 @@ test = false
 doc = false
 
 [[bin]]
+name = "html_page"
+path = "fuzz_targets/html_page.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "png_dec"
+path = "fuzz_targets/png_dec.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "pdf_text"
 path = "fuzz_targets/pdf_text.rs"
 test = false

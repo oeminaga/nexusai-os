@@ -241,6 +241,7 @@ pub(crate) mod mp_ffi {
         // No handler of the old apps is left, whoever planted it.
         super::BG_AGENT_TAINT.store(false, Ordering::Release);
         crate::kernel::hw_bus_ffi::close_all();
+        crate::kernel::html_ffi::drop_all();
         crate::kernel::live_content::set_do_not_interrupt(false);
         crate::kernel::med_chan_svc::close_all_for_script_exit();
         // SAFETY: kernel-only accessor on the single console path.
@@ -14628,6 +14629,7 @@ mod micropython_impl {
         // background GUI app keeps the handles its launching script opened.
         if !super::mp_ffi::background_gui_app_active() {
             crate::kernel::hw_bus_ffi::close_all();
+            crate::kernel::html_ffi::drop_all(); // pages of `gui.Browser`
         }
         // `_gui.do_not_interrupt(True)` lasts as long as the script that set
         // it (cert-sync fix round 3, review I-A); a surviving background GUI

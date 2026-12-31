@@ -950,6 +950,13 @@ path = "tests/capture_tests.rs"
 harness = true
 required-features = ["host-unit-tests"]
 
+# HTML page renderer and PNG decoder (2026-12-29): html_page.rs, png_dec.rs.
+[[test]]
+name = "html_page_tests"
+path = "tests/html_page_tests.rs"
+harness = true
+required-features = ["host-unit-tests"]
+
 # HTML / Word / PowerPoint text (2026-12-29): doc_text.rs and its children.
 [[test]]
 name = "doc_text_tests"

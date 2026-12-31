@@ -364,6 +364,25 @@ show the tables in /var/docs/Pump report.docx
   `document-to-rag` (`agent skill run document-answer file=<file> words=<words>`;
   the command `agent skill run` itself needs autonomy `full`).
 
+## HTML pages on the display
+
+Tested in QEMU, not on a board. A Python app shows a page with `gui.Browser`:
+
+```python
+import gui
+app = gui.App('Help')
+b = gui.Browser(0, 0, 1000, 700, url='/sandbox/myapp/help/index.html')
+app.add(b)
+app.set_focus(b)
+app.run()
+```
+
+It draws text, links, lists, tables, PNG and JPEG pictures and simple CSS. It has
+no JavaScript and no forms. Pages come from files, from the app itself
+(`b.show(html)`) or from an `https://` server that an Admin has set up on the
+device. [gui.md](../python_api/gui.md) ("Browser") has the functions, the keys and
+the steps for a server; `examples/nxtools/help-browser` is a complete app.
+
 ## Text, tables and pictures of HTML, Word and PowerPoint files
 
 The verb `doc` takes `.html`, `.docx` and `.pptx` files, and works like `pdf`:

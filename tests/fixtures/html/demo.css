@@ -1,0 +1,9 @@
+/* Styles of demo.html. */
+body { font-family: sans-serif; margin: 16px; color: #222; line-height: 1.4 }
+h1 { color: #0b4f9c; border-bottom: 2px solid #0b4f9c; padding-bottom: 4px }
+h2 { color: #0b4f9c; font-size: 1.3em }
+table.alarms { border-collapse: collapse; width: 100% }
+.alarms td, .alarms th { padding: 6px 10px }
+.alarms th { background-color: #e8eef6; text-align: left }
+pre { background: #f4f4f4; padding: 8px }
+@media print { body { color: black } }

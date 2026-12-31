@@ -980,6 +980,27 @@ Current release state: **release gate open**. See
     model supply the file name there.  Nothing found = no model asked
     (`plan_summary::document_is_silent`).  A document step gives the model 1536
     bytes, 256 while a remote model is enabled.
+  - HTML pages for apps (2026-12-29, QEMU-tested, board-untested): `gui.Browser`
+    (`micropython_port/gui.py`) over an own renderer.  Pure leaf `html_page.rs` with
+    the children `html_tree|html_css|html_layout|html_glyph|html_paint.rs`, plus
+    `html_url.rs` (what a link means) and `png_dec.rs`; default sheet
+    `assets/html/default.css`; glue `html_ffi.rs` (`_html.call`, `_html.fetch`): at
+    most 4 pages behind numbers that are never used again; what is kept of them is
+    overwritten when the script ends (working copies of one call are not).  A page is untrusted: no recursion on its content, `try_reserve`
+    for what grows with it, and every loop over it pays `Work` INSIDE one element,
+    word and selector (the limits between nodes alone were not enough, security
+    review), drawing too (`MAX_DRAW`: the rest is left out and `cut` says so);
+    `Work` also calls `tick`, and places stay within `FAR` so that adding two
+    never overflows.  The only way out is `pdf_fetch::exchange`
+    after `NetworkOut` and `records_held`; a page from a server never reaches a
+    file, one from a file only its own folder.  The widget adds no allow-list entry
+    and no pin, and no address, title or text of a page goes to a log.
+    `on_navigate` that raises keeps the page.  Tab is asked of the focused widget
+    first (`Widget.takes_tab`).  No JavaScript, forms, flex, grid or floats: say so.
+    `HTML_DUMP=<page> HTML_DUMP_TO=<png>` with the `dump` test of
+    `tests/html_page_tests.rs` draws a page on the host; the example page is pinned
+    by a checksum, change it on purpose only.  Fuzz targets `html_page`, `png_dec`;
+    `make test-gui-browser`, `tests/python/test_gui_browser.py`.
   - App sign-in (2026-12-29, QEMU-tested, board-untested, no real sign-in server):
     Python `import sso` (`micropython_port/sso.py`) = OpenID Connect device flow for
     the APP's own users; it never touches `user_store`, `--by` or a right of the
@@ -2892,6 +2913,9 @@ or link for a host target**, so testing is split into three layers:
                                  # fixed-point 3d-demo
    make test-pdf                 # `pdf info|text|save|index` on a staged PDF (PDF_FILE=<file> adds
                                  # a real one), refusals, rag query; not in test-qemu-ci
+   make test-gui-browser         # gui.Browser: HTML from files and from an HTTPS server on the host: CSS,
+                                 # pictures, links by key and mouse, back, sections, refused and
+                                 # untrusted server, hostile page, no text in a log; not in test-qemu-ci
    make test-app-sso             # Python `sso` against a stand-in sign-in server on the host: not listed /
                                  # not trusted, signed in, refused, wrong or old token, ESC, no
                                  # token in a log; not in test-qemu-ci
@@ -3053,7 +3077,7 @@ or link for a host target**, so testing is split into three layers:
 
 Fuzzing: `cd fuzz && cargo fuzz run dicom_parser` (also `fhir_parser`,
 `hl7_parser`, `webhook_url`, `safety_link_frame`, `safety_core_events`,
-`cert_bundle`, `x509_cert_info`, `font_pack`, `dicom_file`, `mdm_profile`; from `fuzz/`
+`cert_bundle`, `x509_cert_info`, `font_pack`, `dicom_file`, `mdm_profile`, `html_page`, `png_dec`; from `fuzz/`
 pass `--target host-tuple` to plain `cargo check`); runs nightly in CI (`fuzz-nightly.yml`).
 
 ## Lint, format, and CI gates

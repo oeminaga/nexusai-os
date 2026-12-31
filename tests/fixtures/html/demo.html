@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Infusion pump: quick guide</title>
+<link rel="stylesheet" href="demo.css">
+<style>
+  .note { background: #fff4d6; border-left: 4px solid #e0a000; padding: 8px 12px }
+  .key { border: 1px solid #888; padding: 1px 6px; background: #f2f2f2 }
+</style>
+</head>
+<body>
+<h1>Infusion pump: quick guide</h1>
+<p>This page is an <em>example</em> of what the <b>browser widget</b> draws. It has
+<a href="more.html">a link to a second page</a>, <code>code</code>, <u>underlined</u> and
+<s>struck</s> words, and characters such as &auml;, &euro; and &mdash;.</p>
+<p class="note">Press <span class="key">START</span> for two seconds. The device
+answers with a short sound; <a href="#alarms">see the alarms</a>.</p>
+<h2>Steps</h2>
+<ol>
+  <li>Check the line.</li>
+  <li>Set the rate:
+    <ul><li>adults: as ordered</li><li>others: ask</li></ul></li>
+  <li>Start.</li>
+</ol>
+<img src="demo.png" alt="Front of the device" width="240">
+<h2 id="alarms">Alarms</h2>
+<table border="1" class="alarms">
+  <thead><tr><th>Light</th><th>Meaning</th><th>What to do</th></tr></thead>
+  <tbody>
+  <tr><td rowspan="2" bgcolor="#ffd0d0">red</td><td>line closed</td><td>Open the clamp and press START again.</td></tr>
+  <tr><td>air in line</td><td>Call a technician.</td></tr>
+  <tr><td bgcolor="#fff0b0">yellow</td><td colspan="2">battery low: connect the power supply</td></tr>
+  </tbody>
+</table>
+<pre>rate   12.5 ml/h
+volume 50   ml</pre>
+<blockquote>Do not use this example for a real device.</blockquote>
+<form><input placeholder="Search"> <button>Find</button> <input type="checkbox"> all pages
+<select><option>English<option>Deutsch</select></form>
+<hr>
+<p><small>Made up for a test.</small></p>
+</body>
+</html>

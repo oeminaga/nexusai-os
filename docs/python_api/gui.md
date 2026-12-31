@@ -786,6 +786,45 @@ cap.release()
 
 A complete app: `examples/nxtools/hdmi-overlay-gui` (type `hdmi-overlay-gui` on the 5B / 5 Plus images).
 
+### `Browser`
+An HTML page drawn with its formatting, with address bar, back, forward, reload, scroll bar and links (2026-12-29). The kernel lays the page out and draws it. Tested in QEMU, not on a board.
+
+```python
+import gui
+app = gui.App('Help')
+b = gui.Browser(0, 0, 1000, 700, url='/sandbox/myapp/help/index.html')
+app.add(b)
+app.set_focus(b)
+app.run()
+```
+
+- **`__init__(x, y, w, h, url=None, bar=True, on_navigate=None, on_load=None, scale=0)`** — `bar=False` hides the address bar and its buttons. `scale` = pixels of the screen for one of the page (1 to 4), 0 = by screen size.
+- **`open(source)`** — load an `https://` address or a file (full path). It loads when the widget is on the screen.
+- **`show(html, base=None)`** — show HTML the app has, as str or bytes. Its links are relative to `base`, an address or the path of a file.
+- **`back()`**, **`forward()`**, **`reload()`**, **`stop()`** — a page given with `show()` cannot be loaded again: you can go back to it only while it is one of the last four pages.
+- **`url`**, **`title`**, **`error`** — read only. `url` is `''` for a page given with `show()`, `error` is `''` when the page is there.
+- **`on_navigate(url)`** — asked before each move of the user (link, address bar, back, forward, reload). Return `False` to stay. If the function fails, the user stays too. The app's own `open()`, `back()` and so on do not ask.
+- **`on_load(browser)`** — called when a page is shown or has failed. Pictures may still follow.
+- **Keys:** arrows, Page Up / Down, Home, End move the page; Tab goes to the address bar, from link to link and then to the next widget; Enter follows a link; Backspace goes back. Escape closes the app, as everywhere.
+
+What it draws: headings, text, lists, tables, links, PNG and JPEG pictures, and CSS from `<style>`, `style=` and stylesheets (colours, sizes, margins, borders, widths, `@media` with widths). What it does not do:
+
+- No JavaScript, forms, sign-in, cookies, video, SVG, GIF or WebP. Form fields are drawn, but cannot be used.
+- Flexbox, grid, floats and positioned boxes are stacked one below the other. A modern public site looks plain or is empty; pages made for it look right.
+- Redirects are not followed; the page says so.
+- The window does not react while one request runs (up to about 30 seconds with a slow server); it says "Loading". Between requests **Stop** and all other moves work.
+- A very large page is cut and says so: 4 MiB of HTML, 1 MiB of CSS, 64 pictures. A server that sends more than 4 MiB for one page, 1 MiB for a stylesheet or 8 MiB for a picture is refused.
+- A page from a file can only use files in or below its own folder, and `https://` addresses. A page from a server never reaches files on the device.
+
+**To load from a server** the device must allow it; the page names what is missing, one thing at a time. An Admin
+
+1. puts the server's name on the outbound allow-list (for a private address such as 10.x also the address), with the signed network policy: `make ops-bundle SIGNER_ID=<id> HOSTS=<host> CIDRS=<address>/32`. The new policy replaces the old list, so name every server the device needs;
+2. trusts it: `server-pin add <host> <sha256 of its certificate>` or `server-pin add-ca` ([guide](../security/OUTBOUND_TLS_SERVER_AUTH.md)).
+
+The server must offer TLS 1.3 with post-quantum keys. Pictures and stylesheets on other servers need the same. A script also needs the right to use the network. Nothing is loaded while patient records are held. Files need none of this.
+
+A complete app: `examples/nxtools/help-browser`.
+
 ### `VideoPlayer`
 Plays video or camera frames inside the GUI compositor, driven by a `Timer` at the source fps. Frame source is the `cv2` device shim (`cv2.VideoCapture`); a `demo:` string source selects the built-in synthetic stream.
 

@@ -1,0 +1,43 @@
+/* What an HTML page looks like before its own styles (html_page.rs, 2026-12-29). */
+html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, menu, dl, dt, dd, li, pre, blockquote,
+address, article, aside, center, details, dialog, fieldset, figcaption, figure, footer, form,
+header, hr, legend, main, nav, section, summary, table, caption, textarea, optgroup
+  { display: block }
+head, title, link, meta, base, param, source, track, area, col, colgroup, rp { display: none }
+body { margin: 8px }
+p, dl { margin: 1em 0 }
+ul, ol, menu { margin: 1em 0; padding-left: 40px }
+li ul, li ol { margin: 0 }
+ul { list-style: disc }
+ul ul { list-style: circle }
+ul ul ul { list-style: square }
+ol { list-style: decimal }
+dd { margin-left: 40px }
+h1 { font-size: 2em; margin: 0.67em 0 }
+h2 { font-size: 1.5em; margin: 0.83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h4 { margin: 1.33em 0 }
+h5 { font-size: 0.83em; margin: 1.67em 0 }
+h6 { font-size: 0.67em; margin: 2.33em 0 }
+h1, h2, h3, h4, h5, h6, b, strong, th, dt, legend, summary { font-weight: bold }
+i, em, cite, dfn, var, address { font-style: italic }
+u, ins { text-decoration: underline }
+s, del, strike { text-decoration: line-through }
+small, sub, sup { font-size: 0.83em }
+big { font-size: 1.17em }
+pre, code, kbd, samp, tt, textarea { font-family: monospace; font-size: 0.9em }
+pre code, pre kbd, pre samp { font-size: 1em }
+pre, textarea { white-space: pre-wrap }
+pre { margin: 1em 0 }
+blockquote, figure { margin: 1em 40px }
+hr { border-top: 1px solid #9a9a9a; margin: 0.5em auto }
+center, caption { text-align: center }
+mark { background: #ffff00; color: #000000 }
+fieldset { border: 1px solid #9a9a9a; padding: 6px 12px; margin: 0 2px }
+table { border-spacing: 2px; margin: 0; text-align: left; white-space: normal }
+td, th { padding: 1px; vertical-align: middle }
+th { text-align: center }
+a { color: inherit }
+input { color: #707070 }
+button, select { display: inline-block; border: 1px solid #9a9a9a; background: #efefef; color: #707070; padding: 2px 8px }
+textarea { border: 1px solid #9a9a9a; background: #f7f7f7; color: #707070; padding: 4px }

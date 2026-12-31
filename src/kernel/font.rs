@@ -275,6 +275,12 @@ fn glyph_for_char(ch: char) -> GlyphRef {
     }
 }
 
+/// The bitmap of a character, for renderers with their own pixels
+/// (`html_ffi.rs`).
+pub fn bitmap(ch: char) -> GlyphRef {
+    glyph_for_char(ch)
+}
+
 /// Number of 8-px cells a character advances (1 = half-width, 2 = full-width).
 pub fn char_cells(ch: char) -> usize {
     glyph_for_char(ch).width / CHAR_W
