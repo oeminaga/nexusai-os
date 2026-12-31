@@ -70549,6 +70549,16 @@ mod fault_policy_tests {
     }
 
     #[test]
+    fn fault_policy_power_hint_only_for_an_unexplained_reset() {
+        let h = power_hint(BootCause::UnexpectedReset).expect("hint");
+        assert!(h.contains("power supply"));
+        assert!(power_hint(BootCause::ColdPowerOn).is_none());
+        assert!(power_hint(BootCause::ThermalReset).is_none());
+        assert!(power_hint(BootCause::Reset(ResetReason::Watchdog)).is_none());
+        assert!(power_hint(BootCause::Reset(ResetReason::Panic)).is_none());
+    }
+
+    #[test]
     fn fault_policy_classify_matrix() {
         let none = HwResetEvidence::default();
         let wdt = HwResetEvidence {
@@ -81662,7 +81672,7 @@ mod mem_report_tests {
         );
         assert!(out.contains("heap  ["));
         assert!(out.contains("] main 256/1024 MiB (25%) free=768 largest=512"));
-        assert!(out.contains("] 1536/3072 MiB (50%) process pages, not usable by the heap"));
+        assert!(out.contains("] 1536/3072 MiB (50%) fixed pool for Python, camera and screen buffers; the heap cannot use it"));
         assert!(!out.contains("model"), "no model heap must stay hidden");
         assert!(!out.contains("dma") && !out.contains("bad frees"));
         assert!(

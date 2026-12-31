@@ -203,6 +203,9 @@ pub fn boot_init(uart: &mut Uart) -> BootCause {
     uart.write(b" hw=0x");
     uart.write_hex_u64(u64::from(HW_RST_RAW.load(Ordering::Relaxed)));
     uart.write_line("");
+    if let Some(hint) = fault_policy::power_hint(cause) {
+        uart.write_line(hint);
+    }
     // SError is unmasked at end_boot_phase, after the driver probes (FAULT
     // final review I4): a latent async abort from a probe of an unclocked
     // block used to pend silently; unmasking it here made a board that

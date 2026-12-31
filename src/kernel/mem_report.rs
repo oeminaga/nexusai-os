@@ -146,7 +146,7 @@ pub fn render_ram(r: &RamInputs, out: &mut String) {
     push_bar(out, frames_pct);
     let _ = writeln!(
         out,
-        "] {}/{} MiB ({}%) process pages, not usable by the heap",
+        "] {}/{} MiB ({}%) fixed pool for Python, camera and screen buffers; the heap cannot use it",
         mib(frames_used),
         mib(r.frames_total),
         frames_pct

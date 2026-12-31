@@ -55,7 +55,7 @@ ASSERTIONS = [
     (r"free=\d+ avail=\d+ contig=\d+ committed=\d+ headroom=\d+ pressure=\d+%",
      "mem counters line missing"),
     (r"heap  \[\|*\s*\] main \d+/\d+ MiB \(\d+%\) free=\d+ largest=\d+", "mem heap meter missing"),
-    (r"pages \[\|*\s*\] \d+/\d+ MiB \(\d+%\) process pages", "mem page-frame meter missing"),
+    (r"pages \[\|*\s*\] \d+/\d+ MiB \(\d+%\) fixed pool for Python", "mem page-frame meter missing"),
     (r"proc: none \(process table empty\)|proc pid state mem_kib", "mem process block missing"),
     (r"svc core-scheduler \w+ \d+", "mem service rows missing"),
     (r"llm_workers assigned=\d+ total=\d+", "mem llm worker line missing"),

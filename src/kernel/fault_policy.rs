@@ -205,6 +205,21 @@ impl BootCause {
     }
 }
 
+/// One plain line for a reset nothing explains (2026-12-31, 5 Plus on a
+/// normal USB plug: reset loop at varying points of the model load, line
+/// cut mid-print, no panic and no watchdog).  The kernel cannot measure
+/// the input on these boards, so it can only say it afterwards; a supply
+/// that drops far enough to lose the scratch word reads as a cold
+/// power-on and gets no line.
+pub const fn power_hint(cause: BootCause) -> Option<&'static str> {
+    match cause {
+        BootCause::UnexpectedReset => Some(
+            "nexusai: the last boot was reset from outside the kernel (no panic, no watchdog). Most often the power supply: use the supply the board is rated for (Orange Pi 5 / 5 Plus: 5 V 4 A) and a short cable",
+        ),
+        _ => None,
+    }
+}
+
 /// Classify the previous boot.  A software-persisted reason always wins:
 /// the watchdog may legitimately expire while `safe_reset` is running.
 pub fn classify_boot(scratch: Option<ScratchWord>, hw: HwResetEvidence) -> BootCause {
