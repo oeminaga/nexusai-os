@@ -784,7 +784,10 @@ impl Svc {
             }
             Step::Done => {
                 if let Some(l) = &self.loader {
-                    self.sh.note(alloc::format!(
+                    // A status line, not a question to the operator: log
+                    // only unless `console notices on` (owner, 2026-12-31:
+                    // it landed on the prompt after the first answer).
+                    crate::kernel::console_log::status_note(&alloc::format!(
                         "bt: controller patched (ROM version {}, key id {} read {:?}, now running {:04x}/{:04x})",
                         l.rom_version, l.key_id, l.key_read, l.running.0, l.running.1
                     ));
