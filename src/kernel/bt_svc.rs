@@ -365,6 +365,10 @@ struct Shared {
     /// The agent said yes to the digits of this pairing: nobody compared
     /// them, so it is saved as paired without a code (2026-12-30).
     agent_yes: [bool; MAX_CONN],
+    /// The key this link runs on came from such a pairing.  Apart from
+    /// `agent_yes`, which a later pairing ATTEMPT resets: a failed attempt
+    /// must not make the old key proven (2026-12-30, review).
+    key_by_agent: [bool; MAX_CONN],
     /// Who started the pairing, for the row written when it ends.
     pair_user: [u32; MAX_CONN],
     /// One was pushed out: owed to the audit log (`audit_pair`).
@@ -507,6 +511,7 @@ impl Io for Ctx<'_> {
                 sh.conn_result = Some(Ok(conn));
                 sh.pair[conn as usize] = Pairing::Idle;
                 sh.agent_yes[conn as usize] = false;
+                sh.key_by_agent[conn as usize] = false;
                 sh.gatt[conn as usize] = GattRes::default();
                 sh.peer[conn as usize] = Some(addr);
                 sh.proven[conn as usize] = false;
@@ -540,6 +545,8 @@ impl Io for Ctx<'_> {
                 let i = conn as usize;
                 // Digits only the agent "compared" prove nothing.
                 let mut bond = bond;
+                // A new key took effect, whatever happens to the bond below.
+                sh.key_by_agent[i] = sh.agent_yes[i];
                 if sh.agent_yes[i] {
                     bond.authenticated = false;
                 }
@@ -589,7 +596,7 @@ impl Io for Ctx<'_> {
             }
             Event::PairingFailed { conn, reason } => sh.pair[conn as usize] = Pairing::Failed(reason),
             Event::Encrypted { conn, authenticated } => {
-                sh.proven[conn as usize] = authenticated && !sh.agent_yes[conn as usize];
+                sh.proven[conn as usize] = authenticated && !sh.key_by_agent[conn as usize];
             }
             Event::EncryptionLost { conn } => {
                 sh.proven[conn as usize] = false;
@@ -704,6 +711,7 @@ impl Svc {
                 proven: [false; MAX_CONN],
                 may_evict: [false; MAX_CONN],
                 agent_yes: [false; MAX_CONN],
+                key_by_agent: [false; MAX_CONN],
                 pair_user: [BY_POLICY; MAX_CONN],
                 evicted: false,
                 notes: VecDeque::new(),
@@ -1161,7 +1169,7 @@ pub(super) fn keep_links_in_use() {
                 let Some(c) = s.host.conn(conn) else {
                     continue;
                 };
-                let proven = c.authenticated && !s.sh.agent_yes[conn as usize];
+                let proven = c.authenticated && !s.sh.key_by_agent[conn as usize];
                 if allowed(conn, Some(c.addr), c.encrypted, proven) {
                     kept |= 1 << conn;
                 }
@@ -1563,7 +1571,7 @@ fn link(conn: u8) -> Result<nxbt::ConnInfo, BtError> {
     up(|s| {
         let mut c = s.host.conn(conn).ok_or(BtError::NoSuchConn)?;
         // Digits only the agent confirmed: not proven, like the saved bond.
-        c.authenticated &= !s.sh.agent_yes[conn as usize];
+        c.authenticated &= !s.sh.key_by_agent[conn as usize];
         Ok(c)
     })
 }
@@ -1782,7 +1790,7 @@ fn usable(conn: u8) -> Result<(), BtError> {
         Some(c) => policy
             .may_use(
                 c.encrypted,
-                c.authenticated && !s.sh.agent_yes[conn as usize],
+                c.authenticated && !s.sh.key_by_agent[conn as usize],
             )
             .is_ok()
             .then_some(Ok(())),

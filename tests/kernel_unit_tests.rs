@@ -81164,7 +81164,21 @@ mod console_line_tests {
             s("wifi connect [net *pw").as_deref(),
             Some("wifi connect [net ****")
         );
+        assert_eq!(
+            s("wifi connect <net> <pw>").as_deref(),
+            Some("wifi connect <net> ****")
+        );
+        assert_eq!(
+            s("wifi connect [--wpa3] [--no-wait] <ssid> [<password>] (none = open)"),
+            None
+        );
+        assert_eq!(
+            s("If it has one: wifi connect <name> <password>. `wifi scan` shows"),
+            None
+        );
         assert_eq!(s("wifi: connected to LabNet"), None);
+        let quoted = "next: `wifi status` / `wifi connect <ssid>` / `cellular up`";
+        assert_eq!(s(quoted), None);
     }
 
     #[test]

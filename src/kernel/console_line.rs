@@ -176,27 +176,31 @@ pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
                 .map_or(end, |n| at + n);
             let tok = &text[at..stop];
             at = stop;
-            if !tok.starts_with(b"--") {
+            if !tok.starts_with(b"--") && !tok.starts_with(b"[--") {
                 name = Some(tok);
                 break;
             }
         }
-        // Only a whole `<...>`, `[...]` or `****` is a usage text's word.
-        let placeholder = |t: &[u8]| {
+        // Only the exact words of a usage text stay; in doubt mask.
+        fn first(t: &[u8]) -> &[u8] {
             let t = t.split(|b| *b == b' ').next().unwrap_or(t);
             let t = t.strip_suffix(b"`").unwrap_or(t);
-            let t = t.strip_suffix(b".").unwrap_or(t);
-            (t.starts_with(b"<") && t.ends_with(b">"))
-                || (t.starts_with(b"[") && t.ends_with(b"]"))
-                || t == b"****"
-        };
-        if !name.is_some_and(|n| !n.is_empty() && !placeholder(n)) {
-            continue;
+            t.strip_suffix(b".").unwrap_or(t)
         }
+        // A quoted command that ends with the name carries no password.
+        let Some(name) = name.filter(|n| !n.is_empty() && !n.ends_with(b"`")) else {
+            continue;
+        };
         while at < end && text[at] == b' ' {
             at += 1;
         }
-        if at >= end || placeholder(&text[at..end]) {
+        if at >= end {
+            continue;
+        }
+        let rest = &text[at..end];
+        let usage = matches!(name, b"<ssid>" | b"<name>")
+            && matches!(first(rest), b"<password>" | b"[<password>]");
+        if usage || rest == b"****" {
             continue;
         }
         let o = out.get_or_insert_with(alloc::vec::Vec::new);

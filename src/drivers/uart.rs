@@ -308,14 +308,23 @@ pub fn intercept_slice_since(mark: usize) -> &'static [u8] {
     if !INTERCEPT_ACTIVE.load(Ordering::Relaxed) {
         return &[];
     }
-    let len = INTERCEPT_LEN.load(Ordering::Relaxed);
+    let mut len = INTERCEPT_LEN.load(Ordering::Relaxed);
     if mark > len || len > INTERCEPT_SIZE {
         return &[];
     }
     // Safety: single-threaded cooperative kernel; no interrupt or other task accesses
     // INTERCEPT_BUF concurrently. `mark` and `len` are both bounded by INTERCEPT_SIZE
     // (checked above), so the slice is always in-bounds.
-    unsafe { &INTERCEPT_BUF[mark..len] }
+    unsafe {
+        // Masked like `intercept_end`: one rule for every reader.
+        let buf = &mut *core::ptr::addr_of_mut!(INTERCEPT_BUF);
+        if let Some(m) = crate::kernel::console_line::mask_wifi_password(&buf[mark..len]) {
+            len = (mark + m.len()).min(INTERCEPT_SIZE);
+            buf[mark..len].copy_from_slice(&m[..len - mark]);
+            INTERCEPT_LEN.store(len, Ordering::Relaxed);
+        }
+        &buf[mark..len]
+    }
 }
 
 /// Drop everything captured since `mark` (from [`intercept_mark`]) while the
