@@ -4285,6 +4285,54 @@ CERT_TEST_GROUP := ffeeddccbbaa99887766554433221100
 CERT_TEST_OTHER_GROUP := 0123456789abcdeffedcba9876543210
 CERT_TEST_MKBUNDLE = cargo run --locked --quiet -p nxcert-bundle --features alloc --target $(HOST_TARGET) --example mkbundle --
 
+# Example provisioning for a LAB image (2026-12-31): an image `make flash`
+# builds prints `cert: not provisioned` because no recipe sets the four build
+# inputs.  `make cert-example` makes a root, a signer, example recipient
+# certificates and a signed bundle under .state/cert-example (keys made once
+# and kept; each run signs the next sequence number); `CERT_EXAMPLE=1`
+# on a kernel build bakes that root, tenant and
+# group in.  The root PRIVATE key lies on the build machine: never for a
+# shipped image.
+CERT_EXAMPLE_DIR := $(STATE_DIR)/cert-example
+CERT_EXAMPLE_TENANT ?= e1000000000000000000000000000001
+CERT_EXAMPLE_GROUP ?= e2000000000000000000000000000001
+# Default (owner, 2026-12-31): ON for `make flash` / `flash-*`, where the keys
+# are made on first use; OFF for every other build (tests, CI, release) and
+# whenever real provisioning is given in the environment.  `CERT_EXAMPLE=0`
+# flashes an unprovisioned image as before.
+# A flash with SERIAL= provisions a device identity: never the example root
+# there (off by default, an explicit CERT_EXAMPLE=1 is refused).  Any one of
+# the four real settings counts as real provisioning.
+CERT_EXAMPLE ?= $(if $(SERIAL)$(NEXUSAI_CERT_ROOT_ED25519_PUBKEY_PATH)$(NEXUSAI_CERT_ROOT_MLDSA65_PUBKEY_PATH)$(NEXUSAI_CERT_TENANT)$(NEXUSAI_CERT_GROUP),0,$(if $(filter flash flash-%,$(MAKECMDGOALS)),1,0))
+export CERT_EXAMPLE
+ifeq ($(CERT_EXAMPLE),1)
+ifneq ($(strip $(SERIAL)),)
+$(error CERT_EXAMPLE=1 is the lab example trust-bundle root: not with SERIAL=$(SERIAL) (a provisioned device); give the real NEXUSAI_CERT_* settings or CERT_EXAMPLE=0)
+endif
+ifeq ($(filter cert-example,$(MAKECMDGOALS)),)
+ifeq ($(wildcard $(CERT_EXAMPLE_DIR)/root.mldsa65.pub),)
+$(info cert-example: making the example trust-bundle root (first use))
+$(info $(shell $(PYTHON) tools/cert_example.py --dir $(CERT_EXAMPLE_DIR) --tenant $(CERT_EXAMPLE_TENANT) --group $(CERT_EXAMPLE_GROUP) --mkbundle "$(CERT_TEST_MKBUNDLE)" 2>&1 | head -1))
+ifeq ($(wildcard $(CERT_EXAMPLE_DIR)/root.mldsa65.pub),)
+$(error CERT_EXAMPLE=1 could not make the example keys: run `make cert-example` to see why, or pass CERT_EXAMPLE=0)
+endif
+endif
+endif
+ifeq ($(MAKELEVEL),0)
+$(info cert: LAB example trust-bundle root built in (CERT_EXAMPLE=1; bundle: $(CERT_EXAMPLE_DIR)/example.nxcb; CERT_EXAMPLE=0 leaves it out))
+endif
+export NEXUSAI_CERT_ROOT_ED25519_PUBKEY_PATH := $(abspath $(CERT_EXAMPLE_DIR)/root.ed25519.pub)
+export NEXUSAI_CERT_ROOT_MLDSA65_PUBKEY_PATH := $(abspath $(CERT_EXAMPLE_DIR)/root.mldsa65.pub)
+export NEXUSAI_CERT_TENANT := $(CERT_EXAMPLE_TENANT)
+export NEXUSAI_CERT_GROUP := $(CERT_EXAMPLE_GROUP)
+endif
+
+.PHONY: cert-example
+cert-example: ## Host, LAB ONLY: example trust-bundle root, signer, recipient certificates and a signed bundle in .state/cert-example; bake with `make flash CERT_EXAMPLE=1`, then `cert load` the bundle
+	@$(PYTHON) tools/cert_example.py --dir $(CERT_EXAMPLE_DIR) \
+		--tenant $(CERT_EXAMPLE_TENANT) --group $(CERT_EXAMPLE_GROUP) \
+		--mkbundle "$(CERT_TEST_MKBUNDLE)"
+
 .PHONY: test-cert-bundle
 test-cert-bundle: ## QEMU: certificate trust bundle accept/refusal matrix + audit rows, bundle zero-trust client policy over mTLS FHIR (grant, fp/serial revoke, live-session close, local rev-add, v1 downgrade); boot 2 restores seq 5 + restrictions
 	@mkdir -p $(STATE_DIR)

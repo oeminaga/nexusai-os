@@ -2392,6 +2392,12 @@ Current release state: **release gate open**. See
   `kernel/cert_bundle_svc.rs` verifies, audits and persists the active bundle
   (`cert status`, local-console `cert load`); `make test-cert-bundle` proves
   the accept/refusal matrix and reboot restore on QEMU.
+  Lab example (2026-12-31): `make cert-example` (`tools/cert_example.py`) keeps a
+  root + signer in `.state/cert-example` and signs a v1 bundle with the next
+  seq (v1 on purpose: no client policy); `CERT_EXAMPLE=1` bakes that root, tenant
+  and group: the DEFAULT for `make flash` / `flash-*` (owner, same day; keys made
+  on first use, `CERT_EXAMPLE=0` opts out, off when any real `NEXUSAI_CERT_*` is
+  set or with `SERIAL=`, where `CERT_EXAMPLE=1` is refused), off for every other build.  Never in a shipped image.
 - `server/certsvc/` — multi-tenant certificate service (Plan C, 2026-11-26;
   **separate host crate**, own lockfile, excluded from the workspace, rustls
   only): axum server-rendered portal (argon2 + TOTP, tenant-scoped RBAC,
