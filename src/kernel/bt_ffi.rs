@@ -8,8 +8,10 @@
 //!    it; a signed app needs the grant).  EACCES without it.
 //!  * Agent origin (owner decision 2026-12-30): a script the agent wrote
 //!    scans, connects, reads, writes and takes notifications like any
-//!    other.  The switch, pairing and forgetting stay refused for it
-//!    (EPERM + a Denied `bluetooth` row), whatever capability it holds.
+//!    other, and since the same day pairs a device it connected itself
+//!    and answers that pairing's digits.  The switch and forgetting stay
+//!    refused for it (EPERM + a Denied `bluetooth` row), whatever
+//!    capability it holds.
 //!  * Scan, connect, list, read, write, notifications.
 //!  * With the capability `BluetoothManage` (owner decision 2026-12-30, "app
 //!    full access to Bluetooth and Wi-Fi"; the console script set holds it,
@@ -121,8 +123,17 @@ fn call(op: u32, data: &[u8]) -> Result<Vec<u8>, i32> {
     };
     let conn = || data.first().copied().ok_or(EINVAL);
 
-    if crate::kernel::python::script_origin_is_agent() && op > OP_NOTE {
+    if crate::kernel::python::script_origin_is_agent() && matches!(op, OP_ON | OP_OFF | OP_FORGET) {
         svc::audit_denied("bluetooth", "agent-script");
+        return Err(EPERM);
+    }
+    // Pairing digits are a password: with the local model only.
+    if crate::kernel::python::script_origin_is_agent()
+        && (OP_PAIR..=OP_PAIR_CONTINUE).contains(&op)
+        && crate::kernel::llm_remote::is_configured()
+        && crate::kernel::llm_runtime::priority().allows_remote()
+    {
+        svc::audit_denied("bluetooth/bond", "agent-remote-model");
         return Err(EPERM);
     }
     // "May use the radio at all": the console script set holds it, any

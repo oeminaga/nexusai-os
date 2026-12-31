@@ -1,0 +1,26 @@
+{
+  "name": "bt_pair",
+  "description": "Pair a Bluetooth device. Arg: connection.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt pair {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "pair bluetooth connection 0",
+    "pair the bluetooth device I connected"
+  ],
+  "tags": [
+    "bluetooth",
+    "ble",
+    "pair",
+    "pairing"
+  ],
+  "aliases": [],
+  "effects": []
+}

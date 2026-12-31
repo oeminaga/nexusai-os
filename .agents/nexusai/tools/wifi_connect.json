@@ -1,6 +1,6 @@
 {
   "name": "wifi_connect",
-  "description": "Join an open Wi-Fi network. Arg: its name.",
+  "description": "Join a Wi-Fi network. Arg: name [password].",
   "parameters": {
     "arg": {
       "type": "string",
@@ -12,8 +12,8 @@
   "plan_step": true,
   "clause_arg": true,
   "examples": [
-    "connect to the open wifi lab-net",
-    "join the open wifi network guest"
+    "connect to the wifi lab-net",
+    "join wifi guest with password hunter22"
   ],
   "tags": [
     "wifi",

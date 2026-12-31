@@ -151,7 +151,8 @@ def with_display(bed):
     say(READ, "PY Denied 129")
     bed.app_is_no_admin()
     say("bt status", "bt: up")
-    say("fault as-agent bt pair 0", "never by an agent")
+    # The agent pairs only a device it connected itself (2026-12-30).
+    say("fault as-agent bt pair 0", "no such connection", never=("must show",))
     # A file of console lines must not pair: nobody would compare the digits.
     say("write /var/pair.txt bt pair 0")
     say("write /var/yes.txt bt confirm 0 yes")

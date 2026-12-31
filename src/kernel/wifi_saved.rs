@@ -141,6 +141,58 @@ fn from_hex(s: &str, max: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Wi-Fi passwords the device used since the restart, so that none leaves in
+/// a prompt for a REMOTE model (owner, 2026-12-30: "remote should not be
+/// allowed to access to password").  RAM only, the newest eight; one more
+/// copy of a secret, wiped when it is pushed out.  One shorter than 8 bytes
+/// counts only as a whole word.
+pub struct UsedPasswords {
+    slots: [([u8; 128], u8); 8],
+    next: usize,
+}
+
+impl UsedPasswords {
+    pub const fn new() -> Self {
+        Self {
+            slots: [([0; 128], 0); 8],
+            next: 0,
+        }
+    }
+
+    pub fn note(&mut self, pass: &[u8]) {
+        let known = self.slots.iter().any(|(b, n)| &b[..*n as usize] == pass);
+        if pass.is_empty() || pass.len() > 128 || known {
+            return;
+        }
+        let slot = &mut self.slots[self.next % 8];
+        slot.0.zeroize();
+        slot.0[..pass.len()].copy_from_slice(pass);
+        slot.1 = pass.len() as u8;
+        self.next = (self.next + 1) % 8;
+    }
+
+    /// Is one of them in these texts, byte for byte?
+    pub fn holds(&self, parts: &[&[u8]]) -> bool {
+        self.slots.iter().any(|(buf, len)| {
+            let pw = &buf[..*len as usize];
+            // A short one (no WPA password, SAE allows it) only as a whole
+            // word: it would match ordinary text otherwise.
+            let word = |t: &[u8], at: usize| {
+                let edge = |b: Option<&u8>| b.is_none_or(|b| !b.is_ascii_alphanumeric());
+                pw.len() >= 8
+                    || (edge(at.checked_sub(1).and_then(|i| t.get(i)))
+                        && edge(t.get(at + pw.len())))
+            };
+            !pw.is_empty()
+                && parts.iter().any(|t| {
+                    t.windows(pw.len())
+                        .enumerate()
+                        .any(|(at, w)| w == pw && word(t, at))
+                })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +244,35 @@ mod tests {
         assert!(!save_now(b"net", false, b"net"));
         assert!(!save_now(b"net", true, b"other"));
         assert!(!save_now(b"", true, b""));
+    }
+
+    #[test]
+    fn a_used_password_is_found_in_any_text_and_short_ones_are_ignored() {
+        let mut u = UsedPasswords::new();
+        assert!(!u.holds(&[b"anything"]));
+        u.note(b"hunter22");
+        u.note(b"short");
+        assert!(
+            u.holds(&[b"the key is short."]),
+            "a short one as a whole word"
+        );
+        assert!(!u.holds(&[b"shortly after"]));
+        assert!(u.holds(&[b"system", b"earlier: wifi connect LabNet hunter22\n"]));
+        assert!(u.holds(&[b"join LabNet using hunter22"]));
+        assert!(!u.holds(&[b"what is the weather", b"shorter hunter2"]));
+        for p in [
+            &b"aaaaaaa1"[..],
+            b"aaaaaaa2",
+            b"aaaaaaa3",
+            b"aaaaaaa4",
+            b"aaaaaaa5",
+            b"aaaaaaa6",
+        ] {
+            u.note(p);
+        }
+        assert!(u.holds(&[b"hunter22"]));
+        u.note(b"dddddddd");
+        assert!(!u.holds(&[b"hunter22"]), "the oldest is pushed out");
+        assert!(u.holds(&[b"dddddddd"]));
     }
 }

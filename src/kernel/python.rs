@@ -6247,9 +6247,16 @@ pub(crate) mod mp_ffi {
         // The 5 Plus station: start the join (`_wlan.wait` follows it).
         // Same gates as above; the password goes to the station's RAM only.
         let (name, pass) = (&ssid_bytes[..ssid_nul], &pw_bytes[..pw_nul]);
-        // A script the agent wrote holds no password: it would stand in
-        // the model's own text (security review 2026-12-30).
-        if !pass.is_empty() && wlan_agent_refused() {
+        // A script the agent wrote may hold a password since 2026-12-30
+        // (owner: "agent will have access to password for wifi and
+        // bluetooth"; the review of the same day had refused it).  It then
+        // stands in the model's own text: with the local model only
+        // ("remote should not be allowed to access to password").
+        if !pass.is_empty()
+            && wlan_agent_refused()
+            && crate::kernel::llm_remote::is_configured()
+            && crate::kernel::llm_runtime::priority().allows_remote()
+        {
             return -1;
         }
         let started = if save {

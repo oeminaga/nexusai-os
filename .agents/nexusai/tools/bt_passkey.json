@@ -1,0 +1,25 @@
+{
+  "name": "bt_passkey",
+  "description": "Pairing code. Arg: connection digits.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt passkey {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "enter bluetooth passkey 123456 on connection 0"
+  ],
+  "tags": [
+    "bluetooth",
+    "pair",
+    "passkey",
+    "code"
+  ],
+  "aliases": [],
+  "effects": []
+}

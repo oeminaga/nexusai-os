@@ -47,8 +47,10 @@ by step from the first scan to a window with live values.
   the radio off.
 - A script written by the agent can scan, connect, read, write and take
   notifications (since 2026-12-30), on connections it opened itself; any
-  other connection raises `OSError(107)`. `on`, `off`, pairing and `forget` raise
-  `bluetooth.Denied` (errno 1) for it.
+  other connection raises `OSError(107)`. On such a connection it can also pair
+  and answer the pairing's digits (since 2026-12-30; nobody compares the digits
+  then, so the pairing is saved as paired without a code, and where a policy
+  needs a code its yes is refused; all refused while a remote model is in use). `on`, `off` and `forget` raise `bluetooth.Denied` (errno 1) for it.
 - Not available inside the `tick` of a running voice or model call.
 
 ## Functions

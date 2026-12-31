@@ -36,7 +36,7 @@ COMMANDS = [
 ASSERTIONS = [
     (r"nexusai: agentic seed written=[1-9]\d* refreshed=\d+ kept=\d+ failed=0",
      "seed installed at boot without failures"),
-    (r"nexusai: agent registry 94 tools 58 skills", "registry loaded from seed"),
+    (r"nexusai: agent registry 97 tools 58 skills", "registry loaded from seed"),
     # Selected by rank, not by the widened full-catalog fallback.
     (r"route: k=8 tools=\[[^\]]*\bfw_status\b[^\]]*\] skills=\[[^\]]*\] widened=false",
      "fw_status routed"),

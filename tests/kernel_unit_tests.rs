@@ -47417,7 +47417,7 @@ mod agent_registry_fixture {
             let counts = load_from_entries(&seed_entries()).unwrap_or_else(|e| {
                 panic!("seed registry load failed: {e} ({:?})", last_load_error())
             });
-            assert_eq!(counts, (94, 58), "seed tool/skill counts");
+            assert_eq!(counts, (97, 58), "seed tool/skill counts");
         });
     }
 }
@@ -49164,7 +49164,7 @@ mod agent_router_golden {
     #[test]
     fn nexusai_tree_validates_and_has_94_tools() {
         let (t, s, _) = load_tree();
-        assert_eq!(t.len(), 94);
+        assert_eq!(t.len(), 97);
         assert_eq!(s.len(), 58);
     }
     #[test]
@@ -49736,7 +49736,7 @@ mod agent_registry_tests {
     fn registry_loads_the_compiled_in_seed() {
         let entries = super::agent_registry_fixture::seed_entries();
         let r = Registry::from_entries(&entries).expect("seed loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (94, 58));
+        assert_eq!((r.tools.len(), r.skills.len()), (97, 58));
         assert!(r.tools.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         assert!(r.skills.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         // Every alias the seed declares resolves to its own tool.
@@ -49767,7 +49767,7 @@ mod agent_registry_tests {
         entries.push(("skills/old.dag.json", &b"{}"[..]));
         entries.push(("skills/notes.txt", &b"hi"[..]));
         let r = Registry::from_entries(&entries).expect("loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (94, 58));
+        assert_eq!((r.tools.len(), r.skills.len()), (97, 58));
     }
 
     fn reason(entries: &[(&str, &[u8])]) -> (&'static str, String) {
@@ -49857,7 +49857,7 @@ mod agent_registry_tests {
         let heap: &[u8] = br#"{"name":"heap","description":"Kernel heap status","cli_template":"free","tier":"advisory","examples":["how much heap is free"]}"#;
         entries.push(("tools/heap.json", heap));
         let r = Registry::from_entries(&entries).unwrap();
-        assert_eq!(r.tools.len(), 95);
+        assert_eq!(r.tools.len(), 98);
         assert_eq!(r.find("heap").unwrap().cli_template, "free");
         let rs = r.index.as_ref().unwrap().route("how much heap is free", 8);
         assert!(rs.tools.iter().any(|&i| r.tools[i as usize].name == "heap"));
@@ -49878,7 +49878,7 @@ mod agent_registry_tests {
         assert!(find_tool("frobnicate").is_none());
         let plan = tool_names(true);
         let all = tool_names(false);
-        assert_eq!(all.len(), 94);
+        assert_eq!(all.len(), 97);
         for dag in ["dag_status", "dag_check"] {
             assert!(all.iter().any(|n| n == dag), "{dag} registered");
             assert!(!plan.iter().any(|n| n == dag), "{dag} is not a plan step");
@@ -81140,6 +81140,47 @@ mod repl_block_tests {
 // and the UART hook are covered by the QEMU `test-log-storage` scenario.
 
 mod console_line_tests {
+    #[test]
+    fn a_wifi_password_is_masked_in_shown_text() {
+        use super::kernel_console_line::mask_wifi_password as m;
+        let s = |t: &str| m(t.as_bytes()).map(|v| String::from_utf8(v).unwrap());
+        assert_eq!(
+            s("console: step 1: wifi connect LabNet hunter22").as_deref(),
+            Some("console: step 1: wifi connect LabNet ****")
+        );
+        assert_eq!(
+            s("a\n1. wifi_connect --wpa3 LabNet my pass word\r\nb wifi connect X").as_deref(),
+            Some("a\n1. wifi_connect --wpa3 LabNet ****\r\nb wifi connect X")
+        );
+        assert_eq!(s("wifi connect LabNet"), None);
+        assert_eq!(s("usage wifi connect [--wpa3] <ssid> [<password>]"), None);
+        assert_eq!(s("a person types `wifi connect <ssid> <password>`"), None);
+        assert_eq!(s("wifi connect LabNet ****"), None);
+        assert_eq!(
+            s("wifi connect LabNet <secret").as_deref(),
+            Some("wifi connect LabNet ****")
+        );
+        assert_eq!(
+            s("wifi connect [net *pw").as_deref(),
+            Some("wifi connect [net ****")
+        );
+        assert_eq!(s("wifi: connected to LabNet"), None);
+    }
+
+    #[test]
+    fn a_wifi_join_with_a_password_is_kept_out_of_the_log() {
+        use super::kernel_console_line::contains_sensitive as s;
+        assert!(s(b"console: step 1: wifi connect LabNet hunter22"));
+        assert!(s(b"  > wifi connect --wpa3 LabNet hunter22"));
+        assert!(s(b"WIFI CONNECT LabNet hunter22"));
+        assert!(s(b"1. wifi_connect LabNet hunter22"));
+        assert!(!s(b"1. wifi_connect LabNet"));
+        assert!(!s(b"wifi connect LabNet"));
+        assert!(!s(b"wifi connect --no-wait LabNet"));
+        assert!(!s(b"wifi: connected to LabNet"));
+        assert!(!s(b"wifi status"));
+    }
+
     use super::kernel_console_line::{contains_sensitive, LineAssembler, TEE_LINE_CAP};
 
     fn feed_all(asm: &mut LineAssembler, bytes: &[u8]) -> Option<usize> {

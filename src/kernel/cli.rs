@@ -3148,6 +3148,14 @@ impl CliState {
         if CLI_CHAT_MEMORY_TURNS == 0 {
             return;
         }
+        // A turn with a Wi-Fi password is not remembered: the memory goes
+        // with later questions, also to a remote model switched on after it
+        // (owner, 2026-12-30: no password for a remote model).
+        if kernel::console_predicates::wifi_line_with_password(user)
+            || kernel::console_predicates::wifi_line_with_password(assistant)
+        {
+            return;
+        }
 
         if self.chat_turn_count == CLI_CHAT_MEMORY_TURNS {
             let head = self.chat_turn_head;
@@ -7275,6 +7283,13 @@ impl Drop for PrivateLine {
 /// hands text on, before it is mixed into a prompt (2026-12-24; a host test
 /// lists the callers of a model).
 fn keep_from_models(text: &[u8], uart: &mut drivers::uart::Uart) -> bool {
+    // A Wi-Fi password stays with the local model (owner, 2026-12-30), on
+    // every route that hands a request to a model, not only chat.
+    if console_remote_chat_enabled() && kernel::console_predicates::wifi_line_with_password(text) {
+        mark_command_failed();
+        uart.write_line("console: not sent: a remote model is in use and this line holds a Wi-Fi password; type `wifi connect <name> <password>` yourself, or use the local model (`llm priority local-only`)");
+        return true;
+    }
     if !is_about_a_patient(text) {
         return false;
     }
@@ -7287,6 +7302,10 @@ fn keep_from_models(text: &[u8], uart: &mut drivers::uart::Uart) -> bool {
 /// How the records of a plan keep a step: one about a patient without its
 /// values, told from another by a number (2026-12-24).
 fn step_kept(cmd: &str) -> alloc::string::String {
+    // A Wi-Fi password is in no record of a plan (2026-12-30).
+    let masked = kernel::console_line::mask_wifi_password(cmd.as_bytes())
+        .and_then(|m| alloc::string::String::from_utf8(m).ok());
+    let cmd = masked.as_deref().unwrap_or(cmd);
     #[cfg(feature = "medical-remote")]
     return kernel::med_ask_svc::step_kept(cmd);
     #[cfg(not(feature = "medical-remote"))]
@@ -27873,6 +27892,14 @@ fn handle_console_chat(prompt: &[u8], uart: &mut drivers::uart::Uart, state: &mu
     boot_restore_settle(uart);
     if never_chat(prompt) {
         uart.write_line(never_chat_refusal(prompt));
+        return;
+    }
+    // A Wi-Fi password goes to the local model only (owner, 2026-12-30:
+    // "remote should not be allowed to access to password").  Refused
+    // before any route, so nothing of the line is sent.
+    if console_remote_chat_enabled() && kernel::console_predicates::wifi_line_with_password(prompt)
+    {
+        uart.write_line("console: not sent: a remote model is in use and this line holds a Wi-Fi password; type `wifi connect <name> <password>` yourself, or use the local model (`llm priority local-only`)");
         return;
     }
     // Counted here, around the many-exit body, so `execute_command_impl`
@@ -59139,16 +59166,10 @@ fn wifi_sta_command(subcmd: &[u8], rest: &[u8], uart: &mut drivers::uart::Uart) 
                 uart.write_line("wifi connect: usage wifi connect [--wpa3] [--no-wait] <ssid> [<password>] (no password = open or Enhanced Open network; --wpa3 = WPA3-SAE or Enhanced Open only; --no-wait = do not wait for the result)");
                 return true;
             }
-            // Only a network a person typed is saved (2026-12-30).  And the
-            // agent never carries a password: its step would put it into
-            // the plan, the log and a model (security review, same day).  It
-            // joins an open or Enhanced Open network; any other a person
-            // joins.
+            // Only a network a person typed is saved (2026-12-30).  The
+            // agent joins with or without a password (owner, same day),
+            // never saved.
             let r = if kernel::python::script_origin_is_agent() {
-                if !pass.is_empty() {
-                    uart.write_line("wifi connect: refused for agent origin: the agent joins only a network without a password; a person types `wifi connect <ssid> <password>`");
-                    return true;
-                }
                 kernel::wifi_svc::connect(ssid, pass, wpa3_only)
             } else {
                 kernel::wifi_svc::connect_and_save(ssid, pass, wpa3_only)
@@ -59620,18 +59641,24 @@ fn handle_wifi_command(args: &[u8], uart: &mut drivers::uart::Uart) {
         );
         return;
     }
-    // The agent never carries a password: its step would put it into the
-    // plan, the log and a model (security review 2026-12-30).  It joins a
-    // network without one; any other a person joins.
+    // The agent joins with a password too (owner decision 2026-12-30:
+    // "agent will have access to password for wifi and bluetooth"; the
+    // security review of the same day had refused it).  The password then
+    // stands in the request, the plan step and whichever model wrote the
+    // plan; the console log withholds the line (`console_line`).  Never
+    // saved for it (below).  Only with the LOCAL model (owner, same day:
+    // "remote should not be allowed to access to password"): while a
+    // remote model is in use the agent joins without a password only.
     if agent_origin
         && subcmd == b"connect"
+        && console_remote_chat_enabled()
         && rest
-            .split(|b| *b == b' ')
+            .split(u8::is_ascii_whitespace)
             .filter(|t| !t.is_empty() && !t.starts_with(b"--"))
             .count()
             > 1
     {
-        uart.write_line("wifi: refused for agent origin: the agent joins only a network without a password; a person types `wifi connect <ssid> <password>`");
+        uart.write_line("wifi: refused for agent origin: a remote model is in use, and a password is used with the local model only; a person types `wifi connect <ssid> <password>`");
         return;
     }
 

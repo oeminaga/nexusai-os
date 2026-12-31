@@ -210,7 +210,7 @@ python3 tools/py_app.py sign <folder> ... --caps bluetooth,audit-write
 | `OSError: 5` | The sensor refused the request |
 | `bluetooth.Denied` 13 | Pair the sensor (`dev.pair()`), or give the signed app the right `bluetooth` (`bluetooth-manage` for pairing and the switch) |
 | `bluetooth.Denied` 129 | The site's signed profile does not allow this sensor |
-| `bluetooth.Denied` 1 | A script written by the agent cannot switch the radio, pair or forget a pairing |
+| `bluetooth.Denied` 1 | A script written by the agent cannot switch the radio or forget a pairing |
 
 ## Good to know
 

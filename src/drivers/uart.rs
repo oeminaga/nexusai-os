@@ -249,11 +249,21 @@ pub fn intercept_begin() {
 /// `intercept_begin()`.  Valid until the next `intercept_begin()` call.
 pub fn intercept_end() -> &'static [u8] {
     INTERCEPT_ACTIVE.store(false, Ordering::Release);
-    let len = INTERCEPT_LEN.load(Ordering::Relaxed);
+    let mut len = INTERCEPT_LEN.load(Ordering::Relaxed);
     // Safety: single-threaded cooperative kernel; no interrupt or other task accesses
     // INTERCEPT_BUF concurrently. `len` is bounded by INTERCEPT_SIZE, which is the
     // allocated array length, so the slice is always in-bounds.
-    unsafe { &INTERCEPT_BUF[..len] }
+    unsafe {
+        // A line that reached the buffer in pieces is masked here, whole
+        // (2026-12-30; `write_line` / `write` mask what comes in one call).
+        let buf = &mut *core::ptr::addr_of_mut!(INTERCEPT_BUF);
+        if let Some(m) = crate::kernel::console_line::mask_wifi_password(&buf[..len]) {
+            len = m.len().min(INTERCEPT_SIZE);
+            buf[..len].copy_from_slice(&m[..len]);
+            INTERCEPT_LEN.store(len, Ordering::Relaxed);
+        }
+        &buf[..len]
+    }
 }
 
 /// Returns `true` if bytes were silently dropped since the last [`intercept_begin`]
@@ -737,6 +747,17 @@ impl Uart {
     }
 
     pub fn write_line(&mut self, msg: &str) {
+        // A Wi-Fi password in a plan or step line is never shown, logged
+        // or captured (2026-12-30; `console_line::mask_wifi_password`).
+        if let Some(masked) = crate::kernel::console_line::mask_wifi_password(msg.as_bytes()) {
+            if let Ok(text) = core::str::from_utf8(&masked) {
+                return self.write_line_as_is(text);
+            }
+        }
+        self.write_line_as_is(msg);
+    }
+
+    fn write_line_as_is(&mut self, msg: &str) {
         self.lock_tx();
         self.write_bytes_raw(msg.as_bytes());
         self.write_byte_raw(b'\r');
@@ -760,6 +781,8 @@ impl Uart {
     }
 
     pub fn write(&mut self, bytes: &[u8]) {
+        let masked = crate::kernel::console_line::mask_wifi_password(bytes);
+        let bytes = masked.as_deref().unwrap_or(bytes);
         self.lock_tx();
         self.write_bytes_raw(bytes);
         self.unlock_tx();

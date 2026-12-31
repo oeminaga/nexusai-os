@@ -49,7 +49,7 @@ kernel image ── boot: agentic_seed::install_all("/etc/agentic")
 /etc/agentic/{tools/*.json, skills/*/SKILL.md, router.json, prompts/planner/*.md, prompts/synthesis/*.md, .seed-shas}
         │  agent_registry::load_from_fs  → BM25 index (agent_router)
         ▼
-nexusai: agent registry 94 tools 58 skills
+nexusai: agent registry 97 tools 58 skills
 ```
 
 - A manifest that fails validation fails the **build**, not the boot. The

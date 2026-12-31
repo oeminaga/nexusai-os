@@ -237,6 +237,14 @@ fn set_impl(
     if value.len() > MAX_VALUE_BYTES {
         return Err(AiMemoryError::ValueTooLarge);
     }
+    // Nothing with a Wi-Fi password is remembered: this store outlives a
+    // restart and feeds later prompts, a remote model's too (owner,
+    // 2026-12-30: no password for a remote model).
+    if crate::kernel::console_predicates::wifi_line_with_password(value)
+        || crate::kernel::wifi_svc::password_in(&[value])
+    {
+        return Err(AiMemoryError::PermissionDenied);
+    }
     if phi && !crate::kernel::security_config::is_hipaa_compliant() {
         // Refuse PHI write — fail loudly, don't silently downgrade.
         audit_log(

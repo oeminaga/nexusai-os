@@ -1,0 +1,25 @@
+{
+  "name": "bt_confirm",
+  "description": "Answer pairing digits. Arg: connection yes|no.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "bt confirm {arg}",
+  "tier": "full",
+  "plan_step": true,
+  "clause_arg": true,
+  "examples": [
+    "confirm the bluetooth pairing digits on 0 yes"
+  ],
+  "tags": [
+    "bluetooth",
+    "pair",
+    "confirm",
+    "digits"
+  ],
+  "aliases": [],
+  "effects": []
+}

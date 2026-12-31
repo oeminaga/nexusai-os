@@ -362,6 +362,9 @@ struct Shared {
     proven: [bool; MAX_CONN],
     /// An Admin started the pairing: it may push an older one out.
     may_evict: [bool; MAX_CONN],
+    /// The agent said yes to the digits of this pairing: nobody compared
+    /// them, so it is saved as paired without a code (2026-12-30).
+    agent_yes: [bool; MAX_CONN],
     /// Who started the pairing, for the row written when it ends.
     pair_user: [u32; MAX_CONN],
     /// One was pushed out: owed to the audit log (`audit_pair`).
@@ -503,6 +506,7 @@ impl Io for Ctx<'_> {
                 SCRIPT_LINKS.began(conn);
                 sh.conn_result = Some(Ok(conn));
                 sh.pair[conn as usize] = Pairing::Idle;
+                sh.agent_yes[conn as usize] = false;
                 sh.gatt[conn as usize] = GattRes::default();
                 sh.peer[conn as usize] = Some(addr);
                 sh.proven[conn as usize] = false;
@@ -534,6 +538,11 @@ impl Io for Ctx<'_> {
                 // Another policy may have come while the digits were compared
                 // (2026-12-29, security review).
                 let i = conn as usize;
+                // Digits only the agent "compared" prove nothing.
+                let mut bond = bond;
+                if sh.agent_yes[i] {
+                    bond.authenticated = false;
+                }
                 let who = sh.pair_user[i];
                 let allowed = sh.peer[i].is_some_and(|addr| match policy_pairs(&addr, who) {
                     Ok(Code::Required) => bond.authenticated,
@@ -579,7 +588,9 @@ impl Io for Ctx<'_> {
                 sh.pair[conn as usize] = Pairing::Done { authenticated: bond.authenticated };
             }
             Event::PairingFailed { conn, reason } => sh.pair[conn as usize] = Pairing::Failed(reason),
-            Event::Encrypted { conn, authenticated } => sh.proven[conn as usize] = authenticated,
+            Event::Encrypted { conn, authenticated } => {
+                sh.proven[conn as usize] = authenticated && !sh.agent_yes[conn as usize];
+            }
             Event::EncryptionLost { conn } => {
                 sh.proven[conn as usize] = false;
                 // It is not the link any more that was in use.
@@ -692,6 +703,7 @@ impl Svc {
                 peer: [None; MAX_CONN],
                 proven: [false; MAX_CONN],
                 may_evict: [false; MAX_CONN],
+                agent_yes: [false; MAX_CONN],
                 pair_user: [BY_POLICY; MAX_CONN],
                 evicted: false,
                 notes: VecDeque::new(),
@@ -1149,7 +1161,8 @@ pub(super) fn keep_links_in_use() {
                 let Some(c) = s.host.conn(conn) else {
                     continue;
                 };
-                if allowed(conn, Some(c.addr), c.encrypted, c.authenticated) {
+                let proven = c.authenticated && !s.sh.agent_yes[conn as usize];
+                if allowed(conn, Some(c.addr), c.encrypted, proven) {
                     kept |= 1 << conn;
                 }
             }
@@ -1547,7 +1560,12 @@ fn may_pair(conn: u8, who: u32) -> Result<Code, BtError> {
 }
 
 fn link(conn: u8) -> Result<nxbt::ConnInfo, BtError> {
-    up(|s| s.host.conn(conn).ok_or(BtError::NoSuchConn))
+    up(|s| {
+        let mut c = s.host.conn(conn).ok_or(BtError::NoSuchConn)?;
+        // Digits only the agent confirmed: not proven, like the saved bond.
+        c.authenticated &= !s.sh.agent_yes[conn as usize];
+        Ok(c)
+    })
 }
 
 /// Start pairing; returns when it ended or needs the operator.  `admin`: who
@@ -1562,6 +1580,11 @@ pub fn pair_by_app(conn: u8) -> Result<Pairing, BtError> {
 }
 
 fn pair_as(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
+    // The agent pairs (owner decision 2026-12-30), but only a device it
+    // connected itself.
+    if !agent_may_use(conn) {
+        return Err(BtError::NoSuchConn);
+    }
     let admin = is_admin(user_id).then_some(user_id);
     let need_code = may_pair(conn, user_id)? == Code::Required;
     up(|s| {
@@ -1569,11 +1592,14 @@ fn pair_as(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
         // The stack may already report while it starts.  When it refuses, the
         // pairing that is running keeps its state and its person.
         let before = (s.sh.pair[i], s.sh.may_evict[i], s.sh.pair_user[i]);
+        let yes_before = s.sh.agent_yes[i];
         s.sh.pair[i] = Pairing::Running;
+        s.sh.agent_yes[i] = false;
         s.sh.may_evict[i] = admin.is_some();
         s.sh.pair_user[i] = user_id;
         s.env_host(|h, e| h.pair(conn, need_code, e)).map_err(|r| {
             (s.sh.pair[i], s.sh.may_evict[i], s.sh.pair_user[i]) = before;
+            s.sh.agent_yes[i] = yes_before;
             match r {
                 Refused::Busy => BtError::Busy,
                 r => BtError::Stack(r),
@@ -1587,10 +1613,24 @@ fn pair_as(conn: u8, user_id: u32) -> Result<Pairing, BtError> {
 
 /// The operator's answer to `Confirm` (yes / no) or `Ask` (six digits).
 pub fn pair_answer(conn: u8, yes: bool, digits: Option<u32>) -> Result<Pairing, BtError> {
+    if !agent_may_use(conn) {
+        return Err(BtError::NoSuchConn);
+    }
     let user_id = up(|s| {
         let i = conn as usize;
         match (s.sh.pair.get(i).copied(), digits) {
             (Some(Pairing::Confirm(_)), None) => {
+                // The agent's own yes: nobody compared the digits.  Where
+                // the policy asks for a code a person answers (`bt confirm`
+                // typed at the console); elsewhere the pairing is saved as
+                // paired without a code (owner, 2026-12-30).
+                if yes && crate::kernel::python::script_origin_is_agent() {
+                    let addr = s.sh.peer[i].ok_or(BtError::NoSuchConn)?;
+                    if policy_pairs(&addr, s.sh.pair_user[i])? == Code::Required {
+                        return Err(BtError::Policy(No::NeedsCode));
+                    }
+                    s.sh.agent_yes[i] = true;
+                }
                 s.sh.pair[i] = Pairing::Running;
                 s.env_host(|h, e| h.pair_confirm(conn, yes, e))
                     .map_err(BtError::Stack)
@@ -1617,6 +1657,9 @@ pub fn pairing_is_apps(conn: u8) -> bool {
 
 /// After `Show`: wait for the other device's user to type the digits.
 pub fn pair_continue(conn: u8) -> Result<Pairing, BtError> {
+    if conn as usize >= MAX_CONN || !agent_may_use(conn) {
+        return Err(BtError::NoSuchConn);
+    }
     let user_id = up(|s| Ok(s.sh.pair_user[conn as usize]))?;
     let r = wait(35_000, |s| {
         let p = s.sh.pair[conn as usize];
@@ -1737,7 +1780,10 @@ fn usable(conn: u8) -> Result<(), BtError> {
     let up = wait(2_000, |s| match s.host.conn(conn) {
         None => Some(Err(BtError::NoSuchConn)),
         Some(c) => policy
-            .may_use(c.encrypted, c.authenticated)
+            .may_use(
+                c.encrypted,
+                c.authenticated && !s.sh.agent_yes[conn as usize],
+            )
             .is_ok()
             .then_some(Ok(())),
     });

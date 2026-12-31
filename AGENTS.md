@@ -2205,14 +2205,39 @@ Current release state: **release gate open**. See
     `bt_ffi` ops up to OP_NOTE; tiers in `console_delegation_required_tier`:
     looking Advisory, connect / disconnect / read / notes / write /
     subscribe Full; tools `bt_*`, `wifi_scan|connect|disconnect`), never
-    the switch, pairing, its digits or forget.  Security review the same
+    the switch or forget.  Same day (owner: "agent will have access to
+    password for wifi and bluetooth"): it also pairs a device IT connected
+    and answers that pairing's digits (`bt pair|confirm|passkey`, Full,
+    `svc::pair_by_app` = staff under a policy, never with `--by`; nobody
+    compares digits it confirms, so such a pairing is saved as "paired
+    without a code" (`agent_yes`), and where the policy needs a code its
+    yes is refused and a person types `bt confirm`), and joins Wi-Fi with a password, which then
+    stands in the request (history), the plan step and the model that wrote
+    the plan; a line showing `wifi connect <name> <password>` is kept out
+    of the console log (`console_line::wifi_join_with_password`).  LOCAL
+    model only (owner, same day: "remote should not be allowed to access to
+    password"): while a remote model is in use the agent's password join
+    and `bt pair|confirm|passkey` are refused (console and FFI), and a chat
+    line that `console_predicates::wifi_line_with_password` recognises is
+    not sent (`handle_console_chat`).  Behind them the one gate for every
+    caller: `llm_remote::may_leave(parts)` refuses a prompt that holds, byte
+    for byte, a Wi-Fi password this device used since the restart or
+    restored at boot (`wifi_svc::password_in`, `wifi_saved::UsedPasswords`,
+    RAM, newest eight, a short one only as a whole word) - history, plan steps and scripts included.
+    Every UART output call masks the password of a `wifi connect` /
+    `wifi_connect` line (`console_line::mask_wifi_password` in
+    `Uart::write_line|write`: plan, step and hold lines, the log, captured
+    step output), `cli.rs step_kept` does it for the plan's records, and
+    neither the chat memory (`push_chat_turn`) nor `ai_memory` keeps text
+    with one.  Not covered: an encoded form, a JSON-form step, `wifi
+    enterprise` credentials, an app's own HTTPS call.  Security review the same
     day: the agent uses ONLY links it opened (`bt_svc::AGENT_LINKS`,
     `agent_may_use` in `usable` / `disconnect` / `take_note`: any other
     link is "no such connection"), a value it reads is withheld while a
     remote model is in use (`bt_cli::agent_value_withheld`; with a local
-    model the value IS step output and so in the console log), and it
-    never carries a Wi-Fi password: `wifi connect` and `_wlan.connect`
-    with one are refused for agent origin (open networks only).  A new
+    model the value IS step output and so in the console log); the review's
+    refusal of a Wi-Fi password for the agent was lifted by the owner the
+    same day.  A new
     Bluetooth entry point for the agent asks `agent_may_use`.  `wifi
     connect|disconnect` and `_wlan.connect|disconnect`: its join NEVER saved (QEMU-tested for
     Bluetooth, Wi-Fi refusal lists only; KV seed stale until re-baked); values and notifications go out with `write_echo` and are never

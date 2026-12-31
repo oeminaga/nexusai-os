@@ -212,8 +212,18 @@ pub use imp::{info, scan};
 /// The network typed last, until it is joined and saved.
 static PENDING: Mutex<Option<Network>> = Mutex::new(None);
 
+/// Passwords used since the restart (`wifi_saved::UsedPasswords`).
+static USED: Mutex<wifi_saved::UsedPasswords> = Mutex::new(wifi_saved::UsedPasswords::new());
+
+/// Does one of these texts hold a Wi-Fi password this device used since the
+/// restart?  Asked by `llm_remote::may_leave` before anything is sent.
+pub fn password_in(parts: &[&[u8]]) -> bool {
+    USED.lock().holds(parts)
+}
+
 /// Start a join that lasts until the next restart (a script's).
 pub fn connect(ssid: &[u8], pass: &[u8], wpa3_only: bool) -> Option<bool> {
+    USED.lock().note(pass);
     drop_pending();
     imp::connect(ssid, pass, wpa3_only)
 }
@@ -328,6 +338,7 @@ pub fn boot_restore() {
     }
     match load() {
         Some(n) => {
+            USED.lock().note(&n.pass);
             if imp::connect(&n.ssid, &n.pass, n.wpa3_only) == Some(true) {
                 super::console_log::status_note("nexusai: wifi: joining the saved network");
             }

@@ -2333,9 +2333,59 @@ pub fn runs_the_rest(name: &[u8], sub: &[u8]) -> bool {
     }
 }
 
+/// A sentence or command that joins Wi-Fi and holds the password (owner,
+/// 2026-12-30: the agent may use one with the LOCAL model; "remote should
+/// not be allowed to access to password").  A Wi-Fi word together with a
+/// password word, or `wifi connect <name> <password>` anywhere.  In doubt
+/// yes: the cost is typing the command oneself.
+pub fn wifi_line_with_password(line: &[u8]) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let words: alloc::vec::Vec<&[u8]> = lower
+        .split(|b| !b.is_ascii_alphanumeric() && *b != b'-' && *b != b'_')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |set: &[&[u8]]| words.iter().any(|w| set.contains(w));
+    let named = has(&[b"wifi", b"wi-fi", b"wlan", b"network", b"ssid", b"hotspot"])
+        && has(&[
+            b"password",
+            b"passphrase",
+            b"passcode",
+            b"passwd",
+            b"pw",
+            b"key",
+            b"psk",
+        ]);
+    let command = words.windows(2).enumerate().any(|(i, w)| {
+        (w[0] == b"wifi" && w[1] == b"connect" && words.len() > i + 3)
+            || (w[0] == b"wifi_connect" && words.len() > i + 2)
+    });
+    named || command
+}
+
 #[cfg(test)]
 mod remote_key_history_tests {
     use super::*;
+
+    #[test]
+    fn a_wifi_join_with_its_password_is_recognised() {
+        for yes in [
+            "join wifi guest with password hunter22",
+            "connect to the Wi-Fi LabNet, passphrase: hunter22",
+            "wifi connect LabNet hunter22",
+            "agent command wifi_connect LabNet hunter22",
+            "the network key is hunter22",
+        ] {
+            assert!(wifi_line_with_password(yes.as_bytes()), "{yes}");
+        }
+        for no in [
+            "connect to the wifi lab-net",
+            "wifi connect LabNet",
+            "is the wifi connected",
+            "what is my password policy",
+        ] {
+            assert!(!wifi_line_with_password(no.as_bytes()), "{no}");
+        }
+    }
 
     #[test]
     fn credentials_are_seen_in_every_form() {

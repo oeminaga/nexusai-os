@@ -153,7 +153,15 @@ def run(kernel, log, cpu_args):
         agent_conn = con.run(f"fault as-agent bt connect {PEER}", 120)
         agent_services = con.run("fault as-agent bt services 0", 120)
         agent_own_read = con.run("fault as-agent bt read 0 3", 120)
+        # It pairs the device it connected and answers the digits itself
+        # (owner decision 2026-12-30); never with a sign-in.
+        agent_by = con.run(f"fault as-agent bt pair 0 {BY}", SLOW)
+        agent_own_pair = con.run("fault as-agent bt pair 0", SLOW)
+        agent_paired = con.run("fault as-agent bt confirm 0 yes", 120)
+        agent_record = con.run("fault as-agent bt read 0 12", 120)
+        agent_bonds = con.run("bt bonds", 60)
         con.run("fault as-agent bt disconnect 0", 60)
+        agent_forget = con.run(f"bt forget {PEER} {BY}", SLOW)
         audit = con.run("log show event 200", 120)
         console_log = con.run("log show 400", 120)
 
@@ -219,6 +227,13 @@ def run(kernel, log, cpu_args):
     assert "bt: connected" in agent_conn, f"agent connect: {agent_conn[-600:]}"
     assert "180d heart rate" in agent_services, f"agent services on its own link: {agent_services[-600:]}"
     assert "bytes" in agent_own_read, f"agent read on its own link: {agent_own_read[-600:]}"
+    assert "never carries a sign-in" in agent_by, f"agent line with a sign-in: {agent_by[-400:]}"
+    assert re.search(r"must show \d{6}", agent_own_pair), f"agent pairing: {agent_own_pair[-600:]}"
+    # Nobody compared the digits: saved as paired without a code.
+    assert "paired WITHOUT a code" in agent_paired, f"agent pairing answer: {agent_paired[-600:]}"
+    assert "paired without a code" in agent_bonds and "identity proven" not in agent_bonds, f"bonds after the agent's pairing: {agent_bonds[-400:]}"
+    assert "300 bytes" in agent_record, f"agent read after its pairing: {agent_record[-600:]}"
+    assert "bt: pairing removed" in agent_forget, f"forget after the agent's pairing: {agent_forget[-400:]}"
     assert "never by an agent" in agent_pair, f"agent removed a pairing: {agent_pair[-400:]}"
     assert "already saved" in again_done, f"second pairing replaced the first: {again_done[-600:]}"
     assert "connection 0" not in closed, f"link kept after the refused pairing: {closed[-600:]}"

@@ -48,8 +48,9 @@ ATT and SMP, a GATT server.
   | --- | --- |
   | `bt status`, `devices`, `bonds` | anyone at a console, and the agent |
   | scan, connect, list, read, write, notifications | the operator at the local console; a device script with the `Bluetooth` capability while Bluetooth is on (console scripts hold it, a signed app needs the `bluetooth` grant); since 2026-12-30 the agent too, at the local console and in a script it wrote, but only on connections it opened itself (all but scan and the lists need autonomy `full` or a typed yes; a value is withheld from it while a remote model is in use); never a remote session |
-  | `bt on`, `bt off`, `bt pair`, `bt forget` | Admin sign-in at the local console; never the agent, never a script |
-  | `bt confirm`, `bt passkey`, and `bt pair` without a sign-in | a line a person types at the local console; never the agent, a command file or `watch` |
+  | `bt on`, `bt off`, `bt forget` | Admin sign-in at the local console; never the agent. An app with `bluetooth-manage` can do the same from Python |
+  | `bt pair` with a sign-in | Admin at the local console |
+  | `bt confirm`, `bt passkey`, and `bt pair` without a sign-in | a line a person types at the local console; never a command file or `watch`. Since 2026-12-30 also the agent, for a device it connected itself, with the rights of an app (under a signed policy: what staff may pair) and never with a sign-in. Nobody compares digits the agent confirms: such a pairing is saved as "paired without a code", and where a signed policy needs a code a person types `bt confirm`. Refused while a remote model is in use |
 
 - **A signed policy changes that table.** A management profile can list the
   site's sensors and set a level (`high`, `standard`, `basic`). Staff then pair
@@ -115,8 +116,8 @@ Start with [Use Bluetooth from Python](bluetooth-python.md): step by step, with 
 example apps. All functions: [module reference](../python_api/bluetooth.md). A script can scan, connect, read, write
 and receive notifications while Bluetooth is on. Since 2026-12-30 an app can also
 switch the radio, pair and forget a pairing (right `bluetooth-manage` for a signed
-app); the agent and a script it wrote can scan, connect, read and write, but never
-switch the radio, pair or forget a pairing, and under a signed policy
+app); the agent and a script it wrote can scan, connect, read, write and pair a
+device they connected, but never switch the radio or forget a pairing, and under a signed policy
 an app pairs only what staff may pair.
 
 ## Build features

@@ -486,10 +486,14 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
         _ => {}
     }
     // The agent finds devices, connects and talks to them (owner decision
-    // 2026-12-30; before it only read status / devices / bonds).  What the
-    // device TRUSTS stays with a person: the switch, pairing, its digits
-    // and forgetting.  Allowlist: a verb added later is refused.  A signed
-    // policy binds these lines like any other (`bt_svc`).
+    // 2026-12-30; before it only read status / devices / bonds).  Since the
+    // same day (owner: "agent will have access to password for wifi and
+    // bluetooth") it also pairs a device IT connected and answers that
+    // pairing's digits, at the level of an app (`pair_by_app`: staff under a
+    // signed policy, never the Admin, never with a sign-in).  Nobody
+    // compares the digits when the agent says yes.  The switch and
+    // forgetting stay with a person.  Allowlist: a verb added later is
+    // refused.  A signed policy binds these lines like any other (`bt_svc`).
     let agent_may = matches!(
         verb,
         "scan"
@@ -502,12 +506,34 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
             | "write"
             | "subscribe"
             | "notes"
+            | "pair"
+            | "confirm"
+            | "passkey"
     );
     if agent && !agent_may {
         uart.write_line(
-            "bt: denied: the switch and pairings are the operator's, never by an agent",
+            "bt: denied: the switch and forgetting a pairing are the operator's, never by an agent",
         );
         svc::audit_denied("bluetooth", "agent");
+        return;
+    }
+    // Pairing digits are a password: with the local model only (owner,
+    // 2026-12-30: "remote should not be allowed to access to password").
+    if agent
+        && matches!(verb, "pair" | "confirm" | "passkey")
+        && crate::kernel::llm_remote::is_configured()
+        && crate::kernel::llm_runtime::priority().allows_remote()
+    {
+        uart.write_line(
+            "bt: denied: a remote model is in use; the agent pairs with the local model only",
+        );
+        svc::audit_denied("bluetooth/bond", "agent-remote-model");
+        return;
+    }
+    // The agent never carries a sign-in.
+    if agent && by.is_some() {
+        uart.write_line("bt: denied: an agent's line never carries a sign-in");
+        svc::audit_denied("bluetooth", "agent-sign-in");
         return;
     }
     // Every verb below uses the radio or shows what a device sent: the
@@ -519,7 +545,7 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
         return;
     }
     let answers = matches!(verb, "confirm" | "passkey");
-    if !typed && (answers || (verb == "pair" && by.is_none())) {
+    if !typed && !agent && (answers || (verb == "pair" && by.is_none())) {
         uart.write_line("bt: denied: a person types this at the device's own console");
         svc::audit_denied("bluetooth/bond", "not-typed");
         return;
@@ -597,6 +623,10 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
             let Some(c) = conn() else {
                 return uart.write_line("bt: usage bt pair <c> --by <admin> <password> <code>");
             };
+            if agent {
+                uart.write_line("bt: pairing ...");
+                return pairing_result(uart, c, svc::pair_by_app(c));
+            }
             // Without a sign-in only a signed policy can allow it.
             let managed = !bt_policy::ask(|p| matches!(p, InForce::None));
             let id = if by.is_none() && managed {
@@ -615,6 +645,11 @@ pub fn handle(args: &[u8], uart: &mut Uart, local_console: bool, typed: bool) {
                 return uart
                     .write_line("bt: usage bt confirm <c> yes|no | bt passkey <c> <digits>");
             };
+            // The agent answers only a pairing an app or it started, never
+            // one a person started at the console.
+            if agent && !svc::pairing_is_apps(c) {
+                return uart.write_line("bt: no pairing is waiting for that answer");
+            }
             let r = match (verb, *arg) {
                 ("confirm", "yes") => svc::pair_answer(c, true, None),
                 ("confirm", "no") => svc::pair_answer(c, false, None),

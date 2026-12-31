@@ -117,6 +117,97 @@ pub fn contains_sensitive(bytes: &[u8]) -> bool {
         || contains_token(bytes, b"secret")
         || contains_token(bytes, b"token")
         || contains_token(bytes, b"private_key")
+        || wifi_join_with_password(bytes)
+}
+
+/// `wifi connect <name> <password>` standing anywhere in a line: since
+/// 2026-12-30 the agent joins with a password (owner decision), and its plan
+/// and step lines would carry it into the persisted console log.  A typed
+/// line of the operator never reached the tee (the echo path is not hooked).
+/// More than one word after the verb, flags apart, counts as a password; a
+/// line that only names a network stays.
+fn wifi_join_with_password(bytes: &[u8]) -> bool {
+    // The command and the planner tool of the same name (`wifi_connect`).
+    const VERB_LEN: usize = "wifi connect ".len();
+    let Some(at) = bytes.windows(VERB_LEN).position(|w| {
+        w.eq_ignore_ascii_case(b"wifi connect ") || w.eq_ignore_ascii_case(b"wifi_connect ")
+    }) else {
+        return false;
+    };
+    bytes[at + VERB_LEN..]
+        .split(|b| b.is_ascii_whitespace())
+        .filter(|t| !t.is_empty() && !t.starts_with(b"--"))
+        .count()
+        > 1
+}
+
+/// `wifi connect <name> <password>` in text that is about to be shown: the
+/// same text with `****` for the password, or `None` when there is nothing
+/// to hide.  Used by every UART output call, so a plan, a step line, a
+/// question before a hold and captured step output never show it (owner,
+/// 2026-12-30).  The command and the planner tool `wifi_connect`; a usage
+/// text (`<ssid> <password>`) stays.  The password runs to the line's end.
+pub fn mask_wifi_password(text: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+    const VERB_LEN: usize = "wifi connect ".len();
+    let mut out: Option<alloc::vec::Vec<u8>> = None;
+    let mut done = 0;
+    let mut from = 0;
+    while from + VERB_LEN <= text.len() {
+        let Some(off) = text[from..].windows(VERB_LEN).position(|w| {
+            w.eq_ignore_ascii_case(b"wifi connect ") || w.eq_ignore_ascii_case(b"wifi_connect ")
+        }) else {
+            break;
+        };
+        let mut at = from + off + VERB_LEN;
+        let end = text[at..]
+            .iter()
+            .position(|b| *b == b'\n' || *b == b'\r')
+            .map_or(text.len(), |n| at + n);
+        from = end;
+        // Flags, then the name.
+        let mut name = None;
+        while at < end {
+            while at < end && text[at] == b' ' {
+                at += 1;
+            }
+            let stop = text[at..end]
+                .iter()
+                .position(|b| *b == b' ')
+                .map_or(end, |n| at + n);
+            let tok = &text[at..stop];
+            at = stop;
+            if !tok.starts_with(b"--") {
+                name = Some(tok);
+                break;
+            }
+        }
+        // Only a whole `<...>`, `[...]` or `****` is a usage text's word.
+        let placeholder = |t: &[u8]| {
+            let t = t.split(|b| *b == b' ').next().unwrap_or(t);
+            let t = t.strip_suffix(b"`").unwrap_or(t);
+            let t = t.strip_suffix(b".").unwrap_or(t);
+            (t.starts_with(b"<") && t.ends_with(b">"))
+                || (t.starts_with(b"[") && t.ends_with(b"]"))
+                || t == b"****"
+        };
+        if !name.is_some_and(|n| !n.is_empty() && !placeholder(n)) {
+            continue;
+        }
+        while at < end && text[at] == b' ' {
+            at += 1;
+        }
+        if at >= end || placeholder(&text[at..end]) {
+            continue;
+        }
+        let o = out.get_or_insert_with(alloc::vec::Vec::new);
+        o.extend_from_slice(&text[done..at]);
+        o.extend_from_slice(b"****");
+        done = end;
+    }
+    out.map(|mut o| {
+        o.extend_from_slice(&text[done..]);
+        o
+    })
 }
 
 /// Where the last `max` lines of `bytes` start.  A last line without its
