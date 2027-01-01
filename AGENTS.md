@@ -92,7 +92,8 @@ Current release state: **release gate open**. See
     rules in `mem_pools.rs` (`heap_end_for_page_pool`, `pages_to_give`).
     `make flash PAGE_POOL_MB=<256..1024>` bakes the pool's size on RK3588
     (`NEXUSAI_PAGE_POOL_MB`, heap held to `RK3588_HEAP_CEILING`).  Feature
-    `page-pool-resize` (default-off, `make flash PAGE_RESIZE=1`): page frames
+    `page-pool-resize` (off in Cargo; in the board images by default since
+    the same evening, owner, `make flash PAGE_RESIZE=0` opts out): page frames
     are taken from the TOP of the pool (`FrameAllocator::init_range`), so the
     untouched part lies next to the heap and `mem pages <MiB>`
     (`resource::resize_page_pool`: `give_low`, then `memory::set_heap_end` and

@@ -349,9 +349,10 @@ fault-halt-debug = []
 lab-no-mfa = []
 # Page pool resize while running (2026-12-31): the page-frame pool fills from
 # the top, so its untouched part lies next to the heap and `mem pages <MiB>`
-# can hand it over (`resource::resize_page_pool`).  Default-off: it changes
-# where every page frame lies and has no board run behind it.
-# `make flash PAGE_RESIZE=1` adds it; `make test-page-pool` is the QEMU check.
+# can hand it over (`resource::resize_page_pool`).  Off here: it changes
+# where every page frame lies and has no board run behind it.  The board
+# images add it by default since the same day (owner; Makefile `PAGE_RESIZE`,
+# `make flash PAGE_RESIZE=0` leaves it out); `make test-page-pool` is the QEMU check.
 page-pool-resize = []
 # Run with only the primary CPU (single core, no PSCI cpu_on for secondaries).
 # QEMU/HVF gates only (2026-11-29): combined with soc-rk3588 it is a compile

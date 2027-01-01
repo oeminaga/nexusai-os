@@ -8025,7 +8025,10 @@ LAB_NO_MFA_FEATURE := $(if $(filter 1,$(LAB_NO_MFA)),$(if $(findstring lab-no-mf
 PAGE_POOL_MB ?=
 NEXUSAI_PAGE_POOL_MB ?= $(PAGE_POOL_MB)
 export NEXUSAI_PAGE_POOL_MB
-PAGE_RESIZE ?= 0
+# Default 1 since 2026-12-31 (owner: "set PAGE_RESIZE default"), so the agent's
+# memory watch has its first step on a flashed board; `PAGE_RESIZE=0` keeps
+# the old bottom-up page pool.  No board run behind it yet.
+PAGE_RESIZE ?= 1
 export PAGE_RESIZE
 PAGE_RESIZE_FEATURE := $(if $(filter 1,$(PAGE_RESIZE)),$(comma)page-pool-resize,)
 # Hospital look-ups on a board card (2026-12-24): `make flash MEDICAL_REMOTE=1`
