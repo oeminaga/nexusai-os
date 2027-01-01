@@ -538,6 +538,8 @@ mod kernel_py_signature;
 
 #[path = "../src/kernel/mem_advice.rs"]
 mod kernel_mem_advice;
+#[path = "../src/kernel/mem_guard.rs"]
+mod kernel_mem_guard;
 #[allow(dead_code)]
 #[path = "../src/kernel/mem_pools.rs"]
 mod kernel_mem_pools;
@@ -94659,5 +94661,141 @@ mod page_pool_boundary_tests {
                 assert!(untouched <= PAGE_POOL_RESERVE + MIB || total == 256 * MIB);
             }
         }
+    }
+}
+
+// The agent's background watch on memory (2026-12-31).
+#[cfg(test)]
+mod mem_guard_tests {
+    use super::kernel_mem_guard::{Decision, Guard, May, Reading, Step, COOLDOWN_SECS, HOLD_SECS};
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn short_heap() -> Reading {
+        Reading {
+            heap_total: 2880 * MIB,
+            heap_free: 200 * MIB,
+            model_total: 16384 * MIB,
+            model_free: 12000 * MIB,
+            pages_can_shrink_to: Some(256 * MIB),
+            planner_loaded: true,
+            coder_loaded: true,
+            model_busy: false,
+        }
+    }
+
+    #[test]
+    fn the_normal_loaded_board_is_not_short() {
+        // 5 Plus 2026-12-31: 649 of 2880 MiB free with the 1.5B model loaded.
+        let mut r = short_heap();
+        r.heap_free = 649 * MIB;
+        let mut g = Guard::new();
+        for t in 0..100 {
+            assert_eq!(g.step(&r, May::Full, t), None);
+        }
+        assert_eq!((g.shortages, g.steps), (0, 0));
+    }
+
+    #[test]
+    fn a_shortage_that_passes_within_the_hold_time_costs_nothing() {
+        let mut g = Guard::new();
+        let r = short_heap();
+        for t in 0..HOLD_SECS {
+            assert_eq!(g.step(&r, May::Full, t), None);
+        }
+        let mut ok = r;
+        ok.heap_free = 900 * MIB;
+        assert_eq!(g.step(&ok, May::Full, HOLD_SECS), None);
+        assert!(!g.short_now());
+        // A new shortage waits its own hold time again.
+        assert_eq!(g.step(&r, May::Full, HOLD_SECS + 1), None);
+        assert_eq!(g.step(&r, May::Full, 2 * HOLD_SECS), None);
+        assert_eq!((g.shortages, g.steps), (2, 0));
+    }
+
+    #[test]
+    fn pages_first_then_the_planner_one_step_per_cooldown_never_the_coder_for_the_low_heap() {
+        let mut g = Guard::new();
+        let mut r = short_heap();
+        assert_eq!(g.step(&r, May::Full, 0), None);
+        assert_eq!(
+            g.step(&r, May::Full, HOLD_SECS),
+            Some(Decision::Do(Step::ShrinkPages(256 * MIB)))
+        );
+        // Carried out: the pool cannot shrink further; still short.
+        r.pages_can_shrink_to = None;
+        assert_eq!(g.step(&r, May::Full, HOLD_SECS + 1), None, "cooldown");
+        let t = HOLD_SECS + COOLDOWN_SECS;
+        assert_eq!(
+            g.step(&r, May::Full, t),
+            Some(Decision::Do(Step::UnloadPlanner))
+        );
+        r.planner_loaded = false;
+        // The coder holds nothing below 4 GiB on this board: nothing is left.
+        let t = t + COOLDOWN_SECS;
+        assert_eq!(g.step(&r, May::Full, t), Some(Decision::NothingLeft));
+        assert_eq!(g.step(&r, May::Full, t + 100), None, "said once");
+        assert_eq!(g.steps, 2);
+    }
+
+    #[test]
+    fn a_model_in_use_is_never_unloaded_but_pages_still_move() {
+        let mut g = Guard::new();
+        let mut r = short_heap();
+        r.model_busy = true;
+        g.step(&r, May::Staged, 0);
+        assert_eq!(
+            g.step(&r, May::Staged, HOLD_SECS),
+            Some(Decision::Do(Step::ShrinkPages(256 * MIB)))
+        );
+        r.pages_can_shrink_to = None;
+        let t = HOLD_SECS + COOLDOWN_SECS;
+        for dt in 0..50 {
+            assert_eq!(g.step(&r, May::Staged, t + dt), None, "waits, says nothing");
+        }
+        r.model_busy = false;
+        assert_eq!(
+            g.step(&r, May::Staged, t + 50),
+            Some(Decision::Do(Step::UnloadPlanner))
+        );
+    }
+
+    #[test]
+    fn a_short_model_heap_takes_the_coder_only_at_full_autonomy() {
+        let mut r = short_heap();
+        r.heap_free = 900 * MIB;
+        r.model_free = 500 * MIB;
+        let mut g = Guard::new();
+        g.step(&r, May::Full, 0);
+        assert_eq!(
+            g.step(&r, May::Full, HOLD_SECS),
+            Some(Decision::Do(Step::UnloadCoder))
+        );
+        let mut g = Guard::new();
+        g.step(&r, May::Staged, 0);
+        assert_eq!(
+            g.step(&r, May::Staged, HOLD_SECS),
+            Some(Decision::Do(Step::UnloadPlanner))
+        );
+    }
+
+    #[test]
+    fn advisory_says_once_what_would_help_and_off_says_nothing() {
+        let r = short_heap();
+        let mut g = Guard::new();
+        g.step(&r, May::Advise, 0);
+        assert_eq!(
+            g.step(&r, May::Advise, HOLD_SECS),
+            Some(Decision::Advise(Step::ShrinkPages(256 * MIB)))
+        );
+        for t in HOLD_SECS + 1..HOLD_SECS + 200 {
+            assert_eq!(g.step(&r, May::Advise, t), None);
+        }
+        assert_eq!(g.steps, 0);
+        let mut g = Guard::new();
+        for t in 0..200 {
+            assert_eq!(g.step(&r, May::Off, t), None);
+        }
+        assert_eq!((g.shortages, g.steps), (1, 0));
     }
 }

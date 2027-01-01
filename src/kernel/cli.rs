@@ -6829,6 +6829,34 @@ fn cli_mem_pages(arg: &[u8], uart: &mut drivers::uart::Uart) {
     }
 }
 
+/// `mem guard` (2026-12-31): what the agent's background watch on memory
+/// (`kernel::mem_guard`) sees and did.  Reads only.
+fn cli_mem_guard(uart: &mut drivers::uart::Uart) {
+    use kernel::mem_guard::{COOLDOWN_SECS, HEAP_SHORT_DIV, HOLD_SECS, MODEL_SHORT_DIV};
+    #[cfg(feature = "agent-control")]
+    let (short, shortages, steps, last) = kernel::agent_control::memory_guard_status();
+    #[cfg(not(feature = "agent-control"))]
+    let (short, shortages, steps, last) = (false, 0u32, 0u32, "no agent in this build");
+    write_bytes(uart, b"mem: guard ");
+    write_bytes(uart, if short { b"SHORT" } else { b"ok" });
+    write_bytes(uart, b" shortages=");
+    write_u64(uart, u64::from(shortages));
+    write_bytes(uart, b" steps=");
+    write_u64(uart, u64::from(steps));
+    write_bytes(uart, b" last=");
+    uart.write_line(if last.is_empty() { "none" } else { last });
+    write_bytes(uart, b"mem: guard acts when the heap is under 1/");
+    write_u64(uart, HEAP_SHORT_DIV);
+    write_bytes(uart, b" free or the model heap under 1/");
+    write_u64(uart, MODEL_SHORT_DIV);
+    write_bytes(uart, b" for ");
+    write_u64(uart, HOLD_SECS);
+    write_bytes(uart, b" s, one step every ");
+    write_u64(uart, COOLDOWN_SECS);
+    uart.write_line(" s: pages to the heap, then coder, then planner; never the primary model");
+    uart.write_line("mem: guard follows 'agent autonomy': off = nothing, advisory = says it, staged/full = does it");
+}
+
 /// `mem advise` (2026-12-31): the pools of `mem` as findings and the existing
 /// commands that give memory back (`kernel::mem_advice`).  Reads only.
 fn cli_mem_advise(uart: &mut drivers::uart::Uart) {
@@ -76158,6 +76186,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             cli_mem_advise(uart);
         } else if sub == b"pages" {
             cli_mem_pages(trim_spaces(rest), uart);
+        } else if sub == b"guard" {
+            cli_mem_guard(uart);
         } else {
             cli_mem(uart);
         }

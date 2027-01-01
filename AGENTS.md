@@ -102,6 +102,19 @@ Current release state: **release gate open**. See
     Staged for the agent (tool `mem_pages`), audited `mem/pages`; `mem advise`
     offers it first for a tight heap.  What a smaller pool does to a 4K
     camera or a second screen is unmeasured.  `make test-page-pool`.
+    Background watch (same day, owner: "if the OS is close to mem outrun the
+    agent should step in ... in the background"; host + QEMU tested,
+    BOARD-UNTESTED): pure leaf `mem_guard.rs`, glue
+    `agent_control::act_on_memory_shortage` in BOTH agent ticks, no model.
+    Short = heap under a tenth free (a quarter is normal with NPU weights) or
+    model heap under a sixteenth, for 10 s; then one step every 30 s: page
+    pool to its smallest size, coder (Full autonomy, and only where it
+    helps), planner.  NEVER the primary model, an app or a camera; no unload
+    while a model is in use; advisory autonomy = one note, off = nothing.
+    Under a nested pump (script, inference) the engine is not even ASKED
+    (it panics there): only the page step runs.  `mem guard` shows it;
+    rows `agent-mem` + `mem/pages`.  `make test-mem-guard` (held heap; no
+    model in the guest, so unloads are host-tested rules only).
     `rtos.rs` (pure fixed-capacity priority/round-robin policy: bounded queues,
     notifications, recursive priority-inheritance mutexes, semaphores and
     notification timers) + `rtos_service.rs` (IRQ-safe tables and syscalls
@@ -2882,6 +2895,8 @@ or link for a host target**, so testing is split into three layers:
    make test-page-pool           # `mem pages` on a page-pool-resize build: sizes, refusals, the agent
                                  # under advisory and staged autonomy, a resize to the heap, Python
                                  # afterwards; not in test-qemu-ci
+   make test-mem-guard           # the agent's background watch on memory: healthy = nothing, advisory says
+                                 # it, staged hands pages to a short heap while a script runs; not in test-qemu-ci
    make test-agent-route         # agentic seed + registry at boot, agent route,
                                  # live tool add, planner template rejection
    make agent-eval              # Mac, real model: `agent loop bench` under QEMU/HVF, plan-direct

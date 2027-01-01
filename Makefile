@@ -6624,6 +6624,17 @@ test-page-pool: ## QEMU: `mem pages` on a page-pool-resize build: sizes, refusal
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py page_pool --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/page-pool-serial.log
 
+.PHONY: test-mem-guard
+test-mem-guard: ## QEMU: the agent's background watch on memory: healthy = nothing, advisory says it, staged hands pages to a short heap while a script runs; not in test-qemu-ci
+	# 2026-12-31.  Scenario: tools/qemu_harness/scenarios/mem_guard.py.
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,page-pool-resize,fault-injection >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py mem_guard --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/mem-guard-serial.log
+
 .PHONY: test-agent-world
 test-agent-world: ## QEMU: agent world model: vocabulary from the seed, live snapshot, plan check, enforce switch
 	# 2026-12-02 (plan docs/superpowers/plans/2026-12-01-agent-world-model.md

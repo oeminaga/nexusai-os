@@ -2673,6 +2673,148 @@ fn act_on_ssh_guessing(now_ticks: u64) -> bool {
     }
 }
 
+/// The memory watch's state; `mem guard` reads it.
+static MEM_GUARD: spin::Mutex<super::mem_guard::Guard> =
+    spin::Mutex::new(super::mem_guard::Guard::new());
+/// Label of the last thing the watch did or said; empty = nothing yet.
+static MEM_GUARD_LAST: spin::Mutex<&'static str> = spin::Mutex::new("");
+
+fn memory_reading() -> super::mem_guard::Reading {
+    use super::{allocator, llm_engine, resource};
+    // The counters only: `resource::heap_pool` also walks the free list for
+    // the largest block, which this once-a-second look does not need.
+    let pool = |hs: allocator::HeapStats| {
+        let total = hs.heap_end.saturating_sub(hs.heap_start) as u64;
+        let used = hs.bytes_allocated.saturating_sub(hs.bytes_freed);
+        (total, total.saturating_sub(used))
+    };
+    let (heap_total, heap_free) = pool(allocator::heap_stats());
+    let (model_total, model_free) = pool(allocator::model_heap_stats());
+    let (frames, _) = resource::frame_pool();
+    let nested = super::svc::nested_pump_active();
+    super::mem_guard::Reading {
+        heap_total,
+        heap_free,
+        model_total,
+        model_free,
+        pages_can_shrink_to: resource::smallest_page_pool().filter(|&min| min < frames.total),
+        // Under a script, an inference or a client wait (a nested pump) the
+        // engine may not be touched, not even to ask (QEMU 2026-12-31: the
+        // question panicked under a Python script).  Then the models count
+        // as loaded and in use: the rule waits for the idle console and says
+        // nothing meanwhile; the page pool still moves.
+        planner_loaded: nested || llm_engine::planner_model_loaded(),
+        coder_loaded: nested || llm_engine::coder_model_loaded(),
+        // Not `model_work_in_flight`: that is true inside this very tick.
+        model_busy: nested
+            || llm_engine::inference_in_flight()
+            || matches!(background_job_state(), BackgroundJobState::Running)
+            || super::python::interpreter_busy(),
+    }
+}
+
+/// Memory close to running out (2026-12-31, owner: "if the OS is close to mem
+/// outrun the agent should step in ... in the background"): one step of
+/// `mem_guard` per call, in both ticks like the SSH block, without a model.
+/// The steps are the console's own (`mem pages`, `llm planner unload`, `llm
+/// coder unload`) under the same autonomy tiers; the primary model, apps and
+/// cameras are never touched.  QEMU-tested with a held heap, board-untested.
+fn act_on_memory_shortage(now_ticks: u64) -> bool {
+    use super::mem_guard::{Decision, May, Step};
+    const MIB: u64 = 1024 * 1024;
+    let may = match AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire)) {
+        AutonomyMode::Off => May::Off,
+        AutonomyMode::Advisory => May::Advise,
+        AutonomyMode::Staged => May::Staged,
+        AutonomyMode::Full => May::Full,
+    };
+    let now_sec = now_ticks / crate::arch::aarch64::counter_frequency_hz().max(1);
+    let reading = memory_reading();
+    // The lock is dropped before anything is unloaded or written.
+    let decision = MEM_GUARD.lock().step(&reading, may, now_sec);
+    let Some(decision) = decision else {
+        return false;
+    };
+    let note = |label: &'static str, text: &str| {
+        *MEM_GUARD_LAST.lock() = label;
+        logging::log_system(now_ticks, "agent-mem", logging::LogOutcome::Info, label);
+        crate::kernel::console_log::status_note(text);
+    };
+    match decision {
+        Decision::NothingLeft => {
+            note(
+                "nothing-left",
+                "agent: memory is short and nothing is left that the agent may give back (see 'mem advise')",
+            );
+            let _ = append_journal_entry(now_ticks, "agent-mem", "observed", "nothing-left");
+            false
+        }
+        Decision::Advise(step) => {
+            note(
+                step.label(),
+                match step {
+                    Step::ShrinkPages(_) => {
+                        "agent: memory is short; advisory autonomy: 'mem pages <MiB>' would give the heap more (see 'mem advise')"
+                    }
+                    Step::UnloadCoder => {
+                        "agent: memory is short; advisory autonomy: 'llm coder unload' would help (see 'mem advise')"
+                    }
+                    Step::UnloadPlanner => {
+                        "agent: memory is short; advisory autonomy: 'llm planner unload' would help (see 'mem advise')"
+                    }
+                },
+            );
+            let _ = append_journal_entry(now_ticks, "agent-mem", "advised", step.label());
+            false
+        }
+        Decision::Do(step) => {
+            let ok = match step {
+                Step::ShrinkPages(to) => match super::resource::resize_page_pool(to) {
+                    Ok(_) => {
+                        audit::audit_log(
+                            0,
+                            audit::AuditAction::ConfigChange,
+                            "mem/pages",
+                            audit::AuditResult::Success,
+                            (to / MIB) as u32,
+                        );
+                        true
+                    }
+                    Err(_) => false,
+                },
+                Step::UnloadCoder => super::llm_engine::unload_coder_model(),
+                Step::UnloadPlanner => {
+                    super::llm_engine::unload_planner_model();
+                    !super::llm_engine::planner_model_loaded()
+                }
+            };
+            note(
+                step.label(),
+                match (step, ok) {
+                    (Step::ShrinkPages(_), true) => {
+                        "agent: memory was short: page pool made smaller, the heap has the rest until the next start"
+                    }
+                    (Step::UnloadCoder, true) => {
+                        "agent: memory was short: coder model unloaded ('llm coder open' loads it again)"
+                    }
+                    (Step::UnloadPlanner, true) => {
+                        "agent: memory was short: planner model unloaded ('llm planner open' loads it again)"
+                    }
+                    (_, false) => "agent: memory is short: a step to give memory back did not work (see 'mem advise')",
+                },
+            );
+            record_policy_action(now_ticks, "agent-mem", ok, step.label());
+            ok
+        }
+    }
+}
+
+/// `mem guard`: (short now, shortages seen, steps done, last label).
+pub fn memory_guard_status() -> (bool, u32, u32, &'static str) {
+    let g = MEM_GUARD.lock();
+    (g.short_now(), g.shortages, g.steps, *MEM_GUARD_LAST.lock())
+}
+
 /// Works with the firewall switched off too, and leaves it off.
 fn enforce_ssh_block(now_ticks: u64, whom: Guessing) -> bool {
     let port = super::sshd::configured_port();
@@ -3346,6 +3488,7 @@ pub fn tick(now_ticks: u64) {
     if act_on_ssh_guessing(now_ticks) {
         auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
     }
+    let _ = act_on_memory_shortage(now_ticks);
 
     if user_recently_active(now_ticks) {
         return;
@@ -3528,6 +3671,9 @@ pub fn tick_pressure_only(now_ticks: u64) {
     let mut planner_recent_count = 0usize;
     let _ = ingest_recent_events(&mut planner_recent, &mut planner_recent_count);
     if act_on_ssh_guessing(now_ticks) {
+        PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
+    }
+    if act_on_memory_shortage(now_ticks) {
         PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
     }
 }
