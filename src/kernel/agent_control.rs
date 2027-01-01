@@ -2719,9 +2719,22 @@ fn memory_reading() -> super::mem_guard::Reading {
 /// The steps are the console's own (`mem pages`, `llm planner unload`, `llm
 /// coder unload`) under the same autonomy tiers; the primary model, apps and
 /// cameras are never touched.  QEMU-tested with a held heap, board-untested.
-fn act_on_memory_shortage(now_ticks: u64) -> bool {
+///
+/// During an inference (`memory_watch_tick`, 2026-12-31 evening, owner: "make
+/// the memory watch run during inference too") files may not be written
+/// (EFS2 has no lock and the callback can sit inside a file read), so there
+/// `report` is false: the page step is done and audited in the ring, and
+/// its log, note and journal rows wait in `MEM_GUARD_OWED` for the next
+/// tick outside an inference.
+fn act_on_memory_shortage(now_ticks: u64, report: bool) -> bool {
     use super::mem_guard::{Decision, May, Step};
     const MIB: u64 = 1024 * 1024;
+    if report {
+        let owed = MEM_GUARD_OWED.lock().take();
+        if let Some((decision, ok)) = owed {
+            report_memory_step(now_ticks, decision, ok);
+        }
+    }
     let may = match AutonomyMode::from_raw(AUTONOMY_MODE.load(Ordering::Acquire)) {
         AutonomyMode::Off => May::Off,
         AutonomyMode::Advisory => May::Advise,
@@ -2735,8 +2748,51 @@ fn act_on_memory_shortage(now_ticks: u64) -> bool {
     let Some(decision) = decision else {
         return false;
     };
+    let ok = match decision {
+        Decision::NothingLeft | Decision::Advise(_) => false,
+        Decision::Do(step) => match step {
+            Step::ShrinkPages(to) => match super::resource::resize_page_pool(to) {
+                Ok(_) => {
+                    audit::audit_log(
+                        0,
+                        audit::AuditAction::ConfigChange,
+                        "mem/pages",
+                        audit::AuditResult::Success,
+                        (to / MIB) as u32,
+                    );
+                    true
+                }
+                Err(_) => false,
+            },
+            Step::UnloadCoder => super::llm_engine::unload_coder_model(),
+            Step::UnloadPlanner => {
+                super::llm_engine::unload_planner_model();
+                !super::llm_engine::planner_model_loaded()
+            }
+        },
+    };
+    *MEM_GUARD_LAST.lock() = match decision {
+        Decision::NothingLeft => "nothing-left",
+        Decision::Advise(step) | Decision::Do(step) => step.label(),
+    };
+    if report {
+        report_memory_step(now_ticks, decision, ok);
+    } else {
+        *MEM_GUARD_OWED.lock() = Some((decision, ok));
+    }
+    ok
+}
+
+/// What `act_on_memory_shortage` decided and did, still to be told: one slot,
+/// because an inference holds at most the one page step.
+static MEM_GUARD_OWED: spin::Mutex<Option<(super::mem_guard::Decision, bool)>> =
+    spin::Mutex::new(None);
+
+/// Log, console note, journal and policy row of one memory decision.  Writes
+/// files: only from a tick where that is legal.
+fn report_memory_step(now_ticks: u64, decision: super::mem_guard::Decision, ok: bool) {
+    use super::mem_guard::{Decision, Step};
     let note = |label: &'static str, text: &str| {
-        *MEM_GUARD_LAST.lock() = label;
         logging::log_system(now_ticks, "agent-mem", logging::LogOutcome::Info, label);
         crate::kernel::console_log::status_note(text);
     };
@@ -2747,7 +2803,6 @@ fn act_on_memory_shortage(now_ticks: u64) -> bool {
                 "agent: memory is short and nothing is left that the agent may give back (see 'mem advise')",
             );
             let _ = append_journal_entry(now_ticks, "agent-mem", "observed", "nothing-left");
-            false
         }
         Decision::Advise(step) => {
             note(
@@ -2765,29 +2820,8 @@ fn act_on_memory_shortage(now_ticks: u64) -> bool {
                 },
             );
             let _ = append_journal_entry(now_ticks, "agent-mem", "advised", step.label());
-            false
         }
         Decision::Do(step) => {
-            let ok = match step {
-                Step::ShrinkPages(to) => match super::resource::resize_page_pool(to) {
-                    Ok(_) => {
-                        audit::audit_log(
-                            0,
-                            audit::AuditAction::ConfigChange,
-                            "mem/pages",
-                            audit::AuditResult::Success,
-                            (to / MIB) as u32,
-                        );
-                        true
-                    }
-                    Err(_) => false,
-                },
-                Step::UnloadCoder => super::llm_engine::unload_coder_model(),
-                Step::UnloadPlanner => {
-                    super::llm_engine::unload_planner_model();
-                    !super::llm_engine::planner_model_loaded()
-                }
-            };
             note(
                 step.label(),
                 match (step, ok) {
@@ -2804,9 +2838,33 @@ fn act_on_memory_shortage(now_ticks: u64) -> bool {
                 },
             );
             record_policy_action(now_ticks, "agent-mem", ok, step.label());
-            ok
         }
     }
+}
+
+/// The memory watch alone, for the pump's inference callback (`svc_policy`
+/// `mem_watch`): once a second, no event ingest (the recent-event ring is
+/// not this caller's), no file write.  Under that nested pump the rule sees
+/// the models as in use, so only the page step can happen.
+pub fn memory_watch_tick(now_ticks: u64) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !FEATURE_AVAILABLE
+        || !INITIALIZED.load(Ordering::Acquire)
+        || !ENABLED.load(Ordering::Acquire)
+    {
+        return;
+    }
+    let hz = crate::arch::aarch64::counter_frequency_hz().max(1);
+    let last = LAST.load(Ordering::Acquire);
+    if last != 0 && now_ticks.wrapping_sub(last) < hz {
+        return;
+    }
+    // Not when the agent's own tick started this inference.
+    let Some(_running) = TickRunningGuard::try_take() else {
+        return;
+    };
+    LAST.store(now_ticks, Ordering::Release);
+    let _ = act_on_memory_shortage(now_ticks, false);
 }
 
 /// `mem guard`: (short now, shortages seen, steps done, last label).
@@ -3488,7 +3546,7 @@ pub fn tick(now_ticks: u64) {
     if act_on_ssh_guessing(now_ticks) {
         auth_pressure = AUTH_PRESSURE.load(Ordering::Acquire);
     }
-    let _ = act_on_memory_shortage(now_ticks);
+    let _ = act_on_memory_shortage(now_ticks, true);
 
     if user_recently_active(now_ticks) {
         return;
@@ -3673,7 +3731,7 @@ pub fn tick_pressure_only(now_ticks: u64) {
     if act_on_ssh_guessing(now_ticks) {
         PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
     }
-    if act_on_memory_shortage(now_ticks) {
+    if act_on_memory_shortage(now_ticks, true) {
         PRESSURE_ONLY_ACTIONS.fetch_add(1, Ordering::AcqRel);
     }
 }

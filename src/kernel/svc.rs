@@ -360,6 +360,11 @@ fn run_listener_pass(plan: &svc_policy::PumpPlan, _pass_start: u64) {
             crate::kernel::agent_control::tick_pressure_only(now());
         }
     }
+    if plan.mem_watch {
+        if let Some(_g) = StepGuard::try_take(&AGENT_STEP) {
+            crate::kernel::agent_control::memory_watch_tick(now());
+        }
+    }
     if plan.listeners {
         // Safety: single-threaded cooperative kernel — this static is only mutated from the svc pump / script-hook paths on the primary core.
         unsafe {

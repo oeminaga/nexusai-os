@@ -91,6 +91,9 @@ pub struct PumpPlan {
     pub camstream: bool,
     /// `agent_control::tick_pressure_only` (auth-pressure → SSH lockdown).
     pub agent_pressure: bool,
+    /// `agent_control::memory_watch_tick`: the memory watch alone, where the
+    /// whole pressure tick may not run (2026-12-31).
+    pub mem_watch: bool,
     /// Listener passes at most once per `svc` nested period.
     pub rate_limited: bool,
 }
@@ -105,6 +108,7 @@ impl PumpPlan {
         dhcp_renew_only: false,
         camstream: false,
         agent_pressure: false,
+        mem_watch: false,
         rate_limited: false,
     };
 
@@ -122,6 +126,7 @@ const MAIN_PLAN: PumpPlan = PumpPlan {
     dhcp_renew_only: false,
     camstream: true,
     agent_pressure: false,
+    mem_watch: false,
     rate_limited: false,
 };
 
@@ -134,6 +139,7 @@ const FOREGROUND_PLAN: PumpPlan = PumpPlan {
     dhcp_renew_only: true,
     camstream: false,
     agent_pressure: true,
+    mem_watch: false,
     rate_limited: true,
 };
 
@@ -146,6 +152,7 @@ const CLIENT_WAIT_PLAN: PumpPlan = PumpPlan {
     dhcp_renew_only: false,
     camstream: false,
     agent_pressure: false,
+    mem_watch: false,
     rate_limited: true,
 };
 
@@ -172,8 +179,11 @@ pub fn plan_for(origin: PumpOrigin, foreground_busy: bool, nested_enabled: bool)
         // The per-layer callback runs inside ENGINE.with_mut and possibly on
         // an operator console command while the core-3 agent worker is live:
         // the agent tick shares the log recent-event ring with that worker.
+        // The memory watch alone does run there: it reads counters, moves
+        // the heap / page-pool boundary and writes no file (2026-12-31).
         PumpOrigin::InferenceCallback => PumpPlan {
             agent_pressure: false,
+            mem_watch: true,
             ..FOREGROUND_PLAN
         },
         // PythonVmHook, GuiEventLoop, and a MainLoop call that finds the

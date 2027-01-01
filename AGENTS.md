@@ -116,6 +116,12 @@ Current release state: **release gate open**. See
     (it panics there): only the page step runs.  `mem guard` shows it;
     rows `agent-mem` + `mem/pages`.  `make test-mem-guard` (held heap; no
     model in the guest, so unloads are host-tested rules only).
+    During an inference too (same evening, owner; the plan flag is
+    host-tested, the run itself is UNTESTED - no QEMU guest has a model):
+    `svc_policy` `mem_watch` on the inference callback ->
+    `agent_control::memory_watch_tick`, the watch alone, no event ingest and
+    NO file write (its log, note and journal rows wait in `MEM_GUARD_OWED`
+    for the next tick outside the inference).  Only the page step there.
     `rtos.rs` (pure fixed-capacity priority/round-robin policy: bounded queues,
     notifications, recursive priority-inheritance mutexes, semaphores and
     notification timers) + `rtos_service.rs` (IRQ-safe tables and syscalls

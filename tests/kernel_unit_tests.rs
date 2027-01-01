@@ -71232,6 +71232,11 @@ mod svc_policy_tests {
     #[test]
     fn inference_callback_never_touches_agent_state() {
         assert!(!plan_for(InferenceCallback, false, true).agent_pressure);
+        // The memory watch alone runs during an inference, and only there.
+        assert!(plan_for(InferenceCallback, false, true).mem_watch);
+        assert!(!plan_for(InferenceCallback, false, false).mem_watch);
+        assert!(!plan_for(PythonVmHook, true, true).mem_watch);
+        assert!(!plan_for(MainLoop, false, true).mem_watch);
         assert!(plan_for(PythonVmHook, true, true).agent_pressure);
         assert!(plan_for(GuiEventLoop, true, true).agent_pressure);
     }
