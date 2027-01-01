@@ -1,0 +1,24 @@
+{
+  "name": "mem_pages",
+  "description": "Move unused pages to the heap: page pool size in MiB.",
+  "parameters": {
+    "arg": {
+      "type": "string",
+      "required": true
+    }
+  },
+  "cli_template": "mem pages {arg}",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "shrink the page pool to 256",
+    "give unused pages to the heap",
+    "resize the page pool"
+  ],
+  "tags": [
+    "system",
+    "ram"
+  ],
+  "aliases": [],
+  "effects": []
+}

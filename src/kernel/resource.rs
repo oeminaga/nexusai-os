@@ -55,7 +55,11 @@ pub fn frame_pool() -> (Pool, u8) {
     let total = s.region_end.saturating_sub(s.region_start) as u64;
     // The bump tail is the only guaranteed-contiguous span; recycled
     // free-list frames count toward `free` but not `largest`.
-    let largest = s.region_end.saturating_sub(s.bump_ptr) as u64;
+    let largest = if PAGE_FRAMES.is_top_down() {
+        s.bump_ptr.saturating_sub(s.region_start) as u64
+    } else {
+        s.region_end.saturating_sub(s.bump_ptr) as u64
+    };
     let pool = Pool {
         total,
         free: largest + (s.free_list_len as u64) * page,
@@ -337,4 +341,41 @@ pub fn log_cpu_denied(label: &str, d: &CpuDenied) {
     uart.write("% >= ".as_bytes());
     uart.write_dec(d.threshold_pct);
     uart.write_line("%)");
+}
+
+/// Make the page pool `want` bytes large by handing its untouched part to the
+/// heap (`mem pages <MiB>`, 2026-12-31; rules in `mem_pools::pages_to_give`).
+/// Returns the bytes moved.  The pool gives first and the heap takes after,
+/// so no address is ever in both.
+pub fn resize_page_pool(want: u64) -> Result<u64, crate::kernel::mem_pools::ResizeRefused> {
+    use crate::kernel::mem_pools::{pages_to_give, ResizeRefused};
+    let s = PAGE_FRAMES.stats();
+    let total = s.region_end.saturating_sub(s.region_start) as u64;
+    let give = pages_to_give(
+        PAGE_FRAMES.is_top_down(),
+        total,
+        PAGE_FRAMES.untouched_low() as u64,
+        memory::heap_room() as u64,
+        want,
+    )?;
+    let give = (give as usize) & !(memory::PAGE_SIZE_4K - 1);
+    // A page taken between the check and here makes `give_low` refuse.
+    let new_end = PAGE_FRAMES.give_low(give).ok_or(ResizeRefused::InUse)?;
+    memory::set_heap_end(new_end);
+    allocator::BOOT_ALLOCATOR.grow_end(new_end);
+    Ok(give as u64)
+}
+
+/// The smallest page pool `resize_page_pool` accepts now; `None` on a build
+/// that cannot resize.
+pub fn smallest_page_pool() -> Option<u64> {
+    if !PAGE_FRAMES.is_top_down() {
+        return None;
+    }
+    let s = PAGE_FRAMES.stats();
+    Some(crate::kernel::mem_pools::smallest_page_pool(
+        s.region_end.saturating_sub(s.region_start) as u64,
+        PAGE_FRAMES.untouched_low() as u64,
+        memory::heap_room() as u64,
+    ))
 }

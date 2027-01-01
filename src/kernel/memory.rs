@@ -568,6 +568,17 @@ pub fn init_dynamic_heap() {
     };
     #[cfg(all(not(feature = "soc-rk3588"), not(feature = "extended-ram")))]
     let mmu_kernel_ram_hard_cap: usize = 0x1_0000_0000; // 4 GiB
+                                                        // Page pool size baked into the image (`make flash PAGE_POOL_MB=<n>`,
+                                                        // 2026-12-31): the heap then ends that far under the scanout carve-out,
+                                                        // held to the heap ceiling.  Unset or out of range = the split above.
+    #[cfg(feature = "soc-rk3588")]
+    let computed_end = crate::kernel::mem_pools::heap_end_for_page_pool(
+        computed_end as u64,
+        VGA_MMIO_BASE as u64,
+        RK3588_HEAP_CEILING as u64,
+        linker_end as u64,
+        option_env!("NEXUSAI_PAGE_POOL_MB").and_then(crate::kernel::mem_pools::parse_pool_mb),
+    ) as usize;
     let capped_end = computed_end
         .min(max_end)
         .min(ram_end)
@@ -577,6 +588,23 @@ pub fn init_dynamic_heap() {
     // Page-align
     let aligned_end = align_up(final_end, PAGE_SIZE_4K);
     DYNAMIC_HEAP_END.store(aligned_end, Ordering::Release);
+}
+
+/// The heap grew into the page pool while running
+/// (`resource::resize_page_pool`): keep [`heap_range`] true.
+pub fn set_heap_end(end: usize) {
+    DYNAMIC_HEAP_END.store(end, Ordering::Release);
+}
+
+/// How far the heap may still grow into the page pool: up to the heap
+/// ceiling on RK3588, elsewhere as far as the pool's own minimum allows.
+pub fn heap_room() -> usize {
+    let end = heap_range().end;
+    #[cfg(feature = "soc-rk3588")]
+    let top = RK3588_HEAP_CEILING;
+    #[cfg(not(feature = "soc-rk3588"))]
+    let top = usize::MAX;
+    top.saturating_sub(end)
 }
 
 pub fn heap_range() -> MemoryRange {

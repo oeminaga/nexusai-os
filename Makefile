@@ -6613,6 +6613,17 @@ test-agent-route: ## QEMU: agentic seed + registry at boot, agent route, live to
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py agent_route --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/agent-route-serial.log
 
+.PHONY: test-page-pool
+test-page-pool: ## QEMU: `mem pages` on a page-pool-resize build: sizes, refusals, the agent under advisory and staged autonomy, a resize to the heap, Python afterwards; not in test-qemu-ci
+	# 2026-12-31.  Scenario: tools/qemu_harness/scenarios/page_pool.py.
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu,page-pool-resize >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py page_pool --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/page-pool-serial.log
+
 .PHONY: test-agent-world
 test-agent-world: ## QEMU: agent world model: vocabulary from the seed, live snapshot, plan check, enforce switch
 	# 2026-12-02 (plan docs/superpowers/plans/2026-12-01-agent-world-model.md
@@ -7750,7 +7761,7 @@ image-orangepi-5-plus-full: build-rk3588-bl31 stage-mali-csffw-auto ## Orange Pi
 	$(ORANGEPI5_PLUS_QWEN3_ENV) \
 	$(ORANGEPI5_PLUS_BITNET_ENV) \
 	NEXUSAI_RAM_GB=$(ORANGEPI5_PLUS_RAM_GB) \
-	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FULL_FEATURES)$(BT_USB_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(ORANGEPI5_PLUS_FULL_FEATURES)$(BT_USB_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(PAGE_RESIZE_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	PATH="$$(brew --prefix dtc 2>/dev/null)/bin:$$PATH" \
 	  bash tools/boot/make_opi5plus_fit_image.sh "$(KERNEL_BIN)" "$(NEXUSAI_5PLUS_FULL_IMG)"
 	@fit_end=$$(wc -c < $(NEXUSAI_5PLUS_FULL_IMG)); \
@@ -7995,6 +8006,17 @@ BT_USB_FEATURE = $(if $(filter 0,$(BT)),,$(comma)bt-usb)
 LAB_NO_MFA ?= 0
 export LAB_NO_MFA
 LAB_NO_MFA_FEATURE := $(if $(filter 1,$(LAB_NO_MFA)),$(if $(findstring lab-no-mfa,$(LLM_BOARD_FEATURE)),,$(comma)lab-no-mfa),)
+# Heap / page-pool boundary (2026-12-31, board-untested).
+# `make flash PAGE_POOL_MB=<256..1024>` bakes the page pool's size (RK3588;
+# the heap gets the rest of low DRAM up to its ceiling).  `make flash
+# PAGE_RESIZE=1` adds the `page-pool-resize` feature: pages fill from the
+# top and `mem pages <MiB>` moves unused ones to the heap while running.
+PAGE_POOL_MB ?=
+NEXUSAI_PAGE_POOL_MB ?= $(PAGE_POOL_MB)
+export NEXUSAI_PAGE_POOL_MB
+PAGE_RESIZE ?= 0
+export PAGE_RESIZE
+PAGE_RESIZE_FEATURE := $(if $(filter 1,$(PAGE_RESIZE)),$(comma)page-pool-resize,)
 # Hospital look-ups on a board card (2026-12-24): `make flash MEDICAL_REMOTE=1`
 # adds the feature medical-remote (`medical remote`, the agent's look-ups in a
 # clinician's session) to the images with models.  Off by default: no board has
@@ -8372,7 +8394,7 @@ image-orangepi-5b-full: check-skeleton-vb-inputs build-rk3588-bl31 ## THE Orange
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
 	$(FULL_IMAGE_KERNEL_ENV) \
 	NEXUSAI_RAM_GB=8 \
-	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(PAGE_RESIZE_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
 	rust-objcopy -O binary \
 	  boot/rk3588-skeleton/target/aarch64-unknown-none/release/rk3588-skeleton \
@@ -8502,7 +8524,7 @@ image-orangepi-5b-llm: check-skeleton-vb-inputs build-rk3588-bl31
 	NEXUSAI_LLM_DISK_BLOB_LBA=$(ORANGEPI5B_LLM_LBA) \
 	NEXUSAI_LLM_PLANNER_BLOB_LBA=$(if $(filter 1,$(MOE_PLANNER)),$(ORANGEPI5B_PLANNER_LBA),) \
 	NEXUSAI_LLM_BOOT_CTX=$(MOE_BOOT_CTX) \
-	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
+	  $(MAKE) kernel-bin BOARD_FEATURE=$(LLM_BOARD_FEATURE)$(MEDICAL_REMOTE_FEATURE)$(LAB_NO_MFA_FEATURE)$(PAGE_RESIZE_FEATURE)$(LLM_TRACE_FEATURE) KERNEL_PROFILE=release
 	cd boot/rk3588-skeleton && cargo build --release --features boot-kernel,bl31-boot $(SKEL_WDT_ARGS) $(SKEL_VB_ARGS)
 	rust-objcopy -O binary \
 	  boot/rk3588-skeleton/target/aarch64-unknown-none/release/rk3588-skeleton \

@@ -47419,7 +47419,7 @@ mod agent_registry_fixture {
             let counts = load_from_entries(&seed_entries()).unwrap_or_else(|e| {
                 panic!("seed registry load failed: {e} ({:?})", last_load_error())
             });
-            assert_eq!(counts, (100, 60), "seed tool/skill counts");
+            assert_eq!(counts, (101, 60), "seed tool/skill counts");
         });
     }
 }
@@ -49166,7 +49166,7 @@ mod agent_router_golden {
     #[test]
     fn nexusai_tree_validates_and_has_94_tools() {
         let (t, s, _) = load_tree();
-        assert_eq!(t.len(), 100);
+        assert_eq!(t.len(), 101);
         assert_eq!(s.len(), 60);
     }
     #[test]
@@ -49738,7 +49738,7 @@ mod agent_registry_tests {
     fn registry_loads_the_compiled_in_seed() {
         let entries = super::agent_registry_fixture::seed_entries();
         let r = Registry::from_entries(&entries).expect("seed loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (100, 60));
+        assert_eq!((r.tools.len(), r.skills.len()), (101, 60));
         assert!(r.tools.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         assert!(r.skills.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         // Every alias the seed declares resolves to its own tool.
@@ -49769,7 +49769,7 @@ mod agent_registry_tests {
         entries.push(("skills/old.dag.json", &b"{}"[..]));
         entries.push(("skills/notes.txt", &b"hi"[..]));
         let r = Registry::from_entries(&entries).expect("loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (100, 60));
+        assert_eq!((r.tools.len(), r.skills.len()), (101, 60));
     }
 
     fn reason(entries: &[(&str, &[u8])]) -> (&'static str, String) {
@@ -49859,7 +49859,7 @@ mod agent_registry_tests {
         let heap: &[u8] = br#"{"name":"heap","description":"Kernel heap status","cli_template":"free","tier":"advisory","examples":["how much heap is free"]}"#;
         entries.push(("tools/heap.json", heap));
         let r = Registry::from_entries(&entries).unwrap();
-        assert_eq!(r.tools.len(), 101);
+        assert_eq!(r.tools.len(), 102);
         assert_eq!(r.find("heap").unwrap().cli_template, "free");
         let rs = r.index.as_ref().unwrap().route("how much heap is free", 8);
         assert!(rs.tools.iter().any(|&i| r.tools[i as usize].name == "heap"));
@@ -49880,7 +49880,7 @@ mod agent_registry_tests {
         assert!(find_tool("frobnicate").is_none());
         let plan = tool_names(true);
         let all = tool_names(false);
-        assert_eq!(all.len(), 100);
+        assert_eq!(all.len(), 101);
         for dag in ["dag_status", "dag_check"] {
             assert!(all.iter().any(|n| n == dag), "{dag} registered");
             assert!(!plan.iter().any(|n| n == dag), "{dag} is not a plan step");
@@ -94456,7 +94456,22 @@ mod mem_advice_tests {
             planner_loaded: true,
             coder_loaded: true,
             bad_frees: 0,
+            pages_can_shrink_to: None,
         }
+    }
+
+    #[test]
+    fn a_resizable_page_pool_is_offered_first_for_a_tight_heap() {
+        let mut i = board(649, 610);
+        i.pages_can_shrink_to = Some(256 * MIB);
+        let f = findings(&i);
+        assert_eq!(
+            actions(&i, &f),
+            [Action::ShrinkPages(256), Action::UnloadPlanner]
+        );
+        let mut out = String::new();
+        render(&i, &mut out);
+        assert!(out.contains("mem: run: mem pages 256 ("), "{out}");
     }
 
     #[test]
@@ -94545,5 +94560,104 @@ mod mem_advice_tests {
             actions(&i, &f),
             [Action::UnloadPlanner, Action::UnloadCoder]
         );
+    }
+}
+
+// Heap / page-pool boundary rules (2026-12-31).
+#[cfg(test)]
+mod page_pool_boundary_tests {
+    use super::kernel_mem_pools::{
+        heap_end_for_page_pool, pages_to_give, parse_pool_mb, smallest_page_pool, ResizeRefused,
+        PAGE_POOL_RESERVE,
+    };
+
+    const MIB: u64 = 1024 * 1024;
+    // The 5 Plus of 2026-12-31: heap [131, 3011) MiB, pages up to 3584 MiB,
+    // heap ceiling 0xD000_0000 = 3328 MiB.
+    const DEFAULT_END: u64 = 3011 * MIB;
+    const TOP: u64 = 3584 * MIB;
+    const CEILING: u64 = 3328 * MIB;
+    const FLOOR: u64 = 200 * MIB;
+
+    #[test]
+    fn no_setting_or_a_bad_one_keeps_the_split() {
+        for v in [None, Some(0), Some(255), Some(1025)] {
+            assert_eq!(
+                heap_end_for_page_pool(DEFAULT_END, TOP, CEILING, FLOOR, v),
+                DEFAULT_END
+            );
+        }
+    }
+
+    #[test]
+    fn a_baked_size_moves_the_heap_end_both_ways_and_stops_at_the_ceiling() {
+        let end = |mb| heap_end_for_page_pool(DEFAULT_END, TOP, CEILING, FLOOR, Some(mb));
+        assert_eq!(end(400), (3584 - 400) * MIB);
+        assert_eq!(end(1024), (3584 - 1024) * MIB);
+        // 256 MiB of pages would put the heap end exactly on the ceiling.
+        assert_eq!(end(256), CEILING);
+    }
+
+    #[test]
+    fn the_build_setting_is_whole_decimal_mib() {
+        assert_eq!(parse_pool_mb("256"), Some(256));
+        for bad in ["", "25 6", "-1", "1e3", "256m", "999999"] {
+            assert_eq!(parse_pool_mb(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_running_pool_only_shrinks_and_only_into_its_untouched_part() {
+        let total = 573 * MIB;
+        let untouched = 513 * MIB;
+        let room = 317 * MIB;
+        let give = |want: u64| pages_to_give(true, total, untouched, room, want * MIB);
+        assert_eq!(give(256), Ok(317 * MIB));
+        assert_eq!(give(400), Ok(173 * MIB));
+        assert_eq!(give(573), Err(ResizeRefused::Same));
+        // A pool that is no whole number of MiB: the size shown is "the same".
+        assert_eq!(
+            pages_to_give(true, total + 4096, untouched, room, total),
+            Err(ResizeRefused::Same)
+        );
+        assert_eq!(give(600), Err(ResizeRefused::GrowNeedsRestart));
+        assert_eq!(give(255), Err(ResizeRefused::BelowMinimum));
+        assert_eq!(
+            pages_to_give(false, total, untouched, room, 256 * MIB),
+            Err(ResizeRefused::NotThisBuild)
+        );
+        // Pages in use reach further down: 300 MiB untouched, 64 kept.
+        assert_eq!(
+            pages_to_give(true, total, 300 * MIB, room, 300 * MIB),
+            Err(ResizeRefused::InUse)
+        );
+        assert_eq!(
+            pages_to_give(true, total, 300 * MIB, room, 337 * MIB),
+            Ok(236 * MIB)
+        );
+        assert_eq!(
+            pages_to_give(true, total, untouched, 100 * MIB, 256 * MIB),
+            Err(ResizeRefused::HeapCeiling)
+        );
+    }
+
+    #[test]
+    fn the_smallest_size_named_is_one_the_rule_accepts() {
+        for (total, untouched, room) in [
+            (573 * MIB, 513 * MIB, 317 * MIB),
+            (573 * MIB, 300 * MIB, 317 * MIB),
+            (573 * MIB, 513 * MIB, 100 * MIB + 4096),
+            (573 * MIB, 10 * MIB, 317 * MIB),
+            (256 * MIB, 200 * MIB, 317 * MIB),
+        ] {
+            let min = smallest_page_pool(total, untouched, room);
+            assert!(min <= total);
+            if min < total {
+                assert!(pages_to_give(true, total, untouched, room, min).is_ok());
+                assert!(pages_to_give(true, total, untouched, room, min - MIB).is_err());
+            } else {
+                assert!(untouched <= PAGE_POOL_RESERVE + MIB || total == 256 * MIB);
+            }
+        }
     }
 }

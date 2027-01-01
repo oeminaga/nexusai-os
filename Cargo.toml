@@ -347,6 +347,12 @@ fault-halt-debug = []
 # and every boot prints a warning.  `make flash LAB_NO_MFA=1` adds it to the
 # 5B LLM images; `make test-lab-no-mfa` is the QEMU evidence.
 lab-no-mfa = []
+# Page pool resize while running (2026-12-31): the page-frame pool fills from
+# the top, so its untouched part lies next to the heap and `mem pages <MiB>`
+# can hand it over (`resource::resize_page_pool`).  Default-off: it changes
+# where every page frame lies and has no board run behind it.
+# `make flash PAGE_RESIZE=1` adds it; `make test-page-pool` is the QEMU check.
+page-pool-resize = []
 # Run with only the primary CPU (single core, no PSCI cpu_on for secondaries).
 # QEMU/HVF gates only (2026-11-29): combined with soc-rk3588 it is a compile
 # error in src/main.rs - board images always run all cores.

@@ -44,6 +44,10 @@ pub struct Inputs {
     pub planner_loaded: bool,
     pub coder_loaded: bool,
     pub bad_frees: u64,
+    /// The smallest size `mem pages` accepts now, when that is under the
+    /// pool's present size (`resource::smallest_page_pool`); `None` on a
+    /// build that cannot resize or when nothing can be given.
+    pub pages_can_shrink_to: Option<u64>,
 }
 
 /// One finding.  The order of [`findings`] is the order they are printed.
@@ -64,6 +68,9 @@ pub enum Finding {
 /// A command that gives memory back, and what it costs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// `mem pages <MiB>`: unused pages go to the heap until the next start.
+    /// Nothing loaded is lost, so it comes first.
+    ShrinkPages(u64),
     /// `llm coder unload`: script / GUI writing goes to the primary model.
     UnloadCoder,
     /// `llm planner unload`: plans are written by the primary model.
@@ -76,6 +83,7 @@ pub enum Action {
 impl Action {
     pub fn command(self) -> &'static str {
         match self {
+            Action::ShrinkPages(_) => "mem pages",
             Action::UnloadCoder => "llm coder unload",
             Action::UnloadPlanner => "llm planner unload",
             Action::Repack => "llm unload all, then llm open selected",
@@ -84,6 +92,9 @@ impl Action {
 
     pub fn cost(self) -> &'static str {
         match self {
+            Action::ShrinkPages(_) => {
+                "a camera, a second screen or a Python app then has less room until the next start"
+            }
             Action::UnloadCoder => "scripts and GUIs are then written by the primary model",
             Action::UnloadPlanner => "plans are then written by the primary model",
             Action::Repack => "no local answers for the seconds the load takes",
@@ -129,6 +140,9 @@ pub fn actions(i: &Inputs, found: &[Finding]) -> alloc::vec::Vec<Action> {
     for f in found {
         match f {
             Finding::HeapTight => {
+                if let Some(to) = i.pages_can_shrink_to {
+                    add(Action::ShrinkPages(to / MIB));
+                }
                 if i.coder_loaded && packs_low {
                     add(Action::UnloadCoder);
                 }
@@ -223,6 +237,10 @@ pub fn render(i: &Inputs, out: &mut String) {
         let _ = writeln!(out, "mem: no command gives memory back here");
     }
     for a in acts {
-        let _ = writeln!(out, "mem: run: {} ({})", a.command(), a.cost());
+        if let Action::ShrinkPages(mb) = a {
+            let _ = writeln!(out, "mem: run: {} {mb} ({})", a.command(), a.cost());
+        } else {
+            let _ = writeln!(out, "mem: run: {} ({})", a.command(), a.cost());
+        }
     }
 }

@@ -382,6 +382,19 @@ impl LinkedListAllocator {
         self.bump_high_water.store(start, Ordering::Release);
     }
 
+    /// Move the end of the region up to `new_end` (the page pool handed that
+    /// memory over, `resource::resize_page_pool`).  The untouched tail grows;
+    /// no block moves.  `false` = not above the present end, nothing changed.
+    pub fn grow_end(&self, new_end: usize) -> bool {
+        let daif = self.acquire();
+        let grew = new_end > self.end.load(Ordering::Relaxed);
+        if grew {
+            self.end.store(new_end, Ordering::Release);
+        }
+        self.release(daif);
+        grew
+    }
+
     /// Suppress the OOM UART/audit noise (exhaustion still counted).
     pub fn set_quiet_oom(&self, quiet: bool) {
         self.quiet_oom.store(quiet, Ordering::Release);

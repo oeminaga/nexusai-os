@@ -226,6 +226,19 @@ fn generate_branding(out_dir: &Path) {
     // window survived an env change (2026-11-06: the QEMU MoE test swept the
     // 12 GiB window against an 8 GiB vm map baked from the default → boot
     // translation fault at the 8 GiB line).
+    // Page pool size in MiB (`make flash PAGE_POOL_MB=<n>`, 2026-12-31),
+    // read by `memory::init_dynamic_heap` on RK3588.  256..=1024.
+    println!("cargo:rerun-if-env-changed=NEXUSAI_PAGE_POOL_MB");
+    if let Ok(v) = std::env::var("NEXUSAI_PAGE_POOL_MB") {
+        if !v.is_empty() {
+            match v.parse::<u64>() {
+                Ok(mb) if (256..=1024).contains(&mb) => {
+                    println!("cargo:rustc-env=NEXUSAI_PAGE_POOL_MB={mb}");
+                }
+                _ => panic!("NEXUSAI_PAGE_POOL_MB must be 256..=1024 (MiB), got {v:?}"),
+            }
+        }
+    }
     println!("cargo:rerun-if-env-changed=NEXUSAI_RAM_GB");
     if let Ok(v) = std::env::var("NEXUSAI_RAM_GB") {
         println!("cargo:rustc-env=NEXUSAI_RAM_GB={v}");

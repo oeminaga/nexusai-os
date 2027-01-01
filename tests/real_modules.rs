@@ -1453,6 +1453,42 @@ mod allocator_real_tests {
         }
     }
 
+    // 2026-12-31 (`mem pages`): the heap's end moves up when the page pool
+    // hands memory over; blocks stay, the new room is usable and freeable.
+    #[test]
+    fn a_heap_whose_end_moved_up_allocates_and_frees_in_the_new_room() {
+        const HALF: usize = 64 * 1024;
+        let arena: &'static mut [u8] = Box::leak(vec![0u8; 2 * HALF + 64].into_boxed_slice());
+        let start = (arena.as_ptr() as usize + 63) & !63;
+        let a = LinkedListAllocator::new();
+        a.init_with_range(start, start + HALF);
+        unsafe {
+            let p1 = ga_alloc(&a, 40 * 1024);
+            assert!(!p1.is_null());
+            assert!(ga_alloc(&a, 40 * 1024).is_null(), "no room before the move");
+            assert!(!a.grow_end(start + HALF), "the same end is no growth");
+            assert!(a.grow_end(start + 2 * HALF));
+            assert_eq!(a.stats().heap_end, start + 2 * HALF);
+            let p2 = ga_alloc(&a, 40 * 1024);
+            let p3 = ga_alloc(&a, 30 * 1024);
+            assert!(!p2.is_null() && !p3.is_null());
+            assert!(a.contains(p3 as usize + 30 * 1024 - 1));
+            core::ptr::write_bytes(p3, 0x5A, 30 * 1024);
+            ga_free(&a, p2, 40 * 1024);
+            ga_free(&a, p3, 30 * 1024);
+            ga_free(&a, p1, 40 * 1024);
+        }
+        assert_eq!(a.bytes_in_use(), 0);
+        assert_eq!(a.stats().bad_free_count, 0);
+        // The three freed blocks merged across the old end: one block larger
+        // than the heap was before the move fits.
+        unsafe {
+            let big = ga_alloc(&a, 100 * 1024);
+            assert!(!big.is_null());
+            ga_free(&a, big, 100 * 1024);
+        }
+    }
+
     #[test]
     fn freeing_everything_returns_bytes_in_use_to_zero() {
         // p1 is freed AFTER its physical successor p2 → successor-merge path.
@@ -2169,6 +2205,51 @@ mod frame_allocator_real_tests {
         let fa = FrameAllocator::new();
         fa.init();
         fa
+    }
+
+    fn frames_top_down(n: usize) -> (FrameAllocator, usize) {
+        let arena: &'static mut [u8] = Box::leak(vec![0xEEu8; (n + 1) * 4096].into_boxed_slice());
+        let start = (arena.as_ptr() as usize + 4095) & !4095;
+        let fa = FrameAllocator::new();
+        fa.init_range(start, start + n * 4096, true);
+        (fa, start)
+    }
+
+    // 2026-12-31 (`page-pool-resize`): pages come from the top, the part
+    // next to the heap stays untouched and only that part can be given away.
+    #[test]
+    fn top_down_pool_fills_from_the_top_and_gives_only_its_untouched_low_part() {
+        let (fa, start) = frames_top_down(16);
+        let end = start + 16 * 4096;
+        assert_eq!(fa.alloc_frame(), Some(end - 4096));
+        assert_eq!(fa.alloc_frames(3), Some(end - 4 * 4096));
+        assert_eq!(fa.untouched_low(), 12 * 4096);
+        // Not a whole page, more than is untouched, or reaching a used page.
+        assert_eq!(fa.give_low(100), None);
+        assert_eq!(fa.give_low(13 * 4096), None);
+        assert_eq!(fa.give_low(8 * 4096), Some(start + 8 * 4096));
+        assert_eq!(fa.stats().region_start, start + 8 * 4096);
+        // The four pages left are handed out, none from the part given away.
+        for _ in 0..4 {
+            let f = fa.alloc_frame().expect("frame");
+            assert!(f >= start + 8 * 4096 && f < end);
+        }
+        assert_eq!(fa.alloc_frame(), None);
+        assert_eq!(fa.give_low(4096), None);
+        // A freed page comes back; a page of the part given away is not taken.
+        unsafe {
+            fa.free_frame(end - 4096);
+            fa.free_frame(start);
+        }
+        assert_eq!(fa.alloc_frame(), Some(end - 4096));
+        assert_eq!(fa.alloc_frame(), None);
+    }
+
+    #[test]
+    fn bottom_up_pool_gives_nothing_away() {
+        let fa = frames(8);
+        assert_eq!(fa.untouched_low(), 0);
+        assert_eq!(fa.give_low(4096), None);
     }
 
     #[test]
@@ -2974,7 +3055,7 @@ mod agent_registry_fs_tests {
         assert_eq!(failed, 0);
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((100, 60)),
+            Ok((101, 60)),
             "{:?}",
             reg::last_load_error()
         );
@@ -2999,7 +3080,7 @@ mod agent_registry_fs_tests {
         fs::put("/etc/agentic/tools/heap.tool", b"{\"name\":\"heap\"}");
         fs::put("/etc/agentic/skills/notes.txt", b"hello");
         fs::create_dir_path("/etc/agentic/skills/empty-dir").unwrap();
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         // A bad manifest fails the load loudly, names the file, and leaves
         // the previously loaded registry serving.
         let gen = reg::generation();
@@ -3041,7 +3122,7 @@ mod agent_registry_fs_tests {
         assert!(routed.iter().any(|n| n == "heap"), "{routed:?}");
         // Survives a reboot (reseed + reload): no marker, not in the seed.
         assert_eq!(agentic_seed::install_all(ROOT).3, 0);
-        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((102, 60)));
         assert!(reg::find_tool("heap").is_some());
     }
 
@@ -3064,7 +3145,7 @@ mod agent_registry_fs_tests {
         // The next boot keeps the edit instead of restoring the seed copy.
         let (_, refreshed, kept, failed) = agentic_seed::install_all(ROOT);
         assert_eq!((refreshed, kept, failed), (0, 1, 0));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         assert_eq!(
             reg::find_tool("fw_status").unwrap().description,
             "Operator-edited firewall summary"
@@ -3165,7 +3246,7 @@ mod agent_registry_fs_tests {
             fs::get("/etc/agentic/tools/fw_status.json").is_none(),
             "tombstoned seed file not re-installed"
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((99, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         assert!(reg::find_tool("fw_status").is_none());
         // Re-adding the name clears the tombstone; the file is then an
         // operator file (no marker) the next reseed keeps.
@@ -3222,7 +3303,7 @@ mod agent_registry_fs_tests {
         assert!(show.contains("  st: storage_status needs=os\n"), "{show}");
         assert!(reg::workflow_show("net-check").is_none());
         // "Boot 2": the stored skill reloads with the rest of the tree.
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 61)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 61)));
         assert_eq!(
             reg::skill_origin("ward-check"),
             Some(crate::kernel::agent_manifest::SkillOrigin::Workflow)
@@ -3231,11 +3312,11 @@ mod agent_registry_fs_tests {
         let again = reg::install_workflow(&workflow_json("net_status")).unwrap();
         assert!(again.upgraded);
         assert!(reg::skill_dag("ward-check").unwrap().contains("net_status"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 61)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 61)));
         reg::remove_workflow("ward-check").unwrap();
         assert!(fs::get("/etc/agentic/skills/ward-check/SKILL.md").is_none());
         assert_eq!(reg::remove_workflow("ward-check"), Err("not found"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
     }
 
     /// Final review 2026-12-06: a later image's seed may add a tool whose
@@ -3253,7 +3334,7 @@ mod agent_registry_fs_tests {
         fs::put("/etc/agentic/skills/storage-status/SKILL.md", md.as_bytes());
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((100, 61)),
+            Ok((101, 61)),
             "{:?}",
             reg::last_load_error()
         );
@@ -3385,7 +3466,7 @@ mod agent_registry_fs_tests {
         // "Boot 2": tools 70 + 2, skills 53 + 2, from the one stored file.
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((102, 62)),
+            Ok((103, 62)),
             "{:?}",
             reg::last_load_error()
         );
@@ -3394,13 +3475,13 @@ mod agent_registry_fs_tests {
         let v2 = full.replace("\"version\": \"1.0.0\"", "\"version\": \"1.1.0\"");
         let again = reg::install_package(&v2, true).unwrap();
         assert_eq!(again.previous.as_deref(), Some("1.0.0"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((102, 62)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((103, 62)));
         reg::remove_package("acme-ward-kit").unwrap();
         assert!(reg::find_tool("acme_bed_status").is_none());
         assert!(reg::skill_dag("ward-morning-check").is_none());
         assert!(fs::get("/etc/agentic/packages/signed/acme-ward-kit.json").is_none());
         assert_eq!(reg::remove_package("acme-ward-kit"), Err("not found"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         // A signed package is never replaced by an unsigned manifest of the
         // same name (that would take its tools and policy away unsigned).
         reg::install_package(&full, true).unwrap();
@@ -3481,7 +3562,7 @@ mod agent_registry_fs_tests {
         );
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((100, 60)),
+            Ok((101, 60)),
             "{:?}",
             reg::last_load_error()
         );
@@ -3505,7 +3586,7 @@ mod agent_registry_fs_tests {
             "/etc/agentic/packages/unsigned/acme-ward-kit.json",
             full.as_bytes(),
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         assert!(reg::find_tool("acme_bed_status").is_none());
     }
 
@@ -3768,7 +3849,7 @@ mod agent_registry_fs_tests {
         );
 
         // Boot: ops-desk sorts before ops-playbooks and still loads.
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         assert!(reg::playbook_show("ops-agent").is_some());
         let mut listed = String::new();
         reg::package_lines(&mut listed);
@@ -3950,7 +4031,7 @@ mod agent_registry_fs_tests {
         reg::use_agent(None).unwrap();
         reg::remove_package("acme-ward-kit").unwrap();
         // Reboot: kept.  Then its item goes: left out and listed, not fatal.
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         assert!(reg::playbook_show("disk-trouble").is_some());
         let stored =
             String::from_utf8(fs::get("/etc/agentic/playbooks/disk-trouble.json").unwrap())
@@ -3959,7 +4040,7 @@ mod agent_registry_fs_tests {
             "/etc/agentic/playbooks/disk-trouble.json",
             stored.replace("storage-health", "gone-skill").as_bytes(),
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         let mut lines = String::new();
         reg::playbook_lines(&mut lines);
         assert!(lines.contains("disk-trouble NOT LOADED"), "{lines}");
@@ -4066,7 +4147,7 @@ mod agent_registry_fs_tests {
                 .map(String::as_str),
             Some(agentic_seed::TOMBSTONE)
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 59)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 59)));
     }
 
     #[test]
@@ -4162,7 +4243,7 @@ mod agent_registry_fs_tests {
         boot();
         let mut out = String::new();
         assert!(reg::list_lines(&mut out));
-        assert_eq!(out.lines().count(), 100);
+        assert_eq!(out.lines().count(), 101);
         let fw = reg::find_tool("fw_status").unwrap();
         assert!(out.contains(&format!("fw_status — {} [advisory]\n", fw.description)));
         let dag = reg::find_tool("dag_status").unwrap();

@@ -88,6 +88,20 @@ Current release state: **release gate open**. See
     (reads), `ram-reclaim`, `ram-repack` (Staged).  With a model heap the
     coder slot holds nothing below 4 GiB, so it is never offered for a tight
     low heap.  Plan prompt budget 2400 -> 2500 tokens for the three tools.
+    Heap / page-pool boundary (same day, host + QEMU tested, BOARD-UNTESTED):
+    rules in `mem_pools.rs` (`heap_end_for_page_pool`, `pages_to_give`).
+    `make flash PAGE_POOL_MB=<256..1024>` bakes the pool's size on RK3588
+    (`NEXUSAI_PAGE_POOL_MB`, heap held to `RK3588_HEAP_CEILING`).  Feature
+    `page-pool-resize` (default-off, `make flash PAGE_RESIZE=1`): page frames
+    are taken from the TOP of the pool (`FrameAllocator::init_range`), so the
+    untouched part lies next to the heap and `mem pages <MiB>`
+    (`resource::resize_page_pool`: `give_low`, then `memory::set_heap_end` and
+    `LinkedListAllocator::grow_end`, in that order) hands it over.  The heap
+    only GROWS while running; pages come back at the next start.  Never under
+    256 MiB, never into pages in use plus 64 MiB.  `mem pages <MiB>` is
+    Staged for the agent (tool `mem_pages`), audited `mem/pages`; `mem advise`
+    offers it first for a tight heap.  What a smaller pool does to a 4K
+    camera or a second screen is unmeasured.  `make test-page-pool`.
     `rtos.rs` (pure fixed-capacity priority/round-robin policy: bounded queues,
     notifications, recursive priority-inheritance mutexes, semaphores and
     notification timers) + `rtos_service.rs` (IRQ-safe tables and syscalls
@@ -2865,6 +2879,9 @@ or link for a host target**, so testing is split into three layers:
    make test-nxgraph-fullshape   # opt-in, not CI: ViT-B/16 + ResNet-18 SHAPES with
                                  # random weights vs the kernel arena/parse limits
    make test-agent-workflows     # agent workflow engine + integrity baseline
+   make test-page-pool           # `mem pages` on a page-pool-resize build: sizes, refusals, the agent
+                                 # under advisory and staged autonomy, a resize to the heap, Python
+                                 # afterwards; not in test-qemu-ci
    make test-agent-route         # agentic seed + registry at boot, agent route,
                                  # live tool add, planner template rejection
    make agent-eval              # Mac, real model: `agent loop bench` under QEMU/HVF, plan-direct

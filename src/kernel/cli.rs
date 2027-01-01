@@ -6754,6 +6754,81 @@ fn handle_mem_warn_command(arg: &[u8], uart: &mut drivers::uart::Uart) {
     uart.write_line("% (this boot)");
 }
 
+/// `mem pages [status|<MiB>]` (2026-12-31): the page pool's size, and on
+/// `page-pool-resize` builds its resize while running.  The pool hands the
+/// part no page was ever taken from to the heap; it never takes memory back
+/// before the next start.  Audited `mem/pages` with the new size in MiB.
+fn cli_mem_pages(arg: &[u8], uart: &mut drivers::uart::Uart) {
+    use kernel::mem_pools::ResizeRefused;
+    const MIB: u64 = 1024 * 1024;
+    let status = |uart: &mut drivers::uart::Uart| {
+        let (frames, _) = kernel::resource::frame_pool();
+        write_bytes(uart, b"mem: pages ");
+        write_u64(uart, frames.total / MIB);
+        write_bytes(uart, b" MiB, ");
+        write_u64(uart, frames.used() / MIB);
+        write_bytes(uart, b" in use; heap ");
+        write_u64(uart, kernel::resource::heap_pool().total / MIB);
+        write_bytes(uart, b" MiB; ");
+        match kernel::resource::smallest_page_pool() {
+            Some(min) if min < frames.total => {
+                write_bytes(uart, b"can shrink to ");
+                write_u64(uart, min / MIB);
+                uart.write_line(" MiB (the heap gets the rest until the next start)");
+            }
+            Some(_) => uart.write_line("cannot shrink now"),
+            None => uart.write_line(
+                "fixed on this build (flash with PAGE_RESIZE=1 to resize, or PAGE_POOL_MB=<n> for a fixed size)",
+            ),
+        }
+    };
+    if arg.is_empty() || arg == b"status" {
+        status(uart);
+        return;
+    }
+    let Some(mb) = core::str::from_utf8(arg)
+        .ok()
+        .and_then(kernel::mem_pools::parse_pool_mb)
+    else {
+        uart.write_line("mem pages: usage mem pages [status|<MiB>]");
+        return;
+    };
+    match kernel::resource::resize_page_pool(mb.saturating_mul(MIB)) {
+        Ok(moved) => {
+            kernel::audit::audit_log(
+                0,
+                kernel::audit::AuditAction::ConfigChange,
+                "mem/pages",
+                kernel::audit::AuditResult::Success,
+                mb as u32,
+            );
+            write_bytes(uart, b"mem: ");
+            write_u64(uart, moved / MIB);
+            uart.write_line(" MiB moved from the page pool to the heap (until the next start)");
+            status(uart);
+        }
+        Err(why) => {
+            mark_command_failed();
+            uart.write_line(match why {
+                ResizeRefused::NotThisBuild => {
+                    "mem pages: refused: this build cannot resize (flash with PAGE_RESIZE=1)"
+                }
+                ResizeRefused::Same => "mem pages: refused: the pool has that size already",
+                ResizeRefused::GrowNeedsRestart => {
+                    "mem pages: refused: the heap gives memory back only at the next start"
+                }
+                ResizeRefused::BelowMinimum => "mem pages: refused: under the minimum of 256 MiB",
+                ResizeRefused::InUse => {
+                    "mem pages: refused: pages in use reach into that part (see 'mem pages')"
+                }
+                ResizeRefused::HeapCeiling => {
+                    "mem pages: refused: the heap would pass its ceiling (see 'mem pages')"
+                }
+            });
+        }
+    }
+}
+
 /// `mem advise` (2026-12-31): the pools of `mem` as findings and the existing
 /// commands that give memory back (`kernel::mem_advice`).  Reads only.
 fn cli_mem_advise(uart: &mut drivers::uart::Uart) {
@@ -6776,6 +6851,7 @@ fn cli_mem_advise(uart: &mut drivers::uart::Uart) {
         planner_loaded: kernel::llm_engine::planner_model_loaded(),
         coder_loaded: kernel::llm_engine::coder_model_loaded(),
         bad_frees: hs.bad_free_count + mhs.bad_free_count,
+        pages_can_shrink_to: kernel::resource::smallest_page_pool().filter(|&m| m < frames.total),
     };
     let mut out = alloc::string::String::new();
     kernel::mem_advice::render(&inputs, &mut out);
@@ -25869,8 +25945,18 @@ fn console_delegation_required_tier(command: &[u8]) -> ConsoleDelegationTier {
         || (name == b"hdmi" && (args.is_empty() || args == b"status"))
         || name == b"free"
         || name == b"meminfo"
-        || name == b"mem"
     {
+        return ConsoleDelegationTier::Advisory;
+    }
+    // `mem pages <MiB>` moves the heap / page-pool boundary (2026-12-31):
+    // Staged, like the engine settings.  Every other `mem` form only reads
+    // (`mem warn <n>` refuses agent origin itself).
+    if name == b"mem" {
+        let (sub, rest) = split_once_space(args);
+        let rest = trim_spaces(rest);
+        if sub == b"pages" && !rest.is_empty() && rest != b"status" {
+            return ConsoleDelegationTier::Staged;
+        }
         return ConsoleDelegationTier::Advisory;
     }
 
@@ -76070,6 +76156,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
             handle_mem_warn_command(trim_spaces(rest), uart);
         } else if sub == b"advise" {
             cli_mem_advise(uart);
+        } else if sub == b"pages" {
+            cli_mem_pages(trim_spaces(rest), uart);
         } else {
             cli_mem(uart);
         }

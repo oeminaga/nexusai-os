@@ -64,6 +64,11 @@ pub struct FrameAllocator {
     region_start: AtomicUsize,
     pressure_latched: AtomicBool,
     oom_audit_emitted: AtomicBool,
+    /// Pages are taken from the TOP of the region downwards
+    /// (`page-pool-resize` builds, 2026-12-31).  The part no page was ever
+    /// taken from then lies next to the heap, which ends where this region
+    /// starts, and [`FrameAllocator::give_low`] can hand it over.
+    top_down: AtomicBool,
 }
 
 impl FrameAllocator {
@@ -81,6 +86,7 @@ impl FrameAllocator {
             region_start: AtomicUsize::new(0),
             pressure_latched: AtomicBool::new(false),
             oom_audit_emitted: AtomicBool::new(false),
+            top_down: AtomicBool::new(false),
         }
     }
 
@@ -149,10 +155,53 @@ impl FrameAllocator {
 
     pub fn init(&self) {
         let range = memory::frame_allocator_range();
-        self.next.store(range.start, Ordering::Release);
-        self.end.store(range.end, Ordering::Release);
-        self.region_start.store(range.start, Ordering::Release);
-        self.bump_high_water.store(range.start, Ordering::Release);
+        self.init_range(range.start, range.end, cfg!(feature = "page-pool-resize"));
+    }
+
+    /// Install `[start, end)`; `top_down` = take pages from the top (see the
+    /// field).  Before the first allocation only.
+    pub fn init_range(&self, start: usize, end: usize, top_down: bool) {
+        let first = if top_down { end } else { start };
+        self.top_down.store(top_down, Ordering::Release);
+        self.next.store(first, Ordering::Release);
+        self.end.store(end, Ordering::Release);
+        self.region_start.store(start, Ordering::Release);
+        self.bump_high_water.store(first, Ordering::Release);
+    }
+
+    pub fn is_top_down(&self) -> bool {
+        self.top_down.load(Ordering::Relaxed)
+    }
+
+    /// Bytes next to the region's start that no page was ever taken from;
+    /// 0 unless the region fills from the top.
+    pub fn untouched_low(&self) -> usize {
+        if !self.is_top_down() {
+            return 0;
+        }
+        self.next
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.region_start.load(Ordering::Relaxed))
+    }
+
+    /// Give the lowest `bytes` of the region away (to the heap, which ends
+    /// there).  Only the part no page was ever taken from can go: every page
+    /// in use and every page on the free list lies at or above the bump
+    /// pointer.  Returns the new region start; `None` = nothing changed.
+    pub fn give_low(&self, bytes: usize) -> Option<usize> {
+        if bytes == 0 || bytes & (memory::PAGE_SIZE_4K - 1) != 0 || !self.is_top_down() {
+            return None;
+        }
+        let daif = self.acquire();
+        let start = self.region_start.load(Ordering::Relaxed);
+        let new_start = start
+            .checked_add(bytes)
+            .filter(|&s| s <= self.next.load(Ordering::Relaxed));
+        if let Some(s) = new_start {
+            self.region_start.store(s, Ordering::Relaxed);
+        }
+        self.release(daif);
+        new_start
     }
 
     pub fn stats(&self) -> FrameStats {
@@ -253,6 +302,23 @@ impl FrameAllocator {
     fn bump_alloc_locked(&self, count: usize) -> Option<usize> {
         let bytes = count.checked_mul(memory::PAGE_SIZE_4K)?;
         let current = self.next.load(Ordering::Relaxed);
+        if self.top_down.load(Ordering::Relaxed) {
+            let Some(low) = current
+                .checked_sub(bytes)
+                .filter(|&l| l >= self.region_start.load(Ordering::Relaxed))
+            else {
+                self.oom_count.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            self.next.store(low, Ordering::Relaxed);
+            // Top-down the mark is the LOWEST address reached.
+            if low < self.bump_high_water.load(Ordering::Relaxed) {
+                self.bump_high_water.store(low, Ordering::Relaxed);
+            }
+            self.frames_allocated
+                .fetch_add(count as u64, Ordering::Relaxed);
+            return Some(low);
+        }
         let next = current.checked_add(bytes)?;
         if next > self.end.load(Ordering::Relaxed) {
             self.oom_count.fetch_add(1, Ordering::Relaxed);
