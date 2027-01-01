@@ -536,6 +536,8 @@ mod kernel_unifont;
 #[path = "../src/kernel/py_signature.rs"]
 mod kernel_py_signature;
 
+#[path = "../src/kernel/mem_advice.rs"]
+mod kernel_mem_advice;
 #[allow(dead_code)]
 #[path = "../src/kernel/mem_pools.rs"]
 mod kernel_mem_pools;
@@ -47417,7 +47419,7 @@ mod agent_registry_fixture {
             let counts = load_from_entries(&seed_entries()).unwrap_or_else(|e| {
                 panic!("seed registry load failed: {e} ({:?})", last_load_error())
             });
-            assert_eq!(counts, (97, 58), "seed tool/skill counts");
+            assert_eq!(counts, (100, 60), "seed tool/skill counts");
         });
     }
 }
@@ -49164,8 +49166,8 @@ mod agent_router_golden {
     #[test]
     fn nexusai_tree_validates_and_has_94_tools() {
         let (t, s, _) = load_tree();
-        assert_eq!(t.len(), 97);
-        assert_eq!(s.len(), 58);
+        assert_eq!(t.len(), 100);
+        assert_eq!(s.len(), 60);
     }
     #[test]
     fn direct_route_on_the_seeded_catalog() {
@@ -49736,7 +49738,7 @@ mod agent_registry_tests {
     fn registry_loads_the_compiled_in_seed() {
         let entries = super::agent_registry_fixture::seed_entries();
         let r = Registry::from_entries(&entries).expect("seed loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (97, 58));
+        assert_eq!((r.tools.len(), r.skills.len()), (100, 60));
         assert!(r.tools.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         assert!(r.skills.windows(2).all(|w| w[0].name < w[1].name), "sorted");
         // Every alias the seed declares resolves to its own tool.
@@ -49767,7 +49769,7 @@ mod agent_registry_tests {
         entries.push(("skills/old.dag.json", &b"{}"[..]));
         entries.push(("skills/notes.txt", &b"hi"[..]));
         let r = Registry::from_entries(&entries).expect("loads");
-        assert_eq!((r.tools.len(), r.skills.len()), (97, 58));
+        assert_eq!((r.tools.len(), r.skills.len()), (100, 60));
     }
 
     fn reason(entries: &[(&str, &[u8])]) -> (&'static str, String) {
@@ -49857,7 +49859,7 @@ mod agent_registry_tests {
         let heap: &[u8] = br#"{"name":"heap","description":"Kernel heap status","cli_template":"free","tier":"advisory","examples":["how much heap is free"]}"#;
         entries.push(("tools/heap.json", heap));
         let r = Registry::from_entries(&entries).unwrap();
-        assert_eq!(r.tools.len(), 98);
+        assert_eq!(r.tools.len(), 101);
         assert_eq!(r.find("heap").unwrap().cli_template, "free");
         let rs = r.index.as_ref().unwrap().route("how much heap is free", 8);
         assert!(rs.tools.iter().any(|&i| r.tools[i as usize].name == "heap"));
@@ -49878,13 +49880,13 @@ mod agent_registry_tests {
         assert!(find_tool("frobnicate").is_none());
         let plan = tool_names(true);
         let all = tool_names(false);
-        assert_eq!(all.len(), 97);
+        assert_eq!(all.len(), 100);
         for dag in ["dag_status", "dag_check"] {
             assert!(all.iter().any(|n| n == dag), "{dag} registered");
             assert!(!plan.iter().any(|n| n == dag), "{dag} is not a plan step");
         }
         assert_eq!(plan.len(), all.len() - 2);
-        assert_eq!(skill_names().len(), 58, "seeded skills library");
+        assert_eq!(skill_names().len(), 60, "seeded skills library");
         for n in ["net-check", "security-check", "system-health", "triage"] {
             assert!(
                 skill_names().iter().any(|s| s == n),
@@ -50665,6 +50667,8 @@ mod planslot_tests {
                 "post-update-verify",
                 "rag-lookup",
                 "ram-pressure",
+                "ram-reclaim",
+                "ram-repack",
                 "reach-test",
                 "recordings-check",
                 "remote-access-audit",
@@ -94427,5 +94431,119 @@ mod device_seed_tests {
     #[test]
     fn seed_sectors_sit_below_the_ota_window() {
         assert!(SEED_LBA.iter().all(|&l| l > 8192 + 2048 && l < 16382));
+    }
+}
+
+// `mem advise` (2026-12-31): findings and commands from the pool counters.
+// The two board cases are the 5 Plus readouts of that day.
+#[cfg(test)]
+mod mem_advice_tests {
+    use super::kernel_mem_advice::{actions, findings, render, Action, Finding, Inputs};
+
+    const MIB: u64 = 1024 * 1024;
+
+    fn board(heap_free: u64, heap_largest: u64) -> Inputs {
+        Inputs {
+            heap_total: 2880 * MIB,
+            heap_free: heap_free * MIB,
+            heap_largest: heap_largest * MIB,
+            frames_total: 573 * MIB,
+            frames_free: 513 * MIB,
+            model_total: 16384 * MIB,
+            model_free: 12855 * MIB,
+            dma_low: 1981 * MIB,
+            primary_loaded: true,
+            planner_loaded: true,
+            coder_loaded: true,
+            bad_frees: 0,
+        }
+    }
+
+    #[test]
+    fn tight_heap_offers_the_planner_and_never_the_coder_on_a_model_heap_board() {
+        let i = board(649, 610);
+        let f = findings(&i);
+        assert_eq!(f, [Finding::HeapTight]);
+        // The coder slot holds nothing below 4 GiB there.
+        assert_eq!(actions(&i, &f), [Action::UnloadPlanner]);
+    }
+
+    #[test]
+    fn free_memory_in_pieces_offers_a_repack() {
+        let i = board(1859, 297);
+        let f = findings(&i);
+        assert_eq!(f, [Finding::HeapFragmented]);
+        assert_eq!(actions(&i, &f), [Action::Repack]);
+        let mut out = String::new();
+        render(&i, &mut out);
+        assert!(out.starts_with("mem: advise 1 finding(s)\n"), "{out}");
+        assert!(
+            out.contains("1859 MiB free, largest block 297 MiB"),
+            "{out}"
+        );
+        assert!(
+            out.contains("mem: run: llm unload all, then llm open selected ("),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_healthy_board_gets_no_command() {
+        let i = board(1859, 1700);
+        assert!(findings(&i).is_empty());
+        let mut out = String::new();
+        render(&i, &mut out);
+        assert!(out.starts_with("mem: advise ok: nothing to do"), "{out}");
+        assert!(!out.contains("run:"), "{out}");
+    }
+
+    #[test]
+    fn without_a_model_heap_the_coder_goes_first() {
+        let mut i = board(300, 280);
+        i.model_total = 0;
+        i.model_free = 0;
+        let f = findings(&i);
+        assert_eq!(
+            actions(&i, &f),
+            [Action::UnloadCoder, Action::UnloadPlanner]
+        );
+    }
+
+    #[test]
+    fn nothing_loaded_means_nothing_to_run_and_the_text_says_so() {
+        let mut i = board(1859, 297);
+        i.primary_loaded = false;
+        i.planner_loaded = false;
+        i.coder_loaded = false;
+        let f = findings(&i);
+        assert!(actions(&i, &f).is_empty());
+        let mut out = String::new();
+        render(&i, &mut out);
+        assert!(
+            out.contains("mem: no command gives memory back here"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn tight_pools_and_bad_frees_are_named_and_a_command_is_listed_once() {
+        let mut i = board(649, 610);
+        i.model_free = 1000 * MIB;
+        i.frames_free = 10 * MIB;
+        i.bad_frees = 2;
+        let f = findings(&i);
+        assert_eq!(
+            f,
+            [
+                Finding::HeapTight,
+                Finding::ModelTight,
+                Finding::PagesTight,
+                Finding::BadFrees
+            ]
+        );
+        assert_eq!(
+            actions(&i, &f),
+            [Action::UnloadPlanner, Action::UnloadCoder]
+        );
     }
 }

@@ -1,0 +1,21 @@
+{
+  "name": "llm_planner_unload",
+  "description": "Unload the planner model.",
+  "parameters": {},
+  "cli_template": "llm planner unload",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "unload the planner model",
+    "free the planner slot"
+  ],
+  "tags": [
+    "memory"
+  ],
+  "aliases": [],
+  "effects": [
+    {
+      "do": "clear llm.slot(planner).loaded"
+    }
+  ]
+}

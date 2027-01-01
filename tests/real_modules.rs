@@ -2974,7 +2974,7 @@ mod agent_registry_fs_tests {
         assert_eq!(failed, 0);
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((97, 58)),
+            Ok((100, 60)),
             "{:?}",
             reg::last_load_error()
         );
@@ -2999,7 +2999,7 @@ mod agent_registry_fs_tests {
         fs::put("/etc/agentic/tools/heap.tool", b"{\"name\":\"heap\"}");
         fs::put("/etc/agentic/skills/notes.txt", b"hello");
         fs::create_dir_path("/etc/agentic/skills/empty-dir").unwrap();
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         // A bad manifest fails the load loudly, names the file, and leaves
         // the previously loaded registry serving.
         let gen = reg::generation();
@@ -3041,7 +3041,7 @@ mod agent_registry_fs_tests {
         assert!(routed.iter().any(|n| n == "heap"), "{routed:?}");
         // Survives a reboot (reseed + reload): no marker, not in the seed.
         assert_eq!(agentic_seed::install_all(ROOT).3, 0);
-        assert_eq!(reg::load_from_fs(ROOT), Ok((98, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((101, 60)));
         assert!(reg::find_tool("heap").is_some());
     }
 
@@ -3064,7 +3064,7 @@ mod agent_registry_fs_tests {
         // The next boot keeps the edit instead of restoring the seed copy.
         let (_, refreshed, kept, failed) = agentic_seed::install_all(ROOT);
         assert_eq!((refreshed, kept, failed), (0, 1, 0));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         assert_eq!(
             reg::find_tool("fw_status").unwrap().description,
             "Operator-edited firewall summary"
@@ -3165,7 +3165,7 @@ mod agent_registry_fs_tests {
             fs::get("/etc/agentic/tools/fw_status.json").is_none(),
             "tombstoned seed file not re-installed"
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((96, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((99, 60)));
         assert!(reg::find_tool("fw_status").is_none());
         // Re-adding the name clears the tombstone; the file is then an
         // operator file (no marker) the next reseed keeps.
@@ -3222,7 +3222,7 @@ mod agent_registry_fs_tests {
         assert!(show.contains("  st: storage_status needs=os\n"), "{show}");
         assert!(reg::workflow_show("net-check").is_none());
         // "Boot 2": the stored skill reloads with the rest of the tree.
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 59)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 61)));
         assert_eq!(
             reg::skill_origin("ward-check"),
             Some(crate::kernel::agent_manifest::SkillOrigin::Workflow)
@@ -3231,11 +3231,11 @@ mod agent_registry_fs_tests {
         let again = reg::install_workflow(&workflow_json("net_status")).unwrap();
         assert!(again.upgraded);
         assert!(reg::skill_dag("ward-check").unwrap().contains("net_status"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 59)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 61)));
         reg::remove_workflow("ward-check").unwrap();
         assert!(fs::get("/etc/agentic/skills/ward-check/SKILL.md").is_none());
         assert_eq!(reg::remove_workflow("ward-check"), Err("not found"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
     }
 
     /// Final review 2026-12-06: a later image's seed may add a tool whose
@@ -3253,7 +3253,7 @@ mod agent_registry_fs_tests {
         fs::put("/etc/agentic/skills/storage-status/SKILL.md", md.as_bytes());
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((97, 59)),
+            Ok((100, 61)),
             "{:?}",
             reg::last_load_error()
         );
@@ -3385,7 +3385,7 @@ mod agent_registry_fs_tests {
         // "Boot 2": tools 70 + 2, skills 53 + 2, from the one stored file.
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((99, 60)),
+            Ok((102, 62)),
             "{:?}",
             reg::last_load_error()
         );
@@ -3394,13 +3394,13 @@ mod agent_registry_fs_tests {
         let v2 = full.replace("\"version\": \"1.0.0\"", "\"version\": \"1.1.0\"");
         let again = reg::install_package(&v2, true).unwrap();
         assert_eq!(again.previous.as_deref(), Some("1.0.0"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((99, 60)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((102, 62)));
         reg::remove_package("acme-ward-kit").unwrap();
         assert!(reg::find_tool("acme_bed_status").is_none());
         assert!(reg::skill_dag("ward-morning-check").is_none());
         assert!(fs::get("/etc/agentic/packages/signed/acme-ward-kit.json").is_none());
         assert_eq!(reg::remove_package("acme-ward-kit"), Err("not found"));
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         // A signed package is never replaced by an unsigned manifest of the
         // same name (that would take its tools and policy away unsigned).
         reg::install_package(&full, true).unwrap();
@@ -3481,7 +3481,7 @@ mod agent_registry_fs_tests {
         );
         assert_eq!(
             reg::load_from_fs(ROOT),
-            Ok((97, 58)),
+            Ok((100, 60)),
             "{:?}",
             reg::last_load_error()
         );
@@ -3505,7 +3505,7 @@ mod agent_registry_fs_tests {
             "/etc/agentic/packages/unsigned/acme-ward-kit.json",
             full.as_bytes(),
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         assert!(reg::find_tool("acme_bed_status").is_none());
     }
 
@@ -3768,7 +3768,7 @@ mod agent_registry_fs_tests {
         );
 
         // Boot: ops-desk sorts before ops-playbooks and still loads.
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         assert!(reg::playbook_show("ops-agent").is_some());
         let mut listed = String::new();
         reg::package_lines(&mut listed);
@@ -3950,7 +3950,7 @@ mod agent_registry_fs_tests {
         reg::use_agent(None).unwrap();
         reg::remove_package("acme-ward-kit").unwrap();
         // Reboot: kept.  Then its item goes: left out and listed, not fatal.
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         assert!(reg::playbook_show("disk-trouble").is_some());
         let stored =
             String::from_utf8(fs::get("/etc/agentic/playbooks/disk-trouble.json").unwrap())
@@ -3959,7 +3959,7 @@ mod agent_registry_fs_tests {
             "/etc/agentic/playbooks/disk-trouble.json",
             stored.replace("storage-health", "gone-skill").as_bytes(),
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 58)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 60)));
         let mut lines = String::new();
         reg::playbook_lines(&mut lines);
         assert!(lines.contains("disk-trouble NOT LOADED"), "{lines}");
@@ -4066,7 +4066,7 @@ mod agent_registry_fs_tests {
                 .map(String::as_str),
             Some(agentic_seed::TOMBSTONE)
         );
-        assert_eq!(reg::load_from_fs(ROOT), Ok((97, 57)));
+        assert_eq!(reg::load_from_fs(ROOT), Ok((100, 59)));
     }
 
     #[test]
@@ -4162,7 +4162,7 @@ mod agent_registry_fs_tests {
         boot();
         let mut out = String::new();
         assert!(reg::list_lines(&mut out));
-        assert_eq!(out.lines().count(), 97);
+        assert_eq!(out.lines().count(), 100);
         let fw = reg::find_tool("fw_status").unwrap();
         assert!(out.contains(&format!("fw_status — {} [advisory]\n", fw.description)));
         let dag = reg::find_tool("dag_status").unwrap();

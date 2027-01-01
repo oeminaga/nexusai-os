@@ -33,7 +33,7 @@ did not offer therefore cannot be decoded either.
 ```text
 .agents/nexusai/                       (repo, host-editable)
   tools/<name>.json                    81 tool manifests
-  skills/<name>/SKILL.md               58 skills (56 on-match, 2 `inject: never` `${param}` skills)
+  skills/<name>/SKILL.md               60 skills (58 on-match, 2 `inject: never` `${param}` skills)
   prompts/planner/{system,schema,rules,example,layout}.md
   prompts/synthesis/{system_plain,system_gui,gate}.md   local script-synthesis system instructions + first-gate extractor
   prompts/synthesis/{gui_api,gui_templates,gui_example}.md   GUI-arm fragments; system_gui.md links them as {{gui_api}} / {{gui_templates}} / {{gui_example}}
@@ -49,7 +49,7 @@ kernel image ── boot: agentic_seed::install_all("/etc/agentic")
 /etc/agentic/{tools/*.json, skills/*/SKILL.md, router.json, prompts/planner/*.md, prompts/synthesis/*.md, .seed-shas}
         │  agent_registry::load_from_fs  → BM25 index (agent_router)
         ▼
-nexusai: agent registry 97 tools 58 skills
+nexusai: agent registry 100 tools 60 skills
 ```
 
 - A manifest that fails validation fails the **build**, not the boot. The

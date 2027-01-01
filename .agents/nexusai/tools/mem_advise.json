@@ -1,0 +1,21 @@
+{
+  "name": "mem_advise",
+  "description": "RAM findings and the command that helps.",
+  "parameters": {},
+  "cli_template": "mem advise",
+  "tier": "advisory",
+  "plan_step": true,
+  "examples": [
+    "what should I do about the heap",
+    "ram advice",
+    "is the heap fragmented",
+    "which command frees ram",
+    "how can I free up ram"
+  ],
+  "tags": [
+    "system",
+    "ram"
+  ],
+  "aliases": [],
+  "effects": []
+}

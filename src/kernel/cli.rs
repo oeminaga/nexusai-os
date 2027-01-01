@@ -6076,6 +6076,12 @@ fn warmup_npu_caches_inner(uart: &mut drivers::uart::Uart, tag: &[u8], now: u64,
     } else {
         kernel::llm_engine::warmup_with_progress(now, &mut on_stage)
     };
+    // A finished warm-up shows a full bar: the engine reports fewer stages
+    // than layers for a model whose layers stay on the CPU, and the line
+    // read "74% layer 23/31 ... done" (5 Plus, ternary model, 2026-12-31).
+    if ok {
+        let _ = on_stage(total);
+    }
     let _ = stage;
     if cancel_notice {
         uart.write_line(" cancelled");
@@ -6746,6 +6752,36 @@ fn handle_mem_warn_command(arg: &[u8], uart: &mut drivers::uart::Uart) {
     write_bytes(uart, b"% used, warning level ");
     write_u64(uart, u64::from(a::pressure_warn_pct()));
     uart.write_line("% (this boot)");
+}
+
+/// `mem advise` (2026-12-31): the pools of `mem` as findings and the existing
+/// commands that give memory back (`kernel::mem_advice`).  Reads only.
+fn cli_mem_advise(uart: &mut drivers::uart::Uart) {
+    let hs = kernel::allocator::heap_stats();
+    let mhs = kernel::allocator::model_heap_stats();
+    let heap = kernel::resource::heap_pool();
+    let (frames, _) = kernel::resource::frame_pool();
+    let model = kernel::resource::model_pool().unwrap_or_default();
+    let (dma_low, _) = drivers::rknpu::mem::live_bytes();
+    let inputs = kernel::mem_advice::Inputs {
+        heap_total: heap.total,
+        heap_free: heap.free,
+        heap_largest: heap.largest,
+        frames_total: frames.total,
+        frames_free: frames.free,
+        model_total: model.total,
+        model_free: model.free,
+        dma_low,
+        primary_loaded: kernel::llm_engine::is_loaded(),
+        planner_loaded: kernel::llm_engine::planner_model_loaded(),
+        coder_loaded: kernel::llm_engine::coder_model_loaded(),
+        bad_frees: hs.bad_free_count + mhs.bad_free_count,
+    };
+    let mut out = alloc::string::String::new();
+    kernel::mem_advice::render(&inputs, &mut out);
+    for line in out.lines() {
+        uart.write_line(line);
+    }
 }
 
 fn cli_mem(uart: &mut drivers::uart::Uart) {
@@ -76032,6 +76068,8 @@ fn execute_command_dispatch(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &
         let (sub, rest) = split_once_space(trim_spaces(args));
         if sub == b"warn" {
             handle_mem_warn_command(trim_spaces(rest), uart);
+        } else if sub == b"advise" {
+            cli_mem_advise(uart);
         } else {
             cli_mem(uart);
         }

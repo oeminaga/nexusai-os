@@ -367,6 +367,7 @@ pub mod medical_route;
 pub mod medical_settings;
 pub mod medical_units;
 pub mod medimg;
+pub mod mem_advice;
 pub mod mem_pools;
 pub mod mem_report;
 pub mod memory;

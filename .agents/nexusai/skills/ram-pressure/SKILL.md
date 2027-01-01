@@ -9,12 +9,13 @@ examples:
 tags: [ram, heap, pressure]
 inject: on-match
 tier: advisory
-cost_tokens: 100
+cost_tokens: 125
 ---
-The low heap never returns memory before a reboot, so a low figure there
-is expected after model switches; the model heap is the one that matters
-for loading. Read-only: this skill never unloads a model.
+Three pools that cannot lend to each other: the heap (below 4 GiB, also
+holds the NPU weights), the page pool and the model heap. `mem advise`
+names what is tight and the command that helps. Read-only: this skill
+never unloads a model; `ram-reclaim` and `ram-repack` do.
 
 ```json
-{"name":"ram-pressure","steps":[{"id":"heaps","cmd":"mem"},{"id":"models","cmd":"llm_model_list"},{"id":"top","cmd":"htop_snapshot","needs":["heaps"]}]}
+{"name":"ram-pressure","steps":[{"id":"heaps","cmd":"mem"},{"id":"advise","cmd":"mem_advise","needs":["heaps"]},{"id":"models","cmd":"llm_model_list"},{"id":"top","cmd":"htop_snapshot","needs":["heaps"]}]}
 ```

@@ -1,0 +1,30 @@
+{
+  "name": "llm_unload_all",
+  "description": "Unload every local model.",
+  "parameters": {},
+  "cli_template": "llm unload all",
+  "tier": "staged",
+  "plan_step": true,
+  "examples": [
+    "unload all models",
+    "release all model memory"
+  ],
+  "tags": [
+    "memory"
+  ],
+  "aliases": [],
+  "effects": [
+    {
+      "do": "clear llm.slot(primary).loaded"
+    },
+    {
+      "do": "clear llm.slot(planner).loaded"
+    },
+    {
+      "do": "clear llm.slot(moe).loaded"
+    },
+    {
+      "do": "touch llm.slot(coder).loaded"
+    }
+  ]
+}

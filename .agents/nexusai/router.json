@@ -6,7 +6,7 @@
   "bm25_k1": 1.2,
   "bm25_b": 0.75,
   "max_always_skills": 2,
-  "prompt_budget_tokens": 2400,
+  "prompt_budget_tokens": 2500,
   "skill_body_budget_tokens": 400,
   "stopwords": [
     "the", "a", "an", "and", "or", "then", "please", "show", "me", "check",

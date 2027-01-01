@@ -1069,7 +1069,7 @@ with an `<observation>` block for interpretation.
 
 Tools, skills, planner templates and `router.json` are data seeded into
 `/etc/agentic` at boot (`nexusai: agentic seed ...`, `nexusai: agent
-registry 97 tools 58 skills`); a BM25 router picks the `k` (8) the local
+registry 100 tools 60 skills`); a BM25 router picks the `k` (8) the local
 planner sees per request.  Formats, overlay and release pinning:
 `docs/architecture/agent-skills-and-routing.md`.  No rebuild needed:
 

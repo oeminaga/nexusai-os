@@ -31,12 +31,15 @@ COMMANDS = [
     'agent route "how full is the disk"',
     'llm prompt set planner.rules "never {{tools}} here"',
     "agent tool rm disk_usage",
+    # 2026-12-31: the memory verb and the routing of its tool and skills.
+    "mem advise",
+    'agent route "the heap is in pieces, relocate memory"',
 ]
 
 ASSERTIONS = [
     (r"nexusai: agentic seed written=[1-9]\d* refreshed=\d+ kept=\d+ failed=0",
      "seed installed at boot without failures"),
-    (r"nexusai: agent registry 97 tools 58 skills", "registry loaded from seed"),
+    (r"nexusai: agent registry 100 tools 60 skills", "registry loaded from seed"),
     # Selected by rank, not by the widened full-catalog fallback.
     (r"route: k=8 tools=\[[^\]]*\bfw_status\b[^\]]*\] skills=\[[^\]]*\] widened=false",
      "fw_status routed"),
@@ -48,6 +51,8 @@ ASSERTIONS = [
     (r"route: k=8 tools=\[[^\]]*\bdisk_usage\b", "custom tool routable immediately"),
     (r"llm prompt: rejected planner\.rules: unknown placeholder", "bad template rejected at set"),
     (r"agent tool: removed disk_usage", "custom tool removed"),
+    (r"mem: advise (ok: nothing to do|\d+ finding\(s\))", "mem advise gives a verdict"),
+    (r"skills=\[[^\]]*\bram-repack\b", "ram-repack routed for a relocate request"),
 ]
 
 

@@ -78,6 +78,16 @@ Current release state: **release gate open**. See
     `allocator.rs`: block sizes are multiples of 16 (an 8-byte gap stopped
     merging for good), `realloc` grows and shrinks in place, a bad free is
     refused and counted (`mem` shows it).
+    `mem advise` (2026-12-31, host-tested, QEMU route test, board-untested):
+    pure leaf `mem_advice.rs` turns the pool counters into findings (heap
+    under a quarter free, free heap in pieces, model heap / page pool under an
+    eighth free) and the EXISTING commands that give memory back; it frees
+    nothing.  No live buffer is ever moved: "relocate" = `llm unload all`,
+    then `llm open selected`.  Agent: tool `mem_advise` (Advisory),
+    `llm_planner_unload` / `llm_unload_all` (Staged), skills `ram-pressure`
+    (reads), `ram-reclaim`, `ram-repack` (Staged).  With a model heap the
+    coder slot holds nothing below 4 GiB, so it is never offered for a tight
+    low heap.  Plan prompt budget 2400 -> 2500 tokens for the three tools.
     `rtos.rs` (pure fixed-capacity priority/round-robin policy: bounded queues,
     notifications, recursive priority-inheritance mutexes, semaphores and
     notification timers) + `rtos_service.rs` (IRQ-safe tables and syscalls
