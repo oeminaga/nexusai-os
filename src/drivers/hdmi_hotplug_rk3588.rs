@@ -1269,6 +1269,16 @@ pub enum Follow {
 pub fn follow_input(w: u32, h: u32, hz: u32, uart: &mut Uart) -> Follow {
     let mut edid = [0u8; 256];
     if read_edid_checked(&mut edid, uart).is_err() {
+        // 2027-01-01 (board: 4K60 input, "EDID did not answer" although
+        // nothing had to change): without the EDID no switch is possible
+        // anyway, so a screen this kernel already set to the input's size,
+        // drawn at its own size, is "already".  The rate cannot be compared
+        // here - the mode list is what names it.
+        let (cw, ch, ckhz) = committed_mode();
+        if cw == w && ch == h && ckhz != 0 && vop2_rk3588::primary_source().is_none() {
+            INPUT_NATIVE.store(true, Ordering::Relaxed);
+            return Follow::Already;
+        }
         return Follow::NoEdid;
     }
     let caps = qp::parse_hdmi_caps(&edid);
