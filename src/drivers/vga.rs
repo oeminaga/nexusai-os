@@ -2057,6 +2057,64 @@ pub fn mark_dirty_rect(y: usize, h: usize) {
     mark_dirty_rows(y, h);
 }
 
+/// Which opaque fills `fill_rect` hands to RGA2 (2027-01-01).
+///
+/// Owner, 5 Plus photo of the `ward-round` example: every input kept the
+/// caret of an earlier keystroke under its text, and a corrected first digit
+/// showed both digits.  QEMU draws the same window correctly, so the drawing
+/// rules are right; what differs on the board is that an NXUI partial redraw
+/// clears the node with ONE fill of more than 64x64 pixels - the only
+/// `fill_rect` of that size such a window makes (the window background is
+/// `clear`, on the CPU) - and then blends the glyphs over what it reads back.
+/// A fill that has not reached the buffer when the CPU reads it leaves the
+/// old pixels in exactly the cache lines the text touches.  The cause inside
+/// the RGA2 path is NOT found (its own comment says a coloured fill was never
+/// verified on silicon).
+///
+/// `Large` (default): RGA2 only from `RGA_FILL_LARGE_PX` up.  Owner, same
+/// day: "4k full screen should be fastest as possible" - a screen-size fill
+/// stays on the hardware.  Below that the CPU is the cheaper path anyway: an
+/// RGA2 fill cleans the cache of the rect's FULL-WIDTH rows twice and
+/// programs a job, for a span the CPU writes in well under a millisecond.
+/// `All` = every fill from 64x64 up, as before this date (the A/B state);
+/// `Off` = CPU only.  RAM-only, `gpu fill large|all|off`.  BOARD-UNVERIFIED
+/// in every state; if `Large` still shows old pixels after a big fill, the
+/// RGA2 fill itself is at fault and `off` is the way out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RgaFill {
+    Off = 0,
+    Large = 1,
+    All = 2,
+}
+
+/// A fill of at least this many pixels is "large": an eighth of a 4K screen,
+/// half of a 1080p one.  A design value, not a measurement.
+pub const RGA_FILL_LARGE_PX: usize = 1 << 20;
+
+static RGA_FILL: core::sync::atomic::AtomicU8 =
+    core::sync::atomic::AtomicU8::new(RgaFill::Large as u8);
+
+pub fn set_rga_fill(mode: RgaFill) {
+    RGA_FILL.store(mode as u8, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn rga_fill() -> RgaFill {
+    match RGA_FILL.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => RgaFill::Off,
+        2 => RgaFill::All,
+        _ => RgaFill::Large,
+    }
+}
+
+/// Whether a `w` x `h` opaque fill goes to RGA2 under the current setting.
+fn rga_fill_wanted(w: usize, h: usize) -> bool {
+    match rga_fill() {
+        RgaFill::Off => false,
+        RgaFill::Large => w.saturating_mul(h) >= RGA_FILL_LARGE_PX,
+        RgaFill::All => true,
+    }
+}
+
 pub fn fill_rect(x_start: usize, y_start: usize, width: usize, height: usize, argb: u32) {
     if width == 0 || height == 0 {
         return;
@@ -2086,6 +2144,7 @@ pub fn fill_rect(x_start: usize, y_start: usize, width: usize, height: usize, ar
         let rga_ok = {
             let opaque = (argb >> 24) & 0xFF == 0xFF;
             opaque
+                && rga_fill_wanted(draw_w, draw_h)
                 && crate::drivers::rga_rk3588::should_offload(draw_w as u32, draw_h as u32)
                 && crate::drivers::rga_rk3588::fill_rect(
                     state.pixels_phys(),

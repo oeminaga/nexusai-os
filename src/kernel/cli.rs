@@ -38283,8 +38283,37 @@ fn handle_gpu_command(args: &[u8], uart: &mut drivers::uart::Uart) {
                 "0"
             });
         }
+    } else if subcmd == b"fill" {
+        // Which opaque fills go to RGA2 (see `vga::RgaFill`; `large` at
+        // boot since 2027-01-01).  RAM-only, like `gpu flip`; a person's
+        // switch.
+        use crate::drivers::vga::{rga_fill, set_rga_fill, RgaFill};
+        let arg = trim_spaces(rest);
+        let mode = match arg {
+            b"large" => Some(RgaFill::Large),
+            b"all" => Some(RgaFill::All),
+            b"off" => Some(RgaFill::Off),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            if kernel::python::script_origin_is_agent() {
+                uart.write_line("gpu fill: refused for agent origin");
+                return;
+            }
+            set_rga_fill(mode);
+        } else if !arg.is_empty() && arg != b"status" {
+            uart.write_line("gpu fill: usage: gpu fill [status|large|all|off]");
+            return;
+        }
+        uart.write_line(match rga_fill() {
+            RgaFill::Large => {
+                "gpu fill: rga2=large (screen-size fills by RGA2, smaller ones on the CPU)"
+            }
+            RgaFill::All => "gpu fill: rga2=all (every fill from 64x64 up by RGA2)",
+            RgaFill::Off => "gpu fill: rga2=off (all fills on the CPU)",
+        });
     } else {
-        uart.write_line("gpu: usage: gpu clear [<0xRRGGBBAA>] | gpu fullscreen-clear [<0xRRGGBBAA>] | gpu compute-clear [<0xRRGGBBAA>] | gpu compute-fill <x> <y> <w> <h> <color> | gpu blit <x> <y> <w> <h> | gpu blit-from <src_pa> <sw> <sh> <sstride> <dx> <dy> <dw> <dh> | gpu blit-loop <n> [x y w h] [async] | gpu planes [off|probe|anim] | gpu bar <0-100>|off | gpu cursor-test [opaque|alpha|off] | gpu scanout [on|off] | gpu flip [on|off] | gpu view3d [status|on|off] | gpu overlay [status|on|off]");
+        uart.write_line("gpu: usage: gpu clear [<0xRRGGBBAA>] | gpu fullscreen-clear [<0xRRGGBBAA>] | gpu compute-clear [<0xRRGGBBAA>] | gpu compute-fill <x> <y> <w> <h> <color> | gpu blit <x> <y> <w> <h> | gpu blit-from <src_pa> <sw> <sh> <sstride> <dx> <dy> <dw> <dh> | gpu blit-loop <n> [x y w h] [async] | gpu planes [off|probe|anim] | gpu bar <0-100>|off | gpu cursor-test [opaque|alpha|off] | gpu scanout [on|off] | gpu flip [on|off] | gpu fill [status|large|all|off] | gpu view3d [status|on|off] | gpu overlay [status|on|off]");
     }
 }
 
