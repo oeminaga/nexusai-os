@@ -476,6 +476,7 @@ unsafe fn control(
         spins += 1;
         if spins > 500_000 {
             uart.write_line("  ohci: control timeout");
+            control_timeout_dump(ci, base, n_tds, uart);
             return None;
         }
         udelay(1);
@@ -504,6 +505,73 @@ unsafe fn control(
     flush(xfer);
     let bp = (*xfer).b.as_ptr() as usize as u32;
     Some(td_transferred((*tds)[1].w[1], bp, len as usize))
+}
+
+/// A control transfer that neither retired nor halted (2027-01-01, board:
+/// two keyboards/mice on the front ports looped on "control timeout" at
+/// changing stages).  A device that does not answer HALTS the ED after three
+/// tries (cc 5), so a timeout means something else: the controller stopped
+/// serving the control list (state, frame counter, an error interrupt bit),
+/// the port lost its enable, or the device NAKs without end.  One line of
+/// registers and the TD completion codes tells these apart.  Then the ED is
+/// taken out of the list: before this date it stayed linked with live TDs
+/// and the next call rewrote it under a running controller.  BOARD-UNVERIFIED.
+unsafe fn control_timeout_dump(
+    ci: usize,
+    base: usize,
+    n_tds: usize,
+    uart: &mut crate::drivers::uart::Uart,
+) {
+    let hex = |uart: &mut crate::drivers::uart::Uart, name: &[u8], v: u32| {
+        uart.write(name);
+        uart.write_hex_u64(u64::from(v));
+    };
+    // The frame number twice, 3 ms apart: equal = the controller stands still.
+    let hcca = core::ptr::addr_of_mut!(HCCA[ci]);
+    flush(hcca);
+    let f0 = (*hcca).frame_no;
+    udelay(3_000);
+    flush(hcca);
+    let f1 = (*hcca).frame_no;
+    hex(uart, b"  ohci: timeout ctl=0x", r32(base + reg::HC_CONTROL));
+    hex(uart, b" cmd=0x", r32(base + reg::HC_COMMAND_STATUS));
+    hex(uart, b" ist=0x", r32(base + reg::HC_INTERRUPT_STATUS));
+    hex(uart, b" cur=0x", r32(base + reg::HC_CONTROL_CURRENT_ED));
+    hex(uart, b" frame=0x", u32::from(f0));
+    hex(uart, b"->0x", u32::from(f1));
+    uart.write_line("");
+    let ports = (r32(base + reg::HC_RH_DESCRIPTOR_A) & 0xFF) as usize;
+    for p in 0..ports.min(4) {
+        hex(uart, b"  ohci: timeout port", p as u32 + 1);
+        hex(uart, b" sc=0x", r32(base + reg::HC_RH_PORT_STATUS + 4 * p));
+        uart.write_line("");
+    }
+    let ed = core::ptr::addr_of_mut!(CTRL_ED[ci]);
+    let tds = core::ptr::addr_of_mut!(CTRL_TDS[ci]);
+    flush(ed);
+    flush(tds);
+    hex(uart, b"  ohci: timeout ed0=0x", (*ed).w[0]);
+    hex(uart, b" head=0x", (*ed).w[2]);
+    hex(uart, b" td0=0x", tds as usize as u32);
+    // Completion code and error count of each TD: cc 15 = never touched.
+    for i in 0..n_tds {
+        uart.write(b" cc");
+        uart.write_dec(i as u32);
+        uart.write(b"=");
+        uart.write_dec(u32::from(td_cc((*tds)[i].w[0])));
+        uart.write(b"/ec");
+        uart.write_dec(((*tds)[i].w[0] >> 26) & 0x3);
+    }
+    uart.write_line("");
+
+    // Unlink: sKip first, one frame for the controller to leave the ED, then
+    // an empty control list.
+    (*ed).w[0] |= 1 << 14;
+    flush(ed);
+    udelay(2_000);
+    w32(base + reg::HC_CONTROL_HEAD_ED, 0);
+    w32(base + reg::HC_CONTROL_CURRENT_ED, 0);
+    ack_done_head(ci, base);
 }
 
 /// Acknowledge the writeback-done-head so the HC keeps retiring TDs.
