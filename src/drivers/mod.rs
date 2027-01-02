@@ -264,6 +264,8 @@ pub mod usb_dwc3_gadget;
     feature = "board-orangepi-ai-station"
 ))]
 pub mod usb_ehci;
+/// When a port whose device does not enumerate is tried again (pure).
+pub mod usb_enum_retry;
 /// USB gadget descriptors + EP0 decoder for the MTP device (2026-11-16, usb-mtp plan 3).
 #[cfg(feature = "usb-mtp")]
 pub mod usb_gadget_desc;

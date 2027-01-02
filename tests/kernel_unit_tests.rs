@@ -39932,6 +39932,12 @@ mod noc_qos_tests;
 #[path = "../src/drivers/usb_hub_logic.rs"]
 mod usb_hub_logic_tests;
 
+// Retry rule of a port whose device does not enumerate (2027-01-01): the
+// module's inline tests run here.
+#[allow(dead_code)]
+#[path = "../src/drivers/usb_enum_retry.rs"]
+mod usb_enum_retry_tests;
+
 // Second-screen surface (2026-12-18): the module's inline tests run here.
 #[allow(dead_code)]
 #[path = "../src/drivers/screen2_surface.rs"]

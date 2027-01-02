@@ -211,6 +211,13 @@ static mut HOTPLUG_NEXT_TICK: u64 = 0;
 /// device and writing five console lines each time. The controller is left
 /// alone until every port reads disconnected. BOARD-UNVERIFIED.
 static mut NON_HID_PARKED: [bool; MAX_CTRL] = [false; MAX_CTRL];
+/// Failed enumerations in a row per controller (2027-01-01, board: a device
+/// that looped on "control timeout" made typing slow - each attempt blocks
+/// the console core for over half a second).  After
+/// `usb_enum_retry::TRIES` the scan waits for the unplug; the rule is
+/// `usb_enum_retry`.  BOARD-UNVERIFIED.
+static mut ENUM_FAILS: [crate::drivers::usb_enum_retry::Fails; MAX_CTRL] =
+    [crate::drivers::usb_enum_retry::Fails::new(); MAX_CTRL];
 // 2026-10-26: the fail cooldown is now shared with the xHCI driver
 // (usb_xhci::hotplug_fail_cooldown_secs — 1 s during the first minute after
 // boot, 4 s afterwards), so a boot-time miss on the front ports recovers
@@ -973,6 +980,8 @@ pub fn start_and_enumerate(base: usize, uart: &mut crate::drivers::uart::Uart) {
             return;
         }
         uart.write_line("nexusai: ohci bring-up (front USB2.0 Type-A)");
+        // Started by hand or at boot: the device has all its attempts again.
+        (*core::ptr::addr_of_mut!(ENUM_FAILS))[ci].reset();
         if !start_controller(ci, base, uart) {
             return;
         }
@@ -1186,6 +1195,16 @@ unsafe fn hotplug_tick() {
             }
             continue;
         }
+        // A device that failed to enumerate `TRIES` times in a row: wait for
+        // the unplug as well (`ccs` is "any port connected" while inactive).
+        if !active {
+            let fails = &mut (*core::ptr::addr_of_mut!(ENUM_FAILS))[ci];
+            if !ccs {
+                fails.reset();
+            } else if fails.gave_up() {
+                continue;
+            }
+        }
         let in_cooldown = now < (*core::ptr::addr_of!(HOTPLUG_RETRY_AT))[ci];
         let pending = &mut (*core::ptr::addr_of_mut!(HOTPLUG_PENDING))[ci];
         match crate::drivers::usb_xhci::hotplug_decide(active, ccs, pending, in_cooldown) {
@@ -1206,12 +1225,28 @@ unsafe fn hotplug_tick() {
                         break;
                     }
                 }
-                if !done {
+                // A device without a HID interface is parked by `enumerate`
+                // and is no failure.
+                let parked = (*core::ptr::addr_of!(NON_HID_PARKED))[ci];
+                let fails = &mut (*core::ptr::addr_of_mut!(ENUM_FAILS))[ci];
+                if done || parked {
+                    fails.reset();
+                } else {
                     // 1 s during the first minute after boot (fast recovery
                     // for a boot-time miss), 4 s afterwards — shared helper
-                    // (2026-10-26).
-                    (*core::ptr::addr_of_mut!(HOTPLUG_RETRY_AT))[ci] =
-                        now + f * crate::drivers::usb_xhci::hotplug_fail_cooldown_secs(now, f);
+                    // (2026-10-26).  Not without end (2027-01-01).
+                    use crate::drivers::usb_enum_retry::AfterFail;
+                    let cooldown = crate::drivers::usb_xhci::hotplug_fail_cooldown_secs(now, f);
+                    match fails.failed(cooldown) {
+                        AfterFail::RetryIn(s) => {
+                            (*core::ptr::addr_of_mut!(HOTPLUG_RETRY_AT))[ci] = now + f * s;
+                        }
+                        AfterFail::WaitForUnplug => {
+                            u.write_line(
+                                "nexusai: ohci: the device did not enumerate after 3 tries - not tried again until it is unplugged (or `input usb-start`)",
+                            );
+                        }
+                    }
                 }
                 return;
             }
