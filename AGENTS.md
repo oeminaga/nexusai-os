@@ -1919,7 +1919,10 @@ Current release state: **release gate open**. See
     under `/sandbox` or `/opt/nxmodels`, rows `detect/on` + `detect/on-app`.
     From SSH or a captured line the common script identity is refused like
     the verb (`python::script_origin_is_remote`, set per line in
-    `execute_command`); a signed app with the right starts it anywhere.
+    `execute_command`, `repl_submit_line` and `RemoteSession::execute`; a
+    background app keeps it after any remote Python exec, `bg_remote_taint`,
+    until the interpreter is reset or a local deactivation leaves no app); a
+    signed app with the right starts it anywhere.
     Detection log (same day, owner; QEMU-tested, board-untested): `log=on
     [logevery_ms=100..60000]` / `cv2.detect_on(log=True)` writes the session's
     results to `/var/log/detect.log` (pure leaf `det_log.rs`: rows `S1` /

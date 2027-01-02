@@ -156,6 +156,22 @@ pub fn bg_remote_taint() -> bool {
     BG_REMOTE_TAINT.load(core::sync::atomic::Ordering::Acquire)
 }
 
+/// A Python exec ended.  One that ran for a remote line may have left a
+/// handler in a background app (its own or a local one): the polls stay
+/// remote-origin, like the agent taint.  The poll's own replay is not a new
+/// remote exec.
+pub fn bg_remote_exec_ended() {
+    use core::sync::atomic::Ordering;
+    if script_origin_is_remote() && !BG_POLL_RUNNING.load(Ordering::Acquire) {
+        BG_REMOTE_TAINT.store(true, Ordering::Release);
+    }
+}
+
+/// The interpreter was reset: nothing a remote line left is there any more.
+pub fn bg_remote_reset() {
+    BG_REMOTE_TAINT.store(false, core::sync::atomic::Ordering::Release);
+}
+
 /// `_gui.set_background_active` was called under the current origin.
 pub fn bg_remote_note(active: bool, apps_left: u32) {
     use core::sync::atomic::Ordering;
@@ -316,6 +332,7 @@ pub(crate) mod mp_ffi {
         unsafe { crate::kernel::webhook::webhook_manager_mut() }.clear();
         crate::kernel::onnx::set_inference_precision(crate::drivers::npu::TensorPrecision::DEFAULT);
         problems.extend(crate::kernel::bt_ffi::forget_script_links());
+        super::bg_remote_reset();
         // Detection an app started ends with it (2027-01-01); a busy
         // detector is tried again at the next script end.
         let _ = crate::kernel::img_ffi::script_detect_stop();
@@ -14703,6 +14720,7 @@ mod micropython_impl {
             crate::kernel::hw_bus_ffi::close_all();
             crate::kernel::html_ffi::drop_all(); // pages of `gui.Browser`
         }
+        super::bg_remote_exec_ended();
         // Detection the script started with `cv2.detect_on` (2027-01-01)
         // ends with it; a background app keeps only what it started itself.
         let _ =

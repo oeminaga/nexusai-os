@@ -8251,6 +8251,8 @@ fn history_down(uart: &mut drivers::uart::Uart, state: &mut CliState) {
 /// silently when it does not — a truncated record is worse than none).
 fn repl_submit_line(state: &mut CliState, line: &[u8], uart: &mut drivers::uart::Uart) {
     let _private = private_line(line);
+    // The Python prompt of an SSH session is remote-origin too.
+    let _remote = kernel::python::remote_origin_scope(!state.local_console);
     let input_str = core::str::from_utf8(line).unwrap_or("");
     let trimmed = input_str.trim();
 
@@ -79958,6 +79960,8 @@ impl RemoteSession {
     /// Execute a single command line.  Any output is written to `uart`; when
     /// used with `uart::intercept_begin/end` the output is captured instead.
     pub fn execute(&mut self, cmd: &[u8], uart: &mut drivers::uart::Uart) {
+        // Every mode of a remote session (command line, Python prompt).
+        let _remote = kernel::python::remote_origin_scope(true);
         self.state.history_cursor = None; // Reset history cursor on new command
 
         match self.state.mode {
