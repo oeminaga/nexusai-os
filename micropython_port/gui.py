@@ -468,6 +468,7 @@ def draw_modal_backdrop(x, y, w, h, focus_rect=None, accent=None):
 
 TOUCH_MODE       = True
 TOUCH_MIN_TARGET = 56
+TOUCH_MIN_PX     = 44   # the least size of anything a finger must hit
 TOUCH_HIT_SLOP   = 8
 TOUCH_SCALE      = 1.0
 TOUCH_LONG_PRESS_MS = 650
@@ -537,6 +538,80 @@ def _text_width(text, scale):
     if _NATIVE_TEXT_WIDTH is not None:
         return int(_NATIVE_TEXT_WIDTH(s, scale))
     return len(s) * 8 * scale
+
+def _wrap_text(text, width, max_lines=0):
+    """`text` as lines no wider than `width` pixels: broken at blanks and
+    at '\n', a word wider than a line is cut.  With `max_lines` the last
+    line kept ends in '...' when text is left over."""
+    ts = text_scale()
+    width = max(1, int(width))
+    lines = []
+    for para in str(text).split('\n'):
+        cur = ''
+        for word in para.split(' '):
+            trial = word if not cur else cur + ' ' + word
+            if _text_width(trial, ts) <= width:
+                cur = trial
+                continue
+            if cur:
+                lines.append(cur)
+            while _text_width(word, ts) > width and len(word) > 1:
+                n = len(word) - 1
+                while n > 1 and (_text_width(word[:n], ts) > width
+                                 or not _cp_start(word, n)):
+                    n -= 1
+                lines.append(word[:n])
+                word = word[n:]
+            cur = word
+        lines.append(cur)
+    if max_lines > 0 and len(lines) > max_lines:
+        lines = lines[:max_lines]
+        lines[-1] = _fit_text_width(lines[-1] + ' ...', width)
+        if not lines[-1].endswith('...'):
+            lines[-1] = _fit_text_width(lines[-1] + '....', width)
+    return lines
+
+
+# `str` on the device counts and slices BYTES (len('é') is 2), on a host
+# characters.  The text widgets step over whole characters with these.
+_STR_IS_BYTES = len('é') == 2
+
+
+def _cp_start(s, i):
+    """True when index `i` of `s` is the start of a character (or its end)."""
+    if not _STR_IS_BYTES or i <= 0 or i >= len(s):
+        return True
+    return (ord(s[i]) & 0xC0) != 0x80
+
+
+def _cp_prev(s, i):
+    """Index of the character before index `i`."""
+    i -= 1
+    while i > 0 and not _cp_start(s, i):
+        i -= 1
+    return max(0, i)
+
+
+def _cp_next(s, i):
+    """Index after the character at index `i`."""
+    i += 1
+    while i < len(s) and not _cp_start(s, i):
+        i += 1
+    return min(len(s), i)
+
+
+def _index_at_x(s, start, px):
+    """Index in `s` of the character boundary nearest to `px` pixels right
+    of the boundary `start` (where a click puts the caret)."""
+    ts = text_scale()
+    i = start
+    while i < len(s):
+        n = _cp_next(s, i)
+        if _text_width(s[start:n], ts) > px + (_text_width(s[i:n], ts) // 2):
+            break
+        i = n
+    return i
+
 
 def _fit_text_width(text, width):
     value = str(text)
@@ -1896,6 +1971,7 @@ class Label(Widget):
     ALIGN_CENTER = 1
     ALIGN_RIGHT  = 2
     hover_visual = False  # draw() ignores .hovered — no redraw on hover
+    _fixed_w = False
 
     def __init__(self, x, y, text, fg=COL_TEXT, bg=0, scale=0,
                  align=0, w=0):
@@ -1906,6 +1982,9 @@ class Label(Widget):
         self.align = align
         auto_w = _text_width(self._text, self.scale)
         super().__init__(x, y, w if w > 0 else auto_w, 16 * self.scale)
+        # Only a width the caller GAVE holds the text; a label sized by its
+        # first text goes on drawing a longer one whole.
+        self._fixed_w = w > 0
 
     @property
     def text(self):
@@ -1942,7 +2021,11 @@ class Label(Widget):
         if not self.visible:
             return
         t  = self._text
-        tw = len(t) * 8 * self.scale
+        tw = _text_width(t, self.scale)
+        if self._fixed_w and tw > self.w and self.scale == text_scale():
+            # A fixed width holds the text (it ran over the next widget).
+            t  = _fit_text_width(t, self.w)
+            tw = _text_width(t, self.scale)
         if self.align == Label.ALIGN_CENTER:
             tx = self.x + (self.w - tw) // 2
         elif self.align == Label.ALIGN_RIGHT:
@@ -2040,7 +2123,7 @@ class Button(Widget):
             _safe_invoke_callback(self, self.callback, 'button callback', self)
 
     def on_key(self, code, pressed):
-        if pressed and code in (KEY_ENTER, KEY_SPACE):
+        if pressed and self.enabled and code in (KEY_ENTER, KEY_SPACE):
             if self.callback:
                 _safe_invoke_callback(self, self.callback, 'button callback', self)
 
@@ -2229,6 +2312,7 @@ class Panel(Widget):
     Supports child widgets drawn within it."""
 
     hover_visual = False  # draw() ignores .hovered — no redraw on hover
+    _fixed_w = False
     # draw() fills the whole rect: safe target for hidden-child parent
     # partials (repainting it genuinely covers a vacated child area).
     opaque_rect = True
@@ -2349,7 +2433,8 @@ class Card(Widget):
         pad = sc(self.padding)
         ty  = self.y + pad
         if self.title:
-            _gui.draw_text(self.x + pad, ty, self.title, COL_TEXT, 0, _ui_scale)
+            _gui.draw_text(self.x + pad, ty, _fit_text_width(self.title, self.w - pad * 2),
+                           COL_TEXT, 0, _ui_scale)
             ty += _char_h() + sc(6)
             _gui.fill_rect(self.x + pad, ty, self.w - pad * 2, 1, COL_SEP)
             ty += sc(4)
@@ -2606,6 +2691,9 @@ class InputField(Widget):
         # Ensure view offset is never negative (can happen when vc > cursor).
         if self._view_off < 0:
             self._view_off = 0
+        # Never inside a character (the text is bytes on the device).
+        while self._view_off > 0 and not _cp_start(self._text, self._view_off):
+            self._view_off -= 1
 
     def draw(self):
         if not self.visible:
@@ -2626,16 +2714,21 @@ class InputField(Widget):
         self._clamp_view()
         vc   = self._visible_chars()
         disp = self._display_text()
-        vis  = disp[self._view_off: self._view_off + vc]
+        end  = min(len(disp), self._view_off + vc)
+        while end > self._view_off and not _cp_start(disp, end):
+            end -= 1
+        vis  = disp[self._view_off: end]
         fg   = COL_DISABLED if not self.enabled else self.fg
 
         if vis:
             _gui.draw_text(self.x + sc(4), ty, vis, fg, 0, text_s)
         elif self.placeholder and not self.focused:
-            _gui.draw_text(self.x + sc(4), ty, self.placeholder, COL_TEXT_SEC, 0, text_s)
+            _gui.draw_text(self.x + sc(4), ty, _fit_text_width(self.placeholder, self.w - sc(8)),
+                           COL_TEXT_SEC, 0, text_s)
 
         if self.focused and self.enabled and not self.read_only:
-            cx = self.x + sc(4) + (self.cursor - self._view_off) * _char_w()
+            # Measured, not counted: a character of two bytes is one cell.
+            cx = self.x + sc(4) + _text_width(disp[self._view_off:self.cursor], text_s)
             if self.x + sc(4) <= cx <= self.x + self.w - sc(6):
                 _gui.draw_vline(cx, self.y + sc(3), self.h - sc(6), COL_FOCUS)
 
@@ -2645,8 +2738,9 @@ class InputField(Widget):
     def on_click(self, mx, my):
         if not self.enabled:
             return
-        col = max(0, (mx - self.x - sc(4)) // _char_w())
-        self.cursor = min(self._view_off + col, len(self._text))
+        self.cursor = _index_at_x(self._display_text(), self._view_off,
+                                  max(0, mx - self.x - sc(4)))
+        self.cursor = min(self.cursor, len(self._text))
 
     def on_double_click(self, mx, my):
         """Select all text (positions cursor at end, view reset)."""
@@ -2699,19 +2793,21 @@ class InputField(Widget):
 
         if code == KEY_BACKSPACE:
             if self.cursor > 0 and not self.read_only:
-                self._text  = self._text[:self.cursor - 1] + self._text[self.cursor:]
-                self.cursor -= 1
+                # One whole character (one BYTE left half a character).
+                at = _cp_prev(self._text, self.cursor)
+                self._text  = self._text[:at] + self._text[self.cursor:]
+                self.cursor = at
                 if self.on_change:
                     _safe_invoke_callback(self, self.on_change, 'input change callback', self)
         elif code == KEY_DELETE:
             if self.cursor < len(self._text) and not self.read_only:
-                self._text = self._text[:self.cursor] + self._text[self.cursor + 1:]
+                self._text = self._text[:self.cursor] + self._text[_cp_next(self._text, self.cursor):]
                 if self.on_change:
                     _safe_invoke_callback(self, self.on_change, 'input change callback', self)
         elif code == KEY_LEFT:
-            if self.cursor > 0: self.cursor -= 1
+            if self.cursor > 0: self.cursor = _cp_prev(self._text, self.cursor)
         elif code == KEY_RIGHT:
-            if self.cursor < len(self._text): self.cursor += 1
+            if self.cursor < len(self._text): self.cursor = _cp_next(self._text, self.cursor)
         elif code == KEY_HOME:
             self.cursor = 0
         elif code == KEY_END:
@@ -2783,7 +2879,7 @@ class ProgressBar(Widget):
             if fill_w > 0:
                 _gui.fill_rounded_rect(self.x + sc(2), self.y + sc(2), fill_w, self.h - sc(4), max(1, radius - 2), fg)
             if self.show_text:
-                label = '%d%%' % int(self.value)
+                label = '%d%%' % min(max(int(self.value), 0), 100)
                 lw    = len(label) * _char_w()
                 tx    = self.x + (self.w - lw) // 2
                 ty    = self.y + (self.h - _char_h()) // 2
@@ -2849,7 +2945,7 @@ class Slider(Widget):
 
     def _frac(self):
         rng = self.max_val - self.min_val
-        return 0.0 if rng == 0 else (self.value - self.min_val) / rng
+        return 0.0 if rng == 0 else min(1.0, max(0.0, (self.value - self.min_val) / rng))
 
     def _thumb_pos(self):
         tsz = self.THUMB
@@ -3011,7 +3107,7 @@ class SpinBox(Widget):
             _gui.fill_rounded_rect(self.x + 1, self.y + 1, fw - 2, self.h - 2,
                                    max(1, radius - 1), bg)
         _gui.draw_text(self.x + sc(4), self.y + (self.h - _char_h()) // 2,
-                       str(self.value), fg, 0, _ui_scale)
+                       _fit_text_width(str(self.value), fw - sc(8)), fg, 0, _ui_scale)
         bh = self.h // 2
         bx = self.x + fw
         # Modern flat +/- buttons
@@ -3332,35 +3428,62 @@ class ListBox(Widget):
         self.hover_row = -1
         self.invalidate()
 
-    def on_click(self, mx, my):
-        if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
-            _safe_widget_event(self._scrollbar, 'scrollbar click', 'on_click', mx, my)
-            return
-        if not self.enabled:
-            return
-        idx = self._row_at(my)
+    # A press that is still down (the app calls on_press, then on_click,
+    # later on_release): 0 = none, 1 = on a row, 2 = on the scroll bar.
+    _grab = 0
+    _grab_y = 0
+    _grab_moved = False
+
+    def _choose(self, idx):
         if idx >= 0:
             self.selected = idx
             if self.callback:
                 _safe_invoke_callback(self, self.callback, 'list selection callback', self)
 
+    def on_click(self, mx, my):
+        # Under a press of the app the row is chosen when the finger LIFTS
+        # without having moved (on_release): a touch that starts a scroll
+        # chose the row under it before, and a dropdown's list closed at
+        # once.  A direct call (no press) still chooses here.
+        if self._grab:
+            return
+        if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
+            _safe_widget_event(self._scrollbar, 'scrollbar click', 'on_click', mx, my)
+            return
+        if not self.enabled:
+            return
+        self._choose(self._row_at(my))
+
     def on_press(self, mx, my):
         self._stop_inertia()
-        self._touch_dragging = True
         self._touch_last_y = my
         self._touch_last_t = ticks_ms()
         self._touch_velocity = 0.0
+        self._grab_y = my
+        self._grab_moved = False
         if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
+            # The bar owns this press to its end, wherever the pointer goes
+            # (it lost the drag a few pixels beside the bar, and the list
+            # then scrolled the other way).
+            self._grab = 2
+            self._touch_dragging = False
+            _safe_widget_event(self._scrollbar, 'scrollbar press', 'on_press', mx, my)
             _safe_widget_event(self._scrollbar, 'scrollbar click', 'on_click', mx, my)
+        else:
+            self._grab = 1
+            self._touch_dragging = True
 
     def on_drag(self, mx, my, ox, oy):
         if not self.enabled:
             return
-        if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
-            _safe_widget_event(self._scrollbar, 'scrollbar drag', 'on_drag', mx, my, ox, oy)
+        if self._grab == 2:
+            if self._scrollbar:
+                _safe_widget_event(self._scrollbar, 'scrollbar drag', 'on_drag', mx, my, ox, oy)
             return
         if not self._touch_dragging:
             return
+        if abs(my - self._grab_y) > sc(6):
+            self._grab_moved = True
 
         now = ticks_ms()
         dy = my - self._touch_last_y
@@ -3376,18 +3499,30 @@ class ListBox(Widget):
         self._touch_last_t = now
 
     def on_release(self, mx, my):
-        if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
-            self._touch_dragging = False
-            return
+        grab = self._grab
+        self._grab = 0
         self._touch_dragging = False
+        if grab == 2:
+            if self._scrollbar:
+                _safe_widget_event(self._scrollbar, 'scrollbar release', 'on_release', mx, my)
+            return
+        if grab == 1 and not self._grab_moved and self.enabled:
+            idx = self._row_at(my)
+            if idx >= 0 and idx == self._row_at(self._grab_y) and self.hit_test(mx, my):
+                self._choose(idx)
+                self.invalidate()
+            return
         if abs(self._touch_velocity) > TOUCH_FLICK_MIN_ROWS_PER_SEC and self._max_scroll() > 0 and _current_app:
             self._inertia_last_t = ticks_ms()
             self._inertia_timer = Timer(TOUCH_INERTIA_TIMER_MS, lambda t: self._inertia_step(t), repeat=True)
             _current_app.add_timer(self._inertia_timer)
 
     def on_long_press(self, mx, my):
+        if self._grab == 2 or self._grab_moved:
+            return
         idx = self._row_at(my)
         if idx >= 0:
+            self._grab = 0          # the release chooses nothing more
             self.selected = idx
             if self.on_double_click_cb:
                 _safe_invoke_callback(self, self.on_double_click_cb, 'list activate callback', self)
@@ -3396,6 +3531,8 @@ class ListBox(Widget):
         if self._scrollbar and self._scrollbar.hit_test(mx, my):
             return
         idx = self._row_at(my)
+        if self._grab == 1:
+            self._grab = 0          # the release chooses nothing more
         if idx >= 0:
             self.selected = idx
             if self.on_double_click_cb:
@@ -3413,7 +3550,7 @@ class ListBox(Widget):
             if self.callback:
                 _safe_invoke_callback(self, self.callback, 'list selection callback', self)
         elif code == KEY_DOWN:
-            self.selected = min(len(self.items) - 1, max(0, self.selected) + 1)
+            self.selected = min(len(self.items) - 1, max(-1, self.selected) + 1)
             if self.selected >= self.scroll + vr:
                 self.scroll = self.selected - vr + 1
                 if self._scrollbar: self._scrollbar.pos = self.scroll
@@ -3473,6 +3610,7 @@ class Dropdown(Widget):
         # push/pop draw and erase it incrementally and animations keep
         # running everywhere the popup doesn't cover.
         self._popup.modal = False
+        self._popup.dismiss_outside = True
 
     def _pop_select(self, lb):
         self.selected = lb.selected
@@ -3871,16 +4009,25 @@ class Table(Widget):
         if idx >= 0:
             self.select(idx)
 
+    _bar_grab = False
+
     def on_press(self, mx, my):
         self.pressed = True
-        if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
+        self._bar_grab = bool(self._scrollbar and _safe_hit_test(self._scrollbar, mx, my))
+        if self._bar_grab:
+            # The bar owns this press to its end (see ListBox.on_press).
+            _safe_widget_event(self._scrollbar, 'scrollbar press', 'on_press', mx, my)
             _safe_widget_event(self._scrollbar, 'scrollbar click', 'on_click', mx, my)
 
     def on_release(self, mx, my):
         self.pressed = False
+        if self._bar_grab:
+            self._bar_grab = False
+            if self._scrollbar:
+                _safe_widget_event(self._scrollbar, 'scrollbar release', 'on_release', mx, my)
 
     def on_drag(self, mx, my, ox, oy):
-        if self._scrollbar and _safe_hit_test(self._scrollbar, mx, my):
+        if self._bar_grab and self._scrollbar:
             _safe_widget_event(self._scrollbar, 'scrollbar drag', 'on_drag', mx, my, ox, oy)
 
     def on_double_click(self, mx, my):
@@ -5398,13 +5545,26 @@ class TabView(Widget):
     def _tab_width(self, label):
         return max(sc(104), len(label) * _char_w() + sc(36), touch_px(136) if TOUCH_MODE else sc(104))
 
+    def _tab_widths(self):
+        """Width of every tab.  When they do not fit the strip they share
+        it equally (a tab past the right edge could not be pressed) and the
+        labels are cut to fit."""
+        ws = [self._tab_width(lbl) for lbl, _ in self._tabs]
+        n = len(ws)
+        room = self.w - sc(24) - sc(4) * max(0, n - 1)
+        if n and sum(ws) > room:
+            each = max(sc(24), room // n)
+            ws = [each] * n
+        return ws
+
     def _tab_rect(self, i):
         gap = sc(4)
         x = self.x + sc(12)
         th = self._tab_base_h()
         ty = self.y + sc(8)
+        ws = self._tab_widths()
         for j, (lbl, _) in enumerate(self._tabs):
-            tw = self._tab_width(lbl)
+            tw = ws[j]
             if j == i:
                 return x, ty, tw, th
             x += tw + gap
@@ -5535,7 +5695,8 @@ class TabView(Widget):
                 fill_top_rounded_rect(tx + 1, tab_y + 1, tw - 2, tab_h - 2, max(1, tab_r - 2), bg)
             text_y = tab_y + (tab_h - _char_h()) // 2
             fg = color_blend(COL_TEXT_SEC, COL_TEXT, 132 if hovered else 96)
-        _gui.draw_text(text_x, text_y, lbl, fg, 0, _ui_scale)
+        _gui.draw_text(text_x, text_y, _fit_text_width(lbl, tw - 2 * (text_x - tx)),
+                       fg, 0, _ui_scale)
 
     def on_click(self, mx, my):
         if my < self.y + self._tab_strip_h():
@@ -5630,14 +5791,29 @@ class MenuBar(Widget):
         self._popup = ListBox(mx, self.y + self.h,
                               max(mw, sc(120)), pop_h,
                               items=items, callback=self._item_select)
+        # A light popup like the dropdown's list: a press outside or ESC
+        # closes it (it took every click before and could only be left by
+        # choosing an item).
+        self._popup.modal = False
+        self._popup.dismiss_outside = True
+        self._popup._overlay_owner = self
         if _current_app:
             _current_app.push_overlay(self._popup)
 
     def _close(self):
-        if self._popup and _current_app:
-            _current_app.pop_overlay(self._popup)
+        popup = self._popup
         self._popup     = None
         self._open_menu = -1
+        if popup and _current_app:
+            _current_app.pop_overlay(popup)
+        self.invalidate()
+
+    def _overlay_removed(self, overlay):
+        # The app closed the list (press outside, ESC).
+        if overlay is self._popup:
+            self._popup     = None
+            self._open_menu = -1
+            self.invalidate()
 
     def _item_select(self, lb):
         menu_i = self._open_menu
@@ -5645,7 +5821,7 @@ class MenuBar(Widget):
         self._close()
         if 0 <= menu_i < len(self._menus):
             _, items, cb = self._menus[menu_i]
-            if cb and 0 <= item_i < len(items):
+            if cb and 0 <= item_i < len(items) and items[item_i] != '-':
                 cb(menu_i, item_i, items[item_i])
 
     def _menu_at(self, mx):
@@ -5786,11 +5962,12 @@ class StatusBar(Widget):
         if self._panes:
             px = self.x + sc(4)
             for txt, pw in self._panes:
-                _gui.draw_text(px, ty, txt, self.fg, 0, _ui_scale)
+                _gui.draw_text(px, ty, _fit_text_width(txt, pw - sc(6)), self.fg, 0, _ui_scale)
                 px += pw
                 _gui.draw_vline(px - 1, self.y + 2, self.h - 4, COL_BORDER)
         else:
-            _gui.draw_text(self.x + sc(4), ty, self._text, self.fg, 0, _ui_scale)
+            _gui.draw_text(self.x + sc(4), ty, _fit_text_width(self._text, self.w - sc(8)),
+                           self.fg, 0, _ui_scale)
 
 # ── Window ────────────────────────────────────────────────────────────────────
 
@@ -5858,6 +6035,17 @@ class Window(Widget):
         by    = tb_y + (self.TITLE_H - btn_s) // 2
         return bx, by, btn_s, btn_s
 
+    def _close_hit(self, mx, my):
+        """The close button as a finger hits it: at least TOUCH_MIN_PX
+        wide and the whole height of the title bar."""
+        bx, by, bs, _ = self._close_btn_rect()
+        tb_x, tb_y, tb_w, tb_h = self._titlebar_rect()
+        if not TOUCH_MODE:
+            return bx <= mx < bx + bs and by <= my < by + bs
+        hw = max(bs, TOUCH_MIN_PX)
+        x1 = tb_x + tb_w
+        return x1 - hw - sc(4) <= mx < x1 and tb_y <= my < tb_y + tb_h
+
     def _titlebar_rect(self):
         return (self.x + sc(self.BORDER), self.y + sc(self.BORDER),
                 self.w - sc(self.BORDER) * 2, self.TITLE_H)
@@ -5884,9 +6072,11 @@ class Window(Widget):
         else:
             _gui.fill_gradient_v(tb_x, tb_y, tb_w, tb_h, COL_TITLE_INACTIVE_TOP, COL_TITLE_INACTIVE_BOT)
             title_fg = COL_TITLE_TEXT_INACTIVE
-        _gui.draw_text(tb_x + sc(12), tb_y + (tb_h - _char_h()) // 2, self.title, title_fg, 0, _ui_scale)
         # Rounded close button
         bx, by, bs, _ = self._close_btn_rect()
+        _gui.draw_text(tb_x + sc(12), tb_y + (tb_h - _char_h()) // 2,
+                       _fit_text_width(self.title, bx - sc(8) - (tb_x + sc(12))),
+                       title_fg, 0, _ui_scale)
         # Persistence indicator (2026-11-27): right of the title, left of
         # the close button, only when it fits without touching the title.
         _plabel = _PERSIST_INDICATOR.get(_persistence_state())
@@ -5925,8 +6115,7 @@ class Window(Widget):
                 _gui.draw_hline(rx + i * sc(3), ry + i * sc(3), sc(3), COL_BORDER)
 
     def on_click(self, mx, my):
-        bx, by, bs, _ = self._close_btn_rect()
-        if bx <= mx < bx + bs and by <= my < by + bs:
+        if self._close_hit(mx, my):
             self.visible = False
             if self.on_close:
                 _safe_invoke_callback(self, self.on_close, 'window close callback', self)
@@ -6002,8 +6191,7 @@ class Dialog(Window):
             _safe_invoke_callback(self, self.on_close, 'dialog close callback', self)
 
     def on_click(self, mx, my):
-        bx, by, bs, _ = self._close_btn_rect()
-        if bx <= mx < bx + bs and by <= my < by + bs:
+        if self._close_hit(mx, my):
             self.close()
             return
         _dispatch_child_pointer_event(self.children, mx, my, 'on_click', 'click', reverse=True)
@@ -6021,22 +6209,31 @@ class MessageBox(Dialog):
         app = app or _current_app
         sw = app._screen_w if app else 800
         sh = app._screen_h if app else 600
-        w = max(sc(220), w)
+        w = min(max(sc(220), w), max(sc(220), sw - sc(24)))
         h = max(sc(132), h)
+        # The box grows with its message, up to the screen: the message was
+        # one line cut with '...' before (about 23 characters at 1080p).
+        pad = sc(16)
+        btn_h = max(sc(40), touch_px(TOUCH_MIN_TARGET))
+        line_h = _char_h() + sc(4)
+        chrome = sc(self.BORDER) * 2 + self.TITLE_H + sc(16) + sc(12) + btn_h + sc(16)
+        label_w = max(sc(120), w - sc(self.BORDER) * 2 - pad * 2)
+        want = len(_wrap_text(message, label_w))
+        h = min(max(h, chrome + want * line_h), max(sc(132), sh - sc(24)))
         x = max(sc(12), (sw - w) // 2)
         y = max(sc(12), (sh - h) // 2)
         super().__init__(x, y, w, h, title, app=app, on_close=on_close)
         self._message = ''
+        self._line_labels = []
 
         cx, cy = self.client_origin()
         cw, ch = self.client_size()
-        pad = sc(16)
-        label_w = max(sc(120), cw - pad * 2)
+        self._line_h = line_h
+        self._max_lines = max(1, (ch - sc(16) - sc(12) - btn_h - sc(16)) // line_h)
         self._message_label = Label(cx + pad, cy + sc(16), '', w=label_w)
         self.add(self._message_label)
 
         btn_w = max(sc(96), min(sc(140), cw - pad * 2))
-        btn_h = max(sc(40), touch_px(TOUCH_MIN_TARGET))
         btn_x = cx + (cw - btn_w) // 2
         btn_y = cy + ch - btn_h - sc(16)
         self._ok_button = Button(btn_x, btn_y, btn_w, btn_h, ok_label,
@@ -6046,7 +6243,21 @@ class MessageBox(Dialog):
 
     def set_message(self, message):
         self._message = str(message)
-        self._message_label.text = _fit_text_width(self._message, self._message_label.w)
+        first = self._message_label
+        lines = _wrap_text(self._message, first.w, self._max_lines)
+        for lb in self._line_labels:
+            self.remove(lb)
+        self._line_labels = []
+        first.text = lines[0] if lines else ''
+        for i in range(1, len(lines)):
+            lb = Label(first.x, first.y + i * self._line_h, lines[i], w=first.w)
+            self._line_labels.append(lb)
+            self.add(lb)
+        self.invalidate()
+
+    def lines(self):
+        """The message as it is shown, line by line."""
+        return [self._message_label.text] + [lb.text for lb in self._line_labels]
 
     def show_message(self, message=None):
         if message is not None:
@@ -6073,6 +6284,9 @@ class ContextMenu:
     is selected or the user clicks outside."""
 
     ITEM_H = 28
+    ROW_PX = 28   # a row in pixels; set by _apply_touch_metrics
+    # draw() paints a shadow outside the rect (see Toast.overlay_pad).
+    overlay_pad = 6
     PAD    = 6
     MIN_W  = 140
 
@@ -6089,6 +6303,9 @@ class ContextMenu:
         self.hover_idx = -1
         self.visible   = False
         self._app      = None
+        # A light popup: a press outside or ESC closes it.
+        self.modal     = False
+        self.dismiss_outside = True
 
     def open(self, x, y, app):
         """Show the context menu at (*x*, *y*)."""
@@ -6100,7 +6317,7 @@ class ContextMenu:
                 cw = tw
         count = len(self.items)
         self.w = cw
-        self.h = count * sc(self.ITEM_H) + sc(self.PAD) * 2
+        self.h = count * self.ROW_PX + sc(self.PAD) * 2
         sw = getattr(app, '_screen_w', None) or getattr(app, 'w', 800)
         sh = getattr(app, '_screen_h', None) or getattr(app, 'h', 600)
         self.x = min(x, max(0, sw - self.w))
@@ -6120,7 +6337,7 @@ class ContextMenu:
         _gui.draw_shadow(self.x + 2, self.y + 2, self.w, self.h, 2, 3)
         _gui.fill_rounded_rect(self.x, self.y, self.w, self.h, sc(6), COL_WIN_BG)
         draw_rect(self.x, self.y, self.w, self.h, COL_BORDER)
-        item_h = sc(self.ITEM_H)
+        item_h = self.ROW_PX
         pad    = sc(self.PAD)
         for i, item in enumerate(self.items):
             iy = self.y + pad + i * item_h
@@ -6142,7 +6359,7 @@ class ContextMenu:
             return
         old = self.hover_idx
         self.hover_idx = -1
-        item_h = sc(self.ITEM_H)
+        item_h = self.ROW_PX
         pad    = sc(self.PAD)
         for i, item in enumerate(self.items):
             if item == "-":
@@ -6158,7 +6375,7 @@ class ContextMenu:
     def on_click(self, mx, my):
         if not self.visible:
             return
-        item_h = sc(self.ITEM_H)
+        item_h = self.ROW_PX
         pad    = sc(self.PAD)
         for i, item in enumerate(self.items):
             if item == "-":
@@ -6185,7 +6402,9 @@ class MultiLineText(Widget):
     LINE_H = 18
 
     def __init__(self, x, y, w, h, text="", **kw):
-        super().__init__(x, y, w, h, **kw)
+        super().__init__(x, y, w, h)
+        # Without this no key ever reached it: keys go to the focused widget.
+        self.focusable   = True
         self.lines       = text.split("\n") if text else [""]
         self.cursor_row  = 0
         self.cursor_col  = 0
@@ -6213,6 +6432,7 @@ class MultiLineText(Widget):
         self.cursor_row = min(self.cursor_row, len(self.lines) - 1)
         self.cursor_col = min(self.cursor_col, len(self.lines[self.cursor_row]))
         self._clamp_scroll()
+        self.invalidate()
 
     def set_text(self, value):
         self.text = value
@@ -6241,6 +6461,8 @@ class MultiLineText(Widget):
             self.scroll_row = 0
 
     def draw(self):
+        if not self.visible:
+            return
         bg       = COL_WIN_BG if self._focused else COL_INPUT_BG
         border_c = ACCENT if self._focused else COL_BORDER
         _gui.fill_rounded_rect(self.x, self.y, self.w, self.h, sc(4), border_c)
@@ -6265,11 +6487,13 @@ class MultiLineText(Widget):
                            self.y + self._pad, 1,
                            self.h - self._pad * 2, COL_BORDER)
             # Text
-            _gui.draw_text(tx, ly, self.lines[row], COL_TEXT, 0, _ui_scale)
+            room = self.x + self.w - sc(10) - tx
+            _gui.draw_text(tx, ly, _fit_text_width(self.lines[row], room), COL_TEXT, 0, _ui_scale)
             # Cursor
             if self._focused and row == self.cursor_row:
-                cx = tx + self.cursor_col * _char_w()
-                _gui.fill_rect(cx, ly, 2, line_h, ACCENT)
+                cx = tx + _text_width(self.lines[row][:self.cursor_col], text_scale())
+                if cx < tx + room:
+                    _gui.fill_rect(cx, ly, 2, line_h, ACCENT)
 
         # Scroll indicator
         if len(self.lines) > vis:
@@ -6281,17 +6505,26 @@ class MultiLineText(Widget):
         self._focused = True
         tx = self.x + self._pad + self._line_num_w
         row = self.scroll_row + (my - self.y - self._pad) // sc(self.LINE_H)
-        col = (mx - tx) // _char_w()
         row = max(0, min(row, len(self.lines) - 1))
-        col = max(0, min(col, len(self.lines[row])))
+        col = _index_at_x(self.lines[row], 0, max(0, mx - tx))
         self.cursor_row = row
         self.cursor_col = col
 
-    def on_focus_lost(self):
+    def on_focus(self):
+        self._focused = True
+        super().on_focus()
+
+    def on_blur(self):
+        # The caret and the accent border go with the focus (they stayed
+        # for good: nothing called on_focus_lost).
         self._focused = False
+        super().on_blur()
+
+    def on_focus_lost(self):
+        self.on_blur()
 
     def on_key(self, code, pressed):
-        if not pressed or not self._focused:
+        if not pressed or not self._focused or not self.enabled:
             return
         line = self.lines[self.cursor_row]
 
@@ -6327,8 +6560,9 @@ class MultiLineText(Widget):
 
         if code == KEY_BACKSPACE:
             if self.cursor_col > 0:
-                self.lines[self.cursor_row] = line[:self.cursor_col - 1] + line[self.cursor_col:]
-                self.cursor_col -= 1
+                at = _cp_prev(line, self.cursor_col)
+                self.lines[self.cursor_row] = line[:at] + line[self.cursor_col:]
+                self.cursor_col = at
             elif self.cursor_row > 0:
                 prev = self.lines[self.cursor_row - 1]
                 self.cursor_col = len(prev)
@@ -6344,13 +6578,13 @@ class MultiLineText(Widget):
             self.cursor_col = 0
         elif code == KEY_LEFT:
             if self.cursor_col > 0:
-                self.cursor_col -= 1
+                self.cursor_col = _cp_prev(line, self.cursor_col)
             elif self.cursor_row > 0:
                 self.cursor_row -= 1
                 self.cursor_col = len(self.lines[self.cursor_row])
         elif code == KEY_RIGHT:
             if self.cursor_col < len(line):
-                self.cursor_col += 1
+                self.cursor_col = _cp_next(line, self.cursor_col)
             elif self.cursor_row < len(self.lines) - 1:
                 self.cursor_row += 1
                 self.cursor_col = 0
@@ -6373,6 +6607,10 @@ class MultiLineText(Widget):
             if ch:
                 self.lines[self.cursor_row] = line[:self.cursor_col] + ch + line[self.cursor_col:]
                 self.cursor_col += 1
+        # Up / Down may land inside a character of the other line.
+        now = self.lines[self.cursor_row]
+        while self.cursor_col > 0 and not _cp_start(now, self.cursor_col):
+            self.cursor_col -= 1
         self._clamp_scroll()
         if self.on_change:
             _safe_invoke_callback(self, self.on_change, 'text area change callback', self)
@@ -6416,6 +6654,10 @@ class Toast:
         self._app = app
         sw = getattr(app, '_screen_w', None) or getattr(app, 'w', 800)
         sh = getattr(app, '_screen_h', None) or getattr(app, 'h', 600)
+        # Never wider than the screen: the start of a long message was off
+        # the left edge.  draw() cuts the text to the width.
+        self.w = min(max(sc(200), _text_width(self.message, text_scale()) + sc(40)),
+                     max(sc(120), sw - sc(32)))
         self.x = (sw - self.w - sc(16)) if x is None else int(x)
         self.y = (sh - self.h - sc(60)) if y is None else int(y)
         # Single-active policy: dismiss any other Toast already in the
@@ -6472,8 +6714,10 @@ class Toast:
         bg = bg_map.get(self.kind, ACCENT)
         _gui.draw_shadow(self.x + 2, self.y + 2, self.w, self.h, 2, 3)
         _gui.fill_rounded_rect(self.x, self.y, self.w, self.h, sc(8), bg)
+        # White on the warning and error colours was 1.7:1 and 3.1:1.
+        fg = BLACK if self.kind in ("warning", "error") else WHITE
         _gui.draw_text(self.x + sc(16), self.y + (self.h - _char_h()) // 2,
-                       self.message, WHITE, 0, _ui_scale)
+                       _fit_text_width(self.message, self.w - sc(32)), fg, 0, _ui_scale)
 
     def hit_test(self, mx, my):
         return (self.visible and self.x <= mx < self.x + self.w
@@ -6532,13 +6776,20 @@ def _apply_touch_metrics():
         RadioButton.DOT   = touch_px(16) * s
         Slider.THUMB      = touch_px(14) * s
         SpinBox.BTN_W     = touch_px(20) * s
-        ScrollBar.BTN     = touch_px(18) * s
-        ListBox.ROW_H     = touch_px(20) * s
+        # Nothing a finger must hit is under TOUCH_MIN_PX on any screen
+        # (at 640x480 a list row was 20 px, the scroll bar 18, the title
+        # bar with its close button 26).  The scroll bar stays narrower:
+        # a list is scrolled by dragging its rows.
+        m = TOUCH_MIN_PX
+        ScrollBar.BTN     = max(touch_px(18) * s, 32)
+        ListBox.ROW_H     = max(touch_px(20) * s, m)
         Table.HEADER_H    = touch_px(20) * s
-        Table.ROW_H       = touch_px(20) * s
+        Table.ROW_H       = max(touch_px(20) * s, m)
         Dropdown.ARROW_W  = touch_px(18) * s
         StatusBar.HEIGHT  = touch_px(20) * s
-        Window.TITLE_H    = touch_px(26) * s
+        Window.TITLE_H    = max(touch_px(26) * s, m)
+        MenuBar.HEIGHT    = max(touch_px(24) * s, m, _char_h() + sc(8))
+        ContextMenu.ROW_PX = max(sc(ContextMenu.ITEM_H), m)
     else:
         CheckBox.BOX      = 16 * s
         RadioButton.DOT   = 16 * s
@@ -6551,6 +6802,9 @@ def _apply_touch_metrics():
         Dropdown.ARROW_W  = 20 * s
         StatusBar.HEIGHT  = 22 * s
         Window.TITLE_H    = 30 * s
+        # 24 px at every scale cut the 32 px text from 720p up.
+        MenuBar.HEIGHT    = max(24 * s, _char_h() + sc(8))
+        ContextMenu.ROW_PX = sc(ContextMenu.ITEM_H)
 
 
 # Module-level (was mis-indented inside _apply_touch_metrics, so a fresh
@@ -7113,6 +7367,15 @@ class App:
     def pop_overlay(self, widget):
         inline = getattr(widget, '_overlay_inline', False)
         if widget in self._overlays:
+            # Focus never stays on a widget of a window that is gone: the
+            # next Enter pressed its invisible button again.
+            f = self._focus
+            if f is not None and self._overlay_root_of(f) is widget:
+                try:
+                    f.focused = False
+                except Exception:
+                    pass
+                self._focus = None
             self._dispose_widget_tree(widget)
             self._overlays.remove(widget)
             owner = getattr(widget, '_overlay_owner', None)
@@ -7221,33 +7484,45 @@ class App:
             top   = self._overlays[-1]
             result = []
             try:
-                kids = top.focusable_children() if hasattr(top, 'focusable_children') else []
+                self._collect_focusable(top, result, 0)
             except Exception as exc:
                 self._report_fault('focus scan', exc, widget=top)
-                kids = []
-            if kids:
-                for child in kids:
-                    if child.enabled:
-                        result.append(child)
-            elif getattr(top, 'focusable', False):
-                result.append(top)
             return result
         result = []
         for w in self.widgets:
-            if not w.visible or not w.enabled:
-                continue
             try:
-                kids = w.focusable_children()
+                self._collect_focusable(w, result, 0)
             except Exception as exc:
                 self._report_fault('focus scan', exc, widget=w)
-                kids = []
-            if kids:
-                for child in kids:
-                    if child.enabled:
-                        result.append(child)
-            elif w.focusable:
-                result.append(w)
         return result
+
+    def _collect_focusable(self, w, out, depth):
+        """Tab order of `w` and everything in it, at every depth (it was
+        one level: a button in a row inside a window never got the focus).
+        A tab view comes before the widgets of its open tab, so its strip
+        is reached by Tab and Left / Right change the tab; any other
+        container is listed itself only when nothing in it takes focus."""
+        if depth > 8:
+            return
+        if not getattr(w, 'visible', True) or not getattr(w, 'enabled', True):
+            return
+        kids = []
+        children = getattr(w, 'children', None)
+        if children:
+            kids.extend(children)
+        tabs = getattr(w, '_tabs', None)
+        if tabs:
+            active = getattr(w, 'active', -1)
+            if 0 <= active < len(tabs):
+                kids.extend(tabs[active][1])
+        own = getattr(w, 'focusable', False)
+        before = len(out)
+        if own and tabs:
+            out.append(w)
+        for child in kids:
+            self._collect_focusable(child, out, depth + 1)
+        if own and len(out) == before:
+            out.append(w)
 
     def _cycle_focus(self, reverse=False):
         focusable = self._flat_focusable()
@@ -8201,6 +8476,34 @@ class App:
                 return True
         return False
 
+    def _popups_open(self):
+        for o in self._overlays:
+            if getattr(o, 'dismiss_outside', False):
+                return True
+        return False
+
+    def _dismiss_popups(self, hit, topmost_only=False):
+        """Close the open popups (`dismiss_outside`) that `hit` is neither
+        part of nor the owner of.  True when one was closed.  With
+        `topmost_only` (ESC) only the newest one goes."""
+        root = self._overlay_root_of(hit) if hit is not None else None
+        closed = False
+        for o in reversed(list(self._overlays)):
+            if not getattr(o, 'dismiss_outside', False):
+                continue
+            owner = getattr(o, '_overlay_owner', None)
+            if hit is not None and (o is root or hit is owner):
+                continue
+            close = getattr(o, 'close', None)
+            if close is not None:
+                _safe_invoke_callback(o, close, 'popup close')
+            else:
+                self.pop_overlay(o)
+            closed = True
+            if topmost_only:
+                break
+        return closed
+
     def _in_overlay_tree(self, node):
         seen = 0
         while node is not None and seen < 8:
@@ -8843,8 +9146,14 @@ class App:
                 s_now = None
 
             if code == KEY_ESC and pressed:
-                if self._overlays:
-                    top = self._overlays[-1]
+                # A toast takes no key: ESC is for what lies under it (ESC
+                # with a toast over a dialog ended the app before).
+                top = None
+                for o in reversed(self._overlays):
+                    if not isinstance(o, Toast):
+                        top = o
+                        break
+                if top is not None:
                     overlays_before = len(self._overlays)
                     if hasattr(top, 'on_key'):
                         self._safe_widget_call(top, 'overlay key', 'on_key', code, pressed)
@@ -8853,10 +9162,15 @@ class App:
                         # a full redraw is required.
                         self._dirty = True
                         self._dirty_why = 'key'
-                    # If ESC did not dismiss the active overlay, treat it as a
-                    # global exit request so users can always leave the app.
+                    # ESC that did not dismiss the overlay: an open popup
+                    # (dropdown list, menu, context menu) is closed - the
+                    # operator cancels a list, the app stays (before, ESC
+                    # over an open dropdown ended the whole app).  A toast
+                    # is passed over.  Only with none of them is it the
+                    # global exit request, so users can always leave.
                     if self._running and len(self._overlays) >= overlays_before:
-                        self._running = False
+                        if not self._dismiss_popups(None, topmost_only=True):
+                            self._running = False
                 else:
                     self._running = False
                 continue
@@ -8872,7 +9186,13 @@ class App:
                 self._cycle_focus(reverse=rev)
                 continue
 
-            if self._focus:
+            f = self._focus
+            # A key never reaches a widget UNDER a modal window (Enter on the
+            # button that opened a confirmation pressed it again), nor one
+            # that is hidden or switched off.
+            if (f is not None
+                    and getattr(f, 'enabled', True) and getattr(f, 'visible', True)
+                    and (not self._modal_overlay_open() or self._in_overlay_tree(f))):
                 self._safe_widget_call(self._focus, 'key input', 'on_key', code, pressed)
                 if pressed:
                     # Text/value widgets mutate state in on_key without
@@ -8896,6 +9216,13 @@ class App:
 
                 self._drag_wid = None
                 hit = self._hit_widget(mx, my)
+                # A press outside an open menu / dropdown list closes it and
+                # does nothing else: it must not also press what lies under
+                # the pointer.  The popup's owner (the dropdown, the menu
+                # bar) still gets the press and closes or switches itself.
+                if self._popups_open() and self._dismiss_popups(hit):
+                    hit = None
+                    self._dbl_wid = None
 
                 if hit is not None:
                     if getattr(hit, 'focusable', False):
@@ -8911,7 +9238,13 @@ class App:
                     if (hit is self._dbl_wid and
                             getattr(hit, 'enabled', True) and getattr(hit, 'visible', True) and
                             ticks_diff(now, self._dbl_time) < 500):
-                        self._safe_widget_call(hit, 'double click', 'on_double_click', mx, my)
+                        if type(hit).on_double_click is Widget.on_double_click:
+                            # No double-click action of its own (check box,
+                            # +/- of a number field, tab): the second quick
+                            # tap is a tap, it was lost before.
+                            self._safe_widget_call(hit, 'click', 'on_click', mx, my)
+                        else:
+                            self._safe_widget_call(hit, 'double click', 'on_double_click', mx, my)
                         self._dbl_wid = None
                     else:
                         if getattr(hit, 'enabled', True) and getattr(hit, 'visible', True):

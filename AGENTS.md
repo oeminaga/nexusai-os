@@ -2956,6 +2956,11 @@ or link for a host target**, so testing is split into three layers:
                                  # not in test-qemu-ci
    make test-gui-carried-key     # ESC / ENTER still held from the window before never closes
                                  # or presses the next NXUI / gui.App / barcode view; not in test-qemu-ci
+   make test-gui-toolkit         # gui.py under real keys and a pointer, one case per defect of the
+                                 # 2027-01-01 review: ESC / a press outside close a popup, drag scrolls
+                                 # a list and a tap chooses, scroll bars keep the drag, Tab order,
+                                 # wrapped messages, 44 px targets at 640x480, text area, clipped
+                                 # text, whole characters; GUI_TOOLKIT_ONLY=<case>; not in test-qemu-ci
    make test-gui-chat-badge      # GUI request typed at the console (no model): badge
                                  # template, one field, Code 128, entries appended
    make test-gui-resolutions     # display resolution matrix on virtio-gpu: every tier

@@ -98,9 +98,14 @@ def shapes():
             pw, ph = max(8, w * 1000 // FW), max(8, h * 1000 // FH)
             boxes.append(('rect', px, py, pw, ph, col, 3))
             ly = py - 45 if py >= 45 else py + 4
-            boxes.append(('fill', px, ly, 150, 40, '#000000', 60))
-            boxes.append(('text', px + 6, ly + 4,
+            # The label stays whole at the right edge, and dark enough to
+            # read over a bright picture.
+            lx = min(px, 850)
+            boxes.append(('fill', lx, ly, 150, 40, '#000000', 80))
+            boxes.append(('text', lx + 6, ly + 4,
                           'class %d  %d%%' % (c, int(score * 100)), col, 2))
+    else:
+        last['boxes'] = 0      # no result = no count of an old one
     if seg is not None:
         last['seg'] = seg['seq']
         out += mask_shapes(seg, MAX_SHAPES - len(boxes) - 3)
@@ -120,7 +125,7 @@ def shapes():
         note, col = 'AI OFF - console: detect on source=view', '#ff6060'
     else:
         note, col = 'AI PAUSED', '#ffcc00'
-    out.append(('fill', 0, 900, 1000, 100, '#000000', 60))
+    out.append(('fill', 0, 900, 1000, 100, '#000000', 80))
     out.append(('text', 15, 910, '%s   %s' % (source, note), col, 2))
     out.append(('text', 15, 955,
                 'analysed %d  boxes %d  STAND-IN MODEL - NOT A FINDING'

@@ -5196,6 +5196,16 @@ test-gui-carried-key: ## QEMU: ESC / ENTER still held from the window before nev
 	@mkdir -p $(STATE_DIR)
 	@$(PYTHON) tools/qemu_harness/run_scenario.py gui_carried_key --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-carried-key-serial.log
 
+test-gui-toolkit: ## QEMU: the Python GUI toolkit under real keys and a pointer: ESC and a press outside close a popup, a drag scrolls a list and a tap chooses, scroll bars keep their drag, Tab order, long messages, 44 px targets at 640x480, text area, clipped text, whole characters; GUI_TOOLKIT_ONLY=<case>; not in test-qemu-ci
+	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
+	@$(MAKE) build-with-micropython DISPLAY_FEATURES=display-virtio-gpu >/dev/null
+	@NEXUSAI_FS_KEY_SEED_PATH=$(STATE_DIR)/fs_key_seed.bin \
+	NEXUSAI_FS_KEY_PERSISTENCE_STRATEGY=provisioned-hmac \
+	NEXUSAI_CONSOLE_NOTICES=1 \
+	cargo build --target $(CARGO_BUILD_TARGET) --features agentic-os,display-virtio-gpu >/dev/null
+	@mkdir -p $(STATE_DIR)
+	@$(PYTHON) tools/qemu_harness/run_scenario.py gui_toolkit --kernel $(KERNEL_ELF) --qemu-cpu "$(QEMU_CPU)" --log $(STATE_DIR)/gui-toolkit-serial.log
+
 test-gui-resolutions: ## QEMU: resolution matrix — every tier mode-sets on virtio-gpu, WM demo renders at the scale-ladder tiers, frames increase, invalid modes rejected
 	@# Provisioned FS seed at build time: the default ephemeral-key build halts on the HIPAA seed gate before the CLI (same prerequisite as test-cli).
 	@$(PYTHON) -c "from pathlib import Path; import os; p = Path('$(STATE_DIR)/fs_key_seed.bin'); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(os.urandom(32)) if not p.exists() else None"
