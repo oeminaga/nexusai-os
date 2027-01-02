@@ -82632,6 +82632,26 @@ mod hdmi_hpd_level_tests {
     }
 
     #[test]
+    fn console_stalling_jobs_wait_for_a_pause_in_the_typing() {
+        let hz = 24_000_000u64;
+        // No input this boot: nothing to wait for.
+        assert!(hpd::input_quiet(5 * hz, 0, hz));
+        // A key 1 s ago: not yet; 3 s ago: yes.
+        assert!(!hpd::input_quiet(10 * hz, 9 * hz, hz));
+        assert!(!hpd::input_quiet(10 * hz, 7 * hz + 1, hz));
+        assert!(hpd::input_quiet(10 * hz, 7 * hz, hz));
+        // A counter that wrapped is a long time ago, never "just now".
+        assert!(hpd::input_quiet(hz, u64::MAX - hz * 10, hz));
+    }
+
+    #[test]
+    fn hdmi_input_retry_comes_less_often_while_nothing_is_found() {
+        let p: Vec<u64> = (0..8).map(hpd::rx_retry_period_s).collect();
+        assert_eq!(p, [20, 40, 80, 160, 300, 300, 300, 300]);
+        assert_eq!(hpd::rx_retry_period_s(u32::MAX), 300);
+    }
+
+    #[test]
     fn bit16_set_means_plugged() {
         assert!(hpd::hpd0_plugged(1 << 16));
         // Bit 16 among other status bits still reads as attached.

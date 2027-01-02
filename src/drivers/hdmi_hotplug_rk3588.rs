@@ -264,6 +264,14 @@ fn check_monitor_absent(now: u64) {
     if last != 0 && now.wrapping_sub(last) < period {
         return;
     }
+    // The read stalls the console: not while somebody types (2027-01-01).
+    if !crate::drivers::hdmi_hpd_level::input_quiet(
+        now,
+        crate::kernel::screensaver::last_activity_ticks(),
+        crate::arch::aarch64::counter_frequency_hz(),
+    ) {
+        return;
+    }
     ABSENT_CHECK_TICK.store(now.max(1), Ordering::Relaxed);
     let mut edid = [0u8; 256];
     let answers = qp::ddc_read_edid(&mut edid).is_ok();

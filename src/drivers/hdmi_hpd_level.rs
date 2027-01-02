@@ -106,3 +106,29 @@ pub fn absent_check_period_s(edid_answered_last: bool) -> u64 {
         10
     }
 }
+
+/// Milliseconds without a key or pointer event before a background HDMI job
+/// that stalls the console may start (2027-01-01, board: typing was slow).
+/// The monitor-absent EDID read and the HDMI input's no-lock retry both run
+/// on the console core and read no key while they run; neither is urgent, so
+/// both wait for a pause in the typing.  Same length as the worker-pool
+/// check's wait.
+pub const QUIET_BEFORE_STALL_MS: u64 = 3_000;
+
+/// Nobody typed or moved the pointer for [`QUIET_BEFORE_STALL_MS`].
+/// `last_input_ticks` = counter value of the last input, 0 = none this boot.
+pub fn input_quiet(now_ticks: u64, last_input_ticks: u64, freq_hz: u64) -> bool {
+    last_input_ticks == 0
+        || now_ticks.wrapping_sub(last_input_ticks)
+            >= freq_hz.saturating_mul(QUIET_BEFORE_STALL_MS) / 1000
+}
+
+/// Seconds between two re-inits of an HDMI input that shows no lock, after
+/// `fails_in_row` of them found nothing: 20, 40, 80, 160, then 300.  One
+/// retry costs the console up to 3 s (300 ms when the source's +5 V is
+/// absent); before 2027-01-01 it ran every 20 s for as long as no source was
+/// locked.  The count starts again when the +5 V changes, a source locks or
+/// leaves - a plug-in is then tried at once, as before.
+pub fn rx_retry_period_s(fails_in_row: u32) -> u64 {
+    (20u64 << fails_in_row.min(4)).min(300)
+}

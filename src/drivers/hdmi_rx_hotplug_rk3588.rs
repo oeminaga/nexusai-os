@@ -22,7 +22,10 @@
 //! safety net — the whole HDMI-RX path is BOOT-UNVERIFIED (2026-09-29), and
 //! whether the lock bit tracks a late plug has never been observed on
 //! silicon — a disconnected receiver is re-`init()`'d every
-//! `RETRY_INIT_SECS`; a successful retry is treated as an attach.
+//! 20 s at first, then less often while nothing is found, and only in a
+//! pause of the typing (`hdmi_hpd_level::rx_retry_period_s` / `input_quiet`,
+//! 2027-01-01; each retry costs the console up to one lock wait); a
+//! successful retry is treated as an attach.
 //!
 //! Scope: attach presents ONE frame (parity with boot). Live video is the
 //! camera pipeline's job (`camera hdmi` / `camera stream`); continuously
@@ -70,12 +73,6 @@ const POLL_HZ: u64 = 5;
 /// Consecutive identical samples before a level change is believed
 /// (same rationale as TX: cable insertion bounces).
 const DEBOUNCE_SAMPLES: u8 = 2;
-/// While disconnected, re-run the full `init()` this often as a fallback for
-/// the case where the CMU lock bit does not track a late plug on silicon
-/// (BOOT-UNVERIFIED path — see header). Each retry costs up to the driver's
-/// ~300 ms TMDS-lock budget when nothing is attached.
-const RETRY_INIT_SECS: u64 = 20;
-
 /// Poller enable. Default ON: unlike the TX re-modeset this path never
 /// touches the VOP2 (the crash-gated path on board-local-llm), it only
 /// re-inits the receiver and does one RGA blit. Runtime-controllable via
@@ -86,6 +83,10 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static IN_ATTACH: AtomicBool = AtomicBool::new(false);
 static LAST_POLL_TICK: AtomicU64 = AtomicU64::new(0);
 static LAST_RETRY_TICK: AtomicU64 = AtomicU64::new(0);
+/// Retries in a row that found no source (2027-01-01): the wait between two
+/// grows with it (`hdmi_hpd_level::rx_retry_period_s`). 0 again when the
+/// +5 V changes, a source locks or leaves.
+static RETRY_FAILS: AtomicU32 = AtomicU32::new(0);
 /// Whether the one-shot arming init has run (PHY powered, EDID/HPD asserted).
 static ARMED: AtomicBool = AtomicBool::new(false);
 
@@ -233,6 +234,7 @@ fn track_5v() {
     }
     V5_COUNT.store(0, Ordering::Relaxed);
     V5_STABLE.store(level, Ordering::Relaxed);
+    RETRY_FAILS.store(0, Ordering::Relaxed);
     super::hdmi_rx_rk3588::follow_5v(v5);
 }
 #[cfg(not(target_os = "none"))]
@@ -359,9 +361,18 @@ fn poll_inner(uart: &mut Uart, follow: bool) {
         // Disconnected steady-state: slow full-init retry (see header).
         if stable == 1 {
             let lr = LAST_RETRY_TICK.load(Ordering::Relaxed);
-            if now.wrapping_sub(lr) >= freq * RETRY_INIT_SECS {
+            // 2027-01-01 (board: typing was slow): the retry stalls the
+            // console for up to 3 s, so it waits for a pause in the typing
+            // and comes less often the longer nothing is found.
+            use super::hdmi_hpd_level::{input_quiet, rx_retry_period_s};
+            let fails = RETRY_FAILS.load(Ordering::Relaxed);
+            if now.wrapping_sub(lr) >= freq * rx_retry_period_s(fails)
+                && input_quiet(now, crate::kernel::screensaver::last_activity_ticks(), freq)
+            {
                 LAST_RETRY_TICK.store(now, Ordering::Relaxed);
+                RETRY_FAILS.store(fails.saturating_add(1), Ordering::Relaxed);
                 if rx().init_quick().is_ok() {
+                    RETRY_FAILS.store(0, Ordering::Relaxed);
                     // Lock appeared without the status bit tracking it:
                     // commit the edge here so the normal path re-arms.
                     STABLE_LEVEL.store(2, Ordering::Relaxed);
@@ -385,6 +396,7 @@ fn poll_inner(uart: &mut Uart, follow: bool) {
     }
     CAND_COUNT.store(0, Ordering::Relaxed);
     STABLE_LEVEL.store(level_u8, Ordering::Relaxed);
+    RETRY_FAILS.store(0, Ordering::Relaxed);
 
     if level {
         uart.write_line("nexusai: hdmirx hotplug: source attached, capturing");
