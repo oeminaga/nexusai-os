@@ -191,6 +191,11 @@ pub fn service_pump(origin: PumpOrigin) {
         #[cfg(feature = "medical-remote")]
         crate::kernel::med_app_svc::limits_tick();
     }
+    // Detection log (2027-01-01): one atomic load when no session logs.
+    crate::kernel::det_log_svc::tick(matches!(
+        origin,
+        PumpOrigin::MainLoop | PumpOrigin::GuiEventLoop | PumpOrigin::PythonVmHook
+    ));
     // Device behaviour recorder (2026-12-26): one atomic load when off.
     crate::kernel::world_device_svc::tick(matches!(
         origin,

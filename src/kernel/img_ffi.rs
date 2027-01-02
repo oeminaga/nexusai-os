@@ -444,9 +444,9 @@ pub unsafe extern "C" fn nexusai_img_usb_resized(k: u32, dw: u32, dh: u32, out: 
 }
 
 // ---------------------------------------------------------------------------
-// Detections for Python (2026-12-09, real-time detection M1 task 6).  READ
-// ONLY: Python can never start, stop or configure detection (`detect` is the
-// operator's console verb, local console only).  `try_lock` throughout, so the
+// Detections for Python (2026-12-09, real-time detection M1 task 6).  The
+// readers below are READ ONLY; starting and stopping are the two natives at
+// the end of this file (`nexusai_det_on|off`, 2027-01-01).  `try_lock` throughout, so the
 // VM never blocks on the pipeline; on contention the previous copy is served
 // while it is younger than `det_svc::STALE_MS`.  No heap: the caller owns the
 // output buffers.  Detection aid only; never a diagnosis.
@@ -656,4 +656,257 @@ pub unsafe extern "C" fn nexusai_det_caption(hdr: *mut u64, text: *mut u8) -> i3
         core::ptr::copy_nonoverlapping(c.text.as_ptr(), text, n);
     }
     n as i32
+}
+
+// ---------------------------------------------------------------------------
+// Start / stop from an app (2027-01-01, owner decision: "make them part of
+// python (in the same app)").  Until this date only a person at the local
+// console started detection.  Rules:
+//   * the right `Capability::Detect` (console script set, or a signed app's
+//     grant `detect`); a refusal is a CapabilityDeny row;
+//   * agent-origin scripts are refused whatever they hold (denied DETECT row);
+//   * the models are files of an app or of the model store: `/sandbox/...` or
+//     `/opt/nxmodels/...`, no `..` - the fs ACL read gate of `det_svc` still
+//     decides, this only keeps a script from probing other folders by the
+//     two different answers "not found" / "not a model";
+//   * the arguments are the console's, parsed by the same pure `det_args`;
+//   * an app stops only the session IT started (`SCRIPT_SESSION`), and that
+//     session ends with the script (`script_detect_stop`, called where the
+//     `machine` handles are closed) - a detector left running by an app
+//     that ended would analyse frames nobody asked for;
+//   * a person's `detect off` at the console stops an app's session too.
+// Detection aid only; never a diagnosis.  QEMU-tested, board-untested.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering as DetOrdering};
+
+/// `det_svc::session()` of the detection a script started; 0 = none.
+static SCRIPT_SESSION: AtomicU64 = AtomicU64::new(0);
+/// Started by a script that ran beside a background GUI app (not by the app).
+static SCRIPT_BESIDE_BG: AtomicBool = AtomicBool::new(false);
+/// The sandbox identity that started it: only that one stops it by hand.
+static SCRIPT_OWNER: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Copy `text` into the caller's buffer; the length written (at least 1).
+///
+/// # Safety
+/// `msg` valid for `cap` byte writes, `cap` > 0.
+unsafe fn det_msg(msg: *mut u8, cap: usize, text: &str) -> i32 {
+    let n = text.len().min(cap);
+    // SAFETY: caller contract; `n` <= `cap`.
+    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), msg, n) };
+    n.max(1) as i32
+}
+
+/// A model path a script may name.
+fn script_model_path(p: &str) -> bool {
+    (p.starts_with("/sandbox/") || p.starts_with("/opt/nxmodels/"))
+        && !p.split('/').any(|c| c == "..")
+        && !p.contains("//")
+}
+
+/// `_img.detect_on(args)`: start the detector with what would follow
+/// `detect on`.  Returns 0 when it runs, else the length of the reason
+/// written to `msg` (fixed texts).
+///
+/// # Safety
+/// `args` valid for `len` bytes, `msg` for `cap` byte writes.
+#[no_mangle]
+pub unsafe extern "C" fn nexusai_det_on(
+    args: *const u8,
+    len: usize,
+    msg: *mut u8,
+    cap: usize,
+) -> i32 {
+    use crate::kernel::audit::{audit_log, AuditAction, AuditResult};
+    if args.is_null() || msg.is_null() || cap == 0 {
+        return -1;
+    }
+    if crate::kernel::python::script_origin_is_agent() {
+        audit_log(
+            u32::MAX,
+            AuditAction::Detect,
+            "detect/on",
+            AuditResult::Denied,
+            0,
+        );
+        // SAFETY: caller contract.
+        return unsafe { det_msg(msg, cap, "detect on: refused - not for the agent") };
+    }
+    if !crate::kernel::sandbox::check_or_audit(
+        crate::kernel::sandbox::Capability::Detect,
+        "ffi_detect",
+    ) {
+        // SAFETY: caller contract.
+        return unsafe {
+            det_msg(
+                msg,
+                cap,
+                "detect on: refused - this app lacks the right `detect`",
+            )
+        };
+    }
+    if !script_at_local_console() {
+        audit_log(
+            u32::MAX,
+            AuditAction::Detect,
+            "detect/on",
+            AuditResult::Denied,
+            0,
+        );
+        // SAFETY: caller contract.
+        return unsafe {
+            det_msg(
+                msg,
+                cap,
+                "detect on: refused - local console only (or a signed app with the right `detect`)",
+            )
+        };
+    }
+    if len > crate::kernel::det_args::MAX_LINE {
+        // SAFETY: caller contract.
+        return unsafe { det_msg(msg, cap, crate::kernel::det_args::USAGE) };
+    }
+    // SAFETY: caller contract.
+    let bytes = unsafe { core::slice::from_raw_parts(args, len) };
+    let Ok(line) = core::str::from_utf8(bytes) else {
+        // SAFETY: caller contract.
+        return unsafe { det_msg(msg, cap, crate::kernel::det_args::USAGE) };
+    };
+    // The signed-in user the script runs for, when there is one.
+    let principal = crate::kernel::python::sandbox_active_user_id();
+    match crate::kernel::det_args::parse(line) {
+        Ok(a) => {
+            if !script_model_path(a.model) || !a.segmodel.is_none_or(script_model_path) {
+                // SAFETY: caller contract.
+                return unsafe {
+                    det_msg(
+                        msg,
+                        cap,
+                        "detect on: refused - an app's models are files under /sandbox or /opt/nxmodels",
+                    )
+                };
+            }
+        }
+        // SAFETY: caller contract.
+        Err(e) => return unsafe { det_msg(msg, cap, e) },
+    }
+    // `by_script`: the camera stays whose it is (security review
+    // 2027-01-01), so `camera::undo_script_camera` still closes or restores
+    // it when the script ends; `source=camera|hdmi` is refused in `on`.
+    match crate::kernel::det_cli::start(line, principal, true) {
+        Ok(_) => {
+            SCRIPT_SESSION.store(det_svc::session(), DetOrdering::Release);
+            SCRIPT_BESIDE_BG.store(
+                crate::kernel::python::exec_is_beside_background_app(),
+                DetOrdering::Release,
+            );
+            SCRIPT_OWNER.store(
+                crate::kernel::sandbox::capability::current_script(),
+                DetOrdering::Release,
+            );
+            // Whose start it was: a row of its own next to `detect/on`.
+            audit_log(
+                principal,
+                AuditAction::Detect,
+                "detect/on-app",
+                AuditResult::Success,
+                0,
+            );
+            0
+        }
+        // SAFETY: caller contract.
+        Err(e) => unsafe { det_msg(msg, cap, &e) },
+    }
+}
+
+/// The console verb is local-console-only.  The common script identity keeps
+/// that rule for start AND stop: from SSH, a captured line, or a background
+/// app a remote line started, only an app whose SIGNED manifest holds
+/// `detect` switches the detector (security review 2027-01-01).
+fn script_at_local_console() -> bool {
+    crate::kernel::sandbox::capability::current_script()
+        != crate::kernel::sandbox::DEFAULT_SCRIPT_ID
+        || !(crate::kernel::python::script_origin_is_remote()
+            || crate::drivers::uart::is_intercept_active())
+}
+
+/// The detection a script started is still the one running.
+fn script_session_live() -> bool {
+    let s = SCRIPT_SESSION.load(DetOrdering::Acquire);
+    s != 0 && det_svc::is_on() && det_svc::session() == s
+}
+
+/// `_img.detect_off()`: stop the detection THIS script started.  1 stopped,
+/// 0 nothing of this script runs (a person's session is never stopped from
+/// here), -1 busy (try again).
+#[no_mangle]
+pub extern "C" fn nexusai_det_off() -> i32 {
+    use crate::kernel::audit::{audit_log, AuditAction, AuditResult};
+    // The same gates as the start (security review 2027-01-01): never the
+    // agent, the right `detect`, and only the identity that started it.
+    if crate::kernel::python::script_origin_is_agent() {
+        audit_log(
+            u32::MAX,
+            AuditAction::Detect,
+            "detect/off",
+            AuditResult::Denied,
+            0,
+        );
+        return 0;
+    }
+    if !crate::kernel::sandbox::check_or_audit(
+        crate::kernel::sandbox::Capability::Detect,
+        "ffi_detect",
+    ) {
+        return 0;
+    }
+    if !script_at_local_console() {
+        audit_log(
+            u32::MAX,
+            AuditAction::Detect,
+            "detect/off",
+            AuditResult::Denied,
+            0,
+        );
+        return 0;
+    }
+    if script_session_live()
+        && SCRIPT_OWNER.load(DetOrdering::Acquire)
+            != crate::kernel::sandbox::capability::current_script()
+    {
+        return 0;
+    }
+    stop_script_session()
+}
+
+/// Kernel-only stop of the session a script started (no caller to gate: the
+/// script's end).  Same results as [`nexusai_det_off`].
+fn stop_script_session() -> i32 {
+    if !script_session_live() {
+        SCRIPT_SESSION.store(0, DetOrdering::Release);
+        return 0;
+    }
+    match det_svc::off(u32::MAX) {
+        Ok(_) | Err(det_svc::OffError::NotOn) => {
+            SCRIPT_SESSION.store(0, DetOrdering::Release);
+            1
+        }
+        Err(det_svc::OffError::Busy) => -1,
+    }
+}
+
+/// The script ended: its detection ends with it.  False = still running
+/// (the detector was busy); the next script end tries again.
+pub fn script_detect_stop() -> bool {
+    stop_script_session() >= 0
+}
+
+/// An exec ended.  `background_app`: a background GUI app lives on.  It
+/// keeps the detection it started itself; one that a script beside it
+/// started ends with that script (security review 2027-01-01).
+pub fn script_detect_end(background_app: bool) -> bool {
+    if background_app && !SCRIPT_BESIDE_BG.load(DetOrdering::Acquire) {
+        return true;
+    }
+    script_detect_stop()
 }

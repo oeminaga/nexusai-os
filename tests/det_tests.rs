@@ -21,6 +21,16 @@ mod det_seg;
 #[path = "../src/kernel/det_caption.rs"]
 mod det_caption;
 
+// The detection log's rows and pace (its tests are inline).
+#[allow(dead_code)]
+#[path = "../src/kernel/det_log.rs"]
+mod det_log;
+
+// The arguments of `detect on` (its tests are inline).
+#[allow(dead_code)]
+#[path = "../src/kernel/det_args.rs"]
+mod det_args;
+
 use det_decode::{decode_yolo, letterbox, nms};
 #[allow(unused_imports)]
 use det_pipeline::capture_stamp;

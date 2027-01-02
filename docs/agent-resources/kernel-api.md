@@ -94,7 +94,7 @@ These are the only names the `_`-prefixed FFI modules export; any other attribut
 | `_hl7` | `build_oru_r01` |
 | `_html` | `call`, `fetch` |
 | `_ieee11073` | `build_aarq`, `build_prst_measurements`, `build_rlrq` |
-| `_img` | `absdiff`, `blur`, `caption`, `convert`, `crop`, `detect_status`, `detections`, `hist`, `resize`, `segmentation`, `threshold`, `usb_pair` |
+| `_img` | `absdiff`, `blur`, `caption`, `convert`, `crop`, `detect_off`, `detect_on`, `detect_status`, `detections`, `hist`, `resize`, `segmentation`, `threshold`, `usb_pair` |
 | `_llm` | `chat`, `is_remote_active`, `set_host`, `set_priority`, `vision_chat` |
 | `_machine` | `i2c_open`, `i2c_scan`, `i2c_xfer`, `spi_open`, `spi_xfer` |
 | `_medchan` | `close`, `open`, `peers`, `proto`, `recv`, `send`, `status` |

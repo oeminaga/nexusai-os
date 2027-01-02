@@ -10263,6 +10263,24 @@ mod capability_sandbox_tests {
         clear_registry_for_tests();
     }
 
+    /// 2027-01-01 (owner: an app starts the detector with its own models):
+    /// the right, its bit, and that operator-run Python holds it in both
+    /// copies of the common set.
+    #[test]
+    fn detect_right_is_in_the_common_set() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_registry_for_tests();
+        assert_eq!(Capability::Detect as u8, 20);
+        assert!(CapabilitySet::all().contains(Capability::Detect));
+        assert_eq!(
+            CapabilitySet::from_bits(1 << 20),
+            CapabilitySet::from_iter([Capability::Detect])
+        );
+        assert!(check_for_script(1, Capability::Detect));
+        assert!(include_str!("../src/kernel/sandbox/mod.rs").contains("Capability::Detect,"));
+        clear_registry_for_tests();
+    }
+
     #[test]
     fn capability_set_round_trip() {
         let mut s = CapabilitySet::empty();

@@ -396,9 +396,87 @@ while True:
 
 ## Real-time detections (2026-12-09)
 
-A read-only view of the kernel's real-time detection pipeline (`detect on`
-on the local console). It is a detection aid, never a diagnosis. Python can
-read results but can never start, stop or configure detection.
+The kernel's real-time detection pipeline. It is a detection aid, never a
+diagnosis. A person starts it with `detect on` at the local console, or an
+app starts it with its own models (since 2027-01-01; checked in QEMU, not
+on a board).
+
+### Models
+
+A model is an NXGraph file (`.nxg`, made with `tools/onnx_to_nxgraph.py`),
+at most 64 MiB, input side at most 1280:
+
+| Use | Input | Output |
+|---|---|---|
+| detection (`model`) | `[1, 3, H, W]`, RGB 0..1 | `[1, 4 + classes, anchors]`: rows `cx, cy, w, h` in model pixels, then one probability per class (already sigmoided, no objectness row) - the YOLOv8 head layout |
+| segmentation (`segmodel`) | `[1, 3, H, W]` | `[1, classes, 90, 160]`, 1..255 classes, class 0 = background |
+
+Any other shape is refused when the detector starts ("not a detector",
+"not a segmenter"). The device ships no trained model: the two files in
+`examples/nxtools/hdmi-detect-gui` have random weights and only show that
+the pipeline runs.
+
+### `detect_on(model, source='view', run='core', tiles=None, score=None, segmodel=None, segevery=None, text_every_ms=None, log=False, log_every_ms=None)`
+
+Starts the detector with the app's own models.
+
+| Parameter | Values | Notes |
+|---|---|---|
+| `model` | path | under `/sandbox` or `/opt/nxmodels`, e.g. `/sandbox/<app>/det.nxg` |
+| `source` | `'view'`, `'synth1080'`, `'synth4k'` | `'view'` = the camera picture the app shows; open the camera first. The console's `camera` and `hdmi` are refused for an app: it opens its camera itself, so the camera is closed or given back when the app ends |
+| `run` | `'core'`, `'inline'` | `'core'` = on a worker core (CPU); falls back to inline where there is none |
+| `tiles` | 1..16 | full-resolution tiles per frame (device default 5) |
+| `score` | 0..1 | lowest score of a reported box (device default 0.25) |
+| `segmodel` | path | adds `segmentation()` |
+| `segevery` | 1..100 | segment every Nth frame (device default 3) |
+| `text_every_ms` | 100..60000 | adds `caption()`; shipped builds have no captioning model |
+| `log` | `True`, `False` | records this session's results in the detection log (below); off by default |
+| `log_every_ms` | 100..60000 | at most one row per this time (device default 1000) |
+
+Raises `ValueError` for an argument the detector does not take and
+`RuntimeError` with the device's reason when it does not start: already
+running, model not found or of the wrong shape, no open camera, the app
+lacks the right, an agent's script. A signed app needs the right `detect`
+in its manifest; a script run from the console has it. Every start is in
+the audit log with the model's hash.
+
+#### The detection log
+
+With `log=True` (console: `detect on ... log=on [logevery_ms=N]`) the device
+writes what the model reports to a file of its own, `/var/log/detect.log`
+(8 MiB, then one older file `detect.1.log`). Nothing of it goes to the
+console, the console log or the audit log. Read it with `cat`, SFTP or
+`open()`.
+
+```text
+S1 unix=<s|-> up_ms=<n> session=<n> source=<name> frame=<w>x<h> every_ms=<n> model=<8 hex>
+D1 unix=<s|-> up_ms=<n> seq=<n> age_ms=<n> n=<k> boxes=<class>:<score x1000>:<x>,<y>,<w>,<h>;...
+E1 unix=<s|-> up_ms=<n> session=<n> rows=<n> lost=<n>
+```
+
+`S1` starts a session and `E1` ends it. A `D1` row is one frame's result:
+class numbers, scores and boxes in source-frame pixels, `boxes=-` when the
+model reported nothing. `unix` is `-` while the clock is not set. The log is
+sampled (the newest result once per period), holds no picture and no class
+name, and is not protected against changes like the audit log. Rows wait in
+memory up to 10 s; `detect status` shows `rows=`, `lost=` and what still
+waits. It is a record of a detection aid's output, not of findings.
+
+### `detect_off()`
+
+Stops the detection this app started: `True` when stopped, `False` when
+nothing of this app runs. A detection a person started at the console is
+never stopped from Python. Without the call the detection ends when the
+app ends.
+
+```python
+import camera, cv2
+cap = camera.VideoCapture(0).open()
+cv2.detect_on('/sandbox/my-app/det.nxg', source='view', score=0.4)
+...
+d = cv2.detections()
+cv2.detect_off()
+```
 
 ### `detections()`
 

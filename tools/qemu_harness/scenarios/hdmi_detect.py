@@ -16,7 +16,12 @@ The test proves that:
   the segmentation publish, and the app draws its status strip,
 - the picture stays live while the models run (two screendumps differ),
 - `run=inline` on the same source works too,
-- `detect off` returns, and the console answers afterwards.
+- `detect off` returns, and the console answers afterwards,
+- an app starts the detector itself with a model in its own folder
+  (`cv2.detect_on`, 2027-01-01): wrong arguments, a model outside
+  /sandbox and /opt/nxmodels, a second start and an agent's script are
+  refused; frames are analysed; the detection ends with the script;
+  `cv2.detect_off()` stops the app's own session and never a person's.
 
 Not covered: a real HDMI input (the receiver's buffer route), any speed,
 a model of realistic size, the RK3588 display paths.
@@ -152,6 +157,82 @@ def run(kernel, log, cpu_args):
             need("detect: off" in out, "detect app: detector stopped after the app", out)
             out = con.run("detect app nosuchapp", timeout=60)
             need("missing or not one line" in out, "detect app: no detect.args is refused", out)
+            # An app starts the detector itself (2027-01-01).
+            con.run("mkdir /sandbox/hdp", timeout=30)
+            pdet = "/sandbox/hdp/det.nxg"
+            stage(con, pdet, open(os.path.join(APP, "det_tiny.nxg"), "rb").read())
+            script = [
+                "import cv2, time",
+                "def t(f, *a, **k):",
+                "    try:",
+                "        return f(*a, **k)",
+                "    except Exception as e:",
+                "        return type(e).__name__ + ' ' + str(e)",
+                "print('PD-PATH', t(cv2.detect_on, '%s', source='synth1080'))" % DET,
+                "print('PD-DOTS', t(cv2.detect_on, '/sandbox/hdp/../hdp/det.nxg', source='synth1080'))",
+                "print('PD-ARG', t(cv2.detect_on, '%s', source='screen'))" % pdet,
+                "print('PD-SP', t(cv2.detect_on, '%s source=view'))" % pdet,
+                "print('PD-CAM', t(cv2.detect_on, '%s', source='camera'))" % pdet,
+                "print('PD-NONE', t(cv2.detect_on, '/sandbox/hdp/no.nxg', source='synth1080'))",
+                "print('PD-OFF0', cv2.detect_off())",
+                "print('PD-ON', t(cv2.detect_on, '%s', source='synth1080', run='inline', score=0.01))" % pdet,
+                "print('PD-TWICE', t(cv2.detect_on, '%s', source='synth1080'))" % pdet,
+                "time.sleep(8)",
+                "print('PD-N', cv2.detect_status()['detected'])",
+            ]
+            for cmd in _write_cmds("/var/pdet.py", script):
+                con.run(cmd, timeout=120)
+            out = con.run("python -c exec(open('/var/pdet.py').read())", timeout=240)
+            need("PD-PATH RuntimeError" in out and "under /sandbox or /opt/nxmodels" in out, "app: model outside its folders refused", out)
+            need("PD-DOTS RuntimeError" in out, "app: .. in a model path refused", out)
+            need("PD-ARG ValueError" in out and "source must be" in out, "app: wrong argument is a ValueError", out)
+            need("PD-CAM RuntimeError" in out and "opens its camera itself" in out, "app: source=camera refused", out)
+            need("PD-SP ValueError" in out, "app: a space in an argument refused", out)
+            need("PD-NONE RuntimeError" in out and "model file not found" in out, "app: missing model said", out)
+            need("PD-OFF0 False" in out, "app: nothing to stop before a start", out)
+            need("PD-ON None" in out, "app: detector started", out)
+            need("PD-TWICE RuntimeError" in out and "already on" in out, "app: second start refused", out)
+            m = re.search(r"PD-N (\d+)", out)
+            need(m and int(m.group(1)) >= 1, "app: frames analysed", out)
+            st = con.run("detect status", timeout=30)
+            need("detect: idle (off)" in st, "app: detection ended with the script", st)
+            # Its own session is stopped by the app; a person's is not.
+            one = "python -c import cv2; cv2.detect_on('%s', source='synth1080', run='inline'); print('PD-OWN', cv2.detect_off())" % pdet
+            out = con.run(one, timeout=120)
+            need("PD-OWN True" in out, "app: stops its own session", out)
+            # The detection log: its own file, only when asked for.
+            con.run("rm /var/log/detect.log", timeout=30)
+            logged = ("python -c import cv2, time; "
+                      "cv2.detect_on('%s', source='synth1080', run='inline', score=0.01, log=True, log_every_ms=200); "
+                      "time.sleep(6); print('PD-LOG', cv2.detect_off())") % pdet
+            out = con.run(logged, timeout=240)
+            need("PD-LOG True" in out, "app: logged session ran", out)
+            need("D1 " not in out, "no log row on the console", out)
+            con.run("python -c import time; time.sleep(1)", timeout=60)
+            st = con.run("detect status", timeout=30)
+            need("detect: log=ended file=/var/log/detect.log" in st and "waiting_bytes=0" in st, "log written out", st)
+            out = con.run("python -c print(open('/var/log/detect.log').read(120))", timeout=60)
+            need("S1 unix=" in out and "source=synth1080 frame=1920x1080 every_ms=200" in out, "log: session row", out)
+            out = con.run("cat /var/log/detect.log | tail -3", timeout=60)
+            need(re.search(r"D1 unix=\S+ up_ms=\d+ seq=\d+ age_ms=\d+ n=\d+ boxes=\S+", out), "log: result rows", out)
+            need(re.search(r"E1 unix=\S+ up_ms=\d+ session=\d+ rows=[1-9]\d* lost=0", out), "log: end row", out)
+            out = con.run("detect on model=%s source=synth1080 logevery_ms=200" % DET, timeout=120)
+            need("logevery_ms= needs log=on" in out, "log period without log refused", out)
+            out = con.run("detect on model=%s source=synth1080" % DET, timeout=120)
+            need("detect: on source=synth1080" in out, "person's session on", out)
+            need("log=on" not in out, "no log unless asked for", out)
+            out = con.run("python -c import cv2; print('PD-PERSON', cv2.detect_off())", timeout=120)
+            need("PD-PERSON False" in out, "app: never stops a person's session", out)
+            st = con.run("detect status", timeout=30)
+            need("detect: on source=synth1080" in st, "person's session still runs after the script", st)
+            out = con.run("detect off", timeout=120)
+            need("detect: off" in out, "person's off", out)
+            # An agent's script never starts it.
+            agent = "fault as-agent python -c exec(open('/var/pdet.py').read())"
+            out = con.run(agent, timeout=240)
+            need("PD-ON RuntimeError" in out and "not for the agent" in out, "agent's script refused", out)
+            st = con.run("detect status", timeout=30)
+            need("detect: idle (off)" in st, "nothing runs after the agent's script", st)
         finally:
             qmp.close()
         alive = con.run("python -c print('HD-' + 'ALIVE')", timeout=120)

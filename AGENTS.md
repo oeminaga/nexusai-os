@@ -1907,10 +1907,38 @@ Current release state: **release gate open**. See
     `detect app <name>` (2026-12-19, same gate, audited `detect/app`): opens a
     camera when none is, `detect on` with the one line in
     `/sandbox/<name>/detect.args`, `app run <name>`, `detect off` (`cli.rs
-    detect_app`; the operator starts detection, a script still cannot).
+    detect_app`).
     Python reads with `cv2.detections()` / `cv2.detect_status()` (`_img`
-    natives in `img_ffi.rs`, `try_lock`, read-only: Python never starts or
-    stops it).  A detection aid, never a diagnosis.  `make test-detect`.
+    natives in `img_ffi.rs`, `try_lock`).  An app starts it too (2027-01-01,
+    owner: "make them part of python (in the same app)"; QEMU-tested,
+    board-untested): `cv2.detect_on(model, ...)` / `cv2.detect_off()` ->
+    `img_ffi::nexusai_det_on|off` -> `det_cli::start`, the console's own
+    arguments through the pure parser `det_args.rs` (one parser for both).
+    `Capability::Detect` = 20 (`detect`, in the console script set), agent
+    origin always refused (denied DETECT row, start and stop), models only
+    under `/sandbox` or `/opt/nxmodels`, rows `detect/on` + `detect/on-app`.
+    From SSH or a captured line the common script identity is refused like
+    the verb (`python::script_origin_is_remote`, set per line in
+    `execute_command`); a signed app with the right starts it anywhere.
+    Detection log (same day, owner; QEMU-tested, board-untested): `log=on
+    [logevery_ms=100..60000]` / `cv2.detect_on(log=True)` writes the session's
+    results to `/var/log/detect.log` (pure leaf `det_log.rs`: rows `S1` /
+    `D1` / `E1`, `Pace` = newest result once per period; glue
+    `det_log_svc.rs`, ticked by `svc::service_pump`, file writes only from
+    FS-legal origins, 8 MiB + one generation).  Class numbers, scores, boxes:
+    never a picture or a name, and never on the console, its log or the audit
+    chain (one `detect/log` row says it was on).  Not tamper-protected.
+    Such a start never takes the camera over or opens one (`Config::by_script`:
+    `source=camera|hdmi` refused, the app opens its camera and gives `view`),
+    so `camera::undo_script_camera` still closes or restores it.  An app stops
+    only the session IT started (`SCRIPT_SESSION`) and that session ends
+    with the script (`script_detect_stop` in `python.rs end_exec` /
+    `drop_script_state`), so a REPL line cannot leave one running: a person
+    uses `detect on`.  Which model fits: detector = NXGraph, input
+    [1,3,H,W], output [1,4+C,A] (YOLOv8-style, no objectness, class scores
+    already sigmoided); segmenter = output [1,C,90,160]; file <= 64 MiB,
+    input side <= 1280.  A detection aid, never a diagnosis.  `make
+    test-detect`, `make test-hdmi-detect` (the app-start cases).
     Shared source and worker-core runs (2026-12-19, QEMU-tested, BOARD-UNTESTED):
     `detect on source=view` analyses the frames of the OPEN camera after its
     viewer read them (`camera::view_slot` = the HDMI ring buffer

@@ -111,6 +111,74 @@ pub fn origin_scope(agent: bool) -> AgentOriginGuard {
     }
 }
 
+/// Remote origin (2027-01-01, security review of `cv2.detect_on`): true
+/// while the console line being executed came from a session that is not
+/// the local console (SSH).  Kernel-set only, by `cli.rs execute_command`
+/// through [`remote_origin_scope`]; a native whose console verb is
+/// local-console-only reads it.  A background GUI app a remote line started
+/// keeps it in its later polls ([`bg_remote_taint`]).
+static SCRIPT_ORIGIN_REMOTE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Did the running line come from a remote session?
+pub fn script_origin_is_remote() -> bool {
+    SCRIPT_ORIGIN_REMOTE.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Restores the previous remote-origin value on drop.
+#[must_use = "the origin is reset when the guard drops"]
+pub struct RemoteOriginGuard(bool);
+
+impl Drop for RemoteOriginGuard {
+    fn drop(&mut self) {
+        SCRIPT_ORIGIN_REMOTE.store(self.0, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Scope of one console line: `remote` = not typed at the local console.
+pub fn remote_origin_scope(remote: bool) -> RemoteOriginGuard {
+    let prev = script_origin_is_remote();
+    SCRIPT_ORIGIN_REMOTE.store(remote, core::sync::atomic::Ordering::Release);
+    RemoteOriginGuard(prev)
+}
+
+/// A background GUI app was activated by a remote line: its polls, which the
+/// local main loop runs, stay remote-origin (security review 2027-01-01).
+/// Sticky like [`bg_taint`]: cleared only by a local deactivation that
+/// leaves no background app.
+static BG_REMOTE_TAINT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// A background GUI app is active / its keep-alive poll is the running exec
+/// (mirrors for natives outside the interpreter glue).
+static BG_APP_ACTIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static BG_POLL_RUNNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn bg_remote_taint() -> bool {
+    BG_REMOTE_TAINT.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// `_gui.set_background_active` was called under the current origin.
+pub fn bg_remote_note(active: bool, apps_left: u32) {
+    use core::sync::atomic::Ordering;
+    BG_APP_ACTIVE.store(active, Ordering::Release);
+    let remote = script_origin_is_remote();
+    if active && remote {
+        BG_REMOTE_TAINT.store(true, Ordering::Release);
+    } else if !active && !remote && apps_left == 0 {
+        BG_REMOTE_TAINT.store(false, Ordering::Release);
+    }
+}
+
+/// The running exec is a script beside a background GUI app, not that app's
+/// own keep-alive poll: what it starts ends with it.
+pub fn exec_is_beside_background_app() -> bool {
+    use core::sync::atomic::Ordering;
+    BG_APP_ACTIVE.load(Ordering::Acquire) && !BG_POLL_RUNNING.load(Ordering::Acquire)
+}
+
+pub fn set_bg_poll_running(on: bool) {
+    BG_POLL_RUNNING.store(on, core::sync::atomic::Ordering::Release);
+}
+
 /// Background-GUI poll taint (fix round 2, 2026-11-04; state machine =
 /// pure `hw_bus_policy::bg_taint_next`, host-tested).  An agent-launched or
 /// agent-modified background app's handlers run later from `cli::poll` ->
@@ -248,6 +316,9 @@ pub(crate) mod mp_ffi {
         unsafe { crate::kernel::webhook::webhook_manager_mut() }.clear();
         crate::kernel::onnx::set_inference_precision(crate::drivers::npu::TensorPrecision::DEFAULT);
         problems.extend(crate::kernel::bt_ffi::forget_script_links());
+        // Detection an app started ends with it (2027-01-01); a busy
+        // detector is tried again at the next script end.
+        let _ = crate::kernel::img_ffi::script_detect_stop();
         #[cfg(any(
             feature = "modem-quectel",
             feature = "modem-simcom",
@@ -7157,6 +7228,7 @@ pub(crate) mod mp_ffi {
         // (foreground `App.run()` too), mid-script; `machine` handles are
         // released by the exec epilogue once no background app survives.
         let agent = super::script_origin_is_agent();
+        super::bg_remote_note(active != 0, u32::try_from(apps_left).unwrap_or(u32::MAX));
         super::bg_taint_apply(if active != 0 {
             crate::kernel::hw_bus_policy::BgEvent::Activated { agent }
         } else {
@@ -14631,6 +14703,10 @@ mod micropython_impl {
             crate::kernel::hw_bus_ffi::close_all();
             crate::kernel::html_ffi::drop_all(); // pages of `gui.Browser`
         }
+        // Detection the script started with `cv2.detect_on` (2027-01-01)
+        // ends with it; a background app keeps only what it started itself.
+        let _ =
+            crate::kernel::img_ffi::script_detect_end(super::mp_ffi::background_gui_app_active());
         // `_gui.do_not_interrupt(True)` lasts as long as the script that set
         // it (cert-sync fix round 3, review I-A); a surviving background GUI
         // app keeps it, like the `machine` handles above.
@@ -15456,9 +15532,13 @@ mod micropython_impl {
             // Background-poll taint (2026-11-04 hw-bus): agent-planted or
             // agent-launched handlers stay autonomy-tier gated.
             let _origin = super::origin_scope(super::bg_taint());
+            // ... and a remotely started app's stay remote-origin.
+            let _remote = super::remote_origin_scope(super::bg_remote_taint());
+            super::set_bg_poll_running(true);
             let rc = unsafe {
                 super::mp_ffi::nexusai_micropython_exec(owned_source.as_ptr(), exec_len as u32)
             };
+            super::set_bg_poll_running(false);
             crate::kernel::sandbox::clear_current_script();
             rc
         };

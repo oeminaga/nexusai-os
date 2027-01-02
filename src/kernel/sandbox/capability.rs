@@ -149,10 +149,19 @@ pub enum Capability {
     /// console script holds.  Console script set + signed grant (`wifi`);
     /// agent-origin scripts are refused in the `_wlan` natives.  SOC 2 CC6.1.
     Wifi = 19,
+    /// Start and stop the real-time detector from an app with the app's own
+    /// models (owner decision, 2027-01-01: "make them part of python (in the
+    /// same app)"; `cv2.detect_on|detect_off`).  Before it only a person at
+    /// the local console started detection.  Console script set + signed
+    /// grant (`detect`); agent-origin scripts are refused in
+    /// `img_ffi::nexusai_det_on` whatever they hold, an app stops only the
+    /// session it started, and that session ends with the app.  Every start
+    /// is a DETECT audit row with the model's hash.  SOC 2 CC6.1.
+    Detect = 20,
 }
 
 // Compile-time guard: every Capability variant must fit in the u32 bitset.
-const _: () = assert!((Capability::Wifi as u8) < 32);
+const _: () = assert!((Capability::Detect as u8) < 32);
 
 impl Capability {
     /// Bit index for the bitset.
@@ -209,7 +218,8 @@ impl CapabilitySet {
                 | Capability::ResultsUnattended.bit()
                 | Capability::RecordsSearch.bit()
                 | Capability::BluetoothManage.bit()
-                | Capability::Wifi.bit(),
+                | Capability::Wifi.bit()
+                | Capability::Detect.bit(),
         )
     }
 
@@ -276,7 +286,8 @@ impl CapabilitySet {
             | Capability::ResultsUnattended.bit()
             | Capability::RecordsSearch.bit()
             | Capability::BluetoothManage.bit()
-            | Capability::Wifi.bit();
+            | Capability::Wifi.bit()
+            | Capability::Detect.bit();
         Self(bits & VALID_MASK)
     }
 }
@@ -535,7 +546,9 @@ pub(crate) fn check_for_script(script_id: ScriptId, requested: Capability) -> bo
                     | Capability::Bluetooth.bit()
                     // 2026-12-30: in lockstep with register_default_script.
                     | Capability::BluetoothManage.bit()
-                    | Capability::Wifi.bit(),
+                    | Capability::Wifi.bit()
+                    // 2027-01-01: in lockstep with register_default_script.
+                    | Capability::Detect.bit(),
             );
             return default_caps.contains(requested);
         }

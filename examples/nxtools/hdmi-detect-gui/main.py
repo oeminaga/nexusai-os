@@ -3,20 +3,21 @@
 #
 # The picture is the same fast path as `hdmi-overlay-gui` (a gui.LiveView
 # the kernel shows by itself).  The models run in the kernel's detection
-# service; this script only READS their newest results ten times a second
-# and turns them into overlay shapes.  It cannot start or stop detection -
-# the operator does that, with ONE command at the local console:
+# service.  This app STARTS it with the two models beside this file
+# (`cv2.detect_on`), reads the newest results ten times a second and turns
+# them into overlay shapes; the detection ends with the app.  Run it with
 #
-#   detect app hdmi-detect-gui
+#   hdmi-detect-gui
 #
-# which opens the input, starts the detector with the arguments in the
-# `detect.args` file beside this script, runs this app and stops the
-# detector when the app ends.  (By hand: `camera hdmi`, `detect on` with
-# those arguments, `hdmi-detect-gui`, `detect off`.)
+# A person can also start the detector at the local console and the app
+# then only shows its results: `detect app hdmi-detect-gui` (arguments in
+# the `detect.args` file beside this script), or by hand `camera hdmi`,
+# `detect on ...`, `hdmi-detect-gui`, `detect off`.
 #
-# `source=view` = analyse the picture this app shows (the HDMI input has one
-# owner, so the detector takes the frames after the viewer).  `run=core` =
-# the models run on a worker core and the picture never waits for them.
+# `source='view'` = analyse the picture this app shows (the HDMI input has
+# one owner, so the detector takes the frames after the viewer).
+# `run='core'` = the models run on a worker core and the picture never
+# waits for them.
 #
 # THE MODELS BESIDE THIS FILE HAVE RANDOM WEIGHTS.  Their boxes and regions
 # mean nothing; they only show that the pipeline runs.  Not a finding, not a
@@ -37,6 +38,18 @@ else:
 info = cap.info()
 FW = info.get('cam_width', 0) or 1
 FH = info.get('cam_height', 0) or 1
+
+# The app's own models.  Nothing is started when a person's detection is
+# already running (`detect app`, `detect on`).
+HERE = '/sandbox/hdmi-detect-gui/'
+start_note = None
+if cv2.detect_status()['state'] == 'off':
+    try:
+        cv2.detect_on(HERE + 'det_tiny.nxg', source='view', run='core',
+                      segmodel=HERE + 'seg_tiny.nxg')
+    except (RuntimeError, ValueError) as e:
+        # A text takes 64 bytes and the strip puts the source before it.
+        start_note = str(e)[:50]
 
 app = gui.App('Live input with detection')
 view = gui.LiveView()          # no size = the whole screen
@@ -122,7 +135,7 @@ def shapes():
             # should change only when a result does.
             note, col = 'AI ON', '#60ff80'
     elif state == 'off':
-        note, col = 'AI OFF - console: detect on source=view', '#ff6060'
+        note, col = start_note or 'AI OFF', '#ff6060'
     else:
         note, col = 'AI PAUSED', '#ffcc00'
     out.append(('fill', 0, 900, 1000, 100, '#000000', 80))
@@ -150,5 +163,6 @@ app.add_timer(gui.Timer(100, update, repeat=True))
 try:
     app.run()
 finally:
+    cv2.detect_off()           # only what this app started
     view.dispose()
     cap.release()

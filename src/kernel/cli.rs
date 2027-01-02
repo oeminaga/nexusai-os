@@ -75786,7 +75786,7 @@ fn write_help(uart: &mut drivers::uart::Uart) {
     write_help_family(uart, "driver", " driver list | install <name> | remove <name> | run <name> | scan <bus> | pnp [on|off|status] | restore — signed EL0/EL1 drivers; PnP on by default");
     write_help_family(uart, "app", " app run [--time <s>] <name> [args...], app list, app info <name> — sandboxed Wasm apps from /opt/nxapps");
     write_help_family(uart, "vitals", " vitals sim start <scenario> [bed=N]|sim stop [bed=N]|event <label> [bed=N]|export [bed=N] <case> (case name must not identify the patient)|status|show <id> — signal bus + simulator, beds 1-8 (scenarios in /etc/agentic/medical/scenarios)");
-    write_help_family(uart, "detect", " detect on model=<path.nxg> [source=camera|hdmi|synth4k|synth1080] [tiles=K] [score=0.25] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status | bench [frames] | caption (source=hdmi is board-unverified) — real-time object detection (coarse pass + K full-resolution tiles per frame); results older than 500 ms are withdrawn; on/off are operator-only and audited");
+    write_help_family(uart, "detect", " detect on model=<path.nxg> [source=camera|hdmi|synth4k|synth1080] [tiles=K] [score=0.25] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] [log=on logevery_ms=N] | off | status | bench [frames] | caption (source=hdmi is board-unverified) — real-time object detection (coarse pass + K full-resolution tiles per frame); results older than 500 ms are withdrawn; on/off are operator-only and audited (an app starts its own with cv2.detect_on)");
     #[cfg(feature = "safety-link")]
     write_help_family(uart, "safety", " safety status — link to the safety MCU (ICU monitor): state, MCU firmware, frame counters, the MCU's alarm list. Read-only: alarms are paused and settings confirmed on the MCU's own keys");
     #[cfg(feature = "redundancy-group")]
@@ -78609,6 +78609,9 @@ fn execute_command(cmd: &[u8], uart: &mut drivers::uart::Uart, state: &mut CliSt
         return;
     }
     let _private = private_line(cmd);
+    // Which session this line came from, for natives whose console verb is
+    // local-console-only (`cv2.detect_on`, 2027-01-01).
+    let _remote = kernel::python::remote_origin_scope(!state.local_console);
     if kernel::console_predicates::may_need_model(cmd) {
         boot_restore_settle(uart);
     }

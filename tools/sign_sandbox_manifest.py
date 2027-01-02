@@ -98,6 +98,9 @@ CAPS = {
     # the Bluetooth radio, pair, forget; join / save / forget a Wi-Fi network.
     "bluetooth-manage": 18,
     "wifi": 19,
+    # 2027-01-01 (owner: an app starts the detector with its own models):
+    # `cv2.detect_on` / `detect_off`.
+    "detect": 20,
 }
 
 

@@ -165,7 +165,8 @@ node tools/vscode-nexusai/src/cli.js push-app --name my-app --host <address>
 Rights an app may ask for (`python3 tools/py_app.py sign -h` prints the list):
 `fs-read`, `fs-write`, `audit-write`, `network-out`, `network-in`, `hw-bus`,
 `microphone`, `ambient-listen`, `med-stream`, `bluetooth`, `bluetooth-manage`,
-`wifi`, and the medical ones (`records-ask`, `results-send`,
+`wifi`, `detect` (start the real-time detector with the app's own models,
+`cv2.detect_on`), and the medical ones (`records-ask`, `results-send`,
 `results-unattended`, `records-search`) that also need an Admin's approval.
 Ask for the fewest that do the task and tell the user what each one allows.
 

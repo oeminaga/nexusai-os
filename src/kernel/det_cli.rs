@@ -17,15 +17,19 @@
 //! denied `detect/<verb>` row with the session principal.  `status` is
 //! read-only and allowed everywhere.  No output line carries a box
 //! coordinate (the console tee persists console output).
+//!
+//! An app starts the detector too since 2027-01-01 (owner decision;
+//! `cv2.detect_on` -> `img_ffi::nexusai_det_on` -> `start` below, with its
+//! own gate: the right `detect`, never an agent's script).  The console
+//! rules above are unchanged.
 
 use alloc::format;
+use alloc::string::String;
 
 use super::audit::{audit_log, AuditAction, AuditResult};
-use super::det_decode::SCORE_MIN;
-use super::det_svc::{self, Config, Source, DEFAULT_TILES};
+use super::det_args::{self, USAGE};
+use super::det_svc::{self, Config, Source};
 use crate::drivers::uart::Uart;
-
-const USAGE: &str = "detect: usage detect on model=<path> [source=camera|hdmi|view|synth4k|synth1080] [run=inline|core] [tiles=1..16] [score=0..1] [tasks=det[,seg][,txt] segmodel=<path> segevery=N txtevery_ms=M] | off | status | bench [frames] | caption | app <name>";
 
 /// `detect app <name>` (2026-12-19, owner: the AI example as ONE command):
 /// the gate and the arguments.  The app's own `/sandbox/<name>/detect.args`
@@ -76,7 +80,7 @@ pub fn app_args(
     };
     let line = text
         .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
-        .filter(|l| l.bytes().all(|b| (0x20..0x7F).contains(&b) && b != b';'));
+        .filter(|l| det_args::line_ok(l));
     let Some(line) = line else {
         uart.write_line(&format!(
             "detect app: {path} missing or not one line of `detect on` arguments"
@@ -97,6 +101,9 @@ pub fn handle(args: &str, uart: &mut Uart, local_console: bool, principal: u32) 
         && !crate::drivers::uart::is_intercept_active();
     match verb {
         "" | "status" => {
+            if let Some(l) = super::det_log_svc::status_line() {
+                uart.write_line(&l);
+            }
             for l in det_svc::status_lines() {
                 uart.write_line(&l);
             }
@@ -178,142 +185,82 @@ pub fn handle(args: &str, uart: &mut Uart, local_console: bool, principal: u32) 
     }
 }
 
-fn on(rest: &str, uart: &mut Uart, principal: u32) {
-    let mut model: Option<&str> = None;
-    let mut source = Source::Synthetic { w: 1920, h: 1080 };
-    let mut tiles = DEFAULT_TILES;
-    let mut score = SCORE_MIN;
-    let mut seg_task = false;
-    let mut segmodel: Option<&str> = None;
-    let mut seg_every = det_svc::DEFAULT_SEG_EVERY;
-    let mut txt_task = false;
-    let mut txt_every: Option<u64> = None;
-    let mut exec = det_svc::Exec::Inline;
-    for kv in rest.split_whitespace() {
-        let Some((k, v)) = kv.split_once('=') else {
-            uart.write_line(USAGE);
-            return;
-        };
-        match k {
-            "model" => model = Some(v),
-            "source" => match Source::parse(v) {
-                Some(s) => source = s,
-                None => {
-                    uart.write_line(
-                        "detect on: source must be camera, hdmi, view, synth4k or synth1080",
-                    );
-                    return;
-                }
-            },
-            "run" => match det_svc::Exec::parse(v) {
-                Some(e) => exec = e,
-                None => {
-                    uart.write_line("detect on: run must be inline or core");
-                    return;
-                }
-            },
-            "tiles" => match v.parse::<usize>() {
-                Ok(k) if (1..=16).contains(&k) => tiles = k,
-                _ => {
-                    uart.write_line("detect on: tiles must be 1..16");
-                    return;
-                }
-            },
-            "score" => match v.parse::<f32>() {
-                Ok(s) if s > 0.0 && s < 1.0 => score = s,
-                _ => {
-                    uart.write_line("detect on: score must be between 0 and 1");
-                    return;
-                }
-            },
-            "tasks" => {
-                let (mut d, mut sg, mut tx, mut bad) = (false, false, false, false);
-                for t in v.split(',') {
-                    match t {
-                        "det" if !d => d = true,
-                        "seg" if !sg => sg = true,
-                        "txt" if !tx => tx = true,
-                        _ => bad = true,
-                    }
-                }
-                if bad || !d {
-                    uart.write_line("detect on: tasks must be det, optionally with seg and/or txt (det,seg,txt)");
-                    return;
-                }
-                seg_task = sg;
-                txt_task = tx;
-            }
-            "txtevery_ms" => match v.parse::<u64>() {
-                Ok(n)
-                    if (super::det_caption::MIN_EVERY_MS..=super::det_caption::MAX_EVERY_MS)
-                        .contains(&n) =>
-                {
-                    txt_every = Some(n)
-                }
-                _ => {
-                    uart.write_line("detect on: txtevery_ms must be 100..60000");
-                    return;
-                }
-            },
-            "segmodel" => segmodel = Some(v),
-            "segevery" => match v.parse::<u32>() {
-                Ok(n) if (1..=100).contains(&n) => seg_every = n,
-                _ => {
-                    uart.write_line("detect on: segevery must be 1..100");
-                    return;
-                }
-            },
-            _ => {
-                uart.write_line(USAGE);
-                return;
-            }
-        }
-    }
-    let Some(model_path) = model else {
-        uart.write_line("detect on: refused - model=<path> is required");
-        return;
+/// Start the detector with the text that follows `detect on`: the ONE way
+/// in for the console verb and for an app (`img_ffi::nexusai_det_on`).  The
+/// caller has passed its own gate.  `Ok` = the lines to show, `Err` = the
+/// refusal line (fixed text and the caller's own path words).
+pub fn start(
+    rest: &str,
+    principal: u32,
+    by_script: bool,
+) -> Result<alloc::vec::Vec<String>, String> {
+    let a = det_args::parse(rest).map_err(String::from)?;
+    let source = match a.source {
+        det_args::Src::Camera => Source::Camera,
+        det_args::Src::Hdmi => Source::Hdmi,
+        det_args::Src::View => Source::View,
+        det_args::Src::Synth4k => Source::Synthetic { w: 3840, h: 2160 },
+        det_args::Src::Synth1080 => Source::Synthetic { w: 1920, h: 1080 },
     };
-    if seg_task && segmodel.is_none() {
-        uart.write_line("detect on: refused - tasks=det,seg needs segmodel=<path>");
-        return;
-    }
-    if !seg_task && segmodel.is_some() {
-        uart.write_line("detect on: refused - segmodel= needs tasks=det,seg");
-        return;
-    }
-    if !txt_task && txt_every.is_some() {
-        uart.write_line("detect on: refused - txtevery_ms= needs txt in tasks=");
-        return;
-    }
-    let txt_every_ms = txt_task.then(|| txt_every.unwrap_or(super::det_caption::DEFAULT_EVERY_MS));
+    let exec = if a.core {
+        det_svc::Exec::Core
+    } else {
+        det_svc::Exec::Inline
+    };
     match det_svc::on(&Config {
-        model_path,
+        model_path: a.model,
         source,
-        tiles,
-        score,
-        seg_model_path: segmodel,
-        seg_every,
-        txt_every_ms,
+        tiles: a.tiles,
+        score: a.score,
+        seg_model_path: a.segmodel,
+        seg_every: a.seg_every,
+        txt_every_ms: a.txt_every_ms,
         exec,
         principal,
+        by_script,
     }) {
         Ok(()) => {
-            uart.write_line(&format!(
-                "detect: on source={} model={model_path} tiles={tiles} score={score} tasks=det{}{}",
+            let mut lines = alloc::vec::Vec::new();
+            lines.push(format!(
+                "detect: on source={} model={} tiles={} score={} tasks=det{}{}",
                 source.name(),
-                if segmodel.is_some() { ",seg" } else { "" },
-                if txt_every_ms.is_some() { ",txt" } else { "" }
+                a.model,
+                a.tiles,
+                a.score,
+                if a.segmodel.is_some() { ",seg" } else { "" },
+                if a.txt_every_ms.is_some() { ",txt" } else { "" }
             ));
             // `run=core` only: where the model runs for this session.
             match det_svc::exec_state() {
-                Some((det_svc::Exec::Core, det_svc::Exec::Core)) => uart.write_line(
+                Some((det_svc::Exec::Core, det_svc::Exec::Core)) => lines.push(String::from(
                     "detect: run=core - the model runs on a worker core; the picture and the console do not wait for it",
-                ),
-                Some((det_svc::Exec::Core, _)) => uart.write_line(
+                )),
+                Some((det_svc::Exec::Core, _)) => lines.push(String::from(
                     "detect: run=core is not possible here (no worker core): running inline",
-                ),
+                )),
                 _ => {}
             }
+            // `log=on`: the session's own log (`det_log_svc`).
+            if let Some(every) = a.log_every_ms {
+                if super::det_log_svc::begin(every) {
+                    audit_log(
+                        principal,
+                        AuditAction::Detect,
+                        "detect/log",
+                        AuditResult::Success,
+                        0,
+                    );
+                    lines.push(format!(
+                        "detect: log=on - one row per {every} ms at most in {} (class numbers, scores, boxes; no picture)",
+                        super::det_log_svc::LOG_PATH
+                    ));
+                } else {
+                    lines.push(String::from(
+                        "detect: log=on could not be set up (busy): this session is NOT logged",
+                    ));
+                }
+            }
+            Ok(lines)
         }
         Err(e) => {
             audit_log(
@@ -328,8 +275,19 @@ fn on(rest: &str, uart: &mut Uart, principal: u32) {
             } else {
                 ""
             };
-            uart.write_line(&format!("detect on: refused - {pre}{}", e.message()));
+            Err(format!("detect on: refused - {pre}{}", e.message()))
         }
+    }
+}
+
+fn on(rest: &str, uart: &mut Uart, principal: u32) {
+    match start(rest, principal, false) {
+        Ok(lines) => {
+            for l in &lines {
+                uart.write_line(l);
+            }
+        }
+        Err(line) => uart.write_line(&line),
     }
 }
 

@@ -103,11 +103,8 @@ pub const STALE_MS: u64 = 500;
 /// Full-resolution tile side and overlap in SOURCE pixels (4K = 7x4 = 28).
 pub const TILE: u32 = 640;
 pub const OVERLAP: u32 = 64;
-/// Tiles per frame by default: 4K sweeps its 28 tiles in 6 frames.
-/// Board measurement will set the real default (spec "K").
-pub const DEFAULT_TILES: usize = 5;
-/// Default `segevery=`: one seg run per 3 frames.
-pub const DEFAULT_SEG_EVERY: u32 = 3;
+/// Defaults of `tiles=` and `segevery=` (with the argument parser).
+pub use super::det_args::{DEFAULT_SEG_EVERY, DEFAULT_TILES};
 /// Frame slots (triple buffering, `det_pipeline` needs >= 3).
 const SLOTS: usize = 3;
 /// Slot pixel format: XRGB8888 little-endian (bytes B, G, R, X) - RGA2's
@@ -222,6 +219,12 @@ pub struct Config<'a> {
     pub exec: Exec,
     /// Audit principal of the session that switched it on.
     pub principal: u32,
+    /// An app started it (`cv2.detect_on`, 2027-01-01), not a person: the
+    /// camera stays whose it is.  A script-opened camera is still closed,
+    /// and a changed one restored, when the script ends
+    /// (`camera::undo_script_camera`), so such a start never takes the
+    /// camera over and never opens one of its own.
+    pub by_script: bool,
 }
 
 /// A buffer of whole 4 KiB frames from the frame allocator: physically
@@ -852,6 +855,9 @@ impl OnError {
             OnError::Denied => "model file not readable (fs acl)",
             OnError::NotNxGraph => "not an NXGraph model",
             OnError::NotDetector => "not a detector: expected input [1,3,H,W] and output [1,4+C,A]",
+            OnError::NoDevice("app") => {
+                "an app opens its camera itself and gives source=view (or a synth source)"
+            }
             OnError::NoDevice("view") => {
                 "no open camera to share (open it first: camera hdmi, or start the app that shows it)"
             }
@@ -933,6 +939,11 @@ pub fn on(cfg: &Config) -> Result<(), OnError> {
     let mut hdmi: Option<HdmiCap> = None;
     let (w, h) = match cfg.source {
         Source::Synthetic { w, h } => (w, h),
+        // An app opens its camera itself (`camera::by_script`) and gives
+        // `source=view`: a camera opened here would not be undone with it.
+        Source::Camera | Source::Hdmi if cfg.by_script => {
+            return Err(OnError::NoDevice("app"));
+        }
         Source::Camera => {
             // The detector's camera is the operator's: which USB one it is
             // must not hang on a script's choice, or the next interpreter
@@ -942,8 +953,11 @@ pub fn on(cfg: &Config) -> Result<(), OnError> {
             open_camera()?
         }
         Source::View => {
-            // The operator uses the open camera, whoever opened it.
-            crate::drivers::camera::take_over_from_script();
+            // The operator uses the open camera, whoever opened it.  An
+            // app's start leaves it with its owner.
+            if !cfg.by_script {
+                crate::drivers::camera::take_over_from_script();
+            }
             view_size()?
         }
         #[cfg(all(feature = "hdmi-rx", feature = "soc-rk3588"))]
@@ -1563,6 +1577,21 @@ pub fn latest_or_reason() -> Result<Detections, &'static str> {
         return Err("withdrawn: older than 500 ms");
     }
     Ok(d)
+}
+
+/// The newest published result whatever its age (the detection log writes
+/// what was reported, once per frame number), None when off, none yet or
+/// busy.
+pub fn published_raw() -> Option<Detections> {
+    RUN.try_lock()?.as_ref()?.published
+}
+
+/// What the detection log's first row says: session, source name, frame
+/// size and the first word of the model's sha256.
+pub fn log_info() -> Option<(u64, &'static str, (u32, u32), u32)> {
+    let g = RUN.try_lock()?;
+    let r = g.as_ref()?;
+    Some((session(), r.source.name(), (r.w, r.h), sha_word(&r.sha256)))
 }
 
 /// The newest published result, None when off, none yet or withdrawn

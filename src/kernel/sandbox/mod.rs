@@ -84,6 +84,11 @@ pub fn register_default_script() {
         // signed Bluetooth policy still decides.  Every act is audited.
         capability::Capability::BluetoothManage,
         capability::Capability::Wifi,
+        // Owner decision 2027-01-01: operator-run Python may start the
+        // real-time detector with its own models (`cv2.detect_on`).
+        // Agent-origin scripts stay refused in `img_ffi`; every start is a
+        // DETECT audit row with the model's hash.
+        capability::Capability::Detect,
     ]);
     let _ = capability::register_script(DEFAULT_SCRIPT_ID, caps);
 }

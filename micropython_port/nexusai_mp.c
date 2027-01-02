@@ -3424,6 +3424,8 @@ extern int nexusai_det_latest(unsigned long long *hdr, unsigned short *boxes);
 extern int nexusai_det_status(unsigned long long *out);
 extern int nexusai_seg_latest(unsigned long long *hdr, unsigned char *classes);
 extern int nexusai_det_caption(unsigned long long *hdr, unsigned char *text);
+extern int nexusai_det_on(const unsigned char *args, size_t len, unsigned char *msg, size_t cap);
+extern int nexusai_det_off(void);
 
 /* A frame dimension / count argument: 0..65535, else ValueError. */
 static unsigned int img_dim(mp_obj_t o) {
@@ -3669,7 +3671,38 @@ static mp_obj_t img_detect_status(void) {
 }
 MP_DEFINE_CONST_FUN_OBJ_0(img_detect_status_obj, img_detect_status);
 
+/* _img.detect_on(args) -> None when the detector runs, else the reason (str).
+ * `args` = what would follow `detect on` at the console.  Start of the
+ * real-time detector by an app (2027-01-01, owner decision): the right
+ * `detect`, never an agent's script, models under /sandbox or /opt/nxmodels.
+ * Loads models and may open a camera: refused inside a voice / model tick. */
+static mp_obj_t img_detect_on(mp_obj_t args_obj) {
+    audio_tick_refuse();
+    size_t len;
+    const char *args = mp_obj_str_get_data(args_obj, &len);
+    unsigned char msg[320];
+    int n = nexusai_det_on((const unsigned char *)args, len, msg, sizeof(msg));
+    if (n == 0) {
+        return mp_const_none;
+    }
+    if (n < 0) {
+        return mp_obj_new_str("detect on: refused", 18);
+    }
+    return mp_obj_new_str((const char *)msg, (size_t)n);
+}
+MP_DEFINE_CONST_FUN_OBJ_1(img_detect_on_obj, img_detect_on);
+
+/* _img.detect_off() -> 1 stopped, 0 nothing this script started runs,
+ * -1 busy.  Never stops a session a person started at the console. */
+static mp_obj_t img_detect_off(void) {
+    audio_tick_refuse();
+    return MP_OBJ_NEW_SMALL_INT(nexusai_det_off());
+}
+MP_DEFINE_CONST_FUN_OBJ_0(img_detect_off_obj, img_detect_off);
+
 static const mp_rom_map_elem_t img_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_detect_on),     MP_ROM_PTR(&img_detect_on_obj)     },
+    { MP_ROM_QSTR(MP_QSTR_detect_off),    MP_ROM_PTR(&img_detect_off_obj)    },
     { MP_ROM_QSTR(MP_QSTR_detections),    MP_ROM_PTR(&img_detections_obj)    },
     { MP_ROM_QSTR(MP_QSTR_detect_status), MP_ROM_PTR(&img_detect_status_obj) },
     { MP_ROM_QSTR(MP_QSTR_segmentation),  MP_ROM_PTR(&img_segmentation_obj)  },

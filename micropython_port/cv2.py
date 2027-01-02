@@ -1335,14 +1335,89 @@ def read_pair(size):
     return _require_img().usb_pair(int(size[0]), int(size[1]))
 
 
+def detect_on(model, source='view', run='core', tiles=None, score=None,
+              segmodel=None, segevery=None, text_every_ms=None,
+              log=False, log_every_ms=None):
+    """Start the real-time detector with this app's own models (a detection
+    aid, not a diagnosis).  The same options as the console verb `detect on`:
+
+      model         path of the detection model (.nxg), under /sandbox or
+                    /opt/nxmodels - e.g. '/sandbox/<app>/det.nxg'
+      source        'view' (the camera picture this app shows; open the
+                    camera first), 'synth1080', 'synth4k' (test pictures).
+                    'camera' / 'hdmi' are for the console verb: an app
+                    opens its camera itself and gives 'view'
+      run           'core' (a worker core, nothing waits for the model) or
+                    'inline'
+      tiles         1..16 full-resolution tiles per frame
+      score         0..1, the lowest score of a reported box
+      segmodel      path of a segmentation model: adds segmentation()
+      segevery      1..100, segment every Nth frame
+      text_every_ms 100..60000: adds caption() (needs a captioning model in
+                    the build)
+
+      log           True: record what the model reports in the detection
+                    log /var/log/detect.log for this session (frame number,
+                    class numbers, scores, boxes; never a picture)
+      log_every_ms  100..60000, at most one row per this time (1000)
+
+    Raises ValueError for an argument the detector does not take and
+    RuntimeError with the device's reason when it does not start (already
+    running, model not found or not a detector, no open camera, the app
+    lacks the right `detect`, an agent's script).  The detection ends with
+    detect_off() or when the app ends."""
+    parts = ['model=' + str(model), 'source=' + str(source), 'run=' + str(run)]
+    if tiles is not None:
+        parts.append('tiles=%d' % int(tiles))
+    if score is not None:
+        parts.append('score=' + str(float(score)))
+    tasks = 'det'
+    if segmodel is not None:
+        tasks += ',seg'
+        parts.append('segmodel=' + str(segmodel))
+        if segevery is not None:
+            parts.append('segevery=%d' % int(segevery))
+    elif segevery is not None:
+        raise ValueError('segevery needs segmodel')
+    if text_every_ms is not None:
+        tasks += ',txt'
+        parts.append('txtevery_ms=%d' % int(text_every_ms))
+    if log:
+        parts.append('log=on')
+        if log_every_ms is not None:
+            parts.append('logevery_ms=%d' % int(log_every_ms))
+    elif log_every_ms is not None:
+        raise ValueError('log_every_ms needs log=True')
+    parts.append('tasks=' + tasks)
+    for p in parts:
+        for ch in p:
+            if ch <= ' ' or ch == ';' or ch > '~':
+                raise ValueError('detect_on: no space, ; or non-ASCII character in an argument')
+    why = _require_img().detect_on(' '.join(parts))
+    if why is None:
+        return
+    if 'must be' in why or 'usage' in why or 'needs' in why or 'is required' in why:
+        raise ValueError(why)
+    raise RuntimeError(why)
+
+
+def detect_off():
+    """Stop the detection this app started with detect_on().  True when it
+    was stopped, False when nothing of this app runs (a detection a person
+    started at the console is never stopped from Python)."""
+    r = _require_img().detect_off()
+    if r < 0:
+        raise RuntimeError('detect off: detector busy, try again')
+    return r == 1
+
+
 def detections():
     """Newest real-time detection result (a detection aid, not a diagnosis):
     {'seq': int, 'age_ms': int, 'boxes': [(x, y, w, h, cls, score), ...]} with
     box pixels in source-frame coordinates and score a float 0..1.  None when
     detection is off or the result is withdrawn (older than 500 ms, AI
-    PAUSED; detect_status()['state'] is then never 'running').  Read only:
-    Python cannot start or stop detection (the operator does, with the
-    console verb `detect`)."""
+    PAUSED; detect_status()['state'] is then never 'running').  Started by
+    detect_on() here or by a person with the console verb `detect`."""
     r = _require_img().detections()
     if r is None:
         return None

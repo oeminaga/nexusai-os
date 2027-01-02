@@ -75,6 +75,9 @@ pub mod loop_bench;
 // One long job on an idle worker core, not waited for (2026-12-19).
 pub mod bg_job;
 // Real-time detection glue + `detect` verb (2026-12-09).
+pub mod det_args;
+pub mod det_log;
+pub mod det_log_svc;
 pub mod det_cli;
 pub mod det_svc;
 pub mod device_identity;

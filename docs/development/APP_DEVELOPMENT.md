@@ -87,7 +87,8 @@ has the full list and a page for each.
 
 A signed app has exactly the rights in its manifest; the names are listed by
 `python3 tools/py_app.py sign -h`. Bluetooth needs `bluetooth`
-(`bluetooth-manage` to switch the radio and pair), Wi-Fi needs `wifi`.
+(`bluetooth-manage` to switch the radio and pair), Wi-Fi needs `wifi`, starting the
+real-time detector with the app's own models (`cv2.detect_on`) needs `detect`.
 
 #### Internal modules
 
